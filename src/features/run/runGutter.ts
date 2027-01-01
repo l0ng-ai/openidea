@@ -8,6 +8,9 @@ import { RangeSet, StateEffect, StateField, type EditorState, type Extension } f
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { iconAreaSource, mapLineStart, type EditorDocContext } from "@/editor/api";
 import { gutterIconsOn } from "@/editor/core/cm/localAppearance";
+import { useAndroidModules } from "@/platform/android";
+import { useBuildModel } from "@/platform/buildModel";
+import type { BuildModel } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { shortcutLabel } from "@/platform/keymap";
@@ -16,6 +19,7 @@ import { notifications, runExecutors } from "@/workbench/contributions";
 import {
   canDebugProduced,
   choiceItems,
+  directPytestRun,
   executeContext,
   fuzzItems,
   launchProduced,
@@ -29,7 +33,7 @@ import { onServerSettled } from "@/editor/lsp/availability";
 import { resolveCandidates, retryNegativeInheritedMain, unresolvedCandidates } from "./inheritedMain";
 import { fileTargets, OPTIMISTIC, produceContextChoices, type ContextInput } from "./producers";
 import { loadConfigs, snapshotFailuresAt, updateSnapshots, useRun } from "./store";
-import { targetLanguage, type RunTarget } from "./targets";
+import { MAX_SCAN, targetLanguage, type RunTarget } from "./targets";
 import { onTestStatesChanged, testState, testStatesVersion, type StateQuery, type TestState } from "./testing/states";
 
 /** Languages with gutter run targets (C / C++ `main` included). */
@@ -53,13 +57,24 @@ const targetsField = StateField.define<PlacedTarget[]>({
   update(value, tr) {
     for (const e of tr.effects) if (e.is(setTargets)) return e.value;
     if (!tr.docChanged || !value.length) return value;
+    const seen = new Set<number>();
     const out: PlacedTarget[] = [];
+    let same = true;
     for (const t of value) {
       const line = tr.state.doc.lineAt(mapLineStart(tr, t.pos));
-      if (out.some((o) => o.pos === line.from)) continue;
-      out.push({ ...t, pos: line.from, line: line.number - 1 });
+      if (seen.has(line.from)) {
+        same = false;
+        continue;
+      }
+      seen.add(line.from);
+      if (line.from === t.pos && line.number - 1 === t.line) {
+        out.push(t);
+      } else {
+        same = false;
+        out.push({ ...t, pos: line.from, line: line.number - 1 });
+      }
     }
-    return out;
+    return same ? value : out;
   },
 });
 
@@ -89,6 +104,7 @@ export function targetTitle(t: RunTarget): string {
   if (t.kind === "generate") return tx`Run Go Generate`;
   if (t.kind === "main") return "Run";
   if (t.doctest) return "Run doctests";
+  if (t.bench) return t.kind === "suite" ? tx`Run benchmarks` : tx`Run benchmark`;
   if (t.kind === "suite") return "Run tests";
   return "Run test";
 }
@@ -104,11 +120,13 @@ export function targetMenuItems(target: RunTarget, path: string, content: string
   const p = choices[0] ?? null;
   const name = p?.name ?? label(target);
   const context = { path, line: target.line, content: content.slice(0, 400_000) };
-  // Several test configurations match: one entry per configuration, as IDEA's gutter does.
-  const pick = (debug: boolean): Partial<MenuItem> =>
-    choices.length > 1
+  const pick = (debug: boolean): Partial<MenuItem> => {
+    const direct = !debug && directPytestRun(choices);
+    if (direct) return { run: () => void launchProduced(direct, false) };
+    return choices.length > 1
       ? { submenu: choiceItems(choices, debug).filter((i) => i.kind !== "header") }
       : { run: () => void launch(target, path, debug, content) };
+  };
   const debuggable = !p || canDebugProduced(p);
   const snapshots = gutterTestState(target, path) === "failed" ? snapshotFailuresAt(stateQuery(target, path)) : null;
   return [
@@ -155,11 +173,21 @@ function showTargetMenu(view: EditorView, target: RunTarget, path: string, at: {
 /** Results of frameworks that root their test tree at the file (jest/vitest, pytest, Zig's module) also match by file. */
 const fileRootedResults = (path: string) => /\.(py|[cm]?[jt]sx?|zig)$/.test(path);
 
+/** Languages whose tests are named by text: Jest and the like, Zig, Minitest's `test "…"`, Catch2 and doctest. */
+const titledTests = (path: string) => /\.([cm]?[jt]sx?|zig|rb|c|cc|cpp|cxx)$/.test(path);
+
 /** Last test result of a gutter target (IDEA: green / red run icons after a test run). */
 const stateQuery = (target: RunTarget, path: string): StateQuery => ({
   path: target.path,
   file: fileRootedResults(path) ? path : undefined,
   jvm: targetLanguage(path) === "jvm",
+  titles: target.pest || titledTests(path),
+  spec: target.rubySpec
+    ? { names: new RegExp(target.rubySpec, "u"), file: path }
+    : target.rubyTest
+      ? { names: new RegExp(target.rubyTest, "u"), several: target.name.includes("#{") }
+      : undefined,
+  instances: target.cppInstances ? new RegExp(target.cppInstances) : undefined,
 });
 
 export function gutterTestState(target: RunTarget, path: string): TestState | null {
@@ -186,6 +214,7 @@ class RunMarker extends GutterMarker {
       other instanceof RunMarker &&
       other.target.kind === this.target.kind &&
       other.target.name === this.target.name &&
+      other.target.bench === this.target.bench &&
       other.path === this.path &&
       other.state === this.state
     );
@@ -226,6 +255,8 @@ const testStatesChanged = StateEffect.define<null>();
 
 const DEBOUNCE = 350;
 
+const hasAndroidModule = (model: BuildModel | null) => !!model?.gradle?.some((g) => g.projects.some((p) => p.android));
+
 export function runGutter(ctx: EditorDocContext): Extension {
   const path = ctx.path;
   if (!useProject.getState().project?.root || isVirtualUri(path) || !hasGutterTargets(path)) return [];
@@ -239,6 +270,14 @@ export function runGutter(ctx: EditorDocContext): Extension {
   const detector = ViewPlugin.fromClass(
     class {
       timer: ReturnType<typeof setTimeout> | undefined;
+      // The build model tells which tests of an Android module have a task, and the chosen variant
+      // whether the device tests do: others have no Run icon.
+      readonly offModel = /\.(java|kt)$/.test(path)
+        ? useBuildModel.subscribe((s, prev) => {
+            if (s.model !== prev.model && (hasAndroidModule(s.model) || hasAndroidModule(prev.model))) this.schedule(0);
+          })
+        : () => {};
+      readonly offVariants = /\.(java|kt)$/.test(path) ? useAndroidModules.subscribe(() => this.schedule(0)) : () => {};
       readonly unsubscribe: () => void;
       readonly offServers: () => void;
       readonly offConfigs: () => void;
@@ -274,13 +313,24 @@ export function runGutter(ctx: EditorDocContext): Extension {
         clearTimeout(this.timer);
         this.timer = setTimeout(() => {
           const view = this.view;
-          const found = place(view.state, detect(view.state.doc.toString()));
+          // Python files over MAX_SCAN yield no targets: skip building their full text for detection.
+          const largePython = path.endsWith(".py") && view.state.doc.length > MAX_SCAN;
+          const text = largePython ? "" : view.state.doc.toString();
+          const found = place(view.state, largePython ? [] : detect(text));
           const cur = view.state.field(targetsField);
           const same =
             cur.length === found.length &&
-            cur.every((t, i) => t.pos === found[i]!.pos && t.name === found[i]!.name && t.kind === found[i]!.kind);
+            cur.every(
+              (t, i) =>
+                t.pos === found[i]!.pos &&
+                t.name === found[i]!.name &&
+                t.kind === found[i]!.kind &&
+                t.bench === found[i]!.bench &&
+                t.cppInstances === found[i]!.cppInstances &&
+                t.rubyTest === found[i]!.rubyTest,
+            );
           if (!same) view.dispatch({ effects: setTargets.of(found) });
-          this.resolveInherited(view.state.doc.toString());
+          if (path.endsWith(".java")) this.resolveInherited(text);
         }, delay);
       }
       /** Classes that may inherit a `main`: ask the language server, then redraw if one does. */
@@ -297,6 +347,8 @@ export function runGutter(ctx: EditorDocContext): Extension {
           .finally(() => (this.resolving = false));
       }
       destroy() {
+        this.offModel();
+        this.offVariants();
         clearTimeout(this.timer);
         this.destroyed = true;
         this.offServers();

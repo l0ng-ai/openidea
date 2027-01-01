@@ -1,0 +1,20 @@
+/my app/app/src/main/java/com/example/notes/Legacy.java:4: error: incompatible types: String cannot be converted to int
+    int n = "s";
+            ^
+1 error
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:compileFreeDebugJavaWithJavac'.
+> Compilation failed; see the compiler output below.
+  /my app/app/src/main/java/com/example/notes/Legacy.java:4: error: incompatible types: String cannot be converted to int
+      int n = "s";
+              ^
+  1 error
+
+* Try:
+> Check your code and dependencies to fix the compilation error(s)
+> Run with --scan to get full insights.
+
+BUILD FAILED in 3s

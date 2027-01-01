@@ -58,10 +58,24 @@ import { syntaxTree } from "@codemirror/language";
 import { gutterIconMarkup } from "@/ui/icons";
 import { iconAreaSource } from "./iconArea";
 import { tx, useI18n } from "@/platform/i18n";
-import { loadMarkdown, markupToHtml } from "@/editor/lsp/markdown";
-import { hasContent, renderDoc, type DocComment, type DocStyle, type RenderedDoc } from "./docRender";
+import { loadMarkdown, markupToHtml, openDocLink } from "@/editor/lsp/markdown";
+import type { RenderedDocMenuContext } from "@/workbench/contributions";
+import { clipboardDocumentPath } from "./clipboard";
+import { openRenderedDocLink } from "./docLinkNav";
+import {
+  DOC_LINK_TARGET_ATTRIBUTE,
+  hasContent,
+  renderDoc,
+  type DocComment,
+  type DocStyle,
+  type RenderedDoc,
+} from "./docRender";
 import { LINE_INSET } from "./lineInset";
+import { peekRenderedDoc, watchRenderedDoc, type RenderedDocQuery } from "./renderedDocPlugins";
 import { SPACE, spaceWidth } from "./spaceWidth";
+
+/** The editor's language id (`java`, `typescript`…), for services that name the document to plugins. */
+export const documentLanguage = Facet.define<string, string>({ combine: (values) => values[0] ?? "" });
 
 /** The file's default: render its doc comments or not. */
 export const renderDocComments = Facet.define<boolean, boolean>({
@@ -116,6 +130,16 @@ export function docComments(state: EditorState): DocComment[] {
   // Find their doc comments from the text instead: a `///` / `//!` run or a `/** */` block
   // that owns its lines, exactly as the tree walk below would.
   if (!syntaxTree(state).length) return textDocComments(state);
+  // Only `//`/`///`/`//!` line comments and `/**` block comments can be rendered docs.
+  // A language whose line token is defined and cannot open one of those, and whose
+  // block token cannot open `/**`, has none: skip the walk (Python `#`, shell, YAML,
+  // Ruby, …). Unknown or block-only token syntax keeps walking, so a markup host
+  // embedding a `//` language still finds its comments.
+  const tokens = state.languageDataAt<{ line?: string; block?: { open: string } }>("commentTokens", 0)[0];
+  const lineFits =
+    !!tokens?.line && ("///".startsWith(tokens.line) || "//!".startsWith(tokens.line) || "/**".startsWith(tokens.line));
+  const blockFits = !!tokens?.block?.open && "/**".startsWith(tokens.block.open);
+  if (tokens?.line && !lineFits && !blockFits) return [];
   const out: DocComment[] = [];
   /** The block comment being assembled, until a node ends it with the closing marker. */
   let open: DocComment | null = null;
@@ -145,8 +169,13 @@ export function docComments(state: EditorState): DocComment[] {
       }
       if (blockDocAt(text)) {
         const comment: DocComment = { from: node.from, to: node.to, style: "block", text };
-        if (text.length > 3 && text.trimEnd().endsWith("*/")) finish(comment);
-        else open = comment;
+        const trimmed = text.trimEnd();
+        if (text.length > 3 && trimmed.endsWith("*/")) {
+          // A fresh opener can borrow the next doc comment’s terminator in a non-nesting grammar.
+          // Keep that ambiguous span as source instead of replacing the intervening code.
+          if (/\n[ \t]*\/\*\*/.test(trimmed) && trimmed.indexOf("*/", 3) === trimmed.length - 2) return false;
+          finish(comment);
+        } else open = comment;
         return false;
       }
       if (!lineDocAt(text)) return false;
@@ -280,6 +309,17 @@ const sectionTitle = (section: RenderedDoc["sections"][number]) =>
 /** Bumped when the UI language changes: widgets made before draw their titles in the old one. */
 let labelEpoch = 0;
 
+/** The doc comment behind each rendered widget, as the editor context menu needs it. */
+const renderedDocElements = new WeakMap<HTMLElement, () => RenderedDocMenuContext>();
+/** Unsubscribes a rendered widget's plugin answer. */
+const renderedDocStops = new WeakMap<HTMLElement, () => void>();
+
+/** The rendered doc comment under `target` (a right-click in the editor), or null. */
+export function renderedDocAtTarget(target: EventTarget | null): RenderedDocMenuContext | null {
+  const dom = target instanceof Element ? target.closest?.(".cm-openidea-renderedDoc") : null;
+  return dom instanceof HTMLElement ? (renderedDocElements.get(dom)?.() ?? null) : null;
+}
+
 /** Whether the Markdown parser has loaded: widgets made before drew their text as plain text. */
 let markdownIsLoaded = false;
 
@@ -300,9 +340,14 @@ class DocWidget extends WidgetType {
     readonly text: string,
     /** The comment's indent, in columns. */
     readonly indent: number,
+    /** The comment's range in the document. */
+    readonly from: number,
+    readonly to: number,
+    readonly path: string,
+    readonly language: string,
   ) {
     super();
-    this.key = `${indent}\u0000${labelEpoch}\u0000${markdownIsLoaded ? 1 : 0}\u0000${style}\u0000${text}`;
+    this.key = `${indent}\u0000${labelEpoch}\u0000${markdownIsLoaded ? 1 : 0}\u0000${style}\u0000${text}\u0000${path}\u0000${language}\u0000${from}\u0000${to}`;
   }
 
   override eq(other: DocWidget): boolean {
@@ -316,7 +361,7 @@ class DocWidget extends WidgetType {
     return Math.max(1, this.style === "block" ? lines - 2 : lines) * ESTIMATED_LINE_HEIGHT;
   }
 
-  override toDOM(): HTMLElement {
+  override toDOM(view: EditorView): HTMLElement {
     const doc = renderCached(this.style, this.text) ?? { description: "", sections: [] };
     const titles = doc.sections.map(sectionTitle);
     const dom = document.createElement("div");
@@ -329,11 +374,12 @@ class DocWidget extends WidgetType {
     // which its indent is part of, as in IDEA. The widest one until the editor is measured.
     dom.style.maxWidth = `calc(var(--openidea-doc-width, ${DOC_MAX_WIDTH}px) - ${left})`;
     dom.setAttribute("role", "note");
+    const content = document.createElement("div");
     if (doc.description) {
       const body = document.createElement("div");
       body.className = "cm-openidea-renderedDocBody";
       body.innerHTML = doc.description;
-      dom.appendChild(body);
+      content.appendChild(body);
     }
     if (doc.sections.length) {
       const list = document.createElement("dl");
@@ -365,8 +411,62 @@ class DocWidget extends WidgetType {
           list.appendChild(value);
         });
       });
-      dom.appendChild(list);
+      content.appendChild(list);
     }
+    const html = content.innerHTML;
+    const query: RenderedDocQuery | null =
+      markdownIsLoaded && this.path && this.language
+        ? {
+            path: this.path,
+            language: this.language,
+            style: this.style,
+            start: this.from,
+            end: this.to,
+            text: this.text,
+            html,
+          }
+        : null;
+    const cached = query ? peekRenderedDoc(query) : undefined;
+    dom.innerHTML = cached ?? html;
+    if (query) {
+      const menu: RenderedDocMenuContext = {
+        path: this.path,
+        language: this.language,
+        style: this.style,
+        start: this.from,
+        end: this.to,
+        text: this.text,
+        html,
+        translated: cached != null,
+      };
+      renderedDocElements.set(dom, () => menu);
+      renderedDocStops.set(
+        dom,
+        watchRenderedDoc(query, (next) => {
+          menu.translated = next !== null;
+          const show = next ?? html;
+          if (dom.innerHTML === show) return;
+          dom.innerHTML = show;
+          // The exchanged content can be taller or shorter: let the editor measure it.
+          view.requestMeasure();
+        }),
+      );
+    }
+    dom.addEventListener("click", (e) => {
+      const target = e.target as Element | null;
+      const a = target?.closest?.("a[href]");
+      if (a) {
+        e.preventDefault();
+        const href = a.getAttribute("href") ?? "";
+        if (href) openDocLink(href);
+        return;
+      }
+      const link = target?.closest?.(`[${DOC_LINK_TARGET_ATTRIBUTE}]`)?.getAttribute(DOC_LINK_TARGET_ATTRIBUTE);
+      // The end of a drag that selected text is no click on the link.
+      if (!link || !(document.getSelection()?.isCollapsed ?? true)) return;
+      e.preventDefault();
+      void openRenderedDocLink(view, view.posAtDOM(dom), this.text, link);
+    });
     return dom;
   }
 
@@ -376,6 +476,12 @@ class DocWidget extends WidgetType {
    */
   override ignoreEvent(): boolean {
     return true;
+  }
+
+  override destroy(dom: HTMLElement): void {
+    renderedDocStops.get(dom)?.();
+    renderedDocStops.delete(dom);
+    renderedDocElements.delete(dom);
   }
 }
 
@@ -532,10 +638,18 @@ function build(state: EditorState): DocsView {
     if (!rendered) continue;
     const indent = countColumn(first.text.slice(0, first.text.length - first.text.trimStart().length), state.tabSize);
     decorations.push(
-      Decoration.replace({ widget: new DocWidget(comment.style, comment.text, indent), block: true }).range(
-        first.from,
-        last.to,
-      ),
+      Decoration.replace({
+        widget: new DocWidget(
+          comment.style,
+          comment.text,
+          indent,
+          comment.from,
+          comment.to,
+          state.facet(clipboardDocumentPath),
+          state.facet(documentLanguage),
+        ),
+        block: true,
+      }).range(first.from, last.to),
     );
   }
   return { decorations: Decoration.set(decorations), comments, stale: false };
@@ -915,6 +1029,8 @@ const docsTheme = EditorView.theme({
   ".cm-openidea-renderedDoc ul, .cm-openidea-renderedDoc ol": { margin: "0 0 6px", paddingLeft: "20px" },
   // As specific as the code rule it must beat, or a link takes the plain code colour.
   ".cm-openidea-renderedDoc code.cm-openidea-docLink": { color: "var(--accent)" },
+  ".cm-openidea-renderedDoc code[data-doc-link-target]": { cursor: "pointer" },
+  ".cm-openidea-renderedDoc code[data-doc-link-target]:hover": { textDecoration: "underline" },
   ".cm-openidea-renderedDocSections": {
     display: "grid",
     gridTemplateColumns: "max-content 1fr",

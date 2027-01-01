@@ -11,16 +11,16 @@ commands to it.
 You don't start it yourself. When you open a remote project ([SSH](/en/guide/remote/ssh),
 [Containers](/en/guide/remote/containers)), the desktop app installs the server on the host if needed, runs
 `openidea-server --attach <project>` over the SSH connection (or `wsl.exe` / `docker exec`) to attach to a persistent
-daemon over a private Unix socket, and talks to it over stdin and stdout. One daemon serves every project you open on
+daemon over a private local socket, and talks to it over stdin and stdout. One daemon serves every project you open on
 the host: windows on the same project share its documents, language servers, terminals and agent sessions, even
 from different computers.
 
 ## Closing or stopping a remote backend
 
-- **Keep Backend Running** (the default when closing a remote window) disconnects the window without interrupting
+- **Keep Project Running** (the default when closing a remote window) disconnects the window without interrupting
   terminal sessions, runs, indexing or agent turns. Reopen the same project to reattach. A network drop also leaves
   the backend running.
-- **Stop Backend** on close, or **File › Stop Remote Backend**, stops the project and its workloads on the host. The
+- **Stop Project** on close, or **File › Stop Project**, stops the project and its workloads on the host. The
   backend exits once it serves no other project and no paired phone.
   Active Run configurations with a stop command, such as `docker compose down`, run that command first. Stopping the
   IDE backend in a dev container does not stop the dev container itself.
@@ -28,8 +28,8 @@ from different computers.
   work. In a connected window, open **Settings › Tools › Remote Development › Stop backend when idle**. Pick a
   preset, choose **Custom…** to enter minutes, hours, or days, or choose **Never** to keep an idle project running.
   **Apply** saves the choice for your user on that host. It takes effect the next time a backend becomes idle, without a restart.
-  **Never** does not prevent **Stop Backend**, and backends that never opened a project still clean themselves up.
-- The close dialog shows what **Keep Backend Running** means for this host. A positive
+  **Never** does not prevent **Stop Project**, and backends that never opened a project still clean themselves up.
+- The close dialog shows what **Keep Project Running** means for this host. A positive
   `OPENIDEA_SERVER_IDLE_TIMEOUT_SECONDS` set at server startup takes precedence, even over **Never**;
   Settings shows that value read-only. Reconnecting resets the idle timer. Save
   your edits before leaving a project idle: unsaved buffers retained after a network drop are kept only in memory.
@@ -38,12 +38,13 @@ from different computers.
 
 Each release publishes a server build for:
 
-| OS    | Architectures                                                             |
-| ----- | ------------------------------------------------------------------------- |
-| Linux | `x86_64`, `aarch64` (static musl builds, independent of the host's glibc) |
-| macOS | `aarch64`, `x86_64`                                                       |
+| OS      | Architectures                                                             |
+| ------- | ------------------------------------------------------------------------- |
+| Linux   | `x86_64`, `aarch64` (static musl builds, independent of the host's glibc) |
+| macOS   | `aarch64`, `x86_64`                                                       |
+| Windows | `x86_64`, `aarch64`                                                       |
 
-The desktop app detects the host with `uname -sm`. Other platforms, including Windows hosts, are not supported.
+The desktop app detects the host with `uname -sm`, or with PowerShell on Windows. Other platforms are not supported.
 Dev containers must be Linux.
 
 ## How it is installed
@@ -84,10 +85,11 @@ The server reads your login shell's environment when it starts, because an SSH c
 So `PATH` and other variables from your shell profile apply to terminals, runs and language servers. After changing
 them, use **File › Reload Environment** in the remote window instead of reconnecting.
 
-| Variable               | Effect                                                                                                                                                                                         |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `OPENIDEA_SERVER_HOME` | Use this folder instead of `~/.openidea` for `config/` and `data/`. It must be set in the environment the server process starts with. The installed binaries stay under `~/.openidea/server/`. |
-| `OPENIDEA_LOG`         | Log filter for the server's log on stderr, for example `debug` or `ide_lsp=debug`. Default: `info`.                                                                                            |
+| Variable                  | Effect                                                                                                                                                                                         |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OPENIDEA_SERVER_HOME`    | Use this folder instead of `~/.openidea` for `config/` and `data/`. It must be set in the environment the server process starts with. The installed binaries stay under `~/.openidea/server/`. |
+| `OPENIDEA_IROH_RELAY_URL` | Optional custom iroh relay URL for [P2P (iroh)](/en/guide/remote/p2p) connections when direct UDP hole punching is unavailable.                                                                |
+| `OPENIDEA_LOG`            | Log filter for the server's log on stderr, for example `debug` or `ide_lsp=debug`. Default: `info`.                                                                                            |
 
 ## Offline installation
 
@@ -121,13 +123,16 @@ Build on, or cross-compile for, the host's platform, then point `OPENIDEA_SERVER
 
 The flags are meant for the desktop app, but `--version` is handy for checking an installed build.
 
-| Flag                            | Meaning                                                                                                        |
-| ------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `--version`                     | Print the server version and protocol version, then exit.                                                      |
-| `--attach <project>`            | Start or attach to the host's persistent daemon and bridge stdin / stdout to its Unix socket.                  |
-| `--stdio`                       | Serve a single desktop client directly over stdin / stdout and exit on EOF. Logs go to stderr.                 |
-| `--mcp-stdio [--project <dir>]` | Relay stdio MCP traffic to the running `openidea-server` MCP server on this host.                              |
-| `--connect <host> <port>`       | Relay one TCP connection to `<host>:<port>` over stdin / stdout. Used for port forwarding into dev containers. |
+| Flag / Subcommand                  | Meaning                                                                                                                          |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `--version`                        | Print the server version and protocol version, then exit.                                                                        |
+| `--serve [--replace]`              | Run the shared host daemon in idle foreground standby for [P2P (iroh)](/en/guide/remote/p2p) connections (zero projects loaded). |
+| `pair [--timeout <sec>] [--no-qr]` | Print a one-time `openidea-pair:…` code and terminal QR code to pair a desktop or mobile peer, then wait until paired.           |
+| `devices [list \| revoke <id>]`    | List paired P2P devices (with role and online status) or revoke a device immediately.                                            |
+| `--attach <project>`               | Start or attach to the host's persistent daemon and bridge stdin / stdout to its local socket.                                   |
+| `--stdio`                          | Serve a single desktop client directly over stdin / stdout and exit on EOF. Logs go to stderr.                                   |
+| `--mcp-stdio [--project <dir>]`    | Relay stdio MCP traffic to the running `openidea-server` MCP server on this host.                                                |
+| `--connect <host> <port>`          | Relay one TCP connection to `<host>:<port>` over stdin / stdout. Used for port forwarding into dev containers.                   |
 
 ```bash
 ls ~/.openidea/server/*/*/openidea-server

@@ -4,7 +4,23 @@
 
 `src/ui/brands/*.svg` use the unmodified logo paths from
 [Simple Icons](https://github.com/simple-icons/simple-icons), retrieved through
-Iconify (`simple-icons:angular`, `simple-icons:astro`, `simple-icons:cplusplus`, `simple-icons:dart`, `simple-icons:deepseek`, `simple-icons:django`, `simple-icons:dotnet`, `simple-icons:elixir`, `simple-icons:express`, `simple-icons:fastapi`, `simple-icons:flask`, `simple-icons:flutter`, `simple-icons:go`, `simple-icons:haskell`, `simple-icons:html5`, `simple-icons:kotlin`, `simple-icons:ktor`, `simple-icons:laravel`, `simple-icons:nestjs`, `simple-icons:nextdotjs`, `simple-icons:nodedotjs`, `simple-icons:nuxt`, `simple-icons:odin`, `simple-icons:openjdk`, `simple-icons:phoenixframework`, `simple-icons:php`, `simple-icons:python`, `simple-icons:quarkus`, `simple-icons:ruby`, `simple-icons:rubyonrails`, `simple-icons:rust`, `simple-icons:scala`, `simple-icons:springboot`, `simple-icons:svelte`, `simple-icons:swift`, `simple-icons:symfony`, `simple-icons:vite`, `simple-icons:xcode`, `simple-icons:zig`) and filled with the brand colors (the standard icon grey for black logos; `dotnet_dark.svg` lightens .NET's purple for dark themes). Licensed under [CC0 1.0 Universal](https://github.com/simple-icons/simple-icons/blob/develop/LICENSE.md).
+Iconify (`simple-icons:android`, `simple-icons:angular`, `simple-icons:astro`, `simple-icons:cplusplus`, `simple-icons:dart`, `simple-icons:deepseek`, `simple-icons:django`, `simple-icons:dotnet`, `simple-icons:elixir`, `simple-icons:express`, `simple-icons:fastapi`, `simple-icons:flask`, `simple-icons:flutter`, `simple-icons:go`, `simple-icons:haskell`, `simple-icons:html5`, `simple-icons:kotlin`, `simple-icons:ktor`, `simple-icons:laravel`, `simple-icons:nestjs`, `simple-icons:nextdotjs`, `simple-icons:nodedotjs`, `simple-icons:nuxt`, `simple-icons:odin`, `simple-icons:openjdk`, `simple-icons:phoenixframework`, `simple-icons:php`, `simple-icons:python`, `simple-icons:quarkus`, `simple-icons:ruby`, `simple-icons:rubyonrails`, `simple-icons:rust`, `simple-icons:scala`, `simple-icons:springboot`, `simple-icons:svelte`, `simple-icons:swift`, `simple-icons:symfony`, `simple-icons:vite`, `simple-icons:xcode`, `simple-icons:zig`) and filled with the brand colors (the standard icon grey for black logos; `dotnet_dark.svg` lightens .NET's purple for dark themes). Licensed under [CC0 1.0 Universal](https://github.com/simple-icons/simple-icons/blob/develop/LICENSE.md).
+
+## Database logos
+
+The PostgreSQL, MySQL, MariaDB and ClickHouse data source icons (`src/ui/openidea/database/`) use the
+logo paths from [Simple Icons](https://github.com/simple-icons/simple-icons) (`postgresql`, `mysql`,
+`mariadb`, `clickhouse`), licensed under
+[CC0 1.0 Universal](https://github.com/simple-icons/simple-icons/blob/develop/LICENSE.md). The
+PostgreSQL elephant is filled, and the MySQL dolphin is drawn without the wordmark and with a thicker
+line. The logos remain trademarks of their owners.
+
+## Powerline signs of JetBrains Mono
+
+`src/styles/jetbrains-mono-powerline.woff2` holds the glyphs U+E0A0–E0A2 and U+E0B0–E0B3 of
+[JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) 2.304 Regular (Copyright 2020 The
+JetBrains Mono Project Authors), licensed under the
+[SIL Open Font License 1.1](https://github.com/JetBrains/JetBrainsMono/blob/master/OFL.txt).
 
 ## DuckDB symbol
 
@@ -22,6 +38,9 @@ The `src/ui/openidea/agents/` logos of agents listed in the
 `pi-acp`, `poolside`, `sigit`, `stakpak`, `vtcode`) are the registry's icons, with a root `fill`
 moved onto a group. The registry is licensed under Apache-2.0; the logos remain trademarks of
 their owners.
+
+The `trae` logo is the unmodified path from [Lobe Icons](https://github.com/lobehub/lobe-icons), licensed
+under MIT. TRAE is a trademark of its owner.
 
 ## Microsoft ConPTY
 
@@ -61,7 +80,8 @@ icon set, copied unmodified (some renamed) from JetBrains' open-source repositor
   `icons/expui/gradleLoadChanges` → `build/gradleLoadChanges`,
   `icons/expui/gradle`, `icons/gradleSubproject` → `gradle/`);
   `platform/external-system-impl` (`icons/newui/task` → `externalSystem/task`);
-  `platform/dvcs-impl` (`icons/new/cherryPick` → `vcs/cherryPick`).
+  `platform/dvcs-impl` (`icons/new/cherryPick` → `vcs/cherryPick`);
+  `grid/core-impl` (`icons/expui/tableHeatmap{,_dark}` → `grid/`, at intellij-community commit `542a2419e789`).
   Copyright 2000-2026 JetBrains s.r.o. and contributors. Apache License 2.0 (below).
 - [intellij-plugins](https://github.com/JetBrains/intellij-plugins) (each plugin
   carries its own licence): `protobuf/protoeditor-core` (`newui/protoFile` →
@@ -72,6 +92,11 @@ icon set, copied unmodified (some renamed) from JetBrains' open-source repositor
 - [dart-intellij-third-party](https://github.com/flutter/dart-intellij-third-party)
   (commit `ca4064e312b2`), the JetBrains Dart plugin: `third_party/src/main/resources/icons/expui/dart{,_dark}.svg`
   → `fileTypes/dart{,_dark}.svg`. Copyright 2000-2026 JetBrains s.r.o. and contributors. Apache License 2.0 (below).
+
+- [resharper-unity](https://github.com/JetBrains/resharper-unity) (commit `11754076cb09`), the JetBrains Unity
+  plugin: `rider/src/main/resources/expui/unityIcons/actions/{step,refreshInUnity}` and
+  `expui/resharper/Toolbar/UnityToolbar{Connected,Disconnected}` → `unity/`. Copyright 2000-2024 JetBrains s.r.o.
+  Apache License 2.0 (below).
 
 The read/write usage filter assets (`actions/showReadAccess{,_dark}.svg` and
 `actions/showWriteAccess{,_dark}.svg`) are copied unmodified from
@@ -143,7 +168,7 @@ Copyright 2000-2026 JetBrains s.r.o. and contributors. Apache License 2.0 (below
 
 ## JetBrains IntelliJ Platform diff algorithm
 
-`src/features/vcs/comparison/**` is a TypeScript port of the text comparison of
+`src/editor/comparison/**` is a TypeScript port of the text comparison of
 [intellij-community](https://github.com/JetBrains/intellij-community) (Apache-2.0):
 `platform/util/diff` (`com.intellij.util.diff`: Diff, Reindexer, MyersLCS,
 PatienceIntLCS, UniqueLCS; `com.intellij.diff.comparison`: ByLineRt, ByWordRt,
@@ -165,8 +190,12 @@ Svelte, …). Those using the page-with-corner-badge layout (`goMod`, `goWork`,
 `dotenv`, `readme`, `lock`, `license`) reuse the page outline of the Apache-2.0
 expui `fileTypes/h.svg`; that outline is modified from the original by JetBrains.
 `goTest` adds a scaled copy of the Apache-2.0 expui `nodes/test.svg` as its badge.
+`database/view`, `database/matview`, `database/foreignTable` and `database/tableOutline`
+reuse the grid of the Apache-2.0 expui `nodes/dataTables.svg`, modified from the original
+by JetBrains.
 `src/ui/openidea/runConfigurations/springBoot*.svg` (the Spring Boot run configuration
-leaf) is OpenIDEA's own drawing.
+leaf) and `src/ui/openidea/fileTypes/springConfig*.svg` (the badge-free leaf for Spring
+configuration files) are OpenIDEA's own drawings.
 
 The lettering in `src-tauri/icons/source/openidea-wordmark*.svg` is outlined from
 Inter Tight (Copyright 2022 The Inter Project Authors, SIL Open Font License 1.1,
@@ -266,6 +295,18 @@ OpenIDEA: control-flow blocks (`@if`, `@for`, `@switch`, `@defer`, ...) and `@le
 declarations, key and animation binding names (`(keydown.enter)`, `[@fade]`,
 `(@fade.done)`), runs of text that entities split (`a && b`) parsed as one, and one
 token for `{` and `}`.
+
+## CodeMirror Go language support
+
+`src/editor/core/cm/go/` (`go.grammar`, `tokens.ts`, `highlight.ts`
+and the generated `parser.ts` and `parser.terms.ts`) is derived from
+[@lezer/go](https://github.com/lezer-parser/go) 1.0.3, and its `index.ts` from
+[@codemirror/lang-go](https://github.com/codemirror/lang-go) 6.0.1. Copyright (C) 2020 and
+(C) 2024 by Marijn Haverbeke and others. MIT licence, full text in
+`src/editor/core/cm/go/LICENSE`. Modifications by OpenIDEA: automatic semicolons after
+`true`, `nil` and block comments and in reused nodes, `for range x` without variables,
+generic functions as values (`f[K, V]`), generic type aliases, `*T(x)` and `<-chan T(x)`
+read as operators on a conversion, and names such as `_64bit`.
 
 ## Julia CodeMirror language support
 

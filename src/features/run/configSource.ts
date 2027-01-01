@@ -120,7 +120,8 @@ async function mainClassSource(mainClass: string, module: string): Promise<Confi
 /** The file `config` runs (main class, script, package.json script, build file), if any. */
 export async function configSource(config: RunConfig): Promise<ConfigSource | null> {
   const root = useProject.getState().project?.root ?? "";
-  const cwd = config.cwd ?? root;
+  // Joined to the root even when absolute: a share the project is not on must not become the base.
+  const cwd = joinPath(root, config.cwd ?? "");
   const p = params(config);
   const at = (path: string | undefined, base = cwd) => (path?.trim() ? joinPath(base, path.trim()) : null);
   if (isJvmApplication(config)) {

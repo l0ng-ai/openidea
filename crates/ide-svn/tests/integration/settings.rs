@@ -55,7 +55,7 @@ fn interactive_and_non_interactive_logins() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(dir.path()).unwrap();
+    let base = ide_core::canonicalize(dir.path()).unwrap();
     // Logins are never stored: nothing reaches the keychain or ~/.subversion.
     let config = base.join("config");
     std::fs::create_dir(&config).unwrap();
@@ -136,7 +136,7 @@ fn an_unknown_prompt_fails_the_command() {
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
     let dir = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(dir.path()).unwrap();
+    let base = ide_core::canonicalize(dir.path()).unwrap();
     // A stand-in for svn that asks what a keyring would.
     let fake = base.join("svn");
     std::fs::write(
@@ -174,7 +174,7 @@ fn a_cancelled_login_is_asked_again_by_the_next_command() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(dir.path()).unwrap();
+    let base = ide_core::canonicalize(dir.path()).unwrap();
     let config = base.join("config");
     std::fs::create_dir(&config).unwrap();
     std::fs::write(config.join("config"), "[auth]\npassword-stores =\n").unwrap();

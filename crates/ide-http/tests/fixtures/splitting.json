@@ -1,0 +1,314 @@
+[
+  {
+    "name": "response handler with a backtick in a regular expression",
+    "text": "GET https://example.test/first\n\n> {% const r = /`/; %}\n### second\nGET https://example.test/second\n\n> {% const r = /`/; %}\n###\nrun b.http\n",
+    "lines": [
+      0,
+      4,
+      8
+    ],
+    "runs": [
+      8
+    ]
+  },
+  {
+    "name": "response handler with a closing marker and quotes on one line",
+    "text": "GET https://example.test/a\n> {% client.log(\"%}\"); /* %}\n###\nGET https://example.test/b\n",
+    "lines": [
+      0,
+      3
+    ],
+    "runs": []
+  },
+  {
+    "name": "multi-line response handler with a comment marker",
+    "text": "GET https://example.test/a\n\n> {%\n// see /* here\nclient.log('a')\n%}\n###\nGET https://example.test/b\n",
+    "lines": [
+      0,
+      7
+    ],
+    "runs": []
+  },
+  {
+    "name": "script characters in a body",
+    "text": "POST https://example.test/a\n\n{% raw %} ` /* \"\n###\nrun b.http\nGET https://example.test/b\n",
+    "lines": [
+      0,
+      4,
+      5
+    ],
+    "runs": [
+      4
+    ]
+  },
+  {
+    "name": "response handler that is never closed",
+    "text": "GET https://example.test/a\n\n> {%\nclient.log(1)\n###\nGET https://example.test/b\n",
+    "lines": [
+      0,
+      5
+    ],
+    "runs": []
+  },
+  {
+    "name": "directives inside a pre-request script",
+    "text": "< {%\nimport ./a.http\nrun #login\n%}\nrun #real\nGET https://example.test/a\n",
+    "lines": [
+      4,
+      5
+    ],
+    "runs": [
+      4
+    ]
+  },
+  {
+    "name": "request inside a comment after an early closing marker",
+    "text": "< {%\n/* example %}\n### demo\nGET https://example.test/unintended\n*/\n%}\nGET https://example.test/expected\n",
+    "error": "no request below it"
+  },
+  {
+    "name": "separator inside a pre-request template literal",
+    "text": "< {%\nconst s = `\n### no\nGET https://example.test/unintended\n`;\n%}\nGET https://example.test/a\n",
+    "error": "is not closed"
+  },
+  {
+    "name": "closing marker inside a pre-request string",
+    "text": "< {%\nconst s = \"100%}\";\n%}\nGET https://example.test/a\n",
+    "error": "unexpected text after"
+  },
+  {
+    "name": "closing marker inside a pre-request regular expression",
+    "text": "< {%\nconst r = /%}/;\n%}\nGET https://example.test/a\n",
+    "error": "unexpected text after"
+  },
+  {
+    "name": "pre-request block in a body cut by a separator",
+    "text": "POST https://example.test/a\n\n< {%\n###\nGET https://example.test/unintended\n%}\n",
+    "error": "is not closed"
+  },
+  {
+    "name": "response handler cut by a separator",
+    "text": "GET https://example.test/a\n\n> {%\nconst s = `\n### no\nGET https://example.test/unintended\n`;\n%}\n",
+    "lines": [
+      0,
+      5
+    ],
+    "runs": []
+  },
+  {
+    "name": "indented scripts after open query",
+    "text": "POST /?\n  < {%\n\nX: hidden\n%}\n> {% log() %}\n###\nrun b.http",
+    "lines": [
+      0,
+      7
+    ],
+    "runs": [
+      7
+    ]
+  },
+  {
+    "name": "BOM before script",
+    "text": "﻿< {%\nrun hidden.http\nGET /hidden\n%}\nGET /real",
+    "lines": [
+      4
+    ],
+    "runs": []
+  },
+  {
+    "name": "handler in preamble",
+    "text": "> {%\nGET /hidden\nrun hidden.http\n%}\nGET /real",
+    "lines": [
+      4
+    ],
+    "runs": []
+  },
+  {
+    "name": "tab directives",
+    "text": "import\ta.http\nrun\tb.http\nGET /real",
+    "lines": [
+      1,
+      2
+    ],
+    "runs": [
+      1
+    ]
+  },
+  {
+    "name": "early marker before run",
+    "text": "< {%\n// marker %}\nrun b.http\n%}\nGET /real",
+    "error": "unexpected closing"
+  },
+  {
+    "name": "early marker before body",
+    "text": "POST /\n\nbody\n< {%\n// marker %}\nsecret()\n%}",
+    "error": "unexpected closing"
+  },
+  {
+    "name": "early marker in handler",
+    "text": "POST /\n\n> {%\n// marker %}\nsecret()\n%}",
+    "lines": [
+      0
+    ],
+    "runs": []
+  },
+  {
+    "name": "ordinary percent in a body",
+    "text": "POST /\n\n{% raw %}\n%}\n###\nGET /next",
+    "lines": [
+      0,
+      5
+    ],
+    "runs": []
+  },
+  {
+    "name": "indented closing delimiter after code",
+    "text": "< {%\n// marker %}\nrun hidden.http\nlog(); %}\nGET /",
+    "error": "unexpected closing"
+  },
+  {
+    "name": "whitespace around marker",
+    "text": "<\t {%\nrun hidden.http\n%}\nGET /",
+    "lines": [
+      3
+    ],
+    "runs": []
+  },
+  {
+    "name": "early marker and trailing comment",
+    "text": "POST /\n\n< {%\n// close %}\nsecret(); %} // close",
+    "error": "unexpected closing"
+  },
+  {
+    "name": "balanced template after a script",
+    "text": "< {% %}\nPOST /\n\n{% raw %}",
+    "lines": [
+      1
+    ],
+    "runs": []
+  },
+  {
+    "name": "multiline body template after a pre-request script",
+    "text": "< {% client.log('ready'); %}\nPOST /echo\nContent-Type: text/plain\n\n{% if enabled\n%}\nhello\n{% endif %}\n###\nrun #x",
+    "lines": [
+      1,
+      9
+    ],
+    "runs": [
+      9
+    ]
+  },
+  {
+    "name": "unterminated literal body template at EOF",
+    "text": "< {% %}\nPOST /echo\n\n{% if enabled",
+    "lines": [
+      1
+    ],
+    "runs": []
+  },
+  {
+    "name": "body template ending just before a separator",
+    "text": "< {% %}\nPOST /echo\n\n{% one %} {% two\n  value\n%}\n###\nrun #x",
+    "lines": [
+      1,
+      7
+    ],
+    "runs": [
+      7
+    ]
+  },
+  {
+    "name": "template opener in a header does not match a body close",
+    "text": "< {% %}\nPOST /echo\nX-Tag: {%\n\n%}\n###\nrun #x",
+    "error": "unexpected closing"
+  },
+  {
+    "name": "comment-like text in a literal template body",
+    "text": "< {% %}\nPOST /echo\n\n# {% if enabled\n%}\n###\nrun ./next.http",
+    "lines": [
+      1,
+      6
+    ],
+    "runs": [
+      6
+    ]
+  },
+  {
+    "name": "body template cannot cross a file include",
+    "text": "< {% %}\nPOST /echo\n\n{% if enabled\n< ./body.txt\n%}\n###\nrun #x",
+    "error": "unexpected closing"
+  },
+  {
+    "name": "body template cannot cross an inline handler",
+    "text": "< {% %}\nPOST /echo\n\n{% if enabled\n> {% log() %}\n%}\n###\nrun #x",
+    "error": "unexpected closing"
+  },
+  {
+    "name": "body template cannot consume a closing marker across a separator",
+    "text": "< {% %}\nPOST /echo\n\n{% if enabled\n###\nrun #x\n%}",
+    "error": "unexpected closing"
+  },
+  {
+    "name": "extra closing marker after a multiline body template",
+    "text": "< {% %}\nPOST /echo\n\n{% if enabled\n%} %}\n###\nrun #x",
+    "error": "unexpected closing"
+  },
+  {
+    "name": "unterminated pre-request script at EOF",
+    "text": "< {%\nrun #x",
+    "error": "is not closed"
+  },
+  {
+    "name": "literal marker in JSON after a handler",
+    "text": "GET /\n\n> {% ok() %}\n###\nPOST /\n\n{\"text\":\"100%}\"}",
+    "lines": [
+      0,
+      4
+    ],
+    "runs": []
+  },
+  {
+    "name": "template after closed handler",
+    "text": "GET /a\n> {% ok() %}\n###\nPOST /b\n\n{% if x\n%}\n###\nrun b.http",
+    "lines": [
+      0,
+      3,
+      8
+    ],
+    "runs": [
+      8
+    ]
+  },
+  {
+    "name": "template after unclosed handler",
+    "text": "GET /a\n> {%\n###\nPOST /b\n\n{% if x\n%}\n###\nrun b.http",
+    "lines": [
+      0,
+      3,
+      8
+    ],
+    "runs": [
+      8
+    ]
+  },
+  {
+    "name": "comment marker without a real close",
+    "text": "POST /\n\nbody\n< {%\n// marker %}\nclient.log('secret');\n###\nrun leak.http",
+    "error": "unexpected closing"
+  },
+  {
+    "name": "trailing comment marker after code below headers",
+    "text": "POST /\nX: 1\n< {% log();// marker %}\nclient.log('secret');\n###\nrun leak.http",
+    "error": "unexpected closing"
+  },
+  {
+    "name": "URL in a skipped script",
+    "text": "POST /\n\n< {% log('https://example.test'); %}\n###\nrun b.http",
+    "lines": [
+      0,
+      4
+    ],
+    "runs": [
+      4
+    ]
+  }
+]

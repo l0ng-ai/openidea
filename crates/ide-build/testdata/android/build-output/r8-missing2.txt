@@ -1,0 +1,36 @@
+ERROR: Missing classes detected while running R8. Please add the missing classes or apply additional keep rules that are generated in /p/app/build/outputs/mapping/freeRelease/missing_rules.txt.
+ERROR: R8: Missing class com.gone.Gone (referenced from: int com.uses.Uses.n())
+ERROR: Missing classes detected while running R8. Please add the missing classes or apply additional keep rules that are generated in /p/app/build/outputs/mapping/paidRelease/missing_rules.txt.
+ERROR: R8: Missing class com.gone.Gone (referenced from: int com.uses.Uses.n())
+
+FAILURE: Build completed with 2 failures.
+
+1: Task failed with an exception.
+-----------
+* What went wrong:
+Execution failed for task ':app:minifyFreeReleaseWithR8'.
+> A failure occurred while executing com.android.build.gradle.internal.tasks.R8Task$R8Runnable
+   > Compilation failed to complete
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+==============================================================================
+
+2: Task failed with an exception.
+-----------
+* What went wrong:
+Execution failed for task ':app:minifyPaidReleaseWithR8'.
+> A failure occurred while executing com.android.build.gradle.internal.tasks.R8Task$R8Runnable
+   > Compilation failed to complete
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+==============================================================================
+
+BUILD FAILED in 4s

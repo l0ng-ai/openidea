@@ -1,0 +1,158 @@
+/* The editor inlay panel (`CodeReviewCommentUIUtil.createEditorInlayPanel`): 10px arc, the
+   tear line colour as border, the editor background; content at most 42em wide, and never
+   wider than the pane (the scroller is its size container; 96px: gutters and margins). */
+.inlay {
+  box-sizing: border-box;
+  max-width: min(calc(42em + 60px), calc(100cqw - 96px));
+  margin: 4px 12px 4px 4px;
+  padding: 6px 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-editor);
+  font-family: var(--font-ui);
+  font-size: var(--fs-ui);
+  white-space: normal;
+  cursor: auto;
+}
+
+.newComment {
+  padding: 4px 10px;
+}
+
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  cursor: pointer;
+}
+.link:hover:not(:disabled) {
+  text-decoration: underline;
+}
+.link:disabled {
+  color: var(--fg-faint);
+  cursor: default;
+}
+.secondary {
+  color: var(--fg-secondary);
+}
+.error {
+  color: var(--danger);
+  white-space: pre-wrap;
+}
+
+/* --- Comment editor (CodeReviewCommentTextFieldFactory) ----------------- */
+
+.editorRow[data-compact] {
+  gap: 10px;
+}
+.editorRow {
+  display: flex;
+  gap: 14px;
+  min-width: 0;
+}
+.editor {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  min-width: 0;
+  max-width: 42em;
+}
+.field {
+  position: relative;
+  display: flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-input);
+}
+.field:focus-within {
+  border-color: var(--focus-ring);
+}
+/* The comment field (an editor, `src/editor/TextField.tsx`): grows with its text up to 320px. */
+.textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 22px;
+  color: var(--fg);
+  font: inherit;
+  line-height: 1.4;
+}
+.textarea :global(.cm-scroller) {
+  max-height: 320px;
+}
+.textarea :global(.cm-content) {
+  padding: 4px 8px;
+}
+.textarea :global(.cm-editor.cm-focused) {
+  outline: none;
+}
+/* The enclosing code editor hides the native caret and selection to paint its own.
+   An inline comment uses native painting, except for Vim's block caret. */
+:global(.cm-lineInlay) .textarea :global(.cm-scroller:not(.cm-vimMode)) :is(:global(.cm-content), :global(.cm-line)) {
+  caret-color: var(--caret) !important;
+}
+:global(.cm-lineInlay) .textarea :global(.cm-content)::selection,
+:global(.cm-lineInlay) .textarea :global(.cm-line)::selection,
+:global(.cm-lineInlay) .textarea :global(.cm-line) ::selection {
+  background-color: var(--bg-editor-selection) !important;
+}
+.editorFooter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-3);
+}
+.hints {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  min-width: 0;
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+}
+.buttons {
+  display: flex;
+  gap: var(--space-2);
+}
+.mentions {
+  max-height: 240px;
+  min-width: 220px;
+  padding: 4px 0;
+  overflow-y: auto;
+}
+.mention {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+.mention[data-active] {
+  background: var(--bg-list-selected);
+}
+
+.thread {
+  display: flex;
+  flex-direction: column;
+}
+
+.compactFooter {
+  display: flex;
+  gap: 14px;
+  padding: 4px 10px 6px 40px;
+}
+.moreReplies {
+  padding: 2px 10px 2px 40px;
+}
+
+.comment {
+  padding: var(--space-1) var(--space-3);
+  overflow-wrap: anywhere;
+}
+
+.body {
+  white-space: pre-wrap;
+}

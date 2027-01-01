@@ -11,6 +11,8 @@ import {
   hasEdits,
   idleTargets,
   matchesPattern,
+  parseDelimited,
+  parseGridPaste,
   parseSourceUrl,
   schemaSwitchable,
   shownNames,
@@ -19,9 +21,10 @@ import {
   sshLabel,
   targetOf,
   toCsv,
+  toSeparated,
   toTsv,
 } from "./model";
-import { OUTPUT_TAB, closeResult, listsDatabases, useDatabase, type ResultTab } from "./store";
+import { OUTPUT_TAB, closeResult, listsDatabases, pageable, useDatabase, type ResultTab } from "./store";
 import { VENDORS, sourceUrl, vendorById, vendorOf, vendorPreset } from "./vendors";
 
 describe("clipboard formats", () => {
@@ -38,6 +41,31 @@ describe("clipboard formats", () => {
     expect(toTsv(null, [["1"]])).toBe("1");
   });
 
+  it("preserves literal leading quotes and cell boundaries when pasting copied TSV", () => {
+    const rows = [
+      ['"hello"', "4"],
+      ['"ABC', "1"],
+      ['AB"C', "2"],
+    ];
+    expect(parseGridPaste(toTsv(null, rows), 2)).toEqual(rows);
+    expect(parseGridPaste(toTsv(null, [['"hello"']]), 1)).toEqual([['"hello"']]);
+  });
+
+  it("preserves a trailing empty cell when copying one TSV column", () => {
+    const rows = [["Alice"], [""]];
+    expect(parseGridPaste(toTsv(null, rows), 1)).toEqual(rows);
+    expect(parseGridPaste(toTsv(null, [[""]]), 1)).toEqual([[""]]);
+    expect(parseGridPaste(toTsv(["name"], [[null]]), 1)).toEqual([["name"], [""]]);
+    expect(parseGridPaste("Alice\n", 1)).toEqual([["Alice"]]);
+  });
+
+  it.each([toTsv, toCsv])("keeps a literal leading U+FEFF in copied data and headers (%s)", (copy) => {
+    const rows = [["\uFEFFname", "id"]];
+    expect(parseGridPaste(copy(null, rows), 2)).toEqual(rows);
+    expect(parseGridPaste(copy(rows[0]!, [["Alice", "1"]]), 2)).toEqual([...rows, ["Alice", "1"]]);
+    expect(parseGridPaste("\uFEFFname\tid", 2)).toEqual([["name", "id"]]);
+  });
+
   it("copies RFC 4180 CSV", () => {
     expect(
       toCsv(
@@ -48,6 +76,12 @@ describe("clipboard formats", () => {
         ],
       ),
     ).toBe('id,note\r\n1,"say ""hi"", ok"\r\n2,');
+  });
+
+  it.each(["|", ";"])("reads a lone CR and a leading U+FEFF back from text separated by %s", (separator) => {
+    const roundTrip = (rows: string[][]) => parseDelimited(toSeparated(separator, null, rows), separator);
+    expect(roundTrip([["a\rb", "c"]])).toEqual([["a\rb", "c"]]);
+    expect(roundTrip([["\uFEFFa", "b"]])).toEqual([["\uFEFFa", "b"]]);
   });
 });
 
@@ -163,6 +197,7 @@ describe("connection errors", () => {
       ),
     ).toBeNull();
     expect(connectRemedy("permissionDenied", "[28P01] password authentication failed")).toBe("password");
+    expect(connectRemedy("permissionDenied", "Login failed", { auth: "windows" })).toBeNull();
     expect(connectRemedy("io", "connection refused")).toBeNull();
   });
 
@@ -306,7 +341,9 @@ describe("data source types", () => {
     expect(vendorPreset(vendorById("oracle")!)).toEqual({ driver: "oracle", vendor: "", port: 1521 });
     expect(
       VENDORS.every((v) =>
-        ["postgres", "mysql", "sqlite", "sqlServer", "clickhouse", "oracle", "snowflake", "jdbc"].includes(v.driver),
+        ["postgres", "mysql", "sqlite", "sqlServer", "clickhouse", "oracle", "snowflake", "mongodb", "jdbc"].includes(
+          v.driver,
+        ),
       ),
     ).toBe(true);
     const labels = VENDORS.map((v) => v.label);
@@ -506,5 +543,50 @@ describe("closing result tabs", () => {
     closeResult(closed);
     expect(useDatabase.getState().activeResult).toBe(expected);
     expect(useDatabase.getState().results.map((r) => r.id)).toEqual(remaining);
+  });
+});
+
+describe("pageable", () => {
+  let previous: ReturnType<typeof useDatabase.getState>;
+  const tab = (id: number, sourceId: string, text: string): ResultTab => ({
+    id,
+    title: `Result ${id}`,
+    path: "console.sql",
+    sourceId,
+    outcome: {
+      statement: { from: 0, to: text.length, text },
+      error: null,
+      result: {
+        statement: text,
+        columns: [{ name: "total", typeName: "numeric" }],
+        rows: [["1"]],
+        affected: null,
+        hasMore: false,
+        elapsedMs: 1,
+        executionMs: 1,
+        truncated: [],
+      },
+    },
+  });
+  const sources: DataSource[] = [
+    { id: "ddb", name: "DuckDB", driver: "jdbc", vendor: "duckdb", url: "jdbc:duckdb:" },
+    { id: "generic", name: "Other JDBC", driver: "jdbc", url: "jdbc:h2:mem:" },
+    { id: "pg", name: "PostgreSQL", driver: "postgres" },
+  ];
+
+  beforeEach(() => {
+    previous = useDatabase.getState();
+    useDatabase.setState({ sources });
+  });
+
+  afterEach(() => useDatabase.setState(previous, true));
+
+  it("pages a DuckDB source's FROM-first read and still refuses writes and unresolved dialects", () => {
+    expect(pageable(tab(1, "ddb", "from orders select total"))).toBe(true);
+    expect(pageable(tab(2, "ddb", "select total from orders"))).toBe(true);
+    expect(pageable(tab(3, "ddb", "from orders; delete from orders"))).toBe(false);
+    // A jdbc source whose dialect does not say DuckDB keeps the conservative answer.
+    expect(pageable(tab(4, "generic", "from orders select total"))).toBe(false);
+    expect(pageable(tab(5, "pg", "from orders select total"))).toBe(false);
   });
 });

@@ -1,6 +1,6 @@
 import { Menu, type MenuItem } from "./Menu";
 import type { PopupAnchor } from "./Popup";
-import { searchHistory } from "@/platform/search";
+import { clearSearchHistory, searchHistory } from "@/platform/search";
 
 interface SearchHistoryMenuProps {
   kind: "find" | "replace" | null;
@@ -15,12 +15,19 @@ export function SearchHistoryMenu({ kind, anchor, onSelect, onClose }: SearchHis
   const replace = kind === "replace";
   const entries = searchHistory(kind);
   const items: MenuItem[] = entries.length
-    ? entries.map((value) => ({
-        label: value.replace(/\r\n?|\n/g, " ⏎ "),
-        hint: value,
-        verbatim: true,
-        run: () => onSelect(value),
-      }))
+    ? [
+        ...entries.map((value) => ({
+          label: value.replace(/\r\n?|\n/g, " ⏎ "),
+          hint: value,
+          verbatim: true,
+          run: () => onSelect(value),
+        })),
+        { kind: "separator" },
+        {
+          label: replace ? "Clear Recent Replacements" : "Clear Recent Searches",
+          run: () => clearSearchHistory(kind),
+        },
+      ]
     : [{ label: replace ? "No recent replacements" : "No recent searches", disabled: true }];
 
   return (

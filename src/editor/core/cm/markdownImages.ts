@@ -8,7 +8,7 @@ import { tx } from "@/platform/i18n";
 import { notifications } from "@/workbench/contributions";
 import { registerFileDropHandler } from "@/workbench/fileDrop";
 
-const IMAGE_FILE = /\.(png|jpe?g|gif|webp|avif|bmp|svg|ico|tiff?)$/i;
+export const IMAGE_FILE = /\.(png|jpe?g|gif|webp|avif|bmp|svg|ico|tiff?)$/i;
 export const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
 
 export function isMarkdown(path: string): boolean {

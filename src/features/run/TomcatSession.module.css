@@ -141,7 +141,6 @@
   font-size: var(--fs-small);
   color: var(--fg-muted);
   background: var(--bg-hover);
-  cursor: pointer;
 }
 
 .deployPill:hover {
@@ -195,7 +194,6 @@
   gap: var(--space-2);
   padding: 5px 8px;
   border-radius: var(--radius-small);
-  cursor: pointer;
   min-width: 0;
 }
 
@@ -214,7 +212,6 @@
   gap: var(--space-2);
   min-width: 0;
   text-align: left;
-  cursor: pointer;
 }
 
 .deploymentName {

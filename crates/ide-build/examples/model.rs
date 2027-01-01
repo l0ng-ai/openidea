@@ -7,7 +7,10 @@ fn main() {
     let cache =
         args.next().map(std::path::PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("ide-build-model"));
     let cancel = ide_core::CancellationToken::new();
-    let progress = |p: ide_build::SyncProgress| eprintln!("  {} {:?}", p.message, p.fraction);
+    let progress = |p: ide_build::SyncProgress| match p.line {
+        Some(line) => eprintln!("| {line}"),
+        None => eprintln!("  {} {:?}", p.message, p.fraction),
+    };
     let options = ide_build::SyncOptions::default();
     let started = std::time::Instant::now();
     let synced = match args.next().as_deref() {

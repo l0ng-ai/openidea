@@ -9,7 +9,7 @@ import type {
   SaveAutomationInput_Deserialize,
   SessionSchedule_Serialize as SessionSchedule,
 } from "../src/bindings";
-import { expect, stubDesktop, stubSettingsWrites, test } from "./fixtures";
+import { expect, ipcCalls, openFromTree, stubDesktop, stubSettingsWrites, test } from "./fixtures";
 
 const claudeProvider: AgentProvider = {
   id: "claude",
@@ -569,6 +569,123 @@ test("creates, validates cron, runs, inspects provenance, exports/imports .autom
   await page.getByRole("menuitem", { name: "Delete…" }).click();
   await page.getByRole("dialog", { name: "Delete Automation" }).getByRole("button", { name: "Delete" }).click();
   await expect(editor).not.toContainText("Imported Security Audit");
+});
+
+test("edits a shared Markdown prompt without publishing the automation until the dialog saves", async ({
+  workbench: page,
+}) => {
+  await installAutomationDesktopHarness(page);
+  await page.evaluate(async () => {
+    const actions = "/src/platform/actions.ts";
+    await (await import(/* @vite-ignore */ actions)).executeAction("agents.automations");
+  });
+  const dashboard = page.getByTestId("automations-editor");
+  await dashboard.getByRole("button", { name: "New Automation" }).click();
+  const dialog = page.getByRole("dialog", { name: "New Automation" });
+  const prompt = "/weekly_digest\n\n\n## Release notes\n- Summarize `CHANGELOG.md`.\n\n```text\nline_one\n```\n\n";
+  await dialog.getByLabel("Name", { exact: true }).fill("Weekly digest");
+  await dialog.getByLabel("Prompt Instructions").fill(prompt);
+  await dialog.getByRole("button", { name: "Advanced" }).click();
+  await dialog.getByLabel("Stop After Runs (optional)").fill("8");
+  await dialog.getByRole("radio", { name: "Edit", exact: true }).press("ArrowRight");
+  await expect(dialog.getByRole("heading", { name: "Release notes" })).toBeVisible();
+  const open = dialog.getByRole("button", { name: "Open in Editor" });
+  await open.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  const live = page.locator("[data-markdown-rich-editor]");
+  await expect(live.getByLabel("Rich Markdown editor")).toBeFocused();
+  const heading = live.getByRole("heading", { name: "Release notes" });
+  await heading.click();
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowRight" : "End");
+  await page.keyboard.type(" draft");
+  await page.getByRole("button", { name: "Editor and Preview", exact: true }).click();
+  await expect(page.getByRole("document", { name: "Markdown preview" })).toContainText("Release notes draft");
+  await page.keyboard.press("Meta+s");
+  await page.getByRole("button", { name: "Back to Automation" }).click();
+  await expect(open).toBeFocused();
+  await expect(dialog.getByLabel("Name", { exact: true })).toHaveValue("Weekly digest");
+  await expect(dialog.getByLabel("Stop After Runs (optional)")).toHaveValue("8");
+  await dialog.getByRole("radio", { name: "Edit", exact: true }).click();
+  const edited = prompt.replace("Release notes", "Release notes draft");
+  await expect(dialog.getByLabel("Prompt Instructions")).toHaveValue(edited);
+
+  await open.click();
+  await expect(page.getByRole("button", { name: "Editor and Preview", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  const source = page.getByRole("textbox", { name: "Prompt Instructions" });
+  await expect(source).toBeFocused();
+  await source.press("Meta+a");
+  await page.keyboard.type("Report only **new** items.");
+  await expect(source).toHaveText("Report only **new** items.");
+  await page.keyboard.press("Meta+w");
+  await expect(dialog.getByLabel("Prompt Instructions")).toHaveValue("Report only **new** items.");
+  expect(await ipcCalls(page, "agent_automation_save")).toHaveLength(0);
+  await dialog.getByRole("button", { name: "Create Automation" }).click();
+  await expect(dashboard.getByText("Report only **new** items.")).toBeVisible();
+  expect(await ipcCalls(page, "agent_automation_save")).toHaveLength(1);
+  await dashboard.getByRole("button", { name: "Edit Automation" }).click();
+  const editDialog = page.getByRole("dialog", { name: "Edit Automation" });
+  await editDialog.getByRole("button", { name: "Open in Editor" }).click();
+  await expect(source).toBeFocused();
+  await page.keyboard.type("Discard this.");
+  await expect(source).toContainText("Discard this.");
+  await page.getByRole("button", { name: "Back to Automation" }).click();
+  await expect(editDialog.getByLabel("Prompt Instructions")).toHaveValue(/Discard this\./);
+  await page.keyboard.press("Escape");
+  const discard = page.getByRole("dialog", { name: "Unsaved prompt changes" });
+  await expect(discard).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(editDialog.getByLabel("Prompt Instructions")).toHaveValue(/Discard this\./);
+  await editDialog.getByRole("button", { name: "Cancel" }).click();
+  await discard.getByRole("button", { name: "Discard Changes" }).click();
+  await dashboard.getByRole("button", { name: "Edit Automation" }).click();
+  await expect(editDialog.getByLabel("Prompt Instructions")).toHaveValue("Report only **new** items.");
+  expect(await ipcCalls(page, "agent_automation_save")).toHaveLength(1);
+});
+
+test("keeps a prompt draft on a second request and remembers its layout separately from Markdown files", async ({
+  workbench: page,
+  browserName,
+}) => {
+  await openFromTree(page, "README.md");
+  const editorOnly = page.getByRole("button", { name: "Editor Only", exact: true });
+  await editorOnly.click();
+  const create = () =>
+    page.evaluate(async () => {
+      const actions = "/src/platform/actions.ts";
+      await (await import(/* @vite-ignore */ actions)).executeAction("agents.newAutomation");
+    });
+  const dialog = page.getByRole("dialog", { name: "New Automation" });
+  const open = dialog.getByRole("button", { name: "Open in Editor" });
+  const previewOnly = page.getByRole("button", { name: "Preview Only", exact: true });
+  await create();
+  await expect(dialog.getByLabel("Name", { exact: true })).toBeFocused();
+  for (let i = 0; i < 8 && !(await open.evaluate((el) => el === document.activeElement)); i++) {
+    // On macOS WebKit, Option-Tab includes buttons when full keyboard access is off.
+    await page.keyboard.press(browserName === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab");
+  }
+  await expect(open).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByLabel("Rich Markdown editor")).toBeFocused();
+  await page.keyboard.insertText("/release_notes");
+  await page.keyboard.press("Meta+w");
+  await expect(open).toBeFocused();
+  await expect(dialog.getByLabel("Prompt Instructions")).toHaveValue("/release_notes");
+  await page.keyboard.press("Enter");
+  await expect(page.getByLabel("Rich Markdown editor")).toBeFocused();
+  await previewOnly.click();
+  await expect(page.getByRole("document", { name: "Markdown preview" })).toHaveText("/release_notes");
+  await create();
+  await expect(dialog.getByLabel("Prompt Instructions")).toHaveValue("/release_notes");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Discard Changes" }).click();
+  await expect(editorOnly).toHaveAttribute("aria-pressed", "true");
+  await create();
+  await expect(dialog.getByLabel("Prompt Instructions")).toHaveValue("");
+  await open.click();
+  await expect(previewOnly).toHaveAttribute("aria-pressed", "true");
 });
 
 test("supports SameTask rolling continuity, NeedsInput approval flow, and sidebar automated-run visibility filters", async ({
@@ -1209,7 +1326,7 @@ test("requires McpConfirmHost confirmation even when MCP brave mode is enabled a
   await expect(provenance).toContainText("#4");
 
   // Expand the collapsed process group inside the visible scheduled run session, then expand the failed tool entry
-  const processGroup = page.locator("summary", { hasText: /Read 1 file · 1 other tool call$/ });
+  const processGroup = page.locator("summary:visible", { hasText: /Read 1 file · 1 other tool call/ });
   await expect(processGroup).toBeVisible();
   await processGroup.click();
 
@@ -1896,4 +2013,150 @@ test("scrolls overflowing Schedules and Run History lists without clipping while
   const schedulesRect = await scrollBody.evaluate((el) => el.getBoundingClientRect());
   expect(focusedBox.y).toBeGreaterThanOrEqual(schedulesRect.y - 1);
   expect(focusedBox.y + focusedBox.height).toBeLessThanOrEqual(schedulesRect.y + schedulesRect.height + 1);
+});
+
+test("opens rich click-to-inspect automation inspector inside the tab without hover tooltip across wide split and narrow full-width layouts", async ({
+  workbench: page,
+}) => {
+  await page.setViewportSize({ width: 1320, height: 860 });
+  await installAutomationDesktopHarness(page);
+
+  await page.evaluate(async () => {
+    const autoMod = "/src/features/agents/automationsModel.ts";
+    const { openAutomations, refreshAutomations } = await import(/* @vite-ignore */ autoMod);
+
+    const longPrompt = [
+      "You are reviewing pull requests for this repository (`acme/openidea`). Run on schedule (every 5 minutes).",
+      "",
+      "## Goal",
+      "- Review every new incoming open PR for correctness, regressions, and edge cases.",
+      "- Follow up when a PR receives new commits or author replies.",
+      "",
+      "## Durable state",
+      "Keep state in `.openidea/pr-review-watchdog-state.json` (local only, do not commit).",
+      "",
+      "```json",
+      "{",
+      '  "prs": { "123": { "lastReviewedHeadSha": "abc1234", "lastReviewedAt": "2026-12-16T10:00:00Z" } }',
+      "}",
+      "```",
+      "",
+      "## Rules",
+      "1. Never switch branches or modify code.",
+      "2. Keep reviews concise, specific, and actionable.",
+    ].join("\n");
+
+    const first = (await window.__ipc.handlers.agent_automation_save!({
+      input: {
+        name: "PR Review Watchdog",
+        enabled: false,
+        prompt: { text: longPrompt, files: [], images: [] },
+        workspace: { kind: "project", root: "/dev/acme-api", isolation: "local", autoCleanWorktree: false },
+        continuity: "newTask",
+        provider: "claude",
+        config: [{ id: "model", value: "claude-sonnet-4.6" }],
+        permissions: "assisted",
+        trigger: { kind: "cron", expression: "*/5 * * * *", timeZone: "local" },
+        allowAgentSchedule: false,
+      },
+    })) as AgentAutomation_Serialize;
+
+    await window.__ipc.handlers.agent_automation_save!({
+      input: {
+        name: "Nightly Test & Lint Sweep",
+        enabled: true,
+        prompt: {
+          text: "## Sweep\n- Run `pnpm test` and `pnpm lint`\n- Report flaky failures cleanly.",
+          files: [],
+          images: [],
+        },
+        workspace: { kind: "project", root: "/dev/acme-api", isolation: "worktree", autoCleanWorktree: true },
+        continuity: "newTask",
+        provider: "claude",
+        config: [{ id: "model", value: "claude-sonnet-4.6" }],
+        permissions: "assisted",
+        trigger: { kind: "daily", hour: 22, minute: 0, timeZone: "local" },
+        allowAgentSchedule: false,
+      },
+    });
+
+    // Seed an unread run on PR Review Watchdog so the unread pill jumps straight into Recent Runs.
+    await window.__ipc.handlers.agent_automation_run_now!({ id: first.id });
+
+    await refreshAutomations();
+    await openAutomations({ tab: "schedules" });
+  });
+
+  const editor = page.getByTestId("automations-editor");
+  const watchdogRow = editor.locator('[data-testid^="automation-row-"]', { hasText: "PR Review Watchdog" });
+  await expect(watchdogRow).toBeVisible();
+
+  // 1. Hovering the truncated prompt must NOT pop up the old flattened hover tooltip.
+  const promptPreview = watchdogRow.locator("[data-no-tooltip]").first();
+  await promptPreview.hover();
+  await page.waitForTimeout(750);
+  await expect(page.locator('[role="tooltip"][data-placed]')).toHaveCount(0);
+
+  // 2. Clicking anywhere on the row (the prompt snippet) at wide viewport opens the right-side split panel inside the tab.
+  await promptPreview.click();
+  const inspector = editor.getByTestId("automation-inspector");
+  await expect(inspector).toBeVisible();
+  await expect(inspector).toHaveAttribute("data-inspector-mode", "split");
+  await expect(inspector.getByRole("heading", { name: "Goal" })).toBeVisible();
+  await expect(inspector.getByRole("heading", { name: "Durable state" })).toBeVisible();
+  await expect(inspector.getByRole("button", { name: "Copy Code" })).toBeVisible();
+
+  // Switch Rendered <-> Raw Markdown inside the inspector.
+  await inspector.getByRole("radio", { name: "Raw" }).click();
+  await expect(inspector.getByLabel("Raw Markdown")).toContainText("## Durable state");
+  await inspector.getByRole("radio", { name: "Rendered" }).click();
+  await expect(inspector.getByRole("heading", { name: "Durable state" })).toBeVisible();
+
+  // Click the other row on the left -> split panel swaps inspected automation in place.
+  const sweepRow = editor.locator('[data-testid^="automation-row-"]', { hasText: "Nightly Test & Lint Sweep" });
+  await sweepRow.getByRole("button", { name: "Nightly Test & Lint Sweep" }).click();
+  await expect(inspector.getByRole("heading", { name: "Sweep", exact: true })).toBeVisible();
+
+  // Click the unread pill on PR Review Watchdog -> opens inspector directly on Recent Runs tab.
+  await watchdogRow.getByRole("button", { name: "1 unread" }).click();
+  await expect(inspector.getByRole("tab", { name: /Recent Runs/ })).toHaveAttribute("aria-selected", "true");
+  await expect(inspector.locator('[data-testid^="inspector-run-"]')).toHaveCount(1);
+  await inspector.getByRole("button", { name: "Mark All as Read" }).click();
+  await expect(watchdogRow.getByRole("button", { name: /unread/ })).toHaveCount(0);
+
+  // Escape closes the split panel while keeping the row selected.
+  await page.keyboard.press("Escape");
+  await expect(inspector).toHaveCount(0);
+  await expect(watchdogRow).toHaveAttribute("data-selected", "true");
+
+  // 3. At narrow viewport (< 900px editor width), clicking a row opens the inspector at full tab width inside the tab.
+  await page.setViewportSize({ width: 880, height: 720 });
+  await watchdogRow.getByRole("button", { name: "PR Review Watchdog" }).click();
+  await expect(inspector).toBeVisible();
+  await expect(inspector).toHaveAttribute("data-inspector-mode", "full");
+  await expect(editor.getByTestId("automations-scroll-body")).toHaveCount(0);
+  await expect(inspector.getByRole("heading", { name: "Goal" })).toBeVisible();
+
+  // Verify the narrow inspector stays strictly inside the Automations editor tab bounds (never covering sidebar/toolbar).
+  const editorBox = (await editor.boundingBox())!;
+  const inspectorBox = (await inspector.boundingBox())!;
+  expect(inspectorBox.x).toBeGreaterThanOrEqual(editorBox.x - 1);
+  expect(inspectorBox.y).toBeGreaterThanOrEqual(editorBox.y - 1);
+  expect(inspectorBox.x + inspectorBox.width).toBeLessThanOrEqual(editorBox.x + editorBox.width + 1);
+  expect(inspectorBox.y + inspectorBox.height).toBeLessThanOrEqual(editorBox.y + editorBox.height + 1);
+
+  // Back button returns to the list with the row still selected and focused.
+  await inspector.getByRole("button", { name: "Back" }).click();
+  await expect(inspector).toHaveCount(0);
+  await expect(watchdogRow).toBeVisible();
+  await expect(watchdogRow).toHaveAttribute("data-selected", "true");
+  await expect(watchdogRow.getByRole("button", { name: "PR Review Watchdog" })).toBeFocused();
+
+  // Reopen in narrow mode and confirm Escape also returns to the list with the row still selected.
+  await watchdogRow.getByRole("button", { name: "PR Review Watchdog" }).click();
+  await expect(inspector).toHaveAttribute("data-inspector-mode", "full");
+  await page.keyboard.press("Escape");
+  await expect(inspector).toHaveCount(0);
+  await expect(watchdogRow).toHaveAttribute("data-selected", "true");
+  await expect(watchdogRow.getByRole("button", { name: "PR Review Watchdog" })).toBeFocused();
 });

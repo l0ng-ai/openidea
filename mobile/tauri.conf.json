@@ -2,6 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "OpenIDEA Mobile",
   "identifier": "ai.l0ng.openidea.mobile",
+  "version": "../package.json",
   "build": {
     "beforeDevCommand": "pnpm dev:phone",
     "devUrl": "http://localhost:1430",

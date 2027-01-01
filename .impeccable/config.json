@@ -23,6 +23,13 @@
         "files": ["src/features/github/timeline/comments/comments.module.css"],
         "createdAt": "2026-12-07T04:25:58.022Z",
         "reason": "GitHub reaction buttons use the platform emoji font to render emoji glyphs."
+      },
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "files": ["docs/home.css"],
+        "createdAt": "2026-12-14T12:42:21.047Z",
+        "reason": "Codex verified that the existing .oi-kbd shortcut keycaps use Inter to match the font loaded by the Mintlify homepage. The rule dates to c1782f01eb."
       }
     ]
   }

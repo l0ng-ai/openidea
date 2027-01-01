@@ -13,7 +13,7 @@ import type {
   RequestId,
 } from "@/bindings";
 import { call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
-import { useRemote } from "@/platform/remote";
+import { hostSupports } from "@/platform/hostCommands";
 import { List, Spinner, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
 import type { EditorInput } from "@/workbench/contributions";
 import { DiffEditor } from "./DiffEditor";
@@ -121,9 +121,8 @@ export function SelectionHistoryEditor({ input }: { input: EditorInput }) {
     () =>
       historyRequest(
         async (request) => {
-          const session = useRemote.getState().session;
           // Released servers only provide the original command with all diffs.
-          if (session && !session.commands.includes("vcs_block_history_summary")) {
+          if (!hostSupports("vcs_block_history_summary")) {
             const { headLines, head, revisions } = await call(
               commands.vcsBlockHistory(request, data.path, data.text, data.lines),
             );
@@ -276,8 +275,7 @@ export function SelectionHistoryEditor({ input }: { input: EditorInput }) {
     const slice = history.rest.slice(start - history.diffs.length, end - history.diffs.length);
     if (slice.length === 0) return;
 
-    const session = useRemote.getState().session;
-    const canReadAt = !session || session.commands.includes("vcs_block_history_revisions_at");
+    const canReadAt = hostSupports("vcs_block_history_revisions_at");
     const spots: BlockRevisionSpot[] | null =
       canReadAt && slice.every((row) => row.ranges !== null)
         ? slice.map((row) => ({ id: row.id, ranges: row.ranges }))

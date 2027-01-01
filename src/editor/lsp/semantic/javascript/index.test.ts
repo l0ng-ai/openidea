@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { Text } from "@codemirror/state";
 import { javascriptLanguage, typescriptLanguage } from "@codemirror/lang-javascript";
-import { TreeFragment, type Tree } from "@lezer/common";
+import { Tree, TreeFragment } from "@lezer/common";
+import { svelteLanguage } from "@/editor/core/cm/svelte";
+import { vueLanguage } from "@/editor/core/cm/vue";
 import { semanticRanges } from "../index";
+import { ensureLanguageSemantics, languageSemantics } from "../languages";
 import { decoratorRanges } from "./index";
 
 // tsserver's legend (vtsls and typescript-language-server send the same one).
@@ -18,7 +21,12 @@ function classes(language: string, lines: string[], tokens: Array<[number, strin
     tokenTypes.indexOf(type),
     mods.reduce((m, n) => m | (1 << tokenModifiers.indexOf(n)), 0),
   ]);
-  const parser = language.startsWith("type") ? typescriptLanguage.parser : javascriptLanguage.parser;
+  const parser =
+    language === "vue"
+      ? vueLanguage().language.parser
+      : language.startsWith("type")
+        ? typescriptLanguage.parser
+        : javascriptLanguage.parser;
   const ranges = semanticRanges(
     doc,
     { data, tokenTypes, tokenModifiers },
@@ -250,6 +258,43 @@ describe("TypeScript kinds of type (#5619)", () => {
   });
 });
 
+describe("A script without a tree yet", () => {
+  it("is not taken for a module", () => {
+    const doc = Text.of(["const total = 1;"]);
+    const data = [0, 6, 5, tokenTypes.indexOf("variable"), 1 << tokenModifiers.indexOf("declaration")];
+    const classes = (tree?: Tree) =>
+      semanticRanges(doc, { data, tokenTypes, tokenModifiers }, false, "javascript", tree).map((r) => r.className);
+    expect(classes(Tree.empty)).toEqual(classes(javascriptLanguage.parser.parse(doc.toString())));
+  });
+});
+
+describe("Svelte components", () => {
+  it("marks what a Svelte component's scripts import or export, in its template too", () => {
+    const lines = [
+      '<script module lang="ts">export const size = 1;</script>',
+      "<script lang=\"ts\">import { page } from '$app/state'; const own = 1;</script>",
+      "{#if page.url}<b onclick={() => goto(size, own, history)}>x</b>{/if}",
+    ];
+    const doc = Text.of(lines);
+    const tokens: Array<[string, number, number]> = [
+      ["page", 1, 0b1000],
+      ["goto", 2, 0],
+      ["size", 1, 0b1000],
+      ["own", 1, 0b101000],
+      ["history", 1, 0b10000],
+    ];
+    const data = tokens.flatMap(([word, type, mods]) => [2, lines[2]!.indexOf(word), word.length, type, mods]);
+    const tree = svelteLanguage.parser.parse(doc.toString());
+    const found = semanticRanges(doc, { data, tokenTypes, tokenModifiers }, false, "svelte", tree);
+    expect(found.map((r) => `${doc.sliceString(r.from, r.to)}:${r.className}`)).toEqual([
+      "page:cm-sem-js-exported-variable",
+      "goto:cm-sem-function cm-sem-global-function",
+      "size:cm-sem-js-exported-variable",
+      "history:cm-sem-builtin",
+    ]);
+  });
+});
+
 describe("TypeScript parameter properties (#9220)", () => {
   it("styles a parameter property's declaration as the field it declares, a plain parameter as a parameter", () => {
     const lines = [
@@ -285,5 +330,138 @@ describe("TypeScript parameter properties (#9220)", () => {
     expect(classOf(2, "service")).toContain("cm-sem-property");
     expect(classOf(1, "plain")).toContain("cm-sem-parameter");
     expect(classOf(1, "plain")).toMatch(/cm-sem-rainbow-\d/);
+  });
+});
+
+describe("Svelte component tag names (#11392)", () => {
+  const types = ["member", "property"];
+  const mods = ["declaration"];
+
+  it("leaves a tag name's member to the custom tag colour, not a server token", () => {
+    const lines = ['<Table.Root class="w-full">', "</Table.Root>"];
+    const doc = Text.of(lines);
+    // The server omits the head's token and sends the member after `.`.
+    const data = [0, lines[0]!.indexOf("Root"), 4, 1, 0, 1, lines[1]!.indexOf("Root"), 4, 1, 0];
+    const ranges = semanticRanges(
+      doc,
+      { data, tokenTypes: types, tokenModifiers: mods },
+      false,
+      "svelte",
+      svelteLanguage.parser.parse(doc.toString()),
+    );
+    expect(ranges).toEqual([]);
+  });
+
+  it("keeps the server tokens of the same member in a template expression", () => {
+    const lines = ["<Table.Row><td>{Table.Root.name}</td></Table.Row>"];
+    const doc = Text.of(lines);
+    const data = [0, lines[0]!.indexOf("Root"), 4, 1, 0];
+    const ranges = semanticRanges(
+      doc,
+      { data, tokenTypes: types, tokenModifiers: mods },
+      false,
+      "svelte",
+      svelteLanguage.parser.parse(doc.toString()),
+    );
+    const at = ranges.find((r) => doc.sliceString(r.from, r.to) === "Root");
+    expect(at?.className).toBe("cm-sem-property");
+  });
+});
+
+describe("the <script> of a Vue component (#14757)", () => {
+  it("styles methods, module functions and exports as in a JavaScript file", () => {
+    const lines = [
+      "<script>",
+      "import { helper } from './helper';",
+      "function topLevel(v) { return v; }",
+      "export default {",
+      "  methods: {",
+      "    getPanelStyle(system) { return topLevel(helper(system)); },",
+      "    async open() { this.getPanelStyle('a'); },",
+      "  },",
+      "};",
+      "</script>",
+    ];
+    const at = classes("vue", lines, [
+      [2, "topLevel", "function", ["declaration"]],
+      [4, "methods", "property", ["declaration"]],
+      [5, "getPanelStyle", "member", ["declaration"]],
+      [5, "topLevel", "function", []],
+      [6, "getPanelStyle", "member", []],
+    ]);
+    expect(at(2, "topLevel")).toBe("cm-sem-function cm-sem-declaration cm-sem-global-function");
+    expect(at(4, "methods")).toBe("cm-sem-property cm-sem-declaration");
+    expect(at(5, "getPanelStyle")).toBe("cm-sem-function cm-sem-declaration cm-sem-js-instance-method");
+    expect(at(5, "topLevel")).toBe("cm-sem-function cm-sem-global-function");
+    expect(at(6, "getPanelStyle")).toBe("cm-sem-function cm-sem-js-instance-method");
+  });
+
+  it("colours methods and their calls where the server sent no token", () => {
+    const lines = [
+      '<script lang="ts">',
+      "export default {",
+      "  data() { return { total: 0 }; },",
+      "  computed: { double: function () { return 1; }, get half() { return 2; }, size: { get() { return 3; } } },",
+      "  methods: {",
+      "    async open(system) { this.load(system); this.total += 1; },",
+      "    load: (system) => api.run<string>(system),",
+      "  },",
+      "};",
+      "class Store { static create() {} #reset() {} }",
+      "</script>",
+    ];
+    const declaration = "cm-sem-function cm-sem-declaration cm-sem-js-instance-method";
+    const at = classes("vue", lines, []);
+    for (const [line, word] of [
+      [2, "data"],
+      [3, "double"],
+      [3, "get() { return 3"],
+      [5, "open"],
+      [6, "load"],
+      [9, "#reset"],
+    ] as const)
+      expect(at(line, word), word).toBe(declaration);
+    expect(at(9, "create")).toBe("cm-sem-function cm-sem-static cm-sem-declaration cm-sem-js-static-method");
+    expect(at(5, "load")).toBe("cm-sem-function cm-sem-js-instance-method");
+    expect(at(6, "run")).toBe("cm-sem-function cm-sem-js-instance-method");
+    // Values and accessors stay properties.
+    for (const [line, word] of [
+      [2, "total"],
+      [3, "computed"],
+      [3, "half"],
+      [4, "methods"],
+      [5, "total"],
+    ] as const)
+      expect(at(line, word), word).toBeUndefined();
+
+    // The server's token wins.
+    const typed = classes("vue", lines, [[5, "load", "property", []]]);
+    expect(typed(5, "load")).toBe("cm-sem-property");
+  });
+
+  it("treats <script setup> as a module and colours decorators in a class component", () => {
+    const lines = [
+      '<script lang="ts">',
+      "@Component",
+      "export default class A extends Vue { @Prop() readonly name!: string }",
+      "</script>",
+      '<script setup lang="ts">',
+      "const total = 1;",
+      "</script>",
+    ];
+    const at = classes("vue", lines, [
+      [1, "Component", "function", []],
+      [2, "Prop", "function", []],
+      [5, "total", "variable", ["declaration", "readonly"]],
+    ]);
+    expect(at(1, "Component")).toBe("cm-sem-annotation");
+    expect(at(2, "Prop")).toBe("cm-sem-annotation");
+    expect(at(5, "total")).toBe("cm-sem-declaration");
+  });
+
+  it("takes JavaScript's colours only, not its intentions", async () => {
+    await ensureLanguageSemantics("vue");
+    expect(languageSemantics("vue")?.tokenClasses).toBeDefined();
+    expect(languageSemantics("vue")?.intentions).toBeUndefined();
   });
 });

@@ -2,12 +2,15 @@ import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   dispatchForwardedKey,
+  defaultPreset,
   bindingsFor,
   effectiveBindings,
   FORWARDABLE_ACTIONS,
   formatBinding,
   installKeyboardDispatcher,
   isAltGrTyping,
+  isModifiedCharacter,
+  isFindStroke,
   isValidBinding,
   letterOf,
   limitKeyActions,
@@ -16,6 +19,8 @@ import {
   PRESETS,
   presetBindings,
   registerExtensionBindings,
+  registerMenuShortcuts,
+  shortcutLabel,
   strokeOf,
   useKeymap,
   withBindings,
@@ -172,6 +177,214 @@ describe("keymap", () => {
     let uninstall = () => {};
     afterEach(() => uninstall());
 
+    it.each(Object.keys(PRESETS))("keeps the effective Jump to Source defaults in %s", (preset) => {
+      const initial = useKeymap.getState();
+      try {
+        useKeymap.setState({ preset, overrides: {} });
+        const keys = (id: string) =>
+          effectiveBindings()
+            .filter(([, action]) => action === id)
+            .map(([b]) => b);
+        const defaults: Record<string, string[]> = {
+          "eclipse-macos": ["F3"],
+          "eclipse-windows": ["F12", "Ctrl+Shift+E"],
+          "vscode-macos": [],
+          "vscode-windows": [],
+        };
+        const common = defaults[preset] ?? (preset.endsWith("macos") ? ["F4", "Meta+Down"] : ["F4"]);
+        expect(keys("view.jumpToSource")).toEqual([]);
+        expect(keys("debug.memory.jumpToSource")).toEqual([]);
+        expect(keys("project.open")).toEqual(preset === "vscode-macos" ? ["Meta+Down"] : common);
+        for (const id of ["debug.jumpToSource", "diff.jumpToSource", "find.popup.openResult"]) {
+          expect(keys(id), id).toEqual(common);
+        }
+        expect(keys("docker.jumpToSource")).toEqual([]);
+        expect(bindingsFor("docker.jumpToSource")).toEqual([]);
+      } finally {
+        useKeymap.setState(initial);
+      }
+    });
+
+    it("preserves project-wide custom shortcuts without letting a detached shared key steal focus", () => {
+      const initial = useKeymap.getState();
+      const id = "docker.jumpToSource";
+      const run = vi.fn();
+      const dispose = registerAction({
+        id,
+        title: "Docker",
+        when: "projectOpen",
+        sharedKeyWhen: "servicesViewFocus",
+        run,
+      });
+      const press = (key: string) => window.dispatchEvent(new KeyboardEvent("keydown", { code: key, key }));
+      try {
+        setContext("projectOpen", true);
+        useKeymap.setState({ preset: "intellij-windows", overrides: { [id]: ["F4", "F13"] } });
+        uninstall = installKeyboardDispatcher(window);
+        press("F4");
+        expect(run).not.toHaveBeenCalled();
+        press("F13");
+        expect(run).toHaveBeenCalledOnce();
+        useKeymap.setState({ overrides: { "view.jumpToSource": ["F13"] } });
+        press("F13");
+        expect(run).toHaveBeenCalledOnce();
+        setContext("servicesViewFocus", true);
+        press("F13");
+        expect(run).toHaveBeenCalledTimes(2);
+      } finally {
+        clearContext("servicesViewFocus");
+        clearContext("projectOpen");
+        dispose();
+        useKeymap.setState(initial);
+      }
+    });
+
+    it("dispatches inherited shortcuts to the focused child with override priority", () => {
+      const initial = useKeymap.getState();
+      const parent = vi.fn();
+      const project = vi.fn();
+      const diff = vi.fn();
+      const breakpoint = vi.fn();
+      const dispose = [
+        registerAction({ id: "view.jumpToSource", title: "Parent", run: parent }),
+        registerAction({ id: "project.open", title: "Project", when: "projectViewFocus", run: project }),
+        registerAction({ id: "diff.jumpToSource", title: "Diff", when: "diffEditorFocus", run: diff }),
+        registerAction({ id: "debug.toggleBreakpoint", title: "Breakpoint", keyWhen: "!popupOpen", run: breakpoint }),
+      ];
+      const overrides = { "view.jumpToSource": ["Ctrl+F8", "Ctrl+K Ctrl+I", "Alt+Button2"] };
+      const press = (code: string) =>
+        window.dispatchEvent(new KeyboardEvent("keydown", { code, key: code, ctrlKey: true }));
+      try {
+        useKeymap.setState({ preset: "intellij-windows", overrides });
+        uninstall = installKeyboardDispatcher(window);
+        expect(effectiveBindings()).toContainEqual(["Alt+Button2", "project.open"]);
+        expect(effectiveBindings()).not.toContainEqual(["F4", "project.open"]);
+        setContext("projectViewFocus", true);
+        press("F8");
+        expect(project).toHaveBeenCalledOnce();
+        expect(breakpoint).not.toHaveBeenCalled();
+        clearContext("projectViewFocus");
+        setContext("diffEditorFocus", true);
+        press("KeyK");
+        press("KeyI");
+        expect(diff).toHaveBeenCalledOnce();
+        useKeymap.setState({ overrides: { ...overrides, "diff.jumpToSource": [] } });
+        press("F8");
+        expect(diff).toHaveBeenCalledOnce();
+        expect(breakpoint).toHaveBeenCalledOnce();
+        expect(parent).not.toHaveBeenCalled();
+      } finally {
+        clearContext("projectViewFocus");
+        clearContext("diffEditorFocus");
+        dispose.forEach((fn) => fn());
+        useKeymap.setState(initial);
+      }
+    });
+
+    it("moves Show Diff to its new shortcut in every view (#13633)", () => {
+      const initial = useKeymap.getState();
+      const diff = vi.fn();
+      const duplicates = vi.fn();
+      const dispose = [
+        registerAction({
+          id: "vcs.showDiff",
+          title: "Show Diff",
+          keyWhen: "!vcsLogChangesFocus",
+          sharedKeyWhen: "!editorTextFocus && !vcsLogChangesFocus",
+          run: diff,
+        }),
+        registerAction({
+          id: "analysis.duplicates.showDiff",
+          title: "Show Diff",
+          when: "activeToolWindow == 'duplicates'",
+          keyWhen: "activeToolWindow == 'duplicates'",
+          run: duplicates,
+        }),
+      ];
+      const press = (code: string) =>
+        window.dispatchEvent(new KeyboardEvent("keydown", { code, key: code, ctrlKey: true }));
+      try {
+        useKeymap.setState({ preset: "intellij-windows", overrides: {} });
+        uninstall = installKeyboardDispatcher(window);
+        setContext("editorTextFocus", true);
+        press("KeyD");
+        expect(diff).not.toHaveBeenCalled();
+
+        useKeymap.setState({ overrides: { "vcs.showDiff": ["Ctrl+F8"] } });
+        for (const id of ["vcs.showDiff", "vcs.log.changes.showDiff", "diff.dirs.showDiff"])
+          expect(shortcutLabel(id)).toBe(formatBinding("Ctrl+F8"));
+        press("F8");
+        expect(diff).toHaveBeenCalledOnce();
+        setContext("editorTextFocus", false);
+        setContext("activeToolWindow", "duplicates");
+        press("F8");
+        expect(duplicates).toHaveBeenCalledOnce();
+        expect(diff).toHaveBeenCalledOnce();
+        press("KeyD");
+        expect(duplicates).toHaveBeenCalledOnce();
+      } finally {
+        clearContext("editorTextFocus");
+        clearContext("activeToolWindow");
+        dispose.forEach((fn) => fn());
+        useKeymap.setState(initial);
+      }
+    });
+
+    it("leaves a shortcut shared with an editor action to it while an editor has the focus (#14939)", () => {
+      const initial = useKeymap.getState();
+      const diff = vi.fn();
+      const source = vi.fn();
+      const deleteLine = vi.fn();
+      const dispose = [
+        registerAction({
+          id: "vcs.showDiff",
+          title: "Show Diff",
+          keyWhen: "!vcsLogChangesFocus",
+          sharedKeyWhen: "!editorTextFocus && !vcsLogChangesFocus",
+          run: diff,
+        }),
+        registerAction({
+          id: "docker.jumpToSource",
+          title: "Jump to Source",
+          sharedKeyWhen: "servicesViewFocus",
+          run: source,
+        }),
+        registerAction({ id: "code.deleteLine", title: "Delete Line", when: "editorTextFocus", run: deleteLine }),
+      ];
+      const press = (code: string) =>
+        window.dispatchEvent(new KeyboardEvent("keydown", { code, key: code, ctrlKey: true }));
+      try {
+        useKeymap.setState({ preset: "intellij-windows" });
+        uninstall = installKeyboardDispatcher(window);
+        for (const [id, run] of [
+          ["vcs.showDiff", diff],
+          ["docker.jumpToSource", source],
+        ] as const) {
+          // Both keys set by the user, in either order, or the editor action's own Ctrl+Y.
+          for (const [code, overrides] of [
+            ["F8", { "code.deleteLine": ["Ctrl+F8"], [id]: ["Ctrl+F8"] }],
+            ["F8", { [id]: ["Ctrl+F8"], "code.deleteLine": ["Ctrl+F8"] }],
+            ["KeyY", { [id]: ["Ctrl+Y"] }],
+          ] as [string, Record<string, string[]>][]) {
+            vi.clearAllMocks();
+            useKeymap.setState({ overrides });
+            setContext("editorTextFocus", true);
+            press(code);
+            expect(deleteLine).toHaveBeenCalledOnce();
+            expect(run).not.toHaveBeenCalled();
+            setContext("editorTextFocus", false);
+            press(code);
+            expect(deleteLine).toHaveBeenCalledOnce();
+            expect(run).toHaveBeenCalledOnce();
+          }
+        }
+      } finally {
+        clearContext("editorTextFocus");
+        dispose.forEach((fn) => fn());
+        useKeymap.setState(initial);
+      }
+    });
+
     it("runs bound actions and chords", async () => {
       const single = vi.fn();
       const chord = vi.fn();
@@ -238,14 +451,17 @@ describe("keymap", () => {
       const run = vi.fn();
       const save = vi.fn();
       const findAction = vi.fn();
+      const maximizeSplit = vi.fn();
       registerAction({ id: "run.runSelected", title: "run", run });
       registerAction({ id: "file.save", title: "save", run: save });
       registerAction({ id: "navigate.findAction", title: "find action", run: findAction });
+      registerAction({ id: "editor.maximizeInSplit", title: "maximize split", run: maximizeSplit });
       useKeymap.setState({
         overrides: {
           "run.runSelected": ["Shift+F10"],
           "file.save": ["Meta+S"],
           "navigate.findAction": ["Meta+Shift+A"],
+          "editor.maximizeInSplit": ["Ctrl+D"],
         },
       });
       uninstall = installKeyboardDispatcher(window);
@@ -253,10 +469,12 @@ describe("keymap", () => {
       dispatchForwardedKey(frame, { key: "F10", code: "F10", shiftKey: true });
       dispatchForwardedKey(frame, { key: "s", code: "KeyS", metaKey: true });
       dispatchForwardedKey(frame, { key: "A", code: "KeyA", metaKey: true, shiftKey: true });
+      dispatchForwardedKey(frame, { key: "d", code: "KeyD", ctrlKey: true });
       await Promise.resolve();
       expect(run).not.toHaveBeenCalled();
       expect(save).toHaveBeenCalledOnce();
       expect(findAction).toHaveBeenCalledOnce();
+      expect(maximizeSplit).toHaveBeenCalledOnce();
       // The same key pressed by the user still runs it.
       frame.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", code: "F10", shiftKey: true, bubbles: true }));
       await Promise.resolve();
@@ -484,6 +702,68 @@ describe("keymap", () => {
       }
     });
 
+    it("changes the case of a text field's selection, or of the word at its caret (#11315)", async () => {
+      const run = vi.fn();
+      const upper = (text: string) => (text === text.toUpperCase() ? text.toLowerCase() : text.toUpperCase());
+      registerAction({
+        id: "t.toggleCase",
+        title: "Toggle Case",
+        when: "editorTextFocus",
+        run,
+        fieldEdit: { edit: upper, word: /\w/ },
+      });
+      useKeymap.setState({ overrides: { "t.toggleCase": ["Meta+Shift+U"] } });
+      uninstall = installKeyboardDispatcher(window);
+      const field = document.createElement("input");
+      const changes: string[] = [];
+      field.addEventListener("input", () => changes.push(field.value));
+      field.value = "find exampleUserName here";
+      const readOnly = document.createElement("input");
+      readOnly.value = "kept";
+      readOnly.readOnly = true;
+      document.body.append(field, readOnly);
+      const press = (target: HTMLElement) => {
+        const e = new KeyboardEvent("keydown", {
+          key: "U",
+          code: "KeyU",
+          metaKey: true,
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        });
+        target.dispatchEvent(e);
+        return e.defaultPrevented;
+      };
+      try {
+        field.focus();
+        field.setSelectionRange(5, 20);
+        expect(press(field)).toBe(true);
+        expect(field.value).toBe("find EXAMPLEUSERNAME here");
+        expect([field.selectionStart, field.selectionEnd]).toEqual([5, 20]);
+        expect(changes).toEqual(["find EXAMPLEUSERNAME here"]);
+
+        // A caret: the word around it, which stays selected.
+        field.setSelectionRange(23, 23);
+        expect(press(field)).toBe(true);
+        expect(field.value).toBe("find EXAMPLEUSERNAME HERE");
+        expect([field.selectionStart, field.selectionEnd]).toEqual([21, 25]);
+
+        // Between two spaces there is no word; a read-only field keeps its text.
+        field.value = "a  b";
+        field.setSelectionRange(2, 2);
+        expect(press(field)).toBe(false);
+        readOnly.focus();
+        readOnly.setSelectionRange(0, 4);
+        expect(press(readOnly)).toBe(false);
+        expect(readOnly.value).toBe("kept");
+        expect(run).not.toHaveBeenCalled();
+      } finally {
+        field.remove();
+        readOnly.remove();
+        useKeymap.setState({ overrides: {} });
+      }
+    });
+
     it("runs only the actions a component limits a keystroke to (#7889)", async () => {
       const terminalNew = vi.fn();
       const reopen = vi.fn();
@@ -655,6 +935,63 @@ describe("keymap", () => {
         expect(saved.defaultPrevented).toBe(true);
         expect(save).toHaveBeenCalledOnce();
 
+        // A CodeMirror TextField inside a dialog (e.g. CommitMessageField) must not trigger
+        // background editor actions on Ctrl+Enter (#9509).
+        const dialog = document.body.appendChild(document.createElement("div"));
+        dialog.setAttribute("role", "dialog");
+        const dialogField = dialog.appendChild(document.createElement("div"));
+        dialogField.className = "cm-editor";
+        dialogField.setAttribute("data-editor-text-field", "");
+        const dialogContent = dialogField.appendChild(document.createElement("div"));
+        dialogContent.tabIndex = 0;
+        dialogContent.focus();
+        const dialogCommit = press(dialogContent, { key: "Enter", code: "Enter", ctrlKey: true });
+        await Promise.resolve();
+        expect(split).not.toHaveBeenCalled();
+        expect(dialogCommit.defaultPrevented).toBe(false);
+
+        // Neither must one inside a diff, where a review comment is written.
+        setContext("popupOpen", false);
+        setContext("diffEditorFocus", true);
+        const comment = press(dialogContent, { key: "Enter", code: "Enter", ctrlKey: true });
+        await Promise.resolve();
+        expect(split).not.toHaveBeenCalled();
+        expect(comment.defaultPrevented).toBe(false);
+        setContext("popupOpen", true);
+
+        // An embedded CodePreview inside a dialog publishes `embeddedEditorFocus` and must keep
+        // its editor shortcuts (e.g. Duplicate Line in Find in Files).
+        dialogField.removeAttribute("data-editor-text-field");
+        setContext("editorTextFocus", false);
+        setContext("diffEditorFocus", false);
+        const duplicate = vi.fn();
+        const disposeDup = registerAction({
+          id: "t.duplicateInPreview",
+          title: "Duplicate in preview",
+          when: "embeddedEditorFocus || diffEditorFocus",
+          run: duplicate,
+        });
+        useKeymap.setState({
+          overrides: { ...useKeymap.getState().overrides, "t.duplicateInPreview": ["Ctrl+D"] },
+        });
+        setContext("embeddedEditorFocus", true);
+        try {
+          const dupEvent = press(dialogContent, { key: "d", code: "KeyD", ctrlKey: true });
+          await Promise.resolve();
+          expect(dupEvent.defaultPrevented).toBe(true);
+          expect(duplicate).toHaveBeenCalledOnce();
+
+          setContext("embeddedEditorFocus", false);
+          setContext("diffEditorFocus", true);
+          press(dialogContent, { key: "d", code: "KeyD", ctrlKey: true });
+          await Promise.resolve();
+          expect(duplicate).toHaveBeenCalledTimes(2);
+        } finally {
+          setContext("embeddedEditorFocus", false);
+          disposeDup();
+          dialog.remove();
+        }
+
         const editor = document.body.appendChild(document.createElement("div"));
         editor.className = "cm-editor";
         const content = editor.appendChild(document.createElement("div"));
@@ -711,6 +1048,132 @@ describe("keymap", () => {
     });
   });
 
+  describe("menu shortcuts", () => {
+    const initial = useKeymap.getState();
+    const release: (() => void)[] = [];
+    afterEach(() => {
+      release.splice(0).forEach((dispose) => dispose());
+      useKeymap.setState(initial);
+    });
+
+    const ctrl = (key: string, init?: KeyboardEventInit) => {
+      const event = new KeyboardEvent("keydown", {
+        key,
+        code: key.length === 1 ? "Key" + key.toUpperCase() : key,
+        ctrlKey: true,
+        cancelable: true,
+        bubbles: true,
+        ...init,
+      });
+      window.dispatchEvent(event);
+      return event;
+    };
+
+    function setup(menuBinding: string, globalBindings: string[], when?: string) {
+      const global = vi.fn();
+      const run = vi.fn();
+      const dismiss = vi.fn();
+      const scope = { focused: true };
+      useKeymap.setState({ overrides: { "t.menu": [menuBinding], "t.global": globalBindings } });
+      release.push(
+        registerAction({ id: "t.global", title: "Global", when, run: global }),
+        registerMenuShortcuts({
+          ownsEvent: () => scope.focused,
+          reservesKey: (e) => e.key === "Escape",
+          match: (exact, prefixes) => {
+            if (exact.includes("t.menu")) return run;
+            if (prefixes.includes("t.menu")) return "prefix";
+          },
+          dismiss,
+        }),
+        installKeyboardDispatcher(),
+      );
+      return { global, run, dismiss, scope };
+    }
+
+    it("completes a menu chord ahead of competing globals and dismisses for a completed global chord", () => {
+      const { global, run, dismiss } = setup("Ctrl+K C", ["Ctrl+K", "Ctrl+K Ctrl+C", "Ctrl+X", "Ctrl+Y Ctrl+X"]);
+      ctrl("k");
+      ctrl("c");
+      expect(run).toHaveBeenCalledOnce();
+      ctrl("k");
+      expect(ctrl("x").defaultPrevented).toBe(true);
+      expect(global).not.toHaveBeenCalled();
+      ctrl("y");
+      expect(dismiss).not.toHaveBeenCalled();
+      ctrl("x");
+      expect(global).toHaveBeenCalledOnce();
+      expect(dismiss).toHaveBeenCalledOnce();
+    });
+
+    it("keeps the menu when the action registry declines a global match", () => {
+      // Keyboard dispatch supplies this context for popups, while action execution rechecks its own context.
+      setContext("popupOpen", true);
+      try {
+        const { global, dismiss } = setup("Ctrl+F8", ["Ctrl+F9"], "suspendEditorKeys");
+        expect(ctrl("F9").defaultPrevented).toBe(true);
+        expect(global).not.toHaveBeenCalled();
+        expect(dismiss).not.toHaveBeenCalled();
+      } finally {
+        clearContext("popupOpen");
+      }
+    });
+
+    it("dismisses after a global double Shift shortcut", () => {
+      const { global, dismiss } = setup("Ctrl+F8", ["Shift Shift"]);
+      const tap = () => {
+        ctrl("Shift", { ctrlKey: false, shiftKey: true });
+        window.dispatchEvent(new KeyboardEvent("keyup", { key: "Shift" }));
+      };
+      tap();
+      expect(dismiss).not.toHaveBeenCalled();
+      tap();
+      expect(global).toHaveBeenCalledOnce();
+      expect(dismiss).toHaveBeenCalledOnce();
+    });
+
+    it("cancels a menu chord on Escape, scope loss and timeout", () => {
+      vi.useFakeTimers();
+      try {
+        const { global, run, scope } = setup("Ctrl+K Ctrl+C", ["Ctrl+C"]);
+        ctrl("k");
+        expect(ctrl("Escape", { ctrlKey: false }).defaultPrevented).toBe(false);
+        ctrl("c");
+        ctrl("k");
+        scope.focused = false;
+        window.dispatchEvent(new FocusEvent("focusin"));
+        scope.focused = true;
+        ctrl("c");
+        ctrl("k");
+        vi.advanceTimersByTime(2001);
+        ctrl("c");
+        expect(global).toHaveBeenCalledTimes(3);
+        expect(run).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("suppresses repeats after the menu closes and honors action limits and restricted keys", () => {
+      const { global, run, scope } = setup("Ctrl+F4", ["Ctrl+F4"]);
+      const limited = new KeyboardEvent("keydown", { key: "F4", code: "F4", ctrlKey: true });
+      limitKeyActions(limited, (id) => id === "t.global");
+      window.dispatchEvent(limited);
+      dispatchForwardedKey(window, { key: "F4", code: "F4", ctrlKey: true });
+      expect(run).not.toHaveBeenCalled();
+      expect(global).toHaveBeenCalledOnce();
+
+      ctrl("F4");
+      scope.focused = false;
+      expect(ctrl("F4", { repeat: true }).defaultPrevented).toBe(true);
+      expect(run).toHaveBeenCalledOnce();
+      expect(global).toHaveBeenCalledOnce();
+      window.dispatchEvent(new KeyboardEvent("keyup", { key: "F4", code: "F4", ctrlKey: true }));
+      ctrl("F4");
+      expect(global).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe("double Shift", () => {
     let uninstall = () => {};
     afterEach(() => uninstall());
@@ -739,6 +1202,20 @@ describe("keymap", () => {
       const { run, tap } = setup();
       tap(1000);
       tap(1200);
+      await Promise.resolve();
+      expect(run).toHaveBeenCalledOnce();
+    });
+
+    it("ignores the Shift of the phone's on-screen keyboard, not of a hardware one", async () => {
+      const { run, tap } = setup();
+      document.documentElement.toggleAttribute("data-keyboard", true);
+      tap(1000);
+      tap(1200);
+      await Promise.resolve();
+      document.documentElement.toggleAttribute("data-keyboard", false);
+      expect(run).not.toHaveBeenCalled();
+      tap(2000);
+      tap(2200);
       await Promise.resolve();
       expect(run).toHaveBeenCalledOnce();
     });
@@ -923,6 +1400,69 @@ describe("keymap", () => {
       expect(run).toHaveBeenCalledTimes(2);
     });
 
+    describe("Ctrl+Alt on Windows, reported as AltGraph", () => {
+      const press = (target: EventTarget, type: string, key: string, code: string, altGraph = false) => {
+        const e = new KeyboardEvent(type, {
+          key,
+          code,
+          modifierAltGraph: altGraph,
+          bubbles: true,
+          composed: true,
+          cancelable: true,
+        });
+        target.dispatchEvent(e);
+        return e;
+      };
+      const setup = () => {
+        usePlatform.setState({ os: "windows" });
+        const run = vi.fn();
+        registerAction({ id: "t.altGr", title: "altGr", run });
+        useKeymap.setState({ overrides: { "t.altGr": ["Ctrl+Alt+L"] } });
+        uninstall = installKeyboardDispatcher(window);
+        return { run, input: document.body.appendChild(document.createElement("textarea")) };
+      };
+      afterEach(() => window.dispatchEvent(new Event("blur")));
+
+      it("runs the shortcut in a text field for the left Alt key", async () => {
+        const { run, input } = setup();
+        press(input, "keydown", "Control", "ControlLeft");
+        press(input, "keydown", "Alt", "AltLeft");
+        const e = press(input, "keydown", "ł", "KeyL", true);
+        await Promise.resolve();
+        expect(run).toHaveBeenCalledOnce();
+        expect(e.defaultPrevented).toBe(true);
+        expect(strokeOf(e)).toBe("Ctrl+Alt+L");
+        expect(isModifiedCharacter(e)).toBe(false);
+        // A key without a shortcut types its character.
+        expect(press(input, "keydown", "ą", "KeyA", true).defaultPrevented).toBe(false);
+      });
+
+      it("types the character for the AltGr key", async () => {
+        const { run, input } = setup();
+        // Windows presses Control along with AltGr.
+        press(input, "keydown", "Control", "ControlLeft");
+        press(input, "keydown", "AltGraph", "AltRight", true);
+        const e = press(input, "keydown", "ł", "KeyL", true);
+        await Promise.resolve();
+        expect(run).not.toHaveBeenCalled();
+        expect(e.defaultPrevented).toBe(false);
+        expect(isModifiedCharacter(e)).toBe(true);
+      });
+
+      it("forgets modifiers released, also while the window has no focus", async () => {
+        const { run, input } = setup();
+        press(input, "keydown", "Control", "ControlLeft");
+        press(input, "keydown", "Alt", "AltLeft");
+        press(input, "keyup", "Alt", "AltLeft");
+        expect(press(input, "keydown", "ł", "KeyL", true).defaultPrevented).toBe(false);
+        press(input, "keydown", "Alt", "AltLeft");
+        window.dispatchEvent(new Event("blur"));
+        expect(press(input, "keydown", "ł", "KeyL", true).defaultPrevented).toBe(false);
+        await Promise.resolve();
+        expect(run).not.toHaveBeenCalled();
+      });
+    });
+
     it("never applies on macOS, where ⌥ shortcuts type symbols", () => {
       usePlatform.setState({ os: "macos" });
       const input = document.createElement("input");
@@ -938,5 +1478,18 @@ describe("keymap", () => {
       };
       expect(isAltGrTyping(e)).toBe(false);
     });
+  });
+});
+
+describe("isFindStroke", () => {
+  afterEach(() => useKeymap.setState({ preset: defaultPreset(), overrides: {} }));
+
+  it("uses Find, or the Find/Replace binding when the keymap leaves Find unbound", () => {
+    useKeymap.setState({ preset: "intellij-windows", overrides: {} });
+    expect(isFindStroke("Ctrl+F")).toBe(true);
+    expect(isFindStroke("Ctrl+R")).toBe(false);
+    useKeymap.setState({ preset: "eclipse-windows", overrides: {} });
+    expect(isFindStroke("Ctrl+F")).toBe(true);
+    expect(isFindStroke("Ctrl+R")).toBe(false);
   });
 });

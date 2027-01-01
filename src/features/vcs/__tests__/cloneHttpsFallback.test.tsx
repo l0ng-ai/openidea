@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const desktop = vi.hoisted(() => vi.fn());
@@ -21,6 +22,9 @@ vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
   },
 }));
 
+import { useEffect } from "react";
+import { useRemote } from "@/platform/remote";
+import { registerCloneSource } from "@/workbench/contributions";
 import { CloneDialog } from "../clone";
 
 beforeEach(() => {
@@ -31,6 +35,93 @@ afterEach(() => {
   localStorage.clear();
   desktop.mockReset();
 });
+
+describe("CloneDialog URL field", () => {
+  it.each([false, true])(
+    "Enter clones a valid URL once and opens its suggested directory (standalone=%s)",
+    async (standalone) => {
+      const user = userEvent.setup();
+      const onCloned = vi.fn(async () => {});
+      let finish!: () => void;
+      desktop.mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+      );
+      render(<CloneDialog onClose={() => {}} onCloned={onCloned} standalone={standalone} initialUrl="" />);
+
+      const input = screen.getByLabelText("URL:");
+      await user.click(input);
+      await user.keyboard("{Enter}");
+      await user.paste("not a url");
+      await user.keyboard("{Enter}");
+      expect(desktop).not.toHaveBeenCalled();
+
+      const url = "https://example.org/team/repo.git";
+      await user.clear(input);
+      await user.paste(url);
+      await user.keyboard("{Enter}{Enter}");
+      expect(desktop).toHaveBeenCalledExactlyOnceWith(
+        "vcs_clone",
+        expect.objectContaining({ url, dest: "/work/repo" }),
+      );
+      expect(input).toBeDisabled();
+      expect(onCloned).not.toHaveBeenCalled();
+      await act(async () => finish());
+      expect(onCloned).toHaveBeenCalledExactlyOnceWith("/work/repo");
+    },
+  );
+});
+
+it.each([
+  { retry: false, remote: false },
+  { retry: true, remote: false },
+  { retry: false, remote: true },
+])(
+  "uses the GitHub pane's account only for local HTTPS clones (retry=$retry, remote=$remote)",
+  async ({ retry, remote }) => {
+    const url = "https://github.com/org/private.git";
+    if (remote) useRemote.setState({ session: { commands: ["gh_account_repos"] } as never });
+    const unregister = registerCloneSource({
+      id: "github",
+      label: "GitHub",
+      icon: "github",
+      component: function Account({ onAccountChange, onUrl }) {
+        useEffect(() => onAccountChange?.("collaborator"), [onAccountChange]);
+        return (
+          <button type="button" onClick={() => onUrl(retry ? "git@github.com:org/private.git" : url)}>
+            Pick
+          </button>
+        );
+      },
+    });
+    try {
+      if (retry) desktop.mockRejectedValueOnce(new Error("git@github.com: Permission denied (publickey)."));
+      desktop.mockRejectedValueOnce(new Error("cancelled")).mockResolvedValueOnce(undefined);
+      render(<CloneDialog onClose={() => {}} onCloned={async () => {}} initialUrl={url} />);
+      const click = async (name: string) => {
+        await act(async () => fireEvent.click(screen.getByRole("button", { name })));
+      };
+      await click("GitHub");
+      await click("Pick");
+      await click("Clone");
+      if (retry) {
+        expect(desktop).toHaveBeenLastCalledWith("vcs_clone", expect.objectContaining({ githubLogin: null }));
+        await click("Clone with HTTPS");
+      }
+      expect(desktop).toHaveBeenLastCalledWith(
+        "vcs_clone",
+        expect.objectContaining({ url, githubLogin: remote ? null : "collaborator" }),
+      );
+      await click("Repository URL");
+      await click("Clone");
+      expect(desktop).toHaveBeenLastCalledWith("vcs_clone", expect.objectContaining({ url, githubLogin: null }));
+    } finally {
+      unregister();
+      useRemote.setState({ session: null });
+    }
+  },
+);
 
 describe("CloneDialog HTTPS fallback", () => {
   it("offers Clone with HTTPS on SSH access errors, retries over HTTPS, and hides when URL changes", async () => {

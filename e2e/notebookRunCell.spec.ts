@@ -34,6 +34,7 @@ async function openNotebook(page: Page, markdownSource = "## Totals") {
       });
       let runs = 0;
       let added = 0;
+      let clipboard = "";
       const snapshot = {
         id: "run-cells",
         path,
@@ -63,11 +64,43 @@ async function openNotebook(page: Page, markdownSource = "## Totals") {
         jupyter_servers: () => [],
         notebook_edit: ({ edit }: { edit: Record<string, string> }) => {
           const at = snapshot.cells.findIndex((c) => c.id === (edit.cell ?? edit.after));
-          if (edit.type === "setSource") snapshot.cells[at]!.source = edit.source!;
-          else if (edit.type === "insertCell")
+          if (edit.type === "setSource") {
+            snapshot.cells[at]!.source = edit.source!;
+            snapshot.version++;
+            snapshot.dirty = true;
+            snapshot.canUndo = true;
+            return {
+              version: snapshot.version,
+              dirty: snapshot.dirty,
+              canUndo: snapshot.canUndo,
+              canRedo: snapshot.canRedo,
+            };
+          }
+          if (edit.type === "insertCell")
             snapshot.cells.splice(at + 1, 0, cell(`added-${++added}`, edit.cellType!, ""));
+          if (edit.type === "splitCell") {
+            snapshot.cells[at]!.source = edit.below!;
+            snapshot.cells.splice(at, 0, cell(`added-${++added}`, snapshot.cells[at]!.cellType, edit.above!));
+          }
+          if (edit.type === "mergeCells") {
+            snapshot.cells[at]!.source = edit.source!;
+            snapshot.cells.splice(
+              snapshot.cells.findIndex((c) => c.id === edit.with),
+              1,
+            );
+          }
+          if (edit.type === "deleteCell") snapshot.cells.splice(at, 1);
+          if (edit.type === "pasteCell") {
+            const copy = (edit as unknown as { copy: ReturnType<typeof cell> }).copy;
+            snapshot.cells.splice(at + 1, 0, { ...copy, id: `added-${++added}` });
+          }
           return answer();
         },
+        clipboard_write_text: ({ text }: { text: string }) => {
+          clipboard = text;
+          return null;
+        },
+        clipboard_text: () => clipboard,
         notebook_execute: ({ cells }: { cells: string[] }) => {
           const run = snapshot.cells.find((c) => c.id === cells[0])!;
           run.executionCount = ++runs;
@@ -123,12 +156,81 @@ test("the run actions are in Find Action and act on the notebook behind it", asy
   await openNotebook(page);
   await text(page, 1).click();
   await page.keyboard.press("Meta+Shift+A");
-  await page.keyboard.type("Run Cell and Insert Below");
+  await page.getByRole("combobox", { name: "Search query" }).fill("Run Cell and Insert Below");
   await page.getByRole("option", { name: /Run Cell and Insert Below/ }).waitFor();
   await page.keyboard.press("Enter");
   await expect(text(page, 2)).toBeFocused();
   await expect(region(page, 3)).toContainText("Totals");
   expect(await runs(page)).toEqual(["load"]);
+});
+
+test("a cell is split at the caret and merged back from its context menu", async ({ workbench: page }) => {
+  await openNotebook(page);
+  await text(page, 1).click();
+  await page.keyboard.press("Meta+ArrowDown");
+  await page.keyboard.type("\nprint(orders)");
+  await page.keyboard.press("Home");
+  const item = (name: string) => page.getByRole("menuitem", { name, exact: true });
+  const line = text(page, 1).locator(".cm-line").nth(1);
+  // On the left half of the first character: the caret goes before it.
+  await line.click({ button: "right", position: { x: 1, y: 5 } });
+  await expect(item("Merge Cell Above")).toBeDisabled();
+  // The cell below is Markdown.
+  await expect(item("Merge Cell Below")).toBeDisabled();
+  await item("Split Cell").click();
+  await expect(text(page, 1)).toHaveText("orders = [12, 30, 8]");
+  await expect(text(page, 2)).toHaveText("print(orders)");
+  await expect(text(page, 2)).toBeFocused();
+  await page.keyboard.type("# ");
+  await expect(text(page, 2)).toHaveText("# print(orders)");
+
+  await text(page, 2).click({ button: "right" });
+  await item("Merge Cell Above").click();
+  await expect(region(page, 2)).toContainText("Totals");
+  await expect(text(page, 1).locator(".cm-line")).toHaveText(["orders = [12, 30, 8]", "", "# print(orders)"]);
+  await expect(text(page, 1)).toBeFocused();
+});
+
+test("a selected cell is copied, pasted and cut with the keys, with its output", async ({ workbench: page }) => {
+  await openNotebook(page);
+  await text(page, 1).click();
+  // Selects the next cell without editing it.
+  await page.keyboard.press("Shift+Enter");
+  await expect(region(page, 1)).toContainText("ran: orders");
+  await expect(region(page, 2)).toBeFocused();
+
+  await text(page, 1).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copy Cell", exact: true }).click();
+  await region(page, 2).getByText("Totals").click();
+  await expect(region(page, 2)).toBeFocused();
+  await page.keyboard.press("Meta+v");
+  await expect(region(page, 3)).toBeFocused();
+  await expect(text(page, 3)).toHaveText("orders = [12, 30, 8]");
+  await expect(region(page, 3)).toContainText("ran: orders");
+
+  await page.keyboard.press("Meta+x");
+  await expect(text(page, 3)).toHaveText("sum(orders)");
+  await expect(region(page, 3)).toBeFocused();
+  await page.keyboard.press("Meta+v");
+  await expect(text(page, 4)).toHaveText("orders = [12, 30, 8]");
+});
+
+test("Run Above Cells and Run Cell and Below run a part of the notebook from Find Action", async ({
+  workbench: page,
+}) => {
+  await openNotebook(page);
+  const find = async (title: string) => {
+    await page.keyboard.press("Meta+Shift+A");
+    await page.getByRole("combobox", { name: "Search query" }).fill(title);
+    await page.getByRole("option", { name: new RegExp(title) }).waitFor();
+    await page.keyboard.press("Enter");
+  };
+  await text(page, 3).click();
+  await find("Run Above Cells");
+  await expect.poll(() => runs(page)).toEqual(["load"]);
+  await text(page, 1).click();
+  await find("Run Cell and Below");
+  await expect.poll(() => runs(page)).toEqual(["load", "load", "total"]);
 });
 
 test("Markdown soft line breaks setting applies to notebook Markdown cells", async ({ workbench: page }) => {

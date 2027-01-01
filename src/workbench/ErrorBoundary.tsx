@@ -4,7 +4,8 @@ interface Props {
   /** Shown in logs to identify the failing contribution. */
   name: string;
   children: ReactNode;
-  fallback?: ReactNode;
+  /** A function gets the error and `retry`, which renders the children again. */
+  fallback?: ReactNode | ((error: Error, retry: () => void) => ReactNode);
 }
 
 /** Isolates contributed UI so one failing feature can't take down the shell. */
@@ -19,8 +20,14 @@ export class ErrorBoundary extends Component<Props, { error: Error | null }> {
     console.error(`[workbench] ${this.props.name} crashed`, error);
   }
 
+  retry = () => this.setState({ error: null });
+
   render() {
-    if (this.state.error) return this.props.fallback ?? null;
+    const { error } = this.state;
+    if (error) {
+      const { fallback } = this.props;
+      return typeof fallback === "function" ? fallback(error, this.retry) : (fallback ?? null);
+    }
     return this.props.children;
   }
 }

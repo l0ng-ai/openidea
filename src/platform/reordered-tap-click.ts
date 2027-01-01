@@ -33,6 +33,10 @@ export function installReorderedTapClick({
     target.dispatchEvent(e);
   };
   let lastUp: number | null = null;
+  // Whether that release closed a press the page was never told about: WebKit ends the reordered
+  // tap's phantom press itself, so an orphan release plus a press stamped at the same time step is
+  // the tap's second half, while a release after a page-visible press is an ordinary click.
+  let lastUpOrphan = false;
   // A pointer is down as far as the page has been told; a mouse press without one is a skipped pointerdown.
   let down = false;
   let pending: { target: Element; detail: number; x: number; y: number; mods: MouseEventInit } | null = null;
@@ -46,9 +50,11 @@ export function installReorderedTapClick({
 
   const onPointerUp = (e: PointerEvent) => {
     if (!isTrusted(e)) return;
+    const wasDown = down;
     down = false;
     if (!primaryMouse(e)) return;
     lastUp = e.timeStamp;
+    lastUpOrphan = !wasDown;
     // The engine released the press itself, so it was not a stale one: there is nothing to finish.
     pending = null;
   };
@@ -63,8 +69,11 @@ export function installReorderedTapClick({
     const before = lastUp;
     lastUp = null;
     pending = null;
-    // A quick in-order click can stamp its press with its last release's time: only an earlier press is stale.
-    if (!primaryMouse(e) || before === null || e.timeStamp >= before) return;
+    // A quick in-order click can stamp its press with its last release's time, so an equal stamp is
+    // stale only when that release closed a press the page never saw (#12101: WeType reorders the
+    // tap and stamps both halves at the same time step).
+    const stale = before !== null && (e.timeStamp < before || (e.timeStamp === before && lastUpOrphan));
+    if (!primaryMouse(e) || !stale) return;
     if (!(e.target instanceof Element)) return;
     pending = { target: e.target, detail: 1, x: e.clientX, y: e.clientY, mods: mods(e) };
     // After this tick the page's own pointerdown/mousedown handlers have run, as for an in-order tap.

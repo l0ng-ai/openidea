@@ -17,7 +17,7 @@ pub use server::ToolServer;
 
 use ide_android::AndroidDevice;
 use ide_core::event::{FlutterDaemonStatus, FlutterDevice, FlutterDeviceList, FlutterEmulator};
-use ide_core::process::{kill_tree, own_group, prepare, terminate_tree};
+use ide_core::process::{kill_tree, own_group, prepare_tool, terminate_tree};
 use ide_core::tool_path::{find_command, search_path_in};
 use ide_core::{IdeEvent, SharedSink};
 use parking_lot::Mutex;
@@ -354,8 +354,8 @@ fn watched_command(executable: &Path, args: &[&str], _parent: u32) -> Command {
 
 fn spawn_watched(executable: &Path, args: &[&str], root: &Path) -> std::io::Result<Child> {
     let mut cmd = watched_command(executable, args, std::process::id());
-    cmd.current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    prepare(own_group(&mut cmd));
+    prepare_tool(cmd.current_dir(root), None);
+    own_group(&mut cmd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     cmd.spawn()
 }
 

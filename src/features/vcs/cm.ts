@@ -3,7 +3,8 @@
  * based theme + syntax colours and lazy language loading through the editor's
  * language pipeline, so colours match the editor.
  */
-import { syntaxHighlighting, type LanguageSupport } from "@codemirror/language";
+import { indentOnInput, indentUnit, syntaxHighlighting, type LanguageSupport } from "@codemirror/language";
+import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import {
   Compartment,
   EditorSelection,
@@ -29,6 +30,7 @@ import {
   lineNumberMarkers,
   lineNumberWidgetMarker,
   lineNumbers,
+  showPanel,
   tooltips,
   WidgetType,
   type DecorationSet,
@@ -37,18 +39,24 @@ import {
 import { getChunks, mergeViewSiblings, type Chunk } from "@codemirror/merge";
 import { search, searchKeymap } from "@codemirror/search";
 import { scrollbarMarks, type ScrollbarMark } from "@/editor/api";
+import { backendHighlights } from "@/editor/core/cm/backendHighlights";
 import { editorBaseKeymap, embeddedEditorKeys } from "@/editor/core/cm/baseKeymap";
+import { clipboardDocumentPath } from "@/editor/core/cm/clipboard";
 import { imeSyllableSpaces } from "@/editor/core/cm/imeCommit";
 import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
 import { inlineBackground } from "@/editor/core/cm/inlineBg";
-import { languageDescriptionFor, loadSupport } from "@/editor/core/cm/languages";
+import { languageAndModeFor, languagesForPath, loadSupport } from "@/editor/core/cm/languages";
 import { occurrenceSearch } from "@/editor/core/cm/editing";
 import { findExtension } from "@/editor/core/cm/find";
 import { overviewLane } from "@/editor/core/cm/lanes";
 import { LINE_INSET, LINE_INSET_VAR } from "@/editor/core/cm/lineInset";
 import { growToLineBoxes, rowBoxes } from "@/editor/core/cm/selectionLayer";
 import { caretExtension, fontZoom as fontZoomField, richTextCopyExtension } from "@/editor/core/cm/prefs";
-import { braceMatching, fontExtension, tooltipBounds } from "@/editor/core/cm/setup";
+import { braceMatching, effectiveIndent, fontExtension, tooltipBounds } from "@/editor/core/cm/setup";
+import { tabKeymap } from "@/editor/core/cm/smartKeys";
+import { useDocMeta, useOutline } from "@/editor/core/model/document";
+import { symbolChain } from "@/editor/core/view/outline";
+import { tx } from "@/platform/i18n";
 import {
   bracketStyles,
   caretStyles,
@@ -57,11 +65,16 @@ import {
   findStyles,
   markWidgetStyles,
   overviewStyles,
+  textCursorFor,
 } from "@/editor/core/cm/theme";
 import { fileTabSizeExtension } from "@/editor/core/fileTabSize";
 import { editorPrefs } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
-import { getDiffInsights, hasInnerFragments } from "./diffOptions";
+import { usePlatform } from "@/platform/platformInfo";
+import { whitespaceMarks } from "@/editor/core/cm/prefs";
+import { indentGuides } from "@/editor/core/cm/indentGuides";
+import { getDiffInsights, hasInnerFragments, type DiffViewOptions } from "./diffOptions";
+import { hasInclusionColumn } from "./hunkInclusion";
 
 /** IDEA's change types (TextDiffType): both sides have text, only the new side, only the old side. */
 export type DiffKind = "modified" | "inserted" | "deleted";
@@ -247,6 +260,8 @@ const wordLayer = layer({
     u.docChanged ||
     u.viewportChanged ||
     u.geometryChanged ||
+    // A long line can keep the content width fixed while the checkboxes shift the text.
+    hasInclusionColumn(u.startState) !== hasInclusionColumn(u.state) ||
     getChunks(u.startState)?.chunks !== getChunks(u.state)?.chunks,
 });
 
@@ -376,6 +391,10 @@ export const diffWords: Extension = [
   EditorView.editorAttributes.of({ class: "cm-diffWords" }),
 ];
 
+// DiffLineSeparatorRenderer draws four quadratic arcs per period, with a 3px amplitude.
+const separatorWave =
+  "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='8'%3E%3Cpath d='M0 1Q2 1 4 4T8 7Q10 7 12 4T16 1' fill='none' stroke='currentColor'/%3E%3C/svg%3E\") repeat-x center";
+
 export const viewerTheme = EditorView.theme(
   {
     ...overviewStyles,
@@ -425,6 +444,10 @@ export const viewerTheme = EditorView.theme(
     },
     ".cm-lineNumbers .cm-gutterElement": { padding: "0 8px 0 12px", minWidth: "32px" },
     ".cm-gutters-after .cm-lineNumbers .cm-gutterElement": { padding: "0 12px 0 8px" },
+    // A mirrored pane's overview lane has its own column on the outer edge, clear of the text and
+    // of the gutters by the divider.
+    "&.cm-diffMirrored .cm-openidea-overview": { right: "auto", left: "0" },
+    "&.cm-diffMirrored.cm-openidea-withOverview .cm-scroller": { marginInlineStart: "var(--cm-overview-width)" },
     ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--fg-secondary)" },
     // Side-by-side panes colour lines by their chunk's type (changedLines) instead of the library's tint.
     "&.cm-merge-a .cm-changedLine, &.cm-merge-b .cm-changedLine": { backgroundColor: "transparent" },
@@ -533,9 +556,11 @@ export const viewerTheme = EditorView.theme(
     ".cm-collapsedLines > button::after": {
       content: '""',
       flex: "1",
-      height: "var(--space-1)",
+      height: "var(--space-2)",
       marginInlineStart: "var(--space-2)",
-      background: "repeating-linear-gradient(-45deg, var(--diff-separator-wave) 0 1px, transparent 1px 5px)",
+      backgroundColor: "var(--diff-separator-wave)",
+      WebkitMask: separatorWave,
+      mask: separatorWave,
     },
     ".cm-diffCollapseLabel": {
       overflow: "hidden",
@@ -639,6 +664,34 @@ const lineNumbersAfter: Extension = gutter({
   },
 });
 
+/** The mirrored editor: its gutter on the right, its overview lane on the left (`viewerTheme`). */
+const mirrored: Extension = [lineNumbersAfter, EditorView.editorAttributes.of({ class: "cm-diffMirrored" })];
+
+/**
+ * Editing keys and input rules an editable viewer pane shares with the text
+ * editor: auto-closing brackets, indent on input and Tab with the file's indent
+ * width (a template expansion or an open completion gets Tab first).
+ */
+function editableViewerExtensions(path?: string): Extension[] {
+  const metaIndent = path ? useDocMeta.getState()[path]?.indent : undefined;
+  const info = path ? languagesForPath(path)?.[0] : undefined;
+  const indent = effectiveIndent(useProject.getState().settings?.editor, info);
+  const width = metaIndent
+    ? metaIndent.insertSpaces
+      ? metaIndent.tabSize
+      : 0
+    : indent.insertSpaces
+      ? (indent.indentSize ?? indent.tabSize)
+      : 0;
+  return [
+    closeBrackets(),
+    indentOnInput(),
+    indentUnit.of(width > 0 ? " ".repeat(width) : "\t"),
+    tabKeymap,
+    keymap.of(closeBracketsKeymap),
+  ];
+}
+
 /**
  * Base extensions for a read-only (or editable) viewer pane. `findBar`: the
  * viewer shows the editor's find bar (FindPanel) instead of CodeMirror's panel.
@@ -653,9 +706,9 @@ export function viewerBase(opts: {
   fontZoom?: number;
 }): Extension[] {
   return [
-    opts.lineNumbers === false ? [] : opts.lineNumbers === "after" ? lineNumbersAfter : lineNumbers(),
+    opts.lineNumbers === false ? [] : opts.lineNumbers === "after" ? mirrored : lineNumbers(),
     viewerEditorLook(),
-    opts.path === undefined ? [] : fileTabSizeExtension(opts.path),
+    opts.path === undefined ? [] : [fileTabSizeExtension(opts.path), clipboardDocumentPath.of(opts.path)],
     fontZoomField.init(() => opts.fontZoom ?? 0),
     highlightActiveLine(),
     opts.findBar
@@ -663,19 +716,74 @@ export function viewerBase(opts: {
       : [search({ top: true }), keymap.of([...searchKeymap, ...editorBaseKeymap])],
     embeddedEditorKeys,
     syntaxHighlighting(openideaHighlightStyle),
+    // Before the theme, whose `cursor` it replaces.
+    textCursorFor(usePlatform.getState().os),
     viewerTheme,
     changedLines,
     EditorState.readOnly.of(opts.readOnly),
     EditorView.editable.of(!opts.readOnly),
     // Input-method commits typed into an editable pane, as in the editor.
     opts.readOnly ? [] : imeSyllableSpaces,
+    opts.readOnly ? [] : editableViewerExtensions(opts.path),
     // Add Selection for Next Occurrence, Clone Caret: several carets, as in the editor.
     EditorState.allowMultipleSelections.of(true),
     occurrenceSearch,
-    richTextCopyExtension(false),
+    richTextCopyExtension(editorPrefs().general.richTextCopy),
     // Non-editable revision panes still need keyboard selection and copy.
     opts.readOnly ? EditorView.contentAttributes.of({ tabindex: "0" }) : [],
   ];
+}
+
+export function diffAppearance(
+  opts: Pick<DiffViewOptions, "showWhitespaces" | "showIndentGuides" | "showLineNumbers">,
+): Extension {
+  return [
+    opts.showWhitespaces ? whitespaceMarks({ leading: true, inner: true, trailing: true }) : [],
+    opts.showIndentGuides ? indentGuides : [],
+    opts.showLineNumbers ? [] : EditorView.editorAttributes.of({ class: "cm-diffHideLineNumbers" }),
+  ];
+}
+
+/** A pane's own enclosing symbols, using its revision or working-copy outline. */
+export function diffBreadcrumbs(path: string | undefined, placement: "top" | "bottom" | "hidden"): Extension {
+  if (!path || placement === "hidden") return [];
+  return showPanel.of((view) => {
+    const owner = view.dom.ownerDocument;
+    const dom = owner.createElement("nav");
+    dom.className = "cm-diffBreadcrumbs";
+    dom.setAttribute("aria-label", tx("Code breadcrumbs"));
+    let previous = "";
+    const update = () => {
+      const head = view.state.selection.main.head;
+      const line = view.state.doc.lineAt(head);
+      const chain = symbolChain(useOutline.getState()[path] ?? [], line.number - 1, head - line.from);
+      const key = JSON.stringify(chain.map((item) => [item.name, item.selection_range.start]));
+      if (key === previous) return;
+      previous = key;
+      dom.replaceChildren(
+        ...chain.map((item) => {
+          const button = owner.createElement("button");
+          button.type = "button";
+          button.textContent = item.name;
+          button.title = item.detail ?? item.name;
+          button.onclick = () => {
+            const { line: row, col } = item.selection_range.start;
+            if (row >= view.state.doc.lines) return;
+            const source = view.state.doc.line(row + 1);
+            const anchor = Math.min(source.to, source.from + col);
+            view.dispatch({ selection: { anchor }, effects: EditorView.scrollIntoView(anchor, { y: "center" }) });
+            view.focus();
+          };
+          return button;
+        }),
+      );
+    };
+    const unsubscribe = useOutline.subscribe((state, before) => {
+      if (state[path] !== before[path]) update();
+    });
+    update();
+    return { dom, top: placement === "top", update, destroy: unsubscribe };
+  });
 }
 
 /**
@@ -691,7 +799,9 @@ export const documentTooltips: Extension = tooltips({
 /** The first line of a side's text, which decides hashbang-only scripts' language. */
 export const firstLineOf = (text: string): string => text.slice(0, text.search(/\r?\n|$/));
 
-const extLangCache = new Map<string, LanguageSupport | null>();
+/** A language without a CodeMirror mode, coloured by the backend (`backendHighlights`). */
+const BACKEND = Symbol("backend highlights");
+const extLangCache = new Map<string, LanguageSupport | null | typeof BACKEND>();
 
 function cacheExt(path: string, firstLine?: string | null): string | null {
   if (firstLine?.startsWith("#!")) return null;
@@ -702,9 +812,11 @@ function cacheExt(path: string, firstLine?: string | null): string | null {
 }
 
 /** Synchronously returns a previously resolved language for `path`'s extension, if cached. */
-export function cachedLanguageFor(path: string, firstLine?: string | null): LanguageSupport | null | undefined {
+export function cachedLanguageFor(path: string, firstLine?: string | null): Extension | null | undefined {
   const ext = cacheExt(path, firstLine);
-  return ext !== null && extLangCache.has(ext) ? extLangCache.get(ext) : undefined;
+  if (ext === null || !extLangCache.has(ext)) return undefined;
+  const cached = extLangCache.get(ext)!;
+  return cached === BACKEND ? backendHighlights(path) : cached;
 }
 
 /**
@@ -712,15 +824,16 @@ export function cachedLanguageFor(path: string, firstLine?: string | null): Lang
  * File Type, File Types patterns, hashbangs, framework modes, then the extension) through
  * the editor's pipeline (`loadSupport`): the same modes, tag patches and `data-language`
  * attribute, so colours match. `firstLine` is the shown text's (`firstLineOf`); without it
- * the file's own counts.
+ * the file's own counts. A language without a mode is coloured by the backend, as its editor is.
  */
-export function languageFor(path: string, firstLine?: string | null): Promise<LanguageSupport | null> {
+export async function languageFor(path: string, firstLine?: string | null): Promise<Extension | null> {
   const ext = cacheExt(path, firstLine);
-  return languageDescriptionFor(path, firstLine ?? undefined)
-    .then((desc) => (desc ? loadSupport(desc) : null))
-    .then((support) => {
-      if (ext !== null) extLangCache.set(ext, support);
-      return support;
-    })
-    .catch(() => null);
+  try {
+    const { language, desc } = await languageAndModeFor(path, firstLine ?? undefined);
+    const support = desc ? await loadSupport(desc) : language && language !== "plaintext" ? BACKEND : null;
+    if (ext !== null) extLangCache.set(ext, support);
+    return support === BACKEND ? backendHighlights(path) : support;
+  } catch {
+    return null;
+  }
 }

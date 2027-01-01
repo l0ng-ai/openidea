@@ -1,4 +1,7 @@
 //! Go build constraints shared by language services and command execution.
+mod toolchain;
+pub use toolchain::check_run_sdk;
+
 use ide_core::settings::GoBuildTags;
 use serde_json::{Value, json};
 
@@ -163,7 +166,7 @@ pub fn prepare_debug_compiler(
     }
     if !env.contains_key("GOROOT") {
         let mut command = std::process::Command::new(&executable);
-        command.args(["env", "GOROOT"]).envs(env.iter());
+        command.args(["env", "GOROOT"]).envs(env.iter()).env("GOTOOLCHAIN", "local");
         let goroot = crate::exec::query_command(command, std::time::Duration::from_secs(10))
             .ok_or_else(|| ide_core::IdeError::unavailable("Cannot query the selected Go SDK"))?;
         env.insert("GOROOT".into(), goroot);
@@ -173,6 +176,15 @@ pub fn prepare_debug_compiler(
     let path = std::env::join_paths(paths).map_err(|error| ide_core::IdeError::invalid(error.to_string()))?;
     env.insert("PATH".into(), path.to_string_lossy().into_owned());
     Ok(())
+}
+
+fn debug_compiler(
+    dir: &std::path::Path,
+    env: &std::collections::BTreeMap<String, String>,
+) -> Option<std::path::PathBuf> {
+    let path =
+        env.get("PATH").map(std::ffi::OsString::from).unwrap_or_else(|| ide_core::tool_path::search_path_in(dir));
+    ide_core::tool_path::find_command("go", &path, dir)
 }
 
 fn resolve_debug_target(
@@ -193,7 +205,7 @@ fn resolve_debug_target(
             return Err(ide_core::IdeError::invalid("Select Go source files or one package for debugging"));
         }
         let files: Vec<_> =
-            targets.iter().map(|target| dunce::canonicalize(dir.join(target))).collect::<Result<_, _>>()?;
+            targets.iter().map(|target| ide_core::canonicalize(dir.join(target))).collect::<Result<_, _>>()?;
         let first = files.first().ok_or_else(|| ide_core::IdeError::invalid("Go debug target is missing"))?;
         if files.iter().any(|file| file.parent() != first.parent()) {
             return Err(ide_core::IdeError::invalid("Go source files must be in the same directory"));
@@ -203,9 +215,7 @@ fn resolve_debug_target(
         extra["__goSourceArgs"] = json!(true);
         return Ok(());
     }
-    let path = env.get("PATH").map(std::ffi::OsString::from).unwrap_or_else(crate::exec::search_path);
-    let go = ide_core::process::find_executable("go", &path)
-        .ok_or_else(|| ide_core::IdeError::unavailable("Go executable not found"))?;
+    let go = debug_compiler(dir, env).ok_or_else(|| ide_core::IdeError::unavailable("Go executable not found"))?;
     let mut command = std::process::Command::new(go);
     command.args(["list", "-find", "-f", "{{.Dir}}"]).current_dir(dir).envs(env.iter());
     let mut args = flags.iter();
@@ -248,6 +258,7 @@ pub fn apply_to_debug(
     program_args: &mut Vec<String>,
     extra_json: &mut Option<String>,
     tags: &GoBuildTags,
+    elevated: bool,
 ) -> ide_core::IdeResult<()> {
     let mut extra: Value = extra_json
         .as_deref()
@@ -262,6 +273,13 @@ pub fn apply_to_debug(
                 env.entry(key.clone()).or_insert_with(|| value.into());
             }
         }
+    }
+    if matches!(extra["mode"].as_str(), Some("debug" | "test"))
+        && extra.get("debugServer").is_none()
+        && let Some(dir) = extra["__goBuildDir"].as_str().map(std::path::Path::new)
+        && let Some(go) = debug_compiler(dir, env)
+    {
+        toolchain::check_sdk(dir, &go, env)?;
     }
     if extra.get("__goToolArgs").is_some() {
         let mut args: Vec<String> = extra
@@ -281,17 +299,23 @@ pub fn apply_to_debug(
                 .collect::<Vec<_>>();
             merge_flags(&mut args, &flags);
         }
+        if elevated && !args.iter().any(|arg| arg == "-buildvcs=false") {
+            // An elevated Delve can run Go as another user (root on Unix): git refuses the user's
+            // repository as "dubious ownership" during VCS stamping, so skip VCS metadata for
+            // this debug build.
+            args.push("-buildvcs=false".into());
+        }
         resolve_debug_target(program, env, &mut extra, &mut args)?;
         if let Some(files) = extra.get("__goFiles").and_then(Value::as_array) {
             if extra["mode"] == "test" {
                 if let Some(file) = files.first().and_then(Value::as_str).map(std::path::Path::new) {
                     let mut command = std::process::Command::new("go");
-                    ide_core::process::host_env(&mut command);
+                    ide_core::process::host_env_with(&mut command, env.keys());
                     command.envs(env.iter());
                     let exclusions = ide_run::go::file_test_exclusions(command, file, &args)?;
                     *program = file
                         .parent()
-                        .map(dunce::canonicalize)
+                        .map(ide_core::canonicalize)
                         .transpose()?
                         .map(|dir| dir.to_string_lossy().into_owned());
                     ide_run::go::exclude_tests(program_args, &exclusions, true);
@@ -334,7 +358,7 @@ mod command_tests {
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::write(root.join("go.mod"), "module example.com/debugtargets\ngo 1.22\n").unwrap();
         for name in ["a", "b"] {
             std::fs::create_dir(root.join(name)).unwrap();
@@ -346,13 +370,19 @@ mod command_tests {
         };
         let mut program = None;
         let mut extra = launch("example.com/debugtargets/a");
-        apply_to_debug(&mut env, &mut program, &mut Vec::new(), &mut extra, &GoBuildTags::default()).unwrap();
+        apply_to_debug(&mut env, &mut program, &mut Vec::new(), &mut extra, &GoBuildTags::default(), false).unwrap();
         assert_eq!(program.as_deref(), root.join("a").to_str());
         let value: Value = serde_json::from_str(extra.as_deref().unwrap()).unwrap();
         assert!(value.get("__goTargets").is_none());
-        let error =
-            apply_to_debug(&mut env, &mut program, &mut Vec::new(), &mut launch("./..."), &GoBuildTags::default())
-                .unwrap_err();
+        let error = apply_to_debug(
+            &mut env,
+            &mut program,
+            &mut Vec::new(),
+            &mut launch("./..."),
+            &GoBuildTags::default(),
+            false,
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("requires one package"), "{error}");
         std::fs::write(root.join("main.go"), "package main\nfunc main(){helper()}\n").unwrap();
         std::fs::write(root.join("helper.go"), "package main\nfunc helper(){}\n").unwrap();
@@ -360,7 +390,7 @@ mod command_tests {
             json!({"mode":"debug","__goBuildDir":root,"__goTargets":["main.go","helper.go"],"__goToolArgs":[]})
                 .to_string(),
         );
-        apply_to_debug(&mut env, &mut program, &mut Vec::new(), &mut extra, &GoBuildTags::default()).unwrap();
+        apply_to_debug(&mut env, &mut program, &mut Vec::new(), &mut extra, &GoBuildTags::default(), false).unwrap();
         assert_eq!(program.as_deref(), root.join("main.go").to_str());
         let value: Value = serde_json::from_str(extra.as_deref().unwrap()).unwrap();
         assert_eq!(
@@ -423,7 +453,7 @@ mod command_tests {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
         std::fs::write(root.join("go.mod"), "module example.com/scoped\ngo 1.22\n").unwrap();
         std::fs::write(
             root.join("chosen_test.go"),
@@ -440,7 +470,7 @@ mod command_tests {
         let mut args = vec!["-test.run".into(), "^TestChosen$".into(), "-test.skip=Old".into()];
         let mut extra =
             Some(json!({"mode":"test","__goToolArgs":[],"__goFiles":[program.as_ref().unwrap()]}).to_string());
-        apply_to_debug(&mut env, &mut program, &mut args, &mut extra, &GoBuildTags::default()).unwrap();
+        apply_to_debug(&mut env, &mut program, &mut args, &mut extra, &GoBuildTags::default(), false).unwrap();
         assert_eq!(program.as_deref(), root.to_str());
         assert_eq!(args, ["-test.skip", "Old|^(TestOther)$", "-test.run", "^TestChosen$"]);
         let extra: Value = serde_json::from_str(extra.as_deref().unwrap()).unwrap();
@@ -468,12 +498,12 @@ mod command_tests {
         let mut env = BTreeMap::from([("GOOS".into(), "darwin".into())]);
         let mut extra =
             Some(json!({"mode":"test", "__goUseTags":true, "__goToolArgs":["-tags", "explicit"]}).to_string());
-        apply_to_debug(&mut env, &mut None, &mut Vec::new(), &mut extra, &tags).unwrap();
+        apply_to_debug(&mut env, &mut None, &mut Vec::new(), &mut extra, &tags, false).unwrap();
         let extra: Value = serde_json::from_str(extra.as_deref().unwrap()).unwrap();
         assert_eq!(extra["buildFlags"], json!(["-tags=project,explicit"]));
         assert!(extra.get("__goUseTags").is_none());
         assert_eq!(env["GOOS"], "darwin");
-        assert!(apply_to_debug(&mut env, &mut None, &mut Vec::new(), &mut Some("{".into()), &tags).is_err());
+        assert!(apply_to_debug(&mut env, &mut None, &mut Vec::new(), &mut Some("{".into()), &tags, false).is_err());
     }
 }
 

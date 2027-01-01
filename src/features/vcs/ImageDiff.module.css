@@ -19,6 +19,9 @@
   background: var(--bg-toolbar-selected, var(--bg-tree-selected));
   color: var(--fg-strong);
 }
+.modes > button {
+  min-height: var(--h-control);
+}
 .separator {
   height: 16px;
   border-inline-start: 1px solid var(--border-strong);
@@ -86,6 +89,61 @@
   background-color: var(--bg-elev);
   background-image: conic-gradient(var(--bg-hover) 25%, transparent 0 50%, var(--bg-hover) 0 75%, transparent 0);
   background-size: 16px 16px;
+}
+/* Swipe: the after revision is clipped to the right of the divider. */
+.swipe {
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+.swipeAfter {
+  position: absolute;
+  inset: 0;
+  clip-path: inset(0 0 0 var(--swipe));
+}
+.divider {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: var(--swipe);
+  width: 2px;
+  transform: translateX(-50%);
+  background: var(--accent);
+  outline: none;
+}
+/* A wider grab handle, centred on the line. */
+.divider::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: var(--space-3);
+  height: calc(3 * var(--space-2));
+  border-radius: var(--radius-control);
+  background: var(--accent);
+  box-shadow: 0 0 0 1px var(--bg-editor);
+  transform: translate(-50%, -50%);
+}
+.divider:focus-visible::after {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+/* Onion skin: the after revision fades over the before one. */
+.onionAfter {
+  position: absolute;
+  inset: 0;
+  opacity: var(--onion);
+}
+.headingTools {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+.missing {
+  color: var(--fg-muted);
+}
+.opacity input {
+  width: 120px;
 }
 .message {
   margin: auto;

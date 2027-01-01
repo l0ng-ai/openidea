@@ -1,22 +1,41 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { redo, redoDepth, undo } from "@codemirror/commands";
 import { ChangeSet, EditorState, StateEffect } from "@codemirror/state";
 import { showTooltip, type Tooltip } from "@codemirror/view";
 import { foldedRanges, indentUnit, language as languageFacet } from "@codemirror/language";
 import {
   HEAVY_LIMIT,
+  markLibraryFile,
   onEditorEvent,
   registerSaveParticipant,
   remoteChange,
   setLibraryRoots,
   shownAgain,
+  transientChange,
+  registerEditorContribution,
 } from "@/editor/api";
-import type { DocId } from "@/platform/ipc";
+import type { DocId, OutlineItem } from "@/platform/ipc";
+import { useProject } from "@/platform/project";
+import { useProjectRoots } from "@/platform/projectRoots";
 import { createMemoryBackend, type DocDirtyEvent, type MemoryBackend } from "../backend";
-import { _resetLanguages } from "../cm/languages";
+import { _resetLanguages, findLanguageDescription } from "../cm/languages";
+import { backendFolds } from "../cm/folding";
 import { heavyExtension } from "../cm/setup";
-import { DocModel, DocumentManager, ModifiedRanges, saveCleanupChanges, useDocMeta } from "./document";
+import { cursorLineDown, cursorLineUp } from "../cm/verticalMotion";
+import {
+  DocModel,
+  DocumentManager,
+  HIGHLIGHTS_RETRY_DELAY,
+  ModifiedRanges,
+  saveCleanupChanges,
+  useDocMeta,
+} from "./document";
 import { EditorSlot, type SlotHost } from "./slot";
+import { utf8Length } from "../sync/DocSync";
 import { formatOptionsOf } from "@/editor/lsp/format";
+import { diagnosticsFor } from "@/editor/lsp/diagnostics";
+import { lspDoc } from "@/editor/lsp/lsp";
+import { stringConcatenationExtension } from "@/editor/lsp/semantic/javascript/stringConcatenation";
 import { convertIndentsToSpacesSpec, convertIndentsToTabsSpec } from "../cm/lines";
 
 const host: SlotHost = {
@@ -49,7 +68,8 @@ function deferred() {
   return { promise, resolve };
 }
 
-function setup(files: Record<string, string>, settings = {}) {
+function setup(files: Record<string, string>, given = {}) {
+  const settings = { files: { ensureFinalNewline: true }, ...given };
   _resetLanguages();
   const backend: MemoryBackend = createMemoryBackend(files);
   const scheduled: Array<() => void> = [];
@@ -66,7 +86,92 @@ function setup(files: Record<string, string>, settings = {}) {
 
 afterEach(() => useDocMeta.setState({}, true));
 
+it("keeps an indent narrower than the tab size when settings are applied again", async () => {
+  const codeStyle = { languages: { typescript: { tabSize: 4, indent: 2 } }, detectIndents: false, editorconfig: false };
+  const { manager } = setup({ "/p/a.ts": "let a;\n" }, { editor: { codeStyle } });
+  const model = await manager.acquire("/p/a.ts");
+  const indent = { tabSize: 4, insertSpaces: true, indentSize: 2 };
+  expect(model.effectiveIndent()).toEqual(indent);
+  manager.applySettings();
+  expect(useDocMeta.getState()["/p/a.ts"]?.indent).toEqual(indent);
+  manager.stop();
+});
+
+describe("plugin syntax provider retry (#11157)", () => {
+  it("re-asks the backend when a plugin language's provider answered empty, and stops once it answers", async () => {
+    vi.useFakeTimers();
+    try {
+      const { backend, manager } = setup({});
+      const open = backend.open.bind(backend);
+      vi.spyOn(backend, "open").mockImplementation(async (file) => ({ ...(await open(file)), language: "starlark" }));
+      const highlights = vi
+        .spyOn(backend, "highlights")
+        .mockResolvedValueOnce({ kinds: [], data: [] })
+        .mockResolvedValue({ kinds: ["function"], data: [0, 5, 0] });
+      try {
+        const model = await manager.acquire("/p/BUILD.bazel");
+        expect(model.desc).toBeNull();
+        await vi.advanceTimersByTimeAsync(1500);
+        expect(highlights).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(HIGHLIGHTS_RETRY_DELAY);
+        expect(highlights).toHaveBeenCalledTimes(2);
+        // The provider answered: no further re-asks.
+        await vi.advanceTimersByTimeAsync(HIGHLIGHTS_RETRY_DELAY * 3);
+        expect(highlights).toHaveBeenCalledTimes(2);
+      } finally {
+        manager.stop();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives up after a bounded number of re-asks when the provider never answers", async () => {
+    vi.useFakeTimers();
+    try {
+      const { backend, manager } = setup({});
+      const open = backend.open.bind(backend);
+      vi.spyOn(backend, "open").mockImplementation(async (file) => ({ ...(await open(file)), language: "starlark" }));
+      const highlights = vi.spyOn(backend, "highlights").mockResolvedValue({ kinds: [], data: [] });
+      try {
+        await manager.acquire("/p/BUILD.bazel");
+        await vi.advanceTimersByTimeAsync(1500);
+        expect(highlights).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(HIGHLIGHTS_RETRY_DELAY * 10);
+        expect(highlights).toHaveBeenCalledTimes(6);
+      } finally {
+        manager.stop();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("DocumentManager + slots", () => {
+  it("keeps a mounted editor and its offline typing when a host assigns a new document id", async () => {
+    const { manager, backend, frame } = setup({ "/p/a.txt": "abc" });
+    const model = await manager.acquire("/p/a.txt");
+    const slot = new EditorSlot(model, "t1", host);
+    try {
+      const original = model.doc;
+      model.sync.pause();
+      await backend.close(original);
+      backend.files.set("/p/a.txt", "remote abc");
+      slot.dispatchLocal({ changes: { from: 3, insert: "!" }, userEvent: "input.type" });
+      await frame();
+      await manager.resumeDocuments(new AbortController().signal);
+      await frame();
+      expect(model.doc).not.toBe(original);
+      expect(manager.byId.get(model.doc)).toBe(model);
+      expect(manager.byId.has(original)).toBe(false);
+      expect(slot.currentState().doc.toString()).toBe("remote abc!");
+      expect(await backend.snapshot(model.doc)).toMatchObject({ text: "remote abc!", dirty: true });
+    } finally {
+      manager.stop();
+    }
+  });
+
   it("emits a versioned document change from a real local edit", async () => {
     const { manager, frame } = setup({ "/p/a.txt": "abc" });
     const model = await manager.acquire("/p/a.txt");
@@ -143,6 +248,67 @@ describe("DocumentManager + slots", () => {
     }
   });
 
+  it.each([
+    ["off", {}, 0, []],
+    ["on", { methodBodies: true }, 0, [4, 9]],
+    ["on, with the caret in a method", { methodBodies: true }, 6, [9]],
+  ])("folds method bodies by default when %s", async (_state, folding, caret, expected) => {
+    const path = "/p/A.java";
+    const { backend, manager } = setup(
+      {
+        [path]: [
+          "class A {",
+          "  @Override",
+          "  public void a(int x,",
+          "      int y) {",
+          "    if (x > y) {",
+          "      run();",
+          "    }",
+          "  }",
+          "  void b() {",
+          "    run();",
+          "  }",
+          "  void c() {}",
+          "}",
+        ].join("\n"),
+      },
+      { editor: { folding } },
+    );
+    vi.spyOn(backend, "folding").mockResolvedValue([
+      { start_line: 0, end_line: 12, kind: "region" },
+      { start_line: 3, end_line: 7, kind: "region" },
+      { start_line: 4, end_line: 6, kind: "region" },
+      { start_line: 8, end_line: 10, kind: "region" },
+    ]);
+    const item = (
+      name: string,
+      kind: OutlineItem["kind"],
+      start: number,
+      end: number,
+      children: OutlineItem[] = [],
+    ): OutlineItem => {
+      const range = { start: { line: start, col: 2 }, end: { line: end, col: 3 } };
+      return { name, detail: null, kind, range, selection_range: range, children };
+    };
+    vi.spyOn(backend, "outline").mockResolvedValue([
+      item("A", "class", 0, 12, [item("a", "method", 1, 7), item("b", "method", 8, 10), item("c", "method", 11, 11)]),
+    ]);
+    try {
+      const model = await manager.acquire(path);
+      const slot = new EditorSlot(model, "java", host);
+      if (caret) slot.dispatchLocal({ selection: { anchor: slot.state.doc.line(caret).from } });
+      await vi.waitFor(() => expect(slot.state.field(backendFolds)).toHaveLength(4));
+      const lines: number[] = [];
+      foldedRanges(slot.state).between(0, slot.state.doc.length, (from) => {
+        lines.push(slot.state.doc.lineAt(from).number);
+      });
+      expect(lines).toEqual(expected);
+      slot.dispose();
+    } finally {
+      manager.stop();
+    }
+  });
+
   it("requests Kotlin declaration highlights while retaining its CodeMirror language", async () => {
     const { backend, manager, frame } = setup({ "/p/Palette.kt": "class Greeter { fun greet() {} }" });
     const highlights = vi.spyOn(backend, "highlights").mockResolvedValue({ kinds: ["function"], data: [20, 25, 0] });
@@ -150,6 +316,50 @@ describe("DocumentManager + slots", () => {
     await frame();
     expect(model.language).not.toBeNull();
     expect(model.getMeta().language).toBe("kotlin");
+    await vi.waitFor(() => expect(highlights).toHaveBeenCalledWith(model.doc));
+    manager.stop();
+  });
+
+  it("skips YAML parsing and background requests for large Unity scenes", async () => {
+    const path = "/p/Assets/Large.unity";
+    const { backend, manager, frame } = setup({ [path]: "%YAML 1.1\n--- !u!1 &1\nGameObject:\n" });
+    const open = backend.open.bind(backend);
+    vi.spyOn(backend, "open").mockImplementation(async (file) => ({
+      ...(await open(file)),
+      language: "unity-yaml",
+      uiMode: "YAML",
+      large: true,
+    }));
+    const highlights = vi.spyOn(backend, "highlights");
+    const outline = vi.spyOn(backend, "outline");
+    try {
+      const model = await manager.acquire(path);
+      await model.loadLanguage();
+      model.scheduleRefresh(0);
+      await frame();
+      expect(model.language).toBeNull();
+      expect(highlights).not.toHaveBeenCalled();
+      expect(outline).not.toHaveBeenCalled();
+    } finally {
+      manager.stop();
+    }
+  });
+
+  it("requests Unity YAML highlights while retaining its CodeMirror YAML language", async () => {
+    const path = "/p/Assets/Level.unity";
+    const { backend, manager, frame } = setup({ [path]: "%YAML 1.1\n--- !u!1 &1\nGameObject:\n  m_Name: Player\n" });
+    const open = backend.open.bind(backend);
+    vi.spyOn(backend, "open").mockImplementation(async (file) => ({
+      ...(await open(file)),
+      language: "unity-yaml",
+      uiMode: "YAML",
+    }));
+    const highlights = vi.spyOn(backend, "highlights").mockResolvedValue({ kinds: ["keyword"], data: [0, 5, 0] });
+    const model = await manager.acquire(path);
+    await frame();
+    expect(model.language).not.toBeNull();
+    expect(model.getMeta().language).toBe("unity-yaml");
+    expect(model.getMeta().uiMode).toBe("YAML");
     await vi.waitFor(() => expect(highlights).toHaveBeenCalledWith(model.doc));
     manager.stop();
   });
@@ -469,7 +679,7 @@ describe("DocumentManager + slots", () => {
         const dirty = state[path]?.dirty;
         if (dirty !== undefined && dirty !== previous[path]?.dirty) transitions.push(dirty);
       });
-      let pending: Promise<void> | undefined;
+      let pending: Promise<string | undefined> | undefined;
       try {
         slot.dispatchLocal({ changes: { from: 4, insert: " saved" } });
         await model.sync.whenIdle();
@@ -561,7 +771,7 @@ describe("DocumentManager + slots", () => {
       await write.promise;
       await originalSave(doc);
     });
-    let pending: Promise<void> | undefined;
+    let pending: Promise<string | undefined> | undefined;
     try {
       slot.dispatchLocal({ changes: { from: 4, insert: " first" } });
       await model.sync.whenIdle();
@@ -600,7 +810,7 @@ describe("DocumentManager + slots", () => {
     }
   });
 
-  it.each(["explicit", "auto"] as const)(
+  it.each(["explicit", "auto", "timed"] as const)(
     "%s save leaves untouched documents byte-for-byte unchanged",
     async (reason) => {
       const files = {
@@ -629,8 +839,8 @@ describe("DocumentManager + slots", () => {
         }
         expect(backend.files.get("/p/edited.java")).toBe("// edited\nclass Edited {}\n");
         expect(save.mock.calls).toEqual([[edited.model.doc]]);
-        expect(participant).toHaveBeenCalledTimes(reason === "explicit" ? 1 : 0);
-        if (reason === "explicit") expect(participant.mock.calls[0]![0].path).toBe("/p/edited.java");
+        expect(participant).toHaveBeenCalledTimes(reason === "auto" ? 0 : 1);
+        if (reason !== "auto") expect(participant.mock.calls[0]![0].path).toBe("/p/edited.java");
         await manager.saveAll(reason);
         expect(save).toHaveBeenCalledTimes(1);
       } finally {
@@ -639,6 +849,128 @@ describe("DocumentManager + slots", () => {
       }
     },
   );
+
+  describe("a timer's save (#15664)", () => {
+    const path = "/p/main.rs";
+    const blanks = "fn a() {\n    b();\n    \n    \n}\n";
+
+    /** `b();` with two blank lines typed after it and `after` on the last of them, saved by a timer. */
+    async function timedSave(after = "", general = {}) {
+      const { backend, manager } = setup({ [path]: "fn a() {\n    b();\n}\n" }, { editor: { general } });
+      const save = vi.spyOn(backend, "save");
+      const model = await manager.acquire(path);
+      const slot = new EditorSlot(model, "t1", host);
+      const view = slot.mount(document.createElement("div"));
+      const insert = `\n    \n    ${after}`;
+      view.dispatch({ changes: { from: 17, insert }, selection: { anchor: 17 + insert.length }, userEvent: "input" });
+      await manager.saveAll("timed");
+      const type = (at: number, insert: string) =>
+        view.dispatch({ changes: { from: at, insert }, selection: { anchor: at + insert.length }, userEvent: "input" });
+      return { backend, manager, model, slot, view, save, type, disk: () => backend.files.get(path) };
+    }
+
+    it("lets the caret keep its column between the blank lines at it", async () => {
+      const { manager, model, view, disk } = await timedSave();
+      try {
+        expect(disk()).toBe(blanks);
+        expect(model.getMeta().dirty).toBe(false);
+        cursorLineUp(view);
+        expect(view.state.selection.main.head).toBe(22);
+        cursorLineDown(view);
+        expect(view.state.selection.main.head).toBe(27);
+      } finally {
+        manager.stop();
+      }
+    });
+
+    it("tidies the blank lines above code the caret is on, as nothing may be typed after it", async () => {
+      const { manager, disk } = await timedSave("\n    c();");
+      try {
+        expect(disk()).toBe("fn a() {\n    b();\n\n\n    c();\n}\n");
+      } finally {
+        manager.stop();
+      }
+    });
+
+    it("tidies the other lines, and those it left with the next edit once the caret is elsewhere", async () => {
+      const { manager, type, disk } = await timedSave();
+      try {
+        type(0, "// a  \n");
+        await manager.saveAll("timed");
+        expect(disk()).toBe("// a\nfn a() {\n    b();\n\n\n}\n");
+      } finally {
+        manager.stop();
+      }
+    });
+
+    it("remembers the lines it left once when a split shows them too", async () => {
+      const { manager, model, type } = await timedSave();
+      try {
+        new EditorSlot(model, "t2", host).mount(document.createElement("div")).dispatch({ selection: { anchor: 22 } });
+        type(27, "\n    ");
+        await manager.saveAll("timed");
+        const { length } = model.modified.ranges;
+        for (let i = 0; i < 3; i++) {
+          model.primarySlot()!.dispatchLocal({ changes: { from: 0, insert: "/" } });
+          // oxlint-disable-next-line no-await-in-loop -- one save after the other
+          await manager.saveAll("timed");
+        }
+        expect(model.modified.ranges).toHaveLength(length);
+      } finally {
+        manager.stop();
+      }
+    });
+
+    it.each(["explicit", "auto", "timed"] as const)(
+      "is not followed by another save just to tidy: %s",
+      async (reason) => {
+        const { manager, model, view, save } = await timedSave();
+        try {
+          view.dispatch({ selection: { anchor: 0 } });
+          await manager.saveAll(reason);
+          expect(save).toHaveBeenCalledOnce();
+          expect(view.state.doc.toString()).toBe(blanks);
+          expect(model.getMeta().dirty).toBe(false);
+        } finally {
+          manager.stop();
+        }
+      },
+    );
+
+    it("leaves what another program writes into the saved file as it is", async () => {
+      const { backend, manager, model, type, disk } = await timedSave();
+      try {
+        backend.patch(model.doc, [{ from: 27, to: 27, insert: "\n// theirs  " }]);
+        await backend.save(model.doc);
+        await settle();
+        type(0, "// a\n");
+        await manager.saveAll("timed");
+        expect(disk()).toBe("// a\nfn a() {\n    b();\n    \n    \n// theirs  \n}\n");
+      } finally {
+        manager.stop();
+      }
+    });
+
+    it("keeps the blank lines at the caret at the end of the file, too", async () => {
+      const { manager, type, disk } = await timedSave("", { removeTrailingBlankLines: true });
+      try {
+        type(blanks.length, "\n\n");
+        await manager.saveAll("timed");
+        expect(disk()).toBe("fn a() {\n    b();\n\n\n}\n\n\n");
+      } finally {
+        manager.stop();
+      }
+    });
+
+    it("strips them, too, when the caret's line does not keep its spaces", async () => {
+      const { manager, disk } = await timedSave("", { keepTrailingOnCaretLine: false });
+      try {
+        expect(disk()).toBe("fn a() {\n    b();\n\n\n}\n");
+      } finally {
+        manager.stop();
+      }
+    });
+  });
 
   it("save cleanup keeps what a rollback put back", async () => {
     const { backend, manager } = setup({ "/p/Posts.php": "<?php\n}\n", "/p/a.txt": "x\n" });
@@ -798,6 +1130,336 @@ describe("DocumentManager + slots", () => {
     }
   });
 
+  describe("a file that becomes a library source while it is open", () => {
+    const file = "/p/gen/a.ts";
+    const exclude = (manager: DocumentManager, excluded: string[]) => {
+      useProject.setState({ settings: { projectStructure: { excluded } } as never });
+      manager.applySettings();
+    };
+    beforeEach(() => {
+      useProject.setState({ project: { root: "/p" } as never, settings: null });
+      useProjectRoots.setState({ root: "/p", detected: [], linkedModules: [], librariesListed: true });
+    });
+    afterEach(() => {
+      useProjectRoots.setState({ root: null, detected: [], linkedModules: [], librariesListed: false });
+      useProject.setState({ project: null, settings: null });
+    });
+
+    it("loses its inspection problems when its folder is marked as Excluded, and has them again after", async () => {
+      const remove = registerEditorContribution({
+        id: "test.inspection",
+        extensions: (ctx) => [lspDoc.of(ctx), stringConcatenationExtension()],
+      });
+      const { manager } = setup({ [file]: 'const s = "a" + b;\n' });
+      const slot = new EditorSlot(await manager.acquire(file), "t1", host);
+      const problems = () => diagnosticsFor(file).length;
+      try {
+        slot.mount(document.body);
+        await vi.waitFor(() => expect(problems()).toBe(1), 5000);
+        exclude(manager, ["gen"]);
+        await vi.waitFor(() => expect(problems()).toBe(0), 5000);
+        exclude(manager, []);
+        await vi.waitFor(() => expect(problems()).toBe(1), 5000);
+      } finally {
+        slot.dispose();
+        remove();
+      }
+    });
+
+    it("configures only its own editors, once per change", async () => {
+      const { manager } = setup({ [file]: "let a;", "/p/src/b.ts": "let b;" });
+      const slot = new EditorSlot(await manager.acquire(file), "t1", host);
+      const other = new EditorSlot(await manager.acquire("/p/src/b.ts"), "t2", host);
+      const sync = vi.spyOn(slot, "syncContributions");
+      const untouched = vi.spyOn(other, "syncContributions");
+      exclude(manager, []);
+      expect(sync).not.toHaveBeenCalled();
+      exclude(manager, ["gen"]);
+      exclude(manager, ["gen", "out"]);
+      expect(sync).toHaveBeenCalledExactlyOnceWith(true);
+      exclude(manager, ["gen/other"]);
+      expect(sync).toHaveBeenCalledTimes(2);
+      expect(untouched).not.toHaveBeenCalled();
+      slot.dispose();
+      other.dispose();
+    });
+
+    it("follows library roots and detected folders that arrive after it opened, and stays editable", async () => {
+      const { manager } = setup({ [file]: "let a;" });
+      const model = await manager.acquire(file);
+      const slot = new EditorSlot(model, "t1", host);
+      const sync = vi.spyOn(slot, "syncContributions");
+      const dispose = setLibraryRoots("test", ["/p/gen"]);
+      expect(sync).toHaveBeenCalledTimes(1);
+      dispose();
+      expect(sync).toHaveBeenCalledTimes(2);
+      useProjectRoots.setState({ detected: [{ path: "gen", kind: "excluded", detectedFrom: "/p/pom.xml" }] });
+      expect(sync).toHaveBeenCalledTimes(3);
+      expect(model.getMeta().readOnly).toBe(false);
+      slot.dispose();
+    });
+
+    it("is not configured anew when another project opens in the window", async () => {
+      const { manager } = setup({ [file]: "let a;" });
+      const slot = new EditorSlot(await manager.acquire(file), "t1", host);
+      const sync = vi.spyOn(slot, "syncContributions");
+      useProject.setState({ project: { root: "/q" } as never, settings: {} as never });
+      manager.applySettings();
+      useProjectRoots.setState({ root: "/q" });
+      expect(sync).not.toHaveBeenCalled();
+      slot.dispose();
+    });
+
+    it("leaves a linked module's file alone while the libraries are listed again", async () => {
+      const linked = "/linked/src/Direct.java";
+      const { manager } = setup({ [linked]: "class Direct {}" });
+      useProjectRoots.setState({
+        linkedModules: ["/linked"],
+        detected: [{ path: "linked", kind: "source", detectedFrom: "/linked/pom.xml" }],
+      });
+      const slot = new EditorSlot(await manager.acquire(linked), "t1", host);
+      const sync = vi.spyOn(slot, "syncContributions");
+      useProjectRoots.setState({ librariesListed: false });
+      exclude(manager, ["out"]);
+      useProjectRoots.setState({ librariesListed: true });
+      expect(sync).not.toHaveBeenCalled();
+      slot.dispose();
+    });
+  });
+
+  describe("a library source whose module is linked to the project", () => {
+    const path = "/linked/src/Foo.java";
+    const link = (linkedModules: string[], librariesListed = true) =>
+      useProjectRoots.setState({
+        root: "/p",
+        librariesListed,
+        linkedModules,
+        detected: linkedModules.map((m) => ({ path: m.slice(1), kind: "source", detectedFrom: `${m}/pom.xml` })),
+      });
+    beforeEach(() => {
+      useProject.setState({ project: { root: "/p" } as never });
+      link([]);
+      markLibraryFile(path);
+    });
+    afterEach(() => {
+      link(["/linked"]);
+      useProjectRoots.setState({ root: null, librariesListed: false, linkedModules: [], detected: [] });
+      useProject.setState({ project: null });
+    });
+
+    it("becomes editable, and stays so with its edits when the module is unlinked", async () => {
+      const { manager } = setup({ [path]: "class Foo {}", "/p/Other.java": "class Other {}" });
+      const model = await manager.acquire(path);
+      const slot = new EditorSlot(model, "t1", host);
+      const other = new EditorSlot(await manager.acquire("/p/Other.java"), "t2", host);
+      const untouched = other.currentState();
+      expect(slot.currentState().readOnly).toBe(true);
+      link(["/linked"]);
+      expect(model.getMeta()).toMatchObject({ readOnly: false, banner: null });
+      expect(slot.currentState().readOnly).toBe(false);
+      // A request under way in another document goes on: its editor isn't configured anew.
+      expect(other.currentState()).toBe(untouched);
+      link([]);
+      model.setMeta({ dirty: true });
+      await model.save("explicit");
+      expect(model.getMeta()).toMatchObject({ dirty: false, readOnly: false });
+      slot.dispose();
+      other.dispose();
+    });
+
+    it("stays read-only when the file itself is", async () => {
+      const { backend, manager } = setup({ [path]: "class Foo {}" });
+      let handler: Parameters<NonNullable<typeof backend.onReadOnly>>[0] = () => {};
+      backend.onReadOnly = (h) => {
+        handler = h;
+        return () => {};
+      };
+      manager.stop();
+      manager.start();
+      const model = await manager.acquire(path);
+      handler({ doc: model.doc, readOnly: true });
+      link(["/linked"]);
+      expect(model.getMeta()).toMatchObject({ readOnly: true, banner: "readOnly" });
+      handler({ doc: model.doc, readOnly: false });
+      expect(model.getMeta()).toMatchObject({ readOnly: false, banner: null });
+    });
+
+    it("keeps what Make File Read-only / Writable set", async () => {
+      const { manager } = setup({ [path]: "class Foo {}" });
+      const model = await manager.acquire(path);
+      model.setReadOnly(false);
+      model.setReadOnly(true);
+      link(["/linked"]);
+      expect(model.getMeta()).toMatchObject({ readOnly: true, banner: "readOnly" });
+    });
+
+    it("is read-only again once its folder is listed as a library, but not over unsaved edits", async () => {
+      const { manager } = setup({ [path]: "class Foo {}" });
+      const model = await manager.acquire(path);
+      link(["/linked"]);
+      model.setMeta({ dirty: true });
+      const dispose = setLibraryRoots("test", ["/linked/src"]);
+      try {
+        expect(model.getMeta().readOnly).toBe(false);
+        await model.save("explicit");
+        // Nothing is left to save: it is read-only at once.
+        expect(model.getMeta()).toMatchObject({ dirty: false, readOnly: true, banner: null });
+      } finally {
+        dispose();
+      }
+      expect(model.getMeta().readOnly).toBe(false);
+    });
+
+    it("stays writable after the save when the user made it so meanwhile", async () => {
+      const { manager } = setup({ [path]: "class Foo {}" });
+      link(["/linked"]);
+      const model = await manager.acquire(path);
+      model.setMeta({ dirty: true });
+      const dispose = setLibraryRoots("test", ["/linked/src"]);
+      model.setReadOnly(true);
+      model.setReadOnly(false);
+      await model.save("explicit");
+      expect(model.getMeta()).toMatchObject({ dirty: false, readOnly: false });
+      dispose();
+    });
+
+    it("waits for both lists before it releases the file", async () => {
+      const { manager } = setup({ [path]: "class Foo {}" });
+      const model = await manager.acquire(path);
+      useProjectRoots.setState({ librariesListed: false });
+      link(["/linked"], false);
+      expect(model.getMeta().readOnly).toBe(true);
+      useProjectRoots.setState({ librariesListed: true });
+      expect(model.getMeta().readOnly).toBe(false);
+    });
+
+    it("is read-only when a navigation opens it after its module was unlinked and its edits saved", async () => {
+      const { manager } = setup({ [path]: "class Foo {}" });
+      link(["/linked"]);
+      const model = await manager.acquire(path);
+      model.setMeta({ dirty: true });
+      link([]);
+      // Kept without a tab for its unsaved edits, then opened again.
+      markLibraryFile(path);
+      expect(await manager.acquire(path)).toBe(model);
+      expect(model.getMeta().readOnly).toBe(false);
+      await model.save("explicit");
+      expect(model.getMeta()).toMatchObject({ dirty: false, readOnly: true });
+    });
+
+    it.each([
+      ["outside the modules", []],
+      ["in a module", ["/linked"]],
+    ])("leaves a library file %s writable that was made so", async (_, modules) => {
+      const dispose = setLibraryRoots("test", ["/linked/src"]);
+      const { manager } = setup({ [path]: "class Foo {}" });
+      link(modules);
+      const model = await manager.acquire(path);
+      expect(model.getMeta().readOnly).toBe(true);
+      model.setReadOnly(false);
+      link([...modules]);
+      expect(model.getMeta().readOnly).toBe(false);
+      model.setMeta({ dirty: true });
+      expect(await manager.acquire(path)).toBe(model);
+      await model.save("explicit");
+      expect(await manager.acquire(path)).toBe(model);
+      expect(model.getMeta()).toMatchObject({ dirty: false, readOnly: false });
+      dispose();
+    });
+
+    it("leaves a file opened by hand editable when a navigation opens it too", async () => {
+      const file = "/elsewhere/Direct.java";
+      const { manager } = setup({ [file]: "" });
+      const model = await manager.acquire(file);
+      markLibraryFile(file);
+      expect(await manager.acquire(file)).toBe(model);
+      expect(model.getMeta().readOnly).toBe(false);
+    });
+
+    it("leaves the files in the project folder and of an unlinked module as they are", async () => {
+      const files = ["/p/lib/Own.java", "/linked/src/Direct.java"];
+      const { manager } = setup(Object.fromEntries(files.map((f) => [f, ""])));
+      link(["/linked"]);
+      const models = await Promise.all(files.map((f) => manager.acquire(f)));
+      link([]);
+      const dispose = setLibraryRoots("test", ["/p/lib", "/linked/src"]);
+      expect(models.map((m) => m.getMeta().readOnly)).toEqual([false, false]);
+      dispose();
+    });
+
+    it("configures the editors of a file opened before the module arrived for the project", async () => {
+      const file = "/linked/src/Direct.java";
+      const { manager } = setup({ [file]: "class Direct {}" });
+      const slot = new EditorSlot(await manager.acquire(file), "t1", host);
+      const sync = vi.spyOn(slot, "syncContributions");
+      link(["/linked"]);
+      expect(sync).toHaveBeenCalledExactlyOnceWith(true);
+      link(["/linked"]);
+      expect(sync).toHaveBeenCalledOnce();
+      slot.dispose();
+    });
+
+    it("rebuilds an editor's other extensions only when its document context changes", async () => {
+      const file = "/p/src/Contributed.java";
+      const built: string[] = [];
+      const contribute = (id: string) =>
+        registerEditorContribution({
+          id,
+          extensions: (ctx) => {
+            if (ctx.path === file) built.push(id);
+            return [];
+          },
+        });
+      const removeFirst = contribute("test.first");
+      const { manager } = setup({ [file]: "class Foo {}" });
+      const slot = new EditorSlot(await manager.acquire(file), "t1", host);
+      built.length = 0;
+      const removeLater = contribute("test.later");
+      slot.syncContributions();
+      expect(built).toEqual(["test.later"]);
+      built.length = 0;
+      slot.syncContributions(true);
+      expect(built).toEqual(["test.first", "test.later"]);
+      slot.dispose();
+      removeLater();
+      removeFirst();
+    });
+
+    it("keeps a read-only change that arrives while the document opens", async () => {
+      const { backend, manager } = setup({ [path]: "class Foo {}" });
+      let handler: Parameters<NonNullable<typeof backend.onReadOnly>>[0] = () => {};
+      backend.onReadOnly = (h) => {
+        handler = h;
+        return () => {};
+      };
+      manager.stop();
+      manager.start();
+      const open = vi.spyOn(backend, "open");
+      const load = vi.spyOn(DocModel.prototype, "loadLanguage").mockImplementation(async () => {
+        const info = await open.mock.results[0]!.value;
+        handler({ doc: info.id, readOnly: true });
+        link(["/linked"]);
+      });
+      try {
+        expect((await manager.acquire(path)).getMeta()).toMatchObject({ readOnly: true, banner: "readOnly" });
+      } finally {
+        load.mockRestore();
+        manager.stop();
+      }
+    });
+
+    it("opens editable when the module arrives while the document opens", async () => {
+      const { manager } = setup({ [path]: "class Foo {}" });
+      const load = vi.spyOn(DocModel.prototype, "loadLanguage").mockImplementation(async () => link(["/linked"]));
+      try {
+        expect((await manager.acquire(path)).getMeta()).toMatchObject({ readOnly: false, banner: null });
+        expect(load).toHaveBeenCalledOnce();
+      } finally {
+        load.mockRestore();
+      }
+    });
+  });
+
   it.each(["ts", "mts", "cts"])("loads Angular inline templates for .%s documents", async (ext) => {
     const path = `/p/src/app.${ext}`;
     const { manager } = setup({
@@ -828,6 +1490,28 @@ describe("DocumentManager + slots", () => {
       expect(manager.byPath.has("/p/b.txt")).toBe(false);
       await manager.saveAll("explicit");
       expect(backend.files.get("/p/a.txt")).toBe("changed a\n");
+    } finally {
+      manager.stop();
+    }
+  });
+
+  it("reports the paths its save wrote, and nothing for a file it did not write", async () => {
+    const { backend, manager } = setup({ "/p/a.txt": "a\n", "/p/b.txt": "b\n" }, { files: { autoSave: false } });
+    try {
+      const a = await manager.acquire("/p/a.txt");
+      const slot = new EditorSlot(a, "t1", host);
+      backend.patch(a.doc, [{ from: 0, to: 0, insert: "changed " }]);
+      slot.dispose();
+      await manager.acquire("/p/b.txt");
+      await new Promise((r) => setTimeout(r, 0));
+      const written = new Set<string>();
+      await manager.saveAll("explicit", false, undefined, written);
+      expect(backend.files.get("/p/a.txt")).toBe("changed a\n");
+      expect(written).toEqual(new Set(["/p/a.txt"]));
+      // A save that writes nothing reports nothing.
+      written.clear();
+      await manager.saveAll("explicit", false, undefined, written);
+      expect(written.size).toBe(0);
     } finally {
       manager.stop();
     }
@@ -1078,6 +1762,116 @@ describe("save reliability", () => {
     slot.dispose();
     manager.stop();
   });
+
+  it("releases a moved document without saving when the new window is its only owner", async () => {
+    const { backend, manager } = setup({ "/p/run.py": "old\n" });
+    const model = await manager.acquire("/p/run.py");
+    const moved = new EditorSlot(model, "t1", host);
+    try {
+      moved.dispatchLocal({ changes: { from: 0, insert: "x" } });
+      model.handoffRelease = true;
+      moved.dispose();
+      await settle();
+      expect(backend.files.get("/p/run.py")).toBe("old\n");
+      expect(manager.get("/p/run.py")).toBeUndefined();
+    } finally {
+      manager.stop();
+    }
+  });
+
+  it.each(["a tab", "an attachment"])("saves edits when %s takes over before the deferred handoff", async (owner) => {
+    const { backend, manager } = setup({ "/p/run.py": "old\n" });
+    const model = await manager.acquire("/p/run.py");
+    const moved = new EditorSlot(model, "t1", host);
+    try {
+      moved.dispatchLocal({ changes: { from: 0, insert: "x" } });
+      model.handoffRelease = true;
+      moved.dispose();
+      const attachment = { applyExternal: vi.fn() };
+      const tab = owner === "a tab" ? new EditorSlot(model, "t2", host) : null;
+      if (!tab) model.attach(attachment);
+      await settle();
+      if (tab) tab.dispose();
+      else model.detach(attachment);
+      await settle();
+      expect(backend.files.get("/p/run.py")).toBe("xold\n");
+    } finally {
+      manager.stop();
+    }
+  });
+
+  it("keeps edits for Save All if a tab reopens and closes while handoff waits for an edit acknowledgement", async () => {
+    const path = "/p/run.py";
+    const { backend, manager } = setup({ [path]: "old\n" }, { files: { autoSave: false } });
+    const model = await manager.acquire(path);
+    const moved = new EditorSlot(model, "t1", host);
+    const reply = deferred();
+    const edit = backend.edit.bind(backend);
+    vi.spyOn(backend, "edit").mockImplementationOnce(async (...args) => {
+      const version = await edit(...args);
+      await reply.promise;
+      return version;
+    });
+    const idle = vi.spyOn(model.sync, "whenIdle");
+    try {
+      moved.dispatchLocal({ changes: { from: 0, insert: "x" } });
+      model.handoffRelease = true;
+      moved.dispose();
+      await vi.waitFor(() => expect(idle).toHaveBeenCalled());
+      const reopened = new EditorSlot(await manager.acquire(path), "t2", host);
+      reopened.dispatchLocal({ changes: { from: 0, insert: "y" } });
+      reopened.dispose();
+      reply.resolve();
+      await model.sync.whenIdle();
+      await settle();
+      expect(backend.files.get(path)).toBe("old\n");
+      await manager.saveAll("explicit");
+      expect(backend.files.get(path)).toBe("yxold\n");
+    } finally {
+      reply.resolve();
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
+
+  it("saves a split document when its last tab closes after the other tab moved to an editor window", async () => {
+    const { backend, manager } = setup({ "/p/run.py": "old\n" });
+    const model = await manager.acquire("/p/run.py");
+    const moved = new EditorSlot(model, "t1", host);
+    const kept = new EditorSlot(model, "t2", host);
+    try {
+      // The tab moved to an editor window: only its own release skips autosave.
+      model.handoffRelease = true;
+      moved.dispose();
+      await settle();
+      kept.dispatchLocal({ changes: { from: 0, insert: "x" } });
+      kept.dispose();
+      await settle();
+      expect(backend.files.get("/p/run.py")).toBe("xold\n");
+    } finally {
+      manager.stop();
+    }
+  });
+  it("keeps a split document's changes when its last tab closes after the other tab moved, with autosave off", async () => {
+    const { backend, manager } = setup({ "/p/run.py": "old\n" }, { files: { autoSave: false } });
+    const model = await manager.acquire("/p/run.py");
+    const moved = new EditorSlot(model, "t1", host);
+    const kept = new EditorSlot(model, "t2", host);
+    try {
+      model.handoffRelease = true;
+      moved.dispose();
+      await settle();
+      kept.dispatchLocal({ changes: { from: 0, insert: "x" } });
+      kept.dispose();
+      await settle();
+      expect(backend.files.get("/p/run.py")).toBe("old\n");
+      expect(manager.get("/p/run.py")).toBe(model);
+      expect(model.getMeta().dirty).toBe(true);
+    } finally {
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
 });
 
 describe("save cleanup", () => {
@@ -1093,6 +1887,305 @@ describe("save cleanup", () => {
       { from: 1, to: 3 },
       { from: 11, to: 11, insert: "\n" },
     ]);
+  });
+
+  it("leaves a missing final line break alone unless it is asked for (#13634)", async () => {
+    const { backend, manager } = setup({ "/p/a.yml": "a: 1\nb: 2" }, { files: {} });
+    let slot: EditorSlot | undefined;
+    try {
+      const model = await manager.acquire("/p/a.yml");
+      slot = new EditorSlot(model, "t1", host);
+      slot.dispatchLocal({ changes: { from: 4, insert: "0" }, userEvent: "input.type" });
+      await model.save("explicit");
+      expect(backend.files.get("/p/a.yml")).toBe("a: 10\nb: 2");
+    } finally {
+      slot?.dispose();
+      manager.stop();
+    }
+  });
+
+  it("undoes the added final line break together with the edit before it (#14221)", async () => {
+    const { backend, manager } = setup({ "/p/a.txt": "a\nb\n" });
+    const parent = document.createElement("div");
+    let slot: EditorSlot | undefined;
+    try {
+      const model = await manager.acquire("/p/a.txt");
+      slot = new EditorSlot(model, "t1", host);
+      const view = slot.mount(parent);
+      view.dispatch({ changes: { from: 4, insert: "ENDPROBE" }, selection: { anchor: 12 }, userEvent: "input.type" });
+      await model.save("explicit");
+      expect(view.state.doc.toString()).toBe("a\nb\nENDPROBE\n");
+      expect(backend.files.get("/p/a.txt")).toBe("a\nb\nENDPROBE\n");
+
+      expect(undo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a\nb\n");
+      await model.save("auto");
+      expect(view.state.doc.toString()).toBe("a\nb\n");
+      expect(backend.files.get("/p/a.txt")).toBe("a\nb\n");
+
+      expect(redo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a\nb\nENDPROBE\n");
+    } finally {
+      slot?.dispose();
+      manager.stop();
+    }
+  });
+
+  it("keeps the original end of a file without a final line break when a saved edit is undone (#15223)", async () => {
+    const path = "/p/a.txt";
+    const { backend, manager } = setup({ [path]: "a\nb" });
+    const parent = document.createElement("div");
+    let slot: EditorSlot | undefined;
+    const saved: string[] = [];
+    const off = onEditorEvent((e) => {
+      if (e.type === "docSaved" && e.path === path) saved.push(e.path);
+    });
+    try {
+      const model = await manager.acquire(path);
+      slot = new EditorSlot(model, "t1", host);
+      const view = slot.mount(parent);
+      view.dispatch({ changes: { from: 3, insert: "X" }, selection: { anchor: 4 }, userEvent: "input.type" });
+      await model.save("explicit");
+      expect(backend.files.get(path)).toBe("a\nbX\n");
+
+      expect(undo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a\nb");
+      await model.save("auto");
+      expect(backend.files.get(path)).toBe("a\nb");
+      expect(model.getMeta().dirty).toBe(false);
+      expect(useDocMeta.getState()[path]?.dirty).toBe(false);
+      // The VCS store refreshes the saved path from this event.
+      expect(saved).toEqual([path, path]);
+    } finally {
+      off();
+      slot?.dispose();
+      manager.stop();
+    }
+  });
+
+  it("does not strip trailing spaces again after undoing the saved edit that touched them (#15223)", async () => {
+    const { backend, manager } = setup({ "/p/a.txt": "a   \nb\n" });
+    const parent = document.createElement("div");
+    let slot: EditorSlot | undefined;
+    try {
+      const model = await manager.acquire("/p/a.txt");
+      slot = new EditorSlot(model, "t1", host);
+      const view = slot.mount(parent);
+      view.dispatch({ changes: { from: 1, insert: "x" }, selection: { anchor: 6 }, userEvent: "input.type" });
+      await model.save("explicit");
+      expect(backend.files.get("/p/a.txt")).toBe("ax\nb\n");
+
+      expect(undo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a   \nb\n");
+      // Caret off line 1, so its trailing spaces are not protected from trimming.
+      view.dispatch({ selection: { anchor: 6 } });
+      await model.save("auto");
+      expect(backend.files.get("/p/a.txt")).toBe("a   \nb\n");
+      expect(model.getMeta().dirty).toBe(false);
+    } finally {
+      slot?.dispose();
+      manager.stop();
+    }
+  });
+
+  it("undoes stripped trailing spaces together with the edit before them (#14221)", async () => {
+    const { manager } = setup({ "/p/a.txt": "a\nb\n" });
+    const parent = document.createElement("div");
+    let slot: EditorSlot | undefined;
+    try {
+      const model = await manager.acquire("/p/a.txt");
+      slot = new EditorSlot(model, "t1", host);
+      const view = slot.mount(parent);
+      view.dispatch({
+        changes: { from: 4, insert: "foo   \nbar" },
+        selection: { anchor: 14 },
+        userEvent: "input.type",
+      });
+      await model.save("explicit");
+      expect(view.state.doc.toString()).toBe("a\nb\nfoo\nbar\n");
+
+      expect(undo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a\nb\n");
+
+      expect(redo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a\nb\nfoo\nbar\n");
+    } finally {
+      slot?.dispose();
+      manager.stop();
+    }
+  });
+
+  it("keeps save cleanup undoable on its own when no edit precedes it (#14221)", async () => {
+    const { manager } = setup(
+      { "/p/a.txt": "a   \nb\n" },
+      { editor: { general: { stripTrailingScope: "all", keepTrailingOnCaretLine: true } } },
+    );
+    const parent = document.createElement("div");
+    let slot: EditorSlot | undefined;
+    try {
+      const model = await manager.acquire("/p/a.txt");
+      slot = new EditorSlot(model, "t1", host);
+      const view = slot.mount(parent);
+      // Edit line 1 while keeping the caret on line 1 so trailing spaces stay protected on the first save.
+      view.dispatch({ changes: { from: 1, insert: "x" }, selection: { anchor: 2 }, userEvent: "input.type" });
+      await model.save("explicit");
+      expect(view.state.doc.toString()).toBe("ax   \nb\n");
+
+      // Move caret off line 1 and undo: no edit remains in done, and the buffer differs from disk.
+      view.dispatch({ selection: { anchor: 6 } });
+      expect(undo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a   \nb\n");
+      expect(redoDepth(view.state)).toBe(1);
+
+      // Saving strips line 1's trailing spaces as its own undoable step and clears Redo.
+      view.dispatch({ selection: { anchor: 5 } });
+      await model.save("explicit");
+      expect(view.state.doc.toString()).toBe("a\nb\n");
+      expect(redoDepth(view.state)).toBe(0);
+
+      expect(undo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a   \nb\n");
+
+      expect(redo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a\nb\n");
+    } finally {
+      slot?.dispose();
+      manager.stop();
+    }
+  });
+
+  it("keeps a later edit separate from the linked save cleanup step (#14221)", async () => {
+    const { manager } = setup({ "/p/a.txt": "a\nb\n" });
+    const parent = document.createElement("div");
+    let slot: EditorSlot | undefined;
+    try {
+      const model = await manager.acquire("/p/a.txt");
+      slot = new EditorSlot(model, "t1", host);
+      const view = slot.mount(parent);
+      view.dispatch({ changes: { from: 4, insert: "ENDPROBE" }, selection: { anchor: 12 }, userEvent: "input.type" });
+      await model.save("explicit");
+      expect(view.state.doc.toString()).toBe("a\nb\nENDPROBE\n");
+
+      view.dispatch({ changes: { from: 13, insert: "NEXT" }, selection: { anchor: 17 }, userEvent: "input.type" });
+      expect(undo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a\nb\nENDPROBE\n");
+      expect(undo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a\nb\n");
+
+      expect(redo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a\nb\nENDPROBE\n");
+      expect(redo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a\nb\nENDPROBE\nNEXT");
+    } finally {
+      slot?.dispose();
+      manager.stop();
+    }
+  });
+
+  it("preserves per-pane undo history and input.save delivery when saving from another pane (#14221)", async () => {
+    const { manager } = setup({ "/p/a.txt": "a\nb\n" });
+    const parentA = document.createElement("div");
+    const parentB = document.createElement("div");
+    let slotA: EditorSlot | undefined;
+    let slotB: EditorSlot | undefined;
+    try {
+      const model = await manager.acquire("/p/a.txt");
+      slotA = new EditorSlot(model, "t1", host);
+      slotB = new EditorSlot(model, "t2", host);
+      const viewA = slotA.mount(parentA);
+      const viewB = slotB.mount(parentB);
+      let sawSaveEventInPaneB = false;
+      slotB.listeners.add((update) => {
+        if (update.transactions.some((tr) => tr.docChanged && tr.isUserEvent("input.save"))) sawSaveEventInPaneB = true;
+      });
+
+      viewA.dispatch({ changes: { from: 4, insert: "ENDPROBE" }, selection: { anchor: 12 }, userEvent: "input.type" });
+      model.lastFocused = slotB;
+      await model.save("explicit");
+      expect(sawSaveEventInPaneB).toBe(true);
+      expect(viewA.state.doc.toString()).toBe("a\nb\nENDPROBE\n");
+      expect(viewB.state.doc.toString()).toBe("a\nb\nENDPROBE\n");
+
+      expect(undo(viewB)).toBe(true);
+      expect(viewB.state.doc.toString()).toBe("a\nb\nENDPROBE");
+      expect(undo(viewA)).toBe(true);
+      expect(viewA.state.doc.toString()).toBe("a\nb\n");
+    } finally {
+      slotA?.dispose();
+      slotB?.dispose();
+      manager.stop();
+    }
+  });
+
+  it("keeps another pane's edit on its own line across linked Undo and Redo (#14221)", async () => {
+    const { manager } = setup({ "/p/a.txt": "a\nb\n" });
+    const parentA = document.createElement("div");
+    const parentB = document.createElement("div");
+    let slotA: EditorSlot | undefined;
+    let slotB: EditorSlot | undefined;
+    try {
+      const model = await manager.acquire("/p/a.txt");
+      slotA = new EditorSlot(model, "t1", host);
+      slotB = new EditorSlot(model, "t2", host);
+      const viewA = slotA.mount(parentA);
+      const viewB = slotB.mount(parentB);
+
+      viewA.dispatch({ changes: { from: 4, insert: "ENDPROBE" }, selection: { anchor: 12 }, userEvent: "input.type" });
+      model.lastFocused = slotA;
+      await model.save("explicit");
+      expect(viewA.state.doc.toString()).toBe("a\nb\nENDPROBE\n");
+
+      // Pane B edits on line 4 after the added line break: Undo + Redo in Pane A restores both lines cleanly.
+      viewB.dispatch({ changes: { from: 13, insert: "SECOND" }, selection: { anchor: 19 }, userEvent: "input.type" });
+      expect(undo(viewA)).toBe(true);
+      expect(viewA.state.doc.toString()).toBe("a\nb\nSECOND");
+      expect(redo(viewA)).toBe(true);
+      expect(viewA.state.doc.toString()).toBe("a\nb\nENDPROBE\nSECOND");
+
+      // Pane A undoes again, then Pane B types on the line before the saved newline.
+      expect(undo(viewA)).toBe(true);
+      expect(viewA.state.doc.toString()).toBe("a\nb\nSECOND");
+      viewB.dispatch({ changes: { from: 4, insert: "SAME" }, selection: { anchor: 8 }, userEvent: "input.type" });
+      expect(redo(viewA)).toBe(true);
+      expect(viewA.state.doc.toString()).toBe("a\nb\nSAMEENDPROBE\nSECOND");
+    } finally {
+      slotA?.dispose();
+      slotB?.dispose();
+      manager.stop();
+    }
+  });
+
+  it("chains consecutive linked save cleanups into one Undo and Redo step (#14221)", async () => {
+    const { manager } = setup(
+      { "/p/a.txt": "a\nb\n" },
+      { editor: { general: { stripTrailingScope: "all", keepTrailingOnCaretLine: true } } },
+    );
+    const parent = document.createElement("div");
+    let slot: EditorSlot | undefined;
+    try {
+      const model = await manager.acquire("/p/a.txt");
+      slot = new EditorSlot(model, "t1", host);
+      const view = slot.mount(parent);
+      // Caret stays on line 3, so the first save appends the final newline but keeps trailing spaces.
+      view.dispatch({ changes: { from: 4, insert: "foo   " }, selection: { anchor: 10 }, userEvent: "input.type" });
+      await model.save("explicit");
+      expect(view.state.doc.toString()).toBe("a\nb\nfoo   \n");
+
+      // Move caret to line 1 and save again with `stripTrailingScope: "all"` so a second cleanup strips line 3.
+      view.dispatch({ selection: { anchor: 0 } });
+      model.setMeta({ dirty: true });
+      await model.save("explicit");
+      expect(view.state.doc.toString()).toBe("a\nb\nfoo\n");
+
+      expect(undo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a\nb\n");
+
+      expect(redo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe("a\nb\nfoo\n");
+    } finally {
+      slot?.dispose();
+      manager.stop();
+    }
   });
 });
 
@@ -1226,6 +2319,276 @@ describe("DocumentManager.acquire", () => {
       expect(model.getMeta().dirty).toBe(false);
     } finally {
       manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
+});
+
+describe("dynamic large-file transitions", () => {
+  it("disables language, heavy decorations and contributions when a paste crosses maxCodeInsightFileSizeMb and restores on shrink", async () => {
+    const path = "/p/console.sql";
+    const { backend, manager, frame } = setup({ [path]: "SELECT 1;" }, { editor: { maxCodeInsightFileSizeMb: 1 } });
+    const folding = vi.spyOn(backend, "folding");
+    const slot = new EditorSlot(await manager.acquire(path), "t1", host);
+    const model = slot.model;
+    const view = slot.mount(document.body);
+    try {
+      await model.loadLanguage();
+      await frame();
+      expect(model.ctx().large).toBeUndefined();
+      expect(model.getMeta().banner).toBeNull();
+      expect(model.language).not.toBeNull();
+      expect(view.state.facet(languageFacet)).not.toBeNull();
+      folding.mockClear();
+
+      const big = "x".repeat(1024 * 1024 + 64);
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: big },
+        userEvent: "input.paste",
+      });
+      await frame();
+      expect(model.ctx().large).toBe(true);
+      expect(model.getMeta().banner).toBe("codeInsightDisabled");
+      expect(model.language).toBeNull();
+      expect(view.state.facet(languageFacet)).toBeNull();
+      expect(folding).not.toHaveBeenCalled();
+
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: "SELECT 2;" },
+        userEvent: "undo",
+      });
+      await model.loadLanguage();
+      await frame();
+      expect(model.ctx().large).toBeUndefined();
+      expect(model.getMeta().banner).toBeNull();
+      expect(model.language).not.toBeNull();
+      expect(view.state.facet(languageFacet)).not.toBeNull();
+    } finally {
+      slot.dispose();
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
+
+  it("enforces maxCodeInsightFileSizeMb on open without info.large and restores on shrink", async () => {
+    const path = "/p/persisted-console.sql";
+    const big = "x".repeat(1024 * 1024 + 64);
+    const { backend, manager, frame } = setup({ [path]: big }, { editor: { maxCodeInsightFileSizeMb: 1 } });
+    const folding = vi.spyOn(backend, "folding");
+    const slot = new EditorSlot(await manager.acquire(path), "t1", host);
+    const model = slot.model;
+    const view = slot.mount(document.body);
+    try {
+      await model.loadLanguage();
+      await frame();
+      expect(model.ctx().large).toBe(true);
+      expect(model.getMeta().banner).toBe("codeInsightDisabled");
+      expect(model.language).toBeNull();
+      expect(view.state.facet(languageFacet)).toBeNull();
+      expect(folding).not.toHaveBeenCalled();
+
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: "SELECT 1;" },
+        userEvent: "delete",
+      });
+      await model.loadLanguage();
+      await frame();
+      expect(model.ctx().large).toBeUndefined();
+      expect(model.getMeta().banner).toBeNull();
+      expect(model.language).not.toBeNull();
+      expect(view.state.facet(languageFacet)).not.toBeNull();
+    } finally {
+      slot.dispose();
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
+
+  it("ignores a late loadLanguage completion once the buffer turns large", async () => {
+    const path = "/p/delayed.erl";
+    const desc = findLanguageDescription("Erlang", path)!;
+    expect(desc).not.toBeNull();
+    const pending = deferred();
+    const origLoad = desc.load.bind(desc);
+    const loadSpy = vi.spyOn(desc, "load").mockImplementation(async () => {
+      await pending.promise;
+      return origLoad();
+    });
+    const { backend, manager, frame } = setup(
+      { [path]: "main(_) -> ok." },
+      { editor: { maxCodeInsightFileSizeMb: 1 } },
+    );
+    const open = backend.open.bind(backend);
+    vi.spyOn(backend, "open").mockImplementation(async (file) => ({ ...(await open(file)), uiMode: "Erlang" }));
+    vi.spyOn(DocModel.prototype, "loadLanguage").mockResolvedValueOnce();
+    const slot = new EditorSlot(await manager.acquire(path), "t1", host);
+    const model = slot.model;
+    const view = slot.mount(document.body);
+    try {
+      expect(model.desc).toBe(desc);
+      expect(model.language).toBeNull();
+      const loading = model.loadLanguage();
+      const big = "x".repeat(1024 * 1024 + 64);
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: big },
+        userEvent: "input.paste",
+      });
+      pending.resolve();
+      await loading;
+      await frame();
+      expect(model.ctx().large).toBe(true);
+      expect(model.language).toBeNull();
+      expect(view.state.facet(languageFacet)).toBeNull();
+    } finally {
+      pending.resolve();
+      loadSpy.mockRestore();
+      slot.dispose();
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
+
+  it("reconciles resume against an offline shrink instead of reinstating the large banner", async () => {
+    const path = "/p/offline-shrink.sql";
+    const big = "x".repeat(1024 * 1024 + 64);
+    const { backend, manager, frame } = setup({ [path]: big }, { editor: { maxCodeInsightFileSizeMb: 1 } });
+    const open = backend.open.bind(backend);
+    vi.spyOn(backend, "open").mockImplementation(async (file) => ({ ...(await open(file)), large: true }));
+    const slot = new EditorSlot(await manager.acquire(path), "t1", host);
+    const model = slot.model;
+    try {
+      expect(model.ctx().large).toBe(true);
+      expect(model.getMeta().banner).toBe("codeInsightDisabled");
+      model.sync.pause();
+      slot.dispatchLocal({ changes: { from: 0, to: slot.currentState().doc.length, insert: "SELECT 1;" } });
+      await frame();
+      expect(model.ctx().large).toBeUndefined();
+      expect(model.getMeta().banner).toBeNull();
+
+      await backend.close(model.doc);
+      await manager.resumeDocuments(new AbortController().signal);
+      await frame();
+      expect(slot.currentState().doc.toString()).toBe("SELECT 1;");
+      expect(model.ctx().large).toBeUndefined();
+      expect(model.getMeta().banner).toBeNull();
+      expect(model.language).not.toBeNull();
+    } finally {
+      slot.dispose();
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
+
+  it("toggles large at the exact UTF-8 byte limit for multi-byte text", async () => {
+    const path = "/p/multibyte.txt";
+    const limit = 1024 * 1024;
+    const base = "é".repeat(500_000); // 1,000,000 UTF-8 bytes: inside the byte-scan band (limit / 3, limit]
+    const { manager, frame } = setup({ [path]: base }, { editor: { maxCodeInsightFileSizeMb: 1 } });
+    const slot = new EditorSlot(await manager.acquire(path), "t1", host);
+    const model = slot.model;
+    const view = slot.mount(document.body);
+    try {
+      await frame();
+      expect(model.sync.utf8Bytes).toBe(utf8Length(base));
+      expect(model.sync.utf8Bytes).toBeLessThanOrEqual(limit);
+      expect(model.ctx().large).toBeUndefined();
+
+      const room = limit - utf8Length(base);
+      view.dispatch({
+        changes: { from: view.state.doc.length, insert: "é".repeat(room / 2) },
+        userEvent: "input.type",
+      });
+      await frame();
+      expect(model.sync.utf8Bytes).toBe(limit);
+      expect(model.ctx().large).toBeUndefined();
+      expect(model.getMeta().banner).toBeNull();
+
+      view.dispatch({
+        changes: { from: view.state.doc.length, insert: "é" },
+        userEvent: "input.paste",
+      });
+      await frame();
+      expect(model.sync.utf8Bytes).toBe(limit + 2);
+      expect(model.ctx().large).toBe(true);
+      expect(model.getMeta().banner).toBe("codeInsightDisabled");
+
+      view.dispatch({
+        changes: { from: view.state.doc.length - 1, to: view.state.doc.length },
+        userEvent: "delete",
+      });
+      await frame();
+      expect(model.sync.utf8Bytes).toBe(limit);
+      expect(model.ctx().large).toBeUndefined();
+      expect(model.getMeta().banner).toBeNull();
+    } finally {
+      slot.dispose();
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
+});
+
+describe("IME preedit outside the document model", () => {
+  it("keeps a real edit made during a Normal-mode composition", async () => {
+    const { backend, manager, frame } = setup({ "/p/a.txt": "abcdef" });
+    const model = await manager.acquire("/p/a.txt");
+    const slot = new EditorSlot(model, "t1", host);
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    try {
+      const view = slot.mount(parent);
+      // A Normal-mode composition's preedit: in the view, not the model.
+      view.dispatch({
+        changes: { from: 3, insert: "ni" },
+        userEvent: "input.type.compose",
+        annotations: [transientChange.of(true)],
+      });
+      expect(view.state.doc.toString()).toBe("abcnidef");
+      expect(model.sync.localText.toString()).toBe("abcdef");
+
+      // An edit arriving while the preedit is there must reach the model in model coordinates.
+      view.dispatch({ changes: { from: 5, insert: "X" }, userEvent: "input.type" });
+      expect(model.sync.localText.toString()).toBe("abcXdef");
+      expect(view.state.doc.toString()).toBe("abcniXdef");
+
+      // Removing the preedit leaves view and model equal.
+      view.dispatch({
+        changes: { from: 3, to: 5, insert: "" },
+        userEvent: "input.type.compose",
+        annotations: [transientChange.of(true)],
+      });
+      expect(view.state.doc.toString()).toBe("abcXdef");
+      expect(model.sync.localText.toString()).toBe("abcXdef");
+      await frame();
+      expect(await backend.snapshot(model.doc)).toMatchObject({ text: "abcXdef" });
+    } finally {
+      slot.dispose();
+      parent.remove();
+      manager.stop();
+    }
+  });
+
+  it("mirrors a model change into a view that holds a preedit", async () => {
+    const { manager } = setup({ "/p/a.txt": "abcdef" });
+    const model = await manager.acquire("/p/a.txt");
+    const slot = new EditorSlot(model, "t1", host);
+    const other = new EditorSlot(model, "t2", host);
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    try {
+      const view = slot.mount(parent);
+      view.dispatch({
+        changes: { from: 3, insert: "ni" },
+        userEvent: "input.type.compose",
+        annotations: [transientChange.of(true)],
+      });
+      other.dispatchLocal({ changes: { from: 0, insert: "Y" }, userEvent: "input.type" });
+      expect(view.state.doc.toString()).toBe("Yabcnidef");
+      expect(model.sync.localText.toString()).toBe("Yabcdef");
+    } finally {
+      other.dispose();
+      slot.dispose();
+      parent.remove();
       manager.stop();
     }
   });

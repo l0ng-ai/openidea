@@ -1,0 +1,30 @@
+.banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1-5) var(--space-2);
+  padding: var(--space-1-5) var(--space-3);
+  background: var(--bg-feedback-warning);
+  border-bottom: 1px solid var(--border-feedback-warning);
+  color: var(--fg);
+  font-size: var(--fs-small);
+}
+
+.icon {
+  color: var(--warning);
+  flex-shrink: 0;
+}
+
+.message {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  margin-inline-start: auto;
+  flex-shrink: 0;
+}

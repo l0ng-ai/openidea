@@ -1,3 +1,4 @@
+import type { EditorView } from "@codemirror/view";
 import type { BuildTool } from "@/bindings";
 import { getContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
@@ -24,14 +25,22 @@ export interface ProjectViewRootEntry {
   children?: readonly ProjectViewRootEntry[];
   /** Direct child names omitted from this folder's listing (case-insensitive, e.g. `bin` and `obj`). */
   excludeNames?: readonly string[];
+  /** When set, the only direct child names this folder lists (case-insensitive): a .NET project's items. */
+  includeNames?: readonly string[];
+  /** When set, direct child names starting with any of these prefixes are also listed (case-insensitive). */
+  includePrefixes?: readonly string[];
   /** Grey text after the label ("library root"). */
   detail?: string;
   /** Untranslated text after `detail` (the parent folder of a same-named library root). */
   note?: string;
   /** A virtual row with no file or folder behind it (a package of a project's Dependencies). */
   leaf?: boolean;
+  /** A `leaf` that stands for a file the tree shows elsewhere (a project reference's `.csproj`): opening it selects that row. */
+  target?: string;
   /** File whose Project view context-menu groups the node shows (a solution's `.sln`, or a project folder's `.csproj`). */
   menuPath?: string;
+  /** The context menu of a group node with no file behind it (a project's Dependencies). */
+  menuItems?: MenuItem[];
   /** Library sources: shown read-only (no new / rename / move / delete). */
   readOnly?: boolean;
 }
@@ -42,8 +51,12 @@ export interface ProjectViewRootContribution extends ProjectViewRootEntry {
   order?: number;
   /** Which project view mode lists it besides "Project" ("Scratches and Consoles"). */
   scope?: "scratches";
+  /** Listed only in the logical Solution view of C# / Unity projects, not in the file views. */
+  view?: "solution";
   /** Listed above the project folder (IDEA's module group of the build). */
   beforeProject?: boolean;
+  /** Read from generated project files: the Unity pane lists it only with Show Generated Files. */
+  generated?: boolean;
 }
 
 export const useProjectViewRoots = create<{ roots: Map<string, ProjectViewRootContribution> }>(() => ({
@@ -78,12 +91,14 @@ export function projectViewRoots(map: ReadonlyMap<string, ProjectViewRootContrib
 // in `paths[0]`, the target directory (features/templates: file templates, http-client: HTTP Request).
 // `copyPath` is the Copy Path/Reference… chooser: more things to copy for a file (features/vcs: its
 // link on the Git remote), each item's `preview` the copied text.
+// `copyPasteSpecial` is the editor's Copy / Paste Special › submenu (http-client: Convert to cURL and Copy).
 
 export type ContextMenuId =
   | "editor"
   | "projectView"
   | "editorTab"
   | "changes"
+  | "gitLogChanges"
   | "problems"
   | "searchResults"
   | "editorGutter"
@@ -91,7 +106,9 @@ export type ContextMenuId =
   | "stopProcess"
   | "selectIn"
   | "new"
-  | "copyPath";
+  | "copyPath"
+  | "copyPasteSpecial"
+  | "renderedDoc";
 
 /**
  * Entries of open menu slots: the native main menu's (src-tauri/src/menu.rs
@@ -108,6 +125,8 @@ export interface MenuSlotItem {
   icon?: string;
   /** Shown only while this `when` clause holds (toolbar slots). */
   when?: string | null;
+  /** `markdown.codeBlock`: double-clicking the rendered block runs this item. */
+  primary?: boolean;
 }
 
 export const useMenuSlotItems = create<{ slots: Record<string, MenuSlotItem[]> }>(() => ({ slots: {} }));
@@ -125,24 +144,55 @@ export interface ProjectViewMenuContext {
   nodes: { id: string; kind: "file" | "directory" | "virtualFolder"; path?: string }[];
 }
 
+/** A file (absolute path) as it was in a commit; `null`: deleted there. */
+export interface RevisionFile {
+  path: string;
+  revision: string | null;
+}
+
 export interface MenuGroupContext {
   /** Files / directories the menu is for (absolute paths; a virtual URI for virtual documents). */
   paths: string[];
+  /** Git Log changed files: every file the menu is for, also those the commit deleted (`revision: null`). */
+  revisions?: readonly RevisionFile[];
   /** Per path: whether it is a directory (project view). */
   dirs?: boolean[];
   projectView?: ProjectViewMenuContext;
-  /** New menu: the detected type of the project owning the target directory. */
-  projectType?: ProjectType;
+  /** New menu: the types of the nearest directory with project markers at or above the target. */
+  projectTypes?: readonly ProjectType[];
   /** The document text, when the menu is for an open document. */
   text?: string;
+  /** The editor whose gutter was clicked. A preview and a tab can show the same path. */
+  gutterView?: EditorView;
   /** Editor menu: 0-based caret line; gutter menu: the clicked line. */
   line?: number;
   /** Copy Path/Reference… in the editor: the selection's last line, when it spans several. */
   endLine?: number;
+  /** Copy Path/Reference… in the editor: whether the main selection is non-empty (false for a caret only). */
+  editorSelection?: boolean;
   /** Zero-based UTF-16 column for problem/search result commands. */
   column?: number;
   /** The tab's input, when the menu is for an editor tab without a path. */
   input?: EditorInput;
+  /** Rendered documentation menu: the right-clicked doc comment. */
+  renderedDoc?: RenderedDocMenuContext;
+}
+
+/** A doc comment rendered in the editor, as the rendered documentation menu names it. */
+export interface RenderedDocMenuContext {
+  path: string;
+  language: string;
+  /** `block` or `line`. */
+  style: string;
+  /** Comment offsets: `start` inclusive, `end` exclusive. */
+  start: number;
+  end: number;
+  /** The comment verbatim, markers included. */
+  text: string;
+  /** The HTML the IDE rendered from `text`. */
+  html: string;
+  /** Whether the view currently shows a plugin's alternate HTML. */
+  translated: boolean;
 }
 
 export interface MenuGroupContribution {
@@ -150,6 +200,8 @@ export interface MenuGroupContribution {
   menus: ContextMenuId[];
   /** Lower first. */
   order?: number;
+  /** Near the top of the `editor` and `projectView` menus instead of among the contributed groups. */
+  top?: boolean;
   /** Accepts project-view selections containing virtual folders without a filesystem target. */
   virtualProjectFolders?: boolean;
   /** Items for this menu (empty for none); called synchronously while the menu is built. */
@@ -174,10 +226,14 @@ function groupsFor(menu: ContextMenuId, ctx: MenuGroupContext): MenuGroupContrib
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.id.localeCompare(b.id));
 }
 
-/** Contributed items for `menu`, each non-empty group followed by a separator. */
-export function menuGroupItems(menu: ContextMenuId, ctx: MenuGroupContext): MenuItem[] {
+/**
+ * Contributed items for `menu`, each non-empty group followed by a separator. A menu with a place
+ * for the `top` groups asks for them and the `rest` separately.
+ */
+export function menuGroupItems(menu: ContextMenuId, ctx: MenuGroupContext, part?: "top" | "rest"): MenuItem[] {
   const out: MenuItem[] = [];
   for (const g of groupsFor(menu, ctx)) {
+    if (part && !!g.top !== (part === "top")) continue;
     let items: MenuItem[] = [];
     try {
       items = g.items(menu, ctx);
@@ -199,6 +255,8 @@ export interface GitMenuContext {
   /** Show Add to .gitignore: the selection excludes the project root (which cannot be ignored). */
   ignore?: boolean;
   editorSelection?: boolean;
+  /** 0-based caret line when the menu opens in the editor: the file's diffs start there. */
+  caretLine?: number;
 }
 
 /**
@@ -211,7 +269,7 @@ export function vcsMenuLabel(paths?: readonly string[]): string {
   return contextFor(paths?.length ? [...paths] : undefined).vcsKind === "subversion" ? "Subversion" : "Git";
 }
 
-export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: GitMenuContext): MenuItem[] {
+export function gitMenuItems({ paths, dirs, file, ignore, editorSelection, caretLine }: GitMenuContext): MenuItem[] {
   const arg = paths.length === 1 ? paths[0]! : paths;
   const some = paths.length > 0;
   const single = paths.length === 1 ? paths[0]! : null;
@@ -255,6 +313,10 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
     action("github.shareProject"),
     action("github.actions.show"),
   ]);
+  const actAtCaret = (id: string, label?: string): MenuItem | null =>
+    single && caretLine !== undefined && listed(id)
+      ? { kind: "action", action: id, arg: { path: single, line: caretLine }, ...(label ? { label } : {}) }
+      : act(id, label);
   const items: (MenuItem | null)[] = [
     single && !dirs?.[0] ? act("vcs.commit", "Commit File…") : act("vcs.commit", "Commit…"),
     act("vcs.addToVcs", "Add"),
@@ -268,9 +330,10 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
       : []),
     { kind: "separator" },
     ...(file ? ([act("vcs.annotate", svn ? "Annotate" : "Annotate with Git Blame")] as (MenuItem | null)[]) : []),
-    act("vcs.showDiff", "Show Diff"),
+    actAtCaret("vcs.showDiff", "Show Diff"),
     ...(some ? ([act("vcs.compareWithBranch", "Compare with Branch…")] as (MenuItem | null)[]) : []),
-    ...(file ? ([act("vcs.compareWithRevision", "Compare with Revision…")] as (MenuItem | null)[]) : []),
+    ...(file ? ([actAtCaret("vcs.compareWithRevision", "Compare with Revision…")] as (MenuItem | null)[]) : []),
+    ...(file ? ([actAtCaret("vcs.compareWithLatest")] as (MenuItem | null)[]) : []),
     ...(some ? ([act("vcs.showHistory", "Show History")] as (MenuItem | null)[]) : []),
     ...(file ? ([act("vcs.showCurrentRevision", "Show Current Revision")] as (MenuItem | null)[]) : []),
     ...(editorSelection ? [action("vcs.showHistoryForSelection", "Show History for Selection")] : []),
@@ -332,16 +395,21 @@ export function provideVcsScope(fn: typeof vcsScope): () => void {
 // Project view selection, for actions run outside the project view (Find Action,
 // main menu) right after it had focus. Provided by features/project-tree.
 let projectSelection: (() => string[]) | undefined;
+let projectFolders: (() => string[]) | undefined;
 
-export function provideProjectViewSelection(get: () => string[]): () => void {
+export function provideProjectViewSelection(get: () => string[], folders?: () => string[]): () => void {
   projectSelection = get;
+  projectFolders = folders;
   return () => {
-    if (projectSelection === get) projectSelection = undefined;
+    if (projectSelection === get) projectSelection = projectFolders = undefined;
   };
 }
 
 /** Selected project view paths (absolute); empty without a project view. */
 export const projectViewSelection = (): string[] => projectSelection?.() ?? [];
+
+/** The folders among them. */
+export const projectViewFolders = (): string[] => projectFolders?.() ?? [];
 
 // Project view folders whose contents are shown, for plugins that decorate the tree as it
 // opens (the `project-tree-expanded` event). Provided by features/project-tree.

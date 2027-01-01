@@ -7,8 +7,9 @@
 //! and switches the agent file; [`maintain`] removes versions no agent file uses at the
 //! next start, when no task runs on them.
 
+use crate::mcp_registry::safe_icon_url;
 use crate::provider::{self, CustomAgent, Driver, RegistryRef};
-use crate::{AgentProvider, AgentSource};
+use crate::{AgentIcon, AgentProvider, AgentSource};
 use ide_core::error::ErrorKind;
 use ide_core::settings::ToolDownloadSettings;
 use ide_core::{CancellationToken, IdeError, IdeResult};
@@ -67,6 +68,8 @@ pub struct RegistryAgent {
     pub website: Option<String>,
     pub authors: Vec<String>,
     pub license: Option<String>,
+    /// Its single-colour icon, over HTTPS.
+    pub icon_url: Option<String>,
     /// How it installs here; `None` when it no longer can (an installed agent whose
     /// runtime went away).
     pub distribution: Option<RegistryDistribution>,
@@ -117,6 +120,8 @@ struct Entry {
     authors: Vec<String>,
     #[serde(default)]
     license: Option<String>,
+    #[serde(default)]
+    icon: Option<String>,
     #[serde(default)]
     distribution: Distribution,
 }
@@ -379,6 +384,7 @@ fn visible(
                 website: e.website.clone(),
                 authors: e.authors.clone(),
                 license: e.license.clone(),
+                icon_url: e.icon.as_deref().and_then(safe_icon_url),
                 distribution,
                 no_checksum,
                 installed,
@@ -390,15 +396,19 @@ fn visible(
     agents
 }
 
-/// Fills in [`AgentSource::Registry::update`] from the saved index.
+/// Fills in [`AgentSource::Registry::update`] and the registry's icon from the saved index.
 pub fn mark_updates(paths: &RegistryPaths, providers: &mut [AgentProvider]) {
     let Some(entries) = fs::read_to_string(&paths.cache_file).ok().and_then(|t| parse(&t).ok()) else { return };
     for p in providers {
         if let AgentSource::Registry { version, update } = &mut p.source
             && let Some(e) = entries.iter().find(|e| e.id == p.id)
-            && ide_core::updates::is_newer(&e.version, version)
         {
-            *update = Some(e.version.clone());
+            if ide_core::updates::is_newer(&e.version, version) {
+                *update = Some(e.version.clone());
+            }
+            if let Some(url) = e.icon.as_deref().and_then(safe_icon_url) {
+                p.icon.get_or_insert_with(AgentIcon::default).registry_url = Some(url);
+            }
         }
     }
 }
@@ -406,7 +416,7 @@ pub fn mark_updates(paths: &RegistryPaths, providers: &mut [AgentProvider]) {
 /// HTTPS only, redirects included. Tests serve downloads over `file://`.
 fn http() -> IdeResult<Http> {
     let http = Http::new(&ide_core::tool_path::search_path())?;
-    Ok(if cfg!(test) { http } else { http.https_only() })
+    Ok(if cfg!(test) { http.allow_insecure() } else { http })
 }
 
 fn check_url(url: &str) -> IdeResult<()> {
@@ -562,9 +572,10 @@ fn install_entry_with(
             return Err(e);
         }
     };
-    let github_account = (entry.id == "copilot")
-        .then(|| CustomAgent::read(&file).ok())
-        .flatten()
+    let previous = CustomAgent::read(&file).ok();
+    let github_account = previous
+        .as_ref()
+        .filter(|_| entry.id == "copilot")
         .and_then(|agent| agent.env.get(provider::COPILOT_GITHUB_ACCOUNT_ENV).cloned());
     let mut env = env;
     if let Some(account) = github_account {
@@ -577,6 +588,8 @@ fn install_entry_with(
         command: exe.to_string_lossy().into_owned(),
         args,
         additional_args: Vec::new(),
+        icon: previous.as_ref().and_then(|agent| agent.icon.clone()),
+        icon_dark: previous.and_then(|agent| agent.icon_dark),
         env,
         registry: Some(RegistryRef { id: entry.id.clone(), version: entry.version.clone() }),
     };
@@ -808,13 +821,19 @@ fn install_uv(
     exe.ok_or_else(|| IdeError::new(ErrorKind::Protocol, format!("{spec} installed no command named {name}")))
 }
 
-/// Deletes a registry agent's file and installed files.
+/// Deletes a registry agent's file and installed files. An agent whose file is already gone
+/// counts as removed, so removing it after its folder was deleted by hand still clears what is left.
 pub fn remove(paths: &RegistryPaths, id: &str) -> IdeResult<()> {
-    let id = canonical_id(id);
     if !safe_segment(id) {
         return Err(IdeError::invalid(format!("invalid agent id {id}")));
     }
+    // An agent installed before its id became an alias of a built-in one keeps its own file.
+    let id = if paths.agent_file(id).exists() { id } else { canonical_id(id) };
     let file = paths.agent_file(id);
+    if !file.exists() {
+        let _ = fs::remove_dir_all(paths.tools_dir.join(id));
+        return Ok(());
+    }
     let agent = CustomAgent::read(&file).map_err(|_| IdeError::not_found(format!("{id} is not installed")))?;
     if agent.registry.is_none() {
         return Err(IdeError::invalid(format!("{id} was not installed from the ACP Registry")));
@@ -826,12 +845,15 @@ pub fn remove(paths: &RegistryPaths, id: &str) -> IdeResult<()> {
 }
 
 /// Once per process, on its own thread: removes installed versions no agent file uses
-/// (left by updates and removals) and refreshes a saved index older than a day.
-pub fn maintain(paths: RegistryPaths) {
+/// (left by updates and removals) and, with `refresh`, fetches an index older than a day again.
+pub fn maintain(paths: RegistryPaths, refresh: bool) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let spawned = std::thread::Builder::new().name("agent-registry".into()).spawn(move || {
             prune(&paths);
+            if !refresh {
+                return;
+            }
             let stale = fs::metadata(&paths.cache_file)
                 .and_then(|m| m.modified())
                 .ok()
@@ -991,6 +1013,8 @@ mod tests {
             command: "/x".into(),
             args: vec![],
             additional_args: Vec::new(),
+            icon: None,
+            icon_dark: None,
             env: BTreeMap::new(),
             registry: Some(RegistryRef { id: id.into(), version: version.into() }),
         };
@@ -1014,6 +1038,13 @@ mod tests {
             providers[0].source,
             AgentSource::Registry { version: "0.9.0".into(), update: Some("0.10.0".into()) }
         );
+        // Its icon comes from the same saved index, over HTTPS only.
+        assert_eq!(amp.icon_url.as_deref(), Some("https://cdn/amp.svg"));
+        assert_eq!(providers[0].icon.as_ref().unwrap().registry_url.as_deref(), Some("https://cdn/amp.svg"));
+        write_atomic(&p.cache_file, INDEX.replace("https://cdn/", "http://cdn/").as_bytes()).unwrap();
+        providers[0].icon = None;
+        mark_updates(&p, &mut providers);
+        assert_eq!(providers[0].icon, None);
     }
 
     #[test]
@@ -1212,7 +1243,26 @@ printf '{{"bin":"cli.js"}}\n' > "$prefix/node_modules/@acme/agent-acp/package.js
         remove(&p, "demo").unwrap();
         assert!(!p.agent_file("demo").exists());
         assert!(!p.tools_dir.join("demo").exists());
-        assert!(remove(&p, "demo").is_err());
+        // Removing again after the agent file is gone still succeeds and clears what is left.
+        fs::create_dir_all(p.tools_dir.join("demo/1.0.0")).unwrap();
+        remove(&p, "demo").unwrap();
+        assert!(!p.tools_dir.join("demo").exists());
+    }
+
+    #[test]
+    fn removes_an_agent_installed_before_its_id_became_an_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = paths(dir.path());
+        fs::create_dir_all(&p.agents_dir).unwrap();
+        fs::create_dir_all(p.tools_dir.join("codebuddy-code/2.188.1")).unwrap();
+        fs::write(
+            p.agent_file("codebuddy-code"),
+            "command = \"codebuddy-code\"\n[registry]\nid = \"codebuddy-code\"\nversion = \"2.188.1\"\n",
+        )
+        .unwrap();
+        remove(&p, "codebuddy-code").unwrap();
+        assert!(!p.agent_file("codebuddy-code").exists());
+        assert!(!p.tools_dir.join("codebuddy-code").exists());
     }
 
     #[test]
@@ -1262,6 +1312,8 @@ printf '{{"bin":"cli.js"}}\n' > "$prefix/node_modules/@acme/agent-acp/package.js
             command: "/data/tools/copilot/1.0.104/node_modules/.bin/copilot".into(),
             args: vec!["--acp".into()],
             additional_args: Vec::new(),
+            icon: None,
+            icon_dark: None,
             env: BTreeMap::new(),
             registry: Some(RegistryRef { id: "copilot".into(), version: "1.0.104".into() }),
         }

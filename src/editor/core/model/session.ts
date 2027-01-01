@@ -8,7 +8,6 @@
  * TabsState with new ids.
  */
 import { ipcPath } from "@/platform/paths";
-import { parseRemoteLocation } from "@/platform/remote";
 import type { EditorInput } from "@/workbench/contributions";
 import { initialTabsState, paneIds, type LayoutNode, type Pane, type Tab, type TabsState } from "./tabs";
 
@@ -60,7 +59,7 @@ export function serializeSession(
   restorable: (input: EditorInput) => boolean = () => false,
   library: (path: string) => boolean = () => false,
 ): EditorSession | null {
-  const saved = (t: Tab) => isFileTab(t) || (t.input.kind !== "file" && restorable(t.input));
+  const saved = (t: Tab) => isFileTab(t) || (t.input.kind !== "file" && !t.input.skipReopen && restorable(t.input));
   const walk = (n: LayoutNode): SessionLayout | null => {
     if (n.kind === "pane") {
       const pane = s.panes[n.paneId];
@@ -236,30 +235,33 @@ export function restoreTabsState(session: EditorSession, fileKey: (path: string)
   return { layout, panes, activePane: order[Math.min(session.activePane, order.length - 1)]!, closed: [] };
 }
 
+function sessionKeys(root: string): string[] {
+  // Only old spellings of local Windows paths: a remote path without its host may name a local project.
+  const key = STORAGE_PREFIX + root;
+  if (!/^[A-Za-z]:\//.test(root)) return [key];
+
+  const native = root.replace(/\//g, "\\");
+  return [key, STORAGE_PREFIX + native, STORAGE_PREFIX + "\\\\?\\" + native];
+}
+
 export function loadSession(root: string): EditorSession | null {
   try {
-    const legacyRemote = parseRemoteLocation(root)?.path;
-    // Sessions saved under the backslash spelling of a Windows root or bare remote path are picked up too.
-    const raw =
-      localStorage.getItem(STORAGE_PREFIX + root) ??
-      (legacyRemote ? localStorage.getItem(STORAGE_PREFIX + legacyRemote) : null) ??
-      legacyWindowsSession(root);
-    return raw ? parseSession(JSON.parse(raw)) : null;
+    for (const key of sessionKeys(root)) {
+      const raw = localStorage.getItem(key);
+      if (raw !== null) return parseSession(JSON.parse(raw));
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
-function legacyWindowsSession(root: string): string | null {
-  if (!/^[A-Za-z]:\//.test(root)) return null;
-  const native = root.replace(/\//g, "\\");
-  return localStorage.getItem(STORAGE_PREFIX + native) ?? localStorage.getItem(STORAGE_PREFIX + "\\\\?\\" + native);
-}
-
 export function storeSession(root: string, session: EditorSession | null) {
   try {
     if (session) localStorage.setItem(STORAGE_PREFIX + root, JSON.stringify(session));
-    else localStorage.removeItem(STORAGE_PREFIX + root);
+    else {
+      for (const key of sessionKeys(root)) localStorage.removeItem(key);
+    }
   } catch {
     /* storage unavailable */
   }

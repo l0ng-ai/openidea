@@ -1,36 +1,100 @@
 //! Loopback port forwards carried through a container's stdin/stdout relay.
 
 use crate::devcontainer::Up;
-use ide_core::{CancellationToken, IdeResult};
+use crate::server_install::next_marked;
+use ide_core::{CancellationToken, IdeError, IdeResult};
+use ide_ssh::session::RELAYS;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::SemaphorePermit;
+
+const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How to run the installed server in a started container (forwarded connections).
 pub struct Exec {
-    docker: PathBuf,
     up: Up,
-    bin: String,
+    relay: Relay,
+}
+
+/// Where the program that relays one connection runs; its last arguments are the host and port.
+enum Relay {
+    Here {
+        docker: PathBuf,
+        bin: String,
+    },
+    /// On the SSH host that runs the container, behind its socket. The session reaches the host,
+    /// never the project's files or ports: those belong to the container.
+    Ssh {
+        session: Arc<ide_ssh::Session>,
+        socket: String,
+        /// Joins a session to the socket where the SSH server opens none: its `openidea-server`.
+        join: Option<String>,
+    },
+}
+
+/// How long a connection waits for a session of its own.
+const SESSION_WAIT: Duration = Duration::from_secs(30);
+
+/// A stream to `to` (host and port) in the container, and what it holds while it is open.
+async fn open_on_host<'a>(
+    session: &'a ide_ssh::Session,
+    socket: &str,
+    join: Option<&str>,
+    to: &[String; 2],
+) -> IdeResult<(impl AsyncRead + AsyncWrite + Unpin + use<>, Option<SemaphorePermit<'a>>)> {
+    let (mut stream, permit) = match join {
+        None => (BufReader::new(session.direct_streamlocal(socket).await?), None),
+        Some(server) => {
+            let waited = tokio::time::timeout(SESSION_WAIT, session.relays.acquire()).await;
+            let Ok(Ok(permit)) = waited else {
+                return Err(IdeError::unavailable(format!("{RELAYS} connections are open already, and none ended")));
+            };
+            let args = ["--connect".to_owned(), socket.to_owned()];
+            let line = ide_ssh::shell::command_line(None, &Default::default(), server, &args);
+            let stream = session.exec_stream(&line).await.map_err(|e| IdeError::unavailable(e.to_string()))?;
+            let mut stream = BufReader::new(stream);
+            if next_marked(&mut stream, |_| {}).await.is_none() {
+                return Err(IdeError::unavailable("the SSH host does not reach its socket"));
+            }
+            (stream, Some(permit))
+        }
+    };
+    stream.write_all(format!("{}\n", to.join(" ")).as_bytes()).await?;
+    Ok((stream, permit))
+}
+
+/// The arguments of `docker` that relay a connection from the container, without its host and port.
+pub fn relay_args(up: &Up, bin: &str) -> Vec<String> {
+    ["exec", "-i", "-u", &up.user, &up.container, bin, "--connect"].map(str::to_owned).into()
 }
 
 impl Exec {
     pub fn new(docker: PathBuf, up: Up, bin: String) -> Self {
-        Self { docker, up, bin }
+        Self { up, relay: Relay::Here { docker, bin } }
+    }
+
+    /// Through `socket` on the host of `session`, whose `server` runs the container. An SSH server may
+    /// forbid sockets, which looks the same as one nobody listens on: tried now, while it is served.
+    pub async fn over_ssh(session: Arc<ide_ssh::Session>, server: &str, up: Up, socket: String) -> Self {
+        let tried = tokio::time::timeout(OPEN_TIMEOUT, session.direct_streamlocal(&socket)).await;
+        let forbidden = !tried.is_ok_and(|stream| stream.is_ok());
+        if forbidden {
+            tracing::warn!("{}: forwarding at most {RELAYS} connections at a time", session.label());
+        }
+        Self { up, relay: Relay::Ssh { session, socket, join: forbidden.then(|| server.to_owned()) } }
+    }
+
+    /// The started container.
+    pub fn up(&self) -> &Up {
+        &self.up
     }
 
     /// The id of the container.
     pub fn container(&self) -> &str {
         &self.up.container
-    }
-
-    /// The arguments of `docker` for one connection from the container to `<host>:<port>`.
-    fn connect_args(&self, host: &str, port: u16) -> Vec<String> {
-        let port = port.to_string();
-        ["exec", "-i", "-u", &self.up.user, &self.up.container, &self.bin, "--connect", host, &port]
-            .map(str::to_owned)
-            .into()
     }
 }
 
@@ -102,9 +166,30 @@ async fn forward(
     port: u16,
     cancel: CancellationToken,
 ) {
-    let mut cmd = tokio::process::Command::new(&exec.docker);
+    let to = [host.to_string(), port.to_string()];
+    let (docker, bin) = match &exec.relay {
+        Relay::Here { docker, bin } => (docker, bin),
+        Relay::Ssh { session, socket: path, join } => {
+            let relayed = async {
+                // Waiting for a session has its own limit.
+                let opening = open_on_host(session, path, join.as_deref(), &to);
+                match tokio::time::timeout(SESSION_WAIT + OPEN_TIMEOUT, opening).await {
+                    Ok(Ok((stream, _permit))) => {
+                        let (stdout, stdin) = tokio::io::split(stream);
+                        transfer(&mut socket, stdin, stdout).await;
+                    }
+                    Ok(Err(e)) => tracing::warn!("forwarding {host}:{port}: {e}"),
+                    Err(_) => tracing::warn!("forwarding {host}:{port}: the SSH host did not answer"),
+                }
+            };
+            tokio::select! { _ = cancel.cancelled() => {}, _ = relayed => {} }
+            return;
+        }
+    };
+    let mut cmd = tokio::process::Command::new(docker);
     ide_core::process::prepare(cmd.as_std_mut());
-    cmd.args(exec.connect_args(&host, port))
+    cmd.args(relay_args(&exec.up, bin))
+        .args(to)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -113,16 +198,42 @@ async fn forward(
         Ok(c) => c,
         Err(e) => return tracing::warn!("forwarding {host}:{port}: cannot start docker: {e}"),
     };
-    let (Some(mut stdin), Some(mut stdout), Some(mut stderr)) =
-        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    let (Some(stdin), Some(stdout), Some(mut stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
         return;
     };
+    let diagnostics = async {
+        let mut text = Vec::new();
+        let _ = (&mut stderr).take(4096).read_to_end(&mut text).await;
+        let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+        text
+    };
+    let exchange = async {
+        tokio::select! {
+            _ = cancel.cancelled() => {},
+            _ = transfer(&mut socket, stdin, stdout) => {},
+        }
+        let _ = child.kill().await;
+    };
+    let (_, diagnostics) = tokio::join!(exchange, diagnostics);
+    if !diagnostics.is_empty() {
+        tracing::warn!("forwarding {host}:{port}: {}", String::from_utf8_lossy(&diagnostics).trim());
+    }
+}
+
+/// Carries one connection until both sides are done.
+async fn transfer(
+    socket: &mut tokio::net::TcpStream,
+    mut stdin: impl AsyncWrite + Unpin,
+    mut stdout: impl AsyncRead + Unpin,
+) {
     let (mut from_client, mut to_client) = socket.split();
     let input_done = CancellationToken::new();
     let eof = input_done.clone();
     let upstream = async move {
         let _ = tokio::io::copy(&mut from_client, &mut stdin).await;
+        // An SSH channel ends its input only when told to.
+        let _ = stdin.shutdown().await;
         drop(stdin);
         eof.cancel();
     };
@@ -147,32 +258,11 @@ async fn forward(
         }
         let _ = to_client.shutdown().await;
     };
-    let diagnostics = async {
-        let mut text = Vec::new();
-        let _ = (&mut stderr).take(4096).read_to_end(&mut text).await;
-        let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
-        text
-    };
-    let transfer = async {
-        tokio::pin!(downstream);
-        tokio::select! {
-            _ = &mut downstream => {},
-            _ = upstream => {
-                // The downstream inactivity timer still permits a streaming final reply.
-                downstream.await;
-            }
-        }
-    };
-    let exchange = async {
-        tokio::select! {
-            _ = cancel.cancelled() => {},
-            _ = transfer => {},
-        }
-        let _ = child.kill().await;
-    };
-    let (_, diagnostics) = tokio::join!(exchange, diagnostics);
-    if !diagnostics.is_empty() {
-        tracing::warn!("forwarding {host}:{port}: {}", String::from_utf8_lossy(&diagnostics).trim());
+    tokio::pin!(downstream);
+    tokio::select! {
+        _ = &mut downstream => {},
+        // The downstream inactivity timer still permits a streaming final reply.
+        _ = upstream => downstream.await,
     }
 }
 
@@ -183,14 +273,9 @@ mod tests {
     #[test]
     fn a_forwarded_connection_runs_the_server_as_a_relay() {
         let up = Up { container: ID.into(), user: "vscode".into(), folder: "/w".into() };
-        let exec = Exec { docker: "docker".into(), up, bin: "/s/openidea-server".into() };
         assert_eq!(
-            exec.connect_args("localhost", 8000),
-            ["exec", "-i", "-u", "vscode", ID, "/s/openidea-server", "--connect", "localhost", "8000"]
-        );
-        assert_eq!(
-            exec.connect_args("selenium", 4444),
-            ["exec", "-i", "-u", "vscode", ID, "/s/openidea-server", "--connect", "selenium", "4444"]
+            relay_args(&up, "/s/openidea-server"),
+            ["exec", "-i", "-u", "vscode", ID, "/s/openidea-server", "--connect"]
         );
     }
 
@@ -205,7 +290,7 @@ mod tests {
         std::fs::write(&docker, "#!/bin/sh\necho \"$*\"\nexec cat\n").unwrap();
         std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
         let up = Up { container: ID.into(), user: "root".into(), folder: "/w".into() };
-        let exec = Arc::new(Exec { docker, up, bin: "/s/openidea-server".into() });
+        let exec = Arc::new(Exec::new(docker, up, "/s/openidea-server".into()));
         let tunnel = Tunnel::listen(exec, 0, "localhost", 8000).await.unwrap();
         for _ in 0..2 {
             let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", tunnel.port())).await.unwrap();

@@ -95,7 +95,9 @@ describe("dragging changed files out of the Changes tree", () => {
     } finally {
       target.dispose();
     }
-    expect(target.dropped).toEqual([{ type: CHANGES_DRAG, payload: "/p/docs/a.md\n/p/docs/b.md" }]);
+    expect(target.dropped).toEqual([
+      { type: CHANGES_DRAG, payload: "/p/docs/a.md\n/p/docs/b.md", paths: ["/p/docs/a.md", "/p/docs/b.md"] },
+    ]);
   });
 
   it("carries the pressed row alone when it is not part of the selection", () => {
@@ -108,7 +110,7 @@ describe("dragging changed files out of the Changes tree", () => {
     } finally {
       target.dispose();
     }
-    expect(target.dropped).toEqual([{ type: CHANGES_DRAG, payload: "/p/docs/c.md" }]);
+    expect(target.dropped).toEqual([{ type: CHANGES_DRAG, payload: "/p/docs/c.md", paths: ["/p/docs/c.md"] }]);
   });
 
   it("stays out of targets that take only Project view files", () => {

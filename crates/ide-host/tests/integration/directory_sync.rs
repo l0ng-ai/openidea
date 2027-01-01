@@ -26,7 +26,7 @@ fn host(base: &Path) -> Host {
 #[tokio::test(flavor = "multi_thread")]
 async fn runs_every_operation_reports_failures_and_stops_when_cancelled() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     let (left, right) = (root.join("left"), root.join("right"));
     put(&left, "only-left/deep/nested/a.txt", "nested");

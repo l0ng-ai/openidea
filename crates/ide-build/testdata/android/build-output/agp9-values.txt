@@ -1,0 +1,17 @@
+ERROR: /p/app/src/main/res/values/more.xml:2:22: Resource and asset merger: XML document structures must start and end within the same entity.
+    org.xml.sax.SAXParseException; lineNumber: 2; columnNumber: 22; XML document structures must start and end within the same entity.
+    
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:mergeFreeDebugResources' (registered by plugin 'com.android.internal.application').
+> /p/app/src/main/res/values/more.xml:2:22: Error: XML document structures must start and end within the same entity.
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+> Get more help at https://help.gradle.org.
+
+BUILD FAILED in 1s

@@ -211,6 +211,42 @@ test("⌘⇧F12 hides all tool windows and restores them", async ({ workbench: p
   await expect(page.getByRole("region", { name: "Problems" })).toBeVisible();
 });
 
+for (const side of ["left", "right"] as const) {
+  test(`dragging the ${side} gap intersection resizes both tool windows`, async ({ workbench: page }) => {
+    if (side === "right") {
+      await page.evaluate(async () => {
+        const project = "/src/platform/project.ts";
+        const store = "/src/workbench/toolwindows/store.ts";
+        const { useProject } = await import(project);
+        const { settings } = useProject.getState();
+        useProject.setState({
+          settings: { ...settings, appearance: { ...settings?.appearance, widescreenToolWindows: true } },
+        });
+        (await import(store)).moveToolWindow("project", "right");
+      });
+    }
+    await page.keyboard.press("Meta+8");
+    const project = page.locator('[data-toolwindow="project"]');
+    const services = page.locator('[data-toolwindow="services"]');
+    await expect(services).toBeVisible();
+    const vertical = (await page.locator(`[data-gap="${side}"]`).boundingBox())!;
+    const horizontal = (await page.locator('[data-gap="bottom"]').boundingBox())!;
+    const x = vertical.x + vertical.width / 2;
+    const y = horizontal.y + horizontal.height / 2;
+    const sizes = async () => [(await project.boundingBox())!.width, (await services.boundingBox())!.height] as const;
+    const [width, height] = await sizes();
+    const dx = side === "left" ? 60 : -60;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y - 40, { steps: 4 });
+    expect(await sizes()).toEqual([width + 60, height + 40]);
+    await page.mouse.move(x - dx, y + 30, { steps: 4 });
+    await page.mouse.up();
+    expect(await sizes()).toEqual([width - 60, height - 30]);
+    await expect(page.locator("[data-drag-cursor-surface]")).toHaveCount(0);
+  });
+}
+
 test("a tool window resize keeps its cursor over other controls until release", async ({ workbench: page }) => {
   const gap = page.locator('[data-gap="left"]');
   const box = (await gap.boundingBox())!;
@@ -358,21 +394,30 @@ test("Maximize Active View toggles both split editors and tool windows from one 
   await settings.getByRole("button", { name: "OK", exact: true }).click();
   await expect(settings).toBeHidden();
 
-  // Focus the first split pane and press ⌘D: hides tool windows and squeezes the sibling pane to minimum.
-  await panes.nth(0).locator(".cm-content").click();
+  // Activate Project first so restoring the layout could replay its earlier focus request.
+  await page.keyboard.press("Meta+1");
+  await expect(page.getByRole("tree", { name: "Project" })).toBeFocused();
+  const editor = panes.nth(0).locator(".cm-content");
+  await editor.click();
   const initialFirstWidth = (await panes.nth(0).boundingBox())!.width;
   const initialSecondWidth = (await panes.nth(1).boundingBox())!.width;
-  await page.keyboard.press("Meta+d");
-  await expect(page.getByRole("region", { name: "Project" })).toBeHidden();
-  await expect.poll(async () => Math.round((await panes.nth(1).boundingBox())!.width)).toBeLessThanOrEqual(125);
-  expect((await panes.nth(0).boundingBox())!.width).toBeGreaterThan(initialFirstWidth + 200);
 
-  // Second ⌘D restores both tool windows and the previous split widths.
-  await page.keyboard.press("Meta+d");
-  await expect(page.getByRole("region", { name: "Project" })).toBeVisible();
-  await expect
-    .poll(async () => Math.abs((await panes.nth(1).boundingBox())!.width - initialSecondWidth))
-    .toBeLessThan(20);
+  // A third ⌘D must maximize the same pane without another click.
+  for (let cycle = 0; cycle < 2; cycle++) {
+    await page.keyboard.press("Meta+d");
+    await expect(page.getByRole("region", { name: "Project" })).toBeHidden();
+    await expect.poll(async () => Math.round((await panes.nth(1).boundingBox())!.width)).toBeLessThanOrEqual(125);
+    expect((await panes.nth(0).boundingBox())!.width).toBeGreaterThan(initialFirstWidth + 200);
+
+    await page.keyboard.press("Meta+d");
+    await expect(page.getByRole("region", { name: "Project" })).toBeVisible();
+    await expect
+      .poll(async () => Math.abs((await panes.nth(1).boundingBox())!.width - initialSecondWidth))
+      .toBeLessThan(20);
+    // Tool windows take focus a frame after they appear.
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(editor).toBeFocused();
+  }
 
   // In a tool window, ⌘D maximizes and restores that tool window.
   await page.getByRole("tree", { name: "Project" }).click();

@@ -9,7 +9,7 @@ import { FileChecklist } from "../shelf";
 import { useVcs } from "../store";
 
 const openDiffDialog = vi.hoisted(() => vi.fn());
-vi.mock("../diffDialog", () => ({ openDiffDialog }));
+vi.mock("../diffDialog", () => ({ openDiffDialog, closeOpenDiffDialog: vi.fn() }));
 const showDiffWindow = vi.hoisted(() => vi.fn());
 vi.mock("../DiffWindow", () => ({ showDiffWindow }));
 

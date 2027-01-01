@@ -56,7 +56,8 @@
   display: flex;
   flex-direction: column;
 }
-.flameBar {
+.flameBar,
+.treeBar {
   flex: none;
   display: flex;
   align-items: center;
@@ -85,7 +86,6 @@
   overflow: hidden;
   border-radius: 1px;
   color: var(--flame-fg);
-  cursor: pointer;
 }
 .frame:hover {
   outline: 1px solid var(--fg-muted);
@@ -250,4 +250,16 @@
   width: 150px;
   font-variant-numeric: tabular-nums;
   color: var(--fg-secondary);
+}
+.diff {
+  width: 110px;
+  font-size: inherit;
+  font-variant-numeric: tabular-nums;
+}
+/* The five columns scroll sideways rather than squeeze the method names out. */
+.withDiff {
+  min-width: 700px;
+}
+.compare {
+  max-width: 240px;
 }

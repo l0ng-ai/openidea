@@ -22,11 +22,14 @@ mod build_graph;
 pub mod commands;
 pub mod commit;
 mod console_rules;
+mod construct;
 mod database;
 mod dependencies;
 pub mod devices;
 pub(crate) mod diagnostics;
+mod diff_review;
 pub mod docs;
+mod editor_context;
 mod endpoints;
 mod event_paths;
 mod event_wake;
@@ -45,6 +48,7 @@ pub mod index_ops;
 pub(crate) mod injections;
 mod inlay_hints;
 mod install;
+mod install_set;
 pub mod intellij;
 mod ipc;
 mod java_agents;
@@ -53,14 +57,23 @@ mod linked_watch;
 mod market;
 mod mcp;
 pub mod navigation;
+mod net_requests;
 mod network_inbox;
+mod pending_updates;
+mod plugin_apis;
 mod points;
+mod problems_changed;
+mod programs;
+mod project_generators;
+mod project_structure;
 mod project_view;
 mod providers;
 pub mod remote;
 pub mod remote_host;
+mod report;
 mod run_detectors;
 pub mod run_targets;
+mod screenshots;
 pub mod search;
 mod semantic_tokens;
 mod skills;
@@ -74,6 +87,7 @@ mod websocket;
 
 pub use api::{CredentialSecretStore, FileSecretStore, HostWorkspace, PluginWorkspace, SecretStore};
 pub use build_graph::{BuildGraph, GradleModule};
+pub use construct::{PluginHostConfig, PluginHostTiming, construct};
 pub use docs::{MAX_PLUGIN_DOC, PluginDocs, explain_capabilities, plugin_docs};
 pub use event_wake::EventWake;
 pub(crate) use execution::plugin_run_config_owner;
@@ -82,13 +96,16 @@ pub use icons::{
     MAX_PLUGIN_ICON, map_asset as icon_theme_map_asset, plugin_icon, sanitize_svg, svg_prefix as icon_theme_svg_prefix,
 };
 pub(crate) use inlay_hints::merge as merge_inlay_hints;
+pub use install_set::ConsentedPackage;
 pub use market::{
-    INDEX_FILE as MARKET_INDEX_FILE, MarketPlugin, OFFICIAL_INDEX as OFFICIAL_MARKET_INDEX, OFFICIAL_PUBLISHER,
-    reachable_from as market_href_reachable_from, read_url as read_market_url, resolve as resolve_market_href,
+    DownloadWatch, INDEX_FILE as MARKET_INDEX_FILE, MarketPlugin, OFFICIAL_INDEX as OFFICIAL_MARKET_INDEX,
+    OFFICIAL_PUBLISHER, reachable_from as market_href_reachable_from, read_url as read_market_url,
+    resolve as resolve_market_href,
 };
 pub use points::{COMMANDS, CommandDecl, register_builtin_points};
-pub use providers::{ProviderKind, set_editor_providers};
+pub use providers::{ProviderKind, RenamePolicyCheck, set_editor_providers};
 pub(crate) use providers::{RenameEdits, editor_plugin_host, editor_providers as editor_providers_for};
+pub use screenshots::{PluginScreenshot, plugin_screenshots, write_bundle as write_screenshot_bundle};
 pub(crate) use semantic_tokens::merge as merge_semantic_tokens;
 pub use theme::{ThemeDef, ThemeKind};
 pub use types::*;
@@ -100,10 +117,10 @@ use ide_extension::{
     Package, UiContribution, UiStore,
 };
 use ide_language::plugin_point::PluginLanguages;
-use ide_language::{LanguageConfig, ProgramPin};
+use ide_language::{LanguageConfig, LanguageRegistry, ProgramPin};
 use ide_plugin::{
     Actor, ActorError, CANCELLED, CallError, HostApi, HostError, Invocation, Limits, PluginEngine, Runtime,
-    RuntimeSetup,
+    RuntimeSetup, SoftBudgetLogThrottle,
 };
 use parking_lot::{Condvar, Mutex, ReentrantMutex, RwLock};
 use serde::{Deserialize, Serialize};
@@ -115,19 +132,42 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const STATE_FILE: &str = "state.json";
+
+/// Ceiling on one plugin's stored secrets, declared or group entries.
+pub const MAX_SECRETS_PER_PLUGIN: usize = 256;
 const LINKS_FILE: &str = "links.json";
 /// Project plugins live here, relative to a project root.
 pub const DEV_PLUGINS_DIR: &str = ".openidea/plugins";
+
+/// Canonical persistence key for a local project's per-project plugin overrides.
+pub fn local_project_key(root: &Path) -> String {
+    let canonical = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    ide_core::ipc_path::to_ipc(&canonical)
+}
 
 #[derive(Default, Serialize, Deserialize)]
 struct PersistedState {
     #[serde(default)]
     disabled: BTreeSet<String>,
+    /// Per-project plugin enable/disable overrides keyed by canonical local path or remote key.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    project_overrides: BTreeMap<String, BTreeMap<String, bool>>,
     #[serde(default)]
     theme: Option<ThemeRef>,
     /// Marketplace index URL (or folder path).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     market_url: Option<String>,
+}
+
+impl PersistedState {
+    fn enabled_for_key(&self, id: &str, project_key: Option<&str>) -> bool {
+        if let Some(key) = project_key
+            && let Some(&override_val) = self.project_overrides.get(key).and_then(|m| m.get(id))
+        {
+            return override_val;
+        }
+        !self.disabled.contains(id)
+    }
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -150,6 +190,7 @@ struct Meta {
     uninstalling: bool,
     status: PluginStatus,
     error: Option<String>,
+    last_failure: Option<PluginFailure>,
     warnings: Vec<String>,
     /// Capabilities the ledger granted (valid while live).
     granted: Vec<Capability>,
@@ -180,6 +221,7 @@ impl Meta {
             uninstalling: false,
             status: PluginStatus::Disabled,
             error: None,
+            last_failure: None,
             warnings: Vec::new(),
             granted: Vec::new(),
             pending: Vec::new(),
@@ -258,6 +300,10 @@ struct LoadedPlugin {
     runtime: Mutex<Option<Arc<Actor>>>,
     /// Event batches handed to the actor and not finished yet.
     batches: Arc<Mutex<Batches>>,
+    /// Check for the optional export once per loaded package, before starting any guest code.
+    mcp_visibility: std::sync::OnceLock<bool>,
+    /// Per-call-kind soft-budget warning throttle, kept across runtime restarts.
+    soft_budget_log: SoftBudgetLogThrottle,
 }
 
 #[derive(Default)]
@@ -268,6 +314,8 @@ struct Batches {
     running: Option<BTreeSet<EventKind>>,
     files_pending: HashMap<FilesQueueKey, PendingFiles>,
     running_token: Option<Arc<()>>,
+    /// The instance and window (with its project) that last got `window-focused`.
+    focused: Option<(std::sync::Weak<Actor>, FilesQueueKey)>,
 }
 
 type FilesQueueKey = (Option<String>, Option<PathBuf>);
@@ -310,6 +358,7 @@ impl LoadedPlugin {
             meta.failures = 0;
             meta.retry_at = None;
             meta.error = None;
+            meta.last_failure = None;
         }
     }
 
@@ -372,6 +421,9 @@ pub struct InstallPreview {
     pub authors: Vec<String>,
     pub has_code: bool,
     pub capabilities: Vec<CapabilityInfo>,
+    /// Ids of the `capabilities` the installed version was neither granted nor
+    /// refused (all of them on a first install).
+    pub gained: Vec<String>,
     pub contributions: Vec<ContributionCount>,
     pub warnings: Vec<String>,
     /// Version currently installed under the same id.
@@ -390,15 +442,40 @@ pub struct InstallPreview {
     pub needs_consent: bool,
 }
 
+/// Snapshot reader installed by the local desktop. The caller supplies only its own window id.
+pub type InputMethodReader =
+    Arc<dyn Fn(&str) -> Result<Option<ide_plugin::InputMethodSnapshot>, ide_plugin::HostError> + Send + Sync>;
+
 type ProjectPolicy = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
 /// (plugin, window) of a batch of workbench events.
 type QueueKey = (String, Option<String>);
+
+/// One posted mode batch per plugin/window. The flag records whether a flush found
+/// more transitions while the actor was busy. Dropping a job also releases its slot.
+type ModeSlots = Arc<Mutex<HashMap<QueueKey, bool>>>;
+
+struct ModeDelivery {
+    slots: ModeSlots,
+    key: QueueKey,
+    wake: Arc<EventWake>,
+}
+
+impl Drop for ModeDelivery {
+    fn drop(&mut self) {
+        if self.slots.lock().remove(&self.key) == Some(true) {
+            self.wake.notify();
+        }
+    }
+}
+
 type PathVar = Arc<dyn Fn() -> Option<OsString> + Send + Sync>;
 
 pub struct PluginHost {
     project_policy: RwLock<ProjectPolicy>,
     engine: PluginEngine,
     plugins_dir: PathBuf,
+    // A remote mirror borrows the desktop secret store only for explicit plugin operations.
+    owns_secrets: bool,
     unpacked_packages: Mutex<HashMap<PathBuf, Arc<tempfile::TempDir>>>,
     sink: Arc<dyn PluginEventSink>,
     limits: Limits,
@@ -418,18 +495,22 @@ pub struct PluginHost {
     providers: Arc<providers::Providers>,
     navigation: Mutex<navigation::NavigationIndex>,
     endpoints: Mutex<endpoints::Endpoints>,
+    review_windows: Mutex<BTreeMap<String, ide_core::CancellationToken>>,
     web_ptys: Mutex<BTreeMap<String, Vec<web::WebPtySession>>>,
     diagnostic_projects: Mutex<Vec<diagnostics::ProjectState>>,
     /// Validated UI declarations of installed packages (start-up reuses them).
     index: Arc<ContributionIndex>,
     ledger: Arc<Mutex<Ledger>>,
-    plugins: RwLock<BTreeMap<String, Arc<LoadedPlugin>>>,
-    state: Mutex<PersistedState>,
+    plugins: Arc<RwLock<BTreeMap<String, Arc<LoadedPlugin>>>>,
+    state: Arc<Mutex<PersistedState>>,
     /// What every plugin's [`api::PluginApi`] shares: sink, registry,
     /// workspace, status items, tasks, subscriptions.
     shared: Arc<api::Shared>,
     /// Workbench events waiting for delivery: (plugin, window) → batch.
     queues: Mutex<BTreeMap<QueueKey, EventQueue>>,
+    /// Batches taken from `queues` whose delivery hasn't counted them as pending yet.
+    delivering: std::sync::atomic::AtomicUsize,
+    mode_slots: ModeSlots,
     /// Serializes loading / unloading so concurrent windows can't race.
     lifecycle: ReentrantMutex<()>,
     /// Watches of the linked plugins' folders: their changes reload them.
@@ -446,10 +527,9 @@ pub struct PluginHost {
     announced_theme: Mutex<Option<ActiveTheme>>,
     /// [`PluginLanguages::revision`] last announced with `LanguagesChanged`.
     announced_languages: AtomicU64,
+    announced_tab_titles: AtomicU64,
     /// [`skills::PluginSkills::revision`] last announced to open projects.
     announced_skills: AtomicU64,
-    /// `PATH` used to resolve `process:` programs at grant time.
-    path_var: RwLock<PathVar>,
     /// (plugin id, `process:` capability) → the approved program; read by the
     /// language store's policy (plugin language servers and debug adapters).
     pins: Arc<RwLock<HashMap<(String, String), ProgramPin>>>,
@@ -463,9 +543,16 @@ pub struct PluginHost {
     default_market_url: RwLock<Option<String>>,
     /// Tools › Download sources: where plugin packages are fetched from first.
     downloads: RwLock<ide_core::settings::ToolDownloadSettings>,
+    /// Permissions to ask for since plugins that expose APIs came or changed.
+    api_questions: Mutex<plugin_apis::Questions>,
     /// Updates not confirmed yet (the new version hasn't started once): what
     /// to roll back to.
     updates: Mutex<HashMap<String, PendingUpdate>>,
+    /// Remote project keys currently connected to this desktop (so remote-only overrides keep
+    /// their UI declarations committed on desktop without activating local WASM).
+    remote_projects: Mutex<BTreeSet<String>>,
+    /// Local project roots synced when no [`PluginWorkspace`] is attached (lightweight tests).
+    tracked_projects: Mutex<BTreeSet<PathBuf>>,
 }
 
 #[derive(Clone)]
@@ -511,9 +598,20 @@ impl PluginHost {
             concat!(env!("CARGO_PKG_VERSION"), ":svg-2"),
         ));
         ui.set_index(Some(index.clone()));
-        let languages = PluginLanguages::new();
-        let run_detectors: Arc<run_detectors::RunDetectors> = Arc::default();
+        let pins: Arc<RwLock<HashMap<(String, String), ProgramPin>>> = Arc::default();
+        let ledger = Arc::new(Mutex::new(Ledger::load(&plugins_dir)));
         let providers: Arc<providers::Providers> = Arc::default();
+        let shared = api::Shared::new(
+            sink.clone(),
+            plugins_dir.join(".data"),
+            pins.clone(),
+            ui.clone(),
+            ledger.clone(),
+            providers.clone(),
+            registry.clone(),
+        );
+        let languages = shared.languages.clone();
+        let run_detectors: Arc<run_detectors::RunDetectors> = Arc::default();
         let java_agents: Arc<java_agents::JavaAgents> = Arc::default();
         let skills: Arc<skills::PluginSkills> = Arc::default();
         let devices: Arc<devices::Devices> = Arc::default();
@@ -528,20 +626,40 @@ impl PluginHost {
             &devices,
         )
         .map_err(IdeError::internal)?;
-        let pins: Arc<RwLock<HashMap<(String, String), ProgramPin>>> = Arc::default();
         let policy_pins = pins.clone();
         languages.set_process_policy(Arc::new(move |plugin, cap| {
             policy_pins.read().get(&(plugin.to_owned(), cap.to_string())).cloned()
         }));
-        let ledger = Arc::new(Mutex::new(Ledger::load(&plugins_dir)));
-        let shared = api::Shared::new(
-            sink.clone(),
-            plugins_dir.join(".data"),
-            pins.clone(),
-            ui.clone(),
-            ledger.clone(),
-            registry.clone(),
-        );
+        let plugins: Arc<RwLock<BTreeMap<String, Arc<LoadedPlugin>>>> = Arc::default();
+        struct ScaffoldPolicy {
+            pins: Arc<RwLock<HashMap<(String, String), ProgramPin>>>,
+            plugins: Arc<RwLock<BTreeMap<String, Arc<LoadedPlugin>>>>,
+            ledger: Arc<Mutex<Ledger>>,
+        }
+        impl ide_scaffold::PluginPolicy for ScaffoldPolicy {
+            fn resolve_program(&self, plugin_id: &str, program: &str) -> Result<PathBuf, String> {
+                let cap = Capability::Process(program.to_owned()).to_string();
+                let pin = self.pins.read().get(&(plugin_id.to_owned(), cap.clone())).cloned().ok_or_else(|| {
+                    format!("`{cap}` is not granted for plugin `{plugin_id}`; approve it in Settings › Plugins")
+                })?;
+                pin.verify().map(Path::to_path_buf)
+            }
+            fn allow_net(&self, plugin_id: &str, host: &str) -> bool {
+                let Some(plugin) = self.plugins.read().get(plugin_id).cloned() else {
+                    return false;
+                };
+                let subject = plugin.subject();
+                let Ok(cap) = format!("net:{host}").parse::<Capability>() else {
+                    return false;
+                };
+                self.ledger.lock().get(&subject).is_some_and(|grant| grant.has(&cap))
+            }
+        }
+        ide_scaffold::set_plugin_policy(Arc::new(ScaffoldPolicy {
+            pins: pins.clone(),
+            plugins: plugins.clone(),
+            ledger: ledger.clone(),
+        }));
         let official_keys = market::built_in_official_keys();
         let market = RwLock::new(Self::load_market_index(&plugins_dir, &official_keys).map(Arc::new));
         let host = Self {
@@ -551,10 +669,14 @@ impl PluginHost {
             default_market_url: RwLock::new(None),
             downloads: RwLock::new(Default::default()),
             updates: Mutex::default(),
+            api_questions: Mutex::default(),
+            remote_projects: Mutex::default(),
+            tracked_projects: Mutex::default(),
             project_policy: RwLock::new(Arc::new(|_| false)),
             engine: PluginEngine::new().map_err(IdeError::internal)?,
             ledger,
             plugins_dir,
+            owns_secrets: true,
             unpacked_packages: Mutex::default(),
             sink,
             limits,
@@ -569,13 +691,16 @@ impl PluginHost {
             providers,
             navigation: Mutex::default(),
             endpoints: Mutex::default(),
+            review_windows: Mutex::default(),
             web_ptys: Mutex::default(),
             diagnostic_projects: Mutex::default(),
             index,
-            plugins: RwLock::default(),
-            state: Mutex::new(state),
+            plugins,
+            state: Arc::new(Mutex::new(state)),
             shared,
             queues: Mutex::default(),
+            delivering: Default::default(),
+            mode_slots: Default::default(),
             lifecycle: ReentrantMutex::new(()),
             linked_watches: Default::default(),
             initial_load: (Mutex::new(false), Condvar::new()),
@@ -583,11 +708,12 @@ impl PluginHost {
             fired_activations: Mutex::new(Vec::new()),
             announced_theme: Mutex::new(None),
             announced_languages: AtomicU64::new(0),
+            announced_tab_titles: AtomicU64::new(0),
             announced_skills: AtomicU64::new(0),
-            path_var: RwLock::new(Arc::new(|| std::env::var_os("PATH"))),
             pins,
         };
         host.refresh_pins(&host.ledger.lock());
+        host.shared.net_requests.set_wake(host.event_wake());
         Ok(host)
     }
 
@@ -602,7 +728,7 @@ impl PluginHost {
 
     /// `PATH` for resolving `process:` programs when they are granted.
     pub fn set_program_path(&self, path: PathVar) {
-        *self.path_var.write() = path;
+        *self.shared.path_var.write() = path;
     }
 
     /// Loads every installed and linked package (already loaded ones are kept).
@@ -652,6 +778,8 @@ impl PluginHost {
                     meta: Mutex::new(meta),
                     activating: Mutex::new(()),
                     batches: Arc::default(),
+                    mcp_visibility: Default::default(),
+                    soft_budget_log: SoftBudgetLogThrottle::default(),
                     runtime: Mutex::new(None),
                 }),
             );
@@ -671,8 +799,18 @@ impl PluginHost {
                 to_start.extend(self.register_dir(&dir, PluginSource::Linked, None).1);
             }
         }
-        for plugin in self.in_start_order(to_start) {
-            let _ = self.start(&plugin);
+        let mut ledger_dirty = false;
+        let to_start = self.in_start_order(to_start);
+        let started_any = !to_start.is_empty();
+        for plugin in to_start {
+            ledger_dirty |= self.start_inner(&plugin, true).1;
+        }
+        if ledger_dirty {
+            let ledger = self.ledger.lock();
+            self.save_ledger(&ledger);
+        } else if started_any {
+            let ledger = self.ledger.lock();
+            self.refresh_pins(&ledger);
         }
         self.watch_linked();
         let (done, cv) = &self.initial_load;
@@ -693,6 +831,7 @@ impl PluginHost {
             .values()
             .filter(|p| {
                 p.status() == PluginStatus::Inactive
+                    && self.should_run_locally(p)
                     && p.manifest().activation.contains(&ActivationEvent::StartupFinished)
             })
             .cloned()
@@ -759,7 +898,7 @@ impl PluginHost {
             .read()
             .values()
             .filter(|p| p.status() == PluginStatus::Inactive)
-            .filter(|p| p.dev_root.is_none() || p.dev_root.as_deref() == project)
+            .filter(|p| self.enabled_for_project(p, project))
             .filter(|p| p.manifest().activation.iter().any(|a| activation_matches(a, event)))
             .cloned()
             .collect();
@@ -838,6 +977,10 @@ impl PluginHost {
                 changed = true;
             }
         }
+        self.tracked_projects.lock().insert(root.to_path_buf());
+        if self.reconcile_project_scopes() {
+            changed = true;
+        }
         if changed {
             self.changed();
         }
@@ -884,8 +1027,8 @@ impl PluginHost {
         self.linked_watches.sync(&dirs);
     }
 
-    /// What the event pump waits on instead of sleeping: signalled when a linked
-    /// plugin's files change, so [`flush_events`](Self::flush_events) can reload it at once.
+    /// Wakes the event pump when a linked plugin changes or an input mode event
+    /// needs prompt delivery through [`flush_events`](Self::flush_events).
     /// Hold it rather than the host, which the pump must be able to let go of.
     pub fn event_wake(&self) -> Arc<EventWake> {
         self.linked_watches.wake()
@@ -900,27 +1043,209 @@ impl PluginHost {
                 plugins.values().find(|p| p.source == PluginSource::Linked && p.dir() == dir).map(|p| p.id().to_owned())
             };
             let Some(id) = id else { continue };
-            if let Err(e) = self.reload(&id) {
-                tracing::info!(plugin = %id, "reload after a file change: {}", e.message);
+            match self.reload(&id) {
+                Ok(info) => tracing::info!(plugin = %id, status = ?info.status, "reloaded after a file change"),
+                Err(e) => tracing::info!(plugin = %id, "reload after a file change: {}", e.message),
             }
         }
     }
 
     /// Installed and linked plugins plus the project plugins of `project`.
     pub fn list(&self, project: Option<&Path>) -> PluginsSnapshot {
+        let project_key = project.map(local_project_key);
+        self.list_for_scope(project, project_key.as_deref())
+    }
+
+    /// Installed and linked plugins plus the project plugins of `dev_project`,
+    /// with enablement, dependency status, UI contributions and active theme
+    /// resolved for `project_key` (`None` = global / no open project).
+    pub fn list_for_scope(&self, dev_project: Option<&Path>, project_key: Option<&str>) -> PluginsSnapshot {
         let visible: Vec<Arc<LoadedPlugin>> = self
             .plugins
             .read()
             .values()
-            .filter(|p| p.dev_root.is_none() || p.dev_root.as_deref() == project)
+            .filter(|p| p.dev_root.is_none() || p.dev_root.as_deref() == dev_project)
             .cloned()
             .collect();
-        let ids: BTreeSet<&str> = visible.iter().map(|p| p.id()).collect();
-        let ui: Vec<UiContribution> =
-            self.ui.snapshot().into_iter().filter(|c| ids.contains(c.plugin_id.as_str())).collect();
-        let mut plugins: Vec<PluginInfo> = visible.iter().map(|p| self.info(p)).collect();
+        let project_plan = self.project_dependency_plan(project_key);
+        let mut plugins: Vec<PluginInfo> =
+            visible.iter().map(|p| self.info_for_scope(p, project_key, Some(&project_plan))).collect();
+        let live_ids: BTreeSet<&str> = plugins.iter().filter(|p| p.status.is_live()).map(|p| p.id.as_str()).collect();
+        let activations: BTreeMap<_, _> = plugins.iter().map(|p| (p.id.as_str(), p.stats.activations)).collect();
+        let ui: Vec<UiContribution> = self
+            .ui
+            .snapshot_with_ids()
+            .into_iter()
+            .filter(|(_, c)| live_ids.contains(c.plugin_id.as_str()))
+            .filter_map(|(seq, mut c)| {
+                let generation = activations.get(c.plugin_id.as_str())?;
+                // The first Open may activate the plugin itself. Keep that mount,
+                // but replace it on either re-registration or a runtime restart.
+                if matches!(c.point.as_str(), ui_points::VIEWS | ui_points::WEB_TABS) && c.decl["review"] == true {
+                    c.decl["reviewGeneration"] = format!("{seq}:{}", (*generation).max(1)).into();
+                }
+                Some(c)
+            })
+            .collect();
+        let active_theme = self.active_theme().filter(|t| live_ids.contains(t.plugin_id.as_str()));
         plugins.sort_by_key(|p| p.name.to_lowercase());
-        PluginsSnapshot { plugins, active_theme: self.active_theme(), ui }
+        PluginsSnapshot { plugins, active_theme, ui }
+    }
+
+    /// Whether `id` is enabled globally (ignoring any per-project overrides).
+    pub fn is_globally_enabled(&self, id: &str) -> bool {
+        !self.state.lock().disabled.contains(id)
+    }
+
+    /// Explicit per-project override for `id` in `project_key`, if any.
+    pub fn project_override(&self, id: &str, project_key: &str) -> Option<bool> {
+        self.state.lock().project_overrides.get(project_key).and_then(|m| m.get(id)).copied()
+    }
+
+    /// Effective enablement of `id` for `project_key` (`None` = global).
+    pub fn is_enabled_for_key(&self, id: &str, project_key: Option<&str>) -> bool {
+        self.state.lock().enabled_for_key(id, project_key)
+    }
+
+    /// Effective enablement of `id` for a local project path (`None` = global).
+    pub fn is_enabled_for_path(&self, id: &str, project: Option<&Path>) -> bool {
+        let key = project.map(local_project_key);
+        self.is_enabled_for_key(id, key.as_deref())
+    }
+
+    /// Effective enablement of `plugin` in `project_key` (project plugins always use global state).
+    fn is_plugin_enabled_for_key(&self, plugin: &LoadedPlugin, project_key: Option<&str>) -> bool {
+        if plugin.source == PluginSource::Dev {
+            return self.is_globally_enabled(plugin.id());
+        }
+        self.is_enabled_for_key(plugin.id(), project_key)
+    }
+
+    /// Whether `plugin` is visible and enabled for `project` (respecting `dev_root` and per-project overrides).
+    fn enabled_for_project(&self, plugin: &LoadedPlugin, project: Option<&Path>) -> bool {
+        if plugin.dev_root.is_some() && plugin.dev_root.as_deref() != project {
+            return false;
+        }
+        if plugin.source == PluginSource::Dev {
+            return self.is_globally_enabled(plugin.id());
+        }
+        self.is_enabled_for_path(plugin.id(), project)
+    }
+
+    /// Whether `plugin` is visible and enabled for the project owning `path`.
+    fn enabled_for_path(&self, plugin: &LoadedPlugin, path: &Path) -> bool {
+        if let Some(dev_root) = plugin.dev_root.as_deref() {
+            return path.starts_with(dev_root) && self.is_globally_enabled(plugin.id());
+        }
+        let project = self.project_for_path(path);
+        self.is_enabled_for_path(plugin.id(), project.as_deref())
+    }
+
+    fn open_local_projects(&self) -> Vec<PathBuf> {
+        if let Some(ws) = self.shared.workspace.read().clone() {
+            return ws.projects();
+        }
+        self.tracked_projects.lock().iter().cloned().collect()
+    }
+
+    fn project_for_path(&self, path: &Path) -> Option<PathBuf> {
+        self.open_local_projects()
+            .into_iter()
+            .filter(|root| path.starts_with(root))
+            .max_by_key(|root| root.as_os_str().len())
+    }
+
+    /// Whether `plugin`'s local Wasm runtime should be allowed to activate on this host.
+    fn should_run_locally(&self, plugin: &LoadedPlugin) -> bool {
+        if plugin.source == PluginSource::Dev {
+            return self.is_globally_enabled(plugin.id());
+        }
+        let open = self.open_local_projects();
+        if open.is_empty() {
+            return self.is_globally_enabled(plugin.id());
+        }
+        open.iter().any(|root| self.is_enabled_for_path(plugin.id(), Some(root)))
+    }
+
+    /// Whether `plugin` should be started in the desktop host (either for a local project or to
+    /// supply UI declarations to a connected remote project where it is enabled).
+    fn should_start_in_host(&self, plugin: &LoadedPlugin) -> bool {
+        if self.should_run_locally(plugin) {
+            return true;
+        }
+        if plugin.source == PluginSource::Dev {
+            return false;
+        }
+        let remotes = self.remote_projects.lock().clone();
+        remotes.iter().any(|key| self.is_enabled_for_key(plugin.id(), Some(key)))
+    }
+
+    /// Updates the set of connected remote project keys and reconciles desktop-side UI declarations.
+    pub fn set_remote_projects(&self, keys: BTreeSet<String>) {
+        {
+            let mut cur = self.remote_projects.lock();
+            if *cur == keys {
+                return;
+            }
+            *cur = keys;
+        }
+        let _guard = self.lifecycle.lock();
+        if self.reconcile_project_scopes() {
+            self.changed();
+        }
+    }
+
+    /// Starts or stops loaded plugins so host runtime state matches the currently open local and
+    /// remote projects' effective enablement. Caller must hold `self.lifecycle`.
+    fn reconcile_project_scopes(&self) -> bool {
+        let plugins: Vec<Arc<LoadedPlugin>> = self.plugins.read().values().cloned().collect();
+        let mut to_start = Vec::new();
+        let mut changed = false;
+        for plugin in &plugins {
+            if plugin.invalid || plugin.meta.lock().uninstalling {
+                continue;
+            }
+            let want = self.should_start_in_host(plugin);
+            let status = plugin.status();
+            if want && status == PluginStatus::Disabled {
+                to_start.push(plugin.clone());
+            } else if !want
+                && matches!(
+                    status,
+                    PluginStatus::Active | PluginStatus::Inactive | PluginStatus::Static | PluginStatus::Blocked
+                )
+            {
+                self.stop(plugin);
+                plugin.meta.lock().status = PluginStatus::Disabled;
+                changed = true;
+            } else if want && status == PluginStatus::Inactive && self.should_run_locally(plugin) {
+                let eager = (plugin.manifest().activation.contains(&ActivationEvent::StartupFinished)
+                    && self.startup_finished.load(Ordering::Acquire))
+                    || self.fired_activations.lock().iter().any(|(event, project)| {
+                        self.enabled_for_project(plugin, project.as_deref())
+                            && plugin.manifest().activation.iter().any(|a| activation_matches(a, event))
+                    });
+                if eager && plugin.manifest().wasm.is_some() {
+                    let _ = self.ensure_active(plugin, None);
+                    changed = true;
+                }
+            } else if want && status == PluginStatus::Active && !self.should_run_locally(plugin) {
+                // Only needed for remote UI declarations now: stop the local Wasm actor cleanly.
+                self.stop(plugin);
+                let _ = self.start(plugin);
+                changed = true;
+            }
+        }
+        if !to_start.is_empty() {
+            for plugin in self.in_start_order(to_start) {
+                let _ = self.start(&plugin);
+            }
+            changed = true;
+        }
+        if changed {
+            self.reconcile();
+        }
+        changed
     }
 
     pub fn info_of(&self, id: &str) -> IdeResult<PluginInfo> {
@@ -956,32 +1281,144 @@ impl PluginHost {
         self.shared.locale.read().clone()
     }
 
+    /// The light/dark appearance of the windows' theme, as `appearance()` reports it to plugin code.
+    pub fn set_ui_appearance(&self, appearance: ide_plugin::Appearance) {
+        *self.shared.appearance.write() = appearance;
+    }
+
+    /// Register a local desktop reader; remote and headless hosts leave it unset.
+    pub fn set_input_method_reader(&self, reader: InputMethodReader) {
+        *self.shared.input_method_reader.write() = Some(reader);
+    }
+
+    pub fn ui_appearance(&self) -> ide_plugin::Appearance {
+        *self.shared.appearance.read()
+    }
+
     pub fn set_enabled(&self, id: &str, enabled: bool) -> IdeResult<()> {
+        self.set_enabled_in_scope(id, enabled, None)
+    }
+
+    /// Sets global enablement for `id`, optionally clearing any project override for
+    /// `clear_project_key` so that project inherits the newly chosen global state.
+    pub fn set_enabled_in_scope(&self, id: &str, enabled: bool, clear_project_key: Option<&str>) -> IdeResult<()> {
         let _guard = self.lifecycle.lock();
         let plugin = self.get(id)?;
         self.check_not_uninstalling(&plugin)?;
         {
             let mut state = self.state.lock();
             if enabled {
-                state.disabled.remove(id)
+                state.disabled.remove(id);
             } else {
-                state.disabled.insert(id.to_owned())
-            };
+                state.disabled.insert(id.to_owned());
+            }
+            if let Some(key) = clear_project_key
+                && let Some(overrides) = state.project_overrides.get_mut(key)
+            {
+                overrides.remove(id);
+                if overrides.is_empty() {
+                    state.project_overrides.remove(key);
+                }
+            }
         }
         self.save_state();
-        self.stop(&plugin);
-        if enabled {
-            let _ = self.start(&plugin);
-        } else {
-            plugin.meta.lock().status = PluginStatus::Disabled;
+        self.apply_enablement_change(&plugin, enabled);
+        Ok(())
+    }
+
+    /// Sets or clears a per-project enablement override for `id` in `project_key`.
+    /// When `only_this_project` is `true`, disables `id` globally, clears any other projects'
+    /// overrides for `id`, and enables `id` exclusively in `project_key`.
+    pub fn set_enabled_for_project(
+        &self,
+        id: &str,
+        project_key: &str,
+        enabled: Option<bool>,
+        only_this_project: bool,
+    ) -> IdeResult<()> {
+        let _guard = self.lifecycle.lock();
+        let plugin = self.get(id)?;
+        self.check_not_uninstalling(&plugin)?;
+        if plugin.source == PluginSource::Dev {
+            return Err(IdeError::invalid("project plugins are already scoped to their project"));
         }
+        let target_enabled = {
+            let mut state = self.state.lock();
+            if only_this_project {
+                state.disabled.insert(id.to_owned());
+                state.project_overrides.retain(|_, overrides| {
+                    overrides.remove(id);
+                    !overrides.is_empty()
+                });
+                state.project_overrides.entry(project_key.to_owned()).or_default().insert(id.to_owned(), true);
+                true
+            } else {
+                let global_enabled = !state.disabled.contains(id);
+                match enabled {
+                    None => {
+                        if let Some(overrides) = state.project_overrides.get_mut(project_key) {
+                            overrides.remove(id);
+                            if overrides.is_empty() {
+                                state.project_overrides.remove(project_key);
+                            }
+                        }
+                        global_enabled
+                    }
+                    Some(val) => {
+                        if val == global_enabled {
+                            if let Some(overrides) = state.project_overrides.get_mut(project_key) {
+                                overrides.remove(id);
+                                if overrides.is_empty() {
+                                    state.project_overrides.remove(project_key);
+                                }
+                            }
+                        } else {
+                            state
+                                .project_overrides
+                                .entry(project_key.to_owned())
+                                .or_default()
+                                .insert(id.to_owned(), val);
+                        }
+                        val
+                    }
+                }
+            }
+        };
+        self.save_state();
+        self.apply_enablement_change(&plugin, target_enabled);
+        Ok(())
+    }
+
+    fn apply_enablement_change(&self, plugin: &Arc<LoadedPlugin>, restart_if_wanted: bool) {
+        // A project can lose its language server while the plugin stays live in another window.
+        if self.languages.with_owners().iter().any(|(owner, _)| owner == plugin.id()) {
+            self.languages.invalidate();
+        }
+        let want = self.should_start_in_host(plugin);
+        let id = plugin.id();
+        if want {
+            // Restart on explicit enable/restart (also recovers from Failed), start if currently
+            // stopped, or stop local Wasm when only needed for remote UI declarations.
+            if restart_if_wanted
+                || plugin.status() == PluginStatus::Disabled
+                || (plugin.status() == PluginStatus::Active && !self.should_run_locally(plugin))
+            {
+                self.stop(plugin);
+                let _ = self.start(plugin);
+            }
+        } else {
+            self.stop(plugin);
+            plugin.meta.lock().status = PluginStatus::Disabled;
+            self.clear_project_structure(id);
+        }
+        // It may stay enabled for other projects only.
+        self.retain_script_libraries(id, |root| want && self.enabled_for_project(plugin, Some(root)));
         // Plugins that need this one stop or start with it.
         self.reconcile();
-        if enabled {
+        if want {
             self.restart_optional_dependents(id);
         }
         self.changed();
-        Ok(())
     }
 
     /// Re-reads a plugin from disk (e.g. after rebuilding a dev plugin).
@@ -994,11 +1431,23 @@ impl PluginHost {
         let new_id = self.load_dir_with_reload(&dir, source, root, true);
         self.settle_dependents(&new_id);
         self.changed();
+        self.endpoints_loaded(&new_id);
         self.info_of(&new_id)
     }
 
     /// Validates a package for the install page: nothing is copied or run.
     pub fn preview_install(&self, src: &Path) -> IdeResult<InstallPreview> {
+        self.preview_install_with(src, &[])
+    }
+
+    /// [`Self::preview_install`] for a package installed together with those in `with`: the
+    /// APIs it calls may be theirs.
+    pub fn preview_install_with(&self, src: &Path, with: &[&Path]) -> IdeResult<InstallPreview> {
+        let with: Vec<Package> = with
+            .iter()
+            .filter(|dir| **dir != src)
+            .map(|dir| Ok(Package::new(Manifest::load(dir).map_err(IdeError::invalid)?, dir.to_path_buf())))
+            .collect::<IdeResult<_>>()?;
         let _preview = self.unpacked_packages.lock().get(src).cloned();
         let (pkg, set) = self.validate_package(src)?;
         if let Some(problem) = self.signature_problem(src) {
@@ -1012,13 +1461,8 @@ impl PluginHost {
             .as_ref()
             .and_then(|_| self.ledger.lock().get(&Subject::Installed(m.id.clone())).cloned())
             .filter(|g| g.confirmed);
-        let granted = |c: &Capability| grant.as_ref().is_some_and(|g| g.has(c));
-        let mut capabilities: Vec<_> = m
-            .capabilities_with_contributions(&set.capabilities)
-            .map(|(c, optional)| CapabilityInfo::new(c, optional, granted(c)))
-            .collect();
-        annotate_java_agent_vm_options(&mut capabilities, m);
-        explain_capabilities(&mut capabilities, &pkg);
+        let links = self.api_links(m, &with);
+        let mut capabilities = self.capabilities_of(&pkg, &set.capabilities, &links, grant.as_ref());
         capabilities.sort_by(|a, b| b.risk.cmp(&a.risk).then(a.id.cmp(&b.id)));
         let signer_changed = self.signer_changed(&m.id, src);
         let answered = |c: &CapabilityInfo| {
@@ -1026,6 +1470,7 @@ impl PluginHost {
         };
         let needs_consent =
             grant.is_none() || publisher.is_none() || signer_changed || !capabilities.iter().all(answered);
+        let gained = capabilities.iter().filter(|c| !answered(c)).map(|c| c.id.clone()).collect();
         let docs = plugin_docs(&pkg).unwrap_or_else(|_| PluginDocs::from_manifest(m));
         Ok(InstallPreview {
             id: m.id.clone(),
@@ -1035,6 +1480,7 @@ impl PluginHost {
             authors: m.authors.clone(),
             has_code: m.wasm.is_some(),
             capabilities,
+            gained,
             contributions: counts(m),
             warnings: set.warnings.clone(),
             replaces,
@@ -1049,6 +1495,14 @@ impl PluginHost {
     /// reference) with the user's `consent`, replacing an installed version
     /// with the same id atomically.
     pub fn install_from_dir(&self, src: &Path, consent: &Consent) -> IdeResult<PluginInfo> {
+        let _guard = self.lifecycle.lock();
+        let info = self.install_keeping_versions(src, consent)?;
+        install::prune(&self.plugins_dir.join(&info.id));
+        Ok(info)
+    }
+
+    /// [`Self::install_from_dir`], leaving every earlier version on disk.
+    fn install_keeping_versions(&self, src: &Path, consent: &Consent) -> IdeResult<PluginInfo> {
         let _preview = self.unpacked_packages.lock().get(src).cloned();
         let _guard = self.lifecycle.lock();
         let (pkg, set) = self.validate_package(src)?;
@@ -1084,9 +1538,9 @@ impl PluginHost {
         let hash = ledger::package_hash(src, &files)?;
         let root = self.plugins_dir.join(&id);
         let current = install::active_dir(&root);
-        let same_dir = dunce::canonicalize(src)
+        let same_dir = ide_core::canonicalize(src)
             .ok()
-            .zip(current.as_ref().and_then(|c| dunce::canonicalize(c).ok()))
+            .zip(current.as_ref().and_then(|c| ide_core::canonicalize(c).ok()))
             .is_some_and(|(a, b)| a == b);
         let subject = Subject::Installed(id.clone());
         let old_grant = self.ledger.lock().get(&subject).cloned();
@@ -1110,7 +1564,8 @@ impl PluginHost {
             }
         };
         // Consent covers what the install page showed.
-        let request = request_for(&subject, &pkg.manifest, &hash, &set.capabilities);
+        let links = self.api_links(&pkg.manifest, &[]);
+        let request = request_for(&subject, &pkg.manifest, &hash, &set.capabilities, &links);
         let dir = install::active_dir(&root).ok_or_else(|| IdeError::internal("the installed version is missing"))?;
         if !same_dir {
             let mut updates = self.updates.lock();
@@ -1139,7 +1594,6 @@ impl PluginHost {
                 return Err(error);
             }
         }
-        install::prune(&root);
         self.settle_dependents(&id);
         self.changed();
         self.info_of(&id)
@@ -1190,21 +1644,23 @@ impl PluginHost {
             return Some(IdeError::not_found(format!("no plugin {id:?}")));
         }
         let pending = self.updates.lock().get(&id).cloned()?;
+        let failure_report =
+            self.make_failure(plugin, PluginFailureKind::UpdateRollback, &version, reason, true, client);
         let failure = format!("{name} {version} failed to start ({reason})");
         if let Err(mut error) = self.roll_back(&id, &pending.previous, pending.grant) {
             error.message = format!("{failure}; {}", error.message);
-            self.fail(plugin, &error.message, client);
+            self.fail_with_kind(plugin, PluginFailureKind::UpdateRollback, &error.message, client);
             return Some(error);
         }
         let message = format!("{failure}; version {} was restored", pending.previous.version);
         self.emit(
             client,
-            PluginEvent::Notification {
+            PluginEvent::FailureNotice {
                 plugin_id: id,
-                level: ide_plugin::NotificationLevel::Warning,
-                title: format!("{name} update rolled back"),
-                body: message.clone(),
-                actions: Vec::new(),
+                plugin_name: name,
+                disabled: false,
+                restored_version: Some(pending.previous.version),
+                failure: failure_report,
             },
         );
         self.changed();
@@ -1241,10 +1697,11 @@ impl PluginHost {
         }
         let hash = self.package_hash_of(&plugin);
         let extra = plugin.meta.lock().declared_extra.clone();
-        let request = request_for(&plugin.subject(), plugin.manifest(), &hash, &extra);
+        let links = self.api_links(plugin.manifest(), &[]);
+        let request = request_for(&plugin.subject(), plugin.manifest(), &hash, &extra, &links);
         self.record_consent(&request, consent, agent_jar_grant(plugin.manifest(), plugin.dir()));
         self.stop(&plugin);
-        if !self.state.lock().disabled.contains(id) {
+        if self.should_start_in_host(&plugin) {
             let _ = self.start(&plugin);
         }
         // Plugins that need this one follow it: running again, or blocked while it can't run.
@@ -1266,7 +1723,7 @@ impl PluginHost {
             self.save_ledger(&ledger);
         }
         self.stop(&plugin);
-        if !self.state.lock().disabled.contains(id) {
+        if self.should_start_in_host(&plugin) {
             let _ = self.start(&plugin);
         }
         // Plugins that need this one follow it: running again, or blocked while it can't run.
@@ -1290,30 +1747,34 @@ impl PluginHost {
             return Err(IdeError::invalid(format!("plugin {id:?} does not declare {cap}")));
         }
         let api = api::PluginApi { pkg: plugin.pkg.clone(), shared: self.shared.clone() };
-        let value = api
-            .setting_value(setting)
-            .ok_or_else(|| IdeError::invalid(format!("setting {setting:?} holds no value")))?;
-        let host = api::setting_host(&value)
-            .map_err(IdeError::invalid)?
-            .ok_or_else(|| IdeError::invalid(format!("setting {setting:?} holds no host")))?;
-        if host != expected {
+        let current = api.current_setting_hosts(setting).map_err(IdeError::invalid)?;
+        if !current.contains(expected) {
+            let hosts = current.iter().cloned().collect::<Vec<_>>().join(" ");
             return Err(IdeError::invalid(format!(
-                "setting {setting:?} now holds {host}, not {expected}: approve the new value instead"
+                "setting {setting:?} now holds {hosts}, not {expected}: approve the new value instead"
             )));
         }
         let session_only = self.shared.net_hosts_session_only.load(std::sync::atomic::Ordering::Relaxed);
         if !session_only {
             let mut ledger = self.ledger.lock();
-            if !ledger.remember_setting_host(&plugin.subject(), &cap, &host) {
+            if !ledger.remember_setting_host(&plugin.subject(), &cap, expected) {
                 return Err(IdeError::invalid(format!("plugin {id:?} does not have {cap} granted")));
             }
+            ledger.retain_setting_hosts(&plugin.subject(), &cap, &current);
             self.save_ledger(&ledger);
         }
-        self.stop(&plugin);
+        // A grant refresh stops the actor, but is not a new remote session.
+        let mut session = self.shared.session_setting_hosts.lock().remove(id).unwrap_or_default();
         if session_only {
-            self.shared.session_setting_hosts.lock().entry(id.to_owned()).or_default().insert(cap.to_string(), host);
+            let hosts = session.entry(cap.to_string()).or_default();
+            hosts.retain(|host| current.contains(host));
+            hosts.insert(expected.to_owned());
         }
-        if !self.state.lock().disabled.contains(id) {
+        self.stop(&plugin);
+        if !session.is_empty() {
+            self.shared.session_setting_hosts.lock().insert(id.to_owned(), session);
+        }
+        if self.should_start_in_host(&plugin) {
             let _ = self.start(&plugin);
         }
         // Plugins that need this one follow it: running again, or blocked while it can't run.
@@ -1322,8 +1783,9 @@ impl PluginHost {
         self.info_of(id)
     }
 
-    /// The host a `net:setting:<key>` grant derives from `value` (a bare host
-    /// or a URL), for the approval dialog; an error refuses the value.
+    /// The hosts a `net:setting:<key>` grant derives from `value` (a string
+    /// setting's text, or a JSON array), for the approval dialog; an error
+    /// refuses the value.
     pub fn net_setting_host(&self, id: &str, setting: &str, value: &str) -> IdeResult<String> {
         let plugin = self.get(id)?;
         let cap = Capability::NetSetting { http: false, key: setting.to_owned() };
@@ -1332,30 +1794,133 @@ impl PluginHost {
         {
             return Err(IdeError::invalid(format!("plugin {id:?} does not declare a setting grant for {setting:?}")));
         }
-        api::setting_host(value)
-            .map_err(IdeError::invalid)?
-            .ok_or_else(|| IdeError::invalid(format!("{value:?} holds no host")))
+        let api = api::PluginApi { pkg: plugin.pkg.clone(), shared: self.shared.clone() };
+        let hosts = match api.setting_schema(setting) {
+            Some(schema) if schema.kind == "array" => {
+                let parsed: serde_json::Value =
+                    serde_json::from_str(value).map_err(|_| IdeError::invalid("setting is not an array"))?;
+                api::hosts_from_setting(&schema, &parsed).map_err(IdeError::invalid)?
+            }
+            Some(schema) => api::hosts_from_setting(&schema, &serde_json::Value::String(value.to_owned()))
+                .map_err(IdeError::invalid)?,
+            None => api::setting_hosts(value).map_err(IdeError::invalid)?,
+        };
+        if hosts.is_empty() {
+            return Err(IdeError::invalid("setting holds no host"));
+        }
+        Ok(hosts.into_iter().collect::<Vec<_>>().join(" "))
     }
 
-    /// Drops the approved host of a `net:setting:<key>` grant (its revoke
-    /// action, or the setting's value being cleared). Nothing recorded: still
-    /// fine, the state is already as asked.
+    /// The original key clears the grant. A `key:host` selector drops only
+    /// that host; neither setting keys nor manifest hosts can contain `:`.
     pub fn forget_net_setting(&self, id: &str, setting: &str, http: bool) -> IdeResult<PluginInfo> {
         let _guard = self.lifecycle.lock();
         let plugin = self.get(id)?;
         self.check_not_uninstalling(&plugin)?;
+        let (setting, target) = setting.split_once(':').map_or((setting, None), |(key, host)| (key, Some(host)));
         let cap = Capability::NetSetting { http, key: setting.to_owned() };
+        let mut keep = std::collections::BTreeSet::new();
+        if let Some(host) = target {
+            let api = api::PluginApi { pkg: plugin.pkg.clone(), shared: self.shared.clone() };
+            keep = api.current_setting_hosts(setting).unwrap_or_default();
+            keep.remove(host);
+        }
         {
             let mut ledger = self.ledger.lock();
-            ledger.forget_setting_host(&plugin.subject(), &cap);
+            ledger.retain_setting_hosts(&plugin.subject(), &cap, &keep);
             self.save_ledger(&ledger);
         }
-        self.shared.session_setting_hosts.lock().get_mut(id).map(|hosts| hosts.remove(&cap.to_string()));
+        let mut session = self.shared.session_setting_hosts.lock().remove(id).unwrap_or_default();
+        if let Some(hosts) = session.get_mut(&cap.to_string()) {
+            hosts.retain(|h| keep.contains(h));
+        }
         self.stop(&plugin);
-        if !self.state.lock().disabled.contains(id) {
+        if !session.is_empty() {
+            self.shared.session_setting_hosts.lock().insert(id.to_owned(), session);
+        }
+        if self.should_start_in_host(&plugin) {
             let _ = self.start(&plugin);
         }
         // Plugins that need this one follow it: running again, or blocked while it can't run.
+        self.settle_dependents(id);
+        self.changed();
+        self.info_of(id)
+    }
+
+    /// Approves the folder path the plugin's `fs.read:setting:<key>` grant derives from
+    /// the setting's value right now: the dialog when the user applies the value in Settings,
+    /// or the pending row's Approve action. `expected` is the folder path the user was shown:
+    /// when the setting changed since (the plugin can write its own settings), nothing is approved.
+    pub fn approve_fs_read_setting(&self, id: &str, setting: &str, expected: &str) -> IdeResult<PluginInfo> {
+        let _guard = self.lifecycle.lock();
+        let plugin = self.get(id)?;
+        self.check_not_uninstalling(&plugin)?;
+        let cap = Capability::FsReadSetting(setting.to_owned());
+        if !plugin.manifest().declares(&cap) {
+            return Err(IdeError::invalid(format!("plugin {id:?} does not declare {cap}")));
+        }
+        let api = api::PluginApi { pkg: plugin.pkg.clone(), shared: self.shared.clone() };
+        let value = api
+            .setting_value(setting)
+            .ok_or_else(|| IdeError::invalid(format!("setting {setting:?} holds no value")))?;
+        let path = api::setting_fs_path(&value)
+            .map_err(IdeError::invalid)?
+            .ok_or_else(|| IdeError::invalid(format!("setting {setting:?} holds no folder path")))?;
+        if path != expected {
+            return Err(IdeError::invalid(format!(
+                "setting {setting:?} now holds {path}, not {expected}: approve the new value instead"
+            )));
+        }
+        let session_only = self.shared.net_hosts_session_only.load(std::sync::atomic::Ordering::Relaxed);
+        if !session_only {
+            let mut ledger = self.ledger.lock();
+            if !ledger.remember_setting_fs_path(&plugin.subject(), &cap, &path) {
+                return Err(IdeError::invalid(format!("plugin {id:?} does not have {cap} granted")));
+            }
+            self.save_ledger(&ledger);
+        }
+        self.stop(&plugin);
+        if session_only {
+            self.shared.session_setting_fs_paths.lock().entry(id.to_owned()).or_default().insert(cap.to_string(), path);
+        }
+        if self.should_start_in_host(&plugin) {
+            let _ = self.start(&plugin);
+        }
+        self.settle_dependents(id);
+        self.changed();
+        self.info_of(id)
+    }
+
+    /// The folder path a `fs.read:setting:<key>` grant derives from `value`,
+    /// validated with the manifest path rules; an error refuses the value.
+    pub fn fs_read_setting_path(&self, id: &str, setting: &str, value: &str) -> IdeResult<String> {
+        let plugin = self.get(id)?;
+        let cap = Capability::FsReadSetting(setting.to_owned());
+        if !plugin.manifest().declares(&cap) {
+            return Err(IdeError::invalid(format!("plugin {id:?} does not declare a setting grant for {setting:?}")));
+        }
+        api::setting_fs_path(value)
+            .map_err(IdeError::invalid)?
+            .ok_or_else(|| IdeError::invalid(format!("{value:?} holds no folder path")))
+    }
+
+    /// Drops the approved folder path of a `fs.read:setting:<key>` grant (its revoke
+    /// action, or the setting's value being cleared).
+    pub fn forget_fs_read_setting(&self, id: &str, setting: &str) -> IdeResult<PluginInfo> {
+        let _guard = self.lifecycle.lock();
+        let plugin = self.get(id)?;
+        self.check_not_uninstalling(&plugin)?;
+        let cap = Capability::FsReadSetting(setting.to_owned());
+        {
+            let mut ledger = self.ledger.lock();
+            ledger.forget_setting_fs_path(&plugin.subject(), &cap);
+            self.save_ledger(&ledger);
+        }
+        self.shared.session_setting_fs_paths.lock().get_mut(id).map(|paths| paths.remove(&cap.to_string()));
+        self.stop(&plugin);
+        if self.should_start_in_host(&plugin) {
+            let _ = self.start(&plugin);
+        }
         self.settle_dependents(id);
         self.changed();
         self.info_of(id)
@@ -1368,19 +1933,25 @@ impl PluginHost {
         let plugin = self.get(id)?;
         self.check_not_uninstalling(&plugin)?;
         let cap: Capability = capability.parse().map_err(IdeError::invalid)?;
+        let link = self.api_links(plugin.manifest(), &[]).into_iter().find(|link| link.capability() == cap);
         {
             let mut ledger = self.ledger.lock();
             let subject = plugin.subject();
-            if !plugin.manifest().declares(&cap) && !plugin.meta.lock().declared_extra.contains(&cap) {
+            if link.is_none() && !plugin.manifest().declares(&cap) && !plugin.meta.lock().declared_extra.contains(&cap)
+            {
                 return Err(IdeError::invalid(format!("plugin {id:?} does not declare {cap}")));
             }
             if ledger.get(&subject).is_none() {
                 return Err(IdeError::invalid(format!("plugin {id:?} has not been confirmed yet")));
             }
             ledger.set(&subject, &cap, granted);
+            if granted && let Some(link) = link {
+                ledger.set_api_terms(&subject, &link.id, link.terms);
+            }
             if !granted {
-                // A session-only approval of a setting-derived host goes with its grant.
+                // A session-only approval of a setting-derived host or folder goes with its grant.
                 self.shared.session_setting_hosts.lock().get_mut(id).map(|hosts| hosts.remove(&cap.to_string()));
+                self.shared.session_setting_fs_paths.lock().get_mut(id).map(|paths| paths.remove(&cap.to_string()));
             }
             if granted
                 && cap == Capability::JavaAgent
@@ -1399,7 +1970,7 @@ impl PluginHost {
             self.save_ledger(&ledger);
         }
         self.stop(&plugin);
-        if !self.state.lock().disabled.contains(id) {
+        if self.should_start_in_host(&plugin) {
             let _ = self.start(&plugin);
         }
         // Plugins that need this one follow it: running again, or blocked while it can't run.
@@ -1438,9 +2009,7 @@ impl PluginHost {
         let Capability::Process(program) = &cap else {
             return Err(IdeError::invalid("expected a process capability"));
         };
-        if !plugin.manifest().declares(&cap) && !plugin.meta.lock().declared_extra.contains(&cap) {
-            return Err(IdeError::invalid("undeclared process capability"));
-        }
+        plugin.check_program_declared(&cap)?;
         let binary = if let Some(path) = path {
             Some(ledger::approve_program(path).map_err(IdeError::invalid)?)
         } else if root.is_none() {
@@ -1472,7 +2041,7 @@ impl PluginHost {
             self.save_ledger(&ledger);
         }
         self.stop(&plugin);
-        if !self.state.lock().disabled.contains(id) {
+        if self.should_start_in_host(&plugin) {
             let _ = self.start(&plugin);
         }
         // Plugins that need this one follow it: running again, or blocked while it can't run.
@@ -1496,16 +2065,25 @@ impl PluginHost {
                 "development plugins are removed by deleting them from .openidea/plugins or unlinking them",
             ));
         }
-        // Its secrets (kept outside its directory, in the OS keychain on the desktop) go with it.
-        let secrets: Vec<String> = plugin
-            .manifest()
-            .contributes
-            .get(providers::SECRETS_POINT)
-            .and_then(toml::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|s| s.get("name")?.as_str().map(str::to_owned))
-            .collect();
+        let secrets: Vec<String> = if self.owns_secrets {
+            let mut names: Vec<String> = plugin
+                .manifest()
+                .contributes
+                .get(providers::SECRETS_POINT)
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|s| s.get("name")?.as_str().map(str::to_owned))
+                .collect();
+            for name in self.shared.secrets.read().names(id) {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            names
+        } else {
+            Vec::new()
+        };
         let mut pending = install::PendingUninstall {
             id: id.to_owned(),
             name: plugin.manifest().name.clone(),
@@ -1548,6 +2126,7 @@ impl PluginHost {
                 }
             }
             // Keep the installed package and registration available until cleanup succeeds.
+            self.shared.invalidate_plugin_caches(id);
             let data = self.shared.data_dir.join(id);
             match std::fs::remove_dir_all(&data) {
                 Ok(()) => {}
@@ -1581,6 +2160,10 @@ impl PluginHost {
         {
             let mut state = self.state.lock();
             state.disabled.remove(id);
+            state.project_overrides.retain(|_, overrides| {
+                overrides.remove(id);
+                !overrides.is_empty()
+            });
             if state.theme.as_ref().is_some_and(|t| t.plugin == id) {
                 state.theme = None;
             }
@@ -1886,6 +2469,11 @@ impl PluginHost {
         let fallback = ide_core::CancellationToken::new();
         let plugin = self.get(id)?;
         let client = invocation.client.clone();
+        let scope_project =
+            invocation.workspace_root.clone().or_else(|| client.as_deref().and_then(|c| self.shared.project_of(c)));
+        if !self.enabled_for_project(&plugin, scope_project.as_deref()) {
+            return Err(IdeError::unavailable(format!("plugin {id:?} is disabled for this project")));
+        }
         {
             let meta = plugin.meta.lock();
             let reason = match meta.status {
@@ -1904,6 +2492,22 @@ impl PluginHost {
         let pending = plugin.meta.lock().pending.clone();
         if !pending.is_empty() {
             // Migrated from 0.1: ask for what was not granted automatically, on first use.
+            // Include declared optional capabilities with their current grant status so
+            // confirming required capabilities preserves the user's optional choices.
+            let subject = plugin.subject();
+            let optional_caps: Vec<CapabilityInfo> = {
+                let ledger = self.ledger.lock();
+                plugin
+                    .manifest()
+                    .capabilities
+                    .optional
+                    .iter()
+                    .map(|c| {
+                        let granted = ledger.get(&subject).is_some_and(|g| g.has(c));
+                        CapabilityInfo::new(c, true, granted)
+                    })
+                    .collect()
+            };
             self.emit(
                 client.as_deref(),
                 PluginEvent::ConsentRequested {
@@ -1911,6 +2515,7 @@ impl PluginHost {
                     capabilities: {
                         let mut caps: Vec<CapabilityInfo> =
                             pending.iter().map(|c| CapabilityInfo::new(c, false, false)).collect();
+                        caps.extend(optional_caps);
                         explain_capabilities(&mut caps, &plugin.pkg);
                         caps
                     },
@@ -1920,6 +2525,12 @@ impl PluginHost {
                 ide_core::error::ErrorKind::PermissionDenied,
                 format!("plugin {id:?} needs your permission first"),
             ));
+        }
+        if what != "run-configurations"
+            && budget.is_none()
+            && let Some(root) = scope_project.as_deref()
+        {
+            self.ensure_run_configurations_cached(id, root);
         }
         // Twice at most: the instance may be reclaimed between picking it and queueing the call.
         for attempt in 0..2 {
@@ -2000,6 +2611,7 @@ impl PluginHost {
     /// (or the call failed: the editor then shows plain text).
     fn syntax_call<R: Send + 'static>(
         &self,
+        call: &'static str,
         language: &LanguageId,
         f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Send + 'static,
     ) -> Option<R> {
@@ -2026,7 +2638,7 @@ impl PluginHost {
         // but the instance kept); interrupt at the hard one.
         let started = Instant::now();
         let hard = self.limits.edit_hard;
-        let result = actor.call(Some(self.limits.edit_soft), move |rt| f(rt, hard));
+        let result = actor.call_soft(call, self.limits.edit_soft, move |rt| f(rt, hard));
         self.finish_provider_call(&plugin, &actor, started, result)
     }
 
@@ -2069,6 +2681,7 @@ impl PluginHost {
     /// The UI reports which file its focused editor shows (`editor-focused`).
     /// The editor snapshot carries the caret so line-scoped features stay current.
     pub fn set_active_file(&self, client: &str, path: Option<String>, editor: Option<PluginEditor>) {
+        self.shared.focused_contexts.lock().focus(client, path.as_deref());
         self.post_window_events(client, vec![WorkbenchEvent::EditorFocused(path)], editor);
     }
 
@@ -2085,29 +2698,49 @@ impl PluginHost {
     }
 
     /// Stores (or, with `None`, deletes) a secret the plugin declares under
-    /// `[[contributes.secrets]]`.
+    /// `[[contributes.secrets]]`, or an entry of a declared
+    /// `[[contributes.secretGroups]]` (`"<group>/<id>"`).
     pub fn set_secret(&self, id: &str, name: &str, value: Option<&str>) -> IdeResult<()> {
         let plugin = self.get(id)?;
-        if !self.ui.items(providers::SECRETS_POINT, Some(plugin.id())).iter().any(|s| s.key == name) {
+        if !providers::secret_name_ok(
+            &providers::ui_keys(&self.ui, providers::SECRETS_POINT, plugin.id()),
+            &providers::ui_keys(&self.ui, providers::SECRET_GROUPS_POINT, plugin.id()),
+            name,
+        ) {
             return Err(IdeError::not_found(format!("plugin {id:?} declares no secret {name:?}")));
         }
         let value = value.map(str::trim).filter(|v| !v.is_empty());
-        self.shared.secrets.read().set(plugin.id(), name, value).map_err(IdeError::internal)
+        let store = self.shared.secrets.read().clone();
+        if value.is_some() && store.get(plugin.id(), name).is_none() {
+            let count = store.names(plugin.id()).len();
+            if count >= MAX_SECRETS_PER_PLUGIN {
+                return Err(IdeError::invalid(format!(
+                    "plugin {id:?} stores at most {MAX_SECRETS_PER_PLUGIN} secrets"
+                )));
+            }
+        }
+        store.set(plugin.id(), name, value).map_err(IdeError::internal)
     }
 
-    /// The declared secrets of a plugin and whether each is set.
+    /// The declared secrets of a plugin and whether each is set, plus the
+    /// entries of its secret groups it has stored (always set).
     pub fn secrets(&self, id: &str) -> IdeResult<Vec<(String, bool)>> {
         let plugin = self.get(id)?;
         let store = self.shared.secrets.read().clone();
-        Ok(self
-            .ui
-            .items(providers::SECRETS_POINT, Some(plugin.id()))
-            .into_iter()
-            .map(|s| {
-                let set = store.get(plugin.id(), &s.key).is_some();
-                (s.key, set)
+        let declared: Vec<String> = providers::ui_keys(&self.ui, providers::SECRETS_POINT, plugin.id());
+        let mut out: Vec<(String, bool)> = declared
+            .iter()
+            .map(|key| {
+                let set = store.get(plugin.id(), key).is_some();
+                (key.clone(), set)
             })
-            .collect())
+            .collect();
+        for name in store.names(plugin.id()) {
+            if !declared.contains(&name) {
+                out.push((name, true));
+            }
+        }
+        Ok(out)
     }
 
     /// What plugins see of the open projects (documents, edits, trust).
@@ -2122,16 +2755,31 @@ impl PluginHost {
 
     /// Plugin context keys in effect for window `client`: global keys overlaid with its own.
     pub fn status_snapshot(&self, client: &str) -> Vec<PluginStatusItem> {
-        self.shared.status_snapshot(client)
+        let project = self.shared.project_of(client);
+        self.shared
+            .status_snapshot(client)
+            .into_iter()
+            .filter(|item| self.is_enabled_for_path(&item.plugin_id, project.as_deref()))
+            .collect()
     }
 
     /// Active plugin view stripe badges for window `client` (API 1.21).
     pub fn view_badges_snapshot(&self, client: &str) -> Vec<PluginViewBadge> {
-        self.shared.view_badges_snapshot(client)
+        let project = self.shared.project_of(client);
+        self.shared
+            .view_badges_snapshot(client)
+            .into_iter()
+            .filter(|item| self.is_enabled_for_path(&item.plugin_id, project.as_deref()))
+            .collect()
     }
 
     pub fn context_keys(&self, client: Option<&str>) -> Vec<PluginContextKey> {
-        self.shared.context_keys(client)
+        let project = client.and_then(|c| self.shared.project_of(c));
+        self.shared
+            .context_keys(client)
+            .into_iter()
+            .filter(|item| self.is_enabled_for_path(&item.plugin_id, project.as_deref()))
+            .collect()
     }
 
     /// A window labelled `label` is about to exist again (labels are reused).
@@ -2143,8 +2791,13 @@ impl PluginHost {
     /// events, and ignores context writes of commands still running for it.
     pub fn forget_client(&self, label: &str) {
         self.queues.lock().retain(|(_, client), _| client.as_deref() != Some(label));
+        // A new window under this label is focused anew.
+        for plugin in self.plugins.read().values() {
+            plugin.batches.lock().focused.take_if(|(_, (client, _))| client.as_deref() == Some(label));
+        }
         self.shared.external_watches.remove_client(label);
         self.shared.forget_client(label);
+        self.close_reviews(label);
         self.forget_web_ptys(label);
     }
 
@@ -2153,6 +2806,10 @@ impl PluginHost {
     /// targets and run configurations, and delivers
     /// `project-closed` to subscribed plugins.
     pub fn project_closed(&self, root: &Path, window: &str) {
+        self.shared.mcp_visibility.forget_window(window);
+        self.shared.focused_contexts.lock().clear(window);
+        self.close_reviews(window);
+        self.shared.diff_reviews.lock().retain(|_, r| r.client != window);
         self.shared.close_project_generation(root);
         self.shared.external_watches.remove_project(root);
         // Timers set for the window's project don't outlive it.
@@ -2196,11 +2853,65 @@ impl PluginHost {
 
         self.post_events(None, vec![WorkbenchEvent::ProjectClosed(root_ipc)]);
         self.flush_events();
+        self.tracked_projects.lock().remove(root);
+        let _guard = self.lifecycle.lock();
+        if self.reconcile_project_scopes() {
+            self.changed();
+        }
     }
 
     /// The user cancelled a plugin task (`task_id` from `TaskStarted`).
-    pub fn cancel_task(&self, task_id: &str) -> bool {
-        task_id.parse().is_ok_and(|id| self.shared.cancel_task(id))
+    pub fn cancel_task(&self, window: &str, task_id: &str) -> bool {
+        let Ok(id) = task_id.parse::<u64>() else { return false };
+        let (plugin_id, key) = {
+            let mut tasks = self.shared.tasks.lock();
+            let Some(task) = tasks.get_mut(&id) else { return false };
+            match &task.owner {
+                api::TaskOwner::Call(cancel) => {
+                    task.cancelled = true;
+                    cancel.cancel();
+                    return true;
+                }
+                api::TaskOwner::Detached { client, key } if client == window => (task.plugin.clone(), key.clone()),
+                _ => return false,
+            }
+        };
+        // Keep the actor pinned until the notification is queued. Never activate
+        // a replacement instance to deliver an old task's cancellation.
+        let Ok(plugin) = self.get(&plugin_id) else { return false };
+        let runtime = plugin.runtime.lock();
+        let Some(actor) = runtime.as_ref() else { return false };
+        {
+            let mut tasks = self.shared.tasks.lock();
+            let Some(task) = tasks.get_mut(&id) else { return false };
+            if task.cancelled {
+                return true;
+            }
+            task.cancelled = true;
+        }
+        let shared = self.shared.clone();
+        let client = window.to_owned();
+        let started = Instant::now();
+        let done = plugin.clone();
+        actor.post(
+            move |rt| {
+                // A prior queued command may have dropped or replaced the handle.
+                if !shared.tasks.lock().contains_key(&id) {
+                    return Ok(());
+                }
+                let invocation = Invocation {
+                    workspace_root: shared.project_of(&client),
+                    client: Some(client),
+                    ..Default::default()
+                };
+                rt.task_cancelled(&key, invocation)
+            },
+            move |result| {
+                let crashed = matches!(result, Err(ActorError::Call(CallError::Trap(_))));
+                done.record_call(started.elapsed(), result.is_ok(), !crashed);
+            },
+        );
+        true
     }
 
     /// The user answered (`Some`) or dismissed (`None`) a prompt
@@ -2247,7 +2958,8 @@ impl PluginHost {
             return Ok(Vec::new());
         }
         let workspace = self.shared.workspace().ok_or_else(|| IdeError::unavailable("no workspace"))?;
-        let draft = api::commit_draft(&*workspace, selection, cancel).map_err(|e| match e {
+        let client = invocation.client.as_deref();
+        let draft = api::commit_draft(&*workspace, client, selection, cancel).map_err(|e| match e {
             HostError::Cancelled => IdeError::cancelled(),
             HostError::Invalid(m) => IdeError::invalid(m),
             e => IdeError::unavailable(e.to_string()),
@@ -2292,6 +3004,12 @@ impl PluginHost {
                 }
             }
         }
+        // Older frontends only know the payload-less event. Keep advertising it
+        // when a plugin opted into paths: the host turns their legacy event into
+        // a `full` refresh for path subscribers.
+        if out.contains(&EventKind::ProblemsChangedPaths) {
+            out.insert(EventKind::ProblemsChanged);
+        }
         out
     }
 
@@ -2310,14 +3028,40 @@ impl PluginHost {
 
     /// Queues workbench events from window `client` for the plugins that want
     /// them; [`flush_events`](Self::flush_events) delivers them in batches.
-    pub fn post_window_events(&self, client: &str, events: Vec<WorkbenchEvent>, editor: Option<PluginEditor>) {
-        let mut editors = self.shared.event_editors.write();
-        if let Some(editor) = editor {
-            editors.insert(client.into(), editor.context());
-        } else {
-            editors.remove(client);
+    pub fn post_window_events(&self, client: &str, mut events: Vec<WorkbenchEvent>, editor: Option<PluginEditor>) {
+        let has_semantic = events.iter().any(|e| matches!(e, WorkbenchEvent::EditorContextChanged(_)));
+        let semantic_only = has_semantic && events.iter().all(|e| matches!(e, WorkbenchEvent::EditorContextChanged(_)));
+        if has_semantic {
+            if !self.shared.client_closed(client) {
+                let project = self.shared.project_of(client);
+                self.shared.focused_contexts.lock().observe(client, project.as_deref(), editor.as_ref(), &mut events);
+            } else {
+                events.retain(|e| !matches!(e, WorkbenchEvent::EditorContextChanged(_)));
+            }
         }
-        drop(editors);
+        // A private observer update does not mutate the existing caret/command invocation state.
+        if !semantic_only {
+            let mut editors = self.shared.event_editors.write();
+            if let Some(editor) = editor {
+                editors.insert(client.into(), editor.context());
+            } else {
+                editors.remove(client);
+            }
+        }
+        // Record native HTTP Client environment updates reported by this window.
+        for ev in &events {
+            if let WorkbenchEvent::HttpEnvironmentChanged(change) = ev {
+                let mut map = self.shared.http_environments.write();
+                let entry = map.entry(client.to_owned()).or_default();
+                if let Some(env) = change.environment.as_deref().filter(|s| !s.is_empty()) {
+                    entry.insert(change.path.clone(), env.to_owned());
+                    entry.insert(String::new(), env.to_owned());
+                } else {
+                    entry.remove(&change.path);
+                    entry.remove("");
+                }
+            }
+        }
         self.post_events(
             Some(client),
             events
@@ -2330,6 +3074,8 @@ impl PluginHost {
                             | WorkbenchEvent::RunExited(_)
                             | WorkbenchEvent::TerminalExited(_)
                             | WorkbenchEvent::ContentTabAction(_)
+                            | WorkbenchEvent::DiffReviewAction(_)
+                            | WorkbenchEvent::AgentLimitsChanged(_)
                     )
                 })
                 .collect(),
@@ -2350,6 +3096,7 @@ impl PluginHost {
         for change in changes {
             let Some(p) = plugins.get(&change.plugin) else { continue };
             if self.shared.project_of(&change.client).as_deref() != Some(change.project.as_path())
+                || !self.enabled_for_project(p, Some(&change.project))
                 || !Self::wants(p, EventKind::WatchedFilesChanged, subs.kinds.get(p.id()))
             {
                 continue;
@@ -2414,18 +3161,40 @@ impl PluginHost {
         let subs = self.shared.subscriptions.lock().clone();
         let plugins: Vec<_> = self.plugins.read().values().cloned().collect();
         let mut per_plugin = Vec::new();
+        let client_project = client.and_then(|c| self.shared.project_of(c));
+        let has_legacy_problems = events.iter().any(|e| matches!(e, WorkbenchEvent::ProblemsChanged));
+        let has_problem_paths = events.iter().any(|e| matches!(e, WorkbenchEvent::ProblemsChangedPaths(_)));
         for p in plugins {
-            let wanted: Vec<WorkbenchEvent> = events
+            if client_project.is_some() && !self.enabled_for_project(&p, client_project.as_deref()) {
+                continue;
+            }
+            let runtime = subs.kinds.get(p.id());
+            let wants_legacy_problems = Self::wants(&p, EventKind::ProblemsChanged, runtime);
+            let wants_problem_paths = Self::wants(&p, EventKind::ProblemsChangedPaths, runtime);
+            let mut wanted: Vec<WorkbenchEvent> = events
                 .iter()
                 .filter(|event| !matches!(event, WorkbenchEvent::WebsocketReady(ready) if ready.plugin_id != p.id()))
-                .filter(|e| Self::wants(&p, e.kind(), subs.kinds.get(p.id())))
+                .filter(|e| match e.kind() {
+                    // A path subscriber also accepts the old payload-less event: older
+                    // frontends (and remote desktops) only send that one, and the host
+                    // turns it into a `full` refresh below.
+                    EventKind::ProblemsChanged => wants_legacy_problems || (wants_problem_paths && !has_problem_paths),
+                    EventKind::ProblemsChangedPaths => wants_problem_paths,
+                    kind => Self::wants(&p, kind, runtime),
+                })
                 .filter(|e| {
-                    !matches!(e, WorkbenchEvent::FilesChanged(_))
-                        || p.dev_root
-                            .as_ref()
-                            .is_none_or(|root| client.and_then(|c| self.shared.project_of(c)).as_ref() == Some(root))
+                    if let WorkbenchEvent::FilesChanged(f) = e {
+                        let root = f.project.as_deref().map(Path::new).or(client_project.as_deref());
+                        self.enabled_for_project(&p, root)
+                    } else {
+                        true
+                    }
                 })
                 .filter_map(|e| match e {
+                    WorkbenchEvent::ProblemsChanged => wants_legacy_problems.then_some(WorkbenchEvent::ProblemsChanged),
+                    WorkbenchEvent::ProblemsChangedPaths(payload) => Some(WorkbenchEvent::ProblemsChangedPaths(
+                        problems_changed::sanitize(payload, client_project.as_deref()),
+                    )),
                     WorkbenchEvent::SettingsChanged(_) => {
                         let keys = self.shared.changed_settings(&p.pkg, client);
                         (!keys.is_empty()).then_some(WorkbenchEvent::SettingsChanged(keys))
@@ -2442,6 +3211,14 @@ impl PluginHost {
                     _ => Some(e.clone()),
                 })
                 .collect();
+            // Version skew both ways: a new subscriber fed only the legacy event gets a
+            // full refresh, and a legacy subscriber fed only paths gets the legacy event.
+            if wants_problem_paths && has_legacy_problems && !has_problem_paths {
+                wanted.push(problems_changed::full_event());
+            }
+            if wants_legacy_problems && has_problem_paths && !has_legacy_problems {
+                wanted.push(WorkbenchEvent::ProblemsChanged);
+            }
             let wanted = Self::filter_path_events(&self.shared, &p, client, &wanted, &subs);
             if !wanted.is_empty() {
                 per_plugin.push((p.id().to_owned(), wanted));
@@ -2452,6 +3229,7 @@ impl PluginHost {
         }
         let now = Instant::now();
         let mut queues = self.queues.lock();
+        let mut wake = false;
         for (plugin_id, mut wanted) in per_plugin {
             files_changed::retain_live(&mut wanted, source.as_ref());
             if wanted.is_empty() {
@@ -2463,7 +3241,32 @@ impl PluginHost {
                 events: Vec::new(),
                 files_source: None,
             });
-            queue.last_event = now;
+            let modes = wanted
+                .iter()
+                .filter(|e| matches!(e, WorkbenchEvent::InputModeChanged(_) | WorkbenchEvent::InputMethodChanged(_)))
+                .count();
+            // One semantic transition wakes only subscribers; coalesce bursts per plugin/window.
+            let semantic = wanted.iter().any(|e| matches!(e, WorkbenchEvent::EditorContextChanged(_)));
+            if semantic {
+                queue.events.retain(|e| !matches!(e, WorkbenchEvent::EditorContextChanged(_)));
+                let mut latest = false;
+                wanted.reverse();
+                wanted.retain(|e| {
+                    !matches!(e, WorkbenchEvent::EditorContextChanged(_)) || !std::mem::replace(&mut latest, true)
+                });
+                wanted.reverse();
+            }
+            wake |= modes > 0 || semantic;
+            if wanted.iter().any(|event| {
+                !matches!(
+                    event,
+                    WorkbenchEvent::InputModeChanged(_)
+                        | WorkbenchEvent::InputMethodChanged(_)
+                        | WorkbenchEvent::EditorContextChanged(_)
+                )
+            }) {
+                queue.last_event = now;
+            }
             if let Some(source) = &source {
                 if !queue.files_source.as_ref().is_some_and(|old| old.same(source)) {
                     queue.events.retain(|e| !matches!(e, WorkbenchEvent::FilesChanged(_)));
@@ -2471,18 +3274,44 @@ impl PluginHost {
                 queue.files_source = Some(source.clone());
             }
             files_changed::append(&mut queue.events, wanted);
-            let excess = queue.events.len().saturating_sub(MAX_QUEUED_EVENTS);
-            let mut remaining = excess;
+            let mut remaining = queue.events.len().saturating_sub(MAX_QUEUED_EVENTS);
+            if remaining == 0 {
+                continue;
+            }
+            // Even when ordinary events fill the queue, the plugin must learn the final mode and input method.
+            let mut modes = queue.events.iter().filter(|e| matches!(e, WorkbenchEvent::InputModeChanged(_))).count();
+            let mut methods =
+                queue.events.iter().filter(|e| matches!(e, WorkbenchEvent::InputMethodChanged(_))).count();
             queue.events.retain(|event| {
+                match event {
+                    WorkbenchEvent::InputModeChanged(_) => {
+                        modes -= 1;
+                        if modes == 0 {
+                            return true;
+                        }
+                    }
+                    WorkbenchEvent::InputMethodChanged(_) => {
+                        methods -= 1;
+                        if methods == 0 {
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
                 if remaining > 0
                     && !matches!(
                         event,
-                        WorkbenchEvent::FilesChanged(_)
+                        WorkbenchEvent::EditorContextChanged(_)
+                            | WorkbenchEvent::FilesChanged(_)
                             | WorkbenchEvent::WatchedFilesChanged(_)
+                            | WorkbenchEvent::ProblemsChanged
+                            | WorkbenchEvent::ProblemsChangedPaths(_)
                             | WorkbenchEvent::RunStarted(_)
                             | WorkbenchEvent::RunExited(_)
                             | WorkbenchEvent::TerminalExited(_)
                             | WorkbenchEvent::ContentTabAction(_)
+                            | WorkbenchEvent::DiffReviewAction(_)
+                            | WorkbenchEvent::AgentLimitsChanged(_)
                             | WorkbenchEvent::Timer(_)
                     )
                 {
@@ -2493,12 +3322,26 @@ impl PluginHost {
                 }
             });
         }
+        drop(queues);
+        if wake {
+            self.event_wake().notify();
+        }
+    }
+
+    fn start_mode_delivery(&self, key: &QueueKey) -> Option<ModeDelivery> {
+        let mut slots = self.mode_slots.lock();
+        if let Some(waiting) = slots.get_mut(key) {
+            *waiting = true;
+            return None;
+        }
+        slots.insert(key.clone(), false);
+        Some(ModeDelivery { slots: self.mode_slots.clone(), key: key.clone(), wake: self.event_wake() })
     }
 
     /// Delivers queued events: to running plugins right away, to idle ones
     /// (which must be activated) after [`IDLE_BATCH`], so frequent events
-    /// don't keep waking them. Filesystem events are already debounced by
-    /// the watcher and bypass that delay. Call it a few times a second, and
+    /// don't keep waking them. Mode changes, timers and already debounced
+    /// filesystem events bypass that delay. Call it a few times a second, and
     /// whenever [`event_wake`](Self::event_wake) is signalled.
     pub fn flush_events(&self) {
         self.flush_events_at(Instant::now());
@@ -2506,6 +3349,7 @@ impl PluginHost {
 
     #[doc(hidden)]
     pub fn flush_events_at(&self, now: Instant) {
+        self.ask_about_apis();
         self.reload_changed_links();
         self.queue_watched_changes(now);
         self.queue_due_timers(now);
@@ -2524,85 +3368,69 @@ impl PluginHost {
             .iter()
             .filter_map(|(id, p)| Some((id.clone(), p.get("files-changed")?.debounce?)))
             .collect();
-        let due: Vec<(QueueKey, EventQueue)> = {
+        let due = {
             let mut queues = self.queues.lock();
             let mut due = Vec::new();
-            let mut keys_to_remove = Vec::new();
-
-            for (key, q) in queues.iter_mut() {
+            queues.retain(|key, q| {
                 let (id, _client) = key;
-                let running = running.contains(id);
                 let has_files = q.events.iter().any(|e| matches!(e, WorkbenchEvent::FilesChanged(_)));
-                // Due now: a timer was set for this moment, an `on-schedule` period elapsed.
-                let has_scheduled =
-                    q.events.iter().any(|e| matches!(e, WorkbenchEvent::Scheduled | WorkbenchEvent::Timer(_)));
-                // Already debounced by the watcher, like project file changes.
-                let has_watched = q.events.iter().any(|e| matches!(e, WorkbenchEvent::WatchedFilesChanged(_)));
-                let debounce = debounces.get(id).copied();
-
-                let (files_due, files_debouncing) = if has_files {
-                    if let Some(debounce) = debounce {
-                        let elapsed = now.saturating_duration_since(q.last_event) >= debounce
-                            || now.saturating_duration_since(q.since) >= MAX_DEBOUNCE_WAIT;
-                        (elapsed, !elapsed)
-                    } else {
-                        (true, false)
-                    }
+                let files_due = has_files
+                    && debounces.get(id).is_none_or(|debounce| {
+                        now.saturating_duration_since(q.last_event) >= *debounce
+                            || now.saturating_duration_since(q.since) >= MAX_DEBOUNCE_WAIT
+                    });
+                let has_mode = q
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, WorkbenchEvent::InputModeChanged(_) | WorkbenchEvent::InputMethodChanged(_)));
+                let prompt = has_mode || q.events.iter().any(|e| matches!(e, WorkbenchEvent::EditorContextChanged(_)));
+                let mode = if prompt { self.start_mode_delivery(key) } else { None };
+                // Keep subsequent transitions ordered in the capped host queue, not in the
+                // actor's unbounded job channel. File deltas have their own deadline.
+                let other_due = if prompt {
+                    mode.is_some()
                 } else {
-                    (false, false)
-                };
-
-                let other_events_due = (running
-                    || has_watched
-                    || now.saturating_duration_since(q.since) >= IDLE_BATCH
-                    || q.events.len() >= MAX_QUEUED_EVENTS / 2
-                    || has_scheduled)
-                    && q.events.iter().any(|e| !matches!(e, WorkbenchEvent::FilesChanged(_)));
-
-                if files_debouncing {
-                    if other_events_due {
-                        let mut other_events = Vec::new();
-                        q.events.retain(|e| {
-                            if matches!(e, WorkbenchEvent::FilesChanged(_)) {
-                                true
-                            } else {
-                                other_events.push(e.clone());
-                                false
-                            }
-                        });
-                        due.push((
-                            key.clone(),
-                            EventQueue {
-                                since: q.since,
-                                last_event: q.last_event,
-                                events: other_events,
-                                files_source: None,
-                            },
-                        ));
-                    }
-                } else {
-                    let is_due = files_due
-                        || has_watched
-                        || running
+                    files_due
+                        || running.contains(id)
                         || now.saturating_duration_since(q.since) >= IDLE_BATCH
                         || q.events.len() >= MAX_QUEUED_EVENTS / 2
-                        || has_scheduled;
-                    if is_due {
-                        keys_to_remove.push(key.clone());
-                    }
+                        || q.events.iter().any(|e| {
+                            matches!(
+                                e,
+                                WorkbenchEvent::Scheduled
+                                    | WorkbenchEvent::Timer(_)
+                                    | WorkbenchEvent::WindowFocused
+                                    | WorkbenchEvent::WatchedFilesChanged(_)
+                            )
+                        })
+                };
+                if !files_due && !other_due {
+                    return true;
                 }
-            }
-
-            for k in keys_to_remove {
-                if let Some(q) = queues.remove(&k) {
-                    due.push((k, q));
+                let events = if !has_files || (files_due && other_due) {
+                    std::mem::take(&mut q.events)
+                } else {
+                    q.events.extract_if(.., |e| matches!(e, WorkbenchEvent::FilesChanged(_)) == files_due).collect()
+                };
+                if !events.is_empty() {
+                    let batch = EventQueue {
+                        since: q.since,
+                        last_event: q.last_event,
+                        events,
+                        files_source: if files_due { q.files_source.take() } else { None },
+                    };
+                    due.push((key.clone(), batch, mode));
                 }
-            }
+                !q.events.is_empty()
+            });
+            // Counted before the queue lock is released, so a batch is always either queued or in flight.
+            self.delivering.fetch_add(due.len(), Ordering::SeqCst);
             due
         };
         let mut changed = false;
-        for ((id, client), queue) in due {
-            changed |= self.deliver(&id, client, queue);
+        for ((id, client), queue, mode) in due {
+            changed |= self.deliver(&id, client, queue, mode);
+            self.delivering.fetch_sub(1, Ordering::SeqCst);
         }
         // Batches that crashed since.
         let plugins: Vec<_> = self.plugins.read().values().cloned().collect();
@@ -2624,8 +3452,11 @@ impl PluginHost {
         let deadline = Instant::now() + timeout;
         loop {
             self.flush_events_at(Instant::now());
-            let busy =
-                self.plugins.read().values().any(|p| p.batches.lock().pending > 0) || !self.queues.lock().is_empty();
+            // Queued and in-flight batches first: a delivery counts its batch as pending before it
+            // stops counting it as in flight, so checking pending last can't miss one.
+            let busy = !self.queues.lock().is_empty()
+                || self.delivering.load(Ordering::SeqCst) > 0
+                || self.plugins.read().values().any(|p| p.batches.lock().pending > 0);
             if !busy {
                 return true;
             }
@@ -2646,12 +3477,52 @@ impl PluginHost {
         Self::filter_path_events(shared, plugin, client, events, subs)
             .into_iter()
             .filter(|event| {
-                !matches!(
-                    event,
-                    WorkbenchEvent::FileOpened(_) | WorkbenchEvent::FileSaved(_) | WorkbenchEvent::FilesChanged(_)
-                ) || Self::wants(plugin, event.kind(), subs.kinds.get(plugin.id()))
+                if let WorkbenchEvent::DiffReviewAction(action) = event {
+                    return shared.review_request_live(plugin.id(), client, &action.request_id);
+                }
+                match event {
+                    WorkbenchEvent::EditorContextChanged(_)
+                    | WorkbenchEvent::FileOpened(_)
+                    | WorkbenchEvent::FileSaved(_)
+                    | WorkbenchEvent::FilesChanged(_)
+                    | WorkbenchEvent::ProblemsChanged
+                    | WorkbenchEvent::ProblemsChangedPaths(_) => {
+                        Self::wants(plugin, event.kind(), subs.kinds.get(plugin.id()))
+                    }
+                    _ => true,
+                }
             })
             .collect()
+    }
+
+    /// Whether a running event batch with `running` kinds should be soft-cancelled
+    /// when a new batch with `kinds` is queued.
+    fn should_soft_cancel(running: Option<&BTreeSet<EventKind>>, kinds: &BTreeSet<EventKind>) -> bool {
+        running == Some(kinds)
+            // A mode or input-method handler can be saving the prior state for the next transition.
+            && !kinds.contains(&EventKind::InputModeChanged)
+            && !kinds.contains(&EventKind::InputMethodChanged)
+            // The running actor batch may belong to another window; only the per-window slot supersedes snapshots.
+            && !kinds.contains(&EventKind::EditorContextChanged)
+            && !kinds.contains(&EventKind::Scheduled)
+            && !kinds.contains(&EventKind::FilesChanged)
+            && !kinds.contains(&EventKind::ProblemsChanged)
+            && !kinds.contains(&EventKind::ProblemsChangedPaths)
+            && !kinds.iter().any(|k| {
+                matches!(
+                    k,
+                    EventKind::RunStarted
+                        | EventKind::RunOutput
+                        | EventKind::RunExited
+                        | EventKind::TerminalExited
+                        | EventKind::ContentTabAction
+                        | EventKind::DiffReviewAction
+                        | EventKind::AgentLimitsChanged
+                        | EventKind::Timer
+                        // Each window gets its own.
+                        | EventKind::WindowFocused
+                )
+            })
     }
 
     /// Hands one batch to the plugin's `event-handler.handle` without waiting
@@ -2659,7 +3530,7 @@ impl PluginHost {
     /// being handled (a save while the previous save is still being checked).
     /// Filesystem deltas must all run: a newer delta cannot replace an older one.
     /// Returns whether the plugin was activated.
-    fn deliver(&self, id: &str, client: Option<String>, mut queue: EventQueue) -> bool {
+    fn deliver(&self, id: &str, client: Option<String>, mut queue: EventQueue, mode: Option<ModeDelivery>) -> bool {
         files_changed::retain_live(&mut queue.events, queue.files_source.as_ref());
         if queue.events.is_empty() {
             return false;
@@ -2672,6 +3543,7 @@ impl PluginHost {
                 id,
                 client.clone(),
                 EventQueue { since: queue.since, last_event: queue.last_event, events: other, files_source: None },
+                mode,
             );
             return self.deliver(
                 id,
@@ -2682,6 +3554,7 @@ impl PluginHost {
                     events: files,
                     files_source: queue.files_source,
                 },
+                None,
             ) | changed;
         }
         let Ok(plugin) = self.get(id) else { return false };
@@ -2702,29 +3575,31 @@ impl PluginHost {
             global_settings: false,
             command_chain: Vec::new(),
             git_action: None,
+            confirmed_tool_call: false,
         };
+        let mailbox_key = (client.clone(), invocation.workspace_root.clone());
+        {
+            // Windows report every focus: an instance hears about one again only after another.
+            let mut batches = plugin.batches.lock();
+            let focus = (Arc::downgrade(&actor), mailbox_key.clone());
+            queue.events.retain(|e| {
+                !matches!(e, WorkbenchEvent::WindowFocused)
+                    || batches
+                        .focused
+                        .replace(focus.clone())
+                        .is_none_or(|(owner, key)| !owner.ptr_eq(&focus.0) || key != focus.1)
+            });
+        }
+        if queue.events.is_empty() {
+            return activated;
+        }
         let kinds: BTreeSet<EventKind> = queue.events.iter().map(WorkbenchEvent::kind).collect();
         let filesystem = kinds.contains(&EventKind::FilesChanged);
-        let mailbox_key = (client.clone(), invocation.workspace_root.clone());
         let mut ordinary = None;
         let token = Arc::new(());
         {
             let mut batches = plugin.batches.lock();
-            if batches.running.as_ref() == Some(&kinds)
-                && !kinds.contains(&EventKind::Scheduled)
-                && !kinds.contains(&EventKind::FilesChanged)
-                && !kinds.iter().any(|k| {
-                    matches!(
-                        k,
-                        EventKind::RunStarted
-                            | EventKind::RunOutput
-                            | EventKind::RunExited
-                            | EventKind::TerminalExited
-                            | EventKind::ContentTabAction
-                            | EventKind::Timer
-                    )
-                })
-            {
+            if Self::should_soft_cancel(batches.running.as_ref(), &kinds) {
                 actor.cancel_soft();
             }
             if filesystem {
@@ -2766,8 +3641,10 @@ impl PluginHost {
         let done_plugin = plugin.clone();
         let delivery_plugin = plugin.clone();
         let shared = self.shared.clone();
+        let state = self.state.clone();
         actor.post(
             move |rt| {
+                let _mode = mode;
                 let _ticket = ticket;
                 let mut queue = {
                     let mut batches = start.lock();
@@ -2789,6 +3666,20 @@ impl PluginHost {
                 {
                     return Ok(());
                 }
+                if queue.events.iter().any(|e| matches!(e, WorkbenchEvent::EditorContextChanged(_))) {
+                    let root = invocation.client.as_deref().and_then(|c| shared.project_of(c));
+                    let key = if delivery_plugin.source == PluginSource::Dev {
+                        None
+                    } else {
+                        root.as_deref().map(local_project_key)
+                    };
+                    if root.is_none()
+                        || root != invocation.workspace_root
+                        || !state.lock().enabled_for_key(delivery_plugin.id(), key.as_deref())
+                    {
+                        queue.events.retain(|e| !matches!(e, WorkbenchEvent::EditorContextChanged(_)));
+                    }
+                }
                 let subs = shared.subscriptions.lock().clone();
                 let events = Self::filter_delivery_events(
                     &shared,
@@ -2801,6 +3692,13 @@ impl PluginHost {
                     return Ok(());
                 }
                 let events = Self::relativize_documents(&shared, invocation.client.as_deref(), events);
+                if events.is_empty() {
+                    return Ok(());
+                }
+                let mut invocation = invocation;
+                if events.iter().all(|e| matches!(e, WorkbenchEvent::EditorContextChanged(_))) {
+                    invocation.editor = None;
+                }
                 rt.handle_events(events, invocation)
             },
             move |result| {
@@ -2879,6 +3777,12 @@ impl PluginHost {
         Some(ActiveTheme { plugin_id: sel.plugin, theme })
     }
 
+    pub fn project_languages(self: &Arc<Self>, base: &LanguageRegistry, root: &Path) -> LanguageRegistry {
+        let key = local_project_key(root);
+        let host = Arc::downgrade(self);
+        base.fork_for_plugins(move |id| host.upgrade().is_some_and(|h| h.is_enabled_for_key(id, Some(&key))))
+    }
+
     /// Languages contributed by live plugins.
     pub fn languages(&self) -> Vec<LanguageConfig> {
         self.languages.all()
@@ -2887,12 +3791,18 @@ impl PluginHost {
     /// Plugin languages for a remote project's server, with the programs each
     /// plugin was granted ([`remote::RemotePluginLanguages::sync`]).
     pub fn remote_languages(&self) -> Vec<remote::RemoteLanguage> {
+        self.remote_languages_for(None)
+    }
+
+    /// Plugin languages enabled for a specific remote project (`project_key`).
+    pub fn remote_languages_for(&self, project_key: Option<&str>) -> Vec<remote::RemoteLanguage> {
         let subjects: HashMap<String, Subject> =
             self.plugins.read().iter().map(|(id, p)| (id.clone(), p.subject())).collect();
         let ledger = self.ledger.lock();
         self.languages
             .with_owners()
             .into_iter()
+            .filter(|(plugin, _)| self.is_enabled_for_key(plugin, project_key))
             .map(|(plugin, language)| {
                 let grant = subjects.get(&plugin).and_then(|subject| ledger.get(subject).cloned());
                 let granted = ide_language::plugin_point::required_capabilities(&language)
@@ -2904,6 +3814,28 @@ impl PluginHost {
                     })
                     .collect();
                 remote::RemoteLanguage { plugin, language, granted }
+            })
+            .collect()
+    }
+
+    /// `languageServers` entries for a remote project's server (API 1.24), with
+    /// the programs granted to each, as [`remote::RemoteServer`]s.
+    pub fn remote_servers_for(&self, project_key: Option<&str>) -> Vec<remote::RemoteServer> {
+        let subjects: HashMap<String, Subject> =
+            self.plugins.read().iter().map(|(id, p)| (id.clone(), p.subject())).collect();
+        let ledger = self.ledger.lock();
+        self.languages
+            .servers_with_owners()
+            .into_iter()
+            .filter(|(plugin, _, _)| self.is_enabled_for_key(plugin, project_key))
+            .filter_map(|(plugin, server, languages)| {
+                let cap = Capability::Process(server.command.clone());
+                let grant = subjects.get(&plugin).and_then(|subject| ledger.get(subject).cloned());
+                let granted = (grant.is_some_and(|g| g.confirmed && g.has(&cap)))
+                    .then(|| server.command.clone())
+                    .into_iter()
+                    .collect();
+                (!languages.is_empty()).then_some(remote::RemoteServer { plugin, server, languages, granted })
             })
             .collect()
     }
@@ -3018,7 +3950,7 @@ impl PluginHost {
                 }
             };
             let restricted = p.dev_root.as_deref().is_some_and(|root| !(self.project_policy.read())(root));
-            if due && !restricted && self.startup_finished.load(Ordering::Acquire) {
+            if due && !restricted && self.should_run_locally(&p) && self.startup_finished.load(Ordering::Acquire) {
                 // Activates it if needed and calls `handle([scheduled])`.
                 let mut q = self.queues.lock();
                 let queue = q.entry((p.id().to_owned(), None)).or_insert_with(|| EventQueue {
@@ -3057,14 +3989,18 @@ impl PluginHost {
         self.plugins.read().values().any(|p| p.dir() == dir)
     }
 
-    /// Validates the manifest's icon, docs and every declaration of `pkg`; the
-    /// icon and doc files join the package files the declarations reference.
+    /// Validates the manifest's icon, docs, screenshots and every declaration of `pkg`;
+    /// their files join the package files the declarations reference.
     fn prepare(&self, pkg: &Package) -> Result<ide_extension::PreparedSet, String> {
         plugin_icon(pkg)?;
         let docs = plugin_docs(pkg)?;
+        plugin_screenshots(pkg)?;
+        let screenshots = pkg.manifest.screenshots.iter().map(|s| &s.path);
         let mut set = self.registry.prepare(pkg)?;
         check_setting_grants(pkg)?;
-        for file in [&pkg.manifest.icon, &pkg.manifest.icon_dark].into_iter().flatten().chain(&docs.files) {
+        for file in
+            [&pkg.manifest.icon, &pkg.manifest.icon_dark].into_iter().flatten().chain(&docs.files).chain(screenshots)
+        {
             if !set.files.contains(file) {
                 set.files.push(file.clone());
             }
@@ -3166,6 +4102,8 @@ impl PluginHost {
             meta: Mutex::new(Meta::new()),
             activating: Mutex::new(()),
             batches: Arc::default(),
+            mcp_visibility: Default::default(),
+            soft_budget_log: SoftBudgetLogThrottle::default(),
             runtime: Mutex::new(None),
         });
         {
@@ -3184,6 +4122,11 @@ impl PluginHost {
                 return (id, None);
             }
             plugins.insert(id.clone(), plugin.clone());
+            if let Some(ref dev_root) = plugin.dev_root {
+                self.shared.dev_roots.write().insert(id.clone(), dev_root.clone());
+            } else {
+                self.shared.dev_roots.write().remove(&id);
+            }
         }
         if source == PluginSource::Installed
             && install::awaiting_start(dir).unwrap_or(false)
@@ -3194,18 +4137,40 @@ impl PluginHost {
         }
         if let Some(e) = error {
             tracing::warn!("plugin {}: {e}", dir.display());
+            let failure =
+                self.make_failure(&plugin, PluginFailureKind::Load, &plugin.manifest().version, &e, true, None);
             let mut meta = plugin.meta.lock();
             meta.status = PluginStatus::Failed;
             meta.error = Some(e);
+            meta.last_failure = Some(failure);
             return (id, None);
         }
-        let enabled = !self.state.lock().disabled.contains(&id);
+        let enabled = self.should_start_in_host(&plugin);
         (id, enabled.then_some(plugin))
     }
 
     fn unload(&self, id: &str) {
         let Some(plugin) = self.plugins.write().remove(id) else { return };
+        self.shared.dev_roots.write().remove(id);
         self.stop(&plugin);
+        self.clear_project_structure(id);
+        self.retain_script_libraries(id, |_| false);
+    }
+
+    /// The Project Structure a plugin contributed (`project-structure.set`) leaves the open
+    /// projects with it.
+    fn clear_project_structure(&self, id: &str) {
+        if let Some(workspace) = self.shared.workspace() {
+            workspace.clear_project_structure(id);
+        }
+    }
+
+    /// Script libraries (`project-structure.set-script-libraries`) stay only in the open projects
+    /// `keep` accepts. Reclaiming an idle plugin leaves them all.
+    fn retain_script_libraries(&self, id: &str, keep: impl Fn(&Path) -> bool) {
+        if let Some(workspace) = self.shared.workspace() {
+            workspace.retain_script_libraries(id, &keep);
+        }
     }
 
     fn check_not_uninstalling(&self, plugin: &LoadedPlugin) -> IdeResult<()> {
@@ -3221,15 +4186,19 @@ impl PluginHost {
     /// Validates, checks grants and commits the contributions; activates code
     /// whose activation event already fired.
     fn start(&self, plugin: &Arc<LoadedPlugin>) -> Option<IdeError> {
+        self.start_inner(plugin, false).0
+    }
+
+    fn start_inner(&self, plugin: &Arc<LoadedPlugin>, batch: bool) -> (Option<IdeError>, bool) {
         if let Err(e) = self.check_not_uninstalling(plugin) {
             if !plugin.meta.lock().uninstalling {
                 self.set_failed(plugin, e.message);
             }
-            return None;
+            return (None, false);
         }
         if let Some(reason) = self.blocked_reason(plugin) {
             self.set_blocked(plugin, &reason);
-            return None;
+            return (None, false);
         }
         self.registry.dispose_plugin(plugin.id());
         self.clear_provider_diagnostics(plugin.id());
@@ -3237,7 +4206,7 @@ impl PluginHost {
             && let Some(reason) = self.revoked_reason(plugin.id(), &plugin.manifest().version, plugin.dir())
         {
             self.set_failed(plugin, format!("revoked: {reason}"));
-            return None;
+            return (None, false);
         }
         if plugin.source == PluginSource::Installed {
             let publisher = self.verified_publisher(plugin.dir());
@@ -3246,23 +4215,34 @@ impl PluginHost {
         let set = match self.prepare(&plugin.pkg) {
             Ok(set) => set,
             Err(e) => {
-                self.set_failed(plugin, e);
-                return None;
+                self.set_failed_with_failure(plugin, e, PluginFailureKind::Load, true, None);
+                return (None, false);
             }
         };
         let hash = self.package_hash_of(plugin);
-        let request = request_for(&plugin.subject(), plugin.manifest(), &hash, &set.capabilities);
-        let decision = {
+        let links = self.api_links(plugin.manifest(), &[]);
+        let request = request_for(&plugin.subject(), plugin.manifest(), &hash, &set.capabilities, &links);
+        let (decision, ledger_changed) = {
             let mut ledger = self.ledger.lock();
-            let d = ledger.decide(&request);
-            self.save_ledger(&ledger);
-            d
+            let (d, changed) = ledger.decide_with_change(&request);
+            if !batch {
+                if changed {
+                    self.save_ledger(&ledger);
+                } else {
+                    self.refresh_pins(&ledger);
+                }
+            }
+            (d, changed)
         };
+        if !batch {
+            self.note_unanswered_apis(plugin, &links);
+        }
         {
             let mut meta = plugin.meta.lock();
             meta.warnings = set.warnings.clone();
             meta.declared_extra = set.capabilities.clone();
             meta.error = None;
+            meta.last_failure = None;
         }
         let (mut granted, pending) = match decision {
             Decision::Allowed { granted, pending } => (granted, pending),
@@ -3271,26 +4251,17 @@ impl PluginHost {
                 meta.status = PluginStatus::NeedsConsent;
                 meta.pending = new;
                 meta.granted.clear();
-                return None;
+                return (None, ledger_changed);
             }
         };
         if let Err(e) = self.registry.commit(set) {
-            self.set_failed(plugin, e);
-            return None;
+            self.set_failed_with_failure(plugin, e, PluginFailureKind::Load, true, None);
+            return (None, ledger_changed);
         }
-        // Setting-derived network grants materialize their approved host while
-        // the setting holds it: `net:setting:server` acts as `net:<host>`, so
-        // the request path keeps its rules (`net_capability` / `covers`).
+        // Folder grants feed the sandbox at startup. Resolve network settings at
+        // request time instead: the plugin can outlive a change to its settings.
         let api = api::PluginApi { pkg: plugin.pkg.clone(), shared: self.shared.clone() };
-        for (cap, approved, _pending) in api.net_setting_hosts(&plugin.subject()) {
-            if let Some(host) = approved {
-                match cap {
-                    Capability::NetSetting { http: false, key: _ } => granted.push(Capability::Net(host)),
-                    Capability::NetSetting { http: true, key: _ } => granted.push(Capability::NetHttp(host)),
-                    _ => {}
-                }
-            }
-        }
+        granted.extend(api.approved_setting_fs_paths(&plugin.subject()).into_iter().map(|(_, path)| path));
         if plugin.manifest().wasm.is_none() {
             self.confirm_install(plugin);
         }
@@ -3300,16 +4271,21 @@ impl PluginHost {
             meta.pending = pending;
             meta.status = if plugin.manifest().wasm.is_some() { PluginStatus::Inactive } else { PluginStatus::Static };
         }
-        let eager = (plugin.manifest().activation.contains(&ActivationEvent::StartupFinished)
-            && self.startup_finished.load(Ordering::Acquire))
-            || self.fired_activations.lock().iter().any(|(event, project)| {
-                (plugin.dev_root.is_none() || plugin.dev_root == *project)
-                    && plugin.manifest().activation.iter().any(|a| activation_matches(a, event))
-            });
+        let eager = self.should_run_locally(plugin)
+            && ((plugin.manifest().activation.contains(&ActivationEvent::StartupFinished)
+                && self.startup_finished.load(Ordering::Acquire))
+                || self.fired_activations.lock().iter().any(|(event, project)| {
+                    self.enabled_for_project(plugin, project.as_deref())
+                        && plugin.manifest().activation.iter().any(|a| activation_matches(a, event))
+                }));
         if eager && plugin.manifest().wasm.is_some() {
-            return self.ensure_active(plugin, None).err();
+            if batch {
+                // An event fired while the batch loads: the plugin may start a program as it activates.
+                self.refresh_pins(&self.ledger.lock());
+            }
+            return (self.ensure_active(plugin, None).err(), ledger_changed);
         }
-        None
+        (None, ledger_changed)
     }
 
     fn confirm_install(&self, plugin: &LoadedPlugin) {
@@ -3376,6 +4352,7 @@ impl PluginHost {
                 subject: plugin.subject(),
                 host: api,
                 limits: self.limits,
+                soft_budget_log: plugin.soft_budget_log.clone(),
             };
             let instance = self
                 .engine
@@ -3388,7 +4365,7 @@ impl PluginHost {
                     if let Some(error) = self.roll_back_failed_update(plugin, &e, client) {
                         return Err(error);
                     }
-                    self.fail(plugin, &e, client);
+                    self.fail_with_kind(plugin, PluginFailureKind::Activation, &e, client);
                     return Err(IdeError::internal(format!("plugin {:?} {e}", plugin.id())));
                 }
             };
@@ -3402,7 +4379,7 @@ impl PluginHost {
                     if let Some(error) = self.roll_back_failed_update(plugin, &e, client) {
                         return Err(error);
                     }
-                    self.fail(plugin, &e, client);
+                    self.fail_with_kind(plugin, PluginFailureKind::Activation, &e, client);
                     return Err(IdeError::internal(format!("plugin {:?} {e}", plugin.id())));
                 }
             };
@@ -3411,7 +4388,7 @@ impl PluginHost {
                 if let Some(error) = self.roll_back_failed_update(plugin, &e, client) {
                     return Err(error);
                 }
-                self.crashed(plugin, &e, client);
+                self.crashed_with_kind(plugin, PluginFailureKind::Activation, &e, client);
                 return Err(IdeError::internal(format!("plugin {:?} {e}", plugin.id())));
             }
             let has_syntax = rt.has_syntax();
@@ -3423,7 +4400,7 @@ impl PluginHost {
                     if let Some(error) = self.roll_back_failed_update(plugin, &e, client) {
                         return Err(error);
                     }
-                    self.fail(plugin, &e, client);
+                    self.fail_with_kind(plugin, PluginFailureKind::Activation, &e, client);
                     return Err(IdeError::internal(format!("plugin {:?}: {e}", plugin.id())));
                 }
             };
@@ -3468,12 +4445,31 @@ impl PluginHost {
             self.changed();
             return;
         }
-        self.crashed(plugin, &error, client);
+        self.crashed_with_kind(plugin, PluginFailureKind::Crash, &error, client);
+    }
+
+    fn make_failure(
+        &self,
+        plugin: &LoadedPlugin,
+        kind: PluginFailureKind,
+        version: &str,
+        error: &str,
+        reportable: bool,
+        client: Option<&str>,
+    ) -> PluginFailure {
+        let mut roots = Vec::new();
+        if let Some(root) = client.and_then(|c| self.shared.project_of(c)) {
+            roots.push(root);
+        }
+        if let Some(dev_root) = &plugin.dev_root {
+            roots.push(dev_root.clone());
+        }
+        report::build_failure(kind, version, error, reportable, &self.plugins_dir, &roots)
     }
 
     /// A trap dropped the plugin's instance: restart it on next use after a
     /// backoff, or stop it for the session after too many crashes in a row.
-    fn crashed(&self, plugin: &LoadedPlugin, error: &str, client: Option<&str>) {
+    fn crashed_with_kind(&self, plugin: &LoadedPlugin, kind: PluginFailureKind, error: &str, client: Option<&str>) {
         self.clear_provider_diagnostics(plugin.id());
         let failures = {
             let mut meta = plugin.meta.lock();
@@ -3484,27 +4480,29 @@ impl PluginHost {
         if failures >= self.limits.max_failures.max(1) {
             let error =
                 if failures > 1 { format!("{error} (crashed {failures} times in a row)") } else { error.to_owned() };
-            return self.fail(plugin, &error, client);
+            return self.fail_with_kind(plugin, kind, &error, client);
         }
         let delay = self.limits.backoff(failures);
         tracing::warn!(plugin = %plugin.id(), "crashed ({failures}), restarting in {delay:?}: {error}");
+        let failure = self.make_failure(plugin, kind, &plugin.manifest().version, error, true, client);
         {
             let mut meta = plugin.meta.lock();
             if meta.status == PluginStatus::Active {
                 meta.status = PluginStatus::Inactive;
             }
             meta.error = Some(error.to_owned());
+            meta.last_failure = Some(failure.clone());
             meta.retry_at = Some(Instant::now() + delay);
         }
         if failures == 1 {
             self.emit(
                 client,
-                PluginEvent::Notification {
+                PluginEvent::FailureNotice {
                     plugin_id: plugin.id().to_owned(),
-                    level: NotificationLevel::Warning,
-                    title: format!("Plugin \u{201c}{}\u{201d} crashed", plugin.manifest().name),
-                    body: format!("{error}\nIt restarts the next time it is needed."),
-                    actions: Vec::new(),
+                    plugin_name: plugin.manifest().name.clone(),
+                    disabled: false,
+                    restored_version: None,
+                    failure,
                 },
             );
         }
@@ -3518,12 +4516,23 @@ impl PluginHost {
         };
         {
             let mut runtime = plugin.runtime.lock();
-            if !runtime.as_ref().is_some_and(|r| Arc::ptr_eq(r, actor)) || actor.is_busy() {
+            // A standalone review can still need its guest's revision state without a tree mount.
+            // Hold the registry through idle admission so an opening session cannot slip between checks.
+            let reviews = self.shared.diff_reviews.lock();
+            let tasks = self.shared.tasks.lock();
+            if !runtime.as_ref().is_some_and(|r| Arc::ptr_eq(r, actor))
+                || reviews.values().any(|session| session.plugin == plugin.id())
+                || tasks.values().any(|task| {
+                    task.plugin == plugin.id()
+                        && !task.cancelled
+                        && matches!(task.owner, api::TaskOwner::Detached { .. })
+                })
+                || !actor.try_stop_idle()
+            {
                 return false;
             }
             *runtime = None;
         }
-        actor.stop(false);
         // Its handles go with its instance; an idle reclaim is one.
         self.shared.kill_processes(plugin.id());
         let mut meta = plugin.meta.lock();
@@ -3536,6 +4545,7 @@ impl PluginHost {
     }
 
     fn stop(&self, plugin: &LoadedPlugin) {
+        self.shared.mcp_visibility.invalidate_plugin(plugin.id());
         self.stop_web_ptys(plugin.id());
         self.clear_plugin_navigation(plugin.id());
         self.clear_plugin_endpoints(plugin.id());
@@ -3561,6 +4571,23 @@ impl PluginHost {
     }
 
     fn set_failed(&self, plugin: &LoadedPlugin, error: String) {
+        self.set_failed_inner(plugin, error, None);
+    }
+
+    fn set_failed_with_failure(
+        &self,
+        plugin: &LoadedPlugin,
+        error: String,
+        kind: PluginFailureKind,
+        reportable: bool,
+        client: Option<&str>,
+    ) -> PluginFailure {
+        let failure = self.make_failure(plugin, kind, &plugin.manifest().version, &error, reportable, client);
+        self.set_failed_inner(plugin, error, Some(failure.clone()));
+        failure
+    }
+
+    fn set_failed_inner(&self, plugin: &LoadedPlugin, error: String, failure: Option<PluginFailure>) {
         self.clear_plugin_navigation(plugin.id());
         self.clear_plugin_endpoints(plugin.id());
         tracing::warn!(plugin = %plugin.id(), "{error}");
@@ -3569,11 +4596,12 @@ impl PluginHost {
         let mut meta = plugin.meta.lock();
         meta.status = PluginStatus::Failed;
         meta.error = Some(error);
+        meta.last_failure = failure;
         drop(meta);
         self.stop_web_ptys(plugin.id());
     }
 
-    fn fail(&self, plugin: &LoadedPlugin, error: &str, client: Option<&str>) {
+    fn fail_with_kind(&self, plugin: &LoadedPlugin, kind: PluginFailureKind, error: &str, client: Option<&str>) {
         self.clear_plugin_navigation(plugin.id());
         self.clear_plugin_endpoints(plugin.id());
         tracing::warn!(plugin = %plugin.id(), "disabled after failure: {error}");
@@ -3581,15 +4609,15 @@ impl PluginHost {
             actor.stop(false);
         }
         self.shared.clear_plugin(plugin.id(), true);
-        self.set_failed(plugin, error.to_owned());
+        let failure = self.set_failed_with_failure(plugin, error.to_owned(), kind, true, client);
         self.emit(
             client,
-            PluginEvent::Notification {
+            PluginEvent::FailureNotice {
                 plugin_id: plugin.id().to_owned(),
-                level: NotificationLevel::Error,
-                title: format!("Plugin \u{201c}{}\u{201d} was disabled", plugin.manifest().name),
-                body: error.to_owned(),
-                actions: Vec::new(),
+                plugin_name: plugin.manifest().name.clone(),
+                disabled: true,
+                restored_version: None,
+                failure,
             },
         );
         self.changed();
@@ -3603,6 +4631,10 @@ impl PluginHost {
         }
         self.emit(None, PluginEvent::CommandsChanged);
         self.flush_extension_changes();
+        let tab_titles = self.providers.tab_title_revision();
+        if self.announced_tab_titles.swap(tab_titles, Ordering::AcqRel) != tab_titles {
+            self.emit(None, PluginEvent::TabTitleProvidersChanged);
+        }
         let languages = self.languages.revision();
         if self.announced_languages.swap(languages, Ordering::AcqRel) != languages {
             self.emit(None, PluginEvent::LanguagesChanged);
@@ -3700,6 +4732,9 @@ impl PluginHost {
         if plugin.source != PluginSource::Installed {
             return String::new();
         }
+        if let Some(digest) = plugin.pkg.digest.as_deref() {
+            return digest.to_owned();
+        }
         let file = plugin.dir().join(install::HASH_FILE);
         if let Ok(h) = std::fs::read_to_string(&file) {
             return h.trim().to_owned();
@@ -3720,7 +4755,7 @@ impl PluginHost {
         }
         let manifests: Vec<Manifest> = installed.iter().filter_map(|d| Manifest::load(d).ok()).collect();
         let requests: Vec<Request<'_>> =
-            manifests.iter().map(|m| request_for(&Subject::Installed(m.id.clone()), m, "", &[])).collect();
+            manifests.iter().map(|m| request_for(&Subject::Installed(m.id.clone()), m, "", &[], &[])).collect();
         ledger.migrate(&requests);
         self.save_ledger(&ledger);
     }
@@ -3759,41 +4794,64 @@ impl PluginHost {
     }
 
     fn resolve_binary(&self, program: &str) -> Option<BinaryGrant> {
-        let path_var = (self.path_var.read())();
+        let path_var = (self.shared.path_var.read())();
         let path = ledger::resolve_program(program, path_var.as_deref())
             .map_err(|e| tracing::info!("process:{program}: {e}"))
             .ok()?;
-        let hash = ledger::file_hash(&path).ok()?;
-        Some(BinaryGrant { path, hash })
+        ledger::approve_program(&path).ok()
     }
 
     fn info(&self, p: &LoadedPlugin) -> PluginInfo {
+        self.info_for_scope(p, None, None)
+    }
+
+    fn info_for_scope(
+        &self,
+        p: &LoadedPlugin,
+        project_key: Option<&str>,
+        project_plan: Option<&ide_extension::Plan>,
+    ) -> PluginInfo {
         // Before `meta` below: this reads the other plugins' statuses.
-        let (depends, dependents, extension_points) = self.relations(p);
+        let (depends, dependents, extension_points) = self.relations_for(p, project_key);
         let m = p.manifest();
+        let global_enabled = self.is_globally_enabled(&m.id);
+        let project_override = if p.source == PluginSource::Dev {
+            None
+        } else {
+            project_key.and_then(|k| self.project_override(&m.id, k))
+        };
+        let effective_enabled = project_override.unwrap_or(global_enabled);
         // The ledger before a plugin's `meta`, as everywhere (`refresh_pins` holds the
         // ledger and locks each plugin's): the other order deadlocks.
         // `meta` is copied out and released at once: the net settings and the Java
         // agent below lock the ledger again.
         let grant = self.ledger.lock().get(&p.subject()).cloned();
-        let (declared_extra, status, error, warnings, stats, publisher) = {
+        let (declared_extra, raw_status, raw_error, raw_failure, warnings, stats, publisher) = {
             let meta = p.meta.lock();
             (
                 meta.declared_extra.clone(),
                 meta.status,
                 meta.error.clone(),
+                meta.last_failure.clone(),
                 meta.warnings.clone(),
                 PluginStats { p95_call_ms: meta.p95(), ..meta.stats },
                 meta.publisher.clone(),
             )
         };
-        let granted = |c: &Capability| grant.as_ref().is_some_and(|g| g.confirmed && g.has(c));
-        let mut capabilities: Vec<_> = m
-            .capabilities_with_contributions(&declared_extra)
-            .map(|(c, optional)| CapabilityInfo::new(c, optional, granted(c)))
-            .collect();
-        annotate_java_agent_vm_options(&mut capabilities, m);
-        explain_capabilities(&mut capabilities, &p.pkg);
+        let (status, error, last_failure) = if !effective_enabled {
+            (PluginStatus::Disabled, None, None)
+        } else if let Some(reason) = project_plan.and_then(|plan| plan.blocked.get(&m.id)) {
+            (PluginStatus::Blocked, Some(reason.to_string()), None)
+        } else if raw_status == PluginStatus::Disabled {
+            if p.invalid {
+                (PluginStatus::Failed, raw_error, raw_failure)
+            } else {
+                (if m.wasm.is_some() { PluginStatus::Inactive } else { PluginStatus::Static }, raw_error, raw_failure)
+            }
+        } else {
+            (raw_status, raw_error, raw_failure)
+        };
+        let capabilities = self.capabilities_of(&p.pkg, &declared_extra, &self.api_links(m, &[]), grant.as_ref());
         // Hosts remembered through `net:ask` are grants of their own: listed
         // separately so the user can revoke them one by one.
         let net_hosts = grant
@@ -3816,6 +4874,19 @@ impl PluginHost {
         } else {
             Vec::new()
         };
+        let fs_read_settings = if m.capabilities.all().any(|c| matches!(c, Capability::FsReadSetting(_))) {
+            let api = api::PluginApi { pkg: p.pkg.clone(), shared: self.shared.clone() };
+            api.fs_read_setting_paths(&p.subject())
+                .into_iter()
+                .filter(|(cap, ..)| grant.as_ref().is_some_and(|g| g.confirmed && g.has(cap)))
+                .map(|(cap, approved, pending)| {
+                    let Capability::FsReadSetting(key) = cap else { unreachable!() };
+                    types::PluginFsReadSetting { setting: key, path: approved, pending }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         PluginInfo {
             id: m.id.clone(),
             name: m.name.clone(),
@@ -3826,6 +4897,7 @@ impl PluginHost {
             homepage: m.homepage.clone(),
             change_notes: p.docs.change_notes.clone(),
             change_notes_locales: p.docs.change_notes_locales.clone(),
+            screenshots: m.screenshots.len(),
             icon: p.icon.clone(),
             java_agent: self.java_agents.for_plugin(&m.id).map(|agent| {
                 let pin = self
@@ -3852,14 +4924,18 @@ impl PluginHost {
             }),
             source: p.source,
             path: p.dir().to_path_buf().into(),
-            enabled: !self.state.lock().disabled.contains(&m.id),
+            enabled: effective_enabled,
+            global_enabled,
+            project_override,
             status,
             error,
+            last_failure,
             has_code: m.wasm.is_some(),
             capabilities,
             net_hosts,
             net_settings,
-            contributions: self.registry.contributions(&m.id),
+            fs_read_settings,
+            contributions: if status.is_live() { self.registry.contributions(&m.id) } else { Vec::new() },
             activation: m.activation.iter().map(ToString::to_string).collect(),
             warnings,
             stats,
@@ -3884,35 +4960,54 @@ impl Drop for PluginHost {
 fn agent_jar_grant(manifest: &Manifest, dir: &Path) -> Option<BinaryGrant> {
     let path = java_agents::declared_jar(manifest, dir)?;
     let hash = ledger::file_hash(&path).map_err(|e| tracing::info!("java.agent: {}: {e}", path.display())).ok()?;
-    Some(BinaryGrant { path, hash })
+    Some(BinaryGrant { path, hash, info: None })
 }
 
-/// `net:setting:<key>` grants name a `string` setting of the plugin's own
-/// settings schema; checked like the other manifest checks, at install and
-/// start (#3809).
+/// `net:setting:<key>` grants name a `string` or `array` setting of the
+/// plugin's own settings schema; `fs.read:setting:<key>` still names a
+/// `string`. Checked like the other manifest checks, at install and start
+/// (#3809, #13621, #15245).
 fn check_setting_grants(pkg: &Package) -> Result<(), String> {
-    let derived: Vec<&Capability> =
-        pkg.manifest.capabilities.all().filter(|c| matches!(c, Capability::NetSetting { .. })).collect();
+    let derived: Vec<&Capability> = pkg
+        .manifest
+        .capabilities
+        .all()
+        .filter(|c| matches!(c, Capability::NetSetting { .. } | Capability::FsReadSetting(_)))
+        .collect();
     if derived.is_empty() {
         return Ok(());
     }
-    let mut strings = BTreeSet::new();
+    let mut schemas = std::collections::BTreeMap::new();
     for decl in pkg.manifest.declarations(ui_points::SETTINGS) {
         let decl = ui_points::settings(pkg, decl)?;
-        for property in decl.json.get("properties").and_then(|p| p.as_array()).into_iter().flatten() {
-            if property.get("type").and_then(|t| t.as_str()) == Some("string")
-                && let Some(key) = property.get("key").and_then(|k| k.as_str())
-            {
-                strings.insert(key.to_owned());
-            }
+        let properties: Vec<ui_points::SettingSchema> =
+            serde_json::from_value(decl.json.get("properties").cloned().unwrap_or_else(|| serde_json::json!([])))
+                .map_err(|e| e.to_string())?;
+        for property in properties {
+            schemas.insert(property.key.clone(), property);
         }
     }
     for cap in derived {
-        let Capability::NetSetting { http: _, key } = cap else { continue };
-        if !strings.contains(key.as_str()) {
-            return Err(format!(
-                "capability `{cap}` needs a `string` setting {key:?} in the plugin's own settings schema"
-            ));
+        match cap {
+            Capability::FsReadSetting(key) => {
+                if schemas.get(key).is_none_or(|schema| schema.kind != "string") {
+                    return Err(format!(
+                        "capability `{cap}` needs a `string` setting {key:?} in the plugin's own settings schema"
+                    ));
+                }
+            }
+            Capability::NetSetting { key, .. } => {
+                let Some(schema) = schemas.get(key) else {
+                    return Err(format!(
+                        "capability `{cap}` needs a `string` or `array` setting {key:?} in the plugin's own settings schema"
+                    ));
+                };
+                if schema.kind == "array" {
+                    pkg.manifest.needs_api(&format!("`{cap}` of an array setting"), ui_points::SETTING_FORMAT_API)?;
+                }
+                api::net_setting_source(schema).map_err(|e| format!("capability `{cap}` {e}"))?;
+            }
+            _ => {}
         }
     }
     Ok(())
@@ -3932,7 +5027,14 @@ fn annotate_java_agent_vm_options(capabilities: &mut [CapabilityInfo], manifest:
     }
 }
 
-fn request_for<'a>(subject: &Subject, m: &'a Manifest, hash: &'a str, declared: &[Capability]) -> Request<'a> {
+fn request_for<'a>(
+    subject: &Subject,
+    m: &'a Manifest,
+    hash: &'a str,
+    declared: &[Capability],
+    links: &[plugin_apis::ApiLink],
+) -> Request<'a> {
+    let mut required = m.capabilities.required.clone();
     let mut optional = m.capabilities.optional.clone();
     // What declarations need (a language server's `process:`) is optional:
     // refusing it keeps the rest of the plugin working.
@@ -3941,13 +5043,17 @@ fn request_for<'a>(subject: &Subject, m: &'a Manifest, hash: &'a str, declared: 
             optional.push(cap.clone());
         }
     }
+    for link in links {
+        if link.optional { &mut optional } else { &mut required }.push(link.capability());
+    }
     Request {
         subject: subject.clone(),
         plugin_id: &m.id,
         version: &m.version,
         package_hash: hash,
-        required: m.capabilities.required.clone(),
+        required,
         optional,
+        apis: plugin_apis::terms(links),
     }
 }
 
@@ -4023,6 +5129,7 @@ fn placeholder_manifest(dir: &Path) -> Manifest {
         declared_categories: Vec::new(),
         icon: None,
         icon_dark: None,
+        screenshots: Vec::new(),
         engine: ide_extension::ENGINE_VERSION.into(),
         legacy: false,
         wasm: None,
@@ -4030,6 +5137,7 @@ fn placeholder_manifest(dir: &Path) -> Manifest {
         capabilities: Default::default(),
         depends: Vec::new(),
         extension_points: Vec::new(),
+        exports: Vec::new(),
         contributes: Default::default(),
     }
 }
@@ -4051,7 +5159,8 @@ fn owned<R: 'static>(
 
 impl ide_language::ExternalSyntax for PluginSyntax {
     fn highlights(&self, lang: &LanguageId, text: &str) -> Option<Vec<ide_language::ExternalToken>> {
-        let tokens = self.0.upgrade()?.syntax_call(lang, owned(lang, text, Runtime::syntax_highlights))?;
+        let tokens =
+            self.0.upgrade()?.syntax_call("syntax.highlights", lang, owned(lang, text, Runtime::syntax_highlights))?;
         Some(
             tokens
                 .into_iter()
@@ -4061,7 +5170,8 @@ impl ide_language::ExternalSyntax for PluginSyntax {
     }
 
     fn outline(&self, lang: &LanguageId, text: &str) -> Option<Vec<ide_language::ExternalSymbol>> {
-        let symbols = self.0.upgrade()?.syntax_call(lang, owned(lang, text, Runtime::syntax_outline))?;
+        let symbols =
+            self.0.upgrade()?.syntax_call("syntax.outline", lang, owned(lang, text, Runtime::syntax_outline))?;
         Some(
             symbols
                 .into_iter()
@@ -4080,7 +5190,8 @@ impl ide_language::ExternalSyntax for PluginSyntax {
     }
 
     fn folding(&self, lang: &LanguageId, text: &str) -> Option<Vec<ide_language::ExternalFold>> {
-        let folds = self.0.upgrade()?.syntax_call(lang, owned(lang, text, Runtime::syntax_folding))?;
+        let folds =
+            self.0.upgrade()?.syntax_call("syntax.folding", lang, owned(lang, text, Runtime::syntax_folding))?;
         Some(
             folds
                 .into_iter()
@@ -4093,6 +5204,147 @@ impl ide_language::ExternalSyntax for PluginSyntax {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Deserialize, Debug)]
+    struct Budget {
+        answer_ms: Option<u32>,
+        interrupt_ms: u32,
+    }
+
+    #[derive(Deserialize)]
+    struct TaskBudget {
+        initial: Budget,
+        repeated: Budget,
+        begun: Budget,
+        before_report: Budget,
+        reported: Budget,
+    }
+
+    fn timers_host(root: &Path) -> PluginHost {
+        let host = PluginHost::new(root.join("plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/timers");
+        host.install_from_dir(&fixture, &Consent::all()).unwrap();
+        host
+    }
+
+    #[tokio::test]
+    async fn search_call_budget_caps_task_renewals() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = crate::Host::new(crate::HostConfig::for_test(tmp.path()));
+        let plugins = Arc::new(timers_host(tmp.path()));
+        plugins.ensure_active(&plugins.get("timers").unwrap(), None).unwrap();
+        let page = search::plugin_search(
+            &host,
+            &plugins,
+            "main",
+            "timers".into(),
+            "budget".into(),
+            "query".into(),
+            1,
+            ide_core::RequestId(1),
+        )
+        .await
+        .unwrap();
+        let task: TaskBudget = serde_json::from_str(page.items[0].description.as_deref().unwrap()).unwrap();
+        let mut remaining = 2000;
+        for snapshot in [task.initial, task.repeated, task.begun, task.before_report, task.reported] {
+            assert_eq!(snapshot.answer_ms, Some(snapshot.interrupt_ms));
+            assert!((1..=remaining).contains(&snapshot.interrupt_ms), "{snapshot:?}");
+            remaining = snapshot.interrupt_ms;
+        }
+    }
+
+    #[test]
+    fn call_budget_counts_queue_time_and_renews_only_the_running_task() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = timers_host(tmp.path());
+        let (actor, _) = host.ensure_active(&host.get("timers").unwrap(), None).unwrap();
+        let marker = |rt: &mut Runtime| {
+            let doc = ide_plugin::ProviderDocument {
+                path: "budget.txt".into(),
+                language: "plaintext".into(),
+                version: 1,
+                text: String::new(),
+            };
+            let markers = rt.provide_line_markers(&doc, Duration::from_millis(500))?;
+            Ok(serde_json::from_str::<Budget>(&markers[0].tooltip).unwrap())
+        };
+        // Leave room for scheduling here. The exact 50 ms boundary is tested with a fixed clock.
+        let cancel = ide_core::CancellationToken::new();
+        let edit = actor
+            .call_edit_cancellable("line-markers", &cancel, Duration::ZERO, Duration::from_secs(1), marker)
+            .unwrap();
+        assert!(edit.answer_ms.unwrap() <= 1000 && (1..=500).contains(&edit.interrupt_ms));
+
+        // Queue the marker before the command starts work, so its wait includes the entire task.
+        let (release, wait) = std::sync::mpsc::channel();
+        let command = actor
+            .submit(None, move |rt| {
+                wait.recv().unwrap();
+                let started = Instant::now();
+                let result = rt.run_command("budget", None, Invocation::default())?.unwrap();
+                Ok((serde_json::from_str::<TaskBudget>(&result).unwrap(), started.elapsed()))
+            })
+            .unwrap();
+        let soft = Duration::from_secs(3);
+        let pending = actor.submit(Some(soft), marker).unwrap();
+        release.send(()).unwrap();
+        let (task, elapsed) = command.wait().unwrap();
+        let queued = pending.wait().unwrap();
+        assert!(u128::from(queued.answer_ms.unwrap()) <= soft.saturating_sub(elapsed).as_millis());
+        assert!((1..=500).contains(&queued.interrupt_ms));
+
+        assert_eq!(task.initial.answer_ms, None);
+        assert!((1..=5000).contains(&task.initial.interrupt_ms));
+        assert!(task.repeated.interrupt_ms <= task.initial.interrupt_ms);
+        assert!((5001..=60000).contains(&task.begun.interrupt_ms));
+        assert!(task.before_report.interrupt_ms < task.begun.interrupt_ms);
+        assert!(task.reported.interrupt_ms > task.before_report.interrupt_ms);
+        assert!(task.reported.interrupt_ms <= 60000);
+        assert_eq!(task.reported.answer_ms, None);
+    }
+
+    #[test]
+    fn review_mount_survives_idle_sweeps_and_changes_generation_on_restart() {
+        use ide_plugin::review::{ReviewReply, ReviewRequest};
+        let tmp = tempfile::tempdir().unwrap();
+        let host =
+            PluginHost::new(tmp.path().join("plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/change-review");
+        host.install_from_dir(&fixture, &Consent::all()).unwrap();
+        let plugin = host.get("change-review").unwrap();
+        let generation = || {
+            host.list(None).ui.into_iter().find(|c| c.plugin_id == "change-review" && c.key == "changes").unwrap().decl
+                ["reviewGeneration"]
+                .clone()
+        };
+        let before = generation();
+        let (actor, _) = host.ensure_active(&plugin, None).unwrap();
+        let open = actor
+            .submit(None, |rt| {
+                rt.review(
+                    "changes",
+                    "",
+                    ReviewRequest::Open,
+                    Invocation { client: Some("main".into()), ..Default::default() },
+                )
+            })
+            .unwrap();
+        // Open can be queued, running, or already finished at the time of the sweep.
+        assert!(!host.reclaim(&plugin, &actor));
+        assert!(matches!(open.wait().unwrap(), ReviewReply::Mounted(_)));
+        assert!(!host.reclaim(&plugin, &actor));
+        assert_eq!(generation(), before);
+        let crash = actor.call(None, |_| Err::<(), _>(CallError::Trap(format!("{CANCELLED} interrupted"))));
+        assert!(matches!(crash, Err(ActorError::Call(CallError::Trap(_)))));
+        host.reap(&plugin, &actor, None);
+        let (fresh, _) = host.ensure_active(&plugin, None).unwrap();
+        let after = generation();
+        assert_ne!(after, before);
+        assert_eq!(generation(), after);
+        assert!(host.reclaim(&plugin, &fresh));
+        assert!(matches!(fresh.submit(None, |_| Ok(())), Err(ActorError::Stopped)));
+    }
 
     #[test]
     fn host_panics_stop_actor_and_reply_on_every_call_path() {
@@ -4115,7 +5367,7 @@ mod tests {
             let result = match mode {
                 0 => actor.call(None, panic),
                 1 => actor.call_cancellable(&cancel, Duration::ZERO, panic),
-                2 => actor.call_edit_cancellable(&cancel, Duration::ZERO, Duration::from_secs(5), panic),
+                2 => actor.call_edit_cancellable("test", &cancel, Duration::ZERO, Duration::from_secs(5), panic),
                 _ => {
                     let (tx, rx) = std::sync::mpsc::channel();
                     if mode == 3 {
@@ -4158,6 +5410,360 @@ mod tests {
         }
     }
 
+    struct TestWorkspace(PathBuf);
+    impl PluginWorkspace for TestWorkspace {
+        fn projects(&self) -> Vec<PathBuf> {
+            vec![self.0.clone()]
+        }
+        fn buffer_text(&self, _: &Path) -> Option<String> {
+            None
+        }
+        fn document(&self, _: &Path) -> Option<(u64, String)> {
+            None
+        }
+        fn apply_edits(&self, _: &Path, _: u64, _: &[ide_core::TextEdit], _: bool) -> Result<u64, HostError> {
+            Err(HostError::Failed("unused".into()))
+        }
+        fn trusted(&self, _: &Path) -> bool {
+            true
+        }
+        fn project_of(&self, _: &str) -> Option<PathBuf> {
+            Some(self.0.clone())
+        }
+        fn publish_diagnostics(&self, _: &str, _: &Path, _: Vec<ide_core::Diagnostic>) -> Result<(), HostError> {
+            Ok(())
+        }
+    }
+
+    fn input_host(root: &Path) -> PluginHost {
+        let host = PluginHost::new(root.join("plugins"), Arc::new(|_: Option<&str>, _| {}), Limits::default()).unwrap();
+        host.set_workspace(Some(Arc::new(TestWorkspace(root.to_owned()))));
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/api14");
+        host.install_from_dir(&fixture, &Consent::all()).unwrap();
+        host
+    }
+
+    fn input_mode(mode: &str) -> WorkbenchEvent {
+        WorkbenchEvent::InputModeChanged(ide_plugin::InputMode {
+            path: "/work/sample.txt".into(),
+            mode: mode.into(),
+            sub: None,
+        })
+    }
+
+    #[test]
+    fn semantic_editor_context_reaches_consumer_without_position_or_text() {
+        use ide_plugin::EditorSyntaxContext::{Code, Comment, String as InString, Unknown};
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("sample.rs");
+        std::fs::write(&file, "fn main(){}").unwrap();
+        let host = input_host(tmp.path());
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/editor-context");
+        let id = "test.editor-context";
+        let invoke = |cmd| host.run_command(id, cmd, None, Default::default());
+        host.install_from_dir(&fixture, &Consent::default()).unwrap();
+        assert_eq!(invoke("subscribe").unwrap_err().kind, ide_core::error::ErrorKind::PermissionDenied);
+        host.uninstall(id).unwrap();
+        host.install_from_dir(&fixture, &Consent::all()).unwrap();
+        let path = ide_core::ipc_path::to_ipc(&file);
+        let send = |context, version| {
+            let pos = ide_core::Pos::new(0, 2);
+            let sample = ide_plugin::EditorSyntaxSnapshot {
+                path: path.clone(),
+                context,
+                language: "rust".into(),
+                document_version: version,
+                admission: 0,
+            };
+            host.post_window_events(
+                "main",
+                vec![WorkbenchEvent::EditorContextChanged(Some(sample))],
+                Some(PluginEditor {
+                    path: path.clone(),
+                    language: "rust".into(),
+                    selections: vec![ide_core::Range::new(pos, pos)],
+                    visible_lines: None,
+                }),
+            );
+        };
+        let wake = host.event_wake();
+        invoke("subscribe").unwrap();
+        wake.wait(Duration::ZERO);
+        send(Code, 3);
+        assert!(
+            wake.wait(Duration::ZERO),
+            "a semantic change wakes its subscriber without waiting for the regular caret timer"
+        );
+        let timeout = Duration::from_secs(10);
+        assert!(host.wait_events(timeout));
+        let drain = || invoke("drain").unwrap().unwrap_or_default();
+        let expected = |context: &str, version| serde_json::json!({"path":"sample.rs","context":context,"language":"rust","documentVersion":version});
+        let read = || serde_json::from_str::<serde_json::Value>(&drain()).unwrap();
+        assert_eq!(read(), expected("code", 3));
+        send(Code, 4);
+        host.flush_events();
+        assert!(drain().is_empty(), "a version change within the same context is not an event");
+        send(Unknown, 4);
+        assert!(host.wait_events(timeout));
+        assert_eq!(read(), expected("unknown", 4));
+
+        let plugin = host.get(id).unwrap();
+        let block = || {
+            let (actor, _) = host.ensure_active(&plugin, Some("main")).unwrap();
+            let (entered, waiting) = std::sync::mpsc::channel();
+            let (release, released) = std::sync::mpsc::channel();
+            actor.post(
+                move |_| {
+                    entered.send(()).unwrap();
+                    released.recv_timeout(timeout).unwrap();
+                    Ok(())
+                },
+                |_| {},
+            );
+            waiting.recv_timeout(timeout).unwrap();
+            release
+        };
+        let unlock = block();
+        for v in 0..200 {
+            send(if v % 2 == 0 { Comment } else { InString }, v);
+            host.flush_events();
+        }
+        let pending = plugin.batches.lock().pending;
+        let queued = host.queues.lock().get(&(id.to_owned(), Some("main".into()))).map(|q| q.events.len());
+        unlock.send(()).unwrap();
+        assert!(host.wait_events(timeout));
+        assert_eq!((pending, queued), (1, Some(1)));
+        assert_eq!(read(), expected("string", 199), "the obsolete sample already waiting on the actor cannot run");
+        let unlock = block();
+        send(Comment, 200);
+        host.flush_events();
+        host.post_window_events("main", vec![WorkbenchEvent::EditorContextChanged(None)], None);
+        send(Comment, 200); // Same path, class and version, but on the newly focused editor.
+        // A legacy file-closed notification from the previous instance can arrive in a later
+        // debounced batch after this file has reopened. Only the ordered view barrier invalidates it.
+        host.post_window_events("main", vec![WorkbenchEvent::FileClosed(path.clone())], None);
+        unlock.send(()).unwrap();
+        assert!(host.wait_events(timeout));
+        assert_eq!(
+            read(),
+            expected("comment", 200),
+            "a private barrier invalidates the old lifetime, not the reopened one"
+        );
+        let unlock = block();
+        send(Code, 201);
+        host.flush_events();
+        host.post_window_events("main", vec![WorkbenchEvent::EditorContextChanged(None)], None);
+        unlock.send(()).unwrap();
+        assert!(host.wait_events(timeout));
+        assert!(drain().is_empty(), "a pending sample cannot escape after focus moved to another control");
+
+        let unlock = block();
+        send(Comment, 201);
+        host.flush_events();
+        host.forget_client("main");
+        host.reopen_client("main");
+        unlock.send(()).unwrap();
+        assert!(host.wait_events(timeout));
+        assert!(drain().is_empty(), "a reopened window label cannot revive a queued observation");
+
+        let unlock = block();
+        send(Comment, 201);
+        host.flush_events();
+        host.project_closed(tmp.path(), "main");
+        unlock.send(()).unwrap();
+        assert!(host.wait_events(timeout));
+        assert!(drain().is_empty(), "detaching the observing project invalidates an actor-side snapshot");
+
+        // A project override can change between admission and the guest actor. Change the
+        // effective state directly here to exercise the delivery gate without restarting the fixture.
+        let unlock = block();
+        send(Code, 201);
+        host.flush_events();
+        let key = local_project_key(tmp.path());
+        host.state.lock().project_overrides.entry(key.clone()).or_default().insert(id.into(), false);
+        unlock.send(()).unwrap();
+        assert!(host.wait_events(timeout));
+        host.state.lock().project_overrides.remove(&key);
+        assert!(drain().is_empty(), "an in-flight observation must honor current project enablement");
+
+        let unlock = block();
+        send(Comment, 202);
+        host.flush_events();
+        plugin.meta.lock().granted.retain(|g| *g != ide_extension::Capability::Events);
+        unlock.send(()).unwrap();
+        assert!(host.wait_events(timeout));
+        assert!(drain().is_empty(), "an in-flight observation must honor permission revocation");
+    }
+
+    #[test]
+    fn input_mode_changed_bounds_actor_jobs_and_resumes_in_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = input_host(tmp.path());
+        let plugin = host.get("api14").unwrap();
+        let (actor, _) = host.ensure_active(&plugin, Some("main")).unwrap();
+        let (entered, waiting) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let timeout = Duration::from_secs(10);
+        actor.post(
+            move |_| {
+                entered.send(()).unwrap();
+                released.recv_timeout(timeout).unwrap();
+                Ok(())
+            },
+            |_| {},
+        );
+        waiting.recv_timeout(timeout).unwrap();
+        let modes = ["normal", "insert", "visual", "normal", "insert"];
+        for mode in modes {
+            host.post_events(Some("main"), vec![input_mode(mode)]);
+            host.flush_events();
+        }
+        let pending = plugin.batches.lock().pending;
+        let wake = host.event_wake();
+        wake.wait(Duration::ZERO);
+        release.send(()).unwrap();
+        actor.call(Some(timeout), |_| Ok(())).unwrap();
+        assert_eq!(pending, 1, "a busy actor must not accumulate one job per transition");
+        assert!(wake.wait(Duration::ZERO), "completion must wake the pump for queued transitions");
+        host.flush_events();
+        assert!(host.wait_events(timeout));
+        assert_eq!(delivered_modes(&host), modes);
+    }
+
+    fn delivered_modes(host: &PluginHost) -> Vec<String> {
+        let data = host.run_command("api14", "events", None, Default::default()).unwrap().unwrap();
+        let events: Vec<serde_json::Value> = serde_json::from_str(&data).unwrap();
+        events
+            .iter()
+            .filter(|event| event["kind"] == "input-mode-changed")
+            .map(|event| serde_json::from_str::<ide_plugin::InputMode>(event["data"].as_str().unwrap()).unwrap().mode)
+            .collect()
+    }
+
+    #[test]
+    fn input_mode_changed_retains_the_final_mode_at_the_queue_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = input_host(tmp.path());
+        let caret = WorkbenchEvent::CaretMoved(ide_plugin::CaretMoved {
+            path: "/work/sample.txt".into(),
+            line: 1,
+            col: 0,
+            settled: true,
+        });
+        let mut batch = vec![input_mode("insert"), input_mode("normal")];
+        batch.extend(std::iter::repeat_n(caret, MAX_QUEUED_EVENTS));
+        host.post_events(Some("main"), batch);
+        let queues = host.queues.lock();
+        let queue = queues.values().next().unwrap();
+        assert_eq!(queue.events.len(), MAX_QUEUED_EVENTS);
+        assert_eq!(queue.events.first(), Some(&input_mode("normal")));
+        drop(queues);
+        host.flush_events();
+        assert!(host.wait_events(Duration::from_secs(5)));
+        assert_eq!(delivered_modes(&host), ["normal"]);
+    }
+
+    #[test]
+    fn semantic_editor_context_does_not_restart_filesystem_debounce() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        let host = input_host(&root);
+        let delay = Duration::from_secs(1);
+        let path = ide_core::ipc_path::to_ipc(&root.join("sample.rs"));
+        std::fs::write(&path, "").unwrap();
+        let mut subs = host.shared.subscriptions.lock();
+        subs.set("api14", EventKind::EditorContextChanged);
+        subs.set_paths(
+            "api14",
+            "files-changed",
+            event_paths::PathFilter::with_debounce("files-changed", vec!["**/*".into()], Some(delay)).unwrap(),
+        );
+        drop(subs);
+        let files = WorkbenchEvent::FilesChanged(ide_plugin::FilesChanged {
+            created: vec![path.clone()],
+            ..Default::default()
+        });
+        host.post_events(Some("main"), vec![files.clone()]);
+        let key = ("api14".to_owned(), Some("main".to_owned()));
+        let posted = Instant::now() - delay / 4;
+        host.queues.lock().get_mut(&key).unwrap().last_event = posted;
+        for n in 0..20 {
+            let context = if n % 2 == 0 {
+                ide_plugin::EditorSyntaxContext::Code
+            } else {
+                ide_plugin::EditorSyntaxContext::Comment
+            };
+            host.post_window_events(
+                "main",
+                vec![WorkbenchEvent::EditorContextChanged(Some(ide_plugin::EditorSyntaxSnapshot {
+                    path: path.clone(),
+                    context,
+                    language: "rust".into(),
+                    document_version: 1,
+                    admission: 0,
+                }))],
+                Some(PluginEditor {
+                    path: path.clone(),
+                    language: "rust".into(),
+                    selections: vec![],
+                    visible_lines: None,
+                }),
+            );
+        }
+        assert_eq!(host.queues.lock()[&key].last_event, posted);
+        host.flush_events_at(posted + delay / 2);
+        assert_eq!(host.queues.lock()[&key].events, [files]);
+        host.flush_events_at(posted + delay);
+        assert!(host.queues.lock().is_empty());
+        assert!(host.wait_events(Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn input_mode_changed_does_not_restart_filesystem_debounce() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        let host = input_host(&root);
+        let delay = Duration::from_secs(1);
+        let filter = event_paths::PathFilter::with_debounce("files-changed", vec!["**/*".into()], Some(delay)).unwrap();
+        host.shared.subscriptions.lock().set_paths("api14", "files-changed", filter);
+        let files = WorkbenchEvent::FilesChanged(ide_plugin::FilesChanged {
+            created: vec![ide_core::ipc_path::to_ipc(&root.join("sample.txt"))],
+            ..Default::default()
+        });
+        host.post_events(Some("main"), vec![files.clone()]);
+        let key = ("api14".to_owned(), Some("main".to_owned()));
+        let posted = Instant::now() - delay / 4;
+        host.queues.lock().get_mut(&key).unwrap().last_event = posted;
+        host.post_events(Some("main"), vec![input_mode("insert")]);
+        host.flush_events_at(posted + delay / 2);
+        assert_eq!(host.instances(), 1);
+        assert_eq!(host.queues.lock()[&key].events, [files]);
+        host.flush_events_at(posted + delay);
+        assert!(host.queues.lock().is_empty(), "the original file deadline must still apply");
+        assert!(host.wait_events(Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn semantic_editor_context_never_cancels_another_windows_handler() {
+        for kinds in [
+            BTreeSet::from([EventKind::EditorContextChanged]),
+            BTreeSet::from([EventKind::FileSaved, EventKind::EditorContextChanged]),
+        ] {
+            assert!(!PluginHost::should_soft_cancel(Some(&kinds), &kinds));
+        }
+    }
+
+    #[test]
+    fn input_mode_changed_is_exempt_from_soft_cancellation() {
+        let mode = BTreeSet::from([EventKind::InputModeChanged]);
+        let mixed = BTreeSet::from([EventKind::FileSaved, EventKind::InputModeChanged]);
+        let caret = BTreeSet::from([EventKind::CaretMoved]);
+        assert!(!PluginHost::should_soft_cancel(Some(&mode), &mode));
+        assert!(!PluginHost::should_soft_cancel(Some(&mixed), &mixed));
+        assert!(PluginHost::should_soft_cancel(Some(&caret), &caret));
+        assert!(!PluginHost::should_soft_cancel(Some(&caret), &mode));
+    }
+
     #[test]
     fn globs() {
         assert!(glob_match("**/*Mapper.xml", "src/main/UserMapper.xml"));
@@ -4170,33 +5776,8 @@ mod tests {
 
     #[test]
     fn event_dispatch_does_not_deadlock_with_concurrent_activation() {
-        struct TestWorkspace(PathBuf);
-        impl PluginWorkspace for TestWorkspace {
-            fn projects(&self) -> Vec<PathBuf> {
-                vec![self.0.clone()]
-            }
-            fn buffer_text(&self, _: &Path) -> Option<String> {
-                None
-            }
-            fn document(&self, _: &Path) -> Option<(u64, String)> {
-                None
-            }
-            fn apply_edits(&self, _: &Path, _: u64, _: &[ide_core::TextEdit], _: bool) -> Result<u64, HostError> {
-                Err(HostError::Failed("unused".into()))
-            }
-            fn trusted(&self, _: &Path) -> bool {
-                true
-            }
-            fn project_of(&self, _: &str) -> Option<PathBuf> {
-                Some(self.0.clone())
-            }
-            fn publish_diagnostics(&self, _: &str, _: &Path, _: Vec<ide_core::Diagnostic>) -> Result<(), HostError> {
-                Ok(())
-            }
-        }
-
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir_all(root.join("config")).unwrap();
         let yaml = root.join("config/app.yaml");
         std::fs::write(&yaml, "a: 1\n").unwrap();
@@ -4256,5 +5837,228 @@ mod tests {
         done_rx
             .recv_timeout(Duration::from_secs(10))
             .expect("concurrent ensure_active, flush_events, and post_window_events deadlocked");
+    }
+
+    #[derive(Clone, Default)]
+    struct LogCapture(Arc<parking_lot::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogCapture {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogCapture {
+        type Writer = LogCapture;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    fn misbehave_runtime(root: &Path, limits: Limits, granted: Vec<Capability>) -> (PluginHost, Runtime) {
+        let host = PluginHost::new(root.join("plugins"), Arc::new(|_: Option<&str>, _| {}), limits).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/misbehave");
+        host.install_from_dir(&fixture, &Consent::all()).unwrap();
+        let plugin = host.get("misbehave").unwrap();
+        let wasm = plugin.manifest().wasm.as_deref().unwrap();
+        let api: Arc<dyn HostApi> = Arc::new(api::PluginApi { pkg: plugin.pkg.clone(), shared: host.shared.clone() });
+        let component = host.engine.compile_cached(&plugin.dir().join(wasm), &host.component_cache()).unwrap();
+        let mut rt = Runtime::instantiate(
+            &host.engine,
+            &component,
+            RuntimeSetup {
+                plugin_id: plugin.id().to_owned(),
+                version: plugin.manifest().version.clone(),
+                granted,
+                subject: plugin.subject(),
+                host: api,
+                limits,
+                soft_budget_log: SoftBudgetLogThrottle::default(),
+            },
+        )
+        .unwrap();
+        rt.activate().unwrap();
+        (host, rt)
+    }
+
+    #[test]
+    fn wall_clock_timeout_records_wasm_cpu_and_stalled_host_call_diagnostics() {
+        // 1. Pure Wasm CPU spin: timeout diagnostics show 0 host calls and consumed fuel.
+        let tmp_cpu = tempfile::tempdir().unwrap();
+        let (_host_cpu, mut rt_cpu) = misbehave_runtime(
+            tmp_cpu.path(),
+            Limits { fuel: u64::MAX, timeout: Duration::from_millis(80), ..Limits::default() },
+            Vec::new(),
+        );
+        let cpu_buf = LogCapture::default();
+        let cpu_sub = tracing_subscriber::fmt().with_ansi(false).with_writer(cpu_buf.clone()).finish();
+        let cpu_err =
+            tracing::subscriber::with_default(cpu_sub, || rt_cpu.run_command("spin", None, Invocation::default()))
+                .unwrap_err();
+        assert!(format!("{cpu_err:?}").contains("timed out after 80ms"), "{cpu_err:?}");
+        let cpu_diag = rt_cpu.last_timeout().expect("CPU spin timeout must record diagnostics");
+        assert_eq!(cpu_diag.call, "command");
+        assert_eq!(cpu_diag.timeout, Duration::from_millis(80));
+        assert!(cpu_diag.elapsed >= Duration::from_millis(80));
+        assert_eq!(cpu_diag.host_calls, 0);
+        assert_eq!(cpu_diag.slowest_host, None);
+        assert!(cpu_diag.fuel_consumed > 0);
+        let cpu_logs = String::from_utf8_lossy(&cpu_buf.0.lock()).into_owned();
+        assert!(cpu_logs.contains("plugin call timed out"), "{cpu_logs}");
+        assert!(cpu_logs.contains("call=\"command\""), "{cpu_logs}");
+        assert!(cpu_logs.contains("slowest_host=\"none\""), "{cpu_logs}");
+
+        // 2. Host-blocked timeout (`process.wait` in `misbehave`'s `patient` command): diagnostics
+        //    pinpoint `process.wait` as the slowest host call with non-trivial host time.
+        let tmp_io = tempfile::tempdir().unwrap();
+        let (_host_io, mut rt_io) = misbehave_runtime(
+            tmp_io.path(),
+            Limits {
+                fuel: u64::MAX,
+                timeout: Duration::from_millis(80),
+                background: Duration::from_millis(160),
+                ..Limits::default()
+            },
+            vec![Capability::Process("git".into())],
+        );
+        let io_buf = LogCapture::default();
+        let io_sub = tracing_subscriber::fmt().with_ansi(false).with_writer(io_buf.clone()).finish();
+        let io_err = tracing::subscriber::with_default(io_sub, || {
+            rt_io.run_command("patient", Some("quiet:0"), Invocation::default())
+        })
+        .unwrap_err();
+        assert!(format!("{io_err:?}").contains("timed out after 160ms"), "{io_err:?}");
+        let io_diag = rt_io.last_timeout().expect("host-blocked timeout must record diagnostics");
+        assert_eq!(io_diag.call, "command");
+        assert_eq!(io_diag.timeout, Duration::from_millis(160));
+        assert!(io_diag.host_calls >= 2, "expected process.start + process.wait: {io_diag:?}");
+        assert!(io_diag.host_total >= Duration::from_millis(80), "{io_diag:?}");
+        let (slowest_op, slowest_dur) = io_diag.slowest_host.expect("slowest host call recorded");
+        assert_eq!(slowest_op, "process.wait", "{io_diag:?}");
+        assert!(slowest_dur >= Duration::from_millis(50), "{io_diag:?}");
+        let io_logs = String::from_utf8_lossy(&io_buf.0.lock()).into_owned();
+        assert!(io_logs.contains("plugin call timed out"), "{io_logs}");
+        assert!(io_logs.contains("slowest_host=\"process.wait\""), "{io_logs}");
+    }
+
+    #[test]
+    fn soft_budget_discard_logs_plugin_provider_and_elapsed_time() {
+        use ide_core::{CancellationToken, Pos, Range};
+        use ide_plugin::{ProviderDocument, SyntaxNodeSnapshot};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = tmp.path().join("misbehave-pkg");
+        std::fs::create_dir_all(pkg.join("dist")).unwrap();
+        let wasm_src =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/misbehave/dist/plugin.wasm");
+        std::fs::copy(wasm_src, pkg.join("dist/plugin.wasm")).unwrap();
+        std::fs::write(
+            pkg.join("plugin.toml"),
+            "id = \"misbehave\"\nname = \"Misbehave\"\nversion = \"0.0.2\"\nengines.openidea = \"^1.20\"\n\
+             wasm = \"dist/plugin.wasm\"\n[capabilities]\nrequired = [\"editor.read\", \"project.read\"]\n\
+             [[contributes.commands]]\nid = \"echo\"\ntitle = \"echo\"\n\
+             [[contributes.providers]]\nkinds = [\"completion\", \"code-actions\", \"syntax-decorations\"]\nlanguages = [\"*\"]\n",
+        )
+        .unwrap();
+
+        let limits = Limits {
+            edit_soft: Duration::from_millis(30),
+            edit_hard: Duration::from_secs(5),
+            fuel: u64::MAX,
+            ..Limits::default()
+        };
+        let host = PluginHost::new(tmp.path().join("plugins"), Arc::new(|_: Option<&str>, _| {}), limits).unwrap();
+        host.install_from_dir(&pkg, &Consent::all()).unwrap();
+        let (actor, _) = host.ensure_active(&host.get("misbehave").unwrap(), None).unwrap();
+        // The activation is still in the queue; a call behind it would be skipped, not run too long.
+        actor.call(None, |_| Ok(())).unwrap();
+
+        let doc = |text: &str| ProviderDocument {
+            path: tmp.path().join("a.yaml"),
+            language: "yaml".into(),
+            version: 1,
+            text: text.into(),
+        };
+
+        let buf = LogCapture::default();
+        let sub = tracing_subscriber::fmt().with_ansi(false).with_writer(buf.clone()).finish();
+        tracing::subscriber::with_default(sub, || {
+            // 1. Submitted edit-path provider (`Pending::wait`): answer computed past soft budget is logged once,
+            //    and a repeat within the cooldown window still bumps `slow_calls` without repeating the log line.
+            assert!(host.provide_completion(&doc("sleep:90"), Pos::new(0, 0), None).is_empty());
+            actor.call(None, |_| Ok(())).unwrap();
+            assert_eq!(host.provide_completion(&doc("fast"), Pos::new(0, 0), None).len(), 1);
+            assert_eq!(host.info_of("misbehave").unwrap().stats.slow_calls, 1);
+
+            assert!(host.provide_completion(&doc("sleep:90"), Pos::new(0, 0), None).is_empty());
+            actor.call(None, |_| Ok(())).unwrap();
+            assert_eq!(host.info_of("misbehave").unwrap().stats.slow_calls, 2);
+
+            let logs = String::from_utf8_lossy(&buf.0.lock()).into_owned();
+            assert!(logs.contains("plugin provider answer discarded after exceeding soft budget"), "{logs}");
+            assert!(logs.contains("plugin=misbehave"), "{logs}");
+            assert!(logs.contains("call=\"completion\""), "{logs}");
+            assert!(logs.contains("budget_ms=30"), "{logs}");
+            let elapsed_ms: u64 = logs
+                .split_whitespace()
+                .find_map(|field| field.strip_prefix("elapsed_ms=")?.parse().ok())
+                .expect("elapsed_ms field in log");
+            assert!(elapsed_ms >= 80, "expected full guest execution time (>=80ms), got {elapsed_ms}ms in:\n{logs}");
+            assert_eq!(logs.matches("plugin provider answer discarded").count(), 1, "{logs}");
+
+            // 2. Cancellable edit-path provider (`call_edit_cancellable`): cancelled calls stay quiet, another
+            //    call kind on the same plugin logs once, and a repeat within the cooldown window is suppressed.
+            let full = Range::new(Pos::new(0, 0), Pos::new(0, 4));
+            let nodes = vec![SyntaxNodeSnapshot { name: "sleep:90".into(), range: full, parent: None }];
+            let cancelled = CancellationToken::new();
+            let cancel_trigger = cancelled.clone();
+            let canceller = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(10));
+                cancel_trigger.cancel();
+            });
+            assert!(host.provide_syntax_decorations(&doc("abcd"), &[full], &nodes, &cancelled).is_empty());
+            canceller.join().unwrap();
+            assert_eq!(host.info_of("misbehave").unwrap().stats.slow_calls, 2);
+            assert!(!String::from_utf8_lossy(&buf.0.lock()).contains("syntax-decorations"));
+
+            let cancel = CancellationToken::new();
+            assert!(host.provide_syntax_decorations(&doc("abcd"), &[full], &nodes, &cancel).is_empty());
+            assert!(host.provide_syntax_decorations(&doc("abcd"), &[full], &nodes, &cancel).is_empty());
+            assert_eq!(host.info_of("misbehave").unwrap().stats.slow_calls, 4);
+
+            let logs = String::from_utf8_lossy(&buf.0.lock()).into_owned();
+            assert!(logs.contains("call=\"syntax-decorations\""), "{logs}");
+            assert_eq!(logs.matches("plugin provider answer discarded").count(), 2, "{logs}");
+
+            // 3. Queued behind a running command past soft budget: skipped job logs its call kind once.
+            let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let blocker = actor
+                .submit(None, move |rt| {
+                    let out = rt.run_command("echo", Some("ok"), Invocation::default())?;
+                    entered_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    Ok(out)
+                })
+                .unwrap();
+            entered_rx.recv().unwrap();
+            assert!(host.provide_code_actions(&doc("lazy"), Range::point(Pos::new(0, 0))).is_empty());
+            assert!(host.provide_code_actions(&doc("lazy"), Range::point(Pos::new(0, 0))).is_empty());
+            assert_eq!(host.info_of("misbehave").unwrap().stats.slow_calls, 6);
+            release_tx.send(()).unwrap();
+            blocker.wait().unwrap();
+            actor.call(None, |_| Ok(())).unwrap();
+            assert_eq!(host.provide_code_actions(&doc("lazy"), Range::point(Pos::new(0, 0))).len(), 1);
+
+            let logs = String::from_utf8_lossy(&buf.0.lock()).into_owned();
+            assert!(logs.contains("plugin provider call skipped after waiting in queue past soft budget"), "{logs}");
+            assert!(logs.contains("call=\"code-actions\""), "{logs}");
+            assert!(logs.contains("behind=\"command\""), "{logs}");
+            assert_eq!(logs.matches("plugin provider call skipped").count(), 1, "{logs}");
+        });
     }
 }

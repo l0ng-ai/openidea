@@ -1,5 +1,6 @@
 /** Markdown in agent replies, in the real conversation: browser defaults don't suit a narrow chat. */
 import { expect, test, type Page } from "@playwright/test";
+import { openFromTree } from "./fixtures";
 
 const TASK = {
   id: "t1",
@@ -60,10 +61,15 @@ async function openReply(
   await page.evaluate(
     async ({ task, text, imageData, theme }) => {
       if (theme) document.documentElement.dataset.theme = theme;
-      if (imageData) {
+      const commits = ["87a608d25", "a1b2c3d"];
+      if (imageData || commits.some((sha) => text.includes(sha))) {
         const routePath = "/src/platform/tauriCore.ts";
         const { setInvokeRoute } = await import(routePath);
-        setInvokeRoute((cmd: string) => (cmd === "fs_read_image" ? Promise.resolve(imageData) : null));
+        setInvokeRoute((cmd: string, args: unknown) => {
+          const sha = cmd === "vcs_log" ? (args as { query: { branch: string } }).query.branch : "";
+          if (commits.includes(sha)) return Promise.resolve([{ id: sha.padEnd(40, "0") }]);
+          return cmd === "fs_read_image" ? Promise.resolve(imageData) : null;
+        });
       }
       // Paths go through variables: knip can't resolve these browser-absolute URLs.
       const storePath = "/src/features/agents/store.ts";
@@ -123,6 +129,14 @@ test("previews a linked local screenshot on hover", async ({ page }) => {
   await expect(image).toBeVisible();
   await link.press("Tab");
   await expect(card).toBeHidden();
+});
+
+test("a ./ link jumps to the requested line in the tab opened from the project tree", async ({ page }) => {
+  const reply = await openReply(page, "[Build script](./build.gradle.kts#L3)");
+  await openFromTree(page, "build.gradle.kts");
+  await reply.getByRole("link", { name: "Build script" }).click();
+  await expect(page.locator(".cm-lineNumbers .cm-activeLineGutter")).toHaveText("3");
+  await expect(page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab")).toHaveCount(1);
 });
 
 test("opens Windows file links in the editor at their line and column", async ({ page }) => {
@@ -220,6 +234,68 @@ for (const theme of ["light", "dark"] as const) {
   });
 }
 
+for (const theme of ["light", "dark"] as const) {
+  test(`turns inline-code URLs into flat links with Copy Link Address (${theme})`, async ({ page, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const url = "https://status.example.org/app";
+    const reply = await openReply(
+      page,
+      `Endpoints\n\n1. **Web Dashboard (\`${url}\`)** — not \`curl ${url}\` or \`https://<host>/api/{id}\`.`,
+      undefined,
+      theme,
+    );
+    const link = reply.getByRole("link", { name: url, exact: true });
+    await expect(link).toHaveAttribute("href", url);
+    await expect(link).toHaveAttribute("title", url);
+    await expect(link).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(link.locator("code")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(link.locator("code")).toHaveCSS("box-shadow", "none");
+    await link.hover();
+    await expect(link).toHaveCSS("text-decoration-line", "underline");
+    await expect(link).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+
+    const plain = reply.locator("code").filter({ hasText: `curl ${url}` });
+    await expect(plain).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(reply.getByRole("link")).toHaveCount(1);
+
+    await link.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Copy Link Address" }).click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(url);
+
+    await page.evaluate(() => {
+      const opened: string[] = [];
+      (window as unknown as { __opened: string[] }).__opened = opened;
+      window.open = ((u?: string | URL) => {
+        opened.push(String(u ?? ""));
+        return null;
+      }) as typeof window.open;
+    });
+    const box = (await link.boundingBox())!;
+    await page.mouse.move(box.x + 6, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 60, box.y + box.height / 2);
+    await page.mouse.up();
+    expect(await page.evaluate(() => (window as unknown as { __opened: string[] }).__opened)).toEqual([]);
+
+    await link.click();
+    expect(await page.evaluate(() => (window as unknown as { __opened: string[] }).__opened)).toEqual([url]);
+
+    // A non-collapsed selection outside the link must still allow clicking the link.
+    await reply
+      .locator("p")
+      .first()
+      .evaluate((p) => {
+        const range = document.createRange();
+        range.selectNodeContents(p);
+        const sel = window.getSelection()!;
+        sel.removeAllRanges();
+        sel.addRange(range);
+      });
+    await link.dispatchEvent("click", { bubbles: true, cancelable: true, detail: 1 });
+    expect(await page.evaluate(() => (window as unknown as { __opened: string[] }).__opened)).toEqual([url, url]);
+  });
+}
+
 test("keeps icons with short references and wraps long labels in narrow tables", async ({ page }) => {
   const labels = ["#1234567", "#8869", "README.md", "docs/", "a1b2c3d"];
   const path = "src/features/agents/markdown/".repeat(3) + "renderer.ts";
@@ -244,6 +320,7 @@ test("keeps icons with short references and wraps long labels in narrow tables",
   await reply.evaluate((el) => (el.style.width = "320px"));
   const links = reply.locator("td a, td code, p a");
   await expect(links).toHaveCount(labels.length + 1);
+  await expect(reply.locator("code[data-commit-sha] svg")).toBeVisible();
   for (const [i, link] of (await links.all()).entries()) {
     const layout = await link.evaluate((el) => {
       const icon = el.querySelector("svg")!.getBoundingClientRect();
@@ -468,8 +545,8 @@ test("keeps latest reply actions visible and quotes into the draft without shift
   await reply.hover();
   await expect(actions).toHaveCSS("opacity", "1");
   expect(await reply.boundingBox()).toEqual(before);
-  // Copy Markdown, Read Aloud, Quote Reply, Regenerate Response, Fork.
-  await expect(actions.getByRole("button")).toHaveCount(5);
+  // Copy Markdown, Read Aloud, Quote Reply, Regenerate Response, Fork, View Trace.
+  await expect(actions.getByRole("button")).toHaveCount(6);
   await page.mouse.move(0, 0);
   await expect(actions).toHaveCSS("opacity", "1");
   const userCopy = page.getByRole("button", { name: "Copy", exact: true });
@@ -496,7 +573,8 @@ test("copies a mouse selection with Ctrl+C and pops up no Quote button", async (
   await page.mouse.up();
   await page.keyboard.press("ControlOrMeta+c");
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("Selectable answer");
-  await expect(page.getByRole("button", { name: "Quote", exact: true })).toHaveCount(0);
+  // Only the one under the user's own message.
+  await expect(page.getByRole("button", { name: "Quote", exact: true })).toHaveCount(1);
 });
 
 test("keeps chat history readable and selections free of timestamps and status labels", async ({ page, context }) => {
@@ -604,7 +682,7 @@ test("keeps chat history readable and selections free of timestamps and status l
 test("fits conversation stream, composer, question card and off-screen rows live from Settings without restarting", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 1800, height: 900 });
+  await page.setViewportSize({ width: 2200, height: 900 });
   await openReply(page, "Initial reply");
   await page.evaluate(async (task) => {
     const storePath = "/src/features/agents/store.ts";
@@ -686,18 +764,30 @@ test("fits conversation stream, composer, question card and off-screen rows live
   expect(Math.abs(capped.composerWidth - 924)).toBeLessThan(1);
   expect(Math.abs(capped.questionWidth - 900)).toBeLessThan(1);
 
-  // Toggle on through Settings › Agents › Chat › Apply and verify live re-layout including off-screen rows.
+  // Choose the widths in Settings › Agents › Chat and verify live re-layout including off-screen rows.
   await page.evaluate(async () => {
     const actionsPath = "/src/platform/actions.ts";
     const { executeAction } = await import(actionsPath);
     await executeAction("file.settings", "agents.chat");
   });
   const dialog = page.getByRole("dialog", { name: "Settings" });
-  const toggle = dialog.getByRole("checkbox", { name: "Fit conversation to the window width" });
-  await expect(toggle).not.toBeChecked();
-  await toggle.click();
-  await dialog.getByRole("button", { name: "Apply", exact: true }).click();
-  await expect(stream.locator("[data-measured]").first()).toBeAttached();
+  const width = dialog.getByRole("button", { name: "Conversation width", exact: true });
+  const choose = async (name: string, confirm: "Apply" | "OK") => {
+    await width.click();
+    await page.getByRole("option", { name, exact: true }).click();
+    await dialog.getByRole("button", { name: confirm, exact: true }).click();
+    await expect(stream.locator("[data-measured]").first()).toBeAttached();
+  };
+  await expect(width).toHaveText("Normal");
+  await choose("Wide", "Apply");
+  const wide = await measure();
+  expect(Math.abs(wide.columnWidth - 1300)).toBeLessThan(1);
+  expect(Math.abs(wide.bubbleWidth - 1040)).toBeLessThan(1);
+  expect(Math.abs(wide.composerWidth - 1324)).toBeLessThan(1);
+  expect(Math.abs(wide.questionWidth - 1300)).toBeLessThan(1);
+  expect(wide.offscreenRowHeight).toBeLessThan(capped.offscreenRowHeight);
+
+  await choose("Full", "Apply");
 
   const fitted = await measure();
   expect(Math.abs(fitted.columnWidth - fitted.streamInnerWidth)).toBeLessThan(1);
@@ -708,11 +798,9 @@ test("fits conversation stream, composer, question card and off-screen rows live
   expect(fitted.offscreenRowHeight).toBeLessThan(capped.offscreenRowHeight);
   expect(fitted.scrollHeight).toBeLessThan(capped.scrollHeight);
 
-  // Toggle back off and click OK: dialog closes and conversation returns to the 900px column live.
-  await toggle.click();
-  await dialog.getByRole("button", { name: "OK", exact: true }).click();
+  // Back to Normal with OK: dialog closes and conversation returns to the 900px column live.
+  await choose("Normal", "OK");
   await expect(dialog).toBeHidden();
-  await expect(stream.locator("[data-measured]").first()).toBeAttached();
 
   const restored = await measure();
   expect(Math.abs(restored.columnWidth - 900)).toBeLessThan(1);
@@ -814,6 +902,76 @@ test("keeps mermaid `<style>` rules scoped to the rendered svg after id rewritin
   await expect(reply.locator("[data-mermaid-state='ok'] .mermaid-output svg")).toBeVisible();
   expect(await css(reply, ".cluster rect", "fill")).not.toBe("rgb(0, 0, 0)");
   expect(await css(reply, ".flowchart-link", "fill")).toBe("none");
+});
+
+test("keeps wrapped Mermaid flowchart labels inside their node boxes", async ({ page }) => {
+  const diagram = [
+    "```mermaid",
+    "flowchart TD",
+    '  A["WeatherStationMonitor"] -->|1| B["WeatherStationRecorder"]',
+    "```",
+  ].join("\n");
+  const reply = await openReply(page, `Diagram:\n\n${diagram}`);
+  const svg = reply.locator("[data-mermaid-state='ok'] .mermaid-output svg");
+  await expect(svg).toBeVisible();
+  const boxes = await svg.evaluate((node) => {
+    const root = node.getRootNode() as ShadowRoot | Document;
+    return [...root.querySelectorAll("foreignObject")].map((box) => {
+      const bounds = box.getBoundingClientRect();
+      const bottoms = [...box.querySelectorAll("*")]
+        .filter((el) => !el.children.length && el.textContent?.trim())
+        .flatMap((el) => {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          return [...range.getClientRects()].map((rect) => rect.bottom);
+        });
+      return Math.max(...bottoms) - bounds.bottom;
+    });
+  });
+  for (const overflow of boxes) expect(overflow).toBeLessThanOrEqual(1);
+});
+
+test("draws Mermaid diagrams at the chat's text size", async ({ page }) => {
+  const reply = await openReply(page, "Flow:\n\n```mermaid\nflowchart TD\n  A[Hermes] --> B[Nova Skill]\n```");
+  const svg = reply.locator("[data-mermaid-state='ok'] .mermaid-output svg");
+  await expect(svg).toBeVisible();
+  const scale = () =>
+    svg.evaluate((node) => node.getBoundingClientRect().width / (node as SVGSVGElement).viewBox.baseVal.width);
+  const text = Number.parseFloat(
+    await reply
+      .locator("p")
+      .first()
+      .evaluate((p) => getComputedStyle(p).fontSize),
+  );
+  expect(await scale()).toBeCloseTo(text / 16, 2);
+  await reply.evaluate((el) => (el as HTMLElement).style.setProperty("--agent-fs-ui", "20px"));
+  expect(await scale()).toBeCloseTo(20 / 16, 2);
+});
+
+test("measures Mermaid labels unzoomed when the drawing frame reports zoomed sizes", async ({ page }) => {
+  await page.goto("/");
+  const drawn = await page.evaluate(async () => {
+    const path = "/src/features/viewers/markdown/mermaid.ts";
+    const { renderMermaidSvg } = await import(path);
+    await renderMermaidSvg("flowchart TD\n  A --> B");
+    const frame = [...document.querySelectorAll("iframe")].find(
+      (el) => el.contentWindow && "openideaMermaid" in el.contentWindow,
+    )!;
+    frame.contentDocument!.body.style.zoom = "1.25";
+    const { svg } = await renderMermaidSvg("flowchart TD\n  A[Hermes] --> B[Nova Skill]");
+    const holder = document.createElement("div");
+    holder.innerHTML = svg;
+    return [...holder.querySelectorAll(".node")].map((node) => ({
+      box: Number(node.querySelector("rect.basic")!.getAttribute("width")),
+      label: Number(node.querySelector("foreignObject")!.getAttribute("width")),
+      text: Number.parseFloat(node.querySelector<HTMLElement>("foreignObject > div")!.style.width),
+    }));
+  });
+  expect(drawn).toHaveLength(2);
+  for (const { box, label, text } of drawn) {
+    expect(label).toBeCloseTo(text, 0);
+    expect(box).toBeCloseTo(text + 60, 0);
+  }
 });
 
 test("renders KaTeX math in mermaid labels", async ({ page }) => {

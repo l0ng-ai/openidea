@@ -6,11 +6,13 @@ import type { Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { onEditorEvent } from "@/editor/api";
 import { isMavenPom } from "@/platform/buildFiles";
-import { commands, IpcError, onIdeEvent, type GotoKind, type Location } from "@/platform/ipc";
+import { commands, IpcError, isCancelled, onIdeEvent, type GotoKind, type Location } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { onServerSettled } from "./availability";
+import { currentGesture } from "./gesture";
 import { docOf, lspRequest } from "./lsp";
 import { offsetToPos } from "./positions";
+import { charAround } from "@/platform/codePoints";
 
 // Events provide invalidation; the age limit is a backstop for servers/remote
 // file systems which do not report every semantic change, and for a request the
@@ -25,6 +27,7 @@ interface Cached {
   path: string;
   at: number;
   size: number;
+  exact: boolean;
   retain: boolean;
   pending: Promise<Location[]>;
 }
@@ -114,8 +117,8 @@ export function navigationWord(view: EditorView, offset: number): { from: number
   const nameChar = /[\p{L}\p{N}_.$-]/u;
   let from = offset - line.from;
   let to = from;
-  while (from > 0 && nameChar.test(line.text[from - 1]!)) from--;
-  while (to < line.text.length && nameChar.test(line.text[to]!)) to++;
+  while (from > 0 && nameChar.test(charAround(line.text, from - 1))) from--;
+  while (to < line.text.length && nameChar.test(charAround(line.text, to))) to++;
   return from < to ? { from: line.from + from, to: line.from + to } : null;
 }
 
@@ -158,13 +161,29 @@ export function requestNavigation(
     return lspRequest(() => commands.lspGoto(doc.doc, offsetToPos(view.state.doc, offset), kind, exact));
   const key = requestKey(view, word.from, word.to, kind);
   const text = view.state.doc;
+  const version = revision;
+  const current = () => revision === version && view.state.doc === text && docOf(view) === doc && view.dom.isConnected;
   const hit = results.get(key);
   if (hit && hit.path === doc.path && hit.text === text && Date.now() - hit.at < CONFIGURATION_NAVIGATION_MAX_AGE) {
     results.delete(key);
     results.set(key, hit);
-    return hit.pending;
+    if (!exact || hit.exact || hit.size) return hit.pending;
+    // A hover cannot switch the server to a diff's other side. Share its hit, but give
+    // a click that arrived mid-probe the same exact lookup as one after a miss.
+    const gesture = currentGesture(view);
+    const retry = () => {
+      if (!current() || currentGesture(view) !== gesture)
+        throw new IpcError({ kind: "cancelled", message: "cancelled" });
+      return requestNavigation(view, offset, kind, true);
+    };
+    return hit.pending.then(
+      (locations) => (locations.length ? locations : retry()),
+      (error: unknown) => {
+        if (isCancelled(error)) throw error;
+        return retry();
+      },
+    );
   }
-  const version = revision;
   // Just past a word's end some servers resolve the next token, so the shared answer is asked inside the word.
   const at = config ? word.from : Math.min(offset, word.to - 1);
   const entry: Cached = {
@@ -172,14 +191,11 @@ export function requestNavigation(
     path: doc.path,
     at: Date.now(),
     size: 0,
+    exact,
     retain: true,
-    pending: lspRequest(
-      () => commands.lspGoto(doc.doc, offsetToPos(text, at), kind, exact),
-      () => revision === version && view.state.doc === text && docOf(view) === doc && view.dom.isConnected,
-    )
+    pending: lspRequest(() => commands.lspGoto(doc.doc, offsetToPos(text, at), kind, exact), current)
       .then((locations) => {
-        if (revision !== version || view.state.doc !== text || docOf(view) !== doc || !view.dom.isConnected)
-          throw new IpcError({ kind: "cancelled", message: "cancelled" });
+        if (!current()) throw new IpcError({ kind: "cancelled", message: "cancelled" });
         entry.size = locations.length;
         if ((!locations.length || !entry.retain) && results.get(key) === entry) results.delete(key);
         let size = 0;
@@ -217,6 +233,8 @@ export function installConfigurationNavigationEvents(): () => void {
     onIdeEvent("languageServerRemoved", clear),
     onServerSettled(refreshConfigurationNavigation),
     onEditorEvent((e) => {
+      // Releasing a read-only diff side must not cancel a working-copy jump in flight.
+      if (e.type === "docClosed" && e.path.startsWith("git-revision:")) return refreshConfigurationNavigation();
       // Closing an unsaved Java buffer restores its on-disk declarations.
       if (e.type === "docClosed" || e.type === "docSaved") clear();
     }),

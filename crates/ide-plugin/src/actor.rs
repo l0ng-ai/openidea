@@ -12,9 +12,9 @@
 //! by one job at a time a parked thread per active plugin costs little, and
 //! idle reclaim ends it.
 
-use crate::runtime::{CallCancel, CallError, Runtime};
+use crate::runtime::{CallCancel, CallError, CallerDeadline, Runtime};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -78,8 +78,11 @@ impl<R> Pending<R> {
 }
 
 pub struct Actor {
+    pending: Arc<AtomicUsize>,
+    has_reviews: Arc<AtomicBool>,
     tx: Mutex<Option<mpsc::Sender<Job>>>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    thread_id: std::thread::ThreadId,
     cancel: Arc<CallCancel>,
     alive: Arc<AtomicBool>,
     /// The trap that ended the actor, until someone takes it to report it.
@@ -100,7 +103,11 @@ impl Actor {
         let crash = Arc::new(Mutex::new(None));
         let last_used = Arc::new(AtomicU64::new(0));
         let epoch = Instant::now();
+        let pending = Arc::new(AtomicUsize::new(0));
+        let has_reviews = Arc::new(AtomicBool::new(false));
         let thread = {
+            let pending = pending.clone();
+            let has_reviews = has_reviews.clone();
             let (alive, busy, last_used, crash) = (alive.clone(), busy.clone(), last_used.clone(), crash.clone());
             std::thread::Builder::new().name(format!("plugin:{name}")).spawn(move || {
                 let mut slot = Some(runtime);
@@ -115,8 +122,10 @@ impl Actor {
                         alive.store(false, Ordering::Release);
                         slot = None;
                     }
+                    has_reviews.store(slot.as_ref().is_some_and(Runtime::has_reviews), Ordering::Release);
                     last_used.store(epoch.elapsed().as_millis() as u64, Ordering::Release);
                     busy.store(false, Ordering::Release);
+                    pending.fetch_sub(1, Ordering::Release);
                     if slot.is_none() {
                         break;
                     }
@@ -129,9 +138,13 @@ impl Actor {
                 }
             })?
         };
+        let thread_id = thread.thread().id();
         Ok(Self {
+            pending,
+            has_reviews,
             tx: Mutex::new(Some(tx)),
             thread: Mutex::new(Some(thread)),
+            thread_id,
             cancel,
             alive,
             crash,
@@ -153,6 +166,16 @@ impl Actor {
         self.submit(wait, f)?.wait()
     }
 
+    /// Runs a named soft-deadline call (`call` names the provider kind in diagnostics).
+    pub fn call_soft<R: Send + 'static>(
+        &self,
+        call: &'static str,
+        soft: Duration,
+        f: impl FnOnce(&mut Runtime) -> Result<R, CallError> + Send + 'static,
+    ) -> Result<R, ActorError> {
+        self.submit_soft(call, soft, f)?.wait()
+    }
+
     /// Queues `f` like [`call`](Self::call) and returns at once, so a caller
     /// can start calls on several plugins and then wait for all of them: the
     /// wait is the slowest one's, not the sum.
@@ -161,28 +184,56 @@ impl Actor {
         wait: Option<Duration>,
         f: impl FnOnce(&mut Runtime) -> Result<R, CallError> + Send + 'static,
     ) -> Result<Pending<R>, ActorError> {
-        let give_up = wait.map(|w| Instant::now() + w);
+        self.submit_before(wait.map_or(CallerDeadline::None, |w| CallerDeadline::soft(None, w)), f)
+    }
+
+    /// Queues a named soft-deadline call (`call` names the provider kind in diagnostics).
+    pub fn submit_soft<R: Send + 'static>(
+        &self,
+        call: &'static str,
+        soft: Duration,
+        f: impl FnOnce(&mut Runtime) -> Result<R, CallError> + Send + 'static,
+    ) -> Result<Pending<R>, ActorError> {
+        self.submit_before(CallerDeadline::soft(Some(call), soft), f)
+    }
+
+    fn submit_before<R: Send + 'static>(
+        &self,
+        caller: CallerDeadline,
+        f: impl FnOnce(&mut Runtime) -> Result<R, CallError> + Send + 'static,
+    ) -> Result<Pending<R>, ActorError> {
+        let give_up = caller.answer_by();
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let (reply, result) = mpsc::sync_channel(1);
         let (crash, alive) = (self.crash.clone(), self.alive.clone());
         let job: Job = Box::new(move |slot| {
-            if give_up.is_some_and(|t| Instant::now() >= t) {
-                return;
-            }
-            let Some(rt) = slot.as_mut() else { return };
-            let outcome = catch_call(|| f(rt));
-            if let Err(CallError::Trap(e)) = &outcome {
-                *crash.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.clone());
-                // Before the reply: the caller sees the actor dead.
-                alive.store(false, Ordering::Release);
-                *slot = None;
-            }
-            let _ = reply.send((outcome, Instant::now()));
+            tracing::dispatcher::with_default(&dispatch, || {
+                let Some(rt) = slot.as_mut() else { return };
+                let now = Instant::now();
+                if let CallerDeadline::Soft { call, queued_at, budget, deadline } = caller
+                    && now >= deadline
+                {
+                    rt.log_skipped_soft_call(call, queued_at, budget, now);
+                    return;
+                }
+                let outcome = rt.with_caller_deadline(caller, |rt| catch_call(|| f(rt)));
+                let done = Instant::now();
+                if outcome.is_ok()
+                    && let CallerDeadline::Soft { call, queued_at, budget, deadline } = caller
+                    && done > deadline
+                {
+                    rt.log_discarded_soft_answer(call, queued_at, budget, done);
+                }
+                if let Err(CallError::Trap(e)) = &outcome {
+                    *crash.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.clone());
+                    // Before the reply: the caller sees the actor dead.
+                    alive.store(false, Ordering::Release);
+                    *slot = None;
+                }
+                let _ = reply.send((outcome, done));
+            });
         });
-        {
-            let tx = self.tx.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(tx) = tx.as_ref() else { return Err(ActorError::Stopped) };
-            tx.send(job).map_err(|_| ActorError::Stopped)?;
-        }
+        self.enqueue(job)?;
         Ok(Pending { result, give_up, alive: self.alive.clone() })
     }
 
@@ -196,7 +247,7 @@ impl Actor {
         grace: Duration,
         f: impl FnOnce(&mut Runtime) -> Result<R, CallError> + Send + 'static,
     ) -> Result<R, ActorError> {
-        self.call_cancellable_before(cancel, grace, None, false, f)
+        self.call_cancellable_before(cancel, grace, CallerDeadline::None, f)
     }
 
     /// A cancellable editor call: queued work expires after `soft`, and a
@@ -204,12 +255,13 @@ impl Actor {
     /// its runtime hard deadline and can be cancelled by further typing.
     pub fn call_edit_cancellable<R: Send + 'static>(
         &self,
+        call: &'static str,
         cancel: &ide_core::CancellationToken,
         grace: Duration,
         soft: Duration,
         f: impl FnOnce(&mut Runtime) -> Result<R, CallError> + Send + 'static,
     ) -> Result<R, ActorError> {
-        self.call_cancellable_before(cancel, grace, Some(Instant::now() + soft), false, f)
+        self.call_cancellable_before(cancel, grace, CallerDeadline::soft(Some(call), soft), f)
     }
 
     /// A launch gate's deadline also interrupts running host calls and background tasks.
@@ -220,53 +272,64 @@ impl Actor {
         timeout: Duration,
         f: impl FnOnce(&mut Runtime) -> Result<R, CallError> + Send + 'static,
     ) -> Result<R, ActorError> {
-        self.call_cancellable_before(cancel, grace, Some(Instant::now() + timeout), true, f)
+        self.call_cancellable_before(cancel, grace, CallerDeadline::Bounded(Instant::now() + timeout), f)
     }
 
     fn call_cancellable_before<R: Send + 'static>(
         &self,
         cancel: &ide_core::CancellationToken,
         grace: Duration,
-        deadline: Option<Instant>,
-        hard_deadline: bool,
+        caller: CallerDeadline,
         f: impl FnOnce(&mut Runtime) -> Result<R, CallError> + Send + 'static,
     ) -> Result<R, ActorError> {
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let (reply, result) = mpsc::sync_channel(1);
         let (crash, alive) = (self.crash.clone(), self.alive.clone());
+        let deadline = caller.answer_by();
         let skip = cancel.clone();
         let running = Arc::new(Mutex::new(false));
         let in_job = running.clone();
         let job: Job = Box::new(move |slot| {
-            let Some(rt) = slot.as_mut() else { return };
-            {
-                let mut running = in_job.lock().unwrap_or_else(|e| e.into_inner());
-                if skip.is_cancelled() {
-                    return;
+            tracing::dispatcher::with_default(&dispatch, || {
+                let Some(rt) = slot.as_mut() else { return };
+                {
+                    let mut running = in_job.lock().unwrap_or_else(|e| e.into_inner());
+                    if skip.is_cancelled() {
+                        return;
+                    }
+                    let now = Instant::now();
+                    if deadline.is_some_and(|t| now >= t) {
+                        if let CallerDeadline::Soft { call, queued_at, budget, .. } = caller {
+                            rt.log_skipped_soft_call(call, queued_at, budget, now);
+                        }
+                        let _ = reply.send(Err(ActorError::SoftTimeout));
+                        return;
+                    }
+                    *running = true;
                 }
-                if deadline.is_some_and(|t| Instant::now() >= t) {
-                    let _ = reply.send(Err(ActorError::SoftTimeout));
-                    return;
+                let outcome = rt.with_caller_deadline(caller, |rt| catch_call(|| f(rt)));
+                *in_job.lock().unwrap_or_else(|e| e.into_inner()) = false;
+                let done = Instant::now();
+                let outcome = match outcome {
+                    Ok(_) if deadline.is_some_and(|t| done > t) => {
+                        if !skip.is_cancelled()
+                            && let CallerDeadline::Soft { call, queued_at, budget, .. } = caller
+                        {
+                            rt.log_discarded_soft_answer(call, queued_at, budget, done);
+                        }
+                        Err(ActorError::SoftTimeout)
+                    }
+                    other => other.map_err(ActorError::Call),
+                };
+                if let Err(ActorError::Call(CallError::Trap(e))) = &outcome {
+                    *crash.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.clone());
+                    alive.store(false, Ordering::Release);
+                    *slot = None;
                 }
-                *running = true;
-            }
-            let outcome = catch_call(|| f(rt));
-            *in_job.lock().unwrap_or_else(|e| e.into_inner()) = false;
-            if let Err(CallError::Trap(e)) = &outcome {
-                *crash.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.clone());
-                alive.store(false, Ordering::Release);
-                *slot = None;
-            }
-            let outcome = match outcome {
-                Ok(_) if deadline.is_some_and(|t| Instant::now() > t) => Err(ActorError::SoftTimeout),
-                other => other.map_err(ActorError::Call),
-            };
-            let _ = reply.send(outcome);
+                let _ = reply.send(outcome);
+            });
         });
-        {
-            let tx = self.tx.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(tx) = tx.as_ref() else { return Err(ActorError::Stopped) };
-            tx.send(job).map_err(|_| ActorError::Stopped)?;
-        }
+        self.enqueue(job)?;
         let mut cancelled_at: Option<Instant> = None;
         loop {
             match result.recv_timeout(Duration::from_millis(5)) {
@@ -280,7 +343,7 @@ impl Actor {
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
-            let timed_out = hard_deadline && deadline.is_some_and(|t| Instant::now() >= t);
+            let timed_out = matches!(caller, CallerDeadline::Bounded(t) if Instant::now() >= t);
             if !cancel.is_cancelled() && !timed_out {
                 if deadline.is_some_and(|t| Instant::now() >= t) && !*running.lock().unwrap_or_else(|e| e.into_inner())
                 {
@@ -329,12 +392,17 @@ impl Actor {
             }
             done(outcome.map_err(ActorError::Call));
         });
+        let _ = self.enqueue(job);
+    }
+
+    fn enqueue(&self, job: Job) -> Result<(), ActorError> {
         let tx = self.tx.lock().unwrap_or_else(|e| e.into_inner());
-        // A job that can't be queued is dropped, and with it `done` (unrun):
-        // the caller sees the actor dead on its next look.
-        if let Some(tx) = tx.as_ref() {
-            let _ = tx.send(job);
-        }
+        let Some(tx) = tx.as_ref() else { return Err(ActorError::Stopped) };
+        self.pending.fetch_add(1, Ordering::Relaxed);
+        tx.send(job).map_err(|_| {
+            self.pending.fetch_sub(1, Ordering::Release);
+            ActorError::Stopped
+        })
     }
 
     /// Cooperatively cancels the running call (see [`call_cancellable`](Self::call_cancellable)).
@@ -366,6 +434,22 @@ impl Actor {
         self.busy.load(Ordering::Acquire)
     }
 
+    /// Whether the caller is running on this actor's own thread.
+    pub fn is_current_thread(&self) -> bool {
+        std::thread::current().id() == self.thread_id
+    }
+
+    /// Admission and idle shutdown share the sender lock. A queued open counts
+    /// until the worker has published whether it created a live review.
+    pub fn try_stop_idle(&self) -> bool {
+        let mut tx = self.tx.lock().unwrap_or_else(|e| e.into_inner());
+        if self.pending.load(Ordering::Acquire) != 0 || self.has_reviews.load(Ordering::Acquire) {
+            return false;
+        }
+        self.cancel.stop_writes();
+        tx.take().is_some()
+    }
+
     /// Time since the last call ended (or since start).
     pub fn idle_for(&self) -> Duration {
         let last = Duration::from_millis(self.last_used.load(Ordering::Acquire));
@@ -375,6 +459,7 @@ impl Actor {
     /// Deactivates the plugin and ends the thread after the queued calls.
     /// With `join`, waits for that (bounded by the runtime's deadlines).
     pub fn stop(&self, join: bool) {
+        self.cancel.stop_writes();
         self.tx.lock().unwrap_or_else(|e| e.into_inner()).take();
         if join {
             let thread = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();

@@ -54,9 +54,11 @@ const NEVER: &[&[&str]] = &[
     &["general", "powerSaveMode"],
     &["general", "projectName"],
     &["mcpServer"],
+    &["docker"],
     &["remoteDevelopment"],
     &["proxy"],
     &["ssh"],
+    &["webServer"],
     &["deployment"],
     &["runTargets"],
     &["externalTools"],
@@ -65,7 +67,9 @@ const NEVER: &[&[&str]] = &[
     &["languageServers"],
     &["agentSecurity"],
     &["agents", "defaults"],
+    &["agents", "customModels"],
     &["agents", "newTaskApprovals"],
+    &["agents", "reviewEdits"],
     &["agents", "mcpServers"],
     &["agents", "skills"],
     &["agents", "memory"],
@@ -74,6 +78,8 @@ const NEVER: &[&[&str]] = &[
     &["terminal", "shellPath"],
     &["toolDownloads", "githubMirror"],
     &["notifications", "systemNotifications"],
+    &["notifications", "flashTaskbarOnAgentRequest"],
+    &["notifications", "showAgentTasksOnAppIcon"],
     &["projectStructure"],
     &["plugins"],
 ];
@@ -97,9 +103,9 @@ pub fn file_name(category: &str) -> String {
 
 fn settings_category(top: &str) -> &'static str {
     match top {
-        "appearance" | "fileColors" => "appearance",
+        "appearance" | "fileColors" | "quickLists" => "appearance",
         "editor" | "inspections" | "spelling" | "actionsOnSave" => "editor",
-        "keymap" | "keymapOverrides" | "customKeymaps" => "keymaps",
+        "keymap" | "keymapOverrides" | "customKeymaps" | "actionAbbreviations" => "keymaps",
         _ => "other",
     }
 }
@@ -322,11 +328,14 @@ mod tests {
             "appearance": { "theme": "dark" },
             "editor": { "fontSize": 14 },
             "keymapOverrides": { "editor.action.x": ["Meta+/"] },
+            "actionAbbreviations": { "editor.action.x": ["cp"] },
             "proxy": { "host": "proxy", "password": "p" },
             "settingsSync": { "repository": "git@example.com:me/settings.git" },
+            "webServer": { "username": "user", "password": "p", "token": "t", "port": 9091, "host": "0.0.0.0" },
             "agents": { "showCost": true, "mcpServers": { "x": {} } },
-            "notifications": { "systemNotifications": true, "balloons": true },
+            "notifications": { "systemNotifications": true, "flashTaskbarOnAgentRequest": false, "balloons": true },
             "general": { "lastRunVersion": "0.1.55", "confirmExit": false },
+            "docker": { "engine": "podman", "executable": "/opt/podman" },
             "mcpServer": { "enabled": true },
             "languages": { "python": {
                 "interpreter": "/usr/bin/python3",
@@ -339,7 +348,13 @@ mod tests {
         });
         assert_eq!(clean("appearance", &layer), json!({ "appearance": { "theme": "dark" } }));
         assert_eq!(clean("editor", &layer), json!({ "editor": { "fontSize": 14 } }));
-        assert_eq!(clean("keymaps", &layer), json!({ "keymapOverrides": { "editor.action.x": ["Meta+/"] } }));
+        assert_eq!(
+            clean("keymaps", &layer),
+            json!({
+                "keymapOverrides": { "editor.action.x": ["Meta+/"] },
+                "actionAbbreviations": { "editor.action.x": ["cp"] },
+            })
+        );
         assert_eq!(
             clean("other", &layer),
             json!({

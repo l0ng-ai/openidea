@@ -9,8 +9,8 @@ pub mod peer;
 use crate::Host;
 use boot::BootServiceManager;
 use ide_agent::{
-    AgentAutomation, AgentEntry, AgentEvent, AgentManager, AgentPrompt, AgentSink, AgentStatus, AgentTask,
-    AgentTaskAutomation, AutomationContinuity, AutomationPermissionMode, AutomationRun, AutomationRunOrigin,
+    AgentAutomation, AgentBackgroundOutput, AgentEntry, AgentEvent, AgentManager, AgentPrompt, AgentSink, AgentStatus,
+    AgentTask, AgentTaskAutomation, AutomationContinuity, AutomationPermissionMode, AutomationRun, AutomationRunOrigin,
     AutomationRunStatus, AutomationRunsPage, AutomationSnapshot, AutomationTrigger, AutomationWorkspace,
     CreateSessionScheduleInput, Isolation, NewAgentTask, SaveAutomationInput, ScheduledTurnMeta, SchedulerHostStatus,
     SessionSchedule, SessionScheduleKind, canonical_repo_root, export_markdown, parse_markdown, preview_trigger_runs,
@@ -274,6 +274,16 @@ impl AutomationService {
         }
     }
 
+    /// Stops live automation agents for the project at `root` when its `.noai` marker disables
+    /// AI features. Schedules and run history stay as they are for re-enabling.
+    pub fn stop_project(&self, root: &Path) {
+        let canon = canonical(root);
+        let managers: Vec<Arc<AgentManager>> = self.headless_agents.lock().get(&canon).cloned().into_iter().collect();
+        for mgr in managers {
+            mgr.shutdown_with(ide_agent::AgentShutdownReason::Quit);
+        }
+    }
+
     /// Whether this `AutomationService` currently holds the cross-process scheduler lease.
     pub fn holds_lease(&self) -> bool {
         self.lease_file.lock().is_some()
@@ -474,8 +484,52 @@ impl AutomationService {
         if !self.has_active_work_for(root) {
             return false;
         }
+        let cfg_dir = host.config_dir.clone();
+        agents.set_idle_release_hook(Arc::new(move || {
+            let minutes = ide_workspace::SettingsStore::load(&cfg_dir, None).effective().agents.idle_release_minutes;
+            ide_core::settings::agent_idle_release_delay(minutes)
+        }));
         self.headless_agents.lock().insert(canonical(root), agents.clone());
         true
+    }
+
+    pub fn notify_idle_release_changed(&self) {
+        let headless: Vec<_> = self.headless_agents.lock().values().cloned().collect();
+        for mgr in headless {
+            mgr.notify_idle_release_changed();
+        }
+        let chat = self.chat_agents.lock().clone();
+        if let Some(chat) = chat {
+            chat.notify_idle_release_changed();
+        }
+    }
+
+    /// Live local agent processes owned by headless retained project managers or the chat-only manager.
+    pub fn running_agent_processes(&self) -> Vec<(Option<PathBuf>, ide_agent::AgentProcess)> {
+        let headless: Vec<(PathBuf, Arc<AgentManager>)> =
+            self.headless_agents.lock().iter().map(|(root, mgr)| (root.clone(), mgr.clone())).collect();
+        let mut out = Vec::new();
+        for (root, mgr) in headless {
+            for proc in mgr.running_processes() {
+                out.push((Some(root.clone()), proc));
+            }
+        }
+        if let Some(chat) = self.chat_agents.lock().clone() {
+            for proc in chat.running_processes() {
+                out.push((None, proc));
+            }
+        }
+        out
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_headless_agents(&self, host: &Host, root: &Path) -> IdeResult<Arc<AgentManager>> {
+        self.resolve_project_agents(host, root)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_chat_agents(&self, host: &Host) -> IdeResult<Arc<AgentManager>> {
+        self.resolve_chat_agents(host)
     }
 
     pub fn sync_boot_service(&self, host: &Host) {
@@ -659,7 +713,7 @@ impl AutomationService {
         }
         let workspace = match input.workspace {
             AutomationWorkspace::Project { root, isolation, base, auto_clean_worktree } => {
-                let canon = dunce::canonicalize(&root.0).unwrap_or(root.0);
+                let canon = ide_core::canonicalize(&root.0).unwrap_or(root.0);
                 AutomationWorkspace::Project {
                     root: IpcPath(canon),
                     isolation,
@@ -1084,6 +1138,26 @@ impl AutomationService {
         None
     }
 
+    /// Routes a server-verified built-in `ide-mcp` invocation record back to the owning task's
+    /// `AgentManager` (project window, headless scheduler, or ChatOnly manager).
+    pub fn record_ide_mcp_invocation(&self, host: &Host, task_id: &str, record: ide_agent::McpInvocationRecord) {
+        for p in host.projects() {
+            if p.agents.record_ide_mcp_invocation(task_id, record.clone()) {
+                return;
+            }
+        }
+        let headless: Vec<Arc<ide_agent::AgentManager>> = self.headless_agents.lock().values().cloned().collect();
+        for mgr in headless {
+            if mgr.record_ide_mcp_invocation(task_id, record.clone()) {
+                return;
+            }
+        }
+        let chat = self.chat_agents.lock().clone();
+        if let Some(mgr) = chat {
+            let _ = mgr.record_ide_mcp_invocation(task_id, record);
+        }
+    }
+
     /// Unattended self-rescheduling invoked by `schedule_next_run` ONLY while `caller` is actively
     /// executing a scheduled turn of an [`AgentAutomation`] whose `allow_agent_schedule` is `true`.
     ///
@@ -1206,7 +1280,7 @@ impl AutomationService {
                 (SessionScheduleKind::Loop { interval_secs }, next)
             }
         };
-        let canon_root = dunce::canonicalize(&project_root).unwrap_or(project_root);
+        let canon_root = ide_core::canonicalize(&project_root).unwrap_or(project_root);
         let _ = host.trust.reload();
         if !host.trust.window_trusted(&canon_root).unwrap_or(false) {
             return Err(IdeError::invalid("Trust the project before scheduling turns in it"));
@@ -1277,6 +1351,13 @@ impl AutomationService {
     }
 
     pub async fn run_session_schedule_now(self: &Arc<Self>, host: &Arc<Host>, id: &str) -> IdeResult<()> {
+        {
+            self.reload_from_disk();
+            let state = self.state.lock();
+            if let Some(sess) = state.session_schedules.iter().find(|s| s.id == id) {
+                crate::ai_policy::require(&sess.project_root.0)?;
+            }
+        }
         self.ensure_owner_active(host);
         let now = self.now_ms();
         let claimed = self.with_mutated_state_and_claims(|state, in_flight, delta| {
@@ -1310,6 +1391,9 @@ impl AutomationService {
     /// Manually runs automation `id` immediately. If a non-parallelizable run of `id` is
     /// already active (`Local` checkout or `SameTask`), returns that active run idempotently.
     pub async fn run_now(self: &Arc<Self>, host: &Arc<Host>, id: &str) -> IdeResult<AutomationRun> {
+        if let Some(auto) = self.get(id) {
+            crate::ai_policy::require_workspace(&auto.workspace)?;
+        }
         self.ensure_owner_active(host);
         match self.claim_manual_run(id)? {
             ManualClaimOutcome::ExistingActive(active) => Ok(*active),
@@ -1347,6 +1431,9 @@ impl AutomationService {
             let auto_len = state.automations.len();
             for idx in 0..auto_len {
                 if !state.automations[idx].enabled {
+                    continue;
+                }
+                if crate::ai_policy::workspace_disabled_reason(&state.automations[idx].workspace).is_some() {
                     continue;
                 }
                 let expired_date = state.automations[idx].disable_after_ms.is_some_and(|exp| now >= exp);
@@ -1437,6 +1524,9 @@ impl AutomationService {
                 if sess.paused || sess.claimed_occurrence_id.is_some() || sess.next_run_ms > now {
                     continue;
                 }
+                if !crate::ai_policy::enabled_for_root(&sess.project_root.0) {
+                    continue;
+                }
                 let occ_id = format!("ssched:{}:{:.0}", sess.id, sess.next_run_ms);
                 sess.claimed_occurrence_id = Some(occ_id);
                 sess.claimed_by_instance = Some(self.owner.instance_id.clone());
@@ -1483,6 +1573,10 @@ impl AutomationService {
         is_manual: bool,
     ) -> IdeResult<()> {
         let sess_id = sess.id.clone();
+        if let Some(reason) = crate::ai_policy::disabled_reason(&sess.project_root.0) {
+            self.release_session_claim_on_error(host, &sess, &reason, false);
+            return Err(IdeError::invalid(reason));
+        }
         // Re-read persisted trust right before dispatching Send Later or /loop.
         let _ = host.trust.reload();
         if !host.trust.window_trusted(&sess.project_root.0).unwrap_or(false) {
@@ -1800,6 +1894,20 @@ impl AutomationService {
 
     async fn execute_claimed_run(self: &Arc<Self>, host: &Arc<Host>, work: ClaimedRunWork) -> IdeResult<AutomationRun> {
         let ClaimedRunWork { auto, run, evicted_worktree_tasks } = work;
+        if let Some(reason) = crate::ai_policy::workspace_disabled_reason(&auto.workspace) {
+            return self.finish_run_host(
+                host,
+                &run.id,
+                AutomationRunStatus::Failed,
+                Some(reason),
+                true,
+                0,
+                0,
+                None,
+                None,
+                false,
+            );
+        }
         self.broadcast_changed(host);
 
         if !evicted_worktree_tasks.is_empty() {
@@ -2005,6 +2113,7 @@ impl AutomationService {
                     memory_overrides: auto.memory_overrides.clone(),
                     idle: false,
                     ephemeral: false,
+                    prompt_optimization: false,
                     swarm: false,
                 },
                 title,
@@ -2421,7 +2530,7 @@ impl AutomationService {
     }
 
     fn resolve_project_agents(&self, host: &Host, root: &Path) -> IdeResult<Arc<AgentManager>> {
-        let canon = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let canon = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         if let Some((_, project)) = host.window_project(&canon) {
             project.settings.reload();
             self.bridge_manager_events(&project.agents, Some(canon));
@@ -2446,9 +2555,23 @@ impl AutomationService {
         }
         {
             let cfg_dir = host.config_dir.clone();
+            mgr.set_review_setting_hook(move || {
+                ide_workspace::SettingsStore::load(&cfg_dir, None).effective().agents.review_edits
+            });
+        }
+        {
+            let cfg_dir = host.config_dir.clone();
             let proj_root = canon.clone();
             mgr.set_security_hook(Arc::new(move || {
                 ide_workspace::SettingsStore::load(&cfg_dir, Some(&proj_root)).effective().agent_security
+            }));
+        }
+        {
+            let cfg_dir = host.config_dir.clone();
+            mgr.set_idle_release_hook(Arc::new(move || {
+                let minutes =
+                    ide_workspace::SettingsStore::load(&cfg_dir, None).effective().agents.idle_release_minutes;
+                ide_core::settings::agent_idle_release_delay(minutes)
             }));
         }
         self.bridge_manager_events(&mgr, Some(canon.clone()));
@@ -2476,6 +2599,14 @@ impl AutomationService {
             let cfg_dir = host.config_dir.clone();
             mgr.set_security_hook(Arc::new(move || {
                 ide_workspace::SettingsStore::load(&cfg_dir, None).effective().agent_security
+            }));
+        }
+        {
+            let cfg_dir = host.config_dir.clone();
+            mgr.set_idle_release_hook(Arc::new(move || {
+                let minutes =
+                    ide_workspace::SettingsStore::load(&cfg_dir, None).effective().agents.idle_release_minutes;
+                ide_core::settings::agent_idle_release_delay(minutes)
             }));
         }
         self.bridge_manager_events(&mgr, None);
@@ -2771,30 +2902,34 @@ impl AutomationService {
         }
     }
 
-    pub async fn route_entries(
+    pub(crate) async fn route_entries<T: Send + 'static>(
         &self,
         host: &Host,
         window: &str,
         task: String,
         subagent: Option<String>,
-    ) -> IdeResult<Vec<AgentEntry>> {
+        select: impl FnOnce(&[AgentEntry]) -> T + Send + 'static,
+    ) -> IdeResult<T> {
         let local = self.authorized_local_manager(host, window, &task, false)?;
         if let Some(mgr) = &local
             && mgr.has_live_session_or_permission(&task)
         {
             let m = mgr.clone();
-            return host.blocking(move || m.entries(&task, subagent)).await;
+            return host.blocking(move || m.read_entries(&task, subagent, select)).await;
         }
         if let Some(ep) = self.authorized_peer_endpoint(host, window, &task, false)?
             && let Ok(entries) = peer::peer_entries(&ep, task.clone(), subagent.clone()).await
         {
-            return Ok(entries);
+            return host.blocking(move || Ok(select(&entries))).await;
         }
-        if let Some(mgr) = local {
-            return host.blocking(move || mgr.entries(&task, subagent)).await;
+        let agents = match local {
+            Some(mgr) => mgr,
+            None => host.project(window)?.agents.clone(),
+        };
+        if subagent.is_none() {
+            agents.load_history(&task).await?;
         }
-        let agents = host.project(window)?.agents.clone();
-        host.blocking(move || agents.entries(&task, subagent)).await
+        host.blocking(move || agents.read_entries(&task, subagent, select)).await
     }
 
     pub fn route_respond(
@@ -2881,6 +3016,29 @@ impl AutomationService {
             return mgr.stop_background(&task, &background).await;
         }
         host.project(window)?.agents.stop_background(&task, &background).await
+    }
+
+    pub async fn route_background_output(
+        &self,
+        host: &Host,
+        window: &str,
+        task: String,
+        background: String,
+        from: Option<u64>,
+    ) -> IdeResult<AgentBackgroundOutput> {
+        let local = self.authorized_local_manager(host, window, &task, false)?;
+        if let Some(mgr) = &local
+            && mgr.has_live_session_or_permission(&task)
+        {
+            return mgr.background_output(&task, &background, from).await;
+        }
+        if let Some(ep) = self.authorized_peer_endpoint(host, window, &task, false)? {
+            return peer::peer_background_output(&ep, task, background, from).await;
+        }
+        if let Some(mgr) = local {
+            return mgr.background_output(&task, &background, from).await;
+        }
+        host.project(window)?.agents.background_output(&task, &background, from).await
     }
 
     pub async fn route_prompt(
@@ -3060,11 +3218,10 @@ impl AutomationService {
     }
 
     fn reload_from_disk(&self) {
-        let path = self.dir.join(STATE_FILE);
-        match read_state_file(&path) {
-            Ok(Some(loaded)) => {
-                *self.state.lock() = loaded;
-            }
+        // Locked before reading, so a write finishing in between isn't undone by the older file content.
+        let mut state = self.state.lock();
+        match read_state_file(&self.dir.join(STATE_FILE)) {
+            Ok(Some(loaded)) => *state = loaded,
             Ok(None) => {}
             Err(err) => {
                 tracing::warn!("ignoring unreadable automations state.json: {err}");
@@ -3081,7 +3238,7 @@ impl AutomationService {
         let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
         std::io::Write::write_all(&mut tmp, &json)?;
         tmp.as_file().sync_all()?;
-        tmp.persist(&target).map_err(|e| IdeError::internal(e.error.to_string()))?;
+        ide_core::replace::persist(tmp, &target).map_err(|e| IdeError::internal(e.to_string()))?;
         Ok(())
     }
 
@@ -3293,7 +3450,7 @@ fn allocate_claimed_run_locked(
 }
 
 fn canonical(path: &Path) -> PathBuf {
-    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn recompute_unread_counts(state: &mut StoredState) {
@@ -3335,4 +3492,46 @@ fn read_state_file(path: &Path) -> IdeResult<Option<StoredState>> {
         )));
     }
     Ok(Some(parsed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reload_during_a_write_keeps_the_finished_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = AutomationService::new(dir.path(), None);
+        let run: AutomationRun = serde_json::from_value(serde_json::json!({
+            "id": "run",
+            "automationId": "auto",
+            "automationName": "Auto",
+            "runNumber": 1,
+            "provider": "mock",
+            "origin": { "kind": "manual" },
+            "status": "running",
+            "startedMs": 1.0,
+        }))
+        .unwrap();
+        service
+            .with_mutated_state(|state| {
+                state.runs.push(run);
+                Ok(((), true))
+            })
+            .unwrap();
+
+        let reader = service
+            .with_mutated_state(|state| {
+                let svc = service.clone();
+                let reader = std::thread::spawn(move || svc.reload_from_disk());
+                // Long enough for a reload that doesn't wait for this write to read the old file.
+                std::thread::sleep(Duration::from_millis(200));
+                state.runs[0].status = AutomationRunStatus::Completed;
+                Ok((reader, true))
+            })
+            .unwrap();
+        reader.join().unwrap();
+
+        assert_eq!(service.state.lock().runs[0].status, AutomationRunStatus::Completed);
+    }
 }

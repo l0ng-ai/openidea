@@ -1,5 +1,6 @@
 /** Hot reload from the Run tool window: `app.restart` requests to `flutter run --machine` (see `flutterMachine.ts`). */
 import type { RunConfig } from "@/platform/ipc";
+import { flutterRunOptions } from "@/workbench/flutterDevices";
 import { useFlutterRunApps } from "@/workbench/flutterRunApps";
 import { acceptsInput, isLive, useRun, writeTerminal, type RunSession } from "./store";
 
@@ -7,7 +8,11 @@ import { acceptsInput, isLive, useRun, writeTerminal, type RunSession } from "./
 const NO_HOT = new Set(["--release", "--profile", "--jit-release", "--no-hot", "--trace-startup"]);
 
 export function supportsHotReload(config: RunConfig): boolean {
-  return config.kind === "flutter" && config.args[0] === "run" && !config.args.some((arg) => NO_HOT.has(arg));
+  return (
+    config.kind === "flutter" &&
+    config.args[0] === "run" &&
+    !flutterRunOptions(config.args).some(([arg]) => NO_HOT.has(arg))
+  );
 }
 
 /** The session's app started and takes reloads. */

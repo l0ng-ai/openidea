@@ -7,6 +7,7 @@ import { call, commands } from "@/platform/ipc";
 import { isSameOrInside } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { useDebugRunSessions } from "@/workbench/contributions";
+import { sameRunInstance } from "@/workbench/flutterDevices";
 import {
   baseConfigOf,
   isLive,
@@ -53,8 +54,8 @@ function blocked(session: RunSession): boolean {
   const config = rerunConfig(session);
   if (config.allowParallel) return false;
   return (
-    useRun.getState().sessions.some((s) => s.config.id === config.id && busy(s)) ||
-    liveDebugSessions(config.id).length > 0
+    useRun.getState().sessions.some((s) => sameRunInstance(s.config, config) && busy(s)) ||
+    liveDebugSessions(config.id, config).length > 0
   );
 }
 

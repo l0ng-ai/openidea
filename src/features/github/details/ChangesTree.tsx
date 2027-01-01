@@ -14,8 +14,10 @@ import { dirKeys, type FileTreeNode } from "@/features/vcs/fileTree";
 import { filesUnder } from "@/features/vcs/logChanges";
 import { dirName, fileCount, KIND_COLOR, renameFrom } from "@/features/vcs/model";
 import { useTx } from "@/platform/i18n";
+import { repositoryPath } from "@/platform/paths";
 import { basename } from "@/platform/project";
-import { Icon, Tree, fileIconName, showContextMenu, T, type MenuItem, type TreeHandle } from "@/ui";
+import { Icon, Tree, showContextMenu, T, type MenuItem, type TreeHandle } from "@/ui";
+import { ChangedFileIcon } from "@/ui/ChangedFileIcon";
 import { editorService } from "@/workbench/contributions";
 import type { GHCommitFile, GHPullRequestFileViewedState, GHPullRequestReviewThread } from "../api/types";
 import { openPullRequestFileDiff } from "../data/local";
@@ -85,10 +87,10 @@ export function ChangesTree({ number, files, commitSha, viewedState, threads, ch
 
   // F7 / Shift+F7 walk the diff chain; it follows the tree's order, not the API's.
   const order = useMemo(() => filesUnder(roots).map((f) => f.filename), [roots]);
-  const openDiff = (f: GHCommitFile) =>
+  const openDiff = (f: GHCommitFile, newTab = false) =>
     void (commitSha
       ? openCommitFileDiff(number, commitSha, f)
-      : openPullRequestFileDiff(number, f.filename, { order }));
+      : openPullRequestFileDiff(number, f.filename, { order, preview: !newTab && order.length > 1 }));
   const jumpToSource = (f: GHCommitFile) => {
     const root = reviewRoot();
     if (root) void editorService().openFile(`${root.replace(/[\\/]+$/, "")}/${f.filename}`, { focus: true });
@@ -116,7 +118,7 @@ export function ChangesTree({ number, files, commitSha, viewedState, threads, ch
   // Show Diff on the first selected file, else on the tree's first file.
   const content = useRef<HTMLDivElement>(null);
   const lead = filesUnder(roots, selection)[0] ?? filesUnder(roots)[0];
-  useDiffSource(content, lead ? { show: () => openDiff(lead) } : null);
+  useDiffSource(content, lead ? { show: (opts) => openDiff(lead, opts?.newWindow) } : null);
 
   const onContextMenu = (_node: Node | null, keys: Set<string>, e: MouseEvent) => {
     setSelection(keys);
@@ -125,7 +127,7 @@ export function ChangesTree({ number, files, commitSha, viewedState, threads, ch
     const allViewed = chosen.every((f) => leaf(f).isRead);
     const items: MenuItem[] = [
       { label: "Show Diff", icon: "diff", disabled: !first, run: () => first && openDiff(first) },
-      { label: "Show Diff in a New Tab or Window", disabled: !first, run: () => first && openDiff(first) },
+      { label: "Show Diff in a New Tab or Window", disabled: !first, run: () => first && openDiff(first, true) },
       {
         label: "Jump to Source",
         icon: "edit-source",
@@ -203,6 +205,11 @@ export function ChangesTree({ number, files, commitSha, viewedState, threads, ch
   );
 }
 
+function inReviewRoot(path: string): string | null {
+  const root = reviewRoot();
+  return root && repositoryPath(root, path);
+}
+
 function ChangeRow(props: {
   node: Node;
   flat: boolean;
@@ -218,7 +225,11 @@ function ChangeRow(props: {
   const f = node.file;
   const name = f ? (
     <>
-      <Icon name={fileIconName(node.name)} size={16} className={styles.fileIcon} />
+      <ChangedFileIcon
+        path={changeKind(f) === "deleted" ? null : inReviewRoot(f.filename)}
+        name={node.name}
+        className={styles.fileIcon}
+      />
       <span className={styles.fileName} style={{ color: KIND_COLOR[changeKind(f)] }}>
         {node.name}
       </span>

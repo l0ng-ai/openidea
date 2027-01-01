@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import type {
   AcpImportOutcome,
   AgentLoginEvent,
+  AiCatalog,
   AgentProvider,
   AgentRegistry,
   CopilotAuthStatus,
@@ -13,6 +14,9 @@ import type {
 import { IpcError, commands as ipcCommands } from "@/platform/ipc";
 import * as openUrlMod from "@/platform/openUrl";
 import { disableRemote, enableRemote } from "@/platform/remote";
+import { setMachineRoute } from "@/platform/tauriCore";
+import { usePairedHost } from "@/platform/hostCommands";
+import { ModelServicesPage } from "./ModelServicesPage";
 import { setLocale, tx } from "@/platform/i18n";
 import { iconMarkup } from "@/ui/icons";
 import { MessagesHost } from "@/workbench/messages";
@@ -50,6 +54,7 @@ const agent = (partial: Partial<RegistryAgent> & Pick<RegistryAgent, "id" | "nam
   website: null,
   authors: [],
   license: null,
+  iconUrl: null,
   distribution: "npx",
   noChecksum: false,
   installed: null,
@@ -186,7 +191,6 @@ describe("agent picker", () => {
         provider({ id: "gemini", installed: false, source: { kind: "builtin" } }),
       ],
       tx,
-      () => "toolwindow-agents",
     );
     expect(options.map((o) => [o.value, o.detail])).toEqual([
       ["claude", undefined],
@@ -426,6 +430,7 @@ class FakeCommands implements CommandsBackend {
   saved: [string, string | null][] = [];
   providers = vi.fn(async () => this.list);
   copilotAuthStatus?: () => Promise<CopilotAuthStatus>;
+  claudeAuthStatus?: CommandsBackend["claudeAuthStatus"];
   loginSpawn?: CommandsBackend["loginSpawn"];
   ghLoginSpawn?: CommandsBackend["ghLoginSpawn"];
   refreshModels?: CommandsBackend["refreshModels"];
@@ -433,10 +438,22 @@ class FakeCommands implements CommandsBackend {
   chooseExecutable = vi.fn(async () => "/chosen/agent");
   executables?: CommandsBackend["executables"];
   saveCustom = vi.fn(async () => {});
+  chooseIcon = vi.fn(async () => "/icons/mine.svg");
+  savedIcons: [string, boolean, string | null][] = [];
+  async setCustomIcon(id: string, dark: boolean, icon: string | null) {
+    this.savedIcons.push([id, dark, icon]);
+    this.list = this.list.map((p) => {
+      if (p.id !== id) return p;
+      const before = p.icon ?? { file: null, fileDark: null, url: null, urlDark: null, registryUrl: null };
+      const url = icon && `data:image/svg+xml;base64,${btoa(icon)}`;
+      return { ...p, icon: dark ? { ...before, fileDark: icon, urlDark: url } : { ...before, file: icon, url } };
+    });
+  }
   setAdditionalArgs = vi.fn<CommandsBackend["setAdditionalArgs"]>();
   removeCustom = vi.fn(async () => {});
   importAcp = vi.fn(async (): Promise<AcpImportOutcome[]> => []);
   pickAcpJson = vi.fn(async (): Promise<string | null> => null);
+  modelServices?: CommandsBackend["modelServices"];
   savedEnv: [string, Record<string, string>][] = [];
   async setEnv(id: string, env: Record<string, string>) {
     this.savedEnv.push([id, env]);
@@ -466,7 +483,7 @@ const claudeProvider = (command: string): AgentProvider => ({
   args: [],
   defaultProgram: "claude",
   defaultArgs: [],
-  loginHint: "Run `claude` in a terminal and sign in.",
+  loginHint: "Run `claude auth login` in a terminal.",
   commandOverridden: command !== "claude",
   commandEditable: true,
   commandReadOnlyReason: null,
@@ -476,6 +493,68 @@ const claudeProvider = (command: string): AgentProvider => ({
   config: [],
   commands: [],
   source: { kind: "builtin" },
+});
+
+describe("Providers on the phone", () => {
+  function Providers() {
+    const form = useSettingsFormFor("agents.modelServices", "global");
+    return (
+      <SettingsFormContext.Provider value={form}>
+        <ModelServicesPage />
+      </SettingsFormContext.Provider>
+    );
+  }
+
+  afterEach(() => {
+    setMachineRoute(null);
+    usePairedHost.setState(null, true);
+    vi.restoreAllMocks();
+  });
+
+  it.each([true, false])("identifies the host to update and loads after reconnect (direct: %s)", async (host) => {
+    const load = vi.spyOn(ipcCommands, "agentModelServices").mockResolvedValue({
+      status: "ok",
+      data: { revision: "r", services: [], bindings: {} },
+    });
+    const providers = vi.spyOn(ipcCommands, "agentProviders").mockResolvedValue({ status: "ok", data: [] });
+    setMachineRoute(() => null);
+    usePairedHost.setState({ host, commands: ["agent_providers"] }, true);
+    render(<Providers />);
+    expect(
+      screen.getByText(host ? /Update the remote OpenIDEA server/ : /Update OpenIDEA on the paired computer/),
+    ).toBeVisible();
+    expect(load).not.toHaveBeenCalled();
+
+    // Recovery clears the session while the phone route remains installed.
+    act(() => usePairedHost.setState(null, true));
+    expect(load).not.toHaveBeenCalled();
+    expect(providers).not.toHaveBeenCalled();
+    act(() =>
+      usePairedHost.setState(
+        {
+          host,
+          commands: [
+            "agent_model_services",
+            "agent_set_model_services",
+            "agent_test_model_service",
+            "agent_test_model",
+          ],
+        },
+        true,
+      ),
+    );
+    expect(await screen.findByText("No providers")).toBeVisible();
+    expect(load).toHaveBeenCalledOnce();
+    expect(providers).toHaveBeenCalledOnce();
+
+    const session = usePairedHost.getState()!;
+    act(() => usePairedHost.setState(null, true));
+    expect(screen.queryByText("No providers")).toBeNull();
+    act(() => usePairedHost.setState({ ...session }, true));
+    expect(await screen.findByText("No providers")).toBeVisible();
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(providers).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("Built-in executable overrides", () => {
@@ -675,7 +754,7 @@ describe("Built-in executable overrides", () => {
       },
     ];
     const section = await openCommands(commands);
-    expect(within(section).getByText("claude", { selector: "p code" })).toBeInTheDocument();
+    expect(within(section).getByText("claude auth login", { selector: "p code" })).toBeInTheDocument();
     expect(screen.getByText("Found on PATH")).toBeInTheDocument();
     expect(screen.getByRole("option", { name: "Claude Code" })).toBeInTheDocument();
     try {
@@ -740,6 +819,113 @@ describe("Built-in executable overrides", () => {
     } else expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("shares compatible providers on Apply without disturbing the agent environment", async () => {
+    const commands = new FakeCommands();
+    commands.list = [{ ...claudeProvider("claude"), env: { EXTRA: "keep" } }];
+    const service = {
+      id: "one",
+      name: "Team",
+      protocol: "anthropic" as const,
+      baseUrl: "https://example.org",
+      preset: "custom",
+      openaiPath: "",
+      anthropicPath: "",
+      geminiPath: "",
+      timeoutSeconds: 12,
+      models: [
+        { id: "alpha", protocol: "anthropic" as const, enabled: true },
+        { id: "off", protocol: "anthropic" as const, enabled: false },
+      ],
+      hasKey: true,
+      apiKey: null,
+    };
+    const data: AiCatalog = {
+      revision: "r",
+      services: [
+        service,
+        {
+          ...service,
+          id: "two",
+          name: "Other",
+          protocol: "responses",
+          models: [{ id: "other", protocol: "responses", enabled: true }],
+        },
+      ],
+      bindings: { "agent/opencode": { serviceId: "one", model: "alpha", protocol: "anthropic", overrides: {} } },
+    };
+    const save = vi.fn(async (services: AiCatalog) => services);
+    commands.modelServices = { load: async () => data, save, test: vi.fn(), testModel: vi.fn() };
+    await openCommands(commands);
+    const picker = await screen.findByRole("button", { name: "Provider" });
+    fireEvent.click(picker);
+    const other = await screen.findByRole("option", { name: /Other/ });
+    expect(other.querySelector('[aria-disabled="true"]')).not.toBeNull();
+    expect(other).toHaveTextContent("Needs Anthropic Messages");
+    fireEvent.click(other);
+    expect(picker).toHaveTextContent("Use agent settings");
+    fireEvent.click(await screen.findByRole("option", { name: /Team/ }));
+    expect(save).not.toHaveBeenCalled();
+    expect(picker).toHaveTextContent("Team");
+    await act(async () => fireEvent.click(apply()));
+    expect(save).toHaveBeenCalledWith({
+      ...data,
+      bindings: { ...data.bindings, "agent/claude": data.bindings["agent/opencode"] },
+    });
+    expect(commands.savedEnv).toEqual([]);
+    fireEvent.click(picker);
+    fireEvent.click(await screen.findByRole("option", { name: "Use agent settings" }));
+    await act(async () => fireEvent.click(apply()));
+    expect(save).toHaveBeenLastCalledWith(data);
+  });
+
+  it("explains required protocol when a provider has no compatible models for Codex", async () => {
+    const commands = new FakeCommands();
+    commands.list = [
+      {
+        ...claudeProvider("codex"),
+        id: "codex",
+        name: "Codex",
+        command: "codex app-server",
+        defaultProgram: "codex",
+      },
+    ];
+    const data: AiCatalog = {
+      revision: "r",
+      services: [
+        {
+          id: "new-api",
+          name: "New API",
+          protocol: "chatCompletions",
+          baseUrl: "https://example.org",
+          preset: "newApi",
+          openaiPath: "/v1",
+          anthropicPath: "",
+          geminiPath: "",
+          timeoutSeconds: 12,
+          models: [{ id: "gpt-6.3-astra", protocol: "chatCompletions", enabled: true }],
+          hasKey: true,
+          apiKey: null,
+        },
+      ],
+      bindings: {},
+    };
+    commands.modelServices = {
+      load: async () => data,
+      save: vi.fn(async (services: AiCatalog) => services),
+      test: vi.fn(),
+      testModel: vi.fn(),
+    };
+    await openCommands(commands, vi.fn(), "Codex");
+    expect(await screen.findByText("Requires an OpenAI Responses model in Providers.")).toBeInTheDocument();
+    const picker = screen.getByRole("button", { name: "Provider" });
+    fireEvent.click(picker);
+    const incompatible = await screen.findByRole("option", { name: /New API/ });
+    expect(incompatible.querySelector('[aria-disabled="true"]')).not.toBeNull();
+    expect(incompatible).toHaveTextContent("Needs OpenAI Responses");
+    fireEvent.click(incompatible);
+    expect(picker).toHaveTextContent("Use agent settings");
+  });
+
   it("writes the agent's environment variables on Apply and shows them again", async () => {
     const commands = new FakeCommands();
     commands.list = [claudeProvider("claude")];
@@ -755,6 +941,35 @@ describe("Built-in executable overrides", () => {
     fireEvent.change(env(), { target: { value: "" } });
     await act(async () => fireEvent.click(apply()));
     expect(commands.savedEnv.at(-1)).toEqual(["claude", {}]);
+  });
+
+  it("keeps the other variables whole when one is edited", async () => {
+    const commands = new FakeCommands();
+    const env = { NODE_PATH: "C:\\a;B=c", CERT: "-----BEGIN-----\nabc\n-----END-----\n" };
+    commands.list = [{ ...claudeProvider("claude"), env: { ...env, LEVEL: "1" } }];
+    await openCommands(commands);
+    const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Environment variables" });
+    fireEvent.change(field, { target: { value: field.value.replace("LEVEL=1", "LEVEL=2") } });
+    await act(async () => fireEvent.click(apply()));
+    expect(commands.savedEnv).toEqual([["claude", { ...env, LEVEL: "2" }]]);
+  });
+
+  it("edits agent environment variables as a name/value list", async () => {
+    const commands = new FakeCommands();
+    commands.list = [claudeProvider("claude")];
+    await openCommands(commands);
+    fireEvent.click(screen.getByRole("button", { name: "Edit Environment Variables" }));
+    const dialog = await screen.findByRole("dialog", { name: "Environment Variables" });
+    expect(within(dialog).queryByRole("checkbox", { name: "Include system environment variables" })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Variable 1 name" }), { target: { value: "NOTE" } });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Variable 1 value" }), {
+      target: { value: ` a;b "c" ` },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Environment Variables" })).toBeNull());
+    await act(async () => fireEvent.click(apply()));
+    expect(commands.savedEnv).toEqual([["claude", { NOTE: ` a;b "c" ` }]]);
   });
 
   it("writes a Copilot GitHub account from the dropdown without storing a token or exposing the control variable", async () => {
@@ -987,14 +1202,24 @@ describe("Built-in executable overrides", () => {
       // 1) Agent Sign In dialog (`copilot login`)
       fireEvent.click(await screen.findByRole("button", { name: "Sign In…" }));
       expect(await screen.findByRole("dialog", { name: "Sign In to GitHub Copilot" })).toBeInTheDocument();
+      expect(commands.loginSpawn).not.toHaveBeenCalled();
+      fireEvent.change(screen.getByLabelText("GitHub Enterprise host"), { target: { value: "example.ghe.com" } });
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
       await waitFor(() =>
         expect(commands.loginSpawn).toHaveBeenCalledWith(
           "copilot",
           expect.any(Number),
           expect.any(Number),
           expect.any(Function),
+          "example.ghe.com",
         ),
       );
+      // A failed sign-in asks for the host again, with the one typed.
+      act(() => onLoginEvent?.({ type: "exited", code: 1 }));
+      fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+      expect(screen.getByLabelText("GitHub Enterprise host")).toHaveValue("example.ghe.com");
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+      await waitFor(() => expect(commands.loginSpawn).toHaveBeenCalledTimes(2));
       act(() => {
         onLoginEvent?.({ type: "output", data: "Opening browser…\r\n" });
         onLoginEvent?.({ type: "exited", code: 0 });
@@ -1379,6 +1604,91 @@ describe("Built-in executable overrides", () => {
     expect(commands.saved).toEqual([]);
   });
 
+  describe("Claude Code account", () => {
+    const signedIn = (email: string | null, organization: string | null = null) => ({
+      signedIn: true,
+      email,
+      organization,
+    });
+    const claude = { ...claudeProvider("claude"), canSignIn: true };
+
+    it.each([
+      [signedIn("alice@example.com", "Example"), "Signed in as alice@example.com (Example)"],
+      [signedIn("alice@example.com"), "Signed in as alice@example.com"],
+      [signedIn(null), "Signed in"],
+    ])("shows the account and offers to switch it: %o", async (status, text) => {
+      const commands = new FakeCommands();
+      commands.list = [claude];
+      commands.claudeAuthStatus = vi.fn(async () => status);
+      const panel = within(await openCommands(commands));
+      expect(await panel.findByText(text)).toBeInTheDocument();
+      expect(panel.getByRole("button", { name: "Switch account…" })).toBeEnabled();
+      expect(panel.queryByRole("button", { name: "Sign In…" })).toBeNull();
+    });
+
+    it.each<[string, () => Promise<{ signedIn: boolean; email: null; organization: null } | null>]>([
+      ["pending", () => new Promise(() => {})],
+      ["unknown", async () => null],
+      ["failed", async () => Promise.reject(new Error("no such command"))],
+      ["signed out", async () => ({ signedIn: false, email: null, organization: null })],
+    ])("keeps Sign In while the account is %s", async (_state, status) => {
+      const commands = new FakeCommands();
+      commands.list = [claude];
+      commands.claudeAuthStatus = vi.fn(status);
+      const panel = within(await openCommands(commands));
+      await waitFor(() => expect(commands.claudeAuthStatus).toHaveBeenCalledWith("claude"));
+      await act(async () => {});
+      expect(panel.getByRole("button", { name: "Sign In…" })).toBeEnabled();
+      expect(panel.queryByText(/Signed in|no such command/)).toBeNull();
+    });
+
+    it("asks a copy for its own account and leaves other agents alone", async () => {
+      const commands = new FakeCommands();
+      commands.list = [
+        { ...claude, id: "claude-work", name: "Claude Work", base: "claude" },
+        { ...claude, id: "codex", name: "Codex" },
+      ];
+      commands.claudeAuthStatus = vi.fn(async (id: string) => signedIn(`${id}@example.com`));
+      await openCommands(commands, vi.fn(), "Claude Work");
+      expect(await screen.findByText("Signed in as claude-work@example.com")).toBeInTheDocument();
+      fireEvent.mouseDown(screen.getByRole("option", { name: (label) => label.startsWith("Codex") }));
+      const codex = within(await screen.findByRole("region", { name: "Codex" }));
+      expect(await codex.findByRole("button", { name: "Sign In…" })).toBeInTheDocument();
+      expect(commands.claudeAuthStatus).not.toHaveBeenCalledWith("codex");
+    });
+
+    it("updates the account when sign-in completes", async () => {
+      provideEmbeddedTerminal(async () => ({
+        write: vi.fn(),
+        clear: vi.fn(),
+        focus: vi.fn(),
+        fit: vi.fn(),
+        dispose: vi.fn(),
+      }));
+      let onLoginEvent: ((e: AgentLoginEvent) => void) | null = null;
+      try {
+        const commands = new FakeCommands();
+        commands.list = [claude];
+        commands.loginSpawn = vi.fn(async (_id, _cols, _rows, cb) => {
+          onLoginEvent = cb;
+          return 101;
+        });
+        commands.claudeAuthStatus = vi
+          .fn<NonNullable<CommandsBackend["claudeAuthStatus"]>>()
+          .mockResolvedValueOnce(signedIn("alice@example.com"))
+          .mockResolvedValue(signedIn("bob@example.com"));
+        await openCommands(commands);
+        fireEvent.click(await screen.findByRole("button", { name: "Switch account…" }));
+        await waitFor(() => expect(commands.loginSpawn).toHaveBeenCalled());
+        act(() => onLoginEvent?.({ type: "exited", code: 0 }));
+        expect(await screen.findByText("Signed in as bob@example.com")).toBeInTheDocument();
+        expect(commands.claudeAuthStatus).toHaveBeenCalledTimes(2);
+      } finally {
+        provideEmbeddedTerminal(undefined);
+      }
+    });
+  });
+
   it("offers the installs found and names the one auto-detection uses", async () => {
     const commands = new FakeCommands();
     commands.list = [
@@ -1527,6 +1837,26 @@ describe("the agent list", () => {
     expect(screen.getByRole("button", { name: "Model" })).toHaveTextContent("Opus");
   });
 
+  it("stages a typed model as the default and keeps it selectable", async () => {
+    const commands = new FakeCommands();
+    commands.list = [{ ...claudeProvider("claude"), acceptsAnyModel: true, config: [model] }];
+    await open(commands);
+    const type = (id: string) => {
+      fireEvent.click(screen.getByRole("button", { name: "Model" }));
+      const search = screen.getByPlaceholderText("Search or enter a model ID");
+      fireEvent.change(search, { target: { value: id } });
+      fireEvent.keyDown(search, { key: "Enter" });
+    };
+    type("  ");
+    expect(screen.getByRole("button", { name: "Model" })).toHaveTextContent("Agent's default (Sonnet)");
+    type(" relay/glm-6 ");
+    expect(screen.getByRole("button", { name: "Model" })).toHaveTextContent(/^relay\/glm-6$/);
+    type("opus");
+    expect(screen.getByRole("button", { name: "Model" })).toHaveTextContent("Opus");
+    fireEvent.click(screen.getByRole("button", { name: "Model" }));
+    expect(screen.getByRole("option", { name: "relay/glm-6" })).toBeInTheDocument();
+  });
+
   it("shows Cursor per-model defaults, prunes stale choices on model switch, and fetches unknown models", async () => {
     const commands = new FakeCommands();
     const refreshModels = vi.fn().mockResolvedValue({
@@ -1650,6 +1980,74 @@ describe("the agent list", () => {
     expect(screen.getByRole("button", { name: "Context" })).toHaveTextContent("Agent's default (256K)");
   });
 
+  it("checks Qoder CN in a fresh project and follows model discovery through manual refresh", async () => {
+    const commands = new FakeCommands();
+    commands.list = [
+      {
+        ...claudeProvider("qoderclicn"),
+        id: "qodercn",
+        name: "Qoder CN",
+        canSignIn: true,
+        canCheckCliUpdate: false,
+        loginHint: "Run `qoderclicn login` in a terminal.",
+      },
+    ];
+    const cli = { installs: [], loginProgram: "qoderclicn", signedIn: true };
+    commands.executables = vi.fn(async () => cli);
+    const catalog = {
+      provider: "qodercn",
+      config: [model],
+      thoughtLevels: { sonnet: [], opus: [] },
+      refreshing: false,
+      refreshedAtMs: 1,
+      retryAtMs: null,
+      error: null,
+    };
+    const refreshModels = vi
+      .fn()
+      .mockResolvedValueOnce({ ...catalog, config: [], refreshing: true, refreshedAtMs: null })
+      .mockResolvedValueOnce(catalog)
+      .mockResolvedValue({ ...catalog, config: [{ ...model, current: "opus" }] });
+    commands.refreshModels = refreshModels;
+    await open(commands, new FakeBackend(), "Qoder CN");
+    expect(await screen.findByText("Signed in")).toBeInTheDocument();
+    const refresh = screen.getByRole("button", { name: "Refresh sign-in status and models" });
+    expect(refresh).toBeDisabled();
+    const picker = await screen.findByRole("button", { name: "Model" }, { timeout: 3000 });
+    expect(picker).toHaveTextContent("Sonnet");
+    expect(refreshModels).not.toHaveBeenCalledWith("qodercn", null, true);
+    fireEvent.click(refresh);
+    expect(await screen.findByRole("button", { name: "Model" })).toHaveTextContent("Opus");
+    expect(refreshModels).toHaveBeenCalledWith("qodercn", null, true);
+    expect(commands.executables).toHaveBeenCalledTimes(2);
+    cli.signedIn = false;
+    fireEvent.click(refresh);
+    expect(await screen.findByText("Not signed in")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Model" })).toBeNull();
+    expect(refreshModels).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps an unknown Qoder sign-in distinct from a model discovery failure", async () => {
+    const commands = new FakeCommands();
+    commands.list = [
+      {
+        ...claudeProvider("qoderclicn"),
+        id: "work",
+        base: "qodercn",
+        name: "Work",
+        canSignIn: true,
+        canCheckCliUpdate: false,
+      },
+    ];
+    commands.executables = vi.fn(async () => ({ installs: [], loginProgram: "qoderclicn" }));
+    commands.refreshModels = vi.fn().mockRejectedValue(new Error("Discovery timed out"));
+    await open(commands, new FakeBackend(), "Work");
+    expect(await screen.findByText("Sign-in status unknown")).toBeInTheDocument();
+    expect(await screen.findByText("Discovery timed out")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Refresh sign-in status and models" })).toBeEnabled();
+    expect(screen.queryByText("Not signed in")).toBeNull();
+  });
+
   it("says when an agent's settings aren't known yet", async () => {
     const commands = new FakeCommands();
     commands.list = [claudeProvider("claude")];
@@ -1679,8 +2077,7 @@ describe("custom agents", () => {
     source: { kind: "custom" },
   });
 
-  const openList = (commands: FakeCommands) => {
-    const backend = new FakeBackend();
+  const openList = (commands: FakeCommands, backend = new FakeBackend()) => {
     dispose = registerSettingsPage({
       id: REGISTRY_PAGE,
       title: "Agents",
@@ -1718,6 +2115,123 @@ describe("custom agents", () => {
     );
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add Custom Agent" })).toBeNull());
     expect(commands.providers.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it("saves custom agent environment variables edited as a name/value list", async () => {
+    const commands = new FakeCommands();
+    openList(commands);
+    await waitFor(() => expect(commands.providers).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "Add Custom Agent…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add Custom Agent" });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Name" }), { target: { value: "My Agent" } });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Command" }), {
+      target: { value: "/opt/mine" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Edit Environment Variables" }));
+    const envDialog = await screen.findByRole("dialog", { name: "Environment Variables" });
+    expect(within(envDialog).queryByRole("checkbox", { name: "Include system environment variables" })).toBeNull();
+    fireEvent.click(within(envDialog).getByRole("button", { name: "Add" }));
+    fireEvent.change(within(envDialog).getByRole("textbox", { name: "Variable 1 name" }), {
+      target: { value: "NOTE" },
+    });
+    fireEvent.change(within(envDialog).getByRole("textbox", { name: "Variable 1 value" }), {
+      target: { value: ` a;b "c" ` },
+    });
+    fireEvent.click(within(envDialog).getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Environment Variables" })).toBeNull());
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
+    await waitFor(() =>
+      expect(commands.saveCustom).toHaveBeenCalledWith({
+        id: "my-agent",
+        name: "My Agent",
+        command: "/opt/mine",
+        args: [],
+        env: { NOTE: ` a;b "c" ` },
+      }),
+    );
+  });
+
+  it("adds a custom agent with its icon files", async () => {
+    const commands = new FakeCommands();
+    openList(commands);
+    await waitFor(() => expect(commands.providers).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "Add Custom Agent…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add Custom Agent" });
+    const field = (name: string) => within(dialog).getByRole("textbox", { name });
+    fireEvent.change(field("Name"), { target: { value: "Mine" } });
+    fireEvent.change(field("Command"), { target: { value: "/opt/mine" } });
+    fireEvent.click(within(field("Icon").parentElement!.parentElement!).getByRole("button", { name: "Browse…" }));
+    await waitFor(() => expect(field("Icon")).toHaveValue("/icons/mine.svg"));
+    fireEvent.change(field("Icon in dark themes"), { target: { value: " /icons/dark.png " } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
+    await waitFor(() =>
+      expect(commands.saveCustom).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "mine", icon: "/icons/mine.svg", iconDark: "/icons/dark.png" }),
+      ),
+    );
+  });
+
+  it("chooses and clears the icons of a custom agent, and shows them", async () => {
+    const commands = new FakeCommands();
+    commands.list = [customProvider()];
+    openList(commands);
+    await waitFor(() => expect(row("Mine")).toBeInTheDocument());
+    const field = (name: string) => within(row("Mine")).getByRole("textbox", { name });
+    const button = (name: string, action: string) =>
+      within(field(name).parentElement!.parentElement!).queryByRole("button", { name: action });
+    const apply = () => act(async () => fireEvent.click(screen.getByRole("button", { name: "Apply" })));
+    const images = () =>
+      [...row("Mine").querySelectorAll("header img")].map((img) => atob(img.getAttribute("src")!.split(",")[1]!));
+
+    expect(button("Icon", "Clear")).toBeNull();
+    fireEvent.click(button("Icon", "Browse…")!);
+    await waitFor(() => expect(field("Icon")).toHaveValue("/icons/mine.svg"));
+    fireEvent.change(field("Icon in dark themes"), { target: { value: "/icons/dark.png" } });
+    expect(commands.savedIcons).toEqual([]);
+    // Both are applied at once; neither overwrites the other.
+    await apply();
+    expect(commands.savedIcons).toEqual([
+      ["mine", false, "/icons/mine.svg"],
+      ["mine", true, "/icons/dark.png"],
+    ]);
+    await waitFor(() => expect(images()).toEqual(["/icons/mine.svg", "/icons/dark.png"]));
+
+    fireEvent.click(button("Icon in dark themes", "Clear")!);
+    await apply();
+    expect(commands.savedIcons.at(-1)).toEqual(["mine", true, null]);
+    await waitFor(() => expect(images()).toEqual(["/icons/mine.svg"]));
+  });
+
+  it("shows the registry's icon for an agent without a bundled logo, installed or not", async () => {
+    const iconUrl = "https://cdn.example.com/new.svg";
+    const backend = new FakeBackend();
+    backend.registry = {
+      agents: [agent({ id: "new-agent", name: "New", iconUrl }), agent({ id: "cline", name: "Cline", iconUrl })],
+      warning: null,
+    };
+    const commands = new FakeCommands();
+    const icon = { file: null, fileDark: null, url: null, urlDark: null, registryUrl: iconUrl };
+    commands.list = [{ ...customProvider(), source: { kind: "registry", version: "1.0.0", update: null }, icon }];
+    openList(commands, backend);
+    await waitFor(() => expect(item("New")).toBeInTheDocument());
+    expect(item("New").querySelector("img")).toHaveAttribute("src", iconUrl);
+    expect(item("Mine").querySelector("img")).toHaveAttribute("src", iconUrl);
+    expect(item("Cline").querySelector("img")).toBeNull();
+  });
+
+  it("offers no icon setting for built-in agents or on a host that cannot save it", async () => {
+    const commands = new FakeCommands();
+    commands.list = [claudeProvider("claude"), customProvider()];
+    usePairedHost.setState({ host: true, commands: ["agent_providers"] }, true);
+    try {
+      openList(commands);
+      await waitFor(() => expect(row("Claude Code")).toBeInTheDocument());
+      expect(within(row("Claude Code")).queryByRole("textbox", { name: "Icon" })).toBeNull();
+      fireEvent.click(item("Mine"));
+      expect(within(row("Mine")).queryByRole("textbox", { name: "Icon" })).toBeNull();
+    } finally {
+      usePairedHost.setState(null, true);
+    }
   });
 
   it("removes a custom agent after asking", async () => {
@@ -1863,6 +2377,39 @@ describe("custom agents", () => {
       expect(item("Claude Work")).toHaveAttribute("aria-selected", "true");
       await waitFor(() => expect(screen.getByRole("listbox", { name: "Agents" })).toHaveFocus());
       expect(onChanged).toHaveBeenCalled();
+    });
+
+    it("saves a copy's environment variables edited as a name/value list", async () => {
+      const commands = new FakeCommands();
+      commands.list = [claude()];
+      commands.saveCustom.mockImplementation(async () => {
+        commands.list = [...commands.list, copy()];
+      });
+      openList(commands);
+      const dialog = await duplicate();
+      fireEvent.change(within(dialog).getByRole("textbox", { name: "Name" }), { target: { value: "Claude Work" } });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Edit Environment Variables" }));
+      const envDialog = await screen.findByRole("dialog", { name: "Environment Variables" });
+      expect(within(envDialog).queryByRole("checkbox", { name: "Include system environment variables" })).toBeNull();
+      fireEvent.click(within(envDialog).getByRole("button", { name: "Add" }));
+      fireEvent.change(within(envDialog).getByRole("textbox", { name: "Variable 1 name" }), {
+        target: { value: "NOTE" },
+      });
+      fireEvent.change(within(envDialog).getByRole("textbox", { name: "Variable 1 value" }), {
+        target: { value: ` a;b "c" ` },
+      });
+      fireEvent.click(within(envDialog).getByRole("button", { name: "OK" }));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Environment Variables" })).toBeNull());
+      fireEvent.click(within(dialog).getByRole("button", { name: "Duplicate" }));
+      await waitFor(() =>
+        expect(commands.saveCustom).toHaveBeenCalledWith({
+          id: "claude-work",
+          name: "Claude Work",
+          command: "",
+          base: "claude",
+          env: { NOTE: ` a;b "c" ` },
+        }),
+      );
     });
 
     it("shows why the copy cannot be saved and keeps the dialog open", async () => {

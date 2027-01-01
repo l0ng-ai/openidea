@@ -11,7 +11,7 @@ vi.mock("@/platform/ipc", async (orig) => {
   return { ...actual, commands: { ...actual.commands, settingsSet } };
 });
 
-const { useProblemsHeaderMenu } = await import("./ProblemsView");
+const { useProblemsHeaderMenu } = await import("./problemsViewState");
 const { useProject } = await import("@/platform/project");
 
 afterEach(() => {

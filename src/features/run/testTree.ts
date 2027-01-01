@@ -13,6 +13,8 @@ export const testTree: {
   toggleSelectFirstFailed: (() => void) | null;
   trackRunning: boolean | null;
   toggleTrackRunning: (() => void) | null;
+  navigateOnClick: boolean | null;
+  toggleNavigateOnClick: (() => void) | null;
 } = {
   expandAll: null,
   collapseAll: null,
@@ -23,4 +25,6 @@ export const testTree: {
   toggleSelectFirstFailed: null,
   trackRunning: null,
   toggleTrackRunning: null,
+  navigateOnClick: null,
+  toggleNavigateOnClick: null,
 };

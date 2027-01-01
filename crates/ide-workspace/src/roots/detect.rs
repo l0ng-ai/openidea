@@ -14,7 +14,20 @@ const JVM_LANGS: &[&str] = &["java", "kotlin", "groovy", "scala"];
 const GRADLE_FILES: &[&str] = &["build.gradle.kts", "build.gradle"];
 /// Files that make a folder a Python project.
 pub const PYTHON_FILES: &[&str] = &["pyproject.toml", "setup.py", "setup.cfg", "Pipfile", "requirements.txt"];
-/// Never walked into while looking for modules (outputs, dependencies, VCS).
+/// Python tool caches and generated folders inside a module folder.
+const PYTHON_CACHE_DIRS: &[&str] = &[
+    ".ruff_cache",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".pyre",
+    ".pytype",
+    ".tox",
+    ".nox",
+    ".hypothesis",
+    ".ipynb_checkpoints",
+];
+/// Never walked into while looking for modules (outputs, dependencies, VCS). Hidden directories
+/// are skipped by the walk itself; `*.egg-info` metadata folders are checked separately.
 const SKIP_DIRS: &[&str] =
     &["node_modules", "target", "build", "dist", "out", "venv", "__pycache__", "vendor", "bower_components"];
 
@@ -30,6 +43,15 @@ const NEVER_ENV_DIRS: &[&str] = &[
     ".mvn",
     ".github",
     ".cache",
+    ".ruff_cache",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".pyre",
+    ".pytype",
+    ".tox",
+    ".nox",
+    ".hypothesis",
+    ".ipynb_checkpoints",
     ".next",
     ".nuxt",
     "node_modules",
@@ -95,7 +117,7 @@ fn linked_worktrees_from_common(
     nested_repo: Option<&Path>,
     out: &mut Vec<SourceFolder>,
 ) {
-    let canon_common = dunce::canonicalize(common_dir).unwrap_or_else(|_| common_dir.to_path_buf());
+    let canon_common = ide_core::canonicalize(common_dir).unwrap_or_else(|_| common_dir.to_path_buf());
     let Ok(entries) = std::fs::read_dir(canon_common.join("worktrees")) else { return };
     for entry in entries.flatten() {
         let wt_meta = entry.path();
@@ -110,7 +132,7 @@ fn linked_worktrees_from_common(
         let target = Path::new(raw);
         let wt_gitfile = if target.is_absolute() { target.to_path_buf() } else { wt_meta.join(target) };
         let Some(wt_dir) = wt_gitfile.parent() else { continue };
-        let Ok(canon_wt) = dunce::canonicalize(wt_dir) else { continue };
+        let Ok(canon_wt) = ide_core::canonicalize(wt_dir) else { continue };
         if !canon_wt.is_dir() || canon_wt == canon_root || !canon_wt.starts_with(canon_root) {
             continue;
         }
@@ -138,12 +160,12 @@ fn is_nested_linked_worktree(canon_root: &Path, dir: &Path, rel: &str) -> bool {
         return false;
     }
     let Some(common) = common_git_dir(dir) else { return false };
-    let canon_common = dunce::canonicalize(&common).unwrap_or(common);
+    let canon_common = ide_core::canonicalize(&common).unwrap_or(common);
     let Some(main_repo) = canon_common.parent() else { return false };
     if !main_repo.starts_with(canon_root) {
         return false;
     }
-    let canon_dir = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let canon_dir = ide_core::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     canon_dir.starts_with(main_repo) || rel.contains('/')
 }
 
@@ -187,8 +209,22 @@ const ROOT_NAMES: &[&str] = &[
     ".venv",
     "venv",
     "__pycache__",
+    ".ruff_cache",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".pyre",
+    ".pytype",
+    ".tox",
+    ".nox",
+    ".hypothesis",
+    ".ipynb_checkpoints",
     ".gradle",
 ];
+
+/// Generated Python package metadata (`pkg.egg-info`) is never a module.
+fn is_egg_info(name: &str) -> bool {
+    name.ends_with(".egg-info")
+}
 
 /// Whether a created / changed / removed project-relative path can change the detected roots.
 pub fn affects_roots(rel: &Path) -> bool {
@@ -196,17 +232,22 @@ pub fn affects_roots(rel: &Path) -> bool {
     let Some(name) = names.next() else { return false };
     BUILD_FILES.contains(&name)
         || ROOT_NAMES.contains(&name)
+        || is_egg_info(name)
         || matches!(
             name,
             "Assets" | "Packages" | "ProjectSettings" | "ProjectVersion.txt" | "pyvenv.cfg" | "conda-meta"
         )
-        || names.next() == Some("src")
+        || crate::unreal::is_project_file(Path::new(name))
+        || crate::unreal::is_plugin_file(Path::new(name))
+        // A Gradle source set (`src/integrationTest`) created or removed as a whole. Its name has
+        // no extension, unlike the source files saved directly in `src` (`src/lib.rs`, `src/index.ts`).
+        || (names.next() == Some("src") && !name.contains('.'))
 }
 
 /// Detects roots below `root`; paths in the result are unique and sorted.
 pub fn detect(root: &Path) -> Vec<SourceFolder> {
     let mut out: Vec<SourceFolder> = Vec::new();
-    let canon_root = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let canon_root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     // Linked worktrees of the repository holding `root` that are placed below `root`
     // are copies of the same repository and excluded from indexing and search.
     if let Some(enclosing) = canon_root.ancestors().find(|a| a.join(".git").exists())
@@ -234,7 +275,7 @@ pub fn detect(root: &Path) -> Vec<SourceFolder> {
             }
             let dot_git = dir.join(".git");
             if dot_git.is_dir() {
-                let canon_repo = dunce::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+                let canon_repo = ide_core::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
                 linked_worktrees_from_common(&canon_root, &dot_git, Some(&canon_repo), &mut out);
             }
         }
@@ -288,9 +329,31 @@ pub fn detect(root: &Path) -> Vec<SourceFolder> {
             // Assets and PackageCache may contain arbitrary build files; they aren't nested modules.
             continue;
         }
+        // Excluded before the index and the watchers start, even if the engine creates them later.
+        let unreal = files.iter().find_map(|name| {
+            let file = Path::new(name);
+            if crate::unreal::is_project_file(file) {
+                Some((name, crate::unreal::EXCLUDED_DIRS))
+            } else if crate::unreal::is_plugin_file(file) {
+                Some((name, crate::unreal::PLUGIN_EXCLUDED_DIRS))
+            } else {
+                None
+            }
+        });
+        if let Some((marker, generated)) = unreal {
+            for name in generated {
+                out.push(SourceFolder {
+                    path: join(&rel, name),
+                    kind: RootKind::Excluded,
+                    detected_from: Some(join(&rel, marker)),
+                });
+            }
+            // `Content` holds assets, thousands of folders in a large project, and no modules.
+            dirs.retain(|name| name != "Content" && name != "Saved");
+        }
         dirs.sort();
         let before = out.len();
-        module_roots(root, &rel, &files, &mut out);
+        module_roots(root, &rel, &files, &dirs, &mut out);
         if depth >= MAX_DEPTH {
             continue;
         }
@@ -299,6 +362,10 @@ pub fn detect(root: &Path) -> Vec<SourceFolder> {
             let child = join(&rel, &name);
             // Roots are not searched for nested modules (`src/main/java` can be huge).
             if found.iter().any(|f| *f == child || f.is_empty() && name == "src") {
+                continue;
+            }
+            // `*.egg-info` metadata holds no modules of its own.
+            if is_egg_info(&name) {
                 continue;
             }
             // Skipping discovery is not an exclusion: marked hidden/conventional
@@ -321,12 +388,33 @@ pub fn detect(root: &Path) -> Vec<SourceFolder> {
     out
 }
 
+/// Whether `dir` (a `src` folder) only groups modules (`src/api`, `src/services/web`) instead of
+/// holding sources: no file down to a folder with a build file, at most `depth` levels below.
+fn groups_modules(dir: &Path, depth: usize) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    let mut dirs = Vec::new();
+    for entry in entries.flatten() {
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => {
+                if !ide_core::project_roots::is_skipped_dir(&entry.file_name().to_string_lossy()) {
+                    dirs.push(entry.path());
+                }
+            }
+            _ if entry.file_name().to_string_lossy().starts_with('.') => {}
+            _ => return false,
+        }
+    }
+    dirs.iter().any(|dir| {
+        BUILD_FILES.iter().any(|name| dir.join(name).is_file()) || depth > 1 && groups_modules(dir, depth - 1)
+    })
+}
+
 fn join(rel: &str, name: &str) -> String {
     if rel.is_empty() { name.to_owned() } else { format!("{rel}/{name}") }
 }
 
 /// Roots of the module in `rel` (whose plain files are `files`), appended to `out`.
-fn module_roots(root: &Path, rel: &str, files: &[String], out: &mut Vec<SourceFolder>) {
+fn module_roots(root: &Path, rel: &str, files: &[String], dirs: &[String], out: &mut Vec<SourceFolder>) {
     let has = |f: &str| files.iter().any(|x| x == f);
     let dir = if rel.is_empty() { root.to_path_buf() } else { root.join(rel) };
     let mut add = |sub: &str, kind: RootKind, from: &str| {
@@ -396,6 +484,12 @@ fn module_roots(root: &Path, rel: &str, files: &[String], out: &mut Vec<SourceFo
         for ex in [".venv", "venv", "__pycache__"] {
             add(ex, RootKind::Excluded, file);
         }
+        for ex in PYTHON_CACHE_DIRS {
+            add(ex, RootKind::Excluded, file);
+        }
+        for ex in dirs.iter().filter(|name| is_egg_info(name)) {
+            add(ex, RootKind::Excluded, file);
+        }
     }
 
     // An Eclipse project without Maven or Gradle: its `.classpath` is the source model.
@@ -424,7 +518,9 @@ fn module_roots(root: &Path, rel: &str, files: &[String], out: &mut Vec<SourceFo
     if has("package.json") {
         // A JVM build's `src` holds source sets, not JavaScript.
         if !has("pom.xml") && !GRADLE_FILES.iter().any(|f| has(f)) {
-            add("src", RootKind::Source, "package.json");
+            if !groups_modules(&dir.join("src"), 2) {
+                add("src", RootKind::Source, "package.json");
+            }
             // Served at `/` by Vite, Next and Create React App: `href="/logo.svg"` resolves here.
             add("public", RootKind::Resources, "package.json");
             for t in ["test", "tests", "__tests__"] {
@@ -524,6 +620,34 @@ mod tests {
             assert!(effective.excluded_globs().contains(&format!("/{name}")));
         }
         for path in ["Assets", "Packages", "ProjectSettings", crate::unity::VERSION_FILE] {
+            assert!(affects_roots(Path::new(path)));
+        }
+    }
+
+    #[test]
+    fn unreal_build_output_is_excluded_and_logs_stay_searchable() {
+        let dir = tree(&[
+            "game/Arts.uproject",
+            "game/Source/Arts/Arts.cpp",
+            "game/Content/Python/Cargo.toml",
+            "game/Plugins/Tools/Brush/Brush.uplugin",
+            "game/Plugins/Tools/Brush/Intermediate/Build/package.json",
+            "game/Tools/cli/Cargo.toml",
+            "game/Tools/cli/src/main.rs",
+            "Binaries/tool.cs",
+        ]);
+        let roots = super::super::ProjectRoots::compute(detect(dir.path()), &Default::default());
+        let globs = roots.excluded_globs();
+        for path in crate::unreal::EXCLUDED_DIRS {
+            assert!(globs.contains(&format!("/game/{path}")), "{path}: {globs:?}");
+        }
+        for path in ["Binaries", "Intermediate"] {
+            assert!(globs.contains(&format!("/game/Plugins/Tools/Brush/{path}")), "{path}: {globs:?}");
+        }
+        assert!(!globs.contains(&"/Binaries".to_owned()) && !globs.contains(&"/game/Saved".to_owned()));
+        assert!(roots.roots.iter().any(|r| r.path == "game/Tools/cli/src" && r.kind == RootKind::Source));
+        assert!(!roots.roots.iter().any(|r| r.path.starts_with("game/Content")));
+        for path in ["game/Arts.uproject", "game/Plugins/Tools/Brush/Brush.uplugin"] {
             assert!(affects_roots(Path::new(path)));
         }
     }
@@ -655,6 +779,37 @@ mod tests {
     }
 
     #[test]
+    fn modules_grouped_in_src_below_a_root_package_json() {
+        let dir = tree(&[
+            "package.json",
+            "src/.editorconfig",
+            "src/api/build.gradle.kts",
+            "src/api/src/main/java/",
+            "src/api/src/test/java/",
+            "src/web/package.json",
+            "src/web/src/main.ts",
+            "src/web/node_modules/",
+        ]);
+        assert_eq!(
+            summary(&detect(dir.path())),
+            vec![
+                "src/api/src/main/java=Source@src/api/build.gradle.kts",
+                "src/api/src/test/java=Test@src/api/build.gradle.kts",
+                "src/web/node_modules=Excluded@src/web/package.json",
+                "src/web/src=Source@src/web/package.json",
+            ]
+        );
+        let dir = tree(&["package.json", "src/services/mail/pom.xml", "src/services/mail/src/main/java/"]);
+        assert_eq!(
+            summary(&detect(dir.path())),
+            vec!["src/services/mail/src/main/java=Source@src/services/mail/pom.xml"]
+        );
+        // Sources next to a folder with its own `package.json` (an ES module entry point).
+        let dir = tree(&["package.json", "src/index.ts", "src/button/package.json"]);
+        assert_eq!(summary(&detect(dir.path())), vec!["src=Source@package.json"]);
+    }
+
+    #[test]
     fn cargo_go_python_and_node() {
         let dir = tree(&[
             "Cargo.toml",
@@ -732,6 +887,104 @@ mod tests {
                 "node_modules=Excluded@package.json",
             ]
         );
+    }
+
+    #[test]
+    fn python_caches_and_egg_info_are_excluded_without_hiding_business_directories() {
+        let dir = tree(&[
+            "pyproject.toml",
+            "src/app/__init__.py",
+            "tests/test_app.py",
+            "build/tool.py",
+            "dist/keep.py",
+            ".ruff_cache/0.14.14/cache.db",
+            ".pytest_cache/v/cache/nodeids",
+            ".mypy_cache/3.12/x.json",
+            ".pyre/x",
+            ".pytype/x",
+            ".tox/x",
+            ".nox/x",
+            ".hypothesis/x",
+            ".ipynb_checkpoints/x.ipynb",
+            "pkg.egg-info/PKG-INFO",
+            "pkg.egg-info/pyproject.toml",
+        ]);
+        let found = summary(&detect(dir.path()));
+        assert_eq!(
+            found,
+            vec![
+                ".hypothesis=Excluded@pyproject.toml",
+                ".ipynb_checkpoints=Excluded@pyproject.toml",
+                ".mypy_cache=Excluded@pyproject.toml",
+                ".nox=Excluded@pyproject.toml",
+                ".pyre=Excluded@pyproject.toml",
+                ".pytest_cache=Excluded@pyproject.toml",
+                ".pytype=Excluded@pyproject.toml",
+                ".ruff_cache=Excluded@pyproject.toml",
+                ".tox=Excluded@pyproject.toml",
+                "pkg.egg-info=Excluded@pyproject.toml",
+                "src=Source@pyproject.toml",
+                "tests=Test@pyproject.toml",
+            ]
+        );
+        let walk = |excludes: &[String]| {
+            let files = std::sync::Mutex::new(Vec::new());
+            ide_vfs::walk_files(dir.path(), excludes, |path| {
+                files.lock().unwrap().push(path.strip_prefix(dir.path()).unwrap().to_owned());
+            });
+            let mut files = files.into_inner().unwrap();
+            files.sort();
+            files
+        };
+        let before = walk(&[]);
+        assert_eq!(before.len(), 16);
+        let roots = super::super::ProjectRoots::compute(detect(dir.path()), &Default::default());
+        let globs = roots.excluded_globs();
+        for glob in [
+            "/.ruff_cache",
+            "/.pytest_cache",
+            "/.mypy_cache",
+            "/.pyre",
+            "/.pytype",
+            "/.tox",
+            "/.nox",
+            "/.hypothesis",
+            "/.ipynb_checkpoints",
+            "/pkg.egg-info",
+        ] {
+            assert!(globs.contains(&glob.to_owned()), "{glob}: {globs:?}");
+        }
+        for glob in ["/build", "/dist"] {
+            assert!(!globs.contains(&glob.to_owned()), "{glob}: {globs:?}");
+        }
+        let after = walk(&globs);
+        let after: Vec<String> = after.iter().map(|p| p.to_string_lossy().replace('\\', "/")).collect();
+        assert_eq!(after.len(), 5);
+        for kept in ["build/tool.py", "dist/keep.py", "pyproject.toml", "src/app/__init__.py", "tests/test_app.py"] {
+            assert!(after.iter().any(|path| path.as_str() == kept), "{kept}: {after:?}");
+        }
+    }
+
+    #[test]
+    fn openidea_state_is_not_a_detected_root() {
+        let dir = tree(&[
+            "Cargo.toml",
+            "src/main.rs",
+            ".openidea/settings.toml",
+            ".openidea/shelf/patch.diff",
+            "member/Cargo.toml",
+            "member/src/lib.rs",
+            "member/.openidea/settings.toml",
+        ]);
+        assert_eq!(summary(&detect(dir.path())), vec!["member/src=Source@member/Cargo.toml", "src=Source@Cargo.toml"]);
+        assert!(!affects_roots(Path::new(".openidea/settings.toml")));
+        assert!(!affects_roots(Path::new("member/.openidea/settings.toml")));
+    }
+
+    #[test]
+    fn egg_info_metadata_is_not_walked_as_a_nested_module() {
+        let dir = tree(&["pkg.egg-info/PKG-INFO", "pkg.egg-info/pyproject.toml", "pkg.egg-info/setup.py"]);
+        assert!(detect(dir.path()).is_empty());
     }
 
     #[test]
@@ -891,10 +1144,37 @@ mod tests {
             "x/src/main",
             "target",
             "web/package.json",
+            ".ruff_cache",
+            ".pytest_cache",
+            ".mypy_cache",
+            ".pyre",
+            ".pytype",
+            ".tox",
+            ".nox",
+            ".hypothesis",
+            ".ipynb_checkpoints",
+            "src/.ruff_cache",
+            "pkg.egg-info",
+            "py/pkg.egg-info",
         ] {
             assert!(affects_roots(Path::new(p)), "{p}");
         }
-        for p in ["src/main/java/A.java", "README.md", "docs/guide"] {
+        for p in [
+            "src/main/java/A.java",
+            "README.md",
+            "docs/guide",
+            "src/lib.rs",
+            "web/src/index.ts",
+            "notes/cache.txt",
+            "egg-info/PKG-INFO",
+            "pkg_info.txt",
+            "docs/.pytest_cache_notes",
+            ".ruff_cache/0.14.14/cache.db",
+            ".pytest_cache/v/cache/nodeids",
+            "pkg.egg-info/PKG-INFO",
+            ".openidea/settings.toml",
+            "my.openidea/settings.toml",
+        ] {
             assert!(!affects_roots(Path::new(p)), "{p}");
         }
     }
@@ -919,7 +1199,7 @@ mod tests {
     #[test]
     fn linked_worktrees_of_the_project_repo_below_root_are_excluded_without_affecting_other_repos() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let workspace = base.join("workspace");
         let app = workspace.join("app");
         init_cargo_repo(&app);

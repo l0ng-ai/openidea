@@ -18,6 +18,8 @@ export function swipeCompletes(distance: number, velocity: number, size: number)
 export interface SwipeOptions {
   /** `x`: towards the right; `y`: downwards. */
   axis: "x" | "y";
+  /** The direction in which the finger must travel. Defaults to the positive axis direction. */
+  direction?: "positive" | "negative";
   /** Whether a touch starting here may become a swipe. */
   accept: (touch: Touch, event: TouchEvent) => boolean;
   /** The element that follows the finger, looked up when the swipe starts. */
@@ -31,16 +33,33 @@ interface Sample {
   t: number;
 }
 
+/** Continue at the current offset if a finger interrupts an entrance. */
+function takeOverEntrance(target: HTMLElement, horizontal: boolean): number {
+  if (!target.matches("[data-phone-detail], [data-entering], [data-dialog-backdrop], [data-phone-sheet='bottom']"))
+    return 0;
+  const entrance = target.getAnimations().find((a) => a instanceof CSSAnimation);
+  if (!entrance) return 0;
+  const transform = getComputedStyle(target).transform;
+  entrance.finish();
+  if (transform === "none") return 0;
+  const matrix = new DOMMatrixReadOnly(transform);
+  return horizontal ? matrix.m41 : matrix.m42;
+}
+
 export function installSwipe(root: HTMLElement | Window, options: SwipeOptions): () => void {
   let start: Touch | null = null;
   let el: HTMLElement | null = null;
+  let offset = 0;
+  let position = 0;
   let samples: Sample[] = [];
   let cancelSlide: (() => void) | undefined;
   const horizontal = options.axis === "x";
-  const along = (t: Touch) => (horizontal ? t.clientX - start!.clientX : t.clientY - start!.clientY);
+  const direction = options.direction === "negative" ? -1 : 1;
+  const along = (t: Touch) => direction * (horizontal ? t.clientX - start!.clientX : t.clientY - start!.clientY);
   const across = (t: Touch) => (horizontal ? t.clientY - start!.clientY : t.clientX - start!.clientX);
   const place = (target: HTMLElement, d: number) => {
-    target.style.translate = horizontal ? `${d}px 0` : `0 ${d}px`;
+    const offset = direction * d;
+    target.style.translate = horizontal ? `${offset}px 0` : `0 ${offset}px`;
   };
   const reset = (target: HTMLElement) => {
     target.style.removeProperty("translate");
@@ -52,21 +71,43 @@ export function installSwipe(root: HTMLElement | Window, options: SwipeOptions):
     root.removeEventListener("touchend", onEnd);
     root.removeEventListener("touchcancel", onCancel);
   };
-  const settle = (done: boolean, size: number, distance: number, velocity: number) => {
+  const settle = (done: boolean, size: number, velocity: number) => {
     const target = el!;
-    const remaining = done ? size - distance : distance;
-    const duration = Math.min(SLIDE_MS, Math.max(90, remaining / Math.max(1, done ? velocity : -velocity)));
-    const cleanup = () => {
+    const remaining = done ? size - position : position;
+    const speed = Math.max(0, done ? velocity : -velocity);
+    const duration = Math.min(SLIDE_MS, Math.max(90, remaining / Math.max(1, speed)));
+    const detach = () => {
       clearTimeout(timer);
       target.removeEventListener("transitionend", onTransition);
       cancelSlide = undefined;
       el = null;
+    };
+    const cleanup = () => {
+      detach();
       reset(target);
     };
     const finish = () => {
       const complete = done && options.target() === target;
-      cleanup();
-      if (complete) options.complete();
+      if (!complete) {
+        cleanup();
+        return;
+      }
+      // Keep the target off-screen until the caller unmounts it; resetting translate first
+      // lets WebKit paint one frame back at (0, 0) before React commits the close.
+      detach();
+      options.complete();
+      if (target.isConnected && typeof requestAnimationFrame === "function") {
+        let fallback = requestAnimationFrame(() => {
+          fallback = requestAnimationFrame(() => {
+            if (target.isConnected && !el) reset(target);
+          });
+        });
+        cancelSlide = () => {
+          cancelAnimationFrame(fallback);
+          cancelSlide = undefined;
+          reset(target);
+        };
+      }
     };
     const onTransition = (event: TransitionEvent) => {
       if (event.target === target && event.propertyName === "translate") finish();
@@ -74,13 +115,15 @@ export function installSwipe(root: HTMLElement | Window, options: SwipeOptions):
     const timer = setTimeout(finish, duration + 50);
     if (reducedMotion() || remaining <= 0) return finish();
     cancelSlide = cleanup;
-    target.style.transition = `translate ${duration}ms var(--ease)`;
+    // Match the finger's release speed at the start of the curve and stop without overshooting.
+    const ease = `cubic-bezier(0.33, ${Math.min(1, (0.33 * speed * duration) / remaining)}, 0.67, 1)`;
+    target.style.transition = `translate ${duration}ms ${ease}`;
     place(target, done ? size : 0);
     target.addEventListener("transitionend", onTransition);
   };
   const onCancel = () => {
     stopTracking();
-    if (el) settle(false, 0, Math.max(0, samples.at(-1)?.d ?? 0), 0);
+    if (el) settle(false, 0, 0);
   };
   const onStart = (event: Event) => {
     const e = event as TouchEvent;
@@ -112,6 +155,7 @@ export function installSwipe(root: HTMLElement | Window, options: SwipeOptions):
       if (d <= Math.abs(across(touch)) * 1.2) return stopTracking();
       el = options.target();
       if (!el) return stopTracking();
+      offset = direction * takeOverEntrance(el, horizontal);
       el.dataset.swiping = options.axis;
       el.style.transition = "none";
     }
@@ -119,19 +163,20 @@ export function installSwipe(root: HTMLElement | Window, options: SwipeOptions):
     const now = performance.now();
     samples.push({ d, t: now });
     samples = samples.filter((s) => now - s.t < 100);
-    place(el, Math.max(0, d));
+    position = Math.max(0, offset + d);
+    place(el, position);
   };
   const onEnd = (event: Event) => {
     const touch = (event as TouchEvent).changedTouches[0];
     if (!start || !touch || touch.identifier !== start.identifier) return onCancel();
-    const d = Math.max(0, along(touch));
+    const d = along(touch);
     stopTracking();
     if (!el) return;
     const now = performance.now();
     const first = samples.find((s) => now - s.t < 100);
     const velocity = first && now > first.t ? (d - first.d) / (now - first.t) : 0;
     const size = horizontal ? el.offsetWidth : el.offsetHeight;
-    settle(swipeCompletes(d, velocity, size), size, d, velocity);
+    settle(swipeCompletes(d, velocity, size), size, velocity);
   };
 
   root.addEventListener("touchstart", onStart, { passive: true });

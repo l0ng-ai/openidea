@@ -54,6 +54,13 @@ function renderPage() {
 const staged = (key: string) => stagedValue(useSettingsDialog.getState(), "global", key);
 
 describe("Agents › General › Voice", () => {
+  it("shows the settings page when WebKit has no voice change events", () => {
+    vi.stubGlobal("speechSynthesis", { speak, cancel: vi.fn(), getVoices: () => voices });
+    renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    expect(speak).toHaveBeenCalledOnce();
+  });
+
   it("lists this device's voices once each, after Automatic, and stores the chosen one", () => {
     renderPage();
     fireEvent.click(screen.getByRole("button", { name: "Read Aloud voice" }));

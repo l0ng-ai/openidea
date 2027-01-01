@@ -63,7 +63,7 @@ impl Process {
             "display_name": "OpenIDEA Python", "language": "python", "interrupt_mode": "signal"
         });
         write_private(&directory.path().join("kernel.json"), &serde_json::to_vec(&spec).map_err(protocol_error)?)?;
-        let mut command = Command::new(python);
+        let mut command = std::process::Command::new(python);
         for arg in &argv[1..] {
             if arg == "{connection_file}" {
                 command.arg(&connection);
@@ -73,14 +73,11 @@ impl Process {
         }
         command
             .current_dir(notebook.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new(".")))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
             .env_remove("JPY_INTERRUPT_EVENT")
             .env_remove("JPY_PARENT_PID")
             .env("PYTHONUNBUFFERED", "1");
-        ide_core::process::prepare(command.as_std_mut());
+        let mut command = Command::from(ide_core::process::prepare_tool_async(command, None).await?);
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;

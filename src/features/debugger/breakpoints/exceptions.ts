@@ -84,6 +84,14 @@ export const BUILTIN_FILTERS: Record<string, ExceptionFilter[]> = {
   ],
   "java-debug": [seed("caught", "Caught Exceptions"), seed("uncaught", "Uncaught Exceptions")],
   "js-debug": [seed("all", "Caught Exceptions"), seed("uncaught", "Uncaught Exceptions")],
+  "php-debug": [
+    seed("Notice", "Notices"),
+    seed("Warning", "Warnings"),
+    seed("Error", "Errors"),
+    seed("Deprecated", "Deprecations"),
+    seed("Exception", "Exceptions"),
+    seed("*", "Everything"),
+  ],
   netcoredbg: [
     seed("user-unhandled", "User-Unhandled Exceptions", false, true),
     seed("all", "All Exceptions", false, true),
@@ -131,7 +139,10 @@ export function isFilterEnabled(filter: ExceptionFilter, choices: Record<string,
   return choices[choiceKey(adapter, filter.filter)] ?? choices[filter.filter] ?? filter.default;
 }
 
-/** The adapter whose all-exception filters are IDEA's "Any exception" Java exception breakpoint. */
+/**
+ * The adapter whose all-exception filters are IDEA's "Any exception" Java exception breakpoint. The
+ * backend applies its choices to java-analyzer's filters too.
+ */
 export const ANY_EXCEPTION_ADAPTER = "java-debug";
 
 /** "Any exception": java-debug's `caught` / `uncaught` filters, under the choices they always had. */

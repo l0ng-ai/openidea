@@ -74,6 +74,62 @@ manifest fields are described in [`plugins/README.md`](README.md).
 - Metrics (`--fs-*`, `--h-*`, `--radius-*`) and fonts (`--font-ui`,
   `--font-mono`) can be overridden too, but a theme normally leaves them alone
   so that compact mode and the user's font settings keep working.
+- The conversation's layout is themeable through `--agent-conversation-width`
+  and the `--agent-chat-*` variables of the `:root` block in `tokens.css`:
+  `--agent-conversation-width` and `--agent-conversation-width-wide` set the
+  message column while the **Conversation width** setting is Normal and Wide
+  (Wide is never narrower than Normal; Full ignores both),
+  `--agent-chat-line-height` and `--agent-chat-line-height-phone` set the line
+  height of message text, and `--agent-chat-row-gap`, `--agent-chat-process-gap`,
+  `--agent-chat-block-gap`, `--agent-chat-list-gap`, `--agent-chat-head-gap`,
+  `--agent-chat-agent-gap`, `--agent-chat-stream-padding`,
+  `--agent-chat-bubble-padding-x`/`-y` and `--agent-chat-code-padding-x`/`-y`
+  set the gaps and padding around and inside messages. Their values in
+  `tokens.css` are the built-in layout.
+- **Selected tab underline.** The selected tab is a rounded pill by default
+  (`--bg-tab-selected`, `--border-tab-selected` and their `-inactive` variants).
+  A theme that wants only a line under the selected tab, as classic IntelliJ
+  themes draw it, sets those background and border tokens to `transparent` and
+  `--tab-underline-selected` / `--tab-underline-selected-inactive` to the line
+  colour.
+
+### Background image and glass surfaces
+
+A theme can bring a background image and glass surfaces: the workbench, the editor, tool
+windows, menus and dialogs turn translucent and blur the image behind them.
+
+```jsonc
+{
+  "id": "harbor-glass",
+  "name": "Harbor Glass",
+  "kind": "dark",
+  "tokens": { "--bg-island": "#14171c" },
+  "backgroundImage": {
+    "path": "images/harbor.jpg", // in the package; png, jpg, gif, webp, svg, bmp or avif, at most 8 MiB
+    "opacity": 40, // percent (default 15)
+    "fill": "scale", // "scale" | "plain" | "tile" (default "scale")
+    "anchor": "center", // "center", "top-left", "top", … "bottom-right" (default "center")
+  },
+  "glass": {
+    "uiSolidity": 20, // workbench surfaces, percent; 100 is opaque (default 30)
+    "popupSolidity": 40, // menus, popups and dialogs, percent (default 50)
+    "blur": 28, // pixels, 0–40 (default 24)
+    "saturation": 160, // percent, 100–300 (default 180)
+  },
+}
+```
+
+- `backgroundImage.path` is relative to the package directory and may not leave it. The image
+  shows while the theme is selected and the user has no background image of their own; one
+  chosen in _Settings › Appearance › Background Image_ replaces it.
+- Declaring `glass` turns it on; `"enabled": false` declares the values without turning it on.
+  Every value other than the image path is optional, and invalid values are rejected.
+- The glass is tinted with the theme's `--bg-island`, `--bg-popup` and `--bg-frame`.
+- Glass values are defaults too. They apply while the user has not set their own glass in
+  _Settings › Appearance › Background Image_; _Use theme defaults_ there returns to the theme's.
+- Glass needs an image: with neither the theme's nor the user's, surfaces stay opaque.
+- High contrast and _Reduce motion_ keep surfaces opaque.
+- New in plugin API 1.24; older versions of OpenIDEA ignore both fields.
 
 ### The editor colour scheme file
 
@@ -192,6 +248,7 @@ ship no `.icls` at all keep the built-in syntax colours.
 | `--bg-input`, `--bg-field` | `TextField.background` |
 | `--border` | `Borders.color` |
 | `--border-strong`, `--border-window` | `Component.borderColor`, `Borders.ContrastBorderColor` |
+| `--border-island` | `Island.borderColor` |
 | `--fg`, `--fg-emphasis` | `Label.foreground` |
 | `--fg-secondary`, `--fg-muted` | `Label.infoForeground`, `Component.infoForeground` |
 | `--fg-subtle`, `--fg-faint` | `Label.disabledForeground` |
@@ -337,7 +394,7 @@ a token.
 
 <!-- BEGIN GENERATED TOKEN REFERENCE: pnpm gen:theme-docs -->
 
-286 themeable tokens: 133 in the UI theme file, 153 in the editor colour scheme file.
+325 themeable tokens: 157 in the UI theme file, 168 in the editor colour scheme file.
 
 ### Surfaces (UI theme)
 
@@ -351,6 +408,8 @@ a token.
 | `--bg-selected` | `#2a4371` | `#d0dffe` |
 | `--bg-selected-strong` | `#2e4d89` | `#bdd3ff` |
 | `--bg-current-line` | `#1f2024` | `#f5f8fe` |
+| `--bg-grid-row-hover` | `#464a4d` | `#edf5fc` |
+| `--bg-injected-fragment` | `#332c29` | `#edfced` |
 | `--bg-debug-line` | `#2a5091` | `#d4e2ff` |
 | `--bg-backdrop` | `#26282c` | `#e9eaee` |
 | `--bg-input` | `#191a1c` | `#ffffff` |
@@ -363,6 +422,7 @@ a token.
 | `--border-popup` | `#33353b` | `#d1d3d9` |
 | `--border-strong` | `#40434a` | `#d1d3d9` |
 | `--border-window` | `#40434a` | `#d1d3d9` |
+| `--border-island` | `transparent` | `transparent` |
 | `--control-off` | `#5f6269` | `#c3c5cb` |
 
 ### Text (UI theme)
@@ -394,6 +454,13 @@ a token.
 | `--chart-series` | `#e07a7c` | `#d9686a` |
 | `--chart-series-secondary` | `#d59637` | `#b55e12` |
 
+### Table heatmap (UI theme)
+
+| Token | Islands Dark | Islands Light |
+|---|---|---|
+| `--db-heatmap-low` | `#57965c70` | `#36965099` |
+| `--db-heatmap-high` | `#bd575770` | `#e46c7899` |
+
 ### Status (UI theme)
 
 | Token | Islands Dark | Islands Light |
@@ -401,6 +468,8 @@ a token.
 | `--danger` | `#f57e84` | `#c54e58` |
 | `--warning` | `#d59637` | `#a56906` |
 | `--success` | `#6db083` | `#338555` |
+| `--bg-run-active` | `#338555` | `var(--success)` |
+| `--bg-run-stop` | `#c54e58` | `var(--danger)` |
 | `--db-connected` | `#2fe02f` | `#00ff00` |
 | `--db-connected-ring` | `#1d6b1d` | `#5b995b` |
 | `--info` | `#548af7` | `#3871e1` |
@@ -411,6 +480,7 @@ a token.
 |---|---|---|
 | `--vcs-modified` | `#70aeff` | `#0033b3` |
 | `--vcs-added` | `#73bd79` | `#067d17` |
+| `--vcs-log-ref-remote` | `#b78cf2` | `#8250c4` |
 | `--vcs-deleted` | `#6f737a` | `#6c707e` |
 | `--vcs-untracked` | `#e88f89` | `#b23247` |
 | `--vcs-ignored` | `#d69a6b` | `#8c4f00` |
@@ -426,8 +496,27 @@ a token.
 | `--diff-inserted-stripe` | `#447152` | `#aadeaa` |
 | `--diff-deleted-stripe` | `#656e76` | `#c8c8c8` |
 | `--diff-conflict-stripe` | `#8f5247` | `#ffc8bd` |
-| `--diff-separator-wave` | `var(--fg-subtle)` | `var(--fg-subtle)` |
+| `--diff-separator-wave` | `#555555` | `#d0d0d0` |
 | `--bg-log-current-branch` | `color-mix(in srgb, var(--accent) 8%, var(--bg-app))` | `color-mix(in srgb, var(--accent) 8%, var(--bg-app))` |
+
+### Repository colours (UI theme)
+
+| Token | Islands Dark | Islands Light |
+|---|---|---|
+| `--repo-color-1` | `#865762` | `#ff6285` |
+| `--repo-color-2` | `#436946` | `#89c398` |
+| `--repo-color-3` | `#5b53af` | `#6d5ff3` |
+| `--repo-color-4` | `#825845` | `#f2b181` |
+| `--repo-color-5` | `#389895` | `#32e0d9` |
+| `--repo-color-6` | `#826a41` | `#fed277` |
+| `--repo-color-7` | `#88458a` | `#f95cff` |
+| `--repo-color-8` | `#947259` | `#be906d` |
+| `--repo-color-9` | `#178e63` | `#4ff2b7` |
+| `--repo-color-10` | `#583d7a` | `#a177f4` |
+| `--repo-color-11` | `#227985` | `#3fb3b8` |
+| `--repo-color-12` | `#875887` | `#b979b9` |
+| `--repo-color-13` | `#8c7b58` | `#ecca88` |
+| `--repo-color-14` | `#5a5d6b` | `#c9ccd6` |
 
 ### Syntax (editor scheme)
 
@@ -435,6 +524,7 @@ a token.
 |---|---|---|
 | `--syn-keyword` | `#cf8e6d` | `#0033b3` |
 | `--syn-string` | `#6aab73` | `#067d17` |
+| `--syn-yaml-value` | `var(--fg-editor)` | `var(--fg-editor)` |
 | `--syn-type` | `#bcbec4` | `#000000` |
 | `--syn-function` | `#56a8f5` | `#00627a` |
 | `--syn-function-call` | `#bcbec4` | `#080808` |
@@ -468,6 +558,20 @@ a token.
 | `--syn-python-constant` | `var(--syn-constant)` | `var(--syn-constant)` |
 | `--syn-python-property` | `var(--syn-property)` | `var(--syn-property)` |
 | `--syn-python-type-parameter` | `var(--syn-type)` | `var(--syn-type)` |
+| `--syn-java-type-parameter` | `#16baac` | `#007e8a` |
+| `--syn-scala-class` | `var(--syn-type)` | `var(--syn-type)` |
+| `--syn-scala-trait` | `var(--syn-type)` | `var(--syn-type)` |
+| `--syn-scala-object` | `var(--syn-type)` | `var(--syn-type)` |
+| `--syn-scala-enum` | `var(--syn-type)` | `var(--syn-type)` |
+| `--syn-scala-enum-entry` | `var(--syn-constant)` | `var(--syn-constant)` |
+| `--syn-scala-type-alias` | `var(--syn-type)` | `var(--syn-type)` |
+| `--syn-scala-type-parameter` | `var(--syn-java-type-parameter)` | `var(--syn-java-type-parameter)` |
+| `--syn-scala-val` | `var(--syn-property)` | `var(--syn-property)` |
+| `--syn-scala-var` | `var(--syn-property)` | `var(--syn-property)` |
+| `--syn-scala-local-variable` | `var(--syn-variable)` | `var(--syn-variable)` |
+| `--syn-scala-pattern-variable` | `var(--syn-variable)` | `var(--syn-variable)` |
+| `--syn-scala-implicit-parameter` | `var(--syn-param)` | `var(--syn-param)` |
+| `--syn-scala-doc-comment-tag` | `var(--syn-doc-comment-tag)` | `var(--syn-doc-comment-tag)` |
 | `--syn-python-parentheses` | `var(--syn-punct)` | `var(--syn-punct)` |
 | `--syn-python-brackets` | `var(--syn-punct)` | `var(--syn-punct)` |
 | `--syn-python-braces` | `var(--syn-punct)` | `var(--syn-punct)` |
@@ -648,6 +752,8 @@ a token.
 | `--border-tab-selected` | `#2e4d89` | `#a7c5ff` |
 | `--bg-tab-selected-inactive` | `#26282c` | `#e9eaee` |
 | `--border-tab-selected-inactive` | `#40434a` | `#d1d3d9` |
+| `--tab-underline-selected` | `transparent` | `transparent` |
+| `--tab-underline-selected-inactive` | `transparent` | `transparent` |
 | `--bg-tab-hover` | `#ffffff17` | `#00000012` |
 | `--border-editor-tabs` | `#26282c` | `#e9eaee` |
 | `--bg-tree-selected` | `#2a4371` | `#d0dffe` |

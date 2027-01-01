@@ -73,6 +73,31 @@ pub async fn clipboard_text(app: AppHandle) -> IdeResult<Option<String>> {
     }
 }
 
+/// Whether the clipboard offers plain text, without requesting its contents on focus.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn clipboard_has_text(app: AppHandle) -> IdeResult<bool> {
+    with_clipboard(app, || Ok(ide_clipboard::has_text())).await
+}
+
+/// A number that changes whenever the clipboard does, without requesting its contents: an owner
+/// that does not answer blocks a read on macOS (#10098). None on Linux, which has no such number.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn clipboard_change_count(app: AppHandle) -> IdeResult<Option<u32>> {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = app;
+        Ok(None)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        with_clipboard(app, || Ok(Some(ide_clipboard::change_count()))).await
+    }
+}
+
 /// Absolute paths on the clipboard, empty when it holds no file list.
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -184,9 +209,11 @@ fn slash(path: &Path) -> String {
 }
 
 ide_command::desktop_domain!(
+    clipboard_change_count,
     clipboard_file_list,
     clipboard_has_files,
     clipboard_has_image,
+    clipboard_has_text,
     clipboard_image,
     clipboard_set_file_list,
     clipboard_text,

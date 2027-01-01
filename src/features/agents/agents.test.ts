@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { iconMarkup } from "@/ui/icons";
 import type { AgentConfigOption, AgentEntry, AgentProvider, AgentStatus, AgentTask } from "@/bindings";
 import {
   applyCompletion,
@@ -27,14 +28,17 @@ import {
   recall,
   toPrompt,
   mergeMatches,
+  matchSubagents,
   messageTokens,
   fenced,
   fencedBlocks,
   fenceLabel,
+  parseMention,
   pastedPaths,
   looksLikeTrace,
   placesInText,
   retryParts,
+  subagentMention,
   usageLabel,
   limitLabel,
   costLabel,
@@ -51,11 +55,13 @@ import {
   findSubagent,
   groupTasks,
   providerIcon,
+  providerLogo,
   subagentTitle,
   turnNumbers,
   upsertEntry,
   type SubagentEntry,
 } from "./model";
+import { agentIcon } from "./store";
 import { markdownHtml } from "./Markdown";
 
 function task(id: string, status: AgentStatus, createdMs: number, updatedMs = createdMs): AgentTask {
@@ -90,12 +96,75 @@ const option = (category: string, values: string[], current: string | null): Age
   via: "option",
 });
 
+describe("providerLogo", () => {
+  const svg = (name: string) => `data:image/svg+xml;base64,${btoa(name)}`;
+
+  it("is the bundled or generic icon without an image", () => {
+    expect(providerLogo({ id: "claude" })).toBe("agent-claude");
+    expect(providerLogo({ id: "work", base: "claude", icon: null })).toBe("agent-claude");
+    // The file is named but cannot be used.
+    expect(providerLogo({ id: "mine", icon: { url: null, urlDark: null } })).toBe("toolwindow-agents");
+  });
+
+  it("is one name per image, whichever agent shows it", () => {
+    const name = providerLogo({ id: "mine", icon: { url: svg("a") } });
+    expect(name).toBe(providerLogo({ id: "other", icon: { url: svg("a") } }));
+    expect(name).not.toBe(providerLogo({ id: "mine", icon: { url: svg("b") } }));
+    expect(name).not.toBe(providerLogo({ id: "mine", icon: { url: svg("a"), urlDark: svg("b") } }));
+  });
+
+  it("reads an entry's images once, and names the same image alike in a refreshed entry", () => {
+    const entry = () => ({ id: "mine", icon: { url: svg("once"), urlDark: svg("once dark") } });
+    const agent = entry();
+    const name = providerLogo(agent);
+    const stringify = vi.spyOn(JSON, "stringify");
+    try {
+      expect(providerLogo(agent)).toBe(name);
+      expect(providerLogo({ ...agent })).toBe(name);
+      expect(stringify).not.toHaveBeenCalled();
+    } finally {
+      stringify.mockRestore();
+    }
+    expect(providerLogo(entry())).toBe(name);
+  });
+
+  it("keeps each agent's own fallback when agents share an icon object", () => {
+    const icon = { url: svg("shared") };
+    const mine = providerLogo({ id: "mine", icon });
+    const copy = providerLogo({ id: "work", base: "claude", icon });
+    expect(iconMarkup(mine)?.replace(/data-icon="[^"]*"/, "")).toBe(
+      iconMarkup("toolwindow-agents")?.replace(/data-icon="[^"]*"/, ""),
+    );
+    expect(copy).not.toBe(mine);
+    expect(providerLogo({ id: "mine", icon })).toBe(mine);
+    expect(providerLogo({ id: "claude", icon })).toBe(copy);
+  });
+
+  it("uses the registry's icon only for agents without a bundled logo", () => {
+    const icon = { registryUrl: "https://cdn.example.com/x.svg" };
+    expect(providerLogo({ id: "cline", icon })).toBe("agent-cline");
+    expect(providerLogo({ id: "unbundled", icon })).not.toBe("toolwindow-agents");
+  });
+
+  it("follows the agent list for tasks, also for a copy or a removed agent", () => {
+    const providers = [
+      { id: "mine", icon: { url: svg("a") } },
+      { id: "work", base: "claude" },
+    ] as AgentProvider[];
+    expect(agentIcon("mine", providers)).toBe(providerLogo({ id: "mine", icon: { url: svg("a") } }));
+    expect(agentIcon("work", providers)).toBe("agent-claude");
+    expect(agentIcon("gone", providers)).toBe("toolwindow-agents");
+  });
+});
+
 describe("providerIcon", () => {
   it("uses the agent's logo, shared by its legacy and adapter ids", () => {
     expect(providerIcon("devin")).toBe("agent-devin");
     expect(providerIcon("amp-acp")).toBe("agent-amp-acp");
     expect(providerIcon("claude-acp")).toBe("agent-claude");
+    expect(providerIcon("codebuddy")).toBe("agent-codebuddy-code");
     expect(providerIcon("codex-acp")).toBe("agent-codex");
+    expect(providerIcon("deepcode")).toBe("agent-deepcode");
     expect(providerIcon("kimi-code")).toBe("agent-kimi");
     expect(providerIcon("opencode-v2")).toBe("agent-opencode");
     expect(providerIcon("hermes-work")).toBe("agent-hermes");
@@ -204,6 +273,68 @@ describe("agent composer", () => {
       { kind: "command", value: "/review" },
       { kind: "text", value: "." },
     ]);
+  });
+
+  it("keeps full-width parentheses in a reference's file name", () => {
+    expect(messageTokens("路由 /my-route @设计文档-库存管理（终稿）.md")).toEqual([
+      { kind: "text", value: "路由 " },
+      { kind: "command", value: "/my-route" },
+      { kind: "text", value: " " },
+      { kind: "file", value: "@设计文档-库存管理（终稿）.md" },
+    ]);
+  });
+
+  it("ends a reference at a full-width parenthetical note after the path", () => {
+    expect(messageTokens("看 @a.md（见附件） 和 @报告（终稿）")).toEqual([
+      { kind: "text", value: "看 " },
+      { kind: "file", value: "@a.md" },
+      { kind: "text", value: "（见附件） 和 " },
+      { kind: "file", value: "@报告（终稿）" },
+    ]);
+  });
+
+  it("names a subagent the way Claude Code reads it", () => {
+    const names = ["code-reviewer", "review-toolkit:api-reviewer", "Release Notes Writer"];
+    expect([...names, "réviseur", "best(api)", "c++", "审查员", 'the "best" one'].map(subagentMention)).toEqual([
+      "@agent-code-reviewer",
+      "@agent-review-toolkit:api-reviewer",
+      '@"Release Notes Writer (agent)"',
+      '@"réviseur (agent)"',
+      '@"best(api) (agent)"',
+      '@"c++ (agent)"',
+      '@"审查员 (agent)"',
+      null,
+    ]);
+  });
+
+  it.each(["@agent-code-reviewer@acme-api", '@"réviseur (agent)"', '@"best(api) (agent)"', '@"审查员 (agent)"'])(
+    "reads %s as one reference",
+    (mention) => {
+      expect(messageTokens(`ask ${mention}, please`)).toEqual([
+        { kind: "text", value: "ask " },
+        { kind: "file", value: mention },
+        { kind: "text", value: ", please" },
+      ]);
+    },
+  );
+
+  it("reads a quoted subagent as one reference that names no file", () => {
+    expect(messageTokens('ask @"Release Notes Writer (agent)", then @"a.ts')).toEqual([
+      { kind: "text", value: "ask " },
+      { kind: "file", value: '@"Release Notes Writer (agent)"' },
+      { kind: "text", value: ", then " },
+      { kind: "file", value: '@"a.ts' },
+    ]);
+    expect(parseMention('@"Release Notes Writer (agent)"')).toBeNull();
+  });
+
+  it("offers the subagents that hold the query, those that start with it first", () => {
+    const subagents = ["test-reviewer", "Review Planner", "code-reviewer", "test-runner"].map((name) => ({ name }));
+    const names = (q: string, max = 5) => matchSubagents(subagents, q, max).map((s) => s.name);
+    expect(names("rev")).toEqual(["Review Planner", "code-reviewer", "test-reviewer"]);
+    expect(names("rev", 2)).toEqual(["Review Planner", "code-reviewer"]);
+    expect(names("xyz")).toEqual([]);
+    expect(names("")).toEqual([]);
   });
 
   it("completes @files and /commands anywhere at a word boundary", () => {
@@ -395,6 +526,17 @@ describe("agent composer", () => {
     expect(commandArgHintAt("run /review ", 12, cmds)).toBeNull();
   });
 
+  it("keeps a file mention before a sentence-ending period", () => {
+    const files = [{ path: "/w/a.ts", rel: "a.ts" }];
+    const paths = (text: string) => toPrompt({ text, files, images: [] }).files;
+    expect(paths("Check @a.ts.")).toEqual(["/w/a.ts"]);
+    expect(paths("Check @a.ts. Then report back.")).toEqual(["/w/a.ts"]);
+    expect(paths("(Check @a.ts.) Or @b")).toEqual(["/w/a.ts"]);
+    expect(paths("Check @a.ts…")).toEqual(["/w/a.ts"]);
+    expect(paths("Check @a.ts:3-5.")).toEqual(["/w/a.ts"]);
+    expect(paths("Check @a.ts.bak.")).toEqual([]);
+  });
+
   it("sends only the files still mentioned", () => {
     const prompt = toPrompt({
       text: " look at @src/a.rs:3-5 and @b.rs ",
@@ -526,11 +668,12 @@ describe("agent composer", () => {
         "bypassPermissions",
         "auto_edit",
         "read-only",
+        "auto-review",
         "x",
         "https://agentclientprotocol.com/protocol/session-modes#agent",
         "https://agentclientprotocol.com/protocol/session-modes#autopilot",
-      ].map(modeIcon),
-    ).toEqual(["lock", "edit", "todo", "run", "unlock", "edit", "eye", "lock", "run", "run"]);
+      ].map((mode) => modeIcon(mode)),
+    ).toEqual(["lock", "edit", "todo", "run", "unlock", "edit", "eye", "toolwindow-inspection", "lock", "run", "run"]);
     expect(bypassDefaults([...config, permissions])).toEqual({
       allow_all: "on",
     });
@@ -545,6 +688,19 @@ describe("agent composer", () => {
       name: "a.png",
     });
     expect(imageFromDataUrl("data:text/plain;base64,AAA")).toBeNull();
+  });
+
+  it("keeps the eye off Codex's Ask mode, which edits after asking", () => {
+    const modes = ["read-only", "ask", "auto", "auto-review", "full-access"];
+    expect(modes.map((mode) => modeIcon(mode, "codex"))).toEqual([
+      "eye",
+      "lock",
+      "run",
+      "toolwindow-inspection",
+      "unlock",
+    ]);
+    expect(modeIcon("ask")).toBe("eye");
+    expect(modeIcon("ask", "cursor")).toBe("eye");
   });
 
   it("renders an ACP boolean config option as a two-state setting", () => {
@@ -766,9 +922,9 @@ describe("agents model", () => {
 
   it("gives the text of a list item with a nested list its own block", () => {
     const html = markdownHtml("- **parent** text:\n  - child\n- plain");
-    expect(html).toContain("<li><div><strong>parent</strong> text:</div><ul>");
-    expect(html).toContain("<li>child</li>");
-    expect(html).toContain("<li>plain</li>");
+    expect(html).toContain('<li dir="ltr"><div><strong>parent</strong> text:</div><ul dir="ltr">');
+    expect(html).toContain('<li dir="ltr">child</li>');
+    expect(html).toContain('<li dir="ltr">plain</li>');
   });
 });
 

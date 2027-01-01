@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { useProject } from "@/platform/project";
+import { provideLeaveProjectGuard, useProject } from "@/platform/project";
 import type { RemoteSession, RemoteTarget } from "@/platform/ipc";
 import { usePlatform } from "@/platform/platformInfo";
 import { confirmProjectTrust } from "@/platform/projectTrust";
-import { useRemote } from "@/platform/remote";
+import { provideDevContainerPrompt, useRemote } from "@/platform/remote";
 import { chooseProjectWindow, openPolicy, openRemoteProject, projectWindowOverride } from "./projectWindow";
 import { ask } from "./messages";
 import { commands } from "@/platform/ipc";
@@ -220,4 +220,21 @@ describe("a recent project opened with a modifier key", () => {
     expect(here).toHaveBeenCalledOnce();
     expect(ask).not.toHaveBeenCalled();
   });
+});
+
+it("asks about a changed dev container before leaving the project", async () => {
+  const container: RemoteTarget = { kind: "devContainer", folder: "/work/app", config: "" };
+  const rebuild = async () => {};
+  const leave = vi.fn(async () => true);
+  const prompt = vi.fn(async (): Promise<(() => Promise<void>) | null> => null);
+  const here = vi.fn(async () => {});
+  const off = [provideDevContainerPrompt(prompt), provideLeaveProjectGuard(leave)];
+  expect(await openRemoteProject(container, "/work/app", here, "same")).toBe(false);
+  expect(leave).not.toHaveBeenCalled();
+  expect(here).not.toHaveBeenCalled();
+  prompt.mockResolvedValue(rebuild);
+  expect(await openRemoteProject(container, "/work/app", here, "same")).toBe(true);
+  expect(leave).toHaveBeenCalledOnce();
+  expect(here).toHaveBeenCalledExactlyOnceWith(rebuild);
+  off.forEach((f) => f());
 });

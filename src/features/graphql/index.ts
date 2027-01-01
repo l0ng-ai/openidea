@@ -5,6 +5,7 @@
  * support (completion, diagnostics, navigation) comes from `graphql-lsp`,
  * declared in `languages/graphql.toml`.
  */
+import { lazyComponent } from "@/ui";
 import { activeEditor, registerEditorContribution } from "@/editor/api";
 import { registerActions } from "@/platform/actions";
 import { onFileOperation } from "@/platform/fileOps";
@@ -12,7 +13,6 @@ import { basename, useProject } from "@/platform/project";
 import { registerOverlay, registerToolWindow, toolWindowService } from "@/workbench/contributions";
 import { EnvironmentDialogOverlay } from "./EnvironmentDialog";
 import { GRAPHQL_LANGUAGE, graphqlEditorExtension, runFromView } from "./editor";
-import { GraphQLTabs, GraphQLView } from "./GraphQLView";
 import { isConfigFile, isSchemaFile } from "./model";
 import {
   TOOL_WINDOW,
@@ -23,6 +23,9 @@ import {
   resetGraphQL,
   useGraphQL,
 } from "./store";
+
+const GraphQLTabs = lazyComponent(() => import("./GraphQLView").then((m) => m.GraphQLTabs));
+const GraphQLView = lazyComponent(() => import("./GraphQLView").then((m) => m.GraphQLView));
 
 function activeGraphQLEditor() {
   const e = activeEditor();
@@ -50,8 +53,11 @@ export function activate(): () => void {
     }),
     // New or deleted schema / config files change what discovery finds.
     onFileOperation((op) => {
-      if (!useGraphQL.getState().projects) return;
-      if (op.paths.some((p) => isSchemaFile(basename(p)) || isConfigFile(basename(p)))) void discoverSchemasNow();
+      if (!op.paths.some((p) => isSchemaFile(basename(p)) || isConfigFile(basename(p)))) return;
+      const { projects, discovery } = useGraphQL.getState();
+      // After a failure `projects` stays null. A schema or config change may search again.
+      if (!projects && discovery !== "error") return;
+      void discoverSchemasNow(true);
     }),
     registerActions([
       {
@@ -104,7 +110,7 @@ export function activate(): () => void {
         icon: "refresh",
         keywords: ["graphql", "schema", "refresh", "reload"],
         when: "projectOpen",
-        run: () => discoverSchemasNow(),
+        run: () => discoverSchemasNow(true),
       },
       {
         id: "graphql.runQuery",

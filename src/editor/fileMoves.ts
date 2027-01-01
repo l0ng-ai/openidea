@@ -1,6 +1,7 @@
 /** IDEA keeps editors on files that a refactoring moves or renames: they reopen at the new paths. */
 import type { FileMove } from "@/bindings";
 import { openEditorPaths } from "@/editor/api";
+import { offsetsToRange } from "@/editor/lsp/positions";
 import { movedPath, notifyFilesMoved, trackFileMove } from "@/platform/fileOps";
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import { isSameOrInside } from "@/platform/paths";
@@ -35,6 +36,9 @@ export async function withEditorsFollowing<T>(
   const openBefore = editor ? openEditorPaths() : [];
   if (editor && save) await saveAllQuietly(editor);
   const active = editor?.activePath() ?? null;
+  const last = editor?.lastTextEditor?.();
+  const range = last?.state.selection.main;
+  const selected = last && range && !range.empty ? offsetsToRange(last.state.doc, range.from, range.to) : null;
   const { result, applied } = await trackFileMove(root, async () => {
     const result = await run();
     const applied = done(result);
@@ -51,14 +55,31 @@ export async function withEditorsFollowing<T>(
       removed: applied.map((m) => m.from),
     });
   if (!editor || !open.length) return result;
-  // The editor closes tabs of removed files in a queue; an open that starts before an
-  // active tab's close counts as superseded and stays in the background.
-  // oxlint-disable-next-line no-await-in-loop -- queued closes must finish before any open starts
-  for (const p of open) await editor.closePath?.(p).catch(() => false);
-  const ordered = active && open.includes(active) ? [...open.filter((p) => p !== active), active] : open;
-  // oxlint-disable-next-line no-await-in-loop -- opens follow closes; the active tab is deliberately last
-  for (const p of ordered) await editor.openFile(movedPath(p, applied), { focus: false }).catch(() => {});
-  if (active && !open.includes(active)) await editor.openFile(active, { focus: false }).catch(() => {});
+  // The tabs only reopen at the new paths: Back / Forward keeps the places it had (moved above).
+  const reopen = async () => {
+    // The editor closes tabs of removed files in a queue; an open that starts before an
+    // active tab's close counts as superseded and stays in the background.
+    // oxlint-disable-next-line no-await-in-loop -- queued closes must finish before any open starts
+    for (const p of open) await editor.closePath?.(p).catch(() => false);
+    const context = active ?? last?.path;
+    const ordered = context && open.includes(context) ? [...open.filter((p) => p !== context), context] : open;
+    for (const p of ordered) {
+      const selection =
+        p === last?.path && selected
+          ? { ...selected.start, endLine: selected.end.line, endCol: selected.end.col }
+          : undefined;
+      // oxlint-disable-next-line no-await-in-loop -- opens follow closes; the context tab is deliberately last
+      await editor
+        .openFile(movedPath(p, applied), {
+          focus: false,
+          selection,
+          selectionDoc: selection ? last?.state.doc : undefined,
+        })
+        .catch(() => {});
+    }
+    if (active && !open.includes(active)) await editor.openFile(active, { focus: false }).catch(() => {});
+  };
+  await (editor.withoutNavigationHistory ? editor.withoutNavigationHistory(reopen) : reopen());
   return result;
 }
 

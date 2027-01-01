@@ -50,6 +50,7 @@ describe("remote folder browser", () => {
 
 const ssh = (config: string) => ({ kind: "ssh", config }) as const;
 const wsl = (distro: string) => ({ kind: "wsl", distro }) as const;
+const iroh = (host: string) => ({ kind: "iroh", host }) as const;
 const container = (folder: string) => ({ kind: "devContainer", folder, config: "" }) as const;
 
 describe("remote project locations", () => {
@@ -58,6 +59,12 @@ describe("remote project locations", () => {
     expect(loc).toBe("ssh://mac%20mini%2F1/Users/me/repo");
     expect(parseRemoteLocation(loc)).toEqual({ target: ssh("mac mini/1"), path: "/Users/me/repo" });
     expect(parseRemoteLocation("/Users/me/repo")).toBeNull();
+  });
+
+  it("round-trip the folder of a Windows host", () => {
+    const loc = remoteLocation(ssh("win"), "C:/src/app");
+    expect(loc).toBe("ssh://win/C:/src/app");
+    expect(parseRemoteLocation(loc)).toEqual({ target: ssh("win"), path: "C:/src/app" });
   });
 
   it("round-trip a WSL distribution and the path", () => {
@@ -79,6 +86,34 @@ describe("remote project locations", () => {
       target,
       path: "/workspaces/app",
     });
+  });
+
+  it("keeps an SSH dev container distinct by host, project and configuration", () => {
+    const target = {
+      kind: "sshDevContainer",
+      ssh: "dev:1",
+      folder: "/srv/my app",
+      config: ".devcontainer/py/devcontainer.json",
+    } as const;
+    const path = "/workspaces/app";
+    const location = remoteLocation(target, path);
+    expect(location).toBe(
+      "ssh-devcontainer://dev%3A1:%2Fsrv%2Fmy%20app:.devcontainer%2Fpy%2Fdevcontainer.json/workspaces/app",
+    );
+    expect(parseRemoteLocation(location)).toEqual({ target, path });
+    expect(parseRemoteLocation("ssh-devcontainer://box/workspaces/app")).toBeNull();
+    localStorage.clear();
+    for (const t of [target, { ...target, ssh: "b" }, { ...target, folder: "/other" }, { ...target, config: "" }]) {
+      rememberRemote({ target: t, path, name: "app", host: "dev", openedAtMs: 1 });
+    }
+    expect(recentRemotes()).toHaveLength(4);
+  });
+
+  it("round-trip a P2P (iroh) host endpoint id and the path", () => {
+    const loc = remoteLocation(iroh("abc123endpoint"), "/home/me/app");
+    expect(loc).toBe("iroh://abc123endpoint/home/me/app");
+    expect(parseRemoteLocation(loc)).toEqual({ target: iroh("abc123endpoint"), path: "/home/me/app" });
+    expect(parseRemoteLocation("iroh://abc123endpoint")).toBeNull();
   });
 
   it("remembers recent remote projects most recent first, once each", () => {
@@ -151,5 +186,10 @@ it("migrates a snapshot taken before WSL support, and never trusts a WSL distrib
 it("labels the status bar with the transport and where the project runs", () => {
   expect(remoteBadge({ target: wsl("Ubuntu"), host: "Ubuntu" })).toBe("WSL: Ubuntu");
   expect(remoteBadge({ target: ssh("a"), host: "me@a:22" })).toBe("SSH: me@a:22");
+  expect(remoteBadge({ target: iroh("abc123endpoint"), host: "home-box" })).toBe("P2P: home-box");
+  expect(remoteBadge({ target: iroh("abc123endpoint"), host: "home-box" }, { direct: true })).toBe("P2P: home-box");
+  expect(remoteBadge({ target: iroh("abc123endpoint"), host: "home-box" }, { direct: false })).toBe(
+    "P2P (Relay): home-box",
+  );
   expect(remoteBadge({ target: container("/w/app"), host: "app" })).toBe("Dev Container: app");
 });

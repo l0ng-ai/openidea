@@ -1,0 +1,20 @@
+# name	query	matched indices and humps (the query's first letter and its upper-case letters that
+# start a word) of the split with the most humps, or - when the query doesn't abbreviate the name.
+# Read by `abbreviations` in src/matching.rs.
+SpringBootApplication	SBA	0,6,10	3
+SpringBootApplication	sba	0,6,10	1
+SpringBootApplication	SpBoApp	0,1,6,7,10,11,12	3
+STATUS_BAD_REQUEST	SBA	0,7,8	2
+setBarBAZ	SBA	0,6,7	2
+getAutoConfigurationEntry	gACE	0,3,7,20	4
+queryForObject	qFO	0,5,8	3
+setBanner	SBA	-
+OrderService	rS	-
+Foo2Bar	F2B	0,3,4	2
+FileSystem_2_Buffer	F2B	0,11,13	2
+HTTPServer	HS	0,4	2
+URLConnection	URLC	0,1,2,3	2
+IOException	IOE	0,1,2	2
+XMLHttpRequest	XHR	0,3,7	3
+AbstractApplicationContext	AAC	0,8,19	3
+ASM_IF_ACMPEQ	AAC	0,7,8	2

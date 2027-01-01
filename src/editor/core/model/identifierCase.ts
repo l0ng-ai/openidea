@@ -6,7 +6,8 @@ export const identifierCases = ["snake", "screaming", "kebab", "camel", "pascal"
 export type IdentifierCase = (typeof identifierCases)[number];
 
 const WORD = /[\p{L}\p{N}]/u;
-const SEPARATOR = /[^\p{L}\p{N}]/u;
+/** A combining mark (a decomposed accent, a vowel sign) belongs to the letter before it. */
+const SEPARATOR = /[^\p{L}\p{M}\p{N}]/u;
 const LOWER = /\p{Ll}/u;
 const UPPER = /\p{Lu}/u;
 const DIGIT = /\p{N}/u;
@@ -19,7 +20,8 @@ const DIGIT = /\p{N}/u;
 export function identifierWords(text: string): string[] {
   const out: string[] = [];
   let word: string[] = [];
-  const chars = Array.from(text);
+  // Characters with their marks; a mark after `_` or `-` starts the next word.
+  const chars = text.match(/[_-]|[\s\S]\p{M}*/gu) ?? [];
   for (const [i, c] of chars.entries()) {
     if (SEPARATOR.test(c)) {
       if (word.length) out.push(word.join(""));
@@ -42,8 +44,8 @@ export function identifierWords(text: string): string[] {
 export function wordSpan(text: string): { from: number; to: number } | null {
   const from = text.search(WORD);
   if (from < 0) return null;
-  const last = text.search(/[\p{L}\p{N}](?![\s\S]*[\p{L}\p{N}])/u);
-  return { from, to: last + (text.codePointAt(last)! > 0xffff ? 2 : 1) };
+  const last = /[\p{L}\p{N}]\p{M}*(?![\s\S]*[\p{L}\p{N}])/u.exec(text)!;
+  return { from, to: last.index + last[0].length };
 }
 
 /** The style `text` is written in; null when it has no letter with a case. */
@@ -63,6 +65,8 @@ export function toIdentifierCase(text: string, style: IdentifierCase): string {
   const upper = (c: string) => c.toUpperCase();
   const words = identifierWords(text).map((w) => Array.from(w));
   const every = (c: (ch: string) => string) => words.map((cs) => cs.map(c).join(""));
+  /** The words with their acronyms (`parseHTTP`); a name without a lower-case letter (`MAX_VALUE`) has none. */
+  const spelled = () => (LOWER.test(text) ? words : words.map((cs) => Array.from(cs.join("").toLowerCase())));
   /** The first letter in the case of `c`, the rest as written. */
   const lead = (cs: string[], c: (ch: string) => string) => (cs.length ? c(cs[0]!) + cs.slice(1).join("") : "");
   switch (style) {
@@ -73,21 +77,26 @@ export function toIdentifierCase(text: string, style: IdentifierCase): string {
     case "kebab":
       return every(lower).join("-");
     case "camel":
-      return words.map((cs, i) => lead(cs, i ? upper : lower)).join("");
+      // The first word is all lower case (`xmlHttpRequest`).
+      return spelled()
+        .map((cs, i) => (i ? lead(cs, upper) : cs.join("").toLowerCase()))
+        .join("");
     case "pascal":
-      return words.map((cs) => lead(cs, upper)).join("");
+      return spelled()
+        .map((cs) => lead(cs, upper))
+        .join("");
   }
 }
 
 /**
- * `text` in the next style of the cycle, skipping the styles that write it the
+ * The next style of the cycle for `text`, skipping the styles that write it the
  * same way and those `enabled` turns off (Settings › Editor › General › Smart
  * Keys); null when none writes it differently.
  */
-export function cycleIdentifierCase(
+export function nextIdentifierCase(
   text: string,
   enabled: Readonly<Partial<Record<IdentifierCase, boolean>>> = {},
-): string | null {
+): IdentifierCase | null {
   const current = identifierCase(text);
   if (!current) return null;
   // One word has three spellings, not five: name → Name → NAME.
@@ -97,8 +106,17 @@ export function cycleIdentifierCase(
   const order = all.filter((style) => style === current || enabled[style] !== false);
   const start = Math.max(0, order.indexOf(current));
   for (let step = 1; step <= order.length; step++) {
-    const next = toIdentifierCase(text, order[(start + step) % order.length]!);
-    if (next !== text) return next;
+    const next = order[(start + step) % order.length]!;
+    if (toIdentifierCase(text, next) !== text) return next;
   }
   return null;
+}
+
+/** `text` in the next style of the cycle; null when none writes it differently. */
+export function cycleIdentifierCase(
+  text: string,
+  enabled: Readonly<Partial<Record<IdentifierCase, boolean>>> = {},
+): string | null {
+  const next = nextIdentifierCase(text, enabled);
+  return next && toIdentifierCase(text, next);
 }

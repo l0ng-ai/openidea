@@ -82,8 +82,9 @@ export function AutomationsSettingsPage({ backend = defaultAutomationsBackend }:
             <Button
               size="small"
               onClick={() => {
-                closeSettings();
-                openAutomations();
+                void openAutomations()
+                  .catch(() => {})
+                  .finally(closeSettings);
               }}
             >
               <T>Open Automations</T>

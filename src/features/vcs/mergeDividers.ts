@@ -6,7 +6,7 @@
  */
 import { StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { bandPath, extent } from "./diffScroll";
+import { bandHeight, bandPath, extent } from "./diffScroll";
 import { mergeChangeType } from "./mergeGutters";
 import { changesSide, mergeField, type MergeSide } from "./mergeModel";
 import "./diffBands.css";
@@ -60,7 +60,7 @@ export function drawMergeDivider(
 ) {
   const rect = divider.getBoundingClientRect();
   const w = rect.width;
-  const h = rect.height;
+  const h = bandHeight(rect, sideView, result);
   if (!w || !h) return;
   svg.setAttribute("width", String(w));
   svg.setAttribute("height", String(h));

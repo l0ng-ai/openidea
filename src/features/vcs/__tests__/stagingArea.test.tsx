@@ -236,6 +236,31 @@ describe("staging operations of the tree's nodes", () => {
     expect(actions.some((item) => item.action === "vcs.rollback")).toBe(false);
   });
 
+  it("rolls back only the working side of an Unstaged Changes row when grouping by staging state without the staging area", () => {
+    // The checkbox interface's View Options › Group By Staging State lists a partially staged
+    // file under both Staged Changes and Unstaged Changes (#11265).
+    useSettings(false);
+    useCommit.setState({ groupByStaging: true });
+    try {
+      const tree = buildChangeTree([stagedOnly, partial, unstagedOnly], "/p", false, undefined, [], true);
+      const rowOf = (group: "staged" | "unstaged", path: string) =>
+        changeFileNodes(tree).find((node) => node.group === group && node.path === path)!;
+      const unstagedActions = nodeMenu([rowOf("unstaged", partial.path)], []).filter((item) => item.kind === "action");
+      expect(unstagedActions).toContainEqual(
+        expect.objectContaining({ action: ROLLBACK_UNSTAGED, arg: [partial.path] }),
+      );
+      expect(unstagedActions.some((item) => item.action === "vcs.rollback")).toBe(false);
+      // A row under Staged Changes keeps the whole-file Rollback.
+      expect(
+        nodeMenu([rowOf("staged", partial.path)], []).some(
+          (item) => item.kind === "action" && item.action === "vcs.rollback",
+        ),
+      ).toBe(true);
+    } finally {
+      useCommit.setState({ groupByStaging: false });
+    }
+  });
+
   it("has no Commit File…: a commit takes the whole index", () => {
     useSettings(true);
     const labels = (items: MenuItem[]) => items.map((i) => ("label" in i ? i.label : null));
@@ -329,6 +354,18 @@ describe("the Commit tool window with the staging area", () => {
     const labels = useContextMenuStore.getState().menu!.items.map((i) => ("label" in i ? i.label : null));
     act(() => useContextMenuStore.setState({ menu: null }));
     expect(labels).not.toContain("Staging State");
+  });
+
+  it.each([
+    [false, ["vcs.changelist.new"]],
+    [true, undefined],
+  ])("offers New Changelist below the rows while change lists are on (staging area = %s)", (staging, expected) => {
+    useSettings(staging);
+    render(<ChangesTree mode="commit" />);
+    fireEvent.contextMenu(screen.getByRole("tree", { name: "Changes" }));
+    const items = useContextMenuStore.getState().menu?.items;
+    act(() => useContextMenuStore.setState({ menu: null }));
+    expect(items?.map((i) => (i.kind === "action" ? i.action : i.kind))).toEqual(expected);
   });
 
   it("stages a file from its row's button", async () => {

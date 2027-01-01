@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory() as output:
                         '-classpath', os.pathsep.join(map(str, classpath)), '-d', output,
                         *map(str, sorted((root / source).rglob('*.java')))], check=True)
     files = {p.relative_to(output).as_posix(): p.read_bytes() for p in pathlib.Path(output).rglob('*.class')}
-    files['META-INF/sisu/javax.inject.Named'] = b'ai.openidea.javac.maven.BuildModel\n'
+    files['META-INF/sisu/javax.inject.Named'] = b'ai.openidea.javac.maven.BuildModel\nai.openidea.javac.maven.LinkedWorkspace\n'
     files['META-INF/MANIFEST.MF'] = b'Manifest-Version: 1.0\nMain-Class: ai.openidea.javac.Server\n\n'
     staged = root / 'openidea-java-build.jar.pending'
     with zipfile.ZipFile(staged, 'w', zipfile.ZIP_DEFLATED) as jar:

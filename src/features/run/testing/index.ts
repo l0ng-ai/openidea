@@ -17,12 +17,14 @@ import { pytestParser } from "./pytest";
 import { withDoctestReporter } from "./pythonDoctest";
 import { withUnittestReporter } from "./pythonUnittest";
 import { rubyParser } from "./ruby";
+import { scalaParser } from "./scala";
 import { unittestParser } from "./unittest";
 import { swiftParser, withSwiftEventStream } from "./swift";
 import { zigParser } from "./zig";
 import { isWindows } from "../jvmTypes";
 import type { TestEvent, TestOutputParser } from "./types";
 import { appendScriptArgs } from "../scriptArgs";
+import { UNITY_TEST_KIND } from "../unity";
 
 export type { TestEvent, TestOutputParser, TestStatus } from "./types";
 export { formatDuration, parseDuration } from "./types";
@@ -37,6 +39,7 @@ export {
   pytestParser,
   recordsParser,
   rubyParser,
+  scalaParser,
   swiftParser,
   unittestParser,
   zigParser,
@@ -68,6 +71,8 @@ export type Framework =
   | "phpunit"
   | "go"
   | "jvm"
+  /** ScalaTest / MUnit / JUnit tests run through sbt. */
+  | "scala"
   | "ruby"
   | "dotnet"
   | "zig"
@@ -76,12 +81,16 @@ export type Framework =
   | "xcode"
   /** C / C++ test executables (CMake), and CTest. */
   | CppFramework
+  /** Unity Test Runner (EditMode / PlayMode) runs through the Editor pipeline. */
+  | "unity"
   | "auto";
 
 type FrameworkConfig = Pick<RunConfig, "kind" | "command" | "args"> &
   Partial<Pick<RunConfig, "testRunner" | "env" | "watch">>;
 
 export function frameworkFor(config: FrameworkConfig): Framework {
+  if (config.kind === UNITY_TEST_KIND) return "unity";
+  if (config.kind === "sbt") return "scala";
   const cmd = [config.command, ...config.args].join(" ");
   // A `package.json` script names its runner only in package.json: detection records it.
   if (config.testRunner === "playwright" || /\bplaywright\s+test\b/.test(cmd)) return "playwright";
@@ -139,12 +148,14 @@ export function frameworkFor(config: FrameworkConfig): Framework {
   if (/(^|[/\\\s])(phpunit|pest)(\.phar|\.bat)?(\s|$)/.test(cmd)) return "phpunit";
   if (/\bgo\s+test\b/.test(cmd)) return "go";
   if (/(^|[/\\\s])swift(\.exe)?\s+test(\s|$)/.test(cmd)) return "swift";
+  if (/(^|[/\\\s])sbtx?(\.cmd|\.bat|\.sh)?(\s|$)/i.test(cmd)) return "scala";
   if (/\b(gradlew?|mvnw?)\b/.test(cmd)) return "jvm";
   return "auto";
 }
 
 /** `TESTOPTS=-v` / a trailing `-v`: Minitest prints a line per test only when verbose. */
 function rubyVerbose<T extends Pick<RunConfig, "kind" | "command" | "args">>(config: T): T {
+  // The IDE's reporter names RSpec's examples (`ide-run/src/ruby_reporter`).
   if (config.kind === "rspec") return config;
   if (config.kind === "rake") {
     const at = config.args.findIndex((a) => a.startsWith("TESTOPTS="));
@@ -194,7 +205,7 @@ export function withTestReporting<T extends FrameworkConfig>(config: T): T {
       args: ["test", "-json", ...args.slice(1), ...(boundary < 0 ? [] : config.args.slice(boundary))],
     };
   }
-  if (frameworkFor(config) === "phpunit") return { ...config, args: withTeamcity(config.args) };
+  if (frameworkFor(config) === "phpunit") return { ...config, args: withTeamcity(config.command, config.args) };
   if (frameworkFor(config) === "zig" && config.args[0] === "build") {
     // `zig build test` prints nothing for a passing (or cached) run; the summary reports the counts.
     return config.args.includes("--summary") ? config : { ...config, args: [...config.args, "--summary", "all"] };
@@ -217,6 +228,7 @@ export function createTestParser(config: FrameworkConfig): TestOutputParser {
   switch (frameworkFor(config)) {
     case "dotnet":
     case "xcode":
+    case "unity":
       return { feed: () => [] };
     case "cargo":
       return cargoParser();
@@ -242,6 +254,8 @@ export function createTestParser(config: FrameworkConfig): TestOutputParser {
       return goParser();
     case "jvm":
       return jvmParser();
+    case "scala":
+      return scalaParser();
     case "ruby":
       return rubyParser();
     case "zig":

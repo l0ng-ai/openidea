@@ -31,7 +31,7 @@ impl TextEncoding {
         }
     }
 
-    pub(crate) fn has_ascii_conversion(self) -> bool {
+    pub fn has_ascii_conversion(self) -> bool {
         self.ascii_conversion.is_some()
     }
 

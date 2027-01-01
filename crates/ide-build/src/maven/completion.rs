@@ -6,11 +6,11 @@
 //! stays pure text and directory logic and tests build their own repositories.
 
 use super::xml::{self, Element};
-use super::{element_path, interpolate, read_properties};
+use super::{ManagedCompletionDep, element_path, interpolate, read_properties};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 /// The coordinate element a POM completion fills.
@@ -33,6 +33,24 @@ pub struct PomCompletionOption {
     /// The text the completion inserts (`org.example.lib`, `example-lib`, `1.2.0`).
     pub label: String,
     pub detail: Option<String>,
+    /// Owning `<groupId>` when completing `<artifactId>`, for backfilling a missing or empty sibling.
+    #[serde(default)]
+    #[specta(optional)]
+    pub group_id: Option<String>,
+    /// Suggested `<version>` when completing `<artifactId>`, for backfilling a missing or empty sibling.
+    #[serde(default)]
+    #[specta(optional)]
+    pub version: Option<String>,
+    /// Whether `<dependencyManagement>` already manages this coordinate's version.
+    #[serde(default)]
+    #[specta(optional)]
+    pub managed: bool,
+}
+
+impl PomCompletionOption {
+    pub fn simple(label: String, detail: Option<String>) -> Self {
+        Self { label, detail, group_id: None, version: None, managed: false }
+    }
 }
 
 /// The completion offered at a caret of a POM: the replaced value span (UTF-16
@@ -62,11 +80,25 @@ pub struct PomCompletionTarget {
     /// The value typed so far: the text between `from` and the caret, trimmed.
     pub typed: String,
     pub kind: PomCompletionKind,
-    /// The interpolated `<groupId>` sibling, when completing the artifactId and
-    /// the group is written out plain (no unresolved `${property}`).
+    /// The interpolated `<groupId>` sibling, when completing the artifactId or
+    /// version and the group is resolved (no unresolved `${property}`).
     pub group: Option<String>,
+    /// Whether `<groupId>` has non-empty text that could not be interpolated
+    /// (unresolved `${property}`), so cross-group artifact suggestions would be wrong.
+    pub group_unresolved: bool,
     /// The interpolated `<artifactId>` sibling, when completing the version.
     pub artifact: Option<String>,
+    /// Sibling `<type>` (defaults to `"jar"`), for matching `<dependencyManagement>`.
+    pub dep_type: String,
+    /// Sibling `<classifier>`, if any, for matching `<dependencyManagement>`.
+    pub classifier: Option<String>,
+    /// Whether `<type>` or `<classifier>` has non-empty text that could not be interpolated
+    /// (unresolved `${property}`), so `<dependencyManagement>` matching must be skipped.
+    pub qualifier_unresolved: bool,
+    /// Whether `<dependencyManagement>` applies to this `<dependency>` (true only for project
+    /// `<dependencies>` and `<profile><dependencies>`, never inside `<dependencyManagement>` or
+    /// `<plugin><dependencies>`).
+    pub management_applies: bool,
 }
 
 /// A coordinate element's text, with the POM's own `${properties}` replaced;
@@ -120,9 +152,17 @@ fn start_tag_end(text: &str, start: usize) -> Option<usize> {
 /// What to complete at the caret (`offset`, UTF-16) of the POM `text`: the
 /// `<groupId>` / `<artifactId>` / `<version>` element of a `<dependency>` the
 /// caret sits in the value of. `None` everywhere else — other elements, carets
-/// in an end tag or a `${property}` reference, dependencies without the
-/// `<groupId>` (and, for versions, the `<artifactId>`) their completions need.
+/// in an end tag or a `${property}` reference.
 pub fn completion_target(text: &str, offset: u32) -> Option<PomCompletionTarget> {
+    completion_target_with_properties(text, offset, None)
+}
+
+/// [`completion_target`] using pre-resolved inherited + own POM properties when available.
+pub fn completion_target_with_properties(
+    text: &str,
+    offset: u32,
+    resolved_props: Option<&HashMap<String, String>>,
+) -> Option<PomCompletionTarget> {
     let root = xml::parse(text).filter(|e| e.name == "project")?;
     let at = utf16_to_byte(text, offset);
     // A caret at the very end of the input sits in the element still being
@@ -164,19 +204,90 @@ pub fn completion_target(text: &str, offset: u32) -> Option<PomCompletionTarget>
     }
     from = from.min(at);
     to = to.max(from);
-    let props = own_properties(&root);
-    let group = (kind != PomCompletionKind::GroupId).then(|| coordinate(parent.child("groupId"), &props)).flatten();
+    let owned_props;
+    let props = match resolved_props {
+        Some(p) => p,
+        None => {
+            owned_props = own_properties(&root);
+            &owned_props
+        }
+    };
+    let group_el = parent.child("groupId");
+    let group = (kind != PomCompletionKind::GroupId).then(|| coordinate(group_el, props)).flatten();
+    let group_unresolved =
+        kind != PomCompletionKind::GroupId && group.is_none() && group_el.is_some_and(|el| !el.text.trim().is_empty());
     let artifact =
-        (kind == PomCompletionKind::Version).then(|| coordinate(parent.child("artifactId"), &props)).flatten();
+        (kind == PomCompletionKind::Version).then(|| coordinate(parent.child("artifactId"), props)).flatten();
+    let type_el = parent.child("type");
+    let resolved_type = coordinate(type_el, props);
+    let classifier_el = parent.child("classifier");
+    let classifier = coordinate(classifier_el, props);
+    let qualifier_unresolved = (resolved_type.is_none() && type_el.is_some_and(|el| !el.text.trim().is_empty()))
+        || (classifier.is_none() && classifier_el.is_some_and(|el| !el.text.trim().is_empty()));
+    let dep_type = resolved_type.unwrap_or_else(|| "jar".to_owned());
+    let path_names: Vec<&str> = elements.iter().map(|el| el.name.as_str()).collect();
+    let management_applies = matches!(
+        path_names.as_slice(),
+        ["project", "dependencies", "dependency", _]
+            | ["project", "profiles", "profile", "dependencies", "dependency", _]
+    );
     let typed = text[from..at].trim().to_owned();
-    Some(PomCompletionTarget { from: utf16_at(text, from), to: utf16_at(text, to), typed, kind, group, artifact })
+    Some(PomCompletionTarget {
+        from: utf16_at(text, from),
+        to: utf16_at(text, to),
+        typed,
+        kind,
+        group,
+        group_unresolved,
+        artifact,
+        dep_type,
+        classifier,
+        qualifier_unresolved,
+        management_applies,
+    })
+}
+
+/// Suggestions from the POM's effective `<dependencyManagement>` (own, parent chain, and imported
+/// BOMs) when completing `<artifactId>` in a `<dependencies>` block where management applies.
+pub fn managed_options(managed: &[ManagedCompletionDep], target: &PomCompletionTarget) -> Vec<PomCompletionOption> {
+    if target.kind != PomCompletionKind::ArtifactId
+        || !target.management_applies
+        || target.group_unresolved
+        || target.qualifier_unresolved
+    {
+        return Vec::new();
+    }
+    let mut out: Vec<PomCompletionOption> = managed
+        .iter()
+        .filter(|dep| {
+            dep.dep_type == target.dep_type
+                && dep.classifier == target.classifier
+                && dep.artifact_id.starts_with(&target.typed)
+                && target.group.as_deref().is_none_or(|g| g == dep.group_id)
+        })
+        .map(|dep| PomCompletionOption {
+            label: dep.artifact_id.clone(),
+            detail: if target.group.is_some() { dep.version.clone() } else { Some(dep.group_id.clone()) },
+            group_id: Some(dep.group_id.clone()),
+            version: dep.version.clone(),
+            managed: dep.has_version,
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        (a.label != target.typed)
+            .cmp(&(b.label != target.typed))
+            .then_with(|| a.label.cmp(&b.label))
+            .then_with(|| a.group_id.cmp(&b.group_id))
+    });
+    out.truncate(MAX_ARTIFACT_OPTIONS);
+    out
 }
 
 /// The suggestions the local repository at `repo` offers for `target`: group
-/// ids installed under it, the artifacts of the target's group, or the versions
-/// of the target's artifact. Every scan is bounded (see `SCAN_BUDGET`) and
-/// reads only directory listings of `repo` — nothing outside it, no jar
-/// contents.
+/// ids installed under it, the artifacts of the target's group (or across all
+/// groups when `<groupId>` is missing/empty), or the versions of the target's
+/// artifact. Every scan is bounded (see `SCAN_BUDGET`) and reads only directory
+/// listings of `repo` — nothing outside it, no jar contents.
 pub fn local_options(repo: &Path, target: &PomCompletionTarget) -> Vec<PomCompletionOption> {
     let mut budget = SCAN_BUDGET;
     match target.kind {
@@ -193,11 +304,13 @@ pub fn local_options(repo: &Path, target: &PomCompletionTarget) -> Vec<PomComple
                 Vec::new()
             }
         }
-        PomCompletionKind::ArtifactId => target
-            .group
-            .as_deref()
-            .and_then(|g| repo_dir(repo, &[g]))
-            .map_or_else(Vec::new, |dir| scan_artifacts(&dir, &target.typed, &mut budget)),
+        PomCompletionKind::ArtifactId => match target.group.as_deref() {
+            Some(g) => {
+                repo_dir(repo, &[g]).map_or_else(Vec::new, |dir| scan_artifacts(&dir, g, &target.typed, &mut budget))
+            }
+            None if !target.group_unresolved => scan_artifacts_any_group(repo, &target.typed, &mut budget),
+            None => Vec::new(),
+        },
         PomCompletionKind::Version => target
             .group
             .as_deref()
@@ -342,7 +455,7 @@ fn scan_groups_into(dir: &Path, prefix: &str, partial: &str, out: &mut Vec<PomCo
         let label = if prefix.is_empty() { name.clone() } else { format!("{prefix}.{name}") };
         let Some((group, descend)) = group_dir(&path, budget) else { return };
         if group {
-            out.push(PomCompletionOption { label: label.clone(), detail: None });
+            out.push(PomCompletionOption::simple(label.clone(), None));
             if out.len() >= MAX_GROUP_OPTIONS {
                 return;
             }
@@ -358,17 +471,140 @@ fn scan_groups_into(dir: &Path, prefix: &str, partial: &str, out: &mut Vec<PomCo
 
 /// The artifact ids installed under the group directory `dir`, completing the
 /// typed prefix, each with its newest installed version as the detail.
-fn scan_artifacts(dir: &Path, typed: &str, budget: &mut u32) -> Vec<PomCompletionOption> {
+fn scan_artifacts(dir: &Path, group: &str, typed: &str, budget: &mut u32) -> Vec<PomCompletionOption> {
     let Some(children) = subdirs(dir, budget) else { return Vec::new() };
     let mut out = Vec::new();
     for name in children {
         if !name.starts_with(typed) || !artifact_dir(&dir.join(&name), budget) {
             continue;
         }
-        let detail = newest_version(&dir.join(&name), budget);
-        out.push(PomCompletionOption { label: name, detail });
+        let version = newest_version(&dir.join(&name), budget);
+        out.push(PomCompletionOption {
+            label: name,
+            detail: version.clone(),
+            group_id: Some(group.to_owned()),
+            version,
+            managed: false,
+        });
     }
     out.sort_by(|a, b| a.label.cmp(&b.label));
+    out.truncate(MAX_ARTIFACT_OPTIONS);
+    out
+}
+
+struct DirInfo {
+    has_artifact_file: bool,
+    subdirs: Vec<String>,
+}
+
+fn read_dir_info(dir: &Path, budget: &mut u32) -> Option<DirInfo> {
+    if *budget == 0 {
+        return None;
+    }
+    *budget -= 1;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Some(DirInfo { has_artifact_file: false, subdirs: Vec::new() });
+    };
+    let mut info = DirInfo { has_artifact_file: false, subdirs: Vec::new() };
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        if ft.is_dir() {
+            if segment(&name) {
+                info.subdirs.push(name);
+            }
+        } else if ft.is_file() && (name.ends_with(".pom") || name.ends_with(".jar")) {
+            info.has_artifact_file = true;
+        }
+    }
+    info.subdirs.sort();
+    Some(info)
+}
+
+/// Scans `repo` breadth-first (iterative queue, bounded by `SCAN_BUDGET` and depth 10) for
+/// installed artifacts whose `artifactId` starts with `typed`, regardless of `<groupId>`.
+///
+/// Every popped directory is inspected uniformly: a directory is an installed artifact iff at
+/// least one child directory holds `.pom`/`.jar` files (group-level `maven-metadata-*.xml`
+/// plugin registries never prune subtrees or produce phantom artifacts), and non-version
+/// subdirectories are always enqueued so artifacts under a group sharing `typed` (such as
+/// `com.google.guava:guava` or `org.apache.maven:maven-core`) are never skipped.
+fn scan_artifacts_any_group(repo: &Path, typed: &str, budget: &mut u32) -> Vec<PomCompletionOption> {
+    const MAX_DEPTH: usize = 10;
+    let mut out: Vec<PomCompletionOption> = Vec::new();
+    let mut queue: VecDeque<(PathBuf, Vec<String>)> = VecDeque::new();
+    let Some(root_info) = read_dir_info(repo, budget) else { return out };
+    for top in root_info.subdirs {
+        queue.push_back((repo.join(&top), vec![top]));
+    }
+    while let Some((dir, parts)) = queue.pop_front() {
+        if out.len() >= MAX_ARTIFACT_OPTIONS {
+            break;
+        }
+        let Some(info) = read_dir_info(&dir, budget) else { break };
+        if info.has_artifact_file {
+            continue;
+        }
+        let matching_artifact = parts.len() >= 2 && parts.last().is_some_and(|a| a.starts_with(typed));
+        if matching_artifact {
+            let mut versions = Vec::new();
+            let mut non_version_subdirs = Vec::new();
+            let mut exhausted = false;
+            for sub in info.subdirs {
+                if *budget == 0 {
+                    exhausted = true;
+                    break;
+                }
+                if installed(&dir.join(&sub), budget) {
+                    versions.push(sub);
+                } else {
+                    non_version_subdirs.push(sub);
+                }
+            }
+            if exhausted {
+                // Budget ran out mid-artifact: discard partial version scan so we never backfill a stale version.
+                break;
+            }
+            if !versions.is_empty() {
+                let artifact = parts.last().unwrap().clone();
+                let group = parts[..parts.len() - 1].join(".");
+                let version = versions.into_iter().max_by(|a, b| compare_versions(a, b));
+                out.push(PomCompletionOption {
+                    label: artifact,
+                    detail: Some(group.clone()),
+                    group_id: Some(group),
+                    version,
+                    managed: false,
+                });
+            }
+            if parts.len() < MAX_DEPTH {
+                for sub in non_version_subdirs {
+                    let mut next = parts.clone();
+                    next.push(sub.clone());
+                    queue.push_back((dir.join(&sub), next));
+                }
+            }
+        } else if parts.len() < MAX_DEPTH {
+            for sub in info.subdirs {
+                // Maven splits `groupId` on `.`, so a directory name containing `.` is either a
+                // version directory (`4.1.100.Final`) or a dotted `artifactId` — never a group
+                // segment. Skipping non-matching dotted directories avoids spending `SCAN_BUDGET`
+                // on version directories of unrelated artifacts.
+                if sub.contains('.') && !sub.starts_with(typed) {
+                    continue;
+                }
+                let mut next = parts.clone();
+                next.push(sub.clone());
+                queue.push_back((dir.join(&sub), next));
+            }
+        }
+    }
+    out.sort_by(|a, b| {
+        (a.label != typed)
+            .cmp(&(b.label != typed))
+            .then_with(|| a.label.cmp(&b.label))
+            .then_with(|| a.group_id.cmp(&b.group_id))
+    });
     out.truncate(MAX_ARTIFACT_OPTIONS);
     out
 }
@@ -386,7 +622,7 @@ fn scan_versions(dir: &Path, typed: &str, budget: &mut u32) -> Vec<PomCompletion
     let mut out: Vec<_> = children
         .into_iter()
         .filter(|name| name.starts_with(typed) && installed(&dir.join(name), budget))
-        .map(|name| PomCompletionOption { label: name, detail: None })
+        .map(|name| PomCompletionOption::simple(name, None))
         .collect();
     out.sort_by(|a, b| compare_versions(&b.label, &a.label));
     out.truncate(MAX_VERSION_OPTIONS);
@@ -478,6 +714,27 @@ mod tests {
         completion_target(text, (text.find(needle).unwrap() + needle.len()) as u32)
     }
 
+    fn make_target(
+        kind: PomCompletionKind,
+        typed: &str,
+        group: Option<&str>,
+        artifact: Option<&str>,
+    ) -> PomCompletionTarget {
+        PomCompletionTarget {
+            from: 0,
+            to: 0,
+            typed: typed.into(),
+            kind,
+            group: group.map(str::to_owned),
+            group_unresolved: false,
+            artifact: artifact.map(str::to_owned),
+            dep_type: "jar".into(),
+            classifier: None,
+            qualifier_unresolved: false,
+            management_applies: true,
+        }
+    }
+
     #[test]
     fn completes_each_coordinate_element_of_a_dependency() {
         let text = "<project><dependencies><dependency>\
@@ -556,20 +813,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let repo = repo(tmp.path());
         let options = |typed: &str| {
-            local_options(
-                &repo,
-                &PomCompletionTarget {
-                    from: 0,
-                    to: 0,
-                    typed: typed.into(),
-                    kind: PomCompletionKind::GroupId,
-                    group: None,
-                    artifact: None,
-                },
-            )
-            .into_iter()
-            .map(|o| o.label)
-            .collect::<Vec<_>>()
+            local_options(&repo, &make_target(PomCompletionKind::GroupId, typed, None, None))
+                .into_iter()
+                .map(|o| o.label)
+                .collect::<Vec<_>>()
         };
         // Only directories holding artifacts are group ids: `net` and `org`
         // alone never receive an install, their deeper levels do.
@@ -586,23 +833,157 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let repo = repo(tmp.path());
         let options = |typed: &str| {
-            local_options(
-                &repo,
-                &PomCompletionTarget {
-                    from: 0,
-                    to: 0,
-                    typed: typed.into(),
-                    kind: PomCompletionKind::ArtifactId,
-                    group: Some("org.example".into()),
-                    artifact: None,
-                },
-            )
-            .into_iter()
-            .map(|o| (o.label, o.detail))
-            .collect::<Vec<_>>()
+            local_options(&repo, &make_target(PomCompletionKind::ArtifactId, typed, Some("org.example"), None))
+                .into_iter()
+                .map(|o| (o.label, o.detail, o.group_id, o.version))
+                .collect::<Vec<_>>()
         };
-        assert_eq!(options(""), [("lib".to_owned(), Some("2.0".to_owned()))]);
-        assert_eq!(options("net"), Vec::<(String, Option<String>)>::new());
+        assert_eq!(
+            options(""),
+            [("lib".to_owned(), Some("2.0".to_owned()), Some("org.example".to_owned()), Some("2.0".to_owned()))]
+        );
+        assert_eq!(options("net"), Vec::new());
+    }
+
+    #[test]
+    fn local_scan_lists_artifacts_by_prefix_without_group_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = repo(tmp.path());
+        // Add group-level plugin metadata, a group sharing the artifact name (`com.google.guava:guava`),
+        // and a failed `.lastUpdated`-only artifact with `maven-metadata.xml` (no installed versions).
+        std::fs::write(repo.join("org/apache/maven/plugins/maven-metadata-central.xml"), "<metadata/>").unwrap();
+        for rel in [
+            "com/google/guava/guava/33.0.0-jre/guava-33.0.0-jre.jar",
+            "org/broken/ghost/maven-metadata-local.xml",
+            "org/broken/ghost/1.0/ghost-1.0.jar.lastUpdated",
+        ] {
+            let p = repo.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"").unwrap();
+        }
+
+        let options = local_options(&repo, &make_target(PomCompletionKind::ArtifactId, "lib", None, None));
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].label, "lib");
+        assert_eq!(options[0].detail.as_deref(), Some("org.example"));
+        assert_eq!(options[0].group_id.as_deref(), Some("org.example"));
+        assert_eq!(options[0].version.as_deref(), Some("2.0"));
+
+        // Prefix shared with an ancestor group segment (`maven` in `org/apache/maven/maven-core`,
+        // `guava` in `com/google/guava/guava`) and group-level `maven-metadata-central.xml` under `plugins`.
+        for prefix in ["maven", "maven-"] {
+            let maven = local_options(&repo, &make_target(PomCompletionKind::ArtifactId, prefix, None, None));
+            let summary: Vec<(&str, Option<&str>, Option<&str>)> =
+                maven.iter().map(|o| (o.label.as_str(), o.group_id.as_deref(), o.version.as_deref())).collect();
+            assert_eq!(
+                summary,
+                vec![
+                    ("maven-compiler-plugin", Some("org.apache.maven.plugins"), Some("3.8.1")),
+                    ("maven-core", Some("org.apache.maven"), Some("4.0.0-rc-5")),
+                ],
+                "prefix={prefix}"
+            );
+        }
+        let guava = local_options(&repo, &make_target(PomCompletionKind::ArtifactId, "guava", None, None));
+        assert_eq!(guava.len(), 1);
+        assert_eq!((guava[0].label.as_str(), guava[0].group_id.as_deref()), ("guava", Some("com.google.guava")));
+
+        // Empty prefix (`Ctrl+Space` in empty `<artifactId>`) finds every installed artifact at odd and
+        // even depths without emitting phantom group dirs (`plugins`) or `.lastUpdated`-only `ghost`.
+        let all = local_options(&repo, &make_target(PomCompletionKind::ArtifactId, "", None, None));
+        let all_labels: Vec<&str> = all.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(
+            all_labels,
+            vec!["guava", "lib", "maven-compiler-plugin", "maven-core", "netty", "org.eclipse.core.runtime"]
+        );
+
+        // An unresolved `${...}` groupId must not offer unrelated cross-group artifacts.
+        let mut unresolved = make_target(PomCompletionKind::ArtifactId, "lib", None, None);
+        unresolved.group_unresolved = true;
+        assert!(local_options(&repo, &unresolved).is_empty());
+
+        // Large repository with 500 unrelated artifacts (2,000 dotted version directories):
+        // skipping non-matching dotted directories preserves `SCAN_BUDGET` so depth-5 artifacts
+        // like `org.apache.maven.plugins:maven-compiler-plugin` are still discovered.
+        let large_tmp = tempfile::tempdir().unwrap();
+        let large_repo = repo_at_large(large_tmp.path());
+        let found =
+            local_options(&large_repo, &make_target(PomCompletionKind::ArtifactId, "maven-compiler", None, None));
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].label.as_str(), found[0].group_id.as_deref(), found[0].version.as_deref()),
+            ("maven-compiler-plugin", Some("org.apache.maven.plugins"), Some("3.8.1"))
+        );
+    }
+
+    fn repo_at_large(dir: &Path) -> PathBuf {
+        let repo = dir.join("repository");
+        for i in 0..500 {
+            let art = repo.join(format!("com/big{}/art{i}", i % 10));
+            for v in ["1.0.0", "1.1.0", "1.2.0", "2.0.0"] {
+                let vd = art.join(v);
+                std::fs::create_dir_all(&vd).unwrap();
+                std::fs::write(vd.join(format!("art{i}-{v}.jar")), b"").unwrap();
+            }
+        }
+        let target = repo.join("org/apache/maven/plugins/maven-compiler-plugin/3.8.1");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("maven-compiler-plugin-3.8.1.jar"), b"").unwrap();
+        repo
+    }
+
+    #[test]
+    fn managed_options_respect_version_presence_and_management_scope() {
+        let managed = vec![
+            ManagedCompletionDep {
+                group_id: "org.springframework.boot".into(),
+                artifact_id: "spring-boot-starter-web".into(),
+                dep_type: "jar".into(),
+                classifier: None,
+                version: Some("3.2.5".into()),
+                has_version: true,
+            },
+            ManagedCompletionDep {
+                group_id: "org.springframework.boot".into(),
+                artifact_id: "spring-boot-starter-webflux".into(),
+                dep_type: "jar".into(),
+                classifier: None,
+                version: None,
+                has_version: false,
+            },
+            ManagedCompletionDep {
+                group_id: "org.springframework.boot".into(),
+                artifact_id: "spring-boot-starter-web".into(),
+                dep_type: "test-jar".into(),
+                classifier: None,
+                version: Some("3.2.5".into()),
+                has_version: true,
+            },
+        ];
+        let found = managed_options(
+            &managed,
+            &make_target(PomCompletionKind::ArtifactId, "spring-boot-starter-web", None, None),
+        );
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].label, "spring-boot-starter-web");
+        assert!(found[0].managed, "entry with <version> is managed");
+        assert_eq!(found[1].label, "spring-boot-starter-webflux");
+        assert!(!found[1].managed, "versionless <dependencyManagement> entry must not suppress <version>");
+
+        // Inside `<dependencyManagement>` or `<plugin><dependencies>` or with unresolved `<classifier>`,
+        // `management_applies` / `qualifier_unresolved` disables managed suggestions.
+        let mut in_mgmt = make_target(PomCompletionKind::ArtifactId, "spring-boot-starter-web", None, None);
+        in_mgmt.management_applies = false;
+        assert!(managed_options(&managed, &in_mgmt).is_empty());
+
+        let plugin_dep = "<project><build><plugins><plugin><dependencies><dependency><artifactId>spring-boot-starter-web</artifactId></dependency></dependencies></plugin></plugins></build></project>";
+        let t = target(plugin_dep, "<artifactId>spring-boot-starter-web").unwrap();
+        assert!(!t.management_applies, "plugin dependencies are not governed by <dependencyManagement>");
+
+        let unresolved_cls = "<project><dependencies><dependency><artifactId>lib</artifactId><classifier>${os.cls}</classifier></dependency></dependencies></project>";
+        let t = target(unresolved_cls, "<artifactId>lib").unwrap();
+        assert!(t.qualifier_unresolved);
+        assert!(managed_options(&managed, &t).is_empty());
     }
 
     #[test]
@@ -610,34 +991,22 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let repo = repo(tmp.path());
         let options = |typed: &str| {
-            local_options(
-                &repo,
-                &PomCompletionTarget {
-                    from: 0,
-                    to: 0,
-                    typed: typed.into(),
-                    kind: PomCompletionKind::Version,
-                    group: Some("org.example".into()),
-                    artifact: Some("lib".into()),
-                },
-            )
-            .into_iter()
-            .map(|o| o.label)
-            .collect::<Vec<_>>()
+            local_options(&repo, &make_target(PomCompletionKind::Version, typed, Some("org.example"), Some("lib")))
+                .into_iter()
+                .map(|o| o.label)
+                .collect::<Vec<_>>()
         };
         assert_eq!(options(""), ["2.0", "2.0-beta-1", "1.10", "1.9.1", "1.0"]);
         assert_eq!(options("1."), ["1.10", "1.9.1", "1.0"]);
         // An artifact id with dots is one directory.
         let dotted = local_options(
             &repo,
-            &PomCompletionTarget {
-                from: 0,
-                to: 0,
-                typed: "".into(),
-                kind: PomCompletionKind::Version,
-                group: Some("org.eclipse.platform".into()),
-                artifact: Some("org.eclipse.core.runtime".into()),
-            },
+            &make_target(
+                PomCompletionKind::Version,
+                "",
+                Some("org.eclipse.platform"),
+                Some("org.eclipse.core.runtime"),
+            ),
         );
         assert_eq!(dotted.into_iter().map(|o| o.label).collect::<Vec<_>>(), ["3.31.0"]);
     }
@@ -647,17 +1016,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let repo = repo(tmp.path());
         for group in ["../../etc", "..", "org/../.."] {
-            let options = local_options(
-                &repo,
-                &PomCompletionTarget {
-                    from: 0,
-                    to: 0,
-                    typed: "".into(),
-                    kind: PomCompletionKind::ArtifactId,
-                    group: Some(group.into()),
-                    artifact: None,
-                },
-            );
+            let options = local_options(&repo, &make_target(PomCompletionKind::ArtifactId, "", Some(group), None));
             assert!(options.is_empty(), "{group}");
         }
     }
@@ -671,17 +1030,7 @@ mod tests {
             std::fs::create_dir_all(group.join("art/1.0")).unwrap();
             std::fs::write(group.join("art/1.0/art-1.0.jar"), b"").unwrap();
         }
-        let options = local_options(
-            &repo,
-            &PomCompletionTarget {
-                from: 0,
-                to: 0,
-                typed: "".into(),
-                kind: PomCompletionKind::GroupId,
-                group: None,
-                artifact: None,
-            },
-        );
+        let options = local_options(&repo, &make_target(PomCompletionKind::GroupId, "", None, None));
         assert_eq!(options.len(), MAX_GROUP_OPTIONS);
     }
 

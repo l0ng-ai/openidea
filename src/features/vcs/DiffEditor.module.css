@@ -25,26 +25,6 @@
 .toolbar > * {
   flex-shrink: 0;
 }
-.sep {
-  width: 1px;
-  height: 14px;
-  margin: 0 4px;
-  background: var(--border-strong);
-}
-.toolbar > .statusTools {
-  flex-shrink: 1;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-0-5);
-  min-inline-size: 0;
-  max-inline-size: 100%;
-  margin-inline-start: auto;
-}
-.statusTools > :not(.count) {
-  flex: none;
-}
 .count {
   min-inline-size: 0;
   max-inline-size: 100%;
@@ -58,25 +38,99 @@
 .count:empty {
   display: none;
 }
-/* Narrow (a side-docked preview): the whitespace / highlighting pickers stay in the gear menu. */
-@container diff-editor (max-width: 640px) {
-  .select {
+/* The two-pane viewer shares its header surface with the revision titles. */
+.diffToolbar {
+  min-height: var(--h-button);
+  border: 0;
+  background: var(--bg-elev);
+}
+:global(:root[data-touch]) .diffToolbar {
+  --toolbar-icon-button-size: var(--phone-hit, 44px);
+}
+.diffToolbar > *,
+.group > * {
+  max-inline-size: 100%;
+}
+.group {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-0-5);
+  padding-inline-start: var(--space-3);
+}
+.group:empty {
+  display: none;
+}
+.group::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: var(--space-1);
+  width: 1px;
+  height: var(--space-4);
+  background: var(--border-strong);
+}
+/* JBUI.Fonts.toolbarSmallComboBoxFont: 11. */
+.group .select {
+  height: var(--h-control);
+  margin-inline: var(--space-1) var(--space-0-5);
+  background: transparent;
+  color: var(--fg);
+  font-size: var(--fs-tiny);
+}
+.group > .select:first-child {
+  margin-inline-start: 0;
+}
+.diffToolbar .count {
+  flex: 1 0 min(8em, 100%);
+  padding-inline: var(--space-1) 0;
+  color: var(--fg);
+  font-size: var(--fs-chrome);
+}
+.changedFiles {
+  position: relative;
+}
+.changedFiles::after {
+  content: "";
+  position: absolute;
+  top: calc(50% + var(--space-1-5));
+  left: calc(50% + var(--space-1-5));
+  border-bottom: var(--space-1) solid currentColor;
+  border-left: var(--space-1) solid transparent;
+}
+/* The longest policies would wrap the toolbar here; the popup shows them in full. */
+@container diff-editor (max-width: 1040px) {
+  .group .policyPicker {
+    max-inline-size: 11em;
+  }
+}
+@container diff-editor (max-width: 900px) {
+  .group .policyPicker {
     display: none;
   }
 }
-@container diff-editor (max-width: 520px) {
-  .toolbar > .sep,
-  .toolbar > .inlineOption {
+@container diff-editor (max-width: 640px) {
+  .group .viewerPicker,
+  .viewerOnly {
+    display: none;
+  }
+}
+@container diff-editor (max-width: 480px) {
+  .group {
+    padding-inline-start: 0;
+  }
+  .group::before,
+  .group .viewToggle {
     display: none;
   }
 }
 .labels {
   flex: none;
   display: flex;
-  height: var(--h-row);
-  border-bottom: 1px solid var(--border);
-  color: var(--fg-secondary);
-  font-size: var(--fs-small);
+  height: var(--h-control-small);
+  background: var(--bg-elev);
+  color: var(--fg);
+  font-size: var(--fs-chrome);
 }
 .label {
   flex: 1;
@@ -84,14 +138,14 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: 0 12px;
+  padding-inline: var(--space-1-5);
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
 }
-.label + .label {
-  border-left: 1px solid var(--border);
+.lock {
+  color: var(--fg-muted);
+  margin-inline-end: calc(-1 * var(--space-1-5));
 }
 /* Side by side, the right label starts at the right pane (`--diff-b-start`, set by the viewer). */
 .labels:not(.unifiedTitles) > .label:first-child:not(:only-child) {
@@ -104,7 +158,6 @@
 .unifiedTitles > .label {
   flex: none;
   height: var(--h-control-small);
-  border-left: 0;
 }
 .inclusionLabel {
   position: relative;
@@ -131,31 +184,19 @@
   outline: 1px solid var(--focus-ring);
   outline-offset: -1px;
 }
+.labelText,
 .labelFile {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  color: var(--fg-subtle);
-  font-family: var(--font-ui);
 }
-.sourceLabels {
-  font-size: var(--fs-ui);
-}
-.sourceLabels .label {
-  font-family: var(--font-ui);
-}
-.sourceLabels .labelText {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.sourceLabels .labelFile {
+.labelFile {
+  color: var(--fg-muted);
   font-size: var(--fs-small);
 }
-.labelFile.revisionPath {
+.revisionPath {
   display: inline-flex;
-  color: var(--fg-muted);
-  font-size: var(--fs-ui);
+  font-size: var(--fs-chrome);
 }
 .revisionDirectory,
 .revisionFilename {
@@ -187,18 +228,20 @@
 .findRow > div {
   flex: 1;
   min-width: 0;
+}
+.findRow > div > div {
   border-bottom: none;
 }
-.findRowSplit > div {
+/* Each bar sits over the side it searches; the other half stays empty without one. */
+.findRowSplit > [data-side="a"] {
   flex: 0 0 var(--diff-b-start, 50%);
   border-right: 1px solid var(--border);
 }
-.findRowRight {
-  justify-content: flex-end;
+.findRowSplit > [data-side="b"] {
+  flex: 0 0 calc(100% - var(--diff-b-start, 50%));
+  margin-left: auto;
 }
-.findRowRight > div {
-  flex-basis: calc(100% - var(--diff-b-start, 50%));
-  border-right: none;
+.findRowSplit > [data-side="b"]:only-child {
   border-left: 1px solid var(--border);
 }
 .message {
@@ -221,6 +264,7 @@
   --diff-inserted-stripe: var(--diff-deleted-stripe);
 }
 .host {
+  composes: appearance from "./diffAppearance.module.css";
   flex: 1;
   min-height: 0;
   display: flex;
@@ -271,10 +315,6 @@
 .hunkGutter {
   min-width: var(--h-row);
 }
-.host :global(.cm-openidea-withOverview .cm-gutters-after):has(> .hunkGutter) {
-  inset-inline-end: var(--space-3);
-  margin-inline-end: var(--space-3);
-}
 .hunkButtons {
   display: inline-flex;
   vertical-align: top;
@@ -311,10 +351,6 @@
 .hunkButtons > button:focus-visible {
   background: var(--bg-hover);
   color: var(--fg);
-}
-.select {
-  height: var(--h-control-small);
-  font-size: var(--fs-small);
 }
 .host :global(.cm-diffArrows) {
   display: flex;
@@ -426,40 +462,9 @@
   outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
-/* Only the band layer: the chevrons inside the arrow buttons are centred by the button's flex box. */
-.host :global(.cm-diffDivider > svg) {
+.host :global(.cm-diffDivider svg) {
   position: absolute;
   inset: 0;
-}
-.host :global(.cm-diffDivider button.cm-diffArrow) {
-  position: absolute;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 16px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-small);
-  background: none;
-  color: var(--fg-subtle);
-  cursor: default;
-}
-.host :global(.cm-diffDivider button.cm-diffArrow-a-to-b) {
-  left: 0;
-}
-.host :global(.cm-diffDivider button.cm-diffArrow-b-to-a) {
-  right: 0;
-}
-/* With one direction there is no pair to keep apart: the arrow sits in the middle of the divider. */
-.host :global(.cm-diffDivider-lone button.cm-diffArrow) {
-  left: 50%;
-  right: auto;
-  transform: translateX(-50%);
-}
-.host :global(.cm-diffDivider button.cm-diffArrow:hover) {
-  color: var(--fg-strong);
-  background: var(--bg-toolbar-hover);
 }
 /* Where the other pane has lines this one lacks. */
 .host :global(.cm-diffGap-inserted) {
@@ -560,26 +565,6 @@
   min-height: 0;
 }
 
-/* IntelliJ's files counter between Compare Previous File and Compare Next File ("2/5 files"). */
-.filesCounter {
-  border: 0;
-  padding: 0 var(--space-1);
-  background: none;
-  color: var(--fg-secondary);
-  font: inherit;
-  font-size: var(--fs-small);
-  border-radius: var(--radius-small);
-  cursor: pointer;
-}
-.filesCounter:hover,
-.filesCounter[aria-expanded="true"] {
-  background: var(--bg-hover);
-  color: var(--fg-strong);
-}
-.filesCounter:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: -2px;
-}
 .filesPopup {
   display: flex;
   flex-direction: column;

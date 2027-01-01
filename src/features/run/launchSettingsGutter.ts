@@ -61,20 +61,40 @@ export function profileConfig(
   };
 }
 
+/** Matches the strings too, so that a `//` in a URL is not taken for a comment. */
+const STRING_OR_COMMENT = /"(?:[^"\\]|\\[^])*"?|\/\/[^\n]*|\/\*[^]*?(?:\*\/|$)/g;
+const STRING_OR_TRAILING_COMMA = /"(?:[^"\\]|\\[^])*"?|,(?=\s*[}\]])/g;
+
+/** `text` as plain JSON, line for line: comments and trailing commas are allowed, as in run detection. */
+const plainJson = (text: string): string =>
+  text
+    .replace(/^\uFEFF/, "")
+    .replace(STRING_OR_COMMENT, (m) => (m.startsWith('"') ? m : m.replace(/[^\n]/g, " ")))
+    .replace(STRING_OR_TRAILING_COMMA, (m) => (m === "," ? " " : m));
+
 /**
- * The profiles a run can use: `commandName: "Project"` (IIS and Docker profiles are run by other
- * tools). While the text doesn't parse, every profile key keeps its icon.
+ * The profiles a run can use: `Project` and `Executable` (IIS and Docker profiles are run by
+ * other tools). While the text doesn't parse, every profile key keeps its icon.
  */
 export function projectProfiles(text: string): ScriptEntry[] {
-  const entries = objectEntries(text, "profiles");
-  type Profiles = Record<string, { commandName?: unknown } | undefined>;
+  const json = plainJson(text);
+  const entries = objectEntries(json, "profiles");
+  type Profiles = Record<string, { commandName?: unknown; executablePath?: unknown } | undefined>;
   let profiles: Profiles;
   try {
-    profiles = (JSON.parse(text.replace(/^\uFEFF/, "")) as { profiles?: Profiles }).profiles ?? {};
+    profiles = (JSON.parse(json) as { profiles?: Profiles }).profiles ?? {};
   } catch {
     return entries;
   }
-  return entries.filter((e) => profiles[e.name]?.commandName === "Project");
+  return entries.filter(({ name }) => {
+    const profile = profiles[name];
+    return (
+      profile?.commandName === "Project" ||
+      (profile?.commandName === "Executable" &&
+        typeof profile.executablePath === "string" &&
+        profile.executablePath.trim() !== "")
+    );
+  });
 }
 
 async function profileMenu(entry: ScriptEntry, path: string): Promise<MenuItem[]> {

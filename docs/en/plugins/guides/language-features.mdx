@@ -7,7 +7,8 @@ Plugins extend the editor at three levels:
 
 1. **A language, declaratively.** `[[contributes.languages]]` adds file detection,
    comments, indentation, language servers and a debugger, with no code.
-   `[[contributes.snippets]]` adds live templates.
+   `[[contributes.languageServers]]` adds a server to a language the plugin
+   doesn't define. `[[contributes.snippets]]` adds live templates.
 2. **Syntax for a language the IDE has no grammar for.** The optional `syntax-provider`
    export returns highlighting, structure and folds.
 3. **Editor providers** for any language, built-in or not: completion, hover, go to
@@ -99,6 +100,8 @@ Editor providers run on the editing path:
 - A result later than about **50 ms** is dropped; a call still running at **500 ms** is
   interrupted. Every plugin providing a kind is asked at the same time, so each has the
   whole budget.
+- Navigation the user asked for (`definition`, `implementation`, `type-definition`) has
+  **500 ms** and **2 s** instead, enough to load an index from disk on first use.
 - Providers share the plugin's single instance with its commands, events and views. They
   see the same memory but also wait behind them: a provider call queued behind a long
   command is dropped at 50 ms like a slow one. Keep commands and event handlers short.
@@ -124,6 +127,13 @@ These are methods of `providers::Providers` (WIT `providers`):
   `completion`'s items, complete; `MockHost::completion_list` calls it in tests.
 - **`inline_completion(doc, at)`** returns ghost text at the caret
   (`InlineSuggestion { insert_text, replace }`).
+- **`inline_completions(doc, at)`** (API 1.26) returns several variants, best first, that
+  the user cycles with Show Next/Previous Inline Proposal (`⌥]` / `⌥[`). Override it and
+  register it too: `register_plugin!(T, providers, inline_completions)`. By default it
+  returns `inline_completion`'s suggestion; the host keeps the first 8;
+  `MockHost::inline_completions` calls it in tests. The list shows the language servers'
+  variants first, then every plugin's, without repeats. Once the servers have variants, a
+  plugin still running 500 ms later is cancelled, so a slow plugin does not hold them back.
 - **`definition(doc, at)`** returns `Location`s, merged with the language server's for
   Go to Declaration (`⌘B` / `Ctrl+B`).
 - **`line_markers(doc)`** returns gutter icons with a `tooltip` and an optional `target`
@@ -372,6 +382,32 @@ install-hint = "npm install -g @nomicfoundation/solidity-language-server"
 
 `openidea-plugin new my-lang --template language` starts a data-only language plugin.
 
+## Contributing a language server (API 1.24)
+
+A plugin that doesn't define a language can give one a server instead: one
+`[[language-servers]]` entry (the same table as in a language definition) plus
+`languages`, the ids of the languages it serves (1–64):
+
+```toml
+[[contributes.languageServers]]
+name = "gh-actions-ls"
+command = "gh-actions-ls"
+args = ["--stdio"]
+root-markers = [".github"]
+languages = ["yaml"]
+```
+
+- The server joins each listed language after the definition's own ones. A
+  definition server with the same name wins, so a plugin can't replace a
+  built-in server.
+- The `command` derives an optional `process:<program>` capability; until it is
+  granted the language works without the contributed server.
+- Disabling the plugin removes its servers; **Settings › Language Servers** can
+  disable one by name like any other, and a remote project pins the approved
+  file on the server host.
+- A plugin can contribute the same server name only once, per language set;
+  the ids are lowercased and deduped.
+
 ## Snippets
 
 ```toml
@@ -392,7 +428,22 @@ path = "snippets/sql.json"
 
 `prefix` and `body` take a string or an array of strings (body lines join with newlines).
 `$1`, `${1:default}` and a final `$0` become linked live-template fields; `\$` is a literal
-dollar. Snippets show in completion, expand with Tab, and are listed read-only under
+dollar. A placeholder inside another one's default (`${1:range(${2:n})}`) is inserted as its
+text, `${1|a,b|}` starts with its first choice, and `${0:text}` is the last field.
+
+These VS Code variables are filled in when the snippet expands, also inside a placeholder's default
+(`${1:$TM_FILENAME_BASE}`):
+
+- `TM_FILENAME`, `TM_FILENAME_BASE`, `TM_DIRECTORY`, `TM_FILEPATH` and `CLIPBOARD`
+- `CURRENT_YEAR`, `CURRENT_YEAR_SHORT`, `CURRENT_MONTH`, `CURRENT_MONTH_NAME`,
+  `CURRENT_MONTH_NAME_SHORT`, `CURRENT_DATE`, `CURRENT_DAY_NAME`, `CURRENT_DAY_NAME_SHORT`,
+  `CURRENT_HOUR`, `CURRENT_MINUTE` and `CURRENT_SECOND`
+- `TM_SELECTED_TEXT`, which is always empty, so `${TM_SELECTED_TEXT:$1}` is `$1`
+
+`${CLIPBOARD:text}` inserts `text` when the clipboard is empty; a placeholder in it is inserted as its text. Any other name after a `$`, and a
+transform such as `${TM_FILENAME/a/b/}`, is inserted as written.
+
+Snippets show in completion, expand with Tab, and are listed read-only under
 **Settings › Editor › Live Templates**, grouped by plugin. No code or capability is needed.
 Limits: 1 MiB per file, 1,000 entries, 32 prefixes per entry, 64 KiB per body.
 

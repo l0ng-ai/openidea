@@ -30,7 +30,7 @@ import {
   resolveRegistryInstallInput,
   type McpBackend,
 } from "./mcpModel";
-import { providerIcon } from "./model";
+import { agentIcon } from "./store";
 import page from "./SettingsPage.module.css";
 import styles from "./McpServers.module.css";
 
@@ -857,7 +857,7 @@ function McpRegistryInstallDialog({
                   className={clsx(styles.agentChip, active && styles.agentChipSelected)}
                   onClick={() => toggleAgent(agent.id)}
                 >
-                  <Icon name={providerIcon(agent.id)} size={12} />
+                  <Icon name={agentIcon(agent.id)} size={12} />
                   <span>{agent.name}</span>
                 </button>
               );

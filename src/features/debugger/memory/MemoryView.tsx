@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { Icon, IconButton, List, Menu, SearchField, T } from "@/ui";
+import { setContext } from "@/platform/context";
 import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import type { JvmClassRow, JvmMemorySnapshot } from "@/platform/ipc";
@@ -107,6 +108,7 @@ function ClassRow({
 
 export function MemoryView({ session }: { session: DebugSession }) {
   const rowHeight = useRowHeight(22);
+  useEffect(() => () => setContext("debugMemoryFocus", false), []);
   // Also re-renders the reason text, which reads the catalog when called.
   const tx = useTx();
   const id = session.id;
@@ -152,7 +154,12 @@ export function MemoryView({ session }: { session: DebugSession }) {
     setMemoryQuery(id, sorted.sort === key ? { sort: key, desc: !sorted.desc } : { sort: key, desc: key !== "name" });
 
   return (
-    <div className={styles.root} aria-busy={entry?.loading || undefined}>
+    <div
+      className={styles.root}
+      aria-busy={entry?.loading || undefined}
+      onFocus={() => setContext("debugMemoryFocus", true)}
+      onBlur={() => setContext("debugMemoryFocus", false)}
+    >
       <div className={styles.toolbar} role="toolbar" aria-label={tx("Memory")}>
         <IconButton
           icon="refresh"

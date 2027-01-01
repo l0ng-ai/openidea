@@ -56,6 +56,13 @@ test("a missing netcoredbg with no build opens the settings and does not retry",
         companion: false,
       },
     ];
+    // The tools backend is chosen on first use, which startup now makes before stubDesktop.
+    const toolsBackendModule = "/src/features/tools/backend.ts";
+    const toolsStoreModule = "/src/features/tools/store.ts";
+    const { setToolsBackend } = await import(/* @vite-ignore */ toolsBackendModule);
+    const { refreshTools } = await import(/* @vite-ignore */ toolsStoreModule);
+    setToolsBackend(null);
+    await refreshTools();
     const runModule = "/src/features/run/store.ts";
     const { loadConfigs, selectConfig } = await import(/* @vite-ignore */ runModule);
     await loadConfigs();

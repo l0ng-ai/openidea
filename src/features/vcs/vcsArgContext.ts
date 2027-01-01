@@ -33,7 +33,7 @@ function rootsOf(arg: unknown, roots: readonly string[]): (string | null)[] {
 /** `vcsKind` of what `arg` acts on, when all of it is in roots of one system. */
 export function vcsArgContext(arg: unknown): Partial<ContextKeys> | null {
   const { roots, kinds } = useVcs.getState();
-  if (roots.length < 2) return null;
+  if (!roots.length) return null;
   const found = rootsOf(arg, roots).filter((r): r is string => !!r);
   if (!found.length) return null;
   const systems = new Set(found.map((r) => kinds[r] ?? "git"));

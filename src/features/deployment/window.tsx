@@ -22,7 +22,7 @@ import { Spinner, T, isPopupOpen } from "@/ui";
 import { closeSync, openSync } from "./actions";
 import { SecretDialog } from "./Dialogs";
 import { SyncDialog } from "./SyncDialog";
-import { patchSync, useDeployment } from "./store";
+import { dismissSecretPrompts, patchSync, useDeployment } from "./store";
 import styles from "./Deployment.module.css";
 import { openDeploymentSource } from "./windowBridge";
 
@@ -54,7 +54,7 @@ export function activateDeploymentWindow(parent: string): () => void {
     openInput: (input, options) => (input.path ? openDeploymentSource(parent, input.path, options) : Promise.resolve()),
     activePath: () => null,
     activeCursor: () => null,
-    saveAll: documents.save,
+    saveAll: (opts) => documents.save(opts?.written),
   });
   saveSyncDocuments = (steps) => {
     const root = useProject.getState().project?.root;
@@ -109,7 +109,9 @@ export function activateDeploymentWindow(parent: string): () => void {
       if (closing) return;
       closing = true;
       try {
-        if (documents.dirty() && useProject.getState().settings?.files?.autoSave === false) {
+        // Decided before the prompt: the answer is about this save, whatever the settings become meanwhile.
+        const autoSave = useProject.getState().settings?.files?.autoSave !== false;
+        if (documents.dirty() && !autoSave) {
           const answer = await ask({
             title: "Save local changes?",
             body: "Save the local files edited in this comparison before closing.",
@@ -117,9 +119,9 @@ export function activateDeploymentWindow(parent: string): () => void {
           });
           if (answer.button !== "save") return stayOpen();
         }
-        await documents.saveAndHandOff(parent, documents.save);
+        await documents.saveAndHandOff(parent, autoSave);
         closeSync();
-        useDeployment.getState().secret?.resolve(null);
+        dismissSecretPrompts();
         await documents.dispose();
         await native.destroy();
       } catch (error) {

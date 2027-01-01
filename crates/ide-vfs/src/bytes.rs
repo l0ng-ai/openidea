@@ -63,6 +63,23 @@ pub fn probe(path: &Path) -> IdeResult<FileProbe> {
     Ok(FileProbe { size: meta.len(), binary: looks_binary(&head), too_large: meta.len() > READ_ONLY_THRESHOLD })
 }
 
+/// The first line of a text file, or its start when the line is longer than the head read here;
+/// `None` for binary content.
+pub fn first_line(path: &Path) -> IdeResult<Option<String>> {
+    let head = match archive_bytes(path, crate::MAX_OPEN_SIZE)? {
+        Some(mut bytes) => {
+            bytes.truncate(SNIFF_LEN);
+            bytes
+        }
+        None => {
+            let mut head = Vec::with_capacity(SNIFF_LEN);
+            File::open(path)?.take(SNIFF_LEN as u64).read_to_end(&mut head)?;
+            head
+        }
+    };
+    Ok(crate::decode_text(&head, None).map(|text| text.lines().next().unwrap_or_default().to_owned()))
+}
+
 /// Reads up to `len` bytes (capped at [`MAX_RANGE_LEN`]) from `offset`.
 pub fn read_range(path: &Path, offset: u64, len: u32) -> IdeResult<ByteRange> {
     if let Some(bytes) = archive_bytes(path, crate::MAX_OPEN_SIZE)? {
@@ -93,6 +110,9 @@ pub fn image_mime(path: &Path) -> Option<&'static str> {
         "ico" => "image/x-icon",
         "bmp" => "image/bmp",
         "avif" => "image/avif",
+        "tif" | "tiff" => "image/tiff",
+        "heic" => "image/heic",
+        "heif" => "image/heif",
         _ => return None,
     })
 }
@@ -165,27 +185,48 @@ pub fn content_path_allowed<P: AsRef<Path>>(path: &Path, opened: &[P]) -> bool {
     on_local_drive(path) || opened.iter().any(|o| same_share(o.as_ref(), path))
 }
 
-/// The whole image as a `data:` URL (allowed by the webview's CSP, unlike file URLs). The path
-/// often comes from text someone else wrote (Markdown): see [`content_path_allowed`].
-pub fn read_data_url(path: &Path, opened: &[std::path::PathBuf]) -> IdeResult<String> {
+/// The MIME type of an image a preview may read. The path often comes from text someone else
+/// wrote (Markdown): see [`content_path_allowed`].
+fn previewable_image(path: &Path, opened: &[std::path::PathBuf]) -> IdeResult<&'static str> {
     if !content_path_allowed(path, opened) {
         return Err(IdeError::invalid(format!("{} is not on a local drive or an opened share", path.display())));
     }
-    let mime =
-        image_mime(path).ok_or_else(|| IdeError::invalid(format!("{} is not a supported image", path.display())))?;
-    if let Some(bytes) = archive_bytes(path, MAX_IMAGE_SIZE)? {
-        return Ok(format!("data:{mime};base64,{}", base64(&bytes)));
-    }
-    let meta = fs::metadata(path)?;
-    if meta.len() > MAX_IMAGE_SIZE {
+    image_mime(path).ok_or_else(|| IdeError::invalid(format!("{} is not a supported image", path.display())))
+}
+
+fn check_image_len(path: &Path, len: u64) -> IdeResult<()> {
+    if len > MAX_IMAGE_SIZE {
         return Err(IdeError::invalid(format!(
             "{} is too large to preview ({} MiB)",
             path.display(),
-            meta.len() / (1024 * 1024)
+            len / (1024 * 1024)
         )));
     }
+    Ok(())
+}
+
+/// The whole image as a `data:` URL (allowed by the webview's CSP, unlike file URLs).
+pub fn read_data_url(path: &Path, opened: &[std::path::PathBuf]) -> IdeResult<String> {
+    let mime = previewable_image(path, opened)?;
+    if let Some(bytes) = archive_bytes(path, MAX_IMAGE_SIZE)? {
+        return Ok(format!("data:{mime};base64,{}", base64(&bytes)));
+    }
+    check_image_len(path, fs::metadata(path)?.len())?;
     let bytes = fs::read(path)?;
     Ok(format!("data:{mime};base64,{}", base64(&bytes)))
+}
+
+/// The first `len` bytes of an image [`read_data_url`] would read, for its header.
+pub fn read_image_head(path: &Path, opened: &[std::path::PathBuf], len: usize) -> IdeResult<Vec<u8>> {
+    previewable_image(path, opened)?;
+    if let Some(mut bytes) = archive_bytes(path, MAX_IMAGE_SIZE)? {
+        bytes.truncate(len);
+        return Ok(bytes);
+    }
+    check_image_len(path, fs::metadata(path)?.len())?;
+    let mut head = Vec::new();
+    File::open(path)?.take(len as u64).read_to_end(&mut head)?;
+    Ok(head)
 }
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -349,6 +390,23 @@ mod tests {
         fs::write(&utf16, bytes).unwrap();
         assert!(!probe(&utf16).unwrap().binary);
         assert!(probe(dir.path()).is_err());
+    }
+
+    #[test]
+    fn first_line_reads_only_the_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let line = |bytes: &[u8]| {
+            let f = dir.path().join("data");
+            fs::write(&f, bytes).unwrap();
+            first_line(&f).unwrap()
+        };
+        assert_eq!(line(b"#!/bin/sh\r\necho\r\n").as_deref(), Some("#!/bin/sh"));
+        assert_eq!(line(b"\xef\xbb\xbf<?xml?>\n<a/>").as_deref(), Some("<?xml?>"));
+        assert_eq!(line(b"").as_deref(), Some(""));
+        assert_eq!(line(b"\0\x01\x02"), None);
+        let long = line(format!("<?xml?>{}", "é".repeat(SNIFF_LEN)).as_bytes()).unwrap();
+        assert!(long.starts_with("<?xml?>") && long.len() <= SNIFF_LEN * 3, "{}", long.len());
+        assert!(first_line(dir.path()).is_err());
     }
 
     #[test]

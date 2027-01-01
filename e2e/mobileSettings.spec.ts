@@ -1,4 +1,4 @@
-import { expect, stubDesktop, test } from "./fixtures";
+import { expect, stubDesktop, test, waitForPhoneSheetLayout } from "./fixtures";
 
 test.use({ hasTouch: true, isMobile: true, viewport: { width: 402, height: 874 } });
 
@@ -9,6 +9,13 @@ test("phone Settings gives the Font options and preview a usable height", async 
   await settingsButton.tap();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
+  const actions = dialog.locator("[data-dialog-titlebar] button");
+  await expect(actions).toHaveCount(2);
+  await waitForPhoneSheetLayout(page);
+  for (const button of await actions.all()) {
+    const box = (await button.boundingBox())!;
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+  }
   await dialog.getByRole("treeitem", { name: "Editor", exact: true }).tap();
   const fontItem = dialog.getByRole("treeitem", { name: "Font", exact: true });
   await fontItem.tap();
@@ -156,4 +163,83 @@ test("Language Servers uses the full phone width for the list and the selected l
   await expect(filter).toHaveValue("gopls");
   await dialog.getByRole("button", { name: "Settings", exact: true }).tap();
   await expect(search).toHaveValue("lsp");
+});
+
+test("a phone theme preview follows the settings draft until cancel", async ({ page }) => {
+  await page.goto("/");
+  const root = page.locator("html");
+  await page.getByRole("button", { name: "Settings", exact: true }).tap();
+  const dialog = page.getByRole("dialog");
+  const appearance = dialog.getByRole("treeitem", {
+    name: "Appearance",
+    exact: true,
+  });
+  await appearance.tap();
+  await dialog.getByRole("button", { name: "Theme", exact: true }).tap();
+  await page.getByRole("option", { name: "Islands Dark", exact: true }).tap();
+  await expect(root).toHaveAttribute("data-theme", "dark");
+  await dialog.getByRole("button", { name: "Settings", exact: true }).tap();
+  await expect(appearance).toBeVisible();
+  await appearance.tap();
+  await expect(dialog.getByRole("button", { name: "Theme", exact: true })).toContainText("Islands Dark");
+  await expect(root).toHaveAttribute("data-theme", "dark");
+  await dialog.getByRole("button", { name: "Settings", exact: true }).tap();
+  await dialog.locator("[data-dialog-titlebar] button").first().tap();
+  await expect(dialog).toHaveCount(0);
+  await expect(root).toHaveAttribute("data-theme", "light");
+});
+
+test.describe("Android mobile zoom", () => {
+  test.use({
+    screen: { width: 402, height: 874 },
+    userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36",
+  });
+
+  test("mobile Zoom previews live, keeps viewport and Android safe area intact, and saves only on this device", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    const settingsButton = page.getByRole("button", { name: "Settings", exact: true });
+    await expect(settingsButton).toBeVisible();
+    await stubDesktop(page);
+    await page.evaluate(async () => {
+      const choosePath = "/src/platform/choosePath.ts";
+      const viewport = "/src/phone/viewport.ts";
+      (await import(/* @vite-ignore */ choosePath)).setCommandsRunElsewhere(true);
+      (await import(/* @vite-ignore */ viewport)).installPhoneViewport();
+      document.documentElement.style.setProperty("--android-safe-top", "28px");
+    });
+
+    const root = page.locator("html");
+    await settingsButton.tap();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("treeitem", { name: "Appearance", exact: true }).tap();
+    await expect(dialog.getByText("Applies to this device only.")).toBeVisible();
+
+    await dialog.getByRole("button", { name: "Zoom", exact: true }).tap();
+    await page.getByRole("option", { name: "125%", exact: true }).tap();
+
+    // Live preview applies CSS zoom without overflowing the 874px viewport height or inflating safe-area-top.
+    const zoomed = await root.evaluate((el) => {
+      const probe = document.createElement("div");
+      probe.style.paddingTop = "var(--safe-area-top)";
+      document.body.append(probe);
+      const visualSafeTop = Math.round(probe.getBoundingClientRect().height);
+      probe.remove();
+      return {
+        zoom: el.style.zoom,
+        height: el.style.height,
+        rectHeight: Math.round(el.getBoundingClientRect().height),
+        visualSafeTop,
+      };
+    });
+    expect(zoomed).toEqual({ zoom: "1.25", height: "100%", rectHeight: 874, visualSafeTop: 28 });
+
+    // Confirming saves locally without calling desktop settings_set.
+    await dialog.getByRole("button", { name: "Settings", exact: true }).tap();
+    await dialog.locator("[data-dialog-titlebar] button").nth(1).tap();
+    await expect(dialog).toHaveCount(0);
+    expect(await page.evaluate(() => localStorage.getItem("openidea.phone.zoom.v1"))).toBe("125");
+    expect(await page.evaluate(() => window.__ipc.calls.filter((c) => c.cmd === "settings_set"))).toEqual([]);
+  });
 });

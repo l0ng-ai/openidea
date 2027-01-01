@@ -386,6 +386,58 @@ fn undo_commit_keeps_changes_staged() {
     assert_eq!(fx.read("a.txt"), "3\n");
 }
 
+/// #15782: the app tells by `staged_version` whether the staged copy still is the one Undo Commit left.
+#[test]
+fn status_names_the_staged_copy() {
+    let fx = Fixture::new();
+    for file in ["a.txt", "gone.txt", "old.txt", "plain.txt"] {
+        fx.write(file, &format!("{file}\n1\n2\n3\n"));
+    }
+    fx.commit_all("base");
+    fx.write("a.txt", "2\n");
+    fx.write("new.txt", "n\n");
+    fx.git(&["mv", "old.txt", "moved name.txt"]);
+    std::fs::remove_file(fx.path("gone.txt")).unwrap();
+    let top = fx.commit_all("top");
+    let committed = fx.repo().commit_files(&top).unwrap();
+    fx.repo().undo_commit(&top).unwrap();
+    fx.write("plain.txt", "edited\n");
+
+    let versions = |cli: bool| -> Vec<(String, Option<String>)> {
+        let repo = fx.repo();
+        repo.set_cli_status(cli);
+        repo.status().unwrap().into_iter().map(|f| (f.rel_path, f.staged_version)).collect()
+    };
+    let staged = |path: &str| {
+        let entry = fx.git(&["ls-files", "--stage", "--", path]);
+        let mut fields = entry.split(' ');
+        Some(format!("{}:{}", fields.next().unwrap(), fields.next().unwrap()))
+    };
+    let undone = versions(false);
+    let expected = [
+        ("a.txt", staged("a.txt")),
+        ("gone.txt", None),
+        ("moved name.txt", staged("moved name.txt")),
+        ("new.txt", staged("new.txt")),
+        ("plain.txt", None),
+    ];
+    assert_eq!(undone, expected.map(|(path, version)| (path.to_owned(), version)));
+    assert_eq!(versions(true), undone);
+    // The commit names its files the same way.
+    let committed: Vec<_> = committed.into_iter().map(|f| (f.path, f.version)).collect();
+    assert_eq!(committed, undone[..4]);
+
+    // An edit on disk leaves it, staging something else does not, and neither does a mode.
+    fx.write("a.txt", "3\n");
+    assert_eq!(versions(false)[0], undone[0]);
+    assert_eq!(versions(true)[0], undone[0]);
+    fx.git(&["update-index", "--chmod=+x", "a.txt"]);
+    assert_ne!(versions(false)[0], undone[0]);
+    fx.git(&["add", "a.txt"]);
+    assert_eq!(versions(false)[0].1, staged("a.txt"));
+    assert_eq!(versions(true)[0].1, staged("a.txt"));
+}
+
 #[test]
 fn undo_commit_only_for_head() {
     let fx = Fixture::new();
@@ -575,7 +627,9 @@ fn interactive_rebase_reword_keeps_lines_starting_with_a_hash() {
 
 #[test]
 fn interactive_rebase_squash_without_message_combines_messages() {
-    let (fx, ids) = linear();
+    let (fx, mut ids) = linear();
+    fx.git(&["commit", "--amend", "-m", "c4\n\n# details"]);
+    ids[3] = fx.head();
     let (cancel, out) = quiet();
     fx.repo()
         .interactive_rebase(
@@ -586,8 +640,7 @@ fn interactive_rebase_squash_without_message_combines_messages() {
         )
         .unwrap();
     let msg = fx.git(&["log", "-1", "--format=%B"]);
-    assert!(msg.contains("c3") && msg.contains("c4"), "{msg}");
-    assert!(!msg.contains('#'), "comment lines must be stripped: {msg}");
+    assert_eq!(msg, "c3\n\nc4\n\n# details");
 }
 
 #[test]
@@ -1994,9 +2047,40 @@ fn outgoing_commits_follow_the_push_target_and_its_fetch_refspec() {
     assert!(repo.branch_info().unwrap().outgoing.is_none());
     fx.git(&["config", "--replace-all", "remote.fork.fetch", fetch]);
     let alternate = fx.tmp.path().join("different-push-endpoint.git");
+    // A different or an extra push URL (a mirror) still pushes the branch the tracking ref follows
+    // (#11221); only Push's remote check leaves the fetch ref out.
     fx.git(&["remote", "set-url", "--push", "fork", alternate.to_str().unwrap()]);
-    assert!(repo.branch_info().unwrap().outgoing.is_none());
+    assert_eq!(repo.branch_info().unwrap().outgoing.as_ref(), Some(&outgoing));
+    let selection = repo.default_push_target(Some("main")).unwrap().unwrap().selection;
+    assert_eq!((&*selection.remote, &*selection.target), ("fork", "review/main"));
     assert!(repo.inspect_push(&selection, false, &cancel).unwrap().remote_tip.is_none());
+    let fork_url = fx.git(&["remote", "get-url", "fork"]);
+    fx.git(&["remote", "set-url", "--push", "fork", &fork_url]);
+    fx.git(&["remote", "set-url", "--add", "--push", "fork", alternate.to_str().unwrap()]);
+    assert_eq!(repo.branch_info().unwrap().outgoing.as_ref(), Some(&outgoing));
+    assert_eq!(repo.branches().unwrap().iter().find(|b| b.current).unwrap().outgoing.as_ref(), Some(&outgoing));
+    assert!(repo.inspect_push(&selection, false, &cancel).unwrap().remote_tip.is_none());
+}
+
+#[test]
+fn push_keeps_the_upstream_when_the_remote_also_pushes_to_a_mirror() {
+    let (fx, _) = Fixture::with_origin();
+    fx.git(&["push", "-q", "origin", "main:refs/heads/review"]);
+    fx.git(&["fetch", "-q", "origin"]);
+    fx.git(&["switch", "-q", "-c", "topic", "--track", "origin/review"]);
+    fx.write("t.txt", "topic\n");
+    fx.commit_all("Topic work");
+    let origin_url = fx.git(&["remote", "get-url", "origin"]);
+    let mirror = fx.tmp.path().join("mirror.git");
+    git_in(fx.tmp.path(), &["init", "-q", "--bare", mirror.to_str().unwrap()]);
+    fx.git(&["remote", "set-url", "--add", "--push", "origin", &origin_url]);
+    fx.git(&["remote", "set-url", "--add", "--push", "origin", mirror.to_str().unwrap()]);
+    let repo = fx.repo();
+
+    let selection = repo.default_push_target(Some("topic")).unwrap().unwrap().selection;
+    assert_eq!((&*selection.remote, &*selection.target), ("origin", "review"));
+    let outgoing = repo.branch_info().unwrap().outgoing.unwrap();
+    assert_eq!((&*outgoing.remote, &*outgoing.branch, outgoing.count), ("origin", "review", 1));
 }
 
 #[test]
@@ -2458,6 +2542,37 @@ fn check_incoming_refs_reads_the_remote_without_fetching_objects_or_tracking_ref
 }
 
 #[test]
+fn background_fetch_leaves_auto_maintenance_to_manual_fetch() {
+    use ide_core::workflow_settings::FetchTagsMode::Auto;
+
+    let (fx, bare) = Fixture::with_origin();
+    fx.push_from_other(&bare, "incoming.txt", "incoming\n");
+    // Make automatic maintenance observable and synchronous, even in this tiny repository.
+    for (key, value) in [
+        ("maintenance.auto", "true"),
+        ("maintenance.autoDetach", "false"),
+        ("gc.autoDetach", "false"),
+        ("maintenance.gc.enabled", "false"),
+        ("maintenance.loose-objects.enabled", "true"),
+        ("maintenance.loose-objects.auto", "1"),
+        ("fetch.unpackLimit", "100"),
+    ] {
+        fx.git(&["config", key, value]);
+    }
+    let no_packs = || fx.git(&["count-objects", "-v"]).lines().any(|line| line == "packs: 0");
+    let repo = fx.repo();
+    let (cancel, out) = quiet();
+    let fetched = repo.fetch_in_background(&[], &cancel, &out).unwrap();
+    assert!(fetched.remotes[0].error.is_none());
+    assert_eq!(fx.git(&["rev-parse", "origin/main"]), git_in(&bare, &["rev-parse", "main"]));
+    assert!(no_packs(), "background fetch unexpectedly packed loose objects");
+
+    let manual = repo.fetch_report(None, Auto, &cancel, &out).unwrap();
+    assert!(manual.remotes[0].error.is_none());
+    assert!(!no_packs(), "manual fetch should still run configured maintenance");
+}
+
+#[test]
 fn fetch_report_keeps_prunes_from_the_remotes_that_succeeded() {
     use ide_core::workflow_settings::FetchTagsMode::{Auto, Sync};
 
@@ -2650,6 +2765,34 @@ fn clear_stashes_keeps_working_tree_and_index() {
 }
 
 #[test]
+fn comparison_patch_uses_the_selected_revision_and_working_tree_in_either_direction() {
+    let fx = Fixture::new();
+    fx.write("old.txt", "branch\n");
+    fx.write("other.txt", "unchanged\n");
+    let branch = fx.commit_all("branch");
+    fx.write("old.txt", "head\n");
+    fx.commit_all("head");
+    fx.git(&["mv", "old.txt", "new.txt"]);
+    fx.write("new.txt", "branch\n");
+    fx.write("other.txt", "unselected\n");
+
+    let repo = fx.repo();
+    let paths = [PathBuf::from("old.txt"), PathBuf::from("new.txt")];
+    let patch = repo.create_comparison_patch(Some(&branch), None, &paths).unwrap();
+    assert!(patch.contains("rename from old.txt\nrename to new.txt"), "{patch}");
+    assert!(!patch.contains("other.txt"));
+    let reverse = repo.create_comparison_patch(None, Some(&branch), &paths).unwrap();
+    assert!(reverse.contains("rename from new.txt\nrename to old.txt"), "{reverse}");
+    assert_eq!(fx.git(&["show", ":new.txt"]), "head");
+    assert!(repo.create_comparison_patch(None, None, &paths).is_err());
+
+    fx.write("extra.txt", "untracked\n");
+    let extra = repo.create_comparison_patch(Some(&branch), None, &[PathBuf::from("extra.txt")]).unwrap();
+    assert!(extra.contains("+untracked"), "{extra}");
+    assert!(fx.git(&["ls-files", "extra.txt"]).is_empty());
+}
+
+#[test]
 fn revision_patch_applies_only_the_selected_paths() {
     let fx = Fixture::new();
     let literal = "note [1].txt";
@@ -2669,6 +2812,37 @@ fn revision_patch_applies_only_the_selected_paths() {
     assert_eq!(fx.read(literal), "selected revision\r\n");
     assert_eq!(fx.read(sibling), "other file\r\n");
     assert!(fx.git(&["diff", "--cached", "--name-only"]).is_empty());
+}
+
+#[test]
+fn patch_overwrites_the_files_it_creates_only_when_asked() {
+    let fx = Fixture::new();
+    fx.write("kept.txt", "base\n");
+    fx.commit_all("initial");
+    let created = "diff --git a/new.txt b/new.txt\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+from patch\n";
+    // Staged, then edited again: what Create Patch of a new file leaves behind.
+    fx.write("new.txt", "staged\n");
+    fx.git(&["add", "new.txt"]);
+    fx.write("new.txt", "local\n");
+    let repo = fx.repo();
+
+    let preview = repo.patch_preview(created).unwrap();
+    assert!(preview[0].exists && !preview[0].applies);
+    assert!(repo.apply_patch(created).is_err());
+    assert_eq!(fx.read("new.txt"), "local\n");
+
+    // A file the patch cannot change: the whole patch fails, and the set-aside file comes back.
+    let failing = format!(
+        "{created}diff --git a/kept.txt b/kept.txt\nindex 2222222..3333333 100644\n--- a/kept.txt\n+++ b/kept.txt\n@@ -1 +1 @@\n-other\n+changed\n"
+    );
+    assert!(repo.apply_patch_overwriting(&failing, None).is_err());
+    assert_eq!(fx.read("new.txt"), "local\n");
+    assert_eq!(fx.read("kept.txt"), "base\n");
+
+    let outcome = repo.apply_patch_overwriting(created, Some(&["new.txt".to_owned()])).unwrap();
+    assert_eq!(outcome.applied, ["new.txt"]);
+    assert_eq!(fx.read("new.txt"), "from patch\n");
+    assert!(!repo.patch_preview(created).unwrap()[0].applies);
 }
 
 #[test]
@@ -2760,6 +2934,49 @@ fn patch_diff_reads_the_local_and_patched_versions_without_writing_the_repositor
     assert!(fx.exists("old-name.txt"));
     assert!(!fx.exists("new-name.txt"));
     assert!(!fx.exists("add.txt"));
+}
+
+#[test]
+fn no_prefix_patch_keeps_real_directories_in_preview_and_selected_apply() {
+    let fx = Fixture::new();
+    let paths = ["a/note.txt", "b/café.txt", "b/note.txt"];
+    fx.write("note.txt", "old\n");
+    for path in paths {
+        fx.write(path, "old\n");
+    }
+    fx.commit_all("base");
+    for path in paths {
+        fx.write(path, "new\n");
+    }
+    let patch = fx.git(&["-c", "core.quotePath=true", "diff", "--no-prefix"]);
+    fx.git(&["restore", "."]);
+
+    let repo = fx.repo();
+    let files = repo.patch_preview(&patch).unwrap();
+    assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), paths);
+    assert!(files.iter().all(|f| f.applies && f.old_path.is_none()));
+    let outcome = repo.apply_selected_patch(&patch, &["b/note.txt".into()]).unwrap();
+    assert_eq!(outcome.applied, ["b/note.txt"]);
+    assert_eq!(fx.read("b/note.txt"), "new\n");
+    assert_eq!(fx.read("a/note.txt"), "old\n");
+    assert_eq!(fx.read("note.txt"), "old\n");
+}
+
+#[test]
+fn selected_patch_stops_at_the_next_file_after_an_empty_context_line() {
+    let fx = Fixture::new();
+    fx.write("one.txt", "head\n\nold\n");
+    fx.write("two.txt", "old\n");
+    fx.commit_all("base");
+    let repo = fx.repo();
+    let patch = "--- a/one.txt\n+++ b/one.txt\n@@ -1,3 +1,3 @@\n head\n\n-old\n+new\n\
+                 --- a/two.txt\n+++ b/two.txt\n@@ -1 +1 @@\n-old\n+new\n";
+    let outcome = repo.apply_selected_patch(patch, &["one.txt".into()]).unwrap();
+    assert_eq!(fx.read("one.txt"), "head\n\nnew\n");
+    assert_eq!(fx.read("two.txt"), "old\n");
+    assert_eq!(outcome.applied, ["one.txt"]);
+    repo.apply_selected_patch(patch, &["two.txt".into()]).unwrap();
+    assert_eq!(fx.read("two.txt"), "new\n");
 }
 
 #[test]
@@ -3509,6 +3726,25 @@ fn add_to_vcs_annotate_and_history() {
     assert!(diff.contains("+b"), "{diff}");
 }
 
+/// An ignored path stays out of the Changes list and git refuses a plain Add of it; the forced
+/// Add — what the menu runs once the user names an ignored file — puts it in the index anyway.
+#[test]
+fn add_to_vcs_of_an_ignored_path_needs_the_forced_stage() {
+    let fx = Fixture::new();
+    fx.write("a.txt", "1\n");
+    fx.commit_all("first");
+    fx.write(".gitignore", "build/\n");
+    fx.write("build/sub/app.js", "compiled\n");
+    let repo = fx.repo();
+    let changes = repo.status().unwrap();
+    assert!(status_of(&changes, "build/sub/app.js").is_none());
+    assert_eq!(status_of(&repo.ignored_files().unwrap(), "build/").unwrap().unstaged, Some(ChangeKind::Ignored));
+    assert!(repo.stage(&[fx.path("build/sub/app.js")]).is_err());
+    assert!(status_of(&repo.status().unwrap(), "build/sub/app.js").is_none());
+    repo.stage_forced(&[fx.path("build/sub/app.js")]).unwrap();
+    assert_eq!(status_of(&repo.status().unwrap(), "build/sub/app.js").unwrap().staged, Some(ChangeKind::Added));
+}
+
 #[test]
 fn compare_with_branch_lists_files() {
     let fx = Fixture::new();
@@ -4073,6 +4309,33 @@ fn deleting_an_added_file_drops_it_from_the_index() {
     Backend::files_deleted(&repo, &paths).unwrap();
     // Only the added file that is gone leaves the index; committed files stay deletions.
     assert_eq!(porcelain(&fx), "A  dir/kept.txt\nMD staged.txt\n D tracked.txt");
+}
+
+#[test]
+fn deleting_folders_drops_their_added_files_from_the_index() {
+    let fx = Fixture::new();
+    fx.write("mixed/committed.txt", "base\n");
+    fx.write("mixed-other/committed.txt", "base\n");
+    fx.commit_all("base");
+    fx.write("mixed/sub/added.txt", "new\n");
+    fx.write("mixed-other/added.txt", "new\n");
+    fx.git(&["add", "-A"]);
+    fx.write("loose/data.bin", "data\n");
+    for rel in ["mixed", "loose"] {
+        std::fs::remove_dir_all(fx.path(rel)).unwrap();
+    }
+    Backend::files_deleted(&fx.repo(), &["mixed", "loose"].map(|rel| fx.path(rel))).unwrap();
+    assert_eq!(porcelain(&fx), "A  mixed-other/added.txt\n D mixed/committed.txt");
+}
+
+#[test]
+fn deleting_an_added_file_in_a_repository_without_commits_drops_it_from_the_index() {
+    let fx = Fixture::new();
+    fx.write("added.txt", "new\n");
+    fx.git(&["add", "added.txt"]);
+    std::fs::remove_file(fx.path("added.txt")).unwrap();
+    Backend::files_deleted(&fx.repo(), &[fx.path("added.txt")]).unwrap();
+    assert_eq!(porcelain(&fx), "");
 }
 
 /// What the project tree does for Rename/Move: the disk first, then `file_moved`.

@@ -359,16 +359,17 @@ it("switches Cursor per-model context and fast options cleanly without sending s
   ]);
 });
 
-it("applies fitWidth on the New Task page only when fitWindowWidth is enabled", () => {
+it("lays out the New Task page at the conversation width", () => {
   const settings = useProject.getState().settings;
   try {
-    useProject.setState({ settings: { ...settings, agents: { ...settings?.agents, fitWindowWidth: false } } as never });
     const { container, rerender } = render(<HomeEditor />);
     const root = container.querySelector(`.${homeStyles.home}`)!;
-    expect(root).not.toHaveClass(homeStyles.fitWidth!);
-    useProject.setState({ settings: { ...settings, agents: { ...settings?.agents, fitWindowWidth: true } } as never });
-    rerender(<HomeEditor />);
-    expect(root).toHaveClass(homeStyles.fitWidth!);
+    for (const conversationWidth of ["normal", "wide", "full"]) {
+      useProject.setState({ settings: { ...settings, agents: { ...settings?.agents, conversationWidth } } as never });
+      rerender(<HomeEditor />);
+      expect(root.classList.contains(homeStyles.wideWidth!)).toBe(conversationWidth === "wide");
+      expect(root.classList.contains(homeStyles.fitWidth!)).toBe(conversationWidth === "full");
+    }
   } finally {
     useProject.setState({ settings });
   }

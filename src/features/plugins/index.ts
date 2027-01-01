@@ -1,3 +1,4 @@
+import { lazyWhen } from "@/ui";
 import { pluginLanguageVisuals } from "./languageVisuals";
 /**
  * Plugins: Settings › Plugins (installed list, enable/disable, install from
@@ -21,9 +22,12 @@ import { registerEditorContribution } from "@/editor/api";
 import { executeAction, registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { editorService, registerOverlay } from "@/workbench/contributions";
+import { installDownloadedUpdatesAtStart } from "./autoUpdate";
 import { providePluginThemePreviews, startPluginBridge } from "./bridge";
-import { ConsentDialogHost, provideConsentDialog } from "./consent";
+import { provideConsentDialog, usePending } from "./consentQueue";
+import { usePluginIssueReport } from "./reportIssueStore";
 import { pluginLineMarkerGutter } from "./lineMarkerGutter";
+import { reviewActions } from "./views/reviewActions";
 import { startViewUi } from "./uiPoints";
 import { syncPluginExecutors } from "./executors";
 import { showInstalledIntellijThemes } from "./intellijThemesDialogStore";
@@ -31,9 +35,14 @@ import { startWorkspaceContains } from "./workspaceContains";
 import { startPluginDecorations } from "./decorations";
 import { startPluginSyntaxDecorations } from "./syntaxDecorations";
 import { startPluginConsoleRules } from "./consoleRules";
+import { startPluginTabTitles } from "./tabTitles";
+import { startPluginInlayHints } from "./inlayHints";
+import { startPluginRenderedDocs } from "./renderedDocs";
 import { startOneDarkNotice } from "./oneDarkNotice";
 import { startIndexedMarkers } from "./indexedMarkers";
 import { startPluginNavigation } from "./navigation";
+import { startReviewNews } from "./reviewNews";
+import { startSearchPlugins } from "./searchPlugins";
 import { IntellijThemesDialogHost, registerPluginsPage } from "./settingsPages";
 import {
   installFromDisk,
@@ -45,14 +54,26 @@ import {
   usePlugins,
 } from "./store";
 
+const ConsentDialogHost = lazyWhen(
+  () => usePending((s) => s.queue.length > 0),
+  () => import("./consent").then((m) => m.ConsentDialogHost),
+);
+
+const ReportPluginIssueDialogHost = lazyWhen(
+  () => usePluginIssueReport((s) => s.draft !== null),
+  () => import("./ReportPluginIssueDialog").then((m) => m.ReportPluginIssueDialogHost),
+);
+
 export function activate(): () => void {
   const disposers = [
     registerPluginsPage(),
     registerOverlay({ id: "plugins.consent", component: ConsentDialogHost }),
+    registerOverlay({ id: "plugins.reportIssue", component: ReportPluginIssueDialogHost }),
     registerOverlay({ id: "plugins.intellijThemes", component: IntellijThemesDialogHost }),
     provideConsentDialog(),
     providePluginThemePreviews(),
     registerActions([
+      ...reviewActions,
       {
         id: "plugins.settings",
         title: "Plugins…",
@@ -135,12 +156,18 @@ export function activate(): () => void {
       },
     ]),
     startPluginBridge(),
+    installDownloadedUpdatesAtStart(),
+    startReviewNews(),
+    startSearchPlugins(),
     startPluginNavigation(),
     startOneDarkNotice(),
     startIndexedMarkers(),
     startPluginDecorations(),
     startPluginSyntaxDecorations(),
     startPluginConsoleRules(),
+    startPluginInlayHints(),
+    startPluginRenderedDocs(),
+    startPluginTabTitles(),
     // Plugin custom editors (tab kind) and context menu entries.
     startViewUi((input) => void editorService().openInput(input)),
     // "Run/Debug with <title>" of plugins whose Java agent is bound to an executor.

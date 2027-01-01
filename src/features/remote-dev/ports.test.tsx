@@ -54,7 +54,7 @@ describe("Ports tool window", () => {
     fireEvent.click(screen.getByRole("button", { name: "Forward Port" }));
     await screen.findByText("localhost:53000");
     expect(ipc.remoteForwardPort).toHaveBeenCalledWith(3000);
-    expect(field).toHaveValue("");
+    await waitFor(() => expect(field).toHaveValue(""));
     fireEvent.click(screen.getByRole("button", { name: "Stop Forwarding Port 3000" }));
     await waitFor(() => expect(screen.getByText("No forwarded ports")).toBeInTheDocument());
   });

@@ -81,7 +81,7 @@ pub fn label_value(path: &str) -> String {
 }
 
 /// The container `devcontainer up` started, as it reported it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
 pub struct Up {
     pub container: String,
     /// The user the IDE works as (`remoteUser`).
@@ -118,6 +118,17 @@ fn is_container_path(path: &str) -> bool {
     path.starts_with('/') && !path.chars().any(char::is_control)
 }
 
+impl Up {
+    /// Check both the CLI result and the result received over SSH before building exec arguments.
+    pub fn validate(&self) -> IdeResult<()> {
+        if is_container_id(&self.container) && is_user(&self.user) && is_container_path(&self.folder) {
+            Ok(())
+        } else {
+            Err(IdeError::unavailable("devcontainer up reported an unexpected container, user or folder"))
+        }
+    }
+}
+
 /// Reads the result of `devcontainer up` from its stdout (the last JSON line).
 pub fn parse_up(stdout: &str) -> IdeResult<Up> {
     let line = stdout.lines().rev().map(str::trim).find(|l| l.starts_with('{'));
@@ -128,13 +139,13 @@ pub fn parse_up(stdout: &str) -> IdeResult<Up> {
         let why = [result.message, result.description].into_iter().flatten().collect::<Vec<_>>().join(": ");
         return Err(IdeError::unavailable(format!("devcontainer up failed: {why}")));
     }
-    let container = result.container_id.filter(|id| is_container_id(id));
-    let user = result.remote_user.filter(|u| is_user(u));
-    let folder = result.remote_workspace_folder.filter(|f| is_container_path(f));
-    match (container, user, folder) {
-        (Some(container), Some(user), Some(folder)) => Ok(Up { container, user, folder }),
-        _ => Err(IdeError::unavailable("devcontainer up reported an unexpected container, user or folder")),
-    }
+    let up = Up {
+        container: result.container_id.unwrap_or_default(),
+        user: result.remote_user.unwrap_or_default(),
+        folder: result.remote_workspace_folder.unwrap_or_default(),
+    };
+    up.validate()?;
+    Ok(up)
 }
 
 /// The folders whose `devcontainer up` the MCP tools run now.
@@ -170,7 +181,7 @@ impl Drop for Busy {
 /// CLI exits, `timeout` passes or `cancel` fires (the CLI and what it started are then
 /// stopped); its log lines go to `on_line`.
 pub fn up(
-    cli: &Path,
+    mut cmd: Command,
     docker: &Path,
     target: &Target,
     extra_args: &[&str],
@@ -183,7 +194,6 @@ pub fn up(
     if timeout.is_zero() {
         return Err(timed_out());
     }
-    let mut cmd = Command::new(cli);
     cmd.arg("up").args(target.args()).arg("--docker-path").arg(docker).args(extra_args);
     // Cancelled by `cancel` and, at the deadline, by the watch below: also while the CLI has
     // closed its pipes and runs on.
@@ -331,7 +341,9 @@ mod tests {
         let cancel = CancellationToken::new();
         let slow = {
             let (cancel, target) = (cancel.clone(), target.clone());
-            std::thread::spawn(move || up(&cli, Path::new("docker"), &target, &[], UP_TIMEOUT, &mut |_| {}, &cancel))
+            std::thread::spawn(move || {
+                up(Command::new(&cli), Path::new("docker"), &target, &[], UP_TIMEOUT, &mut |_| {}, &cancel)
+            })
         };
         while !started.exists() {
             std::thread::sleep(Duration::from_millis(10));
@@ -348,7 +360,7 @@ mod tests {
         let target = Target::new(dir.path().join("app"), None);
         let began = Instant::now();
         let err = up(
-            &cli,
+            Command::new(&cli),
             Path::new("docker"),
             &target,
             &[],
@@ -369,7 +381,7 @@ mod tests {
         let target = Target::new(dir.path().join("app"), None);
         let began = Instant::now();
         let err = up(
-            &cli,
+            Command::new(&cli),
             Path::new("docker"),
             &target,
             &[],

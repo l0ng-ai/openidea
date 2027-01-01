@@ -7,9 +7,10 @@ import {
   closeHoverTooltips,
   hasHoverTooltips,
 } from "@codemirror/view";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BlameLine, Settings } from "@/bindings";
-import { HEAVY_LIMIT, _emitEditorEvent } from "@/editor/api";
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
+import type { BlameLine, FileStatus, Settings } from "@/bindings";
+import { HEAVY_LIMIT, _emitEditorEvent, viewShown } from "@/editor/api";
+import { commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useI18n } from "@/platform/i18n";
 import {
@@ -19,7 +20,7 @@ import {
   inlineBlameTheme,
   relativeBlameDate,
 } from "../inlineBlame";
-import { useVcs } from "../store";
+import { schedulePathsRefresh, useVcs, type RepoHead } from "../store";
 
 const mocks = vi.hoisted(() => ({ blame: vi.fn(), file: vi.fn(), log: vi.fn(), action: vi.fn() }));
 vi.mock("@/platform/actions", async (original) => ({
@@ -87,7 +88,8 @@ beforeEach(() => {
   settings(true);
   useVcs.setState({ available: true, roots: ["/repo"], statusLoaded: true, byPath: new Map(), version: 0 });
   mocks.file.mockResolvedValue({ status: "ok", data: "one\ntwo\nthree" });
-  mocks.blame.mockResolvedValue({ status: "ok", data: [alice, bob, uncommitted] });
+  // Reset, not cleared: a failed test must not leave its held answer to the next one.
+  mocks.blame.mockReset().mockResolvedValue({ status: "ok", data: [alice, bob, uncommitted] });
 });
 
 afterEach(() => {
@@ -168,7 +170,8 @@ describe("current line decoration", () => {
     const v = editor();
     await tick();
     mocks.blame.mockClear();
-    v.dispatch({ changes: { from: 0, insert: "x" } });
+    // The new line is one HEAD has, so only git can tell whether it is committed.
+    v.dispatch({ changes: { from: 0, insert: "two\n" } });
     await vi.advanceTimersByTimeAsync(299);
     expect(mocks.blame).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
@@ -205,6 +208,7 @@ describe("current line decoration", () => {
     hoverLabel(v, 3);
     await vi.advanceTimersByTimeAsync(0);
     expect(mocks.log).toHaveBeenCalledTimes(1);
+    expect(mocks.log).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ limit: 1, listOnly: true }));
     v.dispatch({ selection: { anchor: 4 } });
     expect(hasHoverTooltips(v.state)).toBe(false);
   });
@@ -243,16 +247,396 @@ describe("current line decoration", () => {
     const v = editor();
     await tick();
     mocks.blame.mockResolvedValue({ status: "ok", data: [uncommitted, bob, uncommitted] });
-    v.dispatch({ changes: { from: 0, insert: "x" } });
+    v.dispatch({ changes: { from: 0, insert: "two\n" } });
     expect(hint()).toBeNull();
     await tick();
-    expect(mocks.blame).toHaveBeenLastCalledWith(ctx.path, "xone\ntwo\nthree", null);
+    expect(mocks.blame).toHaveBeenLastCalledWith(ctx.path, "two\none\ntwo\nthree", null);
     expect(hint()?.textContent).toBe("You, now · Uncommitted changes");
     _emitEditorEvent({ type: "docSaved", doc: 1, path: ctx.path });
     await tick();
     useVcs.setState({ version: 1 });
     await tick();
     expect(mocks.blame).toHaveBeenCalledTimes(4);
+  });
+
+  describe("repository refreshes", () => {
+    const refreshed = () => useVcs.setState((s) => ({ version: s.version + 1 }));
+    const head = (headCommit: string) =>
+      useVcs.setState({ heads: { "/repo": { head: "main", headCommit, shallow: false } as RepoHead } });
+    /** Holds the next blame back, so a test sees what is shown while it runs. */
+    function holdBlame() {
+      let resolve!: (result: unknown) => void;
+      mocks.blame.mockReturnValueOnce(new Promise((done) => (resolve = done)));
+      return resolve;
+    }
+
+    beforeEach(() => {
+      useVcs.setState({ roots: ["/repo", "/other"] });
+      head("1".repeat(40));
+    });
+
+    it("keeps the label until the new blame arrives", async () => {
+      editor();
+      await tick();
+      const resolve = holdBlame();
+      refreshed();
+      expect(hint()?.textContent).toContain("Alice Smith");
+      await tick();
+      expect(hint()?.textContent).toContain("Alice Smith");
+      resolve({ status: "ok", data: [bob] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(hint()?.textContent).toContain("Bob Jones");
+    });
+
+    it("follows a change in another repository, whose file blame.ignoreRevsFile may name", async () => {
+      const statusPaths = vi.spyOn(commands, "vcsStatusPaths").mockResolvedValue({ status: "ok", data: [] });
+      onTestFinished(() => statusPaths.mockRestore());
+      useVcs.setState({ unavailableRoots: [], status: [] });
+      editor();
+      await tick();
+      mocks.blame.mockResolvedValue({ status: "ok", data: [bob] });
+      schedulePathsRefresh(["/other/ignored-revs"], 0);
+      await vi.advanceTimersByTimeAsync(299);
+      expect(hint()?.textContent).toContain("Alice Smith");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(hint()?.textContent).toContain("Bob Jones");
+    });
+
+    it("replaces the label while refreshes keep coming faster than the delay", async () => {
+      editor();
+      await tick();
+      mocks.blame.mockResolvedValue({ status: "ok", data: [bob] });
+      const timer = setInterval(refreshed, 100);
+      await vi.advanceTimersByTimeAsync(1350);
+      clearInterval(timer);
+      expect(hint()?.textContent).toContain("Bob Jones");
+    });
+
+    it("keeps the label when the file is saved, and blames again", async () => {
+      editor();
+      await tick();
+      _emitEditorEvent({ type: "docSaved", path: ctx.path } as never);
+      expect(hint()?.textContent).toContain("Alice Smith");
+      await tick();
+      expect(mocks.blame).toHaveBeenCalledTimes(2);
+    });
+
+    it("drops the label at once when HEAD moved", async () => {
+      editor();
+      await tick();
+      holdBlame();
+      head("2".repeat(40));
+      refreshed();
+      expect(hint()).toBeNull();
+      await tick();
+      expect(mocks.blame).toHaveBeenCalledTimes(2);
+    });
+
+    it("drops the label at once when the file leaves the repository", async () => {
+      editor();
+      await tick();
+      useVcs.setState({ roots: ["/other"] });
+      refreshed();
+      expect(hint()).toBeNull();
+    });
+
+    it("drops the label when the new blame fails or has no entry for the line", async () => {
+      editor();
+      await tick();
+      mocks.blame.mockRejectedValueOnce(new Error("gone"));
+      refreshed();
+      await tick();
+      expect(hint()).toBeNull();
+      refreshed();
+      await tick();
+      expect(hint()?.textContent).toContain("Alice Smith");
+      mocks.blame.mockResolvedValueOnce({ status: "ok", data: [] });
+      refreshed();
+      await tick();
+      expect(hint()).toBeNull();
+    });
+
+    it("drops the label when the file is no longer tracked", async () => {
+      editor();
+      await tick();
+      const untracked = { path: ctx.path, relPath: "file.ts", staged: null, unstaged: "untracked", renamedFrom: null };
+      useVcs.setState({ byPath: new Map([[ctx.path, untracked as FileStatus]]) });
+      expect(hint()).toBeNull();
+      refreshed();
+      await tick();
+      expect(hint()).toBeNull();
+    });
+
+    it.each<[string, (v: EditorView) => void]>([
+      ["the caret moves", (v) => v.dispatch({ selection: { anchor: 4 } })],
+      ["the line changes", (v) => v.dispatch({ changes: { from: 0, insert: "x" } })],
+      ["the setting goes off", () => settings(false)],
+      ["HEAD moves", () => head("2".repeat(40))],
+    ])("drops the label and the running blame when %s", async (_, change) => {
+      const v = editor();
+      await tick();
+      const resolve = holdBlame();
+      refreshed();
+      await tick();
+      expect(mocks.blame).toHaveBeenCalledTimes(2);
+      expect(hint()?.textContent).toContain("Alice Smith");
+      change(v);
+      expect(hint()).toBeNull();
+      resolve({ status: "ok", data: [alice, alice, alice] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(hint()).toBeNull();
+    });
+
+    it("drops the label when HEAD moves with a request scheduled, before the refresh ends", async () => {
+      editor();
+      await tick();
+      refreshed();
+      await vi.advanceTimersByTimeAsync(290);
+      holdBlame();
+      head("2".repeat(40));
+      expect(hint()).toBeNull();
+      await vi.advanceTimersByTimeAsync(20);
+      refreshed();
+      await tick();
+      expect(hint()).toBeNull();
+    });
+
+    it("shows a newer blame at once and keeps it when the slow one before it arrives", async () => {
+      editor();
+      await tick();
+      const resolve = holdBlame();
+      refreshed();
+      await tick();
+      mocks.blame.mockResolvedValue({ status: "ok", data: [bob] });
+      refreshed();
+      refreshed();
+      await tick();
+      expect(hint()?.textContent).toContain("Bob Jones");
+      resolve({ status: "ok", data: [{ ...alice, author: "Alice Old" }] });
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(hint()?.textContent).toContain("Bob Jones");
+      expect(mocks.blame).toHaveBeenCalledTimes(3);
+    });
+
+    it("does not blame for a file read in HEAD that a refresh overtook", async () => {
+      editor();
+      await tick();
+      let resolve!: (result: unknown) => void;
+      mocks.file.mockReturnValueOnce(new Promise((done) => (resolve = done)));
+      refreshed();
+      await tick();
+      mocks.blame.mockResolvedValue({ status: "ok", data: [bob] });
+      refreshed();
+      await tick();
+      expect(hint()?.textContent).toContain("Bob Jones");
+      resolve({ status: "ok", data: "one" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(hint()?.textContent).toContain("Bob Jones");
+      expect(mocks.blame).toHaveBeenCalledTimes(2);
+    });
+
+    it("drops the label when a Subversion change is committed, which moves no HEAD", async () => {
+      const modified = { path: ctx.path, relPath: "a.ts", staged: null, unstaged: "modified", renamedFrom: null };
+      useVcs.setState({
+        kinds: { "/repo": "subversion" },
+        byPath: new Map([[ctx.path, modified as unknown as FileStatus]]),
+      });
+      onTestFinished(() => useVcs.setState({ kinds: {} }));
+      editor();
+      await tick();
+      expect(hint()).not.toBeNull();
+      useVcs.setState({ byPath: new Map() });
+      expect(hint()).toBeNull();
+    });
+
+    it("blames a Subversion copy that keeps its history", async () => {
+      const added = { path: ctx.path, relPath: "a.ts", staged: null, unstaged: "added", renamedFrom: null };
+      useVcs.setState({
+        kinds: { "/repo": "subversion" },
+        byPath: new Map([[ctx.path, added as unknown as FileStatus]]),
+      });
+      onTestFinished(() => useVcs.setState({ kinds: {} }));
+      editor();
+      await tick();
+      expect(hint()?.textContent).toContain("Alice Smith");
+    });
+
+    describe("beside a code-vision hint", () => {
+      let width = 120;
+      const folds = new Compartment();
+      class Hint extends WidgetType {
+        toDOM() {
+          const el = document.createElement("span");
+          el.className = "cm-openidea-lensInlineInner";
+          el.getBoundingClientRect = () => ({ width }) as DOMRect;
+          return el;
+        }
+      }
+      const beside = async () => {
+        width = 120;
+        const hints = Decoration.set([Decoration.widget({ widget: new Hint(), side: 1 }).range(3)]);
+        view = new EditorView({
+          parent: document.body,
+          state: EditorState.create({
+            doc: "one\ntwo\nthree",
+            extensions: [inlineBlame(ctx), EditorView.decorations.of(hints), folds.of([])],
+          }),
+        });
+        await tick();
+        await vi.advanceTimersByTimeAsync(10);
+        expect(label()!.style.left).toBe("calc(3ch + 120px)");
+        return view;
+      };
+      const show = (v: EditorView) => {
+        document.body.append(v.dom);
+        v.dispatch({ effects: viewShown.of(null) });
+      };
+
+      it("asks nothing in a hidden tab and stands clear of the hint once shown", async () => {
+        const v = await beside();
+        v.dom.remove();
+        mocks.blame.mockResolvedValue({ status: "ok", data: [bob] });
+        refreshed();
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(mocks.blame).toHaveBeenCalledTimes(1);
+        show(v);
+        await vi.advanceTimersByTimeAsync(10);
+        expect(hint()?.textContent).toContain("Bob Jones");
+        expect(label()!.style.left).toBe("calc(3ch + 120px)");
+      });
+
+      it("stands clear of the hint when its tab is hidden while the blame runs", async () => {
+        const v = await beside();
+        const resolve = holdBlame();
+        refreshed();
+        await tick();
+        v.dom.remove();
+        resolve({ status: "ok", data: [bob] });
+        await vi.advanceTimersByTimeAsync(10);
+        show(v);
+        await vi.advanceTimersByTimeAsync(10);
+        expect(hint()?.textContent).toContain("Bob Jones");
+        expect(label()!.style.left).toBe("calc(3ch + 120px)");
+      });
+
+      it("blames without the delay when HEAD moved while its tab was hidden", async () => {
+        const v = await beside();
+        v.dom.remove();
+        mocks.blame.mockResolvedValue({ status: "ok", data: [bob] });
+        head("2".repeat(40));
+        refreshed();
+        await vi.advanceTimersByTimeAsync(2000);
+        show(v);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(hint()?.textContent).toContain("Bob Jones");
+      });
+
+      it("measures again on a refresh, as the hint grows with the font", async () => {
+        await beside();
+        width = 150;
+        refreshed();
+        await vi.advanceTimersByTimeAsync(310);
+        expect(label()!.style.left).toBe("calc(3ch + 150px)");
+      });
+
+      it("steps past the hint again when the line is drawn anew", async () => {
+        const v = await beside();
+        const folded = Decoration.set([Decoration.replace({}).range(0, 7)]);
+        v.dispatch({ effects: folds.reconfigure(EditorView.decorations.of(folded)) });
+        expect(hint()).toBeNull();
+        v.dispatch({ effects: folds.reconfigure([]) });
+        await vi.advanceTimersByTimeAsync(10);
+        expect(label()!.style.left).toBe("calc(3ch + 120px)");
+      });
+    });
+
+    it("leaves the same label alone, so its tooltip stays open", async () => {
+      const v = editor();
+      await tick();
+      const drawn = vi.spyOn(v, "dispatch");
+      refreshed();
+      await tick();
+      expect(mocks.blame).toHaveBeenCalledTimes(2);
+      expect(drawn).not.toHaveBeenCalled();
+    });
+
+    it("blames the new HEAD without waiting for the refresh to end", async () => {
+      editor();
+      await tick();
+      mocks.blame.mockResolvedValue({ status: "ok", data: [bob] });
+      head("2".repeat(40));
+      await tick();
+      expect(hint()?.textContent).toContain("Bob Jones");
+    });
+
+    it("shows each slow blame while refreshes keep coming", async () => {
+      editor();
+      await tick();
+      mocks.blame.mockImplementation(async () => {
+        await new Promise((done) => setTimeout(done, 650));
+        return { status: "ok", data: [bob] };
+      });
+      const timer = setInterval(refreshed, 250);
+      await vi.advanceTimersByTimeAsync(2200);
+      expect(hint()?.textContent).toContain("Bob Jones");
+      clearInterval(timer);
+      await vi.advanceTimersByTimeAsync(5000);
+      const asked = mocks.blame.mock.calls.length;
+      mocks.blame.mockResolvedValue({ status: "ok", data: [alice] });
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(mocks.blame).toHaveBeenCalledTimes(asked);
+    });
+
+    it("asks again for the new line when the caret moves after a refresh during a request", async () => {
+      const v = editor();
+      await tick();
+      const resolve = holdBlame();
+      refreshed();
+      await tick();
+      refreshed();
+      v.dispatch({ selection: { anchor: 4 } });
+      mocks.blame.mockResolvedValue({ status: "ok", data: [alice, { ...bob, author: "Bob New" }] });
+      await tick();
+      expect(hint()?.textContent).toContain("Bob New");
+      resolve({ status: "ok", data: [alice, bob] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(hint()?.textContent).toContain("Bob New");
+    });
+
+    it("opens the commit with the file the new blame names", async () => {
+      mocks.blame.mockResolvedValue({ status: "ok", data: [{ ...alice, originPath: "/repo/one.ts" }] });
+      editor();
+      await tick();
+      mocks.blame.mockResolvedValue({ status: "ok", data: [{ ...alice, originPath: "/repo/two.ts" }] });
+      refreshed();
+      await tick();
+      label()!.click();
+      label()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+      expect(mocks.action.mock.calls.map(([, arg]) => arg.file)).toEqual(["/repo/two.ts", "/repo/two.ts"]);
+    });
+
+    it("still follows refreshes after the clickable setting changed with a request scheduled", async () => {
+      editor();
+      await tick();
+      refreshed();
+      settings(true, false);
+      await tick();
+      mocks.blame.mockResolvedValue({ status: "ok", data: [bob] });
+      refreshed();
+      await tick();
+      expect(hint()?.textContent).toContain("Bob Jones");
+    });
+
+    it("updates the age of a label it kept", async () => {
+      mocks.blame.mockResolvedValue({ status: "ok", data: [{ ...alice, timeMs: now - 60_000 }] });
+      editor();
+      await tick();
+      expect(hint()?.textContent).toContain("1 minute ago");
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      refreshed();
+      await tick();
+      expect(hint()?.textContent).toContain("6 minutes ago");
+    });
   });
 
   it("discards a response from an older document version", async () => {
@@ -280,6 +664,102 @@ describe("current line decoration", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(hint()?.textContent).toContain("Bob Jones");
     expect(mocks.blame).toHaveBeenCalledTimes(1);
+  });
+
+  describe("typing", () => {
+    const head = "fn a() {\n  one();\n}\n\nfn b() {\n  two();\n}\n";
+    const headBlame = [alice, alice, alice, bob, bob, bob, bob];
+    /** The backend's blame of `text`: HEAD's blame mapped through a line diff (an LCS here). */
+    function fullBlame(text: string): BlameLine[] {
+      const old = head.split("\n").slice(0, -1);
+      const lines = text.split("\n");
+      if (lines.at(-1) === "") lines.pop();
+      const lcs = old.map(() => Array<number>(lines.length + 1).fill(0));
+      lcs.push(Array<number>(lines.length + 1).fill(0));
+      for (let i = old.length - 1; i >= 0; i--)
+        for (let j = lines.length - 1; j >= 0; j--)
+          lcs[i]![j] = old[i] === lines[j] ? lcs[i + 1]![j + 1]! + 1 : Math.max(lcs[i + 1]![j]!, lcs[i]![j + 1]!);
+      const out: BlameLine[] = [];
+      let i = 0;
+      for (const line of lines) {
+        while (i < old.length && old[i] !== line && lcs[i + 1]![out.length]! >= lcs[i]![out.length + 1]!) i++;
+        out.push(i < old.length && old[i] === line ? headBlame[i++]! : uncommitted);
+      }
+      return out;
+    }
+    /** What today's full blame of the whole text shows on the caret line. */
+    function expected(v: EditorView): string | null {
+      const { doc, selection } = v.state;
+      const line = fullBlame(doc.toString())[doc.lineAt(selection.main.head).number - 1];
+      return line ? formatInlineBlame(line) : null;
+    }
+    function type(v: EditorView, insert: string, from = v.state.selection.main.head, to = from) {
+      v.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length } });
+    }
+
+    beforeEach(() => {
+      mocks.file.mockResolvedValue({ status: "ok", data: head });
+      mocks.blame.mockImplementation(async (_path: string, text: string) => ({ status: "ok", data: fullBlame(text) }));
+    });
+
+    it("shows what the full blame shows while blaming the file once for new text", async () => {
+      const v = editor(head);
+      const shown: (string | null)[] = [];
+      const want: (string | null)[] = [];
+      const pause = async () => {
+        await tick();
+        shown.push(hint()?.textContent ?? null);
+        want.push(expected(v));
+      };
+      await pause();
+      // Typing new code, with a pause after each part: every caret line is one HEAD lacks.
+      v.dispatch({ selection: { anchor: v.state.doc.line(2).to } });
+      for (const part of [" //", " note", "\n  three();", "\n  four"]) {
+        type(v, part);
+        // oxlint-disable-next-line no-await-in-loop -- each part is typed after the previous pause
+        await pause();
+      }
+      expect(mocks.blame).toHaveBeenCalledTimes(1);
+      // Lines HEAD has (an empty line, a brace, a line typed back to its committed text)
+      // can be committed after all: git decides, as before.
+      type(v, "\n");
+      await pause();
+      type(v, "}");
+      await pause();
+      const two = v.state.doc.line(2);
+      type(v, "", two.from + "  one();".length, two.to);
+      await pause();
+      expect(shown).toEqual(want);
+      expect(shown).toContain("You, now · Uncommitted changes");
+      expect(shown).toContain(formatInlineBlame(alice));
+      expect(mocks.blame).toHaveBeenCalledTimes(4);
+      expect(mocks.file).toHaveBeenCalledTimes(1);
+    });
+
+    it("blames every version when git matched a line HEAD has otherwise (a clean filter)", async () => {
+      // `ident` expands `$Id$` in the editor; git blames the expanded line on HEAD's.
+      mocks.file.mockResolvedValue({ status: "ok", data: "one\n$Id$\nthree" });
+      mocks.blame.mockResolvedValue({ status: "ok", data: [alice, alice, alice] });
+      const v = editor("one\n$Id: 1234 $\nthree");
+      await tick();
+      type(v, "x", 3);
+      await tick();
+      expect(mocks.blame).toHaveBeenCalledTimes(2);
+    });
+
+    it("shows nothing on the empty line after a final line break, which the full blame leaves out", async () => {
+      mocks.file.mockResolvedValue({ status: "ok", data: "one\ntwo\nthree" });
+      mocks.blame.mockResolvedValue({ status: "ok", data: [alice, bob, uncommitted] });
+      const v = editor();
+      await tick();
+      type(v, "\n", v.state.doc.length);
+      await tick();
+      expect(hint()).toBeNull();
+      type(v, "four");
+      await tick();
+      expect(hint()?.textContent).toBe("You, now · Uncommitted changes");
+      expect(mocks.blame).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("leaves a click on a non-clickable label to the editor, which puts the caret at the line end (#3802)", async () => {
@@ -510,6 +990,13 @@ describe("current line decoration", () => {
     expect(inner).toMatchObject({ position: "absolute", whiteSpace: "nowrap" });
     // The visible label is the pointer/click region; the anchor stays zero-width.
     expect(inlineBlameTheme['.cm-vcs-inline-blame-inner[role="button"]']).toEqual({ cursor: "pointer" });
+  });
+
+  it("sets each part's scheme effect through the prefixed property too, which WebKit needs for a style or colour", () => {
+    for (const part of ["author", "date", "subject", "issue"] as const) {
+      const style = inlineBlameTheme[`.cm-vcs-inline-blame-${part}`];
+      expect(style.WebkitTextDecoration).toBe(style.textDecoration);
+    }
   });
 
   it("caps the commit tooltip's height and scrolls inside it, so a long message stays on screen", () => {

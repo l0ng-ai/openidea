@@ -42,7 +42,7 @@ fn save_restore_conflicts(repo: &Repo, kind: RestoreConflict, stages: BTreeSet<S
     let conflicts = RestoreConflicts { kind, head: repo.head()?, stages };
     let mut file = tempfile::NamedTempFile::new_in(&repo.git_dir)?;
     serde_json::to_writer(&mut file, &conflicts).map_err(|error| IdeError::internal(error.to_string()))?;
-    file.persist(repo.git_dir.join(RESTORE_CONFLICTS)).map_err(|error| error.error)?;
+    ide_core::replace::persist(file, &repo.git_dir.join(RESTORE_CONFLICTS))?;
     Ok(())
 }
 

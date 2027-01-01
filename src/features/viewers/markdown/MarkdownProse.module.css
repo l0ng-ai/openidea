@@ -1,0 +1,206 @@
+/* Shared Markdown document typography and block styling composed by both
+   Preview Only (.preview) and Live Preview (.prose) so switching modes keeps
+   the same weights, sizes, and vertical rhythm. */
+.prose {
+  font-family: var(--font-ui);
+  font-size: calc(var(--markdown-preview-font-size, 14px) + var(--markdown-font-zoom, 0px));
+  line-height: 1.6;
+  color: var(--fg-editor, var(--fg));
+  overflow-wrap: break-word;
+}
+.prose :global(h1),
+.prose :global(h2) {
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--border-strong);
+}
+.prose :global(h1),
+.prose :global(h2),
+.prose :global(h3),
+.prose :global(h4),
+.prose :global(h5),
+.prose :global(h6) {
+  margin: 1.2em 0 0.6em;
+  color: var(--fg-editor, var(--fg-strong));
+  font-weight: 700;
+  line-height: 1.25;
+}
+.prose :global(h1) {
+  font-size: 1.9em;
+}
+.prose :global(h2) {
+  font-size: 1.5em;
+}
+.prose :global(h3) {
+  font-size: 1.25em;
+}
+.prose :global(h4) {
+  font-size: 1em;
+}
+.prose :global(h5) {
+  font-size: 0.83em;
+}
+.prose :global(h6) {
+  font-size: 0.67em;
+}
+.prose :global(strong) {
+  font-weight: 700;
+}
+.prose :global(p),
+.prose :global(ul),
+.prose :global(ol),
+.prose :global(blockquote),
+.prose :global(pre),
+.prose :global(table) {
+  margin: 0 0 1em;
+}
+.prose :global(a) {
+  color: var(--link);
+  text-decoration: none;
+  cursor: pointer;
+}
+.prose :global(a:hover) {
+  color: var(--link-hover);
+  text-decoration: underline;
+}
+.prose :global(code) {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  padding: 0.1em 0.35em;
+  border-radius: var(--radius-small);
+  background: var(--bg-editor-inline, var(--bg-elev));
+}
+.prose :global(pre) {
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  background: var(--bg-editor-inline, var(--bg-elev));
+  overflow: auto;
+  line-height: 1.45;
+}
+.prose :global(pre code) {
+  padding: 0;
+  background: none;
+  font-size: 0.93em;
+}
+.prose :global(blockquote) {
+  padding: 0 1em;
+  border-left: 3px solid var(--border-strong);
+  color: var(--fg-editor, var(--fg-secondary));
+  opacity: 0.8;
+}
+.prose :global(table) {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+.prose :global(:is([data-line], [data-table-scroll], .tableWrapper):has(> table[data-col-balanced])),
+.prose :global(:is([data-line], [data-table-scroll], .tableWrapper):has(> table[data-col-resized])) {
+  overflow-x: auto;
+  max-width: 100%;
+  margin-bottom: 1em;
+}
+.prose :global(:is([data-line], [data-table-scroll], .tableWrapper) > table[data-col-balanced]:last-child),
+.prose :global(:is([data-line], [data-table-scroll], .tableWrapper) > table[data-col-resized]:last-child) {
+  margin-bottom: 0;
+}
+.prose :global(table[data-col-balanced]) {
+  display: table;
+  width: 100%;
+  table-layout: auto;
+}
+.prose :global(table[data-col-balanced] col[data-md-auto-col]) {
+  width: var(--md-auto-col-width);
+}
+.prose :global(table[data-col-resized="fill"]) {
+  display: table;
+  width: 100%;
+  max-width: none;
+  min-width: var(--md-table-min-width, 0px);
+  table-layout: fixed;
+}
+.prose :global(table[data-col-resized="px"]) {
+  display: table;
+  width: var(--md-table-width);
+  max-width: none;
+  table-layout: fixed;
+}
+.prose :global(table[data-col-resized] col[data-md-col]) {
+  width: var(--md-col-width) !important;
+}
+.prose :global(th),
+.prose :global(td) {
+  padding: 4px 10px;
+  border: 1px solid var(--border-strong);
+  vertical-align: top;
+  overflow-wrap: break-word;
+}
+.prose :global(table[data-col-resized] :is(th, td)) {
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+.prose :global(table[data-col-resized] :is(th, td) [data-md-nowrap]) {
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+.prose :global(th) {
+  font-weight: 700;
+  background: var(--bg-editor-inline, var(--bg-elev));
+}
+.prose :global(th code),
+.prose :global(td code) {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.prose :global(:is(th, td) [data-md-nowrap]) {
+  white-space: nowrap;
+}
+.prose :global(:is(th, td) [data-md-breakable]) {
+  overflow-wrap: anywhere;
+}
+.prose :global(:is(th, td):has([data-md-breakable])) {
+  min-width: 12ch;
+}
+.tableColHandle {
+  position: absolute;
+  width: 11px;
+  z-index: 4;
+  cursor: col-resize;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.tableColHandle[data-active="false"] {
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+.tableColHandle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 5px;
+  width: 2px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--accent) 65%, transparent);
+}
+.tableColHandle[data-dragging="true"]::after,
+.tableColHandle:focus::after,
+.tableColHandle:focus-visible::after {
+  background: var(--accent);
+}
+.tableColHandle:focus-visible::after {
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.tableColHandle:focus-visible {
+  outline: none;
+}
+.prose :global(hr) {
+  border: none;
+  border-top: 1px solid var(--border-strong);
+  margin: 1.5em 0;
+}

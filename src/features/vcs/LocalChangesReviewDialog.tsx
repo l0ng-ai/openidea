@@ -127,7 +127,7 @@ function LocalChangesReviewDialog({
     visible.push([repo, children.map((child) => child.name)]);
     if (showRepositories && repo) {
       nodes.push({ key: `repo:${repo}`, name: repoName(repo), file: null, children, count: children.length });
-    } else nodes.push(...children);
+    } else for (const child of children) nodes.push(child);
   }
   const files = filesUnder(nodes);
   const picked = filesUnder(nodes, keys);

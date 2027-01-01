@@ -1,10 +1,11 @@
 import { registerAction } from "@/platform/actions";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { EditorInput } from "@/workbench/contributions";
 import { Chunk, getChunks } from "@codemirror/merge";
 import { StateEffect, Text } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
+import { EditorView, runScopeHandlers } from "@codemirror/view";
+import { completionStatus, currentCompletions, startCompletion } from "@codemirror/autocomplete";
 import { ContextMenuHost, iconMarkup } from "@/ui";
 
 const probe = vi.fn();
@@ -48,7 +49,13 @@ vi.mock("@/editor/api", async (importOriginal) => ({
       subscribeReadOnly: () => () => {},
       subscribeExternalChanges: () => () => {},
       extension: [],
-      context: () => ({ doc: 1, path, language: "plaintext", uiMode: null, readOnly: false }),
+      context: () => ({
+        doc: 1,
+        path,
+        language: path.endsWith(".ts") ? "typescript" : "plaintext",
+        uiMode: path.endsWith(".ts") ? "TypeScript" : null,
+        readOnly: false,
+      }),
       save: () => Promise.resolve(),
       release: () => {},
     }),
@@ -62,7 +69,7 @@ import { buildChangeTree, changeFileNodes } from "../changes";
 import { chainTree } from "../DiffFilesPopup";
 import { useCommit } from "../commitStore";
 import type { FileStatus } from "@/bindings";
-import { useToolWindowLayout } from "@/workbench/toolwindows/store";
+import { hideAllToolWindows, useToolWindowLayout } from "@/workbench/toolwindows/store";
 import { useProject } from "@/platform/project";
 import { useVcs } from "../store";
 import { applyKeymapSettings, installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
@@ -136,13 +143,54 @@ describe("Diff toolbar", () => {
     const run = vi.fn();
     const off = registerAction({ id: "vcs.showDiffInNewWindow", title: "Show Diff in New Window", run });
     try {
-      render(<DiffEditor input={input} />);
-      fireEvent.click(screen.getByRole("button", { name: "Show Diff in New Window" }));
+      render(
+        <>
+          <DiffEditor input={input} />
+          <ContextMenuHost />
+        </>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Show Diff in Separate Window" }));
       await waitFor(() => expect(run).toHaveBeenCalled());
       expect(run.mock.calls[0]![0].arg).toBe(input.data);
     } finally {
       off();
     }
+  });
+
+  it("opens the diff viewer documentation from Help", async () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    try {
+      render(
+        <>
+          <DiffEditor input={input} />
+          <ContextMenuHost />
+        </>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Help" }));
+      expect(open).toHaveBeenCalledExactlyOnceWith(
+        "https://openidea.sh/en/guide/vcs#diff-viewer",
+        "_blank",
+        "noopener",
+      );
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it("keeps options another viewer saved after this one opened when changing its own", async () => {
+    localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode: "split" }));
+    const mounted = render(<DiffEditor input={input} />);
+    await waitFor(() => expect(mounted.container.querySelectorAll(".cm-editor")).toHaveLength(2));
+    localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode: "split", imageMode: "swipe" }));
+    fireEvent.click(screen.getByRole("button", { name: "Viewer" }));
+    fireEvent.click(screen.getByRole("option", { name: "Unified viewer" }));
+    expect(JSON.parse(localStorage.getItem("openidea.vcs.diffOptions")!)).toMatchObject({
+      mode: "unified",
+      imageMode: "swipe",
+    });
+    mounted.unmount();
+    localStorage.removeItem("openidea.vcs.diffOptions");
   });
 
   it("can start an embedded comparison side by side without overwriting saved viewer preferences", async () => {
@@ -172,8 +220,7 @@ describe("Diff toolbar", () => {
     // Nothing to compare word by word: the lines are tinted, without darker fragments.
     expect(mounted.container.querySelector(".cm-changedText")).toBeNull();
     expect(wordsIn(mounted.container)).toEqual([]);
-    expect(screen.getByRole("button", { name: "Side-by-side Viewer" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Unified Viewer" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Viewer" })).toBeNull();
     expect(JSON.parse(localStorage.getItem("openidea.vcs.diffOptions")!).mode).toBe("split");
     mounted.unmount();
     localStorage.removeItem("openidea.vcs.diffOptions");
@@ -204,7 +251,7 @@ describe("Diff toolbar", () => {
     expect(screen.queryByText("Contents are identical")).toBeNull();
     expect(screen.queryByRole("region", { name: /left.bin/ })).toBeNull();
     probe.mockResolvedValue({ status: "ok", data: { size: 3, binary: false, tooLarge: false } });
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    useVcs.setState((state) => ({ version: state.version + 1 }));
     await waitFor(() => expect(screen.queryByText("Binary files cannot be shown as text")).toBeNull());
   });
 
@@ -281,6 +328,87 @@ describe("Diff toolbar", () => {
     }
   });
 
+  it("gives an editable diff side the editor's editing extensions, not a read-only pane", async () => {
+    const { registerEditorContribution } = await import("@/editor/api");
+    const marked = EditorView.contentAttributes.of({ "data-diff-edit": "1" });
+    const diffEditExtensions = vi.fn(() => marked);
+    const off = registerEditorContribution({ id: "test.diffEdit", extensions: () => [], diffEditExtensions });
+    texts.HEAD = "a";
+    working = "b";
+    const mounted = render(
+      <DiffEditor
+        input={diffInput({
+          path: "/p/a.ts",
+          left: { type: "rev", rev: "HEAD" },
+          right: { type: "worktree" },
+          mode: "split",
+        })}
+      />,
+    );
+    try {
+      await waitFor(() => expect(mounted.container.querySelectorAll(".cm-editor")).toHaveLength(2));
+      const [left, right] = mounted.container.querySelectorAll(".cm-content");
+      expect(left!.getAttribute("data-diff-edit")).toBeNull();
+      expect(right!.getAttribute("data-diff-edit")).toBe("1");
+      expect(diffEditExtensions).toHaveBeenCalledWith(
+        expect.objectContaining({ doc: 1, path: "/p/a.ts", language: "typescript" }),
+      );
+    } finally {
+      mounted.unmount();
+      off();
+    }
+  });
+
+  it("lists live templates in completion and expands them on Tab in an editable diff side", async () => {
+    const { registerEditorContribution } = await import("@/editor/api");
+    const { lspDoc } = await import("@/editor/lsp/lsp");
+    const { completionExtension } = await import("@/editor/lsp/completion");
+    const { templateEditorExtension } = await import("@/features/templates/editor");
+    const offs = [
+      registerEditorContribution({
+        id: "test.diffLsp",
+        extensions: () => [],
+        diffExtensions: (ctx) => lspDoc.of(ctx),
+        diffEditExtensions: () => [completionExtension()],
+      }),
+      registerEditorContribution({
+        id: "test.diffTemplates",
+        order: 90,
+        extensions: () => [],
+        diffEditExtensions: templateEditorExtension,
+      }),
+    ];
+    texts.HEAD = "a";
+    working = "log";
+    const mounted = render(
+      <DiffEditor
+        input={diffInput({
+          path: "/p/a.ts",
+          left: { type: "rev", rev: "HEAD" },
+          right: { type: "worktree" },
+          mode: "split",
+        })}
+      />,
+    );
+    try {
+      await waitFor(() => expect(mounted.container.querySelectorAll(".cm-editor")).toHaveLength(2));
+      const right = mounted.container.querySelectorAll<HTMLElement>(".cm-editor")[1]!;
+      const view = EditorView.findFromDOM(right)!;
+      view.dispatch({ selection: { anchor: 3 } });
+      startCompletion(view);
+      await vi.waitFor(() => expect(currentCompletions(view.state).map((option) => option.label)).toContain("log"));
+      expect(completionStatus(view.state)).toBe("active");
+      // CodeMirror ignores an accept right after the lookup opens.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(runScopeHandlers(view, new KeyboardEvent("keydown", { key: "Tab" }), "editor")).toBe(true);
+      await vi.waitFor(() => expect(view.state.doc.toString()).toBe("console.log();"));
+      expect(view.state.selection.main.head).toBe("console.log(".length);
+    } finally {
+      mounted.unmount();
+      offs.forEach((off) => off());
+    }
+  });
+
   it("titles a revision with its short commit id, HEAD resolved, and the file's repository path", async () => {
     const before = useVcs.getState();
     useVcs.setState({ roots: ["/p"], heads: { "/p": { head: "main", headCommit: "81a179900123456789abcdef" } } });
@@ -303,7 +431,6 @@ describe("Diff toolbar", () => {
       "Next Difference",
       "Jump to Source",
     ]);
-    // One group: no separator between the three, one after them.
     expect(buttons[1]!.nextElementSibling).toBe(buttons[2]);
     expect(buttons[2]!.nextElementSibling).not.toBe(buttons[3]);
   });
@@ -318,6 +445,58 @@ describe("Diff toolbar", () => {
     render(<DiffEditor input={input} />);
     await screen.findByRole("button", { name: "Jump to Source" });
     expect(probe).toHaveBeenCalledWith("/p/a.ts");
+  });
+
+  it("offers comparison options on the toolbar and editor appearance in Settings", async () => {
+    render(
+      <>
+        <DiffEditor input={input} />
+        <ContextMenuHost />
+      </>,
+    );
+    const toolbar = screen.getByRole("toolbar", { name: "Diff" });
+    const modes = within(toolbar).getByRole("button", { name: "Viewer" });
+    expect(modes).toHaveTextContent("Side-by-side viewer");
+    const next = within(toolbar).getByRole("button", { name: "Next Difference" });
+    expect(within(toolbar).queryByRole("button", { name: "Refresh" })).toBeNull();
+    expect(within(toolbar).queryByRole("button", { name: "Revert Change" })).toBeNull();
+    const collapse = within(toolbar).getByRole("button", { name: "Collapse Unchanged Fragments" });
+    const settings = within(toolbar).getByRole("button", { name: "Settings" });
+    expect(next.compareDocumentPosition(modes) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(modes.compareDocumentPosition(collapse) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(collapse.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(toolbar).getByRole("button", { name: "Ignore whitespace" })).toHaveTextContent("Do not ignore");
+    expect(within(toolbar).getByRole("button", { name: "Highlighting" })).toHaveTextContent("Highlight words");
+    expect(within(toolbar).getByRole("button", { name: "Synchronize Scrolling" })).toBeInTheDocument();
+    expect(within(toolbar).getByRole("button", { name: "Help" })).toBeInTheDocument();
+    fireEvent.click(settings);
+    expect(await screen.findByRole("menuitemcheckbox", { name: "Show Whitespaces" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Breadcrumbs" })).toBeInTheDocument();
+  });
+
+  it("applies editor appearance toggles from Settings without rebuilding the editors", async () => {
+    render(
+      <>
+        <DiffEditor input={input} />
+        <ContextMenuHost />
+      </>,
+    );
+    await waitFor(() => expect(document.querySelectorAll(".cm-editor")).toHaveLength(2));
+    const panes = [...document.querySelectorAll<HTMLElement>(".cm-editor")];
+    const toggle = async (label: string) => {
+      fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+      fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: label }));
+    };
+    await toggle("Show Whitespaces");
+    await toggle("Show Line Numbers");
+    await toggle("Show Indent Guides");
+    expect(JSON.parse(localStorage.getItem("openidea.vcs.diffOptions")!)).toMatchObject({
+      showWhitespaces: true,
+      showLineNumbers: false,
+      showIndentGuides: true,
+    });
+    expect([...document.querySelectorAll(".cm-editor")]).toEqual(panes);
+    expect(panes.every((pane) => pane.classList.contains("cm-diffHideLineNumbers"))).toBe(true);
   });
 
   it("turns on aligned changes from the settings menu (off by default)", async () => {
@@ -335,13 +514,13 @@ describe("Diff toolbar", () => {
     await waitFor(() => expect(document.querySelector(".cm-diffDivider")).not.toBeNull());
     expect(document.querySelector(".cm-changeGutter")).toBeNull();
     expect(document.querySelector(".cm-merge-b .cm-lineNumbers .cm-diffGutter-inserted")?.textContent).toBe("2");
-    // The lock turns scrolling together off without rebuilding the panes.
+    // Turning synchronized scrolling off preserves the panes.
     const divider = document.querySelector(".cm-diffDivider");
     (await screen.findByRole("button", { name: "Synchronize Scrolling" })).click();
     await waitFor(() => expect(JSON.parse(localStorage.getItem("openidea.vcs.diffOptions")!).syncScroll).toBe(false));
     expect(document.querySelector(".cm-diffDivider")).toBe(divider);
     (await screen.findByRole("button", { name: "Settings" })).click();
-    const item = await screen.findByRole("menuitemcheckbox", { name: "Align Changes" });
+    const item = await screen.findByRole("menuitemcheckbox", { name: "Align Changes In Side-by-Side Diff" });
     expect(item.getAttribute("aria-checked")).toBe("false");
     item.click();
     // Padded panes, the changed lines' gutters still tinted as in IDEA.
@@ -369,19 +548,21 @@ describe("Diff toolbar", () => {
     });
 
     it.each([
-      { name: "the file matches Soft-wrap files", softWrap: true, files: "*.ts", mode: "split", expected: true },
-      { name: "the file matches, unified viewer", softWrap: true, files: "*.ts", mode: "unified", expected: true },
-      { name: "the file is not in Soft-wrap files", softWrap: true, files: undefined, mode: "split", expected: false },
-      { name: "soft wraps are off in the editor", softWrap: false, files: "*.ts", mode: "split", expected: false },
-    ] as const)("follow the editor's setting when $name", async ({ softWrap, files, mode, expected }) => {
-      editorSettings(softWrap, files);
-      localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode }));
-      render(<DiffEditor input={input} />);
-      const panes = mode === "split" ? 2 : 1;
-      await waitFor(() => expect(document.querySelectorAll(".cm-editor")).toHaveLength(panes));
-      expect(wrapped()).toEqual(Array(panes).fill(expected));
-      useProject.setState({ settings: null as never });
-    });
+      { softWrap: true, files: "*.ts", mode: "split" },
+      { softWrap: true, files: "*.ts", mode: "unified" },
+      { softWrap: false, files: "*.ts", mode: "split" },
+    ] as const)(
+      "defaults to no wraps in $mode independently of editor setting $softWrap",
+      async ({ softWrap, files, mode }) => {
+        editorSettings(softWrap, files);
+        localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode, softWrap: null }));
+        render(<DiffEditor input={input} />);
+        const panes = mode === "split" ? 2 : 1;
+        await waitFor(() => expect(document.querySelectorAll(".cm-editor")).toHaveLength(panes));
+        expect(wrapped()).toEqual(Array(panes).fill(false));
+        useProject.setState({ settings: null as never });
+      },
+    );
 
     it.each([
       { mode: "split", alignChanges: false },
@@ -389,7 +570,7 @@ describe("Diff toolbar", () => {
       { mode: "unified", alignChanges: false },
     ])("reconfigures $mode (aligned: $alignChanges) without losing selection", async ({ mode, alignChanges }) => {
       editorSettings(true, "*.ts");
-      localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode, alignChanges }));
+      localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode, alignChanges, softWrap: true }));
       const mounted = render(
         <>
           <DiffEditor input={input} />
@@ -403,13 +584,13 @@ describe("Diff toolbar", () => {
       );
       for (const view of views) view.dispatch({ selection: { anchor: 1 } });
       expect(wrapped()).toEqual(Array(count).fill(true));
-      // Settings changes still apply until an explicit viewer override is made.
+      // The comparison setting does not change when the editor setting changes.
       editorSettings(false);
-      await waitFor(() => expect(wrapped()).toEqual(Array(count).fill(false)));
+      expect(wrapped()).toEqual(Array(count).fill(true));
       editorSettings(true, "*.ts");
-      await waitFor(() => expect(wrapped()).toEqual(Array(count).fill(true)));
+      expect(wrapped()).toEqual(Array(count).fill(true));
       fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-      fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Use Soft Wraps" }));
+      fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Soft-Wrap" }));
       await waitFor(() => expect(wrapped()).toEqual(Array(count).fill(false)));
       expect(JSON.parse(localStorage.getItem("openidea.vcs.diffOptions")!).softWrap).toBe(false);
       editorSettings(true, "*");
@@ -427,7 +608,7 @@ describe("Diff toolbar", () => {
       localStorage.clear();
     });
 
-    it("turn on from the settings menu and stay on", async () => {
+    it("turns on from the settings menu and stays on", async () => {
       editorSettings(true);
       const mounted = render(
         <>
@@ -438,7 +619,7 @@ describe("Diff toolbar", () => {
       await waitFor(() => expect(document.querySelectorAll(".cm-mergeViewEditor .cm-editor")).toHaveLength(2));
       expect(wrapped()).toEqual([false, false]);
       (await screen.findByRole("button", { name: "Settings" })).click();
-      const item = await screen.findByRole("menuitemcheckbox", { name: "Use Soft Wraps" });
+      const item = await screen.findByRole("menuitemcheckbox", { name: "Soft-Wrap" });
       expect(item.getAttribute("aria-checked")).toBe("false");
       item.click();
       await waitFor(() => expect(wrapped()).toEqual([true, true]));
@@ -473,12 +654,13 @@ it.each([null, "bottom"] as const)(
       const dom = document.querySelectorAll<HTMLElement>(".cm-mergeViewEditor .cm-editor")[1]!;
       const view = EditorView.findFromDOM(dom)!;
       view.dispatch({ selection: { anchor: 1 } });
-      fireEvent.click(screen.getByRole("button", { name: "Maximize Editor" }));
+      expect(screen.queryByRole("button", { name: "Maximize Editor" })).toBeNull();
+      act(() => hideAllToolWindows());
       expect(Object.values(useToolWindowLayout.getState().visible).every((id) => id === null)).toBe(true);
-      expect(screen.getByRole("button", { name: "Restore Size" })).toHaveAttribute("aria-pressed", "true");
+      expect(screen.queryByRole("button", { name: "Restore Size" })).toBeNull();
       expect(EditorView.findFromDOM(dom)).toBe(view);
       expect(view.state.selection.main.head).toBe(1);
-      fireEvent.click(screen.getByRole("button", { name: "Restore Size" }));
+      act(() => hideAllToolWindows());
       expect(useToolWindowLayout.getState().visible).toEqual(visible);
       expect(useToolWindowLayout.getState().maximized).toBe(maximized);
       expect(EditorView.findFromDOM(dom)).toBe(view);
@@ -501,11 +683,11 @@ it("restores the shared layout after the diff tab is remounted", async () => {
   const visible = { ...layout.visible, left: "project", bottom: "git" };
   useToolWindowLayout.setState({ visible, stashed: null, maximized: "bottom" });
   const first = render(<DiffEditorTab input={input} />);
-  fireEvent.click(screen.getByRole("button", { name: "Maximize Editor" }));
+  act(() => hideAllToolWindows());
   first.unmount();
   const second = render(<DiffEditorTab input={input} />);
   try {
-    fireEvent.click(screen.getByRole("button", { name: "Restore Size" }));
+    act(() => hideAllToolWindows());
     expect(useToolWindowLayout.getState()).toMatchObject({ visible, maximized: "bottom" });
   } finally {
     second.unmount();
@@ -568,6 +750,20 @@ describe("Compare Previous / Next File buttons (#2492)", () => {
     screen.getByRole("button", { name: "Compare Next File" }),
   ];
 
+  it("keeps the combined comparison action out of Settings", async () => {
+    render(
+      <>
+        <DiffEditor input={chained(1)} onClose={vi.fn()} />
+        <ContextMenuHost />
+      </>,
+    );
+    const toolbar = screen.getByRole("toolbar", { name: "Diff" });
+    fireEvent.click(within(toolbar).getByRole("button", { name: "Settings" }));
+    await screen.findByRole("menuitem", { name: "Breadcrumbs" });
+    expect(screen.queryByRole("menuitemcheckbox", { name: "Show All Files in One Diff View" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Show All Files in One Diff View" })).toBeNull();
+  });
+
   it("follows Next Difference in the toolbar and steps to the next file at once", async () => {
     render(<DiffEditor input={chained(1)} />);
     const toolbar = screen.getByRole("toolbar", { name: "Diff" });
@@ -576,7 +772,13 @@ describe("Compare Previous / Next File buttons (#2492)", () => {
         .getAllByRole("button")
         .slice(0, 5)
         .map((b) => b.getAttribute("aria-label") ?? b.textContent),
-    ).toEqual(["Previous Difference", "Next Difference", "Compare Previous File", "2/3 files", "Compare Next File"]);
+    ).toEqual([
+      "Previous Difference",
+      "Next Difference",
+      "Compare Previous File",
+      "Compare Next File",
+      "Go to Changed File",
+    ]);
     fireEvent.click(fileButtons()[1]!);
     await waitFor(() => expect(openInput).toHaveBeenCalledOnce());
     expect(openInput.mock.calls[0]![0].data).toMatchObject({
@@ -594,10 +796,24 @@ describe("Compare Previous / Next File buttons (#2492)", () => {
     expect(fileButtons().map((b) => b.hasAttribute("disabled"))).toEqual(disabled);
   });
 
-  it("lists the change set's files under the files counter, as IntelliJ's diff window does", async () => {
+  it("keeps the selector disabled when there is only one file", () => {
+    const item = {
+      path: "/p/a.ts",
+      left: { type: "rev", rev: "HEAD" },
+      right: { type: "rev", rev: "abc123" },
+    } as const;
+    render(<DiffEditor input={diffInput({ ...item, chain: [item] })} />);
+    const counter = screen.getByRole("button", { name: "Go to Changed File" });
+    expect(counter).toBeDisabled();
+  });
+
+  it("lists the change set's files from Go to Changed File", async () => {
     useVcs.setState({ root: "/p", roots: ["/p"] });
     render(<DiffEditor input={chained(0)} />);
-    fireEvent.click(screen.getByRole("button", { name: "1/3 files" }));
+    const counter = screen.getByRole("button", { name: "Go to Changed File" });
+    expect(counter).toHaveAttribute("data-tooltip", "Go to Changed File (1/3 files)");
+    expect(counter).toBeEnabled();
+    fireEvent.click(counter);
     const popup = await screen.findByRole("dialog", { name: "Changed files" });
     const tree = within(popup).getByRole("tree", { name: "Changed files" });
     // Directly under the project's root, the shown file selected.
@@ -643,7 +859,7 @@ describe("Compare Previous / Next File buttons (#2492)", () => {
     const roots = buildChangeTree(status, "/p", true, undefined, ["/p/api", "/p/web"], true);
     const unstaged = changeFileNodes(roots).find((n) => n.group === "unstaged" && n.label === "Order.java")!;
     render(<DiffEditor input={diffInput(changeTreeDiffData(roots, unstaged))} />);
-    fireEvent.click(screen.getByRole("button", { name: "3/4 files" }));
+    fireEvent.click(screen.getByRole("button", { name: "Go to Changed File" }));
     const popup = await screen.findByRole("dialog", { name: "Changed files" });
     const rows = within(within(popup).getByRole("tree", { name: "Changed files" })).getAllByRole("treeitem");
     expect(rows.map((row) => row.textContent)).toEqual([
@@ -690,7 +906,7 @@ describe("Compare Previous / Next File buttons (#2492)", () => {
         <ContextMenuHost />
       </>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "1/2 files" }));
+    fireEvent.click(screen.getByRole("button", { name: "Go to Changed File" }));
     const popup = await screen.findByRole("dialog", { name: "Changed files" });
     const rows = () =>
       within(within(popup).getByRole("tree", { name: "Changed files" }))
@@ -743,7 +959,7 @@ describe("Compare Previous / Next File buttons (#2492)", () => {
     render(<DiffEditor input={input} />);
     expect(screen.queryByRole("button", { name: "Compare Next File" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Compare Previous File" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /files?$/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Go to Changed File" })).toBeNull();
   });
 });
 
@@ -832,6 +1048,30 @@ describe("Jump to Source of a revision diff", () => {
     expect(await jumpFrom(0, 2)).toEqual(["/p/a.ts", { selection: { line: 5, col: 1 }, focus: true }]);
   });
 
+  // The working copy dropped `id` and gained `price`. A character diff would pair the methods by position.
+  it.each([
+    { from: "a method still in the file", line: 3, to: { line: 0, col: 1 } },
+    { from: "a repeated line of the removed method", line: 1, to: { line: 0, col: 0 } },
+  ])("maps by whole lines from $from", async ({ line, to }) => {
+    const method = (name: string) => `  Query ${name}() {\n    return this;\n  }\n`;
+    texts.HEAD = method("id");
+    texts.abc123 = method("id") + method("stock");
+    working = method("stock") + method("price");
+    render(<DiffEditor input={input} />);
+    expect(await jumpFrom(1, line)).toEqual(["/p/a.ts", { selection: to, focus: true }]);
+  });
+
+  it.each(["alpha\nbeta\n", "alpha\nbeta\ngamma", "alpha\nbeta\nxyz\nbeta"])(
+    "stays on the last line when the working copy continues after it: %j",
+    async (text) => {
+      texts.HEAD = "alpha";
+      texts.abc123 = "alpha\nbeta";
+      working = text;
+      render(<DiffEditor input={input} />);
+      expect(await jumpFrom(1, 1)).toEqual(["/p/a.ts", { selection: { line: 1, col: 1 }, focus: true }]);
+    },
+  );
+
   it.each([{ key: "ArrowDown", metaKey: true }, { key: "F4" }])(
     "jumps with $key when the working copy is found after the pane gains focus",
     async (stroke) => {
@@ -907,51 +1147,43 @@ describe("Jump to Source of a revision diff", () => {
 });
 
 describe("Unified Revert", () => {
-  for (const control of ["toolbar", "chunk"] as const) {
-    it.each([
-      ["a\nb", "a"],
-      ["same", "same\n"],
-      ["same\n", "same"],
-      ["", "added"],
-      ["deleted", ""],
-    ])(`${control} restores %j from %j`, async (original, changed) => {
-      localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode: "unified", collapse: false }));
-      texts.HEAD = original;
-      working = changed;
-      const mounted = render(
-        <DiffEditor
-          input={
-            {
-              ...input,
-              data: {
-                path: "/p/a.ts",
-                left: { type: "rev", rev: "HEAD" },
-                right: { type: "worktree" },
-              },
-            } as EditorInput
-          }
-        />,
-      );
-      try {
-        await waitFor(() => expect(document.querySelectorAll(".cm-editor")).toHaveLength(1));
-        const view = EditorView.findFromDOM(document.querySelector<HTMLElement>(".cm-editor")!)!;
-        if (control === "toolbar") {
-          const button = await screen.findByRole("button", { name: "Revert Change" });
-          await waitFor(() => expect(button).not.toBeDisabled());
-          fireEvent.click(button);
-        } else {
-          fireEvent.click(await screen.findByRole("button", { name: /^Revert$/ }));
+  it.each([
+    ["a\nb", "a"],
+    ["same", "same\n"],
+    ["same\n", "same"],
+    ["", "added"],
+    ["deleted", ""],
+  ])("chunk control restores %j from %j", async (original, changed) => {
+    localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode: "unified", collapse: false }));
+    texts.HEAD = original;
+    working = changed;
+    const mounted = render(
+      <DiffEditor
+        input={
+          {
+            ...input,
+            data: {
+              path: "/p/a.ts",
+              left: { type: "rev", rev: "HEAD" },
+              right: { type: "worktree" },
+            },
+          } as EditorInput
         }
-        await waitFor(() => expect(view.state.doc.toString()).toBe(original));
-      } finally {
-        mounted.unmount();
-        localStorage.clear();
-      }
-    });
-  }
+      />,
+    );
+    try {
+      await waitFor(() => expect(document.querySelectorAll(".cm-editor")).toHaveLength(1));
+      const view = EditorView.findFromDOM(document.querySelector<HTMLElement>(".cm-editor")!)!;
+      fireEvent.click(await screen.findByRole("button", { name: /^Revert$/ }));
+      await waitFor(() => expect(view.state.doc.toString()).toBe(original));
+    } finally {
+      mounted.unmount();
+      localStorage.clear();
+    }
+  });
 });
 
-it("reverts a deletion from the aligned split diff alongside commit inclusion controls", async () => {
+it.each([true, false])("reverts a deletion from the split diff's left gutter (aligned: %s)", async (alignChanges) => {
   const { status, byPath } = useVcs.getState();
   const changed: FileStatus = {
     path: "/p/a.ts",
@@ -964,10 +1196,7 @@ it("reverts a deletion from the aligned split diff alongside commit inclusion co
     status: [changed],
     byPath: new Map([[changed.path, changed]]),
   });
-  localStorage.setItem(
-    "openidea.vcs.diffOptions",
-    JSON.stringify({ mode: "split", alignChanges: true, collapse: false }),
-  );
+  localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode: "split", alignChanges, collapse: false }));
   const middle = "same 1\nsame 2\nsame 3\nsame 4\n";
   diffHunks.mockResolvedValue([
     { kind: "deleted", oldStart: 1, oldLines: 1, oldText: "removed\n", start: 1, lines: 0 },
@@ -985,6 +1214,8 @@ it("reverts a deletion from the aligned split diff alongside commit inclusion co
     const [left, right] = mounted.container.querySelectorAll<HTMLElement>(".cm-editor");
     expect((await within(right!).findAllByRole("checkbox")).length).toBeGreaterThan(0);
     const [first] = await within(left!).findAllByRole("button", { name: "Revert Change" });
+    // Nothing covers the bands between the panes.
+    expect(mounted.container.querySelector(".cm-diffDivider button")).toBeNull();
     fireEvent.click(first!);
     await waitFor(() =>
       expect(EditorView.findFromDOM(right!)!.state.doc.toString()).toBe(`start\nremoved\n${middle}new ending\n`),

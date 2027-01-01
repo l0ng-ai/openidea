@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { solutionFolders, solutionPaths, jsonOutput, dotnetTestArgs, globalRunner, type DotnetProject } from "./dotnet";
+import {
+  solutionFolders,
+  solutionPaths,
+  jsonOutput,
+  dotnetTestArgs,
+  globalRunner,
+  projectItems,
+  type DotnetProject,
+} from "./dotnet";
 import { dotnetTestType } from "@/features/run/dotnetTypes";
 import { DotnetReports } from "@/features/run/testing/dotnet";
 
@@ -117,5 +125,29 @@ describe(".NET workspace formats and runners", () => {
     });
     expect(reporting.args).toContain("--report-trx");
     expect(reporting.args).not.toContain("--logger");
+  });
+});
+
+describe("a project's file items", () => {
+  it("names what its folder holds, links what lies outside it and skips invisible items", () => {
+    expect(
+      projectItems("/repo/src/App/App.csproj", {
+        Compile: [{ Identity: "Program.cs" }, { Identity: "Options\\AppOptions.cs" }, { Identity: "options/Other.cs" }],
+        None: [{ Identity: "secret.txt", Visible: "False" }],
+        Folder: [{ Identity: "Empty\\" }],
+        AdditionalFiles: [
+          { Identity: "/repo/stylecop.json", Link: "stylecop.json" },
+          { Identity: "../Shared/Common.cs" },
+        ],
+        Content: [{ Identity: "../../shared.json", Link: "Config\\shared.json" }],
+      }),
+    ).toEqual({
+      itemNames: ["Program.cs", "Options", "Empty"],
+      linkedItems: [
+        { path: "/repo/shared.json", link: "Config/shared.json" },
+        { path: "/repo/stylecop.json", link: "stylecop.json" },
+        { path: "/repo/src/Shared/Common.cs", link: "Common.cs" },
+      ],
+    });
   });
 });

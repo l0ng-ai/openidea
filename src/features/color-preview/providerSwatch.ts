@@ -16,6 +16,8 @@ export interface ProviderColor {
   green: number | null;
   blue: number | null;
   alpha: number | null;
+  /** The color of a resource the text only names: shown, not picked. */
+  resource?: boolean;
 }
 
 /** One way to write the picked color: a menu label and the document changes it makes. */
@@ -47,20 +49,23 @@ export class ProviderSwatch<C extends ProviderColor> extends GutterMarker {
   }
   override toDOM() {
     const { red, green, blue, alpha } = this.color;
-    const el = document.createElement("button");
-    el.type = "button";
+    const fixed = !!this.color.resource;
+    const el = document.createElement(fixed ? "span" : "button");
+    if (el instanceof HTMLButtonElement) el.type = "button";
+    else el.setAttribute("role", "img");
     el.dataset.colorSource = this.source;
-    el.className = this.view.state.readOnly ? styles.swatch! : `${styles.swatch} ${styles.editable}`;
+    el.className = fixed || this.view.state.readOnly ? styles.swatch! : `${styles.swatch} ${styles.editable}`;
     el.title = `rgba(${byte(red)}, ${byte(green)}, ${byte(blue)}, ${Number((alpha ?? 1).toFixed(2))})`;
     el.setAttribute("aria-label", el.title);
     const fill = document.createElement("span");
     fill.style.background = el.title;
     el.append(fill);
-    el.onclick = () => {
-      if (this.view.state.readOnly) return;
-      const rect = el.getBoundingClientRect();
-      pickProviderColor(this.view, this.color, { x: rect.left, y: rect.bottom }, this.present);
-    };
+    if (!fixed)
+      el.onclick = () => {
+        if (this.view.state.readOnly) return;
+        const rect = el.getBoundingClientRect();
+        pickProviderColor(this.view, this.color, { x: rect.left, y: rect.bottom }, this.present);
+      };
     return el;
   }
 }

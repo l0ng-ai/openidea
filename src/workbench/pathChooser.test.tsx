@@ -4,6 +4,7 @@ import type { FileEntry } from "@/platform/ipc";
 
 const mocks = vi.hoisted(() => ({
   readDir: vi.fn(),
+  bootstrap: vi.fn(),
   entryKind: vi.fn(),
   nativeOpen: vi.fn(),
   nativeSave: vi.fn(),
@@ -15,13 +16,19 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
   return {
     ...real,
     isTauri: () => true,
-    commands: { ...real.commands, fsReadDir: mocks.readDir, fsEntryKind: mocks.entryKind },
+    commands: {
+      ...real.commands,
+      fsReadDir: mocks.readDir,
+      remoteBootstrapList: mocks.bootstrap,
+      fsEntryKind: mocks.entryKind,
+    },
   };
 });
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: mocks.nativeOpen, save: mocks.nativeSave }));
 vi.mock("./messages", async (original) => ({ ...(await original<object>()), confirm: mocks.confirm }));
 
 import { choosePath, choosePaths, chooseSavePath } from "@/platform/choosePath";
+import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
 import { InputDialogsHost, parentPath } from "./inputDialogs";
 
@@ -36,6 +43,7 @@ const tree: Record<string, [string, "dir" | "file"][]> = {
     ["plugins", "dir"],
     ["server.jar", "file"],
   ],
+  "/srv/app/runner/plugins": [],
   "/srv": [["app", "dir"]],
 };
 
@@ -72,10 +80,54 @@ afterEach(() => {
   for (const d of screen.queryAllByRole("dialog")) fireEvent.click(within(d).getByRole("button", { name: "Cancel" }));
   cleanup();
   useRemote.setState({ session: null });
+  useProject.setState({ project: null });
   vi.clearAllMocks();
 });
 
 const dialog = () => within(screen.getByRole("dialog"));
+
+it.each(["plugins", "server.jar"])("accepts a library directory or archive locally: %s", async (name) => {
+  useRemote.setState({ session: null });
+  let result!: Promise<string | null>;
+  act(() => {
+    result = choosePath({ directory: false, allowDirectory: true, defaultPath: "/srv/app/runner" });
+  });
+  const entry = await screen.findByText(name);
+  fireEvent.mouseDown(entry);
+  fireEvent.click(entry);
+  fireEvent.click(dialog().getByRole("button", { name: "OK" }));
+  await expect(result).resolves.toBe(`/srv/app/runner/${name}`);
+  expect(mocks.nativeOpen).not.toHaveBeenCalled();
+});
+
+it("browses an SSH configuration before a project is open", async () => {
+  useRemote.setState({ session: null });
+  mocks.bootstrap
+    .mockResolvedValueOnce({
+      status: "ok",
+      data: [
+        { name: "Projects", path: "/home/dev/Projects", isDir: true },
+        { name: "notes", path: "/home/dev/notes", isDir: false },
+      ],
+    })
+    .mockResolvedValue({ status: "ok", data: [] });
+  let result!: Promise<string | null>;
+  act(() => {
+    result = choosePath({ directory: true, ssh: "studio", defaultPath: "~" });
+  });
+  const folder = await screen.findByText("Projects");
+  expect(mocks.bootstrap).toHaveBeenCalledWith("studio", "~");
+  expect(dialog().getByRole("textbox")).toHaveValue("/home/dev");
+  expect(dialog().getByRole("button", { name: "Parent Folder" })).toBeEnabled();
+  expect(screen.queryByText("notes")).not.toBeInTheDocument();
+  fireEvent.click(folder, { detail: 2 });
+  await waitFor(() => expect(dialog().getByRole("textbox")).toHaveValue("/home/dev/Projects"));
+  fireEvent.click(dialog().getByRole("button", { name: "OK" }));
+  await expect(result).resolves.toBe("/home/dev/Projects");
+  expect(mocks.nativeOpen).not.toHaveBeenCalled();
+  expect(mocks.readDir).not.toHaveBeenCalled();
+  expect(mocks.entryKind).not.toHaveBeenCalled();
+});
 
 describe("choosePath in a remote window", () => {
   it("browses the remote host instead of opening the desktop's dialog", async () => {
@@ -170,6 +222,18 @@ describe("choosePath in a remote window", () => {
     fireEvent.click(dialog().getByRole("button", { name: "OK" }));
     await expect(result).resolves.toEqual(["/srv/app/pom.xml", "/srv/app/build.xml"]);
     expect(mocks.nativeOpen).not.toHaveBeenCalled();
+  });
+
+  it("starts an unnamed save destination in the project folder", async () => {
+    useProject.setState({ project: { root: "/srv/app" } as never });
+    let result!: Promise<string | null>;
+    act(() => {
+      result = chooseSavePath({ title: "Destination file", defaultPath: "/srv/app" });
+    });
+    await dialog().findByText("runner");
+    fireEvent.change(dialog().getByRole("textbox"), { target: { value: "new.go" } });
+    fireEvent.click(dialog().getByRole("button", { name: "OK" }));
+    await expect(result).resolves.toBe("/srv/app/new.go");
   });
 
   it("keeps a proposed name while browsing to a new save destination", async () => {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { inMapperSql, isMapper, mapperSql } from "./mapper";
+import { inEmbeddedSql } from "./embedded";
+import { isMapper, mapperSql } from "./mapper";
 
 const MAPPER = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
@@ -46,10 +47,26 @@ describe("MyBatis mapper SQL", () => {
 
   it("knows which offsets are SQL", () => {
     const sql = mapperSql(MAPPER);
-    expect(inMapperSql(sql, MAPPER.indexOf("from users") + 2)).toBe(true);
-    expect(inMapperSql(sql, MAPPER.indexOf("resultMap="))).toBe(false);
-    expect(inMapperSql(sql, MAPPER.indexOf('test="name'))).toBe(false);
-    expect(inMapperSql(sql, MAPPER.indexOf("last_insert_id"))).toBe(false);
-    expect(inMapperSql(sql, MAPPER.indexOf("from old"))).toBe(false);
+    expect(inEmbeddedSql(sql, MAPPER.indexOf("from users") + 2)).toBe(true);
+    expect(inEmbeddedSql(sql, MAPPER.indexOf("resultMap="))).toBe(false);
+    expect(inEmbeddedSql(sql, MAPPER.indexOf('test="name'))).toBe(false);
+    expect(inEmbeddedSql(sql, MAPPER.indexOf("last_insert_id"))).toBe(false);
+    expect(inEmbeddedSql(sql, MAPPER.indexOf("from old"))).toBe(false);
+  });
+
+  it("leaves the inside of a parameter out of the SQL", () => {
+    const at = (body: string) => {
+      const doc = `<mapper namespace="m"><select id="a">${body}</select></mapper>`;
+      return inEmbeddedSql(mapperSql(doc.replace("|", "")), doc.indexOf("|"));
+    };
+    expect(at("select a from t where id = |#{id}")).toBe(true);
+    expect(at("select a from t where id = #{|id}")).toBe(false);
+    expect(at("select a from t where id = #{id|}")).toBe(false);
+    expect(at("select a from t where id = #{id}|")).toBe(true);
+    expect(at("select a from t order by ${|}")).toBe(false);
+    // Not closed yet, as while typing.
+    expect(at("select a from t where id = #{|")).toBe(false);
+    expect(at("select a from t where id = #{na|")).toBe(false);
+    expect(at("<![CDATA[select a from t where id < #{na|}]]>")).toBe(false);
   });
 });

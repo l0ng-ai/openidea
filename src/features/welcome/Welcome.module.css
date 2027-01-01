@@ -255,6 +255,12 @@
   gap: var(--space-0-5);
   line-height: 18px;
 }
+.projectTop {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
 .projectName {
   color: var(--fg-strong);
   overflow: hidden;
@@ -584,8 +590,8 @@
 }
 .recentTop {
   display: flex;
-  align-items: baseline;
-  gap: 10px;
+  align-items: center;
+  gap: var(--space-1-5);
   min-width: 0;
 }
 .recentName {

@@ -5,7 +5,10 @@ vi.mock("./actions", async (original) => ({
   ...(await original<typeof import("./actions")>()),
   executeAction,
 }));
+import { registerAction } from "./actions";
 import { buildToolRecovery } from "./buildToolRecovery";
+import { setLocale } from "./i18n";
+import { DOWNLOAD_JDK_ACTION } from "./jdk";
 
 afterEach(() => vi.clearAllMocks());
 
@@ -56,6 +59,26 @@ it("links tsserver running out of memory to the language server settings", () =>
   expect(executeAction).toHaveBeenCalledWith("file.settings", "languages.servers");
 });
 
+it("links jdtls running out of memory to the Java settings", () => {
+  const message =
+    "The Java language server stopped because it reached its memory limit and is restarted, so code intelligence may pause. If this happens again, raise the limit in its JVM options, for example -Xmx4g.";
+  const result = buildToolRecovery(message);
+  expect(result.body).toBe(message);
+  expect(result.actions.map((a) => a.label)).toEqual(["Java Settings…"]);
+  result.actions[0]!.run();
+  expect(executeAction).toHaveBeenCalledWith("file.settings", "languages.java");
+});
+
+it("links the Python language server running out of memory to the language server settings", () => {
+  const message =
+    "The Python language server stopped because it reached its memory limit and is restarted, so code intelligence may pause. If this happens again, raise Node.js's memory limit, for example with NODE_OPTIONS=--max-old-space-size=4096 in the server's environment.";
+  const result = buildToolRecovery(message);
+  expect(result.body).toBe(message);
+  expect(result.actions.map((a) => a.label)).toEqual(["Language Servers…"]);
+  result.actions[0]!.run();
+  expect(executeAction).toHaveBeenCalledWith("file.settings", "languages.servers");
+});
+
 it("explains a plugin prefix Maven cannot resolve offline and links Maven settings", () => {
   const message =
     "No plugin found for prefix 'help' in the current project and in the plugin groups [org.apache.maven.plugins, org.codehaus.mojo] available from the repositories [local (C:\\Users\\dev\\.m2\\repository)]";
@@ -73,4 +96,51 @@ it("offers OpenIDEA's debugpy when an SSH target's interpreter has none", () => 
   expect(result.body).toBe(message);
   result.actions[0]!.run();
   expect(executeAction).toHaveBeenCalledWith("tools.install", "debugpy");
+});
+
+it.each([
+  "The Android SDK was not found. Set its location in Settings › Languages & Frameworks › Android, or install it with Android Studio or the Android command-line tools (sdkmanager).",
+  'The Android SDK at /opt/sdk lacks platforms;android-36. Install with: sdkmanager --sdk_root=/opt/sdk "platforms;android-36"',
+])("links an Android SDK report to the Android settings: %s", (message) => {
+  const result = buildToolRecovery(message);
+  expect(result.body).toBe(message);
+  result.actions[0]!.run();
+  expect(executeAction).toHaveBeenCalledWith("file.settings", "languages.android");
+});
+
+it("offers the Gradle JVM first when a sync's build needs a newer JVM than Gradle runs on", () => {
+  const message =
+    "Gradle runs on Java 17, but this build needs JDK 25 or newer.\n" +
+    "Dependency requires at least JVM runtime version 25. This build uses a Java 17 JVM.";
+  const result = buildToolRecovery(message);
+  expect(result.body).toBe(message);
+  expect(result.actions[0]!.label).toBe("Choose Gradle JVM");
+  result.actions[0]!.run();
+  expect(executeAction).toHaveBeenCalledWith("file.settings", "build.gradle");
+});
+
+it("offers only the Gradle JVM when it is too new for the project's Gradle", () => {
+  const off = registerAction({ id: DOWNLOAD_JDK_ACTION, title: "Download JDK", hidden: true, run: () => {} });
+  const message =
+    "This Gradle version does not support Java 21. " +
+    "Choose an older Gradle JVM or use a newer Gradle version.\n" +
+    "BUG! exception in phase 'semantic analysis' in source unit '_BuildScript_' Unsupported class file major version 65";
+  const result = buildToolRecovery(message);
+  off();
+  expect(result.body).toBe(message);
+  expect(result.actions.map((action) => action.label)).toEqual(["Choose Gradle JVM"]);
+});
+
+it("translates the hint about a Gradle JVM that is too new and leaves Gradle's output alone", async () => {
+  await setLocale("zh");
+  try {
+    const { body } = buildToolRecovery(
+      "This Gradle version does not support Java 21. Choose an older Gradle JVM or use a newer Gradle version.\nBUG! exception",
+    );
+    expect(body).toBe(
+      "此 Gradle 版本不支持 Java 21。请选择较旧的 Gradle JVM，或使用较新的 Gradle 版本。\nBUG! exception",
+    );
+  } finally {
+    await setLocale("en");
+  }
 });

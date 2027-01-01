@@ -64,7 +64,10 @@ test("project replacement history stays inside a narrow window and keeps its hea
     .toBe(true);
 
   await newest.press("End");
-  const oldest = menu.getByRole("menuitem").last();
+  const clear = menu.getByRole("menuitem", { name: "Clear Recent Replacements" });
+  await expect(clear).toBeFocused();
+  await clear.press("ArrowUp");
+  const oldest = menu.getByRole("menuitem", { name: "Order rule 0", exact: true });
   await expect(oldest).toBeFocused();
   await expect.poll(async () => popup.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
   await expect(heading).toBeInViewport();
@@ -75,4 +78,36 @@ test("project replacement history stays inside a narrow window and keeps its hea
   await expect(menu).toBeHidden();
   await expect(field).toHaveValue(latest);
   await expect(field).toBeFocused();
+});
+
+test("clearing recent searches empties the find history menu", async ({ workbench: page }) => {
+  await openFromTree(page, "build.gradle.kts");
+  await page.keyboard.press("Meta+f");
+  await seedHistory(page, "find");
+
+  const field = page.getByRole("textbox", { name: "Find", exact: true });
+  const menu = page.getByRole("menu", { name: "Recent Searches", exact: true });
+  await openHistory(field, menu);
+  await menu.getByRole("menuitem", { name: "Clear Recent Searches" }).click();
+  await expect(menu).toBeHidden();
+
+  await openHistory(field, menu);
+  await expect(menu.getByRole("menuitem", { name: "No recent searches" })).toBeDisabled();
+  await expect(menu.getByRole("menuitem", { name: "Clear Recent Searches" })).toHaveCount(0);
+});
+
+test("clearing recent replacements empties the replace history menu", async ({ workbench: page }) => {
+  await openFromTree(page, "build.gradle.kts");
+  await page.keyboard.press("Meta+Shift+r");
+  await seedHistory(page, "replace");
+
+  const field = page.getByRole("textbox", { name: "Replace with" });
+  const menu = page.getByRole("menu", { name: "Recent Replacements" });
+  await openHistory(field, menu);
+  await menu.getByRole("menuitem", { name: "Clear Recent Replacements" }).click();
+  await expect(menu).toBeHidden();
+
+  await openHistory(field, menu);
+  await expect(menu.getByRole("menuitem", { name: "No recent replacements" })).toBeDisabled();
+  await expect(menu.getByRole("menuitem", { name: "Clear Recent Replacements" })).toHaveCount(0);
 });

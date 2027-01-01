@@ -8,6 +8,7 @@
 //! client that names it.
 
 use crate::Host;
+use crate::coalesce::{Room, WindowSinks};
 use crate::rpc::{EventMessage, PeerHandle};
 use ide_core::{IdeError, IdeEvent, IdeResult, SharedSink};
 use ide_jsonrpc::Peer;
@@ -156,44 +157,95 @@ impl Clients {
         Arc::new(WindowSink { clients: self.clone(), window })
     }
 
-    /// Runs the cleanup after client `kind` left (or was replaced), serialized with the others.
-    pub fn left(&self, host: &Host, kind: &ClientKind) {
+    /// [`Self::sink`] for every window, with diagnostics that wait while the window's client has
+    /// a busy queue (see [`crate::coalesce`]).
+    pub fn window_sinks(clients: &Arc<Self>, runtime: tokio::runtime::Handle) -> WindowSinks {
+        let clients = clients.clone();
+        WindowSinks::new(runtime, move |window| {
+            let sink = clients.sink(window.to_owned());
+            let (clients, window) = (clients.clone(), window.to_owned());
+            let room: Room = Box::new(move || clients.target(&window).is_none_or(|(peer, _)| peer.has_write_room()));
+            (sink, room)
+        })
+    }
+
+    /// Forgets connection `generation` and cleans up its windows under `transitions`,
+    /// unless a replacement connection already removed and cleaned up after it.
+    pub fn leave(&self, host: &Host, generation: u64) {
         let _one = self.transitions.lock();
+        let Some(kind) = self.remove(generation) else { return };
         let last = self.is_empty();
         host.clients_left(&|w| kind.own_window(w).is_some(), &|w| self.connected(w), last);
     }
 
-    /// Holds off client cleanups while a client replaces another (see [`Self::left`]).
+    /// Holds off client cleanups while a client replaces another (see [`Self::leave`]).
     pub fn transition(&self) -> parking_lot::MutexGuard<'_, ()> {
         self.transitions.lock()
     }
 
-    /// Like [`Self::left`] for a caller already holding [`Self::transition`]: `kind` is being
+    /// Like [`Self::leave`] for a caller already holding [`Self::transition`]: `kind` is being
     /// replaced by a connection of the same name, which has opened nothing yet.
     pub fn left_during_transition(&self, host: &Host, kind: &ClientKind) {
         let mine = |w: &str| kind.own_window(w).is_some();
         host.clients_left(&mine, &|w| !mine(w) && self.connected(w), false);
     }
 
-    fn route(&self, window: &str, event: IdeEvent) {
+    /// The connection that shows server window `window`, and its client's name of the window.
+    fn target(&self, window: &str) -> Option<(Peer, String)> {
         let inner = self.inner.read();
         // A desktop's own name wins over a phone's scope: a phone's window opened through a desktop is the desktop's.
-        let target = inner
+        inner
             .iter()
             .filter(|c| matches!(c.kind, ClientKind::Desktop(Some(_))))
             .chain(inner.iter().filter(|c| matches!(c.kind, ClientKind::Phone(_))))
             .chain(inner.iter().filter(|c| c.kind == ClientKind::Desktop(None)))
-            .find_map(|c| Some((c, c.kind.own_window(window)?)));
-        if let Some((client, own)) = target {
-            let _ = client.peer.notify("event", EventMessage { window: Some(own.to_owned()), event });
+            .find_map(|c| Some((c.peer.clone(), c.kind.own_window(window)?.to_owned())))
+    }
+
+    fn route(&self, window: &str, event: IdeEvent) {
+        if let Some((peer, own)) = self.target(window) {
+            let _ = peer.notify("event", EventMessage { window: Some(own), event });
         }
     }
 }
 
+fn is_utility_client(name: &str) -> bool {
+    name.starts_with("desktop-browse-") || name.starts_with("cli-") || name.ends_with("-plugin-sync")
+}
+
 impl PeerHandle for Clients {
-    /// The desktop that connected last: it answers the plugins' questions (secrets, sign-in).
+    /// The interactive desktop window that connected last: it answers the plugins' questions
+    /// (secrets, sign-in). Utility streams (`desktop-browse`, `cli-*`, `*-plugin-sync`) never
+    /// preempt an active interactive desktop client.
     fn current(&self) -> Option<Peer> {
-        self.inner.read().iter().rev().find(|c| matches!(c.kind, ClientKind::Desktop(_))).map(|c| c.peer.clone())
+        let inner = self.inner.read();
+        inner
+            .iter()
+            .rev()
+            .find(|c| {
+                matches!(&c.kind, ClientKind::Desktop(Some(name)) if !is_utility_client(name))
+                    || matches!(c.kind, ClientKind::Desktop(None))
+            })
+            .or_else(|| inner.iter().rev().find(|c| matches!(c.kind, ClientKind::Desktop(_))))
+            .map(|c| c.peer.clone())
+    }
+
+    /// The desktop whose window it is; the last one connected for a phone or a utility stream,
+    /// which keep no secrets of the host.
+    fn desktop_of(&self, window: &str) -> Option<Peer> {
+        let owner = {
+            let inner = self.inner.read();
+            let owns = |c: &&Client| c.kind.own_window(window).is_some();
+            let named = |c: &&Client| c.kind != ClientKind::Desktop(None);
+            let owner = inner.iter().filter(named).find(owns).or_else(|| inner.iter().find(owns))?;
+            match &owner.kind {
+                ClientKind::Desktop(name) if !name.as_deref().is_some_and(is_utility_client) => {
+                    Some(owner.peer.clone())
+                }
+                _ => None,
+            }
+        };
+        owner.or_else(|| self.current())
     }
 
     fn install(&self, peer: Peer) -> (u64, Option<Peer>) {
@@ -233,5 +285,110 @@ mod tests {
         assert!(phone.server_window("main").is_err());
         assert_eq!(phone.own_window("mobile-abc-main"), Some("mobile-abc-main"));
         assert!(ClientKind::Pending.server_window("main").is_err());
+    }
+
+    #[tokio::test]
+    async fn current_peer_prefers_interactive_desktop_over_utility_streams() {
+        let clients = Clients::default();
+        let make_peer = || {
+            let (a, b) = tokio::io::duplex(256);
+            let (r, w) = tokio::io::split(a);
+            (Peer::connect(r, w, Arc::new(ide_jsonrpc::NoopHandler)), b)
+        };
+        let (main_peer, mut main_rx) = make_peer();
+        let (sync_peer, _sync_rx) = make_peer();
+        let (browse_peer, _browse_rx) = make_peer();
+
+        clients.add(main_peer.clone(), ClientKind::Desktop(Some("desk1.main".into())));
+        clients.add(sync_peer.clone(), ClientKind::Desktop(Some("desk1.main-plugin-sync".into())));
+        clients.add(browse_peer.clone(), ClientKind::Desktop(Some("desktop-browse-1".into())));
+
+        let current = clients.current().expect("current peer");
+        current.notify("ping", serde_json::json!({})).unwrap();
+        let mut buf = [0u8; 64];
+        let n = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            tokio::io::AsyncReadExt::read(&mut main_rx, &mut buf),
+        )
+        .await
+        .expect("interactive desktop peer should receive current() messages")
+        .unwrap();
+        assert!(n > 0);
+        main_peer.kill();
+        sync_peer.kill();
+        browse_peer.kill();
+    }
+
+    #[tokio::test]
+    async fn a_commands_secrets_belong_with_the_desktop_that_made_it() {
+        let clients = Clients::default();
+        let mut remotes = Vec::new();
+        let mut add = |kind| {
+            let (local, remote) = tokio::io::duplex(256);
+            remotes.push(remote);
+            let (r, w) = tokio::io::split(local);
+            let peer = Peer::connect(r, w, Arc::new(ide_jsonrpc::NoopHandler));
+            (clients.add(peer.clone(), kind), peer)
+        };
+        let (_, phone) = add(ClientKind::Phone("mobile-abc-".into()));
+        let (laptop_id, laptop) = add(ClientKind::Desktop(Some("laptop.main".into())));
+        let (_, tower) = add(ClientKind::Desktop(Some("tower.main".into())));
+
+        clients.desktop_of("laptop.main|main").unwrap().kill();
+        laptop.closed().await;
+        assert!(!tower.is_closed());
+        clients.remove(laptop_id);
+        assert!(clients.desktop_of("laptop.main|main").is_none(), "never another desktop's store");
+        // A phone or a utility stream keeps no secrets of the host.
+        let (_, sync) = add(ClientKind::Desktop(Some("tower.main-plugin-sync".into())));
+        clients.desktop_of("tower.main-plugin-sync|main").unwrap().kill();
+        tower.closed().await;
+        assert!(!phone.is_closed() && !sync.is_closed());
+        assert!(clients.desktop_of("mobile-abc-main").unwrap().is_closed());
+    }
+
+    /// The sink the daemon gives a window.
+    fn sink_under_test(clients: &Arc<Clients>) -> SharedSink {
+        Clients::window_sinks(clients, tokio::runtime::Handle::current()).sink("laptop|main")
+    }
+
+    #[tokio::test]
+    async fn a_burst_of_diagnostics_does_not_disconnect_a_slow_daemon_client() {
+        use std::time::Duration;
+
+        const FILES: usize = 5_000;
+        let clients = Arc::new(Clients::default());
+        let (client_io, server) = tokio::io::duplex(64 * 1024);
+        let (reader, writer) = tokio::io::split(server);
+        let peer = Peer::connect_bounded(reader, writer, Arc::new(ide_jsonrpc::NoopHandler), Duration::from_secs(60));
+        clients.add(peer.clone(), ClientKind::Desktop(Some("laptop".into())));
+
+        let sink = sink_under_test(&clients);
+        for file in 0..FILES {
+            sink.emit(IdeEvent::Diagnostics {
+                path: format!("/p/{file}.rs").as_str().into(),
+                source: "rust-analyzer".into(),
+                items: Vec::new(),
+            });
+        }
+        // An overflow only cancels the connection; a background task closes it.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!peer.is_closed(), "a client that is only slow was disconnected");
+
+        let mut client = tokio::io::BufReader::new(client_io);
+        let mut received = std::collections::HashSet::new();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while received.len() < FILES {
+                let body = ide_jsonrpc::framing::read_message(&mut client).await.unwrap().expect("connection closed");
+                let message: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let message: EventMessage = serde_json::from_value(message["params"].clone()).unwrap();
+                assert_eq!(message.window.as_deref(), Some("main"));
+                if let IdeEvent::Diagnostics { path, .. } = message.event {
+                    received.insert(path);
+                }
+            }
+        })
+        .await
+        .expect("diagnostics of every file");
     }
 }

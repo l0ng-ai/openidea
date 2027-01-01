@@ -22,7 +22,7 @@
 //! below; error codes are matched where svn has them) and a UTF-8 `LC_CTYPE`, so
 //! non-ASCII paths are neither escaped nor rejected.
 
-use ide_core::process::{own_group, own_session, prepare, terminate_tree};
+use ide_core::process::{own_group, own_session, prepare_tool, terminate_tree};
 use ide_core::{CancellationToken, IdeError, IdeResult, error::ErrorKind};
 use parking_lot::{Mutex, RwLock};
 use std::cell::RefCell;
@@ -508,10 +508,18 @@ fn exec(
 ) -> IdeResult<Vec<u8>> {
     // Only what this command does counts: a kill before (a checkout, a discovery) is no news.
     KILLED.with(|k| k.set(false));
+    prepare_tool(&mut cmd, cancel);
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return Err(IdeError::cancelled());
+    }
     let piped_stdin = input.is_some() || prompts.is_some();
     cmd.stdin(if piped_stdin { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     // Interactive svn must not find the app's terminal: it would prompt there, not on its pipes.
-    prepare(if prompts.is_some() { own_session(&mut cmd) } else { own_group(&mut cmd) });
+    if prompts.is_some() {
+        own_session(&mut cmd);
+    } else {
+        own_group(&mut cmd);
+    }
     let mut child = cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound { IdeError::missing_tool("svn") } else { IdeError::from(e) }
     })?;
@@ -855,6 +863,12 @@ const LOGIN_REQUIRED: &str = "Subversion login required";
 /// dialog and retry inside [`with_credentials`].
 pub fn is_login_required(error: &IdeError) -> bool {
     error.message.starts_with(LOGIN_REQUIRED)
+}
+
+/// True when `-r` was asked of a path added here and not committed yet (E195002): it has no
+/// history to follow back. Not [`is_absent`]: the repository may have the path.
+pub(crate) fn not_committed(error: &IdeError) -> bool {
+    error.message.contains("E195002")
 }
 
 /// True for "that path is not there" (as opposed to a missing `svn`).

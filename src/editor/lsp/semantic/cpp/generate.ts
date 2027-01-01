@@ -15,8 +15,10 @@ import type { GenerateEntry } from "../languages";
 
 export interface CppField {
   name: string;
-  /** Declared type with its qualifiers, `*` and `&` (`const std::string &`). */
+  /** Declared type with its qualifiers, `*` and `&` (`const std::string &`); the element type of an array. */
   type: string;
+  /** The size of an array field, with its brackets (`[4]`). */
+  array?: string;
   /** `const` or a reference: no setter. */
   readOnly: boolean;
 }
@@ -37,7 +39,52 @@ const HEADER = new RegExp(
 const SKIP_DECL =
   /^(using|typedef|friend|static|template|static_assert|enum|class|struct|union|namespace|public|private|protected|virtual|explicit|operator|inline\s+static|constexpr\s+static)\b/;
 const SCALAR =
-  /^(const\s+)?(unsigned\s+|signed\s+)?(bool|char|char8_t|char16_t|char32_t|wchar_t|short|int|long|long\s+long|long\s+int|float|double|long\s+double|size_t|std::size_t|ptrdiff_t|std::ptrdiff_t|u?int(8|16|32|64|ptr|max)?_t|std::u?int(8|16|32|64|ptr|max)?_t|auto)$/;
+  /^(const\s+)?((unsigned|signed|short|long|int|char|double)(\s+(unsigned|signed|short|long|int|char|double))*|bool|char8_t|char16_t|char32_t|wchar_t|float|size_t|std::size_t|ptrdiff_t|std::ptrdiff_t|u?int(8|16|32|64|ptr|max)?_t|std::u?int(8|16|32|64|ptr|max)?_t|auto)$/;
+/** A `const` written after the type it applies to (`char *const`, `int const`). */
+const EAST_CONST = /\s*\bconst$/;
+/** Types that can only be moved, also as an argument of another type (`std::vector<std::unique_ptr<T>>`). */
+const MOVE_ONLY =
+  /\bstd::(unique_ptr|unique_lock|shared_lock|future|promise|packaged_task|move_only_function|thread|jthread|[io]?fstream|[io]?stringstream)\b/g;
+/** Types that can be neither copied nor moved. */
+const PINNED =
+  /^(const\s+)?(::)?std::(atomic(?!_ref)\w*|\w*mutex|condition_variable(_any)?|once_flag|lock_guard|scoped_lock|latch|barrier|\w+_semaphore|stop_callback)\b(?!(<.*>)?::)/;
+/** Types holding a callable, which have no `==` or `<<`, also as an argument of another type. */
+const CALLABLE = /\bstd::(function|function_ref|move_only_function|copyable_function|packaged_task)\b/g;
+/** A template given a function signature (`std::function<void(int)>`). */
+const SIGNATURE = /([\w:]+)\s*<[^<>()]*\(/g;
+
+/** Words that can't name a parameter, with the spelled-out operators (`and`, `not`). */
+const KEYWORDS = new Set(
+  (
+    "alignas alignof and and_eq asm auto bitand bitor bool break case catch char char8_t char16_t char32_t class compl " +
+    "concept const consteval constexpr constinit const_cast continue co_await co_return co_yield decltype default " +
+    "delete do double dynamic_cast else enum explicit export extern false float for friend goto if inline int long " +
+    "mutable namespace new noexcept not not_eq nullptr operator or or_eq private protected public register " +
+    "reinterpret_cast requires return short signed sizeof static static_assert static_cast struct switch template " +
+    "this thread_local throw true try typedef typeid typename union unsigned using virtual void volatile wchar_t " +
+    "while xor xor_eq"
+  ).split(" "),
+);
+
+/** Whether `type` is or has as an argument one of the `names`, other than for a member type (`std::thread::id`). */
+function mentions(type: string, names: RegExp): boolean {
+  return [...type.matchAll(names)].some((m) => {
+    let i = m.index + m[0].length;
+    if (type[i] === "<") {
+      let depth = 0;
+      do {
+        if (type[i] === "<") depth++;
+        else if (type[i] === ">") depth--;
+        i++;
+      } while (depth && i < type.length);
+    }
+    return !type.startsWith("::", i);
+  });
+}
+
+/** Whether a type with parentheses is one from `std`. Whether others (`boost::signals2::signal<void()>`) can be copied is not known. */
+const isStdType = (type: string) =>
+  /^(const\s+)?(::)?std::/.test(type) && [...type.matchAll(SIGNATURE)].every((m) => /^(::)?std::/.test(m[1]!));
 
 /** The class or struct whose body directly or indirectly contains `pos` (the innermost one). */
 export function enclosingRecord(masked: string, pos: number): CppRecord | null {
@@ -74,14 +121,31 @@ function matchingBrace(masked: string, open: number): number {
   return -1;
 }
 
-/** Index of the first `ch` at bracket depth 0 of `s`, or -1. */
+/** The name of an operator function written with angle brackets (`operator<`, `operator<<=`, `operator->`). */
+const ANGLE_OPERATOR = /\boperator\s*(?:<=>|<<?=?|>>?=?|->\*?)/y;
+
+/**
+ * Index of the first `ch` outside the brackets of `s`, or -1. `<` and `>` inside `()` or `[]`, and
+ * in the name of an operator function, are not brackets, nor is the shift in `1 << 4`.
+ */
 function topLevel(s: string, ch: string): number {
-  let depth = 0;
+  const open: string[] = [];
   for (let i = 0; i < s.length; i++) {
+    ANGLE_OPERATOR.lastIndex = i;
+    if (s[i] === "o" && ANGLE_OPERATOR.test(s)) i = ANGLE_OPERATOR.lastIndex;
     const c = s[i]!;
-    if (c === ch && depth === 0) return i;
-    if ("(<[{".includes(c)) depth++;
-    else if (")>]}".includes(c)) depth = Math.max(0, depth - 1);
+    if (c === ch && !open.length) return i;
+    const inside = open.at(-1);
+    if (c === "<" && s[i + 1] === "<") i++;
+    else if (c === "<") {
+      if (inside !== "(" && inside !== "[") open.push(c);
+    } else if (c === ">") {
+      if (inside === "<") open.pop();
+    } else if ("([{".includes(c)) open.push(c);
+    else if (")]}".includes(c)) {
+      while (open.at(-1) === "<") open.pop();
+      open.pop();
+    }
   }
   return -1;
 }
@@ -96,6 +160,12 @@ function splitTopLevel(s: string, ch: string): string[] {
   parts.push(rest);
   return parts;
 }
+
+/**
+ * What follows a `}` that doesn't end a declaration: another initializer or the body (`,`, `{`), `;`,
+ * or the rest of an expression (`f({}) {`, `T{}.x`). No declaration starts with these.
+ */
+const AFTER_INITIALIZER = /\s*(?:[{,;.()\]<>=!?|&^+\-*/%]|:(?!:)|\[(?!\[))/y;
 
 /**
  * The statements directly in the body of `rec` (nested bodies left out) with the access each one
@@ -118,12 +188,11 @@ function bodyStatements(
     }
     if (c === "}") {
       depth--;
-      // A function body (or a constructor's) ends its declaration without `;`. A brace initializer
-      // of a constructor's member list (`: x_{x}, y_{y} {}`) is followed by `,` or the body.
+      // A function body (or a constructor's) ends its declaration without `;`, a brace initializer
+      // (`: x_{x}, y_{y} {}`, `Options o = {}`) doesn't.
       if (depth === 0 && topLevel(current, "(") >= 0) {
-        let next = i + 1;
-        while (next < rec.close && /\s/.test(masked[next]!)) next++;
-        if (!"{,;".includes(masked[next] ?? "")) current = "";
+        AFTER_INITIALIZER.lastIndex = i + 1;
+        if (!AFTER_INITIALIZER.test(masked)) current = "";
       }
       continue;
     }
@@ -148,7 +217,7 @@ export function recordFields(masked: string, rec: CppRecord): CppField[] {
   const fields: CppField[] = [];
   for (const { text } of bodyStatements(masked, rec).statements) {
     let decl = text.replace(/\[\[[^\]]*\]\]/g, "").trim();
-    if (!decl || SKIP_DECL.test(decl) || /\bstatic\b/.test(decl)) continue;
+    if (!decl || SKIP_DECL.test(decl) || /\b(static|operator)\b/.test(decl)) continue;
     decl = decl.replace(/^(mutable|inline)\s+/, "");
     const declarators = splitTopLevel(decl, ",");
     let baseType: string | null = null;
@@ -160,22 +229,31 @@ export function recordFields(masked: string, rec: CppRecord): CppField[] {
       const brace = d.indexOf("{");
       if (brace >= 0) d = d.slice(0, brace);
       d = d.replace(/:\s*\d+\s*$/, "").trim();
-      // Functions and arrays are not fields these generators handle.
-      if (d.includes("(") || d.includes("[")) {
+      // Functions and pointers to functions are not fields these generators handle.
+      if (topLevel(d, "(") >= 0) {
         if (k === 0) break;
         continue;
       }
+      const bracket = topLevel(d, "[");
+      const array = bracket < 0 ? undefined : d.slice(bracket);
+      if (bracket >= 0) d = d.slice(0, bracket).trim();
       const m = new RegExp(`^(.*?)([*&\\s]*)(${ID.source})$`).exec(d);
       if (!m) break;
       const type: string | null = k === 0 ? m[1]!.trim() : baseType;
       if (!type || /^(return|delete|default)$/.test(type)) break;
+      // A function whose parameter list was taken for a template argument (`Table<N < 4> f() const`).
+      if (/\)$/.test(type) || /^(const|noexcept|override|final)$/.test(m[3]!)) break;
+      if (type.includes("(") && !isStdType(type)) break;
       if (k === 0) baseType = type;
       const ptr = m[2]!.replace(/\s+/g, "");
       const full = (ptr ? `${type} ${ptr}` : type).trim();
+      // Nor are arrays of arrays and arrays without a size (a flexible array member).
+      if (array && (topLevel(array.slice(1), "[") >= 0 || /^\[\s*0?\s*\]$/.test(array))) continue;
       fields.push({
         name: m[3]!,
         type: full,
-        readOnly: /^const\b/.test(type) && !ptr.includes("*") ? true : ptr.includes("&"),
+        ...(array && { array }),
+        readOnly: (/^const\b/.test(type) && !ptr.includes("*")) || (!ptr && EAST_CONST.test(type)) || ptr.includes("&"),
       });
     }
   }
@@ -197,18 +275,52 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const isScalar = (type: string) => SCALAR.test(type.replace(/\s+/g, " ")) || /[*]$/.test(type);
 const isBool = (type: string) => /^(const\s+)?bool$/.test(type);
 
-/** How a field is passed or returned: by value for scalars and pointers, else by const reference. */
-function paramType(f: CppField): string {
-  const bare = f.type.replace(/\s*&$/, "").trim();
-  if (bare.endsWith("*")) return bare;
+/** The type of a field without the reference and `const` of the field itself. */
+const bareType = (f: CppField) => f.type.replace(/\s*&+$/, "").replace(EAST_CONST, "");
+const isPointer = (f: CppField) => bareType(f).endsWith("*");
+
+const isPinned = (f: CppField) => PINNED.test(f.type) && !isPointer(f) && !f.type.endsWith("&");
+const isMoved = (f: CppField) =>
+  f.type.endsWith("&") ? f.type.endsWith("&&") : mentions(f.type, MOVE_ONLY) && !isPointer(f);
+
+/** How a field is returned: by value for scalars and pointers, an array as a pointer to its first element, else by const reference. */
+function returnType(f: CppField): string {
+  const bare = bareType(f);
+  if (f.array) return isPointer(f) ? `${bare}const *` : `const ${bare.replace(/^const\s+/, "")} *`;
+  if (isPointer(f)) return bare;
   if (isScalar(bare)) return bare.replace(/^const\s+/, "");
   return `const ${bare.replace(/^const\s+/, "")} &`;
 }
 
+/** How a field's new value is passed: a reference field binds to the argument itself, a move-only one is moved from it. */
+function paramType(f: CppField): string {
+  if (f.type.endsWith("&")) return f.type;
+  return isMoved(f) ? bareType(f).replace(/^const\s+/, "") : returnType(f);
+}
+
+/**
+ * The parameters that set `fields`: `value` for `m_value`, or the field's own name when the short one is a keyword
+ * (`class_`), stands for another of the fields too, or would hide a type named after it (`state state_, state last_`).
+ */
+function paramNames(fields: readonly CppField[]): string[] {
+  const own = new Set(fields.map((f) => f.name));
+  const used = new Set<string>();
+  return fields.map((f, i) => {
+    const base = baseName(f.name);
+    const hidesType = () =>
+      fields.slice(i + 1).some((g) => new RegExp(`(?:^|[^\\w:])${base}\\b(?!\\s*::)`).test(g.type));
+    const name = KEYWORDS.has(base) || own.has(base) || used.has(base) || hidesType() ? f.name : base;
+    used.add(name);
+    return name;
+  });
+}
+
+const passed = (f: CppField, param: string) => (isMoved(f) ? `std::move(${param})` : param);
+
 const join = (type: string, name: string) => (/[*&]$/.test(type) ? `${type}${name}` : `${type} ${name}`);
 
 export function getterName(f: CppField): string {
-  return `${isBool(f.type) ? "is" : "get"}${cap(baseName(f.name))}`;
+  return `${isBool(f.type) && !f.array ? "is" : "get"}${cap(baseName(f.name))}`;
 }
 
 export function setterName(f: CppField): string {
@@ -216,27 +328,30 @@ export function setterName(f: CppField): string {
 }
 
 export function constructorText(rec: CppRecord, fields: readonly CppField[], indent: string): string {
-  const params = fields.map((f) => join(paramType(f), baseName(f.name))).join(", ");
-  const init = fields.map((f) => `${f.name}(${baseName(f.name)})`).join(", ");
+  const names = paramNames(fields);
+  const params = fields.map((f, i) => join(paramType(f), names[i]!)).join(", ");
+  const init = fields.map((f, i) => `${f.name}(${passed(f, names[i]!)})`).join(", ");
   const explicit = fields.length === 1 ? "explicit " : "";
   return `${indent}${explicit}${rec.name}(${params})${init ? ` : ${init}` : ""} {}`;
 }
 
 export function getterText(f: CppField, indent: string, unit: string): string {
-  const ret = paramType(f);
-  return `${indent}${join(ret, getterName(f))}() const {\n${indent}${unit}return ${f.name};\n${indent}}`;
+  return `${indent}${join(returnType(f), getterName(f))}() const {\n${indent}${unit}return ${f.name};\n${indent}}`;
 }
 
 export function setterText(f: CppField, indent: string, unit: string): string {
-  const p = baseName(f.name);
+  const p = paramNames([f])[0]!;
   const self = p === f.name ? `this->${f.name}` : f.name;
-  return `${indent}void ${setterName(f)}(${join(paramType(f), p)}) {\n${indent}${unit}${self} = ${p};\n${indent}}`;
+  return `${indent}void ${setterName(f)}(${join(paramType(f), p)}) {\n${indent}${unit}${self} = ${passed(f, p)};\n${indent}}`;
 }
 
+const equalText = (f: CppField) =>
+  f.array
+    ? `std::equal(std::begin(${f.name}), std::end(${f.name}), std::begin(other.${f.name}))`
+    : `${f.name} == other.${f.name}`;
+
 export function equalityText(rec: CppRecord, fields: readonly CppField[], indent: string, unit: string): string {
-  const body = fields.length
-    ? fields.map((f) => `${f.name} == other.${f.name}`).join(` &&\n${indent}${unit}${unit}`)
-    : "true";
+  const body = fields.length ? fields.map(equalText).join(` &&\n${indent}${unit}${unit}`) : "true";
   return (
     `${indent}bool operator==(const ${rec.name} &other) const {\n${indent}${unit}return ${body};\n${indent}}\n\n` +
     `${indent}bool operator!=(const ${rec.name} &other) const {\n${indent}${unit}return !(*this == other);\n${indent}}`
@@ -306,7 +421,13 @@ async function chooseFields(
   const before = view.state.doc;
   const ids = await chooseMembers(view, {
     title,
-    members: fields.map((f, i) => ({ id: String(i), label: f.name, detail: f.type, icon: "field", checked })),
+    members: fields.map((f, i) => ({
+      id: String(i),
+      label: f.name,
+      detail: f.array ? `${f.type} ${f.array}` : f.type,
+      icon: "field",
+      checked,
+    })),
   });
   if (!ids || !view.state.doc.eq(before)) return null;
   return ids.map((id) => fields[Number(id)]!);
@@ -336,7 +457,7 @@ async function run(
   view: EditorView,
   opts: { title: string; filter?: (f: CppField, taken: Set<string>) => boolean; allowEmpty?: boolean; none: string },
   generate: Generator,
-  after?: () => void,
+  after?: (chosen: readonly CppField[]) => void,
 ) {
   const ctx = context(view);
   if (!ctx) return;
@@ -349,19 +470,32 @@ async function run(
   const chosen = fields.length ? await chooseFields(view, opts.title, fields) : [];
   if (!chosen || (!chosen.length && !opts.allowEmpty)) return;
   insertIntoRecord(view, ctx.masked, ctx.rec, generate(ctx, chosen));
-  after?.();
+  after?.(chosen);
 }
 
 export const generateCppConstructor = (view: EditorView) =>
   run(
     view,
-    { title: "Choose Fields to Initialize by Constructor", allowEmpty: true, none: "" },
+    {
+      title: "Choose Fields to Initialize by Constructor",
+      filter: isAssignable,
+      allowEmpty: true,
+      none: "",
+    },
     (ctx, chosen) => (indent) => constructorText(ctx.rec, chosen, indent),
   );
 
+/** An array can't be initialized from or assigned a parameter. */
+const isAssignable = (f: CppField) => !f.array && !isPinned(f);
+/** A pointer to a callable, smart or not, can be compared and written. */
+const isCallable = (f: CppField) =>
+  mentions(f.type, CALLABLE) && !isPointer(f) && !/^(const\s+)?(::)?std::(shared|unique)_ptr\b/.test(f.type);
+/** `<<` writes the address of an array, and reads a `char` array up to a NUL it may not have. */
+const isStreamable = (f: CppField) => !isCallable(f) && !f.array;
+
 /** A field without a getter yet / a writable field without a setter yet. */
 const needsGetter = (f: CppField, taken: Set<string>) => !taken.has(getterName(f));
-const needsSetter = (f: CppField, taken: Set<string>) => !f.readOnly && !taken.has(setterName(f));
+const needsSetter = (f: CppField, taken: Set<string>) => !f.readOnly && isAssignable(f) && !taken.has(setterName(f));
 const needsAccessor = (f: CppField, taken: Set<string>) => needsGetter(f, taken) || needsSetter(f, taken);
 
 export const generateCppGetters = (view: EditorView) =>
@@ -398,8 +532,8 @@ export const generateCppGettersAndSetters = (view: EditorView) =>
       const taken = existingMembers(ctx.masked, ctx.rec);
       return chosen
         .flatMap((f) => [
-          ...(taken.has(getterName(f)) ? [] : [getterText(f, indent, unit)]),
-          ...(f.readOnly || taken.has(setterName(f)) ? [] : [setterText(f, indent, unit)]),
+          ...(needsGetter(f, taken) ? [getterText(f, indent, unit)] : []),
+          ...(needsSetter(f, taken) ? [setterText(f, indent, unit)] : []),
         ])
         .join("\n\n");
     },
@@ -408,14 +542,24 @@ export const generateCppGettersAndSetters = (view: EditorView) =>
 export const generateCppEquality = (view: EditorView) =>
   run(
     view,
-    { title: "Choose Fields to Include in operator==", allowEmpty: true, none: "" },
+    { title: "Choose Fields to Include in operator==", filter: (f) => !isCallable(f), allowEmpty: true, none: "" },
     (ctx, chosen) => (indent, unit) => equalityText(ctx.rec, chosen, indent, unit),
+    (chosen) => {
+      if (!chosen.some((f) => f.array)) return;
+      ensureInclude(view, "algorithm", /^#\s*include\s*<algorithm>/m);
+      // Any of these declares std::begin and std::end.
+      ensureInclude(
+        view,
+        "iterator",
+        /^#\s*include\s*<(iterator|array|deque|forward_list|list|map|regex|set|span|string|string_view|unordered_map|unordered_set|vector)>/m,
+      );
+    },
   );
 
 export const generateCppStreamOutput = (view: EditorView) =>
   run(
     view,
-    { title: "Choose Fields to Include in operator<<", allowEmpty: true, none: "" },
+    { title: "Choose Fields to Include in operator<<", filter: isStreamable, allowEmpty: true, none: "" },
     (ctx, chosen) => (indent, unit) => streamText(ctx.rec, chosen, indent, unit),
     () => ensureInclude(view, "ostream", /^#\s*include\s*<(ostream|iostream|sstream|fstream)>/m),
   );

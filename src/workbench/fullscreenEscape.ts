@@ -6,6 +6,7 @@
  * everything else has seen it; View › Appearance › Toggle Full Screen (⌃⌘F) leaves full screen.
  */
 import { commands, isTauri, onIdeEvent } from "@/platform/ipc";
+import { isImeKey } from "@/platform/ime";
 import { usePlatform } from "@/platform/platformInfo";
 
 /** Installs the guard on `target`; `isFullscreen` is this window's state (tests pass their own). */
@@ -14,7 +15,8 @@ export function installFullscreenEscapeGuard(
   isFullscreen: () => boolean = trackFullscreen(),
 ): () => void {
   const onCapture = (e: KeyboardEvent) => {
-    if (e.key !== "Escape" || e.isComposing || usePlatform.getState().os !== "macos" || !isFullscreen()) return;
+    // An input method's Escape is the input method's, whatever window or field it lands in.
+    if (e.key !== "Escape" || isImeKey(e) || usePlatform.getState().os !== "macos" || !isFullscreen()) return;
     // Runs last in the bubble phase: handlers that check `defaultPrevented` see the event as it was.
     const handled = () => e.preventDefault();
     target.addEventListener("keydown", handled, { once: true });

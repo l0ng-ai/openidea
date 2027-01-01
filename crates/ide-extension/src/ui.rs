@@ -6,6 +6,7 @@
 //! (`defineUiPoint` in `src/features/plugins/projection.ts`). Large payloads
 //! (icon SVGs) go into the store's assets and are fetched on demand.
 
+use crate::capability::Capability;
 use crate::index::ContributionIndex;
 use crate::point::{Disposable, ExtensionPoint, Package, Placement, Prepared};
 use parking_lot::RwLock;
@@ -113,6 +114,11 @@ impl UiStore {
         self.items.read().iter().map(|i| i.contribution.clone()).collect()
     }
 
+    /// Registration identities survive snapshot reads but change on re-registration.
+    pub fn snapshot_with_ids(&self) -> Vec<(u64, UiContribution)> {
+        self.items.read().iter().map(|i| (i.seq, i.contribution.clone())).collect()
+    }
+
     /// Items of one point, optionally of one plugin.
     pub fn items(&self, point: &str, plugin: Option<&str>) -> Vec<UiContribution> {
         self.items
@@ -134,11 +140,21 @@ pub struct UiDecl {
     pub files: Vec<PathBuf>,
     /// Large validated payloads fetched separately by the client.
     pub assets: Vec<(String, String)>,
+    /// Capabilities this declaration asks for (shown on install/update consent and revocable).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<Capability>,
 }
 
 impl UiDecl {
     pub fn new(key: impl Into<String>, label: impl Into<String>, json: serde_json::Value) -> Self {
-        Self { key: key.into(), label: label.into(), json, files: Vec::new(), assets: Vec::new() }
+        Self {
+            key: key.into(),
+            label: label.into(),
+            json,
+            files: Vec::new(),
+            assets: Vec::new(),
+            capabilities: Vec::new(),
+        }
     }
 }
 
@@ -185,7 +201,7 @@ impl ExtensionPoint for UiPoint {
                 None => (self.validate)(pkg, decl)?,
             },
         };
-        let UiDecl { key, label, json, files, assets } = ui;
+        let UiDecl { key, label, json, files, assets, capabilities } = ui;
         let store = self.store.clone();
         let contribution =
             UiContribution { plugin_id: pkg.id().to_owned(), point: self.id.to_owned(), key: key.clone(), decl: json };
@@ -203,6 +219,7 @@ impl ExtensionPoint for UiPoint {
         })
         .key(key);
         prepared.files = files;
+        prepared.capabilities = capabilities;
         Ok(prepared)
     }
 }

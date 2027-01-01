@@ -15,6 +15,8 @@ import {
   useLiveTemplates,
 } from "../live/store";
 import { BUILTIN_IDS } from "../live/builtins";
+import { ContextPicker } from "./ContextPicker";
+import { TemplateFunctionsHint, TemplateVariablesTable } from "./TemplateVariables";
 import styles from "./Settings.module.css";
 import { tx } from "@/platform/i18n";
 import { useSettingsPageFocus } from "@/workbench/contributions";
@@ -30,6 +32,9 @@ export function groupTemplates(templates: readonly LiveTemplate[], filter: strin
   }
   return [...groups];
 }
+
+/** A user's own template keeps the description they wrote. */
+const descriptionOf = (t: LiveTemplate) => (BUILTIN_IDS.has(t.id) ? tx(t.description) : t.description);
 
 export function LiveTemplatesPage() {
   const templates = useLiveTemplates((s) => s.templates);
@@ -168,13 +173,14 @@ export function LiveTemplatesPage() {
             <div ref={listRef} className={styles.items} role="group" aria-label={tx("Live templates")}>
               {groups.map(([group, list]) => {
                 const expanded = isExpanded(group);
+                const groupLabel = list.some((t) => BUILTIN_IDS.has(t.id)) ? tx(group) : group;
                 return (
-                  <div key={group} role="group" aria-label={group}>
+                  <div key={group} role="group" aria-label={groupLabel}>
                     <button
                       type="button"
                       className={styles.groupHeader}
                       aria-expanded={expanded}
-                      aria-label={expanded ? tx`Collapse ${group}` : tx`Expand ${group}`}
+                      aria-label={expanded ? tx`Collapse ${groupLabel}` : tx`Expand ${groupLabel}`}
                       disabled={isFiltering}
                       onClick={() => toggleGroup(group)}
                     >
@@ -184,7 +190,7 @@ export function LiveTemplatesPage() {
                         className={styles.groupChevron}
                       />
                       <Icon name={expanded ? "folder-open" : "folder"} size={14} className={styles.groupIcon} />
-                      <span className={styles.groupName}>{group}</span>
+                      <span className={styles.groupName}>{groupLabel}</span>
                       <span className={styles.groupCount}>{list.length}</span>
                     </button>
                     {expanded &&
@@ -218,8 +224,8 @@ export function LiveTemplatesPage() {
                             >
                               {t.abbrev}
                             </span>
-                            <span className={styles.itemDetail} title={t.description}>
-                              {t.description}
+                            <span className={styles.itemDetail} title={descriptionOf(t)}>
+                              {descriptionOf(t)}
                             </span>
                           </button>
                         </div>
@@ -331,13 +337,10 @@ function TemplateEditor({
         <span className={styles.label}>
           <T>Contexts</T>
         </span>
-        <Input
-          className={styles.grow}
-          mono
-          value={t.contexts.join(", ")}
-          onChange={(e) => update({ contexts: e.target.value.split(/[,\s]+/).filter(Boolean) })}
-          placeholder="any, rust, typescript…"
-          aria-label="Contexts"
+        <ContextPicker
+          contexts={t.contexts}
+          onChange={(contexts) => update({ contexts })}
+          disabled={!!t.pluginOrigin}
         />
       </div>
       <div className={styles.row}>
@@ -347,64 +350,8 @@ function TemplateEditor({
           label="Also expand in comments and strings"
         />
       </div>
-      {vars.length > 0 && (
-        <table className={clsx(styles.table, styles.liveVariables)}>
-          <thead>
-            <tr>
-              <th>
-                <T>Variable</T>
-              </th>
-              <th>
-                <T>Expression</T>
-              </th>
-              <th>
-                <T>Default value</T>
-              </th>
-              <th>
-                <T>Skip if defined</T>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {vars.map((v) => (
-              <tr key={v.name}>
-                <td>{v.name}</td>
-                <td>
-                  <Input
-                    mono
-                    value={v.expression ?? ""}
-                    placeholder="className()"
-                    onChange={(e) => setVar(v.name, { expression: e.target.value || undefined })}
-                    aria-label={tx`${v.name} expression`}
-                  />
-                </td>
-                <td>
-                  <Input
-                    mono
-                    value={v.defaultValue ?? ""}
-                    placeholder='"value"'
-                    onChange={(e) => setVar(v.name, { defaultValue: e.target.value || undefined })}
-                    aria-label={tx`${v.name} default value`}
-                  />
-                </td>
-                <td>
-                  <Checkbox
-                    checked={!!v.skipIfDefined}
-                    onChange={(c) => setVar(v.name, { skipIfDefined: c })}
-                    aria-label={tx`Skip ${v.name} if defined`}
-                  />
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      <div className={styles.hint}>
-        <T>Functions:</T> <code>className()</code> <code>methodName()</code> <code>fileName()</code>{" "}
-        <code>fileNameWithoutExtension()</code> <code>date(&quot;yyyy-MM-dd&quot;)</code> <code>time()</code>{" "}
-        <code>user()</code> <code>clipboard()</code> <code>complete()</code> <code>suggestVariableName()</code>{" "}
-        <code>commentStart()</code> <code>capitalize(…)</code> <code>camelCase(…)</code> <code>snakeCase(…)</code>
-      </div>
+      <TemplateVariablesTable variables={vars} onChange={setVar} />
+      <TemplateFunctionsHint />
       {BUILTIN_IDS.has(t.id) && isModifiedBuiltin(t.id) && (
         <div className={styles.buttons}>
           <Button size="small" onClick={() => resetTemplate(t.id)}>

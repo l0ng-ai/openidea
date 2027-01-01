@@ -24,7 +24,7 @@ function lastStartingBefore<T>(items: readonly T[], at: number, start: (item: T)
 }
 
 // Merge chunk endpoints may sit after the last line, including at EOF without a final newline.
-function boundaryLine(doc: Text, offset: number) {
+export function boundaryLine(doc: Text, offset: number) {
   if (offset > doc.length) return doc.lines + 1;
   const line = doc.lineAt(offset);
   return offset === line.from ? line.number : line.number + 1;

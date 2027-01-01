@@ -1,6 +1,26 @@
 import type { RepoCommit } from "./multiRoot";
 
 /**
+ * The Log's new `scrollTop` after its commits were replaced (its current one when
+ * nothing anchors): the first row at or below `top` that is still listed keeps its
+ * place. At the top of the list it stays put instead — rows that moved above the
+ * viewport are clamped there anyway, and keeping the first surviving row pinned would
+ * scroll a commit prepended at the top out of view (#11001) — so the new commit
+ * becomes the first row.
+ */
+export function anchoredScrollTop(
+  previous: readonly RepoCommit[],
+  commits: readonly RepoCommit[],
+  top: number,
+  row: number,
+  scrollTop: number,
+): number {
+  if (top === 0 && scrollTop < row) return scrollTop;
+  const shift = survivingRowShift(previous, commits, top);
+  return shift === null ? scrollTop : Math.max(0, scrollTop + shift * row);
+}
+
+/**
  * Rows to move the Log's scroll position by after its commits were replaced, so the first
  * row at or below `top` that is still listed keeps its place; null when none is.
  * Rows match as `commitKey` does: same id, same repository (null and "" alike).

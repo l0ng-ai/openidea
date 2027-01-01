@@ -1,0 +1,14 @@
+package="com.example.notes" found in source AndroidManifest.xml: /p/app/src/main/AndroidManifest.xml.
+Setting the namespace via the package attribute in the source AndroidManifest.xml is no longer supported, and the value is ignored.
+Recommendation: remove package="com.example.notes" from the source AndroidManifest.xml: /p/app/src/main/AndroidManifest.xml.
+/p/app/src/main/AndroidManifest.xml:4:5-17:19 Warning:
+	application@android:icon was tagged at AndroidManifest.xml:4 to remove other declarations but no other declaration present
+
+w: file:///p/app/src/main/kotlin/com/example/notes/Warn.kt:3:40 'var year: Int' is deprecated. Deprecated in Java.
+
+[Incubating] Problems report is available at: file:///p/build/reports/problems/problems-report.html
+
+BUILD SUCCESSFUL in 4s
+60 actionable tasks: 22 executed, 38 up-to-date
+Note: /p/app/src/main/java/com/example/notes/Legacy.java uses or overrides a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.

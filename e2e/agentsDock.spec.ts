@@ -1,4 +1,4 @@
-/** Docking agent conversations between the editor and the Agents tool window by drag & drop. */
+/** Agent conversation tabs in the Agents tool window and drag & drop between it and the editor. */
 import { expect, test, type Page } from "@playwright/test";
 
 const TASK = {
@@ -21,9 +21,9 @@ const TASK = {
   queue: [],
 };
 
-/** Seeds one task in the agents store (no backend in plain-browser mode) and docks it. */
-async function seedAndDock(page: Page) {
-  await page.evaluate(async (task) => {
+/** Seeds tasks in the agents store (no backend in plain-browser mode) and docks the first. */
+async function seedAndDock(page: Page, tasks = [TASK]) {
+  await page.evaluate(async (seed) => {
     // Paths go through variables: knip can't resolve these browser-absolute URLs.
     const storePath = "/src/features/agents/store.ts";
     const store = await import(storePath);
@@ -31,14 +31,73 @@ async function seedAndDock(page: Page) {
       loaded: true,
       error: null,
       providers: [],
-      tasks: new Map([[task.id, task]]),
+      tasks: new Map(seed.map((task) => [task.id, task])),
       unread: new Set(),
       docked: null,
     });
-    store.dockTask(task.id);
-  }, TASK);
+    store.dockTask(seed[0]!.id);
+  }, tasks);
   await page.locator("span[title='Repro task']").first().waitFor();
 }
+
+test("switches docked chats and reopens a closed tab from history without opening editor tabs", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("tree", { name: "Project" }).waitFor();
+  await page.getByRole("treeitem", { name: "README.md", exact: true }).dblclick();
+  const editor = page.getByRole("tablist", { name: "Editor tabs" });
+  await expect(editor.getByRole("tab", { name: "README.md" })).toBeVisible();
+  const second = { ...TASK, id: "t2", title: "Review tests" };
+  await seedAndDock(page, [TASK, second]);
+
+  const tabs = page.getByRole("tablist", { name: "Agent sessions" });
+  const firstTab = tabs.getByRole("tab", { name: TASK.title });
+  const secondTab = tabs.getByRole("tab", { name: second.title });
+  const message = page.getByRole("textbox", { name: "Message", exact: true });
+  const history = page.getByRole("button", { name: "Agent sessions", exact: true });
+  const tasks = page.getByRole("tree", { name: "Agent tasks" });
+  await message.fill("Draft for the first task");
+  await history.click();
+  await tasks.getByText(second.title, { exact: true }).click();
+  await expect(secondTab).toHaveAttribute("aria-selected", "true");
+  await message.fill("Draft for the second task");
+  await firstTab.click();
+  await expect(message).toHaveText("Draft for the first task");
+  await firstTab.press("ArrowRight");
+  await expect(secondTab).toBeFocused();
+  await expect(message).toHaveText("Draft for the second task");
+
+  await tabs.getByRole("button", { name: "Close Tab" }).last().click();
+  await expect(secondTab).toHaveCount(0);
+  await expect(firstTab).toHaveAttribute("aria-selected", "true");
+  await history.press("Enter");
+  const search = page.getByRole("textbox", { name: "Search tasks" });
+  await expect(search).toBeFocused();
+  await search.press("ArrowDown");
+  await search.press("Enter");
+  await expect(message).toHaveText("Draft for the second task");
+  await history.click();
+  await tasks.getByText(TASK.title, { exact: true }).click();
+  await expect(firstTab).toHaveAttribute("aria-selected", "true");
+  await expect(tabs.getByRole("tab")).toHaveCount(2);
+
+  await page.getByRole("button", { name: "New Agent Task", exact: true }).click();
+  const newTask = tabs.getByRole("tab", { name: "New Agent Task" });
+  await expect(newTask).toHaveAttribute("aria-selected", "true");
+  await firstTab.click();
+  await firstTab.press("ArrowLeft");
+  await expect(newTask).toHaveAttribute("aria-selected", "true");
+  await expect(newTask).toBeFocused();
+  await page.keyboard.press("Delete");
+  await expect(newTask).toHaveCount(0);
+  await expect(secondTab).toBeFocused();
+  await page.keyboard.press("Meta+w");
+  await expect(secondTab).toHaveCount(0);
+  await expect(firstTab).toBeFocused();
+  await page.keyboard.press("Meta+w");
+  await expect(tasks).toBeVisible();
+  await expect(editor.getByRole("tab")).toHaveCount(1);
+  await expect(editor.getByRole("tab", { name: "README.md" })).toHaveAttribute("aria-selected", "true");
+});
 
 test("drags the docked conversation back onto the editor", async ({ page }) => {
   await page.goto("/");
@@ -58,7 +117,9 @@ test("drags the docked conversation back onto the editor", async ({ page }) => {
   });
   await page.mouse.up();
 
-  await expect(page.getByRole("tab", { name: "Repro task" })).toBeVisible();
+  await expect(
+    page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab", { name: "Repro task" }),
+  ).toBeVisible();
   await expect(page.getByRole("tree", { name: "Agent tasks" })).toBeVisible();
 });
 
@@ -80,7 +141,9 @@ test("drags the docked conversation back onto the empty editor", async ({ page }
   });
   await page.mouse.up();
 
-  await expect(page.getByRole("tab", { name: "Repro task" })).toBeVisible();
+  await expect(
+    page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab", { name: "Repro task" }),
+  ).toBeVisible();
 });
 
 test("docks a session tab dropped on the tool window", async ({ page }) => {
@@ -106,9 +169,8 @@ test("docks a session tab dropped on the tool window", async ({ page }) => {
     toolWindowService().show(TOOL_WINDOW, true);
     store.openTask(task.id);
   }, TASK);
-  await page.getByRole("tab", { name: "Repro task" }).waitFor();
-
-  const tab = page.getByRole("tab", { name: "Repro task" });
+  const tab = page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab", { name: "Repro task" });
+  await tab.waitFor();
   const to = await page.getByRole("tree", { name: "Agent tasks" }).boundingBox();
   const from = await tab.boundingBox();
   await page.mouse.move(from!.x + from!.width / 2, from!.y + from!.height / 2);
@@ -119,7 +181,7 @@ test("docks a session tab dropped on the tool window", async ({ page }) => {
   await page.mouse.up();
 
   // Docked: the tab closes and the tool window gives itself to the conversation.
-  await expect(page.getByRole("tab", { name: "Repro task" })).toHaveCount(0);
+  await expect(tab).toHaveCount(0);
   await expect(page.getByRole("tree", { name: "Agent tasks" })).toHaveCount(0);
   await expect(page.locator("span[title='Repro task']").first()).toBeVisible();
 });
@@ -501,5 +563,177 @@ for (const theme of ["light", "dark"] as const) {
     await expect(row.locator("li").filter({ hasText: "follow-up" })).toBeVisible();
     await row.getByRole("link", { name: "#2" }).click();
     await expect(panel.locator('[data-seq="2"]')).toBeFocused();
+  });
+}
+
+for (const theme of ["light", "dark"] as const) {
+  test(`opens a changed line from an inline agent diff in ${theme}`, async ({ page }) => {
+    await page.setViewportSize({ width: 960, height: 740 });
+    await page.goto("/");
+    await page.getByRole("tree", { name: "Project" }).waitFor();
+    const path = TASK.cwd + "/src/limits.ts";
+    await page.evaluate(
+      async ({ task, path, theme }) => {
+        const storePath = "/src/features/agents/store.ts";
+        const backendPath = "/src/editor/core/backend.ts";
+        const themePath = "/src/workbench/theme.ts";
+        await (await import(themePath)).setTheme(theme);
+        const store = await import(storePath);
+        (await import(backendPath))
+          .docBackend()
+          .files.set(path, "// Request limits\n\nexport const maxLength = 1000;\n");
+        const entry = {
+          type: "tool",
+          id: "edit",
+          kind: "edit",
+          status: "completed",
+          title: "Edit limits.ts",
+          locations: [path],
+          output: null,
+          diffs: [
+            {
+              path,
+              added: 1,
+              removed: 1,
+              preview: {
+                numbered: true,
+                truncated: false,
+                patch: "@@ -3 +3 @@\n-export const maxLength = 4000;\n+export const maxLength = 1000;\n",
+              },
+            },
+          ],
+        };
+        const entries = [
+          { type: "user", text: "Reduce the request limit to 1000.", attachments: [], steered: false },
+          { type: "thought", text: "Checking limits." },
+          entry,
+          { type: "agent", text: "Updated the request limit." },
+        ];
+        store.useAgents.setState({
+          loaded: true,
+          error: null,
+          providers: [],
+          tasks: new Map([[task.id, task]]),
+          entries: new Map([[task.id, entries]]),
+          unread: new Set(),
+          docked: null,
+        });
+        store.dockTask(task.id);
+      },
+      { task: TASK, path, theme },
+    );
+    const line = page.getByRole("button").filter({ hasText: "maxLength = 1000" });
+    await expect(line).toBeHidden();
+    await page.locator("summary").filter({ hasText: "limits.ts" }).press("Enter");
+    await expect(line).toBeVisible();
+    await expect(line.locator(".tok-keyword").first()).toBeVisible();
+    await line.focus();
+    await line.press("Enter");
+    await expect
+      .poll(() =>
+        page.evaluate(async () => {
+          const contributionsPath = "/src/workbench/contributions.ts";
+          return (await import(contributionsPath)).editorService().activeCursor();
+        }),
+      )
+      .toMatchObject({ path, line: 2, col: 0 });
+  });
+}
+
+for (const theme of ["light", "dark"] as const) {
+  test(`shows command writes outside the folded process in ${theme}`, async ({ page }) => {
+    await page.setViewportSize({ width: 960, height: 740 });
+    await page.goto("/");
+    await page.getByRole("tree", { name: "Project" }).waitFor();
+    const path = TASK.cwd + "/song.txt";
+    await page.evaluate(
+      async ({ task, theme, path }) => {
+        const storePath = "/src/features/agents/store.ts";
+        const backendPath = "/src/editor/core/backend.ts";
+        const themePath = "/src/workbench/theme.ts";
+        await (await import(themePath)).setTheme(theme);
+        (await import(backendPath)).docBackend().files.set(path, "Midnight\nCity lights\n");
+        const store = await import(storePath);
+        const run = {
+          type: "tool",
+          kind: "execute",
+          title: "Run python3",
+          status: "completed",
+          locations: [],
+          output: null,
+          diffs: [],
+        };
+        const entries = [
+          { type: "user", text: "Save the lyrics to a file.", attachments: [], steered: false },
+          { ...run, id: "first", status: "failed" },
+          { ...run, id: "second" },
+          { type: "agent", text: "Saved the lyrics." },
+        ];
+        store.useAgents.setState({
+          loaded: true,
+          error: null,
+          providers: [],
+          tasks: new Map([[task.id, task]]),
+          entries: new Map([[task.id, entries]]),
+          unread: new Set(),
+          docked: null,
+        });
+        store.dockTask(task.id);
+      },
+      { task: TASK, theme, path },
+    );
+    await expect(page.getByText("Saved the lyrics.").first()).toBeVisible();
+    await expect(page.getByText("Changes this turn")).toHaveCount(0);
+    await page.evaluate(
+      async ({ id, path }) => {
+        const storePath = "/src/features/agents/store.ts";
+        const { useAgents } = await import(storePath);
+        const entries = [...useAgents.getState().entries.get(id)];
+        entries[0] = {
+          ...entries[0],
+          turnDiffs: [
+            {
+              path,
+              afterToolId: "second",
+              added: 2,
+              removed: 0,
+              preview: { numbered: true, truncated: false, patch: "@@ -0,0 +1,2 @@\n+Midnight\n+City lights\n" },
+            },
+          ],
+        };
+        useAgents.setState({ entries: new Map([[id, entries]]) });
+      },
+      { id: TASK.id, path },
+    );
+    const card = page.locator('[data-entry-index="1"][data-entry-end="2"] summary').filter({ hasText: "song.txt" });
+    await expect(card).toBeVisible();
+    await expect(page.getByText("Changes this turn")).toHaveCount(0);
+    const line = page.getByRole("button").filter({ hasText: "City lights" });
+    await expect(line).toBeHidden();
+    await card.press("Enter");
+    await expect(line).toBeVisible();
+    await page.evaluate(async (id) => {
+      const storePath = "/src/features/agents/store.ts";
+      const { useAgents } = await import(storePath);
+      const entries = [...useAgents.getState().entries.get(id)];
+      entries.splice(3, 0, { ...entries[2], id: "third", title: "Run pwd" });
+      useAgents.setState({ entries: new Map([[id, entries]]) });
+    }, TASK.id);
+    await expect(page.locator('[data-entry-index="3"]').first()).toContainText("pwd");
+    await expect(card).toBeVisible();
+    await expect(line).toBeVisible();
+    await card.press("Enter");
+    await expect(line).toBeHidden();
+    await card.press("Enter");
+    await expect(line).toBeVisible();
+    await line.press("Enter");
+    await expect
+      .poll(() =>
+        page.evaluate(async () => {
+          const contributionsPath = "/src/workbench/contributions.ts";
+          return (await import(contributionsPath)).editorService().activeCursor();
+        }),
+      )
+      .toMatchObject({ path, line: 1, col: 0 });
   });
 }

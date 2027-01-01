@@ -22,6 +22,8 @@ pub mod scope;
 pub mod simulator;
 pub mod tomcat;
 mod utf8;
+#[cfg(windows)]
+mod windows_console;
 pub mod wrap;
 pub mod xcode;
 pub mod xcode_clean;
@@ -32,7 +34,10 @@ pub use detect::cmake::cache as cmake_cache;
 pub use detect::cmake::presets::{listed as cmake_listed_profiles, load as cmake_presets, profiles as cmake_profiles};
 pub use detect::cmake::toolchain as cmake_toolchain;
 pub use detect::cmake::{build_configs as cmake_build_configs, file_api as cmake_file_api, prepare as prepare_cmake};
-pub use process::{CondaEnvironment, DetachedProcessKills, DirectStop, ProcessManager, StartOptions};
+pub use process::{CondaEnvironment, DetachedProcessKills, DirectStop, ProcessManager, RunClient, StartOptions};
+pub use utf8::OutputDecoder;
+#[cfg(windows)]
+pub use windows_console::{interrupt, run_interrupt_helper};
 
 use ide_core::{IdeResult, RunId};
 use serde::{Deserialize, Serialize};
@@ -197,6 +202,10 @@ pub struct RunExtras {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[specta(optional)]
     pub emulate_terminal: bool,
+    /// "Run with elevated privileges": start the process as administrator (UAC on Windows).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub elevated: bool,
     /// Shell command line run on Stop before the process is signalled (e.g. `docker stop <name>`),
     /// with the run's working directory and environment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -250,6 +259,7 @@ impl Default for RunExtras {
             open_tool_window: None,
             focus_tool_window: false,
             emulate_terminal: false,
+            elevated: false,
             stop_command: None,
             target: None,
             compose_override: None,
@@ -299,10 +309,31 @@ pub struct RunAttach {
 
 pub use external::{EXTERNAL_PREFIX, ExternalDetection, is_plugin_owned, set_external_detection};
 
+/// What a Python run gets unless its configuration sets it: unbuffered output, and the variable
+/// loguru, colorama and others read to print colours although the console is a pipe.
+pub const PYTHON_ENV: [(&str, &str); 2] = [("PYTHONUNBUFFERED", "1"), ("PYCHARM_HOSTED", "1")];
+
 /// Kinds whose command is a Python interpreter (or a runner of one): they get the project
-/// interpreter, `PYTHONUNBUFFERED` and the interpreter paths on `PYTHONPATH`.
+/// interpreter, `PYTHON_ENV` and the interpreter paths on `PYTHONPATH`.
 pub fn is_python_kind(kind: &str) -> bool {
-    matches!(kind, "python" | "pytest" | "unittest" | "doctest" | "django-test" | "flask" | "fastapi" | "celery")
+    matches!(
+        kind,
+        "python"
+            | "pytest"
+            | "unittest"
+            | "doctest"
+            | "django-test"
+            | "django"
+            | "flask"
+            | "fastapi"
+            | "celery"
+            | "sphinx"
+    )
+}
+
+/// Whether the project at `root` lists no detected configuration of `kind` (see `detect`).
+pub fn hides_detected_kind(root: &Path, kind: &str) -> bool {
+    detect::hides_detected_kind(root, kind)
 }
 
 /// Detects configs from package.json scripts, Cargo.toml targets, build.gradle(.kts),
@@ -342,20 +373,24 @@ pub fn detect_cmake(
     cmake: &ide_core::settings::CMakeSettings,
     toolchains: &[ide_core::settings::Toolchain],
     skip_dir: &dyn Fn(&Path) -> bool,
+    linked: &[PathBuf],
 ) -> Vec<RunConfig> {
-    detect::detect_cmake_only(root, cmake, toolchains, skip_dir)
+    detect::detect_cmake_only(root, cmake, toolchains, &detect::Search::new(skip_dir, linked))
 }
 
 /// Like [`detect_with_cmake`], skipping subdirectories for which `skip_dir` returns `true`
 /// (user-excluded folders, Project Structure excludes, and detected linked worktrees).
+/// The projects in `linked` folders are listed too, wherever they are.
+/// Pass `None` for `excluded_poms` to skip Maven discovery entirely.
 pub fn detect_with_cmake_skipping(
     root: &Path,
-    excluded_poms: &[PathBuf],
+    excluded_poms: Option<&[PathBuf]>,
     cmake: &ide_core::settings::CMakeSettings,
     toolchains: &[ide_core::settings::Toolchain],
     skip_dir: &dyn Fn(&Path) -> bool,
+    linked: &[PathBuf],
 ) -> Vec<RunConfig> {
-    detect::detect_with_cmake_skipping(root, excluded_poms, cmake, toolchains, skip_dir)
+    detect::detect_with_cmake_skipping(root, excluded_poms, cmake, toolchains, &detect::Search::new(skip_dir, linked))
 }
 
 /// Saved configurations (and removed ids) of the active CMake profile that still carry the ids
@@ -398,9 +433,19 @@ pub fn refresh_saved_cmake_profiles(saved: &mut [RunConfig], detected: &[RunConf
     }
 }
 
-/// Configurations of the Maven / Gradle builds a user linked in `dirs`, at any depth below `root` or outside it.
-pub fn detect_builds(root: &Path, dirs: &[PathBuf]) -> Vec<RunConfig> {
-    detect::detect_builds(root, dirs)
+/// Configurations of the Maven / Gradle builds a user linked explicitly, at any depth below `root` or outside it.
+pub fn detect_builds(root: &Path, maven: &[PathBuf], gradle: &[PathBuf]) -> Vec<RunConfig> {
+    detect::detect_builds(root, maven, gradle)
+}
+
+/// Configurations linking `dir` (Project Structure's `linkedProjects`) would add, whatever is linked now.
+pub fn detect_linkable(
+    root: &Path,
+    dir: &Path,
+    cmake: &ide_core::settings::CMakeSettings,
+    toolchains: &[ide_core::settings::Toolchain],
+) -> Vec<RunConfig> {
+    detect::detect_linkable(root, dir, cmake, toolchains)
 }
 
 /// Reads `<root>/.openidea/run.toml`; a missing file yields no configs.
@@ -458,6 +503,12 @@ pub fn resolved_env(root: &Path, config: &RunConfig) -> IdeResult<BTreeMap<Strin
     process::resolved_env(root, config)
 }
 
+/// What `config` sets for its process: its `.env` files, its own variables and the search path
+/// its program is found on. Unlike [`resolved_env`], without the inherited variables.
+pub fn configured_env(root: &Path, config: &RunConfig) -> IdeResult<BTreeMap<String, String>> {
+    process::configured_env(root, config)
+}
+
 /// Run configurations from another IDE's project file (`.vscode/launch.json`), not yet saved:
 /// names already in `existing` are skipped, so importing again adds nothing twice.
 pub fn import_configs(
@@ -472,6 +523,11 @@ pub fn import_configs(
 /// Path of the user run configuration file for `root`.
 pub fn user_configs_path(root: &Path) -> PathBuf {
     config::config_path(root)
+}
+
+/// The project's local run configurations, which Git ignores (`run.local.toml`).
+pub fn local_configs_path(root: &Path) -> PathBuf {
+    config::local_path(root)
 }
 
 #[cfg(test)]
@@ -491,5 +547,18 @@ mod linkage_tests {
                 .filter(|c| c.kind == "maven")
                 .all(|c| c.cwd.as_ref().is_some_and(|d| d.as_ref() == std::path::Path::new("b")))
         );
+    }
+}
+
+#[cfg(test)]
+mod python_kind_tests {
+    use super::is_python_kind;
+
+    #[test]
+    fn sphinx_is_a_python_kind() {
+        assert!(is_python_kind("sphinx"));
+        assert!(is_python_kind("django"));
+        assert!(is_python_kind("celery"));
+        assert!(!is_python_kind("cargo"));
     }
 }

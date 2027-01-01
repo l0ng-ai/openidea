@@ -1,7 +1,10 @@
 /* Draw the image into each surface's background. The fixed attachment keeps
    its scale, tile origin and anchor relative to the window across islands. */
 .surface,
-.editor :global(.cm-editor > .cm-scroller) {
+.editor :global(.cm-editor > .cm-scroller),
+.editor :global(.cm-editor .cm-gutters),
+.editor :global(.cm-editor .cm-openidea-stickyGutter),
+.editor :global(.cm-editor .cm-openidea-sticky) {
   --background-image-tint: color-mix(
     in srgb,
     var(--background-image-surface) calc((1 - var(--background-image-opacity, 0)) * 100%),
@@ -14,11 +17,51 @@
   background-position: center, var(--background-image-position, center);
   background-attachment: scroll, fixed;
 }
+/* A glass surface blurs the native image behind it, never its own content.
+   The editor area is excluded: its island paints the single glass layer. */
+:global(:root[data-glass]) .surface:not([data-editor-area]) {
+  --background-image-surface: var(--glass-ui-tint);
+  background-color: var(--glass-ui-tint);
+  background-image: none;
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+}
 
-/* WebKit's filtered image also works before color-mix() support. */
-@supports (background-image: -webkit-filter(url(""), opacity(0.5))) {
+/* Glass editor: the island paints the single blurred layer, so CodeMirror's own opaque
+   editor, scroller and gutter backgrounds must not cover it. Higher specificity than the
+   generated CodeMirror theme classes (e.g. `.ͼ1 .cm-gutters`). */
+:global(:root[data-glass]) .editor :global(.cm-editor),
+:global(:root[data-glass]) .editor :global(.cm-editor > .cm-scroller),
+:global(:root[data-glass]) .editor :global(.cm-editor .cm-gutters),
+:global(:root[data-glass]) .editor :global(.cm-editor .cm-openidea-stickyGutter) {
+  background-color: transparent;
+  background-image: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+:global(:root[data-glass]) .editor :global(.cm-editor .cm-openidea-sticky) {
+  background-color: var(--glass-ui-tint);
+  background-image: none;
+}
+
+/* Clear pane: no tint, no image, no second blur. Consumers opt in where an ancestor already blurs. */
+:global(:root[data-glass]) .surface.glassClear,
+:global(:root[data-glass]) .glassClear {
+  background-color: transparent;
+  background-image: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* WebKit's filtered image also works before color-mix() support, but WebKit
+   drops a cached -webkit-filter() background when the window is hidden and
+   shown again. Use the layered rule above wherever color-mix() exists. */
+@supports (background-image: -webkit-filter(url(""), opacity(0.5))) and (not (color: color-mix(in srgb, red 50%, blue))) {
   .surface,
-  .editor :global(.cm-editor > .cm-scroller) {
+  .editor :global(.cm-editor > .cm-scroller),
+  .editor :global(.cm-editor .cm-gutters),
+  .editor :global(.cm-editor .cm-openidea-stickyGutter),
+  .editor :global(.cm-editor .cm-openidea-sticky) {
     background-image: -webkit-filter(var(--workbench-background-image), opacity(var(--background-image-opacity, 0)));
     background-size: var(--background-image-size, cover);
     background-repeat: var(--background-image-repeat, no-repeat);
@@ -29,4 +72,10 @@
 
 .editor {
   --background-image-surface: var(--bg-editor, var(--bg-island, var(--bg-app)));
+}
+/* The gutter and the sticky lines stay opaque over scrolled text, so they paint the same window-fixed
+   image under their own colour rather than covering it (#10681). */
+.editor :global(.cm-editor .cm-gutters),
+.editor :global(.cm-editor .cm-openidea-stickyGutter) {
+  --background-image-surface: var(--bg-editor-gutter, var(--bg-editor, var(--bg-island, var(--bg-app))));
 }

@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EditorSelection, EditorState, StateEffect, type Extension } from "@codemirror/state";
+import { EditorSelection, EditorState, Prec, StateEffect, type Extension } from "@codemirror/state";
 import { EditorView, runScopeHandlers } from "@codemirror/view";
 import { java } from "@codemirror/lang-java";
 import type { CompletionItem } from "@/bindings";
 import { remoteChange, type EditorDocContext } from "@/editor/api";
 import { lspDoc } from "./lsp";
+import "./semantic/php";
 import * as signature from "./signature";
 import { insertTab, tabOut, tabOutOfScope } from "@/editor/core/cm/smartKeys";
 import {
@@ -18,6 +19,8 @@ import {
 import {
   applyLspCompletion,
   callParens,
+  changesSince,
+  recentChanges,
   offersPaths,
   commitsLookup,
   completionExtension,
@@ -41,11 +44,21 @@ import {
   startCompletion,
   type CompletionResult,
   type CompletionSource,
+  selectedCompletion,
+  setSelectedCompletion,
 } from "@codemirror/autocomplete";
+import { getContext } from "@/platform/context";
+import { useKeymap } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import type { Settings } from "@/platform/ipc";
 import { setInvokeRoute } from "@/platform/tauriCore";
+import type { TestChannel } from "@/test/channel";
 import { clearBackoffs } from "./availability";
+
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()),
+  Channel: (await import("@/test/channel")).TestChannel,
+}));
 
 function item(over: Partial<CompletionItem> = {}): CompletionItem {
   return {
@@ -222,6 +235,15 @@ describe("completion label presentation", () => {
     ["println!", "function", "(…)", null, "std", "(…)", "std"],
     ["size", "property", "number", "(property) size: number", "number", null, "number"],
     ["value", "variable", "  ", "Order", " ", null, "Order"],
+    // rust-analyzer 1.98 names the import of an item that isn't in scope yet.
+    ["Block", "struct", "(use crate::a::Block)", null, "Block", null, "crate::a"],
+    ["HashMap<…>", "struct", "(use std::collections::HashMap)", null, "HashMap<K, V, S, A>", null, "std::collections"],
+    ["Blocky", "interface", "(use crate::b::Blocky)", null, null, null, "crate::b"],
+    ["Named", "struct", "(alias zork) (use crate::a::Named)", null, "Named", null, "crate::a"],
+    ["MAX", "constant", "(use crate::b::MAX)", null, "u8", null, "u8 (crate::b)"],
+    ["make(…)", "function", "(use crate::a::make)", null, "fn(u8) -> Block", null, "fn(u8) -> Block (crate::a)"],
+    ["shout()", "method", "(use crate::a::Shout)", null, "fn(&self)", null, "fn(&self) (crate::a::Shout)"],
+    ["count()", "method", "(as Iterator)", null, "fn(self) -> usize", "(as Iterator)", "fn(self) -> usize"],
   ] as const)(
     "renders %s (%s) as name, signature suffix and type",
     (label, kind, labelDetail, detail, labelDescription, suffix, type) => {
@@ -239,8 +261,23 @@ describe("completion helpers", () => {
   it("detects trigger characters", () => {
     expect(triggerCharacter("a.")).toBe(".");
     expect(triggerCharacter("..")).toBeNull();
+    expect(triggerCharacter('text="@string/', "xml")).toBe("/");
+    expect(triggerCharacter("</", "xml")).toBeNull();
+    expect(triggerCharacter('id="@+id/', "xml")).toBeNull();
+    expect(triggerCharacter("  android:", "xml")).toBe(":");
+    expect(triggerCharacter('android:gravity="', "xml")).toBe('"');
+    expect(triggerCharacter('android:gravity="top|', "xml")).toBe("|");
+    expect(triggerCharacter('app:srcCompat="', "xml")).toBeNull();
+    expect(triggerCharacter('android:gravity="', "html")).toBeNull();
+    expect(triggerCharacter('"@string/', "java")).toBeNull();
     expect(triggerCharacter("a::")).toBe(":");
     expect(triggerCharacter("a:")).toBeNull();
+    // A declared extra trigger (Lua's `:` or a plugin's quote) opens completion on that character.
+    expect(triggerCharacter("obj:", "lua", [":", "."])).toBe(":");
+    expect(triggerCharacter("obj:", "lua")).toBeNull();
+    expect(triggerCharacter("obj", "lua", ["j"])).toBeNull();
+    expect(triggerCharacter('include { "', "xidl")).toBeNull();
+    expect(triggerCharacter('include { "', "xidl", ['"'])).toBe('"');
     expect(triggerCharacter("a->")).toBe(">");
     expect(triggerCharacter("a>")).toBeNull();
     expect(triggerCharacter(" @")).toBe("@");
@@ -433,6 +470,56 @@ describe("applying completions", () => {
     expect(view.state.sliceDoc(from, to)).toBe("label");
   });
 
+  it.each([true, false])("keeps the file's keywords out of an embedded fragment (in it: %s)", async (inside) => {
+    setInvokeRoute((cmd) => Promise.resolve(cmd === "lsp_completion" ? { items: [], isIncomplete: false } : null));
+    try {
+      const { view } = setup('q = "SELECT * FROM u|";', "", [completionExtension()]);
+      const sql: CompletionSource = () => ({ from: 19, options: [{ label: "users" }] });
+      view.dispatch({
+        effects: StateEffect.appendConfig.of([
+          lspDoc.of({ doc: 1 } as EditorDocContext),
+          EditorState.languageData.of(() => [
+            { autocomplete: ["uint", "ulong"], openideaCompletion: sql },
+            ...(inside ? [{ openideaEmbeddedAt: (_: EditorState, pos: number) => pos >= 5 && pos <= 20 }] : []),
+          ]),
+        ]),
+      });
+      startCompletion(view);
+      await vi.waitFor(() => expect(currentCompletions(view.state).map((c) => c.label)).toContain("users"));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const labels = currentCompletions(view.state).map((c) => c.label);
+      expect(labels).toEqual(inside ? ["users"] : ["uint", "ulong", "users"]);
+    } finally {
+      setInvokeRoute(null);
+    }
+  });
+
+  it.each([true, false])("stops the keyword fallback at an explicit empty source (stopped: %s)", async (stopped) => {
+    let calls = 0;
+    setInvokeRoute((cmd) => {
+      if (cmd === "lsp_completion") {
+        calls++;
+        return Promise.reject({ kind: "unavailable", message: "no running language server" });
+      }
+      return Promise.resolve(null);
+    });
+    try {
+      const stop: CompletionSource = (ctx) => ({ from: ctx.pos, options: [], filter: false });
+      const { view } = setup("an|", "", [
+        completionExtension(),
+        lspDoc.of({ doc: 1 } as EditorDocContext),
+        EditorState.languageData.of(() => [{ autocomplete: [{ label: "and", type: "keyword" }] }]),
+        ...(stopped ? [Prec.highest(EditorState.languageData.of(() => [{ autocomplete: stop }]))] : []),
+      ]);
+      startCompletion(view);
+      await expect.poll(() => calls, { timeout: 2000 }).toBe(1);
+      await expect.poll(() => completionStatus(view.state), { timeout: 2000 }).not.toBe("pending");
+      expect(currentCompletions(view.state).map((c) => c.label)).toEqual(stopped ? [] : ["and"]);
+    } finally {
+      setInvokeRoute(null);
+    }
+  });
+
   it("leaves an item its server inserts to the server, and puts the caret after what it inserted", async () => {
     const executed: string[] = [];
     setInvokeRoute((cmd) => {
@@ -561,6 +648,15 @@ describe("applying completions", () => {
     expect(view.state.selection.ranges.map((r) => r.head)).toEqual([9, 19]);
   });
 
+  it("leaves a LaTeX command without parentheses at several carets", () => {
+    const { view, req } = setup("\\sec|\n\\sec", "", [EditorState.allowMultipleSelections.of(true)]);
+    view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(4), EditorSelection.cursor(9)], 0) });
+    const command = item({ kind: "function", insertText: "section", detail: "built-in" });
+    applyLspCompletion(view, makeCompletion(command, { ...req, languageId: "latex" }), 1, 4, "insert");
+    expect(view.state.doc.toString()).toBe("\\section\n\\section");
+    expect(view.state.selection.ranges.map((r) => r.head)).toEqual([8, 17]);
+  });
+
   it.each([false, true])("keeps Java references free of parameter hints with multiple carets: %s", async (multiple) => {
     const { view, req } = setup(multiple ? "Demo::getOr|\ndemo.getOr" : "Demo::getOr|", "", [
       EditorState.allowMultipleSelections.of(true),
@@ -664,6 +760,7 @@ describe("applying completions", () => {
   it.each([
     { doc: "    @Over|\n", label: "Override", kind: "interface" as const, expected: "    @Override\n" },
     { doc: "for (;;) { brea|\n}", label: "break", kind: "keyword" as const, expected: "for (;;) { break;\n}" },
+    { doc: "    whi|\n", label: "while", kind: "keyword" as const, expected: "    while ()\n" },
   ])("applies Java-specific text for $label in a Java editor", async ({ doc, label, kind, expected }) => {
     const { view } = setup(doc);
     setInvokeRoute((cmd) => {
@@ -687,6 +784,37 @@ describe("applying completions", () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
       expect(acceptCompletion(view)).toBe(true);
       expect(view.state.doc.toString()).toBe(expected);
+    } finally {
+      setInvokeRoute(null);
+    }
+  });
+
+  it.each(["(", " "])("takes %j as part of the parentheses a keyword already got", async (key) => {
+    const { view } = setup("    whi|\n", "", [java()]);
+    setInvokeRoute((cmd) =>
+      Promise.resolve(
+        cmd === "lsp_completion"
+          ? { isIncomplete: false, items: [item({ label: "while", kind: "keyword", insertText: "while" })] }
+          : null,
+      ),
+    );
+    try {
+      view.dispatch({
+        effects: StateEffect.appendConfig.of([
+          lspDoc.of({ doc: 7235, path: "/p/Demo.java", language: "java", uiMode: "Java", readOnly: false }),
+          completionExtension(),
+        ]),
+      });
+      startCompletion(view);
+      await vi.waitFor(() => expect(currentCompletions(view.state)).toHaveLength(1));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      // ↓ focuses the lookup, so a commit character accepts the item.
+      view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      view.contentDOM.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      expect(view.state.doc.toString()).toBe("    while ()\n");
+      expect(view.state.selection.main.head).toBe("    while (".length);
     } finally {
       setInvokeRoute(null);
     }
@@ -842,6 +970,46 @@ describe("applying completions", () => {
     expect(view.state.doc.toString()).toBe("x.create()");
   });
 
+  // An auto-import from the previous item lands above while this item's list is open.
+  it.each([false, true])(
+    "keeps the typed text when an import was added above since the request (snippet: %s)",
+    (isSnippet) => {
+      const { view, req } = setup("let a: MyAlias;\nlet b: Rec|", "", [recentChanges]);
+      const header = 'import { MyAlias } from "./a";\n\n';
+      view.dispatch({ changes: { from: 0, insert: header } });
+      view.dispatch({
+        changes: { from: view.state.doc.length, insert: "o" },
+        selection: { anchor: view.state.doc.length + 1 },
+      });
+      const start = "let b: ".length;
+      const c = makeCompletion(
+        item({
+          label: "Record",
+          kind: "interface",
+          insertText: "Record",
+          isSnippet,
+          replaceRange: { start: { line: 1, col: start }, end: { line: 1, col: start + 3 } },
+        }),
+        req,
+      );
+      const head = view.state.selection.main.head;
+      applyLspCompletion(view, c, head - 4, head, "insert");
+      expect(view.state.doc.toString()).toBe(`${header}let a: MyAlias;\nlet b: Record`);
+      expect(view.state.selection.main.head).toBe(view.state.doc.length);
+    },
+  );
+
+  it("maps an item through edits made since its request", () => {
+    const state = EditorState.create({ doc: "ab", extensions: [recentChanges] });
+    const start = state.doc;
+    const next = state
+      .update({ changes: { from: 0, insert: "x" } })
+      .state.update({ changes: { from: 3, insert: "y" } }).state;
+    expect(changesSince(next, start)?.mapPos(2, 1)).toBe(4);
+    expect(changesSince(next, next.doc)?.empty).toBe(true);
+    expect(changesSince(next, EditorState.create({ doc: "ab" }).doc)).toBeNull();
+  });
+
   for (const mode of ["insert", "replace"] as const) {
     for (const prefix of ["", "v"]) {
       it(`${mode} leaves the caret after a field snippet accepted at root.${prefix}`, () => {
@@ -880,6 +1048,28 @@ describe("applying completions", () => {
       expect(view.state.doc.toString()).toBe(`import X;\n/* 😀 */ root.val${mode === "insert" ? "Suffix" : ""}`);
       expect(view.state.selection.main.head).toBe(pos + "import X;val".length);
     });
+
+    for (const typed of ["", "iter"]) {
+      it(`${mode} removes the expression a postfix item expands when "${typed}" was typed after the request`, () => {
+        const { view, req, pos } = setup("  list.|", typed);
+        const at = (from: number, to: number) => ({ start: { line: 0, col: from }, end: { line: 0, col: to } });
+        const c = makeCompletion(
+          item({
+            label: "iter",
+            kind: "snippet",
+            insertText: "for (String ${1:item} : list) {}",
+            isSnippet: true,
+            replaceRange: at(pos, pos),
+            additionalEdits: [{ range: at(2, pos), new_text: "" }],
+          }),
+          req,
+        );
+        applyLspCompletion(view, c, pos, pos + typed.length, mode);
+        expect(view.state.doc.toString()).toBe("  for (String item : list) {}");
+        const { from, to } = view.state.selection.main;
+        expect(view.state.sliceDoc(from, to)).toBe("item");
+      });
+    }
 
     for (const shape of ["textEdit", "insertReplace", "noEdit"] as const) {
       for (const isSnippet of [false, true]) {
@@ -1097,6 +1287,43 @@ describe("applying completions", () => {
     expect(view.state.selection.main.head).toBe(11);
   });
 
+  it("inserts a LaTeX command without parentheses (TexLab lists every command as a function)", () => {
+    const { view, req } = setup("\\sec|");
+    const command = item({ kind: "function", insertText: "section", detail: "built-in" });
+    apply(view, makeCompletion(command, { ...req, languageId: "latex" }), 1);
+    expect(view.state.doc.toString()).toBe("\\section");
+    expect(view.state.selection.main.head).toBe(8);
+  });
+
+  it("adds parentheses to a completed control-flow keyword where the language uses them", () => {
+    const { view, req, pos } = setup("i|");
+    const keyword = item({ label: "if", kind: "keyword", insertText: "if" });
+    apply(view, makeCompletion(keyword, { ...req, languageId: "java" }), pos - 1);
+    expect(view.state.doc.toString()).toBe("if ()");
+    expect(view.state.selection.main.head).toBe(4);
+  });
+
+  it("leaves a completed control-flow keyword alone in a language written without parentheses", () => {
+    const { view, req, pos } = setup("i|");
+    const keyword = item({ label: "if", kind: "keyword", insertText: "if" });
+    apply(view, makeCompletion(keyword, { ...req, languageId: "swift" }), pos - 1);
+    expect(view.state.doc.toString()).toBe("if");
+    expect(view.state.selection.main.head).toBe(2);
+  });
+
+  it("keeps control-flow keyword parentheses off when the setting is off", () => {
+    useProject.setState({ settings: { editor: { completion: { insertParentheses: false } } } as unknown as Settings });
+    try {
+      const { view, req, pos } = setup("i|");
+      const keyword = item({ label: "if", kind: "keyword", insertText: "if" });
+      apply(view, makeCompletion(keyword, { ...req, languageId: "java" }), pos - 1);
+      expect(view.state.doc.toString()).toBe("if");
+      expect(view.state.selection.main.head).toBe(2);
+    } finally {
+      useProject.setState({ settings: null });
+    }
+  });
+
   it("expands snippets with fields", () => {
     const { view, req } = setup("pri|");
     apply(view, makeCompletion(item({ insertText: "println!(${1:arg})$0", isSnippet: true }), req), 0);
@@ -1109,19 +1336,117 @@ describe("applying completions", () => {
 describe("insert parentheses", () => {
   const line = (text: string) => ({ from: 0, text });
   it("applies to plain callables only", () => {
-    expect(callParens(item(), line("a.cr"), 2, 4)).toBe("inside");
-    expect(callParens(item({ kind: "field" }), line("a.cr"), 2, 4)).toBeNull();
-    expect(callParens(item({ isSnippet: true }), line("a.cr"), 2, 4)).toBeNull();
-    expect(callParens(item({ insertText: "create()" }), line("a.cr"), 2, 4)).toBeNull();
-    expect(callParens(item({ insertText: "" }), line("a.cr"), 4, 4)).toBeNull();
+    expect(callParens(item(), "typescript", line("a.cr"), 2, 4)).toBe("inside");
+    expect(callParens(item(), "typescript", line("a.cr𠮷"), 2, 4)).toBeNull();
+    expect(callParens(item({ kind: "field" }), "typescript", line("a.cr"), 2, 4)).toBeNull();
+    expect(callParens(item({ isSnippet: true }), "typescript", line("a.cr"), 2, 4)).toBeNull();
+    expect(callParens(item({ insertText: "create()" }), "typescript", line("a.cr"), 2, 4)).toBeNull();
+    expect(callParens(item({ insertText: "" }), "typescript", line("a.cr"), 4, 4)).toBeNull();
   });
 
   it("skips calls that already have parentheses and imports", () => {
-    expect(callParens(item(), line("a.cr(x)"), 2, 4)).toBeNull();
-    expect(callParens(item(), line("cr'"), 0, 2)).toBeNull();
-    expect(callParens(item(), line('cr"'), 0, 2)).toBeNull();
-    expect(callParens(item(), line("import { cr"), 9, 11)).toBeNull();
-    expect(callParens(item(), line("use crate::cr"), 11, 13)).toBeNull();
+    expect(callParens(item(), "typescript", line("a.cr(x)"), 2, 4)).toBeNull();
+    expect(callParens(item(), "typescript", line("cr'"), 0, 2)).toBeNull();
+    expect(callParens(item(), "typescript", line('cr"'), 0, 2)).toBeNull();
+    expect(callParens(item(), "typescript", line("import { cr"), 9, 11)).toBeNull();
+    expect(callParens(item(), "rust", line("use crate::cr"), 11, 13)).toBeNull();
+  });
+
+  it("adds parentheses to control-flow keywords in languages whose syntax requires them", () => {
+    for (const [language, keyword] of [
+      ["java", "if"],
+      ["typescript", "while"],
+      ["javascript", "for"],
+      ["php", "foreach"],
+      ["kotlin", "catch"],
+      ["csharp", "switch"],
+    ] as const) {
+      expect(
+        callParens(
+          item({ label: keyword, kind: "keyword", insertText: keyword }),
+          language,
+          line(keyword),
+          0,
+          keyword.length,
+        ),
+      ).toBe("inside");
+    }
+  });
+
+  it("leaves control-flow keywords alone in languages written without parentheses", () => {
+    const keyword = item({ label: "if", kind: "keyword", insertText: "if" });
+    for (const language of ["swift", "python", "go", "rust", "ruby", undefined])
+      expect(callParens(keyword, language, line("if"), 0, 2)).toBeNull();
+    expect(
+      callParens(
+        item({ label: "if", kind: "keyword", insertText: "if (${1:condition})", isSnippet: true }),
+        "java",
+        line("if"),
+        0,
+        2,
+      ),
+    ).toBeNull();
+    expect(
+      callParens(item({ label: "iffy", kind: "keyword", insertText: "iffy" }), "java", line("iffy"), 0, 4),
+    ).toBeNull();
+    for (const text of ["if(", "if (ready) {"]) expect(callParens(keyword, "java", line(text), 0, 2)).toBeNull();
+    expect(callParens(keyword, "java", line("if {"), 0, 2)).toBe("inside");
+  });
+
+  it("leaves a LaTeX command alone (TexLab lists every command with the function kind)", () => {
+    const command = item({ kind: "function", insertText: "section", detail: "built-in" });
+    expect(callParens(command, "latex", line("\\sec"), 0, 4)).toBeNull();
+    expect(callParens(command, "typescript", line("cr"), 0, 2)).toBe("inside");
+  });
+
+  it("leaves functions alone where a call has no parentheses, but not .NET methods", () => {
+    const fn = item({ kind: "function", insertText: "deploy" });
+    for (const language of ["haskell", "ocaml", "fsharp", "powershell", "shellscript"])
+      expect(callParens(fn, language, line("de"), 0, 2)).toBeNull();
+    for (const language of ["fsharp", "powershell"])
+      expect(callParens(item({ kind: "method" }), language, line("s.cr"), 2, 4)).toBe("inside");
+  });
+
+  // TypeScript lists an imported function as a variable; its resolved detail shows the signature.
+  it.each([
+    ["variable", "(alias) function getFolderIdFromPath(path: string, options?: {\n}): string | null", "inside"],
+    ["variable", "(alias) function now(): Date", "after"],
+    // vtsls appends the import line.
+    ["variable", "(alias) function nowStamp(): number\nimport nowStamp", "after"],
+    ["variable", "(alias) const arrowHelper: (x: number) => number\nimport arrowHelper", "inside"],
+    ["variable", "(alias) function f<T>(x: T): T", "inside"],
+    ["constant", "const arrow: (x: number) => number", "inside"],
+    ["constant", "(alias) const log: (...args: any[]) => void", "inside"],
+    ["variable", "let run: <T extends () => void>(f: T) => void", "inside"],
+    ["property", "(property) onDone?: () => void", "after"],
+    ["field", "(property) K.handler: (e: Event) => void", "inside"],
+  ] as const)("adds them to a %s whose detail is a function: %s", (kind, detail, expected) => {
+    expect(callParens(item({ kind, detail }), "typescript", line("cr"), 0, 2)).toBe(expected);
+  });
+
+  it.each([
+    ["variable", null],
+    ["variable", "(alias) class Order"],
+    ["constant", "const limit: number"],
+    ["variable", "let done: (() => void) | undefined"],
+    ["variable", "(alias) namespace Utils"],
+    ["variable", 'Add import from "@scope/lib"'],
+    ["class", "(alias) function create(): Order"],
+  ] as const)("leaves a %s with detail %s alone", (kind, detail) => {
+    expect(callParens(item({ kind, detail }), "typescript", line("cr"), 0, 2)).toBeNull();
+  });
+
+  it("puts the caret after the parentheses of a TypeScript function that takes no arguments", () => {
+    expect(
+      callParens(item({ kind: "function", detail: "function noArgs(): number" }), "typescript", line("cr"), 0, 2),
+    ).toBe("after");
+    expect(callParens(item({ detail: "(method) K.stop(): void" }), "typescript", line("cr"), 0, 2)).toBe("after");
+    expect(callParens(item({ detail: "(method) K.run(a: number): void" }), "typescript", line("cr"), 0, 2)).toBe(
+      "inside",
+    );
+    expect(callParens(item({ detail: "(method) K.f(): void (+1 overload)" }), "typescript", line("cr"), 0, 2)).toBe(
+      "inside",
+    );
   });
 });
 
@@ -1149,6 +1474,54 @@ describe("sort suggestions alphabetically", () => {
     expect(sortAlphabetically(result(["zeta", "Alpha", "beta"]), "al").options.map((o) => o.label)).toEqual(["Alpha"]);
   });
 
+  it("lists names that start with what was typed before matches in their middle", () => {
+    const sorted = sortAlphabetically(
+      result(["audio", "bdi", "datalist", "details", "dialog", "div", "linearGradient"]),
+      "di",
+    );
+    expect(sorted.options.map((o) => o.label)).toEqual([
+      "dialog",
+      "div",
+      "audio",
+      "bdi",
+      "datalist",
+      "details",
+      "linearGradient",
+    ]);
+    expect(
+      sortAlphabetically(result(["blockquote", "button", "feGaussianBlur", "feTurbulence"]), "bu").options.map(
+        (o) => o.label,
+      ),
+    ).toEqual(["button", "blockquote", "feGaussianBlur", "feTurbulence"]);
+  });
+
+  it("sorts CamelHumps starts alongside literal prefixes, ignoring leading underscores", () => {
+    const sorted = sortAlphabetically(result(["aGv", "getValue", "gvList", "_gv"]), "gv");
+    const names = sorted.options.map((o) => o.label);
+    expect(names.at(-1)).toBe("aGv");
+    expect(names.indexOf("getValue")).toBeLessThan(names.indexOf("gvList"));
+  });
+
+  it("highlights the match in the displayed label when lookup text differs", () => {
+    const alias = { label: "getValue", displayLabel: "@getValue" };
+    const sorted = sortAlphabetically({ from: 0, options: [{ label: "budget" }, alias] }, "get");
+    expect(sorted.options[0]).toBe(alias);
+    expect(sorted.getMatch?.(alias)).toEqual([1, 4]);
+  });
+
+  it("highlights single-character and prefix matches after a display-label prefix", () => {
+    const name = { label: "name", displayLabel: "@name" };
+    const nearest = (typed: string) =>
+      sortByNearest({ from: 0, options: [name], validFor: /^\w*$/ }, typed).getMatch?.(name);
+    expect(nearest("n")).toEqual([1, 2]);
+    expect(nearest("na")).toEqual([1, 3]);
+
+    const shown = { label: "display", displayLabel: "@shown" };
+    const unmatched = sortByNearest({ from: 0, options: [shown], validFor: /^\w*$/ }, "disp");
+    expect(unmatched.options).toEqual([shown]);
+    expect(unmatched.getMatch?.(shown)).toEqual([]);
+  });
+
   it("orders by the declaration's distance, nearest first", () => {
     const opts = [
       { label: "a_global", sortText: "12.9999.a_global", distance: 900 },
@@ -1160,6 +1533,24 @@ describe("sort suggestions alphabetically", () => {
     const sorted = sortByNearest({ from: 0, options: opts, validFor: /^\w*$/ }, "");
     // A candidate with no known declaration (a builtin) ranks after every measured one.
     expect(sorted.options.map((o) => o.label)).toEqual(["bar_arg", "z_param", "m_local", "a_global", "abs"]);
+  });
+
+  it("ranks exact and prefix matches above scattered middle fuzzy matches (#10076)", () => {
+    const opts = [
+      { label: "baseUserInfoService", type: "field", sortText: "0001", distance: 1 },
+      { label: "getCarInfo", type: "method", sortText: "0002", distance: 2 },
+      { label: "smsVerifyCode", type: "method", sortText: "0003", distance: 3 },
+      { label: "ifState", type: "variable", sortText: "0010", distance: 5 },
+      { label: "if", type: "keyword", sortText: "0099" },
+    ];
+    const sorted = sortByNearest({ from: 0, options: opts, validFor: /^\w*$/ }, "if");
+    expect(sorted.options.map((o) => o.label)).toEqual([
+      "if",
+      "ifState",
+      "smsVerifyCode",
+      "baseUserInfoService",
+      "getCarInfo",
+    ]);
   });
 
   it("keeps the server's own groups: a keyword argument beats an excluded library name", () => {
@@ -1340,6 +1731,28 @@ describe("explicit completion", () => {
       }
     },
   );
+
+  it("inserts with Tab only while Choose Lookup Item Replace has that shortcut", async () => {
+    const view = editor(["println", "print"]);
+    const { overrides } = useKeymap.getState();
+    const tab = () => runScopeHandlers(view, new KeyboardEvent("keydown", { key: "Tab" }), "editor");
+    try {
+      explicitCompletion(view);
+      await vi.waitFor(() => expect(currentCompletions(view.state)).toHaveLength(2));
+      expect(getContext().lookupVisible).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      useKeymap.setState({ overrides: { ...overrides, "editor.chooseLookupItemReplace": [] } });
+      expect(tab()).toBe(false);
+      expect(view.state.doc.toString()).toBe("pri");
+      useKeymap.setState({ overrides });
+      expect(tab()).toBe(true);
+      expect(view.state.doc.toString()).toMatch(/^print/);
+      expect(getContext().lookupVisible).toBe(false);
+    } finally {
+      useKeymap.setState({ overrides });
+      view.destroy();
+    }
+  });
 
   it("keeps Tab for an explicit lookup that is still inside the interaction delay", async () => {
     const view = editor(["println", "print"]);
@@ -1627,6 +2040,257 @@ describe("completionBackoff", () => {
   });
 });
 
+describe("incomplete completion lists", () => {
+  afterEach(() => {
+    setInvokeRoute(null);
+    clearBackoffs();
+  });
+
+  it("keeps filtering a list the server marked incomplete while typing on, then swaps in the server's newer answer", async () => {
+    const answers: { col: number; resolve: (list: unknown) => void }[] = [];
+    setInvokeRoute((cmd, args) => {
+      if (cmd === "cancel_request") return Promise.resolve(null);
+      if (cmd === "lsp_completion") {
+        const { col } = (args as { pos: { col: number } }).pos;
+        return new Promise((resolve) => answers.push({ col, resolve }));
+      }
+      return Promise.resolve(null);
+    });
+    const list = (...labels: string[]) => ({
+      isIncomplete: true,
+      items: labels.map((label) => item({ label, insertText: label, kind: "function" })),
+    });
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "",
+        extensions: [
+          lspDoc.of({ doc: 902, path: "/p/App.kt", language: "kotlin", uiMode: "Kotlin", readOnly: false }),
+          completionExtension(),
+        ],
+      }),
+      parent: document.body,
+    });
+    const type = (text: string) => {
+      const at = view.state.selection.main.head;
+      view.dispatch({ changes: { from: at, insert: text }, selection: { anchor: at + 1 }, userEvent: "input.type" });
+    };
+    const labels = () => currentCompletions(view.state).map((c) => c.label);
+    try {
+      type("m");
+      await vi.waitFor(() => expect(answers).toHaveLength(1));
+      // The server is slower than the typist: its answer for `m` arrives after `mut`.
+      type("u");
+      type("t");
+      answers[0]!.resolve(list("mutableListOf", "mutableMapOf", "maxOf"));
+      await vi.waitFor(() => expect(labels()).toEqual(["mutableListOf", "mutableMapOf"]));
+      // Meanwhile the server is asked again for `mut`; its answer replaces the list on screen.
+      await vi.waitFor(() => expect(answers.at(-1)?.col).toBe(3));
+      answers.at(-1)!.resolve(list("mutableListOf", "mutableSetOf"));
+      await vi.waitFor(() => expect(labels()).toEqual(["mutableListOf", "mutableSetOf"]));
+      expect(view.state.doc.toString()).toBe("mut");
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("shows the plugins' items while the server is still answering, then adds the server's", async () => {
+    let early!: TestChannel<unknown>;
+    let answer!: (list: unknown) => void;
+    const cancelled = vi.fn();
+    setInvokeRoute((cmd, args) => {
+      if (cmd === "cancel_request") cancelled();
+      if (cmd !== "lsp_completion") return Promise.resolve(null);
+      early = (args as { onEarly: TestChannel<unknown> }).onEarly;
+      return new Promise((resolve) => (answer = resolve));
+    });
+    const list = (isIncomplete: boolean, ...labels: string[]) => ({
+      isIncomplete,
+      items: labels.map((label) => item({ label, insertText: label })),
+    });
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "C",
+        selection: { anchor: 1 },
+        extensions: [
+          lspDoc.of({ doc: 903, path: "/p/App.axaml", language: "axaml", uiMode: "AXAML", readOnly: false }),
+          completionExtension(),
+        ],
+      }),
+      parent: document.body,
+    });
+    const labels = () => currentCompletions(view.state).map((c) => c.label);
+    try {
+      explicitCompletion(view);
+      await vi.waitFor(() => expect(early).toBeDefined());
+      early.onmessage(list(true, "Center"));
+      await vi.waitFor(() => expect(labels()).toEqual(["Center"]));
+      // One early item is not inserted by itself: the server may list more.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(view.state.doc.toString()).toBe("C");
+      answer(list(false, "Center", "Canvas"));
+      await vi.waitFor(() => expect(labels().toSorted()).toEqual(["Canvas", "Center"]));
+      expect(cancelled).not.toHaveBeenCalled();
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("waits for the server when none of the plugins' early items matches what is typed", async () => {
+    let early!: TestChannel<unknown>;
+    let answer!: (list: unknown) => void;
+    const cancelled = vi.fn();
+    setInvokeRoute((cmd, args) => {
+      if (cmd === "cancel_request") cancelled();
+      if (cmd !== "lsp_completion") return Promise.resolve(null);
+      early = (args as { onEarly: TestChannel<unknown> }).onEarly;
+      return new Promise((resolve) => (answer = resolve));
+    });
+    const list = (isIncomplete: boolean, ...labels: string[]) => ({
+      isIncomplete,
+      items: labels.map((label) => item({ label, insertText: label })),
+    });
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "Ce",
+        selection: { anchor: 2 },
+        extensions: [
+          lspDoc.of({ doc: 904, path: "/p/App.axaml", language: "axaml", uiMode: "AXAML", readOnly: false }),
+          completionExtension(),
+        ],
+      }),
+      parent: document.body,
+    });
+    const labels = () => currentCompletions(view.state).map((c) => c.label);
+    try {
+      explicitCompletion(view);
+      await vi.waitFor(() => expect(early).toBeDefined());
+      early.onmessage(list(true, "Stretch"));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(labels()).toEqual([]);
+      answer(list(false, "Stretch", "Center"));
+      await vi.waitFor(() => expect(labels()).toEqual(["Center"]));
+      expect(cancelled).not.toHaveBeenCalled();
+    } finally {
+      view.destroy();
+    }
+  });
+
+  /** An editor whose requests are answered by hand: `early` for the plugins' items, `answer` for the full list. */
+  function slowServer(id: number, doc: string) {
+    const requests: { col: number; early: (list: unknown) => void; answer: (list: unknown) => void }[] = [];
+    setInvokeRoute((cmd, args) => {
+      if (cmd !== "lsp_completion") return Promise.resolve(null);
+      const { pos, onEarly } = args as { pos: { col: number }; onEarly: TestChannel<unknown> };
+      return new Promise((answer) => requests.push({ col: pos.col, early: (list) => onEarly.onmessage(list), answer }));
+    });
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: { anchor: doc.length },
+        extensions: [
+          lspDoc.of({ doc: id, path: "/p/App.axaml", language: "axaml", uiMode: "AXAML", readOnly: false }),
+          completionExtension(),
+        ],
+      }),
+      parent: document.body,
+    });
+    return {
+      view,
+      requests,
+      labels: () => currentCompletions(view.state).map((c) => c.label),
+      type: (text: string) => {
+        const at = view.state.selection.main.head;
+        view.dispatch({
+          changes: { from: at, insert: text },
+          selection: { anchor: at + text.length },
+          userEvent: "input.type",
+        });
+      },
+    };
+  }
+  const answerOf = (isIncomplete: boolean, ...labels: string[]) => ({
+    isIncomplete,
+    items: labels.map((label) => item({ label, insertText: label })),
+  });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 150));
+
+  it("keeps waiting for the server's items while typing on in the word after the early list", async () => {
+    const { view, requests, labels, type } = slowServer(905, "C");
+    try {
+      explicitCompletion(view);
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      requests[0]!.early(answerOf(true, "Center", "Circle"));
+      await vi.waitFor(() => expect(labels()).toEqual(["Center", "Circle"]));
+      for (const letter of "en") {
+        type(letter);
+        // oxlint-disable-next-line no-await-in-loop -- one keystroke after the other
+        await settle();
+      }
+      expect(labels()).toEqual(["Center"]);
+      requests[0]!.answer(answerOf(false, "Center", "Circle", "Century"));
+      await vi.waitFor(() => expect(labels().toSorted()).toEqual(["Center", "Century"]));
+      expect(requests).toHaveLength(1);
+      acceptCompletion(view);
+      await vi.waitFor(() => expect(view.state.doc.toString()).toBe("Center()"));
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("asks again for the typed text when the answer after the early list is incomplete", async () => {
+    const { view, requests, labels, type } = slowServer(906, "C");
+    try {
+      explicitCompletion(view);
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      requests[0]!.early(answerOf(true, "Center"));
+      await vi.waitFor(() => expect(labels()).toEqual(["Center"]));
+      type("e");
+      await settle();
+      requests[0]!.answer(answerOf(true, "Center", "Century"));
+      await vi.waitFor(() => expect(labels()).toContain("Century"));
+      await vi.waitFor(() => expect(requests.map((r) => r.col)).toEqual([1, 2]));
+      requests[1]!.answer(answerOf(false, "Center", "Century", "Cell"));
+      await vi.waitFor(() => expect(labels()).toContain("Cell"));
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("asks anew when a new word starts while the early list's answer is on its way", async () => {
+    const { view, requests, labels, type } = slowServer(907, "C");
+    try {
+      explicitCompletion(view);
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      requests[0]!.early(answerOf(true, "Center"));
+      await vi.waitFor(() => expect(labels()).toEqual(["Center"]));
+      type(" ");
+      type("C");
+      await vi.waitFor(() => expect(requests.at(-1)!.col).toBe(3));
+      requests[0]!.answer(answerOf(false, "Century"));
+      await settle();
+      expect(labels()).toEqual([]);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("adds the server's items around the item the user moved to in the early list", async () => {
+    const { view, requests, labels } = slowServer(908, "C");
+    try {
+      explicitCompletion(view);
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
+      requests[0]!.early(answerOf(true, "Center", "Circle"));
+      await vi.waitFor(() => expect(labels()).toEqual(["Center", "Circle"]));
+      view.dispatch({ effects: setSelectedCompletion(1) });
+      requests[0]!.answer(answerOf(false, "Canvas", "Center", "Circle"));
+      await vi.waitFor(() => expect(labels()).toEqual(["Canvas", "Center", "Circle"]));
+      expect(selectedCompletion(view.state)?.label).toBe("Circle");
+    } finally {
+      view.destroy();
+    }
+  });
+});
+
 describe("`(` completion trigger", () => {
   afterEach(() => {
     setInvokeRoute(null);
@@ -1677,9 +2341,82 @@ describe("`(` completion trigger", () => {
   });
 });
 
+describe("declared completion triggers", () => {
+  afterEach(() => {
+    setInvokeRoute(null);
+    clearBackoffs();
+  });
+
+  async function triggerTypedInto(
+    language: string,
+    triggers: string[],
+    before: string,
+    typed: string,
+    doc: number,
+  ): Promise<number> {
+    let completionCalls = 0;
+    setInvokeRoute((cmd) => {
+      if (cmd === "cancel_request") return Promise.resolve(null);
+      if (cmd === "lsp_completion_triggers") return Promise.resolve(triggers);
+      if (cmd === "lsp_completion") {
+        completionCalls++;
+        return Promise.resolve({ isIncomplete: false, items: [item({ label: "method" })] });
+      }
+      return Promise.resolve(null);
+    });
+    const ctx: EditorDocContext = {
+      doc,
+      path: `/p/Example.${language}`,
+      language,
+      uiMode: language === "lua" ? "Lua" : null,
+      readOnly: false,
+    };
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: before,
+        selection: { anchor: before.length },
+        extensions: [lspDoc.of(ctx), completionExtension()],
+      }),
+      parent: document.body,
+    });
+    try {
+      view.dispatch({
+        changes: { from: before.length, insert: typed },
+        selection: { anchor: before.length + typed.length },
+        userEvent: "input.type",
+      });
+      await new Promise((r) => setTimeout(r, 150));
+      return completionCalls;
+    } finally {
+      view.destroy();
+    }
+  }
+
+  async function colonTypedInto(language: string, triggers: string[], doc: number): Promise<number> {
+    return triggerTypedInto(language, triggers, "obj", ":", doc);
+  }
+
+  it("asks for completion when the typed character is declared", async () => {
+    expect(await colonTypedInto("lua", [".", ":"], 907)).toBe(1);
+  });
+
+  it("asks for completion when a plugin declares a quote in XIDL", async () => {
+    expect(await triggerTypedInto("xidl", ['"'], "include { ", '"', 910)).toBe(1);
+  });
+
+  it("keeps the usual triggers of a language that has its own", async () => {
+    expect(await colonTypedInto("rust", [".", ":"], 909)).toBe(0);
+  });
+
+  it("does not ask when no declaration includes the character", async () => {
+    expect(await colonTypedInto("lua", ["."], 908)).toBe(0);
+  });
+});
+
 describe("hyphenated completion tokens", () => {
   let view: EditorView | null = null;
   let calls = 0;
+  let docId = 950;
 
   afterEach(() => {
     view?.destroy();
@@ -1697,10 +2434,12 @@ describe("hyphenated completion tokens", () => {
     });
 
   function mount(doc: string, caret: number, reply: CompletionItem[], language = "typescriptreact") {
-    setInvokeRoute((cmd) => {
+    const id = ++docId;
+    setInvokeRoute((cmd, args) => {
       if (cmd === "cancel_request") return Promise.resolve(null);
       if (cmd === "lsp_completion") {
-        calls++;
+        // A query CodeMirror has scheduled still runs after its view is destroyed, so count only this view's.
+        if ((args as { doc: number }).doc === id) calls++;
         return Promise.resolve({ isIncomplete: false, items: reply });
       }
       return Promise.resolve(null);
@@ -1710,7 +2449,13 @@ describe("hyphenated completion tokens", () => {
         doc,
         selection: { anchor: caret },
         extensions: [
-          lspDoc.of({ doc: 950, path: "/p/a.tsx", language, uiMode: "TypeScript React", readOnly: false }),
+          lspDoc.of({
+            doc: id,
+            path: language === "java" ? "/p/A.java" : "/p/a.tsx",
+            language,
+            uiMode: language === "java" ? "Java" : "TypeScript React",
+            readOnly: false,
+          }),
           completionExtension(),
         ],
       }),
@@ -1720,6 +2465,23 @@ describe("hyphenated completion tokens", () => {
   }
 
   const labels = () => currentCompletions(view!.state).map((c) => c.label);
+
+  it("offers Java method completions when Inheritors and both gutter groups are off", async () => {
+    const previous = useProject.getState().settings;
+    const editor = {
+      gutterIconsDisabled: ["inheritors", "supers"],
+      inlay: { codeVision: true, codeVisionInheritors: false },
+    };
+    try {
+      useProject.setState({ settings: { editor } as never });
+      const text = "result.setS";
+      mount(text, text.length, [ranged("setSuccess", text.length, 7)], "java");
+      startCompletion(view!);
+      await vi.waitFor(() => expect(labels()).toContain("setSuccess"));
+    } finally {
+      useProject.setState({ settings: previous });
+    }
+  });
 
   it("offers items-center when the caret sits after items-c", async () => {
     mount("items-c", 7, [ranged("items-baseline", 7), ranged("items-center", 7)]);
@@ -1767,6 +2529,7 @@ describe("hyphenated completion tokens", () => {
     const at = view!.state.selection.main.head;
     view!.dispatch({ changes: { from: at, insert: "-b" }, selection: { anchor: at + 2 }, userEvent: "input.type" });
     await vi.waitFor(() => expect(completionStatus(view!.state)).not.toBe("active"));
+    await vi.waitFor(() => expect(calls).toBe(2));
   });
 
   it("prunes a huge list to the options the typed token can still reach", () => {
@@ -1812,7 +2575,8 @@ describe("hyphenated completion tokens", () => {
     ];
     mount("ite", 3, reply);
     startCompletion(view!);
-    await vi.waitFor(() => expect(calls).toBe(1));
+    await vi.waitFor(() => expect(labels()).toContain("ite-0"));
+    expect(calls).toBe(1);
     view!.dispatch({ changes: { from: 2, to: 3 }, selection: { anchor: 2 }, userEvent: "delete.backward" });
     await vi.waitFor(() => expect(calls).toBe(2));
   });
@@ -1833,4 +2597,131 @@ describe("hyphenated completion tokens", () => {
     startCompletion(view!);
     await vi.waitFor(() => expect(labels()).toContain("background-color"));
   });
+});
+
+describe("IME composition and token boundaries", () => {
+  let view: EditorView | null = null;
+  afterEach(() => {
+    view?.destroy();
+    view = null;
+  });
+
+  function wordSource(options: readonly string[]): CompletionSource {
+    return (ctx) => {
+      const word = ctx.matchBefore(/\w+/);
+      if (!word) return null;
+      return {
+        from: word.from,
+        options: options.map((label) => ({ label })),
+        validFor: /^\w*$/,
+      };
+    };
+  }
+
+  function open(doc: string, options: readonly string[]) {
+    view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(doc.length),
+        extensions: [
+          completionExtension(),
+          EditorState.languageData.of(() => [{ openideaCompletion: wordSource(options) }]),
+        ],
+      }),
+      parent: document.body,
+    });
+    return view;
+  }
+
+  const compose = (v: EditorView, type: string, data: string) =>
+    v.contentDOM.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
+
+  it("defers auto-popup while composing and completes the committed word after compositionend", async () => {
+    const v = open("", ["fori"]);
+    compose(v, "compositionstart", "");
+    v.dispatch({
+      changes: { from: 0, insert: "fo'ri" },
+      selection: EditorSelection.cursor(5),
+      userEvent: "input.type.compose",
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    expect(completionStatus(v.state)).not.toBe("active");
+
+    compose(v, "compositionend", "fori");
+    v.dispatch({
+      changes: { from: 2, to: 3, insert: "" },
+      selection: EditorSelection.cursor(4),
+      userEvent: "input.type.compose",
+    });
+    await vi.waitFor(() => expect(currentCompletions(v.state).map((c) => c.label)).toEqual(["fori"]));
+    await vi.waitFor(() => expect(acceptCompletion(v)).toBe(true));
+    expect(v.state.doc.toString()).toBe("fori");
+  });
+
+  it("opens auto-popup after compositionend even when a raw ASCII commit leaves the DOM unchanged", async () => {
+    const v = open("", ["fori"]);
+    compose(v, "compositionstart", "");
+    v.dispatch({
+      changes: { from: 0, insert: "for" },
+      selection: EditorSelection.cursor(3),
+      userEvent: "input.type.compose",
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    expect(completionStatus(v.state)).toBeNull();
+
+    compose(v, "compositionend", "for");
+    await vi.waitFor(() => expect(currentCompletions(v.state).map((c) => c.label)).toEqual(["fori"]));
+  });
+
+  it("closes an active lookup when IME composition starts", async () => {
+    const v = open("fo", ["fori"]);
+    startCompletion(v);
+    await vi.waitFor(() => expect(completionStatus(v.state)).toBe("active"));
+
+    compose(v, "compositionstart", "");
+    await vi.waitFor(() => expect(completionStatus(v.state)).toBeNull());
+  });
+
+  it("does not open auto-popup after committing non-ASCII IME text", async () => {
+    const v = open("", ["fori"]);
+    compose(v, "compositionstart", "");
+    v.dispatch({
+      changes: { from: 0, insert: "ni" },
+      selection: EditorSelection.cursor(2),
+      userEvent: "input.type.compose",
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    compose(v, "compositionend", "你好");
+    v.dispatch({
+      changes: { from: 0, to: 2, insert: "你好" },
+      selection: EditorSelection.cursor(2),
+      userEvent: "input.type.compose",
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    expect(completionStatus(v.state)).not.toBe("active");
+  });
+
+  it.each([false, true])(
+    "re-queries when deleting a separator before from merges into a longer word (sortAlphabetically: %s)",
+    async (sortAlphabetically) => {
+      const { settings } = useProject.getState();
+      useProject.setState({ settings: { editor: { completion: { sortAlphabetically } } } as unknown as Settings });
+      try {
+        const v = open("fo'ri", ["fori"]);
+        startCompletion(v);
+        await vi.waitFor(() => expect(currentCompletions(v.state).map((c) => c.label)).toEqual(["fori"]));
+
+        // Removing the `'` merges `fo` and `ri` into `fori`: `from` must not stay stuck at index 2.
+        v.dispatch({
+          changes: { from: 2, to: 3, insert: "" },
+          selection: EditorSelection.cursor(4),
+          userEvent: "input.type.compose",
+        });
+        await vi.waitFor(() => expect(acceptCompletion(v)).toBe(true));
+        expect(v.state.doc.toString()).toBe("fori");
+      } finally {
+        useProject.setState({ settings });
+      }
+    },
+  );
 });

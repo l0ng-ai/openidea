@@ -47,7 +47,7 @@ vi.mock("../dialogs", async (importOriginal) => ({
 
 import { getAction } from "@/platform/actions";
 import { registerVcsActions } from "../actions";
-import { useBranchInfo } from "../gitMenuDialogs";
+import { useBranchInfo } from "../branchQueries";
 import { useVcs } from "../store";
 
 let dispose: () => void;
@@ -88,7 +88,7 @@ describe("Git's dialogs in a project whose selected root is a working copy (Revi
   it("leave Subversion's on the working copy, also with the Git repository selected", async () => {
     useVcs.setState({ repo: "/p/app" });
     await run("svn.cleanup");
-    expect(opened.mock.calls).toEqual([["cleanup", "/p/wc"]]);
+    await waitFor(() => expect(opened.mock.calls).toEqual([["cleanup", "/p/wc"]]));
   });
 });
 

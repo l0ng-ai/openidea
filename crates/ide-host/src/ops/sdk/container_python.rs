@@ -99,9 +99,9 @@ fn matches_stubs_interpreter(dirs: &Dirs, root: &Path, settings: &Settings, pyth
     if snapshot.neutral_python.as_deref() != Some(python) || home.parent() != Some(&dirs.cache.join("neutral")) {
         return false;
     }
-    dunce::canonicalize(&home)
+    ide_core::canonicalize(&home)
         .ok()
-        .zip(dunce::canonicalize(&dirs.cache).ok())
+        .zip(ide_core::canonicalize(&dirs.cache).ok())
         .is_some_and(|(home, cache)| home.parent() == Some(&cache.join("neutral")))
 }
 

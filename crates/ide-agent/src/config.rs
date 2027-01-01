@@ -12,6 +12,20 @@ pub(crate) const CLIENT_APPROVAL: &str = "openidea.approval";
 /// Cursor keeps the original setting id and global defaults for saved tasks.
 pub(crate) const CURSOR_APPROVAL: &str = "openidea.cursor.approval";
 
+/// Whether the agent's edits are reviewed with these settings: they approve everything, or the
+/// agent writes files without asking but asks before commands. Of the latter only those listed.
+pub(crate) fn reviewable(agent: &str, config: &[AgentConfigOption]) -> bool {
+    !config.iter().any(|o| o.id == "collaboration_mode" && o.current.as_deref() == Some("plan"))
+        && (bypass_approvals(config)
+            || config.iter().any(|o| {
+                o.category.as_deref() == Some("mode")
+                    && matches!(
+                        (agent, o.current.as_deref()),
+                        ("claude" | "claude-acp", Some("acceptEdits")) | ("gemini", Some("auto_edit" | "autoEdit"))
+                    )
+            }))
+}
+
 pub(crate) fn is_client_approval(id: &str) -> bool {
     matches!(id, CLIENT_APPROVAL | CURSOR_APPROVAL)
 }
@@ -246,7 +260,7 @@ pub(crate) fn clamp_automation_permissions(
             let cur_wanted = wanted_val(wanted, "mode");
             let target = if allow_bypass {
                 match cur_wanted.as_deref() {
-                    Some("read-only" | "ask" | "auto") => cur_wanted.as_deref().unwrap().to_owned(),
+                    Some("read-only" | "ask" | "auto" | "auto-review") => cur_wanted.as_deref().unwrap().to_owned(),
                     _ => "full-access".to_owned(),
                 }
             } else if mode == Some(AutomationPermissionMode::Default) {
@@ -258,9 +272,11 @@ pub(crate) fn clamp_automation_permissions(
                     _ => "ask".to_owned(),
                 }
             } else {
-                // Scheduled /loop or Send Later under interactive Ask: never full-access.
+                // Scheduled /loop or Send Later under interactive Ask: never full-access, and requests
+                // to leave the sandbox go to the user, so Auto review becomes Workspace access.
                 match cur_wanted.as_deref() {
                     Some("read-only" | "ask" | "auto") => cur_wanted.as_deref().unwrap().to_owned(),
+                    Some("auto-review") => "auto".to_owned(),
                     _ => "ask".to_owned(),
                 }
             };
@@ -516,6 +532,37 @@ pub(crate) fn options_of(result: &Value) -> Vec<AgentConfigOption> {
     out
 }
 
+/// Claude Code has no mode called read-only: `plan`, offered next to `acceptEdits`, is the one that
+/// edits nothing. Other agents' plan modes make no such promise.
+fn is_read_only_mode(option: &AgentConfigOption, value: &str) -> bool {
+    value.eq_ignore_ascii_case("read-only")
+        || value.eq_ignore_ascii_case("readonly")
+        || (value == "plan" && option.values.iter().any(|v| v.value == "acceptEdits"))
+}
+
+/// Only a live session's exact model and explicit read-only mode can receive a draft.
+/// In particular, "ask" may allow workspace writes without a permission request.
+pub(crate) fn verify_optimization(
+    selection: &[crate::AgentConfigChoice],
+    options: &[AgentConfigOption],
+) -> Result<(), String> {
+    for category in ["model", "mode"] {
+        let mut matching = options.iter().filter(|o| o.category.as_deref() == Some(category));
+        if let Some(option) = matching.next()
+            && matching.next().is_none()
+            && let Some(value) = option.current.as_deref()
+            && !value.trim().is_empty()
+            && option.values.iter().any(|v| v.value == value)
+            && selection.iter().any(|c| c.id == option.id && c.value == value)
+            && (category == "model" || is_read_only_mode(option, value))
+        {
+            continue;
+        }
+        return Err("The agent did not confirm the selected model and read-only mode.".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn is_context_option(id: &str) -> bool {
     matches!(id, "context" | "context_tier" | "contextTier")
 }
@@ -662,6 +709,39 @@ pub(crate) fn set_request(option: &AgentConfigOption, value: &str) -> (&'static 
     }
 }
 
+/// The entry of a model the agent doesn't list, named by its ID.
+pub(crate) fn unlisted_model(id: &str) -> AgentConfigValue {
+    AgentConfigValue {
+        value: id.to_owned(),
+        name: id.to_owned(),
+        description: None,
+        cost_category: None,
+        usage_multiplier: None,
+        pricing: None,
+    }
+}
+
+/// The model option of an agent that reported none.
+pub(crate) fn unreported_model() -> AgentConfigOption {
+    AgentConfigOption {
+        id: "model".into(),
+        name: "Model".into(),
+        description: None,
+        category: Some("model".into()),
+        current: None,
+        default_value: None,
+        values: Vec::new(),
+        via: AgentConfigVia::Option,
+        boolean: None,
+    }
+}
+
+/// Whether the user asks for a model the agent doesn't list. Otherwise a native agent refuses one
+/// its session doesn't know, and the chat reopens with a current list.
+pub(crate) fn asks_for_unlisted_model(params: &Value) -> bool {
+    params.pointer("/_meta/openidea/unlistedModel").and_then(Value::as_bool) == Some(true)
+}
+
 /// Legacy setters and agents that report the change in a notification may return no model.
 pub(super) fn accepts_model(reply: &Value, id: &str, value: &str) -> bool {
     reply
@@ -735,15 +815,28 @@ pub(crate) fn usage_of(update: &Value) -> Option<AgentUsage> {
 }
 
 /// The `usage` of a `session/prompt` result: `{ inputTokens, cachedReadTokens, outputTokens }`.
+/// Some agents count the cache in `inputTokens` and the thoughts in `outputTokens`, others
+/// beside them (claude-agent-acp the cache), which their `totalTokens` tells apart.
 pub(crate) fn tokens_of(result: &Value) -> Option<AgentTokens> {
     let usage = result.get("usage")?;
-    let tokens = |key: &str| usage.get(key).and_then(Value::as_u64).map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX));
-    let tokens = AgentTokens {
-        input: tokens("inputTokens"),
-        cached: tokens("cachedReadTokens"),
-        output: tokens("outputTokens"),
-    };
+    let n = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let (input, cached, output) = (n("inputTokens"), n("cachedReadTokens"), n("outputTokens"));
+    let with_cache = input.saturating_add(cached).saturating_add(n("cachedWriteTokens"));
+    let with_thoughts = output.saturating_add(n("thoughtTokens"));
+    let layouts = [(input, output), (input, with_thoughts), (with_cache, output), (with_cache, with_thoughts)];
+    let total = n("totalTokens");
+    let (input, output) = layouts.into_iter().find(|(i, o)| i.saturating_add(*o) == total).unwrap_or((input, output));
+    let tokens = AgentTokens::of([input, cached, output]);
     (tokens != AgentTokens::default()).then_some(tokens)
+}
+
+/// The counts a [`crate::TOKENS_UPDATE`] carries.
+pub(crate) fn tokens_update(tokens: &AgentTokens) -> Value {
+    json!({ "sessionUpdate": crate::TOKENS_UPDATE, "tokens": tokens })
+}
+
+pub(crate) fn reset_date_ms(value: &Value) -> Option<f64> {
+    Some(value.as_str()?.parse::<jiff::Timestamp>().ok()?.as_millisecond() as f64)
 }
 
 /// The usage-limit windows a [`crate::LIMITS_UPDATE`] carries; malformed entries are skipped.
@@ -858,6 +951,12 @@ mod tests {
         let result = json!({"stopReason": "end_turn", "usage": {"cachedReadTokens": 51306, "inputTokens": 77284,
             "outputTokens": 509, "thoughtTokens": 0, "totalTokens": 77793}});
         assert_eq!(tokens_of(&result), Some(AgentTokens { input: 77284, cached: 51306, output: 509 }));
+        let beside = json!({"usage": {"cachedReadTokens": 13043, "cachedWriteTokens": 14676, "inputTokens": 2,
+            "outputTokens": 4, "totalTokens": 27725}});
+        assert_eq!(tokens_of(&beside), Some(AgentTokens { input: 27721, cached: 13043, output: 4 }));
+        let thoughts = json!({"usage": {"cachedReadTokens": 5000, "inputTokens": 20000, "outputTokens": 500,
+            "thoughtTokens": 6000, "totalTokens": 26500}});
+        assert_eq!(tokens_of(&thoughts), Some(AgentTokens { input: 20000, cached: 5000, output: 6500 }));
         assert_eq!(tokens_of(&json!({"stopReason": "end_turn"})), None);
         assert_eq!(tokens_of(&json!({"usage": {}})), None);
     }
@@ -1197,6 +1296,46 @@ mod tests {
             assert_eq!(opts[0].current.as_deref(), Some(expected), "{perm:?} + {interactive:?}");
             assert!(w.iter().any(|c| c.id == "mode" && c.value == expected));
         }
+    }
+
+    /// Auto review keeps Workspace access's sandbox but lets a reviewer agent answer instead of
+    /// the user, so only a ceiling that allows approving everything keeps it.
+    #[test]
+    fn codex_auto_review_stays_only_under_a_ceiling_that_allows_full_access() {
+        use crate::automation::AutomationPermissionMode;
+        use crate::model::AgentConfigChoice;
+        use ide_core::settings::NewTaskApprovals;
+
+        let opts = || {
+            options_of(&json!({"configOptions": [{
+                "id": "mode", "category": "mode", "type": "select", "currentValue": "auto-review",
+                "defaultValue": "ask",
+                "options": [{"value": "read-only"}, {"value": "ask"}, {"value": "auto"}, {"value": "auto-review"},
+                    {"value": "full-access"}]
+            }]}))
+        };
+        for (perm, interactive, expected) in [
+            (None, NewTaskApprovals::Ask, "auto"),
+            (Some(AutomationPermissionMode::AllowAll), NewTaskApprovals::Bypass, "auto-review"),
+            (Some(AutomationPermissionMode::AllowAll), NewTaskApprovals::Ask, "ask"),
+            (Some(AutomationPermissionMode::Assisted), NewTaskApprovals::Bypass, "ask"),
+            (Some(AutomationPermissionMode::Default), NewTaskApprovals::Bypass, "read-only"),
+        ] {
+            let mut c = opts();
+            let mut w = vec![AgentConfigChoice { id: "mode".into(), value: "auto-review".into() }];
+            clamp_automation_permissions("codex", perm, interactive, &mut c, &mut w);
+            assert_eq!(c[0].current.as_deref(), Some(expected), "{perm:?} + {interactive:?}");
+            assert!(w.iter().any(|c| c.id == "mode" && c.value == expected), "{perm:?} + {interactive:?}");
+            assert!(verify_automation_ceiling("codex", perm, interactive, &c).is_ok(), "{perm:?} + {interactive:?}");
+            assert_eq!(
+                verify_automation_ceiling("codex", perm, interactive, &opts()).is_ok(),
+                expected == "auto-review",
+                "an unclamped auto-review under {perm:?} + {interactive:?}"
+            );
+        }
+        let mut c = opts();
+        ask_for_approvals(&mut c);
+        assert_eq!(c[0].current.as_deref(), Some("auto-review"), "auto review is a mode that asks");
     }
 
     #[test]

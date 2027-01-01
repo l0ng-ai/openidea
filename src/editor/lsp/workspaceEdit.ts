@@ -74,6 +74,13 @@ export function needsPreview(s: WorkspaceEditSummary): boolean {
   return s.files > 1 || s.hasFileOperations;
 }
 
+/** `edit` without the files whose path is in `dropped` (their preconditions stay). */
+export function withoutFiles(edit: WorkspaceEdit, dropped: ReadonlySet<string>): WorkspaceEdit {
+  if (dropped.size === 0) return edit;
+  const files = edit.files.filter((f) => !dropped.has(f.kind === "rename" ? f.from : f.path));
+  return { ...edit, files };
+}
+
 /** Line diff of `a` → `b` (LCS; both short: they are the changed lines of one hunk). */
 function lineDiff(a: readonly string[], b: readonly string[]): DiffLine[] {
   const n = a.length;

@@ -53,6 +53,7 @@ describe("background image settings", () => {
       opacity: 15,
       fill: "scale",
       anchor: "center",
+      scope: "surfaces",
     });
   });
 
@@ -60,7 +61,9 @@ describe("background image settings", () => {
     const bg = validateAppearanceExtras({
       backgroundImage: { path: " /a.png ", opacity: 140, fill: "stretch", anchor: "middle" },
     }).backgroundImage;
-    expect(bg).toEqual({ path: "/a.png", opacity: 100, fill: "scale", anchor: "center" });
+    expect(bg).toEqual({ path: "/a.png", opacity: 100, fill: "scale", anchor: "center", scope: "surfaces" });
+    expect(validateAppearanceExtras({ backgroundImage: { scope: "window" } }).backgroundImage.scope).toBe("window");
+    expect(validateAppearanceExtras({ backgroundImage: { scope: "invalid" } }).backgroundImage.scope).toBe("surfaces");
     expect(validateAppearanceExtras({ backgroundImage: "x" }).backgroundImage.path).toBe("");
   });
 });
@@ -129,5 +132,17 @@ describe("blobUrlOf", () => {
   it("reads a percent-encoded SVG data URL", async () => {
     blobUrlOf("data:image/svg+xml,%3Csvg%2F%3E");
     expect(await blobs.made.at(-1)!.text()).toBe("<svg/>");
+  });
+});
+
+describe("background image scope (#10067)", () => {
+  it("sets data-background-image-scope when active and clears it when disabled", () => {
+    const root = document.createElement("div");
+    applyBackgroundImage(image({ scope: "window" }), root);
+    expect(root.dataset.backgroundImageScope).toBe("window");
+    applyBackgroundImage(image({ scope: "surfaces" }), root);
+    expect(root.dataset.backgroundImageScope).toBe("surfaces");
+    applyBackgroundImage(image({ path: "" }), root);
+    expect(root.dataset.backgroundImageScope).toBeUndefined();
   });
 });

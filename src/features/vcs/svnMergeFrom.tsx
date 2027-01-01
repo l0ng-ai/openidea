@@ -10,6 +10,7 @@ import { openPopup, type ListPopupItem } from "@/editor/lsp/popupStore";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { call, commands, nextRequestId } from "@/platform/ipc";
+import { projectSession } from "@/platform/projectSession";
 import { Button, Checkbox, Dialog, Spinner, T } from "@/ui";
 import { notifications } from "@/workbench/contributions";
 import { groupOf } from "./changes";
@@ -53,14 +54,18 @@ const notify = (level: "info" | "warning" | "error", title: string, body?: strin
 
 /** Working Copies Information › Merge From…: the branch popup, then the merge. */
 export async function startSvnMergeFrom(root: string) {
+  const session = projectSession();
   const layout = await loadLayout();
-  if (layout) showBranchPopup(layout, root, (branchUrl) => void mergeFrom(root, layout, branchUrl));
+  if (layout && session === projectSession())
+    showBranchPopup(layout, root, (branchUrl) => {
+      if (session === projectSession()) void mergeFrom(root, layout, branchUrl);
+    });
 
   async function loadLayout(): Promise<SvnBranchLayout | null> {
     try {
       return await call(commands.svnBranchLayout(nextRequestId(), root));
     } catch (e) {
-      notify("error", tx("Merge From failed"), errorMessage(e));
+      if (session === projectSession()) notify("error", tx("Merge From failed"), errorMessage(e));
       return null;
     }
   }
@@ -106,11 +111,12 @@ function showLocationPopup(layout: SvnBranchLayout, root: string, location: stri
     label: tx("Refresh"),
     section: { id: "refresh" },
     run: async () => {
+      const session = projectSession();
       try {
         const fresh = await call(commands.svnBranchLayout(nextRequestId(), root));
-        showLocationPopup(fresh, root, location, onPick);
+        if (session === projectSession()) showLocationPopup(fresh, root, location, onPick);
       } catch (e) {
-        notify("error", tx("Loading branches failed"), errorMessage(e));
+        if (session === projectSession()) notify("error", tx("Loading branches failed"), errorMessage(e));
       }
     },
   });
@@ -125,8 +131,10 @@ async function mergeFrom(root: string, layout: SvnBranchLayout, branchUrl: strin
     notify("error", tx("Cannot merge from self"));
     return;
   }
+  const session = projectSession();
   await saveAll();
   const copies = await call(commands.svnWorkingCopyInfo(nextRequestId(), root)).catch(() => []);
+  if (session !== projectSession()) return;
   const inside = (path: string) => path !== root && (path.startsWith(`${root}/`) || path.startsWith(`${root}\\`));
   if (
     copies.some((c) => c.isSwitched && inside(c.root)) &&
@@ -136,12 +144,13 @@ async function mergeFrom(root: string, layout: SvnBranchLayout, branchUrl: strin
     }))
   )
     return;
+  if (session !== projectSession()) return;
   const version = formatVersion(copies.find((c) => c.root === root)?.format ?? null);
   // Before 1.5 a working copy records no mergeinfo: there is nothing to choose revisions from.
   const variant: MergeVariant | null = version && olderFormat(version, "1.5") ? "all" : await askVariant();
-  if (!variant) return;
+  if (!variant || session !== projectSession()) return;
   const pick = variant === "all" ? ({ kind: "all" } as const) : await askRevisions(root, source, title, variant);
-  if (pick) await mergeAndCommit(root, source, branch, title, pick);
+  if (pick && session === projectSession()) await mergeAndCommit(root, source, branch, title, pick);
 }
 
 /** `selectMergeVariant`: Merge All, Quick Manual Select or Select With Pre-Filter. */
@@ -482,8 +491,11 @@ function showIntersection(title: string, paths: readonly string[]) {
 }
 
 async function mergeAndCommit(root: string, source: string, branch: string, title: string, pick: MergePick) {
+  const session = projectSession();
+  const project = useVcs.getState().root;
   await saveAll();
   await refreshNow();
+  if (session !== projectSession()) return;
   const { status, roots } = useVcs.getState();
   const local = status.filter((f) => groupOf(f) === "changes" && rootOf(f.path, roots) === root).map((f) => f.path);
   const revisions = pick.kind === "select" ? pick.revisions : [];
@@ -498,13 +510,15 @@ async function mergeAndCommit(root: string, source: string, branch: string, titl
       ),
     ).catch(() => []);
     mergedPaths = found.flatMap((r) => r.paths.flatMap((p) => (p.local ? [p.local] : [])));
+    if (session !== projectSession()) return;
   }
   const intersection = intersectingChanges(local, mergedPaths);
   if (intersection.length) {
     const choice = await askLocalChanges(title, pick.kind === "all");
+    if (choice === "cancel" || session !== projectSession()) return;
     if (choice === "inspect") return showIntersection(title, [...intersection].sort());
-    if (choice === "cancel") return;
     if (choice === "shelve") await shelveSilently(intersection);
+    if (session !== projectSession()) return;
   }
 
   const revisionList = revisions
@@ -529,12 +543,22 @@ async function mergeAndCommit(root: string, source: string, branch: string, titl
           channel,
         ),
       ),
-    { quiet: false },
+    { refresh: false },
   );
+  if (session === projectSession()) await refreshNow();
   if (!result) return;
-  await refreshNow();
+  const { useCommit, rememberMessage } = await import("./commitStore");
+  const { showCommitDialog } = await import("./CommitDialog");
+  // The message IntelliJ proposes: where it was merged from, then each merged revision's own.
+  const message = mergeCommitMessage(branch, pick.kind === "select" ? revisions : []);
+  if (result.conflicted > 0) notify("warning", tx`Merge finished with ${result.conflicted} conflicts`);
+  if (session !== projectSession()) {
+    // The merged files wait in their own project, and so does the message to commit them with. Without
+    // that project's status, a merge that only recorded mergeinfo looks like one with nothing to merge.
+    if (!result.conflicted && project) rememberMessage(message, project);
+    return;
+  }
   if (result.conflicted > 0) {
-    notify("warning", tx`Merge finished with ${result.conflicted} conflicts`);
     void executeAction("vcs.resolveConflicts", { repositories: [root] });
     return;
   }
@@ -546,15 +570,11 @@ async function mergeAndCommit(root: string, source: string, branch: string, titl
     notify("info", tx("Everything is up to date"));
     return;
   }
-  const { useCommit, rememberMessage } = await import("./commitStore");
-  const { showCommitDialog } = await import("./CommitDialog");
-  // The message IntelliJ proposes: where it was merged from, then each merged revision's own. It
-  // takes the place of a draft already in the field, as in IntelliJ; the draft stays in the message
-  // history.
+  // Opened first: the dialog shows its changelist's own message, which this one replaces.
+  showCommitDialog();
+  // It takes the place of a draft already in the field, as in IntelliJ; the draft stays in the
+  // message history.
   const draft = useCommit.getState().message;
   if (draft.trim()) rememberMessage(draft);
-  useCommit.setState({
-    message: mergeCommitMessage(branch, pick.kind === "select" ? revisions : []),
-  });
-  showCommitDialog();
+  useCommit.setState({ message });
 }

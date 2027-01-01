@@ -10,6 +10,7 @@ import {
   type NotificationService,
 } from "@/workbench/contributions";
 import { emitLocalIdeEvent } from "@/platform/ipc";
+import { useProject } from "@/platform/project";
 import { createMemoryBackend, type MemoryBackend } from "../backend";
 import { _resetLanguages } from "../cm/languages";
 import { DocumentManager } from "./document";
@@ -322,5 +323,22 @@ it("editors on a file the edit renamed reopen at its new path, through Undo and 
   } finally {
     provideEditorService(undefined as unknown as EditorService);
     _provideOpenEditorPaths(() => []);
+  }
+});
+
+it("still undoes after the project's metadata was read again, not in another project", async () => {
+  const previous = useProject.getState().project;
+  const project = { root: "/p", name: "p" } as NonNullable<typeof previous>;
+  try {
+    useProject.setState({ project });
+    await rename();
+    useProject.setState({ project: { ...project } });
+    await workspaceEditHistory(9);
+    expect(commands.undoWorkspaceEdit).toHaveBeenCalledExactlyOnceWith(9);
+    useProject.setState({ project: { ...project, root: "/other" } });
+    await expect(workspaceEditHistory(9, true)).rejects.toThrow("no longer open");
+    expect(commands.redoWorkspaceEdit).not.toHaveBeenCalled();
+  } finally {
+    useProject.setState({ project: previous });
   }
 });

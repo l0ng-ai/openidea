@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { addWatch, loadWatches, removeAllWatches, useDebug } from "../state";
+import { addWatch, loadWatches, moveWatch, removeAllWatches, useDebug } from "../state";
 
 const SHARED = "openidea.debugger.watches";
 const of = (root: string) => `${SHARED}:${root}`;
@@ -62,5 +62,31 @@ describe("watch storage", () => {
     loadWatches(null);
     addWatch("z");
     expect(localStorage.length).toBe(0);
+  });
+
+  it("Move Watch Up / Down swaps neighbours and stores the order", () => {
+    loadWatches("/a");
+    addWatch("x");
+    addWatch("y");
+    addWatch("z");
+    moveWatch("z", -1);
+    expect(watches()).toEqual(["x", "z", "y"]);
+    moveWatch("x", 1);
+    expect(watches()).toEqual(["z", "x", "y"]);
+    expect(localStorage.getItem(of("/a"))).toBe('["z","x","y"]');
+    loadWatches("/a");
+    expect(watches()).toEqual(["z", "x", "y"]);
+  });
+
+  it("Move Watch Up / Down past either end or of an unknown watch changes nothing", () => {
+    loadWatches("/a");
+    addWatch("x");
+    addWatch("y");
+    const before = useDebug.getState().watches;
+    moveWatch("x", -1);
+    moveWatch("y", 1);
+    moveWatch("gone", -1);
+    expect(useDebug.getState().watches).toBe(before);
+    expect(watches()).toEqual(["x", "y"]);
   });
 });

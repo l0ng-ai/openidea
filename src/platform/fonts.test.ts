@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { monoFontFamily, quoteFontFamily, resolveMonoFont, uiFontFamily } from "./fonts";
+import { monoFontFamily, quoteFontFamily, resolveMonoFont, uiFontFamily, wholePixelLetterSpacing } from "./fonts";
 
 const BASE = "var(--font-mono)";
 
@@ -351,6 +351,82 @@ describe("macOS user font resolver", () => {
     expect(fonts.uiFontFamily("User Font")).toBe('"User Font", var(--ui-platform-fonts, var(--ui-system-fonts))');
     expect(invoke).not.toHaveBeenCalled();
   });
+
+  it("loads base64 user font bundles on non-macOS mobile clients when enabled", async () => {
+    const { toBase64 } = await import("./base64");
+    const { fonts, invoke, registered } = await resolver(false, "linux");
+    const header = new TextEncoder().encode(JSON.stringify([{ weight: 400, style: "normal", offset: 0, length: 3 }]));
+    const bytes = new Uint8Array(4 + header.length + 3);
+    new DataView(bytes.buffer).setUint32(0, header.length, true);
+    bytes.set(header, 4);
+    bytes.set([7, 8, 9], 4 + header.length);
+    invoke.mockResolvedValue(toBase64(bytes));
+
+    fonts.setRemoteUserFonts(true, "desktop-a");
+    const family = fonts.monoFontFamily("MesloLGM Nerd Font Mono");
+    expect(family).toContain('"OpenIDEA User Font 0", "MesloLGM Nerd Font Mono"');
+    await fonts.fontsLoaded(family, 13);
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("user_font_data", { family: "MesloLGM Nerd Font Mono" });
+    expect(registered.map((f) => f.descriptors)).toEqual([{ weight: "400", style: "normal" }]);
+  });
+
+  it("suppresses user_font_data even on iOS/macOS UA when the remote backend does not serve it", async () => {
+    const { fonts, invoke } = await resolver(false, "macos");
+    fonts.setRemoteUserFonts(false, "direct-host");
+    expect(fonts.familyFaces("MesloLGM Nerd Font Mono")).toEqual(['"MesloLGM Nerd Font Mono"']);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("waits for the desktop catalog and fetches only one installed Nerd Font in remote mode", async () => {
+    const { fonts, invoke } = await resolver(false, "linux");
+    fonts.setRemoteUserFonts(true, "desktop-a");
+
+    fonts.uiIconFaces();
+    expect(fonts.nerdFontFaces().every((face) => !face.includes("OpenIDEA User Font"))).toBe(true);
+    expect(invoke).not.toHaveBeenCalled();
+
+    // Once the desktop catalog arrives, only the first installed Nerd Font is fetched.
+    const installed = [
+      "Inter",
+      "MesloLGS Nerd Font Propo",
+      "MesloLGM Nerd Font",
+      "MesloLGS Nerd Font",
+      "FiraCode Nerd Font",
+    ];
+    fonts.discoverNerdFonts(installed);
+    fonts.noteInstalledFonts(installed);
+    const faces = fonts.nerdFontFaces();
+    expect(fonts.uiIconFaces(installed)).toEqual(faces);
+    expect(faces).toEqual(['"OpenIDEA User Font 0"', '"MesloLGS Nerd Font"']);
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("user_font_data", { family: "MesloLGS Nerd Font" });
+
+    // Families absent from the desktop catalog skip user_font_data altogether.
+    expect(fonts.familyFaces("Not On Desktop")).toEqual(['"Not On Desktop"']);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries after transient remote errors and resets cached aliases when switching desktops", async () => {
+    const { fonts, invoke } = await resolver(false, "linux");
+    fonts.setRemoteUserFonts(true, "desktop-a");
+    invoke.mockRejectedValueOnce({ kind: "unavailable", message: "disconnected" });
+
+    const first = fonts.monoFontFamily("MesloLGM Nerd Font Mono");
+    await fonts.fontsLoaded(first, 13);
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    // Evicted after transient error: next call retries.
+    const second = fonts.monoFontFamily("MesloLGM Nerd Font Mono");
+    await fonts.fontsLoaded(second, 13);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(second).toContain('"OpenIDEA User Font 1"');
+
+    // Switching to another desktop clears cached entries and allocates a fresh alias.
+    fonts.setRemoteUserFonts(true, "desktop-b");
+    const third = fonts.monoFontFamily("MesloLGM Nerd Font Mono");
+    await fonts.fontsLoaded(third, 13);
+    expect(invoke).toHaveBeenCalledTimes(3);
+    expect(third).toContain('"OpenIDEA User Font 2"');
+  });
 });
 
 describe("bundled mono face on Linux (#5770)", () => {
@@ -382,5 +458,53 @@ describe("bundled mono face on Linux (#5770)", () => {
 
     fonts.noteInstalledFonts(["DejaVu Sans Mono", "Noto Sans CJK SC"]);
     expect(fonts.monoFontFamily("", "", BASE)).toBe(`"JetBrains Mono Variable", ${BASE}`);
+  });
+});
+
+describe("wholePixelLetterSpacing", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  function mockAdvance(advance: (text: string) => number) {
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+      () =>
+        ({
+          font: "",
+          measureText: (text: string) => ({ width: advance(text) }),
+        }) as unknown as CanvasRenderingContext2D,
+    );
+  }
+
+  it("rounds a monospaced advance down to whole device pixels", () => {
+    const advance = 7.6171875;
+    mockAdvance((text) => text.length * advance);
+    expect(wholePixelLetterSpacing("Cascadia Code", "", 13, 1.25)).toBeCloseTo(-0.417188, 5);
+    expect(wholePixelLetterSpacing("Cascadia Code", "", 13, 1)).toBeCloseTo(-0.617188, 5);
+    expect(wholePixelLetterSpacing("Cascadia Code", "", 0, 1.25)).toBeNull();
+  });
+
+  it("matches IDEA's whole-pixel widths for Cascadia Code at 125% (13, 14, 16, 20px)", () => {
+    // Cascadia Code's advance is 1200/2048 em; IDEA's integer metrics on Windows give 7.2, 8, 8.8, 11.2 CSS px.
+    const ratio = 1200 / 2048;
+    // Re-mock per size: the mock advance depends on the font size passed to canvas.font.
+    const measured = (size: number) => {
+      mockAdvance((text) => text.length * ratio * size);
+      const spacing = wholePixelLetterSpacing("Cascadia Code", "", size, 1.25)!;
+      return Number((ratio * size + spacing).toFixed(4));
+    };
+    expect([measured(13), measured(14), measured(16), measured(20)]).toEqual([7.2, 8, 8.8, 11.2]);
+  });
+
+  it("keeps a width reported a hair below a whole device pixel", () => {
+    const advance = 7.199999;
+    mockAdvance((text) => text.length * advance);
+    const spacing = wholePixelLetterSpacing("JetBrains Mono", "", 12, 1.25)!;
+    expect(advance + spacing).toBeCloseTo(7.2, 5);
+  });
+
+  it("leaves proportional stacks alone and gives no extra spacing to exact widths", () => {
+    mockAdvance((text) => text.length * (text.includes("W") ? 10 : 6));
+    expect(wholePixelLetterSpacing("Inter", "", 13, 1.25)).toBeNull();
+    mockAdvance((text) => text.length * 8);
+    expect(wholePixelLetterSpacing("JetBrains Mono", "", 13, 1.25)).toBe(0);
   });
 });

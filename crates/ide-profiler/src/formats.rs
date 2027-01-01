@@ -5,6 +5,7 @@ use crate::ProfileFrameKind;
 use crate::tree::{FrameKey, TreeBuilder};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 /// A frame of a collapsed stack: `name (file:line)` (py-spy), otherwise just the name
@@ -118,6 +119,66 @@ fn source_location(entry: &Value) -> Option<(PathBuf, u32)> {
         let line = l.get("lineNumber")?.as_u64()?;
         path.is_absolute().then(|| (path.to_path_buf(), line.saturating_sub(1) as u32))
     })
+}
+
+/// A speedscope file from `dotnet-trace`: one evented profile per thread, each stack starting
+/// with `Process… / (Non-Activities) / Threads / Thread (id)` and ending in `CPU_TIME` while the
+/// thread ran managed code. Only those intervals count: a blocked or sleeping thread's time
+/// (`UNMANAGED_CODE_TIME`) is not CPU time. A stack without a `Thread (…)` frame is skipped.
+/// Weights are milliseconds.
+pub(crate) fn add_speedscope(b: &mut TreeBuilder, json: &str) -> Result<(), String> {
+    #[derive(serde::Deserialize)]
+    struct File {
+        shared: Shared,
+        profiles: Vec<SpeedscopeProfile>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Shared {
+        frames: Vec<Named>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Named {
+        name: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct SpeedscopeProfile {
+        #[serde(default)]
+        events: Vec<Event>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Event {
+        #[serde(rename = "type")]
+        kind: String,
+        frame: usize,
+        at: f64,
+    }
+    let file: File = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let name = |i: usize| file.shared.frames.get(i).map(|f| f.name.as_str());
+    for profile in &file.profiles {
+        let mut stack: Vec<usize> = Vec::new();
+        let mut last = None;
+        for e in &profile.events {
+            if let Some(at) = last
+                && e.at > at
+                && stack.last().is_some_and(|&f| name(f) == Some("CPU_TIME"))
+                && let Some(thread) = stack.iter().position(|&f| name(f).is_some_and(|n| n.starts_with("Thread (")))
+                && let Some(frames) = stack.get(thread + 1..stack.len() - 1)
+                && !frames.is_empty()
+                // A frame index past `shared.frames` makes the interval unreadable: skip it.
+                && let Some(names) = frames.iter().map(|&f| name(f)).collect::<Option<Vec<_>>>()
+            {
+                b.add_stack(names.into_iter().map(FrameKey::named), e.at - at);
+            }
+            last = Some(e.at);
+            match e.kind.as_str() {
+                "O" => stack.push(e.frame),
+                // A trace cut short by Stop can close frames it never opened.
+                "C" => _ = stack.pop(),
+                _ => {}
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Adds a V8 CPU profile (`node --cpu-prof`), weighted by sampled time in milliseconds.
@@ -313,16 +374,22 @@ pub(crate) fn add_memray_csv(b: &mut TreeBuilder, text: &str, base: &Path, launc
 
 /// Adds `perf script` output: one sample per blank-line separated block,
 /// a header line followed by leaf-first frames `  addr symbol+0x1f (dso)`.
-pub(crate) fn add_perf_script(b: &mut TreeBuilder, text: &str) {
+/// Holds one sample at a time, so `text` can be of any length.
+pub(crate) fn add_perf_script(b: &mut TreeBuilder, mut text: impl BufRead) -> std::io::Result<()> {
     let mut frames: Vec<FrameKey> = Vec::new();
     let mut in_sample = false;
     let mut flush = |frames: &mut Vec<FrameKey>| {
         if !frames.is_empty() {
-            frames.reverse();
-            b.add_stack(std::mem::take(frames), 1.0);
+            b.add_stack(frames.drain(..).rev(), 1.0);
         }
     };
-    for line in text.lines() {
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        if text.read_until(b'\n', &mut bytes)? == 0 {
+            break;
+        }
+        let line = String::from_utf8_lossy(&bytes);
         if line.trim().is_empty() {
             flush(&mut frames);
             in_sample = false;
@@ -346,6 +413,7 @@ pub(crate) fn add_perf_script(b: &mut TreeBuilder, text: &str) {
         frames.push(FrameKey::named(sym));
     }
     flush(&mut frames);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -479,7 +547,7 @@ mod tests {
                     \t    55d0b0 main+0x20 (/bin/app)\n\
                     \t    ffffff [unknown] ([kernel.kallsyms])\n";
         let mut b = TreeBuilder::new();
-        add_perf_script(&mut b, text);
+        add_perf_script(&mut b, text.as_bytes()).unwrap();
         let p = b.finish("perf", "samples", ProfileMode::Cpu);
         assert_eq!(p.total, 2.0);
         let root = &p.nodes[0];
@@ -487,6 +555,20 @@ mod tests {
             root.children.iter().map(|c| p.frames[p.nodes[*c as usize].frame as usize].name.as_str()).collect();
         assert!(names.contains(&"main") && names.contains(&"[unknown]"));
         assert!(p.frames.iter().any(|f| f.name == "app::work"));
+    }
+
+    #[test]
+    fn perf_script_text_is_read_leniently() {
+        // Not UTF-8, CRLF, no `+0x…`, no symbol at all, frames without a header, no final newline.
+        let text = b"\t  1 stray+0x1 (/bin/app)\n\
+                     app 1 1.0: cpu-clock:\r\n\t  1 caf\xe9+0x1 (/bin/app)\r\n\t  2 main (/bin/app)\r\n\r\n\
+                     app 1 1.1: cpu-clock:\n\t  3\n\t  2 main (/bin/app)";
+        let mut b = TreeBuilder::new();
+        add_perf_script(&mut b, &text[..]).unwrap();
+        let p = b.finish("perf", "samples", ProfileMode::Cpu);
+        assert_eq!(p.total, 2.0);
+        let names: Vec<&str> = p.frames.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["all", "main", "caf\u{fffd}", "[unknown]"]);
     }
 
     const MEMRAY: &str = "allocator,num_allocations,size,tid,thread_name,stack_trace\r\n";

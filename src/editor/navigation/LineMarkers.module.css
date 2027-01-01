@@ -9,6 +9,15 @@
   cursor: pointer;
 }
 
+/* An icon that only informs (recursive calls): no click action. */
+.passiveMarker {
+  width: var(--openidea-gutter-icon-size, 14px);
+  height: var(--openidea-gutter-icon-size, 14px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 /* Python stub / implementation icon (a button, so it also works from the keyboard). */
 .stubMarker {
   width: var(--openidea-gutter-icon-size, 14px);

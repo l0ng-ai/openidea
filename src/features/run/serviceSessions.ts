@@ -24,6 +24,15 @@ export function serviceSessions(runs: readonly RunSession[], debug: readonly Deb
   return out;
 }
 
+/** Run sessions not already represented by a live debugger attached to their process (Tomcat, Maven/Gradle
+ * launches started with Debug): the same process is listed and counted once, through its debug session. */
+export function withoutAttachedDebug(runs: readonly RunSession[], debug: readonly DebugServiceSession[]): RunSession[] {
+  const attached = new Set(
+    debug.filter((d) => debugging(d) && d.processId !== null).map((d) => `${d.config.id}\u0000${d.processId}`),
+  );
+  return runs.filter((s) => s.runId === null || !attached.has(`${s.config.id}\u0000${s.runId}`));
+}
+
 export function liveServiceSession(session: ServiceSession): boolean {
   return !!(session.run && running(session.run)) || session.debug.some(debugging);
 }

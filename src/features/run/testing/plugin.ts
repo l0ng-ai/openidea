@@ -1,6 +1,6 @@
-import { tx } from "@/platform/i18n";
 import type { PluginTestEvent } from "@/bindings";
 import { parsePluginTests } from "@/workbench/contributions";
+import { comparisonLines } from "./comparison";
 import type { TestEvent, TestOutputParser } from "./types";
 
 /** IDs stay private to a run; the existing tree uses display-name paths. */
@@ -51,13 +51,14 @@ export class PluginTestEvents {
           path,
           status: event.type === "failed" ? "failed" : "passed",
           durationMs: event.durationMs ?? undefined,
+          ...(event.type === "failed" && event.expected !== null && event.actual !== null
+            ? { comparison: { expected: event.expected, actual: event.actual } }
+            : {}),
         });
         if (event.type === "failed") {
           out.push({ type: "output", path, line: event.message, failure: true });
-          if (event.expected !== null)
-            out.push({ type: "output", path, line: tx`Expected: ${event.expected}`, failure: true });
-          if (event.actual !== null)
-            out.push({ type: "output", path, line: tx`Actual: ${event.actual}`, failure: true });
+          for (const line of comparisonLines(event.expected, event.actual))
+            out.push({ type: "output", path, line, failure: true });
           if (event.location)
             out.push({
               type: "location",

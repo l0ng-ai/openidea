@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Compare changes</title>
+    <style>
+      body {
+        margin: 0;
+        height: 100vh;
+        display: flex;
+        flex-direction: column;
+      }
+      nav {
+        padding: 8px;
+      }
+      main {
+        flex: 1;
+      }
+    </style>
+  </head>
+  <body>
+    <nav>
+      <button id="config">config.toml</button>
+      <button id="notes">notes.md</button>
+      <button id="detach">Close review</button>
+    </nav>
+    <main></main>
+    <script>
+      const slot = document.querySelector("main");
+      const show = (key) => openidea.tab.review(slot, 1, key);
+      document.querySelector("#config").onclick = () => show("config:1-2");
+      document.querySelector("#notes").onclick = () => show("notes:added");
+      document.querySelector("#detach").onclick = () => openidea.tab.review(null);
+      show("config:1-2");
+    </script>
+  </body>
+</html>

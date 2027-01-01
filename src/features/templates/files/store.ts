@@ -6,9 +6,11 @@
  */
 import { useContributedFileTemplates } from "@/workbench/contributions";
 export { addContributedFileTemplate } from "@/workbench/contributions";
+import { registerJavaDocTemplateSource } from "@/platform/javaDocTemplates";
 import { create } from "zustand";
 import { useProject } from "@/platform/project";
 import { loadJson, saveJson } from "../storage";
+import { knownUser } from "../userName";
 import { BUILTIN_CODE_TEMPLATES, BUILTIN_FILE_TEMPLATES, BUILTIN_INCLUDES } from "./builtins";
 import { fragmentResolver, type FileTemplate, type IncludeResolver, type TemplateFragment } from "./model";
 
@@ -19,6 +21,7 @@ const BUILTIN_INCLUDE_NAMES = new Set(BUILTIN_INCLUDES.map((f) => f.name));
 export type TemplateScheme = "default" | "project";
 
 interface Customizations {
+  version?: number;
   templates: Record<string, FileTemplate>;
   deleted: string[];
   /** Includes by name: edited built-ins and the user's own. */
@@ -83,7 +86,26 @@ interface FileTemplatesState {
 }
 
 function readCustomizations(scheme: TemplateScheme, root: string | null): Customizations {
-  return { ...EMPTY, ...loadJson<Partial<Customizations>>(storageKey(scheme, root), {}) } as Customizations;
+  const custom = { ...EMPTY, ...loadJson<Partial<Customizations>>(storageKey(scheme, root), {}) };
+  if ((custom.version ?? 1) >= 2) return custom;
+
+  // Older schemes saved the entire kinds array. Add Exception once, so removing it later sticks.
+  const java = custom.templates.java;
+  if (java?.kinds) {
+    const defaults = BUILTIN_FILE_TEMPLATES.find((t) => t.id === "java")!.kinds;
+    const kinds = java.kinds.map((k) => ({ ...defaults.find((d) => d.id === k.id), ...k }));
+    if (!kinds.some((k) => k.id === "exception")) {
+      const test = kinds.findIndex((k) => k.id === "test");
+      // The first kind is the default in New Java Class.
+      kinds.splice(
+        test > 0 ? test : kinds.length,
+        0,
+        defaults.find((k) => k.id === "exception")!,
+      );
+    }
+    custom.templates = { ...custom.templates, java: { ...java, kinds } };
+  }
+  return { ...custom, version: 2 };
 }
 
 function snapshot(root: string | null): FileTemplatesState {
@@ -100,6 +122,10 @@ function snapshot(root: string | null): FileTemplatesState {
 }
 
 export const useFileTemplates = create<FileTemplatesState>(() => snapshot(projectRoot()));
+registerJavaDocTemplateSource({
+  templates: () => useFileTemplates.getState().codeTemplates,
+  user: () => knownUser() ?? "",
+});
 useContributedFileTemplates.subscribe(() => {
   useFileTemplates.setState((s) => ({ templates: mergeFileTemplates(s.custom) }));
 });
@@ -118,6 +144,11 @@ function commit(custom: Customizations, scheme = useFileTemplates.getState().sch
 }
 
 const custom = () => useFileTemplates.getState().custom;
+
+/** Settings keeps every template. Creation commands and the chooser follow the open project. */
+export function availableFileTemplates(templates: FileTemplate[], unity = !!useProject.getState().project?.unity) {
+  return templates.filter((t) => t.enabled !== false && (unity || (t.id !== "asmdef" && t.id !== "asmref")));
+}
 
 export const fileTemplates = () => useFileTemplates.getState().templates;
 export const isBuiltinFileTemplate = (id: string) => isBase(id);
@@ -219,6 +250,6 @@ export function reloadFileTemplates() {
 /** Follows the open project (its scheme and Project templates). */
 export function watchTemplateProject(): () => void {
   return useProject.subscribe((s, prev) => {
-    if (s.project?.root !== prev.project?.root) reloadFileTemplates();
+    if (s.project?.root !== prev.project?.root || !!s.project?.unity !== !!prev.project?.unity) reloadFileTemplates();
   });
 }

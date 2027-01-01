@@ -17,13 +17,14 @@ fn options(root: &std::path::Path) -> ide_terminal::TerminalOptions {
         cols: 80,
         rows: 24,
         shell_integration: false,
+        use_project_sdks: false,
     }
 }
 
 #[test]
 fn closing_a_project_closes_its_terminals_and_keeps_other_windows() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir_all(&root).unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     runtime.block_on(async {
@@ -53,7 +54,7 @@ fn closing_a_project_closes_its_terminals_and_keeps_other_windows() {
 #[test]
 fn detached_close_returns_while_runtime_workers_wait_for_the_closing_thread() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir_all(&root).unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
     let _guard = runtime.enter();
@@ -99,7 +100,7 @@ fn closing_a_project_frees_its_documents() {
 
 fn assert_close_frees_documents(detached: bool) {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir_all(&root).unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     let _guard = runtime.enter();
@@ -128,4 +129,106 @@ fn assert_close_frees_documents(detached: bool) {
         languages.upgrade().is_none(),
         "detached={detached}: the language registry of a closed project is still alive"
     );
+}
+
+/// `begin_close` runs on the UI thread; it must not wait on the `operations`
+/// mutex while a workspace edit is in flight.
+#[test]
+fn detached_close_returns_while_workspace_edit_holds_operations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let _guard = runtime.enter();
+    let host = Arc::new(Host::new(common::host_config(tmp.path())));
+    host.trust.decide(&root, true, false).unwrap();
+    host.open_project("main", &root).unwrap();
+
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let documents_ref = {
+        let project = host.project("main").unwrap();
+        Arc::downgrade(&project.documents)
+    };
+    let documents = host.project("main").unwrap().documents.clone();
+    std::thread::spawn(move || documents.test_hold_operations_until(&ready_tx, release_rx));
+    ready_rx.recv_timeout(Duration::from_secs(5)).expect("workspace edit holds operations");
+
+    let (closed_tx, closed_rx) = std::sync::mpsc::channel();
+    let closer = host.clone();
+    std::thread::spawn(move || {
+        closer.close_project_detached("main");
+        let _ = closed_tx.send(());
+    });
+    let returned = closed_rx.recv_timeout(Duration::from_secs(5));
+    assert!(returned.is_ok(), "closing waited on a workspace edit in flight");
+    assert!(host.project("main").is_err(), "the window no longer has the project");
+    release_tx.send(()).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while documents_ref.upgrade().is_some() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(documents_ref.upgrade().is_none(), "documents are freed after the held workspace edit finishes");
+}
+
+#[test]
+fn switching_projects_closes_active_tasks_and_prompts_in_the_window() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
+    let project_a = base.join("java-app");
+    let project_b = base.join("branchlog");
+    std::fs::create_dir_all(&project_a).unwrap();
+    std::fs::create_dir_all(&project_b).unwrap();
+    std::fs::write(project_b.join("README.md"), "# branchlog\n").unwrap();
+
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let _guard = runtime.enter();
+    let seen: Arc<std::sync::Mutex<Vec<ide_core::IdeEvent>>> = Arc::default();
+    let record = seen.clone();
+    let host = Arc::new(Host::new(ide_host::HostConfig {
+        sink_for: Box::new(move |_| {
+            let record = record.clone();
+            Arc::new(move |event: ide_core::IdeEvent| record.lock().unwrap().push(event))
+        }),
+        ..common::host_config(&base)
+    }));
+    host.trust.decide(&project_a, true, false).unwrap();
+    host.trust.decide(&project_b, true, false).unwrap();
+
+    let a = host.open_project("main", &project_a).unwrap();
+    let import_task = ide_core::TaskId::next();
+    a.sink.emit(ide_core::IdeEvent::Task {
+        id: import_task,
+        title: "Importing project".into(),
+        message: None,
+        fraction: None,
+        done: false,
+        cancellable: false,
+    });
+    a.sink.emit(ide_core::IdeEvent::LspMessageRequest {
+        id: 42,
+        server: "dart".into(),
+        message: "Rename anyway?".into(),
+        actions: vec!["Rename".into()],
+    });
+    seen.lock().unwrap().clear();
+
+    // Switching in place detaches "main" from project_a before project_a finishes shutting down.
+    host.open_project("main", &project_b).unwrap();
+
+    let events = seen.lock().unwrap().clone();
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            ide_core::IdeEvent::Task { id, title, done: true, cancellable: false, .. }
+                if *id == import_task && title == "Importing project"
+        )),
+        "switching projects must end the previous project's active task in this window: {events:?}"
+    );
+    assert!(
+        events.iter().any(|e| matches!(e, ide_core::IdeEvent::LspMessageRequestDone { id: 42 })),
+        "switching projects must close the previous project's open LSP prompt: {events:?}"
+    );
+    host.close_project("main");
 }

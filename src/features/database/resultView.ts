@@ -3,7 +3,9 @@
  * of loaded rows, search in the grid, paging of console results, the
  * Aggregates of a selection, the series of the chart, and how long a statement took.
  */
+import type { DbDriver } from "@/platform/ipc";
 import type { Cell } from "./model";
+import { charAround } from "@/platform/codePoints";
 
 /** Column index → the values still shown (IDEA's local filter: checked values). */
 export type LocalFilter = ReadonlyMap<number, ReadonlySet<Cell>>;
@@ -13,7 +15,8 @@ export interface LocalSort {
   descending: boolean;
 }
 
-const NUMBER = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i;
+/** A decimal number as a result carries it: digits, with an optional sign, fraction and exponent. */
+export const NUMBER = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i;
 
 function decimalKey(value: string) {
   const parts = NUMBER.exec(value)!;
@@ -245,40 +248,57 @@ function approximateAggregates(numbers: number[]): { sum: Cell; avg: Cell; media
   };
 }
 
-/** IDEA's Aggregates view of the selected cells. */
+/** `compute`, run on the first call only. */
+function once<T>(compute: () => T): () => T {
+  let result: { value: T } | undefined;
+  return () => (result ??= { value: compute() }).value;
+}
+
+/**
+ * IDEA's Aggregates view of the selected cells. Each figure is worked out when it is read: the status
+ * bar shows one for every selection, and sorting a large one for the others would take long.
+ */
 export function aggregates(cells: readonly Cell[]): Aggregates {
   const present = cells.filter((c): c is string => c !== null);
-  const numericTexts = present.filter((c) => NUMBER.test(c));
-  const numeric = numericTexts.length > 0 && numericTexts.length === present.length;
-  const sorted = [...present].sort(compareCells);
-  let sum: Cell = null;
-  let avg: Cell = null;
-  let median: Cell = null;
-  if (numeric) {
-    const total = sumDecimal(numericTexts);
-    if (total === null) ({ sum, avg, median } = approximateAggregates(numericTexts.map(Number)));
-    else {
-      sum = decimalText(total);
-      avg = decimalText(divideDecimal(total, BigInt(numericTexts.length)));
-      const ordered = [...numericTexts].sort(compareCells);
-      const mid = Math.floor(ordered.length / 2);
-      if (ordered.length % 2) median = ordered[mid]!;
-      else {
+  const sorted = once(() => [...present].sort(compareCells));
+  const numbers = once((): Pick<Aggregates, "sum" | "avg" | "median"> => {
+    if (!present.length || !present.every((c) => NUMBER.test(c))) return { sum: null, avg: null, median: null };
+    const total = sumDecimal(present);
+    if (total === null) return approximateAggregates(present.map(Number));
+    return {
+      sum: decimalText(total),
+      avg: decimalText(divideDecimal(total, BigInt(present.length))),
+      get median() {
+        const ordered = sorted();
+        const mid = Math.floor(ordered.length / 2);
+        if (ordered.length % 2) return ordered[mid]!;
         // The mean of the two middle values; halving a decimal sum is always exact.
         const middle = addDecimal(parseDecimal(ordered[mid - 1]!), parseDecimal(ordered[mid]!));
-        median = middle === null ? null : decimalText(divideDecimal(middle, 2n));
-      }
-    }
-  }
+        return middle === null ? null : decimalText(divideDecimal(middle, 2n));
+      },
+    };
+  });
   return {
     count: cells.length,
-    distinct: new Set(cells).size,
+    get distinct() {
+      return new Set(cells).size;
+    },
     nulls: cells.length - present.length,
-    sum,
-    avg,
-    min: sorted[0] ?? null,
-    max: sorted.at(-1) ?? null,
-    median,
+    get sum() {
+      return numbers().sum;
+    },
+    get avg() {
+      return numbers().avg;
+    },
+    get min() {
+      return sorted()[0] ?? null;
+    },
+    get max() {
+      return sorted().at(-1) ?? null;
+    },
+    get median() {
+      return numbers().median;
+    },
   };
 }
 
@@ -300,9 +320,9 @@ export function aggregateText(a: Aggregates, key: keyof Aggregates): string | nu
   return v === null ? null : typeof v === "number" ? formatNumber(v) : v;
 }
 
-/** What Copy Aggregation Result copies by default: the Sum of numbers, else the Count. */
-export function defaultAggregate(a: Aggregates): keyof Aggregates {
-  return a.sum !== null ? "sum" : "count";
+/** The aggregate shown for a selection: the chosen one, else (Sum of text) the Count, which every selection has. */
+export function shownAggregate(a: Aggregates, chosen: keyof Aggregates): keyof Aggregates {
+  return a[chosen] !== null ? chosen : "count";
 }
 
 /** A number for display: integers as is, others to at most 6 significant decimals. */
@@ -420,7 +440,10 @@ export function cellMatcher(query: string, options: SearchOptions): ((text: stri
         if (!options.wholeWord) return true;
         continue;
       }
-      if (!options.wholeWord || (!WORD_CHAR.test(text[start - 1] ?? "") && !WORD_CHAR.test(text[end] ?? "")))
+      if (
+        !options.wholeWord ||
+        (!WORD_CHAR.test(charAround(text, start - 1)) && !WORD_CHAR.test(charAround(text, end)))
+      )
         return true;
     }
     return false;
@@ -458,6 +481,16 @@ export function rowMatches(
   return false;
 }
 
+/** Page size/row-limit value selecting every row (and progressive chunks for it). */
+export const ALL_ROWS = 0;
+/** Rows read per request while an All result loads; the grid renders as chunks arrive. */
+export const ALL_ROWS_CHUNK = 5000;
+
+/** Drivers whose backend keeps one cursor snapshot across All-rows chunks. */
+export function supportsAllRows(driver: DbDriver): boolean {
+  return driver === "sqlite" || driver === "postgres" || driver === "mysql";
+}
+
 export interface PageState {
   /** Zero-based page shown. */
   page: number;
@@ -482,6 +515,15 @@ export interface PageWindow {
 
 /** What the pager shows ("1-500 of 501+"). */
 export function pageWindow({ page, pageSize, rows, hasMore, total }: PageState): PageWindow {
+  if (pageSize === ALL_ROWS) {
+    const loaded = total ?? (hasMore ? null : rows);
+    return {
+      first: rows ? 1 : 0,
+      last: rows,
+      total: loaded,
+      lastPage: loaded === null ? null : 0,
+    };
+  }
   const offset = page * pageSize;
   const known = total ?? (hasMore ? null : offset + rows);
   return {
@@ -494,6 +536,7 @@ export function pageWindow({ page, pageSize, rows, hasMore, total }: PageState):
 
 /** A page is read by running the query again: the backend reads past the rows before it and returns only the page. */
 export function pageFetch(page: number, pageSize: number): { maxRows: number; skip: number } {
+  if (pageSize === ALL_ROWS) return { maxRows: ALL_ROWS_CHUNK, skip: page * ALL_ROWS_CHUNK };
   return { maxRows: pageSize, skip: page * pageSize };
 }
 

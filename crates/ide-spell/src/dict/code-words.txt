@@ -10,10 +10,13 @@ askpass
 assignees
 avif
 basedpyright
+bivariance
+bivariant
 bytea
 canceller
 cand
 cands
+cheatsheet
 cjs
 closable
 clsx
@@ -24,6 +27,7 @@ condvar
 conf
 conftest
 conns
+contravariance
 cte
 ctes
 cts
@@ -34,6 +38,7 @@ debuggee
 decapitalize
 deemphasize
 defmodule
+destructor
 desync
 dialogs
 dic
@@ -43,6 +48,7 @@ dlsym
 dlv
 dnd
 dup
+durations
 emmet
 envrc
 eslintrc
@@ -140,6 +146,7 @@ pdm
 pipfile
 pred
 preds
+programmatically
 prunable
 psvm
 publickey
@@ -190,6 +197,7 @@ subsequences
 subtest
 subtests
 supabase
+superset
 sym
 syms
 taplo

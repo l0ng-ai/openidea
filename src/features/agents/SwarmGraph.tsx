@@ -25,11 +25,13 @@ export function SwarmGraph({
   posts,
   onJump,
   onThread,
+  onOpenMember,
 }: {
   swarm: AgentSwarm;
   posts: readonly SwarmPost[];
   onThread: (name: string) => void;
   onJump: (seq: number) => void;
+  onOpenMember?: (name: string) => void;
 }) {
   const tx = useTx();
   const visible = usePaneShown();
@@ -272,11 +274,28 @@ export function SwarmGraph({
             })}
             {ordered.map((name) => {
               const node = positions.get(name)!;
+              const clickable = Boolean(onOpenMember && swarm.members.some((m) => m.name === name && m.task));
               return (
                 <g
                   key={name}
                   transform={`translate(${node.x} ${node.y})`}
                   className={name === current.author ? styles.currentNode : styles.node}
+                  role={clickable ? "button" : undefined}
+                  tabIndex={clickable ? 0 : undefined}
+                  aria-label={
+                    clickable ? formatMessage(tx("Open conversation with {member}"), { member: name }) : undefined
+                  }
+                  onClick={clickable ? () => onOpenMember?.(name) : undefined}
+                  onKeyDown={
+                    clickable
+                      ? (e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            onOpenMember?.(name);
+                          }
+                        }
+                      : undefined
+                  }
                 >
                   <title>{name}</title>
                   <rect

@@ -78,4 +78,24 @@ describe("merge dividers", () => {
     expect(bands(r.svg)).toEqual(["cm-diffBand cm-diffBand-deleted", "cm-diffBand cm-diffBand-modified"]);
     expect(midlines(r.svg)).toEqual(["cm-diffBandLine cm-diffBand-deleted", "cm-diffBandLine cm-diffBand-modified"]);
   });
+
+  it("ends the bands above the horizontal scrollbars, when both panes show one", () => {
+    const start = startMerge(lines("a", "B"), lines("a", "b"), lines("a", "b"));
+    const result = view(start.text, [mergeField.init(() => start.changes)]);
+    const ours = view(lines("a", "B"));
+    const scrollbar = (v: EditorView, height: number) => {
+      Object.defineProperty(v.scrollDOM, "offsetHeight", { configurable: true, value: 600 });
+      Object.defineProperty(v.scrollDOM, "clientHeight", { configurable: true, value: 600 - height });
+    };
+    const { el, svg } = divider();
+    const height = () => {
+      drawMergeDivider("left", ours, result, el, svg);
+      return svg.getAttribute("height");
+    };
+    scrollbar(ours, 10);
+    scrollbar(result, 10);
+    expect(height()).toBe("590");
+    scrollbar(result, 0);
+    expect(height()).toBe("600");
+  });
 });

@@ -10,9 +10,12 @@
  *   commit comment at the line's diff position (merge base ↔ commit) on a commit's diff.
  */
 import { create } from "zustand";
+import { setContext } from "@/platform/context";
+import { createCommentDraft, type CommentDraft } from "@/workbench/review/commentDraft";
 import { compareChangedFiles } from "../api/requests";
 import { addCommitComment, createReview, createThread } from "../data/operations";
 import { loadPullRequestData } from "../data/pullRequest";
+import { useReviewText } from "../details/state";
 import { diffPosition, draftThread, type CommentLocation, type SubmitAction } from "./model";
 import { setReviewDiffSettings } from "./settings";
 
@@ -24,6 +27,9 @@ export interface NewComment {
   /** The commit whose diff it is on; null for the pull request's changes. */
   commit: string | null;
   location: CommentLocation;
+  /** The editor and its pending request outlive the inlay. */
+  field: CommentDraft;
+  /** Text snapshot for subscribers that redraw the comment range and track unsaved changes. */
   text: string;
   createdAt: string;
   /** Bumped to move the focus into its editor. */
@@ -31,6 +37,40 @@ export interface NewComment {
 }
 
 export const useNewComments = create<{ comments: NewComment[] }>(() => ({ comments: [] }));
+
+const dirtyCommentEditors = new Set<number>();
+let nextEditorId = 0;
+
+export function hasGitHubCommentDrafts(): boolean {
+  return (
+    dirtyCommentEditors.size > 0 ||
+    useNewComments.getState().comments.some((c) => c.text.trim().length > 0) ||
+    Object.values(useReviewText.getState().text).some((t) => t.trim().length > 0)
+  );
+}
+
+function syncGitHubCommentDraftContext(): void {
+  setContext("unsavedGitHubReviewComment", hasGitHubCommentDrafts());
+}
+
+useNewComments.subscribe(syncGitHubCommentDraftContext);
+useReviewText.subscribe(syncGitHubCommentDraftContext);
+
+export function createGitHubCommentDraftTracker() {
+  const id = ++nextEditorId;
+  return {
+    setDirty(dirty: boolean) {
+      const had = dirtyCommentEditors.has(id);
+      if (dirty === had) return;
+      if (dirty) dirtyCommentEditors.add(id);
+      else dirtyCommentEditors.delete(id);
+      syncGitHubCommentDraftContext();
+    },
+    dispose() {
+      if (dirtyCommentEditors.delete(id)) syncGitHubCommentDraftContext();
+    },
+  };
+}
 
 let seq = 0;
 
@@ -65,6 +105,7 @@ export function requestNewComment(
     path,
     commit,
     location,
+    field: createCommentDraft(),
     text: "",
     createdAt: new Date().toISOString(),
     focus: 1,
@@ -91,7 +132,7 @@ async function afterRevision(c: NewComment): Promise<string> {
   return c.commit ?? (await loadPullRequestData(c.number, "details")).headRefOid;
 }
 
-/** Sends `body` with `action`; the comment is closed once it is created. */
+/** Close only the draft the user sent. Its text or range may have changed in the meantime. */
 export async function submitNewComment(c: NewComment, action: SubmitAction, body: string): Promise<void> {
   if (action === "reviewComment") {
     const pending = await loadPullRequestData(c.number, "pendingReview");
@@ -129,5 +170,6 @@ export async function submitNewComment(c: NewComment, action: SubmitAction, body
     });
     setReviewDiffSettings({ reviewCommentsPreferred: action === "startReview" });
   }
-  removeNewComment(c.id);
+  const current = useNewComments.getState().comments.find((comment) => comment.id === c.id);
+  if (current?.text === body && current.location === c.location) removeNewComment(c.id);
 }

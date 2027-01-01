@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { language as languageFacet } from "@codemirror/language";
+import { useProject } from "@/platform/project";
 import { createMemoryBackend } from "../backend";
 import { DocumentManager } from "./document";
 import { EditorSlot } from "./slot";
@@ -53,4 +54,47 @@ it("waits for the lazy mode before exposing an Angular document to its first slo
   expect(loading.modes).toEqual(expect.arrayContaining(["HTML", "Angular Template"]));
   slot.dispose();
   manager.stop();
+});
+
+it("shows an open document with a custom file type as the type is edited", async () => {
+  loading.finish();
+  const previous = useProject.getState();
+  const apply = (keywords: string[], lineComment: string) =>
+    useProject.setState({
+      settings: {
+        files: { customFileTypes: { "custom-acme": { name: "Acme", lineComment, keywords: [keywords] } } },
+      } as never,
+    });
+  const manager = new DocumentManager(createMemoryBackend({ "/p/a.acme": "rule when" }), {
+    settings: () => ({}),
+    notify: vi.fn(),
+  });
+  manager.start();
+  try {
+    const model = await manager.acquire("/p/a.acme");
+    const slot = new EditorSlot(model, "t1", {
+      onFocus() {},
+      onBlur() {},
+      onSelection() {},
+      onUserEdit() {},
+      onContextMenu() {},
+    });
+    const mode = () => slot.currentState().facet(languageFacet);
+    const comment = () => slot.currentState().languageDataAt<{ line?: string }>("commentTokens", 0)[0]?.line;
+    // The backend's event may come before the settings do.
+    model.setLanguage("custom-acme");
+    expect(mode()?.name).not.toBe("custom");
+    apply(["rule"], ";");
+    await vi.waitFor(() => expect(mode()?.name).toBe("custom"));
+    expect(comment()).toBe(";");
+    const first = mode();
+    apply(["rule", "when"], "%");
+    await vi.waitFor(() => expect(mode()).not.toBe(first));
+    expect(mode()?.name).toBe("custom");
+    expect(comment()).toBe("%");
+    slot.dispose();
+  } finally {
+    manager.stop();
+    useProject.setState(previous, true);
+  }
 });

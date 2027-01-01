@@ -168,6 +168,65 @@ pub(crate) fn word_ranges(text: &str, word: &str) -> Vec<Range> {
     out
 }
 
+/// The file's package, but only if all mentions of `word` are local names.
+/// In particular a selector may be promoted, and a keyed literal may use a
+/// type alias from another file. Neither requires a direct import here.
+pub(crate) fn local_package(text: &str, word: &str, cancelled: &dyn Fn() -> bool) -> Option<String> {
+    static SYNTAX: std::sync::LazyLock<ide_language::Syntax> =
+        std::sync::LazyLock::new(|| ide_language::Syntax::with_languages(&[]));
+    SYNTAX
+        .with_parsed(&ide_core::LanguageId::new("go"), text, cancelled, |parsed| {
+            let root = parsed.tree.root_node();
+            if root.has_error() {
+                return None;
+            }
+            let mut package = None;
+            let mut cursor = root.walk();
+            loop {
+                let node = cursor.node();
+                match node.kind() {
+                    "package_clause" => {
+                        let name = node.named_children(&mut node.walk()).find(|n| n.kind() == "package_identifier")?;
+                        if package.replace(text[name.byte_range()].to_owned()).is_some() {
+                            return None;
+                        }
+                        if word.is_empty() {
+                            return package;
+                        }
+                    }
+                    "dot" => return None,
+                    "import_spec" => {
+                        let path = node.child_by_field_name("path")?;
+                        if matches!(&text[path.byte_range()], "\"C\"" | "`C`") {
+                            return None;
+                        }
+                    }
+                    _ => {}
+                }
+                if node.child_count() == 0
+                    && &text[node.byte_range()] == word
+                    && (!matches!(node.kind(), "identifier" | "type_identifier")
+                        || matches!(
+                            node.parent()?.kind(),
+                            "qualified_type" | "selector_expression" | "literal_element"
+                        ))
+                {
+                    return None;
+                }
+                if cursor.goto_first_child() {
+                    continue;
+                }
+                while !cursor.goto_next_sibling() {
+                    if !cursor.goto_parent() {
+                        return package;
+                    }
+                }
+            }
+        })
+        .ok()
+        .flatten()
+}
+
 /// Nearest enclosing `go.mod` directory, cached per directory.
 #[derive(Default)]
 struct ModuleRoots(HashMap<PathBuf, Option<PathBuf>>);
@@ -350,5 +409,28 @@ mod tests {
                 Range::new(Pos::new(2, 9), Pos::new(2, 12)),
             ]
         );
+    }
+
+    #[test]
+    fn only_plain_local_mentions_can_skip_a_foreign_view() {
+        let code = "/*\npackage bogus\n*/\n//go:build custom\npackage beta\nfunc New() Emitter { panic(0) }\n";
+        assert_eq!(local_package(code, "Emitter", &|| false).as_deref(), Some("beta"));
+        assert_eq!(local_package("package beta\n", "", &|| false).as_deref(), Some("beta"));
+        assert_eq!(local_package("package beta\nfunc (", "Emitter", &|| false), None);
+        assert_eq!(local_package("var _ Emitter\n", "Emitter", &|| false), None);
+    }
+
+    #[test]
+    fn cross_package_mentions_are_not_always_dotted() {
+        for code in [
+            "package beta\nimport \"C\"\nvar _ Emitter\n",
+            "package beta\nimport (\n. \"example/alpha\"\n)\nvar _ Emitter\n",
+            "package alpha_test\nimport . \"example/alpha\"\nvar _ Emitter\n",
+            "package beta\nvar _ = Alias{Emitter: nil}\n",
+            "package beta\nfunc f(x Wrapper) { x. /* promoted */ Emitter() }\n",
+            "package beta\nimport a \"example/alpha\"\nvar _ a.\nEmitter\n",
+        ] {
+            assert_eq!(local_package(code, "Emitter", &|| false), None, "{code}");
+        }
     }
 }

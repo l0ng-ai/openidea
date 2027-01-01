@@ -27,12 +27,15 @@ test("Background Tasks keeps task details and actions reachable while resizing a
   const resize = popup.getByRole("separator", { name: "Resize" });
   await expect(resize).toBeVisible();
   const initial = (await popup.boundingBox())!;
+  // The popup opens above the status bar widget at the right end, so its free corner is the top left.
   const corner = (await resize.boundingBox())!;
   const x = corner.x + corner.width / 2;
   const y = corner.y + corner.height / 2;
+  expect(x).toBeLessThan(initial.x + initial.width / 2);
+  expect(y).toBeLessThan(initial.y + initial.height / 2);
   await page.mouse.move(x, y);
   await page.mouse.down();
-  await page.mouse.move(x + 60, y + 48, { steps: 6 });
+  await page.mouse.move(x - 60, y - 48, { steps: 6 });
   await page.mouse.up();
   await expect.poll(async () => (await popup.boundingBox())!.width).toBeGreaterThan(initial.width + 32);
   const size = (await popup.boundingBox())!;

@@ -1,6 +1,5 @@
 /** "New ▸ <template>" dialog: template chooser, then name + kind (IDEA's New Class dialog). */
 import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { create } from "zustand";
 import clsx from "clsx";
 import { relativePath, useProject } from "@/platform/project";
 import { isImeKey } from "@/platform/ime";
@@ -8,43 +7,39 @@ import { notifications } from "@/workbench/contributions";
 import { Dialog, Icon, Input, List, listNavigate } from "@/ui";
 import { createFromTemplate, packageFor, packageStyleFor } from "./create";
 import { planFile, withKind, type FileTemplate } from "./model";
-import { useFileTemplates } from "./store";
+import { availableFileTemplates, useFileTemplates } from "./store";
 import { templateIcon } from "./icon";
 import styles from "./NewFileDialog.module.css";
 import { tx, txPart, VerbatimTextContext } from "@/platform/i18n";
-
-interface Request {
-  directory: string;
-  templateId?: string;
-  /** Prefilled name (e.g. Go to Test › Create New Test…). */
-  name?: string;
-  /** Preselected kind id. */
-  kindId?: string;
-  /** An ad-hoc template contributed by another feature (New › HTTP Request). */
-  template?: FileTemplate;
-}
-
-const useNewFile = create<{ request: Request | null; seq: number }>(() => ({ request: null, seq: 0 }));
-
-export function openNewFileDialog(r: Request) {
-  useNewFile.setState((s) => ({ request: r, seq: s.seq + 1 }));
-}
+import { useNewFile } from "./newFileState";
 
 const close = () => useNewFile.setState({ request: null });
+
+/** Both layouts use the same module template, including any user edits. */
+function withModuleLayout(template: FileTemplate): FileTemplate {
+  if (template.id !== "rust") return template;
+  const kinds = template.kinds.flatMap((kind) =>
+    kind.id === "module" && (kind.extension ?? template.extension) === "rs"
+      ? [kind, { ...kind, id: "module-dir", label: "Module (mod.rs)" }]
+      : kind,
+  );
+  return { ...template, kinds };
+}
 
 export function NewFileDialogHost() {
   const { request, seq } = useNewFile();
   const templates = useFileTemplates((s) => s.templates);
-  const enabled = useMemo(() => templates.filter((t) => t.enabled !== false), [templates]);
+  const unity = useProject((s) => !!s.project?.unity);
+  const enabled = useMemo(() => availableFileTemplates(templates, unity), [templates, unity]);
   const [picked, setPicked] = useState<{ seq: number; id: string } | null>(null);
   if (!request) return null;
   const id = request.templateId ?? (picked?.seq === seq ? picked.id : undefined);
-  const template = request.template ?? (id ? templates.find((t) => t.id === id) : undefined);
+  const template = request.template ?? (id ? enabled.find((t) => t.id === id) : undefined);
   if (template)
     return (
       <NameStep
         key={`${seq}:${template.id}`}
-        template={template}
+        template={withModuleLayout(template)}
         directory={request.directory}
         initialName={request.name ?? template.defaultName}
         initialKind={request.kindId}
@@ -145,7 +140,7 @@ function NameStep({
   const [pkg, setPkg] = useState("");
   const root = useProject((s) => s.project?.root ?? "");
   const effective = withKind(template, template.kinds[kind]);
-  const plan = planFile(effective, directory, name);
+  const plan = planFile(effective, directory, name, template.kinds[kind]?.id);
   const packageStyle = packageStyleFor(effective);
 
   useEffect(() => {
@@ -185,6 +180,7 @@ function NameStep({
         values,
         () => !active.current,
       );
+      if (!created && active.current) close();
     } catch (e) {
       if (created) {
         notifications().notify({
@@ -302,7 +298,7 @@ function NameStep({
               }}
               renderItem={(k) => (
                 <>
-                  <Icon name={templateIcon(template)} size={16} className={styles.icon} />
+                  <Icon name={k.icon ?? templateIcon(template)} size={16} className={styles.icon} />
                   <span className={styles.kindLabel}>{tx(k.label)}</span>
                 </>
               )}

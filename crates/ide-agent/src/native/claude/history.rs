@@ -101,6 +101,16 @@ pub(crate) fn read(path: &Path) -> std::io::Result<Vec<Value>> {
     Ok(text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
 }
 
+/// The `[input, cached, output]` tokens the transcript at `path` says the session has used. Claude
+/// Code (2.1.277 and later) writes them when it ends by itself, as in a terminal, and a process
+/// that resumes the session counts on from the last ones. A killed process writes none.
+pub(super) fn saved_tokens(path: &Path) -> Option<[u64; 3]> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut lines = text.lines().rev().filter(|l| l.contains("cost-state"));
+    let saved = lines.find_map(|l| serde_json::from_str::<Value>(l).ok().filter(|e| kind(e) == "cost-state"))?;
+    Some(super::translate::model_tokens(saved.get("modelUsage")?.as_object()?))
+}
+
 fn uuid(e: &Value) -> Option<&str> {
     e.get("uuid").and_then(Value::as_str)
 }
@@ -171,9 +181,10 @@ fn block_ids<'a>(e: &'a Value, ty: &'a str, key: &'a str) -> impl Iterator<Item 
 }
 
 /// Whether `e` is a message that started a turn: the user's own, not a tool result, a
-/// steer, or text Claude Code added.
+/// steer, or text Claude Code added (a compaction's summary among it).
 pub(crate) fn is_turn_start(e: &Value) -> bool {
-    if kind(e) != "user" || e.get("isMeta").and_then(Value::as_bool) == Some(true) {
+    let flag = |key: &str| e.get(key).and_then(Value::as_bool) == Some(true);
+    if kind(e) != "user" || flag("isMeta") || flag("isCompactSummary") {
         return false;
     }
     if uuid(e).is_some_and(|u| u.ends_with(STEER_MARK)) {
@@ -280,6 +291,27 @@ mod tests {
     }
 
     #[test]
+    fn the_last_saved_totals_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s1.jsonl");
+        let saved = |lines: &[Value]| {
+            std::fs::write(&path, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+            saved_tokens(&path)
+        };
+        let totals = |input: u32| {
+            json!({"type": "cost-state", "sessionId": "s1", "totalCostUSD": 1.5, "modelUsage": {
+                "a": {"inputTokens": input, "cacheReadInputTokens": 20, "cacheCreationInputTokens": 3, "outputTokens": 7},
+                "b": {"inputTokens": 1, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "outputTokens": 2}}})
+        };
+
+        assert_eq!(saved_tokens(&path), None, "no transcript");
+        assert_eq!(saved(&[user("u1", None, "what does cost-state mean?")]), None);
+        // A message about it, sent later, is not one.
+        let lines = [totals(100), totals(500), user("u1", None, "what does cost-state mean?")];
+        assert_eq!(saved(&lines), Some([524, 20, 9]));
+    }
+
+    #[test]
     fn a_session_from_another_config_dir_is_copied_in() {
         let root = tempfile::tempdir().unwrap();
         let (old, new) = (root.path().join(".claude-2"), root.path().join(".claude-3"));
@@ -345,6 +377,27 @@ mod tests {
         assert_eq!(ids, ["u1", "a1", "r2", "r1", steer.as_str(), "i"]);
         assert_eq!(c.iter().filter(|e| is_turn_start(e)).count(), 1);
         assert_eq!(cut(&c, 1), Ok(None));
+    }
+
+    #[test]
+    fn a_compaction_summary_starts_no_turn() {
+        let entries = vec![
+            user("u0", None, "before"),
+            json!({"type": "system", "subtype": "compact_boundary", "uuid": "b1", "parentUuid": null, "logicalParentUuid": "u0"}),
+            json!({"type": "user", "uuid": "s1", "parentUuid": "b1", "isCompactSummary": true, "isVisibleInTranscriptOnly": true,
+                "message": {"role": "user", "content": "This session is being continued from a previous conversation."}}),
+            user("u1", Some("s1"), "one"),
+            assistant("a1", "u1", json!([{"type": "text", "text": "first"}])),
+            user("u2", Some("a1"), "two"),
+            assistant("a2", "u2", json!([{"type": "text", "text": "second"}])),
+        ];
+        let c = chain(&entries, None);
+        assert_eq!(c[1]["uuid"], "s1", "the summary stays in the conversation");
+        assert_eq!(keep(&c, 1), Some(Some("a1".into())));
+        assert_eq!(keep(&c, 3), None);
+        assert_eq!(cut(&c, 2), Ok(Some("s1".into())));
+        assert!(cut(&c, 3).is_err(), "never drops the summary");
+        assert_eq!(title_source(&entries).as_deref(), Some("one\nfirst\ntwo\nsecond"));
     }
 
     #[test]

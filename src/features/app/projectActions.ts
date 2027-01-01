@@ -10,13 +10,13 @@ import { useProject } from "@/platform/project";
 import { notifications, registerEditorBanner } from "@/workbench/contributions";
 import { pickItems, promptInput } from "@/workbench/inputDialogs";
 import { loadRecent } from "@/features/welcome/recent";
-import { importJetBrainsSettings, recentImportSummary } from "./jetbrainsSettings";
-import { showNewProject } from "./NewProject";
+import { showNewProject } from "./newProjectState";
 import { tx } from "@/platform/i18n";
-import { showNewModule } from "./NewModule";
+import { showNewModule } from "./newModuleState";
 
 /** localStorage prefixes of IDE-level state exported with the settings (templates, macros, layouts). */
 export const EXPORTED_STORAGE = [
+  "openidea.emmet.",
   "openidea.liveTemplates.",
   "openidea.fileTemplates.",
   "openidea.postfix.",
@@ -27,19 +27,30 @@ export const EXPORTED_STORAGE = [
 /** IDE-level preferences kept in localStorage, exported with the settings as well. */
 const EXPORTED_KEYS = new Set([
   "openidea.projectTree.options",
+  "openidea.structure.options.v1",
+  "openidea.stripes.v1",
+  "openidea.documentation",
+  "openidea.externalDocs",
+  "openidea.web.v1",
   "openidea.todo.v1",
   "openidea.vim.v1",
   "openidea.vcs.diffOptions",
   "openidea.vcs.diffPreview",
   "openidea.vcs.branchesPopup.options",
+  "openidea.vcs.logOptions",
   "openidea.merge.autoApplyNonConflicting",
   "openidea.merge.resolveImportConflicts",
   "openidea.markdown.defaultMode",
+  "openidea.rst.defaultMode",
+  "openidea.svg.defaultMode",
   "openidea.imageViewer.chessboard",
+  "openidea.imageViewer.grid",
   "openidea.welcome.reopenLastProject",
 ]);
 
-export const isExported = (key: string) => EXPORTED_KEYS.has(key) || EXPORTED_STORAGE.some((p) => key.startsWith(p));
+/** True for IDE-level storage keys included in settings export/import; per-project keys (`…:<path>`) stay local. */
+export const isExported = (key: string) =>
+  !key.includes(":") && (EXPORTED_KEYS.has(key) || EXPORTED_STORAGE.some((p) => key.startsWith(p)));
 
 export function exportedStorage(
   storage: Pick<Storage, "length" | "key" | "getItem"> = localStorage,
@@ -52,6 +63,29 @@ export function exportedStorage(
     if (value !== null) out[key] = value;
   }
   return out;
+}
+
+/** Replaces exported IDE-level entries in `storage` with those from an imported settings bundle. */
+export function applyImportedStorage(
+  imported: Record<string, string>,
+  storage: Pick<Storage, "length" | "key" | "getItem" | "setItem" | "removeItem"> = localStorage,
+): void {
+  const incoming = new Set(Object.keys(imported).filter(isExported));
+  for (const key of Object.keys(exportedStorage(storage))) {
+    if (incoming.has(key)) continue;
+    try {
+      storage.removeItem(key);
+    } catch {
+      /* storage unavailable */
+    }
+  }
+  for (const key of incoming) {
+    try {
+      storage.setItem(key, imported[key]!);
+    } catch {
+      /* storage full */
+    }
+  }
 }
 
 function errorText(e: unknown) {
@@ -89,15 +123,12 @@ async function importSettings() {
   const path = Array.isArray(picked) ? picked[0] : picked;
   if (!path) return;
   try {
-    if (/\.zip$/i.test(path)) return await importJetBrainsSettings(path);
+    if (/\.zip$/i.test(path)) {
+      const { importJetBrainsSettings } = await import("./jetbrainsSettings");
+      return await importJetBrainsSettings(path);
+    }
     const result = await call(commands.settingsImport(path));
-    for (const [key, value] of Object.entries(result.storage))
-      if (isExported(key))
-        try {
-          localStorage.setItem(key, value);
-        } catch {
-          /* storage full */
-        }
+    applyImportedStorage(result.storage);
     useProject.setState({ settings: result.settings });
     notifications().notify({
       level: "info",
@@ -140,7 +171,10 @@ async function pickJetBrainsIde(title: string): Promise<string | undefined> {
 export async function importFromJetBrainsIde() {
   try {
     const path = await pickJetBrainsIde(tx("Import Settings from JetBrains IDE"));
-    if (path) await importJetBrainsSettings(path);
+    if (path) {
+      const { importJetBrainsSettings } = await import("./jetbrainsSettings");
+      await importJetBrainsSettings(path);
+    }
   } catch (e) {
     notifications().notify({
       level: "error",
@@ -158,6 +192,7 @@ export async function importJetBrainsRecentProjects() {
     if (!path) return;
     const result = await call(commands.recentImportJetbrains(path, false));
     void loadRecent();
+    const { recentImportSummary } = await import("./jetbrainsSettings");
     notifications().notify({
       level: result.imported || result.groups ? "info" : "warning",
       title: result.imported || result.groups ? "Recent projects imported" : "No new recent projects to import",

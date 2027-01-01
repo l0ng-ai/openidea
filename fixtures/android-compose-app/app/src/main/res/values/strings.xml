@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Compose Preview</string>
+    <string name="greeting">Hello Compose Material3</string>
+    <string name="action_label">Tap counter: %1$d</string>
+</resources>

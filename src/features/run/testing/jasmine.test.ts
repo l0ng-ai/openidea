@@ -115,7 +115,7 @@ describe("Jasmine gutter targets", () => {
   it("are found in spec/ whatever the file's name in Jasmine projects, focused and excluded ones included", () => {
     expect(specsInSpecDirectory([script])).toBe(true);
     expect(
-      detectRunTargets(src, "spec/cartSpec.js", false, false, true).map((t) => [t.line, t.kind, t.path.join("/")]),
+      detectRunTargets(src, "spec/cartSpec.js", false, true).map((t) => [t.line, t.kind, t.path.join("/")]),
     ).toEqual([
       [0, "suite", "cart"],
       [1, "test", "cart/adds"],
@@ -124,7 +124,7 @@ describe("Jasmine gutter targets", () => {
       [5, "suite", "cart/total"],
       [6, "test", "cart/total/sums"],
     ]);
-    expect(detectRunTargets(src, "lib/cartSpec.js", false, false, true)).toEqual([]);
+    expect(detectRunTargets(src, "lib/cartSpec.js", false, true)).toEqual([]);
   });
 
   it("are not looked for in spec/ of a Jest or Vitest project", () => {
@@ -134,7 +134,7 @@ describe("Jasmine gutter targets", () => {
   });
 
   it("run by file and full name", () => {
-    const targets = detectRunTargets(src, "spec/cartSpec.js", false, false, true);
+    const targets = detectRunTargets(src, "spec/cartSpec.js", false, true);
     expect(targetConfig(targets[5]!, "spec/cartSpec.js", [script], src)?.args).toEqual([
       "run",
       "test",

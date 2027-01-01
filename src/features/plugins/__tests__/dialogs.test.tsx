@@ -1,11 +1,23 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
 import type { PluginInfo, ViewEvent } from "@/bindings";
+import { _addEditor, _removeEditor, _setActiveEditor, type TextEditorHandle } from "@/editor/api";
 import { useContributions } from "@/workbench/contributions";
-import { createMemoryPluginsBackend, setPluginsBackend } from "../backend";
+import { createMemoryPluginsBackend, setPluginsBackend, type PluginsBackend } from "../backend";
+import { projectSettingsDialog } from "../settingsPages";
 import { usePlugins } from "../store";
 import { FRAME_TAG, frameDocument } from "../views/frame";
-import { openPluginDialog, projectDialog, rememberedDialogSize, type DialogDecl } from "../views/dialog";
+import {
+  deferPluginDialog,
+  openPluginDialog,
+  projectDialog,
+  rememberedDialogSize,
+  resizeDialog,
+  resolveRevealAnchor,
+  type DialogDecl,
+} from "../views/dialog";
 
 afterEach(() => {
   setPluginsBackend(null);
@@ -38,12 +50,17 @@ const overlayId = "plugin.acme.sql.dialog.preview";
 const registered = () => useContributions.getState().overlays.get(overlayId);
 
 describe("frame bridge: openidea.dialog", () => {
-  it("exists only in dialog pages and asks the workbench to close the dialog", () => {
+  it("exists only in dialog pages and asks the workbench to close or resize the dialog", () => {
     expect(bridgeAt("").api.dialog).toBeUndefined();
     expect(bridgeAt("?openidea=overlay").api.dialog).toBeUndefined();
     const { api, sent } = bridgeAt("?openidea=dialog");
-    void (api.dialog as { close(): Promise<unknown> }).close();
-    expect(sent.map((m) => m.op)).toEqual(["dialog.close"]);
+    const dialog = api.dialog as { close(): Promise<unknown>; resize(a: object): Promise<unknown> };
+    void dialog.close();
+    void dialog.resize({ width: 420, height: 180 });
+    expect(sent.map((m) => [m.op, m.args])).toEqual([
+      ["dialog.close", undefined],
+      ["dialog.resize", { width: 420, height: 180 }],
+    ]);
   });
 
   it("hands Escape the page left alone to the dialog, only in dialog pages", async () => {
@@ -83,6 +100,42 @@ describe("frame bridge: autofocus", () => {
 });
 
 describe("plugin dialogs", () => {
+  it("opens page action dialogs in Settings and returns focus on close", async () => {
+    let emit!: Parameters<PluginsBackend["onEvent"]>[0];
+    const off = vi.fn();
+    const viewEvent = vi.fn(async () => {});
+    setPluginsBackend({
+      ...createMemoryPluginsBackend([]),
+      webPageUrl: async () => "about:blank",
+      viewEvent,
+      onEvent(handler) {
+        emit = handler;
+        return off;
+      },
+    });
+    usePlugins.setState({ plugins: [{ id: "acme.sql", hasCode: true, capabilities: [] } as unknown as PluginInfo] });
+    const dispose = projectSettingsDialog("acme.sql", decl);
+    try {
+      const action = render(<button>Manage password</button>).getByRole("button");
+      action.focus();
+      emit({ type: "revealView", pluginId: "other", view: decl.id });
+      expect(registered()).toBeUndefined();
+      emit({ type: "revealView", pluginId: "acme.sql", view: decl.id });
+      await waitFor(() => expect(registered()).toBeDefined());
+      const Overlay = registered()!.component;
+      render(<Overlay />);
+      await waitFor(() => expect(document.activeElement?.tagName).toBe("IFRAME"));
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(viewEvent).toHaveBeenCalledWith("acme.sql", decl.id, { kind: "closed" }, null);
+      expect(document.activeElement).toBe(action);
+    } finally {
+      dispose();
+    }
+    expect(off).toHaveBeenCalledOnce();
+    expect(registered()).toBeUndefined();
+  });
+
   async function opened(d: DialogDecl = decl) {
     const events: ViewEvent[] = [];
     setPluginsBackend({
@@ -118,9 +171,44 @@ describe("plugin dialogs", () => {
     dispose();
   });
 
+  it("opens a deferred modeless dialog while preserving workbench focus", async () => {
+    setPluginsBackend({ ...createMemoryPluginsBackend([]), webPageUrl: async () => "about:blank" });
+    usePlugins.setState({ plugins: [{ id: "acme.sql", hasCode: true, capabilities: [] } as unknown as PluginInfo] });
+    deferPluginDialog("acme.sql", "preview");
+    const dispose = projectDialog("acme.sql", { ...decl, modeless: true });
+    const Overlay = registered()!.component;
+    render(
+      <>
+        <input aria-label="Workbench" />
+        <Overlay />
+      </>,
+    );
+    const input = screen.getByRole("textbox", { name: "Workbench" });
+    input.focus();
+    const dialog = await screen.findByRole("dialog", { name: "SQL Preview" });
+    await waitFor(() => expect(document.querySelector("iframe")).not.toBeNull());
+    expect(dialog).not.toHaveAttribute("aria-modal");
+    expect(document.activeElement).toBe(input);
+    fireEvent.pointerDown(dialog.parentElement!);
+    expect(dialog).toBeInTheDocument();
+    dispose();
+  });
+
   it("gives the keyboard focus to its page", async () => {
     const { frame, dispose } = await opened();
     await waitFor(() => expect(document.activeElement).toBe(frame));
+    dispose();
+  });
+
+  it("takes the page's focus again when the frame finishes loading", async () => {
+    const { frame, dispose } = await opened();
+    await waitFor(() => expect(document.activeElement).toBe(frame));
+    // WebView2 drops the focus to the host document when the frame's navigation commits.
+    const dialog = screen.getByRole("dialog");
+    dialog.focus();
+    expect(document.activeElement).toBe(dialog);
+    fireEvent.load(frame);
+    expect(document.activeElement).toBe(frame);
     dispose();
   });
 
@@ -164,7 +252,173 @@ describe("plugin dialogs", () => {
     expect(rememberedDialogSize("acme.sql/preview")).toBeNull();
     localStorage.setItem("openidea.plugins.dialogSize.acme.sql/preview", JSON.stringify({ w: 700, h: 100 }));
     expect(rememberedDialogSize("acme.sql/preview")).toEqual({ w: 700, h: 200 });
+    expect(rememberedDialogSize("acme.sql/preview", true)).toEqual({ w: 700, h: 100 });
     localStorage.setItem("openidea.plugins.dialogSize.acme.sql/preview", "not json");
     expect(rememberedDialogSize("acme.sql/preview")).toBeNull();
+  });
+
+  it("clamps programmatic dialog.resize requests and rejects non-numbers", () => {
+    expect(resizeDialog({ w: 460, h: 240 }, { width: 500, height: 120 }, true)).toEqual({ width: 500, height: 120 });
+    expect(resizeDialog({ w: 460, h: 240 }, { width: 50, height: 50 }, true)).toEqual({ width: 200, height: 80 });
+    expect(resizeDialog({ w: 460, h: 240 }, { width: 50, height: 50 }, false)).toEqual({ width: 320, height: 200 });
+    expect(() => resizeDialog({ w: 460, h: 240 }, { width: "wide" }, true)).toThrow("width");
+    expect(() => resizeDialog({ w: 460, h: 240 }, { height: Number.NaN }, true)).toThrow("height");
+  });
+
+  it("anchors popup dialogs to the visible editor range, repositions without remounting, and falls back when unresolvable", async () => {
+    const domRect = (left: number, top: number, right: number, bottom: number) =>
+      new DOMRect(left, top, right - left, bottom - top);
+    const makeEditor = (docText: string, path: string, scrollLeft: number, scrollTop: number): TextEditorHandle => {
+      const view = new EditorView({ state: EditorState.create({ doc: docText }), parent: document.body });
+      view.scrollDOM.getBoundingClientRect = () => domRect(scrollLeft, scrollTop, scrollLeft + 600, scrollTop + 400);
+      vi.spyOn(view, "coordsAtPos").mockImplementation((pos) => {
+        const line = view.state.doc.lineAt(pos);
+        const col = pos - line.from;
+        const x = scrollLeft + 40 + col * 8;
+        const y = scrollTop + (line.number - 1) * 20;
+        return { left: x, right: x + 8, top: y, bottom: y + 20 };
+      });
+      return { view, ctx: { doc: 1, path, language: "typescript", uiMode: null, readOnly: false } };
+    };
+
+    const leftSplit = makeEditor("alpha beta\ngamma delta\nepsilon", "/work/a.ts", 100, 80);
+    const rightSplit = makeEditor("alpha beta\ngamma delta\nepsilon", "/work/a.ts", 720, 80);
+    _addEditor(leftSplit);
+    _addEditor(rightSplit);
+    _setActiveEditor(rightSplit);
+
+    try {
+      // Prefers the active split showing the path and normalizes reversed selections.
+      const resolved = resolveRevealAnchor({
+        path: "/work/a.ts",
+        range: { start: { line: 1, col: 10 }, end: { line: 1, col: 4 } },
+      });
+      expect(resolved).not.toBeNull();
+      expect(resolved!.left).toBe(720 + 40 + 4 * 8);
+      expect(resolved!.top).toBe(80 + 20);
+      expect(resolved!.height).toBe(20);
+
+      // Out-of-bounds line or unknown path falls back to null (centred popup).
+      expect(
+        resolveRevealAnchor({
+          path: "/work/a.ts",
+          range: { start: { line: 99, col: 0 }, end: { line: 99, col: 1 } },
+        }),
+      ).toBeNull();
+      expect(
+        resolveRevealAnchor({
+          path: "/work/other.ts",
+          range: { start: { line: 0, col: 0 }, end: { line: 0, col: 1 } },
+        }),
+      ).toBeNull();
+
+      // Opens an anchored <Popup>, resizes on request, repositions in place, and closes on outside click.
+      const events: ViewEvent[] = [];
+      setPluginsBackend({
+        ...createMemoryPluginsBackend([]),
+        webPageUrl: async () => "about:blank",
+        viewEvent: vi.fn(async (_p: string, _v: string, e: ViewEvent) => void events.push(e)),
+      });
+      usePlugins.setState({ plugins: [{ id: "acme.sql", hasCode: true, capabilities: [] } as unknown as PluginInfo] });
+      const dispose = projectDialog("acme.sql", { ...decl, popup: true, width: 420, height: 220 });
+      try {
+        const Overlay = registered()!.component;
+        render(<Overlay />);
+        act(() => {
+          expect(
+            openPluginDialog("acme.sql", "preview", {
+              path: "/work/a.ts",
+              range: { start: { line: 0, col: 0 }, end: { line: 0, col: 5 } },
+            }),
+          ).toBe(true);
+        });
+        const popup = await screen.findByRole("dialog", { name: "SQL Preview" });
+        expect(popup).toHaveAttribute("data-popup", "");
+        const firstFrame = await waitFor(() => {
+          const f = document.querySelector<HTMLIFrameElement>("iframe");
+          expect(f).not.toBeNull();
+          return f!;
+        });
+
+        // `dialog.resize` updates popup dimensions and replies with the clamped size.
+        const posted: Array<Record<string, unknown>> = [];
+        vi.spyOn(firstFrame.contentWindow!, "postMessage").mockImplementation((m) => {
+          posted.push(m as Record<string, unknown>);
+        });
+        act(() => {
+          window.dispatchEvent(
+            new MessageEvent("message", {
+              data: { tag: FRAME_TAG, call: 2, op: "dialog.resize", args: { width: 380, height: 140 } },
+              source: firstFrame.contentWindow,
+            }),
+          );
+        });
+        await waitFor(() =>
+          expect(posted).toContainEqual({ tag: FRAME_TAG, reply: 2, value: { width: 380, height: 140 } }),
+        );
+        expect(popup.style.width).toBe("380px");
+        expect(popup.style.height).toBe("140px");
+
+        // Re-revealing at a new range keeps the same iframe mounted.
+        act(() => {
+          openPluginDialog("acme.sql", "preview", {
+            path: "/work/a.ts",
+            range: { start: { line: 2, col: 0 }, end: { line: 2, col: 7 } },
+          });
+        });
+        expect(document.querySelector("iframe")).toBe(firstFrame);
+
+        // Outside click closes the anchored popup and emits the `closed` view event.
+        fireEvent.pointerDown(document.body);
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        await waitFor(() => expect(events).toEqual([{ kind: "closed" }]));
+      } finally {
+        dispose();
+      }
+    } finally {
+      _setActiveEditor(null);
+      _removeEditor(leftSplit);
+      _removeEditor(rightSplit);
+      leftSplit.view.destroy();
+      leftSplit.view.dom.remove();
+      rightSplit.view.destroy();
+      rightSplit.view.dom.remove();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("closes a modal dialog with dismissOnOutsideClick on backdrop click without closing on window blur", async () => {
+    const events: ViewEvent[] = [];
+    const base = createMemoryPluginsBackend();
+    const backend: PluginsBackend = {
+      ...base,
+      viewEvent: async (_plugin, _view, event) => {
+        events.push(event);
+      },
+    };
+    setPluginsBackend(backend);
+
+    const dispose = projectDialog("acme.sql", { ...decl, dismissOnOutsideClick: true });
+    try {
+      const Overlay = registered()!.component;
+      render(<Overlay />);
+      act(() => {
+        openPluginDialog("acme.sql", "preview");
+      });
+      await waitFor(() => expect(screen.getByRole("dialog")).toBeTruthy());
+
+      // Window blur (e.g. Cmd+Tab to another app) must NOT dismiss the dialog.
+      fireEvent.blur(window);
+      expect(screen.getByRole("dialog")).toBeTruthy();
+      expect(events).toEqual([]);
+
+      // Clicking outside the dialog inside the IDE window closes it and emits `closed`.
+      const backdrop = document.querySelector<HTMLElement>("[data-dialog-backdrop]")!;
+      fireEvent.pointerDown(backdrop);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(events).toEqual([{ kind: "closed" }]));
+    } finally {
+      dispose();
+    }
   });
 });

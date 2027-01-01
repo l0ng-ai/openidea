@@ -103,7 +103,12 @@ function model() {
         canUndo: true,
         cells: document.cells.map((cell) => (cell.id === edit.cell ? { ...cell, source: edit.source } : cell)),
       };
-      return structuredClone(document);
+      return {
+        version: document.version,
+        dirty: document.dirty,
+        canUndo: document.canUndo,
+        canRedo: document.canRedo,
+      };
     },
     save: async () => {
       document = { ...document, dirty: false };
@@ -156,6 +161,157 @@ describe("shared notebook mutation session", () => {
     await Promise.resolve();
     expect(reloadExternal).not.toHaveBeenCalled();
     expect(session.getState().snapshot?.cells[0]?.source).toBe("mine");
+  });
+
+  type Cells = NotebookSnapshot["cells"];
+  async function duringReload(base: string, disk: string | ((cells: Cells) => Cells)) {
+    const m = model();
+    const cell = { ...m.read().cells[0]!, source: base };
+    const other = { ...cell, id: "cell-b", source: "other" };
+    m.replace({ ...m.read(), cells: [cell, other] });
+    const answer = deferred<void>();
+    const started = deferred<void>();
+    m.backend.reloadExternal = async () => {
+      const cells =
+        typeof disk === "string" ? [{ ...cell, source: disk }, other] : disk(structuredClone(m.read().cells));
+      m.replace({ ...m.read(), version: 2, cells });
+      const reloaded = structuredClone(m.read());
+      started.resolve();
+      await answer.promise;
+      return reloaded;
+    };
+    const session = new NotebookSession("/p/a.ipynb", m.backend, true);
+    await session.load();
+    changedOnDisk(session.path);
+    await started.promise;
+    let state = EditorState.create({ doc: base });
+    const type = (from: number, insert: string, to = from) => {
+      const tr = state.update({ changes: { from, to, insert } });
+      state = tr.state;
+      session.edit({ type: "setSource", cell: cell.id, source: state.doc.toString() });
+    };
+    return { m, session, type, answer };
+  }
+
+  it("keeps typing visible and holds Save until a reload of another cell answers", async () => {
+    const { m, session, type, answer } = await duringReload("😀", (cells) => {
+      cells[1]!.source = "on disk";
+      return cells;
+    });
+    const edit = vi.spyOn(m.backend, "edit");
+    type(2, "a");
+    const saved = session.save();
+    await Promise.resolve();
+    type(3, "b");
+    expect(session.cells()[0]!.source).toBe("😀ab");
+    expect(edit).not.toHaveBeenCalled();
+    answer.resolve();
+    await saved;
+    expect(m.read().cells.map((cell) => cell.source)).toEqual(["😀ab", "on disk"]);
+    expect(session.isDirty()).toBe(false);
+    await session.close();
+  });
+
+  it.each([
+    ["separate lines", "a = 1\nb = 2", "a = 10\nb = 2", 11, 11, "!"],
+    ["identical insertions", "x = 1", "x = 11", 4, 4, "1"],
+    ["append", "x = 1\nwork()\n", "x = 10\nwork()\nwork()\n", 13, 13, "work()\n"],
+    ["delete", "x = 1\nwork()\nwork()\n", "x = 10\nwork()\n", 13, 20, ""],
+    ["delete without newline", "x = 1\nwork()\nwork()\n", "x = 10\nwork()\n", 13, 19, ""],
+    ["paste over a selection", "x = 1\nwork()\n", "x = 10\nwork()\nwork()\n", 6, 12, "work()\nwork()"],
+  ])("keeps the draft when both sides edit the same cell (%s)", async (_, base, disk, from, to, insert) => {
+    const { m, session, type, answer } = await duringReload(base, disk);
+    type(from, insert, to);
+    const typed = base.slice(0, from) + insert + base.slice(to);
+    answer.resolve();
+    await expect(session.save()).rejects.toThrow("changed on disk");
+    expect(m.read().cells[0]!.source).toBe(disk);
+    expect(session.pendingSources()).toEqual([{ cell: "cell-a", source: typed }]);
+    expect(session.isDirty()).toBe(true);
+    await session.close();
+  });
+
+  it.each([
+    ["removed", (cells: Cells) => cells.slice(1)],
+    ["replaced", (cells: Cells) => [{ ...cells[0]!, id: "new" }, cells[1]!]],
+    ["moved", (cells: Cells) => cells.reverse()],
+    ["converted", (cells: Cells) => [{ ...cells[0]!, cellType: "markdown" }, cells[1]!]],
+    ["executed", (cells: Cells) => [{ ...cells[0]!, executionCount: 1 }, cells[1]!]],
+  ] as const)("retains the draft when the edited cell was %s on disk", async (_, change) => {
+    const { m, session, type, answer } = await duringReload("original", change);
+    const edit = vi.spyOn(m.backend, "edit");
+    type(0, "unsaved", "original".length);
+    answer.resolve();
+    await expect(session.save()).rejects.toThrow("changed on disk");
+    expect(session.pendingSources()).toEqual([{ cell: "cell-a", source: "unsaved" }]);
+    expect(edit).not.toHaveBeenCalled();
+    await session.close();
+  });
+
+  it("blocks a pending deletion of a cell edited on disk", async () => {
+    const { m, session, answer } = await duringReload("original", "external");
+    const edit = vi.spyOn(m.backend, "edit");
+    session.edit({ type: "deleteCell", cell: "cell-a" });
+    answer.resolve();
+    await expect(session.save()).rejects.toThrow("changed on disk");
+    expect(edit).not.toHaveBeenCalled();
+    await session.close();
+  });
+
+  it("blocks the entire queue if a later draft conflicts", async () => {
+    const { m, session, type, answer } = await duringReload("original", "external");
+    const edit = vi.spyOn(m.backend, "edit");
+    session.edit({ type: "setSource", cell: "cell-b", source: "first" });
+    type(0, "second");
+    answer.resolve();
+    await expect(session.save()).rejects.toThrow("changed on disk");
+    expect(edit).not.toHaveBeenCalled();
+    expect(session.pendingSources()).toEqual([
+      { cell: "cell-b", source: "first" },
+      { cell: "cell-a", source: "secondoriginal" },
+    ]);
+    await session.close();
+  });
+
+  it("keeps an inserted cell and applies typing to the original cell by id", async () => {
+    const { m, session, type, answer } = await duringReload("original", (cells) => [
+      { ...cells[0]!, id: "new", source: "inserted" },
+      ...cells,
+    ]);
+    type(8, "!");
+    answer.resolve();
+    await session.save();
+    expect(m.read().cells.map((cell) => cell.source)).toEqual(["inserted", "original!", "other"]);
+    await session.close();
+  });
+
+  it("retains overlapping edits as a conflict across Save and Retry until explicit discard", async () => {
+    const { m, session, type, answer } = await duringReload("f(1, 1)", "g(1, 1, 1)");
+    const save = vi.spyOn(m.backend, "save");
+    type(6, ", 1");
+    answer.resolve();
+    await expect(session.save()).rejects.toThrow("changed on disk");
+    expect(session.getState().error).toContain("changed on disk");
+    expect(session.cells()[0]!.source).toBe("f(1, 1, 1)");
+    type(10, "!");
+    await expect(session.flush()).rejects.toThrow("changed on disk");
+    expect(session.isDirty()).toBe(true);
+    expect(session.pendingSources()).toEqual([{ cell: "cell-a", source: "f(1, 1, 1)!" }]);
+    expect(save).not.toHaveBeenCalled();
+    expect(m.read().cells[0]!.source).toBe("g(1, 1, 1)");
+    // The editor can still offer Discard when closing the last tab.
+    await session.prepareClose();
+    expect(session.isDirty()).toBe(true);
+    await expect(session.save()).rejects.toThrow("changed on disk");
+    m.backend.reload = m.backend.get;
+    await session.discard().finally(() => session.cancelClose());
+    expect(session.getState().error).toBeNull();
+    expect(session.cells()[0]!.source).toBe("g(1, 1, 1)");
+    expect(session.isDirty()).toBe(false);
+    session.edit({ type: "setSource", cell: "cell-a", source: "fresh edit" });
+    await session.save();
+    expect(m.read().cells[0]!.source).toBe("fresh edit");
+    await session.close();
   });
 
   it("lists local interpreters without waiting for saved Jupyter servers", async () => {
@@ -322,17 +478,153 @@ describe("shared notebook mutation session", () => {
     await session.close();
   });
 
-  it("rebases stable-cell source intent after an OutOfSync response", async () => {
+  it("rebases stable-cell source intent over kernel run updates", async () => {
     const m = model();
     const session = new NotebookSession("/p/a.ipynb", m.backend, true);
     await session.load();
-    m.replace({ ...snapshot(), version: 4, cells: [{ ...snapshot().cells[0]!, source: "other split changed this" }] });
+    // The kernel also stores timestamps under metadata.execution.
+    m.replace({
+      ...snapshot(),
+      version: 4,
+      cells: [
+        {
+          ...snapshot().cells[0]!,
+          executionCount: 1,
+          metadata: { execution: { "iopub.status.busy": "2026-01-01T00:00:00Z" } },
+          outputs: [{ type: "stream", text: "ran" }],
+        },
+      ],
+    });
     session.edit({ type: "setSource", cell: "cell-a", source: "retained user intent" });
     await session.flush();
     expect(m.read().cells[0]!.source).toBe("retained user intent");
+    expect(m.read().cells[0]!.executionCount).toBe(1);
+    expect(m.read().cells[0]!.metadata).toEqual({ execution: { "iopub.status.busy": "2026-01-01T00:00:00Z" } });
     expect(session.getState().snapshot?.version).toBe(5);
     expect(session.getState().pending).toBe(0);
     await session.close();
+  });
+
+  it("raises the reload conflict instead of resending typing over a cell another window took", async () => {
+    // Two windows of one project share one backend document; only the window whose
+    // reloadExternal hands out the snapshot sees another program's change (#9968).
+    const m = model();
+    const reloadExternal = vi.fn(async () => {
+      if (m.read().cells[0]!.source === "external") return null;
+      const taken = {
+        ...m.read(),
+        version: m.read().version + 1,
+        cells: m.read().cells.map((cell) => ({ ...cell, source: "external" })),
+      };
+      m.replace(taken);
+      return structuredClone(taken);
+    });
+    m.backend.reloadExternal = reloadExternal;
+    const first = new NotebookSession("/p/a.ipynb", m.backend, true);
+    const second = new NotebookSession("/p/a.ipynb", m.backend, true);
+    const edit = vi.spyOn(m.backend, "edit");
+    await first.load();
+    await second.load();
+    changedOnDisk("/p/a.ipynb");
+    await vi.waitFor(() => expect(first.cells()[0]!.source).toBe("external"));
+    expect(second.cells()[0]!.source).toBe("original");
+    // Typing in the stale window queues its stale text; the rebase must not resend it
+    // over the taken change.
+    second.edit({ type: "setSource", cell: "cell-a", source: "stale!" });
+    await expect(second.flush()).rejects.toThrow("changed on disk");
+    expect(edit).toHaveBeenCalledTimes(1);
+    expect(m.read().cells[0]!.source).toBe("external");
+    expect(second.pendingSources()).toEqual([{ cell: "cell-a", source: "stale!" }]);
+    expect(second.cells()[0]!.source).toBe("stale!");
+    expect(second.isDirty()).toBe(true);
+    await expect(second.save()).rejects.toThrow("changed on disk");
+    expect(m.read().cells[0]!.source).toBe("external");
+    // Only an explicit discard (reload from disk) clears the conflict.
+    m.backend.reload = async () => structuredClone(m.read());
+    await second.discard();
+    expect(second.cells()[0]!.source).toBe("external");
+    expect(second.isDirty()).toBe(false);
+    expect(second.getState().error).toBeNull();
+    await Promise.all([first.close(), second.close()]);
+  });
+
+  it("raises the reload conflict when the refetch shows the target cell deleted", async () => {
+    // A deleted target is a changed target: `conflictsWithRebase` treats a missing
+    // cell like a changed one, so typing into a cell another program removed also
+    // raises the conflict instead of being resent.
+    const m = model();
+    const edit = vi.spyOn(m.backend, "edit");
+    const session = new NotebookSession("/p/a.ipynb", m.backend, true);
+    await session.load();
+    m.replace({ ...snapshot(), version: 4, cells: [] });
+    session.edit({ type: "setSource", cell: "cell-a", source: "typed into a gone cell" });
+    await expect(session.flush()).rejects.toThrow("changed on disk");
+    // The stale text was not resent and stays as a draft until an explicit discard.
+    expect(edit).toHaveBeenCalledTimes(1);
+    expect(m.read().cells).toHaveLength(0);
+    expect(m.read().version).toBe(4);
+    expect(session.pendingSources()).toEqual([{ cell: "cell-a", source: "typed into a gone cell" }]);
+    expect(session.isDirty()).toBe(true);
+    // Only an explicit discard (reload from disk) clears the conflict.
+    m.backend.reload = async () => structuredClone(m.read());
+    await session.discard();
+    expect(session.isDirty()).toBe(false);
+    expect(session.getState().error).toBeNull();
+    await session.close();
+  });
+
+  it("still detects non-execution metadata changes when rebasing", async () => {
+    const m = model();
+    const session = new NotebookSession("/p/a.ipynb", m.backend, true);
+    await session.load();
+    m.replace({ ...snapshot(), version: 2, cells: [{ ...snapshot().cells[0]!, metadata: { tags: ["keep"] } }] });
+    session.edit({ type: "setSource", cell: "cell-a", source: "draft" });
+    await expect(session.save()).rejects.toThrow("changed on disk");
+    expect(m.read().cells[0]!.source).toBe("original");
+    await session.close();
+  });
+
+  it("checks later queued sources before accepting a newer version for the first edit", async () => {
+    const m = model();
+    const cell = m.read().cells[0]!;
+    m.replace({ ...m.read(), cells: [cell, { ...cell, id: "cell-b" }] });
+    const session = new NotebookSession("/p/a.ipynb", m.backend, true);
+    await session.load();
+    const edit = vi.spyOn(m.backend, "edit");
+    const save = vi.spyOn(m.backend, "save");
+    m.replace({ ...m.read(), version: 2, cells: [{ ...cell, source: "newer" }, m.read().cells[1]!] });
+    session.edit({ type: "setSource", cell: "cell-b", source: "unrelated" });
+    session.edit({ type: "setSource", cell: "cell-a", source: "stale" });
+    await expect(session.save()).rejects.toThrow("changed on disk");
+    await session.prepareClose();
+    expect(session.isDirty()).toBe(true);
+    await expect(session.save()).rejects.toThrow("changed on disk");
+    session.cancelClose();
+    await expect(session.flush()).rejects.toThrow("changed on disk");
+    expect(edit).toHaveBeenCalledTimes(1);
+    expect(save).not.toHaveBeenCalled();
+    expect(m.read().cells.map((c) => c.source)).toEqual(["newer", "original"]);
+    expect(session.cells().map((c) => c.source)).toEqual(["stale", "unrelated"]);
+    await session.close();
+  });
+
+  it("discards only the stale draft on close while another window has unsaved typing", async () => {
+    const m = model();
+    const first = new NotebookSession("/p/a.ipynb", m.backend, true);
+    const second = new NotebookSession("/p/a.ipynb", m.backend, true);
+    await first.load();
+    await second.load();
+    first.edit({ type: "setSource", cell: "cell-a", source: "unsaved" });
+    await first.flush();
+    second.edit({ type: "setSource", cell: "cell-a", source: "stale" });
+    await second.prepareClose();
+    await expect(second.save()).rejects.toThrow("changed on disk");
+    await second.discard();
+    await second.close();
+    expect(m.read().dirty).toBe(true);
+    await first.save();
+    expect(m.read().cells[0]!.source).toBe("unsaved");
+    await first.close();
   });
 
   it("orders typing after an in-flight undo so its response cannot overwrite the new source", async () => {
@@ -635,6 +927,56 @@ describe("shared notebook mutation session", () => {
     expect(session.getState().error).toBeNull();
     await session.close();
   });
+
+  it("keeps cell outputs when a source edit is acknowledged without a snapshot", async () => {
+    const m = model();
+    const outputs = [{ output_type: "display_data", data: { "image/png": "abc" }, metadata: {} }];
+    m.replace({
+      ...snapshot(),
+      cells: [{ ...snapshot().cells[0]!, outputs, executionCount: 1 }],
+    });
+    const session = new NotebookSession("/p/a.ipynb", m.backend, true);
+    await session.load();
+    session.edit({ type: "setSource", cell: "cell-a", source: "typed" });
+    await session.settled();
+    expect(session.getState().snapshot?.cells[0]?.source).toBe("typed");
+    expect(session.getState().snapshot?.cells[0]?.outputs).toEqual(outputs);
+    expect(session.getState().snapshot?.version).toBe(2);
+    expect(session.getState().snapshot?.canUndo).toBe(true);
+    await session.close();
+  });
+
+  it("refetches outputs when a source acknowledgement version moved because a cell ran", async () => {
+    const m = model();
+    const session = new NotebookSession("/p/a.ipynb", m.backend, true);
+    await session.load();
+    m.backend.edit = async (_id, _version, edit) => {
+      if (edit.type !== "setSource") throw new Error("expected a source edit");
+      m.replace({
+        ...m.read(),
+        version: 4,
+        dirty: true,
+        canUndo: true,
+        cells: [
+          {
+            ...m.read().cells[0]!,
+            source: edit.source,
+            executionCount: 1,
+            outputs: [{ output_type: "stream", name: "stdout", text: "ran\n" }],
+          },
+        ],
+      });
+      return { version: 4, dirty: true, canUndo: true, canRedo: false };
+    };
+    session.edit({ type: "setSource", cell: "cell-a", source: "typed while running" });
+    await session.settled();
+    expect(session.getState().snapshot?.version).toBe(4);
+    expect(session.getState().snapshot?.cells[0]?.source).toBe("typed while running");
+    expect(session.getState().snapshot?.cells[0]?.outputs).toEqual([
+      { output_type: "stream", name: "stdout", text: "ran\n" },
+    ]);
+    await session.close();
+  });
 });
 
 describe("caretAfterHistory", () => {
@@ -786,6 +1128,15 @@ describe("notebook run progress", () => {
         content: { key, date: "2026-01-01T00:00:00Z", status },
       });
     };
+    const emit = (event: Record<string, unknown>) => {
+      channel.onmessage({
+        id: "document-a",
+        version: 1,
+        changedCells: [],
+        content: {},
+        ...event,
+      });
+    };
     const paint = () => frames.splice(0).forEach((frame) => frame(0));
     const finish = async () => {
       done.resolve(m.read());
@@ -795,7 +1146,7 @@ describe("notebook run progress", () => {
       executing: session.getState().executing?.cell ?? null,
       queued: [...session.getState().queued],
     });
-    return { session, send, paint, finish, state };
+    return { session, send, emit, paint, finish, state };
   }
 
   it("queues every cell, then marks the one the kernel is busy with", async () => {
@@ -822,6 +1173,25 @@ describe("notebook run progress", () => {
       ["cell-a", true],
       ["cell-b", false],
     ]);
+    await run.finish();
+  });
+
+  it("records output truncation before the buffer and clears it when the cell starts again", async () => {
+    const run = await running();
+    run.emit({ cell: "cell-a", kind: "output_truncated", content: { reason: "messages" } });
+    expect(run.session.truncated.has("cell-a")).toBe(true);
+    expect(run.session.truncated.has("cell-b")).toBe(false);
+    for (let i = 0; i < 300; i++) {
+      run.emit({ cell: "cell-b", kind: "stream", content: { name: "stdout", text: `${i}\n` } });
+    }
+    run.emit({ cell: "cell-b", kind: "output_truncated", content: { reason: "bytes" } });
+    expect(run.session.truncated.has("cell-b")).toBe(true);
+    expect(run.session.truncated.has("cell-a")).toBe(true);
+    run.send("cell-a", "iopub.status.busy");
+    expect(run.session.truncated.has("cell-a")).toBe(false);
+    expect(run.session.truncated.has("cell-b")).toBe(true);
+    run.send("cell-b", "iopub.status.busy");
+    expect(run.session.truncated.has("cell-b")).toBe(false);
     await run.finish();
   });
 

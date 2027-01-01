@@ -4,7 +4,8 @@ import { _addEditor, _removeEditor, iconAreaSource, type TextEditorHandle } from
 import { useProject } from "@/platform/project";
 import { provideEditorService, provideNotificationService } from "@/workbench/contributions";
 import { springControllers } from "./endpoints";
-import { generateRequests, GENERATE_REQUEST, springEditorExtension, springMenuItems } from "./editor";
+import { GENERATE_REQUEST } from "./actionIds";
+import { generateRequests, springEditorExtension, springMenuItems } from "./editor";
 
 // No backend here: the file commands answer like a project without Spring
 // configuration files (empty configs, the files the body lookup probes missing).
@@ -70,6 +71,41 @@ describe("generate requests from a mapping", () => {
     } finally {
       view.destroy();
       useProject.setState({ settings });
+    }
+  });
+
+  it("marks mappings with collection return types in the gutter", async () => {
+    const path = "/p/DriverConnectionController.java";
+    const source = `package demo;
+
+import java.util.List;
+import java.util.Map;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/demo")
+public class DriverConnectionController {
+    @PostMapping("/driver/connect")
+    public ResponseEntity<String> connect() { return ResponseEntity.ok(""); }
+
+    @PostMapping("/driver/connect2")
+    public Map<String, Object> connect2() { return ResponseEntity.ok(new HashMap<>()); }
+
+    @PostMapping("/driver/connect3")
+    public List<String> list() { return ResponseEntity.ok(Collections.emptyList()); }
+
+    public void helper() {}
+}
+`;
+    const view = new EditorView({
+      doc: source,
+      extensions: springEditorExtension({ doc: 1, path, language: "java", uiMode: null, readOnly: false }),
+    });
+    try {
+      await vi.waitFor(() => expect(view.state.facet(iconAreaSource)[0]!.markers(view).size).toBe(4));
+    } finally {
+      view.destroy();
     }
   });
 

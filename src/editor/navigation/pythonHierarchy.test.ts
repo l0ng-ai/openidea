@@ -6,13 +6,16 @@ import {
   classAt,
   classItem,
   isPythonPath,
+  librarySubtypes,
   pythonAncestors,
+  pythonAncestorsWithLibraries,
   pythonDescendants,
   pythonHierarchy,
   pythonImplementationTargets,
   pythonOverriddenMethods,
   pythonSuperDeps,
   pythonSupertypes,
+  type LibraryDeps,
 } from "./pythonHierarchy";
 
 const cls = (path: string, line: number, name: string, bases: string[] = []): ClassInheritance => ({
@@ -90,6 +93,30 @@ describe("Python inheritance graph helpers", () => {
       path: "/p/dog.py",
       selectionRange: { start: { line: 2, col: 6 }, end: { line: 2, col: 9 } },
     });
+  });
+
+  it("follows a patched graph and forgets the replaced classes", () => {
+    const patched = pythonHierarchy(GRAPH, {
+      readFiles: async (paths) => new Map(paths.map((p) => [p, FILES[p] ?? null])),
+    });
+    const moved = cls("/p/dog.py", 5, "Wolf", ["Base"]);
+    patched.index.replaceClasses("/p/dog.py", [moved]);
+    expect(classAt(patched, "/p/dog.py", { line: 2, col: 6 })).toBeNull();
+    expect(classAt(patched, "/p/dog.py", { line: 5, col: 6 })).toBe(moved);
+    const renamed = cls("/p/dog.py", 5, "Hound", ["Base"]);
+    patched.index.replaceClasses("/p/dog.py", [renamed]);
+    expect(classAt(patched, "/p/dog.py", { line: 5, col: 6 })).toBe(renamed);
+    expect(classAt(patched, "/p/dog.py", { line: 5, col: 0 })).toBe(renamed);
+  });
+
+  it("picks the class at the column when two share a line", () => {
+    const first = { ...cls("/p/two.py", 0, "First"), col: 0 };
+    const second = { ...cls("/p/two.py", 0, "Second"), col: 12 };
+    const two = pythonHierarchy([first, second], { readFiles: async () => new Map<string, string[] | null>() });
+    expect(classAt(two, "/p/two.py", { line: 0, col: 0 })).toBe(first);
+    expect(classAt(two, "/p/two.py", { line: 0, col: 12 })).toBe(second);
+    // Two classes on the line and none at that column: no single-class fallback.
+    expect(classAt(two, "/p/two.py", { line: 0, col: 3 })).toBeNull();
   });
 });
 
@@ -197,7 +224,7 @@ describe("Python overridden methods (usages through a base)", () => {
 });
 
 describe("the project's subclass map", () => {
-  it("reads the deciding imports in one batch and looks up only modules that can name a class", async () => {
+  it("reads the deciding imports in one batch and checks for re-exported names", async () => {
     const graph = [
       cls("/p/a.py", 0, "Base"),
       cls("/p/b.py", 0, "Base"),
@@ -224,9 +251,66 @@ describe("the project's subclass map", () => {
     });
     const map = await subclassMap(index);
     expect(reads).toEqual([["/p/c.py", "/p/d.py", "/p/e.py"]]);
-    // pydantic's BaseModel is no class of the project: its module is never looked up.
-    expect(lookups.sort()).toEqual([".a", ".b"]);
+    // Even a name absent from the graph could be a re-export alias.
+    expect(lookups.sort()).toEqual([".a", ".b", "pydantic"]);
     expect(map.get("/p/a.py:0:6")?.map((c) => c.name)).toEqual(["Child"]);
     expect(map.get("/p/b.py:0:6")?.map((c) => c.name)).toEqual(["Other"]);
+  });
+});
+
+describe("classes of installed packages", () => {
+  // A package re-exporting its class, a vendor package and a project class that inherit from it,
+  // and an unrelated class of the same name.
+  const LIB: Record<string, { classes: ClassInheritance[]; lines: string[] }> = {
+    "/lib/core/models.py": {
+      classes: [cls("/lib/core/models.py", 2, "Chat", ["Runnable", "ABC"])],
+      lines: ["from .base import Runnable", "from abc import ABC"],
+    },
+    "/lib/core/base.py": { classes: [cls("/lib/core/base.py", 0, "Runnable")], lines: [] },
+    "/lib/core/__init__.py": { classes: [], lines: ["from core.models import Chat"] },
+    "/lib/abc.py": { classes: [cls("/lib/abc.py", 0, "ABC")], lines: [] },
+    "/lib/vendor/chat.py": {
+      classes: [cls("/lib/vendor/chat.py", 1, "Vendor", ["Chat"])],
+      lines: ["from core import Chat"],
+    },
+    "/lib/other/chat.py": {
+      classes: [cls("/lib/other/chat.py", 0, "Chat"), cls("/lib/other/chat.py", 3, "Room", ["Chat"])],
+      lines: [],
+    },
+  };
+  const PROJECT_LINES = ["from core import Chat"];
+  const MODULES: Record<string, string> = {
+    core: "/lib/core/__init__.py",
+    "core.models": "/lib/core/models.py",
+    ".base": "/lib/core/base.py",
+    abc: "/lib/abc.py",
+  };
+  const own = cls("/p/bot.py", 2, "Bot", ["Chat"]);
+  const child = cls("/p/bot.py", 5, "ChildBot", ["Bot"]);
+  const deps: LibraryDeps = {
+    readFiles: async (paths) =>
+      new Map(paths.map((p) => [p, p === "/p/bot.py" ? PROJECT_LINES : (LIB[p]?.lines ?? null)])),
+    moduleFile: async (module) => MODULES[module] ?? null,
+    fileClasses: async (path) => LIB[path]?.classes ?? [],
+    relatedClasses: async (path) => [
+      ...(LIB[path]?.classes ?? []),
+      ...Object.entries(LIB).flatMap(([p, file]) => (p === path ? [] : file.classes)),
+    ],
+  };
+  const project = pythonHierarchy([own, child], { readFiles: deps.readFiles, moduleFile: async () => null });
+  const names = (found: ClassInheritance[] | null) => found?.map((c) => c.name);
+
+  it("finds the subclasses in the project and the packages, through re-exports", async () => {
+    const found = await librarySubtypes(project, deps, "/lib/core/models.py", { line: 2, col: 6 });
+    expect(names(found)?.toSorted()).toEqual(["Bot", "Vendor"]);
+    expect(await librarySubtypes(project, deps, "/lib/core/models.py", { line: 0, col: 0 })).toBeNull();
+  });
+
+  it("follows the bases of a class into the packages and the standard library", async () => {
+    const above = (path: string, line: number) => pythonAncestorsWithLibraries(project, deps, path, { line, col: 6 });
+    expect(names(await above("/p/bot.py", 5))).toEqual(["Bot", "Chat", "Runnable", "ABC"]);
+    expect((await above("/p/bot.py", 2))?.[0]?.path).toBe("/lib/core/models.py");
+    expect(names(await above("/lib/vendor/chat.py", 1))).toEqual(["Chat", "Runnable", "ABC"]);
+    expect(await above("/lib/vendor/chat.py", 9)).toBeNull();
   });
 });

@@ -51,20 +51,26 @@ export interface SyncHost {
 export type Scheduler = (fn: () => void) => void;
 
 /** Next animation frame, or a short timeout when frames are paused (window hidden or occluded). */
-export const frameScheduler: Scheduler = (fn) => {
-  if (typeof requestAnimationFrame !== "function") {
-    setTimeout(fn, 0);
-    return;
-  }
+export function frameScheduler(fn: () => void, delay = 50): () => void {
   let done = false;
-  const once = () => {
+  let frame: number | undefined;
+  const cancel = () => {
     if (done) return;
     done = true;
+    clearTimeout(timer);
+    if (frame !== undefined) cancelAnimationFrame(frame);
+  };
+  const once = () => {
+    if (done) return;
+    // A paused frame can keep the document alive long after the timeout has flushed it.
+    cancel();
     fn();
   };
-  requestAnimationFrame(once);
-  setTimeout(once, 50);
-};
+  const hasFrames = typeof requestAnimationFrame === "function";
+  const timer = setTimeout(once, hasFrames ? delay : 0);
+  if (hasFrames) frame = requestAnimationFrame(once);
+  return cancel;
+}
 
 export function toTextChanges(cs: ChangeSet): TextChange[] {
   const out: TextChange[] = [];
@@ -72,6 +78,24 @@ export function toTextChanges(cs: ChangeSet): TextChange[] {
     out.push({ from: fromA, to: toA, insert: inserted.toString() });
   });
   return out;
+}
+
+/** UTF-8 byte length: surrogate pair 4 bytes, lone surrogate 3, 2-byte range 2, ASCII 1. */
+export function utf8Length(s: string): number {
+  let bytes = 0;
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < s.length) {
+      const next = s.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else bytes += 3;
+    } else bytes += 3;
+  }
+  return bytes;
 }
 
 interface RemotePatch {
@@ -89,10 +113,14 @@ export class DocSync {
   serverVersion: number;
   confirmed: Text;
   localText: Text;
+  /** Exact UTF-8 byte length of `localText`. */
+  utf8Bytes: number;
   inflight: ChangeSet | null = null;
   buffer: ChangeSet | null = null;
   /** Number of local edit requests acked; `saveAndHandOff` compares it to find edits made during a save. */
   acked = 0;
+  /** The version of the text that the last change of `localText` was made to; null when it had local edits. */
+  changedFrom: number | null = null;
 
   private inflightBase = 0;
   /** inflight was transformed over a remote patch; its request will be rejected. */
@@ -103,6 +131,7 @@ export class DocSync {
   private resyncing = false;
   private generation = 0;
   private disposed = false;
+  private paused = false;
   private idleWaiters: Array<() => void> = [];
   private graceTimer: ReturnType<typeof setTimeout> | undefined;
   private draftRetry: { reason: unknown; resend: boolean } | null = null;
@@ -119,16 +148,49 @@ export class DocSync {
     this.serverVersion = version;
     this.confirmed = typeof text === "string" ? Text.of(text.split("\n")) : text;
     this.localText = this.confirmed;
+    this.utf8Bytes = utf8Length(typeof text === "string" ? text : text.toString());
   }
 
   get idle(): boolean {
     return !this.inflight && !this.buffer && !this.resyncing;
   }
 
+  /** The version whose text `localText` is; null with local edits. */
+  private get textVersion(): number | null {
+    return this.inflight || this.buffer ? null : this.serverVersion;
+  }
+
+  /** Byte delta of `changes` taking `old` to `next`; null when a change boundary splits a surrogate pair. */
+  private byteDelta(old: Text, next: Text, changes: ChangeSet): number | null {
+    let delta = 0;
+    let split = false;
+    const splits = (text: Text, pos: number) => {
+      if (pos <= 0 || pos >= text.length) return false;
+      const pair = text.sliceString(pos - 1, pos + 1);
+      const a = pair.charCodeAt(0);
+      const b = pair.charCodeAt(1);
+      return a >= 0xd800 && a <= 0xdbff && b >= 0xdc00 && b <= 0xdfff;
+    };
+    changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
+      if (split) return;
+      if (splits(old, fromA) || splits(old, toA) || splits(next, fromB) || splits(next, toB)) {
+        split = true;
+        return;
+      }
+      delta += utf8Length(inserted.toString()) - utf8Length(old.sliceString(fromA, toA));
+    });
+    return split ? null : delta;
+  }
+
   /** Records a local change (CodeMirror coordinates of the current local text). */
   local(changes: ChangeSet) {
     if (this.disposed || changes.empty) return;
-    this.localText = changes.apply(this.localText);
+    this.changedFrom = this.textVersion;
+    const old = this.localText;
+    const next = changes.apply(old);
+    const delta = this.byteDelta(old, next, changes);
+    this.utf8Bytes = delta === null ? utf8Length(next.toString()) : this.utf8Bytes + delta;
+    this.localText = next;
     this.buffer = this.buffer ? this.buffer.compose(changes) : changes;
     if (!this.flushScheduled) {
       this.flushScheduled = true;
@@ -141,7 +203,7 @@ export class DocSync {
 
   /** Sends buffered changes now if nothing is in flight. */
   flush() {
-    if (this.disposed || this.resyncing) return;
+    if (this.disposed || this.resyncing || this.paused) return;
     if (this.draftRetry) {
       const retry = this.draftRetry;
       this.draftRetry = null;
@@ -159,7 +221,7 @@ export class DocSync {
   /** Resolves when the current sync attempt settles, including recoverable failures. */
   whenIdle(): Promise<void> {
     this.flush();
-    if (this.idle || this.disposed) return Promise.resolve();
+    if (this.idle || this.disposed || this.paused) return Promise.resolve();
     return new Promise((resolve) => this.idleWaiters.push(resolve));
   }
 
@@ -169,10 +231,53 @@ export class DocSync {
     return !this.disposed && this.idle && this.confirmed.eq(this.localText);
   }
 
+  /** Fence replies from the lost connection while the view keeps accepting edits. */
+  pause() {
+    this.paused = true;
+    this.generation++;
+    clearTimeout(this.graceTimer);
+    this.pendingRemote = [];
+    this.resyncing = false;
+    this.draftRetry = null;
+    this.resolveIdle(true);
+  }
+
+  /** A lost reply plus subsequent revisions can hide whether the edit was already applied. */
+  canResume(snap: { text: string; version: number }, dirty: boolean) {
+    if (snap.text === this.confirmed.toString() || snap.text === this.localText.toString()) return true;
+    if (dirty && snap.version < this.serverVersion) return false;
+    return (
+      !this.inflight ||
+      this.inflightStale ||
+      snap.version <= this.inflightBase + 1 ||
+      this.inflight.apply(this.confirmed).toString() === snap.text
+    );
+  }
+
+  resume(snap: { text: string; version: number }) {
+    if (this.disposed || !this.paused) return;
+    this.paused = false;
+    if (this.inflight && !this.inflightStale) {
+      if (this.inflight.apply(this.confirmed).toString() === snap.text) {
+        this.onAck(snap.version);
+        return;
+      }
+      if (snap.version === this.inflightBase && snap.text === this.confirmed.toString()) {
+        // Race the original request only with the identical batch, never with later typing.
+        this.draftEditUncertain = true;
+        this.send();
+        return;
+      }
+    }
+    this.rebaseLocal(snap);
+    this.flush();
+  }
+
   /** A `docPatched` event for this document. */
   remote(patch: RemotePatch) {
     if (this.disposed || patch.version <= this.serverVersion) return;
     this.pendingRemote.push(patch);
+    if (this.paused) return;
     this.drainRemote();
     this.resolveIdle();
   }
@@ -314,6 +419,7 @@ export class DocSync {
       this.hardResync(e);
       return;
     }
+    this.changedFrom = this.textVersion;
     this.confirmed = p.apply(this.confirmed);
     this.serverVersion = patch.version;
     if (this.inflight) {
@@ -328,7 +434,11 @@ export class DocSync {
       this.buffer = buffer;
     }
     if (p.empty) return;
-    this.localText = p.apply(this.localText);
+    const old = this.localText;
+    const next = p.apply(old);
+    const delta = this.byteDelta(old, next, p);
+    this.utf8Bytes = delta === null ? utf8Length(next.toString()) : this.utf8Bytes + delta;
+    this.localText = next;
     this.host.applyRemote(p, patch.workspaceEdit);
   }
 
@@ -337,7 +447,7 @@ export class DocSync {
     const gen = ++this.generation;
     this.resyncing = true;
     clearTimeout(this.graceTimer);
-    const keepDraft = !!(this.inflight || this.buffer) && this.host.keepLocalOnResync?.();
+    const keepDraft = !!(this.inflight || this.buffer) && (this.draftEditUncertain || this.host.keepLocalOnResync?.());
     if (keepDraft && this.inflight && !isErrorKind(reason, "outOfSync")) this.draftEditUncertain = true;
     let snap: { text: string; version: number };
     try {
@@ -365,6 +475,7 @@ export class DocSync {
       this.recoverDraft(snap, reason);
       return;
     }
+    this.changedFrom = this.textVersion;
     const hadLocal = !!this.inflight || !!this.buffer;
     const local = this.localText.toString();
     this.inflight = null;
@@ -373,6 +484,7 @@ export class DocSync {
     this.rebases = 0;
     this.pendingRemote = this.pendingRemote.filter((p) => p.version > snap.version);
     this.confirmed = Text.of(snap.text.split("\n"));
+    this.utf8Bytes = utf8Length(snap.text);
     this.serverVersion = snap.version;
     const changes = minimalChanges(local, snap.text);
     if (changes.length) {
@@ -412,6 +524,10 @@ export class DocSync {
       }
     }
 
+    this.rebaseLocal(snap);
+  }
+
+  private rebaseLocal(snap: { text: string; version: number }) {
     const local = this.localText.toString();
     if (this.inflight) this.buffer = this.buffer ? this.inflight.compose(this.buffer) : this.inflight;
     this.inflight = null;
@@ -426,7 +542,7 @@ export class DocSync {
       this.applyRemoteNow({
         baseVersion: this.serverVersion,
         version: snap.version,
-        changes: minimalChanges(before, snap.text),
+        changes: minimalChanges(this.confirmed.toString(), snap.text),
       });
     }
     this.drainRemote();

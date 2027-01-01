@@ -10,7 +10,7 @@
  * debugger (a script such as `catalina.sh run`) through `JAVA_TOOL_OPTIONS`, which every JVM reads.
  */
 import { executeAction } from "@/platform/actions";
-import { call, commands, type RunConfig } from "@/platform/ipc";
+import { call, commands, isCancelled, nextRequestId, type RunConfig } from "@/platform/ipc";
 import {
   ATTACH_LISTENER,
   isJvmApplication,
@@ -19,16 +19,17 @@ import {
   optsOutOfAttach,
 } from "@/platform/javaLaunch";
 import { applyBuildPolicyToCommand } from "./buildCommand";
-import { parsePluginJavaDebug } from "@/workbench/contributions";
-import { startRun, useRun, type RunSession } from "./store";
+import { tx } from "@/platform/i18n";
+import { notifications, parsePluginJavaDebug } from "@/workbench/contributions";
+import { printNote, startRun, useRun, type RunSession } from "./store";
 import { isJunitRunner } from "./application";
 import { DELEGATED_ATTACH_LISTENER, DELEGATED_DEBUG, DELEGATED_MAIN } from "./gradleRun";
-import { isGradleTestTask } from "./gradleModuleTests";
+import { isGradleTestTask, useBuildModel } from "@/platform/buildModel";
+import { useProject } from "@/platform/project";
+import { attachedModule, isMavenLaunch, isMavenTestGoal } from "./buildTarget";
 import { isWindows } from "./jvmTypes";
 
-const isMavenTestGoal = (a: string) =>
-  /^(test|verify|integration-test|surefire:test|failsafe:integration-test)$/.test(a);
-const isGradleJvmTask = (a: string) => isGradleTestTask(a) || /(^|:)(bootRun|run|integrationTest|check)$/.test(a);
+const isGradleJvmTask = (a: string) => isGradleTestTask(a) || /(^|:)(bootRun|run|check)$/.test(a);
 /** A plugin goal that runs the application in Maven's own JVM (`tomcat7:run`, `jetty:run-war`, `exec:java`). */
 const isMavenInProcessGoal = (a: string) => /^[\w.-]+(:[\w.-]+)*:(run|run-war|run-exploded|java)$/.test(a);
 const JVM_ADAPTERS = ["java-debug", "kotlin-debug-adapter"];
@@ -81,7 +82,7 @@ export function jdwpLaunch(config: RunConfig, jdwpPort?: number): RunConfig | nu
     return args.length
       ? { ...config, args: [...agentOptions(config, args.join(" ")), ...args] }
       : { ...config, env: withOption(config.env, "JDK_JAVA_OPTIONS", agentText(config, config.env.JDK_JAVA_OPTIONS)) };
-  if (config.kind === "maven" || /(^|\/)mvnw?(\.cmd)?$/.test(config.command)) {
+  if (isMavenLaunch(config)) {
     if (args.some((a) => a === "spring-boot:run" || /:spring-boot-maven-plugin:[^:]*:run$/.test(a))) {
       const options = agentText(config, propertyValue(args, "spring-boot.run.jvmArguments"));
       return { ...config, args: withProperty(args, "spring-boot.run.jvmArguments", options) };
@@ -107,7 +108,7 @@ export function jdwpLaunch(config: RunConfig, jdwpPort?: number): RunConfig | nu
       return missing.length ? { ...config, args: [...args, ...missing] } : config;
     }
     // Gradle Test forks test workers: the init script gives them a dynamic JDWP port.
-    if (config.isTest || args.some((a) => isGradleTestTask(a) || /(^|:)integrationTest$/.test(a)))
+    if (config.isTest || args.some(isGradleTestTask))
       return args.includes(DELEGATED_DEBUG) ? config : { ...config, args: [...args, DELEGATED_DEBUG] };
     // BootRun's init script gives the forked application JVM a dynamic port.
     if (args.some((a) => /(^|:)bootRun$/.test(a)))
@@ -174,7 +175,7 @@ export const isTestForkBanner = (line: string) => /^(?:\[INFO\])?\s*T E S T S$/.
 
 /** A Maven test launch: its Surefire / Failsafe fork holds the "Listening" line, so pin its JDWP port. */
 function needsPinnedPort(config: RunConfig): boolean {
-  if (config.kind !== "maven" && !/(^|\/)mvnw?(\.cmd)?$/.test(config.command)) return false;
+  if (!isMavenLaunch(config)) return false;
   return config.isTest || config.args.some(isMavenTestGoal);
 }
 
@@ -197,6 +198,65 @@ function attachDebuggerReady(config: RunConfig, show?: boolean): Promise<boolean
   });
 }
 
+// JDWP may announce another port during shutdown, even after the tab was closed or reused.
+function acceptingAttach(session: RunSession | null) {
+  if (session?.runId == null) return null;
+  const current = useRun.getState().sessions.find((s) => s.id === session.id);
+  return current?.runId === session.runId && current.status === "running" && !current.stopped ? current.runId : null;
+}
+
+/**
+ * Attaches to the JVM Surefire / Failsafe is starting on the pinned `port`, once it listens: no
+ * debugger retries a refused connect. Waits as long as the run goes on.
+ */
+function testForkAttacher(session: () => RunSession | null, port: number, attach: (port: number) => void) {
+  let waiting = false;
+  let attached = false;
+  return {
+    attached: () => attached,
+    async forkStarted() {
+      if (waiting || acceptingAttach(session()) === null) return;
+      const { id, runId, config } = session()!;
+      waiting = true;
+      const request = nextRequestId();
+      const note = setTimeout(() => printNote(id, tx("Waiting for the test JVM to accept the debugger…") + "\n"), 500);
+      const unsubscribe = useRun.subscribe(() => {
+        if (acceptingAttach(session()) !== null) return;
+        unsubscribe();
+        clearTimeout(note);
+        void commands.cancelRequest(request).catch(() => undefined);
+      });
+      try {
+        const relay = await call(commands.debugWaitForJvm(request, port));
+        // Null: a test printed the banner, its JVM has the debugger.
+        if (relay === null) return;
+        attached = true;
+        attach(relay);
+      } catch (e) {
+        if (!isCancelled(e)) {
+          // A remote server too old to wait: attach at once and only once, as it can't tell a test's
+          // banner from the next fork's. The attach reports its own failure.
+          if (attached) return;
+          attached = true;
+          return attach(port);
+        }
+        const ended = useRun.getState().sessions.find((s) => s.id === id && s.runId === runId);
+        if (!attached && ended && !ended.stopped)
+          notifications().notify({
+            group: "run",
+            level: "warning",
+            title: tx`The debugger was not attached to '${config.name}'`,
+            body: tx("No test JVM waited for it. The build may set its own debug options for the tests."),
+          });
+      } finally {
+        clearTimeout(note);
+        unsubscribe();
+        waiting = false;
+      }
+    },
+  };
+}
+
 /** Runs `config` with a JDWP agent and attaches the Java debugger to every JVM it starts. */
 export async function debugWithAgent(config: RunConfig, show?: boolean): Promise<boolean> {
   const pinned = needsPinnedPort(config) ? await call(commands.debugFreePort()).catch(() => null) : null;
@@ -204,15 +264,16 @@ export async function debugWithAgent(config: RunConfig, show?: boolean): Promise
   if (!agent) return false;
   if (!(await attachDebuggerReady(config, show))) return true;
   const launch = await withGradleDebugScript(agent);
-  let sessionId: string | null = null;
+  let session: RunSession | null = null;
   const waiting: number[] = [];
   const attached = new Set<number>();
   const attach = (port: number) => {
-    if (attached.has(port)) return;
-    attached.add(port);
-    const runId = useRun.getState().sessions.find((s) => s.id === sessionId)?.runId ?? null;
+    const runId = acceptingAttach(session);
+    if (runId == null) return;
+    const root = useProject.getState().project?.root;
     void executeAction("debug.attach", {
       name: config.name,
+      attached: root ? () => attachedModule(config, root, useBuildModel.getState().model?.gradle ?? []) : undefined,
       // The application's module (a delegated run's working directory is the Gradle build).
       module: config.module ?? config.cwd ?? "",
       hostName: "127.0.0.1",
@@ -222,21 +283,28 @@ export async function debugWithAgent(config: RunConfig, show?: boolean): Promise
       show,
     });
   };
-  const session = await startRun(config, undefined, undefined, {
+  const testFork = pinned === null ? null : testForkAttacher(() => session, pinned, attach);
+  const attachListening = (port: number) => {
+    if (port === pinned) return void testFork!.forkStarted();
+    if (attached.has(port) || acceptingAttach(session) === null) return;
+    attached.add(port);
+    attach(port);
+  };
+  session = await startRun(config, undefined, undefined, {
     launch,
     show,
     onLine: (line) => {
-      // The pinned port is attached when the fork starts: java-debug retries the connect for
-      // 30 s, which compiling and resolving dependencies before the tests can use up.
-      const port = jdwpListeningPort(line) ?? (pinned !== null && isTestForkBanner(line) ? pinned : null);
+      const listening = jdwpListeningPort(line);
+      // The fork's own line comes once its tests run, or when the user detached the debugger.
+      if (listening !== null && listening === pinned && testFork!.attached()) return;
+      const port = listening ?? (isTestForkBanner(line) ? pinned : null);
       if (port === null) return;
-      if (sessionId) attach(port);
+      if (session) attachListening(port);
       else waiting.push(port);
     },
   });
   if (!session) return true;
-  sessionId = session.id;
-  waiting.splice(0).forEach(attach);
+  waiting.splice(0).forEach(attachListening);
   return true;
 }
 
@@ -254,13 +322,14 @@ export async function debugPluginJava(
   const target = parsePluginJavaDebug(config);
   if (!target) return null;
   if (!(await attachDebuggerReady(config, options.show))) return null;
-  let sessionId: string | null = null;
+  let session: RunSession | null = null;
   let attachedPort: number | null = null;
   const waiting: number[] = [];
   const attach = (port: number) => {
     if (attachedPort !== null) return;
+    const runId = acceptingAttach(session);
+    if (runId == null) return;
     attachedPort = port;
-    const runId = useRun.getState().sessions.find((s) => s.id === sessionId)?.runId ?? null;
     void executeAction("debug.attach", {
       name: config.name,
       module: config.module ?? config.cwd ?? "",
@@ -271,7 +340,7 @@ export async function debugPluginJava(
       show: options.show,
     });
   };
-  const session = await startRun(config, undefined, undefined, {
+  session = await startRun(config, undefined, undefined, {
     show: options.show,
     prepared: options.prepared,
     typePrepared: options.typePrepared,
@@ -279,12 +348,11 @@ export async function debugPluginJava(
     onLine: (line) => {
       const port = jdwpListeningPort(line);
       if (port === null) return;
-      if (sessionId) attach(port);
+      if (session) attach(port);
       else waiting.push(port);
     },
   });
   if (!session) return null;
-  sessionId = session.id;
   const detected = waiting.shift() ?? target.port;
   if (detected !== undefined) {
     attach(detected);

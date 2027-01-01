@@ -39,6 +39,18 @@ test("the docked Structure tree starts under the header and keeps its commands a
     .toBeLessThan(2);
 
   const viewOptions = header.getByRole("button", { name: "View Options", exact: true });
+  const toolbar = header.getByRole("button", { name: "Hide", exact: true }).locator("..");
+  const project = page.getByRole("region", { name: "Project", exact: true });
+  await project.hover();
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await expect(toolbar).toHaveCSS("opacity", "0");
+  await panel.hover();
+  await expect(toolbar).toHaveCSS("opacity", "1");
+  await project.hover();
+  await expect(toolbar).toHaveCSS("opacity", "0");
+  await viewOptions.focus();
+  await expect(toolbar).toHaveCSS("opacity", "1");
+
   await viewOptions.click();
   const viewMenu = page.getByRole("menu", { name: "View Options", exact: true });
   await expect(viewMenu.getByRole("menuitemcheckbox", { name: "Sort Alphabetically" })).toBeVisible();

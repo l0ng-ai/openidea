@@ -18,7 +18,6 @@ import {
   IconButton,
   SearchField,
   Select,
-  Spinner,
   T,
   Tabs,
   copyText,
@@ -27,6 +26,13 @@ import {
 } from "@/ui";
 import { notifications, type EditorInput } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
+import {
+  AutomationInspector,
+  DEFAULT_DRAWER_WIDTH,
+  MAX_DRAWER_WIDTH,
+  MIN_DRAWER_WIDTH,
+  RunStatusGlyph,
+} from "./AutomationInspector";
 import {
   compareAutomationsBySchedule,
   defaultAutomationsBackend,
@@ -67,6 +73,8 @@ const STARTER_TEMPLATES = [
   },
 ] as const;
 
+const WIDE_INSPECTOR_MIN_WIDTH = 900;
+
 export function AutomationsEditor({
   backend = defaultAutomationsBackend,
 }: {
@@ -83,12 +91,21 @@ export function AutomationsEditor({
   const activeTab = useAutomations((s) => s.activeTab);
   const focusAutomationId = useAutomations((s) => s.focusAutomationId);
   const focusSeq = useAutomations((s) => s.focusSeq);
+  const editorRef = useRef<HTMLDivElement>(null);
   const scrollBodyRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const rowButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const lastScrolledFocusRef = useRef<string | null>(null);
+  const inspectorTriggerRef = useRef<HTMLElement | null>(null);
   const untrustedProject = Boolean(project && !project.trusted);
   const [autoStartOverride, setAutoStartOverride] = useState<boolean | null>(null);
   const autoStartEnabled = Boolean(autoStartOverride ?? agentSettings.automations.autoStartService);
+
+  const [editorWidth, setEditorWidth] = useState(0);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [inspectedId, setInspectedId] = useState<string | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<"overview" | "runs">("overview");
+  const [drawerWidth, setDrawerWidth] = useState(DEFAULT_DRAWER_WIDTH);
 
   const [query, setQuery] = useState("");
   const [runFilter, setRunFilter] = useState<"all" | "unread" | "needsInput">("all");
@@ -102,6 +119,20 @@ export function AutomationsEditor({
   const [exportState, setExportState] = useState<{ name: string; markdown: string } | null>(null);
 
   const providerName = (id: string) => providers.find((p) => p.id === id)?.name ?? id;
+
+  useEffect(() => {
+    const el = editorRef.current;
+    if (!el) return;
+    const measure = () => {
+      const next = Math.round(el.clientWidth || el.getBoundingClientRect().width);
+      setEditorWidth((prev) => (prev === next ? prev : next));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const filteredAutomations = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -126,6 +157,54 @@ export function AutomationsEditor({
       return r.automationName.toLowerCase().includes(q) || r.provider.toLowerCase().includes(q);
     });
   }, [snapshot.runs, query, runFilter]);
+
+  const inspectedAutomation = useMemo(() => {
+    if (!inspectedId || activeTab !== "schedules") return null;
+    return (
+      filteredAutomations.find((a) => a.id === inspectedId) ??
+      snapshot.automations.find((a) => a.id === inspectedId) ??
+      null
+    );
+  }, [inspectedId, activeTab, filteredAutomations, snapshot.automations]);
+
+  const inspectedIndex = useMemo(
+    () => (inspectedAutomation ? filteredAutomations.findIndex((a) => a.id === inspectedAutomation.id) : -1),
+    [inspectedAutomation, filteredAutomations],
+  );
+
+  const wideInspector = editorWidth >= WIDE_INSPECTOR_MIN_WIDTH;
+  const splitInspectorOpen = Boolean(wideInspector && inspectedAutomation);
+  const fullInspectorOpen = Boolean(!wideInspector && inspectedAutomation);
+  const maxDrawerWidth = Math.max(MIN_DRAWER_WIDTH, Math.min(MAX_DRAWER_WIDTH, editorWidth - 420));
+  const effectiveDrawerWidth = Math.min(drawerWidth, maxDrawerWidth);
+
+  const openInspector = (id: string, tab: "overview" | "runs" = "overview", trigger?: HTMLElement | null) => {
+    if (trigger) inspectorTriggerRef.current = trigger;
+    else inspectorTriggerRef.current = rowButtonRefs.current.get(id) ?? null;
+    setSelectedId(id);
+    setInspectedId(id);
+    setInspectorTab(tab);
+  };
+
+  const closeInspector = () => {
+    const lastId = inspectedId;
+    setInspectedId(null);
+    requestAnimationFrame(() => {
+      const target = (lastId ? rowButtonRefs.current.get(lastId) : null) ?? inspectorTriggerRef.current;
+      if (lastId) rowRefs.current.get(lastId)?.scrollIntoView?.({ block: "nearest" });
+      if (target?.isConnected) target.focus({ preventScroll: true });
+    });
+  };
+
+  const stepInspector = (delta: -1 | 1) => {
+    if (inspectedIndex < 0) return;
+    const next = filteredAutomations[inspectedIndex + delta];
+    if (!next) return;
+    setSelectedId(next.id);
+    setInspectedId(next.id);
+    inspectorTriggerRef.current = rowButtonRefs.current.get(next.id) ?? null;
+    rowRefs.current.get(next.id)?.scrollIntoView?.({ block: "nearest" });
+  };
 
   useEffect(() => {
     if (scrollBodyRef.current) scrollBodyRef.current.scrollTop = 0;
@@ -349,6 +428,14 @@ export function AutomationsEditor({
   const automationMenu = (auto: AgentAutomation_Serialize): MenuItem[] => [
     {
       kind: "item",
+      id: "inspect",
+      label: "Inspect",
+      icon: "eye",
+      run: () => openInspector(auto.id, "overview"),
+    },
+    { kind: "separator" },
+    {
+      kind: "item",
       id: "run-now",
       label: "Run Now",
       icon: "run",
@@ -394,9 +481,9 @@ export function AutomationsEditor({
   ];
 
   return (
-    <div className={styles.editor} data-testid="automations-editor">
+    <div ref={editorRef} className={styles.editor} data-testid="automations-editor">
       <div className={styles.topChrome}>
-        <div className={styles.column}>
+        <div className={clsx(styles.column, splitInspectorOpen && styles.columnWide)}>
           <header className={styles.header}>
             <div className={styles.headerMain}>
               <h2 className={styles.headerTitle}>
@@ -447,7 +534,10 @@ export function AutomationsEditor({
             <Tabs
               variant="compact"
               activeId={activeTab}
-              onSelect={(id) => setAutomationsTab(id as "schedules" | "runs")}
+              onSelect={(id) => {
+                if (id !== "schedules") setInspectedId(null);
+                setAutomationsTab(id as "schedules" | "runs");
+              }}
               items={[
                 {
                   id: "schedules",
@@ -506,303 +596,421 @@ export function AutomationsEditor({
         </div>
       </div>
 
-      <div ref={scrollBodyRef} className={styles.scrollBody} data-testid="automations-scroll-body">
-        <div className={clsx(styles.column, styles.body)}>
-          {loadError && (
-            <div className={styles.errorBox} role="alert">
-              <Icon name="error" size={14} />
-              <span>{loadError}</span>
-            </div>
-          )}
-
-          {host.bootServiceError && (
-            <div className={styles.errorBox} role="alert">
-              <Icon name="warning" size={14} />
-              <span>{host.bootServiceError}</span>
-            </div>
-          )}
-
-          {untrustedProject && (
-            <div className={styles.bannerWarn} role="status">
-              <div className={styles.bannerLeft}>
-                <Icon name="warning" size={14} />
-                <span>
-                  <T>This project is untrusted. Workspace automations stay paused until you trust the project.</T>
-                </span>
-              </div>
-            </div>
-          )}
-
-          {activeTab === "schedules" ? (
-            filteredAutomations.length === 0 ? (
-              <div className={styles.emptySection}>
-                <div className={styles.emptyHeader}>
-                  <h3 className={styles.emptyTitle}>
-                    {query ? <T>No matching automations</T> : <T>Automate recurring agent workflows</T>}
-                  </h3>
-                  {!query && (
-                    <p className={styles.emptyDesc}>
-                      <T>
-                        Schedules run directly on your local host or remote daemon—even when editor windows are closed
-                        or after an OS reboot—using isolated Git worktrees so your working tree stays clean.
-                      </T>
-                    </p>
-                  )}
+      <div className={styles.workspaceSplit}>
+        {!fullInspectorOpen && (
+          <div ref={scrollBodyRef} className={styles.scrollBody} data-testid="automations-scroll-body">
+            <div className={clsx(styles.column, splitInspectorOpen && styles.columnSplit, styles.body)}>
+              {loadError && (
+                <div className={styles.errorBox} role="alert">
+                  <Icon name="error" size={14} />
+                  <span>{loadError}</span>
                 </div>
-                {!query && (
-                  <div className={styles.listFrame}>
-                    {STARTER_TEMPLATES.map((tpl) => (
-                      <button
-                        key={tpl.name}
-                        type="button"
-                        className={styles.templateRow}
-                        onClick={() => openAutomationDialog({ prefillName: tpl.name, prefillPrompt: tpl.prompt })}
-                      >
-                        <span className={styles.templateMain}>
-                          <span className={styles.templateTitle}>{tx(tpl.name)}</span>
-                          <span className={styles.templateSub}>{tx(tpl.sub)}</span>
-                        </span>
-                        <Icon name="plus" size={14} className={styles.templatePlus} />
-                      </button>
-                    ))}
+              )}
+
+              {host.bootServiceError && (
+                <div className={styles.errorBox} role="alert">
+                  <Icon name="warning" size={14} />
+                  <span>{host.bootServiceError}</span>
+                </div>
+              )}
+
+              {untrustedProject && (
+                <div className={styles.bannerWarn} role="status">
+                  <div className={styles.bannerLeft}>
+                    <Icon name="warning" size={14} />
+                    <span>
+                      <T>This project is untrusted. Workspace automations stay paused until you trust the project.</T>
+                    </span>
                   </div>
-                )}
-              </div>
-            ) : (
-              <div className={styles.listFrame}>
-                {filteredAutomations.map((auto) => (
-                  <div
-                    key={auto.id}
-                    ref={(el) => {
-                      if (el) rowRefs.current.set(auto.id, el);
-                      else rowRefs.current.delete(auto.id);
-                    }}
-                    data-testid={`automation-row-${auto.id}`}
-                    className={clsx(styles.row, focusAutomationId === auto.id && styles.rowFocused)}
-                    onContextMenu={(e) => showContextMenu(e, automationMenu(auto))}
-                  >
-                    <div className={styles.rowLeading}>
-                      <span
-                        className={clsx(styles.statusDot, isAutomationActivelyScheduled(auto) && styles.statusDotOn)}
-                        title={
-                          isAutomationActivelyScheduled(auto) ? tx("Active") : auto.enabled ? tx("Idle") : tx("Paused")
-                        }
-                      />
-                      <Icon name={agentIcon(auto.provider, providers)} size={16} label={providerName(auto.provider)} />
+                </div>
+              )}
+
+              {activeTab === "schedules" ? (
+                filteredAutomations.length === 0 ? (
+                  <div className={styles.emptySection}>
+                    <div className={styles.emptyHeader}>
+                      <h3 className={styles.emptyTitle}>
+                        {query ? <T>No matching automations</T> : <T>Automate recurring agent workflows</T>}
+                      </h3>
+                      {!query && (
+                        <p className={styles.emptyDesc}>
+                          <T>
+                            Schedules run directly on your local host or remote daemon—even when editor windows are
+                            closed or after an OS reboot—using isolated Git worktrees so your working tree stays clean.
+                          </T>
+                        </p>
+                      )}
                     </div>
-                    <div className={styles.rowContent}>
-                      <div className={styles.rowTop}>
-                        <div className={styles.rowTitleLine}>
-                          <span className={styles.rowTitle}>{auto.name}</span>
-                          <span className={styles.rowSchedule}>{describeTrigger(auto.trigger, tx)}</span>
-                          {auto.allowAgentSchedule && (
-                            <span className={styles.tag}>
-                              <T>Self-scheduling</T>
-                            </span>
-                          )}
-                          {!auto.enabled && (
-                            <span className={styles.tag}>
-                              <T>Paused</T>
-                            </span>
-                          )}
-                          {auto.unreadRuns > 0 && (
-                            <span className={clsx(styles.tag, styles.tagUnread)}>
-                              {auto.unreadRuns === 1 ? tx("1 unread") : tx`${auto.unreadRuns} unread`}
-                            </span>
-                          )}
-                        </div>
-                        <div className={styles.rowActions}>
-                          <Button
-                            size="small"
-                            icon="run"
-                            disabled={busyId === auto.id || untrustedProject}
-                            onClick={() => void handleRunNow(auto)}
+                    {!query && (
+                      <div className={styles.listFrame}>
+                        {STARTER_TEMPLATES.map((tpl) => (
+                          <button
+                            key={tpl.name}
+                            type="button"
+                            className={styles.templateRow}
+                            onClick={() => openAutomationDialog({ prefillName: tpl.name, prefillPrompt: tpl.prompt })}
                           >
-                            <T>Run Now</T>
-                          </Button>
-                          <IconButton
-                            icon={auto.enabled ? "pause" : "resume"}
-                            title={auto.enabled ? "Pause Schedule" : "Resume Schedule"}
-                            disabled={busyId === auto.id || untrustedProject}
-                            onClick={() => void handleToggleEnabled(auto)}
-                          />
-                          <IconButton
-                            icon="edit"
-                            title="Edit Automation"
-                            disabled={untrustedProject}
-                            onClick={() => openAutomationDialog({ editing: auto })}
-                          />
-                          <IconButton
-                            icon="more"
-                            title="More Actions"
-                            disabled={untrustedProject}
-                            onClick={(e) => showContextMenu(e, automationMenu(auto))}
-                          />
-                        </div>
-                      </div>
-                      <div className={styles.rowPrompt}>{auto.prompt.text}</div>
-                      {auto.nextRunOverrideMs != null && (
-                        <div className={styles.overrideInline} data-testid={`automation-override-${auto.id}`}>
-                          <strong>
-                            <T>Next run override:</T>
-                          </strong>{" "}
-                          {formatShortTimestamp(auto.nextRunOverrideMs)}
-                          {auto.nextPromptOverride ? ` — “${auto.nextPromptOverride}”` : ""}
-                        </div>
-                      )}
-                      {auto.pausedReason && (
-                        <div className={styles.fieldHint} style={{ color: "var(--warning)" }}>
-                          {auto.pausedReason}
-                        </div>
-                      )}
-                      <div className={styles.rowMeta}>
-                        <span>{providerName(auto.provider)}</span>
-                        <span>·</span>
-                        <span>
-                          {auto.workspace.kind === "chatOnly"
-                            ? tx("Chat only")
-                            : auto.workspace.isolation === "worktree"
-                              ? `${basename(auto.workspace.root)} · ${tx("Worktree")}`
-                              : `${basename(auto.workspace.root)} · ${tx("Local checkout")}`}
-                        </span>
-                        <span>·</span>
-                        <span>{auto.continuity === "sameTask" ? tx("Rolling session") : tx("Fresh session")}</span>
-                        {auto.enabled && auto.nextRunMs ? (
-                          <>
-                            <span>·</span>
-                            <span>
-                              {auto.nextRunOverrideMs != null ? <T>Next (by agent):</T> : <T>Next:</T>}{" "}
-                              {formatShortTimestamp(auto.nextRunMs)}
+                            <span className={styles.templateMain}>
+                              <span className={styles.templateTitle}>{tx(tpl.name)}</span>
+                              <span className={styles.templateSub}>{tx(tpl.sub)}</span>
                             </span>
-                          </>
-                        ) : null}
-                        {auto.maxRuns ? (
-                          <>
-                            <span>·</span>
-                            <span>
-                              {auto.runCount}/{auto.maxRuns} <T>runs</T>
-                            </span>
-                          </>
-                        ) : null}
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )
-          ) : filteredRuns.length === 0 ? (
-            <div className={styles.emptySection}>
-              <div className={styles.emptyHeader}>
-                <h3 className={styles.emptyTitle}>
-                  <T>No automation runs yet</T>
-                </h3>
-                <p className={styles.emptyDesc}>
-                  <T>
-                    Scheduled and manual runs appear here with diff summaries, approval badges, and one-click session
-                    transcripts.
-                  </T>
-                </p>
-              </div>
-            </div>
-          ) : (
-            <div className={styles.listFrame}>
-              {filteredRuns.map((run) => (
-                <div
-                  key={run.id}
-                  data-testid={`automation-run-${run.id}`}
-                  className={styles.row}
-                  onClick={() => void handleOpenRun(run)}
-                >
-                  <div className={styles.rowLeading}>
-                    <RunStatusGlyph status={run.status} />
-                  </div>
-                  <div className={styles.rowContent}>
-                    <div className={styles.rowTop}>
-                      <div className={styles.rowTitleLine}>
-                        <span className={styles.rowTitle}>
-                          {run.automationName} <span className={styles.mono}>#{run.runNumber}</span>
-                        </span>
-                        {run.status === "needsInput" && (
-                          <span className={clsx(styles.tag, styles.tagWarn)}>
-                            <Icon name="warning" size={11} />
-                            <T>Needs approval</T>
-                          </span>
-                        )}
-                        {run.unread && (
-                          <Badge tone={automationRunTone(run.status)}>
-                            <T>Unread</T>
-                          </Badge>
-                        )}
-                        {run.origin.kind === "scheduled" && run.origin.catchUp && (
-                          <span className={styles.tag}>
-                            <T>Catch-up</T>
-                          </span>
-                        )}
-                      </div>
-                      <div className={styles.rowActions} onClick={(e) => e.stopPropagation()}>
-                        {run.unread && (
-                          <IconButton
-                            icon="check"
-                            title="Mark as Read"
-                            onClick={() => void backend.markRead(run.id, null).then(() => refreshAutomations(backend))}
-                          />
-                        )}
-                        {run.taskId && (
-                          <Button size="small" onClick={() => void handleOpenRun(run)}>
-                            <T>Open Session</T>
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-                    {run.error && (
-                      <div className={styles.rowPrompt} style={{ color: "var(--danger)" }}>
-                        {run.error}
+                            <Icon name="plus" size={14} className={styles.templatePlus} />
+                          </button>
+                        ))}
                       </div>
                     )}
-                    <div className={styles.rowMeta}>
-                      <span>{formatShortTimestamp(run.startedMs)}</span>
-                      <span>·</span>
-                      <span>{run.origin.kind === "manual" ? tx("Manual run") : tx("Scheduled run")}</span>
-                      {run.branch && (
-                        <>
-                          <span>·</span>
-                          <span className={styles.mono}>{run.branch}</span>
-                        </>
-                      )}
-                      {(run.added > 0 || run.removed > 0) && (
-                        <>
-                          <span>·</span>
-                          <span className={styles.diffAdded}>+{run.added}</span>
-                          <span className={styles.diffRemoved}>-{run.removed}</span>
-                        </>
-                      )}
-                      {run.worktreeCleaned && (
-                        <>
-                          <span>·</span>
-                          <span>
-                            <T>Zero-diff worktree cleaned</T>
-                          </span>
-                        </>
-                      )}
-                    </div>
+                  </div>
+                ) : (
+                  <div className={styles.listFrame}>
+                    {filteredAutomations.map((auto, index) => {
+                      const isInspected = inspectedAutomation?.id === auto.id;
+                      const isSelected = selectedId === auto.id;
+                      return (
+                        <div
+                          key={auto.id}
+                          ref={(el) => {
+                            if (el) rowRefs.current.set(auto.id, el);
+                            else rowRefs.current.delete(auto.id);
+                          }}
+                          data-testid={`automation-row-${auto.id}`}
+                          data-selected={isSelected ? "true" : undefined}
+                          className={clsx(
+                            styles.row,
+                            styles.scheduleRow,
+                            focusAutomationId === auto.id && styles.rowFocused,
+                            isSelected && styles.rowSelected,
+                          )}
+                          onClick={(e) => {
+                            if ((e.target as HTMLElement).closest("button")) return;
+                            openInspector(auto.id, "overview", rowButtonRefs.current.get(auto.id));
+                          }}
+                          onContextMenu={(e) => showContextMenu(e, automationMenu(auto))}
+                        >
+                          <div className={styles.rowLeading}>
+                            <span
+                              className={clsx(
+                                styles.statusDot,
+                                isAutomationActivelyScheduled(auto) && styles.statusDotOn,
+                              )}
+                              title={
+                                isAutomationActivelyScheduled(auto)
+                                  ? tx("Active")
+                                  : auto.enabled
+                                    ? tx("Idle")
+                                    : tx("Paused")
+                              }
+                            />
+                            <Icon
+                              name={agentIcon(auto.provider, providers)}
+                              size={16}
+                              label={providerName(auto.provider)}
+                            />
+                          </div>
+                          <div className={styles.rowContent}>
+                            <div className={styles.rowTop}>
+                              <div className={styles.rowTitleLine}>
+                                <button
+                                  ref={(el) => {
+                                    if (el) rowButtonRefs.current.set(auto.id, el);
+                                    else rowButtonRefs.current.delete(auto.id);
+                                  }}
+                                  type="button"
+                                  className={styles.rowTitleButton}
+                                  aria-expanded={isInspected}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openInspector(auto.id, "overview", e.currentTarget);
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                                      const next = filteredAutomations[index + (e.key === "ArrowDown" ? 1 : -1)];
+                                      if (!next) return;
+                                      e.preventDefault();
+                                      setSelectedId(next.id);
+                                      rowButtonRefs.current.get(next.id)?.focus();
+                                      if (splitInspectorOpen) setInspectedId(next.id);
+                                    }
+                                  }}
+                                >
+                                  <span className={styles.rowTitle}>{auto.name}</span>
+                                </button>
+                                <span className={styles.rowSchedule}>{describeTrigger(auto.trigger, tx)}</span>
+                                {auto.allowAgentSchedule && (
+                                  <span className={styles.tag}>
+                                    <T>Self-scheduling</T>
+                                  </span>
+                                )}
+                                {!auto.enabled && (
+                                  <span className={styles.tag}>
+                                    <T>Paused</T>
+                                  </span>
+                                )}
+                                {auto.unreadRuns > 0 && (
+                                  <button
+                                    type="button"
+                                    className={clsx(styles.tag, styles.tagUnread, styles.tagButton)}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      openInspector(auto.id, "runs", e.currentTarget);
+                                    }}
+                                  >
+                                    {auto.unreadRuns === 1 ? tx("1 unread") : tx`${auto.unreadRuns} unread`}
+                                  </button>
+                                )}
+                              </div>
+                              <div className={styles.rowActions} onClick={(e) => e.stopPropagation()}>
+                                <Button
+                                  size="small"
+                                  icon="run"
+                                  disabled={busyId === auto.id || untrustedProject}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleRunNow(auto);
+                                  }}
+                                >
+                                  <T>Run Now</T>
+                                </Button>
+                                <IconButton
+                                  icon={auto.enabled ? "pause" : "resume"}
+                                  title={auto.enabled ? "Pause Schedule" : "Resume Schedule"}
+                                  disabled={busyId === auto.id || untrustedProject}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleToggleEnabled(auto);
+                                  }}
+                                />
+                                <IconButton
+                                  icon="edit"
+                                  title="Edit Automation"
+                                  disabled={untrustedProject}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openAutomationDialog({ editing: auto });
+                                  }}
+                                />
+                                <IconButton
+                                  icon="more"
+                                  title="More Actions"
+                                  disabled={untrustedProject}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    showContextMenu(e, automationMenu(auto));
+                                  }}
+                                />
+                                <Icon name="chevron-right" size={14} className={styles.rowChevron} />
+                              </div>
+                            </div>
+                            <div className={styles.rowPrompt} data-no-tooltip="">
+                              {auto.prompt.text}
+                            </div>
+                            {auto.nextRunOverrideMs != null && (
+                              <div
+                                className={styles.overrideInline}
+                                data-no-tooltip=""
+                                data-testid={`automation-override-${auto.id}`}
+                              >
+                                <strong>
+                                  <T>Next run override:</T>
+                                </strong>{" "}
+                                {formatShortTimestamp(auto.nextRunOverrideMs)}
+                                {auto.nextPromptOverride ? ` — “${auto.nextPromptOverride}”` : ""}
+                              </div>
+                            )}
+                            {auto.pausedReason && (
+                              <div className={styles.fieldHint} style={{ color: "var(--warning)" }}>
+                                {auto.pausedReason}
+                              </div>
+                            )}
+                            <div className={styles.rowMeta}>
+                              <span>{providerName(auto.provider)}</span>
+                              <span>·</span>
+                              <span>
+                                {auto.workspace.kind === "chatOnly"
+                                  ? tx("Chat only")
+                                  : auto.workspace.isolation === "worktree"
+                                    ? `${basename(auto.workspace.root)} · ${tx("Worktree")}`
+                                    : `${basename(auto.workspace.root)} · ${tx("Local checkout")}`}
+                              </span>
+                              <span>·</span>
+                              <span>
+                                {auto.continuity === "sameTask" ? tx("Rolling session") : tx("Fresh session")}
+                              </span>
+                              {auto.enabled && auto.nextRunMs ? (
+                                <>
+                                  <span>·</span>
+                                  <span>
+                                    {auto.nextRunOverrideMs != null ? <T>Next (by agent):</T> : <T>Next:</T>}{" "}
+                                    {formatShortTimestamp(auto.nextRunMs)}
+                                  </span>
+                                </>
+                              ) : null}
+                              {auto.maxRuns ? (
+                                <>
+                                  <span>·</span>
+                                  <span>
+                                    {auto.runCount}/{auto.maxRuns} <T>runs</T>
+                                  </span>
+                                </>
+                              ) : null}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )
+              ) : filteredRuns.length === 0 ? (
+                <div className={styles.emptySection}>
+                  <div className={styles.emptyHeader}>
+                    <h3 className={styles.emptyTitle}>
+                      <T>No automation runs yet</T>
+                    </h3>
+                    <p className={styles.emptyDesc}>
+                      <T>
+                        Scheduled and manual runs appear here with diff summaries, approval badges, and one-click
+                        session transcripts.
+                      </T>
+                    </p>
                   </div>
                 </div>
-              ))}
-              {snapshot.runsNextCursor != null && (
-                <div className={clsx(styles.row, styles.rowCenter)}>
-                  <Button size="small" onClick={() => void loadMoreRuns(backend)}>
-                    <T>Show more</T>
-                  </Button>
+              ) : (
+                <div className={styles.listFrame}>
+                  {filteredRuns.map((run) => (
+                    <div
+                      key={run.id}
+                      data-testid={`automation-run-${run.id}`}
+                      className={styles.row}
+                      onClick={() => void handleOpenRun(run)}
+                    >
+                      <div className={styles.rowLeading}>
+                        <RunStatusGlyph status={run.status} />
+                      </div>
+                      <div className={styles.rowContent}>
+                        <div className={styles.rowTop}>
+                          <div className={styles.rowTitleLine}>
+                            <span className={styles.rowTitle}>
+                              {run.automationName} <span className={styles.mono}>#{run.runNumber}</span>
+                            </span>
+                            {run.status === "needsInput" && (
+                              <span className={clsx(styles.tag, styles.tagWarn)}>
+                                <Icon name="warning" size={11} />
+                                <T>Needs approval</T>
+                              </span>
+                            )}
+                            {run.unread && (
+                              <Badge tone={automationRunTone(run.status)}>
+                                <T>Unread</T>
+                              </Badge>
+                            )}
+                            {run.origin.kind === "scheduled" && run.origin.catchUp && (
+                              <span className={styles.tag}>
+                                <T>Catch-up</T>
+                              </span>
+                            )}
+                          </div>
+                          <div className={styles.rowActions} onClick={(e) => e.stopPropagation()}>
+                            {run.unread && (
+                              <IconButton
+                                icon="check"
+                                title="Mark as Read"
+                                onClick={() =>
+                                  void backend.markRead(run.id, null).then(() => refreshAutomations(backend))
+                                }
+                              />
+                            )}
+                            {run.taskId && (
+                              <Button size="small" onClick={() => void handleOpenRun(run)}>
+                                <T>Open Session</T>
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                        {run.error && (
+                          <div className={styles.rowPrompt} style={{ color: "var(--danger)" }}>
+                            {run.error}
+                          </div>
+                        )}
+                        <div className={styles.rowMeta}>
+                          <span>{formatShortTimestamp(run.startedMs)}</span>
+                          <span>·</span>
+                          <span>{run.origin.kind === "manual" ? tx("Manual run") : tx("Scheduled run")}</span>
+                          {run.branch && (
+                            <>
+                              <span>·</span>
+                              <span className={styles.mono}>{run.branch}</span>
+                            </>
+                          )}
+                          {(run.added > 0 || run.removed > 0) && (
+                            <>
+                              <span>·</span>
+                              <span className={styles.diffAdded}>+{run.added}</span>
+                              <span className={styles.diffRemoved}>-{run.removed}</span>
+                            </>
+                          )}
+                          {run.worktreeCleaned && (
+                            <>
+                              <span>·</span>
+                              <span>
+                                <T>Zero-diff worktree cleaned</T>
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                  {snapshot.runsNextCursor != null && (
+                    <div className={clsx(styles.row, styles.rowCenter)}>
+                      <Button size="small" onClick={() => void loadMoreRuns(backend)}>
+                        <T>Show more</T>
+                      </Button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
-          )}
-        </div>
+          </div>
+        )}
+
+        {inspectedAutomation && (
+          <AutomationInspector
+            automation={inspectedAutomation}
+            mode={wideInspector ? "split" : "full"}
+            activeTab={inspectorTab}
+            onTabChange={setInspectorTab}
+            snapshotRuns={snapshot.runs}
+            backend={backend}
+            providerName={providerName}
+            providers={providers}
+            busy={busyId === inspectedAutomation.id}
+            untrustedProject={untrustedProject}
+            hasPrev={inspectedIndex > 0}
+            hasNext={inspectedIndex >= 0 && inspectedIndex < filteredAutomations.length - 1}
+            totalCount={filteredAutomations.length}
+            onPrev={() => stepInspector(-1)}
+            onNext={() => stepInspector(1)}
+            onClose={closeInspector}
+            onRunNow={() => void handleRunNow(inspectedAutomation)}
+            onToggleEnabled={() => void handleToggleEnabled(inspectedAutomation)}
+            onEdit={() => openAutomationDialog({ editing: inspectedAutomation })}
+            onDuplicate={() => void handleDuplicate(inspectedAutomation)}
+            onExport={() => void handleExport(inspectedAutomation)}
+            onDelete={() => void handleDelete(inspectedAutomation)}
+            onOpenRun={(run) => void handleOpenRun(run)}
+            onMarkRunRead={(runId) => void backend.markRead(runId, null).then(() => refreshAutomations(backend))}
+            onMarkAutomationRunsRead={() =>
+              void backend.markRead(null, inspectedAutomation.id).then(() => refreshAutomations(backend))
+            }
+            drawerWidth={effectiveDrawerWidth}
+            maxDrawerWidth={maxDrawerWidth}
+            onDrawerWidthChange={setDrawerWidth}
+          />
+        )}
       </div>
 
       {activeTab === "schedules" && (
         <footer className={styles.footer}>
-          <div className={clsx(styles.column, styles.footerBar)}>
+          <div className={clsx(styles.column, splitInspectorOpen && styles.columnWide, styles.footerBar)}>
             <Checkbox
               checked={autoStartEnabled}
               onChange={(v) => void handleToggleAutoStart(v)}
@@ -889,19 +1097,4 @@ export function AutomationsEditor({
       </Dialog>
     </div>
   );
-}
-
-function RunStatusGlyph({ status }: { status: AutomationRun_Serialize["status"] }) {
-  switch (status) {
-    case "running":
-      return <Spinner size={13} />;
-    case "needsInput":
-      return <Icon name="warning" size={14} label="Needs input" />;
-    case "completed":
-      return <Icon name="check" size={14} label="Completed" />;
-    case "failed":
-      return <Icon name="error" size={14} label="Failed" />;
-    case "cancelled":
-      return <Icon name="minus" size={14} label="Cancelled" />;
-  }
 }

@@ -40,12 +40,19 @@ import {
   notifications,
   provideEditorService,
   provideNotificationService,
+  registerRunConfigType,
   registerSettingsPage,
   registerSettingsPages,
   useSettingsPages,
   type EditorService,
 } from "@/workbench/contributions";
-import { installActionProxies, installEditorProxy, installSettingsHost, type ActionInfo } from "../window/bridge";
+import {
+  installActionProxies,
+  installEditorProxy,
+  installSettingsHost,
+  listenRunConfigTypes,
+  type ActionInfo,
+} from "../window/bridge";
 
 describe("registerSettingsPages", () => {
   it("registers and disposes a page batch in one store update each while keeping later overrides", () => {
@@ -109,6 +116,33 @@ describe("installActionProxies", () => {
       off();
       dispose();
       disposeLocal();
+    }
+  });
+});
+
+describe("settings window run configuration types", () => {
+  it("sends display metadata, not executable contributions, to the standalone Settings window", async () => {
+    windowControls.label = "main";
+    const dispose = installSettingsHost();
+    const type = { id: "unittest", label: "Python unittest", icon: "file-python" };
+    const unregister = registerRunConfigType({ ...type, fields: [], commandLine: () => null });
+    windowControls.label = "settings-main";
+    const receive = vi.fn();
+    const off = listenRunConfigTypes(receive);
+    try {
+      await vi.waitFor(() =>
+        expect(emitTo).toHaveBeenCalledWith("main", "openidea://settings/request-run-types", null),
+      );
+      listeners.get("openidea://settings/request-run-types")!({ payload: null });
+      expect(emitTo).toHaveBeenCalledWith("settings-main", "openidea://settings/run-types", [type]);
+      listeners.get("openidea://settings/run-types")!({ payload: [type] });
+      expect(receive).toHaveBeenCalledWith([type]);
+      unregister();
+      expect(emitTo).toHaveBeenCalledWith("settings-main", "openidea://settings/run-types", []);
+    } finally {
+      off?.();
+      dispose();
+      unregister();
     }
   });
 });
@@ -215,6 +249,89 @@ describe("settings window editor bridge", () => {
     } finally {
       disposeHost();
       disposeAction();
+      useProject.setState({ project: null, lightEdit: false });
+      windowControls.label = "settings-main";
+    }
+  });
+
+  it("forwards virtual editorService().openInput from the settings window to the parent", async () => {
+    emitTo.mockClear();
+    const dispose = installEditorProxy("main");
+    try {
+      const input = { kind: "agent-automations", key: "agent-automations", data: {} };
+      await editorService().openInput(input, { focus: true });
+      expect(emitTo).toHaveBeenCalledWith("main", "openidea://settings/open-input", {
+        input,
+        options: { focus: true },
+      });
+
+      emitTo.mockClear();
+      await editorService().openInput({ kind: "file", key: "/repo/a.ts", path: "/repo/a.ts" }, { focus: false });
+      expect(emitTo).toHaveBeenCalledWith("main", "openidea://settings/open-file", {
+        path: "/repo/a.ts",
+        options: { focus: false },
+      });
+    } finally {
+      dispose();
+    }
+  });
+
+  it("opens forwarded virtual editor inputs in the parent window and focuses it", async () => {
+    windowControls.label = "main";
+    windowControls.unminimize.mockClear();
+    windowControls.show.mockClear();
+    windowControls.setFocus.mockClear();
+    const openInput = vi.fn(async () => {});
+    const previous = maybeEditorService();
+    provideEditorService({ openInput } as unknown as EditorService);
+    useProject.setState({ project: { root: "/repo", name: "repo", trusted: true, isGit: true } as ProjectInfo });
+    const dispose = installSettingsHost();
+    try {
+      await vi.waitFor(() => expect(listeners.has("openidea://settings/open-input")).toBe(true));
+      const input = { kind: "agent-automations", key: "agent-automations", data: {} };
+      listeners.get("openidea://settings/open-input")!({
+        payload: { input, options: { focus: true } },
+      });
+      await vi.waitFor(() => expect(openInput).toHaveBeenCalledWith(input, { focus: true }));
+      await vi.waitFor(() => expect(windowControls.setFocus).toHaveBeenCalledTimes(1));
+    } finally {
+      dispose();
+      provideEditorService(previous);
+      useProject.setState({ project: null, lightEdit: false });
+      windowControls.label = "settings-main";
+    }
+  });
+
+  it("notifies the user when opening a forwarded virtual editor input fails in the parent window", async () => {
+    windowControls.label = "main";
+    const openInput = vi.fn(async () => {
+      throw new Error("editor unavailable");
+    });
+    const notify = vi.fn();
+    const previousEditor = maybeEditorService();
+    const previousNotifications = notifications();
+    provideEditorService({ openInput } as unknown as EditorService);
+    provideNotificationService({ notify });
+    useProject.setState({ project: { root: "/repo", name: "repo", trusted: true, isGit: true } as ProjectInfo });
+    const dispose = installSettingsHost();
+    try {
+      await vi.waitFor(() => expect(listeners.has("openidea://settings/open-input")).toBe(true));
+      listeners.get("openidea://settings/open-input")!({
+        payload: { input: { kind: "agent-automations", key: "agent-automations", data: {} } },
+      });
+      await vi.waitFor(() =>
+        expect(notify).toHaveBeenCalledWith(
+          expect.objectContaining({
+            level: "error",
+            body: "editor unavailable",
+            key: "app.open:agent-automations",
+          }),
+        ),
+      );
+    } finally {
+      dispose();
+      provideEditorService(previousEditor);
+      provideNotificationService(previousNotifications);
       useProject.setState({ project: null, lightEdit: false });
       windowControls.label = "settings-main";
     }

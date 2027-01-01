@@ -1,8 +1,11 @@
-import type { BranchInfo } from "@/bindings";
+import type { BranchInfo, FileStatus } from "@/bindings";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
+import { tx } from "@/platform/i18n";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { setFileDecorations, type DecorationSegment, type FileDecoration } from "@/workbench/contributions";
-import { useVcs, vcsKindOf, type RepoHead } from "./store";
+import { rootOf } from "./model";
+import { unfetchedBranch, useVcs, vcsKindOf, type RepoHead } from "./store";
+import { outgoingCount } from "./syncCommits";
 
 const PROVIDER = "vcs-root-sync";
 const GIT_CHANGE_DELAY_MS = 250;
@@ -16,25 +19,125 @@ const styled = (attr: string, extra: Pick<DecorationSegment, "text"> & Decoratio
   fontWeight: `var(--git-${attr}-bold, inherit)`,
   fontStyle: `var(--git-${attr}-italic, inherit)`,
   textDecoration: `var(--git-${attr}-effect, none)`,
+  textDecorationThickness: `var(--git-${attr}-effect-thickness, auto)`,
   ...extra,
 });
 
-/** The branch name shown beside a repository root in the Project view. */
-export function rootBranchSuffix(info: BranchInfo): DecorationSegment | null {
-  if (!info.head) return null;
-  const branchAttr = info.upstream
-    ? defaultBranch(info.head)
+const branchAttr = (info: BranchInfo, head: string) =>
+  info.upstream
+    ? defaultBranch(head)
       ? "master-with-remote"
       : "tracking-branch"
-    : defaultBranch(info.head)
+    : defaultBranch(head)
       ? "master-without-remote"
       : "local-branch";
-  return styled(branchAttr, { text: info.head, color: `var(--git-${branchAttr}, var(--fg-muted))` });
+
+/** Branch info plus the tag pointing exactly at a detached HEAD, when there is one (#15232). */
+export type RootBranchInfo = BranchInfo & { detachedTag?: string };
+
+/** A detached HEAD shows its exact tag, else its short commit, muted with a tooltip. */
+function detachedSuffix(info: RootBranchInfo): DecorationSegment | null {
+  const commit = info.headCommit;
+  const text = info.detachedTag ?? commit?.slice(0, 7);
+  if (!text) return null;
+  return {
+    text,
+    color: "var(--fg-muted)",
+    label: tx`Detached HEAD at ${commit ?? text}`,
+  };
 }
 
-async function branchInfoOf(root: string): Promise<[string, BranchInfo] | null> {
+/** The branch name (or detached HEAD tag / short commit) shown beside a repository root. */
+export function rootBranchSuffix(info: RootBranchInfo): DecorationSegment | null {
+  if (!info.head) return detachedSuffix(info);
+  const attr = branchAttr(info, info.head);
+  return styled(attr, { text: info.head, color: `var(--git-${attr}, var(--fg-muted))` });
+}
+
+/** Tooltip of the working-tree marker. */
+const changedLabel = (count: number) => tx`${count} changed files`;
+
+/**
+ * The detailed suffix shown beside a repository root when sync details are on: the branch,
+ * outgoing and incoming commit counts or the fetch mark, a separator and the working-tree marker.
+ */
+export function rootSyncSuffix(info: RootBranchInfo, changed = 0, unfetched = false): DecorationSegment[] | null {
+  const { head, upstream, behind } = info;
+  const ahead = head ? outgoingCount(info) : 0;
+  const attr = head ? branchAttr(info, head) : null;
+  const branch = attr
+    ? styled(attr, { text: head!, color: `var(--git-${attr}, var(--fg-muted))` })
+    : detachedSuffix(info);
+  if (!branch) return null;
+  const counts: DecorationSegment[] = [];
+  if (ahead > 0)
+    counts.push(
+      styled("branch-changed", {
+        text: String(ahead),
+        icon: "vcs-outgoing",
+        label: tx`${ahead} outgoing commits`,
+        color: "var(--git-branch-changed, var(--accent))",
+      }),
+    );
+  if (upstream && (behind > 0 || unfetched))
+    counts.push(
+      styled("branch-changed", {
+        text: behind > 0 ? String(behind) : "",
+        icon: "vcs-incoming",
+        label: behind > 0 ? tx`${behind} incoming commits` : tx("Remote changes available to fetch"),
+        color: "var(--git-branch-changed, var(--accent))",
+      }),
+    );
+  const tagsColor = "var(--git-head-tags, var(--accent))";
+  const separator = styled("head-tags", {
+    text: "/",
+    color: tagsColor,
+    ...(upstream && counts.length === 0 ? { label: tx`Up to date with ${upstream}` } : {}),
+  });
+  const workingTree: DecorationSegment =
+    changed > 0
+      ? { text: `${changed} Δ`, label: changedLabel(changed), color: "var(--vcs-modified)" }
+      : styled("head-tags", { text: "∅", label: tx("No local changes"), color: tagsColor });
+  return [branch, ...counts, separator, workingTree];
+}
+
+/**
+ * Changed files per repository root (each file counted once, in its innermost repository).
+ * With `includeUntracked` off, only untracked files (no staged change) are left out; a file
+ * removed from the index with `git rm --cached` keeps its staged deletion and counts.
+ */
+export function changedByRoot(
+  status: readonly FileStatus[],
+  roots: readonly string[],
+  includeUntracked = true,
+): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const f of status) {
+    if (f.staged === "ignored" || f.unstaged === "ignored") continue;
+    if (!includeUntracked && f.unstaged === "untracked" && f.staged === null) continue;
+    const root = rootOf(f.path, roots);
+    if (root) out.set(root, (out.get(root) ?? 0) + 1);
+  }
+  return out;
+}
+
+/** The tag whose peeled commit is `commit`, from the repo's ref decorations; none when unreadable. */
+async function detachedTagOf(root: string, commit: string): Promise<string | undefined> {
   try {
-    return [root, await call(commands.vcsBranchInfo(root))];
+    const refs = await call(commands.vcsCommitRefs(root, [commit]));
+    const tag = refs[commit]?.find((label) => label.startsWith("tag: "));
+    return tag?.slice("tag: ".length);
+  } catch {
+    return undefined;
+  }
+}
+
+async function branchInfoOf(root: string): Promise<[string, RootBranchInfo] | null> {
+  try {
+    const info = await call(commands.vcsBranchInfo(root));
+    if (!info.head && info.headCommit)
+      return [root, { ...info, detachedTag: await detachedTagOf(root, info.headCommit) }];
+    return [root, info];
   } catch {
     return null;
   }
@@ -63,7 +166,7 @@ export function installRootSync(): () => void {
   let running = false;
   let pending = false;
   let shown: ReadonlyMap<string, FileDecoration> = new Map();
-  let branches = new Map<string, BranchInfo>();
+  let branches = new Map<string, RootBranchInfo>();
 
   const publish = (next: ReadonlyMap<string, FileDecoration>) => {
     if (disposed || sameDecorations(next, shown)) return;
@@ -82,7 +185,7 @@ export function installRootSync(): () => void {
     const roots = visibleRoots();
     if (!roots.length) return publish(new Map());
     const infos = await Promise.all(roots.map(branchInfoOf));
-    const next = new Map<string, BranchInfo>();
+    const next = new Map<string, RootBranchInfo>();
     roots.forEach((root, i) => {
       // A repository whose branch can't be read now keeps what it showed.
       const info = infos[i]?.[1] ?? branches.get(root);
@@ -93,11 +196,29 @@ export function installRootSync(): () => void {
   };
 
   const render = () => {
+    const roots = visibleRoots();
+    if (!roots.length) return publish(new Map());
+    const s = useVcs.getState();
+    const git = workflowSettings().vcs.git;
+    const detailed = git.showSyncDetailsInProjectView;
+    // A nested non-Git root still owns its files even though it has no Git decoration.
+    const changed = detailed ? changedByRoot(s.status, s.roots, git.includeUntrackedInProjectView) : null;
     const next = new Map<string, FileDecoration>();
-    for (const root of visibleRoots()) {
+    for (const root of roots) {
       const info = branches.get(root);
-      const branch = info ? rootBranchSuffix(info) : null;
-      if (branch) next.set(root, { suffix: [branch], suffixColor: SUFFIX_COLOR });
+      if (detailed) {
+        const suffix = info
+          ? rootSyncSuffix(
+              info,
+              changed?.get(root) ?? 0,
+              !!unfetchedBranch(s.unfetched, root, info.head, info.trackedTip),
+            )
+          : null;
+        if (suffix) next.set(root, { suffix, suffixColor: SUFFIX_COLOR });
+      } else {
+        const branch = info ? rootBranchSuffix(info) : null;
+        if (branch) next.set(root, { suffix: [branch], suffixColor: SUFFIX_COLOR });
+      }
     }
     publish(next);
   };
@@ -139,9 +260,13 @@ export function installRootSync(): () => void {
       (prev.remoteBusy && !s.remoteBusy)
     )
       schedule();
+    // The changed-file counts follow the working tree as the status refreshes, without asking git.
+    else if (s.status !== prev.status || s.unfetched !== prev.unfetched) render();
   });
   const offGit = onIdeEvent("vcsChanged", scheduleSoon);
   const offSettings = onWorkflowSettingsChange((s) => s.vcs.git.showBranchInProjectView, schedule);
+  const offDetails = onWorkflowSettingsChange((s) => s.vcs.git.showSyncDetailsInProjectView, render);
+  const offUntracked = onWorkflowSettingsChange((s) => s.vcs.git.includeUntrackedInProjectView, render);
   schedule();
   return () => {
     disposed = true;
@@ -149,6 +274,8 @@ export function installRootSync(): () => void {
     unsubVcs();
     offGit();
     offSettings();
+    offDetails();
+    offUntracked();
     setFileDecorations(PROVIDER, new Map());
   };
 }

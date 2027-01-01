@@ -664,9 +664,14 @@ impl WorkingCopy {
                 return Ok(());
             }
 
-            let scope_canon = dunce::canonicalize(scope).unwrap_or_else(|_| scope.to_path_buf());
-            let status_out =
-                self.run(&[args(["status", "--no-ignore", "--xml", "--"]), vec![target(scope)]].concat())?;
+            let scope_canon = ide_core::canonicalize(scope).unwrap_or_else(|_| scope.to_path_buf());
+            let mut status = args(["status", "--no-ignore", "--xml"]);
+            if !opts.include_externals {
+                status.push("--ignore-externals".into());
+            }
+            status.extend(["--".into(), target(scope)]);
+            let status_out = self.run(&status)?;
+            let mut link_cache = self.link_cache();
             let mut targets_to_delete: Vec<PathBuf> = xml::status(&status_out)?
                 .into_iter()
                 .filter(|e| {
@@ -675,15 +680,23 @@ impl WorkingCopy {
                 .filter_map(|e| {
                     let raw = PathBuf::from(&e.path);
                     let abs = if raw.is_absolute() { raw } else { self.root().join(&raw) };
-                    let canon = dunce::canonicalize(&abs).unwrap_or_else(|_| abs.clone());
-                    (canon != scope_canon && canon.starts_with(&scope_canon)).then_some(abs)
+                    // The folder's real path and the name: a link counts where it is, not where it
+                    // points; what is behind one is not this working copy's.
+                    let canon = match (abs.parent().map(ide_core::canonicalize), abs.file_name()) {
+                        (Some(Ok(parent)), Some(name)) => parent.join(name),
+                        _ => abs.clone(),
+                    };
+                    (link_cache.link_above(&abs).is_none() && canon != scope_canon && canon.starts_with(&scope_canon))
+                        .then_some(abs)
                 })
                 .collect();
             // Sort longest-first so nested children are handled safely if both parent and child appear.
             targets_to_delete.sort_by_key(|p| std::cmp::Reverse(p.as_os_str().len()));
             for path in targets_to_delete {
                 let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-                if meta.file_type().is_symlink() || meta.file_type().is_file() {
+                if meta.file_type().is_symlink() {
+                    let _ = crate::backend::remove_link(&path);
+                } else if meta.file_type().is_file() {
                     let _ = std::fs::remove_file(&path);
                 } else if meta.file_type().is_dir() && !contains_nested_vcs(&path) {
                     let _ = std::fs::remove_dir_all(&path);
@@ -821,7 +834,9 @@ impl WorkingCopy {
         let out = self.remote(&argv, Some(cancel))?;
         let mut revs: Vec<u64> = String::from_utf8_lossy(&out)
             .lines()
-            .filter_map(|line| line.trim().trim_start_matches(['r', 'R']).parse::<u64>().ok())
+            // `r7*`: merged into a part of the target only (from a sparse checkout), so the rest of it
+            // is still to be merged.
+            .filter_map(|line| line.trim().trim_start_matches(['r', 'R']).trim_end_matches('*').parse::<u64>().ok())
             .filter(|&r| r > 0)
             .collect();
         revs.sort_unstable_by(|a, b| b.cmp(a));
@@ -1806,7 +1821,7 @@ impl WorkingCopy {
         let mut switched_paths: Vec<PathBuf> = self
             .switched_paths(cancel)?
             .into_iter()
-            .map(|p| dunce::canonicalize(&p).unwrap_or(p))
+            .map(|p| ide_core::canonicalize(&p).unwrap_or(p))
             .filter(|p| p != self.root() && p.starts_with(self.root()))
             .collect();
         switched_paths.sort();
@@ -1888,7 +1903,7 @@ impl WorkingCopy {
             return Ok(self.root().to_path_buf());
         };
         let joined = if path.is_absolute() { path.to_path_buf() } else { self.root().join(path) };
-        let resolved = dunce::canonicalize(&joined).unwrap_or_else(|_| crate::workspace::normalize(&joined));
+        let resolved = ide_core::canonicalize(&joined).unwrap_or_else(|_| crate::workspace::normalize(&joined));
         if !resolved.starts_with(self.root()) {
             return Err(IdeError::invalid("selected path is outside this Subversion working copy"));
         }
@@ -2139,6 +2154,9 @@ fn validate_revision(revision: Option<&str>) -> IdeResult<&str> {
     Err(IdeError::invalid("Revision must be HEAD, a number, or {YYYY-MM-DD}"))
 }
 
+/// The commit message of a command that changes the repository itself, in a file. Commands name
+/// its encoding (`--encoding UTF-8`): svn otherwise reads it in the system's (the ANSI code page
+/// on Windows) or the configured `log-encoding`, and commits other characters.
 fn write_message_file(message: &str, fallback: &str) -> IdeResult<tempfile::NamedTempFile> {
     let mut file = tempfile::NamedTempFile::new()?;
     let text = if message.trim().is_empty() { fallback } else { message };
@@ -2171,7 +2189,7 @@ fn truncate_summary(summary: &str, max_bytes: usize) -> String {
 pub fn repository_root_url(url: &str, ctx: Arc<SvnContext>, cancel: &CancellationToken) -> IdeResult<String> {
     let url = validate_url(url)?;
     let svn = Svn::new(ctx, &std::env::temp_dir())?;
-    let argv = [args(["info", "--show-item", "repos-root-url", "--"]), vec![url.into()]].concat();
+    let argv = [args(["info", "--show-item", "repos-root-url", "--"]), vec![url_target(url)]].concat();
     let out = svn.run(&argv, REMOTE, Some(cancel))?;
     let root = String::from_utf8_lossy(&out).trim().to_owned();
     if root.is_empty() {
@@ -2342,10 +2360,10 @@ pub fn remote_mkdir(
     let url = validate_url(url)?;
     let msg_file = write_message_file(message, "Create directory")?;
     let svn = Svn::new(ctx, &std::env::temp_dir())?;
-    let mut argv = args(["mkdir", "--parents", "-F"]);
+    let mut argv = args(["mkdir", "--parents", "--encoding", "UTF-8", "-F"]);
     argv.push(msg_file.path().into());
     argv.push("--".into());
-    argv.push(url.into());
+    argv.push(url_target(url));
     let out = svn.run(&argv, REMOTE, Some(cancel))?;
     Ok(committed_revision(&String::from_utf8_lossy(&out)))
 }
@@ -2368,11 +2386,11 @@ pub fn remote_copy(
     if rev != "HEAD" {
         argv.extend(args(["-r", rev]));
     }
-    argv.push("-F".into());
+    argv.extend(args(["--encoding", "UTF-8", "-F"]));
     argv.push(msg_file.path().into());
     argv.push("--".into());
     argv.push(url_at_revision(source_url, rev));
-    argv.push(dest_url.into());
+    argv.push(url_target(dest_url));
     let out = svn.run(&argv, REMOTE, Some(cancel))?;
     Ok(committed_revision(&String::from_utf8_lossy(&out)))
 }
@@ -2387,10 +2405,10 @@ pub fn remote_delete(
     let url = validate_url(url)?;
     let msg_file = write_message_file(message, "Delete")?;
     let svn = Svn::new(ctx, &std::env::temp_dir())?;
-    let mut argv = args(["delete", "-F"]);
+    let mut argv = args(["delete", "--encoding", "UTF-8", "-F"]);
     argv.push(msg_file.path().into());
     argv.push("--".into());
-    argv.push(url.into());
+    argv.push(url_target(url));
     let out = svn.run(&argv, REMOTE, Some(cancel))?;
     Ok(committed_revision(&String::from_utf8_lossy(&out)))
 }

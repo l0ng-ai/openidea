@@ -1,0 +1,10 @@
+> Task :core:compileDebugUnitTestJavaWithJavac FAILED
+
+> Task :app:kspFreeDebugKotlin
+e: [ksp] /p/app/src/main/kotlin/com/example/notes/Db.kt:16: There is a problem with the query: [SQLITE_ERROR] SQL error or missing database (no such table: Missing)
+e: [ksp] /p/app/src/main/kotlin/com/example/notes/Db.kt:16: Not sure how to convert the query result to this function's return type (kotlin.collections.List<com.example.notes.Note>).
+
+> Task :app:kspFreeDebugKotlin FAILED
+
+[Incubating] Problems report is available at: file:///p/build/reports/problems/problems-report.html
+38 actionable tasks: 17 executed, 21 up-to-date

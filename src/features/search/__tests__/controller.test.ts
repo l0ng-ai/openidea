@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { resetKeyboardLayout } from "@/platform/keyboardLayout";
 import type { FileMatches, SearchQuery } from "@/platform/ipc";
 import { SeController, type SeDeps, type SeSnapshot } from "../everywhere/controller";
 import { buildRows } from "../everywhere/model";
@@ -40,6 +41,187 @@ function setup(overrides: Partial<SeDeps> = {}) {
 const fm = (rel: string) => ({ path: `/p/${rel}`, relPath: rel, score: 1, indices: [] });
 
 describe("SeController", () => {
+  it("puts the result of an arithmetic query above every match, in the All tab only", async () => {
+    const { c, last } = setup({ findFiles: async () => [fm("2+2")] });
+    const names = () => buildRows(last().sections, { headers: false, mix: last().query }).map((r) => r.key);
+    c.run({ query: "2+2", tab: "all", includeNonProject: false, extra: {} });
+    await flush();
+    expect(names()).toEqual(["calculator", "f:/p/2+2"]);
+    c.run({ query: "2+2", tab: "files", includeNonProject: false, extra: {} });
+    await flush();
+    expect(names()).toEqual(["f:/p/2+2"]);
+    c.run({ query: "2+", tab: "all", includeNonProject: false, extra: {} });
+    await flush();
+    expect(names()).toEqual(["f:/p/2+2"]);
+  });
+
+  describe("library archive files", () => {
+    const lib = (entry: string, score: number) => ({
+      path: `/m2/demo-1.0.jar!/${entry}`,
+      relPath: entry,
+      score,
+      indices: [],
+    });
+
+    it("lists them only with non-project items, by score with the project's files and .class entries last", async () => {
+      const findLibraryFiles = vi.fn(async () => [lib("app.properties", 10), lib("com/demo/App.class", 50)]);
+      const { c, last } = setup({
+        findFiles: async () => [
+          { ...fm("src/app.yml"), score: 10 },
+          { ...fm("src/App.kt"), score: 5 },
+        ],
+        findLibraryFiles,
+      });
+      c.run({ query: "app", tab: "files", includeNonProject: false, extra: {} });
+      await flush();
+      expect(findLibraryFiles).not.toHaveBeenCalled();
+      expect(
+        last()
+          .sections.get("files")
+          ?.items.map((i) => i.key),
+      ).toEqual(["f:/p/src/app.yml", "f:/p/src/App.kt"]);
+
+      c.run({ query: "app", tab: "files", includeNonProject: true, extra: {} });
+      await flush();
+      const items = last().sections.get("files")?.items ?? [];
+      expect(items.map((i) => i.key)).toEqual([
+        "f:/p/src/app.yml",
+        "f:/m2/demo-1.0.jar!/app.properties",
+        "f:/p/src/App.kt",
+        "f:/m2/demo-1.0.jar!/com/demo/App.class",
+      ]);
+      expect(items.map((i) => (i.kind === "file" ? i.archive : undefined))).toEqual([
+        undefined,
+        "demo-1.0.jar",
+        undefined,
+        "demo-1.0.jar",
+      ]);
+    });
+
+    it("lists the files of library folders, and once those that are the project's too", async () => {
+      const tasks = { ...fm("site-packages/celery/tasks.py"), path: "/py/site-packages/celery/tasks.py" };
+      const { c, last } = setup({
+        findFiles: async () => [fm(".venv/lib/tasks.py")],
+        findLibraryFiles: async () => [fm(".venv/lib/tasks.py"), tasks],
+      });
+      c.run({ query: "tasks", tab: "files", includeNonProject: true, extra: {} });
+      await flush();
+      const items = last().sections.get("files")?.items ?? [];
+      expect(items.map((i) => i.key).sort()).toEqual([
+        "f:/p/.venv/lib/tasks.py",
+        "f:/py/site-packages/celery/tasks.py",
+      ]);
+      expect(items.some((i) => i.kind === "file" && i.archive)).toBe(false);
+    });
+
+    it("matches the query as typed in the archives before dropping its wildcards", async () => {
+      const { c, last } = setup({
+        findFiles: async (q) => (q === "foo.txt" ? [fm("foo.txt")] : []),
+        findLibraryFiles: async (q) => (q === "foo*.txt" ? [lib("foo*.txt", 1)] : []),
+      });
+      c.run({ query: "foo*.txt", tab: "files", includeNonProject: true, extra: {} });
+      await flush();
+      expect(
+        last()
+          .sections.get("files")
+          ?.items.map((i) => i.key),
+      ).toEqual(["f:/m2/demo-1.0.jar!/foo*.txt"]);
+    });
+
+    it("lists a file of an archive before a project folder of the same score", async () => {
+      const { c, last } = setup({
+        findDirs: async () => [{ ...fm("config"), relPath: "config/", score: 5 }],
+        findLibraryFiles: async () => [lib("config", 5)],
+      });
+      c.run({ query: "config", tab: "files", includeNonProject: true, extra: {} });
+      await flush();
+      expect(
+        last()
+          .sections.get("files")
+          ?.items.map((i) => i.key),
+      ).toEqual(["f:/m2/demo-1.0.jar!/config", "d:/p/config"]);
+    });
+
+    it("names the archive when a folder above it has a ! in its name", async () => {
+      const { c, last } = setup({
+        findLibraryFiles: async () => [{ ...lib("app.properties", 1), path: "/m2!old/demo-1.0.jar!/app.properties" }],
+      });
+      c.run({ query: "app", tab: "files", includeNonProject: true, extra: {} });
+      await flush();
+      const item = last().sections.get("files")?.items[0];
+      expect(item?.kind === "file" ? item.archive : undefined).toBe("demo-1.0.jar");
+    });
+
+    it("ranks .class entries in any letter case after the other files", async () => {
+      const { c, last } = setup({
+        findLibraryFiles: async () => [lib("com/demo/App.CLASS", 90), lib("app.properties", 1)],
+      });
+      c.run({ query: "app", tab: "files", includeNonProject: true, extra: {} });
+      await flush();
+      expect(
+        last()
+          .sections.get("files")
+          ?.items.map((i) => i.key),
+      ).toEqual(["f:/m2/demo-1.0.jar!/app.properties", "f:/m2/demo-1.0.jar!/com/demo/App.CLASS"]);
+    });
+
+    it("doesn't ask the archives for a query that was superseded", async () => {
+      const first = deferred<ReturnType<typeof fm>[]>();
+      const findLibraryFiles = vi.fn(async (_query: string, _limit: number) => []);
+      const { c } = setup({
+        findFiles: vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue([]),
+        findLibraryFiles,
+      });
+      c.run({ query: "a", tab: "files", includeNonProject: true, extra: {} });
+      c.run({ query: "app", tab: "files", includeNonProject: true, extra: {} });
+      await flush();
+      first.resolve([fm("a.txt")]);
+      await flush();
+      expect(findLibraryFiles.mock.calls.map(([q]) => q)).toEqual(["app"]);
+    });
+
+    it("shows the project's files before the archives have been read", async () => {
+      const pending = deferred<ReturnType<typeof lib>[]>();
+      const { c, last } = setup({
+        findFiles: async () => [fm("src/app.yml")],
+        findLibraryFiles: () => pending.promise,
+      });
+      c.run({ query: "app", tab: "all", includeNonProject: true, extra: {} });
+      await flush();
+      expect(last().sections.get("files")).toMatchObject({ loading: true, items: [{ key: "f:/p/src/app.yml" }] });
+      pending.resolve([lib("app.properties", 1)]);
+      await flush();
+      expect(last().sections.get("files")).toMatchObject({
+        loading: false,
+        items: [{ key: "f:/p/src/app.yml" }, { key: "f:/m2/demo-1.0.jar!/app.properties" }],
+      });
+    });
+  });
+
+  it.each(["all", "symbols"] as const)("finds database tables from the editor in %s", async (tab) => {
+    const open = vi.fn();
+    const { c, last } = setup({
+      databaseObjects: async () =>
+        ["Alpha", "Beta"].map((container) => ({
+          key: container,
+          name: "stock_levels",
+          container,
+          icon: "db-table",
+          open,
+        })),
+    });
+    c.run({ query: "stock_levels", tab, includeNonProject: false, extra: {} });
+    await flush();
+    const rows = buildRows(last().sections, { headers: false, mix: tab === "all" ? "stock_levels" : undefined });
+    expect(rows).toMatchObject([
+      { title: "stock_levels", category: "Alpha" },
+      { title: "stock_levels", category: "Beta" },
+    ]);
+    expect(rows[0]?.key).not.toBe(rows[1]?.key);
+    if (rows[1]?.kind === "action") rows[1].run?.({} as import("@/platform/context").ContextKeys);
+    expect(open).toHaveBeenCalledOnce();
+  });
+
   it("filters recent actions when disabled actions are excluded", async () => {
     const { c, last } = setup({
       actions: () => [
@@ -60,6 +242,21 @@ describe("SeController", () => {
       { id: "blocked", enabled: false },
       { id: "available", enabled: true },
     ]);
+  });
+
+  it("passes the abbreviation lookup to action matching", async () => {
+    const { c, last } = setup({
+      actions: () => [
+        { id: "image.showColorPicker", title: "Show Color Picker", run: () => {} },
+        { id: "vcs.createPatch", title: "Create Patch", run: () => {} },
+      ],
+      abbreviations: (abbreviation) => (abbreviation === "cp" ? ["image.showColorPicker"] : undefined),
+    });
+    c.run({ query: "cp", tab: "all", includeNonProject: false, extra: {} });
+    await flush();
+    const rows = buildRows(last().sections, { headers: false, mix: "cp" });
+    expect(rows[0]).toMatchObject({ kind: "action", id: "image.showColorPicker", abbreviation: "cp", score: 15000 });
+    expect(rows.some((r) => r.kind === "action" && r.id === "vcs.createPatch")).toBe(true);
   });
 
   it("streams each section independently", async () => {
@@ -120,20 +317,52 @@ describe("SeController", () => {
     ).toEqual(["d:/p/src/commission"]);
   });
 
-  it.each([
-    ["all", "commission"],
-    ["files", "src/commission"],
-  ] as const)("preserves the %s directory lookup for %s/", async (tab, needle) => {
-    const findDirs = vi.fn(async () => [{ ...fm("src/commission"), relPath: "src/commission/" }]);
-    const outsideFiles = vi.fn(async () => []);
-    const { c, deps, last } = setup({ findDirs, outsideFiles });
-    c.run({ query: `${needle}/`, tab, includeNonProject: false, extra: {} });
-    await flush();
-    expect(findDirs).toHaveBeenLastCalledWith(needle, expect.any(Number));
-    expect([...last().sections.keys()]).toEqual(["files"]);
-    expect(last().sections.get("files")!.items).toMatchObject([{ folder: true, name: "commission" }]);
-    expect(deps.findFiles).not.toHaveBeenCalled();
-    expect(outsideFiles).not.toHaveBeenCalled();
+  describe.each(["all", "files"] as const)("path queries in %s", (tab) => {
+    const req = { tab, includeNonProject: false, extra: {} };
+
+    it.each(["src/orders/", "src\\orders\\", "src\\orders/", "src/orders\\"])(
+      "only asks for directories for %s",
+      async (query) => {
+        const findDirs = vi.fn(async () => [{ ...fm("src/orders"), relPath: "src/orders/" }]);
+        const outsideFiles = vi.fn(async () => []);
+        const { c, deps, last } = setup({ findDirs, outsideFiles });
+        c.run({ ...req, query });
+        await flush();
+        expect(findDirs).toHaveBeenCalledWith("src/orders", expect.any(Number));
+        expect([...last().sections.keys()]).toEqual(["files"]);
+        expect(last().sections.get("files")!.items).toMatchObject([{ folder: true, name: "orders" }]);
+        expect(deps.findFiles).not.toHaveBeenCalled();
+        expect(outsideFiles).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      ["/", "/"],
+      ["\\", "/"],
+      ["src\\orders", "src/orders"],
+    ])("still searches for files for %s", async (query, text) => {
+      const findFiles = vi.fn(async () => [fm("src/orders/File.ts")]);
+      const { c, last } = setup({ findFiles });
+      c.run({ ...req, query });
+      await flush();
+      expect(findFiles).toHaveBeenCalledWith(text, expect.any(Number));
+      expect(last().sections.get("files")!.items).toMatchObject([{ name: "File.ts" }]);
+    });
+
+    it.each([
+      ["src\\orders\\File.ts:12", "src/orders/File.ts", null],
+      ["src\\orders\\File.ts:12:3", "src/orders/File.ts", 2],
+      ["src\\orders\\:12:3", "src/orders/", 2],
+    ])("keeps file locations for %s", async (query, text, col) => {
+      const findFiles = vi.fn(async () => [fm("src/orders/File.ts")]);
+      const findDirs = vi.fn(async () => []);
+      const { c, last } = setup({ findFiles, findDirs });
+      c.run({ ...req, query });
+      await flush();
+      expect(findFiles).toHaveBeenCalledWith(text, expect.any(Number));
+      expect(findDirs).not.toHaveBeenCalled();
+      expect(last().sections.get("files")!.items).toMatchObject([{ name: "File.ts", line: 11, col }]);
+    });
   });
 
   it("withdraws mixed rows while directory matches are pending", async () => {
@@ -639,6 +868,61 @@ describe("Endpoints in the All tab", () => {
   });
 });
 
+describe("keyboard layout search", () => {
+  const symbol = (name: string) => ({
+    name,
+    kind: "class" as const,
+    container: null,
+    path: `/p/${name}.java`,
+    relPath: `${name}.java`,
+    range: { start: { line: 0, col: 0 }, end: { line: 0, col: 1 } },
+    definition: true,
+    score: 1,
+    indices: [],
+  });
+
+  it("searches files and symbols through the layout after the query as typed", async () => {
+    resetKeyboardLayout();
+    try {
+      for (const [key, code] of [
+        ["з", "KeyP"],
+        ["к", "KeyR"],
+        ["щ", "KeyO"],
+        ["в", "KeyD"],
+      ] as const)
+        window.dispatchEvent(new KeyboardEvent("keydown", { key, code }));
+      const findFiles = vi.fn(async (query: string) =>
+        query === "зкщв" ? [fm("typed.ts")] : query === "prod" ? [fm("prod/app.ts")] : [],
+      );
+      const findSymbols = vi.fn(async (query: string) =>
+        query === "зкщв" ? [symbol("Typed")] : query === "prod" ? [symbol("Prod")] : [],
+      );
+      const { c, last } = setup({ findFiles, findSymbols });
+      c.run({ query: "зкщв", tab: "files", includeNonProject: false, extra: {} });
+      await flush();
+      await flush();
+      expect(findFiles.mock.calls.map(([query]) => query)).toEqual(["зкщв", "prod"]);
+      expect(
+        last()
+          .sections.get("files")!
+          .items.map((item) => item.key),
+      ).toEqual(["f:/p/typed.ts", "f:/p/prod/app.ts"]);
+
+      c.run({ query: "зкщв", tab: "symbols", includeNonProject: false, extra: {} });
+      await flush();
+      await flush();
+      expect(findSymbols.mock.calls.map(([query]) => query)).toEqual(["зкщв", "prod"]);
+      expect(
+        last()
+          .sections.get("symbols")!
+          .items.map((item) => (item.kind === "symbol" ? item.name : "")),
+      ).toEqual(["Typed", "Prod"]);
+    } finally {
+      resetKeyboardLayout();
+    }
+  });
+});
+
 describe("plugin search categories", () => {
   const id = "plugin:sample:routes" as const;
   const page = (title: string) => ({
@@ -715,5 +999,32 @@ describe("plugin search categories", () => {
     c.run(request("pending"));
     c.dispose();
     expect(deps.cancel).toHaveBeenCalledWith(3);
+  });
+});
+
+describe("a pasted path outside the project", () => {
+  const keys = (snap: SeSnapshot) => snap.sections.get("files")?.items.map((item) => item.key);
+
+  it.each(["/home/me/notes/plan.md", "~/notes/plan.md", "file:///home/me/notes/plan.md", "~/notes/plan.md:12"])(
+    "lists the file for %s",
+    async (query) => {
+      const fileAt = vi.fn(async (path: string) => (path.endsWith("/plan.md") ? "/home/me/notes/plan.md" : null));
+      const { c, last } = setup({ fileAt });
+      c.run({ query, tab: "files", includeNonProject: false, extra: {} });
+      await flush();
+      expect(keys(last())).toEqual(["f:/home/me/notes/plan.md"]);
+    },
+  );
+
+  it("asks for paths only, and lists nothing for one that names no file", async () => {
+    const fileAt = vi.fn(async () => null);
+    const { c, last } = setup({ fileAt });
+    c.run({ query: "plan.md", tab: "files", includeNonProject: false, extra: {} });
+    await flush();
+    expect(fileAt).not.toHaveBeenCalled();
+    c.run({ query: "/home/me/gone.md", tab: "files", includeNonProject: false, extra: {} });
+    await flush();
+    expect(fileAt).toHaveBeenCalledWith("/home/me/gone.md");
+    expect(keys(last())).toEqual([]);
   });
 });

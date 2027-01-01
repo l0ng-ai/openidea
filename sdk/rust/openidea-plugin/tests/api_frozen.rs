@@ -129,6 +129,12 @@ fn version(dir: &Path) -> Vec<u64> {
 }
 
 #[test]
+fn sdk_version_matches_the_wit_package() {
+    let current = version(&root().join("wit"));
+    assert_eq!(openidea_plugin::API_VERSION, format!("{}.{}", current[0], current[1]));
+}
+
+#[test]
 fn the_surface_covers_the_whole_api() {
     for dir in [root().join("wit"), released()] {
         let items = surface(&dir);
@@ -136,6 +142,24 @@ fn the_surface_covers_the_whole_api() {
         assert!(items.keys().any(|k| k.starts_with("world ")));
         assert!(items.keys().any(|k| k.contains("/func ")));
         assert!(items.keys().any(|k| k.contains("/type ")));
+    }
+}
+
+// Capture the new imports while the release snapshot still covers the previous API.
+#[test]
+fn search_picker_api_snapshot() {
+    let current = surface(&root().join("wit"));
+    for (key, expected) in [
+        ("ui/type pick-query", "record { text: string, cursor: option<string> }"),
+        ("ui/type pick-page", "record { items: list<ui.pick-item>, next: option<string> }"),
+        ("ui/type pick-step", "variant { search(ui.pick-query), finished(option<list<string>>) }"),
+        (
+            "ui/func pick-search",
+            "(title: string, initial: list<ui.pick-item>, multiple: bool) -> result<ui.pick-step, ui.error>",
+        ),
+        ("ui/func pick-reply", "(page: result<ui.pick-page, string>) -> result<ui.pick-step, ui.error>"),
+    ] {
+        assert_eq!(current[key], expected, "{key}");
     }
 }
 
@@ -191,4 +215,27 @@ fn additions_need_a_newer_version() {
              (and the SDK's copy, ENGINE_VERSION, API_VERSION) first:\n  {added:?}"
         );
     }
+}
+
+#[test]
+fn detached_task_api_snapshot() {
+    let current = surface(&root().join("wit"));
+    assert_eq!(current["tasks/type error"], "= types.error");
+    assert_eq!(
+        current["tasks/func begin-detached"],
+        "(id: string, title: string) -> result<own<tasks.task>, tasks.error>"
+    );
+}
+
+#[test]
+fn git_log_context_api_snapshot() {
+    let current = surface(&root().join("wit"));
+    assert_eq!(
+        current["invocation/type git-action-commit"],
+        "record { repository: string, hash: string, subject: string }"
+    );
+    assert_eq!(
+        current["invocation/func [method]invocation.git-action-commits"],
+        "method (self: borrow<invocation.invocation>) -> list<invocation.git-action-commit>"
+    );
 }

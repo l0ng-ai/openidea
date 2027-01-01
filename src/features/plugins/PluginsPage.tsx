@@ -6,7 +6,16 @@
  * There is no network repository: Available lists the plugin packages
  * available locally (`plugin_catalog`) and installs them from disk.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import clsx from "clsx";
 import type {
   CapabilityInfo,
@@ -15,7 +24,9 @@ import type {
   MarketPlugin,
   PluginIcon as PluginIconData,
   PluginInfo,
+  PluginProgram,
   PluginNetSetting,
+  PluginFsReadSetting,
   PluginStatus,
 } from "@/bindings";
 import {
@@ -25,6 +36,7 @@ import {
   EmptyState,
   Icon,
   IconButton,
+  ProgressBar,
   SearchField,
   Select,
   Spinner,
@@ -36,14 +48,22 @@ import {
   type MenuItem,
   T,
 } from "@/ui";
-import { CapabilityReason, RISK_LABEL, sortByRisk, capabilityDescription } from "./consent";
+import { useAccountAvailable } from "@/workbench/account";
+import { canCancel, cancelTask, useTasks, type BackgroundTask } from "@/workbench/tasks";
+import { Reviews } from "./Reviews";
+import { Screenshots } from "./Screenshots";
+import { RatingLabel } from "./Stars";
+import { CapabilityApiText, CapabilityReason, RiskBadge, sortByRisk, capabilityDescription } from "./consent";
 import { pluginIconName } from "./pluginIcon";
-import { formatDownloads, groupMarket, monogram, suggestedFor, suggestionPaths } from "./market";
+import { resolveReportTarget } from "./reportIssue";
+import { openPluginIssueReport } from "./reportIssueStore";
+import { formatDownloads, groupMarket, type MarketSort, monogram, suggestedFor, suggestionPaths } from "./market";
 import { projectHas } from "./workspaceContains";
 import { localizeContributions, usePluginCatalogs, usePluginT } from "./pluginText";
 import { itemsOf, uiPoint } from "./projection";
 import {
   compareVersions,
+  downloadTaskId,
   isUpdate,
   grantPlugin,
   installFromDisk,
@@ -54,18 +74,25 @@ import {
   refreshCatalog,
   refreshPlugins,
   reloadPlugin,
+  rescanPlugins,
   setAllInstalledEnabled,
   setPluginCapability,
   revokePluginNetHost,
   approvePluginNetSetting,
   forgetPluginNetSetting,
+  approvePluginFsReadSetting,
+  forgetPluginFsReadSetting,
   setPluginEnabled,
+  setPluginProjectEnabled,
   uninstallPlugin,
   updateAllPlugins,
   usePlugins,
   PERMISSIONS_FOCUS,
+  REVIEWS_FOCUS,
 } from "./store";
+import { formatTimestamp } from "@/platform/dateFormat";
 import { useProject } from "@/platform/project";
+import { onIndexListChanged } from "@/platform/indexState";
 import { openExternalUrl } from "@/platform/openUrl";
 import { importIntellijTheme, showInstalledIntellijThemes } from "./intellijImport";
 import { promptInput } from "@/workbench/inputDialogs";
@@ -73,8 +100,9 @@ import { useSettingsHeaderSlot, useSettingsPageFocus } from "@/workbench/contrib
 import { createPortal } from "react-dom";
 import styles from "./PluginsPage.module.css";
 import { pluginsBackend } from "./backend";
-import { confirm } from "@/workbench/messages";
-import { tx, useI18n } from "@/platform/i18n";
+import { confirmProgram } from "./permissionPrompt";
+import { confirmDisableDependents, toggleCheckboxEnabled } from "./toggle";
+import { tx, useI18n, useTx } from "@/platform/i18n";
 import { PluginMarkdown, localizePluginText } from "./pluginMarkdown";
 
 const STATUS: Record<
@@ -113,7 +141,10 @@ const POINT_TITLES: Record<string, string> = {
   locales: "Translations",
 };
 
-const pointTitle = (point: string) => uiPoint(point)?.title ?? POINT_TITLES[point] ?? point;
+function pointTitle(point: string) {
+  const title = uiPoint(point)?.title ?? POINT_TITLES[point];
+  return title ? tx(title) : point;
+}
 
 export const NO_REPOSITORY = "There is no online plugin repository";
 
@@ -251,9 +282,19 @@ function useCollapsed(): [ReadonlySet<string>, (key: string) => void] {
 
 function InstalledRow({ plugin, selected, onSelect }: { plugin: PluginInfo; selected: boolean; onSelect: () => void }) {
   const busy = usePlugins((s) => !!s.busy[plugin.id]);
+  const project = useProject((s) => s.project);
   const update = useMarketUpdate(plugin);
+  const projectOverride = plugin.projectOverride ?? null;
+  const openContextMenu = (e: MouseEvent<HTMLLIElement>) => {
+    if (!project || plugin.source === "dev" || busy) return;
+    e.preventDefault();
+    showContextMenu({ x: e.clientX, y: e.clientY }, scopeMenuItems(plugin));
+  };
   return (
-    <li className={clsx(styles.row, selected && styles.rowSelected, !plugin.enabled && styles.rowDisabled)}>
+    <li
+      className={clsx(styles.row, selected && styles.rowSelected, !plugin.enabled && styles.rowDisabled)}
+      onContextMenu={openContextMenu}
+    >
       <button
         type="button"
         className={styles.rowMain}
@@ -266,11 +307,13 @@ function InstalledRow({ plugin, selected, onSelect }: { plugin: PluginInfo; sele
           <span className={styles.rowTitle}>
             <span className={styles.rowName}>{plugin.name}</span>
           </span>
-          <span className={styles.rowMeta}>
+          <RowMeta id={plugin.id}>
             <span className={styles.rowVendor}>{vendorOf(plugin.authors) || plugin.id}</span>
             {plugin.source !== "installed" && (
               <span className={styles.devTag}>{plugin.source === "linked" ? tx("linked") : tx("dev")}</span>
             )}
+            {projectOverride === true && <span className={styles.projectTag}>{tx("this project")}</span>}
+            {projectOverride === false && <span className={styles.projectOffTag}>{tx("disabled here")}</span>}
             {plugin.status === "failed" && (
               <Badge dot tone="danger">
                 {tx("Failed")}
@@ -281,7 +324,7 @@ function InstalledRow({ plugin, selected, onSelect }: { plugin: PluginInfo; sele
                 {tx("Needs permission")}
               </Badge>
             )}
-          </span>
+          </RowMeta>
         </span>
       </button>
       {update && <MarketAction entry={update} compact />}
@@ -289,11 +332,15 @@ function InstalledRow({ plugin, selected, onSelect }: { plugin: PluginInfo; sele
         className={styles.rowCheck}
         checked={plugin.enabled}
         disabled={busy}
-        onChange={(on) => void setPluginEnabled(plugin.id, on)}
+        onChange={(on) => void toggleCheckboxEnabled(plugin, on)}
         aria-label={plugin.enabled ? tx`Disable ${plugin.name}` : tx`Enable ${plugin.name}`}
       />
     </li>
   );
+}
+
+function installActionLabel(name: string, update: boolean) {
+  return update ? tx`Update ${name}` : tx`Install ${name}`;
 }
 
 function CatalogButton({ entry, compact }: { entry: CatalogPlugin; compact?: boolean }) {
@@ -310,7 +357,7 @@ function CatalogButton({ entry, compact }: { entry: CatalogPlugin; compact?: boo
       variant={compact ? "secondary" : "primary"}
       disabled={installing || !!entry.problem}
       title={entry.problem ?? undefined}
-      aria-label={`${label} ${entry.name}`}
+      aria-label={installActionLabel(entry.name, state === "update")}
       onClick={(e) => {
         e.stopPropagation();
         void installFromDisk(entry.path);
@@ -358,7 +405,7 @@ function Relations({ plugin }: { plugin: PluginInfo }) {
   return (
     <>
       {plugin.depends.length > 0 && (
-        <Section title="Requires">
+        <Section title={tx("Requires")}>
           <ul className={styles.items} aria-label={tx("Required plugins")}>
             {plugin.depends.map((dep) => (
               <li key={dep.id} className={styles.item}>
@@ -367,14 +414,14 @@ function Relations({ plugin }: { plugin: PluginInfo }) {
                   {dep.version ? ` ${dep.version}` : ""}
                   {dep.optional ? ` ${tx("(optional)")}` : ""}
                 </span>
-                <Badge tone={DEPENDENCY_STATE[dep.state].tone}>{DEPENDENCY_STATE[dep.state].label}</Badge>
+                <Badge tone={DEPENDENCY_STATE[dep.state].tone}>{tx(DEPENDENCY_STATE[dep.state].label)}</Badge>
               </li>
             ))}
           </ul>
         </Section>
       )}
       {plugin.dependents.length > 0 && (
-        <Section title="Required by">
+        <Section title={tx("Required by")}>
           <ul className={styles.items} aria-label={tx("Plugins that require this one")}>
             {plugin.dependents.map((dependent) => (
               <li key={dependent.id} className={styles.item}>
@@ -386,7 +433,7 @@ function Relations({ plugin }: { plugin: PluginInfo }) {
         </Section>
       )}
       {plugin.extensionPoints.length > 0 && (
-        <Section title="Extension points">
+        <Section title={tx("Extension points")}>
           <ul className={styles.items} aria-label={tx("Extension points this plugin offers")}>
             {plugin.extensionPoints.map((point) => (
               <li key={point.id} className={styles.item}>
@@ -407,28 +454,72 @@ function Relations({ plugin }: { plugin: PluginInfo }) {
   );
 }
 
-/** Asks before disabling a plugin that enabled plugins need: they stop with it. */
 async function toggleEnabled(plugin: PluginInfo): Promise<void> {
-  const needing = plugin.dependents.filter((d) => d.enabled).map((d) => d.name);
-  if (plugin.enabled && plugin.status !== "failed" && needing.length > 0) {
-    const names = needing.join(", ");
-    const confirmed = await confirm({
-      title: tx("Disable plugin"),
-      message:
-        needing.length === 1
-          ? tx`${names} needs ${plugin.name} and stops while it is disabled. Disable it anyway?`
-          : tx`${names} need ${plugin.name} and stop while it is disabled. Disable it anyway?`,
-      ok: tx("Disable"),
-      icon: "warning",
-    });
-    if (!confirmed) return;
+  const restart = plugin.enabled && plugin.status === "failed";
+  const nextEnabled = !plugin.enabled || restart;
+  if (!nextEnabled && !(await confirmDisableDependents(plugin))) return;
+  // Preserve project scope when toggling or restarting a plugin with an active project override.
+  if (plugin.projectOverride != null) {
+    await setPluginProjectEnabled(plugin.id, nextEnabled);
+  } else {
+    // Enabling an enabled plugin stops and starts it again: that is "Restart".
+    await setPluginEnabled(plugin.id, nextEnabled);
   }
-  // Enabling an enabled plugin stops and starts it again: that is "Restart".
-  await setPluginEnabled(plugin.id, !plugin.enabled || plugin.status === "failed");
 }
 
-function DetailTabs({ notes, overview }: { notes: string | null; overview: ReactNode }) {
-  const [tab, setTab] = useState<"overview" | "whatsNew">("overview");
+function scopeMenuItems(plugin: PluginInfo): MenuItem[] {
+  const globalEnabled = plugin.globalEnabled ?? plugin.enabled;
+  const override = plugin.projectOverride ?? null;
+  const disableGlobally = () =>
+    void confirmDisableDependents(plugin).then((ok) => ok && setPluginEnabled(plugin.id, false));
+  const disableProject = () =>
+    void confirmDisableDependents(plugin).then((ok) => ok && setPluginProjectEnabled(plugin.id, false));
+  const enableGlobally = () => void setPluginEnabled(plugin.id, true);
+  const enableProject = () => void setPluginProjectEnabled(plugin.id, true);
+  const enableOnlyProject = () => void setPluginProjectEnabled(plugin.id, true, true);
+
+  if (globalEnabled && override === null) {
+    return [
+      { label: "Disable Globally", run: disableGlobally },
+      { label: "Disable for This Project", run: disableProject },
+      { kind: "separator" },
+      { label: "Enable Only for This Project", run: enableOnlyProject },
+    ];
+  }
+  if (globalEnabled && override === false) {
+    return [
+      { label: "Enable for This Project", run: enableProject },
+      { label: "Disable Globally", run: disableGlobally },
+    ];
+  }
+  if (!globalEnabled && override === true) {
+    return [
+      { label: "Disable for This Project", run: disableProject },
+      { label: "Enable Globally", run: enableGlobally },
+    ];
+  }
+  return [
+    { label: "Enable Globally", run: enableGlobally },
+    { label: "Enable for This Project", run: enableProject },
+  ];
+}
+
+type DetailTab = "overview" | "whatsNew" | "reviews";
+
+function DetailTabs({
+  notes,
+  overview,
+  reviewed,
+  initialTab = "overview",
+}: {
+  notes: string | null;
+  overview: ReactNode;
+  /** The marketplace plugin whose reviews to offer, and its installed version. */
+  reviewed?: { id: string; version: string | null };
+  initialTab?: DetailTab;
+}) {
+  const [tab, setTab] = useState<DetailTab>(initialTab);
+  const reviews = useAccountAvailable() ? reviewed : undefined;
   return (
     <>
       <Tabs
@@ -440,10 +531,13 @@ function DetailTabs({ notes, overview }: { notes: string | null; overview: React
         items={[
           { id: "overview", label: "Overview" },
           { id: "whatsNew", label: "What's New" },
+          ...(reviews ? [{ id: "reviews", label: "Reviews" }] : []),
         ]}
       />
       {tab === "overview" ? (
         overview
+      ) : tab === "reviews" && reviews ? (
+        <Reviews key={reviews.id} plugin={reviews.id} version={reviews.version} />
       ) : notes?.trim() ? (
         <PluginMarkdown text={notes} className={styles.notes} />
       ) : (
@@ -491,9 +585,10 @@ function CapabilityRow({ cap, children, program }: { cap: CapabilityInfo; childr
       <div className={styles.capabilityHeader}>
         {children}
         <span className={styles.mono}>{cap.id}</span>
-        <Badge tone={RISK_LABEL[cap.risk].tone}>{RISK_LABEL[cap.risk].label}</Badge>
+        <RiskBadge risk={cap.risk} />
       </div>
       <p className={styles.capabilityDescription}>{capabilityDescription(cap)}</p>
+      <CapabilityApiText cap={cap} />
       <CapabilityReason cap={cap} />
       {program}
     </li>
@@ -503,42 +598,39 @@ function CapabilityRow({ cap, children, program }: { cap: CapabilityInfo; childr
 function ProgramPermission({ plugin, cap, disabled }: { plugin: PluginInfo; cap: CapabilityInfo; disabled: boolean }) {
   const project = useProject((s) => s.project);
   const [scope, setScope] = useState<"global" | "project">("global");
-  const [path, setPath] = useState("");
+  const program = cap.id.slice("process:".length);
+  const [inspection, setInspection] = useState<PluginProgram | Error | null>(null);
+  const file = cap.granted && !(inspection instanceof Error) ? inspection : null;
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
   useEffect(() => {
+    if (!cap.granted || working) return;
     let live = true;
     void pluginsBackend()
-      .program(plugin.id, cap.id.slice(8), scope)
-      .then((p) => {
-        if (live) setPath(p);
+      .program(plugin.id, program, scope)
+      .then((result) => {
+        if (live) setInspection(result);
       })
-      .catch(() => {
-        if (live) setPath("");
+      .catch((e: unknown) => {
+        if (live) setInspection(e instanceof Error ? e : new Error(String(e)));
       });
     return () => {
       live = false;
     };
-  }, [plugin, cap.id, scope, working]);
-  const choose = async (reset: boolean) => {
+  }, [plugin, cap.granted, program, scope, working]);
+  const choose = async (action: "choose" | "reset" | "reapprove") => {
     setError("");
     setWorking(true);
     try {
-      const selected = reset ? null : await pluginsBackend().pickProgram();
-      if (!reset && !selected) return;
-      const message = reset
-        ? tx("Revalidate the default executable? If it is unavailable, this permission will be revoked.")
-        : tx`Allow ${plugin.name} to run ${selected}? This is equivalent to running arbitrary code on this machine.`;
-      if (
-        !(await confirm({
-          title: tx("Approve plugin executable"),
-          message,
-          ok: tx("Allow"),
-          icon: "warning",
-        }))
-      )
-        return;
-      await pluginsBackend().chooseProgram(plugin.id, cap.id, scope, selected);
+      if (action === "reapprove") {
+        if (file?.kind !== "changed" || !(await confirmProgram(plugin.name, file.path))) return;
+        await pluginsBackend().reapproveProgram(plugin.id, program, scope, file.revision);
+      } else {
+        const selected = action === "reset" ? null : await pluginsBackend().pickProgram();
+        if (action === "choose" && !selected) return;
+        if (!(await confirmProgram(plugin.name, selected))) return;
+        await pluginsBackend().chooseProgram(plugin.id, cap.id, scope, selected);
+      }
       await refreshPlugins();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -546,27 +638,48 @@ function ProgramPermission({ plugin, cap, disabled }: { plugin: PluginInfo; cap:
       setWorking(false);
     }
   };
+  const path = file?.path;
+  const message = error || (cap.granted && inspection instanceof Error && inspection.message);
   return (
     <div className={styles.programPermission}>
-      {path && <span className={clsx(styles.mono, styles.programPath)}>{path}</span>}
-      <Select
+      {path &&
+        file &&
+        (file.kind === "ready" ? (
+          <span className={clsx(styles.mono, styles.programPath)}>{path}</span>
+        ) : (
+          <span className={clsx(styles.error, styles.programPath)} role="alert">
+            {file.kind === "changed" ? tx`${path} changed since you approved it.` : tx`${path} is unavailable.`}
+          </span>
+        ))}
+      <Select<"global" | "project">
         aria-label={tx("Executable scope")}
+        disabled={working}
         value={scope}
-        onChange={(value) => setScope(value as "global" | "project")}
+        onChange={(value) => {
+          if (value === scope) return;
+          setInspection(null);
+          setError("");
+          setScope(value);
+        }}
         options={[
           { value: "global", label: tx("Global") },
-          ...(project ? [{ value: "project", label: tx("Project") }] : []),
+          ...(project ? [{ value: "project" as const, label: tx("Project") }] : []),
         ]}
       />
-      <Button disabled={disabled || working} onClick={() => void choose(false)}>
+      {file?.kind === "changed" && (
+        <Button disabled={disabled || working} onClick={() => void choose("reapprove")}>
+          {tx("Approve new file")}
+        </Button>
+      )}
+      <Button disabled={disabled || working} onClick={() => void choose("choose")}>
         {tx("Choose executable…")}
       </Button>
-      <Button disabled={disabled || working} onClick={() => void choose(true)}>
+      <Button disabled={disabled || working} onClick={() => void choose("reset")}>
         {tx("Reset executable")}
       </Button>
-      {error && (
+      {message && (
         <span role="alert" className={styles.error}>
-          {error}
+          {message}
         </span>
       )}
     </div>
@@ -574,6 +687,7 @@ function ProgramPermission({ plugin, cap, disabled }: { plugin: PluginInfo; cap:
 }
 
 function CapabilityList({ plugin, busy }: { plugin: PluginInfo; busy: boolean }) {
+  const root = useProject((s) => s.project?.root);
   if (plugin.capabilities.length === 0 && plugin.netHosts.length === 0 && plugin.netSettings.length === 0) {
     return (
       <div className={styles.muted}>
@@ -590,7 +704,7 @@ function CapabilityList({ plugin, busy }: { plugin: PluginInfo; busy: boolean })
           cap={c}
           program={
             c.id.startsWith("process:") ? (
-              <ProgramPermission plugin={plugin} cap={c} disabled={busy || !confirmed} />
+              <ProgramPermission key={`${plugin.id}:${root}`} plugin={plugin} cap={c} disabled={busy || !confirmed} />
             ) : (
               c.id === "java.agent" && <JavaAgentDetail plugin={plugin} cap={c} disabled={busy || !confirmed} />
             )
@@ -609,13 +723,66 @@ function CapabilityList({ plugin, busy }: { plugin: PluginInfo; busy: boolean })
       ))}
       {plugin.netSettings.map((entry) => (
         <NetSettingRow
-          key={`${entry.setting}:${entry.http}`}
+          key={`${entry.setting}:${entry.http}:${entry.host ?? entry.pending}`}
           plugin={plugin}
           entry={entry}
           disabled={busy || !confirmed}
         />
       ))}
+      {(plugin.fsReadSettings ?? []).map((entry) => (
+        <FsReadSettingRow key={entry.setting} plugin={plugin} entry={entry} disabled={busy || !confirmed} />
+      ))}
     </ul>
+  );
+}
+
+/** A folder a `fs.read:setting:<key>` grant approved in Settings, or the pending one to approve. */
+function FsReadSettingRow({
+  plugin,
+  entry,
+  disabled,
+}: {
+  plugin: PluginInfo;
+  entry: PluginFsReadSetting;
+  disabled: boolean;
+}) {
+  const label = `fs.read:setting:${entry.setting}`;
+  const pending = entry.pending;
+  return (
+    <li className={styles.capabilityItem}>
+      <div className={styles.capabilityHeader}>
+        <span className={styles.mono}>{label}</span>
+        <RiskBadge risk="high" />
+      </div>
+      {pending ? (
+        <>
+          <p className={styles.capabilityDescription}>
+            {tx`The “${entry.setting}” setting now holds ${pending}. Approve it to let the plugin read files under this folder.`}
+          </p>
+          <div className={styles.programPermission}>
+            <Button
+              disabled={disabled}
+              onClick={() => void approvePluginFsReadSetting(plugin.id, entry.setting, pending)}
+            >
+              {tx("Approve")}
+            </Button>
+          </div>
+        </>
+      ) : (
+        entry.path && (
+          <>
+            <p className={styles.capabilityDescription}>
+              {tx`The folder set in the “${entry.setting}” setting (${entry.path}). Remove it to leave it unapproved.`}
+            </p>
+            <div className={styles.programPermission}>
+              <Button disabled={disabled} onClick={() => void forgetPluginFsReadSetting(plugin.id, entry.setting)}>
+                {tx("Remove")}
+              </Button>
+            </div>
+          </>
+        )
+      )}
+    </li>
   );
 }
 
@@ -629,13 +796,14 @@ function NetSettingRow({
   entry: PluginNetSetting;
   disabled: boolean;
 }) {
+  const host = entry.host;
   const label = entry.http ? `net.http:setting:${entry.setting}` : `net:setting:${entry.setting}`;
   const pending = entry.pending;
   return (
     <li className={styles.capabilityItem}>
       <div className={styles.capabilityHeader}>
         <span className={styles.mono}>{label}</span>
-        <Badge tone={RISK_LABEL.medium.tone}>{RISK_LABEL.medium.label}</Badge>
+        <RiskBadge risk="medium" />
       </div>
       {pending ? (
         <>
@@ -654,15 +822,16 @@ function NetSettingRow({
           </div>
         </>
       ) : (
-        entry.host && (
+        host && (
           <>
             <p className={styles.capabilityDescription}>
+              <span className={styles.mono}>{host}</span>{" "}
               {tx`The host set in the “${entry.setting}” setting, on any port. Remove it to leave it unapproved.`}
             </p>
             <div className={styles.programPermission}>
               <Button
                 disabled={disabled}
-                onClick={() => void forgetPluginNetSetting(plugin.id, entry.setting, entry.http)}
+                onClick={() => void forgetPluginNetSetting(plugin.id, entry.setting, entry.http, host)}
               >
                 {tx("Remove")}
               </Button>
@@ -716,7 +885,7 @@ function NetHostRow({ plugin, host, disabled }: { plugin: PluginInfo; host: stri
     <li className={styles.capabilityItem}>
       <div className={styles.capabilityHeader}>
         <span className={styles.mono}>{`net:${host}`}</span>
-        <Badge tone={RISK_LABEL.medium.tone}>{RISK_LABEL.medium.label}</Badge>
+        <RiskBadge risk="medium" />
       </div>
       <p className={styles.capabilityDescription}>
         {tx("Allowed when the plugin asked at first use. Remove it to be asked again.")}
@@ -780,35 +949,78 @@ function authorContacts(entries: readonly string[]) {
 
 function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
   const locale = useI18n((s) => s.locale);
+  const project = useProject((s) => s.project);
   const t = usePluginT(plugin.id);
   const busy = usePlugins((s) => !!s.busy[plugin.id]);
   const update = useMarketUpdate(plugin);
-  const updating = usePlugins((s) => !!update && !!s.downloading[update.id]);
+  const download = useDownload(plugin.id);
   const homepage = useHomepage(plugin);
+  const market = usePlugins((s) => s.market);
+  const reportTarget = useMemo(() => resolveReportTarget(plugin, market), [plugin, market]);
+  const listed = usePlugins((s) => plugin.source === "installed" && !!s.market?.some((m) => m.id === plugin.id));
   const status = STATUS[plugin.status];
   const [confirmUninstall, setConfirmUninstall] = useState(false);
   const { authors, emails } = authorContacts(plugin.authors);
   const author = vendorOf(authors) || plugin.publisher;
+  const projectOverride = plugin.projectOverride ?? null;
+  const canScope = !!project && plugin.source !== "dev";
   const description =
     localizePluginText(null, plugin.descriptionLocales, locale) ?? (plugin.description ? t(plugin.description) : null);
   const notes =
     localizePluginText(null, plugin.changeNotesLocales, locale) ?? (plugin.changeNotes ? t(plugin.changeNotes) : null);
+  const openScopeMenu = (e: MouseEvent<HTMLButtonElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    showContextMenu({ x: r.left, y: r.bottom + 2 }, scopeMenuItems(plugin));
+  };
   const toggle = (
-    <Button
-      variant={plugin.enabled ? "secondary" : "primary"}
-      disabled={busy}
-      onClick={() => void toggleEnabled(plugin)}
-    >
-      {plugin.enabled ? (plugin.status === "failed" ? "Restart" : "Disable") : "Enable"}
-    </Button>
+    <span className={styles.toggleGroup}>
+      <Button
+        variant={plugin.enabled ? "secondary" : "primary"}
+        disabled={busy}
+        onClick={() => void toggleEnabled(plugin)}
+      >
+        {plugin.enabled ? (plugin.status === "failed" ? "Restart" : "Disable") : "Enable"}
+      </Button>
+      {canScope && (
+        <IconButton
+          icon="chevron-down"
+          title="Enable/disable scope"
+          aria-label={tx`Scope options for ${plugin.name}`}
+          disabled={busy}
+          onClick={openScopeMenu}
+        />
+      )}
+    </span>
   );
 
   const overview = (
     <>
       {plugin.error && (
         <div className={styles.error} role="alert">
-          {plugin.error}
+          <div className={styles.errorText}>{plugin.error}</div>
+          {reportTarget && plugin.lastFailure?.reportable && (
+            <div className={styles.errorActions}>
+              <Button
+                size="small"
+                onClick={() =>
+                  openPluginIssueReport({
+                    pluginId: plugin.id,
+                    pluginName: plugin.name,
+                    failure: plugin.lastFailure!,
+                    target: reportTarget,
+                  })
+                }
+              >
+                <T>Report to Author…</T>
+              </Button>
+            </div>
+          )}
         </div>
+      )}
+      {!!plugin.screenshots && (
+        <Screenshots
+          source={{ kind: "installed", id: plugin.id, version: plugin.version, count: plugin.screenshots }}
+        />
       )}
       {description && <PluginMarkdown text={description} className={styles.description} />}
 
@@ -827,6 +1039,20 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
           <T>Code:</T>
         </dt>
         <dd>{plugin.hasCode ? tx("WebAssembly component (sandboxed)") : tx("None — contributions only")}</dd>
+        {canScope && (
+          <>
+            <dt>
+              <T>Scope:</T>
+            </dt>
+            <dd>
+              {projectOverride === true
+                ? tx("Enabled for this project (disabled globally)")
+                : projectOverride === false
+                  ? tx("Disabled for this project (enabled globally)")
+                  : tx("Global")}
+            </dd>
+          </>
+        )}
         {homepage && (
           <>
             <dt>
@@ -874,7 +1100,7 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
 
       <Relations plugin={plugin} />
 
-      <Section title="Permissions" anchor="permissions">
+      <Section title={tx("Permissions")} anchor="permissions">
         <CapabilityList plugin={plugin} busy={busy} />
       </Section>
 
@@ -883,7 +1109,7 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
       ))}
 
       {plugin.hasCode && plugin.stats.activations > 0 && (
-        <Section title="Statistics">
+        <Section title={tx("Statistics")}>
           <div className={styles.muted}>
             {tx`Activated ${plugin.stats.activations}× (last in ${(plugin.stats.activationMs ?? 0).toFixed(1)} ms), ${plugin.stats.calls} calls, ${plugin.stats.errors} errors, slowest ${(plugin.stats.maxCallMs ?? 0).toFixed(1)} ms`}
           </div>
@@ -896,7 +1122,7 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
   );
 
   return (
-    <div className={styles.details} aria-label={`${plugin.name} details`}>
+    <div className={styles.details} aria-label={tx`${plugin.name} details`}>
       <header className={styles.header}>
         <div className={clsx(styles.detailHeader, styles.installedHeader)}>
           <div className={styles.detailIdentity}>
@@ -916,7 +1142,9 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
                 )}
               </div>
               <div className={styles.titleLine}>
-                <Badge tone={status.tone}>{status.label}</Badge>
+                <Badge tone={status.tone}>{tx(status.label)}</Badge>
+                {projectOverride === true && <Badge tone="accent">{tx("This project")}</Badge>}
+                {projectOverride === false && <Badge tone="neutral">{tx("Disabled for project")}</Badge>}
                 {plugin.source !== "installed" && (
                   <Badge tone="warning">
                     {plugin.source === "linked" ? tx("Linked plugin") : tx("Project plugin")}
@@ -957,21 +1185,22 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
         </div>
         {(update || plugin.previousVersion || busy) && (
           <div className={styles.installedActions}>
-            {update && (
-              <Button variant="primary" disabled={busy || updating} onClick={() => void installFromMarket(update.id)}>
-                {tx`Update to ${update.version}`}
-              </Button>
-            )}
+            {update && <MarketAction entry={update} disabled={busy} />}
             {plugin.previousVersion && (
               <Button size="small" disabled={busy} onClick={() => void rollBackPlugin(plugin.id)}>
                 {tx`Roll Back to ${plugin.previousVersion}`}
               </Button>
             )}
-            {busy && <Spinner size={14} label="Working" />}
+            {busy && <Spinner size={14} label={tx("Working")} />}
           </div>
         )}
       </header>
-      <DetailTabs notes={notes} overview={overview} />
+      {download && <DownloadProgress task={download} detail />}
+      <DetailTabs
+        notes={notes}
+        overview={overview}
+        reviewed={listed ? { id: plugin.id, version: plugin.version } : undefined}
+      />
     </div>
   );
 }
@@ -1022,7 +1251,7 @@ function CatalogDetails({ entry }: { entry: CatalogPlugin }) {
         )}
       </dl>
       {entry.capabilities.length > 0 && (
-        <Section title="Permissions">
+        <Section title={tx("Permissions")}>
           <ul className={styles.items}>
             {sortByRisk(entry.capabilities).map((c) => (
               <CapabilityRow key={c.id} cap={c} />
@@ -1033,7 +1262,7 @@ function CatalogDetails({ entry }: { entry: CatalogPlugin }) {
     </>
   );
   return (
-    <div className={styles.details} aria-label={`${entry.name} details`}>
+    <div className={styles.details} aria-label={tx`${entry.name} details`}>
       <header className={styles.header}>
         <h2 className={styles.title}>{entry.name}</h2>
         {entry.authors.length > 0 && <div className={styles.authors}>{vendorOf(entry.authors)}</div>}
@@ -1117,11 +1346,8 @@ function gearMenu(plugins: readonly PluginInfo[], updates: number, actions: Gear
     {
       label: "Rescan Plugins",
       icon: "refresh",
-      run: () => {
-        void refreshPlugins();
-        void refreshCatalog();
-        void refreshMarket(true);
-      },
+      disabled: usePlugins.getState().marketRefreshing,
+      run: () => void rescanPlugins(),
     },
   ];
 }
@@ -1203,22 +1429,101 @@ function CategoryFilter({
   );
 }
 
+const MINUTE = 60_000;
+
+/** Behind the gear: reading the marketplace again, and when it was last read. */
+function ListStatus({ checked }: { checked: boolean }) {
+  // The first time it is opened, the list is still to come.
+  const refreshing = usePlugins((s) => s.marketRefreshing || (s.market === null && s.marketError === null));
+  const readAt = usePlugins((s) => s.marketReadAt);
+  const error = usePlugins((s) => s.marketError);
+  // The reason, without the address it starts with; the tooltip has both.
+  const reason = usePlugins((s) => s.marketError?.replace(`${s.marketUrl}: `, "") ?? "");
+  const [, tick] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    const timer = setInterval(tick, MINUTE);
+    return () => clearInterval(timer);
+  }, []);
+  const failed = !refreshing && error !== null;
+  const fresh = !refreshing && !failed && readAt !== null && Date.now() - readAt < MINUTE;
+  const time = readAt === null ? null : formatTimestamp(readAt);
+  const text = refreshing
+    ? tx("Updating…")
+    : failed
+      ? tx`Update failed: ${reason}`
+      : time && (checked ? `${tx("Last checked")} ${time}` : tx`Last updated: ${time}`);
+  return (
+    <div className={styles.listStatus}>
+      <IconButton icon="refresh" title="Rescan Plugins" busy={refreshing} onClick={() => void rescanPlugins()} />
+      {fresh && <Icon name="check" size={14} className={styles.listFresh} />}
+      <span
+        className={clsx(styles.listStatusText, failed && styles.errorText)}
+        role="status"
+        // The outcome of a rescan is read out, its growing age isn't.
+        aria-live={refreshing || failed || fresh ? "polite" : "off"}
+        title={(failed ? error : text) ?? undefined}
+      >
+        {text}
+      </span>
+    </div>
+  );
+}
+
 const publisherOf = (m: MarketPlugin) => m.publisherName || m.publisher;
 
-/** Install / Update in a row or the details; what is installed otherwise. */
+/** The task showing how far the download of marketplace plugin `id` is, while it runs. */
+function useDownload(id: string): BackgroundTask | undefined {
+  return useTasks((s) => s.tasks.find((t) => t.id === downloadTaskId(id) && !t.done));
+}
+
+function DownloadProgress({ task, detail }: { task: BackgroundTask; detail?: boolean }) {
+  return (
+    <span className={clsx(styles.download, detail && styles.detailDownload)}>
+      <ProgressBar value={task.fraction} aria-label={task.title} />
+      <span className={styles.downloadText}>{task.message}</span>
+    </span>
+  );
+}
+
+/** The second line of a plugin's row; how far its download is, while it runs. */
+function RowMeta({ id, children }: { id: string; children: ReactNode }) {
+  const download = useDownload(id);
+  return download ? <DownloadProgress task={download} /> : <span className={styles.rowMeta}>{children}</span>;
+}
+
+/** Install / Update in a row or the details, Cancel while it downloads; what is installed otherwise. */
 function MarketAction({
   entry,
   compact,
   selected,
+  disabled,
   onInstalled,
 }: {
   entry: MarketPlugin;
   compact?: boolean;
   selected?: boolean;
+  disabled?: boolean;
   onInstalled?: (id: string) => void;
 }) {
   const downloading = usePlugins((s) => !!s.downloading[entry.id]);
+  const download = useDownload(entry.id);
   const update = isUpdate(entry);
+  if (download) {
+    return (
+      <Button
+        size={compact ? "small" : "normal"}
+        disabled={!canCancel(download)}
+        aria-label={compact ? tx`Cancel ${download.title}` : undefined}
+        onClick={(e) => {
+          e.stopPropagation();
+          // It takes the place of Install: the second click of a double click is not meant for it.
+          if (e.detail < 2) cancelTask(download.id);
+        }}
+      >
+        <T>Cancel</T>
+      </Button>
+    );
+  }
   if (!entry.compatible) {
     return compact ? <Badge tone="warning">{tx("Incompatible")}</Badge> : null;
   }
@@ -1231,8 +1536,8 @@ function MarketAction({
       size={compact ? "small" : "normal"}
       variant={update || !compact || selected ? "primary" : "secondary"}
       className={selected && !update ? styles.selectedInstall : undefined}
-      disabled={downloading}
-      aria-label={compact ? `${update ? tx("Update") : tx("Install")} ${entry.name}` : undefined}
+      disabled={downloading || disabled}
+      aria-label={compact ? installActionLabel(entry.name, update) : undefined}
       onClick={(e) => {
         e.stopPropagation();
         void installFromMarket(entry.id).then((id) => id && onInstalled?.(id));
@@ -1258,15 +1563,16 @@ function MarketRow({ entry, selected, onSelect }: { entry: MarketPlugin; selecte
           <span className={styles.rowTitle}>
             <span className={styles.rowName}>{entry.name}</span>
           </span>
-          <span className={styles.rowMeta}>
+          <RowMeta id={entry.id}>
             {entry.downloads != null && (
               <span className={styles.downloads} title={tx`${entry.downloads} downloads`}>
                 <Icon name="download" size={12} />
                 {formatDownloads(entry.downloads)}
               </span>
             )}
+            {entry.rating && <RatingLabel rating={entry.rating} />}
             <span className={styles.rowVendor}>{publisherOf(entry)}</span>
-          </span>
+          </RowMeta>
         </span>
       </button>
       <MarketAction entry={entry} compact selected={selected} />
@@ -1310,19 +1616,33 @@ function MarketGroup({
 
 function MarketDetails({
   entry,
+  showReviews,
   suggestedBy,
   onInstalled,
 }: {
   entry: MarketPlugin;
+  /** Open with the Reviews tab. */
+  showReviews: boolean;
   suggestedBy: string | undefined;
   onInstalled: (id: string) => void;
 }) {
   const locale = useI18n((s) => s.locale);
+  const download = useDownload(entry.id);
   const description = localizePluginText(entry.description, entry.descriptionLocales, locale);
   const notes = localizePluginText(entry.notes, entry.notesLocales, locale);
   const { authors, emails } = authorContacts(entry.authors ?? []);
   const overview = (
     <>
+      {entry.screenshots && (
+        <Screenshots
+          source={{
+            kind: "market",
+            id: entry.id,
+            hash: entry.screenshots.sha256,
+            count: entry.screenshots.images.length,
+          }}
+        />
+      )}
       {description && <PluginMarkdown text={description} className={styles.description} />}
       <dl className={styles.facts}>
         <dt>
@@ -1359,7 +1679,7 @@ function MarketDetails({
         )}
       </dl>
       {(entry.capabilities?.length ?? 0) > 0 && (
-        <Section title="Permissions">
+        <Section title={tx("Permissions")}>
           <ul className={styles.items}>
             {(entry.capabilities ?? []).map((c) => (
               <li key={c} className={clsx(styles.item, styles.mono)}>
@@ -1372,7 +1692,7 @@ function MarketDetails({
     </>
   );
   return (
-    <div className={styles.details} aria-label={`${entry.name} details`}>
+    <div className={styles.details} aria-label={tx`${entry.name} details`}>
       <header className={styles.detailHeader}>
         <div className={styles.detailIdentity}>
           <PluginIcon id={entry.id} icon={entry.icon} name={entry.name} detail />
@@ -1385,6 +1705,7 @@ function MarketDetails({
                   {formatDownloads(entry.downloads)}
                 </span>
               )}
+              {entry.rating && <RatingLabel rating={entry.rating} />}
               <span className={styles.version}>
                 <Icon name="tag" size={12} />
                 {entry.version}
@@ -1403,6 +1724,7 @@ function MarketDetails({
         </div>
         <MarketAction entry={entry} onInstalled={onInstalled} />
       </header>
+      {download && <DownloadProgress task={download} detail />}
       {!entry.compatible && (
         <p className={clsx(styles.notice, styles.detailsNotice)} role="note">
           <Icon name="info" size={14} />
@@ -1415,12 +1737,17 @@ function MarketDetails({
           <span>{tx`Suggested because this project has ${suggestedBy}.`}</span>
         </p>
       )}
-      <DetailTabs notes={notes} overview={overview} />
+      <DetailTabs
+        notes={notes}
+        overview={overview}
+        reviewed={{ id: entry.id, version: entry.installed ?? null }}
+        initialTab={showReviews ? "reviews" : undefined}
+      />
     </div>
   );
 }
 
-/** Each marketplace plugin the open project has a suggestion path for (id → path). */
+/** Each marketplace plugin the open project has a suggestion for (id → path or `*.ext`). */
 function useSuggestions(market: readonly MarketPlugin[] | null): Map<string, string> {
   const root = useProject((s) => s.project?.root);
   const [present, setPresent] = useState<ReadonlySet<string>>(new Set());
@@ -1431,11 +1758,16 @@ function useSuggestions(market: readonly MarketPlugin[] | null): Map<string, str
       setPresent(new Set());
       return;
     }
-    void projectHas(paths).then((found) => {
-      if (live) setPresent(found);
-    });
+    const check = () =>
+      void projectHas(paths).then((found) => {
+        if (live) setPresent(found);
+      });
+    check();
+    // Extension patterns read the index, which may still be scanning.
+    const stop = onIndexListChanged(check);
     return () => {
       live = false;
+      stop();
     };
   }, [root, paths]);
   return useMemo(() => suggestedFor(market ?? [], present), [market, present]);
@@ -1446,6 +1778,7 @@ function useSuggestions(market: readonly MarketPlugin[] | null): Map<string, str
  * `initialTab` picks the one shown first (the marketplace by default).
  */
 export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab } = {}) {
+  const tx = useTx();
   const { plugins, loaded, loading, error, installing, catalog, catalogError, market, marketUrl, marketError } =
     usePlugins();
   const downloading = usePlugins((s) => Object.keys(s.downloading).length > 0);
@@ -1455,6 +1788,7 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedCatalogId, setSelectedCatalogId] = useState<string | null>(null);
   const pageRef = useRef<HTMLDivElement>(null);
+  const marketList = useRef<HTMLUListElement>(null);
   const [stacked, setStacked] = useState(false);
 
   useLayoutEffect(() => {
@@ -1474,6 +1808,7 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
     void refreshMarket(false);
   }, []);
   const [selectedMarketId, setSelectedMarketId] = useState<string | null>(null);
+  const [marketSort, setMarketSort] = useState<MarketSort>("relevance");
   const [category, setCategory] = useState<Category | "all">("all");
   // Opened as `plugins#themes` (Appearance › Get more themes): browse the marketplace's themes.
   const { focus, consume } = useSettingsPageFocus();
@@ -1482,6 +1817,19 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
     setTab("marketplace");
     setCategory("themes");
     consume();
+  }, [focus, consume]);
+  // `plugins#reviews:<id>`, from a notification about a review.
+  const [reviewsOf, setReviewsOf] = useState<string | null>(null);
+  useEffect(() => {
+    if (!focus?.startsWith(REVIEWS_FOCUS)) return;
+    const id = focus.slice(REVIEWS_FOCUS.length);
+    consume();
+    setTab("marketplace");
+    setQuery("");
+    setCategory("all");
+    setSelectedCatalogId(null);
+    setSelectedMarketId(id);
+    setReviewsOf(id);
   }, [focus, consume]);
   const marketShown = useMemo(
     () =>
@@ -1493,10 +1841,16 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
     [market, query, category],
   );
   const suggestions = useSuggestions(market);
+  // Check the entire index so filtering never changes the selected order.
+  const canSort = (key: MarketSort) =>
+    key === "rating" || key === "updatedAt" || key === "publishedAt"
+      ? !!market?.some((entry) => entry[key] != null)
+      : true;
+  const sort = canSort(marketSort) ? marketSort : "relevance";
   const browsing = !query.trim() && category === "all";
   const groups = useMemo(
-    () => groupMarket(marketShown, query, browsing, suggestions),
-    [marketShown, query, browsing, suggestions],
+    () => groupMarket(marketShown, query, browsing, suggestions, sort),
+    [marketShown, query, browsing, suggestions, sort],
   );
   const marketOrder = [...groups.suggested, ...groups.featured, ...groups.community];
 
@@ -1564,6 +1918,29 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
     setSelectedId(id);
   };
 
+  const openSort = (e: MouseEvent<HTMLButtonElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const choice = (key: MarketSort, label: string): MenuItem => ({
+      label,
+      checked: sort === key,
+      disabled: !canSort(key),
+      run: () => {
+        setMarketSort(key);
+        if (collapsed.has("community")) toggleGroup("community");
+        if (marketList.current) marketList.current.scrollTop = 0;
+      },
+    });
+    showContextMenu({ x: r.left, y: r.bottom + 2 }, [
+      { kind: "header", label: "Sort By" },
+      choice("relevance", tx("Relevance")),
+      choice("downloads", tx("Downloads")),
+      choice("name", tx("Name")),
+      choice("rating", tx("Rating")),
+      choice("updatedAt", tx("Updated")),
+      choice("publishedAt", tx("Newly Published")),
+    ]);
+  };
+
   const openGear = (e: MouseEvent<HTMLButtonElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
     showContextMenu(
@@ -1596,10 +1973,12 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
           },
         ]}
       />
-      {(loading || installing || downloading) && (
-        <Spinner size={14} label={installing || downloading ? "Installing plugin" : "Loading plugins"} />
-      )}
       <IconButton icon="settings" title="Manage Plugins" aria-haspopup="menu" onClick={openGear} />
+      {(marketUrl || marketError) && <ListStatus checked={tab === "installed"} />}
+      {/* Last, so that nothing moves when it comes and goes. A rescan shows in its own button. */}
+      {((loading && !loaded) || installing || downloading) && (
+        <Spinner size={14} label={installing || downloading ? tx("Installing plugin") : tx("Loading plugins")} />
+      )}
     </div>
   );
 
@@ -1629,14 +2008,23 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
               aria-label="Filter plugins"
             />
             {tab === "marketplace" && (market?.length ?? 0) > 0 && (
-              <CategoryFilter market={market ?? []} value={category} onChange={setCategory} />
+              <div className={styles.marketFilters}>
+                <CategoryFilter market={market ?? []} value={category} onChange={setCategory} />
+                <IconButton
+                  icon="sort"
+                  title="Sort By"
+                  aria-haspopup="menu"
+                  tone={sort === "relevance" ? "default" : "accent"}
+                  onClick={openSort}
+                />
+              </div>
             )}
           </div>
           {tab === "installed" ? (
             <ul className={styles.list} aria-label={tx("Installed plugins")}>
-              {installedGroup("installed", "Installed", downloaded)}
-              {installedGroup("linked", "Linked for development", linked)}
-              {installedGroup("dev", "Project (.openidea/plugins)", dev)}
+              {installedGroup("installed", tx("Installed"), downloaded)}
+              {installedGroup("linked", tx("Linked for development"), linked)}
+              {installedGroup("dev", tx("Project (.openidea/plugins)"), dev)}
               {loaded && shown.length === 0 && (
                 <li className={styles.listEmpty}>
                   {plugins.length === 0 ? tx("No plugins installed.") : tx("No plugins match.")}
@@ -1644,8 +2032,7 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
               )}
             </ul>
           ) : (
-            <ul className={styles.list} aria-label={tx("Available plugins")}>
-              {marketError && <li className={clsx(styles.listEmpty, styles.errorText)}>{marketError}</li>}
+            <ul ref={marketList} className={styles.list} aria-label={tx("Available plugins")}>
               <MarketGroup
                 idPrefix="suggested"
                 collapsed={collapsed.has("suggested")}
@@ -1675,7 +2062,7 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
               />
               {catalogShown.length > 0 && (
                 <ListHeader
-                  title="Local"
+                  title={tx("Local")}
                   count={catalogShown.length}
                   collapsed={collapsed.has("local")}
                   onToggle={() => toggleGroup("local")}
@@ -1716,8 +2103,9 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
             )
           ) : selectedMarket ? (
             <MarketDetails
-              key={`market:${selectedMarket.id}`}
+              key={`market:${selectedMarket.id}${selectedMarket.id === reviewsOf ? "#reviews" : ""}`}
               entry={selectedMarket}
+              showReviews={selectedMarket.id === reviewsOf}
               suggestedBy={suggestions.get(selectedMarket.id)}
               onInstalled={(id) => {
                 setTab("installed");

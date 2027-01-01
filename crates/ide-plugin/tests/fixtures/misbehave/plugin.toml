@@ -23,6 +23,10 @@ id = "panic"
 title = "panic"
 
 [[contributes.commands]]
+id = "stderr"
+title = "stderr"
+
+[[contributes.commands]]
 id = "spin"
 title = "spin"
 
@@ -33,6 +37,10 @@ title = "alloc"
 [[contributes.commands]]
 id = "read"
 title = "read"
+
+[[contributes.commands]]
+id = "read-files"
+title = "read-files"
 
 [[contributes.commands]]
 id = "root"

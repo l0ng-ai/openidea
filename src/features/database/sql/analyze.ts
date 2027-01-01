@@ -5,8 +5,9 @@
  * the caret (a statement, a table, a column expression, a join condition…).
  * Purely lexical: works on half-typed statements a parser would reject.
  */
-import { CLAUSE_WORDS, isReserved, nameMatcher, type SqlDriver } from "./dialect";
+import { CLAUSE_WORDS, isReserved, isTableModifier, nameMatcher, type SqlDriver } from "./dialect";
 import { identName, inLiteral, lex, type Lexed, type Token } from "./lexer";
+import { routineStatementAt, type RoutineStatement } from "./plpgsql";
 
 export interface TableRef {
   /** Database of a three-part name (`database.schema.table`), as written. */
@@ -81,9 +82,35 @@ export interface Analysis {
   projectionStar?: boolean;
   /** DuckDB: projection names available in QUALIFY. */
   selectColumns?: string[];
+  /** PostgreSQL: the caret is in the body of a routine written in PL/pgSQL. */
+  routine?: Pick<RoutineStatement, "place" | "closer">;
+  /** PostgreSQL: the parameters and variables a routine's body sees at the caret. */
+  variables?: RoutineStatement["variables"];
 }
 
-const WORD_BEFORE = /[\p{L}\p{N}_$]*$/u;
+/** A word character at `lastIndex` (a whole surrogate pair). */
+const WORD_CHAR = /[\p{L}\p{N}_$]/uy;
+/** How far back the word before the caret is read. */
+const MAX_WORD = 256;
+
+/**
+ * The word ending at `pos` (at most `MAX_WORD` characters back). Read backwards: an end-anchored regex
+ * would try every start position, and analysing each name of a long text made that the hot spot.
+ */
+function wordBefore(text: string, pos: number): string {
+  const limit = Math.max(0, pos - MAX_WORD);
+  let i = pos;
+  while (i > limit) {
+    const low = text.charCodeAt(i - 1);
+    const high = i - 2 >= limit ? text.charCodeAt(i - 2) : 0;
+    // A character past U+FFFF is a surrogate pair.
+    const at = low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff ? i - 2 : i - 1;
+    WORD_CHAR.lastIndex = at;
+    if (!WORD_CHAR.test(text)) break;
+    i = at;
+  }
+  return text.slice(i, pos);
+}
 const TABLE_INTRO = new Set(["FROM", "JOIN", "UPDATE", "INTO", "TABLE", "TRUNCATE", "DESCRIBE", "STRAIGHT_JOIN"]);
 const CLAUSES: Record<string, Clause> = {
   SELECT: "select",
@@ -102,6 +129,8 @@ const CLAUSES: Record<string, Clause> = {
   USING: "on",
   RETURNING: "returning",
   WINDOW: "other",
+  // The row-lock clause: its words (`FOR UPDATE OF … SKIP LOCKED`) are not names of the FROM list.
+  FOR: "other",
 };
 const SET_OPS = new Set(["UNION", "INTERSECT", "EXCEPT"]);
 const QUERY_START = new Set(["SELECT", "WITH", "VALUES", "TABLE"]);
@@ -158,25 +187,82 @@ export function statementTokenRange(tokens: readonly Token[], pos: number) {
   return { start, end: tokens.length };
 }
 
-export function analyze(text: string, pos: number, driver: SqlDriver, lexed: Lexed = lex(text, driver)): Analysis {
-  const word = WORD_BEFORE.exec(text.slice(Math.max(0, pos - 256), pos))![0];
-  const prefix = { from: pos - word.length, text: word };
-  const all = lexed.tokens;
+/** What does not depend on the caret within a statement: shared by every analysis of its names. */
+interface StatementParts {
+  driver: SqlDriver;
+  st: Token[];
+  parens: Parens;
+  statement: Analysis["statement"];
+  verb: string;
+  lowerKeywords: boolean;
+  ctes: TableRef[];
+  bodyStart: number;
+  /** `parseRefs` by block, range and depth. Shared by the analyses: read-only once made. */
+  refs: Map<string, ReadonlyArray<{ readonly ref: TableRef; readonly end: number }>>;
+}
 
-  const { start: a, end: b } = statementTokenRange(all, prefix.from);
+/**
+ * By lexed text (and so by text: a `Lexed` is made from one), then by the statement's token range:
+ * name colouring analyses every name of it.
+ */
+const statementParts = new WeakMap<Lexed, Map<number, StatementParts>>();
+
+function partsOf(text: string, driver: SqlDriver, lexed: Lexed, a: number, b: number): StatementParts {
+  let byStart = statementParts.get(lexed);
+  if (!byStart) statementParts.set(lexed, (byStart = new Map()));
+  const cached = byStart.get(a);
+  if (cached && cached.driver === driver && cached.st.length === b - a) return cached;
+  const all = lexed.tokens;
   const st = all.slice(a, b);
   const sFrom = a > 0 ? all[a - 1]!.to : 0;
   const sTo = b < all.length ? all[b]!.from : text.length;
-  const statement = { from: sFrom, to: sTo, text: text.slice(sFrom, sTo) };
-  const verb = st[0]?.kind === "word" ? st[0].upper : "";
   const firstKeyword = st.find((t) => t.kind === "word" && CLAUSE_WORDS.has(t.upper));
-  const lowerKeywords = !!firstKeyword && firstKeyword.text === firstKeyword.text.toLowerCase();
-
   const parens = new Parens(st);
+  const parts: StatementParts = {
+    driver,
+    st,
+    parens,
+    statement: { from: sFrom, to: sTo, text: text.slice(sFrom, sTo) },
+    verb: st[0]?.kind === "word" ? st[0].upper : "",
+    lowerKeywords: !!firstKeyword && firstKeyword.text === firstKeyword.text.toLowerCase(),
+    ...parseCtes(st, parens, driver),
+    refs: new Map(),
+  };
+  byStart.set(a, parts);
+  return parts;
+}
+
+export function analyze(
+  text: string,
+  pos: number,
+  driver: SqlDriver,
+  lexed: Lexed = lex(text, driver),
+  opts?: { skipText?: boolean },
+): Analysis {
+  const word = wordBefore(text, pos);
+  const prefix = { from: pos - word.length, text: word };
+
+  const inRoutine = driver === "postgres" ? routineStatementAt(text, pos, prefix.from, lexed) : null;
+  if (inRoutine) {
+    const a = analyze(text, pos, driver, inRoutine.lexed, opts);
+    const { lowerKeywords, variables } = inRoutine;
+    if (!inRoutine.plpgsql) return { ...a, lowerKeywords, variables };
+    return {
+      ...a,
+      lowerKeywords,
+      variables,
+      context: a.context.kind === "none" ? { kind: "none" } : inRoutine.place ? { kind: "statement" } : a.context,
+      routine: { place: inRoutine.place, closer: inRoutine.closer },
+    };
+  }
+
+  const { start: a, end: b } = statementTokenRange(lexed.tokens, prefix.from);
+  const shared = partsOf(text, driver, lexed, a, b);
+  const { st, parens, verb, lowerKeywords, ctes, bodyStart } = shared;
+  const statement = { ...shared.statement, ...(opts?.skipText && { text: "" }) };
   // Tokens before the caret word (a word the caret is inside of is the prefix).
   let nb = 0;
   while (nb < st.length && st[nb]!.to <= prefix.from) nb++;
-  const before = st.slice(0, nb);
 
   // Open parens around the caret, innermost last.
   const open: number[] = [];
@@ -191,13 +277,15 @@ export function analyze(text: string, pos: number, driver: SqlDriver, lexed: Lex
   const block = blocks[0]!;
   const range = blockRange(st, parens, block, nb);
 
-  const { ctes, bodyStart } = parseCtes(st, parens, driver);
   const refs: TableRef[] = [];
   const refEnds = new Map<number, TableRef>();
   blocks.forEach((g, depth) => {
     // Within an enclosing block, the "caret" is the paren of the block nested in it.
     const [ra, rb] = depth === 0 ? range : blockRange(st, parens, g, blocks[depth - 1]!);
-    for (const r of parseRefs(st, parens, g, ra, rb, ctes, depth, driver)) {
+    const key = `${g}:${ra}:${rb}:${depth}`;
+    let parsed = shared.refs.get(key);
+    if (!parsed) shared.refs.set(key, (parsed = parseRefs(st, parens, g, ra, rb, ctes, depth, driver)));
+    for (const r of parsed) {
       refs.push(r.ref);
       if (depth === 0) refEnds.set(r.end, r.ref);
     }
@@ -205,16 +293,17 @@ export function analyze(text: string, pos: number, driver: SqlDriver, lexed: Lex
 
   const literal = inLiteral(lexed, pos);
   const qualifier: string[] = [];
-  let k = before.length - 1;
+  let k = nb - 1;
   while (
-    isP(before[k], ".") &&
-    (before[k - 1]?.kind === "word" || before[k - 1]?.kind === "quoted") &&
-    before[k]!.to === (k + 1 < before.length ? before[k + 1]!.from : prefix.from)
+    k >= 0 &&
+    isP(st[k], ".") &&
+    (st[k - 1]?.kind === "word" || st[k - 1]?.kind === "quoted") &&
+    st[k]!.to === (k + 1 < nb ? st[k + 1]!.from : prefix.from)
   ) {
-    qualifier.unshift(identName(before[k - 1]!));
+    qualifier.unshift(identName(st[k - 1]!));
     k -= 2;
   }
-  const p = before[k];
+  const p = k >= 0 ? st[k] : undefined;
   const pi = k;
   const innermost = open.at(-1) ?? -1;
   const clause = clauseAt(st, parens, block, innermost, nb, driver);
@@ -222,8 +311,12 @@ export function analyze(text: string, pos: number, driver: SqlDriver, lexed: Lex
   const projectionStar = starAt(pi);
   const excludedStar = isW(p, "EXCLUDE") ? pi - 1 : isW(st[innermost - 1], "EXCLUDE") ? innermost - 2 : -1;
   // Snowflake `col:path`: the keys of a VARIANT are not in the model.
-  const variantPath =
-    driver === "snowflake" && isP(p, ":") && p!.to === (pi + 1 < before.length ? before[pi + 1]!.from : prefix.from);
+  const variantPath = driver === "snowflake" && isP(p, ":") && p!.to === (pi + 1 < nb ? st[pi + 1]!.from : prefix.from);
+
+  // `extract(year from x)` and `a is distinct from b` own their `FROM`; `with d as (delete from t)` does not.
+  const isOperandFrom =
+    (parens.parent[pi] !== block && !isW(st[pi - 1], "DELETE")) ||
+    (isW(st[pi - 1], "DISTINCT") && isW(st[pi - 2], "IS", "NOT"));
 
   let context: SqlContext;
   if (literal) context = { kind: "none" };
@@ -234,17 +327,29 @@ export function analyze(text: string, pos: number, driver: SqlDriver, lexed: Lex
   else if (
     p.kind === "word" &&
     TABLE_INTRO.has(p.upper) &&
-    !(p.upper === "TABLE" && verb !== "TABLE" && !isW(before[pi - 1], "ALTER", "DROP", "TRUNCATE", "LOCK"))
+    !(p.upper === "FROM" && isOperandFrom) &&
+    !(p.upper === "TABLE" && verb !== "TABLE" && !isW(st[pi - 1], "ALTER", "DROP", "TRUNCATE", "LOCK")) &&
+    // A bare `UPDATE` is the verb only while no table of the block precedes it (`FOR UPDATE`).
+    !(p.upper === "UPDATE" && refs.some((r) => r.depth === 0 && r.from < p.from))
   )
     context = { kind: "table", join: p.upper === "JOIN" || p.upper === "STRAIGHT_JOIN" };
-  else if (isW(p, "LATERAL", "ONLY") && isW(before[pi - 1], "JOIN", "FROM"))
-    context = { kind: "table", join: isW(before[pi - 1], "JOIN") };
+  else if (isW(p, "LATERAL", "ONLY") && isW(st[pi - 1], "JOIN", "FROM"))
+    context = { kind: "table", join: isW(st[pi - 1], "JOIN") };
   else if (isP(p, ",") && clause === "from" && parens.parent[pi] === block) context = { kind: "table", join: false };
   else if (isW(p, "AS") || isP(p, "::") || variantPath) context = { kind: "none" };
   else if (refEnds.has(pi) && !qualifier.length && (clause === "from" || clause === "other")) {
     const ref = refEnds.get(pi)!;
     context = { kind: "afterTable", ref };
-  } else if (isW(p, "ON") || (clause === "on" && isW(p, "AND", "OR"))) {
+  } else if (
+    clause === "from" &&
+    innermost > block &&
+    parens.parent[innermost] === block &&
+    // The list of a FROM item's modifier (`partition (p0)`, MySQL's `force index (idx)`) names
+    // partitions or indexes, not columns.
+    isW(st[innermost - 1], "INDEX", "KEY", "PARTITION", "SUBPARTITION")
+  )
+    context = { kind: "none" };
+  else if (isW(p, "ON") || (clause === "on" && isW(p, "AND", "OR"))) {
     const joined = [...refs].filter((r) => r.depth === 0 && r.from < (p?.from ?? pos)).at(-1);
     context = joined ? { kind: "joinCondition", ref: joined } : { kind: "column", clause: "on" };
   } else {
@@ -265,10 +370,10 @@ export function analyze(text: string, pos: number, driver: SqlDriver, lexed: Lex
     qualifier: qualifier.length ? qualifier : null,
     prefix,
     refs,
-    ctes,
+    ctes: [...ctes],
     statement,
     verb,
-    fromInsert: fromInsertPos(st, parens, block, pos),
+    fromInsert: opts?.skipText ? null : fromInsertPos(st, parens, block, pos),
     lowerKeywords,
     previous: p ? p.upper : null,
     ...(duckdb && {
@@ -285,6 +390,31 @@ function isProjectionStar(st: Token[], i: number): boolean {
   let prev = i - 1;
   while (isP(st[prev], ".") && isIdent(st[prev - 1])) prev -= 2;
   return isW(st[prev], "SELECT", "DISTINCT", "ALL") || isP(st[prev], ",");
+}
+
+/** The projection at the caret and its FROM items, limited to this query block and UNION branch. */
+export function projectionAt(text: string, pos: number, driver: SqlDriver) {
+  const { tokens } = lex(text, driver);
+  const { start, end } = statementTokenRange(tokens, pos);
+  const st = tokens.slice(start, end);
+  const i = st.findIndex((t) => isP(t, "*") && t.from <= pos && pos <= t.to);
+  if (i < 0 || !isProjectionStar(st, i) || !(isP(st[i + 1], ",") || isW(st[i + 1], "FROM"))) return null;
+
+  const parens = new Parens(st);
+  const block = parens.parent[i]!;
+  if (clauseAt(st, parens, block, block, i, driver) !== "select") return null;
+  const [, b] = blockRange(st, parens, block, i);
+  const level = parens.level(block, i + 1, b);
+  const from = level.find((j) => isW(st[j], "FROM"));
+  if (from === undefined) return null;
+  const qualifier = isP(st[i - 1], ".") ? st[i - 2] : undefined;
+  if (qualifier && isP(st[i - 3], ".")) return null;
+  // USING and NATURAL merge columns. Concatenating the two tables would change the result.
+  if (!qualifier && level.some((j) => isW(st[j], "USING", "NATURAL"))) return null;
+  const { ctes } = parseCtes(st, parens, driver);
+  const refs = parseRefs(st, parens, block, from, b, ctes, 0, driver, "catalog").map(({ ref }) => ref);
+  if (!refs.length || refs.some((r) => r.kind !== "table" || r.database)) return null;
+  return { star: st[i]!, qualifier, refs };
 }
 
 /** Token range of block `g`, cut to the UNION / INTERSECT / EXCEPT branch containing `caret` (a token index). */
@@ -429,12 +559,15 @@ function parseRefs(
   ctes: TableRef[],
   depth: number,
   driver: SqlDriver,
+  mode: "completion" | "catalog" = "completion",
 ): Array<{ ref: TableRef; end: number }> {
   const out: Array<{ ref: TableRef; end: number }> = [];
+  let items = 0;
   const level = parens.level(g, a, b);
   const eq = nameMatcher(driver);
   let clause: Clause = "other";
   const item = (j: number, viaJoin = false, into = false) => {
+    items++;
     while (isW(st[j], "LATERAL", "ONLY")) j++;
     const t = st[j];
     if (!t || j >= b) return;
@@ -469,6 +602,7 @@ function parseRefs(
     }
     let end = k - 1;
     if (isP(st[k], "(") && !into) {
+      if (mode === "catalog") return;
       // Table function: `generate_series(1, 3) g` (`INSERT INTO t (` is a column list).
       end = parens.close.get(k) ?? k;
       k = end + 1;
@@ -477,6 +611,8 @@ function parseRefs(
     const name = identName(last);
     const schema = parts.length > 1 ? identName(parts.at(-2)!) : null;
     const al = alias(st, k, b, driver);
+    // An alias with a column list hides the column names from the catalog.
+    if (mode === "catalog" && al && isP(st[al.end + 1], "(")) return;
     const cte = schema === null ? ctes.find((c) => eq(c.name, name)) : undefined;
     out.push({
       ref: {
@@ -498,7 +634,9 @@ function parseRefs(
   for (const i of level) {
     const t = st[i]!;
     if (t.kind === "word") {
-      if (TABLE_INTRO.has(t.upper) && t.upper !== "TABLE") {
+      // A bare `UPDATE` of the row-lock clause (`FOR UPDATE`, `SKIP LOCKED`) or of MySQL's
+      // `ON DUPLICATE KEY UPDATE col = …` is not the statement's verb, so no table follows it.
+      if (TABLE_INTRO.has(t.upper) && t.upper !== "TABLE" && (t.upper !== "UPDATE" || items === 0)) {
         // `INSERT INTO`, `DELETE FROM`, `SELECT … INTO var` (MySQL) — only tables matter here.
         clause = "from";
         item(i + 1, t.upper === "JOIN" || t.upper === "STRAIGHT_JOIN", t.upper === "INTO");
@@ -506,8 +644,10 @@ function parseRefs(
       }
       const c = clauseOf(t, driver);
       if (c) clause = c;
-    } else if (isP(t, ",") && clause === "from") item(i + 1);
+    } else if (isP(t, ",") && (clause === "from" || (mode === "catalog" && clause === "on"))) item(i + 1);
   }
+  // Completion tolerates a partial FROM list. Expanding one would silently drop columns.
+  if (mode === "catalog" && items !== out.length) return [];
   return out;
 }
 
@@ -520,7 +660,11 @@ function alias(st: Token[], k: number, b: number, driver: SqlDriver): { name: st
   if (j >= b || !t) return null;
   if (
     t.kind === "quoted" ||
-    (t.kind === "word" && !CLAUSE_WORDS.has(t.upper) && ((as && driver !== "duckdb") || !isReserved(t.text, driver)))
+    (t.kind === "word" &&
+      !CLAUSE_WORDS.has(t.upper) &&
+      // A table modifier (`final`, `tablesample …`, Oracle's `as of`) is not the item's alias.
+      !isTableModifier(t.text, driver) &&
+      ((as && driver !== "duckdb") || !isReserved(t.text, driver)))
   ) {
     return { name: identName(t), tok: t, end: j };
   }
@@ -567,50 +711,259 @@ function fromInsertPos(st: Token[], parens: Parens, block: number, pos: number):
 export function templateContexts(a: Analysis): string[] {
   if (a.context.kind === "none" || a.qualifier) return [];
   const out = ["sql-code"];
-  if (a.context.kind === "statement") out.push("sql-statement", "sql-query");
+  if (a.routine?.place && !["body", "statement", "query"].includes(a.routine.place)) return [];
+  if (a.routine?.place === "query") out.push("sql-query");
+  else if (a.context.kind === "statement") out.push("sql-statement", "sql-query");
   else if (a.previous && (a.previous === "(" || SET_OPS.has(a.previous) || a.previous === "ALL")) out.push("sql-query");
   return out;
 }
 
-/** The VALUES tuple slot at the caret of an INSERT: its target, explicit column list and value index. */
-export interface ValuesSlot {
-  target: TableRef;
-  /** The `(a, b)` list after the table; `null` when the INSERT lists none. */
+/** Slots include whitespace for the typing tooltip. Only the expression itself is highlighted. */
+export interface InsertValues {
+  target: { name: string; schema: string | null; database?: string };
+  fields: Token[];
   columns: string[] | null;
-  index: number;
+  slots: { from: number; to: number; value: ColumnSpan | null; index: number }[];
 }
 
-export function valuesSlot(text: string, pos: number, driver: SqlDriver): ValuesSlot | null {
-  const a = analyze(text, pos, driver);
-  if (a.verb !== "INSERT" && a.verb !== "REPLACE") return null;
-  const target = a.refs.find((r) => r.depth === 0 && r.kind === "table");
-  if (!target) return null;
-  const toks = lex(a.statement.text, driver).tokens;
-  const caret = pos - a.statement.from;
-  let depth = 0;
-  let columns: string[] | null = null;
-  let afterValues = false;
-  let index = -1;
-  let inTuple = false;
-  for (const t of toks) {
-    if (t.from >= caret) break;
-    if (isP(t, "(")) {
-      depth++;
-      if (depth === 1 && afterValues) {
-        inTuple = true;
-        index = 0;
-      } else if (depth === 1 && !afterValues && columns === null && t.from > target.from) columns = [];
-      continue;
-    }
-    if (isP(t, ")")) {
-      depth--;
-      if (depth === 0) inTuple = false;
-      continue;
-    }
-    if (depth === 0 && isW(t, "VALUES")) afterValues = true;
-    else if (depth === 1 && !afterValues && columns && (t.kind === "word" || t.kind === "quoted"))
-      columns.push(identName(t));
-    else if (depth === 1 && inTuple && isP(t, ",")) index++;
+function readInsertHeader(st: Token[], driver: SqlDriver) {
+  let i = isW(st[0], "WITH") ? parseCtes(st, new Parens(st), driver).bodyStart : 0;
+  if (!isW(st[i++], "INSERT", "REPLACE")) return null;
+  if (isW(st[i], "OR") && isW(st[i + 1], "ABORT", "FAIL", "IGNORE", "REPLACE", "ROLLBACK")) i += 2;
+  while (isW(st[i], "LOW_PRIORITY", "HIGH_PRIORITY", "DELAYED", "IGNORE")) i++;
+  if (isW(st[i], "INTO")) i++;
+  if (!isIdent(st[i])) return null;
+  const parts = [identName(st[i++]!)];
+  while (isP(st[i], ".") && isIdent(st[i + 1])) {
+    parts.push(identName(st[i + 1]!));
+    i += 2;
   }
-  return inTuple ? { target, columns: columns?.length ? columns : null, index } : null;
+  const target = { name: parts.at(-1)!, schema: parts.at(-2) ?? null, database: parts.at(-3) };
+  if (isW(st[i], "AS") && isIdent(st[i + 1])) i += 2;
+  const fields: Token[] = [];
+  if (isP(st[i], "(") && !isW(st[i + 1], "SELECT", "WITH") && !isP(st[i + 1], "(")) {
+    i++;
+    while (isIdent(st[i])) {
+      fields.push(st[i++]!);
+      if (!isP(st[i], ",")) break;
+      i++;
+    }
+    if (!fields.length || !isP(st[i++], ")")) return null;
+  }
+  if (isW(st[i], "OVERRIDING") && isW(st[i + 1], "SYSTEM", "USER") && isW(st[i + 2], "VALUE")) i += 3;
+  return { target, fields, source: i };
+}
+
+function readInsertValues(
+  st: Token[],
+  end: number,
+  header: NonNullable<ReturnType<typeof readInsertHeader>>,
+): InsertValues | null {
+  let i = header.source + 1;
+  const { target, fields } = header;
+  const columns = fields.length ? fields.map(identName) : null;
+  const slots: InsertValues["slots"] = [];
+  do {
+    if (isW(st[i], "ROW")) i++;
+    if (!isP(st[i], "(")) break;
+    let from = st[i++]!.to;
+    let value: ColumnSpan | null = null;
+    let index = 0;
+    let depth = 0;
+    for (; ; i++) {
+      const t = st[i];
+      if (!t || (depth === 0 && (isP(t, ",") || isP(t, ")")))) {
+        slots.push({ from, to: t?.from ?? end, value, index });
+        if (!isP(t, ",")) break;
+        from = t!.to;
+        value = null;
+        index++;
+      } else {
+        if (value) value.to = t.to;
+        else value = { from: t.from, to: t.to };
+        if (isP(t, "(") || isP(t, "[") || isP(t, "{")) depth++;
+        else if (isP(t, ")") || isP(t, "]") || isP(t, "}")) depth--;
+      }
+    }
+    if (!isP(st[i++], ")") || !isP(st[i], ",")) break;
+    i++;
+  } while (i < st.length);
+  return slots.length ? { target, fields, columns, slots } : null;
+}
+
+export interface ColumnSpan {
+  from: number;
+  to: number;
+}
+
+interface SelectOutput extends ColumnSpan {
+  sourceName: string | null;
+  aliased: boolean;
+}
+
+export interface InsertSelect {
+  target: InsertValues["target"];
+  fields: Token[];
+  branches: SelectOutput[][];
+}
+
+function selectOutput(st: Token[], first: number, end: number): SelectOutput {
+  const last = st[end - 1]!;
+  const prev = end - first > 1 ? st[end - 2] : undefined;
+  const aliased =
+    !!prev &&
+    isIdent(last) &&
+    (isW(prev, "AS") ||
+      (prev.to < last.from &&
+        (isP(prev, ")") ||
+          isP(prev, "]") ||
+          isW(prev, "END") ||
+          prev.kind === "number" ||
+          prev.kind === "string" ||
+          (isIdent(prev) && !isW(prev, "COLLATE", "AT", "ZONE", "INTERVAL")))));
+  let i = first;
+  while (i + 2 < end && isIdent(st[i]) && isP(st[i + 1], ".")) i += 2;
+  const sourceName = i === end - 1 && isIdent(last) ? identName(last) : null;
+  return { from: st[first]!.from, to: last.to, sourceName, aliased };
+}
+
+const projectionEnd = new Set([
+  "FROM",
+  "WHERE",
+  "HAVING",
+  "WINDOW",
+  "QUALIFY",
+  "LIMIT",
+  "OFFSET",
+  "FETCH",
+  "FOR",
+  "INTO",
+  "RETURNING",
+]);
+
+/** Only query outputs participate. A SELECT nested in an output expression stays part of that expression. */
+function insertSelectBranches(st: Token[], driver: SqlDriver): SelectOutput[][] {
+  if (!isW(st[0], "SELECT", "WITH") && !isP(st[0], "(")) return [];
+  const parens = new Parens(st);
+  function outputs(a: number, b: number): SelectOutput[] {
+    if (!isW(st[a++], "SELECT")) return [];
+    if (isW(st[a], "DISTINCT", "ALL", "UNIQUE", "DISTINCTROW")) {
+      a++;
+      if (isW(st[a], "ON") && isP(st[a + 1], "(")) a = parens.close.get(a + 1)! + 1;
+    }
+    if (isW(st[a], "TOP") && driver === "sqlServer") {
+      a = isP(st[a + 1], "(") ? parens.close.get(a + 1)! + 1 : a + 2;
+      if (isW(st[a], "PERCENT")) a++;
+      if (isW(st[a], "WITH") && isW(st[a + 1], "TIES")) a += 2;
+    }
+    const fields: SelectOutput[] = [];
+    let first = a;
+    let brackets = 0;
+    for (let i = a; i <= b; i++) {
+      const t = st[i];
+      const clause =
+        t?.kind === "word" &&
+        !isP(st[i - 1], ".") &&
+        ((projectionEnd.has(t.upper) && !(isW(t, "FROM") && isW(st[i - 1], "DISTINCT"))) ||
+          (isW(t, "GROUP", "ORDER", "CONNECT") && isW(st[i + 1], "BY")) ||
+          (isW(t, "START") && isW(st[i + 1], "WITH")) ||
+          (driver === "clickhouse" && i > first && isW(t, "FORMAT", "SETTINGS") && !isP(st[i + 1], "(")));
+      const stop = i === b || (brackets === 0 && clause);
+      if (stop || (!brackets && isP(t, ","))) {
+        if (first >= i) return [];
+        fields.push(selectOutput(st, first, i));
+        if (stop) break;
+        first = i + 1;
+      } else if (isP(t, "(")) {
+        const close = parens.close.get(i)!;
+        if (close >= b) return [];
+        i = close;
+      } else if (isP(t, "[") || isP(t, "{")) brackets++;
+      else if (isP(t, "]") || isP(t, "}")) brackets--;
+      else if (
+        !brackets &&
+        ((isP(t, "*") && (first === i || isP(st[i - 1], "."))) ||
+          (driver === "duckdb" && isW(t, "COLUMNS") && isP(st[i + 1], "(")))
+      )
+        return [];
+    }
+    return fields;
+  }
+
+  function query(a: number, b: number): SelectOutput[][] {
+    // A source can be parenthesized or start with a WITH clause after the target.
+    while (isP(st[a], "(") && parens.close.get(a) === b - 1) {
+      a++;
+      b--;
+    }
+    if (isW(st[a], "WITH")) {
+      const inner = st.slice(a, b);
+      const { bodyStart } = parseCtes(inner, new Parens(inner), driver);
+      if (!bodyStart) return [];
+      a += bodyStart;
+    }
+    const branches: SelectOutput[][] = [];
+    let start = a;
+    for (let i = a; i < b; i++) {
+      if (isP(st[i], "(")) {
+        i = parens.close.get(i)!;
+        continue;
+      }
+      if (isW(st[i], "RETURNING") || (isW(st[i], "ON") && isW(st[i + 1], "CONFLICT", "DUPLICATE"))) {
+        b = i;
+        break;
+      }
+      if (st[i]?.kind !== "word" || !SET_OPS.has(st[i]!.upper)) continue;
+      const left = query(start, i);
+      if (!left.length) return [];
+      branches.push(...left);
+      if (isW(st[i + 1], "ALL", "DISTINCT")) i++;
+      start = i + 1;
+    }
+    if (isP(st[start], "(")) {
+      const close = parens.close.get(start)!;
+      if (close >= b || (close + 1 < b && !isW(st[close + 1], "ORDER", "LIMIT", "OFFSET", "FETCH"))) return [];
+      const inner = query(start + 1, close);
+      return inner.length ? [...branches, ...inner] : [];
+    }
+    const last = outputs(start, b);
+    return last.length ? [...branches, last] : [];
+  }
+  return query(0, st.length);
+}
+
+/** Tokenize once per edit; semicolons in literals and comments are not statement boundaries. */
+export function analyzeInserts(text: string, driver: SqlDriver) {
+  const { tokens } = lex(text, driver);
+  const values: InsertValues[] = [];
+  const selects: InsertSelect[] = [];
+  let start = 0;
+  for (let i = 0; i <= tokens.length; i++) {
+    if (i !== tokens.length && !isP(tokens[i], ";")) continue;
+    if (isW(tokens[start], "INSERT", "REPLACE", "WITH")) {
+      const statement = tokens.slice(start, i);
+      const header = readInsertHeader(statement, driver);
+      if (header) {
+        if (isW(statement[header.source], "VALUES", "VALUE")) {
+          const list = readInsertValues(statement, tokens[i]?.from ?? text.length, header);
+          if (list) values.push(list);
+        } else if (isW(statement[header.source], "SELECT", "WITH") || isP(statement[header.source], "(")) {
+          const branches = insertSelectBranches(statement.slice(header.source), driver);
+          if (branches.length) selects.push({ target: header.target, fields: header.fields, branches });
+        }
+      }
+    }
+    start = i + 1;
+  }
+  return { values, selects };
+}
+
+export function valuesSlot(lists: readonly InsertValues[], pos: number) {
+  for (const list of lists) {
+    if (pos < list.slots[0]!.from) break;
+    if (pos > list.slots.at(-1)!.to) continue;
+    const slot = list.slots.find((s) => s.from <= pos && pos <= s.to);
+    if (slot) return { target: list.target, columns: list.columns, index: slot.index };
+  }
+  return null;
 }

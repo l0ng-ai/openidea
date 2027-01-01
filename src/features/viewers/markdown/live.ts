@@ -40,13 +40,14 @@ export interface LiveMarkdown {
   fontZoom: number;
   /** The preview div's own scrollTop, kept so Preview Only survives a remount. */
   previewTop: number;
+  previewAnchor?: { line: number; offset: number } | null;
   /** 0-based caret line, set when the caret moves without an edit (navigation). */
   caretLine: number;
   /** Bumped with `caretLine`, so going to the same place again still scrolls. */
   caretSeq: number;
   /** Bumped on explicit editor navigation (Back/Forward, Go to Line, Structure…) not triggered by a preview click. */
   navSeq?: number;
-  /** True when the latest `topLine` update came from syncing the editor to a preview click. */
+  /** True when the latest `topLine` update came from syncing the editor to a preview click or scroll. */
   scrollFromPreview?: boolean;
   /** Active Find in File query and match state for the preview. */
   find?: LiveMarkdownFind | null;
@@ -58,8 +59,34 @@ export interface LiveMarkdown {
 
 export const useLiveMarkdown = create<Record<string, LiveMarkdown | undefined>>(() => ({}));
 
+/** The workbench focuses the custom tab, sometimes before the active Markdown view has loaded. */
+export function forwardDraftFocus(element: HTMLElement, focus: () => void) {
+  const pane = element.closest("[data-editor-focus]");
+  if (!pane) return;
+  // TipTap reparents its content during mount. Wait for it to settle without stealing focus back.
+  let frame = 0;
+  const schedule = () => {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      if (document.activeElement === pane) focus();
+    });
+  };
+  pane.addEventListener("focus", schedule);
+  if (document.activeElement === pane) schedule();
+  return () => {
+    cancelAnimationFrame(frame);
+    pane.removeEventListener("focus", schedule);
+  };
+}
+
 /** Marks editor transactions dispatched from a Markdown preview click so the preview does not bounce-scroll. */
 export const previewClickNavigation = Annotation.define<boolean>();
+
+/**
+ * Editors that follow their split preview's scroll until the user turns to them: lines measured
+ * after such a scroll move the editor's own position, which must not move the preview back.
+ */
+const followingPreview = new WeakSet<EditorView>();
 
 const TEXT_DELAY = 120;
 const setPreviewSelectionEffect = StateEffect.define<string>();
@@ -82,19 +109,23 @@ function publish(path: string, patch: Partial<LiveMarkdown>) {
   });
 }
 
-/** Steps or resets the Markdown preview's font zoom through its backing editor. */
-export function stepMarkdownPreviewFontZoom(path: string, previewRoot: HTMLElement | null, delta: number): void {
+/** Steps or resets the Markdown preview's font zoom through its backing editor. Returns true when zoom changed. */
+export function stepMarkdownPreviewFontZoom(path: string, previewRoot: HTMLElement | null, delta: number): boolean {
   const pane = previewRoot?.closest("[data-pane-id]");
   const editors = [...useEditorRegistry.getState().editors].filter((ed) => ed.ctx.path === path);
   const match = (pane ? editors.find((ed) => pane.contains(ed.view.dom)) : undefined) ?? editors[0];
-  if (!match) return;
-  if (delta === 0) resetConfiguredEditorsFontZoom(match.view);
-  else stepConfiguredEditorsFontZoom(match.view, delta);
+  if (!match) return false;
+  if (delta === 0) {
+    const hadZoom = (match.view.state.field(fontZoom, false) ?? 0) !== 0;
+    resetConfiguredEditorsFontZoom(match.view);
+    return hadZoom;
+  }
+  return stepConfiguredEditorsFontZoom(match.view, delta, { notify: false });
 }
 
 /** Records the preview's own scroll offset, published by the preview's scroll listener. */
-export function publishPreviewTop(path: string, top: number) {
-  publish(path, { previewTop: top });
+export function publishPreviewTop(path: string, top: number, anchor?: LiveMarkdown["previewAnchor"]) {
+  publish(path, { previewTop: top, previewAnchor: anchor });
 }
 
 /** Records single-line text selected in the preview so a split editor highlights its occurrences. */
@@ -252,12 +283,31 @@ export function installMarkdownSourceScroll(root: HTMLElement): () => void {
   return () => root.removeEventListener("wheel", onWheel);
 }
 
+/** Scrolls the split source to `line` (0-based, with the progress through it) or to its end, following the preview. */
+export function scrollMarkdownSource(view: EditorView, line: number, atEnd: boolean): void {
+  const scroller = view.scrollDOM;
+  if (!view.inView || !scroller.clientHeight) return;
+  followingPreview.add(view);
+  const row = Math.min(Math.floor(line), view.state.doc.lines - 1);
+  const { from } = view.state.doc.line(row + 1);
+  // Lines that were not drawn yet have an estimated height: measure them there and correct the offset.
+  for (let pass = 0; pass < 3; pass++) {
+    const before = scroller.scrollTop;
+    const block = view.lineBlockAt(from);
+    const top = block.top + (line - row) * block.height;
+    scroller.scrollTop = atEnd ? scroller.scrollHeight : before + (top - sourceViewportTop(view)) / view.scaleY;
+    if (Math.abs(scroller.scrollTop - before) < 1) return;
+    view.requestMeasure();
+    view.lineBlockAtHeight(0);
+  }
+}
+
 function sourceViewportTop(view: EditorView): number {
   const scroller = view.scrollDOM;
   return scroller.getBoundingClientRect().top + scroller.clientTop * view.scaleY - view.documentTop;
 }
 
-function livePlugin(path: string) {
+export function markdownLivePlugin(path: string) {
   return ViewPlugin.fromClass(
     class {
       decorations: DecorationSet = Decoration.none;
@@ -272,6 +322,7 @@ function livePlugin(path: string) {
       private previewSel = "";
       private unsubscribe: () => void;
       private clearScrollSuppression() {
+        followingPreview.delete(this.view);
         this.suppressNextScroll = false;
         this.suppressedScroll = false;
         cancelAnimationFrame(this.suppressFrame1);
@@ -307,7 +358,7 @@ function livePlugin(path: string) {
           if (scrolled || position.topLine !== prev?.topLine || position.sourceAtEnd !== prev?.sourceAtEnd) {
             publish(path, {
               ...position,
-              scrollFromPreview: suppressed,
+              scrollFromPreview: suppressed || followingPreview.has(this.view),
               scrollSeq: (prev?.scrollSeq ?? 0) + Number(scrolled && !suppressed),
             });
           }
@@ -362,9 +413,31 @@ function livePlugin(path: string) {
         });
       }
 
+      private selectionTimer: ReturnType<typeof setTimeout> | undefined;
+      private pendingNav = false;
+
+      private publishSelection() {
+        clearTimeout(this.selectionTimer);
+        this.selectionTimer = undefined;
+        const nav = this.pendingNav;
+        this.pendingNav = false;
+        const editorSelection = editorSelectionOf(this.view.state);
+        if ((useLiveMarkdown.getState()[path]?.editorSelection ?? "") !== editorSelection)
+          publish(path, { editorSelection });
+        this.publishCaret(nav);
+        if (nav && !this.destroyed) this.view.requestMeasure(this.measureSource);
+      }
+
       update(u: ViewUpdate) {
         const zoom = u.state.field(fontZoom, false) ?? 0;
         if (zoom !== (u.startState.field(fontZoom, false) ?? 0)) publish(path, { fontZoom: zoom });
+
+        // Every step of a drag selects something else. The preview renders and searches its whole
+        // text for each, so it waits for a pause (#13733).
+        const dragging =
+          !u.docChanged &&
+          !u.state.selection.main.empty &&
+          u.transactions.some((tr) => tr.isUserEvent("select.pointer"));
 
         const findChanged =
           u.docChanged ||
@@ -380,7 +453,7 @@ function livePlugin(path: string) {
           const nextEditorSel = editorSelectionOf(u.state);
           const patch: Partial<LiveMarkdown> = {};
           if (!sameFind(prev?.find, nextFind)) patch.find = nextFind;
-          if ((prev?.editorSelection ?? "") !== nextEditorSel) patch.editorSelection = nextEditorSel;
+          if (!dragging && (prev?.editorSelection ?? "") !== nextEditorSel) patch.editorSelection = nextEditorSel;
           if (u.selectionSet && nextEditorSel && this.previewSel) {
             this.previewSel = "";
             patch.previewSelection = "";
@@ -407,12 +480,16 @@ function livePlugin(path: string) {
         }
         if (!u.docChanged) {
           if (u.selectionSet && !fromPreview) {
-            const isNav = u.transactions.some((tr) => tr.selection && isNavigation(tr));
-            this.publishCaret(isNav);
-            if (isNav) u.view.requestMeasure(this.measureSource);
+            this.pendingNav ||= u.transactions.some((tr) => tr.selection && isNavigation(tr));
+            clearTimeout(this.selectionTimer);
+            if (dragging) this.selectionTimer = setTimeout(() => this.publishSelection(), TEXT_DELAY);
+            else this.publishSelection();
           }
           return;
         }
+        clearTimeout(this.selectionTimer);
+        this.selectionTimer = undefined;
+        this.pendingNav = false;
         const pending = this.pendingEdit;
         this.pendingEdit = {
           before: pending?.before ?? u.startState.doc,
@@ -432,6 +509,7 @@ function livePlugin(path: string) {
 
       destroy() {
         this.destroyed = true;
+        if (this.selectionTimer) this.publishSelection();
         clearTimeout(this.timer);
         this.clearScrollSuppression();
         this.unsubscribe();
@@ -453,7 +531,7 @@ export function registerMarkdownLiveSource(): () => void {
     // The document's language: contributions are rebuilt when File Types change it.
     extensions: (ctx) =>
       (ctx.virtual ? isMarkdownRevision(ctx.path) : ctx.language === "markdown" || ctx.language === "mdx")
-        ? [livePlugin(ctx.path)]
+        ? [markdownLivePlugin(ctx.path)]
         : [],
   });
   const unsubscribe = onEditorEvent((event) => {

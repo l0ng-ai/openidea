@@ -3,7 +3,7 @@ title: "Databases"
 description: "Connect to SQL databases, browse schemas, run queries in a console, and view, edit, import and export data."
 ---
 
-The **Database** tool window connects to SQLite, PostgreSQL, MySQL/MariaDB, Microsoft SQL Server, Oracle, ClickHouse and Snowflake, plus databases that speak one of their protocols. These presets use built-in drivers. You can also connect with a vendor JDBC driver installed locally.
+The **Database** tool window connects to SQLite, PostgreSQL, MySQL/MariaDB, Microsoft SQL Server, Oracle, ClickHouse, Snowflake and MongoDB, plus databases that speak one of their protocols. These presets use built-in drivers. You can also connect with a vendor JDBC driver installed locally.
 
 Open it from **Tools › Database** or **View › Tool Windows › Database**. The **Tools** menu also has **New Data Source…** and **Open Query Console**.
 
@@ -19,6 +19,7 @@ Open it from **Tools › Database** or **View › Tool Windows › Database**. T
 | Oracle     | Oracle 19 or later (built-in thin driver, no client library)                                 |
 | ClickHouse | ClickHouse (over HTTP)                                                                       |
 | Snowflake  | Snowflake (over HTTPS, see below)                                                            |
+| MongoDB    | MongoDB (browsing only, see below)                                                           |
 | SQLite     | SQLite                                                                                       |
 | DuckDB     | DuckDB (official JDBC driver)                                                                |
 
@@ -42,7 +43,7 @@ To initialize an empty local lake, choose **Create New DuckLake…** and confirm
 
 For presets with a built-in driver, **Driver** defaults to **Built-in** in the **General** tab. Use **Manage Drivers…** to view or add JDBC profiles for that data source type. Select the profile from **Driver** to use JDBC while keeping the source type and icon. **Go to Driver** opens the selected profile and its JAR list. Choose **New › Data Source › Custom JDBC** for databases without a preset, or open its **Manage Drivers…** to see all profiles and change their associated types.
 
-Add a named profile with the vendor's driver JAR, any dependency JARs, the fully qualified driver class, and an optional JDBC URL template. OpenIDEA reads the driver classes declared in the selected JARs. You can choose a different class or enter its full name manually. Use `{host}`, `{port}`, `{database}` or `{file}` in a template to get matching connection fields, or edit the JDBC URL directly. Only import drivers you trust. OpenIDEA loads their code in a separate process using an installed Java 17 or newer runtime.
+Add a named profile with the vendor's driver JAR, any dependency JARs, the fully qualified driver class, and an optional JDBC URL template. OpenIDEA reads the driver classes declared in the selected JARs. You can choose a different class or enter its full name manually. Use `{host}`, `{port}`, `{database}` or `{file}` in a template to get matching connection fields, or edit the JDBC URL directly. Only import drivers you trust. OpenIDEA loads their code in a separate process on Java 17 or newer. It uses the project JDK, then the Java language server JDK, then an installed one, skipping any that is too old. To choose a specific runtime, set **JDK home** on the data source's **Advanced** tab; in a remote window it is a path on the remote host. A path that is missing, is not a Java home, or is older than 17 is reported instead of replaced.
 
 When switching to JDBC, configure TLS and driver-specific settings in the JDBC URL or **Advanced** properties. If the built-in source used an SSH tunnel, configure an equivalent route for the JDBC connection. JDBC uses auto-commit. Review the built-in startup script, default schema, and time zone, and configure equivalent settings supported by your JDBC driver or database. For enforced read-only access, use a database account with read-only privileges. Enter a separate JDBC password when converting a Snowflake source that used key pair, token, or browser authentication and your JDBC driver needs a password.
 
@@ -62,7 +63,7 @@ Click **+** in the Database tool window (or press `⌘N` / `Alt+Insert` there) a
 
 - **Data Source ›** a preset from the list above.
 - **Data Source from File…** to open a DuckDB (`.duckdb`) or SQLite file.
-- **Data Source from URL…** to paste a URL such as `postgresql://user@localhost:5432/db`. Schemes like `mysql://`, `mariadb://`, `sqlserver://`, `oracle://`, `clickhouse://`, `sqlite:path` and `jdbc:` URLs are accepted.
+- **Data Source from URL…** to paste a URL such as `postgresql://user@localhost:5432/db`. Schemes like `mysql://`, `mariadb://`, `sqlserver://`, `oracle://`, `clickhouse://`, `mongodb://`, `mongodb+srv://`, `sqlite:path` and `jdbc:` URLs are accepted.
 - **Import from Clipboard** to read a connection URL from the clipboard.
 
 The data source dialog has a name, an optional **Color:** (tints the tree and console tabs), **Global** (make it available in all projects) and a comment, then these tabs:
@@ -71,7 +72,7 @@ The data source dialog has a name, an optional **Color:** (tints the tree and co
   <Accordion title="General">
     **Driver:**, **Host:**, **Port:**, **User:**, **Password:** with **Save password**, **Database:** and **URL:**. Editing the URL fills in the fields, and the other way round. Set **Connection type:** to **URL only** to connect with the URL alone. For SQLite there is a **File:** field instead; the file must exist.
 
-    **Test Connection** shows the server version or the error.
+    **Test Connection** shows the server version or the error. After it succeeds on MySQL, MariaDB, PostgreSQL or SQL Server, choose a database with the list button beside **Database:** (`Alt+↓`), or keep typing a name yourself. There is no list with **URL only**, a password file or an external tunnel.
 
   </Accordion>
   <Accordion title="Options">
@@ -85,7 +86,7 @@ The data source dialog has a name, an optional **Color:** (tints the tree and co
   <Accordion title="SSH/SSL">
     **Use SSH tunnel** with a saved SSH configuration or custom fields (host or `~/.ssh/config` alias, port, user, and authentication by **OpenSSH config and authentication agent**, **Password** or **Key pair**).
 
-    SSL **Mode:** **Disable**, **Prefer**, **Require**, **Verify CA** or **Verify Full**, with optional **CA file:**, **Client certificate file:** and **Client key file:**. Not available for SQLite.
+    SSL **Mode:** **Disable**, **Prefer**, **Require**, **Verify CA** or **Verify Full**, with optional **CA file:**, **Client certificate file:** and **Client key file:**. Not available for SQLite. MongoDB has **Disable**, **Require** and **Verify Full** only. **Prefer** connects without encryption when the TLS handshake fails; the data source then shows a warning icon. Use **Require** or stricter to refuse such a connection.
 
   </Accordion>
   <Accordion title="Schemas">
@@ -99,20 +100,47 @@ The data source dialog has a name, an optional **Color:** (tints the tree and co
 ### Where settings and passwords are stored
 
 - Project data sources: `.openidea/data-sources.toml` in the project.
-- Data source folders: `.openidea/data-source-folders.toml` in the project.
+- Data source folders: `.openidea/data-source-folders.toml` in the project; folders that hold a global data source are also saved in `data-source-folders.toml` in the IDE's data directory and shared by every project. Each file lists only its own data sources.
 - Global data sources: `data-sources.toml` in the IDE's data directory (see [Data directories](/en/reference/data-directories)).
 - You can edit these files by hand or have a coding agent edit them while the project is open: the Database tool window picks up the change, and connections of data sources whose settings changed or that were removed are closed.
-- Passwords are never written to these files. Saved passwords go to the OS credential store (Keychain, Windows Credential Manager or Secret Service). Unsaved ones are kept in memory for the session; OpenIDEA asks for them when it connects.
+- Passwords are never written to these files. Saved passwords go to the OS credential store (Keychain, Windows Credential Manager or Secret Service); in a remote window whose host has none, to this computer's, except for a dev container, where they are kept in memory for the session. Unsaved ones are kept in memory for the session; OpenIDEA asks for them when it connects.
+
+A project that has a JetBrains `.idea/dataSources.xml` offers its data sources when it opens: **Import** adds the ones this project doesn't have yet as project data sources (user names from `.idea/dataSources.local.xml`, `$PROJECT_DIR$` paths resolved). Passwords stay in the JetBrains credential store, so OpenIDEA asks for each one at the first connection. **Ignore** stops offering those sources for this project.
 
 ## Browse the database
 
-The tree shows data source › database (PostgreSQL) › schema › `tables`, `views`, `materialized views`, `routines` and `sequences`. Tables contain `columns`, `keys`, `foreign keys`, `indexes` and `triggers`. Nodes load when you expand them. Turn on **Separate Procedures and Functions** in the tool window's options menu to split `routines`; **Show Table Comments** shows a table's comment in grey after its name.
+The tree shows data source › database (PostgreSQL) › schema › `tables`, `foreign tables` (PostgreSQL, or a JDBC driver that reports them), `views`, `materialized views`, `routines` and `sequences`. Tables contain `columns`, `keys`, `foreign keys`, `indexes` and `triggers`. Nodes load when you expand them. A small ring on the icon of a column, also in the data grid and in SQL completion, means it does not accept `NULL`.
+
+**View Options** (the eye button in the toolbar) sets what the tree shows. The tool window's options menu also has **Separate Procedures and Functions**, **Show Table Comments** and **Show Table Sizes**.
+
+- **Filter**: choose the kinds of objects to list, for example only tables and views. The menu has the kinds that the databases of your data sources can have, and those that are hidden. A partition is listed under its table, so it is hidden with it. **Server Objects** and **Database Objects** are the objects that belong to no schema; with both unchecked, they are not read either. While some kinds are hidden, the eye button is highlighted and **Filter** has a check mark; **Show All** brings them back.
+- **Databases and Schemas**: lists the databases of a data source in a `databases` folder, and the schemas of a database in a `schemas` folder.
+- **Server and Database Objects**: the objects that belong to no schema, such as roles, tablespaces, extensions and logins, are in **Server Objects** after the databases and in **Database Objects** after the schemas (PostgreSQL, MySQL, SQL Server and Oracle). Turn it off to list their folders directly. The objects are read when you open one of the two nodes, or with the option off one of the folders. Folders that turn out to be empty, or that your login may not read, are then left out.
+- **Schema Objects**: turn it off to list tables, views, routines and the rest directly under the schema.
+- **Object Elements**: turn it off to list a table's columns directly under the table, followed by its partitions. Keys, foreign keys, indexes, checks and triggers are not shown under the table then.
+- **Schema Objects by Prefix**: groups the objects of a folder whose names start with the same text up to the first `_`, `-` or `$`. `account_roles` and `account_users` are listed as `roles` and `users` under `account_`. The tooltip, search, SQL and tabs keep the full name.
+- **Separate Procedures and Functions**: splits `routines`.
+- **Place Table Elements Under Schema**: also lists the keys, foreign keys, indexes, checks and triggers of all tables in folders under the schema, each with its table in grey (PostgreSQL, MySQL, SQL Server, Oracle and SQLite).
+- **Use Natural Order When Sorting**: sorts the objects of a schema by name, ignoring case and with `t2` before `t10`. Turn it off to keep the order the database returns. Columns always keep the table's order.
+- **Sort Folders and Data Sources**: sorts data source folders and data sources by name. Turn it off to keep the order in which they are stored.
+- **All Namespaces**: also lists the databases and schemas that the **Schemas** tab leaves out, in grey.
+- **Empty Groups**: also shows the folders and groups that have no members, where the database type can have them.
+- **Single-Object Levels**: turn it off to hide a database or schema that is the only one at its level. What it contains is listed one level higher.
+- **Generated Objects** (only with an Oracle data source): turn it off to hide the tables that Oracle made itself, such as materialized view logs. They can be opened, but not renamed, modified or dropped.
+- **Virtual Objects**: lists the virtual foreign keys saved with the data source under their table, in `virtual foreign keys`.
+- **Query Files**: lists the consoles of a data source, and the SQL files of the project that run on it, in a `query files` folder. Double-click a file to open it.
+- **Table Comments** and **Table Sizes**: show the comments of tables and columns, and the size of tables in PostgreSQL and MySQL, in grey after the name.
+- **Comments Instead of Details**: shows the comment of an object instead of its type, arguments or size. The tooltip still has those.
+- **Schema Refresh Time**: shows after a schema when its objects were last read.
+- **Bold Folders and Data Sources**: shows the names of data source folders and data sources in bold.
 
 Select several data sources with `Shift` or `⌘`/`Ctrl` to refresh, deactivate or remove them together; the context menu shows the number of affected sources.
 
-**New › Folder…** creates a data source folder. Drag selected sources onto it, or use **Move to Folder**. Deleting a folder only moves its sources back to the root.
+**New › Folder…** creates a data source folder. Drag selected sources onto it, or use **Move to Folder**. A folder that contains a global data source is shared by every project. Deleting a folder only moves its sources back to the root.
 
-Double-click a table to edit its data, a data source to open its console, and a routine, sequence or trigger to see its DDL. Type in **Filter objects** to filter the tree.
+Double-click a table to edit its data, a data source that could not connect to try again, and a routine, sequence or trigger to see its DDL. Type in **Filter objects** to filter the tree.
+
+Drag one or more column rows into a text editor: their names are inserted at the drop position, separated by the file's line break. When the editor has several carets, each name takes a caret and the excess goes to the drop position.
 
 | Action                                     | macOS            | Windows/Linux      |
 | ------------------------------------------ | ---------------- | ------------------ |
@@ -129,6 +157,7 @@ Double-click a table to edit its data, a data source to open its console, and a 
 | Drop…                                      | `Delete` or `⌘⌫` | `Delete`           |
 | Copy Reference                             | `⌘⌥⇧C`           | `Ctrl+Alt+Shift+C` |
 | Duplicate (data source)                    | `⌘D`             | `Ctrl+D`           |
+| Compare Structure… (schemas)               | `⌘D`             | `Ctrl+D`           |
 | Generate DDL to Clipboard                  | `⌘⌥⇧G`           | `Ctrl+Alt+Shift+G` |
 | Generate DDL to Query Console              | `⌘⌥⇧B`           | `Ctrl+Alt+Shift+B` |
 | Diagrams › Show Diagram                    | `⌘⌥⇧U`           | `Ctrl+Alt+Shift+U` |
@@ -136,9 +165,13 @@ Double-click a table to edit its data, a data source to open its console, and a 
 
 These keys work while the Database tree has focus. The context menu also has **Truncate…**, **Run SQL Script…** (runs every statement of a `.sql` file), **Import Data from File…**, **Go to Referenced Table** (on foreign keys), SQL templates (select, insert, update, delete) and **Remove Data Source…**.
 
+**New › Virtual Foreign Key…** on a table, view or column relates it to another table when the database has no foreign key for it. **Go to Related Rows**, `JOIN` completion and diagrams (dotted links) follow a virtual key like a real one; the database, its DDL and **Modify Table…** never see it. It is listed under the table in `virtual foreign keys`, where **Remove Virtual Foreign Key…** removes it, and saved with its data source, so a project data source shares it with the team. A key whose table or column is not found stays saved, struck through and unused.
+
 **Diagrams › Show Diagram** opens an ER diagram of the selected tables, or of every table of a selected schema (up to 50), in an editor tab; **Show Diagram Popup** shows it over the window. Columns carry key icons and `UK` (unique key) / `IX` (index) markers, and the foreign keys between the shown tables are drawn as links (dashed when the column is nullable). Drag tables to arrange them (`⌘`/`Ctrl`/`Shift`-click selects several), drag the background or scroll to pan, and zoom with `⌘`/`Ctrl`+wheel or the toolbar. A table's chevron collapses it to its header; its context menu hides it or jumps to it in the Database tree (also double-click, `Enter` or `F4`). The arrangement, hidden and collapsed tables are remembered for that set of tables; **Apply Layout** lays them out again, and **Export to Image…** saves a PNG or SVG.
 
-**Modify Table…** and **New › Table** open a dialog to add, drop or change columns (name, data type, not null, primary key, default) with a live SQL preview. SQLite can only rename or drop existing columns. ClickHouse tables can't be modified this way.
+**Compare Structure…** (also a button in the toolbar) compares the tables, columns, indexes and foreign keys of two schemas, of one data source or two, and writes the SQL that makes the target match the source. Select both schemas to compare them at once: the one you select last is the target. With one selected, it is the source and you pick the target. Nothing is run: copy the script or open it in a query console of the target. JDBC and MongoDB data sources can't be compared.
+
+**Modify Table…** and **New › Table** open a dialog to add, drop or change columns (name, data type, not null, primary key, default) with a live SQL preview. SQLite can only rename or drop existing columns. A PostgreSQL foreign table has no keys or indexes to add. ClickHouse tables can't be modified this way.
 
 ## Query console
 
@@ -148,7 +181,7 @@ The console toolbar has:
 
 - **Execute** (`⌘Enter` / `Ctrl+Enter`): runs the selected statements, or the statement at the caret.
 - **Explain Plan**: shows the plan in a **Query Plan** tab. For a named DuckDB source, the tab shows DuckDB's operators, their inputs, and estimated row counts on the current connection.
-- **Cancel Running Statement**. Cancelling inside a manual transaction rolls it back.
+- **Cancel Running Statements** (`⌘F2` / `Ctrl+F2`). Cancelling inside a manual transaction rolls it back.
 - **Browse Query History**: the last 500 statements per data source, with search and **Paste**.
 - A row limit (100 to 50,000; default 500).
 - **Tx: Auto** / **Tx: Manual**. In manual mode **Commit** and **Roll Back** appear.
@@ -158,7 +191,7 @@ The console toolbar has:
 
 Statements are split on `;`, respecting strings, comments and PostgreSQL dollar quoting. Oracle PL/SQL blocks are kept whole, and a line with only `/` ends a statement. Snowflake `$$` bodies and Snowflake Scripting blocks (`BEGIN … END`, `DECLARE …`) are kept whole too. Parameters such as `:id`, `?`, `$1` or `@name` open a **Parameters** dialog; values are inserted as SQL text, so quote strings.
 
-SQL completion knows the connected schema: tables after `FROM`/`JOIN` (with join conditions from foreign keys), columns in scope, and each dialect's keywords and functions. Unresolved tables and columns are flagged, and Go to Declaration, Quick Documentation and Reformat Code work in the console. See [SQL](/en/languages/sql) for SQL files in general.
+SQL completion knows the connected schema: tables after `FROM`/`JOIN` (with join conditions from foreign keys), columns in scope, and each dialect's keywords and functions. It also works inside the `$$` body of a PostgreSQL function, procedure or `DO` block written in SQL or PL/pgSQL. Unresolved tables and columns are flagged, and Go to Declaration, Quick Documentation and Reformat Code work in the console. See [SQL](/en/languages/sql) for SQL files in general.
 
 In a DuckDB console, syntax highlighting, completion, and formatting understand DuckDB SQL, including `FROM`-first queries, `QUALIFY`, and star modifiers such as `EXCLUDE`.
 
@@ -197,16 +230,29 @@ Closing a selected result activates its left neighbor, or its right neighbor if 
 - A cell longer than 8,192 characters of a read-only query shows its start with a **truncated** tag. Copying it, editing it, opening it in the side panel (**Load whole value**) or exporting the page reads the whole value first. Local filter, search and sort see only the start.
 - **Search in results** and a per-column local filter on the loaded rows.
 - A side panel with **Record**, **Value** and **Aggregates** (count, distinct, nulls, sum, average, median, min, max).
-- JSON values get a JSON editor with **Reformat** and **Open in Window**.
+- **SQL**, next to the side panel's button, shows the statement that produced the result. In its popup, **Execute** runs the statement again, **Copy** copies its text, and **Navigate to Source** opens the console or SQL file at the statement.
+- The status bar shows what is selected in the grid that has the focus: the number of cells and rows, the first selected row and column, and an aggregate, the **Sum** at first (the count when the values are not numbers). Click the aggregate to copy it, to choose another one or to open the **Aggregates** panel.
+- JSON values get a JSON editor with **Reformat** and **Open in Window**. In a read-only grid, double-click a JSON cell or press `Enter` to view it.
+- **Alternate row colors** under **Settings** → **Tools** → **Database** shades every second row of every data grid, including query workspaces and CSV tables. **Alternate Row Colors** in Find Action toggles the same switch. It is off by default.
+- **Table Coloring Options** in the toolbar of a query result or a table shades cells by value, in every data grid, including query workspaces and CSV tables. It is off by default, and its choices are also in Find Action:
+  - **Table Color Mapping**: **Sequential** shades numeric cells in one color, strongest at the lowest value and faint at the highest. **Diverging** uses two colors, one growing toward the lowest value and one toward the highest, with none at the middle of the range.
+  - **Options**: **Whole Table** (the default) places a value in the range of all numeric columns, **Each Column Independently** in the range of its own column. A range covers the loaded rows (in a query workspace, the page shown), so a local filter or the search bar's **Filter rows** does not change the colors.
+  - **Color Boolean Columns** (on by default) also shades the true and false cells of boolean columns while a mapping is on.
+  - A selected cell, a search match and a cell with a pending change keep their own colors.
+- **Settings › Editor › Color Scheme › Database** sets how every data grid draws NULL cells and stripes. Give **Null data** a background to make missing values stand out; a selected cell, a search match and a cell with a pending change keep their own colors, and an empty string is not NULL. **Alternating row color** is the color of the stripes.
+- Every data grid shades each row that holds a selected cell, its row number included. With **Alternate row colors** on, that color comes from the interface theme and does not follow **Alternating row color**.
 
 ### Edit data
 
 **Edit Data** (`F4`) opens a table in an editor tab with server-side paging (100 to 5,000 rows), a `WHERE` filter and an `ORDER BY` field (both with completion). Click a column header to sort; `Shift`-click to add more sort columns.
 
 - Double-click, `Enter` or `F2` edits a cell; `Shift+Enter` opens a larger editor. Pasting tab-separated text fills several cells.
-- **Add Row** (`⌘N` / `Alt+Insert`), **Delete Rows** (`Ctrl+Y` on Windows and Linux), **Set NULL** (`⌘⌫` / `Ctrl+Backspace`), **Set DEFAULT** (`⌘⇧⌫` / `Ctrl+Shift+Backspace`). `Space` toggles booleans.
+- **Add Row** (`⌘N` / `Alt+Insert`), **Delete Rows** (`⌘⌫` / `Ctrl+Y`), **Set NULL** (`⌥⌘N` / `Ctrl+Backspace`), **Set DEFAULT** (`⌘⇧⌫` / `Ctrl+Shift+Backspace`). `Space` toggles booleans.
+- **Add Row** and **Delete Rows** are also buttons on the toolbar, disabled where the rows cannot be edited. **Delete Rows** marks the selected rows; **Submit** deletes them.
 - **Reload Page** (`⌘R` / `Ctrl+F5`), **Previous Page** and **Next Page** (`⌘⌥↑` / `⌘⌥↓`, `Ctrl+Alt+Up` / `Ctrl+Alt+Down`). These, the copy commands and **Export Data** are actions: find them with **Find Action** and assign shortcuts in **Settings › Keymap**.
-- **Submit** (`⌘Enter` / `Ctrl+Enter`) sends all pending changes in one transaction; **Revert** (`⌘⌥Z` / `Ctrl+Alt+Z`) discards them.
+- **Cancel Running Statements** (`⌘F2` / `Ctrl+F2`) on the toolbar stops loading rows, in the database too, and shows the rows the table had before.
+- **Auto-Refresh**, the clock button next to **Reload Page**, reloads the page every 5 seconds to 5 minutes, or at a **Custom…** interval, until you pick **Disabled**. Each table tab has its own interval and opens with none. It waits while the tab is not on screen, while a menu or dialog is open, and while you type a value. With changes to submit it asks whether to refresh, which drops them, or to pause. **Paused** in its menu pauses and resumes it, and picking an interval resumes it. A failed or cancelled load pauses it, and so does closing the connection, with **Deactivate** or by **Auto-disconnect after**. A dot on the clock is green while it runs and orange while it is paused.
+- **Submit** (`⌘Enter` / `Ctrl+Enter`) sends all pending changes in one transaction. **Preview Pending Changes**, the button before it, shows the statements first; **Revert** (`⌘⌥Z` / `Ctrl+Alt+Z`) discards them.
 
 Console results are editable the same way when the query is a plain select from one table that includes the primary key. Tables without a primary key, joins, aggregates, `UNION` queries, read-only data sources and ClickHouse results are read-only.
 
@@ -232,7 +278,9 @@ Each input allows up to 100,000 rows, 128 columns, 16 MiB of data and 1 MiB per 
 
 ## Export and import
 
-The export button offers **Export Data…** and quick copies: **Copy as CSV**, **Copy as TSV**, **Copy as JSON**, **Copy as SQL Inserts**, **Copy as Markdown** and **Copy as One-Row**. The **Export Data** dialog adds **Transpose**, column and row headers, a preview, **Copy to Clipboard** and **Export to File**. Export covers the rows that are loaded (the current page).
+The export button offers **Export Data…** and quick copies: **Copy as CSV**, **Copy as TSV**, **Copy as Pipe-separated**, **Copy as Semicolon-separated**, **Copy as JSON**, **Copy as SQL Inserts**, **Copy as SQL-Insert-Multirow**, **Copy as Markdown**, **Copy as One-Row**, **Copy as Pretty**, **Copy as Python-DataFrame** and **Copy as XML**. The **Export Data** dialog adds **Transpose**, column and row headers, a preview, **Copy to Clipboard** and **Export to File**. It also exports to **Excel** (`.xlsx`): numbers and dates become Excel numbers and dates when Excel keeps every digit, and all other values stay text. Export covers the rows that are loaded (the current page).
+
+**Pretty** is an aligned text table, **Python-DataFrame** a pandas script, **SQL-Insert-Multirow** one `INSERT` for all rows and **XML** a document with one `<row>` element per row. **Pipe-separated** and **Semicolon-separated** have no header unless you turn on **Add column header** in the **Export Data** dialog.
 
 **Import Data from File…** loads CSV, TSV or TXT into a table: the separator is detected, the first row can be a header matched to columns by name, and empty values can become `NULL`. The import runs in one transaction. It is not available for ClickHouse.
 
@@ -285,9 +333,23 @@ The tree shows databases, then schemas with their tables, views, routines, seque
 
 Limits: `TIMESTAMP_LTZ` values are shown in UTC; SSH tunnels are not offered; results are read in JSON.
 
+## MongoDB
+
+Choose **Data Source › MongoDB**. MongoDB data sources can be browsed; there is no query console or document view yet. Tested with MongoDB 4.4 to 8.
+
+- **One server:** fill in **Host:**, **Port:**, **User:** and **Password:**. The user signs in to the database in **Database:**, or to `admin` when it is empty. To sign in to another one, add `authSource` in the **Advanced** tab.
+- **MongoDB Atlas, an SRV record or a replica set:** paste the `mongodb+srv://` or `mongodb://` URL into **URL:**. The dialog switches to **URL only**. A password in the URL is moved out of it and handled like one typed in **Password:**, so it is not written to the data source file.
+
+**SSL Mode:** is **Disable** by default for `mongodb://` and **Verify Full** for `mongodb+srv://`. A connection never falls back to an unencrypted one. **Client certificate file:** is one PEM file with the certificate and its private key.
+
+An SSH tunnel reaches a single host, so it can't be used with an SRV record or several hosts. With a tunnel, choose **Require** instead of **Verify Full**.
+
+The tree shows databases with their collections and views, and the indexes and fields of each. MongoDB collections have no fixed fields: when you expand a collection, OpenIDEA reads a random sample of up to 100 documents, for at most 5 seconds, and lists the fields it finds as **inferred**. A field with several types shows all of them. A user with the `read` role is enough.
+
 ## Not supported
 
-- Native drivers for MongoDB, Redis and BigQuery.
+- Native drivers for Redis and BigQuery.
+- Queries, document viewing and editing for MongoDB.
 - SQL Server `GO` batch separators.
 - A "run the whole console" action (use a selection, or **Run SQL Script…**).
 - Exporting more than the loaded page.

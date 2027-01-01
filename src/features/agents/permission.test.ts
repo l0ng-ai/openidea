@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   commandPrefix,
+  isHiddenPermission,
   permissionDetails,
   permissionOption,
   permissionResult,
@@ -148,5 +149,63 @@ describe("permission choices", () => {
     };
     expect(permissionResult(formEntry)).toEqual({ label: "Name: acme-api", allowed: true });
     expect(permissionResult({ ...formEntry, chosen: "Decline" })).toEqual({ label: "Declined", allowed: false });
+
+    const urlEntry: PermissionEntry = {
+      type: "permission",
+      id: 5,
+      title: "Sign in to continue",
+      options: [{ id: "decline", name: "Decline", kind: "reject_once" }],
+      urlElicitation: { elicitationId: "e-1", url: "https://auth.example.com/oauth" },
+      chosen: "Opened link",
+    };
+    expect(permissionResult(urlEntry)).toEqual({ label: "Opened link", allowed: true });
+    expect(permissionResult({ ...urlEntry, chosen: "Decline" })).toEqual({ label: "Declined", allowed: false });
+    expect(permissionResult({ ...urlEntry, chosen: "Cancelled" })).toEqual({ label: "Cancelled", allowed: false });
+  });
+
+  it("hides pending pinned permissions and settled plain approvals, while keeping denials and interactive prompts", () => {
+    const plainOptions = [
+      { id: "once", name: "Allow Once", kind: "allow_once" },
+      { id: "always", name: "Always Allow", kind: "allow_always" },
+      { id: "no", name: "Decline", kind: "reject_once" },
+      { id: "never", name: "Always Decline", kind: "reject_always" },
+    ];
+    expect(isHiddenPermission({ ...entry, options: plainOptions, chosen: null })).toBe(true);
+    expect(isHiddenPermission({ ...entry, options: plainOptions, chosen: "Allow Once" })).toBe(true);
+    expect(isHiddenPermission({ ...entry, options: plainOptions, chosen: "Always Allow" })).toBe(true);
+    expect(isHiddenPermission({ ...entry, options: plainOptions, chosen: "Allow Once (whitelisted)" })).toBe(true);
+
+    expect(isHiddenPermission({ ...entry, options: plainOptions, chosen: "Decline" })).toBe(false);
+    expect(isHiddenPermission({ ...entry, options: plainOptions, chosen: "Always Decline" })).toBe(false);
+    expect(isHiddenPermission({ ...entry, options: plainOptions, chosen: "Cancelled" })).toBe(false);
+    expect(isHiddenPermission({ ...entry, options: plainOptions, chosen: "Blocked by policy (rm -rf *)" })).toBe(false);
+    expect(isHiddenPermission({ ...entry, options: plainOptions, chosen: "Denied (read-only judge)" })).toBe(false);
+
+    const question: PermissionEntry = {
+      ...entry,
+      options: [{ id: "submit", name: "Submit", kind: "allow_once" }],
+      questions: [{ header: "", question: "Continue?", multiSelect: false, options: [] }],
+      chosen: null,
+    };
+    expect(isHiddenPermission(question)).toBe(false);
+    expect(isHiddenPermission({ ...question, chosen: "Yes" })).toBe(false);
+
+    const form: PermissionEntry = {
+      ...entry,
+      options: [{ id: "decline", name: "Decline", kind: "reject_once" }],
+      form: { fields: [{ name: "name", title: "Name", kind: "text" }] },
+      chosen: null,
+    };
+    expect(isHiddenPermission(form)).toBe(true);
+    expect(isHiddenPermission({ ...form, chosen: "Name: acme" })).toBe(false);
+
+    const url: PermissionEntry = {
+      ...entry,
+      options: [{ id: "decline", name: "Decline", kind: "reject_once" }],
+      urlElicitation: { elicitationId: "e-1", url: "https://example.com" },
+      chosen: null,
+    };
+    expect(isHiddenPermission(url)).toBe(true);
+    expect(isHiddenPermission({ ...url, chosen: "Opened link" })).toBe(false);
   });
 });

@@ -1,19 +1,22 @@
 /** Remote Host tool window operations: list, open, create, rename, delete and download remote files. */
+import { fromBase64 } from "@/platform/base64";
 import { tx, txTemplate } from "@/platform/i18n";
 import { choosePath, choosePaths } from "@/platform/choosePath";
 import { call, commands, isCancelled, nextRequestId, type RemoteEntry } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import type { DeploymentServerValid } from "@/platform/remoteSettings";
+import { workflowSettings } from "@/platform/workflowSettings";
 import { copyText } from "@/ui";
 import { editorService, notifications, projectViewSelection } from "@/workbench/contributions";
 import { promptInput } from "@/workbench/inputDialogs";
 import { confirm } from "@/workbench/messages";
-import { downloadPaths, downloadRemoteInto, openComparison, showReport } from "./actions";
+import { compareRemoteFile, downloadPaths, downloadRemoteInto, openComparison, showReport } from "./actions";
 import {
   joinRemote,
   localPathForRemote,
   remoteName,
   remoteParent,
+  resolveRemoteHostTarget,
   targetConnection,
   targetSecretKey,
   toRemoteHostTarget,
@@ -133,6 +136,32 @@ export async function openRemote(targetLike: RemoteHostLike, entry: RemoteEntry)
   }
 }
 
+/** Reads a Remote Host file into memory up to `maxBytes` without touching the edit cache. */
+export async function readRemoteFile(
+  serverId: string,
+  remotePath: string,
+  maxBytes: number,
+): Promise<Uint8Array | null> {
+  const target = resolveRemoteHostTarget(
+    workflowSettings().deployment,
+    workflowSettings().ssh.configs,
+    serverId,
+    useDeployment.getState().irohHosts,
+  );
+  if (!target) return null;
+  try {
+    const b64 = await withSsh(
+      targetSecretKey(target),
+      () => call(commands.remoteReadBytes(targetConnection(target), remotePath, maxBytes)),
+      { cancelOnDismiss: true },
+    );
+    return fromBase64(b64);
+  } catch (err) {
+    if (isCancelled(err)) throw err;
+    return null;
+  }
+}
+
 export async function newFolder(targetLike: RemoteHostLike, parent: string) {
   const target = toRemoteHostTarget(targetLike);
   const name = await promptInput({
@@ -226,13 +255,13 @@ export async function downloadToProject(server: DeploymentServerValid, entries: 
   if (locals.length) await downloadPaths(server, locals);
 }
 
-/** Sync with Local…: compares the remote `path` with the local folder or file its mapping gives. */
-export async function syncWithLocal(server: DeploymentServerValid, path: string) {
+/** The local path the mappings of `server` give the remote `path`; null (reported) when unmapped. */
+async function mappedLocalPath(server: DeploymentServerValid, path: string): Promise<string | null> {
   await ensureRoot(server);
   const { root, mappings } = tree(server.id);
-  if (!root || tree(server.id).error) return;
+  if (!root || tree(server.id).error) return null;
   const local = localPathForRemote(path, mappings);
-  if (!local) {
+  if (!local)
     notifications().notify({
       level: "warning",
       title: "Not mapped to a project path",
@@ -240,9 +269,23 @@ export async function syncWithLocal(server: DeploymentServerValid, path: string)
       group: "tools",
       key: "deployment.unmapped",
     });
-    return;
-  }
-  await openComparison(server, [local]);
+  return local;
+}
+
+/** Sync with Local…: compares the remote `path` with the local folder or file its mapping gives. */
+export async function syncWithLocal(server: DeploymentServerValid, path: string) {
+  const local = await mappedLocalPath(server, path);
+  if (local) await openComparison(server, [local]);
+}
+
+/** Compare with Local Version: the remote file `path` and its mapped local file in the diff viewer. */
+export async function compareWithLocal(server: DeploymentServerValid, path: string) {
+  const local = await mappedLocalPath(server, path);
+  if (!local) return;
+  const size = Object.values(tree(server.id).listings)
+    .flat()
+    .find((e) => e.path === path)?.size;
+  await compareRemoteFile(server, local, { path, size: size ?? 0 });
 }
 
 /** Download to…: the entries into a chosen local folder (the Project view's selected folder, or

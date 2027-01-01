@@ -7,7 +7,7 @@ import {
   buildBranchTree,
   buildMergedBranchTree,
   buildRepositoryBranchTree,
-  mergedRefTooltip,
+  branchRefTooltip,
   filterBranchTree,
   isFavoriteBranch,
   preferredBranchRow,
@@ -412,7 +412,7 @@ describe("buildMergedBranchTree", () => {
     ]);
   });
 
-  it("names each repository of a shared ref in its tooltip", () => {
+  it("shows local tracking information and names each repository of a shared ref in tooltips", () => {
     const tree = buildMergedBranchTree(
       [
         repo("/b", [b("dev", { upstream: "origin/dev" }), b("origin/dev", { remote: true })], ["v1"]),
@@ -422,10 +422,15 @@ describe("buildMergedBranchTree", () => {
       null,
     );
     const name = (root: string) => root.slice(1);
-    expect(mergedRefTooltip(find(tree, "b:dev")!, name)).toBe("a: dev (no tracking branch)\nb: dev → origin/dev");
-    expect(mergedRefTooltip(find(tree, "b:origin/dev")!, name)).toBe("a\nb");
-    expect(mergedRefTooltip(find(tree, "t:v1")!, name)).toBe("a\nb");
-    expect(mergedRefTooltip(find(tree, "b:solo")!, name)).toBeUndefined();
+    expect(branchRefTooltip(find(tree, "b:dev")!, name)).toBe("a: dev (no tracking branch)\nb: dev → origin/dev");
+    expect(branchRefTooltip(find(tree, "b:origin/dev")!, name)).toBe("a\nb");
+    expect(branchRefTooltip(find(tree, "t:v1")!, name)).toBe("a\nb");
+    expect(branchRefTooltip(find(tree, "b:solo")!, name)).toBe("No tracking branch");
+
+    const single = buildBranchTree([b("main", { upstream: "origin/trunk" }), b("topic"), b("origin/trunk")], null);
+    expect(branchRefTooltip(find(single, "b:main")!, name)).toBe("origin/trunk");
+    expect(branchRefTooltip(find(single, "b:topic")!, name)).toBe("No tracking branch");
+    expect(branchRefTooltip(find(single, "b:origin/trunk")!, name)).toBeUndefined();
   });
 
   it("merges tags by name", () => {
@@ -445,6 +450,22 @@ describe("remote web URLs", () => {
     expect(remoteWebUrl("/srv/git/app.git")).toBeNull();
     expect(commitWebUrl("git@github.com:o/r.git", "abc")).toBe("https://github.com/o/r/commit/abc");
     expect(commitWebUrl("git@bitbucket.org:o/r.git", "abc")).toBe("https://bitbucket.org/o/r/commits/abc");
+  });
+
+  it("keeps the scheme and port of an http(s) remote, which address the web server", () => {
+    expect(remoteWebUrl("https://gitlab.example.com:8443/group/app.git")).toBe(
+      "https://gitlab.example.com:8443/group/app",
+    );
+    expect(remoteWebUrl("http://user:token@git.internal:3000/o/r.git")).toBe("http://git.internal:3000/o/r");
+    expect(remoteWebUrl("http://git.internal/o/r")).toBe("http://git.internal/o/r");
+    expect(commitWebUrl("https://gitlab.example.com:8443/g/r.git", "abc")).toBe(
+      "https://gitlab.example.com:8443/g/r/commit/abc",
+    );
+  });
+
+  it("drops the port of an ssh or git remote, which is not the web server's", () => {
+    expect(remoteWebUrl("git://git.example.com:9418/o/r.git")).toBe("https://git.example.com/o/r");
+    expect(remoteWebUrl("ssh://git@ssh.github.com:443/o/r.git")).toBe("https://github.com/o/r");
   });
 });
 
@@ -511,5 +532,35 @@ describe("git's short ref names", () => {
             for (const full of set)
               expect(resolveRefName(shortRefName(full, set), set), `${full} in ${[...set]}`).toBe(full);
           }
+  });
+});
+
+describe("buildBranchTree groupByDirectory (#10022)", () => {
+  it("lists local and remote branches flat without directory folders when disabled", () => {
+    const branches = [
+      { name: "main", remote: false, current: false, upstream: null, ahead: 0, behind: 0, lastCommitMs: null },
+      { name: "feature/exam", remote: false, current: true, upstream: null, ahead: 0, behind: 0, lastCommitMs: null },
+      { name: "origin/main", remote: true, current: false, upstream: null, ahead: 0, behind: 0, lastCommitMs: null },
+      {
+        name: "origin/feature/exam",
+        remote: true,
+        current: false,
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+        lastCommitMs: null,
+      },
+    ];
+    const flat = buildBranchTree(branches, null, [], false);
+    const local = flat.find((n) => n.key === "g:local")!;
+    const remote = flat.find((n) => n.key === "g:remote")!;
+    expect(local.children?.map((n) => ({ kind: n.kind, label: n.label }))).toEqual([
+      { kind: "branch", label: "feature/exam" },
+      { kind: "branch", label: "main" },
+    ]);
+    expect(remote.children?.map((n) => ({ kind: n.kind, label: n.label }))).toEqual([
+      { kind: "branch", label: "origin/main" },
+      { kind: "branch", label: "origin/feature/exam" },
+    ]);
   });
 });

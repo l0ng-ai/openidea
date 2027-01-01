@@ -8,6 +8,9 @@ import { dirname } from "node:path";
 import { readSides, tempDiffRepo } from "./diffRepo";
 import { expect, test } from "./fixtures";
 
+// The scrollbars take their strip of the panes, as in the app.
+test.use({ launchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] } });
+
 let repo = "";
 test.beforeAll(() => {
   repo = tempDiffRepo();
@@ -110,5 +113,58 @@ for (const mode of ["split", "unified"] as const) {
         return Math.max(...ends) - lane.left;
       });
     await expect.poll(overlap).toBeLessThanOrEqual(0);
+  });
+}
+
+for (const alignChanges of [false, true]) {
+  test(`the left pane's overview lane stays clear of its text, line numbers and Revert arrows (alignChanges: ${alignChanges})`, async ({
+    workbench: page,
+  }) => {
+    await page.evaluate(async (alignChanges) => {
+      localStorage.setItem(
+        "openidea.vcs.diffOptions",
+        JSON.stringify({ mode: "split", alignChanges, collapse: false, softWrap: false }),
+      );
+      const inputs = "/src/features/vcs/diffInput.ts";
+      const { openDiff } = await import(/* @vite-ignore */ inputs);
+      const rows = Array.from({ length: 120 }, (_, i) => `const value${i} = "${"inventory ".repeat(20)}";`);
+      // Changed lines all the way down: one of them crosses the bottom edge of the panes.
+      const changed = rows.map((row, i) => (i % 2 ? row.replace("value", "total") : row));
+      await openDiff({
+        path: "src/inventory.ts",
+        left: { type: "text", text: rows.join("\n"), label: "HEAD" },
+        right: { type: "text", text: changed.join("\n"), label: "Your version", editable: true },
+      });
+    }, alignChanges);
+    const pane = page.locator(".cm-editor.cm-merge-a").first();
+    await expect(pane.locator(".cm-openidea-overviewMark").first()).toBeAttached();
+    for (const scrollLeft of [0, 400]) {
+      const geometry = () =>
+        pane.evaluate((ed, left) => {
+          const scroller = ed.querySelector<HTMLElement>(".cm-scroller")!;
+          scroller.scrollLeft = left;
+          const lane = ed.querySelector(".cm-openidea-overview")!.getBoundingClientRect();
+          return {
+            scrolled: scroller.scrollLeft,
+            laneOverPane: Math.max(0, lane.right - scroller.getBoundingClientRect().left),
+            // Text scrolled under the gutters would show again in a gap right of them.
+            gapAfterGutters:
+              ed.getBoundingClientRect().right - ed.querySelector(".cm-gutters-after")!.getBoundingClientRect().right,
+          };
+        }, scrollLeft);
+      await expect.poll(geometry).toEqual({ scrolled: scrollLeft, laneOverPane: 0, gapAfterGutters: 0 });
+    }
+    if (alignChanges) return;
+    // The bands between the panes end with the text, above the scrollbars.
+    const bands = () =>
+      pane.evaluate((ed) => {
+        const scroller = ed.querySelector<HTMLElement>(".cm-scroller")!;
+        const svg = ed.closest(".cm-mergeView")!.querySelector(".cm-diffDivider > svg")!;
+        return {
+          scrollbar: scroller.offsetHeight > scroller.clientHeight,
+          below: svg.getBoundingClientRect().bottom - (scroller.getBoundingClientRect().top + scroller.clientHeight),
+        };
+      });
+    await expect.poll(bands).toEqual({ scrollbar: true, below: 0 });
   });
 }

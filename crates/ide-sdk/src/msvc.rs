@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
-const MARKER: &str = "__OPENIDEA_VCVARSALL__";
+pub(crate) const MARKER: &str = "__OPENIDEA_VCVARSALL__";
 /// `cmd.exe` drops inherited env vars over 8191 UTF-16 code units and truncates `set` lines
 /// over the same limit; `vcvarsall.bat` adds ~1.5-2.5 KB to `PATH`, so swap in a short system
 /// `PATH` with a sentinel whenever the host `PATH` leaves less headroom.
@@ -89,7 +89,7 @@ fn script(vcvarsall: &Path, arch: &str) -> IdeResult<String> {
 }
 
 /// `set` output (`NAME=value` lines) as variables. Lines without a name are skipped.
-fn parse_set(text: &str) -> BTreeMap<String, String> {
+pub(crate) fn parse_set(text: &str) -> BTreeMap<String, String> {
     text.lines()
         .filter_map(|line| line.split_once('='))
         .filter(|(name, _)| !name.trim().is_empty())
@@ -111,7 +111,7 @@ fn changed_variables(stdout: &str) -> Option<BTreeMap<String, String>> {
 }
 
 /// `cmd /u` writes UTF-16LE; what `vcvarsall.bat` starts may write its own code page.
-fn decode(bytes: &[u8]) -> String {
+pub(crate) fn decode(bytes: &[u8]) -> String {
     let utf16 = bytes.len() >= 2 && bytes.len().is_multiple_of(2) && bytes.iter().skip(1).step_by(2).any(|b| *b == 0);
     if utf16 {
         let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
@@ -214,7 +214,7 @@ fn restore_path(vars: &mut BTreeMap<String, String>, placeholder: &str, original
 }
 
 #[cfg(windows)]
-fn run(script: &str, path_override: Option<&str>) -> IdeResult<(bool, Vec<u8>, Vec<u8>)> {
+pub(crate) fn run(script: &str, path_override: Option<&str>) -> IdeResult<(bool, Vec<u8>, Vec<u8>)> {
     use std::io::Read;
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
@@ -273,7 +273,7 @@ fn run(script: &str, path_override: Option<&str>) -> IdeResult<(bool, Vec<u8>, V
             ide_core::process::kill_tree(&mut child);
             return Err(IdeError::new(
                 ErrorKind::TimedOut,
-                format!("vcvarsall.bat did not finish within {} seconds", TIMEOUT.as_secs()),
+                format!("The toolchain script did not finish within {} seconds", TIMEOUT.as_secs()),
             ));
         }
         match rx.recv_timeout(Duration::from_millis(20)) {
@@ -286,12 +286,12 @@ fn run(script: &str, path_override: Option<&str>) -> IdeResult<(bool, Vec<u8>, V
 }
 
 #[cfg(not(windows))]
-fn run(_script: &str, _path_override: Option<&str>) -> IdeResult<(bool, Vec<u8>, Vec<u8>)> {
+pub(crate) fn run(_script: &str, _path_override: Option<&str>) -> IdeResult<(bool, Vec<u8>, Vec<u8>)> {
     Err(IdeError::unavailable("Visual Studio toolchains are only available on Windows"))
 }
 
 /// `env` over `vars`: a variable `env` sets (in any case) wins.
-fn merge(env: &mut BTreeMap<String, String>, vars: &BTreeMap<String, String>) {
+pub(crate) fn merge(env: &mut BTreeMap<String, String>, vars: &BTreeMap<String, String>) {
     for (name, value) in vars {
         if !env.keys().any(|k| k.eq_ignore_ascii_case(name)) {
             env.insert(name.clone(), value.clone());

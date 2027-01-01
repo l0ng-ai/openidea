@@ -1,14 +1,15 @@
 import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { _emitEditorEvent } from "@/editor/api";
 import { contributedNavigation } from "@/editor/navigationProviders";
-import type { Location } from "@/platform/ipc";
+import { emitLocalIdeEvent, type Location } from "@/platform/ipc";
 import { HTTP_LANGUAGE } from "./editor";
-import { setEnvironment, useHttpClient } from "./store";
+import { setEnvironment, setEnvironmentSource, useHttpClient } from "./store";
 import { fileVariableDefinitions, registerVariableNavigation, variableAt } from "./variableNavigation";
 
 const path = "/p/a.http";
-const backend = vi.hoisted(() => ({ httpVariableDefinitions: vi.fn() }));
+const backend = vi.hoisted(() => ({ httpVariableDefinitions: vi.fn(), httpEnvironmentSources: vi.fn() }));
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/platform/ipc")>();
   return { ...actual, commands: { ...actual.commands, ...backend } };
@@ -75,6 +76,7 @@ describe("Go to Declaration on a variable", () => {
   let unregister: () => void;
 
   beforeEach(() => {
+    inEnvironments.url = { dev: key(3), prod: key(7) };
     useHttpClient.setState({ envByFile: {}, environments: { [path]: ["dev", "prod", "stage"] } });
     view.dispatch({
       changes: {
@@ -95,6 +97,7 @@ describe("Go to Declaration on a variable", () => {
   afterEach(() => {
     unregister();
     setEnvironment(path, null);
+    setEnvironmentSource(path, null);
   });
 
   it("lists every environment when none is selected", async () => {
@@ -128,9 +131,84 @@ describe("Go to Declaration on a variable", () => {
     expect(await targets("secret")).toEqual(["http-client.env.json:9", "http-client.env.json:12"]);
   });
 
+  it("reads the environment files again once one changes on disk", async () => {
+    setEnvironment(path, "prod");
+    expect(await targets("url")).toEqual(["http-client.env.json:7"]);
+    // A key added above `url` moves it down a line.
+    inEnvironments.url!.prod = key(8);
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: ["/p/http-client.env.json"], removed: [] });
+    expect(await targets("url")).toEqual(["http-client.env.json:8"]);
+    // The private file overrides the public one: removing it changes the target too.
+    inEnvironments.url!.prod = key(7);
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [], removed: ["/p/http-client.private.env.json"] });
+    expect(await targets("url")).toEqual(["http-client.env.json:7"]);
+  });
+
+  it("reads the environment files again once the IDE saves one", async () => {
+    setEnvironment(path, "prod");
+    expect(await targets("url")).toEqual(["http-client.env.json:7"]);
+    inEnvironments.url!.prod = key(8);
+    _emitEditorEvent({ type: "docSaved", doc: 2, path: "/p/http-client.env.json" });
+    expect(await targets("url")).toEqual(["http-client.env.json:8"]);
+  });
+
+  it("keeps what it found when other files change", async () => {
+    setEnvironment(path, "prod");
+    expect(await targets("url")).toEqual(["http-client.env.json:7"]);
+    inEnvironments.url!.prod = key(8);
+    emitLocalIdeEvent({
+      type: "fsChanged",
+      created: ["/p/my-http-client.env.json"],
+      modified: ["/p/b.http", "/p/http-client.env.json.bak"],
+      removed: [],
+    });
+    _emitEditorEvent({ type: "docSaved", doc: 3, path: "/p/b.http" });
+    expect(await targets("url")).toEqual(["http-client.env.json:7"]);
+    expect(backend.httpVariableDefinitions).toHaveBeenCalledTimes(1);
+  });
+
   it("ignores a selected environment that no longer exists", async () => {
     setEnvironment(path, "gone");
     expect(await targets("url")).toHaveLength(2);
-    expect(backend.httpVariableDefinitions).not.toHaveBeenCalledWith(path, "url", "gone");
+    expect(backend.httpVariableDefinitions).not.toHaveBeenCalledWith(path, "url", "gone", null);
+  });
+
+  it("follows the selected environment source and invalidates cached definitions", async () => {
+    useHttpClient.setState({
+      environmentSources: {
+        [path]: [
+          { dir: "/p/orders", label: "orders/http-client.env.json", environments: ["dev"], error: null },
+          { dir: "/p", label: "http-client.env.json", environments: ["dev"], error: null },
+        ],
+      },
+    });
+    backend.httpVariableDefinitions.mockImplementation(
+      async (_path: string, _name: string, _env: string | null, envDir: string | null) => ({
+        status: "ok",
+        data: [
+          {
+            path: envDir === "/p" ? "/p/http-client.env.json" : "/p/orders/http-client.env.json",
+            range: { start: { line: envDir === "/p" ? 2 : 9, col: 4 }, end: { line: envDir === "/p" ? 2 : 9, col: 9 } },
+          },
+        ],
+      }),
+    );
+    setEnvironment(path, "dev");
+    expect(await targets("url")).toEqual(["http-client.env.json:9"]);
+    expect(backend.httpVariableDefinitions).toHaveBeenLastCalledWith(path, "url", "dev", null);
+
+    setEnvironmentSource(path, "/p");
+    expect(await targets("url")).toEqual(["http-client.env.json:2"]);
+    expect(backend.httpVariableDefinitions).toHaveBeenLastCalledWith(path, "url", "dev", "/p");
+  });
+
+  it("does not re-fetch environment sources when fallback environments are already loaded", async () => {
+    backend.httpEnvironmentSources.mockClear();
+    useHttpClient.setState({ environmentSources: {}, environments: { [path]: ["dev"] } });
+    setEnvironmentSource(path, "/p");
+    setEnvironment(path, "dev");
+    expect(await targets("url")).toEqual(["http-client.env.json:3"]);
+    expect(backend.httpEnvironmentSources).not.toHaveBeenCalled();
+    expect(backend.httpVariableDefinitions).toHaveBeenLastCalledWith(path, "url", "dev", null);
   });
 });

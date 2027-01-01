@@ -5,13 +5,16 @@
  * `CF_HDROP`), so the backend owns it; a plain browser has nothing to exchange
  * and every call degrades to "no files".
  */
-import { call, commands, isTauri } from "@/platform/ipc";
+import { hasDesktopClipboard } from "@/platform/clipboard";
+import { call, commands } from "@/platform/ipc";
 
 export interface OsClipboard {
   /** Files Explorer copied; empty when the clipboard holds none. */
   files(): Promise<string[]>;
   /** Whether the clipboard holds files: cheap, for the Paste item's enabled state. */
   hasFiles(): Promise<boolean>;
+  /** Whether plain text is advertised, without asking its owner to provide it. */
+  hasText(): Promise<boolean>;
   /** True only when the OS accepted the file list; false for unsupported hosts. */
   setFiles(paths: string[]): Promise<boolean>;
   /** Whether the clipboard holds an image: cheap, for the Paste item's enabled state. */
@@ -22,12 +25,12 @@ export interface OsClipboard {
 
 const native: OsClipboard = {
   async files() {
-    if (!isTauri()) return [];
+    if (!hasDesktopClipboard()) return [];
     return call(commands.clipboardFileList());
   },
 
   async hasFiles() {
-    if (!isTauri()) return false;
+    if (!hasDesktopClipboard()) return false;
     try {
       return await commands.clipboardHasFiles();
     } catch {
@@ -35,8 +38,17 @@ const native: OsClipboard = {
     }
   },
 
+  async hasText() {
+    if (!hasDesktopClipboard()) return false;
+    try {
+      return await call(commands.clipboardHasText());
+    } catch {
+      return false;
+    }
+  },
+
   async setFiles(paths) {
-    if (!isTauri() || !paths.length) return false;
+    if (!hasDesktopClipboard() || !paths.length) return false;
     try {
       return await call(commands.clipboardSetFileList(paths));
     } catch {
@@ -46,7 +58,7 @@ const native: OsClipboard = {
   },
 
   async hasImage() {
-    if (!isTauri()) return false;
+    if (!hasDesktopClipboard()) return false;
     try {
       return await commands.clipboardHasImage();
     } catch {
@@ -55,7 +67,7 @@ const native: OsClipboard = {
   },
 
   async image() {
-    if (!isTauri()) return null;
+    if (!hasDesktopClipboard()) return null;
     const url = await call(commands.clipboardImage());
     if (!url) return null;
     const binary = atob(url.slice(url.indexOf(",") + 1));
@@ -75,6 +87,7 @@ export function setOsClipboardForTests(clipboard: Partial<OsClipboard> | null) {
     ? {
         files: async () => [],
         hasFiles: async () => false,
+        hasText: async () => false,
         setFiles: async () => false,
         hasImage: async () => false,
         image: async () => null,

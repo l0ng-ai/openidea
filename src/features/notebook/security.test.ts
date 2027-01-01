@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import DOMPurify from "dompurify";
+import { describe, expect, it, vi } from "vitest";
 import { markdownRoot, resolveMarkdownAttachments, sanitizedSvgUrl, staticOutputDocument } from "./security";
 
 const parse = (html: string) => new DOMParser().parseFromString(html, "text/html");
@@ -50,6 +51,15 @@ describe("static notebook output sanitization", () => {
     expect(hostile).not.toContain("<script>");
     expect(hostile).toContain("background:white");
     expect(staticOutputDocument("<p>x</p>")).toContain("background:white");
+  });
+
+  it("returns no SVG when the sanitizer cannot parse the source", () => {
+    const sanitize = vi.spyOn(DOMPurify, "sanitize").mockReturnValueOnce(null as never);
+    try {
+      expect(sanitizedSvgUrl("<svg></svg>")).toBe("");
+    } finally {
+      sanitize.mockRestore();
+    }
   });
 
   it("retains safe SVG chart paint, local definitions and raster images but removes active/external SVG", () => {

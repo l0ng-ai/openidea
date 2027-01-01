@@ -2,6 +2,17 @@ import type { AgentImage } from "@/bindings";
 
 const INLINE_IMAGE = /\[Image #([1-9]\d*)\]/g;
 
+// Keep the original bytes available to the pending thumbnail without adding File to the IPC payload.
+export const composerImageFiles = new WeakMap<AgentImage, File>();
+export const LARGE_IMAGE_BASE64_LENGTH = 256 * 1024;
+
+export function withImageNumber(image: AgentImage, inlineNumber: number) {
+  const numbered = { ...image, inlineNumber };
+  const file = composerImageFiles.get(image);
+  if (file) composerImageFiles.set(numbered, file);
+  return numbered;
+}
+
 export const imageLabel = (number: number) => "[Image #" + number + "]";
 
 /** The first matching label of each attachment, in document order. Other text is literal. */
@@ -58,7 +69,7 @@ export function prependImagePrompt(
   if (current.text) text += "\n" + current.text;
   const images = previous.images.map((image) => {
     const inlineNumber = image.inlineNumber == null ? undefined : renumbered.get(image.inlineNumber);
-    return inlineNumber === undefined ? image : { ...image, inlineNumber };
+    return inlineNumber === undefined ? image : withImageNumber(image, inlineNumber);
   });
   return { text, images: [...images, ...current.images] };
 }

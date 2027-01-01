@@ -49,7 +49,7 @@ export function isModuleFolder(rel: string, root: boolean, modules: BuildPresent
 
 export function moduleFolderIcon(rel: string, root: boolean, modules: BuildPresentation["modules"]): string | null {
   const tool = modules.get(rel);
-  if (tool === "maven") return "maven-module";
+  if (tool === "maven") return "module";
   return tool ? `${tool}-${root ? "project" : "module"}` : null;
 }
 

@@ -39,6 +39,7 @@ function stubAttacher(docs: Map<string, { text: string; dirty?: boolean; readOnl
         docs.get(path)!.dirty = false;
       },
       synced: () => Promise.resolve(),
+      flushDraft: () => Promise.resolve(true),
       undo: () => false,
       redo: () => false,
       edit: () => {},

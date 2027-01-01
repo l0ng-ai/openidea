@@ -10,7 +10,12 @@
  * without reloading the frame; `openidea.theme` / `openidea.onThemeChange` give
  * the same to scripts (canvas drawing, say).
  */
+import { useEffect, useSyncExternalStore } from "react";
+import { computedTokenColor, parseColor } from "@/platform/cssColor";
+import { useFormFactor } from "@/platform/formFactor";
 import { SANDBOX_FRAME_TAG, sandboxFrameTheme, type SandboxFrameTheme } from "@/platform/sandboxFrame";
+import { subscribeTheme, themeKey } from "@/platform/themeWatch";
+import { densityRowHeight, useCompactMode, useRowHeight } from "@/ui/density";
 import BRIDGE_SOURCE from "./frame-bridge.js?raw";
 
 export const FRAME_CSP =
@@ -27,8 +32,53 @@ export const FRAME_TAG = SANDBOX_FRAME_TAG;
 export const FRAME_HOST_PATH = ".frame";
 
 export type FrameTheme = SandboxFrameTheme;
+const CONTROL_COLORS = [
+  "bg-field",
+  "bg-button",
+  "border-button",
+  "bg-button-primary",
+  "bg-button-primary-hover",
+  "fg-button-primary",
+  "bg-toolbar-hover",
+  "bg-checkbox",
+  "border-checkbox",
+  "fg-faint",
+];
+const CONTROL_LENGTHS = ["h-field", "h-button", "h-control", "radius-control", "radius-toolbar-button"];
+
 /** The IDE theme as a frame sees it, read from the root element's tokens. */
-export const frameTheme = sandboxFrameTheme;
+export function frameTheme(root: HTMLElement = document.documentElement): FrameTheme {
+  const theme = sandboxFrameTheme(root);
+  const css = getComputedStyle(root);
+  for (const name of CONTROL_COLORS) {
+    const token = `--${name}`;
+    const raw = css.getPropertyValue(token).trim();
+    if (!raw) continue;
+    // Preserve the browser's precision for mixed colours such as the primary hover.
+    const color = parseColor(raw) ? raw : computedTokenColor(token, root);
+    if (color) theme.vars[`--openidea-${name}`] = color;
+  }
+  for (const name of CONTROL_LENGTHS) {
+    const value = css.getPropertyValue(`--${name}`).trim();
+    if (/^\d+(?:\.\d+)?px$/.test(value)) theme.vars[`--openidea-${name}`] = value;
+  }
+  const height = densityRowHeight(24, useCompactMode.getState(), useFormFactor.getState().touch);
+  theme.vars["--openidea-list-row-height"] = `${height}px`;
+  return theme;
+}
+
+// A plugin theme can replace its control overrides without changing its id.
+function frameThemeKey() {
+  const css = getComputedStyle(document.documentElement);
+  const controls = [...CONTROL_COLORS, ...CONTROL_LENGTHS].map((name) => css.getPropertyValue(`--${name}`));
+  return [themeKey(), ...controls].join("|");
+}
+
+export function useFrameThemeUpdates(postTheme: () => void) {
+  const theme = useSyncExternalStore(subscribeTheme, frameThemeKey, () => "");
+  const rowHeight = useRowHeight();
+  useEffect(postTheme, [postTheme, theme, rowHeight]);
+}
 
 /** Top-right space reserved for `ToolWindowCornerActions` when a web view uses `header = "none"`. */
 export const HEADERLESS_CORNER_INSET = { width: 64, height: 34 } as const;

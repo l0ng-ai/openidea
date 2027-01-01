@@ -1,0 +1,129 @@
+.root {
+  flex: 1;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+.main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-ui);
+  color: var(--fg-muted);
+}
+
+.status {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filter {
+  flex: 0 1 240px;
+  min-width: 120px;
+}
+
+.error {
+  flex: none;
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--fs-ui);
+  color: var(--fg);
+  background: var(--bg-feedback-error);
+  border-bottom: 1px solid var(--border-feedback-error);
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.note {
+  flex: none;
+  padding: var(--space-2) var(--space-3);
+  color: var(--fg-subtle);
+  font-size: var(--fs-ui);
+}
+
+.counters {
+  display: grid;
+  grid-template-columns: minmax(160px, max-content) minmax(80px, max-content);
+  column-gap: var(--space-4);
+  row-gap: var(--space-1);
+  align-content: start;
+  padding: var(--space-2) var(--space-3);
+  overflow: auto;
+  font-size: var(--fs-ui);
+}
+
+.counterRow {
+  display: contents;
+}
+
+.counterName {
+  color: var(--fg-muted);
+}
+
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg);
+}
+
+.grid {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.head,
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) repeat(3, minmax(80px, max-content));
+  align-items: center;
+  column-gap: var(--space-3);
+  width: 100%;
+}
+
+.head {
+  flex: none;
+  height: var(--h-row);
+  padding: 0 16px 0 14px;
+  border-bottom: 1px solid var(--border);
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+
+.row {
+  font-size: var(--fs-ui);
+  color: var(--fg);
+}
+
+.cell {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.module {
+  margin-left: var(--space-2);
+  color: var(--fg-subtle);
+}
+
+.list {
+  flex: 1;
+  min-height: 0;
+}

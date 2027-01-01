@@ -3,6 +3,7 @@ import type { IndexScan } from "@/bindings";
 import { create } from "zustand";
 import { commands, IpcError, isTauri, onIdeEvent } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
+import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
 import { progressFraction, type ProgressSnapshot } from "./contributions/tasks";
 
@@ -113,6 +114,64 @@ export function cancelTask(id: BackgroundTask["id"]) {
     tasks: s.tasks.map((x) => (x.id === id ? { ...x, cancelling: true, message: tx("Cancelling…") } : x)),
   }));
   t.cancel!();
+}
+
+/** A task of another window (the standalone Settings window), as it crosses the window boundary. */
+export interface MirroredTask {
+  id: string;
+  title: string;
+  message: string | null;
+  fraction: number | null;
+  done: boolean;
+  /** Whether the other window offers Cancel; Cancel here asks it to cancel. */
+  cancellable: boolean;
+  uncancellable?: string;
+  cancelling?: boolean;
+  queued?: boolean;
+}
+
+/** What {@link mirrorTasks} needs of `t`, to show it in another window. */
+export function describeMirroredTask(t: BackgroundTask): MirroredTask {
+  return {
+    id: String(t.id),
+    title: t.title,
+    message: t.message,
+    fraction: t.fraction,
+    done: t.done,
+    cancellable: canCancel(t),
+    uncancellable: t.uncancellable,
+    cancelling: t.cancelling,
+    queued: t.queued,
+  };
+}
+
+/**
+ * Shows another window's tasks here (ids `prefix` + its id), replacing what it showed before:
+ * the list is that window's whole list, so a task missing from it has ended. Cancel calls `cancel`
+ * with the other window's id.
+ */
+export function mirrorTasks(prefix: string, mirrored: readonly MirroredTask[], cancel: (id: string) => void) {
+  useTasks.setState((s) => {
+    const mine = (t: BackgroundTask) => typeof t.id === "string" && t.id.startsWith(prefix);
+    if (!mirrored.length && !s.tasks.some(mine)) return s;
+    const before = new Map(s.tasks.filter(mine).map((t) => [t.id, t]));
+    const shown = mirrored.map((m): BackgroundTask => {
+      const id = prefix + m.id;
+      return {
+        id,
+        title: m.title,
+        message: m.message,
+        fraction: m.fraction,
+        done: m.done,
+        startedAt: before.get(id)?.startedAt ?? Date.now(),
+        cancel: m.cancellable ? () => cancel(m.id) : undefined,
+        uncancellable: m.uncancellable,
+        cancelling: m.cancelling,
+        queued: m.queued,
+      };
+    });
+    return { tasks: [...s.tasks.filter((t) => !mine(t)), ...shown] };
+  });
 }
 
 export function setIndexing(indexing: boolean, files: number, symbols: number, scan?: IndexScan) {
@@ -247,15 +306,11 @@ export function queueTask<T>(
 const pending = new Map<BackgroundTask["id"], ReturnType<typeof setTimeout>>();
 const latest = new Map<BackgroundTask["id"], TaskUpdate>();
 
-/** `upsertTask`, except that a task ending within `SHOW_DELAY_MS` of its start is never shown. */
-export function upsertTaskSoon(t: TaskUpdate) {
-  if (useTasks.getState().tasks.some((x) => x.id === t.id)) return upsertTask(t);
-  if (t.done) {
-    clearTimeout(pending.get(t.id));
-    pending.delete(t.id);
-    latest.delete(t.id);
-    return;
-  }
+/** A language server reports up to a hundred steps a second while indexing; each redraws the status bar. */
+const PROGRESS_INTERVAL_MS = 150;
+
+/** Applies the last of the updates that arrive within `delay`. */
+function applyLatest(t: TaskUpdate, delay: number) {
   latest.set(t.id, t);
   if (pending.has(t.id)) return;
   pending.set(
@@ -265,8 +320,21 @@ export function upsertTaskSoon(t: TaskUpdate) {
       const last = latest.get(t.id);
       latest.delete(t.id);
       if (last) upsertTask(last);
-    }, SHOW_DELAY_MS),
+    }, delay),
   );
+}
+
+/**
+ * `upsertTask`, except that a task ending within `SHOW_DELAY_MS` of its start is never shown, and
+ * that the progress of a shown one is drawn at most every `PROGRESS_INTERVAL_MS`. Its end shows at once.
+ */
+export function upsertTaskSoon(t: TaskUpdate) {
+  const shown = useTasks.getState().tasks.some((x) => x.id === t.id);
+  if (!t.done) return applyLatest(t, shown ? PROGRESS_INTERVAL_MS : SHOW_DELAY_MS);
+  clearTimeout(pending.get(t.id));
+  pending.delete(t.id);
+  latest.delete(t.id);
+  if (shown) upsertTask(t);
 }
 
 export function installTaskEvents(): () => void {
@@ -311,12 +379,22 @@ export function installTaskEvents(): () => void {
       })
       .catch(() => {});
   }
+  const offProject = useProject.subscribe((state, previous) => {
+    // Closing a project (Welcome / LightEdit) leaves no project index behind, even if the
+    // backend did not emit a trailing `indexState: false` event.
+    if (!previous.project || state.project) return;
+    indexBackendTask = null;
+    useTasks.setState((s) => ({
+      tasks: s.tasks.filter((t) => t.id !== INDEX_TASK_ID),
+      indexing: null,
+    }));
+  });
   const offRemote = useRemote.subscribe((state, previous) => {
     const changedSession = state.session !== previous.session;
     const lostConnection = state.lost !== null && previous.lost === null;
     if (!previous.session || (!changedSession && !lostConnection)) return;
 
-    // The previous backend can no longer send completion events for its numeric task IDs.
+    // The previous backend can no longer send completion events for its numeric or plugin task IDs.
     indexBackendTask = null;
     for (const [id, timer] of pending) {
       if (typeof id !== "number") continue;
@@ -325,7 +403,12 @@ export function installTaskEvents(): () => void {
       latest.delete(id);
     }
     useTasks.setState((s) => ({
-      tasks: s.tasks.filter((t) => typeof t.id !== "number" && t.id !== INDEX_TASK_ID),
+      tasks: s.tasks.filter(
+        (t) =>
+          typeof t.id !== "number" &&
+          t.id !== INDEX_TASK_ID &&
+          !(typeof t.id === "string" && t.id.startsWith("plugin:")),
+      ),
       indexing: null,
     }));
   });
@@ -337,6 +420,7 @@ export function installTaskEvents(): () => void {
     latest.clear();
     a();
     b();
+    offProject();
     offRemote();
   };
 }

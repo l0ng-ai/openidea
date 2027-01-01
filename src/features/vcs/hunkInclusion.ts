@@ -2,18 +2,26 @@
  * Commit inclusion for a local-changes diff. The gutter controls whole blocks;
  * the pane's selection can include or exclude individual changed lines.
  */
-import { RangeSet, StateEffect, StateField, Transaction, type EditorState, type Extension } from "@codemirror/state";
+import {
+  RangeSet,
+  StateEffect,
+  StateField,
+  Transaction,
+  type EditorState,
+  type Extension,
+  type Text,
+} from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, gutter, type ViewUpdate } from "@codemirror/view";
 import { getChunks, type Chunk } from "@codemirror/merge";
 import { chunkLines } from "./diffOptions";
-import { diffDocument, unifiedRevertGutter } from "./diffControls";
+import { unifiedRevertGutter } from "./diffControls";
 import { iconMarkup } from "@/ui";
 import type { LineHunk } from "@/bindings";
 import { tx } from "@/platform/i18n";
 import { commands } from "@/platform/ipc";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { checkOf, hunkIncluded } from "./changes";
-import { useChangelists, withListDefaults } from "./changelists";
+import { inDialogList, useChangelists, withListDefaults } from "./changelists";
 import { stagingAreaOn } from "./staging";
 import { useCommit, type ExcludedHunkLines } from "./commitStore";
 import { hunkKeys } from "./hunks";
@@ -30,6 +38,8 @@ const setBlocks = StateEffect.define<Block[]>();
 const dropShown = StateEffect.define<null>();
 /** Inclusion changed elsewhere (the commit tree, another diff): redraw. */
 const refresh = StateEffect.define<null>();
+/** The gutter's base text changed (HEAD moved): its blocks are checked again. */
+export const inclusionBaseChanged = StateEffect.define<null>();
 
 const blocksField = StateField.define<Block[]>({
   create: () => [],
@@ -63,15 +73,18 @@ const shownField = StateField.define<Block[]>({
   },
 });
 
-/** The effective inclusion of `path` (change list defaults applied). */
+/** The effective inclusion of `path` (the defaults of its change list, or of the Commit dialog's, applied). */
 function inclusionOf(path: string) {
   const fs = statusOf(path);
   // With the staging area, blocks go into the commit by staging them, not by checkboxes. A
   // working copy of another system commits whole files only.
   if (!fs || stagingAreaOn() || vcsKindOf(repoOf(path)) !== "git") return null;
   const { status, root } = useVcs.getState();
-  const { checks, excludedHunks, excludedHunkLines } = useCommit.getState();
-  const effective = withListDefaults(status, root ?? "", useChangelists.getState().state, checks);
+  const { checks, dialogList, excludedHunks, excludedHunkLines } = useCommit.getState();
+  const lists = useChangelists.getState().state;
+  // Another list's file, still shown after the dialog's list changed, is not in this commit.
+  if (dialogList && !inDialogList(fs, root ?? "", lists, dialogList)) return null;
+  const effective = dialogList ? checks : withListDefaults(status, root ?? "", lists, checks);
   const check = checkOf(fs, effective, workflowSettings().vcs.commit.includeChangesByDefault);
   return { key: fs.path, check, excluded: excludedHunks.get(fs.path), lines: excludedHunkLines.get(fs.path) };
 }
@@ -272,7 +285,8 @@ class InclusionSpacer extends GutterMarker {
 
 const emptySpacer = new InclusionSpacer("");
 const checkboxSpacer = new InclusionSpacer("cm-include-spacer");
-const spacer = (state: EditorState) => (state.field(shownField).length ? checkboxSpacer : emptySpacer);
+export const hasInclusionColumn = (state: EditorState) => !!state.field(shownField, false)?.length;
+const spacer = (state: EditorState) => (hasInclusionColumn(state) ? checkboxSpacer : emptySpacer);
 
 const theme = EditorView.baseTheme({
   ".cm-include-spacer": { minWidth: "var(--h-control-small)" },
@@ -291,21 +305,22 @@ const theme = EditorView.baseTheme({
 
 /**
  * Inclusion checkboxes for the changed blocks of `path` (right side of a HEAD ↔ working
- * file diff, `base` being the HEAD text). Blocks follow the backend's hunks, which are
+ * file diff, `base` giving the HEAD text the view is compared with now; dispatch
+ * `inclusionBaseChanged` when it changes). Blocks follow the backend's hunks, which are
  * what a partial commit applies.
  */
 export function inclusionGutter(
   path: string,
-  base: string,
+  base: (view: EditorView) => Text,
   report: (state: FileInclusion | null) => void,
   revert?: (chunk: Chunk) => void,
 ): Extension {
-  const original = diffDocument(base);
   let keys: string[] = [];
   function reportInclusion(view: EditorView) {
     const cur = inclusionOf(path);
     const blocks = view.state.field(blocksField);
     if (!cur || !blocks.length) return report(null);
+    const original = base(view);
     const chunks = getChunks(view.state)?.chunks ?? [];
     let total = chunks.length;
     let included: number | null = null;
@@ -356,6 +371,7 @@ export function inclusionGutter(
         this.unsubscribe = useCommit.subscribe((s, p) => {
           if (
             s.checks !== p.checks ||
+            s.dialogList !== p.dialogList ||
             s.excludedHunks !== p.excludedHunks ||
             s.excludedHunkLines !== p.excludedHunkLines
           )
@@ -374,6 +390,7 @@ export function inclusionGutter(
           this.editRevision++;
           this.schedule(250);
         }
+        if (u.transactions.some((tr) => tr.effects.some((e) => e.is(inclusionBaseChanged)))) this.schedule(0);
         if (u.transactions.some((tr) => tr.effects.some((e) => e.is(setBlocks) || e.is(refresh)))) {
           reportInclusion(this.view);
         }
@@ -388,7 +405,7 @@ export function inclusionGutter(
         const text = this.view.state.doc.toString();
         let hunks: LineHunk[];
         try {
-          hunks = await commands.vcsDiffHunks(base, text);
+          hunks = await commands.vcsDiffHunks(base(this.view).toString(), text);
         } catch {
           if (seq !== this.seq || editRevision !== this.editRevision || !this.live) return;
           const { state } = this.view;
@@ -402,7 +419,7 @@ export function inclusionGutter(
         const lines = this.view.state.doc.lines;
         const blocks = hunks.map((h, i) => ({ ...h, line: Math.min(h.start, lines - 1), key: keys[i]! }));
         const { state } = this.view;
-        const columnChanges = state.field(shownField).length > 0 !== blocks.length > 0;
+        const columnChanges = hasInclusionColumn(state) !== !!blocks.length;
         this.view.dispatch({ effects: setBlocks.of(blocks), ...(columnChanges ? redrawCaret(state) : {}) });
       }
       destroy() {

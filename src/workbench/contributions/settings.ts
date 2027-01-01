@@ -44,6 +44,8 @@ export interface SettingsForm {
     key: string,
     base: T,
     apply: (value: T) => Promise<T>,
+    /** Shared drafts use one page for Apply and Reset across all editors. */
+    ownerPage?: string,
   ): {
     value: T;
     current: T;

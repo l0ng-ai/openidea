@@ -1,23 +1,29 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Profile, RunConfig } from "@/platform/ipc";
+import type { IdeError, Profile, RunConfig } from "@/platform/ipc";
 
 const ipc = vi.hoisted(() => ({
   prepare: vi.fn(),
   collect: vi.fn(),
   gc: vi.fn(),
+  jfrDump: vi.fn(),
   notify: vi.fn(),
+  action: vi.fn(),
 }));
 
-vi.mock("@/platform/ipc", () => ({
-  call: async <T>(p: Promise<{ status: "ok"; data: T } | { status: "error"; error: unknown }>) => {
+vi.mock("@/platform/actions", () => ({ executeAction: ipc.action }));
+
+vi.mock("@/platform/ipc", async (real) => ({
+  IpcError: (await real<typeof import("@/platform/ipc")>()).IpcError,
+  call: async <T>(p: Promise<{ status: "ok"; data: T } | { status: "error"; error: IdeError }>) => {
     const r = await p;
-    if (r.status === "error") throw new Error(String(r.error));
+    if (r.status === "error") throw new (await import("@/platform/ipc")).IpcError(r.error);
     return r.data;
   },
   commands: {
     profilerPrepare: ipc.prepare,
     profilerCollect: ipc.collect,
     profilerGcBeforeStop: ipc.gc,
+    profilerJfrDumpBeforeStop: ipc.jfrDump,
   },
   isTauri: () => true,
 }));
@@ -51,7 +57,9 @@ beforeEach(() => {
   ipc.prepare.mockReset();
   ipc.collect.mockReset();
   ipc.gc.mockReset();
+  ipc.jfrDump.mockReset();
   ipc.notify.mockReset();
+  ipc.action.mockReset();
   ipc.prepare.mockImplementation(() => ok({ status: "ready", launch: config, spec: { id: "s" } }));
   ipc.collect.mockImplementation(() => ok(profile));
 });
@@ -109,6 +117,19 @@ describe("profiler executors", () => {
     ]);
   });
 
+  it("offers to install a missing registry tool instead of running", async () => {
+    const error = {
+      kind: "notFound",
+      message: "dotnet-trace is not installed",
+      data: { type: "tool", tool: "dotnet-trace", missing: true },
+    };
+    ipc.prepare.mockImplementationOnce(() => Promise.resolve({ status: "error", error }));
+    expect(await profilerExecutor("cpu").prepare({ ...config, kind: "dotnet", command: "dotnet" })).toBeNull();
+    expect(ipc.action).toHaveBeenCalledWith("tools.promptInstall", { name: "dotnet-trace", refactoring: "Profile" });
+    ipc.prepare.mockImplementationOnce(() => Promise.resolve({ status: "error", error: { ...error, data: null } }));
+    await expect(profilerExecutor("cpu").prepare(config)).rejects.toThrow("dotnet-trace is not installed");
+  });
+
   it("prepare sends the executor's mode", async () => {
     for (const mode of ["cpu", "allocations", "liveObjects"] as const) {
       // oxlint-disable-next-line no-await-in-loop -- each iteration asserts the last prepare call for its mode before the next mode runs.
@@ -117,9 +138,21 @@ describe("profiler executors", () => {
     }
   });
 
-  it("only live objects has beforeStop", async () => {
+  it("a JFR run asks the JVM to write its recording before Stop, and a failure lets the Stop go on", async () => {
+    const spec = { kind: "jfr", file: "/p/recording.jfr", root: "/p", mode: "cpu" };
+    ipc.prepare.mockImplementation(() => ok({ status: "ready", launch: config, spec }));
+    const launch = await profilerExecutor("cpu").prepare(config);
+    ipc.jfrDump.mockImplementationOnce(() => ok(true));
+    await launch!.beforeStop!(7 as never);
+    expect(ipc.jfrDump).toHaveBeenCalledWith(7, spec);
+    ipc.jfrDump.mockImplementationOnce(() => Promise.resolve({ status: "error", error: "boom" }));
+    await expect(launch!.beforeStop!(7 as never)).resolves.toBeUndefined();
+  });
+
+  it("only live objects and JFR runs have beforeStop", async () => {
     const has = async (mode: "cpu" | "allocations" | "liveObjects") =>
       typeof (await profilerExecutor(mode).prepare(config))!.beforeStop;
+    // A spec of another profiler (async-profiler, py-spy): nothing to do before Stop.
     expect(await has("cpu")).toBe("undefined");
     expect(await has("allocations")).toBe("undefined");
     expect(await has("liveObjects")).toBe("function");

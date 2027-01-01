@@ -143,9 +143,9 @@ export function sanitizedSvgUrl(source: string): string {
     ADD_TAGS: ["use"],
     RETURN_DOM_FRAGMENT: true,
   });
-  const svg = clean.querySelector("svg");
+  const svg = clean?.querySelector("svg");
   if (!svg) {
-    releaseDetached(clean);
+    if (clean) releaseDetached(clean);
     return "";
   }
   for (const node of [svg, ...svg.querySelectorAll("*")]) {

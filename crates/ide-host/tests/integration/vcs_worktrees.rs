@@ -33,7 +33,7 @@ impl Fixture {
 
     async fn with_sink(sink: ide_core::SharedSink) -> Self {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir_all(&root).unwrap();
         git(&root, &["init", "-b", "main"]);
@@ -192,7 +192,7 @@ async fn setup_runs_after_copy_in_the_new_worktree() {
     assert_eq!(result.setup_warning, None);
     for name in ["setup-cwd.txt", "setup-arg.txt"] {
         let value = std::fs::read_to_string(linked.join(name)).unwrap();
-        assert_eq!(dunce::canonicalize(value.trim().trim_matches('"')).unwrap(), linked);
+        assert_eq!(ide_core::canonicalize(value.trim().trim_matches('"')).unwrap(), linked);
     }
     assert_eq!(std::fs::read_to_string(linked.join("setup-copy.txt")).unwrap(), "copied contents");
 }
@@ -281,6 +281,166 @@ async fn watcher_picks_up_a_worktree_added_below_the_project() {
     wait_for_repos(&f.project, 2).await;
     let roots = f.project.repos().roots();
     assert!(roots.contains(&linked), "watcher did not discover the worktree added below the project: {roots:?}");
+}
+
+/// A repository outside the project, so the project's watcher sees none of its changes.
+fn external_repo(dir: &std::path::Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    git(dir, &["init", "-b", "main"]);
+    git(dir, &["config", "user.name", "Test"]);
+    git(dir, &["config", "user.email", "test@example.com"]);
+    git(dir, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(dir.join("file.txt"), "hello\n").unwrap();
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-m", "initial"]);
+}
+
+/// Maps `worktree` into the project, as Directory Mappings › Add does.
+fn map(f: &Fixture, worktree: &std::path::Path) {
+    use ide_workspace::settings::SettingsScope;
+    f.project.settings.set(SettingsScope::Project, "vcs.mappings.added", serde_json::json!([worktree])).unwrap();
+    f.project.refresh_repositories();
+    assert!(f.project.repos().roots().contains(&worktree.to_path_buf()));
+}
+
+/// The roots `vcs_roots` lists, each with whether it is unavailable and whether it was deleted.
+async fn listed(f: &Fixture) -> Vec<(PathBuf, bool, bool)> {
+    let roots = vcs::vcs_roots(&f.host, "main").await.unwrap();
+    roots.into_iter().map(|r| (r.root.into_path_buf(), r.unavailable, r.deleted)).collect()
+}
+
+/// Worktrees removed where the project's watcher can't see it are marked deleted in the first answer
+/// after it, and are available again when they are created again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removed_worktrees_are_marked_deleted_until_created_again() {
+    let f = Fixture::new().await;
+    let base = f.root.parent().unwrap().to_path_buf();
+    let main = base.join("external-main");
+    external_repo(&main);
+    let linked = ["wt-a", "wt-b", "wt-c"].map(|name| base.join(name));
+    for wt in &linked {
+        git(&main, &["worktree", "add", "--detach", wt.to_str().unwrap()]);
+    }
+    f.project
+        .settings
+        .set(ide_workspace::settings::SettingsScope::Project, "vcs.mappings.added", serde_json::json!(linked))
+        .unwrap();
+    f.project.refresh_repositories();
+    let [a, b, c] = linked;
+    let roots = |gone| {
+        [(f.root.clone(), false, false), (a.clone(), gone, gone), (b.clone(), gone, gone), (c.clone(), false, false)]
+    };
+    assert_eq!(listed(&f).await, roots(false));
+
+    std::fs::write(a.join("file.txt"), "changed\n").unwrap();
+    git(&main, &["worktree", "remove", "--force", a.to_str().unwrap()]);
+    std::fs::remove_dir_all(&b).unwrap();
+    git(&main, &["worktree", "prune", "--expire=now"]);
+    assert_eq!(listed(&f).await, roots(true));
+
+    for wt in [&a, &b] {
+        git(&main, &["worktree", "add", "--detach", wt.to_str().unwrap()]);
+    }
+    assert_eq!(listed(&f).await, roots(false));
+}
+
+/// Neither `git worktree remove` nor deleting the folder of a worktree found in the project is ever
+/// a warning, until the watcher's scan drops it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deleted_worktrees_of_the_project_are_never_warned_about() {
+    let f = Fixture::new().await;
+    let (removed, deleted) = (f.root.join("worktrees/removed"), f.root.join("worktrees/deleted"));
+    for wt in [&removed, &deleted] {
+        git(&f.root, &["worktree", "add", "--detach", wt.to_str().unwrap()]);
+    }
+    f.project.refresh_repositories();
+    assert_eq!(listed(&f).await.len(), 3);
+
+    git(&f.root, &["worktree", "remove", removed.to_str().unwrap()]);
+    std::fs::remove_dir_all(&deleted).unwrap();
+    for _ in 0..20 {
+        let roots = listed(&f).await;
+        assert!(roots.iter().all(|(_, unavailable, deleted)| unavailable == deleted), "{roots:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// A mapped worktree whose folder is gone may have been moved without Git, so its mapping needs a
+/// look: it is reported until Git no longer registers it, or as long as nothing else is left.
+// Windows can't rename a folder whose repository the Git metadata watch holds open.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mapped_worktree_moved_without_git_is_reported() {
+    use ide_workspace::settings::SettingsScope;
+    let f = Fixture::new().await;
+    let base = f.root.parent().unwrap().to_path_buf();
+    let (main, linked, moved) = (base.join("external-main"), base.join("feature-x"), base.join("feature-y"));
+    external_repo(&main);
+    git(&main, &["worktree", "add", "-b", "feature-x", linked.to_str().unwrap()]);
+    let added = serde_json::json!(["../feature-x"]);
+    f.project.settings.set(SettingsScope::Project, "vcs.mappings.added", added).unwrap();
+    f.project.refresh_repositories();
+    let roots = |unavailable, deleted| [(f.root.clone(), false, false), (linked.clone(), unavailable, deleted)];
+
+    std::fs::rename(&linked, &moved).unwrap();
+    assert_eq!(listed(&f).await, roots(true, false));
+    std::fs::rename(&moved, &linked).unwrap();
+    assert_eq!(listed(&f).await, roots(false, false));
+
+    std::fs::remove_dir_all(&linked).unwrap();
+    git(&main, &["worktree", "prune", "--expire=now"]);
+    assert_eq!(listed(&f).await, roots(true, true));
+    // Nothing else is left to show.
+    std::fs::rename(f.root.join(".git"), f.root.join("git-away")).unwrap();
+    assert_eq!(listed(&f).await, [(f.root.clone(), true, false), (linked, true, false)]);
+}
+
+/// A worktree removed while the project's watcher couldn't see it stays in `vcs_roots` as
+/// unavailable until Retry looks for the repositories again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retry_drops_a_worktree_removed_unseen() {
+    let f = Fixture::new().await;
+    let base = f.root.parent().unwrap().to_path_buf();
+    let main = base.join("external-main");
+    let linked = base.join("feature-x");
+    external_repo(&main);
+    git(&main, &["worktree", "add", "-b", "feature-x", linked.to_str().unwrap()]);
+    map(&f, &linked);
+    git(&main, &["worktree", "remove", linked.to_str().unwrap()]);
+    let roots = vcs::vcs_roots(&f.host, "main").await.unwrap();
+    assert!(roots.iter().any(|r| r.root.0 == linked && r.unavailable));
+
+    vcs::vcs_refresh_roots(&f.host, "main").await.unwrap();
+    let roots = vcs::vcs_roots(&f.host, "main").await.unwrap();
+    let roots: Vec<_> = roots.iter().map(|r| r.root.0.as_path()).collect();
+    assert_eq!(roots, [f.root.as_path()]);
+}
+
+/// A mapped worktree on a drive that went away is unreachable, not removed: Retry keeps it, and
+/// it is available again once the drive is back.
+// Windows can't rename a folder whose repository the Git metadata watch holds open.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retry_keeps_a_worktree_whose_drive_went_away() {
+    let f = Fixture::new().await;
+    let base = f.root.parent().unwrap().to_path_buf();
+    let drive = base.join("drive");
+    let main = drive.join("main");
+    let linked = drive.join("feature-x");
+    external_repo(&main);
+    git(&main, &["worktree", "add", "-b", "feature-x", linked.to_str().unwrap()]);
+    map(&f, &linked);
+    let unplugged = base.join("unplugged");
+    std::fs::rename(&drive, &unplugged).unwrap();
+
+    vcs::vcs_refresh_roots(&f.host, "main").await.unwrap();
+    let roots = vcs::vcs_roots(&f.host, "main").await.unwrap();
+    assert!(roots.iter().any(|r| r.root.0 == linked && r.unavailable));
+
+    std::fs::rename(&unplugged, &drive).unwrap();
+    let roots = vcs::vcs_roots(&f.host, "main").await.unwrap();
+    assert!(roots.iter().any(|r| r.root.0 == linked && !r.unavailable));
 }
 
 /// `git worktree add` writes the worktree's gitfile before its gitdir's `commondir` and `HEAD`; a
@@ -436,7 +596,7 @@ async fn tmp_alias_is_protected() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn linked_worktree_below_project_repo_is_excluded_until_unmarked_or_attached() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let workspace = base.join("workspace");
     let repo = workspace.join("app");
     std::fs::create_dir_all(repo.join("src")).unwrap();

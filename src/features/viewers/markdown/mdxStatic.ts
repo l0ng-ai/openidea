@@ -240,8 +240,9 @@ function hasJsxOrExpression(segment: string): boolean {
 function processNonFenceChunk(chunk: string): { out: string; executable: boolean } {
   let executable = false;
 
-  // 1. Strip `{/* ... */}` MDX comments while preserving exact line count.
-  let text = chunk.replace(/\{\/\*[\s\S]*?\*\/\}/g, (m) => sameNewlines(m));
+  // 1. Strip `{/* ... */}` MDX comments while preserving exact line count. One around another reopens after its
+  // end, `*//*/}`, and goes on.
+  let text = chunk.replace(/\{\/\*(?:\*\/\/\*|(?!\*\/\/\*)[\s\S])*?\*\/\}/g, (m) => sameNewlines(m));
 
   // 2. Strip top-level ESM `import ...` and `export ...` blocks while preserving exact line count.
   const lines = text.split("\n");

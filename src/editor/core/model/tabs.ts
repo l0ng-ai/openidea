@@ -78,12 +78,17 @@ export function findTab(s: TabsState, key: string, paneId?: string): { paneId: s
   return null;
 }
 
-/** Pane ids in visual order (depth-first through the layout). */
-export function paneIds(s: TabsState): string[] {
+/** Pane ids in visual order (depth-first through a layout tree). */
+export function layoutPaneIds(node: LayoutNode): string[] {
   const out: string[] = [];
   const walk = (n: LayoutNode) => (n.kind === "pane" ? out.push(n.paneId) : n.children.forEach(walk));
-  walk(s.layout);
+  walk(node);
   return out;
+}
+
+/** Pane ids in visual order (depth-first through the layout). */
+export function paneIds(s: TabsState): string[] {
+  return layoutPaneIds(s.layout);
 }
 
 /** Every distinct input key open in any pane. */
@@ -218,6 +223,28 @@ export function openTab(
   return { state: { ...withPane(s, pane), activePane: activate ? paneId : s.activePane }, tabId: tab.id };
 }
 
+/**
+ * Shows `input` in place of tab `tabId`, as a new tab with its pins and position. A tab of the pane
+ * that already shows `input` stands in for it.
+ */
+export function replaceTab(
+  s: TabsState,
+  paneId: string,
+  tabId: string,
+  input: EditorInput,
+): { state: TabsState; tabId: string } {
+  const pane = paneOf(s, paneId);
+  const active = pane.active === tabId;
+  const open = pane.tabs.find((t) => t.input.key === input.key);
+  const id = open?.id ?? nextId("tab");
+  const tabs = open
+    ? pane.tabs.filter((t) => t.id !== tabId)
+    : pane.tabs.map((t) => (t.id === tabId ? { ...t, id, input } : t));
+  const mru = open ? pane.mru.filter((t) => t !== tabId) : pane.mru.map((t) => (t === tabId ? id : t));
+  const next = { ...pane, tabs, mru };
+  return { state: withPane(s, active ? touch(next, id) : next), tabId: id };
+}
+
 export function activateTab(s: TabsState, paneId: string, tabId: string): TabsState {
   const pane = paneOf(s, paneId);
   if (!pane.tabs.some((t) => t.id === tabId)) return s;
@@ -253,7 +280,7 @@ function removeTabs(s: TabsState, paneId: string, ids: Set<string>): TabsState {
   let pane = paneOf(s, paneId);
   const closed: ClosedTab[] = [];
   pane.tabs.forEach((t, index) => {
-    if (ids.has(t.id)) closed.push({ input: t.input, paneId, index, pinned: t.pinned });
+    if (ids.has(t.id) && !t.input.skipReopen) closed.push({ input: t.input, paneId, index, pinned: t.pinned });
   });
   const tabs = pane.tabs.filter((t) => !ids.has(t.id));
   const mru = pane.mru.filter((id) => !ids.has(id));
@@ -407,6 +434,26 @@ export function sortTabs(s: TabsState, paneId: string, title: (t: Tab) => string
   return tabs.every((t, i) => t === pane.tabs[i]) ? s : withPane(s, { ...pane, tabs });
 }
 
+/**
+ * Editor Tabs › Group tabs by module: after the pinned tabs, the tabs of each `group` together, in
+ * the order of each group's first tab, and the `last` group at the end. Each group's tabs keep their order.
+ */
+export function groupTabs(s: TabsState, paneId: string, group: (t: Tab) => string, last: string): TabsState {
+  const pane = paneOf(s, paneId);
+  const groups = new Map<string, Tab[]>();
+  for (const t of pane.tabs) {
+    if (t.pinned) continue;
+    const key = group(t);
+    const members = groups.get(key);
+    if (members) members.push(t);
+    else groups.set(key, [t]);
+  }
+  const trailing = groups.get(last) ?? [];
+  groups.delete(last);
+  const tabs = [...pane.tabs.filter((t) => t.pinned), ...[...groups.values()].flat(), ...trailing];
+  return tabs.every((t, i) => t === pane.tabs[i]) ? s : withPane(s, { ...pane, tabs });
+}
+
 export function cycleTab(s: TabsState, delta: number, paneId = s.activePane): TabsState {
   const pane = paneOf(s, paneId);
   if (pane.tabs.length < 2) return s;
@@ -432,7 +479,11 @@ export function moveTab(
   const tab = src.tabs.find((t) => t.id === tabId);
   if (!tab) return s;
   const place = (tabs: Tab[], at: number): Tab[] => {
-    const moved = pin === undefined ? tab : { ...tab, pinned: pin, preview: pin ? false : tab.preview };
+    // The destination keeps its own preview; the tab moved in becomes a regular one.
+    const pinned = pin ?? tab.pinned;
+    const preview = tab.preview && !pinned && !tabs.some((t) => t.preview);
+    const moved = pin === undefined && preview === tab.preview ? tab : { ...tab, pinned, preview };
+
     const pins = tabs.filter((t) => t.pinned).length;
     const clamped = Math.max(0, Math.min(at, tabs.length));
     tabs.splice(pin === undefined ? clamped : pin ? Math.min(clamped, pins) : Math.max(clamped, pins), 0, moved);
@@ -606,6 +657,110 @@ export function adjacentPane(layout: LayoutNode, paneId: string, dir: SplitEdge)
     const idx = split.children.findIndex((c) => nodeId(c) === child);
     const target = split.children[idx + step];
     if (target) return entryLeaf(target, axis, step < 0);
+  }
+  return null;
+}
+
+export type SplitSizeMap = Readonly<Record<string, Readonly<Record<string, number>>>>;
+
+/** Normalized child fractions summing to 1 for `split`, using mounted percentages when valid. */
+function childFractions(split: Extract<LayoutNode, { kind: "split" }>, splitLayouts?: SplitSizeMap): number[] {
+  const n = split.children.length;
+  const raw = splitLayouts?.[split.id];
+  if (raw) {
+    const vals = split.children.map((c) => raw[nodeId(c)]);
+    if (vals.every((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0)) {
+      const total = vals.reduce((a, b) => a + b, 0);
+      if (total > 0) return vals.map((v) => v / total);
+    }
+  }
+  return Array.from({ length: n }, () => 1 / n);
+}
+
+/**
+ * Leaf pane reached when entering `node` from the side facing `dir`, picking the
+ * perpendicular child whose normalized interval overlaps `[crossLo, crossHi]` most
+ * (breaking ties toward the first child) so nested grids land on the pane sharing
+ * the source pane's edge.
+ */
+function spatialEntryLeaf(
+  node: LayoutNode,
+  axis: "row" | "column",
+  fromEnd: boolean,
+  crossLo: number,
+  crossHi: number,
+  splitLayouts?: SplitSizeMap,
+): string {
+  let cur = node;
+  let lo = 0;
+  let hi = 1;
+  while (cur.kind === "split") {
+    if (cur.dir === axis) {
+      cur = fromEnd ? cur.children[cur.children.length - 1]! : cur.children[0]!;
+      continue;
+    }
+    const fractions = childFractions(cur, splitLayouts);
+    const span = hi - lo;
+    let bestIdx = 0;
+    let bestLo = lo;
+    let bestHi = lo + fractions[0]! * span;
+    let bestOverlap = -1;
+    let offset = lo;
+    for (let i = 0; i < cur.children.length; i++) {
+      const cLo = offset;
+      const cHi = offset + fractions[i]! * span;
+      offset = cHi;
+      const overlap = Math.min(cHi, crossHi) - Math.max(cLo, crossLo);
+      if (overlap > bestOverlap + 1e-9) {
+        bestOverlap = overlap;
+        bestIdx = i;
+        bestLo = cLo;
+        bestHi = cHi;
+      }
+    }
+    lo = bestLo;
+    hi = bestHi;
+    cur = cur.children[bestIdx]!;
+  }
+  return cur.paneId;
+}
+
+/**
+ * Spatially adjacent pane to `paneId` in `dir`, tracking perpendicular intervals through
+ * nested splits so `beside-*` placements land on the leaf sharing `paneId`'s edge.
+ * Leaves `adjacentPane` (keyboard split traversal) unchanged.
+ */
+export function spatialAdjacentPane(
+  layout: LayoutNode,
+  paneId: string,
+  dir: SplitEdge,
+  splitLayouts?: SplitSizeMap,
+): string | null {
+  const path = splitPath(layout, paneId);
+  if (!path) return null;
+  const axis: "row" | "column" = dir === "left" || dir === "right" ? "row" : "column";
+  const step = dir === "left" || dir === "top" ? -1 : 1;
+  for (let i = path.length - 1; i >= 0; i--) {
+    const { split, child } = path[i]!;
+    if (split.dir !== axis) continue;
+    const idx = split.children.findIndex((c) => nodeId(c) === child);
+    const target = split.children[idx + step];
+    if (!target) continue;
+    let crossLo = 0;
+    let crossHi = 1;
+    for (let j = i + 1; j < path.length; j++) {
+      const stepDown = path[j]!;
+      if (stepDown.split.dir === axis) continue;
+      const cIdx = stepDown.split.children.findIndex((c) => nodeId(c) === stepDown.child);
+      if (cIdx < 0) continue;
+      const fractions = childFractions(stepDown.split, splitLayouts);
+      const span = crossHi - crossLo;
+      let before = 0;
+      for (let k = 0; k < cIdx; k++) before += fractions[k]!;
+      crossLo = crossLo + before * span;
+      crossHi = crossLo + fractions[cIdx]! * span;
+    }
+    return spatialEntryLeaf(target, axis, step < 0, crossLo, crossHi, splitLayouts);
   }
   return null;
 }

@@ -6,12 +6,20 @@ const GENERATE_TITLE =
 /** Kinds say it whatever the language of the title; the title covers servers that use neither. */
 const GENERATE_KIND = /^source\.(addTest$|generate(\.|$))/;
 
-/** Query all actions: gopls offers source.addTest without advertising that kind. */
-export function isGenerateAction(action: CodeAction): boolean {
-  return GENERATE_KIND.test(action.kind ?? "") || GENERATE_TITLE.test(action.title);
+/** java-analyzer localizes the title and uses both quickfix and source.generate for this assist. */
+export function hasImplementMethodsId(action: CodeAction): boolean {
+  const data: unknown = action.data;
+  return typeof data === "object" && data !== null && "id" in data && data.id === "implement_methods";
 }
 
-export function generateActionIcon({ kind, title }: CodeAction): string {
+/** Query all actions: gopls offers source.addTest without advertising that kind. */
+export function isGenerateAction(action: CodeAction): boolean {
+  return GENERATE_KIND.test(action.kind ?? "") || hasImplementMethodsId(action) || GENERATE_TITLE.test(action.title);
+}
+
+export function generateActionIcon(action: CodeAction): string {
+  const { kind, title } = action;
+  if (hasImplementMethodsId(action)) return "gutter-implemented";
   if (kind === "source.addTest" || /\btests?\b/i.test(title)) return "jvm-test";
   if (/\bconstructors?\b/i.test(title)) return "symbol-constructor";
   if (/\b(getters?|setters?|accessors?)\b/i.test(title)) return "field";

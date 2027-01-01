@@ -286,6 +286,10 @@ impl ClickhousePool {
         self.0.client.read().clone().ok_or_else(|| IdeError::new(ErrorKind::Io, "ClickHouse connection is closed"))
     }
 
+    fn has_setting(&self, name: &str) -> bool {
+        self.0.settings.iter().any(|(setting, _)| setting == name)
+    }
+
     /// `max_rows`: the rows the server may send (the skipped ones included).
     fn request(
         &self,
@@ -326,7 +330,7 @@ impl ClickhousePool {
                     ("max_rows_to_read", 1_000_000),
                     ("max_bytes_to_read", 268_435_456),
                 ] {
-                    if !self.0.settings.iter().any(|(setting, _)| setting == name) {
+                    if !self.has_setting(name) {
                         request = request.query(&[(name, value)]);
                     }
                 }
@@ -336,6 +340,9 @@ impl ClickhousePool {
                     ("max_result_rows", max_rows.saturating_add(1).to_string()),
                     ("result_overflow_mode", "break".into()),
                 ]);
+                if !self.has_setting("cancel_http_readonly_queries_on_client_close") {
+                    request = request.query(&[("cancel_http_readonly_queries_on_client_close", "1")]);
+                }
             }
         }
         if let Some(session_id) = &session.id {
@@ -644,15 +651,19 @@ impl RowReader {
         }
     }
 
-    fn push(&mut self, chunk: &[u8]) -> IdeResult<()> {
-        self.pending.extend_from_slice(chunk);
-        let buffer = std::mem::take(&mut self.pending);
-        let mut start = 0;
-        while let Some(end) = buffer[start..].iter().position(|&b| b == b'\n') {
-            self.line(&buffer[start..start + end])?;
-            start += end + 1;
+    fn push(&mut self, mut chunk: &[u8]) -> IdeResult<()> {
+        while let Some(end) = chunk.iter().position(|&b| b == b'\n') {
+            let line = &chunk[..end];
+            if self.pending.is_empty() {
+                self.line(line)?;
+            } else {
+                self.pending.extend_from_slice(line);
+                let pending = std::mem::take(&mut self.pending);
+                self.line(&pending)?;
+            }
+            chunk = &chunk[end + 1..];
         }
-        self.pending = buffer[start..].to_vec();
+        self.pending.extend_from_slice(chunk);
         Ok(())
     }
 
@@ -956,6 +967,21 @@ mod tests {
         assert!(rows.is_empty() && !more);
         assert_eq!(decode(b"", 5, 64).unwrap().0.len(), 0);
         assert!(decode(b"[\"x\"]\n[\"UInt8\"]\n[1, 2]\n", 1, 64).is_err());
+    }
+
+    #[test]
+    fn a_long_row_is_read_in_linear_time() {
+        let cell = "x".repeat(4 << 20);
+        let body = format!("[\"n\", \"s\"]\n[\"UInt8\", \"String\"]\n[1, \"{cell}\"]\n[2, \"\"]\n");
+        let started = Instant::now();
+        let mut reader = RowReader::new(0, 5);
+        for chunk in body.as_bytes().chunks(1024) {
+            reader.push(chunk).unwrap();
+            // Linear reading takes a fraction of a second, even in a debug build.
+            assert!(started.elapsed() < Duration::from_secs(10), "the row is rescanned on every chunk");
+        }
+        let (_, rows, more) = reader.finish().unwrap();
+        assert!(rows == [[Some("1".into()), Some(cell)], [Some("2".into()), Some(String::new())]] && !more);
     }
 
     #[test]
@@ -1645,6 +1671,10 @@ mod tests {
             let query_id = query_value(&request_url(&query), "query_id").unwrap();
             assert!(kill.ends_with(&format!("KILL QUERY WHERE query_id = '{query_id}' SYNC")));
             let url = request_url(&kill);
+            assert_eq!(
+                query_value(&request_url(&query), "cancel_http_readonly_queries_on_client_close").as_deref(),
+                Some("1")
+            );
             assert_eq!(query_value(&url, "session_id"), None);
             assert_eq!(query_value(&url, "readonly").as_deref(), stateless.then_some("1"));
         }

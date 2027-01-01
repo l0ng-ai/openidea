@@ -1,5 +1,4 @@
-import type { Page } from "@playwright/test";
-import { expect, stubDesktop, test } from "./fixtures";
+import { expect, finger, hitSize, stubDesktop, test } from "./fixtures";
 
 test.use({
   hasTouch: true,
@@ -8,22 +7,13 @@ test.use({
   userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148",
 });
 
-async function finger(page: Page) {
-  const cdp = await page.context().newCDPSession(page);
-  const send = (type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel", x?: number, y = 350) =>
-    cdp.send("Input.dispatchTouchEvent", { type, touchPoints: x === undefined ? [] : [{ x, y }] });
-  return {
-    down: (x: number, y?: number) => send("touchStart", x, y),
-    move: (x: number, y?: number) => send("touchMove", x, y),
-    up: () => send("touchEnd"),
-    cancel: () => send("touchCancel"),
-  };
-}
-
 test("an edge swipe reveals More behind Project and can be cancelled", async ({ page }) => {
   await page.goto("/");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("More").tap();
+  await button("Edit Tab Bar").tap();
+  await page.getByRole("main").getByRole("button", { name: "Project", exact: true }).tap();
+  await button("Done").tap();
   await button("Project").tap();
   const project = page.getByRole("region", { name: "Project", exact: true });
   await expect(project).toBeInViewport({ ratio: 0.95 });
@@ -57,9 +47,69 @@ test("swiping back from Font keeps the Settings sheet and its expanded tree", as
   await touch.move(225);
   await expect.poll(async () => (await options.boundingBox())!.x).toBeGreaterThan(190);
   expect((await dialog.boundingBox())!.x).toBe(0);
+  const detail = await dialog.locator("[data-phone-detail]").elementHandle();
+  const leftmost = detail!.evaluate(
+    (el) =>
+      new Promise<number>((resolve) => {
+        let left = Infinity;
+        const sample = () => {
+          if (!el.isConnected) return resolve(left);
+          left = Math.min(left, el.getBoundingClientRect().x);
+          requestAnimationFrame(sample);
+        };
+        sample();
+      }),
+  );
   await touch.up();
   await expect(font).toBeVisible();
   await expect(options).toHaveCount(0);
+  expect(await leftmost).toBeGreaterThan(190);
+});
+
+test("phone settings fades in near its final position and restores focus on close", async ({ page }) => {
+  await page.goto("/");
+  const settings = page.getByRole("button", { name: "Settings", exact: true });
+  await page.addStyleTag({ content: "[data-dialog-backdrop] { animation-play-state: paused !important }" });
+  await settings.focus();
+  await settings.press("Enter");
+  const backdrop = page.locator("[data-dialog-backdrop]");
+  await expect(backdrop).toBeAttached();
+  const motion = await backdrop.evaluate((el) => {
+    const style = getComputedStyle(el);
+    return {
+      y: new DOMMatrixReadOnly(style.transform).m42,
+      opacity: Number(style.opacity),
+      duration: el.getAnimations()[0]?.effect?.getTiming().duration,
+    };
+  });
+  expect(motion).toEqual({ y: 8, opacity: 0, duration: 140 });
+  await backdrop.evaluate((el) => el.getAnimations()[0]!.finish());
+  await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).tap();
+  await expect(backdrop).toHaveCount(0);
+  await expect(settings).toBeFocused();
+});
+
+test("a back swipe takes over an unfinished push without jumping or drifting", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Settings", exact: true }).tap();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("treeitem", { name: "Editor", exact: true }).tap();
+  // Stop partway through the push so the gesture always interrupts the same frame.
+  await page.addStyleTag({ content: "[data-phone-detail] { animation-play-state: paused; animation-delay: -52ms }" });
+  await dialog.getByRole("treeitem", { name: "Font", exact: true }).tap();
+  const detail = dialog.locator("[data-phone-detail]");
+  const start = (await detail.boundingBox())!.x;
+  // The detail slides in from a full page width away; 52ms in, it has covered most of it.
+  expect(start).toBeGreaterThan(0);
+  expect(start).toBeLessThan(page.viewportSize()!.width / 2);
+  const touch = await finger(page);
+  await touch.down(5);
+  await touch.move(55);
+  await expect(detail).toHaveAttribute("data-swiping", "x");
+  expect((await detail.boundingBox())!.x).toBeCloseTo(start + 50, 0);
+  await touch.cancel();
+  await expect(detail).not.toHaveAttribute("data-swiping", "x");
+  expect((await detail.boundingBox())!.x).toBeCloseTo(0, 0);
 });
 
 test("cancelling a tab drag at the edge leaves the saved order intact", async ({ page }) => {
@@ -75,25 +125,23 @@ test("cancelling a tab drag at the edge leaves the saved order intact", async ({
   await touch.move(170, y);
   await expect.poll(async () => (await tabs.first().boundingBox())!.x).toBeGreaterThan(130);
   await touch.cancel();
-  await expect(tabs).toHaveText(["Agents", "Editor", "Git", "Database", "More"]);
+  await expect(tabs).toHaveText(["Agents", "Project", "Git", "Database", "More"]);
   await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
   await touch.down(12, y);
   await touch.move(170, y);
   await touch.up();
-  await expect(tabs).toHaveText(["Editor", "Git", "Agents", "Database", "More"]);
+  await expect(tabs).toHaveText(["Project", "Git", "Agents", "Database", "More"]);
 });
 
 test("a tap reopens the current file and swiping back keeps its existing tab", async ({ page }) => {
   await page.goto("/");
   const bar = page.getByRole("navigation", { name: "Tool Windows" });
-  await bar.getByRole("button", { name: "More" }).tap();
-  await page.getByRole("button", { name: "Project", exact: true }).tap();
+  await bar.getByRole("button", { name: "Project", exact: true }).tap();
   const file = page.getByRole("treeitem", { name: "settings.gradle.kts" });
   await file.tap();
   const editor = page.locator("[data-editor-area]");
   await expect(editor).toBeInViewport({ ratio: 0.95 });
-  await bar.getByRole("button", { name: "More" }).tap();
-  await page.getByRole("button", { name: "Project", exact: true }).tap();
+  await bar.getByRole("button", { name: "Project", exact: true }).tap();
   await file.tap();
   await expect(editor).toBeInViewport({ ratio: 0.95 });
   // WebKit may leave a compatibility mouse press behind after the touch has ended.
@@ -106,7 +154,8 @@ test("a tap reopens the current file and swiping back keeps its existing tab", a
   await expect(page.locator('body > div[aria-hidden="true"]', { hasText: "settings.gradle.kts" })).toHaveCount(0);
   await touch.up();
   await expect(file).toBeVisible();
-  await bar.getByRole("button", { name: "Editor" }).tap();
+  await bar.getByRole("button", { name: "More" }).tap();
+  await page.getByRole("button", { name: "Editor", exact: true }).tap();
   await expect(editor.getByText("settings.gradle.kts", { exact: true }).first()).toBeVisible();
 });
 
@@ -191,6 +240,7 @@ test("agent conversations and New Task hide the tab bar until returning to the l
     const { useAgents } = await import(path);
     const task = {
       id: "mobile-chat",
+      capabilities: { rollback: true },
       title: "Review mobile layout",
       provider: "codex",
       isolation: "local",
@@ -210,7 +260,13 @@ test("agent conversations and New Task hide the tab bar until returning to the l
         [
           task.id,
           [
-            { type: "user", text: "Review this layout.", attachments: [] },
+            {
+              type: "user",
+              text: "Review this layout.",
+              attachments: [],
+              sentMs: Date.now() - 23000,
+              doneMs: Date.now(),
+            },
             { type: "agent", text: "Review complete." },
           ],
         ],
@@ -226,10 +282,35 @@ test("agent conversations and New Task hide the tab bar until returning to the l
   await expect(tabs).toBeHidden();
   const copy = detail.getByRole("button", { name: "Copy Markdown", exact: true });
   await expect(copy).toBeVisible();
-  expect(await copy.evaluate((button: HTMLElement) => button.offsetWidth)).toBeGreaterThanOrEqual(36);
   await page.setViewportSize({ width: 320, height: 667 });
   await expect(detail).toBeInViewport({ ratio: 0.99 });
   expect(await detail.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  const messageActions = detail.getByRole("button", { name: "Message Actions", exact: true });
+  const replyActions = detail.getByRole("button", { name: "Reply Actions", exact: true });
+  for (const button of [messageActions, copy, replyActions]) {
+    await expect(button).toBeInViewport({ ratio: 1 });
+    const box = await hitSize(button);
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+  }
+  await expect(detail.getByRole("button", { name: /Roll Back to Here|Quote Reply|View Trace/ })).toHaveCount(0);
+  const messageBottom = await detail.getByText("Review this layout.").evaluate((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    return range.getBoundingClientRect().bottom;
+  });
+  expect((await messageActions.boundingBox())!.y).toBeGreaterThan(messageBottom);
+  expect((await replyActions.boundingBox())!.y).toEqual((await copy.boundingBox())!.y);
+  await messageActions.tap();
+  const menu = page.getByRole("menu");
+  await expect(menu.getByRole("menuitem", { name: "Roll Back to Here" })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "Edit", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await replyActions.tap();
+  await expect(menu.getByRole("menuitem", { name: "Quote Reply" })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "View Trace" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
   const back = page.getByRole("button", { name: "Back", exact: true });
   await expect(back).toBeVisible();
   const touch = await finger(page);

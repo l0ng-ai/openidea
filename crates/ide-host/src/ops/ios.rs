@@ -31,10 +31,11 @@ pub async fn ios_simulator_shutdown(_host: &Host, udid: String) -> IdeResult<()>
     blocking(move || simulator::shutdown(&udid)).await
 }
 
-/// Opens Simulator.app.
+/// Opens Simulator.app (Device Hub in Xcode 27) of the project's Xcode.
 #[command(trust = trusted)]
-pub async fn ios_simulator_open_app(_host: &Host) -> IdeResult<()> {
-    blocking(simulator::open_app).await
+pub async fn ios_simulator_open_app(host: &Host, window: &str) -> IdeResult<()> {
+    let root = host.project(window)?.root.clone();
+    blocking(move || simulator::open_app(&root)).await
 }
 
 ide_command::domain!(ios: ios_simulators, ios_simulator_boot, ios_simulator_shutdown, ios_simulator_open_app);

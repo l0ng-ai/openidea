@@ -6,8 +6,10 @@
 
 export interface CSharpMethod {
   name: string;
-  /** The action it answers to (its `[ActionName]`, or its name); null when it isn't one. */
+  /** The action it answers to (its `[ActionName]`, or its name without `Async`); null when it isn't one. */
   action: string | null;
+  /** The action it is instead with `SuppressAsyncSuffixInActionNames` off: its name with `Async`. */
+  asyncAction: string | null;
   /** From its first attribute or doc comment line to the end of its body. */
   from: number;
   to: number;
@@ -225,9 +227,11 @@ export function csharpMethods(text: string): CSharpMethod[] {
       !words.includes("abstract") &&
       !typeNames.has(name) &&
       !NON_ACTION.test(attributes);
+    const actionName = ACTION_NAME.exec(attributes)?.[1];
     out.push({
       name,
-      action: isAction ? (ACTION_NAME.exec(attributes)?.[1] ?? name) : null,
+      action: isAction ? (actionName ?? name.replace(/(.)Async$/, "$1")) : null,
+      asyncAction: isAction && !actionName && /.Async$/.test(name) ? name : null,
       from: lineStarts[first]!,
       to: Math.min(end, text.length),
       line: i,

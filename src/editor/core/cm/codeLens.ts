@@ -8,7 +8,7 @@ import { EditorState, Facet, RangeSetBuilder, type Extension } from "@codemirror
 import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
 import { codeLenses, type CodeLens } from "@/editor/api";
 import { foldChipWidth } from "./folding";
-import { showContextMenu } from "@/ui";
+import { showContextMenu, tooltipAttrs } from "@/ui";
 import { codeVisionMenuItems } from "../codeVision";
 import { LINE_INSET } from "./lineInset";
 
@@ -176,15 +176,16 @@ class LensWidget extends WidgetType {
       el.className = lens.run ? "cm-openidea-lensItem cm-openidea-lensAction" : "cm-openidea-lensItem";
       // Laid out with its text, so the held row is as tall as the one that replaces it.
       if (lens.placeholder) el.classList.add("cm-openidea-lensPlaceholder");
-      if (lens.tooltip) el.title = lens.tooltip;
+      // Lens tooltips are already translated (or come from a plugin): show them verbatim
+      // through the global TooltipHost (`data-tooltip`) instead of a native `title`.
+      for (const [name, value] of Object.entries(tooltipAttrs(lens.tooltip, undefined, true)))
+        el.setAttribute(name, value);
       if (lens.kind) el.dataset.kind = lens.kind;
       if (lens.icon && ICONS[lens.icon]) {
         const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
         svg.setAttribute("viewBox", "0 0 16 16");
-        svg.setAttribute("width", "10");
-        svg.setAttribute("height", "10");
         svg.setAttribute("aria-hidden", "true");
-        svg.classList.add(`cm-openidea-lensIcon-${lens.icon}`);
+        svg.classList.add("cm-openidea-lensIcon", `cm-openidea-lensIcon-${lens.icon}`);
         const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
         path.setAttribute("d", ICONS[lens.icon]!);
         path.setAttribute("fill", "currentColor");
@@ -273,15 +274,22 @@ const lensTheme = EditorView.theme({
     display: "inline-block",
     width: "0",
     position: "relative",
-    lineHeight: "1",
+    height: "var(--openidea-editor-line-height, var(--lh-code))",
+    verticalAlign: "top",
     color: "var(--fg-inlay, var(--fg-muted))",
     WebkitUserSelect: "none",
     userSelect: "none",
   },
+  ".cm-openidea-lensIcon": {
+    width: "1em",
+    height: "1em",
+    flexShrink: "0",
+    display: "block",
+  },
   ".cm-openidea-lensInlineInner": {
     position: "absolute",
     left: "var(--openidea-hint-offset)",
-    bottom: "-2px",
+    top: "0",
     display: "flex",
     alignItems: "center",
     gap: "12px",
@@ -289,8 +297,7 @@ const lensTheme = EditorView.theme({
     // Pinned to the line, the hint may run past the editor's edge (IDEA clips it there); cap it so a
     // long one cannot stretch across the whole window first.
     maxWidth: "min(60ch, 50vw)",
-    // The box is 1em tall (the anchor's `lineHeight: 1`): clip only past the side, so a glyph that
-    // inks above or below its em box (CJK fallback fonts) still shows whole.
+    // Clip only past the side so tall fallback glyphs still show whole.
     overflowX: "clip",
     overflowY: "visible",
     pointerEvents: "auto",

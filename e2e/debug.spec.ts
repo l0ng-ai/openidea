@@ -405,7 +405,7 @@ test("Evaluate keeps a multiline expression and its result visible in a short di
   await expect
     .poll(() =>
       dialog.locator("[data-dialog-body]").evaluate((body) => {
-        const area = body.querySelector("textarea")!;
+        const area = body.querySelector(".cm-scroller")!;
         const resultRow = body.querySelector('[role="treeitem"]')!.getBoundingClientRect();
         const bounds = body.getBoundingClientRect();
         return (
@@ -430,7 +430,7 @@ test("Evaluate keeps a multiline expression and its result visible in a short di
   await expect(option).toHaveCSS("font-size", "18px");
   await expect
     .poll(async () => {
-      const inputBounds = (await field.locator("..").boundingBox())!;
+      const inputBounds = (await historyButton.locator("..").boundingBox())!;
       const menuBounds = (await history.locator("..").boundingBox())!;
       return Math.max(Math.abs(inputBounds.x - menuBounds.x), Math.abs(inputBounds.width - menuBounds.width));
     })
@@ -440,8 +440,16 @@ test("Evaluate keeps a multiline expression and its result visible in a short di
   await expect(historyButton).toBeFocused();
   await historyButton.press("Enter");
   await option.press("Enter");
-  await expect(field).toHaveValue(expression);
+  await expect(field.locator(".cm-line")).toHaveText(expression.split("\n"));
   await expect(field).toBeFocused();
+  // The caret lands at the end of the recalled text, scrolled into view.
+  await expect
+    .poll(async () => {
+      const box = (await dialog.locator(".cm-scroller").boundingBox())!;
+      const last = (await field.locator(".cm-line").last().boundingBox())!;
+      return last.y + last.height <= box.y + box.height + 1;
+    })
+    .toBe(true);
 });
 
 test("Variables keeps evaluation, watches and expression history together in a narrow dock", async ({
@@ -525,4 +533,37 @@ test("Variables keeps evaluation, watches and expression history together in a n
     .toContainEqual(expect.objectContaining({ expression: "order.total", context: "watch" }));
   await historyButton.click();
   await expect(menu.getByRole("menuitem")).toHaveText(["order.total", "order.total + tax"]);
+});
+
+test("types directly at the debug prompt across successive reads", async ({ workbench: page }) => {
+  await page.setViewportSize({ width: 940, height: 740 });
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const stateModule = "/src/features/debugger/state.ts";
+    const workbenchModule = "/src/workbench/contributions.ts";
+    const { adoptSession, appendConsole, handleDebugEvent } = await import(/* @vite-ignore */ stateModule);
+    const { toolWindowService } = await import(/* @vite-ignore */ workbenchModule);
+    adoptSession(98, { name: "Lox", adapter: "java-analyzer" });
+    handleDebugEvent(98, { kind: "programInput" });
+    appendConsole(98, "stdout", "> ");
+    window.__ipc.handlers.debug_send_input = ({ text }) => {
+      appendConsole(98, "stdout", `${text}> `);
+      return null;
+    };
+    toolWindowService().show("debug", true);
+  });
+  const log = page.getByRole("log", { name: "Debug console" });
+  await log.getByText(">", { exact: true }).click();
+  await page.keyboard.type("hello");
+  await page.keyboard.press("Enter");
+  await expect(log).toContainText("> hello");
+  await expect(log.getByRole("textbox")).toBeFocused();
+  await page.keyboard.type("8533");
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() => ipcCalls(page, "debug_send_input"))
+    .toEqual([
+      { session: 98, text: "hello\n" },
+      { session: 98, text: "8533\n" },
+    ]);
 });

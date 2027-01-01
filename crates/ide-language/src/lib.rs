@@ -17,21 +17,26 @@ pub const COMPOSE_SCHEMA_URL: &str =
 mod markers;
 pub mod plugin_point;
 mod registry;
+pub mod shader_languages;
 mod syntax;
+pub mod ui_toolkit;
+pub mod unity_asmdef;
 pub use markers::{arduino_sketch_root, is_arduino_sketch_dir, marked_root, project_spelling};
-pub use plugin_point::PluginLanguages;
-pub use registry::{FileTypes, LanguageRegistry};
+pub use plugin_point::{PluginLanguages, ServerDecl, parse_server_declaration};
+pub use registry::{FileTypes, LanguageRegistry, NameClassifier, wildcard_match};
 pub use syntax::{
     CSS_CLASS, CSS_ID, CSS_VARIABLE, ClassBases, ConfigurationKey, ExternalFold, ExternalSymbol, ExternalSyntax,
     ExternalToken, FileReference, Literal, LiteralKind, MAX_CACHED_TREES, MAX_PARSE_BYTES, ParsedTree, SpellingKind,
     SpellingRegion, Syntax, SyntaxCache, SyntaxCacheStats, SyntaxHighlightKind, SyntaxHighlights, TreeError,
-    VueComponentImport, VueRefAccess, VueRefElement, WebReference, WebReferenceKind, merge_flavors, merge_impl_traits,
-    merge_kinds, merge_visibility, set_external_syntax, shift_pos, shift_range,
+    VueComponentImport, VueRefAccess, VueRefElement, WebReference, WebReferenceKind, maven_placeholders, merge_flavors,
+    merge_impl_traits, merge_kinds, merge_visibility, set_external_syntax, shift_pos, shift_range,
 };
 pub use syntax::{
-    MethodBody, PhpAlignment, PytestFixture, PytestFixtureSlot, PytestFixtureUse, PytestFixtureUseKind, PytestImport,
-    PytestModule, PythonClassFacts, PythonFacts, PythonMethodFacts, PythonSuppression, bundler_aliases,
-    resolve_fixture, visible_fixtures,
+    MethodBody, PhpAlignment, PropertyKey, PydanticBaseRef, PydanticClassInfo, PydanticFieldDecl, PydanticModule,
+    PytestFixture, PytestFixtureSlot, PytestFixtureUse, PytestFixtureUseKind, PytestImport, PytestModule,
+    PythonCallTarget, PythonClassFacts, PythonFacts, PythonMethodFacts, PythonShadowing, PythonSuppression,
+    bundler_additional_data, bundler_aliases, parse_pydantic_module, python_call_targets, resolve_fixture,
+    visible_fixtures,
 };
 
 /// Parsed form of `languages/<id>.toml`. Backend-only; the UI gets [`LanguageInfo`].
@@ -67,6 +72,10 @@ pub struct LanguageConfig {
     pub framework_files: Vec<FrameworkFiles>,
     #[serde(default)]
     pub tree_sitter: Option<String>,
+    /// Also highlight the languages embedded in a file (the grammar's `injections.scm`), such as
+    /// the SQL of a `<cfquery>`. Off unless the language was checked with it.
+    #[serde(default)]
+    pub injections: bool,
     #[serde(default)]
     pub language_servers: Vec<LanguageServerConfig>,
     #[serde(default)]
@@ -201,7 +210,10 @@ pub struct FrameworkFiles {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all(serialize = "camelCase", deserialize = "kebab-case"))]
 pub struct IndentConfig {
+    // Plugin languages also round-trip through the desktop's JSON representation.
+    #[serde(alias = "tabSize")]
     pub tab_size: u32,
+    #[serde(alias = "insertSpaces")]
     pub insert_spaces: bool,
 }
 
@@ -323,7 +335,14 @@ pub struct LanguageServerConfig {
     pub display_name: Option<String>,
     /// Set on plugin languages: start exactly this approved program.
     #[serde(skip)]
-    pub pinned: Option<ProgramPin>,
+    pub pinned: Option<ServerPin>,
+}
+
+/// A declaration belongs to its plugin even when two servers use the same tool.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerPin {
+    pub plugin: String,
+    pub binary: ProgramPin,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

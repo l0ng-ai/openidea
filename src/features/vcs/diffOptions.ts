@@ -5,14 +5,19 @@
  */
 import { Change, Chunk, type DiffConfig } from "@codemirror/merge";
 import type { ChangeDesc, Text } from "@codemirror/state";
-import { compareTexts, type ComparisonPolicy, type LineFragment } from "./comparison";
-import { DiffTooBigError } from "./comparison/lcs";
-import { findMovedBlocks, type MovedBlock } from "./comparison/moves";
-import { stripSpaces } from "./comparison/text";
+import { compareTexts, type ComparisonPolicy, type LineFragment } from "@/editor/comparison";
+import { DiffTooBigError } from "@/editor/comparison/lcs";
+import { findMovedBlocks, type MovedBlock } from "@/editor/comparison/moves";
+import { stripSpaces } from "@/editor/comparison/text";
 
 export type DiffMode = "split" | "unified";
 export type IgnorePolicy = "none" | "trim" | "whitespace" | "whitespaceAndLines";
-export type HighlightPolicy = "words" | "lines" | "none";
+export type HighlightPolicy = "lines" | "words" | "split" | "characters" | "none";
+/**
+ * How the image diff compares revisions: side by side, a swipe divider over both,
+ * the after revision faded over the before one, or the two plus a changed-pixels pane.
+ */
+export type ImageDiffMode = "sideBySide" | "swipe" | "onion" | "difference";
 
 export interface DiffViewOptions {
   mode: DiffMode;
@@ -26,8 +31,16 @@ export interface DiffViewOptions {
    * keeps its own height and a curved divider joins the changes (IDEA's default).
    */
   alignChanges: boolean;
-  /** Long lines wrap; null follows Settings › Editor › General › Soft-wrap files for the file. */
-  softWrap: boolean | null;
+  /** Long lines wrap in the comparison, independently of the text editor. */
+  softWrap: boolean;
+  showWhitespaces: boolean;
+  showLineNumbers: boolean;
+  showIndentGuides: boolean;
+  breadcrumbs: "top" | "bottom" | "hidden";
+  /**
+   * The image diff's comparison mode: the last choice is remembered.
+   */
+  imageMode: ImageDiffMode;
 }
 
 export const IGNORE_OPTIONS: ReadonlyArray<{ value: IgnorePolicy; label: string }> = [
@@ -38,9 +51,18 @@ export const IGNORE_OPTIONS: ReadonlyArray<{ value: IgnorePolicy; label: string 
 ];
 
 export const HIGHLIGHT_OPTIONS: ReadonlyArray<{ value: HighlightPolicy; label: string }> = [
-  { value: "words", label: "Highlight words" },
   { value: "lines", label: "Highlight lines" },
+  { value: "words", label: "Highlight words" },
+  { value: "split", label: "Highlight split changes" },
+  { value: "characters", label: "Highlight characters" },
   { value: "none", label: "Do not highlight" },
+];
+
+export const IMAGE_DIFF_MODES: ReadonlyArray<{ value: ImageDiffMode; label: string }> = [
+  { value: "sideBySide", label: "Side by side" },
+  { value: "swipe", label: "Swipe" },
+  { value: "onion", label: "Onion skin" },
+  { value: "difference", label: "Difference" },
 ];
 
 export const DEFAULT_DIFF_OPTIONS: DiffViewOptions = {
@@ -50,13 +72,32 @@ export const DEFAULT_DIFF_OPTIONS: DiffViewOptions = {
   collapse: true,
   syncScroll: true,
   alignChanges: false,
-  softWrap: null,
+  softWrap: false,
+  showWhitespaces: false,
+  showLineNumbers: true,
+  showIndentGuides: false,
+  breadcrumbs: "hidden",
+  imageMode: "sideBySide",
 };
 
 const KEY = "openidea.vcs.diffOptions";
 
 const oneOf = <T extends string>(v: unknown, values: readonly { value: T }[], fallback: T): T =>
   values.some((o) => o.value === v) ? (v as T) : fallback;
+
+/**
+ * The stored image diff mode. Options saved before modes existed kept a
+ * "Highlight changed pixels" flag: on opens in Difference.
+ */
+function parseImageMode(stored: Record<string, unknown>): ImageDiffMode {
+  if (IMAGE_DIFF_MODES.some((option) => option.value === stored.imageMode)) {
+    return stored.imageMode as ImageDiffMode;
+  }
+  if (stored.imageHighlight === true) {
+    return "difference";
+  }
+  return DEFAULT_DIFF_OPTIONS.imageMode;
+}
 
 /** Parses stored options, falling back to defaults per field. */
 export function parseDiffOptions(raw: unknown): DiffViewOptions {
@@ -70,6 +111,11 @@ export function parseDiffOptions(raw: unknown): DiffViewOptions {
     syncScroll: typeof o.syncScroll === "boolean" ? o.syncScroll : d.syncScroll,
     alignChanges: typeof o.alignChanges === "boolean" ? o.alignChanges : d.alignChanges,
     softWrap: typeof o.softWrap === "boolean" ? o.softWrap : d.softWrap,
+    showWhitespaces: typeof o.showWhitespaces === "boolean" ? o.showWhitespaces : d.showWhitespaces,
+    showLineNumbers: typeof o.showLineNumbers === "boolean" ? o.showLineNumbers : d.showLineNumbers,
+    showIndentGuides: typeof o.showIndentGuides === "boolean" ? o.showIndentGuides : d.showIndentGuides,
+    breadcrumbs: o.breadcrumbs === "top" || o.breadcrumbs === "bottom" ? o.breadcrumbs : d.breadcrumbs,
+    imageMode: parseImageMode(o),
   };
 }
 
@@ -95,6 +141,8 @@ const IDEA = Symbol("ideaDiff");
 interface IdeaDiff {
   policy: ComparisonPolicy;
   words: boolean;
+  characters: boolean;
+  split: boolean;
   trimChunks: boolean;
 }
 
@@ -113,7 +161,9 @@ const COMPARISON_POLICY: Record<IgnorePolicy, ComparisonPolicy> = {
 export function ideaDiffConfig(ignore: IgnorePolicy, highlight: HighlightPolicy): DiffConfig {
   const idea: IdeaDiff = {
     policy: COMPARISON_POLICY[ignore],
-    words: highlight === "words",
+    words: highlight === "words" || highlight === "split",
+    characters: highlight === "characters",
+    split: highlight === "split",
     trimChunks: ignore === "whitespaceAndLines",
   };
   const config: DiffConfig = {};
@@ -264,6 +314,24 @@ export function transferChunk(
     return { from, to, insert: "" };
   }
   return { from, to, insert: linesContent(src, srcFrom, srcTo) };
+}
+
+/** Whether both sides of the change have lines: one can then be added below the other. */
+export const isAppendable = (chunk: Chunk) => chunk.fromA < chunk.toA && chunk.fromB < chunk.toB;
+
+/**
+ * The change that puts a chunk's lines from `source` after the other side's (IDEA's Append),
+ * in the destination's coordinates; null unless `isAppendable`.
+ */
+export function appendedChunk(chunk: Chunk, source: "a" | "b", src: Text, dst: Text) {
+  if (!isAppendable(chunk)) return null;
+  const [from, to, end] = source === "a" ? [chunk.fromA, chunk.toA, chunk.toB] : [chunk.fromB, chunk.toB, chunk.toA];
+  // A side ends one past its last line, even at the end of the document.
+  const text = src.sliceString(from, to - 1);
+  const last = dst.lineAt(end - 1);
+  // The empty line after a final line break stays the last one.
+  if (last.number === dst.lines && last.length === 0) return { from: last.from, insert: text + "\n" };
+  return { from: end - 1, insert: "\n" + text };
 }
 
 /** `transferChunk` for chunks not built from line fragments. */

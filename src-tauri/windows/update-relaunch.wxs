@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <!-- Pull this fragment into Tauri's MSI without replacing its template. -->
+    <ComponentGroup Id="OpenIdeaUpdateRelaunch" />
+    <!-- Tauri's LaunchApplication runs after InstallFinalize with [LAUNCHAPPARGS]. -->
+    <SetProperty Id="LAUNCHAPPARGS" Sequence="execute" Before="InstallFinalize"
+                 Value="--openidea-msi-relaunch [LAUNCHAPPARGS]">AUTOLAUNCHAPP AND NOT Installed</SetProperty>
+  </Fragment>
+</Wix>

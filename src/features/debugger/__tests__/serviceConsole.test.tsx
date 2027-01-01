@@ -1,12 +1,14 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { commands } from "@/platform/ipc";
 import { adoptSession, appendConsole, useDebug } from "../state";
 import { DebugConsole, DebugServiceConsole } from "../ui/DebugConsole";
 
 vi.mock("@tanstack/react-virtual", () => ({
-  useVirtualizer: ({ count }: { count: number }) => ({
+  useVirtualizer: ({ count, getItemKey }: { count: number; getItemKey: (index: number) => string | number }) => ({
     getTotalSize: () => count * 18,
-    getVirtualItems: () => Array.from({ length: count }, (_, index) => ({ index, key: index, start: index * 18 })),
+    getVirtualItems: () =>
+      Array.from({ length: count }, (_, index) => ({ index, key: getItemKey(index), start: index * 18 })),
     measureElement: () => {},
     scrollToIndex: () => {},
   }),
@@ -70,4 +72,72 @@ it("explains why a remote attached process may have no application logs", () => 
   });
   render(<DebugServiceConsole sessionId={1} />);
   expect(screen.getByText("The attached process may not provide standard output to the debugger.")).toBeTruthy();
+});
+
+it("types at the debug prompt and keeps focus there for the next line", () => {
+  const send = vi.spyOn(commands, "debugSendInput").mockResolvedValue({ status: "ok", data: null });
+  const session = adoptSession(1, { programInput: true });
+  appendConsole(1, "stdout", "> ");
+  render(<DebugConsole session={session} />);
+  const log = screen.getByRole("log");
+  fireEvent.click(within(log).getByText(">"));
+  const field = within(log).getByRole("textbox");
+  expect(field).toHaveFocus();
+  fireEvent.change(field, { target: { value: "  你好 " } });
+  fireEvent.keyDown(field, { key: "Enter", keyCode: 229 });
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(send).toHaveBeenCalledExactlyOnceWith(1, "  你好 \n");
+  expect(field).toHaveValue("");
+  act(() => appendConsole(1, "stdout", "  你好 \nnext:\n"));
+  expect(field).toHaveFocus();
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(send).toHaveBeenLastCalledWith(1, "\n");
+  send.mockRestore();
+});
+
+it("leaves focus in the output when an earlier line is clicked, so it doesn't jump to the prompt (#10666)", () => {
+  const session = adoptSession(1, { programInput: true });
+  appendConsole(1, "stdout", "first line\nsecond line\n> ");
+  render(<DebugConsole session={session} />);
+  const log = screen.getByRole("log");
+  const field = within(log).getByRole("textbox");
+  fireEvent.click(within(log).getByText("first line"));
+  expect(field).not.toHaveFocus();
+  fireEvent.click(within(log).getByText(">"));
+  expect(field).toHaveFocus();
+});
+
+it("shares the pending line with the bottom field and keeps it out of expression evaluation", () => {
+  const session = adoptSession(1, { programInput: true });
+  const view = render(<DebugConsole session={session} />);
+  const log = screen.getByRole("log");
+  const bottom = screen.getByRole("textbox", { name: "Debug console input" });
+  const field = within(log).getByRole("textbox");
+  fireEvent.keyDown(log, { key: "a" });
+  expect(field).toHaveFocus();
+  expect(field).toHaveValue("a");
+  act(() => bottom.focus());
+  expect(bottom).toHaveValue("a");
+  fireEvent.change(bottom, { target: { value: "abc" } });
+  fireEvent.click(log);
+  expect(field).toHaveValue("abc");
+  view.rerender(<DebugConsole session={{ ...session, status: "paused" }} />);
+  expect(within(log).queryByRole("textbox")).toBeNull();
+  expect(bottom).toHaveValue("");
+  view.rerender(<DebugServiceConsole sessionId={1} />);
+  expect(screen.queryByRole("textbox")).toBeNull();
+});
+
+it("keeps selected debug output available to copy instead of focusing program input", () => {
+  const session = adoptSession(1, { programInput: true });
+  appendConsole(1, "stdout", "select me");
+  render(<DebugConsole session={session} />);
+  const log = screen.getByRole("log");
+  const selection = window.getSelection()!;
+  selection.selectAllChildren(within(log).getByText("select me"));
+  fireEvent.click(log);
+  expect(within(log).getByRole("textbox")).not.toHaveFocus();
+  expect(selection.toString()).toBe("select me");
+  selection.removeAllRanges();
 });

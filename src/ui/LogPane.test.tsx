@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { LogPane, type LogLine } from "./LogPane";
+import { PopupDocument } from "./popupDocument";
 
 type Push = (l: LogLine) => void;
 
@@ -111,6 +112,37 @@ describe("LogPane", () => {
     expect(setData).toHaveBeenCalledWith("text/plain", Array.from({ length: 500 }, (_, i) => `line ${i}`).join("\n"));
   });
 
+  it("selects and copies the whole buffer after the pane moves into a detached window's document", () => {
+    usePlatform.setState({ os: "macos" });
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    try {
+      const doc = frame.contentDocument!;
+      const s = source();
+      const view = (owner: Document) => (
+        <PopupDocument.Provider value={owner}>
+          <LogPane start={s.start} sourceKey="a" live ariaLabel="Log" />
+        </PopupDocument.Provider>
+      );
+      const { container, rerender } = render(view(document));
+      for (let i = 0; i < 500; i++) s.push(`line ${i}`);
+      runFrames();
+      // ToolWindowSurface moves the mounted panel into the child window's document without remounting it.
+      doc.body.append(container);
+      rerender(view(doc));
+      const log = container.querySelector<HTMLElement>("[role=log]")!;
+      log.focus();
+      // macOS Edit › Select All asks the body with `selectstart` first.
+      const selectStart = new Event("selectstart", { bubbles: true, cancelable: true });
+      doc.body.dispatchEvent(selectStart);
+      expect(selectStart.defaultPrevented).toBe(true);
+      const setData = vi.fn();
+      fireEvent.copy(log, { clipboardData: { setData } });
+      expect(setData).toHaveBeenCalledWith("text/plain", Array.from({ length: 500 }, (_, i) => `line ${i}`).join("\n"));
+    } finally {
+      frame.remove();
+    }
+  });
+
   it("restarts the source when a toggle flips", () => {
     const s = source();
     render(
@@ -147,6 +179,101 @@ describe("LogPane", () => {
     expect(log.textContent).not.toContain("\x1b");
     expect(screen.getByText("started")).toHaveStyle({ color: "var(--ansi-green)" });
     expect(screen.getByText("2026-11-21 ERROR boom").closest("div")!.style.color).not.toBe("");
+  });
+
+  it("finds text in the log, highlights matches and keeps the query across restarts and Clear", () => {
+    usePlatform.setState({ os: "macos" });
+    const s = source();
+    render(
+      <LogPane
+        start={s.start}
+        sourceKey="a"
+        live
+        searchable
+        ariaLabel="Log"
+        toggles={[{ id: "timestamps", label: "Timestamps" }]}
+      />,
+    );
+    s.push("\x1b[31mfirst ERROR\x1b[0m");
+    s.push("second error");
+    runFrames();
+    const log = screen.getByRole("log", { name: "Log" });
+    fireEvent.keyDown(log, { key: "f", code: "KeyF", metaKey: true });
+    const input = screen.getByLabelText("Find") as HTMLInputElement;
+    expect(screen.getByRole("search")).toBeInTheDocument();
+    expect(input).toHaveFocus();
+    fireEvent.change(input, { target: { value: "error" } });
+    expect(screen.getByText("1/2")).toBeInTheDocument();
+    expect(log.querySelectorAll("mark")).toHaveLength(2);
+    expect(log.querySelector("mark[data-current]")?.textContent).toBe("ERROR");
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByText("2/2")).toBeInTheDocument();
+    expect(log.querySelector("mark[data-current]")?.textContent).toBe("error");
+    fireEvent.click(screen.getByRole("button", { name: "Previous Occurrence" }));
+    expect(screen.getByText("1/2")).toBeInTheDocument();
+
+    // Live output updates the count; toggling Timestamps restarts the source but keeps the query.
+    s.push("third error");
+    runFrames();
+    expect(screen.getByText("1/3")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("switch", { name: "Timestamps" }));
+    expect(screen.getByLabelText("Find")).toHaveValue("error");
+    s.push("after error");
+    runFrames();
+    expect(screen.getByText("1/1")).toBeInTheDocument();
+    expect(screen.getByRole("log", { name: "Log" }).querySelector("mark[data-current]")?.textContent).toBe("error");
+
+    // Clear empties the log and the match list, keeping the search field.
+    fireEvent.click(screen.getAllByRole("button", { name: "Clear" })[0]!);
+    expect(screen.getByLabelText("Find")).toHaveValue("error");
+    expect(screen.getByText("0 results")).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByLabelText("Find"), { key: "Escape" });
+    expect(screen.queryByRole("search")).toBeNull();
+    expect(screen.getByRole("log", { name: "Log" })).toHaveFocus();
+  });
+
+  it("stays on the match gone to while new lines push old ones out of the log", () => {
+    const s = source();
+    render(<LogPane start={s.start} sourceKey="a" live searchable ariaLabel="Log" />);
+    for (let i = 0; i < 5000; i++) s.push(i === 10 || i === 4000 ? `error ${i}` : `line ${i}`);
+    runFrames();
+    fireEvent.click(screen.getByRole("button", { name: "Find in Log" }));
+    const input = screen.getByLabelText("Find");
+    fireEvent.change(input, { target: { value: "error" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByText("2/2")).toBeInTheDocument();
+    for (let i = 0; i < 100; i++) s.push(`later ${i}`);
+    s.push("error later");
+    runFrames();
+    expect(screen.getByText("1/2")).toBeInTheDocument();
+  });
+
+  it("supports Match Case, Words and Regex in the log find bar", () => {
+    usePlatform.setState({ os: "macos" });
+    const s = source();
+    render(<LogPane start={s.start} sourceKey="a" live searchable ariaLabel="Log" />);
+    s.push("error ERROR err");
+    runFrames();
+    fireEvent.keyDown(screen.getByRole("log", { name: "Log" }), { key: "f", code: "KeyF", metaKey: true });
+    const input = screen.getByLabelText("Find") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "ERROR" } });
+    expect(screen.getByText("1/2")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Match Case" }));
+    expect(screen.getByText("1/1")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Match Case" }));
+
+    fireEvent.change(input, { target: { value: "err" } });
+    expect(screen.getByText("1/3")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Words" }));
+    expect(screen.getByText("1/1")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Words" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Regex" }));
+    fireEvent.change(input, { target: { value: "err(or)?" } });
+    expect(screen.getByText("1/3")).toBeInTheDocument();
+    fireEvent.change(input, { target: { value: "(" } });
+    expect(screen.getByText("Bad regex")).toBeInTheDocument();
   });
 
   it("stops following when scrolled up and follows again from Scroll to End", () => {

@@ -8,6 +8,8 @@
  * Exclude with Preserve Case, Esc closes. `FindPanel` is the bar itself, for
  * any CodeMirror view (the diff viewer's sides); `FindBar` is it on an editor pane.
  */
+import { useFormFactor } from "@/platform/formFactor";
+import { useTouchEditing } from "../cm/touchReadMode";
 import { SearchHistoryMenu } from "@/ui/SearchHistoryMenu";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { create } from "zustand";
@@ -15,15 +17,19 @@ import clsx from "clsx";
 import type { EditorView } from "@codemirror/view";
 import { Button, IconButton, Menu, SearchField, T, type MenuItem } from "@/ui";
 import { SEARCH_CONTEXTS, rememberSearch } from "@/platform/search";
+import { identifierAround } from "@/platform/codePoints";
 import { editorController, useFindBars, useTabs } from "../controller";
 import {
   countMatches,
   excludeCurrent,
+  findMarks,
   findNext,
+  findOpen,
   findPrevious,
   findScope,
   findResultLines,
   isExcluded,
+  NO_MARKS,
   regexValid,
   replaceAll,
   replaceNext,
@@ -281,9 +287,6 @@ export function searchAgain(target: FindTarget, forward: boolean): boolean {
   return true;
 }
 
-/** Java identifier characters, which IDEA's Find Word at Caret reads as the word. */
-const IDENTIFIER_CHAR = /[\p{L}\p{Nl}\p{Nd}\p{Mn}\p{Mc}\p{Pc}\p{Sc}]/u;
-
 /** IDEA's Find Word at Caret / Find Previous Word at Caret on the active editor of `paneId`. */
 export function findWordAtCaretInPane(paneId: string, forward: boolean) {
   const tabId = activeTab(paneId);
@@ -302,12 +305,10 @@ export function findWordAtCaret(target: FindTarget, forward: boolean): boolean {
   let { from, to } = state.selection.main;
   if (from === to) {
     const line = state.doc.lineAt(from);
-    let start = from - line.from;
-    let end = start;
-    while (start > 0 && IDENTIFIER_CHAR.test(line.text[start - 1]!)) start--;
-    while (end < line.length && IDENTIFIER_CHAR.test(line.text[end]!)) end++;
-    from = line.from + start;
-    to = line.from + end;
+    const span = identifierAround(line.text, from - line.from);
+    if (!span) return false;
+    from = line.from + span.from;
+    to = line.from + span.to;
   }
   if (from === to || to - from >= MAX_QUERY) return false;
   const search = state.sliceDoc(from, to);
@@ -340,11 +341,25 @@ function recount(target: FindTarget) {
   const view = target.view();
   if (!view) return;
   const opts = optionsOf(target.id);
-  const r = countMatches(view.state);
-  const { from, to } = view.state.selection.main;
-  useFindCounts.setState({ [target.id]: opts.search ? { ...r, excluded: isExcluded(view.state, from, to) } : null });
-  useFindScoped.setState({ [target.id]: !!view.state.field(findScope, false) });
-  view.dispatch({ effects: setFindMarks.of(opts.search ? r.starts : []) });
+  const state = view.state;
+  const r = countMatches(state);
+  const { from, to } = state.selection.main;
+  const excluded = opts.search ? isExcluded(state, from, to) : false;
+  const next = opts.search ? { total: r.total, current: r.current, capped: r.capped, excluded } : null;
+  const prev = useFindCounts.getState()[target.id] ?? null;
+  if (
+    prev?.total !== next?.total ||
+    prev?.current !== next?.current ||
+    prev?.capped !== next?.capped ||
+    prev?.excluded !== next?.excluded
+  )
+    useFindCounts.setState({ [target.id]: next });
+  const scoped = !!state.field(findScope, false);
+  if (useFindScoped.getState()[target.id] !== scoped) useFindScoped.setState({ [target.id]: scoped });
+  const desired = opts.search && state.field(findOpen, false) ? r.starts : NO_MARKS;
+  const now = state.field(findMarks, false) ?? NO_MARKS;
+  if (now !== desired && !(now.length === 0 && desired.length === 0))
+    view.dispatch({ effects: setFindMarks.of(desired) });
 }
 
 function rememberQuery(id: string, replace: boolean) {
@@ -387,6 +402,8 @@ export function FindBar({ paneId }: { paneId: string }) {
 
 export interface FindPanelProps {
   target: FindTarget;
+  /** Focus moved into the bar. */
+  onFocus?: () => void;
   /** Changes when the target's view does (another tab, a rebuilt viewer). */
   version: unknown;
   replace: boolean;
@@ -398,7 +415,7 @@ export interface FindPanelProps {
   onClose(): void;
 }
 
-export function FindPanel({ target, version, replace, seq, onReplaceShown, onClose }: FindPanelProps) {
+export function FindPanel({ target, version, replace, seq, onFocus, onReplaceShown, onClose }: FindPanelProps) {
   const id = target.id;
   const lastOptions = useFindOptions();
   const opts = useFindSessions((s) => s[id]) ?? lastOptions;
@@ -409,6 +426,7 @@ export function FindPanel({ target, version, replace, seq, onReplaceShown, onClo
   const findBoxRef = useRef<HTMLDivElement>(null);
   const replaceBoxRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const pendingRecount = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const moreRef = useRef<HTMLButtonElement>(null);
   const scrollToResults = useFindPreferences((s) => s.scrollToResults);
   const [moreMenu, setMoreMenu] = useState(false);
@@ -487,21 +505,29 @@ export function FindPanel({ target, version, replace, seq, onReplaceShown, onClo
     if (changed && valid && opts.search && useFindPreferences.getState().scrollToResults) {
       const from = view.state.selection.main.from;
       view.dispatch({ selection: { anchor: from } });
-      findNext(view);
+      findNext(view, { includeCurrent: true });
     }
+    clearTimeout(pendingRecount.current);
+    pendingRecount.current = undefined;
     recount(target);
   }, [opts, target, version, inChanges, replace]);
 
   // Keep the counter current while the document / selection changes.
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
     const unwatch = target.watch((u) => {
       if (!u.docChanged && !u.selectionSet) return;
-      clearTimeout(timer);
-      timer = setTimeout(() => recount(target), u.docChanged ? 150 : 0);
+      clearTimeout(pendingRecount.current);
+      pendingRecount.current = setTimeout(
+        () => {
+          pendingRecount.current = undefined;
+          recount(target);
+        },
+        u.docChanged ? 150 : 0,
+      );
     });
     return () => {
-      clearTimeout(timer);
+      clearTimeout(pendingRecount.current);
+      pendingRecount.current = undefined;
       unwatch();
     };
   }, [target, version]);
@@ -524,6 +550,8 @@ export function FindPanel({ target, version, replace, seq, onReplaceShown, onClo
   const run = (cmd: (v: EditorView) => boolean) => {
     const view = target.view();
     if (view) cmd(view);
+    clearTimeout(pendingRecount.current);
+    pendingRecount.current = undefined;
     recount(target);
   };
   const doReplace = () => {
@@ -646,13 +674,16 @@ export function FindPanel({ target, version, replace, seq, onReplaceShown, onClo
     { kind: "separator" },
     { label: "Scroll to Results During Typing", checked: scrollToResults, run: () => invoke("find.scrollToResults") },
   ];
-  const canReplace = !!opts.search && !invalid;
+  const phone = useFormFactor((s) => s.formFactor === "phone");
+  const editing = useTouchEditing((s) => s.editing);
+  const canReplace = !!opts.search && !invalid && (!phone || editing);
 
   return (
     <div className={styles.findContainer}>
       <div
         ref={panelRef}
         onFocusCapture={() => {
+          onFocus?.();
           focusedTarget = target;
           setContext("findBarFocus", true);
           setContext(

@@ -3,6 +3,12 @@
  * Files, languages + symbol kinds on Classes / Symbols, a file mask on Text.
  * Stored as exclusions so newly known languages / kinds show by default.
  */
+import {
+  effectivePatterns,
+  validateFileTypeOverrides,
+  validateFileTypes,
+  type FileTypeSettings,
+} from "@/platform/fileTypes";
 import type { LanguageInfo } from "@/platform/ipc";
 import type { TextSearchOptions } from "../find/store";
 import type { SeTab } from "./model";
@@ -106,21 +112,14 @@ function kindBucket(kind: string): string {
   return kind;
 }
 
-/** Extension (lower-case, without dot) → language id. */
-export function extensionIndex(languages: readonly Pick<LanguageInfo, "id" | "extensions">[]): Map<string, string> {
-  const m = new Map<string, string>();
-  for (const l of languages) for (const e of l.extensions) if (!m.has(e.toLowerCase())) m.set(e.toLowerCase(), l.id);
-  return m;
-}
-
-export function languageOf(path: string, byExt: ReadonlyMap<string, string>): string | null {
-  const name = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
-  // Longest suffix first: `d.ts` before `ts`.
-  for (let i = name.indexOf("."); i >= 0; i = name.indexOf(".", i + 1)) {
-    const id = byExt.get(name.slice(i + 1));
-    if (id) return id;
-  }
-  return null;
+/** Languages a file name, pattern, extension or override can lead to: the ones the filter offers. */
+export function filterableLanguages<L extends Pick<LanguageInfo, "id" | "extensions" | "filenames">>(
+  languages: readonly L[],
+  files: FileTypeSettings | undefined,
+): L[] {
+  const assoc = validateFileTypes(files?.fileTypes);
+  const overridden = new Set(Object.values(validateFileTypeOverrides(files?.fileTypeOverrides)));
+  return languages.filter((l) => overridden.has(l.id) || effectivePatterns(l, assoc).length > 0);
 }
 
 /** What the controller needs to apply a tab's filter. */

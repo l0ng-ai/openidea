@@ -66,6 +66,9 @@ export async function attachConfig(p: AttachableProcess, root: string): Promise<
   const skip = workflowSettings().debugger.skipLibraryCode;
   switch (p.kind) {
     case "unity":
+      if (p.adapter === "netcoredbg") {
+        return base(p, root, { processId: p.pid, justMyCode: skip });
+      }
       return {
         ...base(p, root, {
           name: `Unity Editor (${p.pid})`,

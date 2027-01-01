@@ -2,6 +2,8 @@
 import { Fragment, useState } from "react";
 import { call, commands, type DataSource } from "@/platform/ipc";
 import { Checkbox, Dialog, Input, lazyComponent, T } from "@/ui";
+import { writeClipboardText } from "@/platform/clipboard";
+import { CodePreview } from "./CodePreview";
 import { sshLabel } from "./model";
 import { SourceDialog, snowflakeSecretLabel } from "./SourceDialog";
 import { closeDialog, saveSource, sourceById, useDatabase } from "./store";
@@ -61,6 +63,14 @@ function PasswordDialog({ source, resolve }: { source: DataSource; resolve: (ok:
         />
         <span />
         <Checkbox checked={save} onChange={setSave} label="Save password" />
+        {source.driver === "postgres" && (
+          <>
+            <span />
+            <span className={styles.formHint}>
+              <T>To use a password file, choose PostgreSQL password file in the data source.</T>
+            </span>
+          </>
+        )}
       </div>
     </Dialog>
   );
@@ -182,6 +192,24 @@ function ParamsDialog({
   );
 }
 
+/** SQL to read and copy. */
+function SqlTextDialog({ title, text, width }: { title: string; text: string; width?: number }) {
+  return (
+    <Dialog
+      open
+      title={title}
+      width={width}
+      onClose={closeDialog}
+      buttons={[
+        { label: "Close", role: "cancel" },
+        { label: "Copy to Clipboard", onClick: () => void writeClipboardText(text) },
+      ]}
+    >
+      <CodePreview sql text={text} className={styles.exportPreviewText} />
+    </Dialog>
+  );
+}
+
 /** Overlay host: whichever dialog the store asks for. */
 export function DatabaseDialogs() {
   const dialog = useDatabase((s) => s.dialog);
@@ -196,9 +224,18 @@ export function DatabaseDialogs() {
       />
     );
   if (dialog.kind === "params") return <ParamsDialog names={dialog.names} resolve={dialog.resolve} />;
+  if (dialog.kind === "ddlPreview") return <SqlTextDialog title="DDL" text={dialog.text} />;
+  if (dialog.kind === "pendingChanges")
+    return (
+      <SqlTextDialog
+        width={720}
+        title="Preview Pending Changes"
+        text={dialog.statements.map((s) => `${s};`).join("\n")}
+      />
+    );
   if (dialog.kind === "export")
     return <ExportDialog data={dialog.data} source={dialog.source} initialFormat={dialog.format} />;
-  if (dialog.kind === "compareSchemas") return <SchemaCompareDialog initial={dialog.source} />;
+  if (dialog.kind === "compareSchemas") return <SchemaCompareDialog initial={dialog} />;
   if (dialog.kind === "history") return <HistoryDialog key={dialog.id} id={dialog.id} path={dialog.path} />;
   if (dialog.kind === "import")
     return (

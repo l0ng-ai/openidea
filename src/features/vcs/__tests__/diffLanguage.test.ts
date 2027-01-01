@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { DocBackend, LanguageInfo } from "@/editor/core/backend";
 import { _resetLanguages, loadLanguageInfos } from "@/editor/core/cm/languages";
+import type { LanguageSupport } from "@codemirror/language";
 import { firstLineOf, languageFor } from "../cm";
 
 const shell = {
@@ -28,7 +29,9 @@ describe("diff viewer language (#3799)", () => {
     await loadLanguageInfos(backend);
 
     const text = "#!/usr/bin/env bash\r\necho deployed\n";
-    expect((await languageFor("/r/bin/deploy", firstLineOf(text)))?.language.name).toBe("shell");
+    expect(((await languageFor("/r/bin/deploy", firstLineOf(text))) as LanguageSupport | null)?.language.name).toBe(
+      "shell",
+    );
     expect(await languageFor("/r/bin/notes", "plain words")).toBeNull();
     expect(asked).toEqual(["#!/usr/bin/env bash", "plain words"]);
   });

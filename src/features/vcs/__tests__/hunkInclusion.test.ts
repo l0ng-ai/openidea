@@ -1,10 +1,15 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { LineHunk } from "@/bindings";
 
-const hunks = vi.hoisted(() => ({ current: [] as LineHunk[] | Error, pending: null as Promise<LineHunk[]> | null }));
+const hunks = vi.hoisted(() => ({
+  current: [] as LineHunk[] | Error,
+  pending: null as Promise<LineHunk[]> | null,
+  bases: [] as string[],
+}));
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
-  const vcsDiffHunks = () => {
+  const vcsDiffHunks = (base: string) => {
+    hunks.bases.push(base);
     const pending = hunks.pending;
     hunks.pending = null;
     if (pending) return pending;
@@ -13,9 +18,9 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
   return { ...real, commands: { ...real.commands, vcsDiffHunks } };
 });
 
-import { EditorState } from "@codemirror/state";
+import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { inclusionGutter } from "../hunkInclusion";
+import { inclusionBaseChanged, inclusionGutter } from "../hunkInclusion";
 import { useVcs } from "../store";
 
 const path = "/p/a.ts";
@@ -25,6 +30,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   hunks.current = [added];
   hunks.pending = null;
+  hunks.bases = [];
   useVcs.setState({
     roots: ["/p"],
     kinds: { "/p": "git" },
@@ -38,8 +44,16 @@ afterEach(() => {
   document.body.textContent = "";
 });
 
+let base = Text.of(["one", "two", ""]);
+
 async function open(unified = false) {
-  const extensions = inclusionGutter(path, "one\ntwo\n", () => {}, unified ? () => {} : undefined);
+  base = Text.of(["one", "two", ""]);
+  const extensions = inclusionGutter(
+    path,
+    () => base,
+    () => {},
+    unified ? () => {} : undefined,
+  );
   const view = new EditorView({
     parent: document.body,
     state: EditorState.create({ doc: "one\ntwo\nadded\n", extensions }),
@@ -125,5 +139,19 @@ it("keeps checkboxes already rechecked when a later recheck of the same text fai
   hunks.current = new Error("unavailable");
   await vi.runAllTimersAsync();
   expect(boxes(view)).toBe(1);
+  view.destroy();
+});
+
+it("checks the blocks again against a base that moved", async () => {
+  const view = await open();
+  expect(hunks.bases).toEqual(["one\ntwo\n"]);
+
+  // HEAD moved to a commit with the added line: nothing is left to include.
+  base = Text.of(["one", "two", "added", ""]);
+  hunks.current = [];
+  view.dispatch({ effects: inclusionBaseChanged.of(null) });
+  await vi.runAllTimersAsync();
+  expect(hunks.bases.at(-1)).toBe("one\ntwo\nadded\n");
+  expect(boxes(view)).toBe(0);
   view.destroy();
 });

@@ -8,15 +8,16 @@ use gix::bstr::ByteSlice;
 use ide_core::IdeResult;
 use redb::{Database, ReadOnlyTable, ReadableDatabase, TableDefinition};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::SystemTime;
 
 // v3: summaries follow git's subject (the first paragraph on one line), not the first line.
 // v4 and messages v2: text is decoded from the encoding the commit names, not always UTF-8.
-pub(crate) const COMMITS: TableDefinition<&str, &[u8]> = TableDefinition::new("summaries-v4");
-const STALE_COMMITS: [TableDefinition<&str, &[u8]>; 2] =
-    [TableDefinition::new("summaries-v2"), TableDefinition::new("summaries-v3")];
+// v5: subjects preserve indentation and Unicode spaces like git log --format=%s.
+pub(crate) const COMMITS: TableDefinition<&str, &[u8]> = TableDefinition::new("summaries-v5");
+const STALE_COMMITS: [TableDefinition<&str, &[u8]>; 3] =
+    [TableDefinition::new("summaries-v2"), TableDefinition::new("summaries-v3"), TableDefinition::new("summaries-v4")];
 const MESSAGES: TableDefinition<&str, &str> = TableDefinition::new("messages-v2");
 const STALE_MESSAGES: TableDefinition<&str, &str> = TableDefinition::new("messages-v1");
 const MAX_MEMORY_COMMITS: usize = 4096;
@@ -70,8 +71,9 @@ pub(crate) struct LogIndex {
     /// `.mailmap` as of `mailmap_stamp`: kept out of the caches, so an edit shows on the next
     /// Log refresh without a restart.
     mailmap: gix::mailmap::Snapshot,
-    mailmap_stamp: Option<(SystemTime, u64)>,
-    mailmap_loaded: bool,
+    mailmap_stamp: Vec<(PathBuf, Option<(SystemTime, u64)>)>,
+    /// Bumped when the mailmap is reloaded: views filtered by author belong to one mapping.
+    pub mailmap_generation: u64,
 }
 
 impl LogIndex {
@@ -101,12 +103,26 @@ impl LogIndex {
         }
         let cg = repo.commit_graph_if_enabled().ok().flatten();
         let db = self.db.clone();
-        let txn = db.as_ref().and_then(|db| db.begin_read().ok());
-        let table = txn.as_ref().and_then(|t| t.open_table(COMMITS).ok());
+        let mut txn = db.as_ref().and_then(|db| db.begin_read().ok());
+        let mut table = txn.as_ref().and_then(|t| t.open_table(COMMITS).ok());
+        if table.is_none() {
+            // A fresh database has no table yet: the read transaction can't serve the walk,
+            // and holding it across `flush()` keeps redb from reusing pages.
+            txn = None;
+        }
         let mut stack: Vec<(ObjectId, Option<NodeEntry>)> =
             tips.iter().copied().filter(|id| !self.nodes.contains_key(id)).map(|id| (id, None)).collect();
         let mut visiting: HashSet<ObjectId> = HashSet::new();
         while let Some((id, state)) = stack.pop() {
+            if self.dirty.len() >= MAX_DIRTY_BATCH {
+                // Without a commit-graph the walk stores a record for every commit; a read
+                // transaction held across those writes keeps redb from reusing old pages.
+                drop(table.take());
+                drop(txn);
+                self.flush();
+                txn = db.as_ref().and_then(|db| db.begin_read().ok());
+                table = txn.as_ref().and_then(|t| t.open_table(COMMITS).ok());
+            }
             if cancel.is_cancelled() {
                 return Err(ide_core::IdeError::cancelled());
             }
@@ -194,27 +210,12 @@ impl LogIndex {
         if commits.is_empty() {
             return Ok(Vec::new());
         }
-        let mut branch_tips: Vec<(String, ObjectId)> = Vec::new();
+        let branch_tips = self.branch_tips(repo, false)?;
         let mut unique_tips: Vec<ObjectId> = Vec::new();
-        let platform = repo.references().map_err(gx)?;
-        for reference in platform.all().map_err(gx)? {
-            let Ok(mut reference) = reference else { continue };
-            if reference.target().try_name().is_some() {
-                continue;
+        for (_, _, id) in &branch_tips {
+            if !unique_tips.contains(id) {
+                unique_tips.push(*id);
             }
-            let full = reference.name().as_bstr().to_owned();
-            let Some(short) = full.strip_prefix(b"refs/heads/").or_else(|| full.strip_prefix(b"refs/remotes/")) else {
-                continue;
-            };
-            let label = to_string(short.as_bstr());
-            let Ok(id) = reference.peel_to_id().map(|id| id.detach()) else { continue };
-            if !self.nodes.contains_key(&id) && repo.find_commit(id).is_err() {
-                continue;
-            }
-            if !unique_tips.contains(&id) {
-                unique_tips.push(id);
-            }
-            branch_tips.push((label, id));
         }
         self.ensure_nodes(repo, &unique_tips, shallow, cancel)?;
         let mut out = Vec::with_capacity(commits.len());
@@ -266,8 +267,8 @@ impl LogIndex {
                 let flag = 1u64 << bit;
                 let mut names: Vec<String> = branch_tips
                     .iter()
-                    .filter(|(_, tip)| (reaches.get(tip).copied().unwrap_or(0) & flag) != 0)
-                    .map(|(name, _)| name.clone())
+                    .filter(|(_, _, tip)| (reaches.get(tip).copied().unwrap_or(0) & flag) != 0)
+                    .map(|(_, name, _)| name.clone())
                     .collect();
                 names.sort();
                 names.dedup();
@@ -275,6 +276,74 @@ impl LogIndex {
             }
         }
         Ok(out)
+    }
+
+    /// The branch that colours each commit in the graph: among those whose own first-parent line
+    /// reaches it, the one the branch order ranks first (see [`colour_rank`]). The first-parent
+    /// line is the spine a branch stands for, without the side branches merged into it, so a small
+    /// branch that was merged into `main` keeps its own colour instead of taking `main`'s.
+    ///
+    /// Only that one is returned: old commits are on every branch, and a repository can have
+    /// thousands, which multiplied by the rows of a page is gigabytes in the Git Log.
+    pub fn colour_branches_batch(
+        &mut self,
+        repo: &gix::Repository,
+        commits: &[ObjectId],
+        shallow: &HashSet<ObjectId>,
+        cancel: &ide_core::CancellationToken,
+    ) -> IdeResult<Vec<Vec<String>>> {
+        if commits.is_empty() {
+            return Ok(Vec::new());
+        }
+        // A remote's symbolic `HEAD` names the branch it points at and is what the graph colours
+        // that stretch by, so it is kept here; the details panel lists branches only.
+        let mut branch_tips = self.branch_tips(repo, true)?;
+        branch_tips.sort_unstable();
+        let tips: Vec<ObjectId> = branch_tips.iter().map(|(_, _, id)| *id).collect();
+        self.ensure_nodes(repo, &tips, shallow, cancel)?;
+        // Branches in order: where one meets a commit already taken, the rest of its line is taken
+        // too, so each commit is walked once however many branches and rows there are.
+        let mut colours: HashMap<ObjectId, usize> = HashMap::new();
+        for (branch, &tip) in tips.iter().enumerate() {
+            let mut next = Some(tip);
+            while let Some(id) = next.filter(|id| !colours.contains_key(id)) {
+                if cancel.is_cancelled() {
+                    return Err(ide_core::IdeError::cancelled());
+                }
+                let Some((parents, _)) = self.nodes.get(&id) else { break };
+                #[cfg(test)]
+                COLOUR_STEPS.set(COLOUR_STEPS.get() + 1);
+                colours.insert(id, branch);
+                next = parents.first().copied();
+            }
+        }
+        Ok(commits
+            .iter()
+            .map(|id| colours.get(id).map(|&branch| branch_tips[branch].1.clone()).into_iter().collect())
+            .collect())
+    }
+
+    /// Rank, name and tip commit of the local and remote branches.
+    fn branch_tips(&self, repo: &gix::Repository, symbolic: bool) -> IdeResult<Vec<(u8, String, ObjectId)>> {
+        let mut branch_tips = Vec::new();
+        let platform = repo.references().map_err(gx)?;
+        for reference in platform.all().map_err(gx)? {
+            let Ok(mut reference) = reference else { continue };
+            if !symbolic && reference.target().try_name().is_some() {
+                continue;
+            }
+            let full = reference.name().as_bstr().to_owned();
+            let Some(short) = full.strip_prefix(b"refs/heads/").or_else(|| full.strip_prefix(b"refs/remotes/")) else {
+                continue;
+            };
+            let label = to_string(short.as_bstr());
+            let Ok(id) = reference.peel_to_id().map(|id| id.detach()) else { continue };
+            if !self.nodes.contains_key(&id) && repo.find_commit(id).is_err() {
+                continue;
+            }
+            branch_tips.push((colour_rank(&label, full.starts_with(b"refs/remotes/")), label, id));
+        }
+        Ok(branch_tips)
     }
 
     pub fn open(&mut self, dir: &Path) {
@@ -303,19 +372,33 @@ impl LogIndex {
         self.get_with_table(repo, id, None)
     }
 
-    /// Reloads `.mailmap` when the file changed since the last read, so a Log refresh applies an
-    /// edit with no restart. Called once per top-level operation, not per commit.
-    pub(crate) fn mailmap(&mut self, repo: &gix::Repository) -> &gix::mailmap::Snapshot {
-        let stamp = repo
-            .workdir()
-            .and_then(|root| std::fs::metadata(root.join(".mailmap")).ok())
-            .map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()));
-        if !self.mailmap_loaded || stamp != self.mailmap_stamp {
+    /// Reloads the mailmap when one of [`crate::Repo::mailmap_files`] changed since
+    /// the last read, so a Log refresh applies an edit with no restart. Called once per top-level
+    /// operation, not per commit.
+    pub(crate) fn mailmap(&mut self, repo: &gix::Repository, r: &crate::Repo) {
+        let dirty = r.mailmap_dirty.swap(false, std::sync::atomic::Ordering::Acquire);
+        self.load_mailmap(repo, r, dirty);
+    }
+
+    /// [`Self::mailmap`] without taking the watcher's mark, which is for the shared index.
+    pub(crate) fn load_mailmap(&mut self, repo: &gix::Repository, r: &crate::Repo, dirty: bool) {
+        let files = r.mailmap_files();
+        let stamp: Vec<_> = files.iter().cloned().zip(crate::repo::stamp(&files)).collect();
+        if dirty || stamp != self.mailmap_stamp {
+            // gix opens relative mailmap.file paths from the process directory. Point its
+            // in-memory snapshot at the same worktree-relative file we watch.
+            let mut repo = repo.clone();
+            if let Ok(Some(path)) = repo.config_snapshot().trusted_path("mailmap.file")
+                && path.is_relative()
+                && let Some(file) = files.get(1)
+                && let Ok(path) = gix::path::into_bstr(file.as_path())
+            {
+                let _ = repo.config_snapshot_mut().set_value(&gix::config::tree::Mailmap::FILE, path.as_ref());
+            }
             self.mailmap = repo.open_mailmap();
             self.mailmap_stamp = stamp;
-            self.mailmap_loaded = true;
+            self.mailmap_generation += 1;
         }
-        &self.mailmap
     }
 
     /// The commit with the author mapped through `.mailmap`, as `git log --format=%aN` shows it.
@@ -367,9 +450,9 @@ impl LogIndex {
             let committer = commit.committer().map_err(gx)?;
             let encoding = commit_encoding(&commit);
             let text = |bytes: &[u8]| commit_text(bytes.trim().as_bstr(), encoding);
-            let message = text(commit.message_raw_sloppy());
+            let message = commit_text(commit.message_raw_sloppy(), encoding);
             let summary_text = subject(message.as_bytes().as_bstr());
-            let message_truncated = message != summary_text;
+            let message_truncated = message.trim_end() != summary_text;
             let record = Arc::new(Commit {
                 id: key.clone(),
                 short_id: key[..key.len().min(8)].to_string(),
@@ -378,6 +461,7 @@ impl LogIndex {
                 graph_dashed: Vec::new(),
                 dashed: Vec::new(),
                 on_current_branch: None,
+                containing_branches: Vec::new(),
                 author: text(author.name),
                 email: text(author.email),
                 committer: text(committer.name),
@@ -487,15 +571,26 @@ pub(crate) fn matches_user(query: &str, name: &str, email: &str) -> bool {
 }
 
 /// git's subject (`%s`, `git log --oneline`): the message's first paragraph on one line.
-/// A whitespace-only line ends the paragraph, as in git; `\r\n` endings count as newlines.
+/// Git strips trailing spaces, tabs and CR from each line. Unicode spaces are part of the subject.
 pub(crate) fn subject(message: &gix::bstr::BStr) -> String {
-    let lines = message.lines().map(|l| l.trim_end()).skip_while(|l| l.is_empty());
+    let lines =
+        message.lines().map(|l| l.trim_end_with(|c| matches!(c, ' ' | '\t' | '\r'))).skip_while(|l| l.is_empty());
     let paragraph: Vec<String> = lines.take_while(|l| !l.is_empty()).map(|l| to_string(l.as_bstr())).collect();
-    // git skips leading whitespace (blank lines and the first line's indent) before the subject.
-    paragraph.join(" ").trim_start().to_owned()
+    paragraph.join(" ")
 }
 
 /// Drops tables an older version wrote, so outdated summaries don't stay on disk.
+/// The branch order of the graph's colours, as `refKindRank` in the frontend's `graph.ts`: the main
+/// branch of `origin`, other remote branches, the local main branch, other local branches.
+fn colour_rank(name: &str, remote: bool) -> u8 {
+    match (remote, name) {
+        (true, "origin/main" | "origin/master") => 0,
+        (true, _) => 1,
+        (false, "main" | "master") => 2,
+        (false, _) => 3,
+    }
+}
+
 fn drop_stale_tables(db: &Database) {
     let Ok(txn) = db.begin_write() else { return };
     let mut dropped = false;
@@ -507,6 +602,10 @@ fn drop_stale_tables(db: &Database) {
         let _ = txn.commit();
     }
 }
+
+// Commits `colour_branches_batch` walked on this thread.
+#[cfg(test)]
+thread_local!(static COLOUR_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 
 #[cfg(test)]
 mod tests {
@@ -572,6 +671,32 @@ mod tests {
     }
 
     #[test]
+    fn old_trimmed_summaries_are_rebuilt_on_open() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-q"]);
+        let id = commit(dir, "a.txt", "  Indented");
+        let repo = gix::open(dir).unwrap();
+        let mut old = LogIndex::default().get(&repo, id).unwrap().as_ref().clone();
+        old.summary = "Indented".to_owned();
+        old.message = old.summary.clone();
+        {
+            let db = Database::create(dir.join("commits.redb")).unwrap();
+            let txn = db.begin_write().unwrap();
+            let table = TableDefinition::<&str, &[u8]>::new("summaries-v4");
+            txn.open_table(table)
+                .unwrap()
+                .insert(old.id.as_str(), serde_json::to_vec(&old).unwrap().as_slice())
+                .unwrap();
+            txn.commit().unwrap();
+        }
+        let mut index = LogIndex::default();
+        index.open(dir);
+        assert!(index.db.is_some());
+        assert_eq!(index.get(&repo, id).unwrap().summary, "  Indented");
+    }
+
+    #[test]
     fn summary_is_git_subject_first_paragraph_on_one_line() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
@@ -582,6 +707,9 @@ mod tests {
             "Subject only",
             "Subject\n\nBody that stays in the details",
             "Wrapped subject\ncontinues here\n\nBody",
+            "Summary\n\u{a0}\ncontinued\n\nBody",
+            "  Indented subject\n",
+            "\u{3000}Title\u{3000}\nNext line\n\nBody",
             "CRLF subject\r\nsecond line\r\n\r\nBody",
             "Ends at a blank line\n   \t\nBody",
             "\n\n  Leading blank lines  \nand   indent kept\n",
@@ -598,10 +726,12 @@ mod tests {
         let repo = gix::open(dir).unwrap();
         let mut index = LogIndex::default();
         for (id, message) in ids.iter().zip(messages) {
-            let expected = git(dir, &["log", "-1", "--format=%s", &id.to_string()]);
+            // Keep the test helper's trim() from hiding spaces in the subject.
+            let formatted = git(dir, &["log", "-1", "--format=[%s]", &id.to_string()]);
+            let expected = &formatted[1..formatted.len() - 1];
             let commit = index.get(&repo, *id).unwrap();
             assert_eq!(commit.summary, expected, "{message:?}");
-            assert_eq!(commit.message_truncated, message.trim() != expected, "{message:?}");
+            assert_eq!(commit.message_truncated, message.trim_end() != expected, "{message:?}");
         }
         assert_eq!(index.get(&repo, ids[0]).unwrap().summary, messages[0].replace('\n', " "));
     }
@@ -625,6 +755,108 @@ mod tests {
             .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn user_filter_follows_a_mailmap_edit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-q"]);
+        std::fs::write(dir.join("a.txt"), "hello\n").unwrap();
+        git(dir, &["add", "a.txt"]);
+        git_as(dir, "Canonical Name", "canonical@example.com", &["commit", "-qm", "canonical"]);
+        git_as(dir, "Variant Name", "variant@example.com", &["commit", "--allow-empty", "-qm", "variant"]);
+        let repo = crate::Repo::discover(dir).unwrap().unwrap();
+        // The query the Log's User filter sends.
+        let canonical = crate::LogQuery {
+            authors: vec!["Canonical Name <canonical@example.com>".into()],
+            authors_exact: true,
+            summary_only: true,
+            ..Default::default()
+        };
+        assert_eq!(repo.log(&canonical).unwrap().len(), 1);
+        std::fs::write(
+            dir.join(".mailmap"),
+            "Canonical Name <canonical@example.com> Variant Name <variant@example.com>\n",
+        )
+        .unwrap();
+        assert_eq!(repo.log(&canonical).unwrap().len(), 2);
+
+        // A watcher event is authoritative even when the writer preserves size and mtime.
+        let file = ide_core::canonicalize(dir).unwrap().join(".mailmap");
+        let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+        std::fs::write(&file, "Different Name <different@example.com> Variant Name <variant@example.com>\n").unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(modified).unwrap();
+        assert!(repo.mailmap_changed(&[file]));
+        assert_eq!(repo.log(&canonical).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_commit_list_leaves_the_log_index_and_its_mailmap_change_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("repo");
+        std::fs::create_dir(&dir).unwrap();
+        git(&dir, &["init", "-q"]);
+        let first = commit(&dir, "a.txt", "first");
+        let second = commit(&dir, "a.txt", "second");
+        let repo = crate::Repo::discover(&dir).unwrap().unwrap();
+        repo.enable_log_index(&tmp.path().join("cache"));
+        let range = crate::LogQuery {
+            range: Some(format!("{first}..HEAD")),
+            list_only: true,
+            limit: 1000,
+            ..Default::default()
+        };
+        let one = crate::LogQuery { list_only: true, limit: 1, ..Default::default() };
+        for list in [range, one] {
+            let index = repo.log_index.lock().unwrap();
+            std::thread::scope(|scope| {
+                let (done, listed) = std::sync::mpsc::channel();
+                let (repo, list) = (&repo, &list);
+                scope.spawn(move || done.send(repo.log(list).unwrap()));
+                let listed = listed.recv_timeout(std::time::Duration::from_secs(20));
+                // Before the assertions: a list that waits for the index must fail, not hang.
+                drop(index);
+                assert_eq!(listed.expect("the list waited for the Log index")[0].id, second.to_string());
+            });
+        }
+        assert!(
+            repo.mailmap_dirty.load(std::sync::atomic::Ordering::Acquire),
+            "the list took the mailmap change meant for the Log"
+        );
+    }
+
+    #[test]
+    fn user_filter_follows_an_edit_of_the_file_mailmap_file_names() {
+        check_configured_mailmap(false);
+        check_configured_mailmap(true);
+    }
+
+    fn check_configured_mailmap(relative: bool) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("repo");
+        std::fs::create_dir(&dir).unwrap();
+        let dir = dir.as_path();
+        git(dir, &["init", "-q"]);
+        git_as(dir, "Canonical Name", "canonical@example.com", &["commit", "--allow-empty", "-qm", "canonical"]);
+        git_as(dir, "Variant Name", "variant@example.com", &["commit", "--allow-empty", "-qm", "variant"]);
+        let mailmap = if relative { dir } else { tmp.path() }.join("authors.map");
+        std::fs::write(&mailmap, "# none yet\n").unwrap();
+        git(dir, &["config", "mailmap.file", if relative { "authors.map" } else { mailmap.to_str().unwrap() }]);
+        let repo = crate::Repo::discover(dir).unwrap().unwrap();
+        // Restricted Mode reads no repository config, `mailmap.file` included.
+        repo.set_execution_allowed(true);
+        let canonical = crate::LogQuery {
+            authors: vec!["Canonical Name <canonical@example.com>".into()],
+            authors_exact: true,
+            summary_only: true,
+            ..Default::default()
+        };
+        assert_eq!(repo.log(&canonical).unwrap().len(), 1);
+        std::fs::write(&mailmap, "Canonical Name <canonical@example.com> Variant Name <variant@example.com>\n")
+            .unwrap();
+        let commits = repo.log(&canonical).unwrap();
+        assert_eq!(commits.iter().map(|c| c.author.as_str()).collect::<Vec<_>>(), ["Canonical Name", "Canonical Name"]);
     }
 
     #[test]
@@ -659,18 +891,168 @@ mod tests {
         let all = repo.log(&crate::LogQuery::default()).unwrap();
         let other = all.iter().find(|c| c.author == "Other Name").expect("the unmapped author stays raw");
         assert_eq!(other.email, "other@example.com");
-        // The User filter lists the canonical identity once, without the variant duplicate.
+        // The User filter lists the canonical identity once, without the variant duplicate,
+        // newest first.
         assert_eq!(
             repo.log_users().unwrap(),
-            ["Canonical Name <canonical@example.com>", "Other Name <other@example.com>"]
+            ["Other Name <other@example.com>", "Canonical Name <canonical@example.com>"]
         );
+        // A filter run before the edit finds nothing under the name the edit introduces.
+        let renamed = crate::LogQuery { authors: vec!["renamed".into()], summary_only: true, ..Default::default() };
+        assert!(repo.log(&renamed).unwrap().is_empty());
         // Editing `.mailmap` takes effect on the next Log refresh, with no restart.
         std::fs::write(
             dir.join(".mailmap"),
             "Renamed Canonical <canonical@example.com> Variant Name <variant@example.com>\n",
         )
         .unwrap();
+        // The same filter matches the new name, not the view cached under the old mapping.
+        let commits = repo.log(&renamed).unwrap();
+        assert_eq!(commits.iter().map(|c| c.author.as_str()).collect::<Vec<_>>(), ["Renamed Canonical"]);
         let commits = repo.log(&canonical).unwrap();
         assert_eq!(commits.iter().map(|c| c.author.as_str()).collect::<Vec<_>>(), ["Renamed Canonical"]);
+    }
+
+    /// A repeatable history: merges, several roots, branches and remote branches that share
+    /// commits, and names of equal rank. `next(n)` picks below `n`.
+    fn random_history(dir: &Path, commits: usize, branches: usize, next: &mut impl FnMut(usize) -> usize) {
+        use std::io::Write;
+        git(dir, &["init", "-q"]);
+        let mut stream = String::new();
+        for i in 1..=commits {
+            let author = next(3);
+            let message = format!("commit {i} topic{}", next(4));
+            // Equal and reversed commit times too.
+            let time = 1_700_000_000 + (i / 3) * 60 - next(120);
+            stream += &format!("commit refs/heads/tmp\nmark :{i}\n");
+            stream += &format!("author A{author} <a{author}@example.com> {time} +0000\n");
+            stream += &format!("committer T <t@example.com> {time} +0000\ndata {}\n{message}\n", message.len());
+            if i == 1 || next(40) == 0 {
+                stream += "\n";
+            } else {
+                let near = |n: usize| i - 1 - n.min(i - 2);
+                let first = near(next(6));
+                stream += &format!("from :{first}\n");
+                let mut merged = vec![first];
+                while next(4) == 0 && merged.len() < 4 {
+                    let other = near(next(30));
+                    if !merged.contains(&other) {
+                        stream += &format!("merge :{other}\n");
+                        merged.push(other);
+                    }
+                }
+                stream += "\n";
+            }
+            // Without this, fast-import would continue `tmp` where no parent is named.
+            stream += "reset refs/heads/tmp\n\n";
+        }
+        for b in 0..branches {
+            let name = match b {
+                0 => "refs/heads/main".to_owned(),
+                1 => "refs/remotes/origin/main".to_owned(),
+                2 => "refs/heads/master".to_owned(),
+                3 => "refs/remotes/origin/develop".to_owned(),
+                _ if b % 2 == 0 => format!("refs/heads/b{}", next(1000)),
+                _ => format!("refs/remotes/r{}/b{}", next(3), next(1000)),
+            };
+            stream += &format!("reset {name}\nfrom :{}\n\n", 1 + next(commits));
+        }
+        let mut import = Command::new("git")
+            .current_dir(dir)
+            .args(["fast-import", "--quiet", "--force"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        import.stdin.take().unwrap().write_all(stream.as_bytes()).unwrap();
+        assert!(import.wait().unwrap().success());
+        git(dir, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop"]);
+    }
+
+    /// The colour of every commit as git tells it: the first branch in order whose
+    /// `git rev-list --first-parent` lists the commit.
+    fn colours_by_git(dir: &Path) -> HashMap<String, String> {
+        let refs = git(dir, &["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes"]);
+        let mut branches: Vec<_> = refs
+            .lines()
+            .map(|full| {
+                let remote = full.starts_with("refs/remotes/");
+                let name = full.splitn(3, '/').nth(2).unwrap();
+                (colour_rank(name, remote), name, full)
+            })
+            .collect();
+        branches.sort_unstable();
+        let mut colours = HashMap::new();
+        for (_, name, full) in branches {
+            for id in git(dir, &["rev-list", "--first-parent", full, "--"]).lines() {
+                colours.entry(id.to_owned()).or_insert_with(|| name.to_owned());
+            }
+        }
+        colours
+    }
+
+    #[test]
+    fn graph_colours_match_git_on_random_histories() {
+        let mut seed = 1u32;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as usize % n
+        };
+        for (commits, branches) in [(12, 4), (150, 8), (200, 40), (400, 300)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let full = tmp.path().join("full");
+            std::fs::create_dir(&full).unwrap();
+            random_history(&full, commits, branches, &mut next);
+            git(
+                tmp.path(),
+                &["clone", "-q", "--no-single-branch", "--depth=5", "--no-local", full.to_str().unwrap(), "shallow"],
+            );
+            for dir in [full, tmp.path().join("shallow")] {
+                let expected = colours_by_git(&dir);
+                let repo = crate::Repo::discover(&dir).unwrap().unwrap();
+                let check = |query: crate::LogQuery| {
+                    let rows = repo.log(&query).unwrap();
+                    for row in &rows {
+                        let colour: Vec<_> = expected.get(&row.id).cloned().into_iter().collect();
+                        assert_eq!(row.containing_branches, colour, "{} in {} {query:?}", row.id, dir.display());
+                    }
+                    rows.len()
+                };
+                let log = crate::LogQuery { summary_only: true, ..Default::default() };
+                let all = check(log.clone());
+                assert!(all >= commits.min(20) / 4, "{all} rows");
+                check(crate::LogQuery { order: crate::LogOrder::Date, ..Default::default() });
+                // Paging: pages that start and end inside and across 64 rows.
+                let paged: usize = (0..all)
+                    .step_by(70)
+                    .map(|skip| check(crate::LogQuery { skip: skip as u32, limit: 70, ..log.clone() }))
+                    .sum();
+                assert_eq!(paged, all);
+                check(crate::LogQuery { text: Some("topic1".into()), ..log.clone() });
+                check(crate::LogQuery { authors: vec!["A1".into()], ..log.clone() });
+                check(crate::LogQuery { branches: vec!["main".into()], first_parent: true, ..log.clone() });
+                check(crate::LogQuery { no_merges: true, ..log });
+            }
+        }
+    }
+
+    /// The cost must not grow with the rows shown: a page of a long history once walked all of it
+    /// for every 64 rows.
+    #[test]
+    fn graph_colours_walk_each_commit_once() {
+        let mut seed = 7u32;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as usize % n
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        random_history(tmp.path(), 1000, 100, &mut next);
+        let on_a_first_parent_line = colours_by_git(tmp.path()).len();
+        let repo = crate::Repo::discover(tmp.path()).unwrap().unwrap();
+        for limit in [1, 64, 65, 1000] {
+            let query = crate::LogQuery { summary_only: true, limit, ..Default::default() };
+            COLOUR_STEPS.set(0);
+            repo.log(&query).unwrap();
+            assert_eq!(COLOUR_STEPS.get(), on_a_first_parent_line, "{limit} rows");
+        }
     }
 }

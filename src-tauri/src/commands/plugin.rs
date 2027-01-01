@@ -3,19 +3,22 @@
 //! [`PluginEvent`]s addressed to it (notifications, consent requests, tasks)
 //! plus broadcasts (list/theme/status item changes).
 
+use crate::commands::window::{ProgressThrottle, UpdateProgress};
 use crate::state::AppState;
 use ide_command::desktop_command;
-use ide_core::{IdeError, IdeResult};
+use ide_core::{IdeError, IdeResult, RequestId};
 use ide_extension::ActivationEvent;
+use ide_extension::install_set::InstallSet;
 use ide_host::plugins::intellij::{self, InstalledIntellijTheme, IntellijThemeSource};
 use ide_host::plugins::{
-    ActiveTheme, CatalogPlugin, Consent, EventKind, HostWorkspace, InstallPreview, PackageFile, PluginEvent,
-    PluginHost, PluginInfo, PluginsSnapshot,
+    ActiveTheme, CatalogPlugin, Consent, ConsentedPackage, DownloadWatch, EventKind, HostWorkspace, InstallPreview,
+    PackageFile, PluginEvent, PluginEventSink, PluginHost, PluginHostConfig, PluginInfo, PluginScreenshot,
+    PluginsSnapshot,
 };
 use ide_plugin::Limits;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -25,52 +28,133 @@ use tauri::{AppHandle, Manager, State, Window};
 /// How long `plugin_list` waits for the startup load before answering with what it has.
 const INITIAL_LOAD_WAIT: Duration = Duration::from_secs(5);
 
-/// `on-startup-finished` fires this long after the installed plugins are loaded.
-const STARTUP_FINISHED_DELAY: Duration = Duration::from_millis(1500);
-/// How often the marketplace index is read again (revocations).
-const MARKET_REFRESH: Duration = Duration::from_secs(24 * 60 * 60);
-/// Longest wait between two [`PluginHost::flush_events`] (a linked plugin's change wakes the
-/// pump earlier); [`PluginHost::tick`] runs every [`TICKS_PER_SUPERVISION`] of them.
-const EVENT_FLUSH: Duration = Duration::from_millis(250);
-const TICKS_PER_SUPERVISION: u32 = 20;
 /// Plugin changes (install, enable, grants) reach remote servers after this quiet time.
 const REMOTE_SYNC_DELAY: Duration = Duration::from_millis(800);
 
-/// Window label → its event channel.
-static SUBSCRIBERS: LazyLock<Mutex<HashMap<String, Channel<PluginEvent>>>> = LazyLock::new(Default::default);
+const MAX_PENDING_DIALOGS: usize = 32;
 
-fn deliver(client: Option<&str>, event: PluginEvent) {
-    let mut subs = SUBSCRIBERS.lock();
-    match client {
-        Some(label) => {
-            if let Some(ch) = subs.get(label)
-                && ch.send(event).is_err()
-            {
-                subs.remove(label);
-            }
-        }
-        None => subs.retain(|_, ch| ch.send(event.clone()).is_ok()),
+#[derive(Default)]
+struct Subscribers {
+    channels: BTreeMap<String, Channel<PluginEvent>>,
+    pending_dialogs: Vec<PluginEvent>,
+}
+
+impl Subscribers {
+    fn subscribe(&mut self, label: &str, channel: Channel<PluginEvent>) {
+        self.pending_dialogs.retain(|event| channel.send(event.clone()).is_err());
+        self.channels.insert(label.to_owned(), channel);
     }
+
+    /// Sends `event` to `client`, or without one to every window `allowed` accepts. A modeless
+    /// dialog revealed from a background event, or a permission dialog, opens in one window: `preferred` (the last
+    /// focused) when it can take it, else the first that can; with none subscribed yet it
+    /// waits for the next window.
+    fn deliver(
+        &mut self,
+        client: Option<&str>,
+        event: PluginEvent,
+        allowed: &dyn Fn(&str) -> bool,
+        preferred: Option<&str>,
+    ) {
+        match client {
+            Some(label) => {
+                if !allowed(label) {
+                    return;
+                }
+                if let Some(channel) = self.channels.get(label)
+                    && channel.send(event).is_err()
+                {
+                    self.channels.remove(label);
+                }
+            }
+            // The host only allows a declared modeless dialog to be revealed without a window.
+            None if matches!(event, PluginEvent::RevealView { .. } | PluginEvent::ConsentRequested { .. }) => {
+                let mut labels: Vec<String> = self.channels.keys().filter(|l| allowed(l)).cloned().collect();
+                if let Some(first) = preferred.and_then(|p| labels.iter().position(|l| l == p)) {
+                    labels[..=first].rotate_right(1);
+                }
+                let delivered = labels.into_iter().any(|label| {
+                    let sent = self.channels.get(&label).is_some_and(|ch| ch.send(event.clone()).is_ok());
+                    if !sent {
+                        self.channels.remove(&label);
+                    }
+                    sent
+                });
+                if !delivered
+                    && self.pending_dialogs.len() < MAX_PENDING_DIALOGS
+                    && !self.pending_dialogs.contains(&event)
+                {
+                    self.pending_dialogs.push(event);
+                }
+            }
+            None => self.channels.retain(|label, ch| !allowed(label) || ch.send(event.clone()).is_ok()),
+        }
+    }
+}
+
+static SUBSCRIBERS: LazyLock<Mutex<Subscribers>> = LazyLock::new(Default::default);
+
+fn window_project_scope(state: &AppState, window: &str) -> (Option<PathBuf>, Option<String>) {
+    let owner = AppState::owner_window(window);
+    if let Some(c) = state.remote_dev.get(owner) {
+        return (None, Some(c.project_key()));
+    }
+    if let Ok(p) = state.project(owner) {
+        let key = ide_host::plugins::local_project_key(&p.root);
+        return (Some(p.root.clone()), Some(key));
+    }
+    (None, None)
+}
+
+fn active_remote_project_keys(state: &AppState) -> std::collections::BTreeSet<String> {
+    state.remote_dev.all().into_iter().map(|(_, c)| c.project_key()).collect()
+}
+
+fn deliver_filtered(app: Option<&AppHandle>, client: Option<&str>, event: PluginEvent) {
+    let plugin_id = event.plugin_id().map(str::to_owned);
+    let state = app.and_then(|a| a.try_state::<AppState>());
+    let allowed = |label: &str| -> bool {
+        let (Some(pid), Some(state)) = (plugin_id.as_deref(), state.as_deref()) else {
+            return true;
+        };
+        let (_, project_key) = window_project_scope(state, label);
+        state.plugins.is_enabled_for_key(pid, project_key.as_deref())
+    };
+    let preferred = app.and_then(|a| a.try_state::<crate::windows::WindowsState>()).and_then(|w| w.last_focused());
+    SUBSCRIBERS.lock().deliver(client, event, &allowed, preferred.as_deref());
 }
 
 /// Delivers a plugin event to one window (remote windows: from their server).
 pub(crate) fn deliver_to(window: &str, event: PluginEvent) {
-    deliver(Some(window), event);
+    deliver_filtered(None, Some(window), event);
 }
 
-/// Re-syncs remote servers' plugins once plugin changes settle.
+/// Re-syncs remote servers' plugins once plugin changes settle, coalescing bursts so at most
+/// one sync runs at a time and any changes arriving mid-sync trigger one trailing pass.
 fn schedule_remote_sync(app: &AppHandle) {
-    static SCHEDULED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if SCHEDULED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    static PENDING: AtomicBool = AtomicBool::new(false);
+    PENDING.store(true, Ordering::Release);
+    if RUNNING.swap(true, Ordering::AcqRel) {
         return;
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(REMOTE_SYNC_DELAY).await;
-        SCHEDULED.store(false, std::sync::atomic::Ordering::Release);
-        let Some(state) = app.try_state::<crate::state::AppState>() else { return };
-        for (window, connection) in state.remote_dev.all() {
-            crate::remote_dev::sync_plugin_packages(&state.plugins, &connection, &window).await;
+        loop {
+            tokio::time::sleep(REMOTE_SYNC_DELAY).await;
+            PENDING.store(false, Ordering::Release);
+            if let Some(state) = app.try_state::<crate::state::AppState>() {
+                for (window, connection) in state.remote_dev.all() {
+                    crate::remote_dev::sync_plugin_packages(&state.plugins, &connection, &window).await;
+                }
+            }
+            if !PENDING.load(Ordering::Acquire) {
+                RUNNING.store(false, Ordering::Release);
+                if !PENDING.load(Ordering::Acquire) || RUNNING.swap(true, Ordering::AcqRel) {
+                    break;
+                }
+            }
         }
     });
 }
@@ -79,7 +163,10 @@ fn schedule_remote_sync(app: &AppHandle) {
 /// the background (no Wasm is instantiated until an activation event).
 pub fn create_host(app: &AppHandle, data_dir: &Path, project_host: &Arc<ide_host::Host>) -> IdeResult<Arc<PluginHost>> {
     let projects = Arc::downgrade(project_host);
-    let app = app.clone();
+    // The existing event sink owns the desktop reference. An optional input reader only borrows it.
+    let app = Arc::new(app.clone());
+    #[cfg(any(windows, target_os = "macos"))]
+    let input_app = Arc::downgrade(&app);
     let sink = move |client: Option<&str>, event: PluginEvent| {
         if matches!(event, PluginEvent::CommandsChanged)
             && app.try_state::<crate::state::AppState>().is_some_and(|s| !s.remote_dev.all().is_empty())
@@ -101,65 +188,56 @@ pub fn create_host(app: &AppHandle, data_dir: &Path, project_host: &Arc<ide_host
                 }
             }
         }
-        deliver(client, event);
-    };
-    let host = Arc::new(PluginHost::new(data_dir.join("plugins"), Arc::new(sink), Limits::default())?);
-    project_host.set_plugin_host(&host);
-    // Plugin languages join detection, LSP and DAP of every project (forks share the store),
-    // and the syntax of the ones without a built-in grammar comes from their plugin.
-    project_host.languages.attach_plugins(host.language_store().clone());
-    ide_language::set_external_syntax(Some(host.syntax_provider()));
-    ide_run::set_external_detection(Some(host.run_detection()));
-    // Java agents load only on this machine: `openidea-server` installs no source.
-    ide_run::java_agent::set_java_agent_source(Some(host.java_agents()));
-    host.set_workspace(Some(Arc::new(HostWorkspace(Arc::downgrade(project_host)))));
-    // The index published with each release is used until the user picks another one.
-    host.set_default_market_url(Some(ide_host::plugins::OFFICIAL_MARKET_INDEX.into()));
-    host.set_downloads(project_host.global_settings.effective().tool_downloads);
-    #[cfg(target_os = "macos")]
-    host.set_secret_store(Arc::new(KeychainSecrets));
-    // Secret Service / Windows Credential Manager elsewhere, like saved SSH and agent values.
-    #[cfg(not(target_os = "macos"))]
-    host.use_credential_store();
-    ide_host::plugins::set_editor_providers(Some(&host));
-    let weak = Arc::downgrade(project_host);
-    host.set_project_policy(Arc::new(move |root| {
-        weak.upgrade().is_some_and(|host| host.trust.trusted(root).unwrap_or(false))
-    }));
-    let loader = Arc::downgrade(&host);
-    std::thread::Builder::new().name("plugin-load".into()).spawn(move || {
-        let Some(host) = loader.upgrade() else { return };
-        host.load_all();
-        drop(host);
-        std::thread::sleep(STARTUP_FINISHED_DELAY);
-        let Some(host) = loader.upgrade() else { return };
-        host.startup_finished();
-        host.warm_component_cache();
-        let wake = host.event_wake();
-        drop(host);
-        // Event delivery; supervision (crash reports, idle reclaim, `on-schedule`);
-        // the daily marketplace check (revocations).
-        let mut market_due = std::time::Instant::now() + Duration::from_secs(60);
-        let mut tick_due = std::time::Instant::now() + EVENT_FLUSH * TICKS_PER_SUPERVISION;
-        loop {
-            wake.wait(EVENT_FLUSH);
-            let Some(host) = loader.upgrade() else { return };
-            host.flush_events();
-            if std::time::Instant::now() >= tick_due {
-                tick_due = std::time::Instant::now() + EVENT_FLUSH * TICKS_PER_SUPERVISION;
-                host.tick();
-            }
-            if std::time::Instant::now() >= market_due {
-                market_due = std::time::Instant::now() + MARKET_REFRESH;
-                if host.market_url().is_some()
-                    && let Err(e) = host.refresh_market()
-                {
-                    tracing::info!("plugin marketplace: {e}");
+        // A local path can also exist on a remote server. Its windows get their own events via deliver_to.
+        if matches!(event, PluginEvent::LineMarkersChanged { .. }) {
+            if let Some(projects) = projects.upgrade() {
+                for window in projects.windows() {
+                    deliver_filtered(Some(&app), Some(&window), event.clone());
                 }
             }
+            return;
         }
-    })?;
+        deliver_filtered(Some(&app), client, event);
+    };
+    let host = ide_host::plugins::construct(host_config(data_dir, project_host, Arc::new(sink)))?;
+    #[cfg(any(windows, target_os = "macos"))]
+    super::input_method::install_reader(input_app, &host);
     Ok(host)
+}
+
+/// The plugins under `<app-data>/plugins`, for the projects of `project_host`.
+pub(crate) fn host_config(
+    data_dir: &Path,
+    project_host: &Arc<ide_host::Host>,
+    sink: Arc<dyn PluginEventSink>,
+) -> PluginHostConfig {
+    let weak = Arc::downgrade(project_host);
+    PluginHostConfig {
+        plugins_dir: data_dir.join("plugins"),
+        sink,
+        workspace: Some(Arc::new(HostWorkspace(Arc::downgrade(project_host)))),
+        secret_store: {
+            #[cfg(target_os = "macos")]
+            {
+                Some(Arc::new(KeychainSecrets))
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                None
+            }
+        },
+        // Secret Service / Windows Credential Manager elsewhere, like saved SSH and agent values.
+        use_credential_store: !cfg!(target_os = "macos"),
+        // The official plugins (published with each release) are listed until the user picks another index.
+        default_market_url: Some(ide_host::plugins::OFFICIAL_MARKET_INDEX.into()),
+        downloads: Some(project_host.global_settings.effective().tool_downloads),
+        project_policy: Some(Arc::new(move |root| {
+            weak.upgrade().is_some_and(|host| host.trust.trusted(root).unwrap_or(false))
+        })),
+        host_wiring: Some(project_host.clone()),
+        limits: Limits::default(),
+        timing: Default::default(),
+    }
 }
 
 fn join_err(e: impl std::fmt::Display) -> IdeError {
@@ -175,7 +253,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> IdeResult<T> + Send + '
 #[tauri::command]
 #[specta::specta]
 pub fn plugin_subscribe(window: Window, on_event: Channel<PluginEvent>) {
-    SUBSCRIBERS.lock().insert(window.label().to_owned(), on_event);
+    SUBSCRIBERS.lock().subscribe(window.label(), on_event);
 }
 
 /// Installed and linked plugins plus the project plugins of this window's
@@ -186,15 +264,17 @@ pub fn plugin_subscribe(window: Window, on_event: Channel<PluginEvent>) {
 #[specta::specta]
 pub async fn plugin_list(window: Window, state: State<'_, AppState>) -> IdeResult<PluginsSnapshot> {
     let host = state.plugins.clone();
-    let root = state.project(window.label()).ok().map(|p| p.root.clone());
+    let (dev_root, project_key) = window_project_scope(&state, window.label());
+    let remote_keys = active_remote_project_keys(&state);
     blocking(move || {
         // A window opened at startup would otherwise see no plugins and drop the selected theme.
         host.wait_initial_load(INITIAL_LOAD_WAIT);
         host.sync_links();
-        if let Some(root) = &root {
+        host.set_remote_projects(remote_keys);
+        if let Some(root) = &dev_root {
             host.sync_project(root);
         }
-        Ok(host.list(root.as_deref()))
+        Ok(host.list_for_scope(dev_root.as_deref(), project_key.as_deref()))
     })
     .await
 }
@@ -202,18 +282,63 @@ pub async fn plugin_list(window: Window, state: State<'_, AppState>) -> IdeResul
 #[desktop_command(trust = outside_restricted)]
 #[tauri::command]
 #[specta::specta]
-pub async fn plugin_set_enabled(state: State<'_, AppState>, id: String, enabled: bool) -> IdeResult<()> {
+pub async fn plugin_set_enabled(
+    window: Window,
+    state: State<'_, AppState>,
+    id: String,
+    enabled: bool,
+) -> IdeResult<()> {
     let host = state.plugins.clone();
-    blocking(move || host.set_enabled(&id, enabled)).await
+    let (_, project_key) = window_project_scope(&state, window.label());
+    let remote_keys = active_remote_project_keys(&state);
+    blocking(move || {
+        host.set_remote_projects(remote_keys);
+        host.set_enabled_in_scope(&id, enabled, project_key.as_deref())
+    })
+    .await
 }
 
-/// Validates the package in `path` for the install page (nothing is copied).
+/// Sets or clears a per-project enablement override for `id` in this window's project.
+/// When `only_this_project` is true, disables `id` globally and enables it exclusively for this project.
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_set_project_enabled(
+    window: Window,
+    state: State<'_, AppState>,
+    id: String,
+    enabled: Option<bool>,
+    only_this_project: bool,
+) -> IdeResult<()> {
+    let host = state.plugins.clone();
+    let (_, project_key) = window_project_scope(&state, window.label());
+    let Some(project_key) = project_key else {
+        return Err(IdeError::invalid("per-project plugin enablement requires an open project"));
+    };
+    let remote_keys = active_remote_project_keys(&state);
+    blocking(move || {
+        host.set_remote_projects(remote_keys);
+        host.set_enabled_for_project(&id, &project_key, enabled, only_this_project)
+    })
+    .await
+}
+
+/// Validates the package in `path` for the install page (nothing is copied). `together`: the
+/// packages installed together with it, whose APIs it may call.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub async fn plugin_preview_install(state: State<'_, AppState>, path: PathBuf) -> IdeResult<InstallPreview> {
+pub async fn plugin_preview_install(
+    state: State<'_, AppState>,
+    path: PathBuf,
+    together: Vec<PathBuf>,
+) -> IdeResult<InstallPreview> {
     let host = state.plugins.clone();
-    blocking(move || host.preview_install(&path)).await
+    blocking(move || {
+        let together: Vec<&Path> = together.iter().map(PathBuf::as_path).collect();
+        host.preview_install_with(&path, &together)
+    })
+    .await
 }
 
 /// Installs the plugin package in `path` (a folder with `plugin.toml`) with
@@ -224,6 +349,18 @@ pub async fn plugin_preview_install(state: State<'_, AppState>, path: PathBuf) -
 pub async fn plugin_install_dir(state: State<'_, AppState>, path: PathBuf, consent: Consent) -> IdeResult<PluginInfo> {
     let host = state.plugins.clone();
     blocking(move || host.install_from_dir(&path, &consent)).await
+}
+
+/// Installs `packages` in order, or none of them: a plugin after the plugins it depends on.
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_install_set(
+    state: State<'_, AppState>,
+    packages: Vec<ConsentedPackage>,
+) -> IdeResult<Vec<PluginInfo>> {
+    let host = state.plugins.clone();
+    blocking(move || host.install_set(&packages)).await
 }
 
 /// Confirms a plugin waiting for consent (project plugins, new capabilities).
@@ -302,6 +439,50 @@ pub async fn plugin_forget_net_setting(
 ) -> IdeResult<PluginInfo> {
     let plugins = state.plugins.clone();
     blocking(move || plugins.forget_net_setting(&id, &setting, http)).await
+}
+
+/// The folder path a `fs.read:setting:` grant derives from `value`, validated
+/// with the manifest path rules; an error refuses the value.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_fs_read_setting_path(
+    state: State<'_, AppState>,
+    id: String,
+    setting: String,
+    value: String,
+) -> IdeResult<String> {
+    let plugins = state.plugins.clone();
+    blocking(move || plugins.fs_read_setting_path(&id, &setting, &value)).await
+}
+
+/// Approves `path` for the plugin's `fs.read:setting:<key>` grant (applied in
+/// Settings, or the pending row); refused when the setting no longer holds it.
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_approve_fs_read_setting(
+    state: State<'_, AppState>,
+    id: String,
+    setting: String,
+    path: String,
+) -> IdeResult<PluginInfo> {
+    let plugins = state.plugins.clone();
+    blocking(move || plugins.approve_fs_read_setting(&id, &setting, &path)).await
+}
+
+/// Drops the approved folder path of a `fs.read:setting:<key>` grant (revoked,
+/// or the setting's value cleared).
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_forget_fs_read_setting(
+    state: State<'_, AppState>,
+    id: String,
+    setting: String,
+) -> IdeResult<PluginInfo> {
+    let plugins = state.plugins.clone();
+    blocking(move || plugins.forget_fs_read_setting(&id, &setting)).await
 }
 
 /// Validated assets of a plugin whose id starts with `prefix` (icon theme mapping and SVGs).
@@ -385,16 +566,37 @@ pub(crate) async fn plugin_event_kinds(window: tauri::Window) -> Vec<EventKind> 
 }
 
 /// The page of a plugin's web view or custom editor (`web = …`). Projectless
-/// Get from VCS windows show clone-source pages; Restricted Mode still runs no plugin UI.
-#[desktop_command(trust = outside_restricted)]
+/// Get from VCS windows show clone-source pages, and loose files' windows the editor panels;
+/// Restricted Mode still runs no plugin UI.
+#[desktop_command(trust = outside_project)]
 #[tauri::command]
 #[specta::specta]
 pub fn plugin_web_page(
+    window: tauri::Window,
     state: State<'_, AppState>,
     plugin_id: String,
     view: String,
+    detached_frame: Option<String>,
 ) -> IdeResult<ide_host::plugins::web::WebPage> {
-    state.plugins.web_page(&plugin_id, &view)
+    let page = state.plugins.web_page(&plugin_id, &view)?;
+    // WebView2 does not route the subresources of a cross-origin iframe in a window.open()
+    // popup to the custom protocol (see `crate::plugin_web`).
+    if cfg!(windows)
+        && let Some(frame) = detached_frame
+        && let Some(path) =
+            crate::plugin_web::loopback_url(&state.plugins, window.label(), &frame, &plugin_id, &view, &page.path)
+    {
+        return Ok(ide_host::plugins::web::WebPage { path });
+    }
+    Ok(page)
+}
+
+/// Gives up the loopback URL [`plugin_web_page`] made for `detached_frame`.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn plugin_web_page_release(window: tauri::Window, detached_frame: String) {
+    crate::plugin_web::release_frame(window.label(), &detached_frame);
 }
 
 #[desktop_command(trust = trusted)]
@@ -526,6 +728,15 @@ pub fn plugin_market_url(state: State<'_, AppState>) -> Option<String> {
     state.plugins.market_url()
 }
 
+/// When the marketplace's plugins were last read (Unix ms).
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn plugin_market_read_at(state: State<'_, AppState>) -> Option<f64> {
+    let read = state.plugins.market_read_at()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(read.as_millis() as f64)
+}
+
 /// Sets the marketplace index URL (an `https://…/index.json` or a local path; `None` for the default).
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -534,13 +745,100 @@ pub fn plugin_set_market_url(state: State<'_, AppState>, url: Option<String>) {
     state.plugins.set_market_url(url);
 }
 
-/// Downloads and checks a marketplace plugin; returns the folder for the install page.
+/// What installing a marketplace plugin brings along, with the optional dependencies in `optional`.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub async fn plugin_market_download(state: State<'_, AppState>, id: String) -> IdeResult<PathBuf> {
+pub async fn plugin_market_install_set(
+    state: State<'_, AppState>,
+    id: String,
+    optional: Vec<String>,
+) -> IdeResult<InstallSet> {
     let host = state.plugins.clone();
-    blocking(move || host.download_market_plugin(&id)).await
+    blocking(move || host.market_install_set(&id, &optional)).await
+}
+
+/// Downloads and checks a marketplace plugin (`version`, or the one offered); returns the folder for the install page.
+/// Streams the bytes read to `on_progress`; cancellable through `request`.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_market_download(
+    state: State<'_, AppState>,
+    id: String,
+    version: Option<String>,
+    request: RequestId,
+    on_progress: Channel<UpdateProgress>,
+) -> IdeResult<PathBuf> {
+    let host = state.plugins.clone();
+    let cancel = state.begin_request(request);
+    let result = blocking(move || {
+        let throttle = Mutex::new(ProgressThrottle::default());
+        let progress = |read, total| {
+            if let Some(progress) = throttle.lock().report(read, total) {
+                let _ = on_progress.send(progress);
+            }
+        };
+        let watch = DownloadWatch { progress: &progress, cancel: &cancel };
+        host.download_market_version_watched(&id, version.as_deref(), Some(watch))
+    })
+    .await;
+    state.end_request(request);
+    result
+}
+
+/// Downloads the marketplace's newer version of the installed plugin `id` without installing it:
+/// it is installed the next time the IDE starts. `None` when no update of `id` is offered.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_download_update(
+    state: State<'_, AppState>,
+    id: String,
+) -> IdeResult<Option<ide_host::plugins::DownloadedPluginUpdate>> {
+    let host = state.plugins.clone();
+    blocking(move || host.download_plugin_update(&id)).await
+}
+
+/// Whether a window of this process took the downloaded plugin updates already: they are
+/// installed once, at startup.
+static DOWNLOADED_UPDATES_TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The plugin updates downloaded ahead, for the first window of this process to install;
+/// later calls get none, so updates downloaded while the IDE runs wait for the next start.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_take_downloaded_updates(
+    state: State<'_, AppState>,
+) -> IdeResult<Vec<ide_host::plugins::DownloadedPluginUpdate>> {
+    if DOWNLOADED_UPDATES_TAKEN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return Ok(Vec::new());
+    }
+    // Switched off since the download: nothing is installed without asking any more.
+    if !state.global_settings.read_effective(|s| s.general.auto_download_plugin_updates) {
+        return Ok(Vec::new());
+    }
+    let host = state.plugins.clone();
+    blocking(move || Ok(host.downloaded_plugin_updates())).await
+}
+
+/// The screenshots of a marketplace plugin, downloaded and checked.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_market_screenshots(state: State<'_, AppState>, id: String) -> IdeResult<Vec<PluginScreenshot>> {
+    let host = state.plugins.clone();
+    blocking(move || host.market_screenshots(&id)).await
+}
+
+/// The screenshots of an installed plugin, from its package.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_screenshots(state: State<'_, AppState>, plugin_id: String) -> IdeResult<Vec<PluginScreenshot>> {
+    let host = state.plugins.clone();
+    blocking(move || host.installed_screenshots(&plugin_id)).await
 }
 
 /// Unpacks a package file (`.oiplugin` or `.zip`); returns the folder for the install page.
@@ -660,12 +958,58 @@ impl ide_host::plugins::SecretStore for KeychainSecrets {
         }
         .map_err(|e| e.to_string())
     }
+
+    fn names(&self, plugin: &str) -> Vec<String> {
+        keychain_accounts(security_framework::item::ItemSearchOptions::new().service(&Self::service(plugin)))
+    }
 }
 
 #[cfg(target_os = "macos")]
 impl KeychainSecrets {
     fn service(plugin: &str) -> String {
         format!("ai.l0ng.openidea.plugin.{plugin}")
+    }
+}
+
+/// The account names of the passwords `search` matches. Only attributes are read, never a value,
+/// so the keychain doesn't ask for access.
+#[cfg(target_os = "macos")]
+fn keychain_accounts(search: &mut security_framework::item::ItemSearchOptions) -> Vec<String> {
+    use security_framework::item::{ItemClass, Limit};
+    let found = search.class(ItemClass::generic_password()).load_attributes(true).limit(Limit::All).search();
+    let mut names: Vec<String> = match found {
+        Ok(items) => items.iter().filter_map(|i| i.simplify_dict()?.remove("acct")).collect(),
+        // errSecItemNotFound: nothing is stored.
+        Err(e) if e.code() == -25300 => Vec::new(),
+        Err(e) => {
+            tracing::warn!("plugin secrets: the keychain could not be listed: {e}");
+            Vec::new()
+        }
+    };
+    names.sort();
+    names
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod keychain_tests {
+    use super::keychain_accounts;
+    use security_framework::item::ItemSearchOptions;
+    use security_framework::os::macos::keychain::CreateOptions;
+
+    #[test]
+    fn the_names_of_a_plugin_s_stored_secrets_are_listed() {
+        // A keychain of its own: the login keychain is not touched.
+        let dir = tempfile::tempdir().unwrap();
+        let keychain = CreateOptions::new().password("test").create(dir.path().join("test.keychain")).unwrap();
+        let names = |service: &str| {
+            keychain_accounts(ItemSearchOptions::new().keychains(std::slice::from_ref(&keychain)).service(service))
+        };
+        assert!(names("one").is_empty());
+        for (service, account) in [("one", "token"), ("one", "accounts/a b"), ("two", "other")] {
+            keychain.set_generic_password(service, account, b"value").unwrap();
+        }
+        assert_eq!(names("one"), ["accounts/a b", "token"]);
+        assert_eq!(names("two"), ["other"]);
     }
 }
 
@@ -695,17 +1039,25 @@ pub fn plugin_set_theme_frame(state: State<'_, AppState>, color: Option<String>)
 
 ide_command::desktop_domain!(
     plugin_activation_event,
+    plugin_approve_fs_read_setting,
     plugin_approve_net_setting,
     plugin_assets,
     plugin_catalog,
+    plugin_download_update,
+    plugin_forget_fs_read_setting,
     plugin_forget_net_setting,
+    plugin_fs_read_setting_path,
     plugin_grant,
     plugin_install_dir,
+    plugin_install_set,
     plugin_installed_intellij_themes,
     plugin_list,
     plugin_log_tab_spawn,
     plugin_market,
     plugin_market_download,
+    plugin_market_install_set,
+    plugin_market_read_at,
+    plugin_market_screenshots,
     plugin_market_url,
     plugin_net_setting_host,
     plugin_preview_install,
@@ -714,19 +1066,115 @@ ide_command::desktop_domain!(
     plugin_release_package_preview,
     plugin_revoke_net_host,
     plugin_roll_back,
+    plugin_screenshots,
     plugin_secrets,
     plugin_set_capability,
     plugin_set_enabled,
     plugin_set_market_url,
+    plugin_set_project_enabled,
     plugin_set_secret,
     plugin_set_theme,
     plugin_set_theme_frame,
     plugin_stage_package,
     plugin_subscribe,
+    plugin_take_downloaded_updates,
     plugin_uninstall,
     plugin_unpack_package,
     plugin_web_page,
+    plugin_web_page_release,
     plugin_web_pty_spawn,
     plugin_web_read_file,
     plugin_web_save_file,
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::{Receiver, channel};
+
+    fn recording_channel() -> (Channel<PluginEvent>, Receiver<PluginEvent>) {
+        let (sender, receiver) = channel();
+        let ipc_channel = Channel::new(move |message| {
+            sender.send(message.deserialize().unwrap()).unwrap();
+            Ok(())
+        });
+        (ipc_channel, receiver)
+    }
+
+    fn reveal_dialog() -> PluginEvent {
+        PluginEvent::RevealView { plugin_id: "test.backup".to_owned(), view: "backup-results".to_owned(), anchor: None }
+    }
+
+    #[test]
+    fn queues_one_reveal_until_a_window_subscribes() {
+        let mut subscribers = Subscribers::default();
+        let event = reveal_dialog();
+        subscribers.deliver(None, event.clone(), &|_| true, None);
+        subscribers.deliver(None, event.clone(), &|_| true, None);
+
+        let (first_channel, first) = recording_channel();
+        subscribers.subscribe("main", first_channel);
+        let (second_channel, second) = recording_channel();
+        subscribers.subscribe("second", second_channel);
+
+        assert_eq!(first.try_iter().collect::<Vec<_>>(), std::slice::from_ref(&event));
+        assert_eq!(second.try_iter().count(), 0);
+
+        subscribers.deliver(Some("second"), event.clone(), &|_| true, None);
+        assert_eq!(second.try_iter().collect::<Vec<_>>(), [event]);
+        assert_eq!(first.try_iter().count(), 0);
+    }
+
+    #[test]
+    fn a_permission_dialog_opens_in_one_window() {
+        let mut subscribers = Subscribers::default();
+        let (first_channel, first) = recording_channel();
+        subscribers.subscribe("main", first_channel);
+        let (second_channel, second) = recording_channel();
+        subscribers.subscribe("second", second_channel);
+
+        let event = PluginEvent::ConsentRequested { plugin_id: "acme.reader".into(), capabilities: Vec::new() };
+        subscribers.deliver(None, event.clone(), &|_| true, Some("second"));
+        assert_eq!(second.try_iter().collect::<Vec<_>>(), [event]);
+        assert_eq!(first.try_iter().count(), 0);
+    }
+
+    #[test]
+    fn background_reveal_reaches_one_live_window() {
+        let mut subscribers = Subscribers::default();
+        subscribers.subscribe("closed", Channel::new(|_| Err(tauri::Error::WebviewNotFound)));
+        let (first_channel, first) = recording_channel();
+        subscribers.subscribe("main", first_channel);
+        let (second_channel, second) = recording_channel();
+        subscribers.subscribe("second", second_channel);
+
+        let event = reveal_dialog();
+        subscribers.deliver(None, event.clone(), &|_| true, None);
+
+        assert_eq!(first.try_iter().collect::<Vec<_>>(), [event]);
+        assert_eq!(second.try_iter().count(), 0);
+        assert!(!subscribers.channels.contains_key("closed"));
+        assert!(subscribers.pending_dialogs.is_empty());
+    }
+
+    #[test]
+    fn background_reveal_prefers_the_last_focused_window_that_has_the_plugin() {
+        let mut subscribers = Subscribers::default();
+        let (main_channel, main) = recording_channel();
+        subscribers.subscribe("main", main_channel);
+        let (second_channel, second) = recording_channel();
+        subscribers.subscribe("second", second_channel);
+        let (third_channel, third) = recording_channel();
+        subscribers.subscribe("third", third_channel);
+
+        let event = reveal_dialog();
+        subscribers.deliver(None, event.clone(), &|_| true, Some("second"));
+        assert_eq!(second.try_iter().collect::<Vec<_>>(), std::slice::from_ref(&event));
+        assert_eq!(main.try_iter().count() + third.try_iter().count(), 0);
+
+        // The last focused window's project has the plugin disabled: the next window takes it.
+        subscribers.deliver(None, event.clone(), &|label| label != "second", Some("second"));
+        assert_eq!(main.try_iter().collect::<Vec<_>>(), [event]);
+        assert_eq!(second.try_iter().count() + third.try_iter().count(), 0);
+    }
+}

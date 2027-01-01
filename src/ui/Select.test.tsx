@@ -28,6 +28,22 @@ const query = (value: string) => fireEvent.change(screen.getByRole("textbox"), {
 const key = (key: string, target = list()) => fireEvent.keyDown(target, { key });
 
 describe("Select", () => {
+  it("lists names containing the query before loose subsequence matches, then picks the first with Enter (#10304)", () => {
+    const branches = [
+      "origin/feature-a-20240830-15615",
+      "origin/feature-b-25916-20830",
+      "origin/feature-c-20260814-25030",
+    ].map((name) => ({ value: name, label: name }));
+    const changed = setup(true, branches);
+    query("20830");
+    expect(labels()).toEqual([
+      "origin/feature-b-25916-20830",
+      "origin/feature-a-20240830-15615",
+      "origin/feature-c-20260814-25030",
+    ]);
+    key("Enter", screen.getByRole("textbox"));
+    expect(changed).toHaveBeenCalledExactlyOnceWith("origin/feature-b-25916-20830");
+  });
   it("focuses the search input when opened", async () => {
     setup();
     await waitFor(() => expect(screen.getByRole("textbox")).toHaveFocus());
@@ -84,6 +100,22 @@ describe("Select", () => {
     key("Enter", input);
     expect(changed).toHaveBeenCalledExactlyOnceWith("other/BlueMoon");
   });
+  it("finds names typed in the wrong keyboard layout after matches of the query as typed", () => {
+    for (const [key, code] of [
+      ["з", "KeyP"],
+      ["к", "KeyR"],
+      ["щ", "KeyO"],
+      ["в", "KeyD"],
+    ] as const)
+      window.dispatchEvent(new KeyboardEvent("keydown", { key, code }));
+    setup(true, [
+      { value: "producer", label: "producer" },
+      { value: "typed", label: "зкщв" },
+      { value: "prod", label: "prod" },
+    ]);
+    query("зкщв");
+    expect(labels()).toEqual(["зкщв", "producer", "prod"]);
+  });
   it("keeps exact substrings alongside fuzzy matches in original order", () => {
     setup(true, [
       { value: "exact", label: "Beam" },
@@ -110,6 +142,16 @@ describe("Select", () => {
     key("m");
     key("Enter");
     expect(changed).toHaveBeenCalledExactlyOnceWith("other/BlueMoon");
+  });
+  it("reaches an option by typing its keywords when its label is written another way", () => {
+    const changed = setup(false, [
+      { value: "100", label: "100", keywords: "100" },
+      { value: "1000", label: "1,000", keywords: "1000" },
+      { value: "5000", label: "5,000", keywords: "5000" },
+    ]);
+    for (const digit of "1000") key(digit);
+    key("Enter");
+    expect(changed).toHaveBeenCalledExactlyOnceWith("1000");
   });
   it("opens a searchable list from a key typed on the closed trigger, with that key as the query", async () => {
     const onChange = vi.fn();

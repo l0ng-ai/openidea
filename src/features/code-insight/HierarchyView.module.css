@@ -10,6 +10,7 @@
   background: none;
 }
 .toolbar {
+  composes: toolWindowToolbar from "../../ui/Toolbar.module.css";
   min-height: var(--h-header);
   flex: none;
   display: flex;
@@ -22,6 +23,10 @@
   display: flex;
   align-items: center;
   gap: var(--space-0-5);
+}
+.scope {
+  max-width: min(100%, 16em);
+  font-size: var(--fs-small);
 }
 .note {
   flex: none;

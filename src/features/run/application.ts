@@ -9,6 +9,7 @@ import { CLASSPATH, JUNIT_RUNNER_MAIN, TEST_CLASSPATH, jvmModuleDir, parseJavaAr
 import { useProject } from "@/platform/project";
 import { isTestPath, rootFor } from "@/platform/languageSettings";
 import { currentRoots } from "@/platform/projectRoots";
+import { instrumentationClass } from "./gradleModuleTests";
 import { simpleClassName } from "./jvmTargets";
 import { withMavenTests } from "./mavenTests";
 
@@ -74,11 +75,13 @@ export function jvmTestConfig(fileConfig: RunConfig, className: string, method: 
         id,
         name,
         env: { ...fileConfig.env },
-        args: [
-          ...(args[args.length - 1] === "--tests" ? args.slice(0, -1) : args),
-          "--tests",
-          method ? `${className}.${method}` : className,
-        ],
+        args: fileConfig.args.at(-1)?.startsWith(instrumentationClass)
+          ? [...args, instrumentationClass + className + (method ? "#" + method : "")]
+          : [
+              ...(args[args.length - 1] === "--tests" ? args.slice(0, -1) : args),
+              "--tests",
+              method ? `${className}.${method}` : className,
+            ],
       };
   }
   return null;

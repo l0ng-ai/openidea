@@ -2,10 +2,11 @@
  * The workbench on a phone: one page at a time above a bottom bar, instead of
  * tool window stripes and side panels around the editor. Pages are the
  * registered tool windows themselves (`ToolWindowView`, header and all) and the
- * editor area; More lists the tool windows without a place in the bar.
+ * editor area; More lists the pages without a place in the bar.
  */
 import {
   useCallback,
+  useContext,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -13,11 +14,13 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { flushSync } from "react-dom";
 import clsx from "clsx";
 import { T } from "@/ui/T";
 import { Icon } from "@/ui";
 import { backFromPopup, isPopupOpen, topPopupElement } from "@/ui/popupState";
 import { installSwipe, isIOSDevice } from "@/ui/swipe";
+import { dismissPhoneSurface, phoneDetail } from "@/ui/phoneMotion";
 import { tx } from "@/platform/i18n";
 import { executeAction } from "@/platform/actions";
 import { Balloons } from "../Notifications";
@@ -33,6 +36,7 @@ import {
   GIT_VIEWS,
   installMobileShellFollow,
   PAGE_OF_TOOL_WINDOW,
+  PhoneControls,
   popEditor,
   setMobilePage,
   toolWindowOfPage,
@@ -204,7 +208,7 @@ function toolWindowOfGit(): string | null {
   return toolWindowOfPage("git", useMobileShell.getState().gitView, (id) => windows.has(id));
 }
 
-/** A page the bar or More can open: a fixed page (Agents, Git, Database) or a tool window. */
+/** A page the bar or More can open: a built-in page or a tool window. */
 interface Destination {
   slot: TabSlot;
   label: string;
@@ -311,6 +315,8 @@ function GitSwitcher({ windows, view }: { windows: Map<string, ToolWindowContrib
 }
 
 export function MobileShell() {
+  const phone = useContext(PhoneControls);
+  const banners = useContributions((s) => s.workbenchBanners);
   const { page, gitView, returnTo } = useMobileShell();
   const windows = useContributions((s) => s.toolWindows);
   const branchWidget = useContributions((s) => s.titleItems.get("vcs.branch"));
@@ -319,7 +325,7 @@ export function MobileShell() {
   // Tool windows stay mounted once shown, so a page keeps its state when the user comes back.
   const [visited, setVisited] = useState<string[]>([]);
   const [switchers, setSwitchers] = useState<HTMLDivElement | null>(null);
-  useToolbarLabelWidth(switchers);
+  useToolbarLabelWidth(phone ? null : switchers);
   if (current && windows.has(current) && !visited.includes(current)) setVisited([...visited, current]);
 
   useEffect(() => installMobileShellFollow(), []);
@@ -337,7 +343,6 @@ export function MobileShell() {
     return tw ? toolWindowTitle(tw) : tx(fallback);
   };
   const unavailable = useToolWindowAvailability((s) => s.unavailable);
-  const usage = useMobileTabs((s) => s.usage);
   const destinations: Destination[] = [
     windows.has("agents") && {
       slot: "agents",
@@ -345,6 +350,7 @@ export function MobileShell() {
       icon: "toolwindow-agents",
       badgeOf: windows.get("agents"),
     },
+    { slot: "editor", label: tx("Editor"), icon: "file-code" },
     GIT_VIEWS.some((id) => windows.has(id)) && {
       slot: "git",
       label: "Git",
@@ -357,10 +363,9 @@ export function MobileShell() {
       .map((tw): Destination => ({ slot: `tool:${tw.id}`, label: toolWindowTitle(tw), icon: tw.icon, badgeOf: tw })),
   ].filter((d): d is Destination => !!d);
   const bySlot = new Map(destinations.map((d) => [d.slot, d]));
-  destinations.sort((a, b) => compareSlots(usage, a.slot, b.slot, (s) => bySlot.get(s)?.label ?? s));
+  destinations.sort(compareSlots);
   const tabs: Tab[] = [
     ...pinned.flatMap((item): Tab[] => {
-      if (item === "editor") return [{ page: "editor", label: tx("Editor"), icon: "file-code" }];
       const d = bySlot.get(item);
       return d ? [asTab(d)] : [];
     }),
@@ -376,6 +381,7 @@ export function MobileShell() {
   const back = nav?.back ?? (returnTo ? popEditor : offBar ? goToMore : undefined);
   // Android's Back and iOS's swipe from the left edge: the top popup, then editing the bar, then the page.
   const goBack = useEffectEvent((): boolean => {
+    if (phone?.covered) return false;
     if (backFromPopup()) return true;
     if (editing) {
       setEditingTabs(false);
@@ -385,7 +391,7 @@ export function MobileShell() {
     back();
     return true;
   });
-  const canGoBack = useEffectEvent(() => isPopupOpen() || (!editing && !!back));
+  const canGoBack = useEffectEvent(() => !phone?.covered && (isPopupOpen() || (!editing && !!back)));
   useEffect(() => {
     const onAndroidBack = (event: Event) => {
       if (goBack()) event.preventDefault();
@@ -404,7 +410,7 @@ export function MobileShell() {
     previous.current = page;
     const el = active.current;
     // Only a push has direction. Switching tabs and revealing the page after a swipe are immediate.
-    if (!el || from === page || !(returnTo === from || (offBar && from === "more"))) return;
+    if (!el || page === "editor" || from !== "more" || !offBar) return;
     el.dataset.entering = "";
     const clear = (event?: AnimationEvent) => {
       if (!event || event.target === el) el.removeAttribute("data-entering");
@@ -416,7 +422,7 @@ export function MobileShell() {
       el.removeEventListener("animationend", clear);
       el.removeEventListener("animationcancel", clear);
     };
-  }, [page, returnTo, offBar]);
+  }, [page, offBar]);
   useEffect(() => {
     if (!isIOSDevice()) return;
     return installSwipe(window, {
@@ -429,39 +435,52 @@ export function MobileShell() {
         if (!canGoBack()) return null;
         const layer = isPopupOpen() ? topPopupElement() : active.current;
         if (!layer) return null;
-        const details = layer.querySelectorAll<HTMLElement>("[data-phone-detail]");
-        const detail = details[details.length - 1];
+        const detail = phoneDetail(layer);
         if (detail) return detail;
         if (layer === active.current) return layer;
         return layer.matches("[data-phone-sheet='page']") ? layer.closest<HTMLElement>("[data-dialog-backdrop]") : null;
       },
-      complete: () => void goBack(),
+      // Commit the pop before the browser can paint the outgoing page back at x = 0.
+      complete: () => flushSync(() => goBack()),
     });
   }, []);
 
   return (
-    <div className={clsx(styles.shell, nav && styles.detail)} data-mobile-shell="">
+    <div className={clsx(styles.shell, nav && styles.detail, phone && styles.paired)} data-mobile-shell="">
       {nav ? (
         // A tool window at a sub-page: the top bar is its navigation bar.
         <header className={clsx(styles.appBar, styles.navBar)}>
-          <button type="button" className={styles.iconButton} aria-label={tx("Back")} onClick={nav.back}>
+          <button
+            type="button"
+            className={styles.iconButton}
+            aria-label={tx("Back")}
+            onClick={() => dismissPhoneSurface(active.current, nav.back, true)}
+          >
             <Icon name="chevron-left" size={22} />
           </button>
           <div className={styles.navTitle}>
             <span className={styles.navTitleText}>{nav.title}</span>
             {nav.detail && <span className={styles.navDetail}>{nav.detail}</span>}
           </div>
-          <div className={styles.navActions}>{nav.actions}</div>
+          <div className={styles.navActions}>
+            {current === "agents" && phone?.project}
+            {nav.actions}
+          </div>
         </header>
       ) : (
         <header className={styles.appBar}>
           {offBar || returnTo ? (
-            <button type="button" className={styles.iconButton} aria-label={tx("Back")} onClick={back}>
+            <button
+              type="button"
+              className={styles.iconButton}
+              aria-label={tx("Back")}
+              onClick={returnTo ? back : () => back && dismissPhoneSurface(active.current, back, true)}
+            >
               <Icon name="chevron-left" size={22} />
             </button>
           ) : null}
           <div ref={setSwitchers} className={styles.switchers}>
-            <ProjectButton />
+            {phone?.project ?? <ProjectButton />}
             {branchWidget ? <TitleItem item={branchWidget} /> : <VcsFallback />}
           </div>
           <button
@@ -482,6 +501,8 @@ export function MobileShell() {
           </button>
         </header>
       )}
+      {phone && [...banners.values()].map(({ id, component: Banner }) => <Banner key={id} />)}
+      {phone?.notices}
       {page === "git" && <GitSwitcher windows={windows} view={gitView} />}
       <ToolWindowAsPage.Provider value={true}>
         <main className={styles.pages}>
@@ -506,7 +527,7 @@ export function MobileShell() {
           {tabPage === "more" && (
             <div
               ref={page === "more" ? active : null}
-              className={clsx(styles.page, (offBar || returnTo === "more") && styles.behind)}
+              className={clsx(styles.page, (returnTo ? returnTo === "more" : offBar) && styles.behind)}
               hidden={page !== "more"}
               inert={page !== "more"}
               aria-hidden={page !== "more"}

@@ -1,5 +1,5 @@
 import type { ChangedFile, Commit, Settings } from "@/bindings";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const vcsCommitFiles = vi.fn();
@@ -26,7 +26,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 
 import { useProject } from "@/platform/project";
 import { provideEditorService, type EditorInput } from "@/workbench/contributions";
-import { diffInput, readDiffSide, type DiffData } from "../diffInput";
+import { diffInput, diffWindowShows, readDiffSide, type DiffData } from "../diffInput";
 import { CommitDetails } from "../log/CommitDetails";
 import { toLogChanges } from "../logChanges";
 import { DEFAULT_LOG_OPTIONS, useLogOptions } from "../logOptions";
@@ -55,7 +55,8 @@ const files: ChangedFile[] = [
 const shownInput = diffInput(toLogChanges(files, commit, "/repo")[0]!.diff);
 const openInput = vi.fn(async (_input: EditorInput) => undefined);
 const activeInput = vi.fn(() => shownInput);
-provideEditorService({ activeInput, openInput } as never);
+const closeInput = vi.fn(async (_key: string) => true);
+provideEditorService({ activeInput, openInput, closeInput } as never);
 
 const diffAsEditorTab = (on: boolean) =>
   useProject.setState({ settings: { vcs: { diffAsEditorTab: on } } as Settings });
@@ -69,6 +70,7 @@ beforeEach(() => {
   vcsFileAt.mockReset();
   svnRepositoryFileAt.mockReset();
   openInput.mockClear();
+  closeInput.mockClear();
   activeInput.mockClear();
 });
 
@@ -192,5 +194,115 @@ describe("Git Log selection preview", () => {
     render(<CommitDetails commits={[commit]} />);
     await selectSecondFile();
     expect(openInput).toHaveBeenCalledTimes(1);
+  });
+
+  it("selects the file a diff window moves to, as it does for a diff tab", async () => {
+    render(<CommitDetails commits={[commit]} />);
+    const row = (name: string) => screen.getByText(name).closest("[data-row]");
+    await screen.findByText("b.ts");
+    expect(row("a.ts")).toHaveAttribute("aria-selected", "true");
+
+    act(() => diffWindowShows(toLogChanges(files, commit, "/repo")[1]!.diff));
+    expect(row("b.ts")).toHaveAttribute("aria-selected", "true");
+    expect(row("a.ts")).toHaveAttribute("aria-selected", "false");
+
+    // Another commit's diff of the same file leaves the selection alone.
+    act(() => diffWindowShows(toLogChanges(files, { ...commit, id: "d".repeat(40) }, "/repo")[0]!.diff));
+    expect(row("b.ts")).toHaveAttribute("aria-selected", "true");
+    expect(openInput).not.toHaveBeenCalled();
+  });
+
+  describe("when another commit is selected", () => {
+    const next: Commit = { ...commit, id: "d".repeat(40), shortId: "d".repeat(8) };
+    const last: Commit = { ...commit, id: "e".repeat(40), shortId: "e".repeat(8) };
+    const commits = [commit, next, last];
+    const diffOf = (c: Commit, file = 0) => diffInput(toLogChanges(files, c, "/repo")[file]!.diff);
+    // As in GitLog, the selection is the pane's key.
+    const pane = (c: Commit) => <CommitDetails key={c.id} commits={commits} />;
+    const select = (c: Commit) => useGitLog.setState({ commits, selected: c.id, selection: [c.id] });
+    const settle = () =>
+      act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      });
+
+    beforeEach(() => {
+      diffAsEditorTab(true);
+      select(commit);
+    });
+    afterEach(() => {
+      activeInput.mockImplementation(() => shownInput);
+      useGitLog.setState({ revealFile: null });
+    });
+
+    async function move(...to: Commit[]) {
+      const view = render(pane(commit));
+      await screen.findByText("b.ts");
+      for (const c of to) {
+        act(() => select(c));
+        view.rerender(pane(c));
+      }
+      await screen.findByText("b.ts");
+      await settle();
+    }
+
+    it("moves the open diff on to the commit's first file, without taking focus", async () => {
+      await move(next);
+      expect(openInput).toHaveBeenCalledTimes(1);
+      expect(openInput).toHaveBeenCalledWith(expect.objectContaining({ key: diffOf(next).key }), {
+        preview: true,
+        focus: false,
+      });
+    });
+
+    it("opens only the diff of the commit the selection settles on", async () => {
+      await move(next, last);
+      expect(openInput.mock.calls.map(([input]) => input.key)).toEqual([diffOf(last).key]);
+    });
+
+    it("moves the open diff on to the combined changes of several commits", async () => {
+      vcsCommitsChanges.mockResolvedValue({ status: "ok", data: files });
+      const view = render(pane(commit));
+      await screen.findByText("b.ts");
+      act(() => useGitLog.setState({ commits, selected: last.id, selection: [next.id, last.id] }));
+      view.rerender(<CommitDetails key="several" commits={commits} />);
+      await screen.findByText("b.ts");
+      await settle();
+      expect(openInput).toHaveBeenCalledTimes(1);
+      expect(openInput.mock.calls[0]![0].key).not.toBe(shownInput.key);
+      expect(closeInput).not.toHaveBeenCalled();
+    });
+
+    it("closes the open diff when the commit has no changes", async () => {
+      const view = render(pane(commit));
+      await screen.findByText("b.ts");
+      vcsCommitFiles.mockResolvedValue({ status: "ok", data: [] });
+      act(() => select(next));
+      view.rerender(pane(next));
+      await waitFor(() => expect(closeInput.mock.calls).toEqual([[shownInput.key]]));
+      expect(openInput).not.toHaveBeenCalled();
+    });
+
+    it("leaves a tab that does not show the log's diff alone", async () => {
+      const view = render(pane(commit));
+      await screen.findByText("b.ts");
+      activeInput.mockImplementation(() => diffOf({ ...commit, id: "f".repeat(40) }));
+      act(() => select(next));
+      view.rerender(pane(next));
+      await screen.findByText("b.ts");
+      await settle();
+      expect(openInput).not.toHaveBeenCalled();
+    });
+
+    it("does nothing with Show Diff Preview off", async () => {
+      useLogOptions.setState({ diffPreview: false });
+      await move(next);
+      expect(openInput).not.toHaveBeenCalled();
+    });
+
+    it("does not open the first file when a blame click asks for another one", async () => {
+      useGitLog.setState({ revealFile: { id: next.id, path: "/repo/src/b.ts" } });
+      await move(next);
+      expect(openInput.mock.calls.map(([input]) => input.key)).not.toContain(diffOf(next).key);
+    });
   });
 });

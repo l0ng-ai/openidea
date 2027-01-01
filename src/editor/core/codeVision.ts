@@ -27,6 +27,23 @@ export const codeVisionShown = (): boolean => editorPrefs().inlay.codeVision;
 /** Shows or hides every Code Vision row and hint at once, keeping the per-kind choices. */
 export const toggleCodeVision = (): Promise<void> => setCodeVisionSetting("codeVision", !codeVisionShown());
 
+export const inlayHintsShown = (): boolean => useProject.getState().settings?.editor?.inlayHints !== false;
+
+/** Shows or hides all editor inlay hints globally (Settings › Editor › Inlay Hints). */
+export async function toggleInlayHints(): Promise<void> {
+  try {
+    useProject.setState({
+      settings: await call(commands.settingsSet("global", "editor.inlayHints", JSON.stringify(!inlayHintsShown()))),
+    });
+  } catch (e) {
+    notifications().notify({
+      level: "error",
+      title: "Cannot change the setting",
+      body: e instanceof Error ? e.message : String(e),
+    });
+  }
+}
+
 /** Right-click on a Code Vision hint (IDEA's code vision context menu). `kind` is the clicked hint's `CodeLens.kind`. */
 export function codeVisionMenuItems(kind: string | undefined): MenuItem[] {
   const own: MenuItem[] =

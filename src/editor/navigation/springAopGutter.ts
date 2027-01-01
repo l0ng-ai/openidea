@@ -90,6 +90,7 @@ async function openAopTargets(markers: AopMarkers, anchor: { x: number; y: numbe
   const merged = markers.length > 1;
   const title = tx("Navigate to AOP Advices");
   await openTargets(targets, anchor, title, markers.map((m) => m.name).join(", "), {
+    targetKind: "aopAdvice",
     items: async (locs) => {
       const items = await locationItems(locs);
       return items.map((item, i) => {
@@ -130,6 +131,7 @@ async function openAdvisedTargets(
   if (!targets.length) return;
   const locs = dedupeLocations(targets.map((t) => ({ ...t.location, name: t.label })));
   await openTargets(locs, anchor, tx("Navigate to Advised Methods"), advices.map((a) => a.marker.name).join(", "), {
+    targetKind: "advisedMethod",
     isCurrent,
   });
 }

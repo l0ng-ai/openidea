@@ -30,5 +30,6 @@ describe("compiled class routing and breakpoint policy", () => {
     expect(isVirtualUri("file:///p/out/C.class")).toBe(true);
     expect(isVirtualUri("file:///p/src/C.java")).toBe(false);
     expect(isClassFile("/m2/a.jar!/p/C.class")).toBe(true);
+    expect(isClassFile("plugin-diff:/discussion/session/C.class")).toBe(false);
   });
 });

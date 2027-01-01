@@ -1,14 +1,44 @@
 /** Where a project opens when this window already has one: System Settings › Project › "Open project in". */
 import { executeAction } from "@/platform/actions";
 import { t, tx } from "@/platform/i18n";
+import type { OpenOutcome } from "@/bindings";
+import { windowLabel } from "@/platform/auxWindow";
 import { call, commands, type RemoteTarget } from "@/platform/ipc";
 import { confirmLeaveProject, useProject } from "@/platform/project";
 import { confirmProjectTrust } from "@/platform/projectTrust";
-import { connectRemote, isRemoteWindow, sameTarget, useRemote } from "@/platform/remote";
+import {
+  askDevContainer,
+  connectRemote,
+  isRemoteWindow,
+  sameTarget,
+  useRemote,
+  type DevContainerOpening,
+} from "@/platform/remote";
 import { useFormFactor } from "@/platform/formFactor";
 import { isMacHost } from "@/platform/keymap";
 import { ask } from "./messages";
 import { maybeEditorService } from "./contributions";
+
+/**
+ * What the backend did with a project to open. A page that was loaded again after its process
+ * crashed can lack the project the backend still has open in this window: focusing the window would
+ * then show nothing, so the project opens here.
+ */
+function shownOutcome(outcome: OpenOutcome): OpenOutcome {
+  const { project, lightEdit } = useProject.getState();
+  const own = outcome.kind === "focused" && !project && !lightEdit && outcome.label === windowLabel();
+  return own ? { kind: "current" } : outcome;
+}
+
+/** Opens `path` in the window that has it or in a new one; `current`: this window should open it. */
+export async function requestProjectWindow(
+  path: string,
+  newWindow: boolean,
+  files: readonly string[] = [],
+  inTab = false,
+): Promise<OpenOutcome> {
+  return shownOutcome(await call(commands.windowOpenProject(path, newWindow, [...files], inTab)));
+}
 
 /** The window a modifier key picks for opening a recent project, whatever "Open project in" says. */
 export type ProjectWindowOverride = "new" | "same";
@@ -92,10 +122,10 @@ export async function chooseProjectWindow(
 export async function openRemoteProject(
   target: RemoteTarget,
   path: string,
-  here: () => Promise<unknown> = () => connectRemote(target, path),
+  here: (opening?: DevContainerOpening) => Promise<unknown> = (opening) => connectRemote(target, path, opening),
   override?: ProjectWindowOverride | null,
 ): Promise<boolean> {
-  if ((await call(commands.windowOpenRemote(target, path, false, false))).kind === "focused") return true;
+  if (shownOutcome(await call(commands.windowOpenRemote(target, path, false, false))).kind === "focused") return true;
   const { session } = useRemote.getState();
   const connected = () => {
     const current = useRemote.getState();
@@ -106,6 +136,7 @@ export async function openRemoteProject(
     !!session &&
     connected() &&
     target.kind !== "devContainer" &&
+    target.kind !== "sshDevContainer" &&
     folder.startsWith("/") &&
     sameTarget(session.target, target) &&
     session.commands.includes("workspace_attach");
@@ -127,10 +158,13 @@ export async function openRemoteProject(
     await call(commands.windowOpenRemote(target, path, true, mode === "tab"));
     return true;
   }
+  // Asked before leaving the project: cancelling keeps it as it is.
+  const opening = target.kind === "devContainer" ? await askDevContainer(target) : undefined;
+  if (opening === null) return false;
   // The remote host's project doesn't take this window's untitled buffers.
   if (!(await confirmLeaveProject(false))) return false;
   try {
-    await here();
+    await here(opening);
     return true;
   } catch (e) {
     maybeEditorService()?.cancelClose?.();

@@ -1,4 +1,6 @@
+import { cargoArguments } from "@/features/run/testing/cargoRerun";
 import { parseArgs, formatArgs } from "@/platform/commandLine";
+import { dotnetLaunchArgs } from "@/platform/dotnet";
 /** Run configuration → DAP launch configuration, per adapter. */
 import { workflowSettings } from "@/platform/workflowSettings";
 import { call, commands, type LaunchConfig, type RunConfig } from "@/platform/ipc";
@@ -32,6 +34,7 @@ function base(rc: RunConfig, adapter: string, cwd: string): LaunchConfig {
     args: [],
     cwd,
     env: { ...rc.env },
+    ...(rc.elevated ? { elevated: true } : {}),
     extraJson: null,
   };
 }
@@ -49,18 +52,32 @@ export async function withEnvFiles(rc: RunConfig, root: string): Promise<RunConf
 }
 
 function cargoLaunch(rc: RunConfig, cwd: string, adapter: string): LaunchConfig {
-  const [cargoArgs, programArgs] = splitAtDashDash(rc.args);
+  const [cargoArgs, trailing] = splitAtDashDash(rc.args);
   const [sub, ...rest] = cargoArgs;
+  const parsed = cargoArguments(rest);
+  let programArgs = trailing;
   let args: string[];
   let filter: { name?: string; kind?: string } | undefined;
-  if (sub === "test" || sub === "nextest") {
-    args = ["test", "--no-run", ...rest.filter((a) => a !== "--no-run")];
+  if (sub === "test" || sub === "t" || sub === "nextest") {
+    const options = parsed.filter(([a]) => a!.startsWith("-") && a !== "--no-run").flat();
+    const names = parsed.filter(([a]) => !a!.startsWith("-")).flat();
+    // Any name keeps the examples out of the build. For nextest that is its `run`: it takes several names, cargo one.
+    args = ["test", "--no-run", ...options, ...names.slice(0, 1)];
+    if (sub === "nextest") names.shift();
+    programArgs = [...names, ...trailing];
   } else {
-    args = ["build", ...rest];
-    const bin = rest.indexOf("--bin");
-    if (bin >= 0 && rest[bin + 1]) filter = { name: rest[bin + 1], kind: "bin" };
-    const example = rest.indexOf("--example");
-    if (example >= 0 && rest[example + 1]) filter = { name: rest[example + 1], kind: "example" };
+    let options = rest;
+    const positional = parsed.findIndex(([a]) => !a!.startsWith("-"));
+    if ((sub === "run" || sub === "r") && positional >= 0) {
+      // `cargo run` gives the program everything from the first positional argument on, `--` included.
+      options = parsed.slice(0, positional).flat();
+      programArgs = rc.args.slice(1 + options.length);
+    }
+    args = ["build", ...options];
+    const bin = options.indexOf("--bin");
+    if (bin >= 0 && options[bin + 1]) filter = { name: options[bin + 1], kind: "bin" };
+    const example = options.indexOf("--example");
+    if (example >= 0 && options[example + 1]) filter = { name: options[example + 1], kind: "example" };
     if (!filter) filter = { kind: "bin" };
   }
   return {
@@ -131,6 +148,7 @@ function debugpyLaunch(rc: RunConfig, cwd: string, templates: TemplateBreakpoint
     subProcess: dbg.python.attachSubprocess,
   };
   if (dbg.python.gevent) extra.gevent = true;
+  if (dbg.python.showReturnValues) extra.showReturnValue = true;
   const name = commandName(rc.command);
   let args = rc.args;
   let tool: string | null = PYTHON_NAME.test(name) ? null : name;
@@ -265,6 +283,14 @@ function bunDapLaunch(rc: RunConfig, cwd: string): LaunchConfig {
   return out;
 }
 
+/**
+ * A directory target as `go` reads it from the module folder: `cmd/server` alone names an import
+ * path (`package cmd/server is not in std`), `./cmd/server` the folder.
+ */
+function goTarget(scope: string | undefined, target: string): string {
+  return scope === "directory" && !target.startsWith(".") && !isAbsolutePath(target) ? `./${target}` : target;
+}
+
 function delveLaunch(rc: RunConfig, cwd: string, root: string): LaunchConfig {
   const out = base(rc, "delve", cwd);
   const p = rc.params;
@@ -299,7 +325,7 @@ function delveLaunch(rc: RunConfig, cwd: string, root: string): LaunchConfig {
       dlvCwd: module,
       ...(p.scope === "file" ? { __goFiles: target.split("|").map((f) => join(module, f.trim())) } : {}),
       __goToolArgs: toolArgs,
-      ...(p.scope === "file" ? {} : { __goTargets: [target] }),
+      ...(p.scope === "file" ? {} : { __goTargets: [goTarget(p.scope, target)] }),
       __goBuildDir: module,
       __goExecutable: resolveCommand(rc.command, module),
       __goUseTags: p.useTags !== "false",
@@ -341,7 +367,7 @@ function delveLaunch(rc: RunConfig, cwd: string, root: string): LaunchConfig {
       /^-(?:test\.)?(run|skip|bench|benchtime|count|timeout|parallel|cpu|list|fuzz|fuzztime|fuzzminimizetime)(?:=(.*))?$/.exec(
         a,
       );
-    if (test && /^-(?:test\.)?(short|failfast|benchmem|fullpath|v)(?:=|$)/.test(a)) {
+    if (test && /^-(?:test\.)?(short|failfast|benchmem|fullpath|artifacts|v)(?:=|$)/.test(a)) {
       testFlags.push(a.startsWith("-test.") ? a : a.replace(/^-/, "-test."));
     } else if (selection) {
       const value = selection[2] ?? rest[++i];
@@ -421,6 +447,15 @@ function nativeLaunch(rc: RunConfig, cwd: string, adapter: string): LaunchConfig
     // Zig under CodeLLDB: without a source language, evaluation stays LLDB's own
     // (the default Rust mode would shape `Evaluate Expression` as Rust).
     out.extraJson = JSON.stringify({ sourceLanguages: [] });
+  }
+  // A CMake target: the backend adds its toolchain's environment (environment file, Visual Studio);
+  // `null` for a build directory found without profiles, which gets the default toolchain's file.
+  const toolchain = rc.params?.cmakeToolchain ?? (rc.id.startsWith("cmake:") ? null : undefined);
+  if (toolchain !== undefined) {
+    out.extraJson = JSON.stringify({
+      ...(out.extraJson ? JSON.parse(out.extraJson) : {}),
+      __cmakeToolchain: toolchain,
+    });
   }
   return out;
 }
@@ -558,7 +593,7 @@ export function launchConfigFor(
     return {
       ...base(rc, adapter, cwd),
       program: rc.params.targetPath,
-      args: parseArgs(rc.params.programArgs?.trim() ? rc.params.programArgs : rc.params.profileArgs || ""),
+      args: dotnetLaunchArgs(rc.params, hostOs() === "windows"),
       extraJson: JSON.stringify({ justMyCode: workflowSettings().debugger.skipLibraryCode }),
     };
   }

@@ -50,7 +50,7 @@ _openidea_url_path() {
     else printf -v c '%%%02X' "'$c"; _openidea_url+=$c; fi
   done
 }
-_openidea_osc7() { local _openidea_status=$?; _openidea_url_path; printf '\e]133;D;%s\a\e]7;file://%s%s\a\e]133;OpenIDEA;Env;VIRTUAL_ENV=%s\a\e]133;OpenIDEA;Env;CONDA_PREFIX=%s\a\e]133;OpenIDEA;Env;PATH=%s\a' "$_openidea_status" "${HOST}" "${_openidea_url}" "${VIRTUAL_ENV-}" "${CONDA_PREFIX-}" "${PATH}" }
+_openidea_osc7() { local _openidea_status=$?; _openidea_url_path; printf '\e]133;D;%s\a\e]7;file://%s%s\a\e]133;OpenIDEA;Env;VIRTUAL_ENV=%s\a\e]133;OpenIDEA;Env;CONDA_PREFIX=%s\a\e]133;OpenIDEA;Env;PATH=%s\a\e]133;OpenIDEA;History;zsh;%s\a' "$_openidea_status" "${HOST}" "${_openidea_url}" "${VIRTUAL_ENV-}" "${CONDA_PREFIX-}" "${PATH}" "${HISTFILE-}" }
 _openidea_preexec() { printf '\e]133;C\a' }
 # First, so the command counts as finished before other hooks set the prompt's title.
 precmd_functions=(_openidea_osc7 ${precmd_functions:#_openidea_osc7})
@@ -119,7 +119,7 @@ __openidea_url_path() {
     esac
   done
 }
-__openidea_osc7() { local __openidea_status=$?; __openidea_where; __openidea_url_path; printf '\e]133;D;%s\a\e]7;file://%s%s\a\e]133;OpenIDEA;Env;VIRTUAL_ENV=%s\a\e]133;OpenIDEA;Env;CONDA_PREFIX=%s\a\e]133;OpenIDEA;Env;PATH=%s\a' "$__openidea_status" "${HOSTNAME}" "${__openidea_url}" "${VIRTUAL_ENV-}" "${CONDA_PREFIX-}" "${__openidea_path}"; }
+__openidea_osc7() { local __openidea_status=$?; __openidea_where; __openidea_url_path; printf '\e]133;D;%s\a\e]7;file://%s%s\a\e]133;OpenIDEA;Env;VIRTUAL_ENV=%s\a\e]133;OpenIDEA;Env;CONDA_PREFIX=%s\a\e]133;OpenIDEA;Env;PATH=%s\a\e]133;OpenIDEA;History;bash;%s\a' "$__openidea_status" "${HOSTNAME}" "${__openidea_url}" "${VIRTUAL_ENV-}" "${CONDA_PREFIX-}" "${__openidea_path}" "${HISTFILE-}"; }
 case ";${PROMPT_COMMAND:-};" in
   *";__openidea_osc7;"*) ;;
   *) PROMPT_COMMAND="__openidea_osc7${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;;
@@ -161,27 +161,105 @@ fi
 "#;
 
 const FISH_INIT: &str = concat!(
-    r#"function __openidea_osc7 --on-event fish_prompt; printf '\e]133;D;%s\a\e]7;file://%s%s\a\e]133;OpenIDEA;Env;VIRTUAL_ENV=%s\a\e]133;OpenIDEA;Env;CONDA_PREFIX=%s\a\e]133;OpenIDEA;Env;PATH=%s\a' "$status" "$hostname" (string escape --style=url -- $PWD) "$VIRTUAL_ENV" "$CONDA_PREFIX" (string join : $PATH); end; "#,
+    r#"function __openidea_osc7 --on-event fish_prompt; printf '\e]133;D;%s\a\e]7;file://%s%s\a\e]133;OpenIDEA;Env;VIRTUAL_ENV=%s\a\e]133;OpenIDEA;Env;CONDA_PREFIX=%s\a\e]133;OpenIDEA;Env;PATH=%s\a' "$status" "$hostname" (string escape --style=url -- $PWD) "$VIRTUAL_ENV" "$CONDA_PREFIX" (string join : $PATH); __openidea_history; end; "#,
+    // An empty $fish_history, or a private session, keeps no history: no file is named then.
+    r#"function __openidea_history; set -l name fish; set -q fish_history; and set name $fish_history; "#,
+    r#"test -z "$fish_private_mode" -a -n "$name"; and set -l file "$__fish_user_data_dir/"$name"_history"; "#,
+    r#"printf '\e]133;OpenIDEA;History;fish;%s\a' "$file"; end; "#,
     r#"function __openidea_preexec --on-event fish_preexec; printf '\e]133;C\a'; end; "#,
     r#"if functions -q fish_prompt; functions -c fish_prompt __openidea_fish_prompt; "#,
     r#"function fish_prompt; __openidea_fish_prompt; printf '\e]133;B\a'; end; end; "#,
     r#"bind \e\[9999\~ 'commandline ""' 2>/dev/null; bind -M insert \e\[9999\~ 'commandline ""' 2>/dev/null"#,
 );
 
-/// Wraps `Clear-Host` (and `cls`) to also clear the scrollback. Read through the function
-/// drive and redefined as a plain function: `Get-Command` and `.GetNewClosure()` made
-/// every Windows PowerShell 5.1 terminal reach its prompt ~90 ms later.
-const POWERSHELL_INIT: &str = r#"$global:__openideaClearHost = ${function:Clear-Host}; function global:Clear-Host { & $global:__openideaClearHost @args; [Console]::Write([char]27 + ']133;OpenIDEA;ClearScrollback' + [char]7) }"#;
+/// Runs after the profile. Wraps `Clear-Host` (and `cls`) to also clear the scrollback, the prompt to
+/// mark its end (OSC 133 B) and `PSConsoleHostReadLine` to mark where a command starts. Functions are
+/// read through the function drive and redefined as plain ones: `Get-Command` and `.GetNewClosure()`
+/// made every Windows PowerShell 5.1 terminal reach its prompt ~90 ms later.
+///
+/// The three keys complete the typed line inside the session, as only it knows its cmdlets: the
+/// reply is `OSC 133;OpenIDEA;Completion;<base64>` (`powershellCompletion.ts` reads it). While
+/// typing, no command's own completer runs, as it would block the prompt.
+const POWERSHELL_INIT: &str = r#"$global:__openideaClearHost = ${function:Clear-Host}; function global:Clear-Host { & $global:__openideaClearHost @args; [Console]::Write([char]27 + ']133;OpenIDEA;ClearScrollback' + [char]7) }
+if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage' -and ${function:PSConsoleHostReadLine}) {
+  $global:__openideaPrompt = ${function:prompt}
+  $global:__openideaReadLine = ${function:PSConsoleHostReadLine}
+  function global:prompt {
+    $__ok = $?; $__exit = $global:LASTEXITCODE
+    $__status = if ($__ok) { 0 } elseif ($__exit) { $__exit } else { 1 }
+    $__mark = [char]27 + ']133;'
+    # The wrapped prompt sees the same $? as without this one.
+    if (-not $__ok) { Write-Error 'failed' -ErrorAction Ignore }
+    $__text = (& $global:__openideaPrompt) -join ' '
+    $__mark + 'D;' + $__status + [char]7 + $__text + $__mark + 'B' + [char]7
+  }
+  $global:__openideaReady = $false
+  function global:PSConsoleHostReadLine {
+    if (-not $global:__openideaReady) { $global:__openideaReady = $true; __openidea_setup }
+    $__line = & $global:__openideaReadLine
+    if ($__line -and $__line.Trim()) { [Console]::Write([char]27 + ']133;C' + [char]7) }
+    $__line
+  }
+  # Once the first prompt shows, which it would hold back by tens of milliseconds.
+  function global:__openidea_setup {
+    $file = ''; $options = [Microsoft.PowerShell.PSConsoleReadLine]::GetOptions()
+    if ($options.HistorySaveStyle -ne 'SaveNothing' -and $options.HistorySavePath -match '^([a-zA-Z]):\\(.*)$') {
+      $file = '/' + $Matches[1] + '/' + $Matches[2].Replace('\', '/')
+    }
+    [Microsoft.PowerShell.PSConsoleReadLine]::SetKeyHandler(@('Ctrl+Alt+Shift+F10'), { __openidea_complete 'parameters' }, 'OpenIDEACompletion', '')
+    [Microsoft.PowerShell.PSConsoleReadLine]::SetKeyHandler(@('Ctrl+Alt+Shift+F11'), { __openidea_complete 'always' }, 'OpenIDEACompletion', '')
+    [Microsoft.PowerShell.PSConsoleReadLine]::SetKeyHandler(@('Ctrl+Alt+Shift+F12'), { __openidea_complete 'shortcut' }, 'OpenIDEACompletion', '')
+    [Console]::Write([char]27 + ']133;OpenIDEA;History;powershell;' + $file + [char]7)
+  }
+  function global:__openidea_complete($mode) {
+    $line = $null; $cursor = 0; $start = 0; $length = 0; $found = @()
+    [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
+    try {
+      $all = $mode -eq 'shortcut'
+      if (-not $all) {
+        $tokens = $null; $errors = $null
+        $ast = [Management.Automation.Language.Parser]::ParseInput($line, [ref]$tokens, [ref]$errors)
+        $token = $tokens | Where-Object { $_.Extent.EndOffset -eq $cursor -and $_.Extent.Text } | Select-Object -First 1
+        $command = $ast.FindAll({ param($node) $node -is [Management.Automation.Language.CommandAst] -and $node.Extent.StartOffset -lt $cursor -and $node.Extent.EndOffset -ge $cursor }, $true) | Select-Object -Last 1
+        if ($token -and $command) {
+          $word = $token.Extent.Text; $name = $command.GetCommandName()
+          if ($command.CommandElements[0].Extent.EndOffset -ge $cursor) { $all = $mode -eq 'always' }
+          elseif ($word -match '^-\w') {
+            $all = $name -and (Get-Command $name -ErrorAction Ignore).CommandType -in 'Cmdlet', 'Function', 'Filter', 'Alias'
+          }
+          # Listing a share signs in to its server: typing one must not.
+          elseif ($word -notmatch '^(-|[$@(\[{]|[\x27\x22]?[\\/]{2})') {
+            $start = $token.Extent.StartOffset; $length = $cursor - $start
+            $found = [Management.Automation.CompletionCompleters]::CompleteFilename($word)
+            if ($name -match '^(cd|chdir|sl|pushd|Set-Location|Push-Location)$') { $found = $found | Where-Object ResultType -eq 'ProviderContainer' }
+          }
+        }
+      }
+      if ($all) {
+        $result = TabExpansion2 $line $cursor
+        $start = $result.ReplacementIndex; $length = $result.ReplacementLength; $found = $result.CompletionMatches
+      }
+    } catch { $found = @() }
+    $rows = @($found | Where-Object { $_.CompletionText -notmatch '[\x00-\x1f\x7f]' } | Select-Object -First 100 | ForEach-Object {
+      # A path says no more than its name does.
+      $about = if ($_.ResultType -notlike 'Provider*') { @($_.ToolTip -split '[\r\n]+' | Where-Object { $_.Trim() })[0] -replace '[\x00-\x1f\x7f]', ' ' }
+      if ($about.Length -gt 100) { $about = $about.Substring(0, 100) }
+      @($_.ResultType, $_.CompletionText, ($_.ListItemText -replace '[\x00-\x1f\x7f]', ' '), $about) -join [char]9
+    })
+    $reply = (@($line.Substring(0, $cursor), $start, $length) + $rows) -join [char]10
+    [Console]::Write([char]27 + ']133;OpenIDEA;Completion;' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($reply)) + [char]7)
+  }
+}"#;
 
-const POWERSHELL_ARGS: [&str; 5] = ["-ExecutionPolicy", "Bypass", "-NoExit", "-Command", POWERSHELL_INIT];
+const POWERSHELL_ARGS: [&str; 4] = ["-ExecutionPolicy", "RemoteSigned", "-NoExit", "-Command"];
 
 /// Directory holding the generated startup files (written on demand). Keyed by the scripts'
 /// content as well as the version, so builds with different scripts (a dev build next to a
 /// release, two checkouts on one machine) never rewrite each other's files under a starting shell.
-fn scripts_dir() -> std::io::Result<PathBuf> {
+fn scripts_dir(activation: Option<&str>) -> std::io::Result<PathBuf> {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::hash::DefaultHasher::new();
-    (ZSHENV, ZPROFILE, ZSHRC, ZLOGIN, BASHRC).hash(&mut hasher);
+    (ZSHENV, ZPROFILE, ZSHRC, ZLOGIN, BASHRC, activation).hash(&mut hasher);
     ide_core::private_temp::dir(&format!("shell-integration-{}-{:016x}", env!("CARGO_PKG_VERSION"), hasher.finish()))
 }
 
@@ -204,18 +282,65 @@ fn write_if_changed(path: &Path, content: &str) -> std::io::Result<()> {
     })
 }
 
-/// Adjusts how `shell` is started so it reports its cwd. `args` are the
-/// resolved arguments; returns `false` (leaving everything untouched) for
-/// shells without integration or when the scripts cannot be written.
-pub(crate) fn apply(shell_name: &str, args: &mut Vec<String>, env: &mut BTreeMap<String, String>) -> bool {
-    if cfg!(windows) && (shell_name.eq_ignore_ascii_case("pwsh") || shell_name.eq_ignore_ascii_case("powershell")) {
-        if !args.is_empty() {
-            return false;
+/// Whether `args` start an interactive PowerShell: options only, no command, file or console file.
+fn powershell_switches(args: &[String]) -> bool {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.to_ascii_lowercase().as_str() {
+            "-nologo" | "-noprofile" | "-nop" | "-noexit" | "-login" | "-l" | "-interactive" | "-sta" | "-mta" => {}
+            "-executionpolicy" | "-ex" | "-ep" if args.next().is_some() => {}
+            _ => return false,
         }
-        // Process-scope Bypass, so npm.ps1 and other script shims run under the default
-        // Restricted policy; a Group Policy setting still takes precedence.
+    }
+    true
+}
+
+/// cmd has no startup script, but expands `$e` (ESC) and `$P` (the folder) in its `PROMPT` variable:
+/// marks around the user's own prompt say that cmd waits, where, and where the typed command starts.
+fn mark_cmd_prompt(env: &mut BTreeMap<String, String>) {
+    let own = env.iter().find(|(name, _)| name.eq_ignore_ascii_case("PROMPT")).map(|(k, v)| (k.clone(), v.clone()));
+    let (name, prompt) = own
+        .or_else(|| std::env::var("PROMPT").ok().map(|prompt| ("PROMPT".into(), prompt)))
+        .filter(|(_, prompt)| !prompt.is_empty())
+        .unwrap_or_else(|| ("PROMPT".into(), "$P$G".into()));
+    let marked = format!(r"$e]133;OpenIDEA;History;cmd;$e\$e]133;OpenIDEA;Cwd;$P$e\{prompt}$e]133;B$e\");
+    env.insert(name, marked);
+}
+
+/// Install shell integration and any trusted activation command before the first prompt.
+/// On failure leave the arguments untouched so activation can fall back to PTY input.
+pub(crate) fn apply(
+    shell_name: &str,
+    args: &mut Vec<String>,
+    env: &mut BTreeMap<String, String>,
+    activation: Option<&str>,
+) -> bool {
+    if shell_name.eq_ignore_ascii_case("pwsh") || shell_name.eq_ignore_ascii_case("powershell") {
+        if !args.is_empty() {
+            // A profile that queries the terminal can drop a line typed while it starts.
+            let Some(line) = activation.filter(|_| powershell_switches(args)) else { return false };
+            args.retain(|arg| !arg.eq_ignore_ascii_case("-NoExit"));
+            args.extend(["-NoExit".into(), "-Command".into(), line.into()]);
+            return true;
+        }
+        if !cfg!(windows) {
+            let Some(line) = activation else { return false };
+            args.extend(["-NoExit".into(), "-Command".into(), line.into()]);
+            return true;
+        }
+        // RemoteSigned allows local npm.ps1 shims but not unsigned downloaded scripts.
+        // Group Policy still takes precedence.
         args.extend(POWERSHELL_ARGS.map(Into::into));
+        args.push(match activation {
+            Some(line) => format!("{POWERSHELL_INIT}; {line}"),
+            None => POWERSHELL_INIT.into(),
+        });
         return true;
+    }
+    if cfg!(windows) && shell_name.eq_ignore_ascii_case("cmd") {
+        mark_cmd_prompt(env);
+        // The activation command is typed into cmd.
+        return false;
     }
     // Windows: Git Bash and MSYS2's bash read the same script. Its process tree can't tell
     // whether a command runs (MSYS breaks the Windows parent chain): its marks do.
@@ -224,12 +349,24 @@ pub(crate) fn apply(shell_name: &str, args: &mut Vec<String>, env: &mut BTreeMap
         return false;
     }
     let shell_name = if windows_bash { "bash" } else { shell_name };
+    // Explicit invocations can skip startup files (zsh -f) or run a script.
+    // Do not assume the activation hook will run in those shells.
+    let plain = args.iter().all(|arg| matches!(arg.as_str(), "-l" | "--login" | "-i" | "--interactive"));
+    if activation.is_some() && !plain && matches!(shell_name, "zsh" | "fish") {
+        return false;
+    }
+    // Keep commands out of the input stream and shell history. Use the SDK's already quoted
+    // command directly in the private startup script, never eval inherited environment data.
+    let write_rc = |path: &Path, rc: &str| match activation {
+        Some(line) => write_if_changed(path, &format!("{rc}\n{line}\n")),
+        None => write_if_changed(path, rc),
+    };
     let result = match shell_name {
         "zsh" => (|| -> std::io::Result<()> {
-            let zdir = scripts_dir()?.join("zsh");
+            let zdir = scripts_dir(activation)?.join("zsh");
             write_if_changed(&zdir.join(".zshenv"), ZSHENV)?;
             write_if_changed(&zdir.join(".zprofile"), ZPROFILE)?;
-            write_if_changed(&zdir.join(".zshrc"), ZSHRC)?;
+            write_rc(&zdir.join(".zshrc"), ZSHRC)?;
             write_if_changed(&zdir.join(".zlogin"), ZLOGIN)?;
             let user = env.get("ZDOTDIR").cloned().or_else(|| std::env::var("ZDOTDIR").ok()).filter(|v| !v.is_empty());
             if let Some(user) = user {
@@ -244,8 +381,8 @@ pub(crate) fn apply(shell_name: &str, args: &mut Vec<String>, env: &mut BTreeMap
                 return false;
             }
             (|| -> std::io::Result<()> {
-                let rc = scripts_dir()?.join("bash").join("openidea.bashrc");
-                write_if_changed(&rc, BASHRC)?;
+                let rc = scripts_dir(activation)?.join("bash").join("openidea.bashrc");
+                write_rc(&rc, BASHRC)?;
                 if args.iter().any(|a| a == "-l" || a == "--login") {
                     env.insert("OPENIDEA_LOGIN".into(), "1".into());
                 }
@@ -261,7 +398,11 @@ pub(crate) fn apply(shell_name: &str, args: &mut Vec<String>, env: &mut BTreeMap
         }
         "fish" => {
             args.push("--init-command".into());
-            args.push(FISH_INIT.into());
+            // Wrap the environment's fish_prompt, not the one it replaces.
+            args.push(match activation {
+                Some(line) => format!("{line}; {FISH_INIT}"),
+                None => FISH_INIT.into(),
+            });
             Ok(())
         }
         _ => return false,
@@ -292,6 +433,15 @@ mod tests {
         assert!(FISH_INIT.contains(r"\e]133;D;%s\a") && FISH_INIT.contains("\"$status\""));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn cmd_marks_go_around_the_users_prompt() {
+        let mut env = BTreeMap::from([("Prompt".to_owned(), "$T$G".to_owned())]);
+        assert!(!apply("CMD", &mut Vec::new(), &mut env, Some("activate.bat")));
+        assert_eq!(env.len(), 1);
+        assert!(env["Prompt"].ends_with(r"$P$e\$T$G$e]133;B$e\"), "{env:?}");
+    }
+
     #[test]
     fn prompt_end_is_marked() {
         // OSC 133 B after the prompt: where the typed command starts (run in real shells in lib.rs).
@@ -301,6 +451,7 @@ mod tests {
         // The Python environment and the line-clearing key, in every shell.
         for script in [ZSHRC, BASHRC, FISH_INIT] {
             assert!(script.contains(r"\e]133;OpenIDEA;Env;VIRTUAL_ENV=%s\a\e]133;OpenIDEA;Env;CONDA_PREFIX=%s\a"));
+            assert!(script.contains(r"\e]133;OpenIDEA;History;"));
             assert!(script.contains("9999"));
         }
     }
@@ -316,15 +467,82 @@ mod tests {
         for shell in ["pwsh", "powershell", "PwSh"] {
             let mut args = Vec::new();
             let mut env = BTreeMap::new();
-            assert_eq!(apply(shell, &mut args, &mut env), cfg!(windows));
+            assert_eq!(apply(shell, &mut args, &mut env, None), cfg!(windows));
             if cfg!(windows) {
-                assert_eq!(args, ["-ExecutionPolicy", "Bypass", "-NoExit", "-Command", POWERSHELL_INIT]);
+                assert_eq!(args, ["-ExecutionPolicy", "RemoteSigned", "-NoExit", "-Command", POWERSHELL_INIT]);
             } else {
                 assert!(args.is_empty());
             }
             let mut explicit = vec!["-NoProfile".into()];
-            assert!(!apply(shell, &mut explicit, &mut env));
+            assert!(!apply(shell, &mut explicit, &mut env, None));
             assert_eq!(explicit, ["-NoProfile"]);
+        }
+    }
+
+    #[test]
+    fn activation_is_scoped_to_one_startup_script() {
+        let init = |line| {
+            let mut args = Vec::new();
+            assert!(apply("bash", &mut args, &mut BTreeMap::new(), line));
+            args[1].clone()
+        };
+        let first = init(Some("source '/first/bin/activate'"));
+        let other = init(Some("source '/other/bin/activate'"));
+        let plain = init(None);
+        assert!(std::fs::read_to_string(first).unwrap().ends_with("source '/first/bin/activate'\n"));
+        assert!(std::fs::read_to_string(other).unwrap().ends_with("source '/other/bin/activate'\n"));
+        assert_eq!(std::fs::read_to_string(plain).unwrap(), BASHRC);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn fish_activates_before_wrapping_the_prompt() {
+        let line = "source '/project/.venv/bin/activate.fish'";
+        let mut args = vec!["-l".into()];
+        assert!(apply("fish", &mut args, &mut BTreeMap::new(), Some(line)));
+        assert_eq!(args, ["-l", "--init-command", &format!("{line}; {FISH_INIT}")]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn powershell_policy_allows_a_local_npm_shim() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("npm.ps1"), "Write-Output 'local-shim-ok'").unwrap();
+        let output = std::process::Command::new("powershell.exe")
+            .current_dir(dir.path())
+            .args(["-NoProfile", "-NonInteractive"])
+            .args(&POWERSHELL_ARGS[..2])
+            .args(["-File", "npm.ps1"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "local-shim-ok");
+    }
+
+    #[test]
+    fn powershell_activation_runs_in_the_startup_command() {
+        let mut args = Vec::new();
+        let line = "& 'project dir/Activate.ps1'";
+        assert!(apply("pwsh", &mut args, &mut BTreeMap::new(), Some(line)));
+        let expected = if cfg!(windows) { format!("{POWERSHELL_INIT}; {line}") } else { line.into() };
+        assert_eq!(&args[args.len() - 3..], ["-NoExit", "-Command", &expected]);
+    }
+
+    #[test]
+    fn powershell_options_keep_the_activation_in_the_startup_command() {
+        let line = "& 'Activate.ps1'";
+        let run = |args: &[&str]| {
+            let mut args: Vec<String> = args.iter().map(|&arg| arg.into()).collect();
+            let applied = apply("powershell", &mut args, &mut BTreeMap::new(), Some(line));
+            (applied, args)
+        };
+        let (applied, args) = run(&["-NoLogo", "-ExecutionPolicy", "Bypass", "-noexit"]);
+        assert!(applied);
+        assert_eq!(args, ["-NoLogo", "-ExecutionPolicy", "Bypass", "-NoExit", "-Command", line]);
+        for own in [&["-NoExit", "-Command", "ls"][..], &["-File", "x.ps1"], &["x.ps1"], &["-ExecutionPolicy"]] {
+            let (applied, args) = run(own);
+            assert!(!applied, "{own:?}");
+            assert_eq!(args, own);
         }
     }
 
@@ -334,7 +552,7 @@ mod tests {
         for shell in ["bash", if cfg!(windows) { "Bash" } else { "bash" }] {
             let mut args = vec!["-l".to_owned()];
             let mut env = BTreeMap::new();
-            assert!(apply(shell, &mut args, &mut env));
+            assert!(apply(shell, &mut args, &mut env, None));
             assert_eq!(args[0], "--init-file");
             assert!(Path::new(&args[1]).is_file());
             // MSYS bash would read backslashes as escapes.
@@ -347,9 +565,12 @@ mod tests {
     fn scripts_are_left_alone() {
         let mut args = vec!["-c".to_owned(), "echo hi".to_owned()];
         let mut env = BTreeMap::new();
-        assert!(!apply("bash", &mut args, &mut env));
+        assert!(!apply("bash", &mut args, &mut env, None));
         assert_eq!(args, vec!["-c", "echo hi"]);
-        assert!(!apply("tcsh", &mut args, &mut env));
+        assert!(!apply("tcsh", &mut args, &mut env, None));
+        let mut no_rc = vec!["-f".into()];
+        assert!(!apply("zsh", &mut no_rc, &mut env, Some("source activate")));
+        assert_eq!(no_rc, ["-f"]);
     }
 
     #[test]
@@ -359,7 +580,7 @@ mod tests {
         }
         let mut args = vec!["-l".to_owned()];
         let mut env = BTreeMap::from([("ZDOTDIR".to_owned(), "/home/me/zsh".to_owned())]);
-        assert!(apply("zsh", &mut args, &mut env));
+        assert!(apply("zsh", &mut args, &mut env, None));
         let dir = PathBuf::from(&env["ZDOTDIR"]);
         assert!(dir.join(".zshrc").is_file());
         assert_eq!(env["OPENIDEA_USER_ZDOTDIR"], "/home/me/zsh");
@@ -385,7 +606,7 @@ mod tests {
         }
         let mut args = vec!["-l".to_owned()];
         let mut env = BTreeMap::from([("ZDOTDIR".to_owned(), "/home/me/zsh".to_owned())]);
-        assert!(apply("zsh", &mut args, &mut env));
+        assert!(apply("zsh", &mut args, &mut env, None));
         let zshrc = std::fs::read_to_string(PathBuf::from(&env["ZDOTDIR"]).join(".zshrc")).unwrap();
         assert!(zshrc.contains("HISTFILE=${OPENIDEA_USER_ZDOTDIR:-$HOME}/.zsh_history"));
     }

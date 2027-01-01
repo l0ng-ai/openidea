@@ -4,14 +4,19 @@ import { Window as NativeWindow } from "@tauri-apps/api/window";
 import { TauriEvent } from "@tauri-apps/api/event";
 import { windowLabel } from "@/platform/auxWindow";
 import { createPortal } from "react-dom";
+import { EditorView } from "@codemirror/view";
 import { installKeyboardDispatcher } from "@/platform/keymap";
+import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { clampZoom } from "@/platform/zoom";
 import { tx } from "@/platform/i18n";
+import { installFullscreenEscapeGuard } from "../fullscreenEscape";
 import { PopupDocument, registerPopupDocument } from "@/ui/popupDocument";
 import { TooltipHost } from "@/ui/Tooltip";
 import { notify } from "../notificationStore";
 import { notifyFocusElement } from "../focus";
+import { keepBehindDialogs } from "./behindDialogs";
+import { detachedFeatures, trackDetachedBounds } from "./detachedBounds";
 import { hideToolWindow, setToolWindowViewMode, useToolWindowLayout } from "./store";
 import styles from "./ToolWindows.module.css";
 
@@ -86,7 +91,7 @@ export function ToolWindowSurface({
     const child = window.open(
       new URL(`tool-window.html#${mode}-${serial}`, document.baseURI),
       "_blank",
-      "popup,width=560,height=420",
+      detachedFeatures(id),
     );
     const failed = () => {
       setToolWindowViewMode(id, "dockPinned");
@@ -99,7 +104,9 @@ export function ToolWindowSurface({
     popup.current = child;
     let dispose: (() => void) | undefined;
     const close = () => {
-      if (live) hideToolWindow(id);
+      if (!live) return;
+      if (dispose) hideToolWindow(id);
+      else failed();
     };
     const focus = () =>
       notifyFocusElement(
@@ -131,13 +138,25 @@ export function ToolWindowSurface({
         return;
       }
       if (dispose) return;
-      const root = child.document.getElementById("tool-window");
+      // A WebView2 error page has a different origin. Reading its document
+      // throws before the normal timeout can return the panel to the dock.
+      let docRoot: Document;
+      try {
+        docRoot = child.document;
+      } catch {
+        window.clearInterval(timer);
+        if (live) {
+          live = false;
+          failed();
+        }
+        return;
+      }
+      const root = docRoot.getElementById("tool-window");
       if (!root) {
         if (Date.now() - started > 10000) failed();
         return;
       }
       window.clearInterval(timer);
-      const docRoot = child.document;
       if (label) {
         void Webview.getByLabel(label)
           .then((w) => {
@@ -147,20 +166,52 @@ export function ToolWindowSurface({
       }
       const stopStyles = shareStyles(docRoot);
       const unregister = registerPopupDocument(docRoot);
+      // macOS only, as the guard is. Its own tracking would ask about the project window that runs this script.
+      let stopEscape = () => {};
+      let stopResized: Promise<(() => void) | undefined> = Promise.resolve(undefined);
+      if (usePlatform.getState().os === "macos") {
+        // It opens windowed, even beside a full-screen project window; entering full screen resizes it.
+        let fullscreen = false;
+        let generation = 0;
+        const syncFullscreen = () => {
+          const gen = ++generation;
+          void native
+            .then((w) => w?.isFullscreen())
+            .then((on) => {
+              if (gen === generation) fullscreen = on === true;
+            })
+            .catch(() => {});
+        };
+        stopResized = native.then((w) => (live && w ? w.onResized(syncFullscreen) : undefined));
+        syncFullscreen();
+        // Before the dispatcher: it wraps the Escape the dispatcher sees.
+        stopEscape = installFullscreenEscapeGuard(child, () => fullscreen);
+      }
       const stopKeys = installKeyboardDispatcher(child);
       root.className = styles.detached!;
       root.append(surface);
-      setDoc(child.document);
+      setDoc(docRoot);
+      let stopBounds = () => {};
+      let stopBehind = () => {};
+      void native.then((w) => {
+        if (!live || !w) return;
+        stopBounds = trackDetachedBounds(id, w);
+        stopBehind = keepBehindDialogs(w, mode === "float", child);
+      });
       child.addEventListener("focus", focus);
-      child.document.addEventListener("focusin", focus);
+      docRoot.addEventListener("focusin", focus);
       child.addEventListener("pagehide", close);
       surface.querySelector<HTMLElement>("[data-toolwindow]")?.focus();
       focus();
       dispose = () => {
         child.removeEventListener("pagehide", close);
+        stopBounds();
+        stopBehind();
         child.removeEventListener("focus", focus);
         docRoot.removeEventListener("focusin", focus);
         stopKeys();
+        stopEscape();
+        void stopResized.then((stop) => stop?.()).catch(() => {});
         unregister();
         stopStyles();
       };
@@ -181,9 +232,15 @@ export function ToolWindowSurface({
       closeChild();
     };
   }, [id, mode, scope, surface]);
+  // An editor reads its selection and focus from the document it was created in, so one that moved
+  // with the panel would neither place the caret nor take input.
   useLayoutEffect(() => {
-    const child = popup.current;
-    if (child && !child.closed && child.document === doc) child.document.title = title;
+    for (const dom of surface.querySelectorAll<HTMLElement>(".cm-editor")) EditorView.findFromDOM(dom)?.setRoot(doc);
+  }, [doc, surface]);
+  useLayoutEffect(() => {
+    if (doc === document) return;
+    const element = doc.querySelector("title");
+    if (element) element.textContent = title;
   }, [doc, title]);
   useLayoutEffect(() => {
     if (request?.id === id) popup.current?.focus();

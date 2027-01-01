@@ -3,38 +3,64 @@
  * Duplicates and Search / Replace Structurally, and the Python inheritance
  * inspections the IDE computes from its own graph.
  */
-import { registerEditorContribution } from "@/editor/api";
+import { activateForLanguages } from "@/editor/languageActivation";
 import { registerActions } from "@/platform/actions";
+import { lazyFunction } from "@/platform/lazyFunction";
 import { provideRulePrompt } from "@/platform/inspectionControls";
 import { useProject } from "@/platform/project";
+import { isSwitchingTransport, projectLocation } from "@/platform/remote";
+import { lazyComponent, lazyWhen } from "@/ui";
 import { promptInput } from "@/workbench/inputDialogs";
 import { registerOverlay, registerToolWindow } from "@/workbench/contributions";
+import { useDialogs } from "./dialogStack";
+import { resetDuplicates, showDuplicatesDiff } from "./duplicates";
 import {
-  showCodeCleanupDialog,
-  showDuplicatesDialog,
-  showInspectCodeDialog,
-  showReformatCodeDialog,
-  showStructuralDialog,
-} from "./AnalysisDialogs";
-import { AnalysisDialogHost } from "./dialogs";
-import { resetDuplicates } from "./duplicates";
-import { DuplicatesHeaderActions, DuplicatesView } from "./DuplicatesView";
-import { pythonInheritanceExtension } from "./inheritanceInspections";
-import { installInspectionProfileSync, resetInspection, runInspection } from "./inspect";
+  canExportInspection,
+  installInspectionProfileSync,
+  installInspectionReports,
+  resetInspection,
+  runInspection,
+  useInspection,
+} from "./inspect";
 import { defaultScope } from "./scope";
-import { InspectionHeaderActions, InspectionView, useInspectionHeaderMenu } from "./InspectionView";
+import { useInspectionHeaderMenu } from "./inspectionOptions";
+
+const dialogs = () => import("./AnalysisDialogs");
+const showInspectCodeDialog = lazyFunction(dialogs, "showInspectCodeDialog");
+const showRunInspectionByNameDialog = lazyFunction(dialogs, "showRunInspectionByNameDialog");
+const showCodeCleanupDialog = lazyFunction(dialogs, "showCodeCleanupDialog");
+const showReformatCodeDialog = lazyFunction(dialogs, "showReformatCodeDialog");
+const showDuplicatesDialog = lazyFunction(dialogs, "showDuplicatesDialog");
+const exportInspection = lazyFunction(() => import("./inspectionExport"), "exportInspection");
+const showStructuralDialog = lazyFunction(dialogs, "showStructuralDialog");
+
+const DialogHost = lazyWhen(
+  () => useDialogs((s) => s.stack.length > 0),
+  () => import("./dialogs").then((m) => m.AnalysisDialogHost),
+);
 
 export function activate(): () => void {
+  let location = projectLocation(useProject.getState().project?.root);
   const disposers = [
-    registerEditorContribution({ id: "analysis.python-inheritance", extensions: pythonInheritanceExtension }),
+    activateForLanguages("analysis.python", ["python"], () => import("./pythonInspections")),
+    activateForLanguages("analysis.markup", ["html", "xml", "yaml", "properties"], () => import("./markupInspections")),
+    activateForLanguages(
+      "analysis.styles",
+      ["css", "scss", "sass", "less", "html", "vue", "svelte"],
+      () => import("./styleInspections"),
+    ),
     installInspectionProfileSync(),
+    installInspectionReports(),
     provideRulePrompt(promptInput),
     useProject.subscribe((s, prev) => {
-      if (s.project?.root === prev.project?.root) return;
+      const from = location;
+      location = projectLocation(s.project?.root);
+      // Another host can have a project at the same path.
+      if (s.project?.root === prev.project?.root && (location === from || isSwitchingTransport())) return;
       resetInspection();
       resetDuplicates();
     }),
-    registerOverlay({ id: "analysis.dialogs", component: AnalysisDialogHost }),
+    registerOverlay({ id: "analysis.dialogs", component: DialogHost }),
     registerToolWindow({
       id: "inspection",
       title: "Inspection Results",
@@ -42,8 +68,8 @@ export function activate(): () => void {
       anchor: "bottom",
       stripe: "onUse",
       order: 36,
-      component: InspectionView,
-      headerActions: InspectionHeaderActions,
+      component: lazyComponent(() => import("./InspectionView").then((m) => m.InspectionView)),
+      headerActions: lazyComponent(() => import("./InspectionView").then((m) => m.InspectionHeaderActions)),
       headerMenu: useInspectionHeaderMenu,
     }),
     registerToolWindow({
@@ -53,8 +79,8 @@ export function activate(): () => void {
       anchor: "bottom",
       stripe: "onUse",
       order: 37,
-      component: DuplicatesView,
-      headerActions: DuplicatesHeaderActions,
+      component: lazyComponent(() => import("./DuplicatesView").then((m) => m.DuplicatesView)),
+      headerActions: lazyComponent(() => import("./DuplicatesView").then((m) => m.DuplicatesHeaderActions)),
     }),
     registerActions([
       {
@@ -64,7 +90,7 @@ export function activate(): () => void {
         icon: "toolwindow-inspection",
         when: "projectOpen",
         keywords: ["inspection", "analyze", "diagnostics", "problems"],
-        run: () => void showInspectCodeDialog(),
+        run: () => showInspectCodeDialog(),
       },
       {
         // IDEA's "Inspect Code with Editor Settings": the current file, no scope dialog.
@@ -77,12 +103,41 @@ export function activate(): () => void {
         run: () => runInspection(defaultScope("file")),
       },
       {
+        id: "analyze.runInspectionByName",
+        title: "Run Inspection by Name…",
+        category: "Code",
+        icon: "toolwindow-inspection",
+        when: "projectOpen",
+        keywords: ["inspection by name", "run inspection", "analyze"],
+        run: () => showRunInspectionByNameDialog(),
+      },
+      {
+        id: "inspection.exportToHtml",
+        title: "Export Inspection Results to HTML…",
+        category: "Code",
+        icon: "export",
+        when: "projectOpen",
+        keywords: ["inspection", "problems", "save", "report"],
+        enabled: () => canExportInspection(useInspection.getState()),
+        run: () => exportInspection("html"),
+      },
+      {
+        id: "inspection.exportToXml",
+        title: "Export Inspection Results to XML…",
+        category: "Code",
+        icon: "export",
+        when: "projectOpen",
+        keywords: ["inspection", "problems", "save", "report"],
+        enabled: () => canExportInspection(useInspection.getState()),
+        run: () => exportInspection("xml"),
+      },
+      {
         id: "code.cleanup",
         title: "Code Cleanup…",
         category: "Code",
         when: "projectOpen",
         keywords: ["fix all", "cleanup", "organize imports", "reformat"],
-        run: () => void showCodeCleanupDialog(),
+        run: () => showCodeCleanupDialog(),
       },
       {
         id: "code.reformatFiles",
@@ -91,14 +146,14 @@ export function activate(): () => void {
         category: "Code",
         hidden: true,
         when: "projectOpen",
-        run: ({ arg }) => {
+        run: async ({ arg }) => {
           const a = (arg ?? {}) as { files?: unknown; directories?: unknown };
           const paths = (v: unknown) => (Array.isArray(v) ? v.filter((p): p is string => typeof p === "string") : []);
           const targets = [
             ...paths(a.directories).map((path) => ({ path, dir: true })),
             ...paths(a.files).map((path) => ({ path, dir: false })),
           ];
-          if (targets.length) showReformatCodeDialog(targets);
+          if (targets.length) await showReformatCodeDialog(targets);
         },
       },
       {
@@ -107,7 +162,20 @@ export function activate(): () => void {
         category: "Code",
         when: "projectOpen",
         keywords: ["duplicates", "clones", "copy paste", "cpd"],
-        run: () => void showDuplicatesDialog(),
+        run: () => showDuplicatesDialog(),
+      },
+      {
+        id: "analysis.duplicates.showDiff",
+        title: "Show Diff",
+        description: "Compares the selected duplicate with the first one of its group, or the group's first two",
+        category: "Code",
+        icon: "diff",
+        hidden: true,
+        keymap: true,
+        when: "activeToolWindow == 'duplicates'",
+        keyWhen: "activeToolWindow == 'duplicates'",
+        // Enabled even with nothing to compare: a disabled claim would hand the key to Git's Show Diff.
+        run: () => showDuplicatesDiff(),
       },
       {
         id: "find.structural",
@@ -116,7 +184,7 @@ export function activate(): () => void {
         icon: "search",
         when: "projectOpen",
         keywords: ["ssr", "structural search", "pattern", "ast"],
-        run: () => void showStructuralDialog(false),
+        run: () => showStructuralDialog(false),
       },
       {
         id: "find.replaceStructural",
@@ -125,7 +193,7 @@ export function activate(): () => void {
         icon: "replace",
         when: "projectOpen",
         keywords: ["ssr", "structural replace", "pattern", "ast"],
-        run: () => void showStructuralDialog(true),
+        run: () => showStructuralDialog(true),
       },
     ]),
   ];

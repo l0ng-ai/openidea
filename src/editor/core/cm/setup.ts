@@ -4,6 +4,7 @@
  */
 import { Compartment, EditorState, Facet, Prec, type StateEffect, type Extension, type Range } from "@codemirror/state";
 import { touchReadMode } from "./touchReadMode";
+import { readOnlyHintExtension } from "./readOnlyHint";
 import {
   Decoration,
   EditorView,
@@ -18,20 +19,19 @@ import {
   bracketMatching,
   indentOnInput,
   indentUnit,
-  syntaxHighlighting,
   type LanguageSupport,
   type MatchResult,
 } from "@codemirror/language";
 import { history, indentWithTab } from "@codemirror/commands";
-import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
+import { closeBrackets } from "@codemirror/autocomplete";
 import type { EditorConfigProps } from "@/bindings";
 import type { EditorSettings } from "@/platform/ipc";
 import { editorPrefs, lineCommentStyleFor, type EditorExtras } from "@/platform/editorSettings";
 import { usePlatform } from "@/platform/platformInfo";
-import { editorContributions, HEAVY_LIMIT, type EditorDocContext } from "@/editor/api";
+import { editorContributions, HEAVY_LIMIT, type EditorContribution, type EditorDocContext } from "@/editor/api";
 import { distractionFreeWidth, isDistractionFree } from "@/workbench/distractionFree";
-import { openideaHighlightStyle } from "./highlight";
-import { openideaTheme, textCursorFor } from "./theme";
+import { boundedSyntaxHighlighting } from "./boundedHighlighting";
+import { bottomSpace, openideaTheme, textCursorFor } from "./theme";
 import { caretRowHighlight } from "./caretRow";
 import { selectionMatches } from "./selectionMatches";
 import { changeLane, overviewLane } from "./lanes";
@@ -46,7 +46,7 @@ import { stickyMaxLines, stickyScroll } from "./stickyScroll";
 import { findExtension } from "./find";
 import { codeLensExtension } from "./codeLens";
 import { iconAreaExtension } from "./iconArea";
-import { renderedDocsExtension } from "./renderedDocs";
+import { documentLanguage, renderedDocsExtension } from "./renderedDocs";
 import {
   caretExtension,
   effectiveAppearance,
@@ -58,13 +58,17 @@ import {
   softWrapActive,
   type LocalAppearanceOverride,
 } from "./prefs";
+import { jsxCodeComments } from "./comments";
 import { bracketSyntax, commentTokens } from "./languages";
 import { multiCaretMouse } from "./multiCaret";
 import { columnModeExtension } from "./columnMode";
 import { bracketBlockSelect } from "./bracketBlockSelect";
 import { visibleGoalColumns } from "./verticalMotion";
-import { tabKeymap } from "./smartKeys";
+import { deletePairBackward, tabKeymap } from "./smartKeys";
+import { joinBraceReformat } from "./reformatOnBrace";
+import { saveCleanupHistory } from "./saveCleanupHistory";
 import { editorBaseKeymap } from "./baseKeymap";
+import { recordedInput } from "./inputRecorder";
 import { occurrenceSearch } from "./editing";
 import { gutterLineDrag } from "./gutterDrag";
 import { overwriteField } from "./overwrite";
@@ -208,7 +212,11 @@ export function fontExtension(settings: EditorSettings | undefined): Extension {
 }
 
 export function readOnlyExtension(readOnly: boolean): Extension {
-  return readOnly ? [EditorState.readOnly.of(true)] : [];
+  // Like IDEA: the caret stays visible and text can be selected/copied, but every edit
+  // attempt is refused (commands and the DOM observer both check state.readOnly) and
+  // reported with a "File is read-only" balloon above the caret. Do not set
+  // EditorView.editable.of(false): that hides the caret and makes the view unfocusable.
+  return readOnly ? [EditorState.readOnly.of(true), readOnlyHintExtension] : [];
 }
 
 /** Soft wraps per settings (file patterns), unless toggled for the file (`override`). */
@@ -352,16 +360,27 @@ export function appearanceEffects(o: AppearanceOptions): StateEffect<unknown>[] 
   ];
 }
 
-export function contributionExtensions(ctx: EditorDocContext): Extension {
-  const out: Extension[] = [];
+/** What each contribution built for one editor. */
+export type BuiltContributions = Map<EditorContribution, Extension>;
+
+/**
+ * The extensions of every contribution for `ctx`. Those `built` has already are taken from it, so
+ * an editor keeps their state (an open popup, a hover being answered) when another one registers.
+ */
+export function contributionExtensions(ctx: EditorDocContext, built?: BuiltContributions): Extension {
+  const out: BuiltContributions = new Map();
   for (const c of editorContributions()) {
     try {
-      out.push(c.extensions(ctx));
+      out.set(c, built?.get(c) ?? c.extensions(ctx));
     } catch (e) {
       console.error(`editor contribution ${c.id} failed`, e);
     }
   }
-  return out;
+  if (built) {
+    built.clear();
+    for (const [c, extension] of out) built.set(c, extension);
+  }
+  return [...out.values()];
 }
 
 export interface SetupOptions {
@@ -415,12 +434,15 @@ const tooltipSpace = tooltips({
 
 export function baseExtensions(o: SetupOptions): Extension {
   return [
+    recordedInput,
     tooltipSpace,
     localAppearanceField,
     compartments.font.of(fontExtension(o.settings)),
-    openideaTheme,
+    bottomSpace,
     // Windows: WebView2 loses the system (inverted) I-beam after a scroll; the editor draws its own.
+    // Before the theme, whose `cursor` it replaces: of two themes the earlier extension wins.
     textCursorFor(usePlatform.getState().os),
+    openideaTheme,
     compartments.lineNumbers.of(lineNumbersExtension(o.settings)),
     // New UI order: numbers | contributed icon gutters | VCS bar | fold chevrons.
     Prec.lowest(changeLane),
@@ -428,7 +450,8 @@ export function baseExtensions(o: SetupOptions): Extension {
     highlightActiveLineGutter(),
     highlightSpecialChars(),
     zeroWidthJoiners,
-    history(),
+    history({ joinToEvent: joinBraceReformat }),
+    saveCleanupHistory,
     compartments.caret.of(caretFor(o.settings)),
     dropCursor(),
     EditorState.allowMultipleSelections.of(true),
@@ -443,12 +466,13 @@ export function baseExtensions(o: SetupOptions): Extension {
     horizontalScrollHold,
     gutterLineDrag,
     clipboardDocumentPath.of(o.ctx.path),
+    documentLanguage.of(o.ctx.language ?? ""),
     clipboardFilesExtension,
     primarySelectionYield,
     indentOnInput(),
     syntaxHighlightField,
     highlightingLevelField,
-    compartments.highlighting.of(syntaxHighlighting(openideaHighlightStyle)),
+    compartments.highlighting.of(boundedSyntaxHighlighting()),
     closeBrackets(),
     caretRowHighlight,
     fontZoom,
@@ -466,8 +490,9 @@ export function baseExtensions(o: SetupOptions): Extension {
       "aria-label": tx`Editor for ${o.ctx.path}`,
     }),
     tabKeymap,
-    keymap.of([...closeBracketsKeymap, ...editorBaseKeymap, indentWithTab]),
+    keymap.of([{ key: "Backspace", run: deletePairBackward }, ...editorBaseKeymap, indentWithTab]),
     compartments.language.of(o.language ?? []),
+    jsxCodeComments,
     compartments.comments.of(commentTokens(o.info, o.ctx.language, o.ctx.path)),
     compartments.indent.of(indentExtension(o.indent ?? effectiveIndent(o.settings, o.info), o.formatIndent)),
     compartments.readOnly.of(readOnlyExtension(o.ctx.readOnly)),

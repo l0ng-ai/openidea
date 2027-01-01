@@ -62,7 +62,10 @@ public class SelfTest {
                         Map.of("TABLE_CAT", "archive.db:1", "TABLE_SCHEM", "qaABC", "TABLE_NAME", "outside_schema",
                             "TABLE_TYPE", "BASE TABLE", "REMARKS", "Wrong schema comment")))
                     : Arrays.equals(a, new Object[]{"root", "app", "%", null})
-                        ? rows(List.of(Map.of("TABLE_NAME", "orders", "TABLE_TYPE", "TABLE", "REMARKS", "Orders table")))
+                        ? rows(List.of(
+                            Map.of("TABLE_NAME", "orders", "TABLE_TYPE", "TABLE", "REMARKS", "Orders table"),
+                            Map.of("TABLE_CAT", "root", "TABLE_SCHEM", "app", "TABLE_NAME", "typeless",
+                                "REMARKS", "Row without a TABLE_TYPE column")))
                         : "app".equals(a[1]) && Set.of("ddl", "denied", "failed", "unsupported").contains(a[2])
                             ? rows(List.of(Map.of("TABLE_CAT", "root", "TABLE_SCHEM", "app", "TABLE_NAME", a[2],
                                 "TABLE_TYPE", "TABLE"))) : rows(List.of());
@@ -78,7 +81,7 @@ public class SelfTest {
                             "COLUMN_DEF", "'none'", "REMARKS", "free text")))
                     : rows(List.of(Map.of("TABLE_SCHEM", "app", "TABLE_NAME", a[2], "COLUMN_NAME", "entry\"name",
                         "TYPE_NAME", "VARCHAR", "DATA_TYPE", Types.VARCHAR, "COLUMN_SIZE", 40, "NULLABLE", 0,
-                        "COLUMN_DEF", "'pending'", "ORDINAL_POSITION", 1)));
+                        "COLUMN_DEF", "'pending'", "ORDINAL_POSITION", 1, "REMARKS", "Entry label")));
                 case "getPrimaryKeys" -> rows(List.of(Map.of("COLUMN_NAME", "entry\"name", "PK_NAME", "pk",
                     "KEY_SEQ", 1)));
                 case "getImportedKeys" -> rows(List.of(Map.of("FK_NAME", "fk", "KEY_SEQ", 1, "FKCOLUMN_NAME", "entry\"name",
@@ -543,6 +546,10 @@ public class SelfTest {
             var columns = new String(reply(in), StandardCharsets.UTF_8);
             assert columns.contains("orders") && columns.contains("note") && columns.contains("'none'") : columns;
             assert columns.contains("comment") && columns.contains("free text") : columns;
+            // A table's columns carry their comments too (table header tooltips, Database tree; #11333).
+            send(out, 90, "columns", "orders", "app");
+            var details = new String(reply(in), StandardCharsets.UTF_8);
+            assert details.contains("comment") && details.contains("Entry label") : details;
             send(out, 10, "catalogs");
             var catalogs = reply(in);
             assert catalogs[0] == 1 : new String(catalogs, StandardCharsets.UTF_8);
@@ -563,6 +570,9 @@ public class SelfTest {
             var genericTables = new String(reply(in), StandardCharsets.UTF_8);
             assert genericTables.contains("orders") && genericTables.contains("Orders table")
                 && !genericTables.contains("items") : genericTables;
+            // A driver answering a row's TABLE_TYPE with null (Dameng) must not crash the listing.
+            assert genericTables.contains("orders") && !genericTables.contains("typeless")
+                && !genericTables.contains("Row without a TABLE_TYPE column") : genericTables;
             send(out, 15, "schemaColumns", "qa_%", "archive.db:1");
             var scopedComments = new String(reply(in), StandardCharsets.UTF_8);
             assert scopedComments.contains("comment") && scopedComments.contains("archive label")

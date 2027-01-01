@@ -1,6 +1,6 @@
 ---
 title: "Containers"
-description: "Reopen a local project in its dev container, and run configurations in Docker or Docker Compose containers."
+description: "Reopen a local or SSH project in its dev container, and run configurations in Docker or Docker Compose containers."
 ---
 
 OpenIDEA works with containers in two ways:
@@ -13,14 +13,17 @@ OpenIDEA works with containers in two ways:
 To list, start, stop and inspect containers, images and Compose services, use the [Services](/en/guide/services)
 tool window.
 
+With Podman alone, you can use dev containers, Docker run targets and container interpreters.
+With both installed, Docker is the default. To use Podman or test an executable path, open [Settings › Build, Execution, Deployment › Docker](/en/guide/services). A valid `OPENIDEA_DOCKER` path takes precedence.
+Use a full image name such as `docker.io/library/python:3.12-alpine` if Podman cannot resolve a short name.
+
 ## Dev containers
 
 ### Requirements
 
-- Docker installed on your machine, with the daemon of the current Docker context running locally. The project folder
-  is bind-mounted into the container, so a daemon on another machine doesn't work.
-- The Dev Containers CLI (`devcontainer`). Install **Dev Containers CLI** from
-  **Settings › Languages & Frameworks › Language Servers** (it needs Node.js), or put `devcontainer` on your `PATH`.
+- A Docker or Podman engine on the machine holding the project that can bind-mount the project folder. If you use a Podman machine, start it first.
+- The Dev Containers CLI (`devcontainer`). For local projects, **Reopen in Container** offers to install the CLI and, if needed, a copy of Node.js for IDE tools. You can also put `devcontainer` on your `PATH`.
+  To avoid Node.js on Linux or macOS, install **Dev Containers CLI (Rust)** ([devcontainer-rs](https://github.com/jooh/devcontainer-rs)) from **Settings › Languages & Frameworks › Language Servers**. The IDE uses it only when the official CLI or its Node.js is missing.
 - A `.devcontainer/devcontainer.json`, `.devcontainer.json`, or `.devcontainer/<name>/devcontainer.json` in the project folder.
 - The project must be trusted: building the container runs the project's commands (`initializeCommand`, the
   Dockerfile build).
@@ -32,6 +35,9 @@ tool window.
   folder has several configurations, select the one to use. Click **Open** and trust the folder if prompted.
 - From a local project, use the **Reopen in Container** action in the editor banner for the configuration you want
   to use. You can also choose **File › Reopen in Container** to use the default configuration.
+- From a project opened over [SSH](/en/guide/remote/ssh) on a Linux host, use the same action or banner. The host
+  builds and runs the container with its own Docker and Dev Containers CLI, so install both there; your machine
+  needs neither. Trust the project if prompted. The container is reached through the SSH connection that is open.
 - When you open a trusted local project with a dev container configuration, the IDE offers **Reopen in Container**.
   Choose **Don't ask again** to hide the notification for that project.
 
@@ -39,10 +45,28 @@ OpenIDEA runs `devcontainer up` to build or start the container, then installs a
 [`openidea-server`](/en/guide/remote/server) inside it. The first build can take a while.
 
 The project then opens at the container's `remoteWorkspaceFolder`, as its `remoteUser`. The status bar shows
-**Dev Container: `<folder name>`**, and the project appears in the recent projects list on the Welcome screen.
+**Dev Container: `<folder name>`** (the SSH host for a remote container), and the project appears in the recent projects list on the Welcome screen.
 
 The Welcome dialog shows connection errors inline. In a local project, **Reopen in Container** reports failures in
 a notification. The message includes the end of the CLI's log when available.
+
+The rebuild prompt, the host requirements check and the resource limits below are for local dev containers.
+
+### When the configuration changes
+
+`devcontainer up` starts an existing container as it is. When `devcontainer.json`, its Dockerfile or its Compose files
+changed since OpenIDEA built the container (you edited them, pulled or switched branches), opening the project in the
+container lists the changed files first:
+
+- **Rebuild** removes the container and builds a new one. The project folder and volumes stay; other files in the
+  container are lost.
+- **Open Existing Container** opens the old container. OpenIDEA asks again the next time.
+
+Comments, the order of properties and properties that need no rebuild, such as `remoteEnv` and `forwardPorts`, don't
+count as a change to `devcontainer.json`. Neither do `postStartCommand` and `postAttachCommand`, but the CLI runs them
+as they were when the container was created: rebuild it to use the new ones. OpenIDEA doesn't ask about containers
+built by an earlier version or another tool. It doesn't check local features, files that the Dockerfile copies, or
+files that a Compose file refers to (`include`, `extends`, `env_file`, `.env`).
 
 ### What applies from `devcontainer.json`
 
@@ -84,7 +108,9 @@ Language servers and debuggers that OpenIDEA installs go into the container, und
 
 - **File › Reopen in Container** uses `.devcontainer/devcontainer.json`, then `.devcontainer.json`. To select a
   configuration in a subfolder of `.devcontainer/`, use the Welcome screen or the editor banner.
-- **Reopen in Container** is available for local projects only, not from an SSH or WSL window.
+- **Reopen in Container** is available for local projects and in an SSH window, not in a WSL window.
+- Forwarded ports of an SSH project's container go through a Unix socket on the host. If its SSH server forbids that
+  (`AllowStreamLocalForwarding no`), four forwarded connections work at a time and the others wait.
 - There is no command to attach to an arbitrary running container; the container always comes from the project's
   `devcontainer.json`.
 
@@ -128,3 +154,10 @@ A container target can also be the project's Python interpreter, so the editor r
 image; see [Python](/en/languages/python#a-docker-or-compose-run-target-as-the-interpreter).
 
 See [Run configurations](/en/guide/run) for run targets in general, including SSH targets.
+
+### CMake in a container
+
+A **Docker** toolchain ([Toolchains](/en/languages/cpp#docker-toolchains)) configures, builds, tests and runs a CMake
+profile in a container of an image, with the project bind-mounted at its own path. It does not need a run target: the
+profile's own commands are rewritten, so configure, build, CTest and the run configurations all happen in a container of
+that image. See [Docker toolchains](/en/languages/cpp#docker-toolchains).

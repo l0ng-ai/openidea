@@ -3,15 +3,19 @@
  * Import IntelliJ IDEA Keymap… / Rename… / Restore Defaults / Delete), search by name or by recorded shortcut,
  * and the action tree grouped as Main Menu › File…Help, Editor Actions, Tool
  * Windows, Other, Plugins. Enter / double-click opens the context menu to add,
- * remove or reset shortcuts. Edits are staged as the `keymap`, `keymapOverrides`
- * (bundled keymaps) and `customKeymaps` (user keymaps) settings, global scope.
+ * remove or reset shortcuts and abbreviations. Edits are staged as the `keymap`,
+ * `keymapOverrides` (bundled keymaps), `customKeymaps` (user keymaps) and
+ * `actionAbbreviations` settings, global scope.
  */
-import { useMemo, useRef, useState, type MouseEvent } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
 import { useFormFactor } from "@/platform/formFactor";
-import { allActions, useActions, type Action } from "@/platform/actions";
+import { abbreviationMatches, type ActionAbbreviations } from "@/platform/actionAbbreviations";
+import { useActions, type Action } from "@/platform/actions";
 import { defaultPreset, formatBinding, type Keymap, PRESET_TITLES, PRESETS } from "@/platform/keymap";
+import { shortcutParent } from "@/platform/keymaps/shortcutInheritance";
 import { readDesktopText, writeDesktopText } from "@/platform/desktopFiles";
+import { overlayQuickListActions } from "../quickLists";
 import { notifications } from "@/workbench/contributions";
 import { ask, confirm, showError } from "@/workbench/messages";
 import {
@@ -26,6 +30,7 @@ import {
   wordMatch,
   type MenuItem,
   type SelectOption,
+  type TreeHandle,
   T,
 } from "@/ui";
 import { useSetting } from "../components/context";
@@ -33,6 +38,7 @@ import { useSettingsDialog } from "../model/staging";
 import { SearchLabel } from "../components/Form";
 import {
   activeDraft,
+  addAbbreviation,
   addBinding,
   bindingMatches,
   copyName,
@@ -44,6 +50,7 @@ import {
   keymapSearchLabels,
   parseShortcutQuery,
   shortcutQueryMatches,
+  removeAbbreviation,
   removeBinding,
   removeConflicts,
   renameKeymap,
@@ -51,12 +58,13 @@ import {
   resolveBindings,
   switchPreset,
   validateKeymapName,
+  withBindings,
   withCustomOverrides,
   type CustomKeymaps,
   type KeymapDraft,
 } from "./model";
 import { groupIcon, groupPath, groupRank } from "./groups";
-import { KeymapNameDialog } from "./KeymapDialogs";
+import { AbbreviationDialog, KeymapNameDialog } from "./KeymapDialogs";
 import { parseIdeaKeymap } from "@/platform/ideaKeymap";
 import { RecordShortcutDialog } from "./RecordShortcutDialog";
 import { StrokeRecorder } from "./StrokeRecorder";
@@ -65,7 +73,15 @@ import { tx, txPart } from "@/platform/i18n";
 
 type KNode =
   | { kind: "group"; key: string; name: string; path: string[]; children: KNode[] }
-  | { kind: "action"; key: string; action: Action; bindings: string[]; modified: boolean; hits: number[] | null };
+  | {
+      kind: "action";
+      key: string;
+      action: Action;
+      bindings: string[];
+      abbreviations: string[];
+      modified: boolean;
+      hits: number[] | null;
+    };
 
 type GroupNode = Extract<KNode, { kind: "group" }>;
 
@@ -100,12 +116,13 @@ function sortGroup(g: GroupNode): void {
   g.children = [...actions, ...groups];
 }
 
-/** Groups actions into IDEA's keymap tree, applying the name / shortcut filters. Empty groups are dropped. */
+/** Groups actions into IDEA's keymap tree, applying the name / shortcut / abbreviation filters. Empty groups are dropped. */
 export function buildKeymapTree(
   actions: readonly Action[],
   draft: KeymapDraft,
   query: string,
   shortcut: string,
+  abbreviations: ActionAbbreviations = {},
 ): KNode[] {
   const root: GroupNode = { kind: "group", key: "", name: "", path: [], children: [] };
   const groups = new Map<string, GroupNode>();
@@ -136,6 +153,7 @@ export function buildKeymapTree(
         const other =
           action.id.toLowerCase().includes(q) ||
           (action.keywords ?? []).some((k) => k.toLowerCase().includes(q)) ||
+          abbreviationMatches(abbreviations[action.id], query) ||
           (!!typedShortcut && shortcutQueryMatches(bindings, typedShortcut));
         if (!other) continue;
         hits = [];
@@ -147,6 +165,7 @@ export function buildKeymapTree(
       key: action.id,
       action,
       bindings,
+      abbreviations: abbreviations[action.id] ?? [],
       modified: isModified(draft, action.id),
       hits,
     });
@@ -172,12 +191,22 @@ export function KeymapPage() {
   const [selected, setSelected] = useSetting<string>("keymap", "global");
   const [overrides, setOverrides] = useSetting<Keymap>("keymapOverrides", "global");
   const [customsRaw, setCustoms] = useSetting<CustomKeymaps | undefined>("customKeymaps", "global");
+  const [rawAbbreviations, setAbbreviations] = useSetting<ActionAbbreviations | undefined>(
+    "actionAbbreviations",
+    "global",
+  );
+  const [stagedQuickListsRaw] = useSetting<unknown>("quickLists", "global");
   const customs = useMemo(() => customsRaw ?? {}, [customsRaw]);
+  const abbreviations = useMemo(() => rawAbbreviations ?? {}, [rawAbbreviations]);
   const isCustom = !PRESETS[selected] && !!customs[selected];
   const selectedId = isCustom || PRESETS[selected] ? selected : defaultPreset();
   const draft = useMemo(() => activeDraft(selectedId, overrides ?? {}, customs), [selectedId, overrides, customs]);
   const actionMap = useActions((s) => s.actions);
-  const actions = useMemo(() => [...actionMap.values()], [actionMap]);
+  const effectiveActionMap = useMemo(
+    () => overlayQuickListActions(actionMap, stagedQuickListsRaw),
+    [actionMap, stagedQuickListsRaw],
+  );
+  const actions = useMemo(() => [...effectiveActionMap.values()], [effectiveActionMap]);
 
   const [query, setQuery] = useState("");
   // A Settings search that landed here by action name filters the action tree too.
@@ -195,12 +224,15 @@ export function KeymapPage() {
   const [lead, setLead] = useState<string | null>(null);
   const [recordFor, setRecordFor] = useState<Action | null>(null);
   const [recordMouse, setRecordMouse] = useState(false);
+  const [abbreviationFor, setAbbreviationFor] = useState<Action | null>(null);
   const [nameDialog, setNameDialog] = useState<NameDialog>(null);
   const gearRef = useRef<HTMLButtonElement>(null);
+  const treeRef = useRef<TreeHandle>(null);
+  const pendingParent = useRef<string | null>(null);
 
   const roots = useMemo(
-    () => buildKeymapTree(actions, draft, query.trim(), byShortcut ? shortcut : ""),
-    [actions, draft, query, byShortcut, shortcut],
+    () => buildKeymapTree(actions, draft, query.trim(), byShortcut ? shortcut : "", abbreviations),
+    [actions, draft, query, byShortcut, shortcut, abbreviations],
   );
   const allGroups = useMemo(() => groupKeys(roots), [roots]);
   const filtering = !!query.trim() || (byShortcut && !!shortcut);
@@ -208,6 +240,52 @@ export function KeymapPage() {
     () => new Set(allGroups.filter((k) => filtering || !collapsed.has(k))),
     [allGroups, collapsed, filtering],
   );
+
+  useLayoutEffect(() => {
+    if (!pendingParent.current) return;
+    treeRef.current?.reveal(pendingParent.current);
+    treeRef.current?.focus();
+    pendingParent.current = null;
+  }, [expanded]);
+
+  const showParent = (parent: Action) => {
+    if (treeRef.current?.reveal(parent.id)) {
+      treeRef.current.focus();
+      return;
+    }
+    // Clear filters only when they hide the parent, then reveal it in the expanded tree.
+    pendingParent.current = parent.id;
+    setQuery("");
+    setShortcut("");
+    const path = groupPath(parent);
+    const next = new Set(collapsed);
+    for (let i = 1; i <= path.length; i++) next.delete(groupKey(path.slice(0, i)));
+    setCollapsed(next);
+  };
+
+  const inheritedLink = (id: string, lead: boolean) => {
+    const parentId = shortcutParent(id, draft.overrides);
+    const parent = parentId && effectiveActionMap.get(parentId);
+    if (!parent) return null;
+    const label = tx`Inherited from ${parent.title}`;
+    return (
+      <button
+        type="button"
+        className={styles.inherited}
+        title={label}
+        tabIndex={lead ? 0 : -1}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.stopPropagation();
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          showParent(parent);
+        }}
+      >
+        {label}
+      </button>
+    );
+  };
 
   const overrideCount = Object.keys(draft.overrides).length;
 
@@ -297,7 +375,7 @@ export function KeymapPage() {
     const json = keymapJson(
       name,
       isCustom ? (customs[selectedId]?.parent ?? draft.preset) : selectedId,
-      allActions(),
+      actions,
       draft,
     );
     try {
@@ -344,6 +422,7 @@ export function KeymapPage() {
 
   const menuFor = (action: Action): MenuItem[] => {
     const bindings = resolveBindings(draft, action.id);
+    const assigned = abbreviations[action.id] ?? [];
     return [
       {
         label: "Add Keyboard Shortcut",
@@ -360,6 +439,10 @@ export function KeymapPage() {
           setRecordFor(action);
         },
       },
+      {
+        label: "Add Abbreviation",
+        run: () => setAbbreviationFor(action),
+      },
       { kind: "separator" },
       ...(bindings.length
         ? bindings.map((b) => ({
@@ -368,7 +451,15 @@ export function KeymapPage() {
             run: () => change(removeBinding(draft, action.id, b)),
           }))
         : [{ label: "Remove", disabled: true }]),
+      ...assigned.map((abbreviation) => ({
+        label: tx`Remove Abbreviation '${abbreviation}'`,
+        icon: "minus",
+        run: () => setAbbreviations(removeAbbreviation(abbreviations, action.id, abbreviation)),
+      })),
       { kind: "separator" },
+      ...(shortcutParent(action.id, draft.overrides)
+        ? [{ label: "Stop Inheriting Shortcuts", run: () => change(withBindings(draft, action.id, bindings)) }]
+        : []),
       {
         label: "Reset Shortcuts",
         icon: "undo",
@@ -378,7 +469,7 @@ export function KeymapPage() {
     ];
   };
 
-  const leadAction = lead ? actionMap.get(lead) : undefined;
+  const leadAction = lead ? effectiveActionMap.get(lead) : undefined;
 
   return (
     <div className={styles.page}>
@@ -475,13 +566,14 @@ export function KeymapPage() {
 
       <div className={styles.treeWrap}>
         <Tree<KNode>
+          handleRef={treeRef}
           aria-label="Actions"
           horizontalScroll={!phone}
           indent={phone ? 12 : undefined}
           rowHeight={phone ? 48 : undefined}
           roots={roots}
           getKey={(n) => n.key}
-          getLabel={(n) => (n.kind === "group" ? n.name : n.action.title)}
+          getLabel={(n) => (n.kind === "group" ? tx(n.name) : n.action.title)}
           getChildren={(n) => (n.kind === "group" ? n.children : undefined)}
           isExpandable={(n) => n.kind === "group"}
           expanded={expanded}
@@ -520,7 +612,7 @@ export function KeymapPage() {
             n.kind === "group" ? (
               <span className={styles.catRow}>
                 <Icon name={groupIcon(n.path, state.expanded)} size={14} className={styles.catIcon} />
-                <span className={styles.catName}>{n.name}</span>
+                <span className={styles.catName}>{tx(n.name)}</span>
               </span>
             ) : (
               <span className={styles.actionRow} title={n.action.title}>
@@ -532,8 +624,14 @@ export function KeymapPage() {
                   tone={state.selected ? "accent" : "strong"}
                 />
                 <span className={styles.bindings}>
+                  {inheritedLink(n.key, state.lead)}
                   {n.bindings.map((b) => (
                     <Kbd key={b} binding={b} />
+                  ))}
+                  {n.abbreviations.map((abbreviation) => (
+                    <kbd key={`abbr:${abbreviation}`} className={styles.abbreviation}>
+                      {abbreviation}
+                    </kbd>
                   ))}
                 </span>
               </span>
@@ -553,6 +651,18 @@ export function KeymapPage() {
             const base = remove ? { ...draft, overrides: removeConflicts(draft, conflicts) } : draft;
             change(addBinding(base, recordFor.id, binding));
             setRecordFor(null);
+          }}
+        />
+      )}
+
+      {abbreviationFor && (
+        <AbbreviationDialog
+          action={abbreviationFor}
+          abbreviations={abbreviations}
+          onCancel={() => setAbbreviationFor(null)}
+          onSubmit={(abbreviation) => {
+            setAbbreviations(addAbbreviation(abbreviations, abbreviationFor.id, abbreviation));
+            setAbbreviationFor(null);
           }}
         />
       )}

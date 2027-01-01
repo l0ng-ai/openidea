@@ -4,11 +4,12 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { isCustomTagName } from "./customTags";
 import { renderLineContent } from "./renderLineContent";
+import { svelte } from "./svelte";
 import { vueLanguage } from "./vue";
 
 describe("Vue custom tag names", () => {
-  it("are PascalCase or hyphenated names", () => {
-    expect(["Icon", "el-input", "router-view", "MyButton"].map(isCustomTagName)).toEqual([true, true, true, true]);
+  it("are PascalCase, hyphenated or member names", () => {
+    expect(["Icon", "el-input", "router-view", "item.icon"].map(isCustomTagName)).toEqual([true, true, true, true]);
     expect(["div", "template", "span", "slot"].map(isCustomTagName)).toEqual([false, false, false, false]);
   });
 
@@ -63,5 +64,17 @@ describe("Vue custom tag names", () => {
       "i18n",
       "i18n",
     ]);
+  });
+});
+
+describe("Svelte component tag names", () => {
+  it("get their own colour, but top-level elements, scripts and styles don't", () => {
+    const doc = `<script>let a;</script>\n<div><Icon /></div>\n{#if a}<Sheet open={a}>x</Sheet>{/if}\n<style>b{}</style>\n`;
+    const view = new EditorView({ state: EditorState.create({ doc, extensions: svelte() }), parent: document.body });
+    ensureSyntaxTree(view.state, doc.length, 5000);
+    view.dispatch({});
+    const marked = [...view.dom.querySelectorAll(".cm-customTagName")].map((el) => el.textContent);
+    view.destroy();
+    expect(marked).toEqual(["Icon", "Sheet", "Sheet"]);
   });
 });

@@ -5,6 +5,7 @@ import { EditorView } from "@codemirror/view";
 import type { EditorDocContext } from "@/editor/api";
 import { breakpointGutter } from "@/features/debugger/editor/breakpointGutter";
 import { indexedMarkers } from "@/features/plugins/indexedMarkers";
+import { syntaxDecorationExtensions } from "@/features/plugins/syntaxDecorations";
 import { inlineBlame } from "@/features/vcs/inlineBlame";
 import { iconAreaExtension } from "./iconArea";
 
@@ -30,6 +31,7 @@ it.each([
   ["breakpointGutter", () => breakpointGutter(ctx)],
   ["inlineBlame", () => inlineBlame(ctx)],
   ["indexedMarkers", () => [iconAreaExtension, indexedMarkers(ctx.path)]],
+  ["syntaxDecorations", () => syntaxDecorationExtensions({ active: () => false })],
 ])("%s mounts its theme once, however many editors use it", (_name, extensions) => {
   mount(extensions());
   const after = cssRules();

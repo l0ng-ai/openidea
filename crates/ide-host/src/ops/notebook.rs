@@ -1,5 +1,6 @@
 //! Native notebook operations shared by desktop IPC and the remote dispatcher.
 use crate::Host;
+use crate::notebook::NotebookEditResult;
 pub use crate::notebook::NotebookOutputEvent;
 use crate::ops::Channel;
 use ide_command::command;
@@ -14,7 +15,8 @@ pub async fn notebook_open(host: &Host, window: &str, path: String) -> IdeResult
     let path = PathBuf::from(path);
     let path = if path.is_absolute() { path } else { project.root.join(path) };
     let notebooks = project.notebooks.clone();
-    host.blocking(move || notebooks.open(&path)).await
+    let window = window.to_owned();
+    host.blocking(move || notebooks.open_for(&path, &window)).await
 }
 
 #[command(trust = always)]
@@ -37,7 +39,7 @@ pub async fn notebook_edit(
     id: String,
     version: u32,
     edit: NotebookEdit,
-) -> IdeResult<NotebookSnapshot> {
+) -> IdeResult<NotebookEditResult> {
     let notebooks = host.project(window)?.notebooks.clone();
     host.blocking(move || notebooks.edit(&id, version, edit)).await
 }
@@ -89,7 +91,8 @@ pub async fn notebook_restart(host: &Host, window: &str, id: String) -> IdeResul
 #[command(trust = always)]
 pub async fn notebook_close(host: &Host, window: &str, id: String) -> IdeResult<()> {
     let notebooks = host.project(window)?.notebooks.clone();
-    tokio::spawn(async move { notebooks.close(&id).await })
+    let window = window.to_owned();
+    tokio::spawn(async move { notebooks.close_for(&id, &window).await })
         .await
         .map_err(|error| IdeError::internal(error.to_string()))?
 }
@@ -195,6 +198,7 @@ pub async fn notebook_debug_start(
         port: None,
         stderr: Default::default(),
         program_output: None,
+        elevated: None,
     };
     let owner = ide_dap::SessionOwner::new(host.owner_window(window), host.window_sink(window));
     let arguments = serde_json::json!({ "justMyCode": just_my_code });
@@ -238,13 +242,12 @@ pub async fn jupyter_server_add(host: &Host, window: &str, url: String, token: S
 pub async fn jupyter_servers(host: &Host, window: &str) -> IdeResult<Vec<JupyterServer>> {
     host.require_trust(window)?;
     let servers = host.jupyter_tokens.keys().into_iter().map(|url| async move {
-        let kernels = match host.jupyter_tokens.get(&url) {
-            Some(token) => kernel_specs(&url, &token).await.unwrap_or_default(),
-            None => Vec::new(),
-        };
-        JupyterServer { url, kernels }
+        // Listed without a token: it may have been removed.
+        let token = host.jupyter_tokens.get(&url)?;
+        let kernels = kernel_specs(&url, &token).await.unwrap_or_default();
+        Some(JupyterServer { url, kernels })
     });
-    Ok(futures::future::join_all(servers).await)
+    Ok(futures::future::join_all(servers).await.into_iter().flatten().collect())
 }
 
 #[command(trust = always)]

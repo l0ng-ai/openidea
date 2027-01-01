@@ -32,26 +32,50 @@ pub enum PhpLevelSource {
     Require,
 }
 
-/// The project's PHP version: the one chosen in the settings, else [`composer_level`];
+/// The configured `composer.json` from `languages.php.composerJson`, if set.
+/// Accepts either a path to `composer.json` or a folder containing it.
+fn configured_composer_json(root: &Path, s: &Settings) -> Option<PathBuf> {
+    let path = setting_path(root, &s.languages.php.composer_json)?;
+    Some(if path.is_dir() { path.join("composer.json") } else { path })
+}
+
+/// The `composer.json` for project-level checks (Auto PHP level, `ext-*` stubs):
+/// the configured one, else `composer.json` in `root`.
+pub fn composer_json_path(root: &Path, s: &Settings) -> PathBuf {
+    configured_composer_json(root, s).unwrap_or_else(|| root.join("composer.json"))
+}
+
+/// The project's PHP version: the one chosen in the settings, else [`composer_level_with_settings`];
 /// `None` when neither names one.
 pub fn language_level(root: &Path, s: &Settings) -> Option<PhpLanguageLevel> {
     let explicit = s.languages.php.language_level.trim();
     if !explicit.is_empty() {
         return version(explicit).map(|v| PhpLanguageLevel::new(v, PhpLevelSource::Settings));
     }
-    composer_level(root)
+    composer_level_with_settings(root, s)
 }
 
-/// The PHP version the root `composer.json` declares (the setting's Auto):
+/// The PHP version `composer.json` declares:
 /// `config.platform.php`, else the lowest version `require.php` allows.
-pub fn composer_level(root: &Path) -> Option<PhpLanguageLevel> {
-    let text = std::fs::read_to_string(root.join("composer.json")).ok()?;
+fn composer_level_from_file(path: &Path) -> Option<PhpLanguageLevel> {
+    let text = std::fs::read_to_string(path).ok()?;
     let composer: Value = serde_json::from_str(&text).ok()?;
     if let Some(platform) = composer.pointer("/config/platform/php").and_then(Value::as_str).and_then(version) {
         return Some(PhpLanguageLevel::new(platform, PhpLevelSource::Platform));
     }
     lowest_allowed(composer.pointer("/require/php")?.as_str()?)
         .map(|v| PhpLanguageLevel::new(v, PhpLevelSource::Require))
+}
+
+/// The PHP version the root `composer.json` declares (the setting's Auto):
+/// `config.platform.php`, else the lowest version `require.php` allows.
+pub fn composer_level(root: &Path) -> Option<PhpLanguageLevel> {
+    composer_level_from_file(&root.join("composer.json"))
+}
+
+/// The PHP version the configured `composer.json` (else root `composer.json`) declares.
+pub fn composer_level_with_settings(root: &Path, s: &Settings) -> Option<PhpLanguageLevel> {
+    composer_level_from_file(&composer_json_path(root, s))
 }
 
 /// Why `composer install` is due in a Composer project.
@@ -64,27 +88,16 @@ pub enum ComposerInstall {
     Outdated,
 }
 
-/// Whether the nearest enclosing Composer project needs `composer install`. A manifest inside
-/// that project's vendor directory belongs to an installed package.
-pub fn composer_install(file: &Path, root: &Path) -> Option<(PathBuf, ComposerInstall)> {
-    let read = |path: PathBuf| std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
-    let ancestors: Vec<_> = file.ancestors().take_while(|dir| dir.starts_with(root)).collect();
-    let mut project = None;
-    for dir in ancestors.into_iter().rev() {
-        let Some(composer) = read(dir.join("composer.json")) else { continue };
-        let vendor = dir.join(composer.pointer("/config/vendor-dir").and_then(Value::as_str).unwrap_or("vendor"));
-        let in_vendor = file.starts_with(&vendor);
-        project = Some((dir, vendor));
-        if in_vendor {
-            break;
-        }
-    }
-    let (dir, vendor) = project?;
+fn read_json_file(path: &Path) -> Option<Value> {
+    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
+}
+
+fn check_composer_dir(dir: &Path, vendor: &Path) -> Option<(PathBuf, ComposerInstall)> {
     if !vendor.join("autoload.php").is_file() {
         return Some((dir.to_path_buf(), ComposerInstall::Missing));
     }
-    let lock = read(dir.join("composer.lock"))?;
-    let installed = read(vendor.join("composer/installed.json")).unwrap_or(Value::Null);
+    let lock = read_json_file(&dir.join("composer.lock"))?;
+    let installed = read_json_file(&vendor.join("composer/installed.json")).unwrap_or(Value::Null);
     // Composer 2 writes `{"packages": [...], "dev": bool}`, Composer 1 the list itself.
     let packages = installed.get("packages").unwrap_or(&installed).as_array().cloned().unwrap_or_default();
     let versions: std::collections::HashMap<&str, &str> =
@@ -98,6 +111,35 @@ pub fn composer_install(file: &Path, root: &Path) -> Option<(PathBuf, ComposerIn
         .filter_map(|p| Some((p.get("name")?.as_str()?, p.get("version")?.as_str()?)))
         .any(|(name, version)| versions.get(name) != Some(&version));
     outdated.then(|| (dir.to_path_buf(), ComposerInstall::Outdated))
+}
+
+/// Whether the nearest enclosing Composer project needs `composer install`. A manifest inside
+/// that project's vendor directory belongs to an installed package.
+pub fn composer_install(file: &Path, root: &Path) -> Option<(PathBuf, ComposerInstall)> {
+    let ancestors: Vec<_> = file.ancestors().take_while(|dir| dir.starts_with(root)).collect();
+    let mut project = None;
+    for dir in ancestors.into_iter().rev() {
+        let Some(composer) = read_json_file(&dir.join("composer.json")) else { continue };
+        let vendor = dir.join(composer.pointer("/config/vendor-dir").and_then(Value::as_str).unwrap_or("vendor"));
+        let in_vendor = file.starts_with(&vendor);
+        project = Some((dir, vendor));
+        if in_vendor {
+            break;
+        }
+    }
+    let (dir, vendor) = project?;
+    check_composer_dir(dir, &vendor)
+}
+
+/// Like [`composer_install`], using `languages.php.composerJson` when configured.
+pub fn composer_install_with_settings(file: &Path, root: &Path, s: &Settings) -> Option<(PathBuf, ComposerInstall)> {
+    if let Some(manifest) = configured_composer_json(root, s) {
+        let composer = read_json_file(&manifest)?;
+        let dir = manifest.parent()?;
+        let vendor = dir.join(composer.pointer("/config/vendor-dir").and_then(Value::as_str).unwrap_or("vendor"));
+        return check_composer_dir(dir, &vendor);
+    }
+    composer_install(file, root)
 }
 
 /// Gives each PHP version its own Intelephense workspace storage (below `data_dir`).
@@ -153,8 +195,7 @@ fn stub_key(name: &str) -> String {
 /// `composer.json` requires (`require`, `require-dev`) and those in Settings › PHP. `None` when
 /// that adds nothing to the defaults, so the server keeps its own.
 pub fn intelephense_stubs(root: &Path, s: &Settings) -> Option<Vec<String>> {
-    let composer: Option<Value> =
-        std::fs::read_to_string(root.join("composer.json")).ok().and_then(|t| serde_json::from_str(&t).ok());
+    let composer: Option<Value> = read_json_file(&composer_json_path(root, s));
     let extensions = ["require", "require-dev"]
         .into_iter()
         .filter_map(|section| composer.as_ref()?.get(section)?.as_object())
@@ -481,6 +522,70 @@ mod tests {
             assert_eq!(composer_install(&file, root), None);
             assert_eq!(composer_install(&nested.join("Command.php"), root), Some((nested, ComposerInstall::Missing)));
         }
+    }
+
+    #[test]
+    fn configured_composer_json_drives_install_level_and_stubs() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let local = root.join("www/local");
+        let module = local.join("modules/patio.product");
+        let module_file = module.join("src/Action.php");
+        for dir in [local.join("vendor/composer"), module.join("src")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(local.join("composer.json"), r#"{"require": {"php": "^8.3", "ext-redis": "*"}}"#).unwrap();
+        std::fs::write(module.join("composer.json"), "{}").unwrap();
+        std::fs::write(&module_file, "<?php\n").unwrap();
+
+        // Without the setting, the nested module's own composer.json misses local/vendor.
+        let mut s = Settings::default();
+        assert_eq!(
+            composer_install_with_settings(&module_file, root, &s),
+            Some((module.clone(), ComposerInstall::Missing))
+        );
+        assert_eq!(language_level(root, &s), None);
+        assert_eq!(composer_level_with_settings(root, &s), None);
+        assert_eq!(intelephense_stubs(root, &s), None);
+
+        for setting in ["www/local/composer.json", "www/local"] {
+            s.languages.php.composer_json = setting.into();
+            assert_eq!(
+                composer_install_with_settings(&module_file, root, &s),
+                Some((local.clone(), ComposerInstall::Missing)),
+                "{setting}"
+            );
+            assert_eq!(
+                language_level(root, &s),
+                Some(PhpLanguageLevel::new((8, 3, 0), PhpLevelSource::Require)),
+                "{setting}"
+            );
+            assert_eq!(
+                composer_level_with_settings(root, &s),
+                Some(PhpLanguageLevel::new((8, 3, 0), PhpLevelSource::Require)),
+                "{setting}"
+            );
+            assert_eq!(added(intelephense_stubs(root, &s)), ["redis"], "{setting}");
+        }
+
+        // Once vendor matches composer.lock under www/local, nested module files pass cleanly.
+        let packages = r#"{"packages":[{"name":"monolog/monolog","version":"3.0.0"}]}"#;
+        std::fs::write(local.join("composer.lock"), packages).unwrap();
+        std::fs::write(local.join("vendor/autoload.php"), "<?php").unwrap();
+        std::fs::write(local.join("vendor/composer/installed.json"), packages).unwrap();
+        assert_eq!(composer_install_with_settings(&module_file, root, &s), None);
+
+        // An outdated lock reports the configured project root, not the nested module.
+        std::fs::write(local.join("composer.lock"), r#"{"packages":[{"name":"monolog/monolog","version":"3.1.0"}]}"#)
+            .unwrap();
+        assert_eq!(
+            composer_install_with_settings(&module_file, root, &s),
+            Some((local.clone(), ComposerInstall::Outdated))
+        );
+
+        // A missing configured path suppresses the check instead of failing.
+        s.languages.php.composer_json = "does/not/exist/composer.json".into();
+        assert_eq!(composer_install_with_settings(&module_file, root, &s), None);
     }
 
     fn level(composer: Option<&str>, explicit: &str) -> Option<String> {

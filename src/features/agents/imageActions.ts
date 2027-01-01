@@ -1,3 +1,4 @@
+import { mobileImage, originalImage } from "./mobileImages";
 import type { AgentImage } from "@/bindings";
 import type { Action } from "@/platform/actions";
 import { writeClipboardPng } from "@/platform/clipboard";
@@ -44,9 +45,10 @@ export const copyImageAction: Action = {
   icon: "copy",
   run: async ({ arg }) => {
     const value = arg as CopyImage | undefined;
-    if (!value?.image?.data || typeof value.image.mimeType !== "string") return;
+    if (!value?.image || typeof value.image.mimeType !== "string" || (!value.image.data && !mobileImage(value.image)))
+      return;
     try {
-      await writeClipboardPng(imagePng(value.image));
+      await writeClipboardPng(originalImage(value.image).then(imagePng));
       value.onCopied?.();
     } catch (error) {
       notifications().notify({ level: "error", title: "Couldn't copy the image", body: String(error) });

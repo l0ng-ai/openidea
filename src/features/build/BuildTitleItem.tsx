@@ -1,5 +1,5 @@
 import { IconButton } from "@/ui";
-import { executeAction } from "@/platform/actions";
+import { executeActionFrom } from "@/platform/actions";
 import { useContextKeys } from "@/platform/context";
 import { useTx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
@@ -31,11 +31,11 @@ export function BuildTitleItem() {
 
   const onClick = () => {
     if (cmake) {
-      void executeAction("build.buildProject", { cmake });
+      void executeActionFrom("toolbar", "build.buildProject", { cmake });
     } else if (target) {
-      void executeAction("build.buildModule", { target });
+      void executeActionFrom("toolbar", "build.buildModule", { target });
     } else {
-      void executeAction("build.buildProject");
+      void executeActionFrom("toolbar", "build.buildProject");
     }
   };
 

@@ -64,7 +64,7 @@ fn setup() -> Setup {
 
 fn setup_granting(grant_outer: bool) -> Setup {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let (outer, external) = (base.join("outer"), base.join("external"));
     let inner = outer.join("inner");
     std::fs::create_dir_all(&inner).unwrap();

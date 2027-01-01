@@ -1,6 +1,7 @@
 /** The Plots tool window's figures (PNG files the matplotlib backend saved), oldest first. */
 import { create } from "zustand";
 import { call, commands } from "@/platform/ipc";
+import { fromBase64 } from "@/platform/base64";
 import { writeClipboardPng } from "@/platform/clipboard";
 import { writeDesktopBase64 } from "@/platform/desktopFiles";
 import { tx } from "@/platform/i18n";
@@ -67,8 +68,9 @@ export async function savePlot(path: string) {
 }
 
 export function copyPlot(path: string) {
-  const png = call(commands.fsReadImage(path))
-    .then((url) => fetch(url))
-    .then((r) => r.blob());
+  // Decoded here: the CSP's connect-src refuses `fetch` of a data: URL.
+  const png = call(commands.fsReadImage(path)).then(
+    (url) => new Blob([fromBase64(url.slice(url.indexOf(",") + 1)) as Uint8Array<ArrayBuffer>], { type: "image/png" }),
+  );
   void writeClipboardPng(png).catch(failed(tx("Cannot copy the plot")));
 }

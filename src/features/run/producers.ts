@@ -10,11 +10,12 @@
  * globally installed tools.
  */
 import type { CargoTarget, RunConfig } from "@/platform/ipc";
+import { cargoTestArgs } from "./cargoType";
 import { ipcPath, isAbsolutePath, isSameOrInside } from "@/platform/paths";
 import { isTestPath } from "@/platform/languageSettings";
 import { currentRoots } from "@/platform/projectRoots";
 import { applicationConfig, jvmModuleDir } from "./application";
-import { gradleTestFolder, inGradleModule } from "./gradleModuleTests";
+import { gradleTestFolder, inGradleModule, androidTestUnavailable } from "./gradleModuleTests";
 import { formatArgs } from "./configs";
 import { goGenerateConfig } from "./goGenerate";
 import { goTestParts } from "./goArguments";
@@ -29,19 +30,22 @@ import {
   implicitPythonTests,
   projectPython,
   PYTHON_KINDS,
-  pythonTestRunner,
   testBasesFor,
   testConfigFor,
   relToCwd as relativeToCwd,
 } from "./context";
+import { pythonTestRunner } from "@/platform/pythonTestRunner";
 import { djangoLabel, djangoTestsOf, hasDjangoTests } from "./djangoTypes";
 import { dotnetProjectProduction, isDotnetProjectFile } from "./dotnetTypes";
 import { firstTopLevelType, scanJvmTargets, simpleClassName } from "./jvmTargets";
 import { isWindows } from "./jvmTypes";
 import { inheritedRunTargets } from "./inheritedMain";
-import { withMavenTests } from "./mavenTests";
+import { mavenPackagePattern, withMavenTests } from "./mavenTests";
 import { escapeRegExp } from "./testing/rerun";
-import { CPP_FRAMEWORKS, cppTestDeclarations, cppTestFilter, type CppFramework } from "./testing/cpp";
+import { pytestSelection } from "./testing/pytest";
+import { unittestSelection } from "./testing/pythonUnittest";
+import { rspecSelection } from "./rubyTypes";
+import { CPP_FRAMEWORKS, cppTestDeclarations, cppTestFilter, cppTestInstances, type CppFramework } from "./testing/cpp";
 import {
   detectRunTargets,
   goFuzzConfig,
@@ -127,6 +131,8 @@ export interface Produced {
   debug?: { build: RunConfig; config: RunConfig };
   /** Among several choices: the configuration it derives from (`npm run test:unit`). */
   detail?: string;
+  /** Stable identity of the test configuration before narrowing it to a file or element. */
+  baseId?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -576,6 +582,27 @@ function pythonCommand(input: ContextInput, env: ToolEnv, s: FileSite): { comman
   return t ? { command: t.command, prefix: [] } : null;
 }
 
+/** `command` for a run in another directory: a venv-relative interpreter is relative to the project root. */
+function fromProjectRoot(command: string, root: string | null): string {
+  return root && /[\\/]/.test(command) && !isAbsolutePath(command) ? `${root}/${command}` : command;
+}
+
+/** A Python script runs in its own directory, where it finds the files next to it. */
+function pythonScript(input: ContextInput, s: FileSite, py: { command: string; prefix: string[] }): RunConfig {
+  const dir = dirName(input.path);
+  const atRoot = dir === input.root;
+  return {
+    ...fileConfig(
+      s,
+      "python",
+      atRoot ? py.command : fromProjectRoot(py.command, input.root),
+      [...py.prefix, s.file],
+      "debugpy",
+    ),
+    cwd: atRoot ? null : relTo(dir, input.root),
+  };
+}
+
 /** The preferred runtime is not installed: say so rather than run the file with another one. */
 function preferredMissing(file: string, runtime: string, command: string, site: string): Missing {
   return {
@@ -755,8 +782,20 @@ function zigExecutable(rel: string, configs: readonly RunConfig[]): RunConfig | 
   return buildOwners(rel, configs, ["zig-application"]).find((c) => c.params?.source === relativeToCwd(rel, c));
 }
 
-const hasZigMain = (content?: string) => content === undefined || /^pub\s+fn\s+main\s*\(/m.test(content);
+const hasPubMain = (content?: string) => content === undefined || /^pub\s+fn\s+main\s*\(/m.test(content);
 const hasZigTests = (content?: string) => content !== undefined && /^\s*test\s+("|[A-Za-z_])/m.test(content);
+
+/**
+ * The configuration of the nearest `gleam.toml` project that runs the file: `gleam test` for any
+ * file under `test/`, `gleam run` for the main module.
+ */
+function gleamConfig(rel: string, configs: readonly RunConfig[], content?: string): RunConfig | undefined {
+  const owners = buildOwners(rel, configs, ["gleam"]);
+  return (
+    owners.find((c) => c.isTest && relativeToCwd(rel, c).startsWith("test/")) ??
+    (hasPubMain(content) ? owners.find((c) => c.params?.source === relativeToCwd(rel, c)) : undefined)
+  );
+}
 
 /**
  * A single Java file. The source launcher (`java Hi.java`, JEP 330) runs the file's first
@@ -830,7 +869,7 @@ const rubyLoadPath = (
 
 const hasGoMain = (content?: string) => content === undefined || /^\s*package\s+main\b/m.test(content);
 const hasRustMain = (content?: string) =>
-  content === undefined || /^(?:pub\s+)?(?:async\s+)?fn\s+main\s*\(/m.test(content);
+  content === undefined || /^(?:(?:#\[.*|\))\]\s*)?(?:pub\s+)?(?:async\s+)?fn\s+main\s*\(/m.test(content);
 const hasCMain = (content?: string) => content === undefined || /^\s*(?:int|void)\s+main\s*\(/m.test(content);
 /** A top-level `fun main` (with or without `args`, `suspend` allowed). */
 const hasKotlinMain = (content?: string) => content === undefined || /^(?:suspend\s+)?fun\s+main\s*\(/m.test(content);
@@ -852,7 +891,9 @@ const cargoOwner = (rel: string, configs: readonly RunConfig[]) => buildOwners(r
 /** Launch from the package folder so Cargo selects that package, including in a workspace. */
 function cargoTargetProduction(input: ContextInput, s: FileSite, target: CargoTarget, element?: RunTarget): Produced {
   const tests = element && element.kind !== "main";
-  const subcommand = target.kind === "bench" ? "bench" : tests || target.kind === "test" ? "test" : "run";
+  // `cargo bench` ignores `#[test]` functions, those of a bench target too.
+  const bench = tests ? element.bench : target.kind === "bench";
+  const subcommand = bench ? "bench" : tests || target.kind === "test" ? "test" : "run";
   const packageDir = dirName(target.manifestPath);
   const cwd = packageDir === input.root ? null : relTo(packageDir, input.root);
   const args = [subcommand, "--package", target.packageName, `--${target.kind}`, target.name];
@@ -862,8 +903,8 @@ function cargoTargetProduction(input: ContextInput, s: FileSite, target: CargoTa
   }
   const name = tests ? element.name : `cargo ${subcommand} ${target.name}`;
   const config: RunConfig = {
-    ...fileConfig(s, "cargo", "cargo", args, subcommand === "bench" ? null : "codelldb"),
-    id: `context:file:${s.idPath}#${hash(target.manifestPath)}:${target.kind}:${target.name}${tests ? `:${element.path.join("::")}` : ""}`,
+    ...fileConfig(s, "cargo", "cargo", cargoTestArgs(args), subcommand === "bench" ? null : "codelldb"),
+    id: `context:file:${s.idPath}#${hash(target.manifestPath)}:${target.kind}:${target.name}${tests ? `:${element.path.join("::")}${bench ? ":bench" : ""}` : ""}`,
     name,
     cwd,
     isTest: subcommand !== "run",
@@ -991,10 +1032,15 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
       const main = contextConfig(rel, configs, input.content);
       return main ? { name: main.name, scope: "file", config: main } : null;
     }
-    if (lang === "zig" && hasZigMain(input.content)) {
+    if (lang === "zig" && hasPubMain(input.content)) {
       // A `build.zig` executable built from this file: its installed binary, built first.
       const exe = zigExecutable(rel, configs);
       if (exe) return { name: exe.name, scope: "file", config: exe };
+    }
+    if (/\.gleam$/.test(rel)) {
+      // A test or main module of its `gleam.toml` project; any other Gleam file has nothing to run.
+      const gleam = gleamConfig(rel, configs, input.content);
+      if (gleam) return { name: gleam.name, scope: "file", config: gleam };
     }
     if (lang === "go" && hasBuildTool(rel, configs, ["go"])) {
       if (!hasGoMain(input.content)) return null;
@@ -1023,11 +1069,7 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
       if (!py) return { name: s.file, scope: "file", missing: missing("python", s.file, ["python3", "python"]) };
       const module = pythonModule(input);
       if (module) {
-        // It runs in another directory: a venv-relative interpreter is relative to the project root.
-        const command =
-          input.root && /[\\/]/.test(py.command) && !isAbsolutePath(py.command)
-            ? `${input.root}/${py.command}`
-            : py.command;
+        const command = fromProjectRoot(py.command, input.root);
         return {
           name: s.file,
           scope: "file",
@@ -1040,7 +1082,7 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
       return {
         name: s.file,
         scope: "file",
-        config: fileConfig(s, "python", py.command, [...py.prefix, s.arg], "debugpy"),
+        config: pythonScript(input, s, py),
       };
     }
     case "shell":
@@ -1055,7 +1097,7 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
             return {
               name: s.file,
               scope: "file",
-              config: fileConfig(s, "python", py.command, [...py.prefix, s.arg], "debugpy"),
+              config: pythonScript(input, s, py),
             };
         }
         if (interp === "php" && env.php)
@@ -1170,7 +1212,7 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
     case "cpp":
       return hasCMain(input.content) ? compiled(input, env, s, lang) : null;
     case "zig":
-      if (hasZigMain(input.content)) return zigFile(input, env, s);
+      if (hasPubMain(input.content)) return zigFile(input, env, s);
       // A file with tests only: run them all.
       return hasZigTests(input.content) ? zigFile(input, env, s, { name: s.file }) : null;
   }
@@ -1182,6 +1224,7 @@ export function produceFile(input: ContextInput, env: ToolEnv): Produced | null 
 
 /** Last line (0-based, inclusive) of the declaration starting at `target.line`. */
 export function targetEnd(lines: readonly string[], target: RunTarget, python: boolean): number {
+  if (target.endLine !== undefined) return target.endLine;
   const start = target.line;
   if (python) {
     const indent = /^\s*/.exec(lines[start] ?? "")![0].length;
@@ -1253,13 +1296,24 @@ export function fileTargets(
 ): RunTarget[] {
   input = scopedInput(input);
   const s = { inProject: isProjectPath(input), rel: relTo(input.path, input.root) };
+  if (s.inProject && /\.(java|kt)$/.test(s.rel) && androidTestUnavailable(jvmModuleDir(s.rel, input.configs), s.rel))
+    return [
+      ...detectRunTargets(content, s.rel).filter((t) => t.kind === "main"),
+      ...(/\.java$/.test(input.path) ? inheritedRunTargets(input.path, content).filter((t) => t.kind === "main") : []),
+    ];
   const rust = /\.rs$/.test(input.path);
   if (/\.(c|cpp|cc|cxx)$/.test(input.path)) {
     // Tests of a CMake test executable built from this file (GoogleTest, Catch2, doctest).
     const tests = s.inProject && cppTestExecutable(input) ? cppTestDeclarations(content) : [];
     return [
       ...standaloneTargets(content, input.path),
-      ...tests.map((t): RunTarget => ({ line: t.line, kind: "test", name: t.path.join("."), path: t.path })),
+      ...tests.map((t): RunTarget => ({
+        line: t.line,
+        kind: "test",
+        name: t.path.join("."),
+        path: t.path,
+        cppInstances: cppTestInstances(t),
+      })),
     ];
   }
   if (/\.zig$/.test(input.path)) return zigTargets(content);
@@ -1271,7 +1325,9 @@ export function fileTargets(
     (metadata !== undefined ||
       cargoOwner(s.rel, input.configs).length > 0 ||
       /(^|\/)(src|tests|examples|benches)\//.test(s.rel));
-  if (rust && !cargo) return standaloneTargets(content, input.path);
+  // Only `cargo bench` runs benchmarks; metadata, also an empty one, means the file is in a Cargo workspace.
+  const benchmarks = metadata !== undefined || (s.inProject && cargoOwner(s.rel, input.configs).length > 0);
+  if (rust && !cargo) return standaloneTargets(content, input.path).filter((t) => !t.bench);
   if (!targetLanguage(input.path)) return [];
   if (!s.inProject) {
     // Scratches: mains only (tests need the project's runner).
@@ -1283,12 +1339,14 @@ export function fileTargets(
   const targets = detectRunTargets(
     content,
     s.rel,
-    hasDjangoTests(input.configs),
     testsInTestDirectory(input.configs),
     specsInSpecDirectory(input.configs),
     cargoRoots(input.configs),
     metadata === undefined ? undefined : metadata.length > 0,
-  );
+  ).filter((t) => !t.bench || benchmarks);
+  // One ScalaTest spec runs only through sbt; Gradle and Maven run its class.
+  if (targets.some((t) => t.scalaTests) && testConfigFor(s.rel, [...input.configs], undefined, content)?.kind !== "sbt")
+    return targets.filter((t) => !t.scalaTests);
   // `src/bin/<name>/main.rs` runs only through its binary's configuration.
   if (
     rust &&
@@ -1330,6 +1388,7 @@ function elementProduction(input: ContextInput, env: ToolEnv, target: RunTarget)
   }
   const rust = /\.rs$/.test(input.path);
   if (rust && !(s.inProject && cargoOwner(rel, input.configs).length)) {
+    if (target.bench) return null;
     const path = target.path.join("::");
     const filter = target.kind === "suite" ? [`${path}::`] : [path, "--exact"];
     const name = target.kind === "suite" ? target.path[target.path.length - 1]! : path;
@@ -1353,7 +1412,8 @@ export function produceContext(input: ContextInput, env: ToolEnv): Produced | nu
     const inner = innermostTarget(input.content, targets, input.line, /\.(py|rb)$/.test(input.path));
     if (inner) {
       const p = elementProduction(input, env, inner);
-      if (p) return p;
+      if (p || inner.bench) return p;
+      if ((inner.kind === "test" || inner.scalaTests) && input.path.endsWith(".scala")) return null;
     }
   }
   return produceFile(input, env);
@@ -1407,7 +1467,7 @@ export function produceContextChoices(input: ContextInput, env: ToolEnv): Produc
       : testConfigFor(rel, [...input.configs], base, input.content);
     const config = found && goTestNamed(found, input, element?.name);
     if (!config || out.some((o) => o.config?.id === config.id)) continue;
-    out.push({ name: config.name, scope: produced.scope, config, detail: base.name });
+    out.push({ name: config.name, scope: produced.scope, config, detail: base.name, baseId: base.id });
   }
   return out.length > 1 ? out : [produced];
 }
@@ -1470,7 +1530,10 @@ function rubyDirectory(
   root: string | null,
 ): Produced | null {
   const rspec = closest(["rspec"]);
-  if (rspec) return make(rspec, label, [...rspec.args, relToCwd(rspec)]);
+  if (rspec) {
+    const tests = rspecSelection(rspec, [relToCwd(rspec) || "."]);
+    return make({ ...rspec, ...tests }, label, tests.args);
+  }
   const rake = closest(["rake"]);
   if (rake && rake.args.at(-1) === "test") {
     // Rake splits `TEST` at commas into patterns, so no braces: two globs.
@@ -1544,6 +1607,7 @@ export function produceDirectory(input: ContextInput): Produced | null {
     const base = closest(["gradle", "maven"]);
     if (base) {
       const module = jvmModuleDir(rel + "/x.java", input.configs);
+      if (base.kind === "gradle" && androidTestUnavailable(module, rel)) return null;
       // Maven runs in the module directory.
       const moduleBase =
         base.kind === "gradle" ? inGradleModule(base, module, rel) : { ...base, cwd: module || base.cwd };
@@ -1552,7 +1616,7 @@ export function produceDirectory(input: ContextInput): Produced | null {
       const pkg = packagePath.replace(/\//g, ".");
       return base.kind === "gradle"
         ? make(moduleBase, `Tests in '${pkg}'`, [...moduleBase.args, "--tests", `${pkg}.*`])
-        : make(moduleBase, `Tests in '${pkg}'`, withMavenTests(base.args, `${pkg}.**.*`));
+        : make(moduleBase, `Tests in '${pkg}'`, withMavenTests(base.args, mavenPackagePattern(pkg)));
     }
   }
   const js = closest(["npm", "bun", "deno"]);
@@ -1576,11 +1640,17 @@ export function produceDirectory(input: ContextInput): Produced | null {
           : undefined));
   const go = closest(["go"]);
   const cargo = closest(["cargo"]);
-  if (cargo && /(^|\/)tests$/.test(rel) && !js && !py) return make(cargo, "All Tests", [...cargo.args, "--tests"]);
-  if (py && (!js || /(^|\/)tests?$/.test(rel))) return make(py, testsIn, [...py.args, relToCwd(py)]);
+  if (cargo && /(^|\/)tests$/.test(rel) && !js && !py)
+    return make(cargo, "All Tests", cargoTestArgs(cargo.args, ["--tests"]));
+  if (py && (!js || /(^|\/)tests?$/.test(rel))) {
+    const tests = pytestSelection(py, [relToCwd(py) || "."]);
+    return make({ ...py, ...tests }, testsIn, tests.args);
+  }
   // unittest discovers the folder's `test*.py` modules (the reporter adds `-t` inside a package).
-  if (unittest && (!js || /(^|\/)tests?$/.test(rel)) && relToCwd(unittest))
-    return make(unittest, testsIn, [...unittest.args, "discover", "-s", relToCwd(unittest)]);
+  if (unittest && (!js || /(^|\/)tests?$/.test(rel)) && relToCwd(unittest)) {
+    const tests = unittestSelection(unittest, { folder: relToCwd(unittest) });
+    return make({ ...unittest, ...tests }, testsIn, tests.args);
+  }
   // Django runs a test package by its dotted label (`polls/tests` → `polls.tests`).
   if (django && !js && relToCwd(django)) {
     const tests = djangoTestsOf(django, [djangoLabel(relToCwd(django))]);

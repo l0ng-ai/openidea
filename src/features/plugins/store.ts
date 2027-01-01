@@ -1,18 +1,24 @@
 /** Installed plugins, their UI contributions, the selected plugin theme, and the operations on them. */
 import { create } from "zustand";
 import { tx } from "@/platform/i18n";
-import { isErrorKind } from "@/platform/ipc";
+import { IpcError, isCancelled, isErrorKind } from "@/platform/ipc";
+import { formatUpdateProgress } from "@/platform/updateInstall";
 import type {
   ActiveTheme,
   CapabilityInfo,
   CatalogPlugin,
   Consent,
+  InstallPreview,
+  InstallProblem,
+  InstallSet,
   MarketPlugin,
   PluginInfo,
   PluginStatus,
   UiContribution,
+  UpdateProgress,
 } from "@/bindings";
 import { notifications } from "@/workbench/contributions";
+import { upsertTask } from "@/workbench/tasks";
 import { pluginsBackend, type PluginsBackend } from "./backend";
 import { editorContext } from "./editorContext";
 import type { GitActionContext } from "@/workbench/gitActions";
@@ -22,6 +28,8 @@ import { translatorOf, usePluginCatalogs } from "./pluginText";
 export const SETTINGS_PAGE_ID = "plugins";
 /** `plugins#permissions:<id>`: the Plugins page selects that plugin with its permissions in view. */
 export const PERMISSIONS_FOCUS = "permissions:";
+/** `plugins#reviews:<id>`: that plugin's Reviews tab in the marketplace. */
+export const REVIEWS_FOCUS = "reviews:";
 
 interface PluginsState {
   plugins: PluginInfo[];
@@ -44,6 +52,10 @@ interface PluginsState {
   /** Plugins of the marketplace index; `null` until read. */
   market: MarketPlugin[] | null;
   marketError: string | null;
+  /** When `market` was read from the marketplace (Unix ms). */
+  marketReadAt: number | null;
+  /** The marketplace is being read again. */
+  marketRefreshing: boolean;
 }
 
 export const usePlugins = create<PluginsState>(() => ({
@@ -61,6 +73,8 @@ export const usePlugins = create<PluginsState>(() => ({
   marketUrl: null,
   market: null,
   marketError: null,
+  marketReadAt: null,
+  marketRefreshing: false,
 }));
 
 /** A rejection's message: an `Error`, or an `IdeError` object from a command without a result type. */
@@ -86,6 +100,8 @@ export interface ConsentRequest {
   capabilities: CapabilityInfo[];
   /** Unsigned package (from disk or a project folder). */
   unsigned: boolean;
+  /** Version of the installed copy this install replaces, if updating. */
+  replaces?: string | null;
   /** Replaces an installed copy signed with another key that didn't vouch for this one. */
   signerChanged?: boolean;
   warnings: string[];
@@ -105,6 +121,44 @@ function askConsent(req: ConsentRequest): Promise<Consent | null> {
   if (consentPrompt) return consentPrompt(req);
   return Promise.resolve(req.capabilities.length === 0 ? { optional: [] } : null);
 }
+
+/** An install set with its packages downloaded: `previews` in the order of `set.plugins`. */
+export interface StagedSet {
+  set: InstallSet;
+  previews: InstallPreview[];
+}
+
+/** The install page of a plugin and the plugins it needs. */
+export interface InstallSetRequest {
+  /** The plugin the user chose; the others come along. */
+  pluginId: string;
+  staged: StagedSet;
+  /** Resolves and downloads again with these optional dependencies. */
+  stage: (optional: string[]) => Promise<StagedSet>;
+}
+
+/** What to install and the user's answer for each plugin of it. */
+export interface InstallSetAnswer {
+  staged: StagedSet;
+  consents: Readonly<Record<string, Consent>>;
+}
+
+export interface InstallSetPrompt {
+  ask(req: InstallSetRequest): Promise<InstallSetAnswer | null>;
+  /** Says why `name` can't be installed with what it needs. */
+  explain(name: string, problem: InstallProblem): Promise<void>;
+}
+
+let installSetPrompt: InstallSetPrompt | null = null;
+
+export function setInstallSetPrompt(prompt: InstallSetPrompt | null) {
+  installSetPrompt = prompt;
+}
+
+/** The consent of an install with nothing to confirm: the optional capabilities it has. */
+const keptConsent = (preview: InstallPreview): Consent => ({
+  optional: preview.capabilities.filter((c) => c.optional && c.granted).map((c) => c.id),
+});
 
 // --- loading ------------------------------------------------------------------
 
@@ -200,6 +254,19 @@ export async function setPluginEnabled(id: string, enabled: boolean): Promise<bo
   return done;
 }
 
+export async function setPluginProjectEnabled(
+  id: string,
+  enabled: boolean | null,
+  onlyThisProject = false,
+): Promise<boolean> {
+  const verb = enabled === false ? "disable" : "enable";
+  const done = await withBusy(id, `Could not ${verb} ${nameOf(id)}`, () =>
+    pluginsBackend().setProjectEnabled(id, enabled, onlyThisProject),
+  );
+  if (done && (onlyThisProject || enabled !== false)) await adoptIconTheme(id);
+  return done;
+}
+
 export function reloadPlugin(id: string): Promise<boolean> {
   return withBusy(id, `Could not reload ${nameOf(id)}`, () => pluginsBackend().reload(id));
 }
@@ -248,10 +315,24 @@ export function approvePluginNetSetting(id: string, setting: string, http: boole
   );
 }
 
-export function forgetPluginNetSetting(id: string, setting: string, http: boolean): Promise<boolean> {
+export function forgetPluginNetSetting(id: string, setting: string, http: boolean, host: string): Promise<boolean> {
   const name = nameOf(id);
   return withBusy(id, tx`Could not revoke the host of the ${setting} setting for ${name}`, () =>
-    pluginsBackend().forgetNetSetting(id, setting, http),
+    pluginsBackend().forgetNetSetting(id, setting, http, host),
+  );
+}
+
+export function approvePluginFsReadSetting(id: string, setting: string, path: string): Promise<boolean> {
+  const name = nameOf(id);
+  return withBusy(id, tx`Could not approve the folder of the ${setting} setting for ${name}`, () =>
+    pluginsBackend().approveFsReadSetting(id, setting, path),
+  );
+}
+
+export function forgetPluginFsReadSetting(id: string, setting: string): Promise<boolean> {
+  const name = nameOf(id);
+  return withBusy(id, tx`Could not revoke the folder of the ${setting} setting for ${name}`, () =>
+    pluginsBackend().forgetFsReadSetting(id, setting),
   );
 }
 
@@ -266,14 +347,23 @@ export async function refreshCatalog(): Promise<void> {
 /** The marketplace's plugins: the index read again with `refresh`. */
 export async function refreshMarket(refresh = true): Promise<void> {
   const backend = pluginsBackend();
+  if (refresh) usePlugins.setState({ marketRefreshing: true });
   try {
     const marketUrl = await backend.marketUrl();
     usePlugins.setState({ marketUrl });
     if (!marketUrl) return usePlugins.setState({ market: null, marketError: null });
-    usePlugins.setState({ market: await backend.market(refresh), marketError: null });
+    const market = await backend.market(refresh);
+    usePlugins.setState({ market, marketReadAt: await backend.marketReadAt(), marketError: null });
   } catch (e) {
     usePlugins.setState({ marketError: errorText(e) });
+  } finally {
+    if (refresh) usePlugins.setState({ marketRefreshing: false });
   }
+}
+
+/** Reads the installed plugins, the local packages and the marketplace again. */
+export async function rescanPlugins(): Promise<void> {
+  await Promise.all([refreshPlugins(), refreshCatalog(), refreshMarket()]);
 }
 
 export async function setMarketUrl(url: string | null): Promise<void> {
@@ -292,6 +382,60 @@ const setDownloading = (id: string, on: boolean) =>
     return { downloading: on ? { ...rest, [id]: true } : rest };
   });
 
+/** The background task the downloads of an install are shown as: in the status bar, the row and the details. */
+export const downloadTaskId = (id: string) => `plugins.download:${id}`;
+
+const marketName = (id: string) => usePlugins.getState().market?.find((p) => p.id === id)?.name ?? id;
+
+/** The packages one marketplace install downloads, as one background task whose Cancel stops them all. */
+function marketDownloads(id: string) {
+  const task = { id: downloadTaskId(id), title: tx`Installing ${marketName(id)}` };
+  const packages = new Map<string, { downloaded: number; total: number | null }>();
+  let running = 0;
+  let abort = new AbortController();
+  const progress = () => {
+    let downloaded = 0;
+    let total: number | null = 0;
+    for (const p of packages.values()) {
+      downloaded += p.downloaded;
+      total = total !== null && p.total ? total + p.total : null;
+    }
+    if (downloaded === 0) return { message: tx("Connecting…"), fraction: null };
+    if (downloaded === total) return { message: tx("Checking the package…"), fraction: null };
+    return formatUpdateProgress({ type: "downloading", downloaded, total });
+  };
+  const stop = () => abort.abort();
+  const show = () => upsertTask({ ...task, ...progress(), done: false, cancel: stop });
+  const fetch = async (plugin: string, version?: string): Promise<string> => {
+    if (running++ === 0) {
+      packages.clear();
+      abort = new AbortController();
+    }
+    const { signal } = abort;
+    const state = { downloaded: 0, total: null as number | null };
+    packages.set(plugin, state);
+    show();
+    let open = true;
+    try {
+      const onProgress = (p: UpdateProgress) => {
+        // Progress may come in after the answer.
+        if (!open || p.type !== "downloading") return;
+        state.downloaded = p.downloaded ?? 0;
+        state.total = p.total;
+        show();
+      };
+      const dir = await pluginsBackend().marketDownload(plugin, version, onProgress, signal);
+      if (!signal.aborted) return dir;
+      void pluginsBackend().releasePackagePreview(dir);
+      throw new IpcError({ kind: "cancelled", message: "Cancelled" });
+    } finally {
+      open = false;
+      if (--running === 0) upsertTask({ ...task, message: null, fraction: 1, done: true });
+    }
+  };
+  return { fetch, stop };
+}
+
 /** Install pages of finished downloads, one after another. */
 let installQueue: Promise<unknown> = Promise.resolve();
 function nextInstall<T>(install: () => Promise<T>): Promise<T> {
@@ -300,9 +444,109 @@ function nextInstall<T>(install: () => Promise<T>): Promise<T> {
   return run;
 }
 
+/** Downloads of one install, each kept until `release`. */
+function stagedDownloads(id: string) {
+  const backend = pluginsBackend();
+  const downloads = marketDownloads(id);
+  const folders = new Map<string, Promise<string>>();
+  const resolveSet = async (optional: string[]) => {
+    const set = await backend.marketInstallSet(id, optional);
+    const dirs = set.plugins.map((p) => {
+      const key = `${p.id}@${p.version}`;
+      const dir = folders.get(key) ?? downloads.fetch(p.id, p.version);
+      folders.set(key, dir);
+      // Tried again when asked for again.
+      dir.catch(() => folders.delete(key));
+      return dir;
+    });
+    return { set, dirs: await Promise.all(dirs) };
+  };
+  return {
+    download: async () => void (await resolveSet([])),
+    stage: async (optional: string[]): Promise<StagedSet> => {
+      const { set, dirs } = await resolveSet(optional);
+      return { set, previews: await Promise.all(dirs.map((dir) => backend.previewInstall(dir, dirs))) };
+    },
+    folder: (p: { id: string; version: string }) => folders.get(`${p.id}@${p.version}`)!,
+    release: async () => {
+      // Another package failed, or the install page was closed: the rest is no longer needed.
+      downloads.stop();
+      const done = await Promise.allSettled(folders.values());
+      const dirs = done.flatMap((d) => (d.status === "fulfilled" ? [d.value] : []));
+      await Promise.allSettled(dirs.map((dir) => backend.releasePackagePreview(dir)));
+    },
+  };
+}
+
+/** Installs a marketplace plugin with the plugins it needs, from one install page. */
+async function installWithDependencies(id: string, options: InstallOptions): Promise<string | null> {
+  const downloads = stagedDownloads(id);
+  try {
+    await downloads.download();
+    return await nextInstall(async () => {
+      usePlugins.setState({ installing: true });
+      let installed: string | null = null;
+      try {
+        // Resolved again: an install before this one may have brought some of it.
+        let staged = await downloads.stage([]);
+        if (staged.set.problem) {
+          await explainProblem(id, staged.set.problem);
+          return null;
+        }
+        let consents: InstallSetAnswer["consents"];
+        if (staged.set.optional.length > 0 || staged.previews.some((p) => p.needsConsent)) {
+          const answer = await installSetPrompt?.ask({ pluginId: id, staged, stage: downloads.stage });
+          if (!answer) return null;
+          ({ staged, consents } = answer);
+        } else {
+          consents = Object.fromEntries(staged.previews.map((p) => [p.id, keptConsent(p)]));
+        }
+        const packages = await Promise.all(
+          staged.set.plugins.map(async (p) => ({ path: await downloads.folder(p), consent: consents[p.id]! })),
+        );
+        const infos = await pluginsBackend().installSet(packages);
+        const root = infos.find((p) => p.id === id);
+        const failed = infos.find((p) => p.status === "failed");
+        installed = root && root.status !== "failed" ? id : null;
+        if (root && (failed || !options.quiet)) {
+          const others = infos.filter((p) => p !== root).map((p) => `${p.name} ${p.version}`);
+          const along = others.join(", ");
+          notifications().notify({
+            group: "plugins",
+            level: failed ? "warning" : "info",
+            title: `Installed ${root.name} ${root.version}`,
+            body: failed
+              ? (failed.error ?? "The plugin failed to start.")
+              : others.length > 0
+                ? tx`Installed with it: ${along}`
+                : undefined,
+          });
+        }
+        return id;
+      } finally {
+        usePlugins.setState({ installing: false });
+        await refreshPlugins();
+        if (installed) announcePluginsChanged();
+        if (installed) await adoptIconTheme(installed);
+      }
+    });
+  } catch (e) {
+    if (isCancelled(e)) return null;
+    notifications().notify({ group: "plugins", level: "error", title: "Could not install plugin", body: errorText(e) });
+    return null;
+  } finally {
+    void downloads.release();
+  }
+}
+
+async function explainProblem(id: string, problem: InstallProblem): Promise<void> {
+  await installSetPrompt?.explain(marketName(id), problem);
+}
+
 /**
  * Downloads (and checks) a marketplace plugin, then the install page as from disk. Several
- * plugins download at once; their install pages follow one another.
+ * plugins download at once; their install pages follow one another. The plugins it needs
+ * install with it.
  */
 export async function installFromMarket(id: string, options: InstallOptions = {}): Promise<string | null> {
   if (usePlugins.getState().downloading[id]) return null;
@@ -310,8 +554,19 @@ export async function installFromMarket(id: string, options: InstallOptions = {}
   try {
     let dir: string;
     try {
-      dir = await pluginsBackend().marketDownload(id);
+      const set = await pluginsBackend().marketInstallSet(id, []);
+      if (set.problem) {
+        await explainProblem(id, set.problem);
+        return null;
+      }
+      if (set.plugins.length > 1 || set.optional.length > 0) {
+        const installed = await installWithDependencies(id, options);
+        void refreshMarket(false);
+        return installed;
+      }
+      dir = await marketDownloads(id).fetch(id);
     } catch (e) {
+      if (isCancelled(e)) return null;
       notifications().notify({
         group: "plugins",
         level: "error",
@@ -342,7 +597,11 @@ export async function updateAllPlugins(): Promise<number> {
   await refreshMarket(true);
   const updates = (usePlugins.getState().market ?? []).filter(isUpdate);
   let updated = 0;
-  for (const entry of updates) if (await installFromMarket(entry.id, { quiet: true })) updated++;
+  for (const entry of updates) {
+    // An earlier update may have brought this one along.
+    const current = usePlugins.getState().plugins.find((p) => p.id === entry.id)?.version;
+    if (current === entry.version || (await installFromMarket(entry.id, { quiet: true }))) updated++;
+  }
   if (updated > 0) {
     notifications().notify({ group: "plugins", level: "info", title: `Updated ${updated} plugins` });
   }
@@ -397,6 +656,16 @@ async function packageFolder(backend: PluginsBackend, picked: string): Promise<s
 interface InstallOptions {
   /** No notification when it installs (a batch reports once). */
   quiet?: boolean;
+  /**
+   * Installs only what needs nothing confirmed (an update installed at startup): when the
+   * install page would ask something, nothing is installed and this runs instead.
+   */
+  onNeedsConsent?: () => void;
+}
+
+/** Installs the unpacked package in `dir` (a downloaded update), after the installs already queued. */
+export function installPluginFrom(dir: string, options: InstallOptions = {}): Promise<string | null> {
+  return nextInstall(() => installFromDisk(dir, false, options));
 }
 
 /**
@@ -430,6 +699,10 @@ export async function installFromDisk(
   let installed: string | null = null;
   try {
     const preview = await backend.previewInstall(dir);
+    if (preview.needsConsent && options.onNeedsConsent) {
+      options.onNeedsConsent();
+      return null;
+    }
     const consent: Consent | null = preview.needsConsent
       ? await askConsent({
           pluginId: preview.id,
@@ -438,10 +711,11 @@ export async function installFromDisk(
           kind: "install",
           capabilities: preview.capabilities,
           unsigned: preview.unsigned,
+          replaces: preview.replaces,
           signerChanged: preview.signerChanged,
           warnings: preview.warnings,
         })
-      : { optional: preview.capabilities.filter((c) => c.optional && c.granted).map((c) => c.id) };
+      : keptConsent(preview);
     if (!consent) return null;
     const info = await backend.installDir(dir, consent);
     installed = info.status === "failed" ? null : info.id;
@@ -475,6 +749,13 @@ export async function selectPluginTheme(pluginId: string | null, themeId: string
     notifications().notify({ group: "plugins", level: "error", title: "Could not apply theme", body: errorText(e) });
   }
 }
+
+/** Whether the user currently grants the plugin `capability`; an optional one can be revoked at any time. */
+export const isGranted = (pluginId: string, capability: string): boolean =>
+  !!usePlugins
+    .getState()
+    .plugins.find((p) => p.id === pluginId)
+    ?.capabilities.some((c) => c.id === capability && c.granted);
 
 /** Title of a plugin command from its UI contribution, in the plugin's translation for the UI language. */
 export function commandTitle(pluginId: string, commandId: string): string {

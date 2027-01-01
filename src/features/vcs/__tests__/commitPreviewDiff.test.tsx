@@ -163,12 +163,35 @@ describe("Commit tool window Preview Diff (#1599)", () => {
     expect(screen.getByText("Select a file to preview its changes")).toBeTruthy();
   });
 
+  it.each([
+    { remaining: [], message: "No changes to preview" },
+    { remaining: [modified("/p/b.ts")], message: "Select a file to preview its changes" },
+  ])("clears the committed file's preview and shows '$message' after refresh", ({ remaining, message }) => {
+    useVcs.setState({ status: [modified("/p/a.ts"), ...remaining] });
+    render(<CommitToolWindow />);
+    act(() => setCommitDiffPreview(true));
+    selectFirstFile();
+    expect(screen.getByTestId("diff-preview")).toHaveAttribute("data-path", "/p/a.ts");
+
+    act(() => useVcs.setState({ status: remaining }));
+    expect(screen.queryByTestId("diff-preview")).toBeNull();
+    expect(screen.getByText(message)).toBeTruthy();
+  });
+
   it("shows an empty state when there are no changes to preview", () => {
     render(<CommitToolWindow />);
     act(() => setCommitDiffPreview(true));
     expect(screen.getByText("No changes to preview")).toBeTruthy();
     expect(screen.queryByTestId("diff-preview")).toBeNull();
   });
+});
+
+it("keeps a Local Changes selection outside the published chain as a standalone preview", () => {
+  useVcs.setState({ root: "/p", repo: "/p", roots: ["/p"], status: [modified("/p/a.ts"), modified("/p/b.ts")] });
+  useCommit.setState({ diffPreview: true, selection: ["/p/c.ts"] });
+  render(<LocalChangesView />);
+  expect(screen.getByTestId("diff-preview")).toHaveAttribute("data-path", "/p/c.ts");
+  expect(preview.props!.input.data.chain).toBeUndefined();
 });
 
 it("follows the active working diff without following other revisions or taking focus", () => {

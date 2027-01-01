@@ -4,7 +4,7 @@ import { syntaxHighlighting } from "@codemirror/language";
 import { registerLanguageMode } from "../src/editor/api";
 import { openideaHighlightStyle } from "../src/editor/core/cm/highlight";
 import { findLanguageDescription, loadSupport } from "../src/editor/core/cm/languages";
-import { httpLanguageDescription } from "../src/features/http-client/language";
+import { httpLanguageDescription } from "../src/features/http-client/languageDescription";
 
 const params = new URLSearchParams(location.search);
 document.documentElement.dataset.theme = params.get("theme") ?? "dark";
@@ -38,7 +38,14 @@ WEBSOCKET ws://localhost:8080/events
 ### Regular HTTP request
 POST https://example.test/messages
 
-{"message": "HTTP still works", "count": 1}`,
+{"message": "HTTP still works", "count": 1}
+
+### Signed request
+< {%
+// sign the request
+const secret = "abc";
+%}
+GET https://example.test/signed`,
   extensions: [support!, syntaxHighlighting(openideaHighlightStyle)],
 });
 

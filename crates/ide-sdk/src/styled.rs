@@ -37,7 +37,7 @@ mod tests {
     #[test]
     fn a_package_depending_on_styled_components_or_emotion_turns_it_on() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = &dunce::canonicalize(tmp.path()).unwrap();
+        let root = &ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir_all(root.join("apps/web/node_modules/dep")).unwrap();
         std::fs::write(root.join("package.json"), r#"{ "dependencies": { "react": "^19.0.0" } }"#).unwrap();
         let styled = r#"{ "dependencies": { "styled-components": "^6.1.0" } }"#;

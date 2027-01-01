@@ -146,6 +146,27 @@ test("fits a wide graph and saved columns without horizontal scrolling", async (
   expect(await list.evaluate((element) => element.scrollLeft)).toBe(0);
 });
 
+test("keeps the column header opaque while hovered over scrolled commits", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const module = "/src/features/vcs/logOptions.ts";
+    const { useLogOptions } = await import(/* @vite-ignore */ module);
+    useLogOptions.setState({ showColumnHeaders: true });
+  });
+  const list = page.getByRole("listbox", { name: "Commits" });
+  const cell = list.locator('[data-log-column="author"]');
+  const header = cell.locator("..");
+  const background = () => header.evaluate((element) => getComputedStyle(element).backgroundColor);
+  const resting = await background();
+  expect(resting).toMatch(/^rgb\(/);
+  await list.evaluate((element) => {
+    element.scrollTop = 45;
+  });
+  await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBe(45);
+  await cell.hover();
+  await expect.poll(() => header.evaluate((element) => element.matches(":hover"))).toBe(true);
+  expect(await background()).toBe(resting);
+});
+
 test("keeps expanded ref names visible when a long commit subject competes for space", async ({ workbench: page }) => {
   const branch = "origin/feature/workspace-settings";
   const tag = "v2.1";

@@ -24,7 +24,7 @@ struct Fixture {
 impl Fixture {
     async fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         // The command must synchronize documents even when watcher delivery is excluded.
         let path = root.join("node_modules/query.sql");
@@ -81,16 +81,18 @@ async fn linked_editor_files_use_target_history_and_unsaved_text() {
     use std::os::unix::fs::symlink;
 
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let target = base.join("target");
     let root = base.join("workspace");
-    std::fs::create_dir(&target).unwrap();
+    std::fs::create_dir_all(target.join("sub")).unwrap();
     std::fs::create_dir(&root).unwrap();
     let target_file = target.join("notes.txt");
+    let target_sub_file = target.join("sub/nested.txt");
     let original = "first\nsecond\n";
     std::fs::write(&target_file, original).unwrap();
+    std::fs::write(&target_sub_file, original).unwrap();
     git(&target, &["init", "-b", "main"]);
-    git(&target, &["add", "notes.txt"]);
+    git(&target, &["add", "notes.txt", "sub/nested.txt"]);
     git(
         &target,
         &[
@@ -105,8 +107,10 @@ async fn linked_editor_files_use_target_history_and_unsaved_text() {
             "Add notes",
         ],
     );
-    symlink("../target", root.join("linked")).unwrap();
-    let directory_link_file = root.join("linked/notes.txt");
+    // A symlink to a repository root is discovered as a project repository, while a file symlink
+    // and a symlink to a repository subdirectory stay unregistered and use the read-only fallback.
+    let sub_link_file = root.join("linked-sub/nested.txt");
+    symlink("../target/sub", root.join("linked-sub")).unwrap();
     let file_link = root.join("notes.txt");
     symlink("../target/notes.txt", &file_link).unwrap();
     let new_file = target.join("new.txt");
@@ -120,7 +124,7 @@ async fn linked_editor_files_use_target_history_and_unsaved_text() {
     for path in [root.join("plain.txt"), root.join("new.txt"), new_file] {
         assert!(!vcs::vcs_linked_file_has_history(&host, "main", path).await.unwrap());
     }
-    for path in [&directory_link_file, &file_link] {
+    for path in [&sub_link_file, &file_link] {
         assert!(vcs::vcs_linked_file_has_history(&host, "main", path.clone()).await.unwrap());
         let blame = vcs::vcs_blame(&host, "main", path.clone(), None, None).await.unwrap();
         assert_eq!(blame.len(), 2);
@@ -139,11 +143,27 @@ async fn linked_editor_files_use_target_history_and_unsaved_text() {
     }
     assert_eq!(std::fs::read_to_string(&target_file).unwrap(), original);
     assert!(project.repos().is_empty());
-    assert!(vcs::vcs_line_hunks(&host, "main", target_file).await.is_err());
+    assert!(vcs::vcs_line_hunks(&host, "main", target_file.clone()).await.is_err());
 
-    // The workspace's Git history can contain the link itself, but the editor reads its target.
+    // Symlinking the repository root itself registers it so Commit, status and diff see its changes.
+    symlink("../target", root.join("linked")).unwrap();
+    let directory_link_file = root.join("linked/notes.txt");
+    project.refresh_repositories();
+    assert_eq!(project.repos().roots(), vec![root.join("linked")]);
+    std::fs::write(&target_file, "first\nmodified\n").unwrap();
+    let status = ide_host::ops::vcs::vcs_status(&host, "main").await.unwrap();
+    assert!(status.iter().any(|entry| entry.path.0 == directory_link_file && entry.unstaged.is_some()), "{status:?}");
+    assert_eq!(
+        vcs::vcs_file_at(&host, "main", directory_link_file.clone(), Some("HEAD".into())).await.unwrap().as_deref(),
+        Some(original)
+    );
+    assert!(vcs::vcs_staging_line_hunks(&host, "main", directory_link_file.clone(), None).await.unwrap().is_some());
+    std::fs::write(&target_file, original).unwrap();
+
+    // The workspace's Git history can contain the links themselves; the file symlink still reads
+    // its target's history while the symlinked repository stays registered alongside `root`.
     git(&root, &["init", "-b", "main"]);
-    git(&root, &["add", "linked", "notes.txt"]);
+    git(&root, &["add", "linked", "linked-sub", "notes.txt"]);
     git(
         &root,
         &[
@@ -159,19 +179,22 @@ async fn linked_editor_files_use_target_history_and_unsaved_text() {
         ],
     );
     project.refresh_repositories();
-    assert_eq!(project.repos().roots(), vec![root.clone()]);
+    assert_eq!(project.repos().roots(), vec![root.clone(), root.join("linked")]);
     let blame = vcs::vcs_blame(&host, "main", file_link.clone(), None, None).await.unwrap();
     assert_eq!(blame[0].author, "Target");
     assert!(vcs::vcs_staging_line_hunks(&host, "main", file_link, None).await.unwrap().is_none());
 
     for excluded in ["linked".to_owned(), target.to_string_lossy().into_owned()] {
         project.settings.set(SettingsScope::Project, "vcs.mappings.excluded", serde_json::json!([excluded])).unwrap();
+        project.refresh_repositories();
+        assert_eq!(project.repos().roots(), vec![root.clone()]);
         assert!(vcs::vcs_linked_file_has_history(&host, "main", directory_link_file.clone()).await.is_err());
         assert!(vcs::vcs_line_hunks(&host, "main", directory_link_file.clone()).await.is_err());
         assert!(vcs::vcs_blame(&host, "main", directory_link_file.clone(), None, None).await.is_err());
     }
     project.settings.set(SettingsScope::Project, "vcs.mappings.excluded", serde_json::json!([])).unwrap();
     project.settings.set(SettingsScope::Project, "vcs.git.enabled", serde_json::json!(false)).unwrap();
+    project.refresh_repositories();
     assert!(!vcs::vcs_linked_file_has_history(&host, "main", directory_link_file.clone()).await.unwrap());
     assert!(vcs::vcs_line_hunks(&host, "main", directory_link_file.clone()).await.is_err());
     assert!(vcs::vcs_blame(&host, "main", directory_link_file, None, None).await.is_err());
@@ -182,6 +205,13 @@ async fn linked_editor_files_use_target_history_and_unsaved_text() {
 async fn checkout_reloads_clean_open_documents_before_returning() {
     let f = Fixture::new().await;
     vcs::vcs_checkout(&f.host, "main", None, "other".into(), false, None, None).await.unwrap();
+    f.assert_clean(OTHER);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_revision_reloads_clean_open_documents_before_returning() {
+    let f = Fixture::new().await;
+    vcs::vcs_restore_revision(&f.host, "main", vec![f.path.clone()], "other".into()).await.unwrap();
     f.assert_clean(OTHER);
 }
 
@@ -211,7 +241,7 @@ async fn applying_patch_reloads_clean_open_documents_before_returning() {
     std::fs::write(&f.path, OTHER).unwrap();
     let patch = git(&f.project.root, &["diff"]);
     git(&f.project.root, &["restore", "."]);
-    vcs::vcs_apply_patch(&f.host, "main", None, patch, None).await.unwrap();
+    vcs::vcs_apply_patch(&f.host, "main", None, patch, None, false).await.unwrap();
     f.assert_clean(OTHER);
 }
 
@@ -219,6 +249,22 @@ async fn applying_patch_reloads_clean_open_documents_before_returning() {
 async fn writing_patch_file_reloads_its_clean_open_document() {
     let f = Fixture::new().await;
     vcs::vcs_write_patch(&f.host, "main", f.path.clone(), OTHER.into(), None).await.unwrap();
+    f.assert_clean(OTHER);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replacing_a_file_reloads_its_clean_open_document() {
+    let f = Fixture::new().await;
+    let data = OTHER.as_bytes().to_vec().into();
+    ide_host::ops::fs::fs_replace_file_bytes(&f.host, "main", f.path.clone(), data).await.unwrap();
+    f.assert_clean(OTHER);
+
+    // Another encoding is detected, not read with the old one.
+    let utf16 = ide_vfs::encode(ORIGINAL, "utf-16le", true).unwrap();
+    ide_host::ops::fs::fs_replace_file_bytes(&f.host, "main", f.path.clone(), utf16.into()).await.unwrap();
+    assert_eq!(f.project.documents.snapshot(f.doc).unwrap().text, ORIGINAL);
+    let data = OTHER.as_bytes().to_vec().into();
+    ide_host::ops::fs::fs_replace_file_bytes(&f.host, "main", f.path.clone(), data).await.unwrap();
     f.assert_clean(OTHER);
 }
 
@@ -354,6 +400,8 @@ async fn commit_hook_reloads_clean_open_documents() {
         None,
         "commit with hook".into(),
         ide_vcs::CommitOptions { run_hooks: true, ..Default::default() },
+        ide_core::RequestId::next(),
+        ide_host::ops::Channel::new(|_| {}),
     )
     .await
     .unwrap();

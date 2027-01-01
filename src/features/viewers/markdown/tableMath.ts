@@ -1,5 +1,16 @@
 import { inlineMathSpans } from "@/editor/lsp/markdownMath";
 
+export function hasPreviewMathMarkup(html: string): boolean {
+  if (/\sdata-math(?:\s*=|[\s/>])/i.test(html)) return true;
+  if (!html.includes("$") && !html.includes("\\(") && !html.includes("\\[")) return false;
+  // GFM and front matter cells are already tokenized; only raw tables need text scanning.
+  for (const table of html.matchAll(/<table(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/gi)) {
+    const attributes = table[0].replace(/"[^"]*"|'[^']*'/g, "");
+    if (!/\sdata-(?:markdown-table|front-matter)(?=[\s=/>])/i.test(attributes)) return true;
+  }
+  return false;
+}
+
 export function markTableMath(root: HTMLElement) {
   const document = root.ownerDocument;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);

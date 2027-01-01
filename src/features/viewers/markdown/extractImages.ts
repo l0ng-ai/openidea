@@ -3,6 +3,7 @@ import { activeEditor, useEditorRegistry, type TextEditorHandle } from "@/editor
 import { imageName, imageStem, MAX_IMAGE_BYTES, relativeImagePath } from "@/editor/core/cm/markdownImages";
 import { tx } from "@/platform/i18n";
 import { call, commands, isTauri, IpcError } from "@/platform/ipc";
+import { commandSession, hostSupports } from "@/platform/hostCommands";
 import { useRemote } from "@/platform/remote";
 import { confirm } from "@/workbench/messages";
 import { notifications } from "@/workbench/contributions";
@@ -32,12 +33,12 @@ export function canExtractImages(editor: TextEditorHandle | null = activeEditor(
   if (!editor?.tabId || editor.ctx.virtual || editor.ctx.readOnly || editor.view.state.readOnly || !isTauri())
     return false;
   const { path, doc } = editor.ctx;
-  const { session, lost } = useRemote.getState();
   return (
     (path.startsWith("/") || /^[a-z]:\//i.test(path)) &&
     isMarkdownPath(path, "source") &&
     !running.has(doc) &&
-    (!session || (!lost && EXTRACTION_COMMANDS.every((command) => session.commands.includes(command))))
+    !useRemote.getState().lost &&
+    EXTRACTION_COMMANDS.every(hostSupports)
   );
 }
 
@@ -48,7 +49,7 @@ export async function extractImages() {
   const { view } = editor;
   const { path, doc } = editor.ctx;
   const snapshot = view.state.doc;
-  const session = useRemote.getState().session;
+  const session = commandSession();
   const checkDocument = () => {
     const remote = useRemote.getState();
     if (
@@ -58,7 +59,7 @@ export async function extractImages() {
       editor.ctx.readOnly ||
       view.state.readOnly ||
       view.state.doc !== snapshot ||
-      remote.session !== session ||
+      commandSession() !== session ||
       remote.lost
     )
       throw new Error(tx("The document changed or is no longer editable."));

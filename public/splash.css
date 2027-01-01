@@ -144,7 +144,6 @@ body,
   background: var(--bg-elev, transparent);
   color: inherit;
   font: inherit;
-  cursor: pointer;
 }
 .boot-error button:hover {
   background: var(--bg-hover, transparent);

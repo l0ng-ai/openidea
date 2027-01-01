@@ -1,4 +1,5 @@
 /** Debugger actions (ids match `keymaps/intellij-macos.ts`). */
+import { closeHoverTooltips } from "@codemirror/view";
 import { executeAction, getAction, registerActions, type Action } from "@/platform/actions";
 import {
   call,
@@ -15,18 +16,22 @@ import {
 } from "@/platform/ipc";
 import { downloadJdkActions } from "@/platform/jdk";
 import { followLaunchBuild } from "@/workbench/contributions";
+import { androidDebuggerReason, debugAndroidApp, type AndroidDebugRequest } from "./android";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
+import { setUnmuteOnFinish, workflowSettings } from "@/platform/workflowSettings";
 import { openExternalUrl } from "@/platform/openUrl";
 import { activeEditor } from "@/editor/api";
 import type { EditorView } from "@codemirror/view";
 import { maybeEditorService, notifications, showStatusInfo, toolWindowService } from "@/workbench/contributions";
+import { useNotifications } from "@/workbench/notificationStore";
 import { classFileBreakpointReason } from "@/platform/classFiles";
 import { lineHasCode } from "./breakpoints/codeLines";
 import { canPlaceBreakpoint, templateBreakpoints } from "./breakpoints/languages";
 import {
   breakpointsOf,
   flushBreakpoints,
+  isWaiting,
   removeAllBreakpoints,
   removeBreakpoint,
   removeFileBreakpoints,
@@ -72,6 +77,7 @@ import { warnPinnedFlutterDevice } from "@/workbench/flutterDevices";
 import { DEVTOOLS_WINDOWS, devToolsUrl, refreshDevTools, WIDGET_PREVIEW_WINDOW } from "./flutter/devTools";
 import { debugUnsupportedReason, launchConfigFor, withEnvFiles } from "./launch";
 import { attachConfig } from "./attach";
+import { LISTEN_ACTION, listeningSession, togglePhpListening } from "./listen";
 import {
   isTargetAttach,
   isXdebugListen,
@@ -107,6 +113,8 @@ import {
   useDebug,
   type DebugSession,
 } from "./state";
+import { addInlineWatch } from "./inlineWatches";
+import { clearExpressionUnderline, underlineExpression } from "./editor/expressionHighlight";
 import { focusedDebugView } from "./ui/focusedView";
 import { browseFocusedConsoleHistory } from "./ui/expressionHistory";
 import { expressionAt, showQuickValue } from "./editor/valueTooltip";
@@ -120,6 +128,7 @@ import {
   openSmartStepChooser,
   useOverlays,
 } from "./ui/popoverStore";
+import { promptInput } from "@/workbench/inputDialogs";
 import { tx } from "@/platform/i18n";
 import { openAttachPopup } from "./attachPopup";
 
@@ -313,7 +322,13 @@ async function quickEvaluate(arg?: unknown) {
   if (!view) return;
   const { doc, selection } = view.state;
   const pos = target?.pos ?? selection.main.from;
-  const expression = evaluateSeed(view, target?.pos).trim();
+  // IDEA underlines what it evaluates: keep the range, not just the text.
+  const sel = selection.main;
+  const inSelection = !sel.empty && (pos == null || (sel.from <= pos && pos <= sel.to));
+  const expr = inSelection
+    ? { from: sel.from, to: sel.to, text: doc.sliceString(sel.from, sel.to) }
+    : expressionAt(view, pos ?? sel.head, { calls: true });
+  const expression = (expr?.text ?? "").trim();
   if (!expression) return showHint(view, "Nothing to evaluate at the caret");
   const session = activeSession();
   const stop = useDebug.getState().stopSeq;
@@ -332,8 +347,14 @@ async function quickEvaluate(arg?: unknown) {
   try {
     // Unlike a plain hover, an explicit Quick Evaluate may call methods (adapters refuse that for "hover").
     const value = await evaluate(expression, "watch", session);
-    if (session && stillCurrent()) showQuickValue(view, pos, expression, value, session.id);
+    if (session && stillCurrent()) {
+      // The mouse rests on the expression: close the hover value tooltip so it cannot cover this popup.
+      view.dispatch({ effects: closeHoverTooltips });
+      underlineExpression(view, expr!.from, expr!.to);
+      showQuickValue(view, pos, expression, value, session.id);
+    }
   } catch (e) {
+    clearExpressionUnderline(view);
     if (stillCurrent()) showHint(view, e instanceof Error ? e.message : String(e), { pos, tone: "error" });
   }
 }
@@ -466,7 +487,12 @@ async function startConfig(arg: unknown) {
       notifications().notify({ group: "run", level: "warning", title: "Debugging needs the desktop app" });
       return;
     }
-    const configs = (await call(commands.runConfigs())).filter((c) => c.debugAdapter);
+    const { autoDetectConfigurations, excludedConfigurationTypes } = workflowSettings().run;
+    if ((!autoDetectConfigurations || excludedConfigurationTypes.length) && getAction("run.chooseDebugConfig")) {
+      await executeAction("run.chooseDebugConfig");
+      return;
+    }
+    const configs = (await call(commands.runConfigs([]))).filter((c) => c.debugAdapter);
     if (!configs.length) {
       notifications().notify({
         group: "run",
@@ -565,7 +591,8 @@ const MCP_START_WAIT_MS = 120_000;
 
 export function registerDebugActions(): () => void {
   // A stream trace runs the program from the paused thread, so nothing may move it until the trace ends.
-  const paused = "debugSessionPaused && !debugStreamTracing";
+  // A core dump has no program to move.
+  const paused = "debugSessionPaused && !debugStreamTracing && !debugCoreDump";
   const step = (id: string, title: string, kind: "over" | "into" | "out", icon: string): Action => ({
     id,
     title,
@@ -608,6 +635,27 @@ export function registerDebugActions(): () => void {
 
   return registerActions([
     {
+      // Android Debug (🐞): the run configuration's Debug button and Attach to Android Process call it.
+      id: "debug.androidApp",
+      title: "Debug Android App",
+      category: "Debug",
+      hidden: true,
+      when: "projectOpen",
+      run: async ({ arg }) => {
+        const a = arg as { request: AndroidDebugRequest; config?: RunConfig; show?: boolean; retry?: () => void };
+        try {
+          await debugAndroidApp(a.request, a.config, { show: a.show, retry: a.retry });
+        } catch (e) {
+          notifications().notify({
+            group: "run",
+            level: "error",
+            title: tx`Cannot debug ${a.request.applicationId}`,
+            body: e instanceof Error ? e.message : String(e),
+          });
+        }
+      },
+    },
+    {
       id: "debug.pluginStart",
       title: "Debug Plugin Configuration",
       category: "Debug",
@@ -648,6 +696,18 @@ export function registerDebugActions(): () => void {
       },
     },
     {
+      id: LISTEN_ACTION,
+      title: "Listen for PHP Debug Connections",
+      category: "Debug",
+      icon: "debug-listen",
+      description:
+        "Starts or stops listening for Xdebug on port 9003 without a run configuration: each PHP request Xdebug starts is debugged",
+      keywords: ["xdebug", "php", "listen", "debug connections"],
+      toggled: () => listeningSession() !== null,
+      indicatesRunning: true,
+      run: () => report(tx("Cannot listen for PHP debug connections"), togglePhpListening()),
+    },
+    {
       id: "debug.startConfig",
       title: "Debug…",
       category: "Debug",
@@ -666,16 +726,31 @@ export function registerDebugActions(): () => void {
       run: async ({ arg }) => {
         const { config, onStarted } = arg as { config: unknown; onStarted?: (id: number) => void };
         const before = new Set(Object.keys(useDebug.getState().sessions));
+        const shown = new Set(useNotifications.getState().items.map((n) => n.id));
+        const runs = async () => (isTauri() ? await commands.runList().catch(() => []) : []).filter((r) => r.running);
+        const running = new Set((await runs()).map((r) => r.id));
         const name = config && typeof config === "object" && "name" in config ? String(config.name) : undefined;
+        // A launch being prepared (its build) has a placeholder tab with a negative id, not a session.
         const fresh = () =>
           Object.values(useDebug.getState().sessions).find(
-            (s) => !before.has(String(s.id)) && (name == null || s.name === name),
+            (s) => s.id > 0 && !before.has(String(s.id)) && (name == null || s.name === name),
           );
         // The Run feature's Debug action runs before-launch tasks and prepares the launch;
         // fall back to the debugger's own start when Run is not loaded.
         if (getAction("run.debugConfig")) await executeAction("run.debugConfig", config);
         else await startConfig(config);
-        // A build tool's JVM attaches once it is up, after the action returns.
+        // Debug tells the user why it did not start: the agent gets the same reason at once, unless
+        // a run it started is still up, whose JVM the debugger attaches to after the action returns.
+        if (!fresh()) {
+          const told = useNotifications
+            .getState()
+            .items.filter((n) => !shown.has(n.id) && n.group === "run" && n.level !== "info");
+          const reason = told.find((n) => n.level === "error") ?? told[0];
+          if (reason && !(await runs()).some((r) => !running.has(r.id)))
+            throw new Error(
+              [reason.title, typeof reason.body === "string" ? reason.body : ""].filter(Boolean).join(": "),
+            );
+        }
         const started =
           fresh() ??
           (await new Promise<ReturnType<typeof fresh>>((resolve) => {
@@ -706,18 +781,28 @@ export function registerDebugActions(): () => void {
         const { path, breakpoint } = arg as { path: string; breakpoint: McpBreakpoint };
         await flushBreakpoints();
         const line = Math.max(0, breakpoint.line - 1);
-        const list = breakpointsOf(path).filter((b) => b.line !== line);
+        const current = breakpointsOf(path);
+        const list = current.filter((b) => b.line !== line);
+        const replaced = current.find((b) => b.line === line);
         setFileBreakpoints(
           path,
           sortByLine([
             ...list,
             makeBreakpoint(line, {
-              enabled: breakpoint.enabled !== false,
+              // The agent's edit starts from the backend's list, where a waiting breakpoint is disabled.
+              enabled: breakpoint.enabled !== false || (!!replaced?.enabled && isWaiting(replaced)),
               condition: breakpoint.condition ?? null,
               hitCondition: breakpoint.hitCondition ?? null,
               logMessage: breakpoint.logMessage ?? null,
               // A log message makes a logpoint (DAP never suspends for it).
               suspend: breakpoint.logMessage ? false : undefined,
+              // The user's note about the line and its group aren't part of the agent's edit.
+              description: replaced?.description,
+              group: replaced?.group,
+              dependsOn: replaced?.dependsOn,
+              leaveEnabled: replaced?.leaveEnabled,
+              // Others may depend on it.
+              id: replaced?.id,
             }),
           ]),
         );
@@ -801,6 +886,7 @@ export function registerDebugActions(): () => void {
               process,
               runConfig: arg.runConfig,
               rerunnable: false,
+              ...(isJavaAttachTarget(arg) ? { attached: arg.attached } : {}),
               show: (arg as { show?: boolean }).show,
               ...(isAttachableTarget(arg) && arg.retry ? { retry: arg.retry } : {}),
             });
@@ -818,10 +904,12 @@ export function registerDebugActions(): () => void {
       description:
         "Whether the debugger for a build tool's JVMs is installed, offering the install when not (arg: { module, retry, done(ready) })",
       run: ({ arg }) => {
-        const a = arg as { module: string; retry: () => void; done: (ready: boolean) => void };
+        const a = arg as { module: string; retry: () => void; done: (ready: boolean) => void; android?: boolean };
         const root = useProject.getState().project?.root;
         if (!root) return a.done(true);
-        void jvmAttachDebuggerReady(a.module, root, a.retry).then(a.done, () => a.done(true));
+        // `android`: an Android app's debugger, needed whatever its sources are.
+        const reason = a.android ? androidDebuggerReason() : undefined;
+        void jvmAttachDebuggerReady(a.module, root, a.retry, reason).then(a.done, () => a.done(true));
       },
     },
     {
@@ -857,6 +945,7 @@ export function registerDebugActions(): () => void {
             "onStructuralChange" in arg && typeof arg.onStructuralChange === "function"
               ? (arg.onStructuralChange as () => Promise<void>)
               : undefined,
+          updated: "updated" in arg && (arg.updated === "notify" || arg.updated === "silent") ? arg.updated : undefined,
         });
       },
     },
@@ -902,6 +991,37 @@ export function registerDebugActions(): () => void {
           title: tx`Threads: ${name}`,
           source: { session },
           take: () => call(commands.debugJvmThreadDump(session)),
+        });
+      },
+    },
+    {
+      id: "debug.dotnetCounters",
+      title: "Show .NET Counters",
+      category: "Debug",
+      icon: "counters",
+      keywords: ["dotnet-counters", "counters", "cpu", "gc", "memory"],
+      when: "debugSessionDotnet",
+      run: async () => {
+        const s = activeSession();
+        if (!s) return;
+        const root = rootOf(s);
+        await executeAction("run.openDotnetCounters", { target: { kind: "debug", session: root.id }, name: root.name });
+      },
+    },
+    {
+      id: "debug.dotnetHeapSnapshot",
+      title: "Capture .NET Heap Snapshot",
+      category: "Debug",
+      icon: "heap-snapshot",
+      keywords: ["dotnet-gcdump", "gcdump", "memory", "heap", "snapshot"],
+      when: "debugSessionDotnet",
+      run: async () => {
+        const s = activeSession();
+        if (!s) return;
+        const root = rootOf(s);
+        await executeAction("run.openDotnetHeapSnapshot", {
+          target: { kind: "debug", session: root.id },
+          name: root.name,
         });
       },
     },
@@ -971,6 +1091,7 @@ export function registerDebugActions(): () => void {
       icon: "edit-source",
       keywords: ["memory", "class", "instances"],
       when: "projectOpen",
+      sharedKeyWhen: "debugMemoryFocus",
       run: ({ arg }) => {
         const s = activeSession();
         const name =
@@ -1022,7 +1143,7 @@ export function registerDebugActions(): () => void {
       id: "debug.rerun",
       title: "Rerun",
       category: "Debug",
-      icon: "rerun",
+      icon: "restart-debug",
       when: "debugCanRerun",
       // ⌘R / Ctrl+F5 rerun only in the Debug tool window (⌘R is Replace in the editor).
       keyWhen: "activeToolWindow == 'debug'",
@@ -1221,6 +1342,51 @@ export function registerDebugActions(): () => void {
       run: () => focusedDebugView()?.setValue?.(),
     },
     {
+      id: "debug.markObject",
+      title: "Mark Object…",
+      category: "Debug",
+      icon: "tag",
+      keyWhen: "debugVariablesFocus",
+      when: paused,
+      run: () => focusedDebugView()?.markObject?.(),
+    },
+    {
+      id: "debug.pinToTop",
+      title: "Pin to Top",
+      category: "Debug",
+      icon: "pin",
+      description: "Show the selected field first in every object of its type, or unpin it",
+      keyWhen: "debugVariablesFocus",
+      when: "debugSessionPaused",
+      run: () => focusedDebugView()?.togglePin?.(),
+    },
+    {
+      // IDEA's watches toolbar; they take Move Line Up / Down's shortcut there.
+      id: "debug.moveWatchUp",
+      title: "Move Watch Up",
+      category: "Debug",
+      icon: "arrow-up",
+      keyWhen: "debugVariablesFocus",
+      run: () => focusedDebugView()?.moveWatch?.(-1),
+    },
+    {
+      id: "debug.moveWatchDown",
+      title: "Move Watch Down",
+      category: "Debug",
+      icon: "arrow-down",
+      keyWhen: "debugVariablesFocus",
+      run: () => focusedDebugView()?.moveWatch?.(1),
+    },
+    {
+      // Shift+F4 in IDEA's Variables view, where it takes Edit Source in New Window's shortcut.
+      id: "debug.jumpToTypeSource",
+      title: "Jump to Type Source",
+      category: "Debug",
+      keyWhen: "debugVariablesFocus",
+      when: "debugSessionPaused",
+      run: () => focusedDebugView()?.jumpToTypeSource?.(),
+    },
+    {
       id: "debug.jumpToSource",
       title: "Jump to Source",
       category: "Debug",
@@ -1244,6 +1410,16 @@ export function registerDebugActions(): () => void {
       icon: "attach-to-process",
       description: "Attach the debugger to a running Java, Node.js, Python, Go or native process",
       run: () => void openAttachPopup(),
+    },
+    {
+      id: "debug.openCoreDump",
+      title: "Open Core Dump…",
+      category: "Debug",
+      icon: "debug",
+      description: "Examine the goroutines, frames and variables of a crashed Go program",
+      keywords: ["core", "crash", "post-mortem", "delve", "go"],
+      when: "projectOpen",
+      run: () => useOverlays.setState({ coreDump: true }),
     },
     {
       id: "debug.attachUnity",
@@ -1294,6 +1470,42 @@ export function registerDebugActions(): () => void {
             tx("Force Run to Cursor failed"),
             resumeExecution(t.s.id, () => call(commands.debugRunTo(t.s.id, t.thread, c.path, c.line, true))),
           );
+      },
+    },
+    {
+      // Rider's and Visual Studio's; IDEA itself has no counterpart.
+      id: "debug.setNextStatement",
+      title: "Set Next Statement",
+      category: "Debug",
+      keywords: ["jump to cursor", "move execution point", "skip"],
+      description: "Continue from the caret's line without running the code in between",
+      when: paused,
+      run: () => {
+        const t = pausedTarget();
+        const c = cursor();
+        if (!t || !c) return;
+        if (!sessionSupports("gotoTargets", t.s)) {
+          notSupported("Set Next Statement", t.s);
+          return;
+        }
+        // The adapter moves the thread's top frame and doesn't compare its file with the caret's. A thread
+        // that didn't report the stop may be blocked in native code: it would take the jump later.
+        const top = t.s.frames[0];
+        const stopped = t.thread === t.s.stoppedThread || t.s.suspendedThreads?.some((x) => x.id === t.thread);
+        if (!stopped || !top || selectedFrame(t.s) !== top || c.path !== top.path) {
+          notifications().notify({
+            group: "run",
+            level: "info",
+            key: "debug.setNextStatement",
+            title: "Can't set the next statement here",
+            body: "Select the thread that stopped and its top frame, and put the caret in the function shown there.",
+          });
+          return;
+        }
+        void report(
+          tx("Set Next Statement failed"),
+          resumeExecution(t.s.id, () => call(commands.debugSetNextStatement(t.s.id, t.thread, c.path, c.line))),
+        );
       },
     },
     {
@@ -1421,6 +1633,13 @@ export function registerDebugActions(): () => void {
       run: () => setMuted(!useBreakpoints.getState().muted),
     },
     {
+      id: "debug.unmuteOnFinish",
+      title: "Unmute Breakpoints on Session Finish",
+      category: "Debug",
+      toggled: () => workflowSettings().debugger.unmuteOnFinish,
+      run: () => report("Could not save settings", setUnmuteOnFinish(!workflowSettings().debugger.unmuteOnFinish)),
+    },
+    {
       id: "debug.removeAllBreakpoints",
       title: "Remove All Breakpoints",
       category: "Debug",
@@ -1455,7 +1674,27 @@ export function registerDebugActions(): () => void {
       title: "Evaluate Expression…",
       category: "Debug",
       when: "debugSessionActive",
-      run: () => openEvaluateDialog(evaluateSeed()),
+      run: () => openEvaluateDialog(focusedDebugView()?.evaluateSeed?.() ?? evaluateSeed()),
+    },
+    {
+      id: "debug.addInlineWatch",
+      title: "Add Inline Watch",
+      category: "Debug",
+      icon: "eye",
+      description: "Show the value of the selected expression, or the one at the caret, at the end of its line",
+      when: "debugSessionPaused && textEditorActive",
+      run: async () => {
+        const ed = activeEditor();
+        if (!ed) return;
+        const { doc, selection } = ed.view.state;
+        const { from, to, head, empty } = selection.main;
+        // A line selected with its line break ends on the next one.
+        const end = empty ? head : from + doc.sliceString(from, to).trimEnd().length;
+        const line = doc.lineAt(end).number - 1;
+        const expression =
+          evaluateSeed().trim() || (await promptInput({ title: tx("Add Inline Watch"), label: tx("Expression:") }));
+        if (expression) addInlineWatch(ed.ctx.path, line, expression);
+      },
     },
     {
       id: "debug.traceStreamChain",

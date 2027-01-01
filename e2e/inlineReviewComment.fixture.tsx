@@ -3,7 +3,7 @@ import { EditorView } from "@codemirror/view";
 import { NewCommentInlay } from "../src/features/github/diff/Inlays";
 import { newCommentLocation } from "../src/features/github/diff/model";
 import { requestNewComment } from "../src/features/github/diff/newComments";
-import { lineInlays } from "../src/features/vcs/lineInlays";
+import { lineInlays } from "../src/workbench/review/lineInlays";
 
 export function openReviewComment(content: HTMLElement) {
   const view = EditorView.findFromDOM(content)!;

@@ -2,14 +2,15 @@
  * IDEA's side-by-side diff without alignment padding: each pane scrolls on its
  * own, scrolling one carries the other along through the changes
  * (SyncScrollSupport), and the divider between them draws a curved band per
- * change (DiffDividerDrawUtil) with the ">>" / "<<" arrows on it. Changed lines
+ * change (DiffDividerDrawUtil). Changed lines
  * tint their gutters instead of showing a change bar.
  */
 import { RangeSetBuilder, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { getChunks, type Chunk, type MergeView, uncollapseUnchanged } from "@codemirror/merge";
+import { usePlatform } from "@/platform/platformInfo";
+import { smoothWheel } from "@/ui/smoothWheel";
 import { changedLineGutters, chunkKind, type DiffKind } from "./cm";
-import { arrowButton } from "./diffControls";
 import styles from "./DiffEditor.module.css";
 import "./diffBands.css";
 
@@ -33,6 +34,12 @@ export function extent(view: EditorView, from: number, to: number): [number, num
   }
   const top = view.lineBlockAt(from).top;
   return from >= to ? [top, top] : [top, view.lineBlockAt(Math.min(to - 1, len)).bottom];
+}
+
+/** How far down `divider` its bands reach: the end of the panes' text, above a horizontal scrollbar both show. */
+export function bandHeight(divider: DOMRect, ...views: EditorView[]): number {
+  const scrollbars = views.map(({ scrollDOM }) => scrollDOM.offsetHeight - scrollDOM.clientHeight);
+  return divider.height - Math.min(...scrollbars);
 }
 
 /** First index in `[0, n)` for which `past` holds, given that it holds for a suffix. */
@@ -202,13 +209,10 @@ const gapMarks = ViewPlugin.fromClass(
 );
 
 const SVG = "http://www.w3.org/2000/svg";
-const ARROW_HEIGHT = 16;
 
 export interface UnalignedPanesOptions {
   /** Scrolling one pane carries the other along. */
   sync: boolean;
-  /** Divider arrows toward the editable sides; `apply` copies chunk `index` from `source`. */
-  arrows?: { toA: boolean; toB: boolean; apply(index: number, source: Side): void };
   /** Initial left-pane share (percent); defaults to the persisted value, then 50. */
   initialRatio?: number;
 }
@@ -243,8 +247,37 @@ function verticalWheelPixels(view: EditorView, event: WheelEvent): number {
   return event.deltaY * scale;
 }
 
+/** {@link smoothWheel} for an editor, which keeps the line at the top in place when it measures the lines above it. */
+function smoothEditorWheel(view: EditorView) {
+  return smoothWheel(view.scrollDOM, (top) => {
+    const line = view.lineBlockAtHeight(top + 8);
+    return () => view.lineBlockAt(line.from).top - line.top;
+  });
+}
+
+/**
+ * Animates mouse notches over a synchronized pane by script. The browser animates its own wheel scroll off the main
+ * thread, which the panes that follow can't keep up with; this way they all move in the same frame.
+ */
+export function syncedWheel(view: EditorView, smooth = smoothEditorWheel(view)) {
+  return {
+    scroll(event: WheelEvent) {
+      if (!event.cancelable || event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (smooth.scroll(event, verticalWheelPixels(view, event))) event.preventDefault();
+    },
+    stop: smooth.stop,
+    /** Only Windows animates here: elsewhere the browser need not wait for the listener. */
+    listener: { passive: usePlatform.getState().os !== "windows" },
+  };
+}
+
 /** Routes a divider's wheel to its editor so pane synchronization can handle the scroll. */
-export function bindDividerWheel(divider: HTMLElement, view: EditorView, beforeScroll?: (event: WheelEvent) => void) {
+export function bindDividerWheel(
+  divider: HTMLElement,
+  view: EditorView,
+  beforeScroll?: (event: WheelEvent) => void,
+  smooth = smoothEditorWheel(view),
+) {
   const scroller = view.scrollDOM;
   const onWheel = (event: WheelEvent) => {
     if (event.defaultPrevented) return;
@@ -263,12 +296,13 @@ export function bindDividerWheel(divider: HTMLElement, view: EditorView, beforeS
             : 1;
       scroller.scrollLeft += x * scale;
     }
-    if (y) scroller.scrollTop += y;
+    if (y && !smooth.scroll(event, y)) scroller.scrollTop += y;
   };
   divider.setAttribute("data-wheel-scroll", "");
   divider.addEventListener("wheel", onWheel, { passive: false });
   return () => {
     divider.removeEventListener("wheel", onWheel);
+    smooth.stop();
     divider.removeAttribute("data-wheel-scroll");
   };
 }
@@ -331,21 +365,24 @@ export class PaddedPanes implements DiffPanes {
     this.mv = mv;
     for (const side of ["a", "b"] as const) {
       const el = this.view(side).scrollDOM;
+      const synced = syncedWheel(this.view(side));
       const onScroll = () => this.scrolled(side);
-      const onWheel = () => {
+      const onWheel = (e: WheelEvent) => {
         this.interruptScroll();
         this.leadWheel(side);
+        if (this.sync) synced.scroll(e);
       };
       const onPointer = () => {
         this.interruptScroll();
         this.clearWheel();
       };
       el.addEventListener("scroll", onScroll, { passive: true });
-      el.addEventListener("wheel", onWheel, { passive: true });
+      el.addEventListener("wheel", onWheel, synced.listener);
       el.addEventListener("pointerdown", onPointer);
       this.cleanup.push(() => {
         el.removeEventListener("scroll", onScroll);
         el.removeEventListener("wheel", onWheel);
+        synced.stop();
         el.removeEventListener("pointerdown", onPointer);
       });
     }
@@ -407,12 +444,10 @@ export class PaddedPanes implements DiffPanes {
     }
     if (this.wheelLeader) {
       this.moved[from] = null;
-      if (from === this.wheelLeader) {
-        this.leadWheel(from);
-        if (this.sync) this.follow(from);
-      } else if (this.sync) {
-        this.follow(this.wheelLeader);
-      }
+      // Keep the source until both panes are quiet, including the follower's delayed redraws.
+      this.leadWheel(this.wheelLeader);
+      if (from === this.wheelLeader) this.follow(from);
+      else this.settleFollower(this.wheelLeader);
       return;
     }
     const el = this.view(from).scrollDOM;
@@ -433,7 +468,7 @@ export class PaddedPanes implements DiffPanes {
     clearTimeout(this.wheelTimer);
   }
 
-  /** Brings the other pane back to `from` after it moved on its own during a navigation scroll (see UnalignedPanes). */
+  /** Brings the other pane back to `from` after it moved on its own during a wheel or navigation scroll (see UnalignedPanes). */
   private settleFollower(from: Side) {
     const to: Side = from === "a" ? "b" : "a";
     const top = this.view(from).scrollDOM.scrollTop;
@@ -482,14 +517,14 @@ export class UnalignedPanes implements DiffPanes {
   private readonly divider = document.createElement("div");
   private readonly svg = document.createElementNS(SVG, "svg");
   private readonly bandLayer = document.createElementNS(SVG, "g");
-  private readonly arrowEls = new Map<string, HTMLButtonElement>();
   /** Scroll position each pane was last moved to by the other one, to tell its echo from the user. */
   private readonly moved: Record<Side, { top: number | null; left: number | null }> = {
     a: { top: null, left: null },
     b: { top: null, left: null },
   };
-  /** Where a passed-on wheel left a pane, past (in direction `dir`) where the pane the wheel was over maps it. */
-  private readonly passed: Record<Side, { top: number; dir: number } | null> = { a: null, b: null };
+  /** Where a passed-on wheel left a pane, past (in direction `dir`) where the pane the wheel was over maps it, or on its way `back`. */
+  private readonly passed: Record<Side, { top: number; dir: number; back: boolean } | null> = { a: null, b: null };
+  private smooth: Record<Side, ReturnType<typeof smoothWheel>> | null = null;
   private sync: boolean;
   private scrolling: Side | null = null;
   /** Stops a Next / Previous Difference scroll still under way. */
@@ -505,7 +540,7 @@ export class UnalignedPanes implements DiffPanes {
   /** Left pane share (percent) of the side-by-side split; dragging the divider updates it. */
   private ratio: number;
 
-  constructor(private readonly opts: UnalignedPanesOptions) {
+  constructor(opts: UnalignedPanesOptions) {
     this.sync = opts.sync;
     this.ratio =
       opts.initialRatio != null && Number.isFinite(opts.initialRatio)
@@ -528,8 +563,6 @@ export class UnalignedPanes implements DiffPanes {
       }),
     ];
     this.divider.className = "cm-diffDivider";
-    // A lone arrow is centred in the divider; a pair keeps to the two edges.
-    this.divider.classList.toggle("cm-diffDivider-lone", !!opts.arrows && opts.arrows.toA !== opts.arrows.toB);
     this.divider.setAttribute("role", "separator");
     this.divider.setAttribute("aria-orientation", "vertical");
     this.divider.setAttribute("aria-label", "Resize diff panes");
@@ -542,27 +575,31 @@ export class UnalignedPanes implements DiffPanes {
 
   attach(mv: MergeView) {
     this.mv = mv;
+    const smooth = (this.smooth = { a: smoothEditorWheel(mv.a), b: smoothEditorWheel(mv.b) });
     // MergeView pads the panes into alignment on each measure; these panes stay unpadded.
     (mv as unknown as { measure(): void }).measure = () => {};
     mv.a.dom.parentElement!.after(this.divider);
     for (const side of ["a", "b"] as const) {
       const el = this.view(side).scrollDOM;
+      const synced = syncedWheel(this.view(side), smooth[side]);
       const onScroll = () => this.scrolled(side);
       const onWheel = (e: WheelEvent) => {
         this.interruptScroll();
         this.leadWheel(side);
         this.passOn(side, e);
+        if (this.sync) synced.scroll(e);
       };
       const onPointer = () => {
         this.interruptScroll();
         this.clearWheel();
       };
       el.addEventListener("scroll", onScroll, { passive: true });
-      el.addEventListener("wheel", onWheel, { passive: true });
+      el.addEventListener("wheel", onWheel, synced.listener);
       el.addEventListener("pointerdown", onPointer);
       this.cleanup.push(() => {
         el.removeEventListener("scroll", onScroll);
         el.removeEventListener("wheel", onWheel);
+        synced.stop();
         el.removeEventListener("pointerdown", onPointer);
       });
     }
@@ -633,11 +670,16 @@ export class UnalignedPanes implements DiffPanes {
     });
     // The divider scrolls the right pane (and, when synchronized, through it the left one).
     this.cleanup.push(
-      bindDividerWheel(this.divider, mv.b, (event) => {
-        this.interruptScroll();
-        this.leadWheel("b");
-        this.passOn("b", event);
-      }),
+      bindDividerWheel(
+        this.divider,
+        mv.b,
+        (event) => {
+          this.interruptScroll();
+          this.leadWheel("b");
+          this.passOn("b", event);
+        },
+        smooth.b,
+      ),
     );
     if (typeof ResizeObserver !== "undefined") {
       this.resize = new ResizeObserver(() => this.schedule());
@@ -751,25 +793,27 @@ export class UnalignedPanes implements DiffPanes {
     const other = this.view(to).scrollDOM;
     const dy = verticalWheelPixels(view, e);
     const room = dy > 0 ? el.scrollHeight - el.clientHeight - el.scrollTop : el.scrollTop;
-    const scroll = (by: number, dir: number) => {
+    const scroll = (by: number, dir: number, back: boolean) => {
       const before = other.scrollTop;
-      other.scrollTop += by;
-      if (other.scrollTop !== before) this.passed[to] = { top: other.scrollTop, dir };
+      const animated = this.smooth![to].scroll(e, by);
+      if (!animated) other.scrollTop += by;
+      if (animated || other.scrollTop !== before) this.passed[to] = { top: other.scrollTop, dir, back };
     };
     const passed = this.passed[to];
     if (passed && dy * passed.dir < 0) {
       // Twice as far as `side` scrolls, so the gap closes; no further than where `side` will map it.
       const native = Math.min(Math.abs(dy), Math.max(0, room));
       const gap = Math.abs(followTop(this.mv, side) - other.scrollTop);
-      scroll(Math.sign(dy) * Math.min(Math.abs(dy) + native, gap + native), passed.dir);
-    } else if (room <= 1) scroll(dy, Math.sign(dy));
+      scroll(Math.sign(dy) * Math.min(Math.abs(dy) + native, gap + native), passed.dir, true);
+    } else if (room <= 1) scroll(dy, Math.sign(dy), false);
   }
 
   private scrolled(side: Side) {
     const el = this.view(side).scrollDOM;
     // Scrolled by the user since the wheel that was passed on to it.
     const passed = this.passed[side];
-    if (passed && Math.abs(el.scrollTop - passed.top) > 1) this.passed[side] = null;
+    if (passed && this.smooth![side].running()) passed.top = el.scrollTop;
+    else if (passed && Math.abs(el.scrollTop - passed.top) > 1) this.passed[side] = null;
     if (this.scrolling) {
       // A follower's delayed layout scroll must not pull back the navigation source.
       if (side === this.scrolling) this.follow(side);
@@ -782,12 +826,9 @@ export class UnalignedPanes implements DiffPanes {
       // Keep the actively wheel-scrolled pane in charge so follower measure adjustments never pull it back.
       const moved = this.moved[side];
       moved.top = moved.left = null;
-      if (side === this.wheelLeader) {
-        this.leadWheel(side);
-        if (this.sync) this.follow(side);
-      } else if (this.sync) {
-        this.follow(this.wheelLeader);
-      }
+      this.leadWheel(this.wheelLeader);
+      if (side === this.wheelLeader) this.follow(side);
+      else this.settleFollower(this.wheelLeader);
       this.schedule();
       return;
     }
@@ -802,21 +843,16 @@ export class UnalignedPanes implements DiffPanes {
   }
 
   /**
-   * Brings the other pane back to `from` after it moved on its own during a navigation scroll.
+   * Brings the other pane back to `from` after it moved on its own during a wheel or navigation scroll.
    * WebKit clamps a pane's scrollTop while CodeMirror redraws it after a far jump; setting it
    * again only repeats that, so this lets CodeMirror draw the lines there before it scrolls.
    */
   private settleFollower(from: Side) {
-    const to: Side = from === "a" ? "b" : "a";
-    const top = followTop(this.mv!, from);
-    const view = this.view(to);
-    if (Math.abs(view.scrollDOM.scrollTop - top) < 1) return;
-    this.moved[to].top = top;
-    scrollViewTo(view, top);
+    this.follow(from, true);
   }
 
   /** Scrolls the other pane to match `from`. */
-  private follow(from: Side) {
+  private follow(from: Side, settle = false) {
     const to: Side = from === "a" ? "b" : "a";
     const master = this.view(from);
     const el = this.view(to).scrollDOM;
@@ -824,12 +860,24 @@ export class UnalignedPanes implements DiffPanes {
     const moved = this.moved[to];
     const passed = this.passed[to];
     // While wheeling, a pane a passed-on wheel took past `top` stays there: wheels back close the gap.
-    const keep = !!passed && !!this.wheelLeader && (el.scrollTop - top) * passed.dir > 1;
-    if (!keep) this.passed[to] = null;
+    // One still being animated there may not be past it yet.
+    const keep =
+      !!passed &&
+      !!this.wheelLeader &&
+      ((el.scrollTop - top) * passed.dir > 1 || (!passed.back && this.smooth![to].running()));
+    if (passed && !keep) {
+      this.passed[to] = null;
+      this.smooth![to].stop();
+    }
     if (!keep && Math.abs(el.scrollTop - top) >= 1) {
-      const before = el.scrollTop;
-      el.scrollTop = top;
-      if (el.scrollTop !== before) moved.top = el.scrollTop;
+      if (settle) {
+        moved.top = top;
+        scrollViewTo(this.view(to), top);
+      } else {
+        const before = el.scrollTop;
+        el.scrollTop = top;
+        if (el.scrollTop !== before) moved.top = el.scrollTop;
+      }
     }
     const left = master.scrollDOM.scrollLeft;
     if (el.scrollLeft !== left) {
@@ -849,18 +897,13 @@ export class UnalignedPanes implements DiffPanes {
     if (!mv) return;
     const rect = this.divider.getBoundingClientRect();
     const w = rect.width;
-    const h = rect.height;
+    const h = bandHeight(rect, mv.a, mv.b);
     if (!w || !h) return;
     this.svg.setAttribute("width", String(w));
     this.svg.setAttribute("height", String(h));
     this.svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
     const offA = mv.a.documentTop - rect.top;
     const offB = mv.b.documentTop - rect.top;
-    const lineHeight = mv.a.defaultLineHeight;
-    const arrowTop = (y0: number, y1: number) =>
-      y1 - y0 < 2 ? y0 - ARROW_HEIGHT / 2 : y0 + (Math.min(lineHeight, y1 - y0) - ARROW_HEIGHT) / 2;
-    const arrows = this.opts.arrows;
-    const shown = new Set<string>();
     let paths = "";
     const { chunks } = mv;
     // Chunks run down both panes in order: start at the first one reaching into either.
@@ -880,34 +923,13 @@ export class UnalignedPanes implements DiffPanes {
       paths +=
         `<path class="cm-diffBand cm-diffBand-${kind}" d="${bandPath(w, a0, a1, b0, b1)}"/>` +
         `<path class="cm-diffBandLine cm-diffBand-${kind}" d="M0 ${mid}C${w * 0.3} ${mid} ${w * 0.7} ${midB} ${w} ${midB}"/>`;
-      if (arrows?.toB) this.placeArrow(shown, i, "a-to-b", arrowTop(a0, a1), h);
-      if (arrows?.toA) this.placeArrow(shown, i, "b-to-a", arrowTop(b0, b1), h);
     }
     this.bandLayer.innerHTML = paths;
-    for (const [key, el] of this.arrowEls)
-      if (!shown.has(key)) {
-        el.remove();
-        this.arrowEls.delete(key);
-      }
-  }
-
-  private placeArrow(shown: Set<string>, index: number, dir: "a-to-b" | "b-to-a", top: number, h: number) {
-    if (top < -ARROW_HEIGHT || top > h) return;
-    const key = `${index}${dir}`;
-    let el = this.arrowEls.get(key);
-    if (!el) {
-      el = arrowButton(dir, (i) => this.opts.arrows?.apply(i, dir === "a-to-b" ? "a" : "b"));
-      this.arrowEls.set(key, el);
-      this.divider.appendChild(el);
-    }
-    el.dataset.chunk = String(index);
-    el.style.top = `${top}px`;
-    shown.add(key);
   }
 }
 
 /** Scrolls `view` to `top` through CodeMirror, which draws and measures the lines there first. */
-function scrollViewTo(view: EditorView, top: number) {
+export function scrollViewTo(view: EditorView, top: number) {
   const y = top - docOffset(view);
   const block = view.lineBlockAtHeight(y);
   view.dispatch({ effects: EditorView.scrollIntoView(block.from, { y: "start", yMargin: block.top - y }) });

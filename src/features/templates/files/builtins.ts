@@ -1,4 +1,6 @@
 /** Built-in file templates for the "New ▸" menu, with the includes and code templates they `#parse`. */
+import { ASMDEF_BODY, ASMREF_BODY } from "../assemblyTemplates";
+import { JAVADOC_CODE_TEMPLATES } from "@/platform/javaDocTemplates";
 import type { FileTemplate, TemplateFragment } from "./model";
 
 /** Includes tab: fragments file templates pull in with `#parse("…")`. */
@@ -91,6 +93,7 @@ export const BUILTIN_CODE_TEMPLATES: readonly TemplateFragment[] = [
     description: "Python File › Test (pytest)",
     body: "def test_$NAME$():\n    $END$\n",
   },
+  ...JAVADOC_CODE_TEMPLATES,
 ];
 
 export const BUILTIN_FILE_TEMPLATES: readonly FileTemplate[] = [
@@ -150,6 +153,25 @@ export const BUILTIN_FILE_TEMPLATES: readonly FileTemplate[] = [
         id: "styled",
         label: "Component with CSS module",
         body: 'import styles from "./$NAME$.module.css";\n\nexport function $NAME$() {\n  return <div className={styles.root}>$END$</div>;\n}\n',
+      },
+    ],
+  },
+  {
+    id: "vue",
+    name: "Vue Component",
+    icon: "file-vue",
+    extension: "vue",
+    nameStyle: "pascal",
+    kinds: [
+      {
+        id: "composition",
+        label: "Composition API",
+        body: '<script setup lang="ts">\n$END$\n</script>\n\n<template>\n  <div></div>\n</template>\n\n<style scoped>\n\n</style>\n',
+      },
+      {
+        id: "options",
+        label: "Options API",
+        body: '<script lang="ts">\nimport { defineComponent } from "vue";\n\nexport default defineComponent({\n  name: "$NAME$",\n});\n</script>\n\n<template>\n  <div>$END$</div>\n</template>\n\n<style scoped>\n\n</style>\n',
       },
     ],
   },
@@ -224,6 +246,28 @@ export const BUILTIN_FILE_TEMPLATES: readonly FileTemplate[] = [
     kinds: [{ id: "module", label: "Module", body: "module $PROJECT_NAME$\n\ngo 1.20\n" }],
   },
   {
+    id: "cpp-source",
+    name: "C/C++ Source File",
+    icon: "file-cpp",
+    extension: "cpp",
+    nameStyle: "asis",
+    kinds: [
+      { id: "cpp", label: "C++ source", body: "$END$\n" },
+      { id: "c", label: "C source", body: "$END$\n", extension: "c", icon: "file-c" },
+    ],
+  },
+  {
+    id: "cpp-header",
+    name: "C/C++ Header File",
+    icon: "file-h",
+    extension: "h",
+    nameStyle: "asis",
+    kinds: [
+      { id: "h", label: "Header", body: "#pragma once\n\n$END$\n" },
+      { id: "hpp", label: "C++ header", body: "#pragma once\n\n$END$\n", extension: "hpp" },
+    ],
+  },
+  {
     id: "zig",
     name: "Zig File",
     icon: "file-zig",
@@ -291,31 +335,43 @@ export const BUILTIN_FILE_TEMPLATES: readonly FileTemplate[] = [
       {
         id: "class",
         label: "Class",
+        icon: "class",
         body: 'package $PACKAGE$;\n\n#parse("File Header")\npublic class $NAME$ {\n    $END$\n}\n',
       },
       {
         id: "interface",
         label: "Interface",
+        icon: "interface",
         body: 'package $PACKAGE$;\n\n#parse("File Header")\npublic interface $NAME$ {\n    $END$\n}\n',
       },
       {
         id: "enum",
         label: "Enum",
+        icon: "enum",
         body: 'package $PACKAGE$;\n\n#parse("File Header")\npublic enum $NAME$ {\n    $END$\n}\n',
       },
       {
         id: "record",
         label: "Record",
+        icon: "record",
         body: 'package $PACKAGE$;\n\n#parse("File Header")\npublic record $NAME$($END$) {\n}\n',
       },
       {
         id: "annotation",
         label: "Annotation",
+        icon: "annotation",
         body: 'package $PACKAGE$;\n\n#parse("File Header")\npublic @interface $NAME$ {\n    $END$\n}\n',
+      },
+      {
+        id: "exception",
+        label: "Exception",
+        icon: "exception",
+        body: 'package $PACKAGE$;\n\n#parse("File Header")\npublic class $NAME$ extends java.lang.Exception {\n    $END$\n}\n',
       },
       {
         id: "test",
         label: "JUnit 5 Test",
+        icon: "jvm-test",
         body: 'package $PACKAGE$;\n\nimport org.junit.jupiter.api.Test;\n\nimport static org.junit.jupiter.api.Assertions.*;\n\n#parse("File Header")\nclass $NAME$ {\n\n    #parse("JUnit5 Test Method")\n}\n',
       },
     ],
@@ -463,6 +519,22 @@ export const BUILTIN_FILE_TEMPLATES: readonly FileTemplate[] = [
     extension: "json",
     nameStyle: "asis",
     kinds: [{ id: "json", label: "JSON file", body: "{\n  $END$\n}\n" }],
+  },
+  {
+    id: "asmdef",
+    name: "Unity Assembly Definition",
+    icon: "file-json",
+    extension: "asmdef",
+    nameStyle: "asis",
+    kinds: [{ id: "assembly-definition", label: "Assembly Definition", body: ASMDEF_BODY }],
+  },
+  {
+    id: "asmref",
+    name: "Unity Assembly Reference",
+    icon: "file-json",
+    extension: "asmref",
+    nameStyle: "asis",
+    kinds: [{ id: "assembly-reference", label: "Assembly Reference", body: ASMREF_BODY }],
   },
   {
     id: "yaml",

@@ -1,4 +1,4 @@
-import { expect, stubDesktop, test } from "./fixtures";
+import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
 
 test("terminal output menu groups session, clipboard and split actions and opens Find", async ({ workbench: page }) => {
   await page.evaluate(async () => {
@@ -23,7 +23,9 @@ test("terminal output menu groups session, clipboard and split actions and opens
     "Close Session",
     "",
     /^Copy/,
+    "Copy Working Directory",
     /^Paste/,
+    /^Paste from History/,
     "Select All",
     "",
     /^Clear Buffer/,
@@ -31,13 +33,54 @@ test("terminal output menu groups session, clipboard and split actions and opens
     "Split Right",
     "Split Down",
   ]);
-  await expect(menu.getByRole("menuitem", { name: /^Copy/ })).toBeDisabled();
+  await expect(menu.getByRole("menuitem", { name: /^Copy(?! Working Directory)/ })).toBeDisabled();
   await find.press("Enter");
   const field = terminal.getByRole("textbox", { name: "Find in terminal" });
   await expect(menu).toBeHidden();
   await expect(field).toBeFocused();
   await field.press("Escape");
   await expect(terminal.locator(".xterm-helper-textarea")).toBeFocused();
+});
+
+test("the terminal output menu's ⌘T opens a terminal tab", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const layoutPath = "/src/workbench/toolwindows/store.ts";
+    const { showToolWindow } = await import(/* @vite-ignore */ layoutPath);
+    showToolWindow("terminal", true);
+  });
+  const terminal = page.getByRole("region", { name: "Terminal", exact: true });
+  const tabs = terminal.getByRole("tablist", { name: "Terminal sessions" }).getByRole("tab");
+  await expect(tabs).toHaveCount(1);
+  await expect(terminal.locator(".xterm-helper-textarea")).toBeFocused();
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const root = "/dev/acme-api";
+    const branch = { head: "main", upstream: "origin/main", behind: 1, ahead: 0, operation: null, headCommit: "c1" };
+    const h = window.__ipc.handlers;
+    h.vcs_roots = () => [{ root, ...branch }];
+    h.vcs_branch_info = () => branch;
+    h.vcs_project_update_plan = () => [{ root, parent: null, detachedSubmodule: false }];
+    const storePath = "/src/features/vcs/store.ts";
+    const { useVcs } = await import(/* @vite-ignore */ storePath);
+    useVcs.setState({ available: true, root, repo: root, roots: [root], branch });
+    const contextPath = "/src/platform/context.ts";
+    const { setContext } = await import(/* @vite-ignore */ contextPath);
+    setContext("vcsAvailable", true);
+  });
+  await terminal
+    .getByRole("tabpanel")
+    .locator(".xterm")
+    .click({ button: "right", position: { x: 25, y: 50 } });
+  const menu = page.getByRole("menu", { name: "Context menu" });
+  await expect(menu.getByRole("menuitem", { name: /^New Terminal Tab.*⌘T$/ })).toBeVisible();
+
+  await page.keyboard.press("Meta+t");
+
+  await expect(menu).toBeHidden();
+  await expect(tabs).toHaveCount(2);
+  await expect(page.getByRole("dialog", { name: "Update Project", exact: true })).toHaveCount(0);
+  expect(await ipcCalls(page, "vcs_project_update_plan")).toEqual([]);
+  expect(await ipcCalls(page, "vcs_remote")).toEqual([]);
 });
 
 for (const { width, split } of [{ width: 220 }, { width: 280 }, { width: 520 }, { width: 520, split: true }]) {
@@ -118,6 +161,50 @@ for (const { width, split } of [{ width: 220 }, { width: 280 }, { width: 520 }, 
   });
 }
 
+test("Copy Working Directory copies the session cwd and is disabled without one", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const path = "/src/workbench/toolwindows/store.ts";
+    const layout = await import(path);
+    layout.showToolWindow("terminal", true);
+  });
+  const terminal = page.getByRole("region", { name: "Terminal", exact: true });
+  const output = terminal.getByRole("tabpanel").locator(".xterm");
+  await expect(terminal.locator(".xterm-helper-textarea")).toBeFocused();
+  const cwd = await page.evaluate(async () => {
+    const path = "/src/features/terminal/runtime.ts";
+    const { activeSession } = await import(path);
+    return activeSession().state.cwd;
+  });
+  expect(cwd).not.toBe("");
+  await page.evaluate(() => {
+    const writes: string[] = [];
+    (window as unknown as { __clipboardWrites: string[] }).__clipboardWrites = writes;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (text: string) => void writes.push(text) },
+    });
+  });
+  await output.click({ button: "right", position: { x: 25, y: 50 } });
+  const menu = page.getByRole("menu", { name: "Context menu" });
+  const copyCwd = menu.getByRole("menuitem", { name: "Copy Working Directory" });
+  await expect(copyCwd).toBeEnabled();
+  await copyCwd.click();
+  await expect(menu).toBeHidden();
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __clipboardWrites: string[] }).__clipboardWrites))
+    .toEqual([cwd]);
+
+  await page.evaluate(async () => {
+    const path = "/src/features/terminal/runtime.ts";
+    const { activeSession } = await import(path);
+    activeSession().state.cwd = "";
+  });
+  await output.click({ button: "right", position: { x: 25, y: 50 } });
+  await expect(menu.getByRole("menuitem", { name: "Copy Working Directory" })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+});
+
 test("Paste on right click pastes on a plain right-click and keeps the menu on Shift+right-click", async ({
   workbench: page,
 }) => {
@@ -149,7 +236,7 @@ test("Paste on right click pastes on a plain right-click and keeps the menu on S
   await expect(menu).toBeHidden();
   await expect(terminal.locator(".xterm-helper-textarea")).toBeFocused();
   await output.click({ button: "right", modifiers: ["Shift"], position: { x: 25, y: 50 } });
-  await expect(menu.getByRole("menuitem", { name: /^Paste/ })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: /^Paste(?! from History)/ })).toBeVisible();
   expect(await page.evaluate(() => (window as unknown as { __pastes: number }).__pastes)).toBe(1);
 });
 

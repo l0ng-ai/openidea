@@ -16,6 +16,30 @@ describe("IntelliJ IDEA keymap import", () => {
     expect(fromSwingStroke("hyper A")).toBeNull();
   });
 
+  it("imports EditSource once, keeping explicit child overrides in either order", () => {
+    const parent = '<action id="EditSource"><keyboard-shortcut first-keystroke="ctrl F8"/></action>';
+    const child = '<action id="Diff.OpenInEditor"/>';
+    for (const actions of [parent, parent + child, child + parent]) {
+      const k = parseIdeaKeymap(`<keymap name="Source" parent="$default">${actions}</keymap>`);
+      expect(k.unknownActions).toEqual([]);
+      expect(k.applied).toBe(actions === parent ? 1 : 2);
+      expect(k.overrides).toEqual({
+        "view.jumpToSource": ["Ctrl+F8"],
+        ...(actions === parent ? {} : { "diff.jumpToSource": [] }),
+      });
+    }
+  });
+
+  it("keeps explicit child shortcuts equal to the original preset when EditSource is cleared", () => {
+    const k = parseIdeaKeymap(`<keymap name="Source" parent="$default">
+      <action id="ProjectViewEditSource"><keyboard-shortcut first-keystroke="F4"/></action>
+      <action id="EditSource"/>
+      <action id="XDebugger.JumpToSource"><keyboard-shortcut first-keystroke="ctrl F9"/></action>
+    </keymap>`);
+    expect(k.unknownActions).toEqual([]);
+    expect(k.overrides).toEqual({ "project.open": ["F4"], "view.jumpToSource": [], "debug.jumpToSource": ["Ctrl+F9"] });
+  });
+
   it("maps listed actions over the parent preset", () => {
     const k = parseIdeaKeymap(`<?xml version="1.0"?>
       <keymap version="1" name="My Mac" parent="Mac OS X 10.5+">
@@ -223,6 +247,15 @@ describe("IntelliJ IDEA keymap import", () => {
     expect(k.unknownActions).toEqual([]);
   });
 
+  it("maps Kill Selected Region and Save to Kill Ring", () => {
+    const k = parseIdeaKeymap(
+      `<keymap name="K" parent="$default"><action id="EditorKillRegion"><keyboard-shortcut first-keystroke="control W"/></action><action id="EditorKillRingSave"><keyboard-shortcut first-keystroke="alt W"/></action></keymap>`,
+    );
+    expect(k.overrides["code.killSelectedRegion"]).toEqual([normalizeBinding("Ctrl+W")]);
+    expect(k.overrides["code.saveToKillRing"]).toEqual([normalizeBinding("Alt+W")]);
+    expect(k.unknownActions).toEqual([]);
+  });
+
   it("maps Hungry Backspace", () => {
     const k = parseIdeaKeymap(
       `<keymap name="H" parent="$default"><action id="EditorHungryBackSpace"><keyboard-shortcut first-keystroke="control alt BACK_SPACE"/></action></keymap>`,
@@ -249,6 +282,15 @@ describe("IntelliJ IDEA keymap import", () => {
       normalizeBinding("Ctrl+Alt+Shift+Left"),
     ]);
     expect(k.overrides["code.deleteToWordStartInDifferentHumpsMode"]).toEqual([normalizeBinding("Ctrl+Alt+Backspace")]);
+    expect(k.unknownActions).toEqual([]);
+  });
+
+  it("maps Next / Previous Emmet Edit Point", () => {
+    const k = parseIdeaKeymap(
+      `<keymap name="E" parent="$default"><action id="EmmetNextEditPoint"><keyboard-shortcut first-keystroke="control alt RIGHT"/></action><action id="EmmetPreviousEditPoint"><keyboard-shortcut first-keystroke="control alt LEFT"/></action></keymap>`,
+    );
+    expect(k.overrides["emmet.nextEditPoint"]).toEqual([normalizeBinding("Ctrl+Alt+Right")]);
+    expect(k.overrides["emmet.previousEditPoint"]).toEqual([normalizeBinding("Ctrl+Alt+Left")]);
     expect(k.unknownActions).toEqual([]);
   });
 
@@ -282,6 +324,15 @@ describe("IntelliJ IDEA keymap import", () => {
     );
     expect(k.overrides["editor.moveToPageTop"]).toEqual([normalizeBinding("Alt+PageUp")]);
     expect(k.overrides["editor.moveToPageBottomWithSelection"]).toEqual([normalizeBinding("Alt+Shift+PageDown")]);
+    expect(k.unknownActions).toEqual([]);
+  });
+
+  it("maps EditorPageDown / EditorPageUp with Ctrl+wheel shortcuts", () => {
+    const k = parseIdeaKeymap(
+      `<keymap name="W" parent="$default"><action id="EditorPageDown"><mouse-shortcut keystroke="control button142"/></action><action id="EditorPageUp"><mouse-shortcut keystroke="control button143"/></action></keymap>`,
+    );
+    expect(k.overrides["editor.pageDown"]).toEqual([normalizeBinding("Ctrl+WheelDown")]);
+    expect(k.overrides["editor.pageUp"]).toEqual([normalizeBinding("Ctrl+WheelUp")]);
     expect(k.unknownActions).toEqual([]);
   });
 

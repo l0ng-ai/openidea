@@ -143,6 +143,25 @@ it("keeps other temporary and non-temporary configurations on removal", async ()
   expect(useRun.getState().configs.map((c) => c.id)).toEqual(expect.arrayContaining(["npm:app", other.id]));
 });
 
+it("a moved folder drops the temporary context configurations of the files in it", async () => {
+  const inside: RunConfig = { ...config("go"), id: "context:file:src/tools/gen.go", name: "gen.go", detected: false };
+  const nested: RunConfig = {
+    ...config("cc"),
+    id: "context:build:src/tools/c/main.cxx",
+    name: "main",
+    detected: false,
+  };
+  const sibling: RunConfig = { ...config("go"), id: "context:file:src/toolsx/gen.go", name: "gen.go", detected: false };
+  adoptTemporary(inside);
+  adoptTemporary(nested);
+  adoptTemporary(sibling);
+  dropStaleContextConfigs(["/test-removal/src/tools"]);
+  expect(useRun.getState().temporary).toEqual([sibling.id]);
+  const ids = useRun.getState().configs.map((c) => c.id);
+  expect(ids).not.toContain(inside.id);
+  expect(ids).not.toContain(nested.id);
+});
+
 it("chooser popup Delete removes the selected detection once confirmed", async () => {
   useRun.setState({ chooserOpen: true, editorOpen: false });
   render(

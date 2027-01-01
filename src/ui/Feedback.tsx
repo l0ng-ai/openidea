@@ -1,10 +1,11 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import clsx from "clsx";
-import { Icon, type IconName } from "./icons";
+import { Icon, type IconName, type IconProps } from "./icons";
 import { IconButton } from "./Button";
 import { Given } from "./T";
 import { useTx } from "@/platform/i18n";
 import { selectableText } from "./selectableText";
+import { useExitFade } from "./exitFade";
 import styles from "./Feedback.module.css";
 
 export interface ProgressBarProps {
@@ -80,6 +81,8 @@ export type ToastLevel = "info" | "warning" | "error" | "success";
 
 export interface ToastProps {
   level: ToastLevel;
+  /** Optional custom icon from `ui/icons`; defaults to the severity icon for `level`. When set, the level's mini icon is overlaid at its top-right corner. */
+  icon?: IconProps["name"];
   title: ReactNode;
   variant?: "balloon" | "history";
   body?: ReactNode;
@@ -93,10 +96,17 @@ export interface ToastProps {
 }
 
 const LEVEL_ICON: Record<ToastLevel, IconName> = { info: "info", warning: "warning", error: "error", success: "check" };
+const BADGE_ICON: Record<ToastLevel, IconName> = {
+  info: "info",
+  warning: "warning",
+  error: "error",
+  success: "success",
+};
 
 /** Notification balloon or entry in a notification history list. */
 export function Toast({
   level,
+  icon,
   title,
   variant = "balloon",
   body,
@@ -108,15 +118,31 @@ export function Toast({
   onPointerLeave,
 }: ToastProps) {
   const tx = useTx();
+  const balloonRef = useRef<HTMLDivElement>(null);
+  useExitFade(balloonRef);
   return (
     <div
+      ref={variant === "balloon" ? balloonRef : undefined}
       className={clsx(styles.toast, variant === "history" && styles.toastHistory, className)}
       role={level === "error" ? "alert" : "status"}
       data-level={level}
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
     >
-      <Icon name={LEVEL_ICON[level]} size={16} className={clsx(styles.toastIcon, styles[`level-${level}`])} />
+      {icon ? (
+        <span className={styles.toastIconWrap}>
+          <Icon name={icon} size={16} />
+          <span
+            className={clsx(styles.toastIconBadge, level === "warning" && styles.toastIconBadgeTriangle)}
+            data-level-badge={level}
+            aria-hidden="true"
+          >
+            <Icon name={BADGE_ICON[level]} size={10} />
+          </span>
+        </span>
+      ) : (
+        <Icon name={LEVEL_ICON[level]} size={16} className={clsx(styles.toastIcon, styles[`level-${level}`])} />
+      )}
       <div className={styles.toastHead}>
         <span className={clsx(styles.toastTitle, selectableText)}>
           {typeof title === "string" ? <Given>{title}</Given> : title}

@@ -500,6 +500,94 @@ ok  	example.com/util	(cached)
     );
     expect(leaf(r, "example.com/calc", "TestSub")?.location?.line).toBe(9);
   });
+
+  it("gives the output of parallel tests to the test named in === NAME", () => {
+    const r = results(
+      goParser(),
+      `=== RUN   TestA
+=== PAUSE TestA
+=== RUN   TestB
+=== PAUSE TestB
+=== CONT  TestA
+    par_test.go:10: a starts
+=== CONT  TestB
+    par_test.go:18: b is fine
+=== NAME  TestA
+    par_test.go:12: a is wrong
+--- FAIL: TestA (0.20s)
+--- PASS: TestB (0.30s)
+FAIL
+FAIL	example.com/par	0.464s
+`,
+    );
+    const a = leaf(r, "example.com/par", "TestA");
+    const b = leaf(r, "example.com/par", "TestB");
+    expect(a).toMatchObject({ own: "failed", location: { line: 10 } });
+    expect(a?.output).toEqual(["    par_test.go:10: a starts", "    par_test.go:12: a is wrong"]);
+    expect(b).toMatchObject({ own: "passed", location: { line: 18 } });
+    expect(b?.output).toEqual(["    par_test.go:18: b is fine"]);
+  });
+
+  it("returns to the parent test after a subtest", () => {
+    const r = results(
+      goParser(),
+      `=== RUN   TestC
+=== RUN   TestC/sub
+    par_test.go:23: in sub
+=== NAME  TestC
+    par_test.go:24: c failed after sub
+--- FAIL: TestC (0.00s)
+    --- PASS: TestC/sub (0.00s)
+FAIL
+FAIL	example.com/par	0.464s
+`,
+    );
+    expect(leaf(r, "example.com/par", "TestC")).toMatchObject({
+      own: "failed",
+      location: { line: 24 },
+      output: ["    par_test.go:24: c failed after sub"],
+    });
+    expect(leaf(r, "example.com/par", "TestC", "sub")).toMatchObject({
+      own: "passed",
+      output: ["    par_test.go:23: in sub"],
+    });
+  });
+
+  it.each(["=== ATTR  TestA/one owner me", "=== ARTIFACTS TestA/one /tmp/artifacts"])(
+    "gives the output after %s to that test",
+    (marker) => {
+      const r = results(
+        goParser(),
+        `=== RUN   TestA
+=== RUN   TestA/one
+=== PAUSE TestA/one
+=== RUN   TestA/two
+=== PAUSE TestA/two
+=== CONT  TestA/one
+=== CONT  TestA/two
+    a_test.go:16: two logs
+${marker}
+    a_test.go:12: one failed
+--- FAIL: TestA (0.00s)
+    --- FAIL: TestA/one (0.00s)
+    --- PASS: TestA/two (0.00s)
+FAIL
+FAIL	example.com/par	0.2s
+`,
+      );
+      expect(leaf(r, "example.com/par", "TestA", "one")?.output).toEqual(["    a_test.go:12: one failed"]);
+      expect(leaf(r, "example.com/par", "TestA", "two")?.output).toEqual(["    a_test.go:16: two logs"]);
+    },
+  );
+
+  it.each(["=== ARTIFACTS ===", "=== NAME of the build ==="])("doesn't take the banner %j for a test", (banner) => {
+    const r = results(
+      goParser(),
+      `=== RUN   TestA\n${banner}\n    dist/app.js\n--- PASS: TestA (0.00s)\nPASS\nok  \texample.com/par\t0.2s\n`,
+    );
+    expect(leaf(r, "example.com/par", "TestA")?.output).toEqual(["    dist/app.js"]);
+    expect(r.roots[0]?.children.map((n) => n.name)).toEqual(["TestA"]);
+  });
 });
 
 describe("gradle / maven", () => {
@@ -711,6 +799,47 @@ org.opentest4j.AssertionFailedError: expected: <3> but was: <2>
     });
     expect(r.get("com.acme.UserTest")?.own).toBe("passed");
     expect(r.summary).toMatchObject({ passed: 2, failed: 1 });
+  });
+
+  it("does not add a Surefire failure to the test that failed before it", () => {
+    const next = [
+      "[ERROR] com.acme.OrderTest.add(int)[1] -- Time elapsed: 0.01 s <<< FAILURE!",
+      "[ERROR] com.acme.OrderTest.rep()[2] -- Time elapsed: 0.01 s <<< FAILURE!",
+      "[ERROR] com.acme.OrderTest.adds two numbers -- Time elapsed: 1,200.25 s <<< ERROR!",
+      "[ERROR] com.acme.LegacyTest.old[1: v.2 (x)] -- Time elapsed: 0 s <<< FAILURE!",
+      "[ERROR] com.acme.OrderTest.info(TestInfo)  Time elapsed: 0.01 s  <<< FAILURE!",
+      "[ERROR] add{int}[1]  Time elapsed: 0.019 s  <<< FAILURE!",
+      "adds two numbers(com.acme.OrderTest)  Time elapsed: 0.01 sec  <<< FAILURE!",
+    ];
+    for (const line of next) {
+      const r = results(
+        jvmParser(),
+        `[ERROR] com.acme.OrderTest.plain -- Time elapsed: 0 s <<< FAILURE!
+java.lang.AssertionError: plain
+	at com.acme.OrderTest.plain(OrderTest.java:12)
+
+${line}
+java.lang.AssertionError: other
+	at com.acme.OrderTest.other(OrderTest.java:20)
+`,
+      );
+      expect(leaf(r, "com.acme.OrderTest", "plain")?.output, line).toEqual([
+        "java.lang.AssertionError: plain",
+        "\tat com.acme.OrderTest.plain(OrderTest.java:12)",
+      ]);
+      expect(r.counts(), line).toMatchObject({ failed: 1, total: 1 });
+    }
+  });
+
+  it("reads Surefire times with thousands separators", () => {
+    const r = results(
+      jvmParser(),
+      `[ERROR] Tests run: 2, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 1,234.5 s <<< FAILURE! -- in com.acme.SlowTest
+[ERROR] com.acme.SlowTest.waits -- Time elapsed: 1,200.25 s <<< FAILURE!
+`,
+    );
+    expect(r.get("com.acme.SlowTest")?.durationMs).toBe(1_234_500);
+    expect(leaf(r, "com.acme.SlowTest", "waits")?.durationMs).toBe(1_200_250);
   });
 
   it("does not count an empty Surefire suite as an ignored test", () => {

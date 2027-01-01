@@ -3,7 +3,7 @@
  * simulation in plain-browser development and tests (no network, ever).
  */
 import { Channel } from "@tauri-apps/api/core";
-import type { InstallEvent, RequestId, ToolInfo, ToolUpdate } from "@/bindings";
+import type { InstallEvent, RequestId, ToolCatalogEntry, ToolInfo, ToolUpdate } from "@/bindings";
 import { call, commands, IpcError, isTauri } from "@/platform/ipc";
 import { choosePath } from "@/platform/choosePath";
 
@@ -16,11 +16,18 @@ export interface LanguageChoice {
 }
 
 export interface ToolsBackend {
-  list(): Promise<ToolInfo[]>;
+  /** The status of every tool, or of `names` only, which waits for no other tool. */
+  list(names?: string[]): Promise<ToolInfo[]>;
+  /** Static language and tool list, without probing installed executables. */
+  catalog(): Promise<ToolCatalogEntry[]>;
   install(name: string, request: RequestId, onEvent: (e: InstallEvent) => void): Promise<ToolInfo>;
   uninstall(name: string): Promise<ToolInfo>;
   /** Newer versions of the tools the IDE installed (release downloads and npm packages). */
   updates(request: RequestId): Promise<ToolUpdate[]>;
+  /** Downloads the newer version of `name` without installing it; null when it is up to date. */
+  downloadUpdate(name: string, request: RequestId, onEvent: (e: InstallEvent) => void): Promise<ToolUpdate | null>;
+  /** Installs the updates downloaded ahead, once per start of the IDE; resolves with those installed. */
+  installDownloadedUpdates(request: RequestId, onEvent: (e: InstallEvent) => void): Promise<ToolUpdate[]>;
   cancel(request: RequestId): void;
   /** Restarts the language servers named `name` in every open project (after an install). */
   restartServers(name: string): Promise<void>;
@@ -31,7 +38,8 @@ export interface ToolsBackend {
 }
 
 export const tauriToolsBackend: ToolsBackend = {
-  list: () => call(commands.toolsList()),
+  list: (names) => call(commands.toolsList(names ?? null)),
+  catalog: () => call(commands.toolsCatalog()),
   install: (name, request, onEvent) => {
     const channel = new Channel<InstallEvent>();
     channel.onmessage = onEvent;
@@ -39,6 +47,16 @@ export const tauriToolsBackend: ToolsBackend = {
   },
   uninstall: (name) => call(commands.toolsUninstall(name)),
   updates: (request) => call(commands.toolsUpdates(request)),
+  downloadUpdate: (name, request, onEvent) => {
+    const channel = new Channel<InstallEvent>();
+    channel.onmessage = onEvent;
+    return call(commands.toolsDownloadUpdate(name, request, channel));
+  },
+  installDownloadedUpdates: (request, onEvent) => {
+    const channel = new Channel<InstallEvent>();
+    channel.onmessage = onEvent;
+    return call(commands.toolsInstallDownloadedUpdates(request, channel));
+  },
   cancel: (request) => void commands.cancelRequest(request).catch(() => {}),
   // Every open project: Settings belongs to one project window, but all of them run the tool.
   restartServers: async (name) => {
@@ -158,6 +176,10 @@ export class MemoryToolsBackend implements ToolsBackend {
   failNext: string | null = null;
   /** What `updates` reports, for the tools that are installed. */
   available: ToolUpdate[] = [];
+  /** The updates `downloadUpdate` downloaded, until installed. */
+  downloaded: ToolUpdate[] = [];
+  /** Whether `installDownloadedUpdates` ran in this "start". */
+  downloadedInstalled = false;
   private cancelled = new Set<RequestId>();
 
   constructor(tools: ToolInfo[] = sampleTools(), stepMs = 120) {
@@ -165,12 +187,54 @@ export class MemoryToolsBackend implements ToolsBackend {
     this.stepMs = stepMs;
   }
 
-  async list() {
-    return this.tools.map((t) => ({ ...t }));
+  async list(names?: string[]) {
+    return this.tools.filter((t) => !names || names.includes(t.name)).map((t) => ({ ...t }));
+  }
+
+  async catalog(): Promise<ToolCatalogEntry[]> {
+    return this.tools.map((t) => ({
+      name: t.name,
+      displayName: t.displayName,
+      kind: t.kind,
+      command: t.command,
+      languages: [...t.languages],
+      alternatives: [...t.alternatives],
+      companion: t.companion,
+    }));
   }
 
   async updates() {
     return this.available.filter((u) => this.tools.some((t) => t.name === u.name && t.status === "installed"));
+  }
+
+  async downloadUpdate(name: string, request: RequestId, onEvent: (e: InstallEvent) => void) {
+    const update = (await this.updates()).find((u) => u.name === name);
+    if (!update) return null;
+    await this.wait();
+    if (this.cancelled.delete(request)) throw new IpcError({ kind: "cancelled", message: "cancelled" });
+    if (this.failNext === name) {
+      this.failNext = null;
+      throw new IpcError({ kind: "io", message: `download of ${name} failed` });
+    }
+    onEvent({ type: "line", text: `${name} ${update.latest} downloaded` });
+    this.downloaded = [...this.downloaded.filter((u) => u.name !== name), update];
+    return update;
+  }
+
+  async installDownloadedUpdates(request: RequestId, onEvent: (e: InstallEvent) => void) {
+    if (this.downloadedInstalled) return [];
+    this.downloadedInstalled = true;
+    const installed = this.downloaded;
+    for (const u of installed) {
+      // oxlint-disable-next-line no-await-in-loop -- installs run one after another, like the backend's
+      await this.wait();
+      if (this.cancelled.delete(request)) throw new IpcError({ kind: "cancelled", message: "cancelled" });
+      onEvent({ type: "line", text: `${u.name} ${u.latest} installed` });
+      this.tools = this.tools.map((t) => (t.name === u.name ? { ...t, version: u.latest } : t));
+    }
+    this.available = this.available.filter((a) => !installed.some((u) => u.name === a.name));
+    this.downloaded = [];
+    return installed;
   }
 
   private replace(next: ToolInfo) {

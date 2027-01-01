@@ -1,6 +1,7 @@
 import { EditorSelection, StateEffect, StateField, type Extension, type SelectionRange } from "@codemirror/state";
 import { EditorView, RectangleMarker, layer } from "@codemirror/view";
 import { isMacHost } from "@/platform/keymap";
+import styles from "./textDrag.module.css";
 
 // Moving selected text by dragging it, driven by mouse events. The desktop webview
 // keeps native drag and drop for files dropped onto the window, which stops HTML5
@@ -45,7 +46,7 @@ function viewAt(x: number, y: number): EditorView | null {
 }
 
 /** Whether a drop copies instead of moving: ⌥ on macOS, Ctrl elsewhere, as for native drags. */
-const copies = (e: MouseEvent) => (isMacHost() ? e.altKey : e.ctrlKey);
+const copies = (e: { altKey: boolean; ctrlKey: boolean }) => (isMacHost() ? e.altKey : e.ctrlKey);
 
 function startDrag(source: EditorView, range: SelectionRange, down: MouseEvent): void {
   const doc = source.dom.ownerDocument;
@@ -53,6 +54,13 @@ function startDrag(source: EditorView, range: SelectionRange, down: MouseEvent):
   let target: EditorView | null = null;
   let last = down;
   let frame = 0;
+
+  // The cursor follows the drop the pointer would make: the classic drag arrow,
+  // `copy` while the modifier is held. Updated on every move and keydown.
+  const setCursor = (e: MouseEvent | KeyboardEvent) => {
+    const html = doc.documentElement;
+    if (styles.copy) html.classList.toggle(styles.copy, copies(e));
+  };
 
   const showAt = (view: EditorView | null, pos: number | null) => {
     if (target && target !== view) target.dispatch({ effects: setDropPos.of(null) });
@@ -95,6 +103,8 @@ function startDrag(source: EditorView, range: SelectionRange, down: MouseEvent):
     doc.removeEventListener("mouseup", up, true);
     doc.removeEventListener("keydown", key, true);
     window.removeEventListener("blur", cancel);
+    if (styles.dragging) doc.documentElement.classList.remove(styles.dragging);
+    if (styles.copy) doc.documentElement.classList.remove(styles.copy);
     if (frame) cancelAnimationFrame(frame);
     const view = target;
     showAt(null, null);
@@ -108,7 +118,9 @@ function startDrag(source: EditorView, range: SelectionRange, down: MouseEvent):
     if (!dragging) {
       if (Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) < DRAG_THRESHOLD) return;
       dragging = true;
+      if (styles.dragging) doc.documentElement.classList.add(styles.dragging);
     }
+    setCursor(e);
     e.preventDefault();
     track();
     if (!frame) frame = requestAnimationFrame(autoScroll);
@@ -131,7 +143,11 @@ function startDrag(source: EditorView, range: SelectionRange, down: MouseEvent):
   };
 
   const key = (e: KeyboardEvent) => {
-    if (e.key !== "Escape") return;
+    if (e.key !== "Escape") {
+      // The modifier may be pressed or released mid-drag; the cursor follows.
+      if (dragging) setCursor(e);
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     cancel();
@@ -179,7 +195,10 @@ function drop(source: EditorView, range: SelectionRange, target: EditorView, pos
 
 const pressHandler = EditorView.domEventHandlers({
   mousedown(e, view) {
-    if (e.button !== 0 || e.detail > 1 || e.shiftKey || e.altKey || e.metaKey || e.ctrlKey) return false;
+    // Ctrl may already be held when the drag starts (as in VS Code); on macOS the
+    // copy modifier is ⌥ and Ctrl+click is the secondary click, so it falls through.
+    if (e.button !== 0 || e.detail > 1 || e.shiftKey || e.altKey || e.metaKey || (isMacHost() && e.ctrlKey))
+      return false;
     if (!view.contentDOM.contains(e.target as Node)) return false;
     const { ranges } = view.state.selection;
     const range = ranges[0]!;
@@ -192,5 +211,5 @@ const pressHandler = EditorView.domEventHandlers({
   },
 });
 
-/** Drag selected text to move it; hold ⌥ (macOS) or Ctrl to copy it instead. */
+/** Drag selected text to move it; hold Ctrl (⌥ on macOS) to copy it instead, from the start of the drag or while dragging. */
 export const textDrag: Extension = [dropPos, dropCaret, pressHandler];

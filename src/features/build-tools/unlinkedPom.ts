@@ -1,3 +1,4 @@
+import { useProject } from "@/platform/project";
 import { registerActions } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
 import {
@@ -12,7 +13,8 @@ import { addPomAsProject, skipPom, suggestsLoadingPom, unlinkedPom, useBuild } f
 function useUnlinkedPomBanner(path: string): EditorBanner | null {
   const pom = useBuild((s) => (s.model && !s.loading ? unlinkedPom(path) : null));
   const skipped = useBuild((s) => s.settings.skippedPoms);
-  if (!pom || !suggestsLoadingPom(pom, skipped)) return null;
+  const discover = useProject((s) => s.settings?.languages?.java?.maven?.autoDiscover !== false);
+  if (!discover || !pom || !suggestsLoadingPom(pom, skipped)) return null;
   return {
     text: "This Maven project is not loaded",
     actions: [

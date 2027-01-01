@@ -147,6 +147,13 @@ fn searching_a_big_file_holds_a_bounded_part_of_it() {
         expected.push((name, summary.matches, one));
     }
 
+    // Lone `\r`s, which end lines too, are counted, not kept.
+    let one = tempfile::tempdir_in(dir.path()).unwrap();
+    write_repeated(&one.path().join("cr.log"), b"", b"a\rb\n", 32 * MIB);
+    let (files, _, held) = measured(one.path(), SearchContext::Any, None);
+    assert!(files.is_empty());
+    assert!(held < BOUND, "lone carriage returns: held {} MiB", held / MIB);
+
     // Searching with a context reads a file whole only to find its comments and strings, and
     // past the parser's limit it has none: the file is searched as it is read.
     for (name, matches, one) in &expected {
@@ -175,9 +182,12 @@ fn searching_a_big_file_holds_a_bounded_part_of_it() {
     let limit = ide_search::MAX_SEARCH_BUFFER_BYTES;
     assert!(held < 2 * limit, "a single-line file held {} MiB", held / MIB);
 
-    // A background scan leaves files over the code insight limit unread.
+    // A background scan leaves files over the code insight limit unread: it holds what a search
+    // of an empty folder does (a read buffer per thread, so more on a machine with more cores).
     let skip = SearchQuery { skip_large_files: true, ..query(SearchContext::Any) };
+    let empty = tempfile::tempdir_in(dir.path()).unwrap();
+    let (_, _, idle) = measured_query(empty.path(), &skip, None);
     let (files, summary, held) = measured_query(expected[0].2.path(), &skip, None);
     assert_eq!((files.len(), summary.matches), (0, 0));
-    assert!(held < MIB, "a skipped file held {} KiB", held / 1024);
+    assert!(held < idle + MIB / 4, "a skipped file held {} KiB, an empty folder {} KiB", held / 1024, idle / 1024);
 }

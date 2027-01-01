@@ -1,8 +1,7 @@
 /** The sbt tool window: each build's projects with their tasks and the build's sbt run configurations. */
 import { useCallback, useEffect, useMemo, useState, type MouseEvent } from "react";
 import clsx from "clsx";
-import { create } from "zustand";
-import type { RunConfig, SbtBuild } from "@/platform/ipc";
+import type { RunConfig } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { editorService } from "@/workbench/contributions";
@@ -18,28 +17,12 @@ import {
   type TreeRowState,
 } from "@/ui";
 import { sbtChildren, sbtIcon, sbtLabel, sbtNodeConfig, sbtRoots, type SbtNode } from "./sbt";
+import { useSbtTree } from "./sbtTree";
 import { createRunConfig, runConfig, useBuild } from "./store";
+import { SyncOutput } from "./SyncOutput";
 import styles from "./BuildTools.module.css";
 
-export const useSbtTree = create<{ expanded: Set<string> | null }>(() => ({ expanded: null }));
-
 const isRunnable = (n: SbtNode) => n.kind === "task" || n.kind === "runConfig";
-
-/** Every expandable node's key (Expand All). */
-export function sbtExpandableKeys(builds: readonly SbtBuild[]): Set<string> {
-  const configs = useBuild.getState().configs;
-  const out = new Set<string>();
-  const walk = (nodes: readonly SbtNode[]) => {
-    for (const n of nodes) {
-      const kids = sbtChildren(n, configs);
-      if (!kids?.length) continue;
-      out.add(n.key);
-      walk(kids);
-    }
-  };
-  walk(sbtRoots(builds));
-  return out;
-}
 
 /** Memoised children lookup (node objects stay stable while the model is unchanged). */
 function childrenOf(configs: readonly RunConfig[]) {
@@ -117,12 +100,14 @@ export function SbtView() {
     if (node.kind === "project") {
       const dir = [node.build.dir, node.project.root ? "" : node.project.dir].filter(Boolean).join("/");
       const base = /^(?:[A-Za-z]:[\\/]|\/)/.test(dir) ? dir : [root, dir].filter(Boolean).join("/");
-      if (node.project.root)
+      if (node.project.root) {
         items.push({
           label: "Open build.sbt",
           icon: "file-scala",
           run: () => void editorService().openFile(`${base}/build.sbt`),
         });
+        items.push({ kind: "action", action: "sbt.unlinkProjects", arg: { buildDir: node.build.dir } });
+      }
       items.push({ kind: "action", action: "sbt.reload" });
     }
     if (items.length) showContextMenu({ x: e.clientX, y: e.clientY }, items);
@@ -148,6 +133,7 @@ export function SbtView() {
     <div className={styles.view}>
       <div className={styles.toolbar} role="toolbar" aria-label="sbt actions">
         <IconButton icon="refresh" size="small" iconSize={16} action="sbt.reload" />
+        <IconButton icon="plus" size="small" iconSize={16} action="sbt.linkProjects" />
         <span className={styles.sep} />
         <IconButton
           icon="run"
@@ -160,7 +146,9 @@ export function SbtView() {
         <span className={styles.sep} />
         <IconButton icon="expand-all" size="small" iconSize={16} action="sbt.expandAll" />
         <IconButton icon="collapse-all" size="small" iconSize={16} action="sbt.collapseAll" />
+        <IconButton icon="settings" size="small" iconSize={16} action="sbt.settings" />
       </div>
+      <SyncOutput tool="sbt" />
       <div className={styles.body}>
         <Tree<SbtNode>
           roots={roots}

@@ -41,20 +41,3 @@
   color: var(--fg-subtle);
   font-size: var(--fs-small);
 }
-.steps {
-  flex: 1;
-  min-height: 0;
-  margin: 0;
-  padding: var(--space-2) var(--space-2) var(--space-2) 28px;
-  overflow: auto;
-  font-family: var(--font-ui);
-  font-size: var(--fs-ui);
-  color: var(--fg);
-}
-.step {
-  min-height: var(--h-row);
-  padding-block: var(--space-0-5);
-  line-height: 1.5;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}

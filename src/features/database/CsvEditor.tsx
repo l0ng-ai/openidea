@@ -10,8 +10,8 @@ import clsx from "clsx";
 import { editorsFor } from "@/editor/api";
 import { useTabs } from "@/editor/core/controller";
 import { useContextKeys } from "@/platform/context";
-import { tx } from "@/platform/i18n";
-import { bindingsFor, normalizeBinding, registerKeyClaim } from "@/platform/keymap";
+import { tx, txNumber } from "@/platform/i18n";
+import { bindingsFor, isFindStroke, normalizeBinding, registerKeyClaim } from "@/platform/keymap";
 import { Checkbox, IconButton, Tabs, T, type MenuItem } from "@/ui";
 import {
   csvAddColumn,
@@ -137,12 +137,7 @@ function CsvData({ path }: { path: string }) {
       csvAddRow(text, t.delimiter, t.columns.length, after === undefined ? undefined : after + first),
     );
   /** A header dragged onto another column: the file's fields are written back in the new order. */
-  const moveColumn = (from: number, to: number) =>
-    change((text, t) => {
-      const order = t.columns.map((_, c) => c);
-      order.splice(to, 0, ...order.splice(from, 1));
-      return csvMoveColumns(text, t.delimiter, order);
-    });
+  const reorderColumns = (order: readonly number[]) => change((text, t) => csvMoveColumns(text, t.delimiter, order));
   const newColumnName = (t: CsvTable) => {
     let n = t.columns.length + 1;
     while (t.columns.includes(`C${n}`)) n++;
@@ -203,7 +198,7 @@ function CsvData({ path }: { path: string }) {
         <Checkbox label="First row is header" checked={table.header} onChange={setHeader} />
         <span className={styles.spacer} />
         <span className={styles.csvSummary}>
-          {tx`Delimiter: ${delimiter}`} · {tx`${count} rows`}
+          {tx`Delimiter: ${delimiter}`} · {tx`${txNumber(count)} rows`}
         </span>
       </div>
       <div className={styles.fill}>
@@ -222,7 +217,7 @@ function CsvData({ path }: { path: string }) {
           editable={editable}
           plainText
           onEdit={onEdit}
-          onMoveColumn={editable && table.header ? moveColumn : undefined}
+          onReorderColumns={editable && table.header ? reorderColumns : undefined}
           rowMenu={rowMenu}
           aria-label={tx("Table view of the file")}
         />
@@ -233,8 +228,12 @@ function CsvData({ path }: { path: string }) {
 
 function findAction(stroke: string, stepping: boolean) {
   // PreviewFind's order: Next and Previous win over Find when they share a stroke.
-  const ids = stepping ? (["find.next", "find.previous", "find.inFile"] as const) : (["find.inFile"] as const);
-  return ids.find((id) => bindingsFor(id).some((b) => normalizeBinding(b) === stroke));
+  const matches = (id: string) => bindingsFor(id).some((b) => normalizeBinding(b) === stroke);
+  if (stepping) {
+    if (matches("find.next")) return "find.next" as const;
+    if (matches("find.previous")) return "find.previous" as const;
+  }
+  return isFindStroke(stroke) ? ("find.inFile" as const) : undefined;
 }
 
 export function CsvEditor({ path, tabId, children }: { path: string; tabId: string; children: ReactNode }) {

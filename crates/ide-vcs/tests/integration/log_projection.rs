@@ -188,6 +188,106 @@ fn followed_history_carries_the_filename_at_each_revision() {
 }
 
 #[test]
+fn followed_history_up_to_a_commit_reads_names_the_working_tree_no_longer_has() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    git(dir, &["init", "-q"]);
+    let first = commit(dir, "old.txt", "original");
+    let second = commit(dir, "old.txt", "edited");
+    git(dir, &["mv", "old.txt", "new.txt"]);
+    git(dir, &["commit", "-qm", "rename"]);
+    let renamed = git(dir, &["rev-parse", "HEAD"]);
+    commit(dir, "new.txt", "latest");
+    git(dir, &["rm", "-q", "new.txt"]);
+    git(dir, &["commit", "-qm", "delete"]);
+    let deleted = git(dir, &["rev-parse", "HEAD"]);
+    commit(dir, "new.txt", "another file");
+    let repo = Repo::discover(dir).unwrap().unwrap();
+    let up_to = |path: &str, commit: &str| -> Vec<String> {
+        let query = LogQuery {
+            path: Some(path.into()),
+            branches: vec![commit.into()],
+            follow: true,
+            summary_only: true,
+            ..Default::default()
+        };
+        repo.log(&query).unwrap().into_iter().map(|c| c.id).collect()
+    };
+    assert_eq!(up_to("old.txt", &second), [second.as_str(), &first]);
+    assert_eq!(up_to("new.txt", &renamed), [renamed.as_str(), &second, &first]);
+    let whole = up_to("new.txt", &deleted);
+    assert_eq!((whole.len(), whole[0].as_str()), (5, deleted.as_str()));
+
+    // What the index and the working tree have at the path now doesn't matter.
+    commit(dir, "other.txt", "unrelated");
+    git(dir, &["rm", "-q", "new.txt"]);
+    git(dir, &["commit", "-qm", "delete again"]);
+    git(dir, &["mv", "other.txt", "new.txt"]);
+    assert_eq!(up_to("new.txt", &deleted), whole);
+    git(dir, &["mv", "new.txt", "other.txt"]);
+    std::fs::create_dir(dir.join("new.txt")).unwrap();
+    assert_eq!(up_to("new.txt", &renamed), [renamed.as_str(), &second, &first]);
+}
+
+#[test]
+fn followed_history_up_to_a_commit_that_replaces_the_file_is_the_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    git(dir, &["init", "-q"]);
+    let first = commit(dir, "settings", "original");
+    git(dir, &["mv", "settings", "config"]);
+    git(dir, &["commit", "-qm", "rename"]);
+    let renamed = git(dir, &["rev-parse", "HEAD"]);
+    std::fs::create_dir(dir.join("lib")).unwrap();
+    let in_lib = commit(dir, "lib/x.c", "library");
+    // The file becomes a folder, and the library's folder a submodule whose commit isn't here.
+    git(dir, &["rm", "-q", "config", "lib/x.c"]);
+    std::fs::create_dir(dir.join("config")).unwrap();
+    std::fs::write(dir.join("config/a.txt"), "a").unwrap();
+    git(dir, &["add", "config"]);
+    git(dir, &["update-index", "--add", "--cacheinfo", &format!("160000,{},lib", "1".repeat(40))]);
+    git(dir, &["commit", "-qm", "replace"]);
+    let replaced = git(dir, &["rev-parse", "HEAD"]);
+    git(dir, &["tag", "-am", "release", "v1"]);
+    let tag = git(dir, &["rev-parse", "v1"]);
+    let repo = Repo::discover(dir).unwrap().unwrap();
+    let query = |path: &str, rev: &str| LogQuery {
+        path: Some(path.into()),
+        branches: vec![rev.into()],
+        follow: true,
+        summary_only: true,
+        ..Default::default()
+    };
+    let ids = |q: &LogQuery| -> Vec<String> { repo.log(q).unwrap().into_iter().map(|c| c.id).collect() };
+    assert_eq!(ids(&query("config", &replaced)), [replaced.as_str(), &renamed, &first]);
+    assert_eq!(ids(&query("lib/x.c", &replaced)), [replaced.as_str(), &in_lib]);
+    assert_eq!(ids(&query("config", &tag)), [replaced.as_str(), &renamed, &first]);
+    // The Paths filter sends the same path in `paths`.
+    let filtered = LogQuery { path: None, paths: vec!["config".into()], ..query("config", &replaced) };
+    assert_eq!(ids(&filtered), [replaced.as_str(), &renamed, &first]);
+}
+
+#[test]
+fn followed_history_up_to_a_commit_keeps_the_letter_case_the_commit_has() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    git(dir, &["init", "-q"]);
+    git(dir, &["config", "core.ignorecase", "true"]);
+    let first = commit(dir, "Readme.md", "original");
+    git(dir, &["mv", "Readme.md", "README.md"]);
+    git(dir, &["commit", "-qm", "rename"]);
+    let repo = Repo::discover(dir).unwrap().unwrap();
+    let query = LogQuery {
+        path: Some("Readme.md".into()),
+        branches: vec![first.clone()],
+        follow: true,
+        summary_only: true,
+        ..Default::default()
+    };
+    assert_eq!(repo.log(&query).unwrap().iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), [first.as_str()]);
+}
+
+#[test]
 fn detail_filters_connect_visible_ancestors_without_changing_revision_parents() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
@@ -385,6 +485,35 @@ fn metadata_and_path_cache_survive_restart_without_caching_refs_or_filters() {
     assert!(!log[1].refs.contains(&"tag: v1".into()));
     assert!(log[1].message.contains("Complete commit body"));
     assert!(!log[1].message_truncated);
+}
+
+#[test]
+fn linked_worktrees_share_one_log_cache_per_repository() {
+    let tmp = tempfile::tempdir().unwrap();
+    let main = tmp.path().join("main");
+    std::fs::create_dir(&main).unwrap();
+    git(&main, &["init", "-q"]);
+    let first = commit(&main, "a", "first");
+    git(&main, &["worktree", "add", "-q", "-b", "wt", "../linked"]);
+    let linked = tmp.path().join("linked");
+    let second = commit(&linked, "b", "second");
+    let cache = tmp.path().join("cache");
+    let main_repo = Repo::discover(&main).unwrap().unwrap();
+    main_repo.enable_log_index(&cache);
+    let main_log = main_repo.log(&LogQuery { summary_only: true, ..Default::default() }).unwrap();
+    assert!(main_log.iter().any(|c| c.id == first));
+    let linked_repo = Repo::discover(&linked).unwrap().unwrap();
+    linked_repo.enable_log_index(&cache);
+    let linked_log = linked_repo.log(&LogQuery { summary_only: true, ..Default::default() }).unwrap();
+    assert_eq!(linked_log[0].id, second);
+    // One database for the whole repository, not one per worktree.
+    let mut databases = Vec::new();
+    for entry in std::fs::read_dir(&cache).unwrap() {
+        let dir = entry.unwrap().path();
+        assert!(dir.join("commits.redb").is_file(), "{dir:?}");
+        databases.push(dir);
+    }
+    assert_eq!(databases.len(), 1, "{databases:?}");
 }
 
 #[test]
@@ -875,4 +1004,83 @@ fn many_tips_preserve_followed_renames_and_recreation_exclusions() {
             assert!(large[1..].iter().all(|c| c.history_path.as_deref() == Some("old [literal] file.txt")));
         }
     }
+}
+
+#[test]
+fn a_merged_side_branch_keeps_its_own_colour_branch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    git(dir, &["init", "-q"]);
+    let base = commit(dir, "a", "base");
+    git(dir, &["checkout", "-qb", "side"]);
+    let side = commit(dir, "b", "side work");
+    git(dir, &["checkout", "-q", "main"]);
+    let main_work = commit(dir, "c", "main work");
+    git(dir, &["merge", "-q", "--no-ff", "-m", "merge side", "side"]);
+    let merge = git(dir, &["rev-parse", "HEAD"]);
+    git(dir, &["update-ref", "refs/remotes/origin/main", &merge]);
+    let repo = Repo::discover(dir).unwrap().unwrap();
+
+    // The side commit was merged into `main` and is reachable from `origin/main`, but it is not on
+    // either branch's own line, so the graph keeps it on the branch that made it.
+    let log = repo.log(&LogQuery::default()).unwrap();
+    let at = |id: &str| log.iter().find(|c| c.id == id).unwrap().containing_branches.clone();
+    assert_eq!(at(&side), ["side"]);
+    assert_eq!(at(&main_work), ["origin/main"]);
+    assert_eq!(at(&merge), ["origin/main"]);
+    assert_eq!(at(&base), ["origin/main"]);
+
+    // The details panel keeps every branch that reaches the commit.
+    let mut detail = repo.log_details(&side).unwrap().containing_branches;
+    detail.sort();
+    assert_eq!(detail, ["main", "origin/main", "side"]);
+}
+
+#[test]
+fn a_single_commit_query_carries_the_branch_that_colours_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    git(dir, &["init", "-q"]);
+    let tip = commit(dir, "a", "tip");
+    git(dir, &["update-ref", "refs/remotes/origin/main", &tip]);
+    let repo = Repo::discover(dir).unwrap().unwrap();
+
+    // The one-commit query returns through the fast path; it must carry the same branch projection
+    // as a page of the log, or its graph row has no colour to show.
+    let single = repo.log(&LogQuery { skip: 0, limit: 1, summary_only: false, ..Default::default() }).unwrap();
+    assert_eq!(single.len(), 1);
+    assert_eq!(single[0].containing_branches, ["origin/main"]);
+
+    let page = repo.log(&LogQuery::default()).unwrap();
+    assert_eq!(page[0].containing_branches, single[0].containing_branches);
+}
+
+#[test]
+fn log_rows_carry_only_the_branch_that_colours_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    git(dir, &["init", "-q"]);
+    let base = commit(dir, "a", "base");
+    // Every one of these is on `base`; a repository can have thousands.
+    for name in ["heads/aaa", "remotes/fork/aaa", "remotes/origin/zzz", "remotes/origin/main"] {
+        git(dir, &["update-ref", &format!("refs/{name}"), &base]);
+    }
+    let rows = |dir: &std::path::Path| {
+        let repo = Repo::discover(dir).unwrap().unwrap();
+        let log = repo.log(&LogQuery::default()).unwrap();
+        log.iter().find(|c| c.id == base).unwrap().containing_branches.clone()
+    };
+    // `origin/main`, then other remote branches, then `main`, then other local branches; by name.
+    assert_eq!(rows(dir), ["origin/main"]);
+    git(dir, &["update-ref", "-d", "refs/remotes/origin/main"]);
+    assert_eq!(rows(dir), ["fork/aaa"]);
+    git(dir, &["update-ref", "-d", "refs/remotes/fork/aaa"]);
+    git(dir, &["update-ref", "-d", "refs/remotes/origin/zzz"]);
+    assert_eq!(rows(dir), ["main"]);
+
+    // The details panel still lists all of them.
+    let repo = Repo::discover(dir).unwrap().unwrap();
+    let mut details = repo.log_details(&base).unwrap().containing_branches;
+    details.sort();
+    assert_eq!(details, ["aaa", "main"]);
 }

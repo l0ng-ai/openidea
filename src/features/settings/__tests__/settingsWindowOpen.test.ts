@@ -20,6 +20,7 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: () => ({
     label: "settings-main",
     listen: () => Promise.resolve(() => {}),
+    onCloseRequested: () => Promise.resolve(() => {}),
     close: () => Promise.resolve(),
     setTitle: () => Promise.resolve(),
   }),
@@ -58,6 +59,8 @@ const { disableRemote } = await import("@/platform/remote");
 const { useProject } = await import("@/platform/project");
 const { editorService } = await import("@/workbench/contributions");
 const { stage, useSettingsDialog } = await import("../model/staging");
+const { DEFAULT_DOCUMENTATION_SETTINGS, DOCUMENTATION_SETTINGS_KEY, useDocumentationSettings } =
+  await import("@/platform/documentationSettings");
 
 describe("the native Settings window", () => {
   it("opens even when a page fails to register, and logs why", async () => {
@@ -105,6 +108,7 @@ describe("the native Settings window", () => {
     expect(useSettingsDialog.getState().base.appearance.theme).toBe("dark");
     expect(useSettingsDialog.getState().globalBase.editor.tabSize).toBe(4);
     expect(settingsGetGlobal).not.toHaveBeenCalled();
+    expect(useSettingsDialog.getState().globalLoad).toBe("pending");
 
     // Even if the user stages an edit before SSH returns, remote `base` updates while `staged` stays intact.
     stage("editor.codeStyle.other", "project", "editor.tabSize", 8);
@@ -118,6 +122,7 @@ describe("the native Settings window", () => {
     });
     await vi.waitFor(() => expect(useSettingsDialog.getState().base.editor.tabSize).toBe(6));
     expect(useProject.getState().project?.root).toBe("/home/dev/repo");
+    expect(useSettingsDialog.getState().globalLoad).toBe("failed");
     expect(useSettingsDialog.getState().staged["project|editor.tabSize"]?.value).toBe(8);
 
     disableRemote();
@@ -178,10 +183,30 @@ describe("the native Settings window", () => {
     await vi.waitFor(() => expect(useSettingsDialog.getState().pagesLoading).toBe(false));
     await vi.waitFor(() => expect(useSettingsDialog.getState().globalBase.mcpServer.enabled).toBe(false));
     expect(useSettingsDialog.getState().base.mcpServer.enabled).toBe(false);
+    expect(useSettingsDialog.getState().globalLoad).toBeUndefined();
 
     disableRemote();
     useProject.setState({ project: null, settings: null });
     dispose();
+  });
+
+  it("picks up documentation settings saved by the parent window", async () => {
+    loadBuiltinPages.mockResolvedValue(() => {});
+    windowTakeLaunch.mockResolvedValueOnce(null);
+    windowTakeSettingsInit.mockResolvedValueOnce(defaultInit());
+    useDocumentationSettings.setState(DEFAULT_DOCUMENTATION_SETTINGS, true);
+
+    const dispose = activateSettingsWindow("main");
+    try {
+      await vi.waitFor(() => expect(useSettingsDialog.getState().pagesLoading).toBe(false));
+      localStorage.setItem(DOCUMENTATION_SETTINGS_KEY, JSON.stringify({ openInPopup: true, autoUpdate: false }));
+      window.dispatchEvent(new StorageEvent("storage", { key: DOCUMENTATION_SETTINGS_KEY }));
+      expect(useDocumentationSettings.getState()).toEqual({ openInPopup: true, autoUpdate: false });
+    } finally {
+      dispose();
+      localStorage.clear();
+      useDocumentationSettings.setState(DEFAULT_DOCUMENTATION_SETTINGS, true);
+    }
   });
 
   it("provides an editorService proxy that forwards openFile to the parent window", async () => {

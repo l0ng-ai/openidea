@@ -393,8 +393,12 @@ pub enum TabBadge {
 pub enum TabPlacement {
     #[default]
     Active,
+    SplitLeft,
     SplitRight,
     SplitBottom,
+    BesideLeft,
+    BesideRight,
+    BesideBottom,
 }
 
 /// Specification for opening or focusing a plugin web tab (`host::open_web_tab`, API 1.23).
@@ -404,6 +408,7 @@ pub struct WebTab {
     pub key: String,
     pub title: String,
     pub icon: Option<String>,
+    pub icon_data: Option<String>,
     pub params: Option<String>,
     pub badge: Option<TabBadge>,
     pub badge_tooltip: Option<String>,
@@ -419,6 +424,7 @@ impl WebTab {
             key: key.into(),
             title: title.into(),
             icon: None,
+            icon_data: None,
             params: None,
             badge: None,
             badge_tooltip: None,
@@ -433,6 +439,7 @@ impl WebTab {
 pub struct WebTabPatch {
     pub title: Option<String>,
     pub icon: Option<String>,
+    pub icon_data: Option<String>,
     pub params: Option<String>,
     pub badge: Option<TabBadge>,
     pub badge_tooltip: Option<String>,

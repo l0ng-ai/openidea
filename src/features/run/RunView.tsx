@@ -20,9 +20,11 @@ import {
 } from "@/ui";
 import { executeAction } from "@/platform/actions";
 import { formatBinding, hostBinding, shortcutLabel } from "@/platform/keymap";
-import { ConsoleModel } from "./console";
+import { CONSOLE_LEVELS, ConsoleModel } from "./console";
 import { ConsoleView } from "./ConsoleView";
 import { TerminalConsole } from "./TerminalConsole";
+import { compileOutputFilters } from "@/platform/outputFilters";
+import { toolOutputFilters } from "./externalTools";
 import { runDirectory } from "./navigate";
 import { containerTarget, remoteLabel } from "./remote";
 import {
@@ -51,23 +53,37 @@ import {
   pinSession,
 } from "./store";
 import { toggleAutoRerun } from "./autoRerun";
+import { runWithExecutor } from "./executors";
 import { rerunFailedConfigs } from "./testing/rerun";
-import { formatDuration, frameworkFor, nodeOutput } from "./testing";
+import { formatDuration, frameworkFor } from "./testing";
+import { testConsole } from "./testConsole";
 import { TestStatusBar, TestTreeView } from "./TestTreeView";
-import { StackTracePanel, useStackTraces, type StackTraceTab } from "./stackTrace";
+import { useStackTraces, type StackTraceTab } from "./stackTrace";
+import { StackTracePanel } from "./StackTraceViews";
 import { ThreadDumpPanel } from "./threadDump/ThreadDumpPanel";
 import { isJvmRun } from "./threadDump/actions";
+import { isDotnetRun } from "./dotnetDiagnostics/actions";
+import { CountersPanel, GcHeapPanel } from "./dotnetDiagnostics/DotnetDiagnosticsPanels";
+import { ImportedTestsPanel } from "./ImportedTestsPanel";
 import { closeRunTab, runTabMenu } from "./runTabs";
 import { showApplicationUpdate, useApplicationUpdates } from "./applicationUpdate";
 import { isUpdatable } from "./updatePolicies";
 import { useFlutterRunApps } from "@/workbench/flutterRunApps";
 import { canHotReload, hotReload, hotRestart, supportsHotReload } from "./flutterHotReload";
-import { configIcon } from "./configs";
+import { configIcon, configLabel } from "./configs";
 import { agentName } from "./agentConfig";
 import { archivedAgentSessions, closeAgentArchive } from "./agentRuns";
 import styles from "./Run.module.css";
 import { tx } from "@/platform/i18n";
-import { SERVICES_WINDOW, parsePluginLogFiles, pluginOwnerFromConfig } from "@/workbench/contributions";
+import type { LogLevel } from "@/ui/logColors";
+import {
+  SERVICES_WINDOW,
+  parsePluginLogFiles,
+  pluginOwnerFromConfig,
+  runExecutors,
+  usePaneShown,
+  useRunExecutors,
+} from "@/workbench/contributions";
 import { ContributedToolbar } from "@/workbench/ContributedToolbar";
 import { TomcatSessionPanel } from "./TomcatSessionPanel";
 
@@ -77,17 +93,22 @@ const TEST_SPLIT_DEFAULTS = {
 };
 
 function failed(s: RunSession): boolean {
-  return s.status === "failed" || (s.status === "finished" && s.exitCode !== 0 && !s.stopped);
+  if (s.stopped) return false;
+  return (
+    s.status === "failed" ||
+    s.startupState === "failed" ||
+    (s.status === "finished" && s.exitCode !== null && s.exitCode !== 0)
+  );
 }
 
 /**
- * Tab icon, IDEA's three states: the green execution arrow while the process is alive,
- * the red error badge for a failed exit, and once the process ended the run
- * configuration's own icon (Services keeps the same model, see services.tsx).
+ * Tab icon, IDEA's three states: the red error badge for a failed startup or exit,
+ * the green execution arrow while the process is alive, and once the process ended
+ * the run configuration's own icon (Services keeps the same model, see services.tsx).
  */
 export function sessionIcon(s: RunSession): string {
-  if (isLive(s)) return s.config.isTest ? "check" : "run";
   if (failed(s)) return "error";
+  if (isLive(s)) return s.config.isTest ? "check" : "run";
   // Ended (exit or stop): the configuration's own icon — the green arrow stays "still running".
   return configIcon(s.config);
 }
@@ -110,12 +131,23 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
   const updating = useApplicationUpdates((s) => s.ids.has(session.id));
   const version = useRun((s) => s.versions[session.id] ?? 0);
   const rt = runtime(session.id);
+  const testsVersion = rt?.tests?.version ?? 0;
   const [follow, setFollow] = useState(true);
   // Settings › Console › Use soft wraps is shared by every run tab, so the toolbar toggle
   // writes it instead of keeping a per-tab override that a tab switch would drop.
   const softWrap = useWorkflowSettings((s) => s.console.softWrap);
   const [selectedTest, setSelectedTest] = useState<string | null>(null);
   const [findOpen, setFindOpen] = useState(false);
+  const [levels, setLevels] = useState<ReadonlySet<LogLevel>>(() => new Set(CONSOLE_LEVELS));
+  const [levelFilterOpen, setLevelFilterOpen] = useState(false);
+  const levelFilterButton = useRef<HTMLButtonElement>(null);
+  const toggleLevel = (level: LogLevel) =>
+    setLevels((current) => {
+      const next = new Set(current);
+      if (next.has(level)) next.delete(level);
+      else next.add(level);
+      return next;
+    });
   const [logTabBySession, setLogTabBySession] = useState<{ sessionId: RunSession["id"]; tab: string }>({
     sessionId: session.id,
     tab: "console",
@@ -136,11 +168,17 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
   const hasFlutterActions = supportsHotReload(session.config);
   const reloadable = canHotReload(session, useFlutterRunApps());
   const canDumpThreads = isJvmRun(session.config);
+  const hasDotnetDiagnostics = isDotnetRun(session.config);
   // Eight standard buttons with group spacing and insets, then 24 px plus gap per extra button
   // (Rerun Failed Tests in a test run, else Up / Down the Stack Trace, which overflow with the toggles).
   const fullToolbarWidth =
     228 +
-    26 * ((hasTests ? 1 : 2) + Number(canUpdateApplication) + Number(canDumpThreads) + 2 * Number(hasFlutterActions));
+    26 *
+      ((hasTests ? 1 : 2) +
+        Number(canUpdateApplication) +
+        Number(canDumpThreads) +
+        2 * Number(hasDotnetDiagnostics) +
+        2 * Number(hasFlutterActions));
   useLayoutEffect(() => {
     const pane = body.current;
     if (!hasRuntime || !pane || (!showLifecycle && !hasTests)) return;
@@ -162,11 +200,19 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
   const testsRunning = testsRun(session, rt?.tests) === "running";
   const cwd = runDirectory(session.config.cwd);
   const container = containerTarget(session.config);
+  const filterPatterns = useWorkflowSettings((s) => toolOutputFilters(session.config, s.externalTools));
+  const filters = useMemo(() => filterPatterns && compileOutputFilters(filterPatterns), [filterPatterns]);
   const baseConfig = useRun(() => baseConfigOf(session));
-  // Test results mutate in place; their version refreshes the selection.
+  // IDEA's test tree offers the configuration's other executors (Run with Coverage, Profile…).
+  const executorMap = useRunExecutors((s) => s.executors);
+  const testExecutors = useMemo(
+    () => runExecutors(executorMap).filter((e) => e.supports(baseConfig)),
+    [executorMap, baseConfig],
+  );
+  // Test results mutate in place; their own version refreshes the selection.
   const failedSelection = useMemo(
     () => (running ? [] : rerunFailedConfigs(baseConfig, failedTests(session.id))),
-    [running, baseConfig, session.id, version], // eslint-disable-line react-hooks/exhaustive-deps
+    [running, baseConfig, session.id, testsVersion], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const [resolvedSelection, setResolvedSelection] = useState<{
     request: Promise<RunConfig[]>;
@@ -191,12 +237,9 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
   // Selecting a test or a group with captured output shows just that output (like IDEA).
   const testModel = useMemo(() => {
     const node = selectedTest ? rt?.tests?.get(selectedTest) : undefined;
-    const output = node ? nodeOutput(node) : [];
-    if (output.length === 0) return null;
-    const m = new ConsoleModel();
-    m.append({ kind: "stdout", text: output.join("\n") + "\n" });
-    return m;
-  }, [selectedTest, rt, version]); // eslint-disable-line react-hooks/exhaustive-deps
+    const model = node && testConsole([node]);
+    return model?.size ? model : null;
+  }, [selectedTest, rt, testsVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const logFiles = useMemo(() => parsePluginLogFiles(session.config), [session.config]);
   const logOwner = useMemo(() => pluginOwnerFromConfig(session.config), [session.config]);
@@ -265,7 +308,7 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
         />
       ) : (
         <>
-          {rt.tests && <TestStatusBar results={rt.tests} version={version} running={testsRunning} />}
+          {rt.tests && <TestStatusBar results={rt.tests} version={testsVersion} running={testsRunning} />}
           {rt.console.dropped > 0 && !testModel && (
             <div
               className={styles.notice}
@@ -310,6 +353,8 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
               onClear={() => clearConsole(session.id)}
               // A test run's Previous / Next Occurrence go through its failed tests.
               occurrences={rt.tests ? undefined : showLifecycle ? "run" : SERVICES_WINDOW}
+              levels={levels}
+              filters={filters}
               input={
                 !testModel && acceptsInput(session)
                   ? {
@@ -368,7 +413,7 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
                 title="Update Application"
                 shortcut={shortcutLabel("run.updateApplication")}
                 disabled={session.status !== "running" || updating}
-                onClick={() => showApplicationUpdate(session.id)}
+                onClick={(e) => showApplicationUpdate(session.id, e.currentTarget)}
               />
             )}
             {canDumpThreads && (
@@ -379,6 +424,24 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
                 actionArg={session.id}
                 disabled={session.status !== "running"}
               />
+            )}
+            {hasDotnetDiagnostics && (
+              <>
+                <IconButton
+                  icon="counters"
+                  title="Show .NET Counters"
+                  action="run.dotnetCounters"
+                  actionArg={session.id}
+                  disabled={session.status !== "running"}
+                />
+                <IconButton
+                  icon="heap-snapshot"
+                  title="Capture .NET Heap Snapshot"
+                  action="run.dotnetHeapSnapshot"
+                  actionArg={session.id}
+                  disabled={session.status !== "running"}
+                />
+              </>
             )}
             {hasFlutterActions && (
               <>
@@ -410,6 +473,37 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
                 shortcut={formatBinding(hostBinding("Meta+F"))}
                 pressed={findOpen}
                 onClick={() => setFindOpen((v) => !v)}
+              />
+              <IconButton
+                ref={levelFilterButton}
+                icon="filter"
+                title="Filter Levels"
+                pressed={levels.size < CONSOLE_LEVELS.length}
+                aria-haspopup="menu"
+                aria-expanded={levelFilterOpen}
+                onClick={() => setLevelFilterOpen((open) => !open)}
+              />
+              <Menu
+                open={levelFilterOpen}
+                anchor={levelFilterButton}
+                aria-label="Filter Levels"
+                placement="bottom-start"
+                items={CONSOLE_LEVELS.map((level) => ({
+                  label:
+                    level === "error"
+                      ? "Error"
+                      : level === "warn"
+                        ? "Warning"
+                        : level === "info"
+                          ? "Info"
+                          : level === "debug"
+                            ? "Debug"
+                            : "Trace",
+                  checked: levels.has(level),
+                  keepOpen: true,
+                  run: () => toggleLevel(level),
+                }))}
+                onClose={() => setLevelFilterOpen(false)}
               />
               {!overflowConsoleToggles && (
                 <>
@@ -485,10 +579,11 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
             <SplitPanel id="tests" minSize={stackedTests ? "28%" : "140px"}>
               <TestTreeView
                 results={rt.tests}
-                version={version}
+                version={testsVersion}
                 cwd={cwd}
                 module={session.config.module}
                 container={container}
+                goPackages={!rt.pluginTests && frameworkFor(session.config) === "go"}
                 running={testsRunning}
                 name={session.config.name}
                 selected={selectedTest}
@@ -496,7 +591,15 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
                 canUpdateSnapshots={(ids) => canUpdateSnapshots(session.id, ids)}
                 onUpdateSnapshots={(ids) => void updateSnapshots(session.id, ids)}
                 canRunTests={(ids) => canRunSelectedTests(session.id, ids)}
-                onRunTests={(ids, debug) => void runSelectedTests(session.id, ids, debug)}
+                executors={testExecutors}
+                onRunTests={(ids, debug, executor) =>
+                  void runSelectedTests(
+                    session.id,
+                    ids,
+                    debug,
+                    executor ? (config, base) => runWithExecutor(config, executor, base) : undefined,
+                  )
+                }
                 rerunAutomatically={
                   frameworkFor(session.config) === "js"
                     ? { on: !!session.watching && running, toggle: () => toggleRerunAutomatically(session.id) }
@@ -525,9 +628,13 @@ export function testsRun(session: RunSession, tests: { finished: boolean } | nul
   return isLive(session) && !(session.watching && tests?.finished) ? "running" : "done";
 }
 
-function sessionItems(sessions: readonly RunSession[], targets: readonly RunTargetValid[]): TabItem[] {
+function sessionItems(
+  sessions: readonly RunSession[],
+  targets: readonly RunTargetValid[],
+  configs: readonly RunConfig[],
+): TabItem[] {
   return sessions.map((s) => {
-    const label = remoteLabel(s.config, targets);
+    const label = remoteLabel({ ...s.config, name: configLabel(s.config, configs) }, targets);
     const outcome =
       s.status === "finished"
         ? tx`Finished in ${formatDuration((s.endedAt ?? s.startedAt) - s.startedAt)}, exit code ${s.exitCode ?? "?"}`
@@ -564,6 +671,7 @@ function currentTab(
 
 /** Session (and stack trace) tabs in the tool window header. */
 export function RunTabs() {
+  const configs = useRun((s) => s.configs);
   const sessions = useRun((s) => s.sessions);
   const traces = useStackTraces((s) => s.tabs);
   const runTargets = useWorkflowSettings((s) => s.runTargets);
@@ -574,7 +682,7 @@ export function RunTabs() {
   const archived = archivedAgentSessions(sessions, tabLimit);
   const shown = archived.length ? sessions.filter((s) => !archived.includes(s)) : sessions;
   const items: TabItem[] = [
-    ...sessionItems(shown, runTargets),
+    ...sessionItems(shown, runTargets, configs),
     ...traces.map((t) => ({ id: t.id, label: t.title, text: t.title, closable: true, tooltip: t.title })),
   ];
   const activeId = "session" in current ? current.session.id : current.trace.id;
@@ -691,6 +799,12 @@ export function RunView() {
           <SessionPanel key={id} session={current.session} />
         ) : current.trace.kind === "threads" ? (
           <ThreadDumpPanel key={id} tab={current.trace} />
+        ) : current.trace.kind === "dotnetCounters" ? (
+          <CountersPanel key={id} tab={current.trace} />
+        ) : current.trace.kind === "gcHeap" ? (
+          <GcHeapPanel key={id} tab={current.trace} />
+        ) : current.trace.kind === "tests" ? (
+          <ImportedTestsPanel key={id} tab={current.trace} />
         ) : (
           <StackTracePanel key={id} tab={current.trace} />
         )}
@@ -726,6 +840,7 @@ function PluginLogTailPane({
   module?: string | null;
   container?: string | null;
 }) {
+  const shown = usePaneShown();
   const model = useMemo(() => new ConsoleModel(), []);
   const [version, setVersion] = useState(0);
   const [exists, setExists] = useState(true);
@@ -733,9 +848,13 @@ function PluginLogTailPane({
   const offsetRef = useRef(0);
 
   useEffect(() => {
+    if (!shown) return;
     let cancelled = false;
+    // A read slower than the interval must not start another one from the same offset.
+    let polling = false;
     const poll = async () => {
-      if (!isTauri()) return;
+      if (!isTauri() || polling) return;
+      polling = true;
       try {
         const chunk = await call(commands.pluginRunLogTail(pluginId, path, offsetRef.current, null));
         if (cancelled) return;
@@ -753,6 +872,8 @@ function PluginLogTailPane({
         }
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        polling = false;
       }
     };
     void poll();
@@ -765,7 +886,7 @@ function PluginLogTailPane({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [pluginId, path, running, model]);
+  }, [pluginId, path, running, model, shown]);
 
   return (
     <>

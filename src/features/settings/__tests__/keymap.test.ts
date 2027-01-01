@@ -16,12 +16,15 @@ import {
 import { intellijMacos } from "@/platform/keymaps/intellij-macos";
 import { vscodeMacos } from "@/platform/keymaps/vscode-macos";
 import {
+  actionHasAbbreviation,
+  addAbbreviation,
   addBinding,
   bindingMatches,
   parseShortcutQuery,
   shortcutQueryMatches,
   findConflicts,
   isModified,
+  removeAbbreviation,
   removeBinding,
   removeConflicts,
   resetBindings,
@@ -36,6 +39,7 @@ import {
   renameKeymap,
   validateKeymapName,
   withCustomOverrides,
+  withBindings,
   type KeymapDraft,
 } from "../keymap/model";
 import { buildKeymapTree, keymapJson, keymapSearchLabels } from "../keymap/KeymapPage";
@@ -120,6 +124,91 @@ describe("shortcut recording + normalization", () => {
     expect(isValidBinding("A B C")).toBe(false);
     expect(isValidBinding("")).toBe(false);
     expect(isValidBinding(42)).toBe(false);
+  });
+});
+
+describe("action shortcut inheritance", () => {
+  const parent = "view.jumpToSource";
+  const child = "diff.jumpToSource";
+  const draft = { preset: "intellij-windows", overrides: { [parent]: ["Ctrl+F8", "Alt+Button2"] } };
+
+  it("keeps the Services tree fallback out of Keymap and Eclipse F4 conflicts", () => {
+    const docker = "docker.jumpToSource";
+    const actions = [
+      { id: docker, title: "Docker", when: "projectOpen", sharedKeyWhen: "servicesViewFocus" },
+      { id: "navigate.typeHierarchy", title: "Type Hierarchy" },
+      { id: "db.editData", title: "Edit Data" },
+    ];
+    for (const preset of ["eclipse-macos", "eclipse-windows"]) {
+      const defaults = { preset, overrides: {} };
+      expect(resolveBindings(defaults, docker)).toEqual([]);
+      expect(findConflicts(defaults, "F4", "navigate.typeHierarchy", actions).map((c) => c.actionId)).toEqual([
+        "db.editData",
+      ]);
+    }
+    const detached = withBindings(draft, docker, resolveBindings(draft, docker));
+    expect(detached[docker]).toEqual(draft.overrides[parent]);
+  });
+
+  it("follows edits in a draft and a saved custom keymap, keeping older child overrides", () => {
+    const overrides = { ...draft.overrides, "project.open": [], "debug.jumpToSource": ["F4"] };
+    const original = useKeymap.getState();
+    try {
+      applyKeymapSettings("custom.mine", {}, { "custom.mine": { parent: draft.preset, overrides } });
+      for (const id of [child, "debug.memory.jumpToSource", "docker.jumpToSource", "find.popup.openResult"]) {
+        expect(resolveBindings({ ...draft, overrides }, id)).toEqual(draft.overrides[parent]);
+        expect(bindingsFor(id)).toEqual(draft.overrides[parent]);
+      }
+      expect(bindingsFor("project.open")).toEqual([]);
+      expect(bindingsFor("debug.jumpToSource")).toEqual(["F4"]);
+    } finally {
+      useKeymap.setState(original);
+    }
+  });
+
+  it("checks active child scopes and removes a shared conflict once without detaching children", () => {
+    const actions = [
+      { id: parent, title: "Jump to Source" },
+      { id: child, title: "Diff", when: "diffEditorFocus" },
+      { id: "project.open", title: "Project", when: "projectViewFocus" },
+      { id: "other", title: "Other", when: "projectOpen", keyWhen: "projectViewFocus" },
+      { id: "global", title: "Global" },
+    ];
+    const d = { ...draft, overrides: { ...draft.overrides, other: ["Ctrl+F8 F9"] } };
+    // A chord on a child must never offer to strip its prefix from the whole family.
+    expect(
+      findConflicts(draft, "Ctrl+F8 F9", child, [...actions, { id: "find.popup.openResult", title: "Open Result" }]),
+    ).toEqual([]);
+    expect(findConflicts(d, "Ctrl+F8", parent, actions).map((c) => c.actionId)).toEqual(["other"]);
+    const detached = { ...d, overrides: { ...d.overrides, "project.open": [] } };
+    expect(findConflicts(detached, "Ctrl+F8", parent, actions)).toEqual([]);
+    const conflicts = findConflicts(draft, "Ctrl+F8", "global", actions);
+    expect(conflicts.map((c) => c.actionId)).toEqual([parent]);
+    expect(removeConflicts(draft, conflicts)).toEqual({ [parent]: ["Alt+Button2"] });
+  });
+
+  it("checks an independent shortcut outside the view but keeps a copy of a shared key local", () => {
+    const docker = "docker.jumpToSource";
+    const actions = [
+      { id: docker, title: "Docker", when: "projectOpen", sharedKeyWhen: "servicesViewFocus" },
+      { id: "other", title: "Other", when: "projectViewFocus" },
+    ];
+    const own = { preset: draft.preset, overrides: { [docker]: ["F4", "F13"] } };
+    expect(findConflicts(own, "F4", "other", actions)).toEqual([]);
+    expect(findConflicts(own, "F13", "other", actions).map((c) => c.actionId)).toEqual([docker]);
+  });
+
+  it("detaches on edit even when empty or equal to a preset, and resets to the current parent", () => {
+    const edited = addBinding(draft, child, "F4");
+    expect(edited[child]).toEqual(["Ctrl+F8", "Alt+Button2", "F4"]);
+    const removed = removeBinding({ ...draft, overrides: edited }, child, "Alt+Button2");
+    const own = removeBinding({ ...draft, overrides: removed }, child, "Ctrl+F8");
+    expect(own[child]).toEqual(["F4"]);
+    const cleared = removeBinding({ ...draft, overrides: own }, child, "F4");
+    const next = switchPreset({ ...draft, overrides: cleared }, "vscode-windows");
+    expect(next.overrides[child]).toEqual([]);
+    expect(resolveBindings({ ...next, overrides: resetBindings(next, child) }, child)).toEqual(draft.overrides[parent]);
+    expect(resolveBindings({ ...draft, overrides: { [parent]: [] } }, child)).toEqual([]);
   });
 });
 
@@ -372,6 +461,60 @@ describe("shortcut search", () => {
     expect(byKeys).toHaveLength(1);
     const file = byKeys[0]!.kind === "group" ? byKeys[0]!.children[0] : undefined;
     expect(file?.kind === "group" && file.children[0]!.key).toBe("file.save");
+  });
+});
+
+describe("action abbreviations", () => {
+  it("adds trimmed abbreviations, allows shared ones, and removes them", () => {
+    const base = {};
+    expect(actionHasAbbreviation(base, "a.one", "cp")).toBe(false);
+    const one = addAbbreviation(base, "a.one", "  cp  ");
+    expect(one).toEqual({ "a.one": ["cp"] });
+    expect(base).toEqual({});
+    const two = addAbbreviation(one, "a.one", "picker");
+    expect(two).toEqual({ "a.one": ["cp", "picker"] });
+    expect(addAbbreviation(two, "a.one", " cp ")).toBe(two);
+    expect(addAbbreviation(two, "a.one", "   ")).toBe(two);
+    expect(actionHasAbbreviation(two, "a.one", "cp")).toBe(true);
+    expect(actionHasAbbreviation(two, "a.one", "CP")).toBe(false);
+    expect(actionHasAbbreviation(two, "a.two", "cp")).toBe(false);
+    const shared = addAbbreviation(two, "a.two", "cp");
+    expect(shared).toEqual({ "a.one": ["cp", "picker"], "a.two": ["cp"] });
+    const removed = removeAbbreviation(shared, "a.one", "cp");
+    expect(removed).toEqual({ "a.one": ["picker"], "a.two": ["cp"] });
+    expect(removeAbbreviation(removed, "a.one", "picker")).toEqual({ "a.two": ["cp"] });
+    expect(removeAbbreviation(shared, "a.one", "missing")).toBe(shared);
+    expect(removeAbbreviation(shared, "a.missing", "cp")).toBe(shared);
+  });
+
+  it("matches abbreviations case-insensitively as substrings when filtering the keymap tree", () => {
+    const run = () => {};
+    const actions = [
+      { id: "a.alpha", title: "Alpha", run },
+      { id: "file.save", title: "Save All", category: "File", run },
+      { id: "a.other", title: "Other Action", run },
+    ];
+    const draft = { preset: "intellij-macos", overrides: {} };
+    const abbreviations = { "a.alpha": ["cp", "PickColor"], "stale.action": ["cp"] };
+    const keys = (nodes: ReturnType<typeof buildKeymapTree>): string[] =>
+      nodes.flatMap((n) => (n.kind === "group" ? keys(n.children) : [n.key]));
+    expect(keys(buildKeymapTree(actions, draft, "cp", "", abbreviations))).toEqual(["a.alpha"]);
+    expect(keys(buildKeymapTree(actions, draft, "PICKC", "", abbreviations))).toEqual(["a.alpha"]);
+    expect(keys(buildKeymapTree(actions, draft, "save", "", abbreviations))).toEqual(["file.save"]);
+    const [group] = buildKeymapTree(actions, draft, "cp", "", abbreviations);
+    expect(group?.kind === "group" && group.children[0]).toMatchObject({
+      kind: "action",
+      abbreviations: ["cp", "PickColor"],
+    });
+
+    type KNode = ReturnType<typeof buildKeymapTree>[number];
+    const actionsOf = (nodes: ReturnType<typeof buildKeymapTree>): KNode[] =>
+      nodes.flatMap((n) => (n.kind === "group" ? actionsOf(n.children) : [n]));
+    const all = actionsOf(buildKeymapTree(actions, draft, "", "", abbreviations));
+    const alpha = all.find((n) => n.kind === "action" && n.key === "a.alpha");
+    expect(alpha?.kind === "action" && alpha.abbreviations).toEqual(["cp", "PickColor"]);
+    const save = all.find((n) => n.kind === "action" && n.key === "file.save");
+    expect(save?.kind === "action" && save.abbreviations).toEqual([]);
   });
 });
 

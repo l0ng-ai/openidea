@@ -1,7 +1,9 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentConfigOption } from "@/bindings";
+import type { AgentConfigOption, AgentProvider } from "@/bindings";
+import { useFormFactor } from "@/platform/formFactor";
 import { setLocale, useI18n } from "@/platform/i18n";
+import { iconMarkup } from "@/ui/icons";
 import {
   ComposerConfigPickers,
   ConfigPickers,
@@ -374,6 +376,73 @@ it("shows Codex's collaboration mode next to its approval mode and sends Plan", 
   expect(onChange).toHaveBeenCalledExactlyOnceWith("collaboration_mode", "plan");
 });
 
+describe("mode icons of Ask", () => {
+  const mode = (ids: string[]): AgentConfigOption => ({
+    id: "mode",
+    name: "Mode",
+    category: "mode",
+    description: null,
+    current: "ask",
+    via: "option",
+    values: ids.map((id) => value(id, id === "ask" ? "Ask" : "Read-only")),
+  });
+  const glyph = (name: string) => {
+    const host = document.createElement("span");
+    host.innerHTML = iconMarkup(name)!;
+    return host.querySelector("svg")!.innerHTML;
+  };
+  // The current option also draws a check mark, so an option holds more than one glyph.
+  const optionGlyphs = (name: string) =>
+    [...screen.getByRole("option", { name }).querySelectorAll("svg")].map((svg) => svg.innerHTML);
+  const withProviders = (run: () => void) => {
+    const previous = useAgents.getState().providers;
+    useAgents.setState({
+      providers: [{ id: "codex" }, { id: "codex-work", base: "codex" }, { id: "cursor" }] as AgentProvider[],
+    });
+    try {
+      run();
+    } finally {
+      useAgents.setState({ providers: previous });
+    }
+  };
+
+  it.each([
+    ["codex", ["read-only", "ask"], "lock"],
+    ["codex-work", ["read-only", "ask"], "lock"],
+    ["codex", ["ask"], "lock"],
+    ["cursor", ["ask"], "eye"],
+  ])("shows %s with modes %j an Ask %s", (provider, ids, icon) => {
+    withProviders(() => {
+      render(<ConfigPickers provider={provider} config={[mode(ids)]} onChange={vi.fn()} />);
+      fireEvent.click(screen.getByRole("button", { name: "Mode" }));
+      expect(optionGlyphs("Ask")).toContain(glyph(icon));
+      if (ids.includes("read-only")) expect(optionGlyphs("Read-only")).toContain(glyph("eye"));
+    });
+  });
+
+  it("puts the lock on the settings button when Codex's Ask does not fit the toolbar", () => {
+    // A toolbar narrower than the mode chip tucks the mode into the settings menu.
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return { width: this.hasAttribute("data-composer-toolbar") ? 50 : 100 } as DOMRect;
+    });
+    try {
+      withProviders(() => {
+        render(
+          <div data-composer-toolbar="">
+            <ConfigPickers provider="codex" config={[mode(["read-only", "ask"])]} onChange={vi.fn()} />
+          </div>,
+        );
+        const trigger = screen.getByRole("button", { name: "Agent settings" });
+        expect(trigger.querySelector("svg")!.innerHTML).toBe(glyph("lock"));
+      });
+    } finally {
+      rect.mockRestore();
+    }
+  });
+});
+
 it("sends the complete nested model id through ConfigPickers", () => {
   const onChange = vi.fn();
   render(<ConfigPickers config={[config([value("9router/cmc/Beam")])]} onChange={onChange} />);
@@ -424,6 +493,45 @@ it("edits secondary settings from the compact popup and restores focus when dism
   fireEvent.keyDown(document, { key: "Escape" });
   expect(screen.queryByRole("dialog", { name: "Agent settings" })).not.toBeInTheDocument();
   expect(trigger).toHaveFocus();
+});
+
+it.each([
+  ["mode", "Mode", "full-access", "Full Access", "ask"],
+  ["permissions", "Allow All", "on", "On", "off"],
+  ["approval", "Approvals", "bypass", "Bypass approvals", "ask"],
+])("keeps %s in the phone's model sheet with a single toolbar button", (category, name, on, label, off) => {
+  const previous = useFormFactor.getState();
+  useFormFactor.setState({ formFactor: "phone", touch: true });
+  try {
+    const onChange = vi.fn();
+    const model = { ...config([value("gpt", "GPT")]), current: "gpt" };
+    const permission = { ...config([value(off), value(on, label)], category), id: category, name, current: off };
+    const view = render(
+      <ComposerConfigPickers
+        agentName="Codex"
+        agentPicker={() => null}
+        config={[model, permission]}
+        values={{ [category]: on }}
+        onChange={onChange}
+      />,
+    );
+    const trigger = screen.getByRole("button");
+    expect(trigger).toHaveAccessibleName("Agent settings: GPT");
+    expect(trigger).toHaveAccessibleDescription();
+    trigger.focus();
+    fireEvent.click(trigger);
+    const sheet = screen.getByRole("dialog", { name: "Agent settings" });
+    const picker = within(sheet).getByRole("button", { name });
+    expect(picker).toHaveTextContent(label);
+    fireEvent.click(picker);
+    fireEvent.click(screen.getByRole("option", { name: off }));
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(category, off);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(trigger).toHaveFocus();
+    view.unmount();
+  } finally {
+    useFormFactor.setState(previous);
+  }
 });
 
 describe("model settings", () => {

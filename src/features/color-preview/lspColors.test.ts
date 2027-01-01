@@ -46,6 +46,7 @@ const color = (line: number, start: number, end: number, rgb: [number, number, n
   blue: rgb[2],
   alpha: 1,
   server: 7,
+  resource: false,
 });
 const CSS = "a { color: #ff0000; }\n.b { @apply bg-red-500; }";
 const literal = color(0, 11, 18, [1, 0, 0]);
@@ -146,10 +147,11 @@ it("drops a server color on a style literal of a Vue file the parser hasn't reac
   expect(serverOnlyColors(state, "vue", [white])).toEqual([]);
 });
 
-it("keeps the server's swatch for the second literal on a line", () => {
-  const state = EditorState.create({ doc: "a { color: #ff0000; background: #00ff00; }" });
+it("drops server colors on every literal the gutter shows on a line", () => {
+  const state = EditorState.create({ doc: "a { color: #ff0000; background: #00ff00; border: 1px solid #0000ff; }" });
   const second = color(0, 32, 39, [0, 1, 0]);
-  expect(serverOnlyColors(state, "css", [literal, second])).toEqual([second]);
+  const third = color(0, 59, 66, [0, 0, 1]);
+  expect(serverOnlyColors(state, "css", [literal, second, third])).toEqual([]);
 });
 
 it("shows a Tailwind class's color in the text and a CSS value's in the gutter", async () => {
@@ -197,6 +199,27 @@ it("shows a swatch per server color and writes the server's presentation on comm
     expect.objectContaining({ range: tailwind.range, red: 0, green: 1, blue: 0, alpha: 1, server: 7 }),
   );
   expect(view.state.doc.line(2).text).toBe(".b { @apply bg-[#00ff00]; }");
+});
+
+it("shows a resource's color in the gutter, with no picker", async () => {
+  vi.useFakeTimers();
+  ipc.lspDocumentColors.mockResolvedValue({ status: "ok", data: [{ ...tailwind, resource: true }] });
+  const view = open(CSS, "xml");
+  await vi.advanceTimersByTimeAsync(300);
+  const swatch = view.dom.querySelector<HTMLElement>('.cm-gutters [data-color-source^="lsp:"]')!;
+  expect(swatch.getAttribute("role")).toBe("img");
+  await act(async () => swatch.click());
+  expect(document.querySelector('input[aria-label="Hexadecimal"]')).toBeNull();
+});
+
+it("takes colors in any order", async () => {
+  vi.useFakeTimers();
+  const second = { ...color(1, 0, 2, [1, 0, 0]), resource: true };
+  const first = { ...color(0, 0, 1, [0, 1, 0]), resource: true };
+  ipc.lspDocumentColors.mockResolvedValue({ status: "ok", data: [second, first] });
+  const view = open(CSS, "xml");
+  await vi.advanceTimersByTimeAsync(300);
+  expect(view.dom.querySelectorAll('.cm-gutters [data-color-source^="lsp:"]')).toHaveLength(2);
 });
 
 it("offers a choice when the server presents a color several ways", async () => {

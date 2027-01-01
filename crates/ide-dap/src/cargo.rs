@@ -58,9 +58,9 @@ pub async fn build(
         return Err(IdeError::cancelled());
     }
     let cargo = find_binary("cargo", cwd).ok_or_else(|| IdeError::unavailable("`cargo` not found on PATH"))?;
-    let mut cmd = tokio::process::Command::new(cargo);
+    let mut cmd = std::process::Command::new(cargo);
     cmd.current_dir(cwd);
-    ide_core::process::prepare(cmd.as_std_mut());
+    let mut cmd = tokio::process::Command::from(ide_core::process::prepare_tool_async(cmd, Some(cancel)).await?);
     ide_core::process::own_group(cmd.as_std_mut());
     cmd.args(args)
         .arg("--message-format=json-render-diagnostics")

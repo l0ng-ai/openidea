@@ -7,7 +7,7 @@
  */
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import clsx from "clsx";
-import type { ToolInfo } from "@/bindings";
+import type { ToolCatalogEntry, ToolInfo } from "@/bindings";
 import {
   Badge,
   Button,
@@ -29,7 +29,7 @@ import {
 import { useFormFactor } from "@/platform/formFactor";
 import { PhoneStack } from "@/ui/PhoneStack";
 import { sampleFileName } from "@/platform/fileTypes";
-import type { LanguageChoice } from "./backend";
+import { toolsBackend, type LanguageChoice } from "./backend";
 import { onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useSettingsForm, useSettingsPageFocus } from "@/workbench/contributions";
@@ -42,7 +42,15 @@ import {
   ToolSettings,
   useLanguageChoices,
 } from "./ServerSettings";
-import { serverKey, type ServerEntry } from "./serverConfig";
+import {
+  runningServer,
+  serverChoiceToggles,
+  serverChoiceValue,
+  VUE_HYBRID_SERVERS,
+  VUE_LANGUAGE_SERVER,
+  WEB_LS,
+} from "./serverChoice";
+import { isCustomServer, serverKey, type ServerEntry } from "./serverConfig";
 import {
   cancelInstall,
   checkToolUpdates,
@@ -53,6 +61,7 @@ import {
   useTools,
   type InstallJob,
 } from "./store";
+import { downloadAllToolUpdates } from "./autoUpdate";
 import styles from "./LanguageServersPage.module.css";
 import { LOCALES, resolveLocale, tx, useI18n } from "@/platform/i18n";
 
@@ -91,18 +100,27 @@ function firstToInstall(tools: readonly ToolInfo[]): ToolInfo | undefined {
 function languageEntry(name: string, tools: ToolInfo[]): LanguageEntry {
   const servers = tools.filter((t) => t.kind === "languageServer");
   // When there is a primary server with fallbacks for this language, an additional
-  // server (e.g. Ruff) does not satisfy that chain. Require >1 chain member in this
-  // language so a shared server's alternatives from another language do not drop
-  // this language's standalone primary server (e.g. YAML + phpantom, Vue/CSS + vtsls).
-  const serverNames = new Set(servers.map((t) => t.name));
-  const alternatives = servers.filter((t) => t.alternatives.filter((a) => serverNames.has(a)).length > 1);
-  const primaryServers = alternatives.length ? alternatives : servers;
+  // server (e.g. Ruff) does not satisfy that chain. Only chains whose members all serve this
+  // language count, so a shared server's alternatives from another language do not drop
+  // this language's standalone primary server (e.g. YAML + phpantom, CSS + vtsls). A shared
+  // fallback (web-ls) is found through the primary's chain, in the chain's order.
+  const byServer = new Map(servers.map((t) => [t.name, t]));
+  const chains = servers.map((t) => t.alternatives).filter((c) => c.length > 1 && c.every((n) => byServer.has(n)));
+  const alternatives = [...new Set(chains.flat())].map((n) => byServer.get(n)!);
+  // web-ls takes over from the hybrid servers while the Vue one is missing.
+  const byWebLs =
+    servers.some((t) => t.name === WEB_LS && available(t)) &&
+    !servers.some((t) => t.name === VUE_LANGUAGE_SERVER && available(t));
+  const required = name === "Vue" && !byWebLs ? servers.filter((t) => VUE_HYBRID_SERVERS.has(t.name)) : [];
+  const primaryServers = required.length ? required : alternatives.length ? alternatives : servers;
   const debuggers = tools.filter((t) => t.kind === "debugger");
   const noServer = primaryServers.length > 0 && !primaryServers.some(available);
   const noDebugger = debuggers.length > 0 && !debuggers.some(available);
-  const missing = [noServer && firstToInstall(primaryServers), noDebugger && firstToInstall(debuggers)].filter(
-    (t): t is ToolInfo => !!t,
-  );
+  const missing = [
+    ...required.filter((t) => !available(t)),
+    !required.length && noServer && firstToInstall(primaryServers),
+    noDebugger && firstToInstall(debuggers),
+  ].filter((t): t is ToolInfo => !!t);
   const state = !missing.length ? "ready" : noServer && (noDebugger || !debuggers.length) ? "none" : "partial";
   return { name, tools, missing, state };
 }
@@ -177,6 +195,34 @@ export function filterLanguages(langs: readonly LanguageEntry[], query: string, 
     .filter(([l, r]) => r >= 0 && (!needsSetup || l.missing.length > 0))
     .sort((a, b) => a[1] - b[1] || (q ? popularity(a[0].name) - popularity(b[0].name) : 0))
     .map(([l]) => l);
+}
+
+/** Typing in the filter moves the selection: only a language that stays selected is checked early. */
+const EARLY_CHECK_MS = 150;
+
+/** Sidebar-only tool entry before `tools_list` has probed status, install paths and versions. */
+function catalogTool(t: ToolCatalogEntry): ToolInfo {
+  return {
+    name: t.name,
+    displayName: t.displayName,
+    kind: t.kind,
+    command: t.command,
+    languages: t.languages,
+    status: "onPath",
+    path: null,
+    version: null,
+    installMethod: null,
+    canInstall: false,
+    unavailableReason: null,
+    canUninstall: false,
+    installHint: null,
+    homepage: null,
+    customError: null,
+    defaultArgs: [],
+    defaultInitializationOptions: null,
+    alternatives: t.alternatives,
+    companion: t.companion,
+  };
 }
 
 /** A server added in this dialog, listed before Apply checks its executable. */
@@ -269,9 +315,9 @@ function ToolTable({
             onClick={() => onSelect(t.name)}
           >
             <Badge dot tone={pending.has(t.name) ? "accent" : STATUS_TONE[t.status]}>
-              {pending.has(t.name) ? tx("New") : STATUS_LABEL[t.status]}
+              {pending.has(t.name) ? tx("New") : tx(STATUS_LABEL[t.status])}
             </Badge>
-            <span className={clsx(styles.toolName, disabled(t) && styles.toolOff)}>{t.displayName}</span>
+            <span className={clsx(styles.toolName, disabled(t) && styles.toolOff)}>{tx(t.displayName)}</span>
             {!leading && disabled(t) && (
               <span className={styles.tag}>
                 <T>Disabled</T>
@@ -337,17 +383,12 @@ function ServerChoice({
   );
   const label = common.length ? tx`Language server for ${common.join(", ")}` : tx("Language server");
   const enabled = names.filter((n) => servers[n]?.enabled !== false);
-  const value =
-    enabled.length === names.length
-      ? "auto"
-      : enabled.length === 0
-        ? "none"
-        : enabled.length === 1
-          ? enabled[0]!
-          : null;
-  const running = members.find((t) => enabled.includes(t.name) && t.status !== "missing");
+  const value = serverChoiceValue(names, servers);
+  const running = runningServer(members, enabled);
+  const missing = members.find((t) => t.name === value && t.status === "missing");
+  const warningId = useId();
   const choose = (choice: string) => {
-    for (const n of names) setServerEnabled(form, n, choice === "auto" || choice === n);
+    for (const { name, enabled: on } of serverChoiceToggles(names, choice)) setServerEnabled(form, name, on);
   };
   const order = members.map((t) => shortName(t, common)).join(" → ");
   const extra = (choice: "auto" | "none", text: string, hint: string) => (
@@ -377,21 +418,47 @@ function ServerChoice({
           <Radio
             name={group}
             checked={value === t.name}
-            onChange={() => choose(t.name)}
+            onChange={() => {
+              choose(t.name);
+              table.onSelect(t.name);
+            }}
             aria-label={tx`Use only ${t.displayName}`}
+            aria-describedby={t === missing ? warningId : undefined}
           />
         )}
         trailing={(t) =>
-          t === running && (
+          t === running ? (
             <span className={clsx(styles.tag, styles.runTag)}>
               <T>In use</T>
             </span>
+          ) : (
+            t === missing && (
+              <span
+                id={warningId}
+                className={styles.warnTag}
+                title={tx(t.installHint ?? t.unavailableReason ?? undefined)}
+              >
+                <T>No server in this group will run</T>
+              </span>
+            )
           )
         }
         before={extra("auto", tx("Automatic"), tx`First available: ${order}`)}
         after={extra("none", tx("None"), tx("No language server for these files"))}
       />
     </div>
+  );
+}
+
+function NodeRuntimePreference() {
+  const form = useSettingsForm();
+  const key = "toolDownloads.preferManagedNode";
+  return (
+    <Checkbox
+      checked={form.useValue(key) === true}
+      onChange={(checked) => form.set(key, checked)}
+      label="Prefer this copy for IDE tools"
+    />
   );
 }
 
@@ -416,7 +483,7 @@ function ToolDetails({ tool, language, pending }: { tool: ToolInfo; language: st
     <div className={styles.details} aria-label={`${tool.displayName} details`}>
       <div className={styles.detailsHeader}>
         <div className={styles.detailsText}>
-          <span className={styles.detailsTitle}>{tool.displayName}</span>
+          <span className={styles.detailsTitle}>{tx(tool.displayName)}</span>
           {tool.homepage && (
             <a href={tool.homepage} target="_blank" rel="noreferrer">
               <T>Homepage</T>
@@ -467,6 +534,12 @@ function ToolDetails({ tool, language, pending }: { tool: ToolInfo; language: st
           {tx`Version ${update.latest} is available.`}
         </div>
       )}
+      {tool.name === "node-runtime" && tool.status === "installed" && <NodeRuntimePreference />}
+      {tool.nodeDownload && tool.nodeDownload.reason !== "upgrade" && tool.canInstall && !job && (
+        <div className={styles.notice} role="note">
+          <T>Also downloads Node.js (30–60 MB) for IDE tools only.</T>
+        </div>
+      )}
       {job && <JobRow tool={tool} job={job} />}
       {lastError && (
         <div className={styles.error} role="alert">
@@ -475,7 +548,7 @@ function ToolDetails({ tool, language, pending }: { tool: ToolInfo; language: st
       )}
       {manualHint && (
         <div className={styles.notice} role="note">
-          {manualHint}
+          {tx(manualHint)}
         </div>
       )}
       {log.length > 0 && (
@@ -653,7 +726,9 @@ function LanguageDetails({
 }
 
 export function LanguageServersPage() {
-  const { tools, loaded, loading, error, checkingUpdates } = useTools();
+  const { tools, loaded, loading, error, checkingUpdates, updates } = useTools();
+  const [downloadingUpdates, setDownloadingUpdates] = useState(false);
+  const canDownload = tools.some((tool) => updates[tool.name] && tool.installMethod !== "npm");
   const form = useSettingsForm();
   const [query, setQuery] = useState("");
   const [needsSetup, setNeedsSetup] = useState(false);
@@ -662,6 +737,9 @@ export function LanguageServersPage() {
   const [selectedLanguage, setSelectedLanguage] = useState<string | null>(null);
   const [selectedTool, setSelectedTool] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const [catalog, setCatalog] = useState<ToolCatalogEntry[] | null>(null);
+  /** Tools of the languages looked at before the whole list has been checked. */
+  const [early, setEarly] = useState<ReadonlyMap<string, ToolInfo>>(new Map());
   const list = useRef<HTMLUListElement>(null);
   const known = useLanguageChoices();
   const staged = form.useValue("languageServers") as Record<string, ServerEntry> | undefined;
@@ -669,32 +747,60 @@ export function LanguageServersPage() {
   const applied = useProject((s) => s.settings?.languageServers);
 
   useEffect(() => {
+    let live = true;
+    const loadCatalog = () => {
+      void toolsBackend()
+        .catalog()
+        .then((entries) => {
+          if (live) setCatalog(entries);
+        })
+        .catch(() => {});
+    };
     void refreshTools();
+    loadCatalog();
     // Asks each install source once per session; the refresh button asks again.
     if (!useTools.getState().updatesChecked) void checkToolUpdates();
     // Applied paths and servers change what is found and listed.
-    return onIdeEvent("settingsChanged", (e) => {
-      if (!e.key || /^(tools|languageServers|toolDownloads\.vueLanguageServerVersion)(\.|$)/.test(e.key))
+    const off = onIdeEvent("settingsChanged", (e) => {
+      if (
+        !e.key ||
+        /^(tools|languageServers|toolDownloads\.(vueLanguageServerVersion|preferManagedNode))(\.|$)/.test(e.key)
+      ) {
         void refreshTools();
+        loadCatalog();
+      }
     });
+    return () => {
+      live = false;
+      off();
+    };
   }, []);
+
+  // The sidebar renders the static catalog until the full status list arrives.
+  const sidebarTools = useMemo(
+    () => (loaded ? tools : (catalog ?? []).map((t) => early.get(t.name) ?? catalogTool(t))),
+    [loaded, tools, catalog, early],
+  );
 
   // The backend's list, minus servers removed here and plus servers added here (until Apply).
   const { all, pending } = useMemo(() => {
-    const isCustom = (e: ServerEntry | undefined) => (e?.languages?.length ?? 0) > 0;
-    const list = tools.filter((t) => !isCustom(applied?.[t.name]) || isCustom(servers[t.name]));
+    const list = sidebarTools.filter((t) => !isCustomServer(applied?.[t.name]) || isCustomServer(servers[t.name]));
     const added = new Set<string>();
     for (const [name, entry] of Object.entries(servers)) {
-      if (!isCustom(entry) || list.some((t) => t.name === name)) continue;
+      if (!isCustomServer(entry) || list.some((t) => t.name === name)) continue;
       list.push(pendingTool(name, entry, languageNames(entry.languages ?? [], known)));
       added.add(name);
     }
     return { all: list, pending: added };
-  }, [tools, servers, applied, known]);
+  }, [sidebarTools, servers, applied, known]);
 
   const locale = useI18n((s) => s.locale);
   const languages = useMemo(() => groupByLanguage(all, LOCALES[resolveLocale(locale)].tag), [all, locale]);
-  const shown = useMemo(() => filterLanguages(languages, query, needsSetup), [languages, query, needsSetup]);
+  const shown = useMemo(
+    () => filterLanguages(languages, query, needsSetup && loaded),
+    [languages, query, needsSetup, loaded],
+  );
+  const listReady = loaded || catalog !== null;
   // A tool picked outside the list (a server just added) brings its language along.
   const current = shown.find((l) => l.name === selectedLanguage);
   const selected =
@@ -703,6 +809,29 @@ export function LanguageServersPage() {
       : current) ??
     shown[0] ??
     null;
+  // Until then, the selected language's own tools are checked on their own.
+  const unchecked = loaded
+    ? ""
+    : (selected?.tools ?? [])
+        .map((t) => t.name)
+        .filter((name) => !early.has(name) && !pending.has(name))
+        .join("\n");
+  useEffect(() => {
+    if (!unchecked) return;
+    let live = true;
+    const timer = setTimeout(() => {
+      void toolsBackend()
+        .list(unchecked.split("\n"))
+        .then((found) => {
+          if (live) setEarly((known) => new Map([...known, ...found.map((t) => [t.name, t] as const)]));
+        })
+        .catch(() => {});
+    }, EARLY_CHECK_MS);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [unchecked]);
   const tool = selected?.tools.find((t) => t.name === selectedTool) ?? null;
   const removable = !!tool && (servers[tool.name]?.languages?.length ?? 0) > 0;
 
@@ -804,10 +933,21 @@ export function LanguageServersPage() {
           />
         )}
         <IconButton
+          icon="download"
+          size="small"
+          title={canDownload ? "Download Release Updates" : "No updates to download"}
+          disabled={!canDownload || downloadingUpdates}
+          onClick={() => {
+            setDownloadingUpdates(true);
+            void downloadAllToolUpdates().finally(() => setDownloadingUpdates(false));
+          }}
+        />
+        <IconButton
           icon="filter"
           size="small"
           title="Show Only Languages Missing Tools"
-          pressed={needsSetup}
+          disabled={!loaded}
+          pressed={needsSetup && loaded}
           onClick={() => setNeedsSetup(!needsSetup)}
         />
       </div>
@@ -842,12 +982,12 @@ export function LanguageServersPage() {
             </button>
           </li>
         ))}
-        {loaded && shown.length === 0 && (
+        {listReady && shown.length === 0 && (
           <li className={styles.listEmpty}>
             <T>No languages match.</T>
           </li>
         )}
-        {!loaded && !error && (
+        {!listReady && !error && (
           <li className={styles.listEmpty}>
             <T>Checking installed tools…</T>
           </li>
@@ -856,16 +996,20 @@ export function LanguageServersPage() {
     </div>
   );
   const detail = selected ? (
-    <LanguageDetails
-      key={selected.name}
-      language={selected}
-      selectedTool={selectedTool}
-      pending={pending}
-      servers={servers}
-      known={known}
-      onSelectTool={setSelectedTool}
-      removeButton={phone && removable ? removeButton : null}
-    />
+    loaded || !unchecked ? (
+      <LanguageDetails
+        key={selected.name}
+        language={selected}
+        selectedTool={selectedTool}
+        pending={pending}
+        servers={servers}
+        known={known}
+        onSelectTool={setSelectedTool}
+        removeButton={phone && removable ? removeButton : null}
+      />
+    ) : (
+      <EmptyState className={styles.detailsEmpty} title="Loading…" />
+    )
   ) : null;
 
   return (

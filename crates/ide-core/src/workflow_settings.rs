@@ -14,6 +14,9 @@ pub struct VcsSettings {
     pub create_changelists_automatically: bool,
     /// Diffs the user opens show in an editor tab; off, in a separate window.
     pub diff_as_editor_tab: bool,
+    /// The plugin whose `[[contributes.mergeEditor]]` resolves conflicts; empty for the
+    /// built-in merge editor, which also opens while that plugin is not enabled.
+    pub merge_editor: String,
     /// Stop file history (Show History) after `history_limit` commits.
     pub limit_history: bool,
     pub history_limit: u32,
@@ -122,6 +125,7 @@ impl Default for VcsSettings {
             show_dirty_directories: false,
             create_changelists_automatically: false,
             diff_as_editor_tab: true,
+            merge_editor: String::new(),
             limit_history: true,
             history_limit: 1000,
             git: GitSettings::default(),
@@ -205,6 +209,10 @@ pub struct GitSettings {
     /// label is plain text and a click on it places the caret as past the line end.
     pub inline_blame_clickable: bool,
     pub show_branch_in_project_view: bool,
+    /// Also show incoming/outgoing commit counts and the working-tree marker beside the branch.
+    pub show_sync_details_in_project_view: bool,
+    /// Count untracked files in the Project view's working-tree marker.
+    pub include_untracked_in_project_view: bool,
     /// Branch operations from the branches popup act on every repository of the project.
     pub sync_branch_operations: bool,
     /// Path to the git executable; empty = auto-detect.
@@ -261,6 +269,8 @@ impl Default for GitSettings {
             inline_blame: false,
             inline_blame_clickable: true,
             show_branch_in_project_view: true,
+            show_sync_details_in_project_view: false,
+            include_untracked_in_project_view: true,
             sync_branch_operations: true,
             executable: String::new(),
             clone_submodules: true,
@@ -269,7 +279,7 @@ impl Default for GitSettings {
             auto_update_on_push_rejected: false,
             warn_crlf: true,
             warn_detached_head: true,
-            incoming_check: "auto".into(),
+            incoming_check: "check".into(),
             incoming_check_interval: 15,
             fetch_tags_mode: FetchTagsMode::Auto,
             protected_branches: "master; main".into(),
@@ -308,6 +318,8 @@ pub struct CommitSettings {
     pub cleanup: bool,
     /// Apply Ruff's safe lint fixes before composing the commit, independently of formatting.
     pub fix_on_commit: bool,
+    /// Apply the fixes `go fix` suggests to Go files before composing the commit.
+    pub go_fix: bool,
     pub blank_line_after_subject: bool,
     pub limit_subject: bool,
     pub subject_limit: u32,
@@ -327,8 +339,10 @@ pub struct CommitSettings {
     /// Team conventions for Generate Commit Message with Agent, added to its prompt.
     pub agent_instructions: String,
     /// The coding agent Generate Commit Message with Agent uses; empty follows the latest task's agent.
+    /// `service:<id>` asks a model of that provider directly, without an agent.
     pub agent: String,
     /// That agent's model for commit messages; empty keeps the model the agent would use.
+    /// `<protocol>:<model>` for a provider.
     pub agent_model: String,
     /// That model's thinking level for commit messages; empty keeps the agent's.
     pub agent_effort: String,
@@ -350,6 +364,7 @@ impl Default for CommitSettings {
             optimize_imports: false,
             cleanup: false,
             fix_on_commit: false,
+            go_fix: false,
             blank_line_after_subject: true,
             limit_subject: true,
             subject_limit: 72,
@@ -374,6 +389,8 @@ impl Default for CommitSettings {
 pub struct VcsConfirmationSettings {
     /// `ask` | `silently` | `never`.
     pub on_create: String,
+    /// Add files created outside OpenIDEA when `on_create` is `silently`.
+    pub apply_to_external_files: bool,
     pub on_delete: String,
     /// Update Project opens its options dialog first.
     pub show_update_options: bool,
@@ -386,6 +403,7 @@ impl Default for VcsConfirmationSettings {
     fn default() -> Self {
         Self {
             on_create: "ask".into(),
+            apply_to_external_files: false,
             on_delete: "ask".into(),
             show_update_options: true,
             confirm_drop_commits: true,
@@ -456,10 +474,22 @@ impl Default for LogLevelColors {
     }
 }
 
-/// Database settings: Query Execution and SQL Resolution Scopes.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+/// Database settings: Data Editor and Viewer, Query Execution and SQL Resolution Scopes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DatabaseSettings {
+    /// Data grids shade every second row (IDEA's Data Editor and Viewer › Alternate row colors).
+    pub alternate_row_colors: bool,
+    /// Data grids shade numeric cells by value (IDEA's Table Color Mapping).
+    #[serde(deserialize_with = "crate::settings::or_default")]
+    #[specta(type = TableColorMapping)]
+    pub table_color_mapping: TableColorMapping,
+    /// The range a value is placed in for Table Color Mapping.
+    #[serde(deserialize_with = "crate::settings::or_default")]
+    #[specta(type = TableColorMappingScope)]
+    pub table_color_mapping_scope: TableColorMappingScope,
+    /// Table Color Mapping also shades the cells of boolean columns (IDEA's Color Boolean Columns).
+    pub color_boolean_columns: bool,
     /// A console's result sets show under the statements that produced them, in the editor,
     /// instead of in the output window's result tabs.
     pub in_editor_results: bool,
@@ -471,6 +501,47 @@ pub struct DatabaseSettings {
     pub global_sql_dialect: Option<SqlFileDialect>,
     pub project_sql_dialect: Option<SqlFileDialect>,
     pub sql_dialect_rules: Vec<SqlDialectRule>,
+}
+
+impl Default for DatabaseSettings {
+    fn default() -> Self {
+        Self {
+            alternate_row_colors: false,
+            table_color_mapping: TableColorMapping::default(),
+            table_color_mapping_scope: TableColorMappingScope::default(),
+            color_boolean_columns: true,
+            in_editor_results: false,
+            output_destination: DatabaseOutputDestination::default(),
+            resolution_scopes: Vec::new(),
+            global_sql_dialect: None,
+            project_sql_dialect: None,
+            sql_dialect_rules: Vec::new(),
+        }
+    }
+}
+
+/// Table Coloring Options › Table Color Mapping: how data grids shade numeric cells by value. The
+/// modes of IDEA's table heatmap, which is off until one is picked.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum TableColorMapping {
+    #[default]
+    Off,
+    /// One colour, strongest at the lowest value and faint at the highest.
+    Sequential,
+    /// Two colours, each strongest at its end of the range and gone at the middle.
+    Diverging,
+}
+
+/// Table Coloring Options › Options: the range a value is placed in.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum TableColorMappingScope {
+    /// The value's own column (IDEA's Each Column Independently).
+    Column,
+    /// All numeric columns of the table (IDEA's Whole Table, its default).
+    #[default]
+    Table,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -519,7 +590,7 @@ pub struct SqlResolutionScope {
     pub schema: String,
 }
 
-/// Build, Execution, Deployment › Compiler (Build tool window behaviour).
+/// Build, Execution, Deployment › Compiler.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct BuildSettings {
@@ -527,15 +598,29 @@ pub struct BuildSettings {
     pub open_tool_window: String,
     /// When to focus the Build tool window: `always` | `onError` | `never`.
     pub focus_tool_window: String,
+    /// Maximum heap (MB) for the IDE's resident javac server. Unset keeps the project's JVM options.
+    #[specta(optional)]
+    pub javac_heap_mb: Option<u32>,
+    /// JVM options for the IDE's resident javac server, after the project's `.mvn/jvm.config`.
+    pub javac_vm_options: String,
     /// Build an Xcode project in the background when xcode-build-server has no build log to read
     /// yet, so cross-file code insight works before the first Run.
     pub xcode_index_build: bool,
+    /// Compiler › Java Compiler › Additional command line parameters: extra `javac` arguments
+    /// for projects built from their Project Structure.
+    pub javac_options: String,
 }
 
 impl Default for BuildSettings {
     fn default() -> Self {
-        // Builds open the tool window without taking focus.
-        Self { open_tool_window: "always".into(), focus_tool_window: "never".into(), xcode_index_build: true }
+        Self {
+            open_tool_window: "onError".into(),
+            focus_tool_window: "never".into(),
+            javac_heap_mb: None,
+            javac_vm_options: String::new(),
+            xcode_index_build: true,
+            javac_options: String::new(),
+        }
     }
 }
 
@@ -590,6 +675,8 @@ pub struct DebuggerSettings {
     pub show_on_breakpoint: bool,
     pub focus_app_on_breakpoint: bool,
     pub hide_on_termination: bool,
+    /// Mute Breakpoints goes off once the last debug session ends.
+    pub unmute_on_finish: bool,
     /// A breakpoint or exception hit brings the Debug tool window's Threads & Variables tab to the front.
     pub variables_on_breakpoint: bool,
     pub breakpoints_any_file: bool,
@@ -598,6 +685,8 @@ pub struct DebuggerSettings {
     pub inline_values: bool,
     /// Data Views: list variables by name instead of the adapter's order.
     pub sort_values: bool,
+    /// Data Views: leave null elements out of arrays and collections.
+    pub hide_null_elements: bool,
     /// Data Views: evaluate watches while the program runs, where the debugger can (JavaScript).
     pub live_watches: bool,
     pub value_tooltip: bool,
@@ -612,8 +701,11 @@ pub struct DebuggerSettings {
     pub flutter_hot_reload_on_save: bool,
     /// Java: whether to reload changed classes into running debug sessions after compilation.
     pub hot_swap_after_compile: HotSwapPolicy,
+    /// Built-in Server: whether it listens at all. Browser previews don't need it.
+    pub built_in_server_enabled: bool,
     /// Built-in Server: starting loopback port for `/api/file/<path>:<line>` requests.
     pub built_in_server_port: u16,
+    pub allow_external_links: bool,
     pub python: PythonDebuggerSettings,
     pub cpp: CppDebuggerSettings,
 }
@@ -624,11 +716,13 @@ impl Default for DebuggerSettings {
             show_on_breakpoint: true,
             focus_app_on_breakpoint: false,
             hide_on_termination: false,
+            unmute_on_finish: false,
             variables_on_breakpoint: true,
             breakpoints_any_file: false,
             run_to_cursor_inlay: true,
             inline_values: true,
             sort_values: false,
+            hide_null_elements: false,
             live_watches: false,
             value_tooltip: true,
             value_tooltip_on_selection: true,
@@ -637,7 +731,9 @@ impl Default for DebuggerSettings {
             debug_server_page: false,
             flutter_hot_reload_on_save: true,
             hot_swap_after_compile: HotSwapPolicy::Ask,
+            built_in_server_enabled: true,
             built_in_server_port: 63342,
+            allow_external_links: true,
             python: PythonDebuggerSettings::default(),
             cpp: CppDebuggerSettings::default(),
         }
@@ -650,11 +746,12 @@ impl Default for DebuggerSettings {
 pub struct PythonDebuggerSettings {
     pub attach_subprocess: bool,
     pub gevent: bool,
+    pub show_return_values: bool,
 }
 
 impl Default for PythonDebuggerSettings {
     fn default() -> Self {
-        Self { attach_subprocess: true, gevent: false }
+        Self { attach_subprocess: true, gevent: false, show_return_values: false }
     }
 }
 
@@ -672,6 +769,10 @@ pub struct CppDebuggerSettings {
 pub struct RunSettings {
     /// Target for configurations without an explicit target. Empty = local.
     pub default_target: String,
+    /// Whether to populate the run configuration list from project files.
+    pub auto_detect_configurations: bool,
+    /// Stable configuration kind ids. Saved configurations are never filtered.
+    pub excluded_configuration_types: Vec<String>,
     pub confirm_rerun: bool,
     /// Ask before closing a Run tab whose process is still running.
     pub confirm_terminate: bool,
@@ -682,10 +783,18 @@ pub struct RunSettings {
     pub termination_timeout_ms: u32,
 }
 
+impl RunSettings {
+    pub fn detects(&self, kind: &str) -> bool {
+        self.auto_detect_configurations && !self.excluded_configuration_types.iter().any(|excluded| excluded == kind)
+    }
+}
+
 impl Default for RunSettings {
     fn default() -> Self {
         Self {
             default_target: String::new(),
+            auto_detect_configurations: true,
+            excluded_configuration_types: Vec::new(),
             confirm_rerun: true,
             confirm_terminate: true,
             show_on_start: true,
@@ -704,11 +813,15 @@ pub struct TerminalSettings {
     pub env: BTreeMap<String, String>,
     /// Shell command line; empty = the login shell.
     pub shell_path: String,
+    /// Name of new tabs; empty = "Local", or the host's name in a remote window.
     pub tab_name: String,
     /// Title a program sets (OSC 0/2) as the tab's name: `running` (while a command runs),
     /// `always`, or `off`.
     pub app_title_as_tab_name: String,
+    pub keep_ssh_tab_name: bool,
     pub audible_bell: bool,
+    /// Bell volume in percent. 50 preserves the original sound level.
+    pub bell_volume: u8,
     pub close_on_exit: bool,
     pub mouse_reporting: bool,
     pub copy_on_selection: bool,
@@ -719,9 +832,12 @@ pub struct TerminalSettings {
     pub right_click_paste: bool,
     pub override_ide_shortcuts: bool,
     pub shell_integration: bool,
+    pub use_project_sdks: bool,
     pub highlight_hyperlinks: bool,
     /// Highlights typed commands the IDE recognises; Run Highlighted Command runs them with it.
     pub run_commands_using_ide: bool,
+    /// When the completion popup opens by itself at a prompt: `parameters` | `always` | `never`.
+    pub completion_popup: String,
     pub option_as_meta: bool,
     /// Escape moves focus to the editor instead of reaching the shell.
     pub escape_to_editor: bool,
@@ -747,9 +863,11 @@ impl Default for TerminalSettings {
             start_directory: String::new(),
             env: BTreeMap::new(),
             shell_path: String::new(),
-            tab_name: "Local".into(),
+            tab_name: String::new(),
             app_title_as_tab_name: "running".into(),
+            keep_ssh_tab_name: false,
             audible_bell: true,
+            bell_volume: 50,
             close_on_exit: true,
             mouse_reporting: true,
             copy_on_selection: false,
@@ -758,8 +876,10 @@ impl Default for TerminalSettings {
             right_click_paste: false,
             override_ide_shortcuts: true,
             shell_integration: true,
+            use_project_sdks: false,
             highlight_hyperlinks: true,
             run_commands_using_ide: true,
+            completion_popup: "parameters".into(),
             option_as_meta: false,
             escape_to_editor: false,
             cursor_shape: "block".into(),
@@ -801,6 +921,8 @@ pub struct ExternalTool {
     pub working_directory: String,
     pub synchronize_after: bool,
     pub open_console: bool,
+    /// Regular expressions with `$FILE_PATH$`, `$LINE$` and `$COLUMN$`: matching output links to the file.
+    pub output_filters: Vec<String>,
 }
 
 impl Default for ExternalTool {
@@ -816,6 +938,7 @@ impl Default for ExternalTool {
             working_directory: "$ProjectFileDir$".into(),
             synchronize_after: true,
             open_console: true,
+            output_filters: Vec::new(),
         }
     }
 }
@@ -852,6 +975,76 @@ mod tests {
     use super::*;
 
     #[test]
+    fn python_show_return_values_defaults_off_and_round_trips() {
+        let old: PythonDebuggerSettings = serde_json::from_str(r#"{"attachSubprocess":false}"#).unwrap();
+        assert!(!old.attach_subprocess);
+        assert!(!old.gevent);
+        assert!(!old.show_return_values);
+        assert_eq!(serde_json::to_value(&old).unwrap()["showReturnValues"], false);
+        let on: PythonDebuggerSettings = serde_json::from_str(r#"{"showReturnValues":true}"#).unwrap();
+        assert!(on.show_return_values);
+        assert!(on.attach_subprocess);
+        assert_eq!(serde_json::to_value(&on).unwrap()["showReturnValues"], true);
+    }
+
+    #[test]
+    fn javac_heap_is_opt_in_and_can_be_cleared() {
+        let old: BuildSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.javac_heap_mb, None);
+        assert_eq!(serde_json::to_value(old).unwrap()["javacHeapMb"], serde_json::Value::Null);
+        let saved: BuildSettings = serde_json::from_str(r#"{"javacHeapMb":4096}"#).unwrap();
+        assert_eq!(saved.javac_heap_mb, Some(4096));
+        let cleared: BuildSettings = serde_json::from_str(r#"{"javacHeapMb":null}"#).unwrap();
+        assert_eq!(cleared.javac_heap_mb, None);
+        assert!(serde_json::from_str::<BuildSettings>(r#"{"javacHeapMb":-1}"#).is_err());
+    }
+
+    #[test]
+    fn build_window_defaults_to_errors_and_keeps_saved_preferences() {
+        let old: BuildSettings = serde_json::from_str(r#"{"xcodeIndexBuild":false}"#).unwrap();
+        assert_eq!(old.open_tool_window, "onError");
+        assert_eq!(old.focus_tool_window, "never");
+        assert!(!old.xcode_index_build);
+        for when in ["always", "never", "onError"] {
+            let saved: BuildSettings = serde_json::from_value(serde_json::json!({"openToolWindow": when})).unwrap();
+            assert_eq!(saved.open_tool_window, when);
+        }
+    }
+
+    #[test]
+    fn project_sdks_are_opt_in_for_existing_terminals() {
+        let old: TerminalSettings = serde_json::from_str(r#"{"shellIntegration":true}"#).unwrap();
+        assert!(!old.use_project_sdks);
+        let on: TerminalSettings = serde_json::from_str(r#"{"useProjectSdks":true}"#).unwrap();
+        assert_eq!(serde_json::to_value(on).unwrap()["useProjectSdks"], true);
+    }
+
+    #[test]
+    fn terminal_bell_volume_defaults_for_old_settings_and_round_trips() {
+        let old: TerminalSettings = serde_json::from_str(r#"{"audibleBell":false}"#).unwrap();
+        assert!(!old.audible_bell);
+        assert_eq!(old.bell_volume, 50);
+        let muted: TerminalSettings = serde_json::from_str(r#"{"bellVolume":0}"#).unwrap();
+        assert_eq!(serde_json::to_value(muted).unwrap()["bellVolume"], 0);
+    }
+
+    #[test]
+    fn a_typed_local_tab_name_differs_from_the_default() {
+        let missing: TerminalSettings = serde_json::from_str("{}").unwrap();
+        let typed: TerminalSettings = serde_json::from_str(r#"{"tabName":"Local"}"#).unwrap();
+        assert_eq!(serde_json::to_value(&missing).unwrap()["tabName"], "");
+        assert_eq!(serde_json::to_value(&typed).unwrap()["tabName"], "Local");
+    }
+
+    #[test]
+    fn keep_ssh_tab_name_defaults_off_and_round_trips() {
+        let old: TerminalSettings = serde_json::from_str(r#"{"appTitleAsTabName":"always"}"#).unwrap();
+        let on: TerminalSettings = serde_json::from_str(r#"{"keepSshTabName":true}"#).unwrap();
+        assert_eq!(serde_json::to_value(&on).unwrap()["keepSshTabName"], true);
+        assert_eq!(serde_json::to_value(&old).unwrap()["keepSshTabName"], false);
+    }
+
+    #[test]
     fn ruff_safe_fixes_on_commit_default_off_and_round_trip() {
         let old: CommitSettings = serde_json::from_str(r#"{"reformat":true}"#).unwrap();
         assert!(old.reformat);
@@ -883,6 +1076,22 @@ mod tests {
         let off: GitSettings = serde_json::from_str(r#"{"showBranchInProjectView":false}"#).unwrap();
         assert!(missing.show_branch_in_project_view);
         assert!(!off.show_branch_in_project_view);
+    }
+
+    #[test]
+    fn project_view_sync_details_default_off_and_can_be_enabled() {
+        let missing: GitSettings = serde_json::from_str("{}").unwrap();
+        let on: GitSettings = serde_json::from_str(r#"{"showSyncDetailsInProjectView":true}"#).unwrap();
+        assert!(!missing.show_sync_details_in_project_view);
+        assert!(on.show_sync_details_in_project_view);
+    }
+
+    #[test]
+    fn project_view_counts_untracked_files_and_can_leave_them_out() {
+        let missing: GitSettings = serde_json::from_str("{}").unwrap();
+        let off: GitSettings = serde_json::from_str(r#"{"includeUntrackedInProjectView":false}"#).unwrap();
+        assert!(missing.include_untracked_in_project_view);
+        assert!(!off.include_untracked_in_project_view);
     }
 
     #[test]

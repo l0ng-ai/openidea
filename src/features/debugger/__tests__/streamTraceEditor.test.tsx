@@ -29,6 +29,7 @@ import { STREAM_TRACE_KIND } from "../streams/streamTraceInput";
 import { StreamTraceEditor } from "../streams/StreamTraceEditor";
 import { StreamAbortDialog } from "../streams/StreamAbortDialog";
 import { CELL_LIMIT } from "../streams/TraceColumns";
+import { clearObjectMarks, markObject, unmarkObject } from "../objectMarks";
 import { CHAIN_A, CHAIN_A_READY } from "./streamChainA";
 
 const session = {
@@ -412,6 +413,30 @@ describe("StreamTraceEditor", () => {
     toggle(item("Order@50"));
     expect(await screen.findByText("total")).toBeTruthy();
     expect(ipc.debugJvmMemoryFields).toHaveBeenCalledWith(1, { generation: 9, id: 50 });
+  });
+
+  it("shows and clears marked object labels in stream columns, result and value pane", async () => {
+    try {
+      ready(
+        {
+          ...OBJECTS,
+          terminal: { kind: "value" as const, value: { kind: "object" as const, id: 50, typeName: "com.x.Order" } },
+        },
+        { endStop: 2 },
+      );
+      show();
+      fireEvent.click(screen.getAllByRole("button", { name: "Order@50" })[0]!);
+      expect(screen.queryByText("[primary]")).toBeNull();
+
+      act(() => markObject(1, "50", "primary"));
+      // Marked in the pipeline column cell, Result cell, and expanded TraceValuePane.
+      expect(await screen.findAllByText("[primary]")).toHaveLength(3);
+
+      act(() => unmarkObject(1, "50"));
+      expect(screen.queryByText("[primary]")).toBeNull();
+    } finally {
+      clearObjectMarks();
+    }
   });
 
   it("stops opening values once the program ran on", () => {

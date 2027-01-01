@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "@/test/deferred";
 import type { MenuItem } from "@/ui";
 import { shortcutLabel } from "@/platform/keymap";
 import { pickServices } from "./serviceImport";
 import type { RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { registerActions } from "@/platform/actions";
 
 const ipc = vi.hoisted(() => ({ runConfigs: vi.fn() }));
 vi.mock("@/platform/ipc", async (importOriginal) => ({
@@ -28,8 +30,10 @@ import {
   sessionStatus,
 } from "./services";
 import { KIND_OPTIONS, categoryOf } from "./configs";
-import { startedServer } from "@/platform/serverPort";
+import { springBootStartupEvent, startedServer } from "@/platform/serverPort";
 import {
+  notifications,
+  provideNotificationService,
   registerRunConfigType,
   registerRunExecutor,
   useDebugRunSessions,
@@ -264,8 +268,88 @@ describe("run configurations in Services", () => {
   it("describes session states", () => {
     expect(sessionStatus(undefined)).toBeUndefined();
     expect(sessionStatus(session("a", build, "starting", 0))).toBe("Starting");
+    expect(sessionStatus(session("a", build, "running", 0, { startupState: "starting" }))).toBe("Starting");
+    expect(sessionStatus(session("a", build, "running", 0, { startupState: "ready" }))).toBe("Running");
+    expect(sessionStatus(session("a", build, "running", 0, { startupState: "failed" }))).toBe("Failed");
     expect(sessionStatus(session("a", build, "failed", 0, { stopped: true }))).toBe("Stopped");
+    expect(sessionStatus(session("a", build, "finished", 0, { exitCode: 1 }))).toBe("Failed (exit 1)");
+    expect(sessionStatus(session("a", build, "finished", 0, { exitCode: 1, stopped: true }))).toBe("Stopped");
     expect(sessionStatus(session("a", build, "finished", 0))).toBe("Finished");
+  });
+
+  it("shows loading spinner while starting and error icon/status on startup or exit failure", () => {
+    const app = config("spring:app", "spring-boot");
+    // While starting (before readiness), show loading spinner instead of green run arrow.
+    const starting = runServiceItems(
+      [app],
+      [session("s1", app, "running", 1, { startupState: "starting" })],
+      ["spring-boot"],
+    )[0]!.children![0]!;
+    expect(starting).toMatchObject({ detail: "Starting", loading: true, dim: false });
+
+    // Once ready, stop spinning and show the green run arrow (with port if known).
+    const ready = runServiceItems(
+      [app],
+      [session("s1", app, "running", 1, { startupState: "ready", httpPort: 8080, httpPath: "/api" })],
+      ["spring-boot"],
+    )[0]!.children![0]!;
+    expect(ready).toMatchObject({ icon: "run", detail: ":8080/api/", dim: false });
+    expect(ready.loading).toBeUndefined();
+
+    // Spring Boot startup failure while lingering non-daemon threads keep the JVM alive.
+    const failedLive = runServiceItems(
+      [app],
+      [session("s1", app, "running", 1, { startupState: "failed", httpPort: 8080 })],
+      ["spring-boot"],
+    )[0]!.children![0]!;
+    expect(failedLive).toMatchObject({ icon: "error", detail: "Failed", dim: false });
+    expect(failedLive.loading).toBeUndefined();
+
+    // Process exited with non-zero code (not stopped by user): red error icon + exit code.
+    const failedExit = runServiceItems([app], [session("s1", app, "finished", 1, { exitCode: 1 })], ["spring-boot"])[0]!
+      .children![0]!;
+    expect(failedExit).toMatchObject({ icon: "error", detail: "Failed (exit 1)", dim: true });
+    expect(failedExit.loading).toBeUndefined();
+
+    // User-stopped process with non-zero exit code never shows the error icon.
+    const stopped = runServiceItems(
+      [app],
+      [session("s1", app, "finished", 1, { exitCode: 143, stopped: true })],
+      ["spring-boot"],
+    )[0]!.children![0]!;
+    expect(stopped).toMatchObject({ icon: "spring-boot", detail: "Stopped", dim: true });
+  });
+
+  it("shows loading spinner and error states for debug sessions in Services", () => {
+    const app = config("spring:dbg", "spring-boot");
+    const base: DebugServiceSession = {
+      id: 1,
+      config: app,
+      status: "running",
+      processId: null,
+      startedAt: 2,
+      stop: async () => {},
+      rerun: null,
+      show: () => {},
+    };
+    const starting = runServiceItems([app], [], ["spring-boot"], {}, [{ ...base, startupState: "starting" }])[0]!
+      .children![0]!;
+    expect(starting).toMatchObject({ detail: "Starting", loading: true, dim: false });
+
+    const failedLive = runServiceItems([app], [], ["spring-boot"], {}, [{ ...base, startupState: "failed" }])[0]!
+      .children![0]!;
+    expect(failedLive).toMatchObject({ icon: "error", detail: "Failed", dim: false });
+    expect(failedLive.loading).toBeUndefined();
+
+    const failedTerminated = runServiceItems([app], [], ["spring-boot"], {}, [
+      { ...base, status: "terminated", exitCode: 1 },
+    ])[0]!.children![0]!;
+    expect(failedTerminated).toMatchObject({ icon: "error", detail: "Failed (exit 1)", dim: true });
+
+    const stoppedTerminated = runServiceItems([app], [], ["spring-boot"], {}, [
+      { ...base, status: "terminated", exitCode: 1, stopped: true },
+    ])[0]!.children![0]!;
+    expect(stoppedTerminated).toMatchObject({ icon: "spring-boot", detail: "Stopped", dim: true });
   });
 
   it("shows nothing for a type that was never added", () => {
@@ -363,6 +447,17 @@ describe("embedded web server port", () => {
     expect(started("Netty started on port 9090")).toBe("");
     expect(startedServer("Tomcat started on port 99999")).toBeNull();
   });
+
+  it("detects Spring Boot startup lifecycle transitions", () => {
+    expect(springBootStartupEvent("Starting DemoApplication using Java 17 on host with PID 1234")).toBe("starting");
+    expect(springBootStartupEvent("Starting DemoApplication on host with PID 1234")).toBe("starting");
+    expect(springBootStartupEvent("Starting service [Tomcat]")).toBeNull();
+    expect(springBootStartupEvent("Tomcat initialized with port(s): 8989 (http)")).toBeNull();
+    expect(springBootStartupEvent("Started DemoApplication in 2.341 seconds (JVM running for 2.8)")).toBe("ready");
+    expect(springBootStartupEvent("Tomcat started on port(s): 8080 (http) with context path '/app'")).toBe("ready");
+    expect(springBootStartupEvent("o.s.boot.SpringApplication : Application run failed")).toBe("failed");
+    expect(springBootStartupEvent("\x1b[31mAPPLICATION FAILED TO START\x1b[0m")).toBe("failed");
+  });
 });
 
 describe("hidden configurations", () => {
@@ -400,16 +495,31 @@ describe("hidden configurations", () => {
     expect(readHidden(null)).toEqual({});
   });
 
-  it("does not duplicate docker-compose, docker-dockerfile or docker-image runs in the run configurations provider", () => {
-    const compose = config("docker:compose:docker/playground-compose.yml:postgres", "docker-compose");
+  describe("Docker run configurations", () => {
+    const compose = config("docker:compose:compose.yml", "docker-compose");
     const dockerfile = config("docker:dockerfile:Dockerfile", "docker-dockerfile");
     const image = config("docker:image:postgres", "docker-image");
-    const items = runServiceItems(
-      [compose, dockerfile, image],
-      [session("s1", compose, "running", 1), session("s2", dockerfile, "finished", 2)],
-      ["docker-compose", "docker-dockerfile", "docker-image"],
-    );
-    expect(items).toEqual([]);
+    const all = [compose, dockerfile, image];
+    const kinds = all.map((c) => c.kind);
+
+    it("lists the configurations of each added Docker type", () => {
+      const items = runServiceItems(
+        all,
+        [session("s1", compose, "running", 1), session("s2", dockerfile, "finished", 2)],
+        kinds,
+      );
+      expect(items.map((i) => [i.key, i.children!.map((c) => c.key)])).toEqual(
+        all.map((c) => [`run:type:${c.kind}`, [`run:config:${c.id}`]]),
+      );
+      // The state is the docker command's: a detached one is finished once the container started.
+      expect(items.map((i) => i.children![0]!.detail)).toEqual(["Running", "Finished", undefined]);
+    });
+
+    it("adds no group when one runs without its type being added", () => {
+      const sessions = all.map((c, i) => session(`s${i}`, c, "running", i));
+      expect(runServiceItems(all, sessions, [])).toEqual([]);
+      expect(runServiceItems(all, sessions, ["docker-image"]).map((i) => i.key)).toEqual(["run:type:docker-image"]);
+    });
   });
 });
 
@@ -436,16 +546,25 @@ describe("running service count (the Services badge)", () => {
     expect(runningServiceCount()).toBeNull();
   });
 
-  it("leaves out removed types and Docker kinds, and counts a live debugger", () => {
-    removeType("spring-boot");
+  it("counts a Docker run once, only while its type is added", () => {
     const compose = config("compose", "docker-compose");
+    useRun.setState({ configs: [compose], sessions: [session("s1", compose, "running", 1)] });
+    expect(runningServiceCount()).toBeNull();
+    addType("docker-compose");
+    expect(runningServiceCount()).toBe(1);
+    // `docker compose up -d` returned: the containers are the Docker connection's.
+    useRun.setState({ sessions: [session("s1", compose, "finished", 1)] });
+    expect(runningServiceCount()).toBeNull();
+    useRun.setState({ sessions: [session("s1", compose, "running", 1)] });
+    removeType("docker-compose");
+    expect(runningServiceCount()).toBeNull();
+  });
+
+  it("leaves out removed types, and counts a live debugger", () => {
+    removeType("spring-boot");
     useRun.setState({
-      configs: [dev, app, compose],
-      sessions: [
-        session("s1", dev, "running", 1),
-        session("s2", app, "running", 2),
-        session("s3", compose, "running", 3),
-      ],
+      configs: [dev, app],
+      sessions: [session("s1", dev, "running", 1), session("s2", app, "running", 2)],
     });
     expect(runningServiceCount()).toBe(1);
     const debugged: DebugServiceSession = {
@@ -621,6 +740,28 @@ describe("open in browser", () => {
     expect(openUrl).toHaveBeenCalledWith("http://localhost:8080");
   });
 
+  it("passes the configuration's chosen browser while keeping other configurations on default", async () => {
+    const custom = { ...config("a", "spring-boot"), params: { browser: "chrome" } };
+    const plain = config("b", "spring-boot");
+    useRun.setState({
+      configs: [custom, plain],
+      sessions: [session("s1", custom, "running", 1, { httpPort: 8081 })],
+    });
+    await browser().run();
+    expect(openUrl).toHaveBeenLastCalledWith("http://localhost:8081", { browser: "chrome" });
+
+    openUrl.mockClear();
+    useRun.setState({
+      configs: [custom, plain],
+      sessions: [session("s2", plain, "running", 2, { httpPort: 8082 })],
+    });
+    const plainBrowser = runServiceProvider.actions!({ key: "run:config:b", label: "b", icon: "" } as never).find(
+      (a) => a.id === "open-browser",
+    )!;
+    await plainBrowser.run();
+    expect(openUrl).toHaveBeenLastCalledWith("http://localhost:8082");
+  });
+
   it("offers Open in Browser while a session runs with an HTTP port", () => {
     useRun.setState({
       configs: [config("a", "spring-boot")],
@@ -694,6 +835,37 @@ describe("group batch actions", () => {
     ]);
   });
 
+  it("overlaps up to five launches and refills a slot while the first is still pending", async () => {
+    const configs = ["a", "b", "c", "d", "e", "f"].map((id) => config(id, "spring-boot"));
+    useRun.setState({ configs });
+    const first = deferred<void>();
+    const second = deferred<void>();
+    startRun.mockImplementation((c: RunConfig) => (c.id === "b" ? second.promise : first.promise));
+    const pending = action("run-all").run();
+    const started = () => startRun.mock.calls.map(([c]) => c.id);
+    expect(started()).toEqual(["a", "b", "c", "d", "e"]);
+    second.resolve();
+    await vi.waitFor(() => expect(started()).toEqual(["a", "b", "c", "d", "e", "f"]));
+    first.resolve();
+    await pending;
+  });
+
+  it("rechecks live sessions and the project before dispatching queued launches", async () => {
+    const configs = ["a", "b", "c", "d", "e", "f", "g", "h"].map((id) => config(id, "spring-boot"));
+    useRun.setState({ configs });
+    const first = deferred<void>();
+    const rest = deferred<void>();
+    startRun.mockReturnValueOnce(first.promise).mockReturnValue(rest.promise);
+    const pending = action("run-all").run();
+    useRun.setState({ sessions: [session("s1", configs[5]!, "starting", 1)] });
+    first.resolve();
+    await vi.waitFor(() => expect(startRun).toHaveBeenCalledTimes(6));
+    useProject.setState({ project: { root: "/elsewhere" } as never });
+    rest.resolve();
+    await pending;
+    expect(startRun.mock.calls.map(([c]) => c.id)).toEqual(["a", "b", "c", "d", "e", "g"]);
+  });
+
   it("restarts: stops the running ones, then starts every configuration in order", async () => {
     const a = config("a", "spring-boot");
     const b = config("b", "spring-boot");
@@ -754,6 +926,139 @@ describe("group batch actions", () => {
     useRun.setState({ sessions: [session("s1", a, "starting", 1)] });
     await run.run();
     expect(startRun).not.toHaveBeenCalled();
+  });
+
+  describe("Debug All", () => {
+    const debugConfig = vi.fn();
+    let disposeDebug: () => void;
+    const folderAction = (id: string, folder: string) =>
+      runServiceProvider.actions!({ key: `run:folder:spring-boot:${folder}`, label: folder, icon: "" } as never).find(
+        (a: { id: string }) => a.id === id,
+      )!;
+    const debugged = () => debugConfig.mock.calls.map(([arg]) => [arg.config.id, arg.show]);
+
+    beforeEach(() => {
+      debugConfig.mockReset().mockResolvedValue(undefined);
+      disposeDebug = registerActions([
+        { id: "run.debugConfig", title: "Debug Configuration", run: ({ arg }) => debugConfig(arg) },
+      ]);
+    });
+    afterEach(() => disposeDebug());
+
+    it("debugs the folder's stopped configurations in order, leaving running ones and other folders alone", async () => {
+      const gateway = { ...config("gateway", "spring-boot"), folder: "Infra" };
+      const orders = { ...config("orders", "spring-boot"), folder: "Infra" };
+      const payments = { ...config("payments", "spring-boot"), folder: "Infra" };
+      const reports = { ...config("reports", "spring-boot"), folder: "Back office" };
+      useRun.setState({
+        configs: [gateway, orders, payments, reports],
+        sessions: [session("s1", orders, "running", 1)],
+      });
+      await folderAction("debug-all", "Infra").run();
+      expect(debugged()).toEqual([
+        ["gateway", false],
+        ["payments", false],
+      ]);
+      expect(startRun).not.toHaveBeenCalled();
+    });
+
+    it("debugs the configurations of a debug-only type, which Run All leaves out", async () => {
+      const dispose = registerRunConfigType({
+        id: "fake-attach",
+        label: "Fake Attach",
+        icon: "debug",
+        fields: [],
+        commandLine: () => null,
+        debugOnly: true,
+      });
+      addType("fake-attach");
+      useRun.setState({ configs: [config("a", "fake-attach"), config("b", "fake-attach")], sessions: [] });
+      const typeAction = (id: string) =>
+        runServiceProvider.actions!({ key: "run:type:fake-attach", label: "", icon: "" } as never).find(
+          (a: { id: string }) => a.id === id,
+        )!;
+      expect(typeAction("run-all").disabled).toBe(true);
+      await typeAction("debug-all").run();
+      expect(debugged()).toEqual([
+        ["a", false],
+        ["b", false],
+      ]);
+      dispose();
+    });
+
+    it("is disabled when every configuration runs or is being debugged", () => {
+      const a = config("a", "spring-boot");
+      const b = config("b", "spring-boot");
+      useRun.setState({ configs: [a, b], sessions: [session("s1", a, "running", 1)] });
+      expect(action("debug-all").disabled).toBe(false);
+      useDebugRunSessions.setState({
+        serviceSessions: [
+          {
+            id: 1,
+            config: b,
+            status: "running",
+            processId: null,
+            startedAt: 2,
+            stop: async () => {},
+            rerun: null,
+            show: () => {},
+          },
+        ],
+      });
+      expect(action("debug-all").disabled).toBe(true);
+    });
+
+    it("skips a configuration that started while an earlier one was launching", async () => {
+      const a = config("a", "spring-boot");
+      const b = config("b", "spring-boot");
+      useRun.setState({ configs: [a, b], sessions: [] });
+      debugConfig.mockImplementationOnce(async () => {
+        useRun.setState({ sessions: [session("s1", b, "starting", 1)] });
+      });
+      await action("debug-all").run();
+      expect(debugged()).toEqual([["a", false]]);
+    });
+
+    it("serializes shared before-launch tasks while independent debuggers start", async () => {
+      const task = { kind: "maven", target: "generate-sources", projectDir: "api" };
+      const configs = [
+        { ...config("a", "spring-boot"), beforeLaunch: [task] },
+        { ...config("b", "spring-boot"), beforeLaunch: [{ kind: "build" }, { ...task }] },
+        { ...config("c", "spring-boot"), beforeLaunch: [{ ...task, projectDir: "other" }] },
+      ];
+      useRun.setState({ configs });
+      const first = deferred<void>();
+      debugConfig.mockReturnValueOnce(first.promise);
+      const pending = action("debug-all").run();
+      await vi.waitFor(() => expect(debugged().map(([id]) => id)).toEqual(["a", "c"]));
+      first.resolve();
+      await pending;
+      expect(debugged().map(([id]) => id)).toEqual(["a", "c", "b"]);
+    });
+
+    it("keeps going after a launch fails and stops when the project changes", async () => {
+      const a = config("a", "spring-boot");
+      const b = config("b", "spring-boot");
+      const c = config("c", "spring-boot");
+      useRun.setState({ configs: [a, b, c], sessions: [] });
+      debugConfig.mockRejectedValueOnce(new Error("no debugger")).mockImplementationOnce(async () => {
+        useProject.setState({ project: { root: "/elsewhere" } as never });
+      });
+      const previous = notifications();
+      const notify = vi.fn();
+      provideNotificationService({ notify });
+      try {
+        await action("debug-all").run();
+      } finally {
+        provideNotificationService(previous);
+      }
+      expect(debugged()).toEqual([
+        ["a", false],
+        ["b", false],
+      ]);
+      expect(notify).toHaveBeenCalledOnce();
+      expect(notify.mock.calls[0]![0]).toMatchObject({ level: "error", title: "Cannot debug 'a'" });
+    });
   });
 
   it("opens the known group URL and offers a named choice for several web apps", async () => {
@@ -909,6 +1214,27 @@ describe("service selection", () => {
     await Promise.resolve();
     expect(readHidden("/other-selection")).toEqual({});
     expect(readTypes("/other-selection")).toEqual(["spring-boot", "tomcat"]);
+  });
+
+  it("offers the Docker types in Add Service until they are added, and again once removed", async () => {
+    const types = [
+      ["docker-compose", "Docker Compose"],
+      ["docker-dockerfile", "Dockerfile"],
+      ["docker-image", "Docker Image"],
+    ] as const;
+    const disposers = types.map(([id, label]) =>
+      registerRunConfigType({ id, label, icon: "file-docker", group: "Docker", fields: [], commandLine: () => null }),
+    );
+    for (const [kind, label] of types) {
+      // oxlint-disable-next-line no-await-in-loop -- each type is added, then removed, before the next
+      await leaf(runServiceProvider.addMenu!(), label).run!();
+      expect(readTypes("/selection")).toContain(kind);
+      expect(leaf(runServiceProvider.addMenu!(), label)).toBeUndefined();
+      leaf(runServiceProvider.menu!({ key: `run:type:${kind}`, label, icon: "" }), "Remove from Services").run!();
+      expect(readTypes("/selection")).not.toContain(kind);
+      expect(leaf(runServiceProvider.addMenu!(), label)).toBeDefined();
+    }
+    disposers.forEach((dispose) => dispose());
   });
 });
 

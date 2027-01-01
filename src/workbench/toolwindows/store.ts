@@ -8,6 +8,7 @@ import { create } from "zustand";
 import { setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
 import { parseRemoteLocation } from "@/platform/remote";
+import { featuresReady, featuresReadyNow } from "@/platform/startupReadiness";
 import {
   useContributions,
   type ToolWindowAnchor,
@@ -117,6 +118,8 @@ export interface ToolWindowLayoutState {
   viewModes: Readonly<Record<string, ToolWindowViewMode>>;
   /** Layout before Distraction Free Mode; restored on exit and persisted in place of `visible` meanwhile. */
   distractionFreeStash: SlotRecord | null;
+  /** Per-anchor stash for "Toggle Left/Right/Bottom Tool Windows": the windows that were on that side before hiding. */
+  anchorStash: Partial<Record<ToolWindowAnchor, { primary: string | null; split: string | null }>>;
   /** Side windows a narrow window hides; reopened from the stripe, put back when it widens, never saved. */
   narrowStash: Partial<SlotRecord> | null;
   /** Bumped each time a project's layout loads, even for the project that was already loaded. */
@@ -144,6 +147,7 @@ const initial = (): ToolWindowLayoutState => ({
   stripeButtons: {},
   viewModes: {},
   distractionFreeStash: null,
+  anchorStash: {},
   narrowStash: null,
   layoutLoads: 0,
 });
@@ -365,6 +369,8 @@ function withoutDetachedSessions(ids: readonly string[]) {
 }
 
 function persist() {
+  // Tool windows register with their features; saving before all are in could drop them.
+  if (!featuresReadyNow()) return;
   const {
     scope,
     visible: current,
@@ -590,8 +596,21 @@ export function installToolWindowLayoutSync(): () => void {
   };
 }
 
+let syncWhenReadyScheduled = false;
+
 /** Moves visible windows to their areas and drops stale state after registrations or Open In change. */
 function syncLayout() {
+  // A window not registered yet is not stale; wait for the features that register the rest.
+  if (!featuresReadyNow()) {
+    if (!syncWhenReadyScheduled) {
+      syncWhenReadyScheduled = true;
+      void featuresReady().then(() => {
+        syncWhenReadyScheduled = false;
+        syncLayout();
+      });
+    }
+    return;
+  }
   const c = useContributions.getState();
   const s = useToolWindowLayout.getState();
   const reconciled = reconcile(s.visible, s.placements);
@@ -829,6 +848,8 @@ export function hideAllToolWindows() {
       stashedMaximized: s.maximized,
       visible: { ...NONE },
       maximized: null,
+      // Restoring the layout must not replay the last activation and steal focus from the editor.
+      focusRequest: null,
     });
     if (hadFocus) focusEditor();
   } else if (s.stashed) {
@@ -850,16 +871,16 @@ export function hideAllToolWindows() {
 /**
  * Entering Distraction Free Mode: remembers the visible windows and hides
  * them. Windows can still be opened meanwhile (by shortcut); exiting
- * restores the remembered layout. No-op without a project layout loaded.
+ * restores the remembered layout, also when a second mode is entered meanwhile.
+ * No-op without a project layout loaded.
  */
 export function enterDistractionFreeLayout() {
   const s = useToolWindowLayout.getState();
-  if (!s.scope || s.distractionFreeStash) return;
+  if (!s.scope) return;
   const hadFocus = !!s.focused;
   update({
-    distractionFreeDetached: s.detached,
+    ...(!s.distractionFreeStash && { distractionFreeDetached: s.detached, distractionFreeStash: { ...s.visible } }),
     detached: [],
-    distractionFreeStash: { ...s.visible },
     visible: { ...NONE },
     maximized: null,
     stashed: null,
@@ -926,7 +947,8 @@ export function collapseSidesForNarrowWindow() {
 export function restoreSidesAfterNarrowWindow() {
   const s = useToolWindowLayout.getState();
   if (!s.narrowStash) return;
-  const visible = { ...s.visible };
+  // Distraction Free and Presentation Mode keep them hidden until the mode ends.
+  const visible = { ...(s.distractionFreeStash ?? s.visible) };
   const mounted = new Set(s.mounted);
   for (const slot of SIDE_SLOTS) {
     const id = s.narrowStash[slot];
@@ -934,7 +956,8 @@ export function restoreSidesAfterNarrowWindow() {
     visible[slot] = id;
     mounted.add(id);
   }
-  update({ visible: reconcile(visible, s.placements) ?? visible, mounted, narrowStash: null });
+  if (s.distractionFreeStash) update({ distractionFreeStash: visible, narrowStash: null });
+  else update({ visible: reconcile(visible, s.placements) ?? visible, mounted, narrowStash: null });
 }
 
 export function hideActiveToolWindow() {
@@ -964,6 +987,50 @@ export function hideSideToolWindows() {
     lastActive: s.lastActive && side.includes(s.lastActive) ? null : s.lastActive,
   });
   if (hadFocus) focusEditor();
+}
+
+/**
+ * Toggle all tool windows on a specific side: hides both areas if any window is visible,
+ * or restores the last visible windows on that side when all are hidden.
+ */
+export function toggleAnchorToolWindows(anchor: ToolWindowAnchor) {
+  const s = useToolWindowLayout.getState();
+  const split: ToolWindowSlot = `${anchor}-split`;
+  const side = windowsOn(anchor, s.visible);
+  if (side.length > 0) {
+    const hadFocus = side.some((w) => s.focused === w || isFocusWithinToolWindow(w));
+    update({
+      anchorStash: { ...s.anchorStash, [anchor]: { primary: s.visible[anchor], split: s.visible[split] } },
+      visible: { ...s.visible, [anchor]: null, [split]: null },
+      maximized: s.maximized === anchor ? null : s.maximized,
+      lastActive: s.lastActive && side.includes(s.lastActive) ? null : s.lastActive,
+    });
+    if (hadFocus) focusEditor();
+  } else {
+    const stash = s.anchorStash[anchor];
+    if (stash) update({ anchorStash: { ...s.anchorStash, [anchor]: undefined } });
+    // Windows moved to another side since they were hidden stay there.
+    const onSide = (id: string | null | undefined): id is string => {
+      const slot = id ? slotOfId(id) : undefined;
+      return !!slot && slotAnchor(slot) === anchor;
+    };
+    const restore = [stash?.primary, stash?.split].filter(onSide);
+    const first = restore.length ? null : firstStripeWindowOn(anchor);
+    for (const id of first ? [first] : restore) showToolWindow(id);
+  }
+}
+
+/** The side's first docked window with a stripe button: what Toggle opens when nothing was hidden there. */
+function firstStripeWindowOn(anchor: ToolWindowAnchor): string | null {
+  const { placements, stripeButtons, viewModes } = useToolWindowLayout.getState();
+  const docked = [...useContributions.getState().toolWindows.values()]
+    .map((tw) => placed(tw, placements))
+    .filter(
+      (tw) =>
+        slotOf(tw) === anchor && hasStripeButton(tw, stripeButtons) && !isDetachedMode(viewModeOf(tw.id, viewModes)),
+    )
+    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  return docked[0]?.id ?? null;
 }
 
 export function setToolWindowSize(anchor: ToolWindowAnchor, px: number) {

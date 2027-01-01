@@ -25,7 +25,7 @@ const SCRIPTS: &[&str] = &["jdtls", "jdtls.bat", "jdtls.cmd", "jdtls.py"];
 /// The directory with `plugins/` of the jdtls `executable` belongs to (`<home>/bin/jdtls`,
 /// or Homebrew's `<prefix>/bin/jdtls` wrapper with the install under `libexec`).
 pub fn jdtls_home(executable: &Path) -> Option<PathBuf> {
-    let exe = dunce::canonicalize(executable).ok()?;
+    let exe = ide_core::canonicalize(executable).ok()?;
     let home = exe.parent()?.parent()?;
     [home.to_path_buf(), home.join("libexec")].into_iter().find(|h| h.join("plugins").is_dir())
 }
@@ -109,8 +109,9 @@ fn split_script_args(args: &[String]) -> ScriptArgs {
 /// collection while idle and a narrow free-heap band, so the heap shrinks and memory goes
 /// back to the OS once an import or a build is over (a parallel collector keeps its peak
 /// committed for good), a 2 GB heap limit (the JVM's own is a quarter of physical
-/// memory), no JVM logging on stdout (the LSP channel), and no scan for installed JDKs at
-/// start (they are passed as `java.configuration.runtimes`).
+/// memory), an exit once the heap is exhausted (the server would answer nothing for minutes;
+/// it is restarted instead), no JVM logging on stdout (the LSP channel), and no scan for
+/// installed JDKs at start (they are passed as `java.configuration.runtimes`).
 pub const DEFAULT_VM_ARGS: &[&str] = &[
     "-XX:+UseG1GC",
     "-XX:G1PeriodicGCInterval=60000",
@@ -119,6 +120,7 @@ pub const DEFAULT_VM_ARGS: &[&str] = &[
     "-Dsun.zip.disableMemoryMapping=true",
     "-Xmx2G",
     "-Xms100m",
+    "-XX:+ExitOnOutOfMemoryError",
     "-Xlog:disable",
     "-DDetectVMInstallationsJob.disabled=true",
     "-Daether.dependencyCollector.impl=bf",
@@ -279,7 +281,7 @@ pub(crate) fn script_for(cfg: &LanguageServerConfig) -> Option<PathBuf> {
     }
     let search = cfg.env.get("PATH").map(std::ffi::OsString::from).or_else(|| std::env::var_os("PATH"));
     let script = search.and_then(|s| ide_core::process::find_executable(&cfg.command, &s))?;
-    let resolved = dunce::canonicalize(script).ok()?;
+    let resolved = ide_core::canonicalize(script).ok()?;
     let name = resolved.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase());
     match name.as_deref() {
         Some(n) if SCRIPTS.contains(&n) => Some(resolved),
@@ -487,6 +489,7 @@ mod tests {
             (&["-XX:G1PeriodicGCInterval=0"], &["-XX:G1PeriodicGCInterval=60000"]),
             (&["-XX:MinHeapFreeRatio=40"], HEAP_FREE),
             (&["-XX:MaxHeapFreeRatio=70"], HEAP_FREE),
+            (&["-XX:-ExitOnOutOfMemoryError"], &["-XX:+ExitOnOutOfMemoryError"]),
             (&["-Xlog:gc*:file=gc.log"], &["-Xlog:disable"]),
             (&["-Dsun.zip.disableMemoryMapping=false"], &["-Dsun.zip.disableMemoryMapping=true"]),
             (&["-Daether.dependencyCollector.impl=df"], &["-Daether.dependencyCollector.impl=bf"]),
@@ -685,7 +688,7 @@ mod tests {
         };
         let mut direct = cfg("jdtls");
         launch_directly(&mut direct);
-        let java = dunce::canonicalize(&jdk).unwrap().join("bin/java");
+        let java = ide_core::canonicalize(&jdk).unwrap().join("bin/java");
         assert_eq!(Path::new(&direct.command), java);
         assert_eq!(direct.args[0], "-Djdk.xml.maxGeneralEntitySizeLimit=0");
         assert!(direct.args.iter().any(|a| a == "-Xmx1G"));
@@ -819,7 +822,7 @@ mod tests {
         };
         let mut direct = cfg();
         launch_directly(&mut direct);
-        let java = dunce::canonicalize(&jdk).unwrap().join("bin").join(crate::exe("java"));
+        let java = ide_core::canonicalize(&jdk).unwrap().join("bin").join(crate::exe("java"));
         assert_eq!(Path::new(&direct.command), java);
         assert!(direct.args.iter().any(|a| a == "-Xmx1G"));
         let jar = direct.args.iter().position(|a| a == "-jar").unwrap();

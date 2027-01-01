@@ -38,16 +38,18 @@ pub(crate) fn detect(text: &str) -> Option<Format> {
 
 /// Reads the report at `path` for the project at `root`. Blocking.
 pub fn import(path: &Path, root: &Path) -> IdeResult<CoverageSuite> {
-    let text = std::fs::read_to_string(path)?;
+    let text = crate::read_bounded(path)?;
     let mut suite = match detect(&text) {
         Some(Format::Lcov) => lcov::parse(&text, root).finish("lcov"),
         Some(Format::SimpleCov) => simplecov::parse(&text, root)?.finish("SimpleCov"),
         Some(Format::GoProfile) => {
             let (module, module_dir) = go_module_for(root, &text);
-            goprofile::parse(&text, &module, &module_dir).finish("go test -cover")
+            goprofile::parse(&text, &module, &module_dir)
+                .map_err(|e| IdeError::invalid(format!("{}: {}", path.display(), e.message)))?
+                .finish("go test -cover")
         }
         Some(Format::Cobertura) => cobertura::parse(&text, root)
-            .map_err(|e| IdeError::invalid(format!("{}: {e}", path.display())))?
+            .map_err(|e| IdeError::invalid(format!("{}: {}", path.display(), e.message)))?
             .finish("Cobertura"),
         Some(Format::Jacoco) => {
             // A report inside the project (`<module>/target/site/jacoco/…`) knows its module.
@@ -59,8 +61,8 @@ pub fn import(path: &Path, root: &Path) -> IdeResult<CoverageSuite> {
                     root.to_path_buf()
                 };
             let mut acc = Accumulator { has_branches: true, ..Default::default() };
-            jacoco::parse_into(&text, &module, &mut acc)
-                .map_err(|e| IdeError::invalid(format!("{}: {e}", path.display())))?;
+            jacoco::parse_project_into(&text, &module, root, &mut acc)
+                .map_err(|e| IdeError::invalid(format!("{}: {}", path.display(), e.message)))?;
             acc.finish("JaCoCo")
         }
         None if text.starts_with("!coverage.py: This is a private format") => {
@@ -290,6 +292,34 @@ mod tests {
 "#;
 
     #[test]
+    fn rejects_incomplete_reports_instead_of_returning_partial_coverage() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("partial.report");
+        for text in [
+            r#"<report><sourcefile name="A.java"><line nr="1" ci="1"/></sourcefile>"#,
+            r#"<coverage><class filename="a.py"><line number="1" hits="1"/></class>"#,
+            "mode: set\nx.go:1.1,2.1 1 1\nx.go:3.1,4.",
+        ] {
+            std::fs::write(&path, text).unwrap();
+            let err = import(&path, tmp.path()).unwrap_err();
+            assert!(err.message.contains("partial.report"));
+            assert!(err.message.contains("incomplete"));
+        }
+    }
+
+    #[test]
+    fn rejects_go_profiles_over_budget_even_with_repeated_blocks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let report = tmp.path().join("cover.out");
+        let block = format!("x.go:1.1,{}.1 1 1\n", crate::MAX_BLOCK_LINES);
+        let count = crate::MAX_WORK / (2 * crate::MAX_BLOCK_LINES) + 1;
+        std::fs::write(&report, format!("mode: set\n{}", block.repeat(count as usize))).unwrap();
+        let err = import(&report, tmp.path()).unwrap_err();
+        assert_eq!(err.kind, ide_core::error::ErrorKind::InvalidInput);
+        assert!(err.message.contains("cover.out"));
+    }
+
+    #[test]
     fn imports_go_profiles_of_nested_modules() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -313,5 +343,149 @@ mod tests {
         let suite = import(&report, &root).unwrap();
         assert_eq!(suite.files[0].path.as_ref() as &Path, root.join("src/main/java/com/x/A.java"));
         assert!(suite.has_branches);
+    }
+
+    fn write(path: PathBuf, text: &str) -> PathBuf {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    /// The paths a JaCoCo report has files at, relative to the project.
+    fn imported(report: &Path, root: &Path) -> Vec<String> {
+        let suite = import(report, root).unwrap();
+        let relative = |p: &Path| p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+        suite.files.iter().map(|f| relative(f.path.as_ref())).collect()
+    }
+
+    fn package(name: &str, files: &[&str]) -> String {
+        let files: String = files
+            .iter()
+            .map(|f| format!(r#"<sourcefile name="{f}"><line nr="1" mi="0" ci="1" mb="0" cb="0"/></sourcefile>"#))
+            .collect();
+        format!(r#"<package name="{name}">{files}</package>"#)
+    }
+
+    /// `jacoco:report-aggregate` (0.8.16): a group for each module, named by its artifact id.
+    #[test]
+    fn imports_an_aggregated_maven_report() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("shop");
+        let pom = |id: &str| {
+            format!("<project><parent><artifactId>shop</artifactId></parent><artifactId>{id}</artifactId></project>")
+        };
+        for (module, id) in [
+            ("core", "shop-core"),
+            ("clients/web", "shop-web"),
+            // Only generated sources.
+            ("api", "shop-api"),
+            ("coverage", "shop-coverage"),
+            // A copy of the project is not another module.
+            ("worktrees/fix/core", "shop-core"),
+        ] {
+            write(root.join(module).join("pom.xml"), &pom(id));
+        }
+        write(root.join("worktrees/fix/.git"), "gitdir: /repo/.git/worktrees/fix");
+        write(root.join("worktrees/fix/core/src/main/java/com/x/Core.java"), "");
+        for file in ["core/src/main/java/com/x/App.java", "core/src/main/java/com/x/Core.java"] {
+            write(root.join(file), "");
+        }
+        write(root.join("clients/web/src/main/java/com/x/App.java"), "");
+        let xml = format!(
+            r#"<report name="Shop Coverage"><group name="shop-core">{}</group><group name="shop-web">{}</group><group name="shop-api">{}</group><group name="elsewhere">{}</group></report>"#,
+            package("com/x", &["App.java", "Core.java"]),
+            package("com/x", &["App.java", "Generated.java"]),
+            package("com/x", &["Core.java"]),
+            package("com/x", &["Core.java"]),
+        );
+        let files = [
+            "api/src/main/java/com/x/Core.java",
+            "clients/web/src/main/java/com/x/App.java",
+            // In no source folder: the module of the group is still known.
+            "clients/web/src/main/java/com/x/Generated.java",
+            "core/src/main/java/com/x/App.java",
+            "core/src/main/java/com/x/Core.java",
+        ];
+        // The module of the last group is not in the project: its class is not `core`'s.
+        let report = write(root.join("coverage/target/site/jacoco-aggregate/jacoco.xml"), &xml);
+        let mut expected = files.to_vec();
+        expected.push("coverage/src/main/java/com/x/Core.java");
+        assert_eq!(imported(&report, &root), expected);
+        // Downloaded from CI.
+        let report = write(tmp.path().join("jacoco.xml"), &xml);
+        let mut expected = files.to_vec();
+        expected.push("src/main/java/com/x/Core.java");
+        assert_eq!(imported(&report, &root), expected);
+        // Of the copy.
+        let xml = format!(
+            r#"<report name="r"><group name="shop-core">{}</group></report>"#,
+            package("com/x", &["Core.java"])
+        );
+        let report = write(root.join("worktrees/fix/coverage/target/site/jacoco-aggregate/jacoco.xml"), &xml);
+        assert_eq!(imported(&report, &root), ["worktrees/fix/core/src/main/java/com/x/Core.java"]);
+    }
+
+    /// Gradle's `testCodeCoverageReport`: the packages of all modules without groups.
+    #[test]
+    fn imports_an_aggregated_gradle_report() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("shop");
+        for file in [
+            "app/src/main/java/com/x/App.java",
+            "app/src/main/java/com/x/Both.java",
+            "libs/core/src/main/java/com/x/Core.java",
+            "libs/core/src/main/java/com/x/Both.java",
+            "libs/core/src/main/kotlin/ui/Screen.kt",
+            "libs/core/src/main/java/com/other/Else.java",
+            "libs/core/src/commonMain/kotlin/com/x/Clock.java",
+            "libs/core/src/jvmMain/kotlin/com/x/Clock.java",
+            "app/build/generated/sources/com/x/Version.java",
+            "app/build/generated/sources/com/gen/Core.java",
+            "libs/core/src/main/java/com/x/Version.java",
+            "libs/api/src/test/java/com/x/Clock.java",
+            "libs/api/src/main/java/com/x/Same.java",
+            "libs/core/src/main/java/com/x/Same.java",
+            "libs/core/build/generated/src/main/java/com/x/Made.java",
+        ] {
+            write(root.join(file), if file.ends_with(".kt") { "package com.x.ui\n" } else { "" });
+        }
+        let xml = format!(
+            r#"<report name="testCodeCoverageReport">{}{}</report>"#,
+            package(
+                "com/x",
+                &[
+                    "App.java",
+                    "Both.java",
+                    "Clock.java",
+                    "Core.java",
+                    "Else.java",
+                    "Made.java",
+                    "Same.java",
+                    "Version.java"
+                ]
+            ),
+            package("com/x/ui", &["Screen.kt"]),
+        );
+        let dir = root.join("app/build/reports/jacoco/testCodeCoverageReport");
+        let report = write(dir.join("testCodeCoverageReport.xml"), &xml);
+        assert_eq!(
+            imported(&report, &root),
+            [
+                "app/src/main/java/com/x/App.java",
+                // The module the report is in comes first.
+                "app/src/main/java/com/x/Both.java",
+                // Another package's `Else.java` and build output are not taken.
+                "app/src/main/java/com/x/Else.java",
+                "app/src/main/java/com/x/Made.java",
+                // Two modules have it.
+                "app/src/main/java/com/x/Same.java",
+                // Generated in this module, so it is not the other module's class.
+                "app/src/main/java/com/x/Version.java",
+                // Not the test's stand-in.
+                "libs/core/src/commonMain/kotlin/com/x/Clock.java",
+                "libs/core/src/main/java/com/x/Core.java",
+                "libs/core/src/main/kotlin/ui/Screen.kt",
+            ]
+        );
     }
 }

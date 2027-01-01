@@ -8,7 +8,7 @@
  */
 import { LRLanguage, LanguageSupport, foldInside, foldNodeProp } from "@codemirror/language";
 import { html } from "@codemirror/lang-html";
-import { HTML_SCRIPT_TYPES } from "../htmlScripts";
+import { HTML_SCRIPT_TYPES, HTML_STYLE_ATTRIBUTE } from "../htmlScripts";
 import { javaLanguage } from "@codemirror/lang-java";
 import { styleTags, tags as t } from "@lezer/highlight";
 import {
@@ -22,9 +22,14 @@ import {
   type TreeFragment,
 } from "@lezer/common";
 import { JAVA_TAGS } from "../languages";
+import { javaWordChars } from "../javaInjections";
 import { parser } from "./parser";
 
-const baseHTML = html({ selfClosingTags: true, nestedLanguages: HTML_SCRIPT_TYPES });
+const baseHTML = html({
+  selfClosingTags: true,
+  nestedLanguages: HTML_SCRIPT_TYPES,
+  nestedAttributes: HTML_STYLE_ATTRIBUTE,
+});
 
 const JSP_COMMENT = { block: { open: "<%--", close: "--%>" } };
 
@@ -173,5 +178,6 @@ export function jsp(): LanguageSupport {
     baseHTML.support,
     // Markup comments out of the page, with a JSP comment, as in IntelliJ.
     baseHTML.language.data.of({ commentTokens: JSP_COMMENT }),
+    javaWordChars,
   ]);
 }

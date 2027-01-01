@@ -6,6 +6,20 @@ fn presentation(language: &str, text: &str) -> JvmPresentation {
 }
 
 #[test]
+fn superclass_names_come_from_the_selected_type_and_its_imports() {
+    for (language, source, expected) in [
+        ("java", "package a; class Other {} class Foo extends @Mark Base {}", "a.Base"),
+        ("java", "package a; import b.Base; class Foo extends Base {}", "b.Base"),
+        ("kotlin", "package a\nimport b.Base as Parent\nclass Foo : Parent()", "b.Base"),
+        ("kotlin", "class Foo : Runnable, a.b.Base()", "a.b.Base"),
+        ("kotlin", "class Foo : a.b.Base()", "a.b.Base"),
+    ] {
+        let (_, names) = service().jvm_declaration(&Snapshot::text(&lang(language), source), "Foo", &none()).unwrap();
+        assert_eq!(names.qualified_base().as_deref(), Some(expected), "{source}");
+    }
+}
+
+#[test]
 fn jvm_declaration_kinds() {
     for (language, source, kind) in [
         ("java", "public class Foo {}", Class),
@@ -15,6 +29,10 @@ fn jvm_declaration_kinds() {
         ("java", "record Foo(int x) {}", Record),
         ("java", "@interface Foo {}", Annotation),
         ("java", "class Foo extends java.lang.RuntimeException {}", Exception),
+        ("java", "class Foo extends vendor.UnknownException {}", Class),
+        ("java", "class Foo extends MissingError {}", Class),
+        ("java", "import java.io.IOException; class Foo extends IOException {}", Exception),
+        ("java", "class Foo extends Box<RuntimeException> {}", Class),
         ("kotlin", "class Foo", Class),
         ("kotlin", "abstract class Foo", AbstractClass),
         ("kotlin", "interface Foo", Interface),
@@ -100,9 +118,44 @@ fn a_cut_off_file_is_classified_by_its_type_header() {
     assert_eq!(jvm_type_header("package a;\nimport b.C;\n/* unterminated class {"), None);
 
     let cut = "@Service\npublic abstract class Foo extends Base {\n  void m() {\n    /*\n     * doc";
-    assert_eq!(presentation("java", cut).kind, None, "the cut-off text itself doesn't parse");
+    // The cut-off text doesn't parse as a declaration, but the header fallback
+    // classifies it directly.
+    assert_eq!(presentation("java", cut).kind, Some(AbstractClass));
     let closed = format!("{}}}", jvm_type_header(cut).unwrap());
     assert_eq!(presentation("java", &closed).kind, Some(AbstractClass));
+}
+
+#[test]
+fn a_parse_error_keeps_the_declared_kind() {
+    // Error recovery can swallow the whole declaration into a top-level ERROR node
+    // (Kotlin 2.2 `$$"…"` that the grammar doesn't support yet, or a string that is
+    // still being typed); the file still declares its type, so icons and markers stay.
+    for (language, source, kind) in [
+        (
+            "kotlin",
+            "@Service\nclass Foo {\n    @Value($$\"${demo.kafka.topic}\")\n    private lateinit var topic: String\n}\n",
+            Class,
+        ),
+        ("kotlin", "class Foo {\n    val x = \"unclosed\n    val y = 1\n}\n", Class),
+        ("kotlin", "interface Foo {\n    val s = $$\"${demo.kafka.topic}\"\n}\n", Interface),
+        ("kotlin", "abstract class Foo {\n    val s = $$\"${demo.kafka.topic}\"\n}\n", AbstractClass),
+        ("kotlin", "object Foo {\n    val s = $$\"${demo.kafka.topic}\"\n}\n", Object),
+    ] {
+        assert_eq!(presentation(language, source).kind, Some(kind), "{language}: {source}");
+    }
+    // Markers derived from the declaration survive too.
+    assert!(presentation(
+        "kotlin",
+        "@Deprecated(\"x\")\nclass Foo {\n    @Value($$\"${demo.kafka.topic}\")\n    private lateinit var topic: String\n}\n"
+    )
+    .deprecated);
+    assert!(presentation(
+        "kotlin",
+        "@SpringBootApplication\nclass Foo {\n    @Value($$\"${demo.kafka.topic}\")\n    private lateinit var topic: String\n}\n"
+    )
+    .spring_boot);
+    // A broken file that declares no type stays unclassified.
+    assert_eq!(presentation("kotlin", "val s = $$\"${demo.kafka.topic}\"\n"), JvmPresentation::default());
 }
 
 #[test]

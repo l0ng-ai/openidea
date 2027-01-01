@@ -179,3 +179,98 @@ test("keeps a decimal value legible beside a long runtime type", async ({ workbe
   });
   await expect.poll(() => annotation.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
 });
+
+test("Mark Object labels a JVM instance across Variables, Watches and editor inline values", async ({
+  workbench: page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 760 });
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const backendModule = "/src/editor/core/backend.ts";
+    const debugModule = "/src/features/debugger/state.ts";
+    const layoutModule = "/src/workbench/toolwindows/store.ts";
+    const serviceModule = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(/* @vite-ignore */ backendModule);
+    const { adoptSession, addWatch, selectFrame } = await import(/* @vite-ignore */ debugModule);
+    const { moveToolWindow } = await import(/* @vite-ignore */ layoutModule);
+    const { editorService, toolWindowService } = await import(/* @vite-ignore */ serviceModule);
+    const filePath = "/dev/acme-api/OrderService.java";
+    docBackend().files.set(
+      filePath,
+      [
+        "class OrderService {",
+        "  void process(Order order, int count) {",
+        "    Order empty = null;",
+        "    System.out.println(order);",
+        "  }",
+        "}",
+      ].join("\n"),
+    );
+    const h = window.__ipc.handlers;
+    h.debug_scopes = () => [{ name: "Locals", variablesReference: 200, expensive: false }];
+    h.debug_variables = () => [
+      { name: "order", value: "Order@1234", typeName: "Order", variablesReference: 201, evaluateName: "order" },
+      { name: "count", value: "42", typeName: "int", variablesReference: 0, evaluateName: "count" },
+      { name: "empty", value: "null", typeName: "Order", variablesReference: 0, evaluateName: "empty" },
+    ];
+    h.debug_evaluate_in = ({ expression }) => ({
+      name: String(expression),
+      value: "Order@1234",
+      typeName: "Order",
+      variablesReference: 201,
+      evaluateName: String(expression),
+    });
+    await editorService().openFile(filePath);
+    addWatch("this.activeOrder");
+    adoptSession(93, {
+      name: "OrderService",
+      adapter: "java-debug",
+      status: "paused",
+      selectedFrame: 12,
+      frames: [{ id: 12, name: "process", path: filePath, line: 3, column: 0, presentationHint: null }],
+    });
+    selectFrame(93, 12, false);
+    moveToolWindow("debug", "bottom");
+    toolWindowService().show("debug", true);
+  });
+
+  const debug = page.getByRole("region", { name: "Debug", exact: true });
+  await debug.getByRole("tab", { name: "Threads & Variables", exact: true }).click();
+  const orderRow = debug.getByRole("treeitem").filter({ hasText: "order" }).first();
+  const watchRow = debug.getByRole("treeitem").filter({ hasText: "this.activeOrder" });
+  const countRow = debug.getByRole("treeitem").filter({ hasText: "count" });
+  const nullRow = debug.getByRole("treeitem").filter({ hasText: "empty" });
+  await expect(orderRow).toContainText("{Order@1234}");
+  await expect(watchRow).toContainText("{Order@1234}");
+
+  // Primitive and null rows do not offer Mark Object….
+  await countRow.click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: /Mark Object/ })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await nullRow.click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: /Mark Object/ })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  // Mark Order@1234 via context menu dialog.
+  await orderRow.click({ button: "right" });
+  await page.getByRole("menuitem", { name: /Mark Object/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Mark Object" });
+  const input = dialog.getByRole("textbox", { name: "Object label" });
+  await expect(input).toBeFocused();
+  await expect(dialog.getByRole("button", { name: "OK" })).toBeDisabled();
+  await input.fill("primary");
+  await input.press("Enter");
+  await expect(dialog).toBeHidden();
+
+  // Label appears in Variables, Watches, and editor inline values.
+  await expect(orderRow).toContainText("[primary]");
+  await expect(watchRow).toContainText("[primary]");
+  await expect(page.locator(".cm-content")).toContainText("order: {Order@1234} [primary]");
+
+  // Unmark from the Watch row removes the label everywhere.
+  await watchRow.click({ button: "right" });
+  await page.getByRole("menuitem", { name: /Unmark Object/ }).click();
+  await expect(orderRow).not.toContainText("[primary]");
+  await expect(watchRow).not.toContainText("[primary]");
+  await expect(page.locator(".cm-content")).not.toContainText("[primary]");
+});

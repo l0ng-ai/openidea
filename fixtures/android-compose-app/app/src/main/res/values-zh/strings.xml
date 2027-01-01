@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Compose 预览</string>
+    <string name="greeting">你好 Compose Material3</string>
+    <string name="action_label">点击计数：%1$d</string>
+</resources>

@@ -1,7 +1,8 @@
 /**
  * Hover tooltip (500ms): diagnostics under the pointer + quick documentation,
  * plus the explicit actions code.quickDocumentation (F1, sticky popup with
- * history, `docs.ts`) and code.quickDefinition (⌥Space, definition source popup).
+ * history, `docs.ts`), code.externalDocumentation (Shift+F1) and
+ * code.quickDefinition (⌥Space, definition source popup).
  */
 import { EditorSelection, Text } from "@codemirror/state";
 import { javascriptLanguage } from "@codemirror/lang-javascript";
@@ -23,31 +24,56 @@ import {
   nextRequestId,
   type Hover,
   type Location,
+  type Markup,
   type Pos,
   type Range,
   type RequestId,
 } from "@/platform/ipc";
 import { executeAction } from "@/platform/actions";
+import { documentationSettings } from "@/platform/documentationSettings";
+import { externalDocsMappings } from "@/platform/externalDocsSettings";
 import { tx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
+import { openExternalUrl } from "@/platform/openUrl";
+import { pythonExternalDocUrl } from "./semantic/python/externalDocs";
+import { pythonImportStatement } from "./semantic/python/importStatement";
 import { diagnosticsAt, type PlacedDiagnostic, type EditorDiagnostic } from "./diagnostics";
-import { isEmptyMarkup, languageForPath } from "./markdown";
+import { isEmptyMarkup, languageForPath, renderMarkup } from "./markdown";
 import { selectableText } from "@/ui/selectableText";
-import { docOf, lspRequest, reportLspError } from "./lsp";
+import { debounce, docOf, lspRequest, reportLspError } from "./lsp";
 import { requestNavigation } from "./configurationNavigation";
 import { offsetToPos, rangeToOffsets } from "./positions";
 import { showHint } from "./hint";
 import { caretAnchor, focusPopup, openPopup, useLspPopup, type DefinitionTarget, type DocEntry } from "./popupStore";
 import { selectedLookupDoc, showLookupDocs } from "./completion";
 import { readFileLines, targetLabel, withDocument } from "./files";
-import { docWindowVisible, hoverDoc, moveDocPopupToWindow, showInDocWindow } from "./docs";
+import {
+  docWindowPinned,
+  docWindowVisible,
+  hoverDoc,
+  moveDocPopupToWindow,
+  showInDocWindow,
+  useDocWindow,
+} from "./docs";
+import { currentGesture } from "./gesture";
+import { appendHoverDocumentation } from "./hoverAppend";
 import { mountHoverDoc } from "./DocView";
 import { structure } from "@/editor/structure";
 import { basename } from "@/platform/project";
 import { iconNode } from "@/ui/iconNode";
 import { applyCodeAction, quickFixesAt } from "./intentions";
 import { editorPrefs } from "@/platform/editorSettings";
-import { CONTRIBUTED_HOVER, contributedAtAll, contributedProblemsAt, type ContributedHover } from "@/editor/api";
+import {
+  activeEditor,
+  CONTRIBUTED_HOVER,
+  contributedAtAll,
+  contributedProblemsAt,
+  editorsFor,
+  onEditorEvent,
+  type ContributedHover,
+  type EditorEvent,
+  type TextEditorHandle,
+} from "@/editor/api";
 import { navigationModifierHeld, onNavigationModifier, pointerTarget } from "@/platform/navigationModifier";
 import { languageSemantics } from "./semantic";
 import { cssVariableHover } from "./cssVariables";
@@ -196,7 +222,14 @@ function constructAt(state: EditorView["state"], pos: number, language: string |
   return languageSemantics(language)?.constructAt?.(state, pos) ?? null;
 }
 
-export async function requestHover(view: EditorView, pos: number, includeCommentDocs = false): Promise<Hover | null> {
+type NativeHoverSource = [revision: number, markup: Markup];
+
+export async function requestHover(
+  view: EditorView,
+  pos: number,
+  includeCommentDocs = false,
+  onNativeSource?: (source: NativeHoverSource) => void,
+): Promise<Hover | null> {
   for (const own of contributedAtAll<ContributedHover>(view.state, CONTRIBUTED_HOVER, pos)) {
     const h = own(view.state, pos);
     if (!h) continue;
@@ -218,10 +251,26 @@ export async function requestHover(view: EditorView, pos: number, includeComment
   const id = (hoverRequest = nextRequestId());
   try {
     const state = view.state;
-    const h = await lspRequest(
-      () => commands.lspHover(id, doc.doc, offsetToPos(state.doc, pos)),
-      () => hoverRequest === id,
-    );
+    const at = offsetToPos(state.doc, pos);
+    const wanted = () => hoverRequest === id;
+    const h = onNativeSource
+      ? await lspRequest(() => commands.lspMouseHover(id, doc.doc, at), wanted)
+          .then(([hover, source]) => {
+            if (source) onNativeSource(source);
+            return hover;
+          })
+          .catch((error: unknown) => {
+            // An older remote backend may not expose the mouse-only command.
+            // That must not remove its ordinary quick documentation.
+            if (
+              !(error instanceof Error) ||
+              !error.message.includes("command lsp_mouse_hover is not available remotely")
+            ) {
+              throw error;
+            }
+            return lspRequest(() => commands.lspHover(id, doc.doc, at), wanted);
+          })
+      : await lspRequest(() => commands.lspHover(id, doc.doc, at), wanted);
     if (!h || isEmptyMarkup(h.contents)) return null;
     return includeCommentDocs && view.state.doc === state.doc && docOf(view) === doc
       ? await addCommentDocs(view, doc.language, pos, h)
@@ -264,11 +313,12 @@ function renderDiagnostics(view: EditorView, diags: HoverProblem[]): HTMLElement
   const box = document.createElement("div");
   box.className = "cm-lsp-hover-diagnostics";
   for (const { diagnostic: d, from, to, contributed } of diags) {
+    const typo = d.markClass?.includes("cm-lsp-typo");
     const row = document.createElement("div");
     row.className = `cm-lsp-diag cm-lsp-diag-${d.severity}`;
     row.appendChild(
       iconNode(
-        d.severity === "error" ? "error" : d.severity === "warning" ? "warning" : "info",
+        typo ? "typo" : d.severity === "error" ? "error" : d.severity === "warning" ? "warning" : "info",
         16,
         "cm-lsp-diag-icon",
       ),
@@ -323,7 +373,9 @@ function offerQuickFix(view: EditorView, before: HTMLElement, from: number, to: 
  * ⌘/Ctrl is held the ⌘-hover link and its brief info (`navigation.ts`) own the
  * pointer, as in IDEA. Inlay hints and folded code have their own tooltips.
  */
-export function hoverYields(): boolean {
+export function hoverYields(view: EditorView): boolean {
+  // A diff can stay mounted after navigation. Its body-level tooltip would cover the new tab.
+  if (!view.dom.isConnected || view.dom.closest("[hidden], [aria-hidden='true']")) return true;
   return navigationModifierHeld() || !!pointerTarget()?.closest?.(".cm-lsp-inlay, .cm-foldPlaceholder");
 }
 
@@ -337,7 +389,7 @@ export function hoverCard(children: HTMLElement[]): HTMLElement {
 
 /** Problems always; quick documentation per Settings › Editor › Code Editing. */
 export async function hoverSource(view: EditorView, pos: number) {
-  if (hoverYields()) return null;
+  if (hoverYields(view)) return null;
   const diags: HoverProblem[] = [
     ...contributedProblemsAt(view.state, pos).map(({ from, to, severity, message }) => ({
       from,
@@ -347,15 +399,29 @@ export async function hoverSource(view: EditorView, pos: number) {
     })),
     ...diagnosticsAt(view, pos).map((d) => ({ ...d, contributed: false })),
   ];
+  const documentAtHover = view.state.doc;
+  const contextAtHover = docOf(view);
+  let source: NativeHoverSource | undefined;
   let hover: Hover | null = null;
+  // A navigation started here while the server answers outdates the answer: in the same file the
+  // popup would open where the pointer was, over the target.
+  const gesture = currentGesture(view);
   if (editorPrefs().codeEditing.quickDocOnHover)
     try {
-      hover = await requestHoverWithCommentDocs(view, pos);
+      hover = await requestHover(view, pos, true, (native) => {
+        source = native;
+      });
     } catch (e) {
       reportLspError(view, e, false);
     }
   // ⌘/Ctrl pressed while the server answered.
-  if (hoverYields()) return null;
+  if (
+    currentGesture(view) !== gesture ||
+    hoverYields(view) ||
+    view.state.doc !== documentAtHover ||
+    docOf(view) !== contextAtHover
+  )
+    return null;
   if (!diags.length && !hover) return null;
   let from = pos,
     to = pos;
@@ -390,8 +456,57 @@ export async function hoverSource(view: EditorView, pos: number) {
       if (!entry) return tooltip;
       // The same documentation view as F1's popup: links open in place, ← / →, Edit Source.
       dom.classList.add("cm-lsp-hover-doc");
-      const doc = hoverDoc(entry, () => view.dispatch({ effects: closeHoverTooltips }));
-      tooltip.destroy = mountHoverDoc(dom.appendChild(document.createElement("div")), doc);
+      const doc = hoverDoc(entry, () => view.dispatch({ effects: closeHoverTooltips }), view.themeClasses);
+      const unmountDoc = mountHoverDoc(dom.appendChild(document.createElement("div")), doc, () =>
+        repositionTooltips(view),
+      );
+      tooltip.destroy = unmountDoc;
+      if (source && contextAtHover) {
+        const native = source;
+        const mount = tooltip.mount;
+        let cleanup = () => {};
+        tooltip.mount = (mountedView) => {
+          mount?.(mountedView);
+          const isCurrent = () => {
+            const state = doc.getState();
+            return (
+              dom.isConnected &&
+              view.state.doc === documentAtHover &&
+              docOf(view) === contextAtHover &&
+              state.entries[state.index] === entry
+            );
+          };
+          const close = appendHoverDocumentation(contextAtHover.doc, native, isCurrent, (items) => {
+            for (const markdown of items) {
+              const section = renderMarkup(
+                { kind: "markdown", value: markdown },
+                entry.language,
+                undefined,
+                undefined,
+                true,
+              );
+              section.classList.add("cm-lsp-hover-append");
+              dom.append(section);
+            }
+            repositionTooltips(view);
+          });
+          const off = doc.subscribe((state) => {
+            if (state.entries[state.index] === entry) return;
+            close();
+            const contributions = dom.querySelectorAll(".cm-lsp-hover-append");
+            for (const section of contributions) section.remove();
+            if (contributions.length) repositionTooltips(view);
+          });
+          cleanup = () => {
+            close();
+            off();
+          };
+        };
+        tooltip.destroy = () => {
+          cleanup();
+          unmountDoc();
+        };
+      }
       return tooltip;
     },
   };
@@ -445,19 +560,43 @@ function definitionOf(doc: number, pos: Pos): () => Promise<Location | null> {
 
 /** The documentation `hover` shows for `pos`, with its declaration for Edit Source. */
 function docEntry(view: EditorView, pos: number, hover: Hover): DocEntry {
+  const state = view.state;
   const ctx = docOf(view);
-  const construct = constructAt(view.state, pos, ctx?.language);
+  const { doc } = state;
+  const construct = constructAt(state, pos, ctx?.language);
+  const python = (ctx?.language ?? ctx?.uiMode)?.toLowerCase() === "python";
+  const source = ctx && !construct ? definitionOf(ctx.doc, offsetToPos(doc, pos)) : undefined;
+  let statement: Promise<string | null> | undefined;
+  let externalUrl: string | undefined;
+  let externalResolved = false;
   return {
     markup: hover.contents,
-    language: ctx?.uiMode ?? null,
+    language: ctx?.uiMode ?? ctx?.language ?? null,
     file: ctx?.path,
-    source: ctx && !construct ? definitionOf(ctx.doc, offsetToPos(view.state.doc, pos)) : undefined,
-    externalUrl: construct?.externalUrl,
+    source,
+    // Resolved on demand: a popup only reads the URL when its More Actions menu opens.
+    get externalUrl() {
+      if (!externalResolved) {
+        externalResolved = true;
+        externalUrl =
+          construct?.externalUrl ?? (python ? pythonExternalDocUrl(state, pos, externalDocsMappings()) : undefined);
+      }
+      return externalUrl;
+    },
+    importStatement:
+      ctx && python && source
+        ? () => (statement ??= pythonImportStatement(ctx.path, doc, pos, source).catch(() => null))
+        : undefined,
   };
 }
 
+/** Whether Quick Documentation uses the Documentation tool window rather than a popup. */
+function docsInWindow(): boolean {
+  return !documentationSettings().openInPopup && docWindowVisible() && !docWindowPinned();
+}
+
 function showDoc(view: EditorView, entry: DocEntry, at: number) {
-  if (docWindowVisible()) {
+  if (docsInWindow()) {
     showInDocWindow(entry, view.themeClasses);
     return;
   }
@@ -495,9 +634,9 @@ export async function quickDocumentation(view: EditorView) {
   }
   const pos = view.state.selection.main.head;
   // The Documentation tool window needs no anchor in the editor, so a tab left meanwhile still feeds it.
-  const gone = () => !view.dom.isConnected && !docWindowVisible();
+  const gone = () => !view.dom.isConnected && !docsInWindow();
   // Only the popup needs the caret offset inside the text; a save trimming lines above can leave it past the end.
-  const stale = () => gone() || (pos > view.state.doc.length && !docWindowVisible());
+  const stale = () => gone() || (pos > view.state.doc.length && !docsInWindow());
   const lookup = showLookupDocs(view);
   if (lookup === "shown") return;
   if (lookup === "showing") {
@@ -519,6 +658,106 @@ export async function quickDocumentation(view: EditorView) {
   } catch (e) {
     if (!stale()) reportLspError(view, e, true);
   }
+}
+
+type DocAutoUpdateEvent = Extract<EditorEvent, { type: "caretMoved" | "activeEditorChanged" }>;
+
+function editorForDocEvent(event: DocAutoUpdateEvent): TextEditorHandle | null {
+  if (event.type === "activeEditorChanged" && event.path === null) return null;
+  const active = activeEditor();
+  const { doc } = event;
+  if (active && (doc === null || active.ctx.doc === doc)) return active;
+  const editors = event.path ? editorsFor(event.path) : [];
+  return (doc === null ? (editors[0] ?? active) : editors.find((e) => e.ctx.doc === doc)) ?? null;
+}
+
+/**
+ * How long a caret move waits before Auto-Update asks the language server, so
+ * typing or holding an arrow key sends one request per pause instead of one
+ * per animation frame.
+ */
+export const AUTO_UPDATE_DEBOUNCE_MS = 200;
+
+/**
+ * Auto-Update: refreshes the Documentation tool window as the caret or active
+ * editor changes while the window is visible, Auto-Update is on and the content
+ * is not pinned. Caret moves are debounced; an active-editor change requests at
+ * once and drops any pending caret move. Late answers for a previous position,
+ * a closed editor, a pin, a hidden window, a disabled toggle or explicit
+ * navigation of the window are dropped, as F1 Quick Documentation does;
+ * failures stay silent like any background request.
+ */
+export function installDocumentationAutoUpdate(): () => void {
+  let seq = 0;
+  let disposed = false;
+  const pending = debounce((run: () => void) => run(), AUTO_UPDATE_DEBOUNCE_MS);
+
+  const refresh = (event: DocAutoUpdateEvent) => {
+    pending.cancel();
+    const mine = ++seq;
+    if (!documentationSettings().autoUpdate || docWindowPinned() || !docWindowVisible()) return;
+    const view = editorForDocEvent(event)?.view;
+    if (!view || !view.dom.isConnected) return;
+    const pos = event.type === "caretMoved" ? event.offset : view.state.selection.main.head;
+    if (pos < 0 || pos > view.state.doc.length) return;
+
+    const request = () => {
+      const live = () =>
+        !disposed &&
+        mine === seq &&
+        view.dom.isConnected &&
+        documentationSettings().autoUpdate &&
+        !docWindowPinned() &&
+        docWindowVisible() &&
+        pos <= view.state.doc.length;
+      if (!live()) return;
+      // Explicit navigation (Back/Forward, a followed link, F1) replaces the window's state; drop this late answer.
+      const shown = useDocWindow.getState();
+      const stale = () => !live() || useDocWindow.getState() !== shown;
+      void (async () => {
+        try {
+          const hover = await requestHoverWithCommentDocs(view, pos);
+          if (stale() || !hover) return;
+          showInDocWindow(docEntry(view, pos, hover), view.themeClasses);
+        } catch (e) {
+          if (!stale()) reportLspError(view, e, false);
+        }
+      })();
+    };
+
+    if (event.type === "caretMoved") pending(request);
+    else request();
+  };
+
+  const off = onEditorEvent((event) => {
+    if (event.type === "caretMoved" || event.type === "activeEditorChanged") refresh(event);
+  });
+  return () => {
+    disposed = true;
+    seq++;
+    pending.cancel();
+    off();
+  };
+}
+
+/**
+ * Shift+F1: opens the documentation URL of the symbol at the caret in the
+ * browser — Python's standard library, mapped third-party packages and user
+ * mappings, or a language construct's manual page (PHP).
+ */
+export async function externalDocumentation(view: EditorView) {
+  const ctx = docOf(view);
+  const pos = view.state.selection.main.head;
+  const construct = constructAt(view.state, pos, ctx?.language);
+  const language = ctx?.language ?? ctx?.uiMode;
+  const url =
+    construct?.externalUrl ??
+    (language?.toLowerCase() === "python" ? pythonExternalDocUrl(view.state, pos, externalDocsMappings()) : undefined);
+  if (!url) {
+    showHint(view, "No external documentation found");
+    return;
+  }
+  await openExternalUrl(url).catch(() => {});
 }
 
 const DEFINITION_CONTEXT_BEFORE = 1;

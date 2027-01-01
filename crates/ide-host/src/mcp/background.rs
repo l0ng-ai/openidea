@@ -68,6 +68,8 @@ pub struct BackgroundProjects {
     observer: RwLock<Option<Observer>>,
     /// Set by [`BackgroundProjects::serve_none`].
     serves_none: AtomicBool,
+    /// Set by [`BackgroundProjects::retire`]: only the loaded projects are served.
+    retiring: AtomicBool,
 }
 
 #[derive(Default)]
@@ -173,14 +175,29 @@ impl Policy {
     }
 
     fn resolve(&self, path: &Path, within: Option<&Path>) -> Option<PathBuf> {
+        // A project whose root carries `.noai` is never loaded or served in the background.
         policy::resolve(self.mode, &self.listed, &self.decisions, &self.recents, self.home.as_deref(), path, within)
+            .filter(|root| !ide_core::ai_policy::project_noai(root))
     }
 }
 
 /// The root of the project that serves `path` in the background under the current
 /// settings and trust decisions; with `within`, only a root strictly inside it. Opens nothing.
 pub(crate) fn serving_root(host: &Host, path: &Path, within: Option<&Path>) -> Option<PathBuf> {
-    Policy::current(host)?.resolve(path, within)
+    let background = &host.mcp_background;
+    let root = Policy::current(host)?.resolve(path, within)?;
+    (!background.retiring.load(Ordering::Relaxed) || background.state.lock().entries.contains_key(&root))
+        .then_some(root)
+}
+
+/// Why [`serving_root`] serves nothing for the existing `path`, and what to ask the user for.
+pub(crate) fn refusal(host: &Host, path: &Path) -> &'static str {
+    if host.mcp_background.retiring.load(Ordering::Relaxed) {
+        return "The server of another OpenIDEA that has started serves it now: connect to that one.";
+    }
+    let policy = Policy::current(host);
+    let (mode, decisions) = policy.map_or_else(Default::default, |p| (Some(p.mode), p.decisions));
+    policy::refusal(mode.unwrap_or(McpBackgroundProjects::Off), &decisions, path)
 }
 
 /// How long a project may stay idle; `None` when `minutes` is 0 (never unloaded).
@@ -268,8 +285,11 @@ impl BackgroundProjects {
         if let Some((project, call)) = self.reach(host, root, key) {
             return Ok((key.to_owned(), project, Some(call)));
         }
-        if let Some((window, project)) = host.window_project(root) {
-            return Ok((window, project, None));
+        let existing = host.window_project(root);
+        if let Some((window, project)) = existing.as_ref()
+            && !Host::is_retained(window)
+        {
+            return Ok((window.clone(), project.clone(), None));
         }
         let _opening = {
             let mut state = self.state.lock();
@@ -285,6 +305,10 @@ impl BackgroundProjects {
         };
         if serving_root(host, root, None).as_deref() != Some(root) {
             return Err(IdeError::unavailable(format!("{} is not served in the background", root.display())));
+        }
+        // Reuse the phone's silent view only if background policy allows this root.
+        if let Some((holder, project)) = existing {
+            return Ok((holder, project, None));
         }
         let limit = project_limit(host.global_settings.effective().mcp_server.background_project_limit);
         while self.state.lock().entries.len() >= limit {
@@ -351,6 +375,30 @@ impl BackgroundProjects {
         }
         host.close_project_detached(&key);
         true
+    }
+
+    /// Hands the projects over to another OpenIDEA's server: unloads each one that no call or
+    /// run holds, and opens no other until [`Self::resume`]. It waits for a background open
+    /// that is under way, so call it from a blocking context. `true` once none is left.
+    pub(crate) fn retire(&self, host: &Host) -> bool {
+        // Before the gate: an open that takes it afterwards sees this.
+        self.retiring.store(true, Ordering::Relaxed);
+        let mut removed = false;
+        {
+            let _gate = self.gate.lock();
+            for (root, _) in self.entries() {
+                removed |= self.remove(host, &root, Only::Unheld);
+            }
+        }
+        if removed {
+            self.notify();
+        }
+        self.state.lock().entries.is_empty()
+    }
+
+    /// The server [`Self::retire`] made way for is gone: opens projects again.
+    pub(crate) fn resume(&self) {
+        self.retiring.store(false, Ordering::Relaxed);
     }
 
     /// The projects no call or run holds that have been idle for the configured time at `now`.
@@ -443,11 +491,11 @@ impl BackgroundProjects {
 }
 
 impl Host {
-    /// The window, and its project, that has `root` open as a project (not in LightEdit).
+    /// A window with `root` open, falling back to a retained view if no window remains.
     pub(crate) fn window_project(&self, root: &Path) -> Option<(String, Arc<Project>)> {
         let projects = self.projects.read();
         let windows = projects.iter().filter(|(w, p)| !BackgroundProjects::is_key(w) && !p.light && p.root == root);
-        windows.min_by_key(|(w, _)| w.as_str()).map(|(w, p)| (w.clone(), p.clone()))
+        windows.min_by_key(|(w, _)| (Self::is_retained(w), w.as_str())).map(|(w, p)| (w.clone(), p.clone()))
     }
 
     /// Unloads the background projects the settings and trust decisions no longer serve:

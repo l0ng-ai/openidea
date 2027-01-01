@@ -450,3 +450,82 @@ it("does not ask a tab hidden before the save's request goes out until it is sho
   await showAgain(view);
   expect(mock.markers).toHaveBeenCalledTimes(2);
 });
+
+const refreshMarkers = (path: string | null, languages = ["xml"], root = "/w/a"): PluginEvent => ({
+  type: "lineMarkersChanged",
+  pluginId: "mybatis",
+  root,
+  path,
+  languages,
+});
+
+it("shows a background result without an edit and coalesces a burst of file refreshes", async () => {
+  vi.useFakeTimers();
+  inProject({ trusted: true, root: "/w/a" });
+  mock.markers.mockResolvedValue(answer([]));
+  view = xmlEditor();
+  await vi.advanceTimersByTimeAsync(450);
+  expect(labels(view)).toEqual([]);
+  mock.markers.mockResolvedValue(answer([marker("mybatis", "ready")]));
+  for (let i = 0; i < 100; i++) {
+    mock.event!(refreshMarkers("/w/a/Mapper.xml"));
+    vi.advanceTimersByTime(5);
+  }
+  await vi.advanceTimersByTimeAsync(500);
+  expect(mock.markers).toHaveBeenCalledTimes(2);
+  expect(labels(view)).toEqual(["ready"]);
+});
+
+it("limits a plugin refresh to its file or declared languages in the requested project", async () => {
+  vi.useFakeTimers();
+  inProject({ trusted: true, root: "/w", workspace: { projects: ["/w/a", "/w/b"] } });
+  view = await xmlShowing();
+  const first = mock.event!;
+  const second = await xmlShowing("/w/a/Other.xml", 3);
+  onTestFinished(() => second.destroy());
+  const both = async (event: PluginEvent) => {
+    mock.markers.mockClear();
+    first(event);
+    mock.event!(event);
+    await vi.advanceTimersByTimeAsync(450);
+    return mock.markers.mock.calls;
+  };
+  expect(await both(refreshMarkers(null, ["*"], "/w/b"))).toEqual([]);
+  expect(await both(refreshMarkers(null, ["java"]))).toEqual([]);
+  expect(await both(refreshMarkers("/w/a/Other.xml"))).toEqual([[3]]);
+  expect(await both(refreshMarkers(null, ["java", "xml"]))).toEqual([[2], [3]]);
+  expect(await both(refreshMarkers(null, ["*"]))).toEqual([[2], [3]]);
+  expect(await both(refreshMarkers(null, ["xml"], "/w"))).toEqual([[2], [3]]);
+  expect(mock.languages).not.toHaveBeenCalled();
+  inProject({ trusted: true, root: "/w/b", workspace: { projects: ["/w/b", "/w/a"] } });
+  expect(await both(refreshMarkers(null, ["*"], "/w/b"))).toEqual([]);
+  inProject({ root: "/w/a", trusted: false });
+  expect(await both(refreshMarkers(null))).toEqual([]);
+});
+
+it("defers a hidden tab's refresh until shown and keeps its late markers until the next answer", async () => {
+  vi.useFakeTimers();
+  inProject({ trusted: true, root: "/w/a" });
+  view = await xmlShowing();
+  view.dom.remove();
+  mock.markers.mockResolvedValueOnce(answer([], ["mybatis"]));
+  mock.event!(refreshMarkers(null));
+  await vi.advanceTimersByTimeAsync(450);
+  mock.event!(refreshMarkers("/w/a/Mapper.xml"));
+  await vi.advanceTimersByTimeAsync(450);
+  expect(mock.markers).toHaveBeenCalledTimes(1);
+  await showAgain(view);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(mock.markers).toHaveBeenCalledTimes(2);
+  expect(labels(view)).toEqual(["old"]);
+  let reply!: (value: unknown) => void;
+  mock.markers.mockReturnValueOnce(new Promise((resolve) => (reply = resolve)));
+  mock.event!(refreshMarkers(null));
+  await vi.advanceTimersByTimeAsync(450);
+  expect(mock.markers).toHaveBeenCalledTimes(3);
+  expect(labels(view)).toEqual(["old"]);
+  expect(view.dom.querySelectorAll(".cm-openidea-iconSpacer")).toHaveLength(1);
+  reply(answer([]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(labels(view)).toEqual([]);
+});

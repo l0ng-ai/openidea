@@ -83,3 +83,31 @@ test("the scratch language chooser fits short windows and keeps recents separate
     .poll(() => page.evaluate(() => localStorage.getItem("scratch-layout-opened")))
     .toBe("/test-app-data/scratches/scratch.json");
 });
+
+test("the list of scratch files keeps long names and folders inside the popup", async ({ workbench: page }) => {
+  const name = "quarterly-reconciliation-of-regional-settlements-draft.sql";
+  const folder = "experiments with a rather long folder name";
+  await page.evaluate(
+    async ({ name, folder }) => {
+      const store = "/src/features/scratch/store.ts";
+      const { openScratchFiles } = await import(/* @vite-ignore */ store);
+      const at = (folder: string, name: string) => ({
+        path: ["/test-app-data/scratches", folder, name].filter(Boolean).join("/"),
+        name,
+        folder,
+        mtimeMs: 0,
+      });
+      openScratchFiles([at(folder, name), at("", "scratch.py")]);
+    },
+    { name, folder },
+  );
+  const dialog = page.getByRole("dialog", { name: "Scratch Files", exact: true });
+  await expect(dialog.getByRole("textbox", { name: "Filter files" })).toBeFocused();
+  const popup = (await dialog.boundingBox())!;
+  const label = (await dialog.getByTitle(name).boundingBox())!;
+  const path = (await dialog.getByText(folder).boundingBox())!;
+  expect(label.width).toBeGreaterThan(80);
+  expect(path.width).toBeGreaterThan(40);
+  expect(label.x + label.width).toBeLessThanOrEqual(path.x);
+  expect(path.x + path.width).toBeLessThanOrEqual(popup.x + popup.width);
+});

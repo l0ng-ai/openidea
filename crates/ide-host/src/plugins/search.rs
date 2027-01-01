@@ -116,7 +116,7 @@ impl PluginHost {
             loaded.status().is_live()
                 && loaded.meta.lock().pending.is_empty()
                 && self.ui.items(POINT, Some(plugin)).iter().any(|d| d.key == category)
-                && loaded.dev_root.as_deref().is_none_or(|r| invocation.workspace_root.as_deref() == Some(r))
+                && self.enabled_for_project(&loaded, invocation.workspace_root.as_deref())
                 && invocation
                     .workspace_root
                     .as_ref()

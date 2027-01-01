@@ -15,7 +15,7 @@ impl crate::SearchScope {
         let mut aliases = Vec::new();
         if let Some(selected) = selected.as_ref().and_then(|p| p.strip_prefix(root).ok())
             && paths.iter().any(|mark| selected.starts_with(mark))
-            && let Some(target) = contained_directory(root, selected)
+            && let Some(target) = directory_target(root, selected)
         {
             paths.retain(|mark| !selected.starts_with(mark));
             // A selected link is walked under its own name. Independent marks at its target
@@ -42,7 +42,7 @@ impl crate::SearchScope {
 }
 
 /// The walker follows an explicitly supplied root even though it skips links below it.
-fn contained_directory(root: &Path, selected: &Path) -> Option<std::path::PathBuf> {
+fn directory_target(root: &Path, selected: &Path) -> Option<std::path::PathBuf> {
     let safe =
         |p: &Path| p.components().all(|c| matches!(c, Component::Normal(name) if !name.eq_ignore_ascii_case(".git")));
     if !safe(selected) {
@@ -50,8 +50,23 @@ fn contained_directory(root: &Path, selected: &Path) -> Option<std::path::PathBu
     }
     let real_root = root.canonicalize().ok()?;
     let real = root.join(selected).canonicalize().ok()?;
-    let target = real.strip_prefix(real_root).ok()?;
-    safe(target).then(|| target.to_owned())
+    if let Ok(target) = real.strip_prefix(real_root) {
+        return safe(target).then(|| target.to_owned());
+    }
+    if real.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git")) {
+        return None;
+    }
+    // The first link, not the nearest exclusion, bounds the external tree. A directory
+    // below it may be marked independently, but a second link must not escape that tree.
+    let mut link = root.to_owned();
+    for part in selected {
+        link.push(part);
+        if link.is_symlink() {
+            let relative = real.strip_prefix(link.canonicalize().ok()?).ok()?;
+            return Some(link.strip_prefix(root).ok()?.join(relative));
+        }
+    }
+    None
 }
 
 /// Masks without a `/` match the file name; masks with one match the path
@@ -67,14 +82,14 @@ pub struct FileMask {
 }
 
 impl FileMask {
-    /// Every entry may hold several comma-separated masks; a leading `!`
+    /// Every entry may hold several comma-separated masks (`*.{ts,tsx}` is one); a leading `!`
     /// moves a mask to the opposite list.
     pub fn new(include: &[String], exclude: &[String]) -> IdeResult<Self> {
         let mut inc = Lists::default();
         let mut exc = Lists::default();
         let mut dirs = Lists::default();
         for (entries, is_include_list) in [(include, true), (exclude, false)] {
-            for mask in entries.iter().flat_map(|e| e.split(',')) {
+            for mask in entries.iter().flat_map(|e| split_masks(e)) {
                 let mask = mask.trim();
                 let (negated, mask) = match mask.strip_prefix('!') {
                     Some(rest) => (true, rest.trim()),
@@ -106,6 +121,29 @@ impl FileMask {
         })
     }
 
+    /// Whether `include` / `exclude` contain at least one positive inclusion mask, without
+    /// compiling the globs.
+    pub fn has_include_entries(include: &[String], exclude: &[String]) -> bool {
+        for (entries, is_include_list) in [(include, true), (exclude, false)] {
+            for mask in entries.iter().flat_map(|e| split_masks(e)) {
+                let mask = mask.trim();
+                let (negated, mask) = match mask.strip_prefix('!') {
+                    Some(rest) => (true, rest.trim()),
+                    None => (false, mask),
+                };
+                if !mask.is_empty() && is_include_list != negated {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether at least one positive include mask was configured.
+    pub fn has_include(&self) -> bool {
+        self.has_include
+    }
+
     pub(crate) fn has_directory_exclusions(&self) -> bool {
         !self.exclude_dirs.is_empty()
     }
@@ -130,6 +168,28 @@ impl FileMask {
     }
 }
 
+/// Splits an entry at its commas, except those that belong to a mask: in `{ts,tsx}`, in a
+/// character class or after a backslash.
+fn split_masks(entry: &str) -> impl Iterator<Item = &str> {
+    let (mut depth, mut in_class, mut escaped) = (0usize, false, false);
+    entry.split(move |c| {
+        if std::mem::take(&mut escaped) {
+            return false;
+        }
+        match c {
+            '\\' => escaped = true,
+            ']' => in_class = false,
+            _ if in_class => {}
+            '[' => in_class = true,
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' => return depth == 0,
+            _ => {}
+        }
+        false
+    })
+}
+
 struct Lists {
     name: GlobSetBuilder,
     path: GlobSetBuilder,
@@ -150,6 +210,7 @@ impl Lists {
         let glob = GlobBuilder::new(mask)
             .literal_separator(true)
             .backslash_escape(true)
+            .empty_alternates(true)
             .case_insensitive(cfg!(any(target_os = "macos", target_os = "windows")))
             .build()
             .map_err(|e| IdeError::invalid(format!("Invalid file mask `{mask}`: {}", e.kind())))?;
@@ -184,6 +245,37 @@ mod tests {
         assert!(m.matches("Main.java"));
         assert!(!m.matches("src/MainTest.kt"));
         assert!(!m.matches("src/main.rs"));
+    }
+
+    #[test]
+    fn brace_masks() {
+        let m = mask(&["*.{ts,tsx}, !*.{test,spec}.ts"], &[]);
+        assert!(m.matches("src/a.ts"));
+        assert!(m.matches("src/a.tsx"));
+        assert!(!m.matches("src/a.test.ts"));
+        assert!(!m.matches("src/a.js"));
+
+        let m = mask(&["{src,lib}/**/*.{c,h}pp, *.md"], &["{lib,src}/gen/**"]);
+        assert!(m.matches("lib/x/a.hpp"));
+        assert!(m.matches("README.md"));
+        assert!(!m.matches("test/a.cpp"));
+        assert!(!m.matches("src/gen/a.cpp"));
+        assert!(m.excludes_dir("src/gen"));
+
+        let m = mask(&["*.ts{,x}"], &[]);
+        assert!(m.matches("a.ts"));
+        assert!(m.matches("a.tsx"));
+        assert!(!m.matches("a.tsv"));
+    }
+
+    #[test]
+    fn literal_braces_do_not_join_masks() {
+        for entry in [r"a\{b, *.rs", "a[{]b, *.rs"] {
+            let m = mask(&[entry], &[]);
+            assert!(m.matches("a{b"), "{entry}");
+            assert!(m.matches("main.rs"), "{entry}");
+        }
+        assert!(FileMask::new(&["*.{ts, *.rs".into()], &[]).is_err());
     }
 
     #[test]

@@ -1,0 +1,10 @@
+.sheet > :global([data-dialog-body]) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  --size-icon-button-small: var(--h-list-row);
+}
+
+.sheet input {
+  font-size: 16px;
+}

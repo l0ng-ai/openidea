@@ -1,12 +1,14 @@
+import { useShallow } from "zustand/react/shallow";
 import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
+import { call, commands } from "@/platform/ipc";
 import { Icon, T } from "@/ui";
-import { refreshNow, repoName, useVcs } from "./store";
+import { lostRoots, refreshNow, repoName, useVcs } from "./store";
 import styles from "./common.module.css";
 
 /** Banner shown in Commit and Git Log views while one or more mapped repositories are unreachable. */
 export function UnavailableReposBanner() {
-  const unavailableRoots = useVcs((s) => s.unavailableRoots);
+  const unavailableRoots = useVcs(useShallow(lostRoots));
   const loading = useVcs((s) => s.unavailableRoots.length > 0 && s.loading);
   const tx = useTx();
   if (!unavailableRoots.length) return null;
@@ -25,6 +27,8 @@ export function UnavailableReposBanner() {
         disabled={loading}
         onClick={() => {
           void refreshNow();
+          // Drops worktrees Git removed; the backend's VcsChanged refreshes again when it does.
+          void call(commands.vcsRefreshRoots()).catch(() => undefined);
           void executeAction("project.refresh");
         }}
       >

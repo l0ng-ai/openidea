@@ -83,6 +83,9 @@ export function alsoInDiff(
       return !!view && (usable(view) || throughWorkingCopy(view));
     },
     run: (c) => {
+      // A caller that passed its own context (the diff's context menu with the
+      // clicked position) is not asking for the focused pane's caret.
+      if (c.arg !== undefined) return action.run(c);
       if (!c.ctx.diffEditorFocus && !c.ctx.embeddedEditorFocus) return action.run(c);
       const view = focusedDiffPane(false);
       if (!view) return;

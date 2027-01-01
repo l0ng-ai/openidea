@@ -137,6 +137,14 @@ describe("pairsRenames", () => {
 });
 
 describe("mergeRepoStatus", () => {
+  it("drops a clean submodule's gitlink and files without touching its parent's other rows", () => {
+    const roots = ["/ws", "/ws/module", "/ws/sibling"];
+    const parent = file("/ws/parent.ts", "parent.ts");
+    const sibling = file("/ws/sibling/s.ts", "s.ts");
+    const base = [parent, file("/ws/module", "module"), file("/ws/module/m.ts", "m.ts"), sibling];
+    expect(mergeRepoStatus(base, roots, ["/ws/module"], [])).toEqual([parent, sibling]);
+  });
+
   it("replaces only rows owned by the changed repository and preserves sibling and nested repos", () => {
     const roots = ["/ws/parent", "/ws/parent/nested", "/ws/other"];
     const base = [
@@ -254,14 +262,20 @@ describe("refreshes during a steady stream of watcher batches", () => {
     return () => statusPaths.mock.calls.length + fullStatus.mock.calls.length;
   }
 
-  // An outer repository at /ws and one nested in it with an uncommitted file. The backend answers
-  // a path with the innermost repository enclosing it, so the nested root itself goes to the outer
-  // repository, which has nothing to report for it.
+  // Reading a nested Git root answers for the files in that repository and the parent's gitlink.
   function nestedRepos() {
     twoRepos(["/ws", "/ws/module"]);
     const keep = file("/ws/module/keep.ts", "keep.ts");
-    vi.mocked(commands.vcsStatus).mockResolvedValue({ status: "ok", data: [keep] });
-    useVcs.setState({ status: [keep] });
+    const staged: FileStatus = { ...keep, staged: "modified", unstaged: null };
+    const link = file("/ws/module", "module");
+    const parent = file("/ws/parent.ts", "parent.ts");
+    vi.mocked(commands.vcsStatus).mockResolvedValue({ status: "ok", data: [staged, link, parent] });
+    vi.mocked(commands.vcsStatusPaths).mockImplementation(async (paths) => ({
+      status: "ok",
+      data: paths.includes("/ws/module") ? [staged, link] : [],
+    }));
+    useVcs.setState({ status: [keep, parent], kinds: { "/ws": "git", "/ws/module": "git" } });
+    return [staged, link, parent];
   }
 
   // A file written every 200 ms: the watcher (100 ms quiet window) sends a batch every 200 ms.
@@ -297,11 +311,22 @@ describe("refreshes during a steady stream of watcher batches", () => {
     expect(useVcs.getState().status.map((f) => f.path)).toContain("/ws/repo-a/edited.ts");
   });
 
-  it("keeps a nested repository's changes after a vcsChanged for it alone", async () => {
-    nestedRepos();
+  it("refreshes only the nested Git root after its own vcsChanged, including its gitlink", async () => {
+    const expected = nestedRepos();
     scheduleRepoRefresh("/ws/module", 200);
     await vi.advanceTimersByTimeAsync(2000);
-    expect(useVcs.getState().status.map((f) => f.path)).toContain("/ws/module/keep.ts");
+    expect(commands.vcsStatusPaths).toHaveBeenCalledWith(["/ws/module"]);
+    expect(commands.vcsStatus).not.toHaveBeenCalled();
+    expect(useVcs.getState().status).toEqual(expected);
+  });
+
+  it.each(["/ws", "/ws/module"])("uses a full refresh when %s is a Subversion working copy", async (svn) => {
+    nestedRepos();
+    useVcs.setState((s) => ({ kinds: { ...s.kinds, [svn]: "subversion" } }));
+    scheduleRepoRefresh("/ws/module", 200);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(commands.vcsStatus).toHaveBeenCalledOnce();
+    expect(commands.vcsStatusPaths).not.toHaveBeenCalled();
   });
 
   it("keeps a nested repository's changes when its vcsChanged lands between batches", async () => {

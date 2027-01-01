@@ -1,6 +1,6 @@
 import { Prec, RangeSetBuilder, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
-import { inlineBackground } from "./inlineBg";
+import { FULL_ROW_PADDING, inlineBackground } from "./inlineBg";
 
 /**
  * `drawSelection` paints the selection in a layer behind the text, so any mark with its own
@@ -40,6 +40,9 @@ const theme = EditorView.baseTheme({
   ".cm-openidea-selected": {
     "--openidea-selected-bg": "var(--editor-selection-inactive, var(--bg-editor-selection-inactive))",
     ...inlineBackground("var(--openidea-selected-bg)"),
+    // Chromium paints glyphs a pixel lower with half-pixel padding. Round up to keep the full
+    // row covered. Style-mod emits this after the fallback for engines without CSS round().
+    paddingBlock_rounded: `round(up, ${FULL_ROW_PADDING}, 1px)`,
     // Unset (the default `inherit`): the declaration drops and the syntax colours show through.
     color: "var(--fg-editor-selection)",
     WebkitTextFillColor: "var(--fg-editor-selection)",

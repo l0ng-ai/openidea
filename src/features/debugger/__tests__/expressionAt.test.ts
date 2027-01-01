@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { ensureSyntaxTree } from "@codemirror/language";
 import { java } from "@codemirror/lang-java";
+import { parsedState } from "@/test/parsedState";
 import { expressionAt } from "../editor/valueTooltip";
 
 /** The expression around the `|` in `line`. */
@@ -19,6 +19,13 @@ describe("expression at the mouse for Quick Evaluate (#4772)", () => {
     expect(at("String n = vo.getChd|rnum();", true)).toBe("vo.getChdrnum()");
     expect(at('x = f|(a, g(b), "c)");', true)).toBe('f(a, g(b), "c)")');
     expect(at("x = list.g|et (i);", true)).toBe("list.get (i)");
+  });
+
+  it("keeps supplementary-plane letters in the name", () => {
+    expect(at("x = 𠮷|v + 1;", false)).toBe("𠮷v");
+    expect(at("x = 𠮷.𠮷|v;", false)).toBe("𠮷.𠮷v");
+    expect(at("x = 吉.吉|v;", false)).toBe("吉.吉v");
+    expect(at("x = a|𝟙 + 1;", false)).toBe("a𝟙");
   });
 
   it("follows member chains through calls and indexing to the clicked member", () => {
@@ -43,8 +50,7 @@ function inJava(statement: string, calls: boolean) {
   const prefix = "class A { void f() { ";
   const doc = `${prefix}${statement} } }`;
   const pos = doc.indexOf("|");
-  const view = new EditorView({ state: EditorState.create({ doc: doc.replace("|", ""), extensions: java() }) });
-  ensureSyntaxTree(view.state, view.state.doc.length, 1000);
+  const view = new EditorView({ state: parsedState({ doc: doc.replace("|", ""), extensions: java() }) });
   const text = expressionAt(view, pos, { calls })?.text ?? null;
   view.destroy();
   return text;

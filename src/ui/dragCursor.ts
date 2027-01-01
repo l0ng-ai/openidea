@@ -24,9 +24,9 @@ function listenForEnd() {
   window.addEventListener("blur", releaseAll);
 }
 
-/** Returns the release function; call it when the drag ends or is cancelled. */
-export function lockDragCursor(cursor: DragCursor): () => void {
-  const surface = cursorSurface(cursor);
+/** Returns the release function; call it when the drag ends or is cancelled. `doc`: where the drag is. */
+export function lockDragCursor(cursor: DragCursor, doc = document): () => void {
+  const surface = cursorSurface(cursor, doc);
   listenForEnd();
   let released = false;
   const release = () => {
@@ -44,13 +44,13 @@ export function lockScrollbarCursor(): () => void {
   return () => surface.remove();
 }
 
-function cursorSurface(cursor: DragCursor | "default") {
+function cursorSurface(cursor: DragCursor | "default", doc = document) {
   // Changing an inherited cursor restyles every glyph in a large editor.
-  const surface = document.createElement("div");
+  const surface = doc.createElement("div");
   if (cursor === "default") surface.setAttribute("data-scrollbar-drag-surface", "");
   else surface.setAttribute("data-drag-cursor-surface", cursor);
   surface.style.cursor = cursor;
   surface.setAttribute("aria-hidden", "true");
-  document.body.appendChild(surface);
+  doc.body.appendChild(surface);
   return surface;
 }

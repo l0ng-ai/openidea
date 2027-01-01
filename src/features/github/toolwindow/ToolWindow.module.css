@@ -51,7 +51,6 @@
   font-size: var(--fs-small);
   text-overflow: ellipsis;
   white-space: nowrap;
-  cursor: pointer;
 }
 .accountBadge:hover {
   background: var(--bg-hover);

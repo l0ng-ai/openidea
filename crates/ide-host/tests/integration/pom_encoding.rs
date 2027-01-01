@@ -88,7 +88,7 @@ async fn pom_encodings_loaded(host: &Host, window: &str) {
 #[test]
 fn maven_source_encoding_configures_the_modules_sources() {
     let tmp = tempfile::tempdir().unwrap();
-    let project = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let project = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     fs::create_dir_all(&project).unwrap();
     fixture(&project);
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
@@ -125,7 +125,7 @@ fn maven_source_encoding_configures_the_modules_sources() {
 #[test]
 fn settings_reloads_keep_the_pom_encodings_and_utf8_in_a_pom_is_a_choice() {
     let tmp = tempfile::tempdir().unwrap();
-    let project = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let project = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     fs::create_dir_all(&project).unwrap();
     fixture(&project);
     write(&project, "plain/src/main/java/C.java", "class C {}\n");
@@ -152,7 +152,7 @@ fn settings_reloads_keep_the_pom_encodings_and_utf8_in_a_pom_is_a_choice() {
 #[test]
 fn editorconfig_wins_over_the_pom_source_encoding() {
     let tmp = tempfile::tempdir().unwrap();
-    let project = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let project = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     fs::create_dir_all(&project).unwrap();
     fixture(&project);
     write(&project, ".editorconfig", "root = true\n[legacy/src/**]\ncharset = windows-1252\n");

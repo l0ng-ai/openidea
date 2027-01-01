@@ -55,6 +55,28 @@ async function stubRepository(page: Page) {
   }, ROOT);
 }
 
+test("commit message completes included files automatically and on Ctrl+Space", async ({ workbench: page }) => {
+  await openFromTree(page, "build.gradle.kts");
+  await stubRepository(page);
+  await page.keyboard.press("Meta+k");
+  const message = page.getByRole("textbox", { name: "Commit message" });
+  await expect(message).toBeFocused();
+  const list = page.getByRole("listbox", { name: "Included files" });
+  await page.keyboard.type("Fix buil");
+  await expect(list).toBeHidden();
+  await page.keyboard.press("d");
+  await expect(list.getByRole("option", { name: "build.gradle.kts" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(message).toBeFocused();
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Control+Space");
+  await expect(list).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(list).toBeHidden();
+  await expect(message).toHaveText("Fix build.gradle.kts");
+  await expect(message).toBeFocused();
+});
+
 test("⌘K commits the checked changes with the typed message", async ({ workbench: page }) => {
   await openFromTree(page, "build.gradle.kts");
   await stubRepository(page);
@@ -134,6 +156,52 @@ test("the Commit badge clears after committing even when branch information fail
   await expect(badge).toHaveText("1");
 });
 
+test("a failed status read blocks Commit until Retry lists the changes again", async ({ workbench: page }) => {
+  await stubRepository(page);
+  await page.keyboard.press("Meta+k");
+  const panel = page.getByRole("region", { name: "Commit", exact: true });
+  const commit = panel.getByRole("button", { name: "Commit", exact: true });
+  const message = panel.getByRole("textbox", { name: "Commit message" });
+  const file = panel.getByRole("checkbox", { name: "Include build.gradle.kts in commit" });
+  await message.fill("Return order DTOs from create");
+  await expect(commit).toBeEnabled();
+  await page.evaluate(() => {
+    const h = window.__ipc.handlers;
+    const read = h.vcs_status!;
+    let denied = true;
+    h.vcs_status = (args) => {
+      if (denied) throw { kind: "internal", message: "Permission denied", data: null };
+      return read(args);
+    };
+    h.allow_status = () => {
+      denied = false;
+    };
+  });
+
+  await commit.click();
+  const banner = panel.getByRole("status", { name: "Could not load local changes" });
+  await expect(banner).toBeVisible();
+  await expect(commit).toBeDisabled();
+  await expect(panel.getByRole("button", { name: "Commit and Push…" })).toBeDisabled();
+  await message.press("Meta+Enter");
+  await file.press("Meta+Enter");
+  await expect(message).toHaveText("Return order DTOs from create");
+  await expect(file).toBeChecked();
+
+  await banner.getByRole("button", { name: "Retry" }).click();
+  await expect(banner.getByRole("button", { name: "Retry" })).toBeEnabled();
+  await expect(commit).toBeDisabled();
+  expect(await ipcCalls(page, "vcs_commit")).toHaveLength(0);
+
+  await page.evaluate(() => window.__ipc.handlers.allow_status!({}));
+  await banner.getByRole("button", { name: "Retry" }).click();
+  await expect(banner).toBeHidden();
+  await expect(file).toBeChecked();
+  await message.press("Meta+Enter");
+  await expect(page.getByText(/1 file committed: Return order DTOs from create/)).toBeVisible();
+  expect(await ipcCalls(page, "vcs_commit")).toHaveLength(1);
+});
+
 test("commit options align author fields and keep the date editable in a narrow dialog", async ({
   workbench: page,
 }) => {
@@ -207,6 +275,40 @@ test("the Commit window focuses changes first and Commit action focuses the mess
   await expect(changes).toBeFocused();
   await page.keyboard.press("Meta+k");
   await expect(message).toBeFocused();
+});
+
+test("the Commit Changes dialog selects its draft only when it opens", async ({ workbench: page }) => {
+  await stubRepository(page);
+  await page.evaluate(async () => {
+    const projectModule = "/src/platform/project.ts";
+    const { useProject } = await import(/* @vite-ignore */ projectModule);
+    const { settings } = useProject.getState();
+    useProject.setState({
+      settings: { ...settings, vcs: { ...settings?.vcs, commit: { ...settings?.vcs?.commit, nonModal: false } } },
+    });
+  });
+  const dialog = page.getByRole("dialog", { name: "Commit Changes", exact: true });
+  const message = dialog.getByRole("textbox", { name: "Commit message" });
+  await page.keyboard.press("Meta+k");
+  await expect(message).toBeFocused();
+  await page.keyboard.type("Update parser");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("Handle empty input");
+  const draft = "Update parser\nHandle empty input";
+  await expect.poll(() => fieldText(message)).toBe(draft);
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(dialog).toBeHidden();
+
+  await page.keyboard.press("Meta+k");
+  await expect(message).toBeFocused();
+  await expect.poll(() => fieldText(message)).toBe(draft);
+  await page.keyboard.type("New draft");
+  await expect.poll(() => fieldText(message)).toBe("New draft");
+  await dialog.getByRole("tree", { name: "Changes" }).focus();
+  await message.focus();
+  await page.keyboard.type("!");
+  await expect.poll(() => fieldText(message)).toBe("New draft!");
+  expect(await ipcCalls(page, "vcs_commit")).toEqual([]);
 });
 
 test("continuing a resolved revert reviews staged changes and keeps the draft for a retry", async ({

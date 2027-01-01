@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use tauri::AppHandle;
 
 /// First argument from `Contents/Resources/bin/openidea`.
-const CLI_FLAG: &str = "--cli";
+pub(crate) const CLI_FLAG: &str = "--cli";
 /// How long a starting app has to open its socket.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -22,6 +22,10 @@ pub fn run(identifier: &str) -> Option<i32> {
         return None;
     }
     let args: Vec<String> = args.collect();
+    #[cfg(target_os = "linux")]
+    if desktop_entry_launch(&args, std::io::IsTerminal::is_terminal(&std::io::stdout())) {
+        return Some(exec_app(&args));
+    }
     #[cfg(windows)]
     ide_cli::attach_console();
     Some(match client(identifier, &args) {
@@ -33,10 +37,36 @@ pub fn run(identifier: &str) -> Option<i32> {
     })
 }
 
+/// The desktop entry starts `openidea`, `openidea --new-window` and `openidea <link>` by name, so the
+/// command installed in `~/.local/bin` receives them when it shadows the packaged `/usr/bin/openidea`.
+/// Those launches, the bare one and a link only when no terminal is attached, go to the app itself.
+#[cfg(any(target_os = "linux", test))]
+fn desktop_entry_launch(args: &[String], terminal: bool) -> bool {
+    match args {
+        [] => !terminal,
+        [arg] => arg == "--new-window" || (!terminal && ide_cli::link::is_registered(arg)),
+        _ => false,
+    }
+}
+
+/// Replaces this process with the app, started with `args` as the desktop entry gives them.
+#[cfg(target_os = "linux")]
+fn exec_app(args: &[String]) -> i32 {
+    use std::os::unix::process::CommandExt;
+    let error = match std::env::current_exe() {
+        Ok(exe) => std::process::Command::new(exe).args(args).exec(),
+        Err(e) => e,
+    };
+    eprintln!("openidea: cannot start OpenIDEA: {error}");
+    1
+}
+
 fn client(identifier: &str, args: &[String]) -> Result<(), String> {
     let cwd = std::env::current_dir().map_err(|e| format!("no working directory: {e}"))?;
     let command = args::parse(args, &cwd)?;
     let diff = matches!(command, Command::Diff(_));
+    let new_window = matches!(command, Command::OpenInNewWindow(_));
+    let link = if let Command::Link(link) = &command { Some(link.clone()) } else { None };
     let targets = match command {
         Command::Help => {
             print!("{}", args::USAGE);
@@ -47,10 +77,12 @@ fn client(identifier: &str, args: &[String]) -> Result<(), String> {
             println!("Build #{}", option_env!("OPENIDEA_BUILD").unwrap_or("dev"));
             return Ok(());
         }
-        Command::Open(targets) | Command::Diff(targets) => targets,
+        Command::McpServe => return crate::mcp_serve::run(identifier),
+        Command::Open(targets) | Command::OpenInNewWindow(targets) | Command::Diff(targets) => targets,
+        Command::Link(_) => Vec::new(),
     };
     let socket = socket::socket_path(identifier).ok_or("no cache directory for the OpenIDEA socket")?;
-    let request = Request { diff, ..Request::open(targets) };
+    let request = Request { diff, new_window, link, ..Request::open(targets) };
     let response = match socket::send(&socket, &request) {
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
             start_app()?;
@@ -64,12 +96,17 @@ fn client(identifier: &str, args: &[String]) -> Result<(), String> {
     }
 }
 
+/// This executable, at a path that outlives this process.
+pub(crate) fn executable() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    ide_cli::install::stable_executable(&exe, ide_host::data_dirs::app_image(&exe).as_deref())
+        .map_err(|e| e.to_string())
+}
+
 /// Starts the app detached from this terminal: through Launch Services for a
 /// bundle, else (a development build) this executable without [`CLI_FLAG`].
 fn start_app() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let image = if cfg!(target_os = "linux") { std::env::var_os("APPIMAGE").map(PathBuf::from) } else { None };
-    let exe = ide_cli::install::stable_executable(&exe, image.as_deref()).map_err(|e| e.to_string())?;
+    let exe = executable()?;
     let mut command = match app_bundle(&exe) {
         Some(bundle) => {
             let mut open = std::process::Command::new("/usr/bin/open");
@@ -113,6 +150,12 @@ pub fn serve(app: &AppHandle, identifier: &str) {
     let Some(socket) = socket::socket_path(identifier) else { return };
     let app = app.clone();
     let served = socket::serve(&socket, move |request| {
+        if let Some(link) = request.link {
+            return match crate::windows::open_link(&app, link) {
+                Ok(()) => Response::Ok,
+                Err(e) => Response::Error { message: e.message },
+            };
+        }
         let handle = app.clone();
         match app.run_on_main_thread(move || {
             if request.diff {
@@ -125,7 +168,7 @@ pub fn serve(app: &AppHandle, identifier: &str) {
                     );
                 }
             } else {
-                crate::windows::open_targets(&handle, request.targets);
+                crate::windows::open_targets(&handle, request.targets, request.new_window);
             }
         }) {
             Ok(()) => Response::Ok,
@@ -167,5 +210,21 @@ mod tests {
         let expected = cfg!(target_os = "macos").then(|| PathBuf::from("/Applications/OpenIDEA.app"));
         assert_eq!(app_bundle(exe), expected);
         assert_eq!(app_bundle(Path::new("/repo/target/debug/openidea")), None);
+    }
+
+    #[test]
+    fn desktop_entry_launches_go_to_the_app() {
+        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(desktop_entry_launch(&args(&[]), false));
+        assert!(!desktop_entry_launch(&args(&[]), true));
+        assert!(desktop_entry_launch(&args(&["--new-window"]), true));
+        assert!(desktop_entry_launch(&args(&["--new-window"]), false));
+        assert!(!desktop_entry_launch(&args(&["--new-window", "project"]), true));
+        assert!(!desktop_entry_launch(&args(&["project"]), false));
+        // A link clicked in a browser, whose errors the app shows; a terminal prints them itself.
+        let link = "openidea://open?ssh=devbox&project=/srv/app";
+        assert!(desktop_entry_launch(&args(&[link]), false));
+        assert!(!desktop_entry_launch(&args(&[link]), true));
+        assert!(!desktop_entry_launch(&args(&["ssh://devbox/srv/app"]), false));
     }
 }

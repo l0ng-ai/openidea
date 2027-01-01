@@ -142,6 +142,9 @@ export function registerComposerInstall(): () => void {
     onIdeEvent("excludedDirsChanged", (e) => {
       if (e.dirs.some((d) => WATCHED.test(d))) recheck();
     }),
+    onIdeEvent("settingsChanged", (e) => {
+      if (!e.key || e.key === "languages.php" || e.key === "languages.php.composerJson") recheck();
+    }),
     onIdeEvent("projectTrustChanged", () => recheck()),
     useProject.subscribe((s, prev) => {
       if (s.project?.root === prev.project?.root) return;

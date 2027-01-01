@@ -1,0 +1,122 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+index 75eb117a155b632253c784985caba8c976199ebd..99f98915622a863aca20450049f173f3a8fb8d21 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -736,9 +736,34 @@ class ChangeDesc {
+     in `this` happened before the ones in `other`.
+     */
+     mapDesc(other, before = false) { return other.empty ? this : mapSet(this, other, before); }
++    // Where `mapPos` starts in a set of many changes: folds, diagnostics and marks are mapped one by one, and
++    // each would walk all changes before it. Returns [section, old position, new position] left of `pos`.
++    seek(pos) {
++        if (this.sections.length < 512)
++            return [0, 0, 0];
++        if (!this.stops) {
++            this.stops = [];
++            for (let i = 0, posA = 0, posB = 0; i < this.sections.length; i += 2) {
++                if (i % 128 == 0)
++                    this.stops.push([i, posA, posB]);
++                let len = this.sections[i], ins = this.sections[i + 1];
++                posA += len;
++                posB += ins < 0 ? len : ins;
++            }
++        }
++        let lo = 0, hi = this.stops.length;
++        while (hi - lo > 1) {
++            let mid = (lo + hi) >> 1;
++            if (this.stops[mid][1] < pos)
++                lo = mid;
++            else
++                hi = mid;
++        }
++        return this.stops[lo];
++    }
+     mapPos(pos, assoc = -1, mode = exports.MapMode.Simple) {
+-        let posA = 0, posB = 0;
+-        for (let i = 0; i < this.sections.length;) {
++        let [start, posA, posB] = this.seek(pos);
++        for (let i = start; i < this.sections.length;) {
+             let len = this.sections[i++], ins = this.sections[i++], endA = posA + len;
+             if (ins < 0) {
+                 if (endA > pos)
+@@ -825,6 +850,19 @@ class ChangeSet extends ChangeDesc {
+     apply(doc) {
+         if (this.length != doc.length)
+             throw new RangeError("Applying change set to a document with the wrong length");
++        // Many changes at once: collect the pieces and join them once. Applied one by one, every change in a
++        // long line cuts the rest of it again, and each line made that way keeps a copy of that rest alive.
++        if (this.sections.length > 6) {
++            let parts = [], pos = 0;
++            iterChanges(this, (fromA, toA, _fromB, _toB, text) => {
++                doc.decompose(pos, fromA, parts, parts.length ? 3 /* Open.From | Open.To */ : 2 /* Open.To */);
++                if (text.length)
++                    text.decompose(0, text.length, parts, 3 /* Open.From | Open.To */);
++                pos = toA;
++            }, false);
++            doc.decompose(pos, doc.length, parts, 1 /* Open.From */);
++            return TextNode.from(parts, this.newLength);
++        }
+         iterChanges(this, (fromA, toA, fromB, _toB, text) => doc = doc.replace(fromB, fromB + (toA - fromA), text), false);
+         return doc;
+     }
+diff --git a/dist/index.js b/dist/index.js
+index d1c2d4058ddabacc164aea247519d6e6a133f417..49dc26b55d674afca526439d3608f1fd52bb35ee 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -733,9 +733,34 @@ class ChangeDesc {
+     in `this` happened before the ones in `other`.
+     */
+     mapDesc(other, before = false) { return other.empty ? this : mapSet(this, other, before); }
++    // Where `mapPos` starts in a set of many changes: folds, diagnostics and marks are mapped one by one, and
++    // each would walk all changes before it. Returns [section, old position, new position] left of `pos`.
++    seek(pos) {
++        if (this.sections.length < 512)
++            return [0, 0, 0];
++        if (!this.stops) {
++            this.stops = [];
++            for (let i = 0, posA = 0, posB = 0; i < this.sections.length; i += 2) {
++                if (i % 128 == 0)
++                    this.stops.push([i, posA, posB]);
++                let len = this.sections[i], ins = this.sections[i + 1];
++                posA += len;
++                posB += ins < 0 ? len : ins;
++            }
++        }
++        let lo = 0, hi = this.stops.length;
++        while (hi - lo > 1) {
++            let mid = (lo + hi) >> 1;
++            if (this.stops[mid][1] < pos)
++                lo = mid;
++            else
++                hi = mid;
++        }
++        return this.stops[lo];
++    }
+     mapPos(pos, assoc = -1, mode = MapMode.Simple) {
+-        let posA = 0, posB = 0;
+-        for (let i = 0; i < this.sections.length;) {
++        let [start, posA, posB] = this.seek(pos);
++        for (let i = start; i < this.sections.length;) {
+             let len = this.sections[i++], ins = this.sections[i++], endA = posA + len;
+             if (ins < 0) {
+                 if (endA > pos)
+@@ -822,6 +847,19 @@ class ChangeSet extends ChangeDesc {
+     apply(doc) {
+         if (this.length != doc.length)
+             throw new RangeError("Applying change set to a document with the wrong length");
++        // Many changes at once: collect the pieces and join them once. Applied one by one, every change in a
++        // long line cuts the rest of it again, and each line made that way keeps a copy of that rest alive.
++        if (this.sections.length > 6) {
++            let parts = [], pos = 0;
++            iterChanges(this, (fromA, toA, _fromB, _toB, text) => {
++                doc.decompose(pos, fromA, parts, parts.length ? 3 /* Open.From | Open.To */ : 2 /* Open.To */);
++                if (text.length)
++                    text.decompose(0, text.length, parts, 3 /* Open.From | Open.To */);
++                pos = toA;
++            }, false);
++            doc.decompose(pos, doc.length, parts, 1 /* Open.From */);
++            return TextNode.from(parts, this.newLength);
++        }
+         iterChanges(this, (fromA, toA, fromB, _toB, text) => doc = doc.replace(fromB, fromB + (toA - fromA), text), false);
+         return doc;
+     }

@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { FileMatches, SearchQuery, SearchSummary } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import type { ProjectInfo } from "@/bindings";
 import { useProjectRoots } from "@/platform/projectRoots";
+import { useFormFactor } from "@/platform/formFactor";
 import type { ReplaceRequest } from "../find/replaceFlow";
 
 const replaced: ReplaceRequest[] = [];
@@ -69,7 +70,7 @@ vi.mock("@/platform/ipc", async (orig) => ({
   isTauri: () => true,
 }));
 
-const { emitLocalIdeEvent } = await import("@/platform/ipc");
+const { commands, emitLocalIdeEvent } = await import("@/platform/ipc");
 const { FindInFilesOverlay } = await import("../find/FindInFiles");
 const {
   findHistory,
@@ -121,6 +122,7 @@ afterEach(() => {
   act(() => {
     hideFindPopup();
     useProject.setState({ project: null });
+    useFormFactor.setState({ formFactor: "desktop", touch: false });
   });
 });
 
@@ -155,6 +157,10 @@ describe("Find in Files popup", () => {
         only: [
           { line: 1, col: 4 },
           { line: 4, col: 0 },
+        ],
+        found: [
+          { line: 1, text: "val order = 1", ranges: [[4, 9]], textOffset: 0 },
+          { line: 4, text: "order()", ranges: [[0, 5]], textOffset: 0 },
         ],
       },
     ]);
@@ -207,7 +213,8 @@ describe("Find in Files popup", () => {
     // Replace Selected (↵) takes the first row only; Replace All leaves it alone afterwards.
     fireEvent.keyDown(field(), { key: "Enter" });
     await settle();
-    expect(replaced[0]!.targets).toEqual([{ path: "/p/repeated.txt", only: [{ line: 0, col: 0 }] }]);
+    const found = [{ line: 0, text: "CAP_PROBE", ranges: [[0, 9]], textOffset: 0 }];
+    expect(replaced[0]!.targets).toEqual([{ path: "/p/repeated.txt", only: [{ line: 0, col: 0 }], found }]);
     fireEvent.click(screen.getByRole("button", { name: "Replace All" }));
     await settle();
     expect(confirms).toHaveLength(asks ? 1 : 0);
@@ -219,7 +226,7 @@ describe("Find in Files popup", () => {
     expect(replaced[1]!.targets[0]).toEqual(
       allInScope
         ? { path: "/p/repeated.txt", skip: [{ line: 0, col: 0 }] }
-        : { path: "/p/repeated.txt", only: [{ line: 1, col: 0 }] },
+        : { path: "/p/repeated.txt", only: [{ line: 1, col: 0 }], found: [{ ...found[0], line: 1 }] },
     );
   });
 
@@ -244,6 +251,88 @@ describe("Find in Files popup", () => {
     fireEvent.keyDown(field(), { key: "Enter" });
     expect(useFindPopup.getState().open).toBe(true);
     expect(screen.getByRole("button", { name: "Open in Find Window" })).toBeInTheDocument();
+    fireEvent.keyDown(field(), { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    act(() => showFindPopup(false, { query: "order" }));
+    expect(screen.getByRole("dialog")).not.toHaveAttribute("aria-modal");
+  });
+
+  it.each([false, true])("allows editor focus only while pinned (replace=%s)", async (replace) => {
+    render(
+      <>
+        <div className="cm-editor">
+          <input aria-label="Workbench input" />
+        </div>
+        <FindInFilesOverlay />
+      </>,
+    );
+    const workbench = screen.getByLabelText("Workbench input");
+    workbench.focus();
+    act(() => showFindPopup(replace, { query: "order" }));
+    await settle();
+    const dialog = screen.getByRole("dialog");
+    const pin = screen.getByRole("button", { name: "Pin Window" });
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+    fireEvent.click(pin);
+    expect(dialog).not.toHaveAttribute("aria-modal");
+    workbench.focus();
+    expect(workbench).toHaveFocus();
+    expect(dialog).toBeInTheDocument();
+    fireEvent.click(pin);
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+    workbench.focus();
+    expect(field()).toHaveFocus();
+    fireEvent.pointerDown(dialog.parentElement!);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    act(() => showFindPopup(replace, { query: "order" }));
+    fireEvent.keyDown(field(), { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("closes when focus leaves it for an editor, not when a closing menu refocuses the editor", async () => {
+    render(
+      <>
+        <button type="button">Menu item</button>
+        <div className="cm-editor">
+          <input aria-label="Editor input" />
+        </div>
+        <FindInFilesOverlay />
+      </>,
+    );
+    act(() => showFindPopup(false, { query: "order" }));
+    await settle();
+    const editor = screen.getByLabelText("Editor input");
+    fireEvent.focusIn(editor, { relatedTarget: screen.getByRole("button", { name: "Menu item" }) });
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    fireEvent.focusIn(editor, { relatedTarget: field() });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("Escape in a list opened from the pinned popup closes only the list", async () => {
+    render(<FindInFilesOverlay />);
+    act(() => showFindPopup(false, { query: "order" }));
+    await settle();
+    act(() => useFindPopup.setState({ pinned: true, scopeTab: "scope" }));
+    fireEvent.click(screen.getByRole("button", { name: "Named scope" }));
+    const option = screen.getByRole("option", { name: "Project Files" });
+    fireEvent.keyDown(option, { key: "Escape" });
+    expect(option).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("ignores a saved pin on phones", async () => {
+    useFindPopup.setState({ pinned: true });
+    useFormFactor.setState({ formFactor: "phone", touch: true });
+    render(<FindInFilesOverlay />);
+    act(() => showFindPopup(false, { query: "order" }));
+    await settle();
+    expect(screen.getByRole("dialog")).toHaveAttribute("aria-modal", "true");
+    expect(screen.queryByRole("button", { name: "Pin Window" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("option")[0]!, { detail: 1 });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    act(() => showFindPopup(false, { query: "order" }));
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("find-next keys move the selection and ⌥↓ lists recent searches", async () => {
@@ -320,6 +409,38 @@ describe("Find in Files popup", () => {
     expect(screen.getByRole("button", { name: "Open in Find Window" })).toBeEnabled();
   });
 
+  it.each(["Match Case", "Words", "Regex"])("clicking %s keeps focus in the search field", async (name) => {
+    render(<FindInFilesOverlay />);
+    act(() => showFindPopup(false, { query: "order" }));
+    await settle();
+    field().focus();
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    screen.getByRole("button", { name }).dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+  });
+
+  it("clicking the file mask checkbox returns focus to the search field", async () => {
+    render(<FindInFilesOverlay />);
+    act(() => showFindPopup(false, { query: "order" }));
+    await settle();
+    const checkbox = screen.getByRole("checkbox", { name: "File mask:" });
+    checkbox.focus();
+    fireEvent.click(checkbox, { detail: 1 });
+    expect(checkbox).toBeChecked();
+    expect(field()).toHaveFocus();
+  });
+
+  it("toggling the file mask with Space keeps focus on the checkbox", async () => {
+    render(<FindInFilesOverlay />);
+    act(() => showFindPopup(false, { query: "order" }));
+    await settle();
+    const checkbox = screen.getByRole("checkbox", { name: "File mask:" });
+    checkbox.focus();
+    fireEvent.click(checkbox, { detail: 0 });
+    expect(checkbox).toBeChecked();
+    expect(checkbox).toHaveFocus();
+  });
+
   it("clicking a scope tab keeps focus in the search field", async () => {
     render(<FindInFilesOverlay />);
     act(() => showFindPopup(false, { query: "order" }));
@@ -329,6 +450,49 @@ describe("Find in Files popup", () => {
     expect(down.defaultPrevented).toBe(true);
     fireEvent.click(screen.getByRole("tab", { name: "Module" }));
     expect(useFindPopup.getState().scopeTab).toBe("module");
+  });
+
+  it.each([
+    ["file mask checkbox", () => screen.getByRole("checkbox", { name: "File mask:" })],
+    ["file mask input", () => screen.getByLabelText("File mask")],
+    ["search field", field],
+  ] as const)("clicking a result with focus on the %s lets ↓ select the next result", async (_, control) => {
+    render(<FindInFilesOverlay />);
+    act(() => showFindPopup(false, { query: "order" }));
+    await settle();
+    const rows = within(screen.getByRole("listbox", { name: "Matches" })).getAllByRole("option");
+    control().focus();
+    expect(control()).toHaveFocus();
+    fireEvent.mouseDown(rows[1]!);
+    fireEvent.click(rows[1]!, { detail: 1 });
+    expect(selectedRows()[0]).toBe(rows[1]);
+    expect.soft(field()).toHaveFocus();
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    expect(rows[2]).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("clicking empty space in the results returns focus to the search field", async () => {
+    render(<FindInFilesOverlay />);
+    act(() => showFindPopup(false, { query: "order" }));
+    await settle();
+    screen.getByLabelText("File mask").focus();
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    screen.getByRole("listbox", { name: "Matches" }).dispatchEvent(down);
+    expect.soft(down.defaultPrevented).toBe(true);
+    expect(field()).toHaveFocus();
+  });
+
+  it("clicking a result returns focus to the replacement field if it was last focused", async () => {
+    render(<FindInFilesOverlay />);
+    act(() => showFindPopup(true, { query: "order" }));
+    await settle();
+    const replace = screen.getByLabelText("Replace with");
+    replace.focus();
+    screen.getByRole("checkbox", { name: "File mask:" }).focus();
+    const row = within(screen.getByRole("listbox", { name: "Matches" })).getAllByRole("option")[1]!;
+    fireEvent.mouseDown(row);
+    fireEvent.click(row, { detail: 1 });
+    expect(replace).toHaveFocus();
   });
 
   it("closing remembers the search text", async () => {
@@ -696,6 +860,84 @@ describe("Find in Files module picker", () => {
     useProject.setState({ project: null });
   });
 
+  describe("function a result is in", () => {
+    const extent = (name: string, from: number, to: number) => ({
+      name,
+      range: { start: { line: from, col: 0 }, end: { line: to, col: 1 } },
+    });
+    const functionsIn = (byPath: Record<string, ReturnType<typeof extent>[]>) =>
+      vi
+        .spyOn(commands, "syntaxFunctions")
+        .mockImplementation(async (path) =>
+          byPath[path]
+            ? { status: "ok", data: byPath[path] }
+            : { status: "error", error: { kind: "notFound", message: path } as never },
+        );
+    const rowTexts = () =>
+      within(screen.getByRole("listbox", { name: "Matches" }))
+        .getAllByRole("option")
+        .map((o) => o.textContent);
+    afterEach(() => vi.restoreAllMocks());
+
+    it("names it beside the file and leaves other results as they are", async () => {
+      const asked = functionsIn({ "/p/a.kt": [extent("place", 3, 6)] });
+      render(<FindInFilesOverlay />);
+      act(() => showFindPopup(false, { query: "order" }));
+      await waitFor(() => expect(rowTexts()).toEqual(["val order = 1a.kt 2", "order()placea.kt 5", "// orderb.kt 1"]));
+      // Once per file, however many of its results are shown.
+      expect(asked.mock.calls.map(([path]) => path).sort()).toEqual(["/p/a.kt", "/p/b.kt"]);
+    });
+
+    it("asks again in a new search, keeping the last names until the answer", async () => {
+      const asked = functionsIn({ "/p/a.kt": [extent("place", 3, 6)] });
+      render(<FindInFilesOverlay />);
+      act(() => showFindPopup(false, { query: "order" }));
+      await waitFor(() => expect(asked).toHaveBeenCalledTimes(2));
+      expect(rowTexts()[1]).toBe("order()placea.kt 5");
+      asked.mockClear();
+      let answer!: (functions: ReturnType<typeof extent>[]) => void;
+      asked.mockImplementation(() => new Promise((resolve) => (answer = (data) => resolve({ status: "ok", data }))));
+      search = async (onFile) => {
+        onFile({
+          path: "/p/a.kt",
+          relPath: "a.kt",
+          matches: [{ line: 4, text: "order()", ranges: [[0, 5]], textOffset: 0 }],
+        });
+        return null;
+      };
+      fireEvent.change(field(), { target: { value: "orde" } });
+      await waitFor(() => expect(asked).toHaveBeenCalled());
+      expect(rowTexts()).toEqual(["order()placea.kt 5"]);
+      await act(async () => answer([extent("submit", 3, 6)]));
+      expect(rowTexts()).toEqual(["order()submita.kt 5"]);
+    });
+
+    it("keeps the last names when a file can't be read", async () => {
+      const asked = functionsIn({ "/p/a.kt": [extent("place", 3, 6)] });
+      render(<FindInFilesOverlay />);
+      act(() => showFindPopup(false, { query: "order" }));
+      await waitFor(() => expect(asked).toHaveBeenCalledTimes(2));
+      expect(rowTexts()[1]).toBe("order()placea.kt 5");
+      asked.mockClear();
+      asked.mockResolvedValue({ status: "error", error: { kind: "io", message: "gone" } as never });
+      fireEvent.change(field(), { target: { value: "orde" } });
+      await waitFor(() => expect(asked).toHaveBeenCalledTimes(2));
+      await settle();
+      expect(rowTexts()[1]).toBe("order()placea.kt 5");
+    });
+
+    it("is left out on a phone", async () => {
+      useFormFactor.setState({ formFactor: "phone", touch: true });
+      const asked = functionsIn({ "/p/a.kt": [extent("place", 3, 6)] });
+      render(<FindInFilesOverlay />);
+      act(() => showFindPopup(false, { query: "order" }));
+      await settle();
+      await settle();
+      expect(rowTexts()[1]).toBe("order()a.kt 5");
+      expect(asked).not.toHaveBeenCalled();
+    });
+  });
+
   it("shows module names as written in Chinese and translates only the unnamed project", async () => {
     const { _resetI18nForTests, setLocale, tx } = await import("@/platform/i18n");
     await setLocale("zh");
@@ -751,5 +993,83 @@ describe("Find in Files module picker", () => {
       useProjectRoots.setState({ root: null, detected: [] });
       _resetI18nForTests();
     }
+  });
+});
+
+describe("streaming results into the Find popup", () => {
+  const F = 2000;
+  const BATCHES = 40;
+
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  const streamFile = (i: number): FileMatches => {
+    const dir = i % 9 === 0 ? "" : `src/pkg${i % 13}/sub${i % 4}`;
+    const relPath = `${dir ? `${dir}/` : ""}${i % 5 === 0 ? "File" : "file"}${i}.ts`;
+    return {
+      path: `/proj/${relPath}`,
+      relPath,
+      matches: [
+        { line: 1, text: `  needle ${i}`, ranges: [[2, 8]], textOffset: 0 },
+        {
+          line: 4 + (i % 3),
+          text: "needle needle",
+          ranges: [
+            [0, 6],
+            [7, 13],
+          ],
+          textOffset: 0,
+        },
+      ],
+    };
+  };
+
+  /** Files whose `matches` list counts how often a consumer reads it, i.e. how often a file is processed. */
+  const counted = (reads: { n: number }) =>
+    Array.from({ length: F }, (_, i) => {
+      const { matches, ...rest } = streamFile(i);
+      return Object.defineProperty({ ...rest } as FileMatches, "matches", {
+        get() {
+          reads.n++;
+          return matches;
+        },
+        enumerable: true,
+      });
+    });
+
+  it("processes each streamed file a bounded number of times, not once per update", async () => {
+    const reads = { n: 0 };
+    const all = counted(reads);
+    let push!: (f: FileMatches) => void;
+    let finish!: (s: SearchSummary | null) => void;
+    search = (onFile) =>
+      new Promise<SearchSummary | null>((resolve) => {
+        push = onFile;
+        finish = resolve;
+      });
+    render(<FindInFilesOverlay />);
+    act(() => showFindPopup(false, { query: "needle" }));
+    // The popup debounces the search before starting it.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(push).toBeDefined();
+
+    for (let b = 0; b < BATCHES; b++) {
+      // oxlint-disable-next-line no-await-in-loop -- batches are ordered; each timer advance flushes this batch's render before the next is pushed
+      await act(async () => {
+        for (const f of all.slice((b * F) / BATCHES, ((b + 1) * F) / BATCHES)) push(f);
+        await vi.advanceTimersByTimeAsync(60);
+      });
+    }
+    await act(async () => {
+      finish({ files: F, matches: F * 3, limitHit: false, cancelled: false, elapsedMs: 1 });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(screen.getByText(/6.?000 matches in 2.?000 files/)).toBeInTheDocument();
+    // Counting matches and building rows read each file's matches once each; rebuilding the rows on
+    // every one of the 40 updates would read them about 20 times each.
+    expect(reads.n).toBeLessThanOrEqual(3 * F);
   });
 });

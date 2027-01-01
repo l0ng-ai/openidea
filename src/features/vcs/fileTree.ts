@@ -10,6 +10,8 @@ export interface FileTreeNode<F> {
   children: FileTreeNode<F>[];
   /** Number of files below (1 for a file). */
   count: number;
+  /** Aggregated line stats, when every file below reports them. */
+  stats?: { added: number; removed: number } | null;
 }
 
 export function buildFileTree<F>(

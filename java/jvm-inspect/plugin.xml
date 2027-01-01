@@ -19,5 +19,8 @@
     <delegateCommandHandler class="ai.openidea.jvminspect.ExceptionCommand">
       <command id="openidea.jvm.exceptions.set"/>
     </delegateCommandHandler>
+    <delegateCommandHandler class="ai.openidea.jvminspect.RedefineCommand">
+      <command id="openidea.jvm.redefine"/>
+    </delegateCommandHandler>
   </extension>
 </plugin>

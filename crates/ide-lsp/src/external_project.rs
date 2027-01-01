@@ -2,6 +2,7 @@
 use crate::LspManager;
 use crate::server::{Running, Server};
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -13,15 +14,92 @@ const LIMIT: usize = 10_000;
 const SCAN_LIMIT: usize = 100_000;
 /// tsserver turns its language service off past 20 MiB of JavaScript in a project.
 const SCRIPT_BYTES_LIMIT: u64 = 16 << 20;
+/// What contributed JavaScript may add to [`SCRIPT_BYTES_LIMIT`] while staying under tsserver's limit.
+pub const LIBRARY_SCRIPT_BYTES_LIMIT: u64 = 4 << 20;
 const REFRESH_DELAY: Duration = Duration::from_millis(300);
 /// Bounds the loading phase reported after registering a project.
 const LOADING_LIMIT: Duration = Duration::from_secs(60);
 const TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Files outside the sources that trees without `tsconfig.json` / `jsconfig.json` know, and how
+/// they are checked: one contributor's part ([`LspManager::set_script_libraries`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScriptLibraries {
+    /// Absolute `.d.ts` / `.js` files.
+    pub files: Vec<PathBuf>,
+    /// TypeScript's own libraries as file names ([`script_lib_file`]) instead of the target's,
+    /// which include the DOM.
+    pub lib: Vec<String>,
+    /// Files without `import` / `export` share one global scope.
+    pub shared_globals: bool,
+}
+
+/// What was last registered with an instance.
 #[derive(Default)]
 pub(crate) struct State {
     generation: u64,
     files: Vec<PathBuf>,
+    libraries: Vec<PathBuf>,
+    options: Value,
+}
+
+/// The file of a `compilerOptions.lib` name (`ES2020`, `dom.iterable`): tsserver resolves names
+/// only in configuration files. `None` for a name TypeScript never had.
+pub fn script_lib_file(name: &str) -> Option<String> {
+    let name = name.to_ascii_lowercase();
+    let (base, part) = name.split_once('.').map_or((name.as_str(), None), |(base, part)| (base, Some(part)));
+    let base = match base {
+        "es6" => "es2015",
+        "es7" => "es2016",
+        base => base,
+    };
+    let known = matches!(base, "es5" | "esnext" | "dom" | "webworker" | "scripthost" | "decorators")
+        || base.strip_prefix("es20").is_some_and(|y| y.len() == 2 && y.bytes().all(|b| b.is_ascii_digit()));
+    let part_ok = part.is_none_or(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_lowercase()));
+    (known && part_ok).then(|| match part {
+        Some(part) => format!("lib.{base}.{part}.d.ts"),
+        None => format!("lib.{base}.d.ts"),
+    })
+}
+
+/// Existing files of `libraries`, sorted; JavaScript only up to [`LIBRARY_SCRIPT_BYTES_LIMIT`].
+fn library_files(libraries: &ScriptLibraries) -> Vec<PathBuf> {
+    let mut script_bytes = 0;
+    let files: BTreeSet<&PathBuf> = libraries.files.iter().collect();
+    files
+        .into_iter()
+        .filter(|path| {
+            let Some(meta) = std::fs::metadata(path).ok().filter(|m| m.is_file()) else { return false };
+            if !path.extension().and_then(|s| s.to_str()).is_some_and(is_script) {
+                return true;
+            }
+            if script_bytes + meta.len() > LIBRARY_SCRIPT_BYTES_LIMIT {
+                tracing::warn!("{}: left out, script libraries exceed their size limit", path.display());
+                return false;
+            }
+            script_bytes += meta.len();
+            true
+        })
+        .cloned()
+        .collect()
+}
+
+/// What an inferred project assumes, so sharing a project changes no diagnostics, with what
+/// `libraries` asks for.
+fn compiler_options(paths: &BTreeMap<String, Vec<String>>, libraries: &ScriptLibraries) -> Value {
+    let mut options = json!({ "allowJs": true, "target": "ES2022", "module": "ESNext",
+        "moduleResolution": "Node", "allowNonTsExtensions": true, "jsx": "preserve",
+        "allowSyntheticDefaultImports": true, "strictNullChecks": true,
+        "strictFunctionTypes": true,
+        "moduleDetection": if libraries.shared_globals { "legacy" } else { "force" } });
+    // Absolute targets need no `baseUrl` (deprecated in TypeScript 6).
+    if !paths.is_empty() {
+        options["paths"] = json!(paths);
+    }
+    if !libraries.lib.is_empty() {
+        options["lib"] = json!(libraries.lib);
+    }
+    options
 }
 
 fn supported(server: &Server, run: &Running) -> bool {
@@ -141,13 +219,47 @@ impl LspManager {
         *self.excludes_hook.write() = Some(Arc::from(hook));
     }
 
+    /// Replaces what `source` contributes to the trees of this project without `tsconfig.json` /
+    /// `jsconfig.json`, and applies it to the running servers; the default value removes it.
+    pub fn set_script_libraries(&self, source: &str, libraries: ScriptLibraries) {
+        {
+            let mut all = self.script_libraries.lock();
+            if all.get(source).map_or(libraries == ScriptLibraries::default(), |old| *old == libraries) {
+                return;
+            }
+            if libraries == ScriptLibraries::default() {
+                all.remove(source);
+            } else {
+                all.insert(source.to_owned(), libraries);
+            }
+        }
+        for server in self.external_project_servers() {
+            self.queue_external_refresh(server);
+        }
+    }
+
+    /// The contributions of every source as one.
+    pub fn script_libraries(&self) -> ScriptLibraries {
+        let all = self.script_libraries.lock();
+        let lib: BTreeSet<&String> = all.values().flat_map(|l| &l.lib).collect();
+        ScriptLibraries {
+            files: all.values().flat_map(|l| &l.files).cloned().collect(),
+            lib: lib.into_iter().cloned().collect(),
+            shared_globals: all.values().any(|l| l.shared_globals),
+        }
+    }
+
+    fn external_project_servers(&self) -> Vec<Arc<Server>> {
+        self.servers.lock().iter().filter(|s| s.config.tsserver_project).cloned().collect()
+    }
+
     pub(crate) async fn refresh_external_project(&self, server: &Arc<Server>, run: &Running) {
         if !supported(server, run) {
             return;
         }
         let mut state = server.external_project.lock().await;
         if state.generation != run.generation {
-            *state = State { generation: run.generation, files: Vec::new() };
+            *state = State { generation: run.generation, ..State::default() };
             server.external_diagnostics.store(false, Ordering::Release);
         }
         let extras = server.effective_config().tsserver_project_extras;
@@ -155,32 +267,30 @@ impl LspManager {
         let exclude_root = self.project_root_for(&root);
         let hook = self.excludes_hook.read().clone();
         let extensions = extras.extensions.clone();
-        let files = tokio::task::spawn_blocking(move || {
-            source_files(&root, &exclude_root, hook.map(|h| h()).unwrap_or_default(), &extensions, LIMIT)
+        let contributed = self.script_libraries();
+        let options = compiler_options(&extras.paths, &contributed);
+        let (files, libraries) = tokio::task::spawn_blocking(move || {
+            let files = source_files(&root, &exclude_root, hook.map(|h| h()).unwrap_or_default(), &extensions, LIMIT);
+            // Libraries alone make no project.
+            let libraries = if files.is_empty() { Vec::new() } else { library_files(&contributed) };
+            (files, libraries)
         })
         .await
         .unwrap_or_default();
-        if state.files == files {
+        let libraries_changed = state.libraries != libraries || state.options != options;
+        if state.files == files && (files.is_empty() || !libraries_changed) {
             return;
         }
         if files.is_empty() {
             if request(run, "closeExternalProject", json!({ "projectFileName": project_name(server) })).await {
-                state.files.clear();
+                *state = State { generation: run.generation, ..State::default() };
                 // Keep suppressing delayed diagnostics for unopened files from this instance.
             }
             return;
         }
         server.external_diagnostics.store(true, Ordering::Release);
-        let roots: Vec<_> = files.iter().map(|p| json!({ "fileName": p })).collect();
-        // What an inferred project assumes, so sharing a project changes no diagnostics.
-        let mut options = json!({ "allowJs": true, "target": "ES2022", "module": "ESNext",
-            "moduleResolution": "Node", "allowNonTsExtensions": true, "jsx": "preserve",
-            "allowSyntheticDefaultImports": true, "strictNullChecks": true,
-            "strictFunctionTypes": true, "moduleDetection": "force" });
-        // Absolute targets need no `baseUrl` (deprecated in TypeScript 6).
-        if !extras.paths.is_empty() {
-            options["paths"] = json!(extras.paths);
-        }
+        let roots: BTreeSet<&PathBuf> = files.iter().chain(&libraries).collect();
+        let roots: Vec<_> = roots.into_iter().map(|p| json!({ "fileName": p })).collect();
         if request(
             run,
             "openExternalProject",
@@ -196,16 +306,17 @@ impl LspManager {
             );
             if state.files.is_empty() {
                 self.await_external_project(server, run.generation, files[0].clone());
+            } else if libraries_changed {
+                self.recheck_external_project(server, run);
             }
-            state.files = files;
+            *state = State { generation: run.generation, files, libraries, options };
         }
     }
 
     /// Re-registers config-less projects after sources or configurations changed on disk.
     pub fn project_files_changed<'a>(&self, paths: impl IntoIterator<Item = &'a PathBuf>) {
         let paths: Vec<&PathBuf> = paths.into_iter().collect();
-        let servers: Vec<_> = self.servers.lock().iter().filter(|s| s.config.tsserver_project).cloned().collect();
-        for server in servers {
+        for server in self.external_project_servers() {
             let extensions = server.effective_config().tsserver_project_extras.extensions;
             let relevant = paths.iter().any(|p| {
                 p.extension()
@@ -213,21 +324,45 @@ impl LspManager {
                     .is_some_and(|ext| is_source(ext) || extensions.iter().any(|e| e == ext))
                     || p.file_name().is_some_and(|n| n == "tsconfig.json" || n == "jsconfig.json")
             });
-            if !relevant {
-                continue;
+            if relevant {
+                self.queue_external_refresh(server);
             }
-            if server.external_refresh_queued.swap(true, Ordering::AcqRel) {
-                continue;
-            }
-            let me = self.me.clone();
-            self.runtime.spawn(async move {
-                tokio::time::sleep(REFRESH_DELAY).await;
-                server.external_refresh_queued.store(false, Ordering::Release);
-                if let (Some(me), Some(run)) = (me.upgrade(), server.running()) {
-                    me.refresh_external_project(&server, &run).await;
-                }
-            });
         }
+    }
+
+    fn queue_external_refresh(&self, server: Arc<Server>) {
+        if server.external_refresh_queued.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let me = self.me.clone();
+        self.runtime.spawn(async move {
+            tokio::time::sleep(REFRESH_DELAY).await;
+            // One that starts may have read the libraries and sources before this change.
+            let run = server.wait_ready(LOADING_LIMIT).await;
+            server.external_refresh_queued.store(false, Ordering::Release);
+            if let (Some(me), Some(run)) = (me.upgrade(), run) {
+                me.refresh_external_project(&server, &run).await;
+            }
+        });
+    }
+
+    /// Asks for the diagnostics of the open files again: tsserver reports none on its own when a
+    /// registration changes what files see.
+    fn recheck_external_project(&self, server: &Arc<Server>, run: &Running) {
+        let files: Vec<PathBuf> = self
+            .docs
+            .lock()
+            .values()
+            .filter(|d| d.servers.iter().any(|a| a.server.id == server.id))
+            .map(|d| d.path.clone())
+            .collect();
+        if files.is_empty() {
+            return;
+        }
+        let run = run.clone();
+        self.runtime.spawn(async move {
+            send(&run, "geterr", json!({ "files": files, "delay": 0 }), true, LOADING_LIMIT).await;
+        });
     }
 
     /// vtsls answers requests from its single-file syntax server until the semantic server
@@ -264,7 +399,7 @@ impl LspManager {
         let mut state = server.external_project.lock().await;
         if state.generation == run.generation && !state.files.is_empty() {
             request(run, "closeExternalProject", json!({ "projectFileName": project_name(server) })).await;
-            state.files.clear();
+            *state = State { generation: run.generation, ..State::default() };
         }
     }
 }
@@ -324,6 +459,45 @@ mod tests {
         );
         std::fs::File::create(dir.path().join("src/Big.vue")).unwrap().set_len(SCRIPT_BYTES_LIMIT + 1).unwrap();
         assert!(source_files(dir.path(), dir.path(), vec![], &["vue".into()], LIMIT).is_empty());
+    }
+
+    #[test]
+    fn lib_names_become_file_names() {
+        for (name, file) in [
+            ("ES2020", "lib.es2020.d.ts"),
+            ("es6", "lib.es2015.d.ts"),
+            ("DOM.Iterable", "lib.dom.iterable.d.ts"),
+            ("esnext", "lib.esnext.d.ts"),
+        ] {
+            assert_eq!(script_lib_file(name).as_deref(), Some(file));
+        }
+        for name in ["", "es", "ES20", "node", "../dom", "dom.", "dom./x", "es2020.d.ts"] {
+            assert_eq!(script_lib_file(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn missing_and_oversized_libraries_are_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        for path in ["b.d.ts", "a.js"] {
+            write(dir.path(), path);
+        }
+        let path = |name: &str| dir.path().join(name);
+        std::fs::File::create(path("large.js")).unwrap().set_len(LIBRARY_SCRIPT_BYTES_LIMIT + 1).unwrap();
+        std::fs::File::create(path("large.d.ts")).unwrap().set_len(LIBRARY_SCRIPT_BYTES_LIMIT + 1).unwrap();
+        let files = ["b.d.ts", "a.js", "b.d.ts", "gone.d.ts", "large.js", "large.d.ts"].map(path).to_vec();
+        let libraries = ScriptLibraries { files, ..Default::default() };
+        assert_eq!(library_files(&libraries), ["a.js", "b.d.ts", "large.d.ts"].map(path));
+    }
+
+    #[test]
+    fn options_change_only_with_a_contribution() {
+        let options = compiler_options(&BTreeMap::new(), &ScriptLibraries::default());
+        assert_eq!((&options["moduleDetection"], options.get("lib")), (&json!("force"), None));
+        let libraries =
+            ScriptLibraries { lib: vec!["lib.es2020.d.ts".into()], shared_globals: true, ..Default::default() };
+        let options = compiler_options(&BTreeMap::new(), &libraries);
+        assert_eq!((&options["moduleDetection"], &options["lib"]), (&json!("legacy"), &json!(["lib.es2020.d.ts"])));
     }
 
     #[test]

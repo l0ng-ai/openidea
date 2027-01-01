@@ -89,6 +89,10 @@ The **Project** tool window lists the .NET solutions and projects it finds, with
 
 Right-click a solution (`.sln`, `.slnx`) or a project (`.csproj`, `.fsproj`, `.vbproj`) to **Build .NET Project**, **Restore .NET Project** or **Clean .NET Project**. The same actions are in **Find Action…** (`⌘⇧A` / `Ctrl+Shift+A`) and act on the file selected in the Project view, else the project of the active editor's file, else the first solution. They run in the **Build** tool window, with progress in the status bar, errors in the tree and a notification when they finish; **Stop Build** stops them. **Reload .NET Workspace** scans the folder again, and **Cancel .NET Operation** stops a running workspace scan or NuGet operation.
 
+**Add New Project…** in the context menu of a solution or a solution folder creates a project from an installed `dotnet new` template and adds it there. The form is the one of **File › New Project › .NET** without the solution options; **Location** starts at the solution's folder. **Add Existing Project…** on a solution adds project files you already have. In a solution with central package management (`Directory.Packages.props`), move the package versions a template writes into the new project to that file, or its restore fails with NU1008.
+
+**New Solution Folder…** on a solution or a solution folder adds an empty solution folder there. **Rename…** and **Remove** on a solution folder change only the solution file, never files on disk. Removing a folder moves its content up a level; a top-level folder's solution items leave the solution, because only folders can hold them.
+
 Project evaluation uses MSBuild, so the target frameworks, output paths and packages come from what MSBuild computes, including imported properties. Builds use the `Debug` configuration.
 
 ## Assemblies
@@ -97,9 +101,15 @@ Opening a `.dll` or `.exe` that is a .NET assembly (from the Project view or **F
 
 `Enter` or a double click on a type or member opens it decompiled to read-only C#, like a library type reached with Go to Definition. **Show IL** in the context menu opens its IL instead. Both come from [ILSpy](https://github.com/icsharpcode/ILSpy)'s `ilspycmd`, a .NET tool (it needs the .NET 10 SDK): the first time, the view offers to install it, and it is listed under **Settings › Languages & Frameworks › Language Servers**. Decompiled files are kept per assembly version, and a decompile in progress can be cancelled from the status bar.
 
+## T4 templates
+
+`.tt` and `.ttinclude` files are highlighted as T4: the text outside the blocks stays plain, C# is highlighted inside `<# … #>` statement blocks, `<#= … #>` expression blocks and `<#+ … #>` class feature blocks, and `<#@ … #>` directives show their name, attributes and values.
+
+**Run T4 Template** (the editor, tab or Project view context menu of a `.tt` file, and **Find Action…**) renders the template with [`t4`](https://github.com/mono/t4) (`dotnet-t4`, MIT), a .NET tool: if it is not installed, the IDE offers to install it and does not install anything before you agree. The output is written next to the template, named after it, with the extension of its `<#@ output extension="…" #>` directive (`.txt` without one), and opens in the editor. The run shows in the **Build** tool window; template and C# errors are listed with their line in the template. A template that includes files from another folder reports their errors by file name only. Running a template from the project file (`<Generator>TextTemplatingFileGenerator</Generator>`) is not supported yet.
+
 ## NuGet packages
 
-The **NuGet Packages** tool window (bottom) manages the packages of one .NET project, chosen in its **.NET project** list. It stays under the tool window stripe's "…" menu until you first open it; **Refresh NuGet Packages** in **Find Action…** opens it and loads the packages.
+The **NuGet Packages** tool window (bottom) manages the packages of one .NET project, chosen in its **.NET project** list. It stays under the tool window stripe's "…" menu until you first open it; **Refresh NuGet Packages** in **Find Action…** opens it and loads the packages. **Manage NuGet Packages** in the Project view context menu of a project or its **Dependencies** node opens it on that project and loads its packages.
 
 - The installed packages are listed, with transitive ones marked **Transitive**.
 - **Search** looks in your package sources (`dotnet package search`). **Install / Update** adds the chosen **Version** (`dotnet add package`), and **Versions** lists the versions of one package.
@@ -108,10 +118,10 @@ The **NuGet Packages** tool window (bottom) manages the packages of one .NET pro
 
 ## Run
 
-OpenIDEA creates run configurations for every C#, F# and Visual Basic project (`.csproj`, `.fsproj`, `.vbproj`) it finds (also through `.sln` / `.slnx`) whose output type is `Exe` or `WinExe`, or that uses `Microsoft.NET.Sdk.Web`:
+OpenIDEA creates run configurations for C#, F# and Visual Basic projects (`.csproj`, `.fsproj`, `.vbproj`) it finds, including through `.sln` / `.slnx`:
 
-- **&lt;Project&gt; (.NET Project)**: `dotnet run --project <path> --no-launch-profile`.
-- **&lt;Project&gt;: &lt;profile&gt;**: one per profile in `Properties/launchSettings.json` (`My Project/launchSettings.json` for Visual Basic, as `dotnet run` reads it), run with `--launch-profile`. The profile's environment variables, working directory, command-line arguments and `applicationUrl` (as `ASPNETCORE_URLS`) are applied.
+- **&lt;Project&gt; (.NET Project)**: `dotnet run --project <path> --no-launch-profile` for projects that produce an executable.
+- **&lt;Project&gt;: &lt;profile&gt;**: one per supported profile in `Properties/launchSettings.json` (`My Project/launchSettings.json` for Visual Basic). The profile's environment variables, working directory, command-line arguments and `applicationUrl` (as `ASPNETCORE_URLS`) are applied. `Executable` profiles start the configured `executablePath` directly, even for a library project, and can debug a managed application without `dotnet watch`. Relative working directories are based on the project directory; relative executable paths are based on the working directory. Executable profiles expand `$(MSBuildProjectDirectory)`, `$(MSBuildProjectFullPath)`, and `$(ProjectDir)`.
 
 The **.NET Project** configuration type has fields for the project, **Target framework**, **Launch profile** and **Program arguments**. The project is built before it runs.
 
@@ -159,7 +169,7 @@ The startup project, DbContext and target framework are asked for only when ther
 
 Projects that reference `Microsoft.NET.Test.Sdk`, MSTest, NUnit or xUnit, or set `IsTestProject`, are test projects. Each gets a `dotnet test (<Project>)` configuration.
 
-- In the editor, test methods marked `[Fact]`, `[Theory]`, `[Test]`, `[TestCase]`, `[TestCaseSource]`, `[TestMethod]` or `[DataTestMethod]` get gutter run icons.
+- In the editor, test methods marked `[Fact]`, `[Theory]`, `[Test]`, `[TestCase]`, `[TestCaseSource]`, `[TestMethod]` or `[DataTestMethod]` get gutter run icons. So do methods whose attribute name ends in `Fact` or `Theory`, such as `[SkippableFact]`, `[WpfTheory]` or your own `[DockerFact]`.
 - **Discover .NET Tests** lists the tests (`dotnet test --list-tests`), and **Run .NET Tests** runs them. Both are in **Find Action…** and use the same project as the build actions above.
 
 Results appear in the test tree of the Run tool window. The IDE asks VSTest for a TRX report and reads it. Projects on Microsoft.Testing.Platform need the `Microsoft.Testing.Extensions.TrxReport` package for that; **Install TRX reporting** adds it in the version matching the project's testing platform.
@@ -178,6 +188,19 @@ See [Testing](/en/guide/testing) for the test tree and rerunning failed tests.
 The xUnit, NUnit and MSTest templates already reference `coverlet.collector`. When the package is missing from the project a configuration tests, a notification offers **Install** (`dotnet add <project> package …`). A configuration that tests a solution isn't checked: projects without the package are left out of the report.
 
 Each run writes its results to its own temporary directory, so older reports in `TestResults` are never mixed in, and the reports of several test projects are merged. A stopped run shows no coverage. Remove your own `--results-directory` from the test arguments for coverage runs.
+
+## Profiling
+
+**Profile** on a .NET Project configuration runs the configuration's before launch tasks (a new configuration has **Build .NET project**, so the project is built first unless you removed it), then runs its output assembly under [dotnet-trace](https://github.com/dotnet/diagnostics) (MIT), installed as a .NET tool when you accept the notification. The CPU samples open in the [Profiler](/en/guide/profiler) tool window when the program exits or you stop it. Run targets (SSH, containers) and `dotnet test` configurations are not profiled.
+
+### Counters and heap snapshots
+
+While a .NET Project configuration runs, two buttons on the Run tool window's toolbar watch its program; the Debug tool window's **More** menu has the same actions for a program under netcoredbg:
+
+- **Show .NET Counters** opens a **Counters** tab with the System.Runtime counters of [dotnet-counters](https://learn.microsoft.com/dotnet/core/diagnostics/dotnet-counters): CPU usage, working set, GC heap size, gen 0/1/2 collections, thread pool queue length and threads, and exceptions. The tool writes its values in batches, so they update every second or two. Watching stops when the program exits, when you click **Stop Watching**, or when you close the tab.
+- **Capture .NET Heap Snapshot** writes a `.gcdump` with [dotnet-gcdump](https://learn.microsoft.com/dotnet/core/diagnostics/dotnet-gcdump) (taking one runs a full garbage collection in the program) and lists the live objects by type, with their count and size. For paths to roots, open the file in PerfView or Visual Studio; the toolbar reveals it.
+
+Both tools are MIT-licensed .NET tools, installed from the tool registry when you accept the notification (they need the .NET 8 SDK or newer). They attach to the first .NET program the run started, also under `dotnet run` (while it still builds, they wait for the program); a .NET process that program starts in turn is not watched. Run targets (SSH, containers) are not supported.
 
 ## Debugging
 

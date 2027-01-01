@@ -23,6 +23,8 @@ test("Close Project shows the Welcome screen; a recent project opens from it onc
     });
     const h = window.__ipc.handlers;
     h.close_project = () => null;
+    h.project_shared = () => false;
+    h.window_open_project = () => ({ kind: "current" });
     h.app_info = () => ({ version: "1.0.0", platform: "macos", configDir: "/Users/dev/.openidea", wayland: false });
     h.recent_projects = () => [
       { path: root, name: "billing", openedAtMs: Date.now() - 3_600_000, branch: "main" },

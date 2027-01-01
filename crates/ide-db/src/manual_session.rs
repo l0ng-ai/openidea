@@ -1,16 +1,30 @@
-use crate::console_session::{ConsoleSession, MAX_SESSIONS};
+use crate::console_session::{ConsoleSession, MAX_SESSIONS, ends_transaction, may_end_transaction};
+use crate::source::DbDriver;
 use crate::{ConsoleId, Held, Pool, QueryResult};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use specta::Type;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DbTransactionOutcome {
+    Committed,
+    RolledBack,
+    NoTransaction,
+}
 
 pub(super) type Session = Arc<ManualSession>;
 type ConsoleKey = (String, String);
 
 struct Transaction {
     connection: Held,
+    /// False after a typed `COMMIT` or `ROLLBACK`, until the next statement. The connection stays
+    /// for its temporary tables and settings.
+    open: bool,
     _permit: Option<OwnedSemaphorePermit>,
 }
 
@@ -23,7 +37,37 @@ impl Transaction {
         } else {
             None
         };
-        Ok(Self { connection: Held::acquire(pool).await?, _permit: permit })
+        Ok(Self { connection: Held::acquire(pool).await?, open: false, _permit: permit })
+    }
+
+    async fn begin(&mut self, driver: DbDriver) -> IdeResult<()> {
+        self.connection.begin_manual(driver).await?;
+        self.open = true;
+        Ok(())
+    }
+
+    async fn finish(&mut self, commit: bool) -> IdeResult<DbTransactionOutcome> {
+        if self.open {
+            let outcome = self.connection.finish_manual(commit).await?;
+            self.open = false;
+            Ok(outcome)
+        } else {
+            Ok(DbTransactionOutcome::NoTransaction)
+        }
+    }
+
+    /// Whether `statement`, which ran, ended the transaction.
+    async fn ended_by(&mut self, statement: &str, driver: DbDriver) -> bool {
+        ends_transaction(statement, driver) && !self.connection.in_nested_transaction().await
+    }
+
+    /// Returns the connection, whose transaction is over, to the pool.
+    async fn release(mut self) -> IdeResult<()> {
+        let restored = self.connection.restore_default().await;
+        if restored.is_err() {
+            self.connection.discard().await;
+        }
+        restored
     }
 }
 
@@ -59,7 +103,7 @@ impl ManualSession {
                     Some(tx) => tx,
                     None => {
                         let mut tx = Transaction::acquire(pool, capacity).await?;
-                        tx.connection.begin_manual(pool.driver()).await?;
+                        tx.begin(pool.driver()).await?;
                         tx
                     }
                 };
@@ -70,23 +114,49 @@ impl ManualSession {
                 .await;
                 if result.is_ok() {
                     *held = Some(tx);
-                } else if cancel.is_cancelled() || tx.connection.finish_manual(false).await.is_err() {
+                } else if cancel.is_cancelled() || tx.finish(false).await.is_err() {
                     tx.connection.discard().await;
                 }
                 return result;
             }
             if held.is_none() {
-                let mut tx = Transaction::acquire(pool, capacity).await?;
-                tx.connection.apply_context(schema).await?;
-                tx.connection.begin_manual(pool.driver()).await?;
-                *held = Some(tx);
+                *held = Some(Transaction::acquire(pool, capacity).await?);
             }
-            let conn = &mut held.as_mut().expect("opened above").connection;
-            conn.apply_context(schema).await?;
+            let tx = held.as_mut().expect("acquired above");
+            if !tx.open {
+                let begun = async {
+                    tx.connection.apply_context(schema).await?;
+                    tx.begin(pool.driver()).await
+                }
+                .await;
+                if let Err(error) = begun {
+                    held.take().expect("acquired above").connection.discard().await;
+                    return Err(error);
+                }
+            }
+            let tx = held.as_mut().expect("acquired above");
+            let conn = &mut tx.connection;
+            // A failed PostgreSQL transaction refuses the schema too, but it still takes the
+            // `ROLLBACK TO SAVEPOINT` that recovers it. The next statement sets the schema again.
+            if let Err(error) = conn.apply_context(schema).await
+                && !error.message.starts_with("[25P02]")
+            {
+                return Err(error);
+            }
             let result = conn.execute_from(pool, statement, skip, max_rows, &cancel).await;
             if cancel.is_cancelled() {
                 held.take().expect("opened above").connection.discard().await;
                 return Err(IdeError::cancelled());
+            }
+            if result.is_ok() {
+                tx.open = !tx.ended_by(statement, pool.driver()).await;
+            } else if pool.driver() == DbDriver::Postgres
+                && may_end_transaction(statement, pool.driver())
+                // PostgreSQL ends the transaction of a COMMIT that fails (a deferred constraint), and
+                // one that failed otherwise can only be rolled back.
+                && tx.finish(false).await.is_err()
+            {
+                held.take().expect("opened above").connection.discard().await;
             }
             result
         };
@@ -101,13 +171,14 @@ impl ManualSession {
         }
     }
 
-    pub(super) async fn finish(&self, commit: bool) -> IdeResult<()> {
+    pub(super) async fn finish(&self, commit: bool) -> IdeResult<DbTransactionOutcome> {
         let mut held = self.transaction.lock().await;
         if commit && self.retired.is_cancelled() {
             return Err(IdeError::cancelled());
         }
-        let Some(mut tx) = held.take() else { return Ok(()) };
-        if let Err(error) = tx.connection.finish_manual(commit).await {
+        let Some(mut tx) = held.take() else { return Ok(DbTransactionOutcome::NoTransaction) };
+        let outcome = tx.finish(commit).await;
+        if let Err(error) = outcome {
             // Snowflake targets share the same server session, so keep the failed transaction to be ended again.
             if matches!(tx.connection, Held::Snowflake(..)) {
                 *held = Some(tx);
@@ -118,23 +189,22 @@ impl ManualSession {
         }
         if let Err(error) = tx.connection.restore_default().await {
             tx.connection.discard().await;
-            return Err(error);
+            if !commit {
+                return Err(error);
+            }
+            tracing::warn!("could not restore the default schema after transaction completion: {}", error.message);
         }
-        Ok(())
+        outcome
     }
 
     pub(super) async fn rollback_and_release(&self) -> IdeResult<()> {
         let transaction = self.transaction.lock().await.take();
         let Some(mut tx) = transaction else { return Ok(()) };
-        if let Err(error) = tx.connection.finish_manual(false).await {
+        if let Err(error) = tx.finish(false).await {
             tx.connection.discard().await;
             return Err(error);
         }
-        if let Err(error) = tx.connection.restore_default().await {
-            tx.connection.discard().await;
-            return Err(error);
-        }
-        Ok(())
+        tx.release().await
     }
 
     async fn retire(&self) -> IdeResult<()> {
@@ -199,6 +269,7 @@ impl ConsoleTransactions {
         max_rows: usize,
         cancel: &CancellationToken,
         schema: Option<&str>,
+        force_cursor: bool,
     ) -> IdeResult<Option<QueryResult>> {
         let session = {
             let mut auto = self.auto.lock();
@@ -208,8 +279,18 @@ impl ConsoleTransactions {
             auto.entry(key(console)).or_default().clone()
         };
         // Boxed: the connect inside would double the size of every statement's future.
-        Box::pin(session.execute(pool, &self.auto_capacity, statement, skip, max_rows, cancel, schema, console.script))
-            .await
+        Box::pin(session.execute(
+            pool,
+            &self.auto_capacity,
+            statement,
+            skip,
+            max_rows,
+            cancel,
+            schema,
+            console.script,
+            force_cursor,
+        ))
+        .await
     }
 
     pub(super) async fn release_auto(&self, console: ConsoleId<'_>) {

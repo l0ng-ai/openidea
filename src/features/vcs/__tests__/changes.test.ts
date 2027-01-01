@@ -109,6 +109,23 @@ describe("buildChangeTree", () => {
     ]);
     expect(changes.children![0]!.files).toHaveLength(3);
   });
+
+  it("groups by directory a folder with more files below it than fit in call arguments", () => {
+    // 600k: above the ~494k arguments a vitest worker thread takes, so a spread fails here.
+    const many = Array.from({ length: 600_000 }, (_, i) => fs(`top/big/f${i}`, null, "untracked"));
+    const tree = buildChangeTree([...many, fs("top/x", null, "untracked")], "/r", true);
+    const top = tree.flatMap((group) => group.children ?? []).find((n) => n.label === "top");
+    expect(top?.files).toHaveLength(600_001);
+  });
+
+  it("groups by directory a folder with files nested deeper than the call stack", () => {
+    const deep = `top/z/${Array.from({ length: 100_000 }, (_, i) => `d${i % 10}`).join("/")}/leaf`;
+    const files = [fs(deep, null, "untracked"), fs("top/a/f", null, "untracked"), fs("top/x", null, "untracked")];
+    const top = buildChangeTree(files, "/r", true)
+      .flatMap((group) => group.children ?? [])
+      .find((n) => n.label === "top");
+    expect(top?.files?.map((f) => f.relPath)).toEqual(["top/x", deep, "top/a/f"]);
+  });
 });
 
 describe("unversioned file grouping", () => {
@@ -182,6 +199,46 @@ describe("unversioned file grouping", () => {
     expect(tree.find((n) => n.changelist === "feature")!.files).toEqual([status[4]]);
     expect(lists.files).toEqual({ "notes.txt": "default" });
     expect(initialCheck(status[4]!)).toBe("none");
+  });
+});
+
+describe("a project opened below its Git root", () => {
+  const repo = "/work/repo";
+  const project = `${repo}/note`;
+  const files = ["note/a.md", "datagrid/a.md"].map((relPath) => ({
+    ...fs(relPath, null, "modified"),
+    path: `${repo}/${relPath}`,
+  }));
+
+  it("keeps project-relative changelist membership and absolute file identities", () => {
+    const lists = {
+      active: "default",
+      lists: [
+        { id: "default", name: "Changes", comment: "" },
+        { id: "docs", name: "Docs", comment: "" },
+      ],
+      files: { "a.md": "docs" },
+    };
+    const tree = buildChangeTree(files, project, true, lists, [repo]);
+    expect(changeFileNodes(tree).map((n) => [n.changelist, n.relPath, n.path])).toEqual([
+      ["default", "datagrid/a.md", files[1]!.path],
+      ["docs", "note/a.md", files[0]!.path],
+    ]);
+  });
+
+  it("compacts a chain of folders from the Git root", () => {
+    const relPath = "datagrid/src/main/grid.ts";
+    const change = { ...files[0]!, relPath, path: `${repo}/${relPath}` };
+    const tree = buildChangeTree([change], project, true, undefined, [repo], true);
+    expect(shape(tree)).toEqual(["Unstaged Changes", "  datagrid/src/main", "    grid.ts"]);
+    expect(tree[0]!.children![0]!.path).toBe(`${repo}/datagrid/src/main`);
+  });
+
+  it("keeps flat mode project-relative and does not match a sibling by string prefix", () => {
+    const flat = buildChangeTree(files, project, false, undefined, [repo]);
+    expect(changeFileNodes(flat).find((n) => n.path === files[0]!.path)?.relPath).toBe("a.md");
+    const other = buildChangeTree(files, project, true, undefined, ["/work/rep"]);
+    expect(other).toEqual(buildChangeTree(files, project, true));
   });
 });
 
@@ -487,6 +544,25 @@ describe("commit inclusion", () => {
     expect(aggregateCheck([status[0]!, status[3]!], checks)).toMatchObject({ checked: true, indeterminate: false });
     expect(aggregateCheck([status[0]!, status[4]!], checks)).toMatchObject({ checked: false, indeterminate: true });
     expect(aggregateCheck([status[1]!], checks)).toMatchObject({ checked: false, indeterminate: true });
+  });
+
+  it("resolves a stored staged part by the sides the file has now", () => {
+    const cases: [FileStatus["staged"], FileStatus["unstaged"], CheckState][] = [
+      ["modified", "modified", "staged"],
+      ["modified", null, "all"],
+      [null, "modified", "none"],
+      [null, "untracked", "none"],
+      // Removed from the index only, a new file edited after Add to Git, an unresolved conflict.
+      ["deleted", "untracked", "staged"],
+      ["added", "modified", "staged"],
+      ["conflicted", "conflicted", "staged"],
+    ];
+    for (const [staged, unstaged, resolved] of cases) {
+      const file = fs("a.ts", staged, unstaged);
+      expect([staged, unstaged, checkOf(file, new Map([[file.path, "staged"]]))]).toEqual([staged, unstaged, resolved]);
+    }
+    expect(checkOf(fs("a.ts", "added", "modified"), new Map())).toBe("all");
+    expect(checkOf(fs("a.ts", "conflicted", "conflicted"), new Map())).toBe("none");
   });
 
   it("keeps the changes left out of a commit excluded after it", () => {

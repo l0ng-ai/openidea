@@ -41,7 +41,22 @@ export function activate(): () => void {
 }
 ```
 
-较重的视图请懒加载（`lazyComponent`），避免拖慢启动；`pnpm perf` 对初始包体积有预算。
+## 按需加载
+
+每个功能的 `index.ts` 在每次会话都会运行，它静态 import 的内容即使没人用也会被解析并常驻内存。激活时只做注册，具体实现在首次使用时加载：
+
+| 内容                               | 做法                                                                                            |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------- |
+| 工具窗口、编辑器类型、设置页       | `lazyComponent(() => import("./View").then((m) => m.View))`                                     |
+| 以 overlay 注册的对话框或弹窗      | `lazyWhen(() => useStore((s) => s.open), () => import("./Dialog").then((m) => m.Dialog))`       |
+| Action 的行为                      | `lazyFunction(() => import("./operations"), "showOperation")`（`src/platform/lazyFunction.ts`） |
+| 针对某些语言或所有编辑器的编辑支持 | `activateForLanguages` / `activateWithEditor`（`src/editor/languageActivation.ts`）             |
+
+入口仍需立即用到一些东西：打开视图所用的 store、标题栏菜单、Action 的 `enabled`。把它们放在视图旁边的小模块里（`TodoView.tsx` 旁的 `todoViewState.ts`）；从视图文件 import 会把整个视图带进来。延后激活的代码要自己读取当前状态，因为它要响应的变化可能已经发生过了。
+
+`{ prefetch: true }` 会让每次会话在启动后都加载该分块，只用于由快捷键打开、随即输入的小弹窗；工具窗口的视图在指针移到其按钮上时就会开始加载。
+
+`pnpm check:bundle` 按 `perf/bundle-budgets.json` 检查每个窗口以及全部功能启动时加载的内容，并列出不该出现的模块的引用链。只有启动时确实需要的代码才应提高预算。
 
 ## 功能隔离
 
@@ -138,6 +153,7 @@ setContext("debugSessionPaused", s?.status === "paused");
 | `registerEditorKind`、`registerFileEditorProvider`                                         | 文本文件以外的编辑器标签页类型（diff 查看器、设置、欢迎页等），以及哪些文件用它们打开。 |
 | `registerTitleItem`                                                                        | 标题栏组件（VCS 分支、运行配置、运行/调试按钮等）。                                     |
 | `registerServiceView`、`registerServiceProvider`                                           | Services 工具窗口的内容。                                                               |
+| `registerBookmarkGroup`                                                                    | **书签** 工具窗口中的额外节点分组（调试器的 **断点** 分组）。                           |
 | `registerWorkbenchBanner`                                                                  | 工作台中的横幅组件。                                                                    |
 | `registerCommitCheckProvider`、`registerEditorDropHandler`、`registerTextEditorWrapper` 等 | 供特定功能使用的更细的扩展点。                                                          |
 

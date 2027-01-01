@@ -1,8 +1,8 @@
 import clsx from "clsx";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { Compartment, EditorState, Prec, type StateEffect } from "@codemirror/state";
+import { Compartment, EditorState, Transaction, Prec, type StateEffect } from "@codemirror/state";
 import { EditorView, highlightSpecialChars, keymap } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap, indentWithTab, redo, undo } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { syntaxHighlighting } from "@codemirror/language";
 import { caretRowHighlight } from "@/editor/core/cm/caretRow";
 import { findExtension, findResultLines, findScope, type FindOptions } from "@/editor/core/cm/find";
@@ -11,16 +11,16 @@ import { overviewLane } from "@/editor/core/cm/lanes";
 import { findLanguageDescription, loadSupport } from "@/editor/core/cm/languages";
 import { caretExtension, fontZoom, setFontZoom, stepFontZoom } from "@/editor/core/cm/prefs";
 import { foldingFor, fontExtension, heavyExtension, lineNumbersExtension } from "@/editor/core/cm/setup";
-import { openideaTheme } from "@/editor/core/cm/theme";
+import { openideaTheme, textCursorFor } from "@/editor/core/cm/theme";
 import { FindPanel, searchAgain, seedFind, type FindTarget } from "@/editor/core/view/FindBar";
 import { executeAction } from "@/platform/actions";
 import { editorPrefs } from "@/platform/editorSettings";
 import { tx } from "@/platform/i18n";
 import { bindingsFor, normalizeBinding, registerKeyClaim, strokeOf } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
-import { Button, EmptyState, Icon, IconButton, fileIconName } from "@/ui";
+import { Button, EmptyState, Icon, IconButton } from "@/ui";
 import logStyles from "@/ui/LogPane.module.css";
-import { notifyEditorDocumentChanged, type EditorDocumentLifecycle, type EditorInput } from "@/workbench/contributions";
+import { notifyEditorDocumentChanged, type EditorInput } from "@/workbench/contributions";
 import { errorText, usePlugins } from "../store";
 import { bindContentControls } from "./contentActions";
 import { ContentMarkdown, isMarkdownContent, MarkdownLayoutButtons, type MarkdownLayout } from "./ContentMarkdown";
@@ -31,139 +31,9 @@ import {
   openPluginDiff,
   type PluginContentEditorData,
 } from "./contentTab";
+import { ensureSession } from "./contentSession";
 import { wheelZoomStep } from "@/platform/wheelZoom";
-
-export function pluginContentEditorTitle(input: EditorInput): string {
-  const s = sessions.get(input.key);
-  if (s) return s.data.title;
-  const data = input.data as Partial<PluginContentEditorData> | undefined;
-  return data?.title || input.key;
-}
-
-export function pluginContentEditorIcon(input: EditorInput): string {
-  const s = sessions.get(input.key);
-  const data = s?.data ?? (input.data as Partial<PluginContentEditorData> | undefined);
-  return fileIconName(data?.fileName || data?.title || "untitled.txt");
-}
-
-interface ContentSession {
-  key: string;
-  data: PluginContentEditorData;
-  baselineText: string;
-  currentText: string;
-  readOnly: boolean;
-  closing: boolean;
-  view: EditorView | null;
-  pending?: Promise<void>;
-  invokeAction?: (id: string, fromSave: boolean) => Promise<void>;
-  setClosing?: (closing: boolean) => void;
-  discard?: () => void;
-  syncData?: (next: PluginContentEditorData) => void;
-}
-
-const sessions = new Map<string, ContentSession>();
-
-function ensureSession(key: string, data: PluginContentEditorData): ContentSession {
-  let s = sessions.get(key);
-  if (!s) {
-    s = {
-      key,
-      data,
-      baselineText: data.content,
-      currentText: data.content,
-      readOnly: data.readOnly,
-      closing: false,
-      view: null,
-    };
-    sessions.set(key, s);
-  }
-  return s;
-}
-
-export function syncContentTabSession(key: string, data: PluginContentEditorData) {
-  const s = sessions.get(key);
-  if (!s) {
-    ensureSession(key, data);
-    return;
-  }
-  s.syncData?.(data);
-}
-
-export function closeContentSession(key: string) {
-  const s = sessions.get(key);
-  sessions.delete(key);
-  if (s) notifyEditorDocumentChanged();
-}
-
-export const pluginContentEditorDocument: EditorDocumentLifecycle = {
-  isDirty: (input) => {
-    const s = sessions.get(input.key);
-    return !!s && s.currentText !== s.baselineText;
-  },
-  flush: async () => {},
-  save: async (input) => {
-    const s = sessions.get(input.key);
-    if (s?.pending) await s.pending;
-    if (!s || s.currentText === s.baselineText) return;
-    const saveAction =
-      s.data.actions.find((a) => a.save) ??
-      s.data.actions.find((a) => a.id === "save") ??
-      s.data.actions.find((a) => a.primary);
-    if (!saveAction) throw new Error(tx("No save action is configured for this tab"));
-    if (s.invokeAction) {
-      await s.invokeAction(saveAction.id, true);
-    } else {
-      const snapshot = s.currentText;
-      s.pending = dispatchContentTabAction(s.data, saveAction.id, snapshot)
-        .then((reply) => {
-          if (reply.error) throw new Error(reply.error);
-          if (reply.saved === false) throw new Error(tx("The plugin did not save the content"));
-          if (reply.content !== undefined && s.currentText === snapshot) s.currentText = reply.content;
-          s.baselineText = reply.content ?? snapshot;
-          notifyEditorDocumentChanged();
-        })
-        .finally(() => {
-          s.pending = undefined;
-        });
-      await s.pending;
-    }
-  },
-  prepareClose: async (input) => {
-    const s = sessions.get(input.key);
-    if (s) {
-      s.closing = true;
-      s.setClosing?.(true);
-      await s.pending?.catch(() => {});
-    }
-  },
-  cancelClose: (input) => {
-    const s = sessions.get(input.key);
-    if (s) {
-      s.closing = false;
-      s.setClosing?.(false);
-    }
-  },
-  discard: async (input) => {
-    const s = sessions.get(input.key);
-    if (!s) return;
-    if (s.discard) s.discard();
-    else {
-      s.currentText = s.baselineText;
-      notifyEditorDocumentChanged();
-    }
-  },
-  close: async (input) => {
-    closeContentSession(input.key);
-  },
-  undo: async (input) => {
-    const v = sessions.get(input.key)?.view;
-    if (v) undo(v);
-  },
-  redo: async (input) => {
-    const v = sessions.get(input.key)?.view;
-    if (v) redo(v);
-  },
-};
+import { usePlatform } from "@/platform/platformInfo";
 
 function isActionStroke(stroke: string | null, actionId: string): boolean {
   return !!stroke && bindingsFor(actionId).some((b) => normalizeBinding(b) === stroke);
@@ -197,8 +67,9 @@ function PluginContentEditorBody({ input, initialData }: { input: EditorInput; i
   const [find, setFind] = useState<{ replace: boolean; seq: number } | null>(null);
   const [viewGen, setViewGen] = useState(0);
   // Markdown tabs show a preview; read-only ones (a review's description) open on it.
+  const lifecycle = data.session;
   const markdown = isMarkdownContent(data);
-  const [layout, setLayout] = useState<MarkdownLayout>(() => (session.readOnly ? "preview" : "editor"));
+  const [layout, setLayout] = useState<MarkdownLayout>(() => (session.readOnly && !lifecycle ? "preview" : "editor"));
   const shownLayout: MarkdownLayout = markdown ? layout : "editor";
   const previewShownRef = useRef(false);
   previewShownRef.current = shownLayout !== "editor";
@@ -287,7 +158,10 @@ function PluginContentEditorBody({ input, initialData }: { input: EditorInput; i
       if (view && view.state.doc.toString() !== nextText) {
         suppressDirtyRef.current = true;
         try {
-          view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: nextText } });
+          view.dispatch({
+            changes: { from: 0, to: view.state.doc.length, insert: nextText },
+            annotations: session.data.session ? Transaction.addToHistory.of(false) : undefined,
+          });
         } finally {
           suppressDirtyRef.current = false;
         }
@@ -346,6 +220,12 @@ function PluginContentEditorBody({ input, initialData }: { input: EditorInput; i
     },
     [applyDocText, session],
   );
+
+  useEffect(() => {
+    if (!lifecycle || session.requestedLoad) return;
+    session.requestedLoad = true;
+    void invokeAction(lifecycle.loadAction);
+  }, [lifecycle, session, invokeAction]);
 
   saveShortcutRef.current = () => {
     const saveAction =
@@ -423,6 +303,7 @@ function PluginContentEditorBody({ input, initialData }: { input: EditorInput; i
           fontZoom,
           wheelZoom,
           caretRowHighlight,
+          textCursorFor(usePlatform.getState().os),
           openideaTheme,
           highlightSpecialChars(),
           syntaxHighlighting(openideaHighlightStyle),
@@ -655,18 +536,20 @@ function PluginContentEditorBody({ input, initialData }: { input: EditorInput; i
             actionArg={findId}
           />
         )}
-        {data.actions.map((action) => (
-          <Button
-            key={action.id}
-            variant={action.primary ? "primary" : "secondary"}
-            size="small"
-            disabled={busy || session.closing}
-            onClick={() => void executeAction("plugins.content.action", { target: findId, id: action.id })}
-          >
-            {action.icon && <Icon name={action.icon} size={14} />}
-            {action.label}
-          </Button>
-        ))}
+        {data.actions
+          .filter((a) => !lifecycle || (a.id !== lifecycle.closeAction && (a.id !== lifecycle.loadAction || readOnly)))
+          .map((action) => (
+            <Button
+              key={action.id}
+              variant={action.primary ? "primary" : "secondary"}
+              size="small"
+              disabled={busy || session.closing || (lifecycle && readOnly && !!action.save)}
+              onClick={() => void executeAction("plugins.content.action", { target: findId, id: action.id })}
+            >
+              {action.icon && <Icon name={action.icon} size={14} />}
+              {action.label}
+            </Button>
+          ))}
       </div>
       {find && (
         <FindPanel

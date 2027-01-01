@@ -29,7 +29,6 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
   background: var(--bg-editor);
-  cursor: pointer;
 }
 
 .thumbnail img {

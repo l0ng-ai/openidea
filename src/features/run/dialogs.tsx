@@ -10,8 +10,11 @@ import { Checkbox, Dialog, Input } from "@/ui";
 import { confirmChecked } from "@/workbench/messages";
 import styles from "./Run.module.css";
 import { tx } from "@/platform/i18n";
+import { AndroidPairDialog } from "./AndroidPairDialog";
 
 interface Pending {
+  initial: string;
+  password: boolean;
   title: string;
   resolve: (value: string | null) => void;
 }
@@ -55,8 +58,8 @@ export async function confirmRerun(name: string, instances = 1): Promise<boolean
 export { confirmTerminate } from "@/workbench/confirmTerminate";
 
 /** Asks for the value of `$Prompt$`; null when cancelled. */
-export function promptValue(title: string): Promise<string | null> {
-  return new Promise((resolve) => useRunDialog.setState({ pending: { title, resolve } }));
+export function promptValue(title: string, initial = "", password = false): Promise<string | null> {
+  return new Promise((resolve) => useRunDialog.setState({ pending: { title, initial, password, resolve } }));
 }
 
 /** Asks for the SSH password or key passphrase of a run target (`message`: the backend's error); null when cancelled. */
@@ -107,8 +110,8 @@ function SecretDialog({ message, save: initialSave, resolve }: PendingSecret) {
   );
 }
 
-function PromptDialog({ title, resolve }: { title: string; resolve: (v: string | null) => void }) {
-  const [value, setValue] = useState("");
+function PromptDialog({ title, resolve, initial, password }: Pending) {
+  const [value, setValue] = useState(initial);
   const done = (v: string | null) => {
     close();
     resolve(v);
@@ -125,7 +128,13 @@ function PromptDialog({ title, resolve }: { title: string; resolve: (v: string |
       ]}
     >
       <div className={styles.dialogBody}>
-        <Input autoFocus aria-label="Value" value={value} onChange={(e) => setValue(e.target.value)} />
+        <Input
+          autoFocus
+          type={password ? "password" : "text"}
+          aria-label="Value"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+        />
       </div>
     </Dialog>
   );
@@ -136,8 +145,11 @@ export function RunDialogsOverlay() {
   const secret = useRunDialog((s) => s.secret);
   return (
     <>
-      {pending && <PromptDialog title={pending.title} resolve={pending.resolve} />}
+      {pending && (
+        <PromptDialog key={JSON.stringify([pending.title, pending.password, pending.initial])} {...pending} />
+      )}
       {secret && <SecretDialog {...secret} />}
+      <AndroidPairDialog />
     </>
   );
 }

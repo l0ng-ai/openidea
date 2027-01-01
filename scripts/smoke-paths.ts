@@ -49,6 +49,7 @@ export const rustSmoke: Record<string, string> = {
   "ide-tools": "the language servers and debuggers the IDE installs",
   "ide-search": "Find Usages candidates (Project::reference_candidates), language_smoke.rs references",
   "ide-streams": "debugStreamTrace in smoke/debug.test.ts",
+  "ide-android": "the Android SDK project_smoke.rs android_gradle_sync resolves",
 };
 
 export interface Alias {

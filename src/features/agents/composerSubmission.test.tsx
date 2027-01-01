@@ -1,6 +1,8 @@
+import { conversationOf } from "@/test/conversation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { AgentProvider, AgentTask, ProjectInfo } from "@/bindings";
+import { isMacHost } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import { HomeEditor } from "./HomeEditor";
 import { SessionEditor } from "./SessionEditor";
@@ -29,6 +31,7 @@ const backend = vi.hoisted(() => ({
   notify: vi.fn(),
   open: vi.fn(),
   close: vi.fn(),
+  saveAll: undefined as undefined | ((opts?: { skipUntitled?: boolean }) => Promise<void>),
 }));
 vi.mock("@tauri-apps/api/core", async (original) => ({
   ...(await original<typeof import("@tauri-apps/api/core")>()),
@@ -60,8 +63,15 @@ vi.mock("@/platform/ipc", async (original) => ({
       },
     }),
     agentProbe: async () => ({ status: "ok", data: null }),
+    get agentConversation() {
+      return conversationOf(this.agentEntries);
+    },
     agentEntries: backend.entries,
     agentChanges: async () => ({ status: "ok", data: [] }),
+    agentStatusline: async () => ok({ text: null, refreshIntervalSeconds: null }),
+    cancelRequest: async () => {},
+    findFiles: async () => ({ status: "ok", data: [] }),
+    findDirs: async () => ({ status: "ok", data: [] }),
     vcsBranchInfo: async () => ({ status: "ok", data: { head: "main" } }),
     vcsBranches: async () => ({ status: "ok", data: [] }),
   },
@@ -69,7 +79,7 @@ vi.mock("@/platform/ipc", async (original) => ({
 vi.mock("@/workbench/contributions", async (original) => ({
   ...(await original<typeof import("@/workbench/contributions")>()),
   editorService: () => ({ openInput: backend.open, closeInput: backend.close }),
-  maybeEditorService: () => ({ activePath: () => null }),
+  maybeEditorService: () => ({ activePath: () => null, saveAll: backend.saveAll }),
   toolWindowService: () => ({ show: vi.fn() }),
   notifications: () => ({ notify: backend.notify }),
 }));
@@ -162,6 +172,27 @@ const paths = [
   { name: "send now", key: "A", send: () => sendMessage("A", true), mock: backend.prompt },
   { name: "new task", key: HOME, send: () => startTask(), mock: backend.create },
 ];
+
+describe.each(paths)("$name with unsaved documents", (path) => {
+  afterEach(() => {
+    backend.saveAll = undefined;
+  });
+
+  // The agent reads the files on disk: a selection sent from an unsaved editor must be there first.
+  it("saves them before the agent gets the message", async () => {
+    const order: string[] = [];
+    backend.saveAll = vi.fn(async (opts) => {
+      order.push(`save ${JSON.stringify(opts)}`);
+    });
+    path.mock.mockImplementationOnce(async () => {
+      order.push("send");
+      return ok(path.key === HOME ? task("created") : null);
+    });
+    updateComposer(path.key, { ...emptyDraft(), text: "explain this" });
+    await path.send();
+    expect(order).toEqual(['save {"skipUntitled":true}', "send"]);
+  });
+});
 
 describe("new task agent", () => {
   it("starts with the agent the composer shows when the draft names a removed agent", async () => {
@@ -398,6 +429,142 @@ describe("queued message actions", () => {
     return within(screen.getByLabelText("Queued messages"));
   }
 
+  describe("the send-now key in an empty composer", () => {
+    const steering = { steer: true, images: true };
+    function showRunning(agents: object, capabilities: object = steering) {
+      useProject.setState({ settings: { agents } as never });
+      useAgents.setState({
+        tasks: new Map([
+          ["A", { ...task("A"), status: "running", capabilities, queue: [item("first"), item("second")] }],
+        ]),
+      });
+      render(<SessionEditor input={{ kind: SESSION_KIND, key: sessionKey("A"), data: { task: "A" } }} />);
+      return screen.getByRole("textbox", { name: "Message" });
+    }
+
+    it.each([
+      { agents: { sendWith: "enter", whileRunning: "queue" }, key: { metaKey: true } },
+      { agents: { sendWith: "enter", whileRunning: "queue" }, key: { ctrlKey: true } },
+      { agents: { sendWith: "enter", whileRunning: "steer" }, key: {} },
+      { agents: { sendWith: "modEnter", whileRunning: "queue" }, key: { metaKey: true, shiftKey: true } },
+      { agents: { sendWith: "modEnter", whileRunning: "steer" }, key: { metaKey: true } },
+    ])("sends the oldest queued message with $agents.sendWith/$agents.whileRunning", async ({ agents, key }) => {
+      backend.sendQueued.mockResolvedValue(ok(null));
+      const box = showRunning(agents);
+      fireEvent.keyDown(box, { key: "Enter", ...key });
+      await waitFor(() => expect(backend.sendQueued).toHaveBeenCalledExactlyOnceWith("A", "first"));
+      expect(backend.prompt).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { name: "the queue key", agents: { whileRunning: "queue" }, capabilities: steering, keys: [{}] },
+      {
+        name: "steering without agent support",
+        agents: { whileRunning: "steer" },
+        capabilities: {},
+        keys: [{}, { metaKey: true }],
+      },
+    ])("leaves the queue alone with $name", async ({ agents, capabilities, keys }) => {
+      const box = showRunning(agents, capabilities);
+      for (const key of keys) fireEvent.keyDown(box, { key: "Enter", ...key });
+      await act(async () => {});
+      expect(backend.sendQueued).not.toHaveBeenCalled();
+      expect(backend.prompt).not.toHaveBeenCalled();
+    });
+
+    it("sends the draft instead when there is one", async () => {
+      backend.prompt.mockResolvedValue(ok(null));
+      const box = showRunning({ whileRunning: "queue" });
+      typeIn(box, "typed");
+      fireEvent.keyDown(box, { key: "Enter", metaKey: true });
+      await waitFor(() =>
+        expect(backend.prompt).toHaveBeenCalledWith("A", expect.objectContaining({ text: "typed" }), true),
+      );
+      expect(backend.sendQueued).not.toHaveBeenCalled();
+    });
+
+    it("reports a failure other than a queue already changed", async () => {
+      backend.sendQueued.mockResolvedValueOnce({ status: "error", error: { kind: "outOfSync", message: "gone" } });
+      const box = showRunning({ whileRunning: "queue" });
+      fireEvent.keyDown(box, { key: "Enter", metaKey: true });
+      await waitFor(() => expect(backend.sendQueued).toHaveBeenCalledTimes(1));
+      await act(async () => {});
+      expect(backend.notify).not.toHaveBeenCalled();
+      backend.sendQueued.mockResolvedValueOnce({
+        status: "error",
+        error: { kind: "notFound", message: "missing task" },
+      });
+      fireEvent.keyDown(box, { key: "Enter", metaKey: true });
+      await waitFor(() =>
+        expect(backend.notify).toHaveBeenCalledWith(expect.objectContaining({ body: "IpcError: missing task" })),
+      );
+    });
+
+    it("shows the key on the oldest queued message only", () => {
+      showRunning({ sendWith: "enter", whileRunning: "queue" });
+      const [first, second] = within(screen.getByLabelText("Queued messages")).getAllByRole("button", {
+        name: "Send now",
+      });
+      expect(first).toHaveAttribute("aria-keyshortcuts", isMacHost() ? "⌘↵" : "Ctrl+↵");
+      expect(second).not.toHaveAttribute("aria-keyshortcuts");
+      typeIn(screen.getByRole("textbox", { name: "Message" }), "typed");
+      expect(first).not.toHaveAttribute("aria-keyshortcuts");
+    });
+  });
+
+  describe("messages waiting for the agent to pick them up", () => {
+    function showWaiting() {
+      useProject.setState({ settings: { agents: { sendWith: "enter", whileRunning: "steer" } } as never });
+      useAgents.setState({
+        tasks: new Map([
+          [
+            "A",
+            {
+              ...task("A"),
+              status: "running",
+              capabilities: { steer: true, images: true },
+              steering: [item("waiting")],
+              queue: [item("queued")],
+            },
+          ],
+        ]),
+      });
+      render(<SessionEditor input={{ kind: SESSION_KIND, key: sessionKey("A"), data: { task: "A" } }} />);
+      return within(screen.getByLabelText("Queued messages"));
+    }
+
+    it("come first and can only be sent now", () => {
+      const queue = showWaiting();
+      const waiting = queue.getByText("waiting");
+      expect(waiting.compareDocumentPosition(queue.getByText("queued"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      expect(queue.getByRole("img", { name: "Waiting for the agent to pick it up" })).toBeInTheDocument();
+      const [sendWaiting, sendQueued] = queue.getAllByRole("button", { name: "Send now" });
+      expect(sendWaiting).toHaveAttribute("aria-keyshortcuts", "↵");
+      expect(sendQueued).not.toHaveAttribute("aria-keyshortcuts");
+      expect(queue.getAllByRole("button", { name: "Edit" })).toHaveLength(1);
+      expect(queue.getAllByRole("button", { name: "Remove" })).toHaveLength(1);
+    });
+
+    it("are sent now from their row or with the send-now key, oldest first", async () => {
+      backend.sendQueued.mockResolvedValue(ok(null));
+      const queue = showWaiting();
+      fireEvent.click(queue.getAllByRole("button", { name: "Send now" })[0]!);
+      await waitFor(() => expect(backend.sendQueued).toHaveBeenCalledExactlyOnceWith("A", "waiting"));
+      fireEvent.keyDown(screen.getByRole("textbox", { name: "Message" }), { key: "Enter" });
+      await waitFor(() => expect(backend.sendQueued).toHaveBeenCalledTimes(2));
+      expect(backend.sendQueued).toHaveBeenLastCalledWith("A", "waiting");
+      expect(backend.prompt).not.toHaveBeenCalled();
+    });
+  });
+
+  it("sends rather than queues while only subagents work, with Stop still offered", () => {
+    useAgents.setState({ tasks: new Map([["A", { ...task("A"), status: "running", turnEnded: true }]]) });
+    updateComposer("A", { text: "follow up" });
+    render(<SessionEditor input={{ kind: SESSION_KIND, key: sessionKey("A"), data: { task: "A" } }} />);
+    expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
+  });
+
   it("labels an attachment-only message as queued", () => {
     const queued = {
       id: "image-only",
@@ -409,6 +576,34 @@ describe("queued message actions", () => {
     expect(queue.getByText("Queued")).toBeInTheDocument();
     expect(queue.queryByText("[Image #1]")).not.toBeInTheDocument();
     expect(queue.getByRole("button", { name: "Edit" })).toBeEnabled();
+  });
+
+  it("shows a queued row's provider prefix only when it hands off to a different agent", () => {
+    useAgents.setState({
+      providers: [provider, { ...provider, id: "claude", name: "Claude Code" }],
+      tasks: new Map([
+        [
+          "A",
+          {
+            ...task("A"),
+            provider: "codex",
+            status: "running",
+            queue: [
+              { id: "q1", prompt: { text: "same agent", files: [], images: [], targetProvider: "codex" } },
+              { id: "q2", prompt: { text: "switch to claude", files: [], images: [], targetProvider: "claude" } },
+              { id: "q3", prompt: { text: "stay on claude", files: [], images: [], targetProvider: "claude" } },
+              { id: "q4", prompt: { text: "back to codex", files: [], images: [], targetProvider: "codex" } },
+            ],
+          },
+        ],
+      ]),
+    });
+    render(<SessionEditor input={{ kind: SESSION_KIND, key: sessionKey("A"), data: { task: "A" } }} />);
+    const queue = within(screen.getByLabelText("Queued messages"));
+    expect(queue.getByText("same agent").textContent).toBe("same agent");
+    expect(queue.getByText(/switch to claude/).textContent).toBe("Claude Code · switch to claude");
+    expect(queue.getByText("stay on claude").textContent).toBe("stay on claude");
+    expect(queue.getByText(/back to codex/).textContent).toBe("Codex · back to codex");
   });
 
   it("locks only the pending row and leaves the draft alone when another turn takes it", async () => {
@@ -489,7 +684,10 @@ describe("queued message actions", () => {
     await waitFor(() => expect(composerDraft("A").text).toBe(withAttachments.prompt.text));
   });
 
-  it("re-queues a prior edited item when opening a second queued item and avoids executing on idle cancel", async () => {
+  it.each([
+    ["is idle", { status: "ready" as const }],
+    ["waits for its subagents", { status: "running" as const, turnEnded: true }],
+  ])("re-queues a prior edited item and avoids executing on cancel once the task %s", async (_, ended) => {
     const queue = showQueue();
     backend.unqueue.mockResolvedValueOnce(ok(item("first")));
     fireEvent.click(queue.getAllByRole("button", { name: "Edit" })[0]!);
@@ -502,11 +700,11 @@ describe("queued message actions", () => {
     await waitFor(() => expect(composerDraft("A").text).toBe("second"));
     expect(backend.prompt).toHaveBeenCalledWith("A", item("first").prompt, false);
 
-    // If the task finishes (becomes ready/idle) while editing, Cancel must NOT start a new turn.
+    // If the turn ends while editing, Cancel must NOT start a new turn.
     backend.prompt.mockClear();
     act(() => {
       useAgents.setState({
-        tasks: new Map([["A", { ...task("A"), status: "ready", queue: [] }]]),
+        tasks: new Map([["A", { ...task("A"), ...ended, queue: [] }]]),
       });
     });
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));

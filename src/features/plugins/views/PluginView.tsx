@@ -12,7 +12,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type UIEvent as ReactUIEvent,
@@ -20,6 +19,7 @@ import {
 import clsx from "clsx";
 import type { View, ViewEvent, ViewField, ViewTable, ViewTreeItem, Viewport } from "@/bindings";
 import { isTauri } from "@/platform/ipc";
+import { bindFrameMessages, postToFrame } from "@/platform/popupFrame";
 import { tx, VerbatimTextContext } from "@/platform/i18n";
 import {
   Checkbox,
@@ -33,17 +33,26 @@ import {
   SplitHandle,
   SplitPanel,
   Tree,
+  lazyComponent,
   showContextMenu,
   type MenuItem,
 } from "@/ui";
 import { pluginsBackend, webSchemeUrl } from "../backend";
-import { subscribeTheme, themeKey } from "@/platform/themeWatch";
-import { FRAME_HOST_PATH, FRAME_TAG, frameDocument, frameTheme, frameThemeMessage } from "./frame";
+import {
+  FRAME_HOST_PATH,
+  FRAME_TAG,
+  frameDocument,
+  frameTheme,
+  frameThemeMessage,
+  useFrameThemeUpdates,
+} from "./frame";
 import { localizeView, usePluginT } from "../pluginText";
+import { viewItemProps } from "./focusedItem";
 import { currentViewLocation, onViewMessage, useViewLocation, useViewRevision } from "./viewStore";
-import { ServicePane } from "./ServicePane";
 import { useTableColumnWidths } from "./useTableColumnWidths";
 import styles from "./PluginView.module.css";
+
+const ServicePane = lazyComponent(() => import("./ServicePane").then((m) => m.ServicePane));
 
 export interface PluginViewProps {
   pluginId: string;
@@ -63,34 +72,6 @@ export interface PluginViewProps {
 /** Table rows asked for beyond the visible ones (each side). */
 const OVERSCAN = 50;
 const ROW_HEIGHT = 24;
-
-/** Each rendered view root → its item menu, read when a command runs from a shortcut. */
-const viewMenus = new WeakMap<Element, (key: string) => MenuItem[]>();
-
-const offers = (items: MenuItem[], action: string): boolean =>
-  items.some((i) =>
-    i.kind === "action"
-      ? i.action === action
-      : (i.kind ?? "item") === "item" && offers(("submenu" in i && i.submenu) || [], action),
-  );
-
-/**
- * The argument a plugin command run without one (a shortcut, Find Action) gets from the plugin's
- * view that has the keyboard focus: the selected item's key, when that item's context menu offers
- * the command — the same argument as from the menu. Null when the focus is elsewhere, in another
- * plugin's view, nothing is selected, or the menu doesn't offer the command there.
- */
-export function focusedViewItem(
-  pluginId: string,
-  action: string,
-  focused: Element | null = document.activeElement,
-): string | null {
-  const view = focused?.closest<HTMLElement>("[data-plugin-view]");
-  const key = view?.dataset.selectedKey;
-  if (!view || view.dataset.pluginView !== pluginId || key === undefined) return null;
-  const menu = viewMenus.get(view);
-  return menu && offers(menu(key), action) ? key : null;
-}
 
 /** Plugin text is shown as written: the plugin translates it through its own catalog. */
 export function PluginView(props: PluginViewProps) {
@@ -188,15 +169,7 @@ function PluginViewContent({
   // (`focusedViewItem`); only a key the view still shows.
   const currentKey = selection && items?.some((i) => i.key === selection.key) ? selection.key : undefined;
   return (
-    <div
-      ref={(el) => {
-        if (el && itemMenu) viewMenus.set(el, itemMenu);
-      }}
-      className={styles.view}
-      aria-label={label}
-      data-plugin-view={pluginId}
-      data-selected-key={currentKey}
-    >
+    <div {...viewItemProps(pluginId, itemMenu, currentKey)} className={styles.view} aria-label={label}>
       {content.toolbar.length > 0 && (
         <div className={styles.toolbar} role="toolbar">
           {content.toolbar.map((b) =>
@@ -374,7 +347,7 @@ export function treeNodes(items: readonly ViewTreeItem[]): TreeNode[] {
   return roots;
 }
 
-function openItemMenu(
+export function openItemMenu(
   e: ReactMouseEvent | MouseEvent,
   itemMenu: ((key: string) => MenuItem[]) | undefined,
   key: string,
@@ -753,30 +726,23 @@ function HtmlBody({
   // In the app the document is written into a page of the plugin scheme: a `srcdoc` frame
   // would inherit the workbench's CSP, which blocks the document's inline scripts.
   const host = isTauri() ? webSchemeUrl(FRAME_HOST_PATH) : null;
-  const theme = useSyncExternalStore(subscribeTheme, themeKey, () => "");
-  const postTheme = useCallback(
-    () => frame.current?.contentWindow?.postMessage(frameThemeMessage(frameTheme()), "*"),
-    [],
-  );
-  useEffect(postTheme, [theme, postTheme]);
+  const postTheme = useCallback(() => postToFrame(frame.current, frameThemeMessage(frameTheme())), []);
+  useFrameThemeUpdates(postTheme);
 
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
       if (e.source !== frame.current?.contentWindow) return;
       const data = e.data as { tag?: unknown; text?: unknown; ready?: unknown } | null;
       if (data?.tag !== FRAME_TAG) return;
-      if (data.ready === true) frame.current?.contentWindow?.postMessage({ tag: FRAME_TAG, document: doc }, "*");
+      if (data.ready === true) postToFrame(frame.current, { tag: FRAME_TAG, document: doc });
       else if (typeof data.text === "string") send({ kind: "message", text: data.text });
     };
-    window.addEventListener("message", onMessage);
-    const off = onViewMessage(
-      pluginId,
-      view,
-      (text) => frame.current?.contentWindow?.postMessage({ tag: FRAME_TAG, text }, "*"),
-      { frame: true },
-    );
+    const stopMessages = bindFrameMessages(() => frame.current, onMessage);
+    const off = onViewMessage(pluginId, view, (text) => postToFrame(frame.current, { tag: FRAME_TAG, text }), {
+      frame: true,
+    });
     return () => {
-      window.removeEventListener("message", onMessage);
+      stopMessages();
       off();
     };
   }, [pluginId, view, send, doc]);

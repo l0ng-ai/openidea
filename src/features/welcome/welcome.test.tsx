@@ -44,7 +44,7 @@ import { MessagesHost } from "@/workbench/messages";
 import { projectInitials } from "@/workbench/projectColor";
 import { handleListKey } from "./ProjectsPage";
 import { customizeView } from "./CustomizePage";
-import { RecentList, recentMenu } from "./RecentList";
+import { askRemoveMissing, RecentList, recentMenu } from "./RecentList";
 import { filterRecent, useRecent } from "./recent";
 import { WelcomeView } from "./WelcomeView";
 
@@ -167,6 +167,35 @@ describe("Welcome › Projects", () => {
     search.setSelectionRange(4, 4);
     fireEvent.keyDown(search, { key: "Delete" });
     expect(screen.getByRole("dialog", { name: "Remove Recent Project" })).toBeTruthy();
+  });
+
+  it("removes every project whose folder is gone, after listing them", async () => {
+    const remote = p("srv", remoteLocation({ kind: "ssh", config: "box" }, "/srv/app"));
+    expect(resolveMenuItems(recentMenu(recent[0]!)).map((i) => i.key)).not.toContain("removeMissing");
+    recent = [recent[0]!, ...["one", "two"].map((n) => ({ ...p(n, `/Users/me/wt/${n}`), missing: true })), remote];
+    await renderWelcome();
+    const remove = async (answer: string) => {
+      const item = resolveMenuItems(recentMenu(recent[0]!)).find((i) => i.key === "removeMissing")!;
+      await act(async () => item.run!());
+      const dialog = screen.getByRole("dialog", { name: "Remove Missing Projects" });
+      expect(dialog).toHaveTextContent(/~\/wt\/one\s+~\/wt\/two/);
+      expect(dialog).not.toHaveTextContent("acme-api");
+      await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: answer })));
+    };
+    await remove("Cancel");
+    expect(removeRecentProject).not.toHaveBeenCalled();
+    await remove("Remove");
+    expect(removeRecentProject.mock.calls).toEqual([["/Users/me/wt/one"], ["/Users/me/wt/two"]]);
+    expect(useRecent.getState().projects.map((project) => project.name)).toEqual(["acme-api", "srv"]);
+  });
+
+  it("leaves the list alone when the folders are back", async () => {
+    const back = p("one", "/Volumes/disk/one");
+    recent = [back];
+    useRecent.setState({ projects: [{ ...back, missing: true }] });
+    await act(() => askRemoveMissing());
+    expect(removeRecentProject).not.toHaveBeenCalled();
+    expect(useRecent.getState().projects).toHaveLength(1);
   });
 
   it("offers Open in New Window in the row menu when the action exists", async () => {
@@ -333,13 +362,13 @@ describe("Welcome › Projects", () => {
     await renderWelcome();
     const options = () => screen.getAllByRole("option");
     expect(options().map((o) => o.textContent)).toEqual([
-      expect.stringContaining("openidea_alldev@devbox:22:/home/coder/git/openidea_all"),
+      expect.stringContaining("openidea_allSSHdev@devbox:22:/home/coder/git/openidea_all"),
       expect.stringContaining("gocommon~/git/gocommonmain"),
-      expect.stringContaining("gocommondev@devbox:22:/home/coder/git/gocommon"),
+      expect.stringContaining("gocommonSSHdev@devbox:22:/home/coder/git/gocommon"),
       expect.stringContaining("openidea_all~/git/openidea_all"),
-      expect.stringContaining("openidea_allUbuntu:/home/me/git/openidea_all"),
+      expect.stringContaining("openidea_allWSLUbuntu:/home/me/git/openidea_all"),
     ]);
-    expect(options().map((o) => !!o.querySelector("[data-remote-badge]"))).toEqual([true, false, true, false, true]);
+    expect(options().map((o) => !!o.querySelector("[data-remote-badge]"))).toEqual([true, false, true, false, false]);
     expect(options().every((o) => !o.hasAttribute("aria-expanded"))).toBe(true);
 
     const search = screen.getByLabelText("Search projects");
@@ -390,13 +419,48 @@ describe("Welcome › Projects", () => {
         .getAllByRole("option")
         .map((o) => o.textContent);
       expect(texts).toEqual([
-        expect.stringContaining("gocommonmbp.local:/Users/me/git/gocommon"),
+        expect.stringContaining("gocommonSSHmbp.local:/Users/me/git/gocommon"),
         expect.stringContaining("openidea_all~/git/openidea_all"),
       ]);
     } finally {
       useRecentPopup.setState({ open: false });
       useRemote.setState({ session: null });
     }
+  });
+
+  it("differentiates SSH and P2P entries for the same project with transport tags and avatar kinds", async () => {
+    recent = [];
+    localStorage.setItem(
+      "openidea.remote.recent",
+      JSON.stringify([
+        {
+          target: { kind: "ssh", config: "workstation" },
+          path: "/home/dev/git/openidea_all",
+          name: "openidea_all",
+          host: "dev@dev-workstation.local",
+          openedAtMs: 200,
+        },
+        {
+          target: { kind: "iroh", host: "abcd1234" },
+          path: "/home/dev/git/openidea_all",
+          name: "openidea_all",
+          host: "dev-workstation",
+          openedAtMs: 100,
+        },
+      ]),
+    );
+    await renderWelcome();
+    const options = screen.getAllByRole("option");
+    expect(options).toHaveLength(2);
+    expect(options[0]!.querySelector('[data-remote-badge][data-remote-kind="ssh"]')).not.toBeNull();
+    expect(within(options[0]!).getByText("SSH")).toBeTruthy();
+    expect(options[1]!.querySelector('[data-remote-badge][data-remote-kind="iroh"]')).not.toBeNull();
+    expect(within(options[1]!).getByText("P2P")).toBeTruthy();
+
+    const search = screen.getByLabelText("Search projects");
+    fireEvent.change(search, { target: { value: "p2p" } });
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(within(screen.getAllByRole("option")[0]!).getByText("P2P")).toBeTruthy();
   });
 });
 

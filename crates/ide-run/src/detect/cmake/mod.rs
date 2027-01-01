@@ -1,7 +1,9 @@
 //! CMake targets come from the File API codemodel, including evaluated subdirectories.
+//! A Ninja build that was configured elsewhere is read from `build.ninja` until that reply exists.
 
 pub mod cache;
 pub mod file_api;
+mod ninja;
 pub mod presets;
 pub mod toolchain;
 
@@ -9,7 +11,7 @@ use super::{ConfigExt, config};
 use crate::{BeforeLaunchTask, RunConfig};
 use file_api::TargetKind;
 use ide_core::build_jobs::append_default_jobs;
-use ide_core::settings::CMakeProfile;
+use ide_core::settings::{self, CMakeProfile};
 use std::fs;
 use std::path::Path;
 
@@ -21,16 +23,39 @@ fn before(config: &mut RunConfig, id: &str) {
     });
 }
 
-/// Param set on a configure configuration whose build directory has no File API codemodel yet:
-/// the targets (and their run configurations) only show up once it has run, so the IDE runs it
+/// Param set on a configure configuration whose build directory has no described targets yet.
+/// The targets (and their run configurations) only show up once it has run, so the IDE runs it
 /// by itself, as CLion reloads the CMake project.
 pub const NEEDS_CONFIGURE: &str = "cmakeNeedsConfigure";
 
-/// `build` must be configured before building: not configured at all, or configured without the
-/// File API queries (by another tool, or before they were written), so the targets are unknown.
+/// `build` must be configured before its targets are known: not configured at all, or configured
+/// without a File API codemodel and without the Ninja file CMake already generated.
 /// `cmake --build` regenerates a configured directory by itself, but never answers new queries.
-fn needs_configure(build: &Path) -> bool {
-    !build.join("CMakeCache.txt").is_file() || file_api::read(build).and_then(|r| r.codemodel()).is_none()
+fn needs_configure(build: &Path, root: &Path) -> bool {
+    !build.join("CMakeCache.txt").is_file() || !described(build, root)
+}
+
+/// Whether the cache a configure wrote already holds `defines`: one that does not keeps its old
+/// values, so the profile's cache variables need a configure before the build.
+fn cache_holds_defines(build: &Path, defines: &[String]) -> bool {
+    if defines.is_empty() {
+        return true;
+    }
+    let cache = std::fs::read_to_string(build.join("CMakeCache.txt")).unwrap_or_default();
+    ide_core::settings::cache_holds(&cache, defines)
+}
+
+/// Targets the IDE can list without configuring again.
+fn described(build: &Path, root: &Path) -> bool {
+    file_api::read(build)
+        .and_then(|reply| reply.codemodel())
+        .is_some_and(|model| source_matches(model.source.as_deref(), root))
+        || ninja::codemodel(build, root).is_some()
+}
+
+fn source_matches(source: Option<&Path>, root: &Path) -> bool {
+    let source = source.unwrap_or(root);
+    source.canonicalize().ok() == root.canonicalize().ok()
 }
 
 #[derive(Default)]
@@ -121,7 +146,7 @@ fn detect_configs(root: &Path, profiles: Option<&[CMakeProfile]>, out: &mut Vec<
         }
         let mut configure = config(&configure_id, "CMake Configure", "cmake", "cmake", &args);
         configure.extras.params.insert("buildDir".into(), dir.clone());
-        let configured = !needs_configure(&build);
+        let configured = !needs_configure(&build, root);
         if !configured {
             configure.extras.params.insert(NEEDS_CONFIGURE.into(), "true".into());
         }
@@ -156,6 +181,9 @@ fn detect_configs(root: &Path, profiles: Option<&[CMakeProfile]>, out: &mut Vec<
     }
 }
 
+/// Configure parameter: the generator the profile's preset names.
+const PRESET_GENERATOR: &str = "presetGenerator";
+
 /// Configurations of the active profile; ids start with [`ACTIVE`].
 fn detect_profile(root: &Path, profile: &CMakeProfile, out: &mut Vec<RunConfig>, names: &mut Names) {
     let dir = if profile.build_dir.trim().is_empty() {
@@ -165,6 +193,8 @@ fn detect_profile(root: &Path, profile: &CMakeProfile, out: &mut Vec<RunConfig>,
     };
     let build = root.join(&dir);
     let preset = profile.preset.as_ref();
+    // CLion's build options accept cache variables, which only a configure takes.
+    let (build_defines, build_options) = settings::split_build_args(&profile.build_args);
     let prefix = ACTIVE;
     let configure_id = format!("{prefix}:configure");
     let build_id = format!("{prefix}:build");
@@ -183,8 +213,12 @@ fn detect_profile(root: &Path, profile: &CMakeProfile, out: &mut Vec<RunConfig>,
     };
     configure.args.push("-DCMAKE_EXPORT_COMPILE_COMMANDS=ON".into());
     configure.args.extend_from_slice(&profile.cmake_args);
+    configure.args.extend_from_slice(&build_defines);
     configure.extras.params.insert("buildDir".into(), dir.clone());
-    let configured = !needs_configure(&build);
+    if preset.is_some() && !profile.generator.trim().is_empty() {
+        configure.extras.params.insert(PRESET_GENERATOR.into(), profile.generator.clone());
+    }
+    let configured = !needs_configure(&build, root) && cache_holds_defines(&build, &build_defines);
     if !configured {
         configure.extras.params.insert(NEEDS_CONFIGURE.into(), "true".into());
     }
@@ -194,7 +228,7 @@ fn detect_profile(root: &Path, profile: &CMakeProfile, out: &mut Vec<RunConfig>,
     if preset.and_then(|p| p.build.as_ref()).is_none() && !profile.build_type.is_empty() {
         all.args.extend(["--config".into(), profile.build_type.clone()]);
     }
-    all.args.extend_from_slice(&profile.build_args);
+    all.args.extend_from_slice(&build_options);
     append_default_jobs(&mut all.args);
     if !configured {
         before(&mut all, &configure_id);
@@ -226,11 +260,17 @@ fn detect_profile(root: &Path, profile: &CMakeProfile, out: &mut Vec<RunConfig>,
         config.env = profile.env.clone();
         config.extras.params.insert("cmakeProfile".into(), profile.name.clone());
         config.extras.params.insert("cmakeToolchain".into(), profile.toolchain.clone());
-        // The toolchain's own cmake (and the ctest next to it).
+        // The toolchain's own cmake (and the ctest next to it), named as its image names them
+        // for a Docker toolchain: this machine's executable suffix would not apply there.
         if let Some(cmake) = &profile.cmake_program {
+            let ctest = if profile.container {
+                toolchain::container_ctest_next_to(cmake)
+            } else {
+                toolchain::ctest_next_to(cmake)
+            };
             match config.command.as_str() {
                 "cmake" => config.command = cmake.to_string_lossy().into_owned(),
-                "ctest" => config.command = toolchain::ctest_next_to(cmake).to_string_lossy().into_owned(),
+                "ctest" => config.command = ctest.to_string_lossy().into_owned(),
                 _ => {}
             }
         }
@@ -337,12 +377,15 @@ fn targets(
     out: &mut Vec<RunConfig>,
     names: &mut Names,
 ) {
-    let Some(model) = file_api::read(build).and_then(|reply| reply.codemodel()) else { return };
+    let model = file_api::read(build)
+        .and_then(|reply| reply.codemodel())
+        .filter(|model| source_matches(model.source.as_deref(), root))
+        .or_else(|| ninja::codemodel(build, root));
+    let Some(model) = model else { return };
+    // CLion's build options accept cache variables, which only a configure takes.
+    let build_options = profile.map(|p| settings::split_build_args(&p.build_args).1).unwrap_or_default();
     let source_root = model.source.clone().unwrap_or_else(|| root.into());
-    if source_root.canonicalize().ok() != root.canonicalize().ok() {
-        return;
-    }
-    let canonical_root = dunce::canonicalize(&source_root).unwrap_or(source_root);
+    let canonical_root = ide_core::canonicalize(&source_root).unwrap_or(source_root);
     let matched_name = profile.and_then(|profile| {
         let names = model.configurations.iter().map(|configuration| configuration.name.as_str());
         names.clone().find(|&name| name == profile.build_type).or_else(|| {
@@ -390,7 +433,7 @@ fn targets(
                 if name.is_empty() && !profile.build_type.is_empty() {
                     build_config.args.extend(["--config".into(), profile.build_type.clone()]);
                 }
-                build_config.args.extend_from_slice(&profile.build_args);
+                build_config.args.extend_from_slice(&build_options);
                 if !build.join("CMakeCache.txt").is_file() {
                     before(&mut build_config, &format!("{prefix}:configure"));
                 }
@@ -514,11 +557,18 @@ pub fn prepare(config: &RunConfig, cwd: &Path) -> crate::IdeResult<()> {
     {
         let build = cwd.join(dir);
         let generator = config.args.windows(2).find(|a| a[0] == "-G").map(|a| a[1].as_str());
-        if let Some(generator) = generator
-            && let Ok(cache) = fs::read_to_string(build.join("CMakeCache.txt"))
-            && let Some(cached) = cache.lines().find_map(|l| l.strip_prefix("CMAKE_GENERATOR:INTERNAL="))
-            && cached != generator
-        {
+        let cache = fs::read_to_string(build.join("CMakeCache.txt")).unwrap_or_default();
+        let cached = cache.lines().find_map(|l| l.strip_prefix("CMAKE_GENERATOR:INTERNAL="));
+        let another_generator = cached.is_some_and(|cached| generator.is_some_and(|g| g != cached));
+        // A Visual Studio generator named by the profile or its preset, or a compiler path, already
+        // says which installation to use.
+        let picks_visual_studio = generator
+            .or(config.extras.params.get(PRESET_GENERATOR).map(String::as_str))
+            .is_some_and(|g| g.starts_with("Visual Studio"))
+            || config.args.iter().any(|a| a.starts_with("-DCMAKE_C_COMPILER") || a.starts_with("-DCMAKE_CXX_COMPILER"));
+        let another_installation = !picks_visual_studio
+            && config.env.get("VSINSTALLDIR").is_some_and(|dir| toolchain::another_visual_studio(&cache, dir));
+        if another_generator || another_installation {
             fs::remove_file(build.join("CMakeCache.txt"))?;
             let files = build.join("CMakeFiles");
             if files.is_dir() {
@@ -686,6 +736,29 @@ mod tests {
     }
 
     #[test]
+    fn choosing_another_visual_studio_configures_from_scratch() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("CMakeLists.txt"), "project(app)").unwrap();
+        let build = root.path().join("cmake-build-debug");
+        let cache = "CMAKE_GENERATOR:INTERNAL=Ninja\nCMAKE_CXX_COMPILER:FILEPATH=C:/VS/18/VC/Tools/MSVC/14.50/cl.exe\n";
+        let mut configs = Vec::new();
+        detect(root.path(), Some(&[CMakeProfile { generator: "Ninja".into(), ..Default::default() }]), &mut configs);
+        let reset = |env: Option<&str>, arg: Option<&str>| {
+            fs::create_dir_all(&build).unwrap();
+            fs::write(build.join("CMakeCache.txt"), cache).unwrap();
+            let mut config = configs[0].clone();
+            config.env.extend(env.map(|dir| ("VSINSTALLDIR".to_owned(), dir.to_owned())));
+            config.args.extend(arg.map(str::to_owned));
+            prepare(&config, root.path()).unwrap();
+            !build.join("CMakeCache.txt").exists()
+        };
+        assert!(reset(Some("C:\\VS\\2022\\"), None));
+        assert!(!reset(Some("C:\\VS\\18\\"), None));
+        assert!(!reset(None, None));
+        assert!(!reset(Some("C:\\VS\\2022\\"), Some("-DCMAKE_CXX_COMPILER=C:/VS/18/VC/Tools/MSVC/14.50/cl.exe")));
+    }
+
+    #[test]
     fn preset_profiles_configure_build_and_test_with_their_presets() {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("CMakeLists.txt"), "project(app)").unwrap();
@@ -813,6 +886,93 @@ mod tests {
                 assert!(target_ids.is_empty(), "{names:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_preset_build_outside_the_source_tree_lists_its_ninja_targets() {
+        let root = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("CMakeLists.txt"), "project(app)").unwrap();
+        let include = external.path().join("toolchain.json");
+        fs::write(
+            &include,
+            r#"{"version":6,"configurePresets":[{"name":"mingw","hidden":true,"generator":"Ninja","toolchainFile":"tc.cmake"}]}"#,
+        )
+        .unwrap();
+        let binary = external.path().to_string_lossy().replace('\\', "/");
+        let include = include.to_string_lossy().replace('\\', "/");
+        fs::write(
+            root.path().join("CMakePresets.json"),
+            format!(
+                r#"{{"version":6,"include":["{include}"],"configurePresets":[
+                    {{"name":"common","hidden":true,"environment":{{"ENV_PROJECT_NAME":"app"}},
+                      "binaryDir":"{binary}/$env{{ENV_PROJECT_NAME}}/${{presetName}}"}},
+                    {{"name":"debug","inherits":["mingw","common"],"cacheVariables":{{"CMAKE_BUILD_TYPE":"Debug"}}}}
+                ],"buildPresets":[{{"name":"debug","configurePreset":"debug"}}]}}"#
+            ),
+        )
+        .unwrap();
+        let build = external.path().join("app").join("debug");
+        fs::create_dir_all(&build).unwrap();
+        fs::write(
+            build.join("CMakeCache.txt"),
+            format!("CMAKE_HOME_DIRECTORY:INTERNAL={}\n", root.path().to_string_lossy().replace('\\', "/")),
+        )
+        .unwrap();
+        let source = root.path().join("src").join("main.c");
+        let encoded = source.to_string_lossy().replace('\\', "/").replace(':', "$:");
+        fs::write(
+            build.join("build.ninja"),
+            format!(
+                r#"# Configurations: Debug
+CONFIGURATION = Debug
+build src/main.c.obj: C_COMPILER__demo_Debug {encoded}
+# Link build statements for EXECUTABLE target demo
+build demo: C_EXECUTABLE_LINKER__demo_Debug src/main.c.obj
+"#
+            ),
+        )
+        .unwrap();
+        let settings =
+            ide_core::settings::CMakeSettings { enabled_presets: vec!["debug".into()], ..Default::default() };
+        let profiles = presets::profiles(root.path(), &settings, &[]).unwrap();
+        assert_eq!(profiles[0].name, "debug");
+        assert!(profiles[0].build_dir.replace('\\', "/").ends_with("app/debug"), "{}", profiles[0].build_dir);
+        assert_eq!(profiles[0].generator, "Ninja");
+        assert_eq!(profiles[0].env["ENV_PROJECT_NAME"], "app");
+        assert_eq!(profiles[0].preset.as_ref().unwrap().build.as_deref(), Some("debug"));
+        let mut configs = Vec::new();
+        detect(root.path(), Some(&profiles), &mut configs);
+        let configure = configs.iter().find(|c| c.id == "cmake:profile:configure").unwrap();
+        assert!(!configure.extras.params.contains_key(NEEDS_CONFIGURE));
+        let run = configs.iter().find(|c| c.kind == "cmake-application").unwrap();
+        assert_eq!(run.name, "demo");
+        assert!(run.command.replace('\\', "/").ends_with("app/debug/demo"), "{}", run.command);
+        assert!(run.extras.params["cmakeSources"].replace('\\', "/").ends_with("src/main.c"));
+        let build_target = configs.iter().find(|c| c.id == "cmake:profile:target:demo:build").unwrap();
+        assert_eq!(build_target.args[..5], ["--build", "--preset", "debug", "--target", "demo"]);
+    }
+
+    #[test]
+    fn cache_variables_in_build_options_configure_instead_of_failing_the_build() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("CMakeLists.txt"), "project(app)").unwrap();
+        let profile = CMakeProfile {
+            build_args: ["-DDEBUG_IN_ONE_SDP_AGENT=0", "-j", "4", "-DCMAKE_TOOLCHAIN_FILE=/w/t.cmake"]
+                .map(String::from)
+                .into(),
+            ..Default::default()
+        };
+        let mut configs = Vec::new();
+        detect(root.path(), Some(std::slice::from_ref(&profile)), &mut configs);
+        let args = |id: &str| configs.iter().find(|c| c.id == id).unwrap().args.clone();
+        let configure = args("cmake:profile:configure");
+        assert!(configure.contains(&"-DDEBUG_IN_ONE_SDP_AGENT=0".to_owned()), "{configure:?}");
+        assert!(configure.contains(&"-DCMAKE_TOOLCHAIN_FILE=/w/t.cmake".to_owned()), "{configure:?}");
+        // `cmake --build` rejects `-D`: it stays out of the build, which keeps its own options.
+        let build = args("cmake:profile:build");
+        assert!(!build.iter().any(|a| a.starts_with("-D")), "{build:?}");
+        assert!(build.windows(2).any(|w| w == ["-j".to_owned(), "4".to_owned()]), "{build:?}");
     }
 
     #[test]

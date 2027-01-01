@@ -78,6 +78,28 @@ describe("Gradle reruns after a run of the root test task", () => {
     expect(lastArgs()).toEqual([":beta:test", "--tests", "com.b.BetaTest.two"]);
   });
 
+  it("hands the selection's configuration to an executor (Run with Coverage) instead of running it", async () => {
+    const session = await failedRootRun();
+    const sessions = useRun.getState().sessions.length;
+    const beta = runtime(session.id)!.tests!.node(["com.b.BetaTest", "two"]);
+    const launch = vi.fn(async (_config: RunConfig, _base: RunConfig) => {});
+    expect(await runSelectedTests(session.id, [beta.id], false, launch)).toBe(true);
+    expect(launch).toHaveBeenCalledOnce();
+    expect(launch.mock.calls[0]![0]).toMatchObject({
+      kind: "gradle",
+      args: [":beta:test", "--tests", "com.b.BetaTest.two"],
+    });
+    expect(launch.mock.calls[0]![1]).toBe(rootTests);
+    expect(useRun.getState().sessions).toHaveLength(sessions);
+  });
+
+  it("does not call the executor when the selection can't be narrowed", async () => {
+    const session = await failedRootRun();
+    const launch = vi.fn(async (_config: RunConfig, _base: RunConfig) => {});
+    expect(await runSelectedTests(session.id, ["missing"], false, launch)).toBe(false);
+    expect(launch).not.toHaveBeenCalled();
+  });
+
   it("keeps today's command line when a class is not found", async () => {
     classModules.mockResolvedValueOnce([]);
     const session = await failedRootRun();

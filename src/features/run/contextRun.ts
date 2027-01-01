@@ -6,8 +6,10 @@
  */
 import { activeEditor } from "@/editor/api";
 import { executeAction, getAction } from "@/platform/actions";
+import { parseArgs } from "@/platform/commandLine";
+import { getContext } from "@/platform/context";
 import { call, commands, isTauri, type RunConfig } from "@/platform/ipc";
-import { useProject } from "@/platform/project";
+import { relativePath, useProject } from "@/platform/project";
 import { effectiveContentRoots, validateProjectStructure } from "@/platform/languageSettings";
 import { useBuildModel } from "@/platform/buildModel";
 import { isVirtualUri } from "@/platform/virtualDocs";
@@ -15,6 +17,7 @@ import { showContextMenu, type MenuItem } from "@/ui";
 import {
   maybeEditorService,
   notifications,
+  projectViewContextLead,
   runExecutors,
   type ContextMenuId,
   type MenuGroupContext,
@@ -41,7 +44,7 @@ import { isPythonPackage, loadPythonPackages } from "./pythonPackages";
 import { remoteDebugBlocked } from "./remote";
 import { toolEnv } from "./runtimes";
 import { adoptTemporary, debugSingleInstance, loadConfigs, modifyTemporary, startRun, useRun } from "./store";
-import { zigTargets } from "./targets";
+import { detectRunTargets, zigTargets } from "./targets";
 import { tx } from "@/platform/i18n";
 
 const CONTENT_LIMIT = 400_000;
@@ -50,7 +53,6 @@ async function ensureConfigs() {
   if (!useRun.getState().loaded) await loadConfigs();
 }
 
-/** The focused editor's file, text and caret line. */
 /** Attached projects, Project Structure content roots and external Gradle modules. */
 export function projectContentRoots(): string[] {
   const { project, settings } = useProject.getState();
@@ -82,6 +84,7 @@ export function projectContext(): Pick<
   };
 }
 
+/** The focused editor's file, text and caret line. */
 export function editorInput(): ContextInput | null {
   const path = maybeEditorService()?.activePath() ?? activeEditor()?.ctx.path ?? null;
   if (!path || isVirtualUri(path)) return null;
@@ -117,6 +120,32 @@ export async function produceResolved(input: ContextInput, dir = false): Promise
     lang === "php" || lang === "shebang",
   );
   return produceContext(fresh, env);
+}
+
+/** A run point of a file as an agent sees it: its 1-based line and the configuration it starts. */
+export interface RunPoint {
+  line: number;
+  elementText: string;
+  config: RunConfig;
+}
+
+/** The run points of a file, or the one enclosing `line` (1-based), for the MCP server. */
+export async function runPoints(path: string, content: string, line: number | null): Promise<RunPoint[]> {
+  await ensureConfigs();
+  const input: ContextInput = { ...projectContext(), path, content };
+  if (line !== null) {
+    const p = await produceResolved({ ...input, line: line - 1 });
+    if (p?.missing) throw new Error([p.missing.title, p.missing.body].filter(Boolean).join(": "));
+    return p?.config ? [{ line, elementText: p.name, config: p.config }] : [];
+  }
+  const points = new Map<number, RunPoint>();
+  const rel = input.root ? relativePath(input.root, path) : path;
+  for (const target of detectRunTargets(content, rel)) {
+    if (points.has(target.line + 1)) continue;
+    const config = produceContext({ ...input, line: target.line }, OPTIMISTIC)?.config;
+    if (config) points.set(target.line + 1, { line: target.line + 1, elementText: target.name, config });
+  }
+  return [...points.values()];
 }
 
 function reportMissing(p: Produced) {
@@ -200,6 +229,39 @@ export async function debugBinary(
 }
 
 /**
+ * The debug plan of a configuration whose `command` the user edited: the steps before the last
+ * `&&` build, the last one names the binary the debugger starts and its arguments. Null when that
+ * step isn't just the built binary (`echo done`, `./run | tee log`, `DEBUG=1 ./run`) or runs in
+ * another folder (`cd build && …`): the shell would start something the debugger can't.
+ */
+function editedDebugPlan(config: RunConfig, windows: boolean): NonNullable<Produced["debug"]> | null {
+  const steps = config.command.split("&&").map((step) => step.trim());
+  const last = steps.pop()!;
+  if (!steps.length || steps.some((step) => !step || /^(cd|chdir|pushd)\b/i.test(step))) return null;
+  // Shell syntax, which the debugger would pass on literally.
+  if ((windows ? /[&|<>^%]/ : /[&|;<>$`*?~()\n]/).test(last)) return null;
+  const [word, ...args] = parseArgs(last, windows);
+  if (!word || /^\w+=/.test(word)) return null;
+  const build = steps.join(" && ");
+  // cmd also starts `run.exe` and `.\run` from the working directory; the debugger needs the path.
+  const file = windows && !/\.\w+$/.test(word) ? `${word}.exe` : word;
+  const inPath = /[\\/]/.test(word);
+  if (!inPath && !(windows && parseArgs(build, windows).some((w) => w === word || w === file))) return null;
+  const binary = inPath ? file : `.\\${file}`;
+  return {
+    build: {
+      ...config,
+      id: config.id.replace(/^context:file:/, "context:build:"),
+      name: `Build ${config.name}`,
+      command: build,
+      isTest: false,
+      debugAdapter: null,
+    },
+    config: { ...config, kind: "native", command: binary, args, isTest: false },
+  };
+}
+
+/**
  * The debug plan of a compiled single-file configuration (kinds `rustc` / `cc` / `zig`)
  * picked from the Run widget: re-produced from the source file in its id.
  */
@@ -229,10 +291,14 @@ export async function compiledDebugPlan(config: RunConfig): Promise<Produced | n
     );
     return line >= 0 ? produceContext({ ...input, line }, env) : null;
   }
-  return produceFile(input, env);
+  const produced = produceFile(input, env);
+  if (produced?.debug && config.command !== produced.config?.command) {
+    const debug = editedDebugPlan(config, !!env.windows);
+    if (debug) return { ...produced, debug };
+  }
+  return produced;
 }
 
-/** ⌃⇧R / ⌃⇧D: the innermost context at the caret of the active editor. */
 /** Reads the file when the context has no text yet (`#!` lines, `package main`, `fn main`…). */
 async function withContent<T extends ContextInput & { dir?: boolean }>(input: T): Promise<T> {
   if (input.content !== undefined || input.dir || !isTauri() || isVirtualUri(input.path)) return input;
@@ -243,19 +309,25 @@ async function withContent<T extends ContextInput & { dir?: boolean }>(input: T)
   }
 }
 
+/** For a single pytest target, prefer the Run widget selection (including a rerun), then producer order. */
+export function directPytestRun(choices: readonly Produced[]): Produced | undefined {
+  if (choices.length < 2 || !choices.every((p) => p.scope === "element" && p.config?.kind === "pytest")) return;
+  const { selectedId } = useRun.getState();
+  return choices.find((p) => p.baseId === selectedId || p.config?.id === selectedId) ?? choices[0];
+}
+
 export async function runContextAction(debug: boolean, arg?: unknown): Promise<boolean> {
-  await ensureConfigs();
-  const target = await withArgContent(arg);
-  const input = target ?? editorInput();
+  const input = await contextInput(arg);
   if (!input) return false;
-  const dir = target?.dir ?? false;
+  const dir = input.dir ?? false;
   if (!dir) await loadCargoTargets(input.path);
   const choices = dir
     ? []
     : produceContextChoices({ ...input, configs: useRun.getState().configs, goModule: goModulePath }, OPTIMISTIC);
   if (choices.length > 1) {
-    // Several test configurations match equally well: like IDEA, let the user choose.
-    showContextMenu(chooserPoint(target === null), choiceItems(choices, debug));
+    const direct = !debug && directPytestRun(choices);
+    if (direct) await launchProduced(direct, false);
+    else showContextMenu(chooserPoint(!!input.fromEditor), choiceItems(choices, debug));
     return true;
   }
   const p = await produceResolved(input, dir);
@@ -289,11 +361,9 @@ function chooserPoint(fromEditor: boolean): { x: number; y: number } {
 
 /** Runs the context with a run executor (Run with Coverage, Profile…). False when there is nothing to run. */
 export async function executeContext(executor: string, arg?: unknown): Promise<boolean> {
-  await ensureConfigs();
-  const target = await withArgContent(arg);
-  const input = target ?? editorInput();
+  const input = await contextInput(arg);
   if (!input) return false;
-  const p = await produceResolved(input, target?.dir ?? false);
+  const p = await produceResolved(input, input.dir ?? false);
   if (!p) return false;
   if (p.missing || !p.config) {
     reportMissing(p);
@@ -324,8 +394,7 @@ export function fuzzItems(input: ContextInput, context: ContextArg): MenuItem[] 
 }
 
 async function fuzzContext(arg: ContextArg): Promise<void> {
-  await ensureConfigs();
-  const input = await withArgContent(arg);
+  const input = await contextInput(arg);
   if (!input) return;
   await loadGoModules(input.root, useRun.getState().configs);
   const p = produceFuzz({ ...input, configs: useRun.getState().configs, goModule: goModulePath }, OPTIMISTIC);
@@ -339,9 +408,18 @@ export interface ContextArg {
   content?: string;
 }
 
-async function withArgContent(arg: unknown) {
+async function contextInput(arg: unknown): Promise<(ContextInput & { dir?: boolean; fromEditor?: boolean }) | null> {
+  // Capture the focused node before the first await. Explicit targets, including Current File, win.
+  if (arg === undefined && getContext().projectViewFocus) {
+    const lead = projectViewContextLead();
+    if (!lead || isVirtualUri(lead.path)) return null;
+    arg = lead;
+  }
+  await ensureConfigs();
   const target = contextArg(arg);
-  return target ? withContent(target) : null;
+  if (target) return withContent(target);
+  const editor = editorInput();
+  return editor && { ...editor, fromEditor: true };
 }
 
 function contextArg(arg: unknown): (ContextInput & { dir?: boolean }) | null {
@@ -360,11 +438,9 @@ function contextArg(arg: unknown): (ContextInput & { dir?: boolean }) | null {
 
 /** "Modify Run Configuration…": the would-be configuration in Edit Configurations. */
 export async function modifyContext(arg?: unknown): Promise<void> {
-  await ensureConfigs();
-  const target = await withArgContent(arg);
-  const input = target ?? editorInput();
+  const input = await contextInput(arg);
   if (!input) return;
-  const p = await produceResolved(input, target?.dir ?? false);
+  const p = await produceResolved(input, input.dir ?? false);
   if (!p) return;
   if (!p.config) {
     reportMissing(p);
@@ -389,7 +465,7 @@ function peekContent(path: string): string | undefined {
 function needsContent(path: string): boolean {
   const name = path.slice(path.lastIndexOf("/") + 1);
   // Python: a module with docstring examples runs its doctests.
-  return /\.(go|rs|java|kt|c|cpp|cc|cxx|zig|py)$/.test(name) || !name.includes(".");
+  return /\.(go|rs|java|kt|c|cpp|cc|cxx|zig|gleam|py)$/.test(name) || !name.includes(".");
 }
 
 export async function prepareMenu(_menu: ContextMenuId, ctx: MenuGroupContext): Promise<void> {

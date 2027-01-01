@@ -156,9 +156,10 @@ class TimingWidget extends WidgetType {
   }
 }
 
+const elapsedTimers = new WeakMap<HTMLElement, ReturnType<typeof setInterval>>();
+
 /** The running time of the request, ticking until it ends. */
-class ElapsedWidget extends WidgetType {
-  private timer: ReturnType<typeof setInterval> | undefined;
+export class ElapsedWidget extends WidgetType {
   constructor(readonly startedAt: number) {
     super();
   }
@@ -173,11 +174,15 @@ class ElapsedWidget extends WidgetType {
       span.textContent = tx`Executing… ${elapsed}`;
     };
     tick();
-    this.timer = setInterval(tick, 100);
+    elapsedTimers.set(span, setInterval(tick, 100));
     return span;
   }
-  destroy() {
-    clearInterval(this.timer);
+  destroy(dom: HTMLElement) {
+    const timer = elapsedTimers.get(dom);
+    if (timer !== undefined) {
+      clearInterval(timer);
+      elapsedTimers.delete(dom);
+    }
   }
 }
 
@@ -248,7 +253,7 @@ function errorBanner(message: string) {
     const close = document.createElement("button");
     close.type = "button";
     close.className = "cm-openidea-db-banner-close";
-    close.setAttribute("aria-label", "Close");
+    close.setAttribute("aria-label", tx("Close"));
     close.appendChild(iconNode("close", 14));
     close.onclick = () => view.dispatch({ effects: setRun.of({ ...view.state.field(runField), banner: null }) });
     dom.append(text, close);
@@ -352,7 +357,7 @@ export const setPreview = StateEffect.define<readonly { from: number; to: number
  * statement border): the caret's statement, or the selection's — the statements `db_statements`
  * splits that range into, the very call the run itself makes.
  */
-const previewField = StateField.define<readonly { from: number; to: number }[]>({
+export const previewField = StateField.define<readonly { from: number; to: number }[]>({
   create: () => [],
   update(value, tr) {
     for (const e of tr.effects) if (e.is(setPreview)) return e.value;
@@ -433,7 +438,7 @@ const previewLayer = layer({
     u.startState.field(runField, false)?.executing !== u.state.field(runField, false)?.executing,
 });
 
-export const executionMarks = [runField, runGutter, cancelAskOnEdit, previewField, previewLayer];
+export const executionMarks = [runField, runGutter, cancelAskOnEdit, previewLayer];
 
 type StatementSpan = { from: number; to: number };
 type RunOutcome = { index: number; error: string | null; ms: number | null };

@@ -2,14 +2,22 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { history, undo } from "@codemirror/commands";
-import { EditorState } from "@codemirror/state";
+import { EditorState, StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { executeAction, registerAction } from "@/platform/actions";
 import { installKeyboardDispatcher, isMacHost, useKeymap } from "@/platform/keymap";
 import { getContext } from "@/platform/context";
 import { provideFindResults } from "@/workbench/contributions";
 import { registerEditorActions } from "../actions";
-import { findExtension, findResultLines, findScope, setFindScope } from "../cm/find";
+import {
+  findExtension,
+  findMarks,
+  findResultLines,
+  findScope,
+  setFindMarks,
+  setFindOpen,
+  setFindScope,
+} from "../cm/find";
 import {
   FindPanel,
   findWordAtCaret,
@@ -34,17 +42,29 @@ afterEach(() => {
 });
 
 function setup() {
+  const listeners = new Set<(u: { docChanged: boolean; selectionSet: boolean }) => void>();
   const view = new EditorView({
     parent: document.body,
     state: EditorState.create({
       doc: "foo\nFOO\nfoo",
-      extensions: [findExtension(), history(), EditorState.allowMultipleSelections.of(true)],
+      extensions: [
+        findExtension(),
+        history(),
+        EditorState.allowMultipleSelections.of(true),
+        EditorView.updateListener.of((u) => {
+          if (!u.docChanged && !u.selectionSet) return;
+          for (const fn of listeners) fn({ docChanged: u.docChanged, selectionSet: u.selectionSet });
+        }),
+      ],
     }),
   });
   const target: FindTarget = {
     id: "test-find",
     view: () => view,
-    watch: () => () => {},
+    watch: (fn) => {
+      listeners.add(fn);
+      return () => void listeners.delete(fn);
+    },
     isOpen: () => true,
     results: (options) => ({
       title: `Occurrences of '${options.search}'`,
@@ -77,6 +97,17 @@ function setup() {
 const setSearch = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } });
 
 describe("Find bar navigation", () => {
+  it("starts at the current line anchor, then moves off it on Enter", () => {
+    const { field, view } = setup();
+    act(() => useFindOptions.setState({ regexp: true }));
+    setSearch(field, "^");
+    expect(view.state.selection.main.head).toBe(0);
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(view.state.selection.main.head).toBe(4);
+    fireEvent.keyDown(field, { key: "Enter", shiftKey: true });
+    expect(view.state.selection.main.head).toBe(0);
+  });
+
   it.each([
     ["Next Occurrence", [4, 7]],
     ["Previous Occurrence", [8, 11]],
@@ -113,6 +144,51 @@ describe("Find bar navigation", () => {
 
     expect(undo(view)).toBe(true);
     expect(view.state.doc.toString()).toBe("foo\nfirst\nfoo");
+  });
+});
+
+describe("Find bar recounting", () => {
+  it("updates counter on selection moves without extra mark dispatches and restores marks after reopen", async () => {
+    const { field, view } = setup();
+    setSearch(field, "foo");
+    await waitFor(() => expect(screen.getByText("1/3")).toBeInTheDocument());
+    expect(view.state.field(findMarks)).toEqual([0, 4, 8]);
+
+    let markDispatches = 0;
+    const countMarks = EditorView.updateListener.of((u) => {
+      if (u.transactions.some((tr) => tr.effects.some((e) => e.is(setFindMarks)))) markDispatches++;
+    });
+    act(() => {
+      view.dispatch({ effects: StateEffect.appendConfig.of(countMarks) });
+    });
+
+    await act(async () => {
+      view.dispatch({ selection: { anchor: 4, head: 7 } });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(screen.getByText("2/3")).toBeInTheDocument();
+    expect(view.state.field(findMarks)).toEqual([0, 4, 8]);
+    expect(markDispatches).toBe(0);
+
+    await act(async () => {
+      view.dispatch({ selection: { anchor: 1, head: 2 } });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(screen.getByText("?/3")).toBeInTheDocument();
+    expect(markDispatches).toBe(0);
+    expect(view.state.field(findMarks)).toEqual([0, 4, 8]);
+
+    act(() => {
+      view.dispatch({ effects: setFindOpen.of(false) });
+    });
+    expect(view.state.field(findMarks)).toEqual([]);
+
+    await act(async () => {
+      view.dispatch({ effects: setFindOpen.of(true), selection: { anchor: 0, head: 3 } });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(view.state.field(findMarks)).toEqual([0, 4, 8]);
+    expect(screen.getByText("1/3")).toBeInTheDocument();
   });
 });
 
@@ -377,6 +453,14 @@ describe("Find Word at Caret", () => {
     const cyrillic = editor("привет мир привет", 2);
     findWordAtCaret(cyrillic.target, true);
     expect(selected(cyrillic.view)).toEqual([11, 17]);
+  });
+
+  it("reads a supplementary-plane letter as part of the word", () => {
+    // 𠮷 is a surrogate pair; the caret sits between it and 野.
+    const sup = editor("𠮷野 x 𠮷野", 2);
+    findWordAtCaret(sup.target, true);
+    expect(useFindOptions.getState().search).toBe("𠮷野");
+    expect(selected(sup.view)).toEqual([6, 9]);
   });
 
   it("does nothing without a word at the caret", () => {

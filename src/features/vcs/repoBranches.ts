@@ -30,8 +30,11 @@ export interface RepoEntry {
   git?: boolean;
 }
 
-/** Number of `--project-color-N` tokens repositories are coloured with. */
-export const REPO_COLORS = 9;
+/**
+ * Number of `--repo-color-N` tokens repositories are coloured with: IDEA's repository palette
+ * (`RepositoryColors.NEW_UI_REPOSITORY_COLORS`), whose order keeps neighbouring repositories apart.
+ */
+export const REPO_COLORS = 14;
 
 /** Colour slot (1-based) of the repository at `index`: distinct for up to `REPO_COLORS` repositories. */
 export function repoColorIndex(index: number): number {

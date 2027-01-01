@@ -8,7 +8,7 @@
 //!   forerunners (JDK 8–18) on the command line, plus `file.encoding=UTF-8` for a
 //!   UTF-8 console, the default charset of JDK 18+, which logging frameworks' console
 //!   appenders write in on older JDKs too.
-//! - Build tools and launcher scripts (Maven, Gradle, sbt, …): the same `std*.encoding`
+//! - Build tools and launcher scripts (Maven, Gradle, sbt, …): standard stream encoding
 //!   properties in `JAVA_TOOL_OPTIONS`, the one variable every JVM reads, so the JVMs
 //!   they fork get them too (`spring-boot:run`, Surefire, `bootRun`, test workers).
 //!   Each JVM then reports "Picked up JAVA_TOOL_OPTIONS: …" on stderr (which a build tool
@@ -182,7 +182,9 @@ fn decode_windows_code_page(bytes: &[u8], cp: u32, flags: u32) -> Option<String>
     (written > 0).then(|| String::from_utf16_lossy(&wide[..written as usize]))
 }
 
-const STD_PROPERTIES: &[&str] = &["stdout.encoding", "stderr.encoding", "sun.stdout.encoding", "sun.stderr.encoding"];
+const STREAM_PROPERTIES: &[&str] = &["stdout.encoding", "stderr.encoding"];
+const STD_PROPERTIES: &[&str] =
+    &[STREAM_PROPERTIES[0], STREAM_PROPERTIES[1], "sun.stdout.encoding", "sun.stderr.encoding"];
 const FILE_ENCODING: &str = "file.encoding";
 const TOOL_OPTIONS: &str = "JAVA_TOOL_OPTIONS";
 const SPRING_BOOT_JVM_ARGS: &str = "-Dspring-boot.run.jvmArguments=";
@@ -193,7 +195,8 @@ const MAVEN: &[&str] = &["mvn", "mvnw", "mvnd"];
 const GRADLE: &[&str] = &["gradle", "gradlew"];
 
 /// Gradle init script giving the `JavaExec` tasks (`bootRun`, `run`, custom ones) a UTF-8
-/// default charset before the build configures them, so the build can override it.
+/// default charset before the build configures them, so the build can override it, and keeping
+/// their UTF-8 output whole on its way through Gradle's JVM.
 /// Gradle's own JVM and the compiler's source encoding are untouched.
 pub const GRADLE_FILE_ENCODING_SCRIPT: &str = "\
 // Written by OpenIDEA: a UTF-8 default charset for applications run by Gradle, as the Run console decodes UTF-8.
@@ -217,7 +220,85 @@ if (GradleVersion.current() >= GradleVersion.version('8.8')) try {
 } catch (Throwable ignored) {}
 def eachProject = { Closure action -> isolated ? gradle.lifecycle.beforeProject(action) : allprojects(action) }
 eachProject { p ->
-    each(p.tasks.withType(JavaExec)) { t -> t.defaultCharacterEncoding = 'UTF-8' }
+    each(p.tasks.withType(JavaExec)) { t ->
+        t.defaultCharacterEncoding = 'UTF-8'
+        t.doFirst { OpenideaUtf8Output.attach(it) }
+    }
+}
+// Gradle passes on what an application writes as text in the default charset of its own JVM
+// (GBK on a Chinese Windows before JDK 18), which loses bytes of UTF-8. A line it would damage is
+// given to it in that charset instead: the Run console decodes lines that aren't UTF-8 with it.
+@groovy.transform.CompileStatic
+class OpenideaUtf8Output extends OutputStream {
+    private static final java.nio.charset.Charset UTF_8 = java.nio.charset.StandardCharsets.UTF_8
+    private final java.nio.charset.Charset charset = java.nio.charset.Charset.defaultCharset()
+    private final PrintStream out
+    private final ByteArrayOutputStream held = new ByteArrayOutputStream()
+    private boolean converting
+
+    OpenideaUtf8Output(PrintStream out) { this.out = out }
+
+    static void attach(JavaExec task) {
+        if (java.nio.charset.Charset.defaultCharset() == UTF_8) return
+        if (task.standardOutput == null) task.standardOutput = new OpenideaUtf8Output(System.out)
+        if (task.errorOutput == null) task.errorOutput = new OpenideaUtf8Output(System.err)
+    }
+
+    synchronized void write(int b) {
+        held.write(b)
+        if (b == 10) emit(false)
+    }
+
+    synchronized void write(byte[] bytes, int off, int len) {
+        for (int i = off; i < off + len; i++) write((int) bytes[i])
+    }
+
+    synchronized void flush() {
+        emit(false)
+        out.flush()
+    }
+
+    synchronized void close() {
+        emit(true)
+        out.flush()
+    }
+
+    private void emit(boolean all) {
+        byte[] bytes = held.toByteArray()
+        int end = all ? bytes.length : bytes.length - unfinished(bytes)
+        if (end == 0) return
+        held.reset()
+        held.write(bytes, end, bytes.length - end)
+        byte[] text = Arrays.copyOf(bytes, end)
+        boolean ends = bytes[end - 1] == (byte) 10
+        if (!converting && survives(text, UTF_8)) {
+            // The rest of an unfinished line may not survive, and a line has one charset.
+            converting = !survives(text, charset) ||
+                !ends && !ascii(text) && charset.newEncoder().canEncode(new String(text, UTF_8))
+        }
+        if (converting) text = new String(text, UTF_8).getBytes(charset)
+        if (ends) converting = false
+        out.write(text, 0, text.length)
+    }
+
+    private static boolean survives(byte[] bytes, java.nio.charset.Charset charset) {
+        Arrays.equals(new String(bytes, charset).getBytes(charset), bytes)
+    }
+
+    private static boolean ascii(byte[] bytes) {
+        for (byte b : bytes) if (b < 0) return false
+        return true
+    }
+
+    // The bytes at the end that start a character whose rest hasn't come yet.
+    private static int unfinished(byte[] bytes) {
+        for (int n = 1; n <= 3 && n <= bytes.length; n++) {
+            int b = bytes[bytes.length - n] & 0xff
+            if (b < 0x80) return 0
+            if (b >= 0xc0) return n < (b >= 0xf0 ? 4 : b >= 0xe0 ? 3 : 2) ? n : 0
+        }
+        return 0
+    }
 }
 ";
 
@@ -268,6 +349,10 @@ enum Kind {
     Other,
 }
 
+pub fn is_maven_or_gradle(program: &str) -> bool {
+    matches!(kind(program), Kind::Maven | Kind::Gradle)
+}
+
 fn kind(program: &str) -> Kind {
     let name = program_name(program);
     if name == "java" || name == "javaw" {
@@ -308,13 +393,17 @@ pub fn fix_command_line(
     encoding: &str,
     windows: bool,
 ) -> EncodingFix {
+    fix_kind(kind(first_word(line)), None, vars, inherited, encoding, windows)
+}
+
+/// The program a shell line starts with, without its quotes.
+pub fn first_word(line: &str) -> &str {
     let line = line.trim_start();
-    let first = match line.chars().next() {
+    match line.chars().next() {
         Some(q @ ('"' | '\'')) => line[1..].split(q).next(),
         _ => line.split(char::is_whitespace).next(),
     }
-    .unwrap_or_default();
-    fix_kind(kind(first), None, vars, inherited, encoding, windows)
+    .unwrap_or_default()
 }
 
 fn fix_kind(
@@ -356,7 +445,15 @@ fn fix_kind(
                 }
             }
             if !sets(&tool_options, STD_PROPERTIES) {
-                let added = options(STD_PROPERTIES, encoding).join(" ");
+                // On JDK 17 setting both sun.* streams can change when the JVM resolves its
+                // default charset, changing how javac reads sources without an explicit encoding.
+                // UTF-8 consoles already accept native output from older build JVMs on Windows.
+                let properties = if matches!(kind, Kind::Maven | Kind::Gradle) && is_utf8(encoding) {
+                    STREAM_PROPERTIES
+                } else {
+                    STD_PROPERTIES
+                };
+                let added = options(properties, encoding).join(" ");
                 let value = match tool_options.trim() {
                     "" => {
                         out.notice = Some(format!("Picked up {TOOL_OPTIONS}: {added}"));
@@ -446,6 +543,19 @@ pub fn java_debug_encoding(
 pub fn java_analyzer_options(vm_args: &str) -> String {
     let own = |property: &str| vm_args.split_whitespace().any(|a| a.starts_with(&format!("-D{property}=")));
     STD_PROPERTIES.iter().filter(|p| !own(p)).map(|p| format!("-D{p}=UTF-8")).collect::<Vec<_>>().join(" ")
+}
+
+/// The `-Dfile.encoding` option a JVM debugged by java-analyzer needs besides those of
+/// [`java_analyzer_options`], as [`fix`] adds it for Run: on Windows the console appenders of
+/// logging frameworks write in the ANSI code page without it on a JDK before 18.
+pub fn java_analyzer_file_encoding(
+    vm_args: &str,
+    vars: &BTreeMap<String, String>,
+    inherited: impl Fn(&str) -> Option<String>,
+    windows: bool,
+) -> Option<String> {
+    let added = fix_kind(Kind::Java, Some(&[vm_args.to_owned()]), vars, inherited, "UTF-8", windows).java_args;
+    added.into_iter().find(|option| sets(option, &[FILE_ENCODING]))
 }
 
 /// `python`, `python3`, `python3.12`, `py`, and the runners that start one.
@@ -572,6 +682,7 @@ mod tests {
         "-Dsun.stdout.encoding=UTF-8",
         "-Dsun.stderr.encoding=UTF-8",
     ];
+    const BUILD_UTF8: &str = "-Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8";
     const TOOL_UTF8: &str =
         "-Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8";
 
@@ -645,30 +756,24 @@ mod tests {
     /// that never see `MAVEN_OPTS` / `GRADLE_OPTS`: the options go where every JVM reads them.
     #[test]
     fn build_tools_reach_the_jvms_they_fork() {
-        for program in [
-            "mvn.cmd",
-            "mvnw.cmd",
-            r"C:\maven\bin\mvn.cmd",
-            "mvnd.cmd",
-            "gradlew.bat",
-            "gradle.bat",
-            "sbt.bat",
-            "kotlinc.bat",
-        ] {
+        for program in ["mvn.cmd", "mvnw.cmd", r"C:\maven\bin\mvn.cmd", "mvnd.cmd", "gradlew.bat", "gradle.bat"] {
             let f = run(program, &["spring-boot:run"], &[], "UTF-8", true);
-            assert_eq!(tool_env(&f), Some(TOOL_UTF8), "{program}");
-            assert_eq!(f.notice.as_deref(), Some(format!("Picked up JAVA_TOOL_OPTIONS: {TOOL_UTF8}").as_str()));
+            assert_eq!(tool_env(&f), Some(BUILD_UTF8), "{program}");
+            assert_eq!(f.notice.as_deref(), Some(format!("Picked up JAVA_TOOL_OPTIONS: {BUILD_UTF8}").as_str()));
             assert!(f.java_args.is_empty());
             assert!(!tool_env(&f).unwrap().contains("file.encoding"), "a build's source encoding is left alone");
         }
         // Existing options are kept, from the configuration or the inherited environment; the
         // JVMs then print the user's own variable, which stays visible.
         let f = run("mvn.cmd", &[], &[(TOOL_OPTIONS, "-javaagent:a.jar")], "UTF-8", true);
-        assert_eq!(tool_env(&f), Some(format!("-javaagent:a.jar {TOOL_UTF8}").as_str()));
+        assert_eq!(tool_env(&f), Some(format!("-javaagent:a.jar {BUILD_UTF8}").as_str()));
         assert!(f.notice.is_none());
         let inherited =
             fix("gradlew.bat", &[], &BTreeMap::new(), |k| (k == TOOL_OPTIONS).then(|| "-Xss4m".into()), "UTF-8", true);
-        assert_eq!(tool_env(&inherited), Some(format!("-Xss4m {TOOL_UTF8}").as_str()));
+        assert_eq!(tool_env(&inherited), Some(format!("-Xss4m {BUILD_UTF8}").as_str()));
+        for program in ["sbt.bat", "kotlinc.bat"] {
+            assert_eq!(tool_env(&run(program, &[], &[], "UTF-8", true)), Some(TOOL_UTF8));
+        }
         for program in ["python.exe", "python3", "python3.12", "py.exe", "uv.exe", "poetry"] {
             assert_eq!(
                 run(program, &[], &[], "UTF-8", true).env,
@@ -698,6 +803,18 @@ mod tests {
         assert!(boot(&["package"], &[]).is_none());
         assert!(run("mvn", &["spring-boot:run"], &[], "GBK", true).args.is_none());
         assert!(run("mvn", &["spring-boot:run"], &[], "UTF-8", false).args.is_none());
+    }
+
+    #[test]
+    fn build_console_does_not_change_the_compilers_default_charset() {
+        for (program, key, goal) in [("mvnw.cmd", "MAVEN_OPTS", "compile"), ("gradlew.bat", "GRADLE_OPTS", "build")] {
+            let args = &[goal];
+            let env = &[(key, "-Dfile.encoding=MS936")];
+            let fix = run(program, args, env, "UTF-8", true);
+            assert_eq!(fix.env, [(TOOL_OPTIONS.to_owned(), BUILD_UTF8.to_owned())]);
+            let gbk = run(program, args, env, "GBK", true);
+            assert_eq!(tool_env(&gbk), Some(TOOL_UTF8.replace("UTF-8", "GBK").as_str()));
+        }
     }
 
     #[test]
@@ -733,7 +850,7 @@ mod tests {
         let s = GRADLE_FILE_ENCODING_SCRIPT;
         assert!(s.contains("each(p.tasks.withType(JavaExec))"), "{s}");
         assert!(s.contains("t.defaultCharacterEncoding = 'UTF-8'"), "{s}");
-        assert!(!s.contains("doFirst"), "the build must be able to override the default: {s}");
+        assert_eq!(s.matches("doFirst").count(), 1, "the build must be able to override the default: {s}");
         assert!(!s.contains("withType(Test)") && !s.contains("JavaCompile"), "{s}");
         // Gradle before 4.9 has no `configureEach` (#3864).
         assert!(s.contains("? tasks.configureEach(action) : tasks.all(action)"), "{s}");
@@ -745,12 +862,13 @@ mod tests {
         for l in [
             "mvn spring-boot:run -pl ruoyi-admin",
             "\"C:\\Program Files\\Maven\\bin\\mvn.cmd\" test",
-            "java -jar app.jar",
+            "gradlew.bat build",
         ] {
             let f = line(l);
-            assert_eq!(tool_env(&f), Some(TOOL_UTF8), "{l}");
+            assert_eq!(tool_env(&f), Some(BUILD_UTF8), "{l}");
             assert!(f.java_args.is_empty());
         }
+        assert_eq!(tool_env(&line("java -jar app.jar")), Some(TOOL_UTF8));
         assert_eq!(line("python manage.py runserver").env[0].0, "PYTHONIOENCODING");
         assert_eq!(line("npm run dev && echo done"), EncodingFix::default());
         assert_eq!(fix_command_line("mvn test", &BTreeMap::new(), |_| None, "UTF-8", false), EncodingFix::default());

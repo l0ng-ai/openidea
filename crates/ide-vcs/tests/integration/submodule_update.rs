@@ -1,5 +1,5 @@
 use ide_core::{CancellationToken, workflow_settings::FetchTagsMode};
-use ide_vcs::{Repo, Repos, SubmoduleRollbackSource};
+use ide_vcs::{ChangeKind, Repo, Repos, SubmoduleRollbackSource};
 use std::{fs, path::Path, process::Command};
 
 fn git(root: &Path, args: &[&str]) -> String {
@@ -34,9 +34,65 @@ fn follow(root: &Path, commit: &str) {
 }
 
 #[test]
+fn submodule_status_in_process() {
+    check_submodule_status(false);
+}
+
+#[test]
+fn submodule_status_via_git() {
+    check_submodule_status(true);
+}
+
+fn check_submodule_status(cli: bool) {
+    use ChangeKind::{Modified, Untracked};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(temp.path()).unwrap();
+    let library = root.join("library");
+    let workspace = root.join("workspace");
+    init(&library, "library.txt");
+    commit(&library, "initial library");
+    init(&workspace, "root.txt");
+    git(&workspace, &["submodule", "add", "--", library.to_str().unwrap(), "modules/library"]);
+    commit(&workspace, "initial parent");
+    let module = workspace.join("modules/library");
+    let local = module.join("local.txt");
+    let repos = Repos::discover(&workspace, &|_| false).unwrap();
+    for repo in repos.all() {
+        repo.set_execution_allowed(true);
+        repo.set_cli_status(cli);
+    }
+    let check = |link, untracked| {
+        for rows in [repos.status().unwrap(), repos.status_paths(std::slice::from_ref(&module)).unwrap()] {
+            let parent = rows.iter().find(|f| f.path.0 == module);
+            assert_eq!(parent.map(|f| (f.staged, f.unstaged)), link, "{rows:?}");
+            let child = rows.iter().find(|f| f.path.0 == local);
+            assert_eq!(child.map(|f| (f.rel_path.as_str(), f.unstaged)), untracked, "{rows:?}");
+        }
+    };
+
+    // S..U belongs only to the submodule. S.M. and S.MU still change the parent's row.
+    fs::write(&local, "untracked\n").unwrap();
+    check(None, Some(("local.txt", Some(Untracked))));
+    fs::write(module.join("library.txt"), "tracked edit\n").unwrap();
+    check(Some((None, Some(Modified))), Some(("local.txt", Some(Untracked))));
+    fs::remove_file(&local).unwrap();
+    check(Some((None, Some(Modified))), None);
+
+    // SC.. is a moved checkout. Staging it leaves a real index change even with S..U.
+    git(&module, &["restore", "library.txt"]);
+    fs::write(library.join("library.txt"), "updated\n").unwrap();
+    follow(&module, &commit(&library, "updated library"));
+    check(Some((None, Some(Modified))), None);
+    git(&workspace, &["add", "--", "modules/library"]);
+    fs::write(&local, "untracked\n").unwrap();
+    check(Some((Some(Modified), None)), Some(("local.txt", Some(Untracked))));
+}
+
+#[test]
 fn submodule_rollback_restores_the_chosen_version_without_discarding_child_edits() {
     let temp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(temp.path()).unwrap();
+    let root = ide_core::canonicalize(temp.path()).unwrap();
     let library = root.join("library");
     let workspace = root.join("workspace");
     init(&library, "library.txt");
@@ -91,7 +147,7 @@ fn submodule_rollback_restores_the_chosen_version_without_discarding_child_edits
 #[test]
 fn submodule_rollback_recreates_missing_directories_from_head_or_index() {
     let temp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(temp.path()).unwrap();
+    let root = ide_core::canonicalize(temp.path()).unwrap();
     let workspace = root.join("workspace");
     init(&workspace, "root.txt");
     let recorded = commit(&workspace, "root");
@@ -119,7 +175,7 @@ fn submodule_rollback_recreates_missing_directories_from_head_or_index() {
 #[test]
 fn worktrees_report_the_submodule_checkout_from_either_worktree() {
     let temp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(temp.path()).unwrap();
+    let root = ide_core::canonicalize(temp.path()).unwrap();
     let library = root.join("library");
     let workspace = root.join("workspace");
     init(&library, "library.txt");
@@ -151,7 +207,7 @@ fn worktrees_report_the_submodule_checkout_from_either_worktree() {
 #[test]
 fn diff_entries_keep_committed_index_and_checkout_gitlinks_distinct() {
     let temp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(temp.path()).unwrap();
+    let root = ide_core::canonicalize(temp.path()).unwrap();
     let library = root.join("library");
     let workspace = root.join("workspace");
     init(&library, "library.txt");
@@ -197,7 +253,7 @@ fn diff_entries_keep_committed_index_and_checkout_gitlinks_distinct() {
 #[test]
 fn project_update_follows_detached_gitlinks_and_preserves_staged_changes() {
     let temp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(temp.path()).unwrap();
+    let root = ide_core::canonicalize(temp.path()).unwrap();
     let upstream = root.join("upstream");
     let library = root.join("library");
     let leaf = root.join("leaf");

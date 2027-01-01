@@ -1,0 +1,42 @@
+e: [ksp] /p/app/src/main/kotlin/com/example/notes/Db.kt:16: There is a problem with the query: [SQLITE_ERROR] SQL error or missing database (no such table: Missing)
+e: [ksp] /p/app/src/main/kotlin/com/example/notes/Db.kt:16: Not sure how to convert the query result to this function's return type (kotlin.collections.List<com.example.notes.Note>).
+
+> Task :app:kspFreeDebugKotlin FAILED
+
+e: [ksp] /p/app/src/main/kotlin/com/example/notes/Db.kt:16: There is a problem with the query: [SQLITE_ERROR] SQL error or missing database (no such table: Missing)
+e: [ksp] /p/app/src/main/kotlin/com/example/notes/Db.kt:16: Not sure how to convert the query result to this function's return type (kotlin.collections.List<com.example.notes.Note>).
+
+> Task :app:kspPaidDebugKotlin FAILED
+84 actionable tasks: 84 executed
+
+FAILURE: Build completed with 2 failures.
+
+1: Task failed with an exception.
+-----------
+* What went wrong:
+Execution failed for task ':app:kspFreeDebugKotlin'.
+> A failure occurred while executing com.google.devtools.ksp.gradle.KspAAWorkerAction
+   > KSP failed with exit code: PROCESSING_ERROR
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+==============================================================================
+
+2: Task failed with an exception.
+-----------
+* What went wrong:
+Execution failed for task ':app:kspPaidDebugKotlin'.
+> A failure occurred while executing com.google.devtools.ksp.gradle.KspAAWorkerAction
+   > KSP failed with exit code: PROCESSING_ERROR
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+==============================================================================
+
+BUILD FAILED in 1m 1s

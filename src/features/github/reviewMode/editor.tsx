@@ -18,21 +18,11 @@ import { Compartment, RangeSet, StateEffect, StateField, type Extension } from "
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { createRoot, type Root } from "react-dom/client";
 import { LaneMarker, editorCorner, gutterLaneMarkers, useEditorRegistry, type EditorDocContext } from "@/editor/api";
-import { lineInlays, setLineInlays, type LineInlay } from "@/features/vcs/lineInlays";
-import {
-  EMPTY_REVIEW_GUTTER,
-  canCreateComment,
-  isLineCommentable,
-  reviewGutter,
-  setReviewGutterState,
-  type LineRange,
-  type ReviewGutterState,
-  type ReviewOutline,
-} from "@/features/vcs/reviewGutter";
 import { setContext } from "@/platform/context";
 import { call, commands } from "@/platform/ipc";
-import { tx } from "@/platform/i18n";
 import { maybeEditorService } from "@/workbench/contributions";
+import { inlineReview, ReviewInlays, toggleThreads } from "@/workbench/review/inlineReview";
+import { commentRange, type LineRange } from "@/workbench/review/reviewGutter";
 import type { GHCommitFile, GHPullRequestReviewThread } from "../api/types";
 import { openPullRequestFileDiff } from "../data/local";
 import {
@@ -42,10 +32,9 @@ import {
   subscribePullRequestData,
 } from "../data/pullRequest";
 import { reviewRoot, currentUserHasPermission, useGhRepository } from "../data/repository";
-import { discardNewComment, NewCommentInlay, ThreadInlay } from "../diff/Inlays";
+import { addDraft, discardNewComment, ThreadInlay } from "../diff/Inlays";
 import { adjacentThread, newCommentLocation, parsePatch, threadOrder, type PatchHunk } from "../diff/model";
 import { newCommentsOf, requestNewComment, updateNewComment, useNewComments } from "../diff/newComments";
-import { containsSuggestedChange } from "../timeline/model";
 import {
   documentChanges,
   editorThreadRange,
@@ -117,8 +106,7 @@ const reviewChanges = StateField.define<RangeSet<GutterMarker>>({
 /** The review's extensions, installed while it is shown. */
 function reviewExtensions(editor: ReviewEditor): Extension {
   return [
-    lineInlays(),
-    reviewGutter({
+    inlineReview({
       requestNewComment: (range) => editor.request(range),
       cancelNewComment: (line) => editor.cancelAt(line),
       toggleComments: (line) => editor.toggleAt(line),
@@ -176,7 +164,6 @@ export class ReviewEditor {
   /** Document changes since the review head (`postReviewRanges`); null until computed. */
   private local: Range[] | null = null;
   private hidden = new Set<string>();
-  private gutter: ReviewGutterState = EMPTY_REVIEW_GUTTER;
   private installed = false;
   private toolbar: { el: HTMLElement; root: Root } | null = null;
   private stopData: (() => void) | null = null;
@@ -336,7 +323,6 @@ export class ReviewEditor {
     if (!this.installed) return;
     this.installed = false;
     this.shown = false;
-    this.gutter = EMPTY_REVIEW_GUTTER;
     this.view.dispatch({ effects: compartment.reconfigure([]) });
     if (useEditorRegistry.getState().active?.view === this.view) setContext("githubReviewEditor", false);
   }
@@ -376,49 +362,21 @@ export class ReviewEditor {
     if (useEditorRegistry.getState().active?.view === this.view) setContext("githubReviewEditor", true);
     const ranges = this.ranges;
     const hunks = hunksOf(file.patch);
-    const inlays: LineInlay[] = [];
-    const withComments = new Set<number>();
-    const withInlays = new Set<number>();
-    const withNew = new Set<number>();
-    const outlines: ReviewOutline[] = [];
+    const review = new ReviewInlays(this.hidden);
     for (const { thread, line } of this.placedThreads()) {
-      withComments.add(line);
-      if (this.hidden.has(thread.id)) continue;
-      withInlays.add(line);
-      inlays.push({ key: thread.id, line, content: <ThreadInlay number={n} threadId={thread.id} /> });
+      review.thread({ key: thread.id, line, content: <ThreadInlay number={n} threadId={thread.id} /> });
     }
     for (const c of newCommentsOf(n, file.filename, null)) {
       const loc = c.location;
       if (loc.side !== "right" || loc.startSide !== "right") continue;
-      const line = lineToAfter(ranges, loc.line);
-      const start = lineToAfter(ranges, loc.startLine);
-      withNew.add(line);
-      withInlays.add(line);
-      inlays.push({ key: c.id, line, content: <NewCommentInlay id={c.id} /> });
-      const suggestion = containsSuggestedChange(c.text);
-      outlines.push({
-        key: c.id,
-        range: { start: Math.min(start, line), end: Math.max(start, line) },
-        adjustable: !suggestion,
-        tooltip: suggestion
-          ? tx("The range of this comment is not adjustable as it contains suggestion")
-          : tx("Drag to select several lines for commenting"),
-      });
+      addDraft(review, c, lineToAfter(ranges, loc.startLine), lineToAfter(ranges, loc.line));
     }
     const commentable = currentUserHasPermission("READ")
       ? shiftRanges(patchRanges(hunks), ranges).map((r) => ({ start: r.start2, end: r.end2 }))
       : [];
-    this.gutter = {
-      linesWithComments: withComments,
-      linesWithNewComments: withNew,
-      linesWithInlays: withInlays,
-      commentable,
-      outlines,
-    };
     this.view.dispatch({
       effects: [
-        setLineInlays.of(inlays),
-        setReviewGutterState.of(this.gutter),
+        ...review.effects(commentable),
         setReviewChanges.of(documentChanges(shiftRanges(patchChanges(hunks), ranges))),
       ],
     });
@@ -459,11 +417,7 @@ export class ReviewEditor {
     const ids = this.placedThreads()
       .filter((p) => p.line === line)
       .map((p) => p.thread.id);
-    const anyShown = ids.some((id) => !this.hidden.has(id));
-    for (const id of ids) {
-      if (anyShown) this.hidden.add(id);
-      else this.hidden.delete(id);
-    }
+    toggleThreads(this.hidden, ids);
     this.show();
   }
 
@@ -477,17 +431,8 @@ export class ReviewEditor {
 
   /** "Add Review Comment" on the caret's line, "Add Multiline Review Comment" on the selected lines. */
   addComment(multiline: boolean) {
-    const s = this.view.state;
-    const sel = s.selection.main;
-    const range = multiline
-      ? { start: s.doc.lineAt(sel.from).number - 1, end: s.doc.lineAt(sel.to).number - 1 }
-      : { start: this.caretLine(), end: this.caretLine() };
-    if (
-      multiline
-        ? range.start < range.end && canCreateComment(this.gutter, range)
-        : isLineCommentable(this.gutter, range.start)
-    )
-      this.request(range);
+    const range = commentRange(this.view.state, multiline);
+    if (range) this.request(range);
   }
 
   /** "Refresh Review Data": the pending review and the threads. */

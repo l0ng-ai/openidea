@@ -87,7 +87,7 @@ describe("Build and run using: Gradle", () => {
       '-Dopenidea.run.args=["--port","8081 x"]',
       '-Dopenidea.run.jvmArgs=["-Xmx1g"]',
       '-Dopenidea.run.env={"SPRING_PROFILES_ACTIVE":"dev"}',
-      `-Dopenidea.run.workingDir=${CORE}`,
+      `-Dopenidea.run.workingDir=${ROOT}`,
       `${DELEGATED_TOKEN}${runJvmToken(app, ROOT)}`,
       ":billing:core:openideaRun",
     ]);
@@ -97,7 +97,11 @@ describe("Build and run using: Gradle", () => {
     const test = applicationConfig({ className: "a.Tool" }, "app/src/test/java/a/Tool.java", []);
     const run = delegatedGradleConfig(test, "app", { ...ctx, offline: true })!;
     expect(run.args).toContain("-Dopenidea.run.sourceSet=test");
-    expect(run.args).toContain("-Dopenidea.run.workingDir=/w/shop/app");
+    expect(run.args).toContain("-Dopenidea.run.workingDir=/w/shop");
+    // A working directory the configuration sets, project-relative, wins over the project root.
+    expect(delegatedGradleConfig({ ...test, cwd: "app" }, "app", ctx)!.args).toContain(
+      "-Dopenidea.run.workingDir=/w/shop/app",
+    );
     expect(run.args.slice(-2)).toEqual(["--offline", ":app:openideaRun"]);
   });
 

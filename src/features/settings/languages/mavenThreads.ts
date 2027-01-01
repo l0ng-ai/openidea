@@ -4,5 +4,8 @@
  * leaves any other value out of the command line.
  */
 export function isMavenThreadCount(value: string): boolean {
-  return /^(?:\d+(?:\.\d+)?)C?$/.test(value.trim()) && parseFloat(value) > 0;
+  const threads = value.trim();
+  if (threads.endsWith("C")) return /^\d+(?:\.\d+)?C$/.test(threads) && parseFloat(threads) > 0;
+  const count = Number(threads);
+  return /^\d+$/.test(threads) && count > 0 && count <= 2_147_483_647;
 }

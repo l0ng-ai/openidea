@@ -33,11 +33,11 @@ fn targets(reported: &[ReportedProject], class_paths: &[String]) -> Vec<Target> 
         return Vec::new();
     }
     // Canonical, as Gradle reports its folders: jdtls may spell them differently.
-    let entries: Vec<PathBuf> = class_paths.iter().filter_map(|p| dunce::canonicalize(p).ok()).collect();
+    let entries: Vec<PathBuf> = class_paths.iter().filter_map(|p| ide_core::canonicalize(p).ok()).collect();
     sets.into_iter()
         .filter_map(|(p, set, resources)| {
             // Buildship's output folder of the source set.
-            let jdtls = dunce::canonicalize(Path::new(&p.dir).join("bin").join(&set.name)).ok()?;
+            let jdtls = ide_core::canonicalize(Path::new(&p.dir).join("bin").join(&set.name)).ok()?;
             let project = if p.path == ":" { "" } else { p.path.as_str() };
             entries.contains(&jdtls).then(|| Target {
                 task: format!("{project}:{}", resources.task),
@@ -169,7 +169,7 @@ mod tests {
     #[test]
     fn targets_are_processed_sets_on_the_classpath() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let (app, lib, plain, src) = (root.join("app"), root.join("lib"), root.join("plain"), root.join("buildSrc"));
         for dir in [&root, &app, &lib, &plain, &src] {
             for set in ["main", "test"] {

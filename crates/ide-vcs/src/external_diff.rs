@@ -98,7 +98,7 @@ pub fn launch_external_diff(
     let b = side_file(right, temp, "right")?;
     let args = expand_parameters(&settings.parameters, &a.to_string_lossy(), &b.to_string_lossy(), title);
     let mut cmd = Command::new(program);
-    ide_core::process::prepare(&mut cmd);
+    ide_core::process::prepare_tool(&mut cmd, None);
     cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let mut child = cmd
         .spawn()

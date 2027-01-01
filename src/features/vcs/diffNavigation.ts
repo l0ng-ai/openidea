@@ -5,7 +5,10 @@ import { chainNeighbour, loadSide, sideFile, type DiffData } from "./diffInput";
 import { gitlinkDiffSides } from "./gitDiffEntries";
 import { imageDiffKind } from "./imageDiffInput";
 
-/** Find the next image or textual change in the chain. */
+/**
+ * Find the next image or textual change in the chain. With none left, the plain neighbour, which the
+ * "Press again" hint promised (several commits list a file they changed and reverted).
+ */
 export async function changedChainNeighbour(
   data: DiffData,
   dir: 1 | -1,
@@ -28,5 +31,5 @@ export async function changedChainNeighbour(
       // A stale chain can contain a file that was deleted or is no longer readable.
     }
   }
-  return null;
+  return chainNeighbour(data, dir);
 }

@@ -17,6 +17,7 @@
 import { useState } from "react";
 import { tx, useTx } from "@/platform/i18n";
 import { IconButton } from "@/ui";
+import { ReviewThread } from "@/workbench/review/ReviewThread";
 import { errorMessage } from "../../api/client";
 import type { GHPullRequestReviewComment, GHPullRequestReviewThread } from "../../api/types";
 import { openPullRequestFileDiff } from "../../data/local";
@@ -316,65 +317,34 @@ function FullThread({ number, thread }: Omit<ThreadViewProps, "variant">) {
 }
 
 function CompactThread({ number, thread }: Omit<ThreadViewProps, "variant">) {
-  const t = useTx();
-  const [expanded, setExpanded] = useState(false);
-  const [replying, setReplying] = useState(false);
   const resolve = useResolve(number, thread);
-  const comments = thread.comments.nodes;
-  const folded = !expanded && comments.length > 3;
-  const shown = folded ? [comments[0]!, comments[comments.length - 1]!] : comments;
-  const hidden = comments.length - 2;
   return (
-    <div className={styles.thread} data-thread={thread.id}>
-      {shown.map((c, i) => (
-        <div key={c.id}>
-          <ReviewComment
-            number={number}
-            thread={thread}
-            comment={c}
-            variant="compact"
-            first={c.id === comments[0]?.id}
-          />
-          {folded && i === 0 && (
-            <div className={styles.moreReplies}>
-              <button type="button" className={styles.link} onClick={() => setExpanded(true)}>
-                … {tx`${hidden} more replies`}
-              </button>
-            </div>
-          )}
-        </div>
-      ))}
-      {resolve.error && <div className={styles.error}>{resolve.error}</div>}
-      {replying ? (
-        <ReplyBox
-          number={number}
-          thread={thread}
-          variant="compact"
-          resolve={resolve}
-          autoFocus
-          onCancel={() => setReplying(false)}
-        />
-      ) : (
-        (thread.viewerCanReply || resolve.canChange) && (
-          <div className={styles.compactFooter}>
-            {thread.viewerCanReply && (
-              <button type="button" className={styles.link} onClick={() => setReplying(true)}>
-                {t("Reply")}
-              </button>
-            )}
-            {resolve.canChange && (
-              <button
-                type="button"
-                className={styles.link}
-                disabled={resolve.busy}
-                onClick={() => void resolve.toggle()}
-              >
-                {t(resolveText(thread.isResolved))}
-              </button>
-            )}
-          </div>
-        )
+    <ReviewThread
+      id={thread.id}
+      comments={thread.comments.nodes}
+      renderComment={(comment, first) => (
+        <ReviewComment number={number} thread={thread} comment={comment} variant="compact" first={first} />
       )}
-    </div>
+      renderReply={
+        thread.viewerCanReply
+          ? (cancel) => (
+              <ReplyBox
+                number={number}
+                thread={thread}
+                variant="compact"
+                resolve={resolve}
+                autoFocus
+                onCancel={cancel}
+              />
+            )
+          : undefined
+      }
+      resolve={
+        resolve.canChange
+          ? { label: resolveText(thread.isResolved), busy: resolve.busy, toggle: resolve.toggle }
+          : undefined
+      }
+      error={resolve.error}
+    />
   );
 }

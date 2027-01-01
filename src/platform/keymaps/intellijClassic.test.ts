@@ -10,10 +10,12 @@ describe("IntelliJ IDEA Classic (macOS)", () => {
 
   it("uses the classic Mac bindings where they differ from macOS", () => {
     expect(classic["navigate.gotoClass"]).toEqual(["Meta+N"]);
+    expect(classic["project.newFile"]).toEqual(["Ctrl+N", "Ctrl+Enter"]);
     expect(classic["navigate.declaration"]).toContain("Meta+B");
     expect(classic["code.deleteLine"]).toEqual(["Meta+Y"]);
     expect(classic["code.extendSelection"]).toEqual(["Meta+W"]);
     expect(classic["run.run"]).toEqual(["Shift+F10"]);
+    expect(classic["find.usagesInFile"]).toEqual(["Ctrl+F7"]);
   });
 
   it("keeps the macOS keys of everything else", () => {

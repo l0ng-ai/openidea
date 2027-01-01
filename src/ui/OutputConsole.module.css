@@ -1,0 +1,29 @@
+.console {
+  overflow: auto;
+  position: relative;
+  padding: 4px 0;
+  color: var(--fg);
+  background: var(--bg-app);
+  flex: 1;
+  min-height: 0;
+  cursor: default;
+  -webkit-user-select: text;
+  user-select: text;
+  outline: none;
+  contain: strict;
+}
+.consoleInner {
+  position: relative;
+  width: 100%;
+  min-width: max-content;
+  cursor: text;
+}
+.line {
+  position: absolute;
+  top: 0;
+  left: 0;
+  min-width: 100%;
+  padding: 0 12px;
+  white-space: pre;
+  tab-size: 4;
+}

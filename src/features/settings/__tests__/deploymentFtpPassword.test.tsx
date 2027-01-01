@@ -16,6 +16,7 @@ vi.mock("@/platform/ipc", async (original) => {
     isTauri: () => true,
     commands: {
       ...actual.commands,
+      settingsGetGlobal: async () => ({}),
       sshSetSecret: mocks.store,
       sshPasswordSaved: mocks.saved,
       deployTestConnection: mocks.test,
@@ -30,6 +31,7 @@ const savedDialog = useSettingsDialog.getState();
 const savedProject = useProject.getState();
 const PAGE = DEPLOYMENT_PAGES[0]!.id;
 const DEPLOYMENT_CONTEXT = { pageId: PAGE, scope: "global" } as const;
+const PROJECT_CONTEXT = { pageId: PAGE, scope: "project" } as const;
 
 beforeAll(() => preloadBuiltinPage(PAGE));
 beforeEach(() => {
@@ -44,7 +46,7 @@ afterEach(() => {
   useProject.setState(savedProject, true);
 });
 
-function mount() {
+function mount(project = false, legacy = false) {
   const server = {
     ...DEFAULT_DEPLOYMENT_SERVER,
     id: "srv",
@@ -53,10 +55,18 @@ function mount() {
     ftp: { host: "ftp.example.com", port: null, user: "web", passive: true },
   };
   const settings = validateSettings({ deployment: { servers: [server] } });
-  useProject.setState({ settings, project: null });
-  openSettings(PAGE);
+  const deployment = settings.deployment;
+  useProject.setState({
+    settings:
+      project && !legacy
+        ? { ...settings, deployment: { ...deployment, project: { serverCount: 1, groups: [], defaultServer: null } } }
+        : settings,
+    project: project ? ({ root: "/example" } as NonNullable<typeof savedProject.project>) : null,
+  });
+  openSettings(PAGE, project ? { globalBase: validateSettings({}) } : {});
+  if (legacy) useSettingsDialog.setState({ globalLoad: "failed" });
   return render(
-    <PageContext.Provider value={DEPLOYMENT_CONTEXT}>
+    <PageContext.Provider value={project ? PROJECT_CONTEXT : DEPLOYMENT_CONTEXT}>
       <Editor />
     </PageContext.Provider>,
   );
@@ -73,6 +83,27 @@ describe("FTP deployment password", () => {
     fireEvent.click(screen.getByLabelText("Save password"));
     expect(await applySettings()).toBe(true);
     expect(mocks.store).toHaveBeenCalledWith("ftp:srv", "s3cret", true);
+  });
+
+  it("moves the server without changing its saved password or writing it to settings", async () => {
+    mocks.saved.mockResolvedValue(true);
+    mount(true);
+    await waitFor(() => expect(screen.getByLabelText("Save password")).toBeChecked());
+    fireEvent.click(screen.getByLabelText("Visible only for this project"));
+    expect(screen.getByLabelText("Save password")).toBeChecked();
+    const set = vi.fn(async () => ({}));
+    expect(await applySettings({ set, reload: async () => {}, setSecret: vi.fn(), backend: true })).toBe(true);
+    expect(set).toHaveBeenCalledWith("global", "deployment.servers", expect.stringContaining('"id":"srv"'));
+    expect(set).toHaveBeenCalledWith("project", "deployment.servers", "null");
+    expect(JSON.stringify(set.mock.calls)).not.toMatch(/password|secret/i);
+    expect(mocks.saved).toHaveBeenCalledWith("ftp:srv");
+    expect(mocks.store).not.toHaveBeenCalled();
+  });
+
+  it("shows the existing list on an older remote host without global settings", () => {
+    mount(true, true);
+    expect(screen.getByRole("option", { name: /Web/ })).toBeVisible();
+    expect(screen.queryByLabelText("Visible only for this project")).not.toBeInTheDocument();
   });
 
   it("shows a stored password and forgets it when Save password is cleared", async () => {

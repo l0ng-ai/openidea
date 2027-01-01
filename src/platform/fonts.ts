@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { fromBase64 } from "./base64";
 import { guessOs } from "./osInfo";
 
 /**
@@ -32,6 +33,38 @@ const familyName = (family: string) => family.trim().replace(/^"(.*)"$/, "$1");
 // Per webview: the CSS alias stays stable while its faces load; DOM consumers
 // reflow automatically and canvas consumers await the same promise below.
 const userFonts = new Map<string, { alias: string; loaded: Promise<void> }>();
+let nextUserFontId = 0;
+/**
+ * Whether `user_font_data` runs on a paired remote desktop (`null` on desktop, which keeps the
+ * local macOS-only WKWebView workaround; `true`/`false` on phone clients based on capability).
+ */
+let remoteUserFonts: boolean | null = null;
+let remoteFontSource: { id: string; enabled: boolean } | null = null;
+
+/**
+ * Configures remote user-font loading for clients backed by a paired desktop (e.g. the phone
+ * app). Switching `source` (desktop id) clears cached remote aliases and catalog state.
+ */
+export function setRemoteUserFonts(enabled: boolean, source?: string): void {
+  remoteUserFonts = enabled;
+  if (source === undefined) return;
+  const switched = remoteFontSource && (remoteFontSource.id !== source || remoteFontSource.enabled !== enabled);
+  remoteFontSource = { id: source, enabled };
+  if (switched) {
+    userFonts.clear();
+    installedFamilies = null;
+    discoveredNerdFonts = [];
+    monoInstalled = null;
+  }
+}
+
+const canLoadUserFonts = () => (remoteUserFonts !== null ? remoteUserFonts : guessOs() === "macos");
+
+const isTransientFontError = (error: unknown): boolean =>
+  typeof error === "object" &&
+  error !== null &&
+  "kind" in error &&
+  (error.kind === "cancelled" || error.kind === "unavailable");
 
 /** WKWebView needs a connected canvas to resolve user fonts. Remove it in finally after probing. */
 export function createFontProbeCanvas(): HTMLCanvasElement {
@@ -66,7 +99,8 @@ export function fontAvailable(name: string): boolean {
 }
 
 async function loadUserFont(name: string, alias: string): Promise<void> {
-  const buffer = await invoke<ArrayBuffer>("user_font_data", { family: name });
+  const raw = await invoke<ArrayBuffer | string>("user_font_data", { family: name });
+  const buffer = typeof raw === "string" ? (fromBase64(raw).buffer as ArrayBuffer) : raw;
   const headerLength = new DataView(buffer).getUint32(0, true);
   const start = 4 + headerLength;
   const faces: {
@@ -124,16 +158,19 @@ export function familyFaces(family: string): readonly string[] {
     return ['"JetBrains Mono Variable"'];
   const bundled = BUNDLED_FACES.get(name.toLowerCase());
   if (bundled) return bundled;
-  if (!name || !isTauri() || guessOs() !== "macos" || typeof FontFace === "undefined") return [quoteFontFamily(name)];
+  if (!name || !isTauri() || !canLoadUserFonts() || typeof FontFace === "undefined") return [quoteFontFamily(name)];
+  if (remoteUserFonts && familyMissing(name)) return [quoteFontFamily(name)];
   const key = name.toLowerCase();
   let entry = userFonts.get(key);
   if (!entry) {
     if (fontAvailable(name)) return [quoteFontFamily(name)];
-    const alias = `OpenIDEA User Font ${userFonts.size}`;
-    const loaded = loadUserFont(name, alias).catch(() => {
-      /* retain local-name and bundled fallbacks */
+    const alias = `OpenIDEA User Font ${nextUserFontId++}`;
+    const next = { alias, loaded: Promise.resolve() };
+    next.loaded = loadUserFont(name, alias).catch((error: unknown) => {
+      // Transient disconnects shouldn't poison the cache; permanent misses stay cached.
+      if (isTransientFontError(error) && userFonts.get(key) === next) userFonts.delete(key);
     });
-    entry = { alias, loaded };
+    entry = next;
     userFonts.set(key, entry);
   }
   return [quoteFontFamily(entry.alias), quoteFontFamily(name)];
@@ -225,6 +262,12 @@ export function discoverNerdFonts(installed: readonly string[]): void {
 
 /** Installed Nerd Fonts, resolved like any family, for prompt-theme icons (powerlevel10k, starship). */
 export function nerdFontFaces(): string[] {
+  if (remoteUserFonts) {
+    // Wait for the desktop's catalog and transfer at most one installed Nerd Font over the link.
+    if (!installedFamilies) return NERD_FONTS.map(quoteFontFamily);
+    const pick = [...NERD_FONTS, ...discoveredNerdFonts].find((name) => installedFamilies!.has(name.toLowerCase()));
+    return pick ? [...familyFaces(pick)] : [];
+  }
   return [...NERD_FONTS, ...discoveredNerdFonts].flatMap(familyFaces);
 }
 
@@ -235,6 +278,7 @@ export function nerdFontFaces(): string[] {
  * A family outside the known list fills in from the same discovery, Propo first.
  */
 export function uiIconFaces(installed?: readonly string[]): string[] {
+  if (remoteUserFonts) return nerdFontFaces();
   if (!installed) return UI_NERD_FONTS.flatMap(familyFaces);
   const names = new Set(installed.map((name) => name.toLowerCase()));
   const family = UI_NERD_FONTS.find((name) => names.has(name.toLowerCase()));
@@ -309,6 +353,64 @@ export function resolveMonoFont(
     : choice?.fallbackFontFamily.trim() || "";
   const size = (useEditor ? editor?.fontSize : choice?.fontSize) || 13;
   return { family: monoFontFamily(family, fallback, base), size };
+}
+
+/** WebKit reports whole-pixel metrics; measured this large, they keep the font's fractions. */
+const PROBE_SIZE = 1000;
+
+/**
+ * The font's own line height in px, as IDEA's editor takes it from Java's FontMetrics:
+ * ascent and descent rounded up separately, anything past .05 of a pixel counting.
+ */
+export async function measuredFontHeight(family: string, size: number): Promise<number | undefined> {
+  // The editor's own stack: WKWebView draws an installed font only through its loaded alias.
+  const stack = monoFontFamily(family);
+  await fontsLoaded(stack, size);
+  const canvas = createFontProbeCanvas();
+  try {
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return undefined;
+    ctx.font = `${PROBE_SIZE}px ${stack}`;
+    const m = ctx.measureText("M");
+    const px = (v: number) => Math.floor((v / PROBE_SIZE) * size + 0.95);
+    const h = px(m.fontBoundingBoxAscent) + px(m.fontBoundingBoxDescent);
+    return Number.isFinite(h) && h > 0 ? h : undefined;
+  } finally {
+    canvas.remove();
+  }
+}
+
+/**
+ * Extra `letter-spacing` in CSS px that rounds each character of a monospaced font to whole
+ * device pixels, as IDEA's integer font metrics do on Windows. `null` when the stack is
+ * proportional or cannot be measured, so it is left alone.
+ */
+export function wholePixelLetterSpacing(
+  family: string | undefined,
+  fallback: string,
+  size: number,
+  dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1,
+): number | null {
+  if (typeof document === "undefined" || !(size > 0) || !(dpr > 0)) return null;
+  const stack = monoFontFamily(family, fallback, monoStack());
+  const canvas = createFontProbeCanvas();
+  try {
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.font = `${size}px ${stack}`;
+    const advanceOf = (char: string) => ctx.measureText(char.repeat(20)).width / 20;
+    const zero = advanceOf("0");
+    const wide = advanceOf("W");
+    const narrow = advanceOf("i");
+    if (![zero, wide, narrow].every((v) => Number.isFinite(v) && v > 0)) return null;
+    // Proportional fonts keep the browser's own metrics.
+    if (Math.abs(zero - wide) > 0.01 || Math.abs(zero - narrow) > 0.01) return null;
+    // Chromium can report an advance a hair below a whole device pixel (e.g. 8.999996 for 9).
+    const rounded = Math.floor(zero * dpr + 0.01) / dpr;
+    return Number((rounded - zero).toFixed(6));
+  } finally {
+    canvas.remove();
+  }
 }
 
 /**

@@ -352,6 +352,7 @@ impl PluginHost {
             cols: command.cols,
             rows: command.rows,
             shell_integration: false,
+            use_project_sdks: false,
         })
     }
 
@@ -373,7 +374,8 @@ impl PluginHost {
         }
         let mut allowed = Vec::new();
         for origin in declared {
-            let ok = ide_plugin::net_capability(&origin).is_ok_and(|cap| granted.iter().any(|g| g.covers(&cap)));
+            let ok =
+                super::ui_points::frame_net_capability(&origin).is_ok_and(|cap| granted.iter().any(|g| g.covers(&cap)));
             if ok && !allowed.contains(&origin) {
                 allowed.push(origin);
             }

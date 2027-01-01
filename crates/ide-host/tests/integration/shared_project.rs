@@ -56,11 +56,12 @@ fn shell(root: &std::path::Path) -> ide_terminal::TerminalOptions {
         cols: 80,
         rows: 24,
         shell_integration: false,
+        use_project_sdks: false,
     }
 }
 
 fn project_root(tmp: &tempfile::TempDir) -> std::path::PathBuf {
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("a.txt"), "hello\n").unwrap();
     root
@@ -209,7 +210,7 @@ fn each_window_of_a_shared_project_gets_agent_events() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn joining_an_open_project_keeps_its_untitled_buffer_of_the_same_key() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let (root_a, root_b) = (base.join("a"), base.join("b"));
     std::fs::create_dir_all(&root_a).unwrap();
     std::fs::create_dir_all(&root_b).unwrap();
@@ -245,7 +246,7 @@ async fn joining_an_open_project_keeps_its_untitled_buffer_of_the_same_key() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_phone_switching_between_desktop_projects_keeps_their_untitled_buffers() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let (root_a, root_b) = (base.join("a"), base.join("b"));
     std::fs::create_dir_all(&root_a).unwrap();
     std::fs::create_dir_all(&root_b).unwrap();
@@ -272,7 +273,7 @@ async fn a_phone_switching_between_desktop_projects_keeps_their_untitled_buffers
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_light_edit_window_joining_an_open_project_keeps_its_untitled_buffer() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let root_b = base.join("b");
     std::fs::create_dir_all(&root_b).unwrap();
     let (host, _seen) = host(&base.join("app"));
@@ -315,7 +316,7 @@ async fn a_light_edit_window_joining_an_open_project_keeps_its_untitled_buffer()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_project_open_failure_keeps_the_source_draft() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let source = project_root(&tmp);
     let destination = base.join("destination");
     std::fs::create_dir(&destination).unwrap();
@@ -333,5 +334,99 @@ async fn a_project_open_failure_keeps_the_source_draft() {
     assert!(Arc::ptr_eq(&active, &remaining));
     let draft = remaining.documents.snapshot(doc.id).unwrap();
     assert_eq!((draft.text.as_str(), draft.dirty), ("source draft", true));
+    host.close_project(DESKTOP);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn desktop_and_phone_share_task_organization() {
+    use ide_agent::{AgentEvent, AgentTaskGroup, AgentTaskOrganization};
+    use ops::agent::agent_organize;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = project_root(&tmp);
+    let (host, _) = host(tmp.path());
+    host.open_project(PHONE, &root).unwrap();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let subscribe = |window: &'static str| {
+        let seen = events.clone();
+        let channel = ops::Channel::new(move |event| {
+            if let AgentEvent::TaskOrganization { revision, organization } = event {
+                seen.lock().push((window, revision, organization.pinned));
+            }
+        });
+        ops::agent::agent_subscribe(&host, window, channel, "main".into()).unwrap();
+    };
+    subscribe(PHONE);
+    let (_, initial, _) = agent_organize(&host, PHONE, root.clone().into(), 0, None).await.unwrap();
+    assert_eq!(initial, 0);
+    host.open_project(DESKTOP, &root).unwrap();
+    subscribe(DESKTOP);
+    let desktop = AgentTaskOrganization {
+        pinned: vec!["a".into(), "b".into(), "c".into()],
+        groups: vec![AgentTaskGroup { id: "g".into(), name: "组".into() }],
+        group_of: [("old".into(), "g".into())].into(),
+        order: [("pinned".into(), vec!["b".into(), "a".into()])].into(),
+    };
+    let (accepted, revision, mut list) =
+        agent_organize(&host, DESKTOP, root.clone().into(), 0, Some(desktop.clone())).await.unwrap();
+    assert!(accepted);
+    assert!(events.lock().contains(&(PHONE, revision, desktop.pinned.clone())));
+    list.pinned.pop();
+    let (accepted, next, _) =
+        agent_organize(&host, PHONE, root.clone().into(), revision, Some(list.clone())).await.unwrap();
+    assert!(accepted);
+    assert!(events.lock().contains(&(DESKTOP, next, list.pinned.clone())));
+    let (accepted, _, _) =
+        agent_organize(&host, DESKTOP, root.clone().into(), revision, Some(desktop.clone())).await.unwrap();
+    assert!(!accepted, "a stale write cannot undo the phone edit");
+    host.close_project(PHONE);
+    host.close_project(DESKTOP);
+    host.open_project(DESKTOP, &root).unwrap();
+    let (accepted, _, saved) = agent_organize(&host, DESKTOP, root.into(), 0, Some(desktop)).await.unwrap();
+    assert!(!accepted, "reopening must keep the latest shared list");
+    assert_eq!(serde_json::to_value(saved).unwrap(), serde_json::to_value(list).unwrap());
+    host.close_project(DESKTOP);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn notebook_close_releases_only_the_last_window() {
+    use ide_notebook::NotebookEdit;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = project_root(&tmp);
+    let path = root.join("shared.ipynb");
+    let file = serde_json::json!({
+        "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+        "cells": [{"id": "a", "cell_type": "code", "metadata": {}, "source": "before",
+                   "outputs": [], "execution_count": null}]
+    });
+    std::fs::write(&path, file.to_string()).unwrap();
+    let (host, _) = host(tmp.path());
+    let path = path.to_string_lossy().into_owned();
+    host.open_project(DESKTOP, &root).unwrap();
+    host.open_project(PHONE, &root).unwrap();
+    let open = |window| ops::notebook::notebook_open(&host, window, path.clone());
+    let first = open(DESKTOP).await.unwrap();
+    let id = first.id;
+    assert_eq!(open(PHONE).await.unwrap().id, id);
+    assert_eq!(open(PHONE).await.unwrap().id, id);
+    let edit = NotebookEdit::SetSource { cell: "a".into(), source: "unsaved".into() };
+    ops::notebook::notebook_edit(&host, DESKTOP, id.clone(), first.version, edit).await.unwrap();
+    ops::notebook::notebook_close(&host, PHONE, id.clone()).await.unwrap();
+    ops::notebook::notebook_close(&host, PHONE, id.clone()).await.unwrap();
+    let current = ops::notebook::notebook_get(&host, DESKTOP, id.clone()).unwrap();
+    assert!(current.dirty);
+    assert_eq!(current.cells[0].source, "unsaved");
+    ops::notebook::notebook_close(&host, DESKTOP, id.clone()).await.unwrap();
+    assert!(ops::notebook::notebook_get(&host, DESKTOP, id).is_err());
+
+    let orphan = open(PHONE).await.unwrap().id;
+    host.close_project(PHONE);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while ops::notebook::notebook_get(&host, DESKTOP, orphan.clone()).is_ok() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
     host.close_project(DESKTOP);
 }

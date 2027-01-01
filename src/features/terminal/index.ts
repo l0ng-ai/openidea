@@ -14,7 +14,9 @@ import { useContributedSchemes } from "@/platform/themes";
 import {
   EDITOR_TAB_MIME,
   maybeEditorService,
+  notifyTabTitlesChanged,
   provideEmbeddedTerminal,
+  provideTerminalAgents,
   registerAgentContextSource,
   registerEditorDropHandler,
   registerEditorKind,
@@ -23,15 +25,17 @@ import {
   toolWindowService,
 } from "@/workbench/contributions";
 import { lazyComponent } from "@/ui";
+import { terminalAgentService } from "./agentSessions";
 import {
   CLI_KIND,
   CliDoneMark,
   TERMINAL_TAB_MIME,
-  cliData,
   cliEditorPayload,
+  cliTitle,
   moveEditorToTerminal,
   moveTerminalToEditor,
   openNewTerminalInEditor,
+  renameCli,
   splitCliTab,
   useClis,
 } from "./cli";
@@ -159,7 +163,7 @@ export function activate(): () => void {
       icon: "toolwindow-terminal",
       anchor: "bottom",
       order: 10,
-      component: lazyComponent(() => loadTerminalRuntime().then((rt) => rt.TerminalView), { prefetch: true }),
+      component: lazyComponent(() => loadTerminalRuntime().then((rt) => rt.TerminalView)),
       headerContent: lazyComponent(() => loadTerminalRuntime().then((rt) => rt.TerminalTabs)),
       plainTitle: true,
       headerMenu: [
@@ -180,7 +184,8 @@ export function activate(): () => void {
     registerEditorKind({
       kind: CLI_KIND,
       component: lazyComponent(() => loadTerminalRuntime().then((rt) => rt.CliEditor)),
-      title: (input) => cliData(input)?.name ?? "Terminal",
+      title: cliTitle,
+      rename: renameCli,
       icon: () => "terminal",
       // A finished command not seen yet (#3712).
       trailing: (input) => createElement(CliDoneMark, { inputKey: input.key }),
@@ -284,9 +289,11 @@ export function activate(): () => void {
         when: "projectOpen",
         run: async ({ arg }) => {
           const rt = await loadTerminalRuntime();
-          await rt.pluginSession(arg as Parameters<typeof rt.pluginSession>[0]);
-          toolWindowService().show(WINDOW, true);
-          focusActiveSoon();
+          const host = await rt.pluginSession(arg as Parameters<typeof rt.pluginSession>[0]);
+          if (host === "terminal") {
+            toolWindowService().show(WINDOW, true);
+            focusActiveSoon();
+          }
         },
       },
       {
@@ -320,7 +327,16 @@ export function activate(): () => void {
         hidden: true,
         run: async ({ arg }) => {
           const a = arg as
-            | { program?: unknown; args?: unknown; name?: unknown; cwd?: unknown; spawn?: unknown; keepOpen?: unknown }
+            | {
+                program?: unknown;
+                args?: unknown;
+                name?: unknown;
+                cwd?: unknown;
+                spawn?: unknown;
+                keepOpen?: unknown;
+                ssh?: unknown;
+                desktopPty?: unknown;
+              }
             | undefined;
           const spawn =
             typeof a?.spawn === "function" ? (a.spawn as NonNullable<SessionOptions["command"]>["spawn"]) : undefined;
@@ -335,6 +351,8 @@ export function activate(): () => void {
             args,
             spawn,
             keepOpen: a.keepOpen === true,
+            ssh: a.ssh === true,
+            desktopPty: !!spawn && a.desktopPty === true,
           });
           toolWindowService().show(WINDOW, true);
           focusActiveSoon();
@@ -386,6 +404,32 @@ export function activate(): () => void {
         },
       },
       {
+        id: "terminal.sendKey",
+        title: "Send Terminal Key",
+        when: "formFactor == 'phone' && (terminalFocus || activeToolWindow == 'terminal')",
+        category: "Terminal",
+        hidden: true,
+        run: ({ arg }) => {
+          const session = terminalRuntime()?.activeSession();
+          if (!session || session.state.status !== "running") return;
+          const cursor = session.term.modes.applicationCursorKeysMode ? "\x1bO" : "\x1b[";
+          const keys = new Map([
+            ["Escape", "\x1b"],
+            ["Tab", "\t"],
+            ["Ctrl+C", "\x03"],
+            ["ArrowUp", cursor + "A"],
+            ["ArrowDown", cursor + "B"],
+            ["ArrowRight", cursor + "C"],
+            ["ArrowLeft", cursor + "D"],
+          ]);
+          const data = typeof arg === "string" && keys.get(arg);
+          if (data) {
+            session.focus();
+            session.input(data);
+          }
+        },
+      },
+      {
         id: "terminal.find",
         title: "Find in Terminal",
         category: "Terminal",
@@ -394,6 +438,9 @@ export function activate(): () => void {
         keywords: ["search", "scrollback"],
         run: () => {
           const rt = terminalRuntime();
+          // A focused terminal editor tab searches its own session.
+          const cli = rt?.cliSessionFromElement(document.activeElement);
+          if (cli) return rt?.openTerminalFind(cli);
           if (!rt?.activeSession()) return;
           toolWindowService().show(WINDOW);
           rt.openTerminalFind();
@@ -446,6 +493,7 @@ export function activate(): () => void {
       () => {
         terminalRuntime()?.applySettingsToAll();
         terminalRuntime()?.applySettingsToClis();
+        notifyTabTitlesChanged();
       },
     ),
     // Font "same as editor" follows Editor › Font.
@@ -478,7 +526,11 @@ export function activate(): () => void {
     }),
     onIdeEvent("terminalExited", (e) => {
       const rt = terminalRuntime();
-      (rt?.sessionForTerminalId(e.terminal) ?? rt?.cliSessionForTerminalId(e.terminal))?.exited(e.code);
+      if (!rt) return;
+      for (const desktop of [false, true]) {
+        const session = rt.sessionForTerminalId(e.terminal, desktop) ?? rt.cliSessionForTerminalId(e.terminal, desktop);
+        void session?.exited(e.code);
+      }
     }),
     (() => {
       if (typeof document === "undefined") return () => {};
@@ -494,7 +546,8 @@ export function activate(): () => void {
       return useProject.subscribe((s) => {
         const nextLocation = projectLocation(s.project?.root);
         if (nextLocation === prevLocation) return;
-        const wasRemote = !!prevLocation && parseRemoteLocation(prevLocation) !== null;
+        const wasRemote =
+          !!prevLocation && (prevLocation.startsWith("phone:") || parseRemoteLocation(prevLocation) !== null);
         prevLocation = nextLocation;
         const rt = terminalRuntime();
         if (rt) {
@@ -536,6 +589,8 @@ export function activate(): () => void {
 
   provideEmbeddedTerminal(async (host, options) => (await loadTerminalRuntime()).createEmbeddedTerminal(host, options));
   disposers.push(() => provideEmbeddedTerminal(undefined));
+  provideTerminalAgents(terminalAgentService);
+  disposers.push(() => provideTerminalAgents(undefined));
 
   return () => {
     disposers.reverse().forEach((d) => d());

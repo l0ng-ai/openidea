@@ -96,23 +96,14 @@ pub fn parse_fc_list(output: &str) -> Vec<(String, bool)> {
 }
 
 /// Binary font bundle: little-endian u32 JSON-header length, a face metadata
-/// array, then raw font bytes. Paths never cross IPC; only CoreText-enumerated
-/// files under user font directories can be read, selected by family name.
+/// array, then raw font bytes. Paths never cross IPC; only font-system-enumerated
+/// files under standard font directories can be read, selected by family name.
 /// Includes only the nearest regular/bold faces and their optional italics.
 pub fn user_font_data(family: &str) -> std::io::Result<Vec<u8>> {
-    #[cfg(target_os = "macos")]
-    {
-        let entries = imp::user_faces();
-        bundle_family(family, &entries)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = family;
-        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "User font loading is macOS only"))
-    }
+    let entries = imp::user_faces();
+    bundle_family(family, &entries)
 }
 
-#[cfg(any(target_os = "macos", test))]
 #[derive(Debug)]
 struct UserFace {
     family: String,
@@ -121,13 +112,12 @@ struct UserFace {
     italic: bool,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(unix, windows, test))]
 fn user_font_path(path: &std::path::Path, roots: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
     let path = path.canonicalize().ok()?;
     roots.iter().any(|root| path.starts_with(root)).then_some(path)
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn family_faces<'a>(family: &str, entries: &'a [UserFace]) -> Vec<&'a UserFace> {
     let mut selected: Vec<&UserFace> = Vec::new();
     for italic in [false, true] {
@@ -146,7 +136,6 @@ fn family_faces<'a>(family: &str, entries: &'a [UserFace]) -> Vec<&'a UserFace> 
     selected
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn bundle_family(family: &str, entries: &[UserFace]) -> std::io::Result<Vec<u8>> {
     #[derive(Serialize)]
     struct Face {
@@ -188,6 +177,44 @@ fn bundle_family(family: &str, entries: &[UserFace]) -> std::io::Result<Vec<u8>>
     out.extend(header);
     out.extend(data);
     Ok(out)
+}
+
+/// Maps a fontconfig `FC_WEIGHT_*` value (0–210) to the nearest CSS weight (100–900).
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+fn fc_weight_to_css(fc: i32) -> u16 {
+    [(0, 100), (40, 200), (50, 300), (80, 400), (100, 500), (180, 600), (200, 700), (205, 800), (210, 900)]
+        .into_iter()
+        .min_by_key(|(w, _)| fc.abs_diff(*w))
+        .map_or(400, |(_, css)| css)
+}
+
+/// Parses `fc-list -f '%{family[0]}\t%{file}\t%{weight}\t%{slant}\n'`, keeping only canonicalized
+/// font files under `roots`.
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+fn parse_fc_faces(output: &str, roots: &[std::path::PathBuf]) -> Vec<UserFace> {
+    let mut seen = std::collections::BTreeSet::new();
+    output
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split('\t');
+            let family = parts.next()?.replace("\\-", "-");
+            let family = family.trim();
+            let file = parts.next()?.trim();
+            let weight = parts.next()?.trim();
+            let slant = parts.next()?.trim();
+            if family.is_empty() || file.is_empty() || parts.next().is_some() {
+                return None;
+            }
+            let path = user_font_path(std::path::Path::new(file), roots)?;
+            let weight = fc_weight_to_css(weight.parse::<i32>().unwrap_or(80));
+            // FC_SLANT_ROMAN = 0, FC_SLANT_ITALIC = 100, FC_SLANT_OBLIQUE = 110.
+            let italic = slant.parse::<i32>().unwrap_or(0) >= 100;
+            if !seen.insert((family.to_owned(), path.clone(), weight, italic)) {
+                return None;
+            }
+            Some(UserFace { family: family.to_owned(), path, weight, italic })
+        })
+        .collect()
 }
 
 #[cfg(target_os = "macos")]
@@ -285,11 +312,11 @@ mod imp {
 
 #[cfg(windows)]
 mod imp {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::Graphics::DirectWrite::IDWriteFontFace1;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows::Win32::Graphics::DirectWrite::{
-        DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory, IDWriteFactory3, IDWriteFactory5, IDWriteFont,
-        IDWriteFont1, IDWriteFontCollection, IDWriteFontFamily, IDWriteLocalizedStrings,
+        DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STYLE_NORMAL, DWriteCreateFactory, IDWriteFactory, IDWriteFactory3,
+        IDWriteFactory5, IDWriteFont, IDWriteFont1, IDWriteFontCollection, IDWriteFontFace, IDWriteFontFace1,
+        IDWriteFontFamily, IDWriteFontFile, IDWriteLocalFontFileLoader, IDWriteLocalizedStrings,
     };
     use windows::core::{BOOL, Interface, PCWSTR, w};
 
@@ -300,6 +327,108 @@ mod imp {
         unsafe { read(refresh) }.unwrap_or_default()
     }
 
+    pub(crate) fn user_faces() -> Vec<super::UserFace> {
+        // SAFETY: plain DirectWrite COM calls on interfaces we own.
+        unsafe { read_user_faces() }.unwrap_or_default()
+    }
+
+    fn font_roots() -> Vec<std::path::PathBuf> {
+        let mut roots = Vec::new();
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+            roots.push(std::path::PathBuf::from(local_app_data).join(r"Microsoft\Windows\Fonts"));
+        }
+        if let Some(windir) = std::env::var_os("WINDIR") {
+            roots.push(std::path::PathBuf::from(windir).join("Fonts"));
+        }
+        roots.into_iter().filter_map(|r| r.canonicalize().ok()).collect()
+    }
+
+    unsafe fn read_user_faces() -> windows::core::Result<Vec<super::UserFace>> {
+        let roots = font_roots();
+        if roots.is_empty() {
+            return Ok(Vec::new());
+        }
+        let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }?;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut faces = Vec::new();
+        if let Some(collection) = unsafe { system_collection(&factory, false) }? {
+            unsafe { collect_user_faces(&collection, &roots, &mut seen, &mut faces) };
+        }
+        if let Some(collection) = unsafe { user_dir_collection(&factory) } {
+            unsafe { collect_user_faces(&collection, &roots, &mut seen, &mut faces) };
+        }
+        Ok(faces)
+    }
+
+    unsafe fn system_collection(
+        factory: &IDWriteFactory,
+        refresh: bool,
+    ) -> windows::core::Result<Option<IDWriteFontCollection>> {
+        if let Ok(factory3) = factory.cast::<IDWriteFactory3>() {
+            let mut local = None;
+            if unsafe { factory3.GetSystemFontCollection(false, &mut local, refresh) }.is_ok() {
+                return Ok(local.map(Into::into));
+            }
+        }
+        let mut collection = None;
+        unsafe { factory.GetSystemFontCollection(&mut collection, refresh) }?;
+        Ok(collection)
+    }
+
+    unsafe fn collect_user_faces(
+        collection: &IDWriteFontCollection,
+        roots: &[std::path::PathBuf],
+        seen: &mut std::collections::BTreeSet<(String, std::path::PathBuf, u16, bool)>,
+        out: &mut Vec<super::UserFace>,
+    ) {
+        for i in 0..unsafe { collection.GetFontFamilyCount() } {
+            let Ok(family) = (unsafe { collection.GetFontFamily(i) }) else {
+                continue;
+            };
+            let Some(name) = unsafe { family.GetFamilyNames() }.ok().and_then(|n| unsafe { english(&n) }) else {
+                continue;
+            };
+            for j in 0..unsafe { family.GetFontCount() } {
+                let Ok(font) = (unsafe { family.GetFont(j) }) else {
+                    continue;
+                };
+                let Ok(face) = (unsafe { font.CreateFontFace() }) else {
+                    continue;
+                };
+                let Some(path) = (unsafe { font_face_path(&face) }) else {
+                    continue;
+                };
+                let Some(path) = super::user_font_path(&path, roots) else {
+                    continue;
+                };
+                let weight = unsafe { font.GetWeight() }.0.clamp(100, 900) as u16;
+                let italic = unsafe { font.GetStyle() } != DWRITE_FONT_STYLE_NORMAL;
+                if seen.insert((name.clone(), path.clone(), weight, italic)) {
+                    out.push(super::UserFace { family: name.clone(), path, weight, italic });
+                }
+            }
+        }
+    }
+
+    unsafe fn font_face_path(face: &IDWriteFontFace) -> Option<std::path::PathBuf> {
+        let mut count = 0u32;
+        unsafe { face.GetFiles(&mut count, None) }.ok()?;
+        if count == 0 {
+            return None;
+        }
+        let mut files: Vec<Option<IDWriteFontFile>> = vec![None; count as usize];
+        unsafe { face.GetFiles(&mut count, Some(files.as_mut_ptr())) }.ok()?;
+        let file = files.into_iter().next().flatten()?;
+        let loader: IDWriteLocalFontFileLoader = unsafe { file.GetLoader() }.ok()?.cast().ok()?;
+        let mut key = std::ptr::null_mut();
+        let mut key_size = 0u32;
+        unsafe { file.GetReferenceKey(&mut key, &mut key_size) }.ok()?;
+        let len = unsafe { loader.GetFilePathLengthFromKey(key, key_size) }.ok()? as usize;
+        let mut buf = vec![0u16; len + 1];
+        unsafe { loader.GetFilePathFromKey(key, key_size, &mut buf) }.ok()?;
+        Some(std::path::PathBuf::from(std::ffi::OsString::from_wide(&buf[..len])))
+    }
+
     unsafe fn read(refresh: bool) -> windows::core::Result<Vec<(String, bool)>> {
         let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }?;
         let mut faces = Vec::new();
@@ -307,17 +436,7 @@ mod imp {
         // Exclude downloadable fonts that are not installed on this machine.
         // Bitmap .FON fonts (e.g. the stock raster Fixedsys) are invisible to
         // DirectWrite either way: it only reads TrueType/OpenType files.
-        let mut collection = None;
-        if let Ok(factory3) = factory.cast::<IDWriteFactory3>() {
-            let mut local = None;
-            if unsafe { factory3.GetSystemFontCollection(false, &mut local, refresh) }.is_ok() {
-                collection = local.map(Into::into);
-            }
-        }
-        if collection.is_none() {
-            unsafe { factory.GetSystemFontCollection(&mut collection, refresh) }?;
-        }
-        if let Some(collection) = collection {
+        if let Some(collection) = unsafe { system_collection(&factory, refresh) }? {
             faces.extend(collect(&collection));
         }
         // DirectWrite enumerates via the font registry, so font files copied
@@ -329,14 +448,10 @@ mod imp {
 
     /// Families from `%LOCALAPPDATA%\Microsoft\Windows\Fonts` files, registered
     /// or not, via a font set built from the files on disk.
-    unsafe fn user_dir_faces(factory: &IDWriteFactory) -> Vec<(String, bool)> {
-        let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") else {
-            return Vec::new();
-        };
+    unsafe fn user_dir_collection(factory: &IDWriteFactory) -> Option<IDWriteFontCollection> {
+        let local_app_data = std::env::var_os("LOCALAPPDATA")?;
         let dir = std::path::Path::new(&local_app_data).join(r"Microsoft\Windows\Fonts");
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            return Vec::new();
-        };
+        let entries = std::fs::read_dir(&dir).ok()?;
         let files: Vec<_> = entries
             .filter_map(|e| e.ok())
             .map(|e| e.path())
@@ -347,22 +462,20 @@ mod imp {
                 )
             })
             .collect();
-        unsafe { file_faces(factory, &files) }
+        unsafe { file_collection(factory, &files) }
     }
 
-    unsafe fn file_faces(factory: &IDWriteFactory, files: &[std::path::PathBuf]) -> Vec<(String, bool)> {
+    unsafe fn user_dir_faces(factory: &IDWriteFactory) -> Vec<(String, bool)> {
+        unsafe { user_dir_collection(factory) }.map(|c| collect(&c)).unwrap_or_default()
+    }
+
+    unsafe fn file_collection(factory: &IDWriteFactory, files: &[std::path::PathBuf]) -> Option<IDWriteFontCollection> {
         if files.is_empty() {
-            return Vec::new();
+            return None;
         }
-        let Ok(factory3) = factory.cast::<IDWriteFactory3>() else {
-            return Vec::new();
-        };
-        let Ok(factory5) = factory.cast::<IDWriteFactory5>() else {
-            return Vec::new();
-        };
-        let Ok(builder) = (unsafe { factory5.CreateFontSetBuilder() }) else {
-            return Vec::new();
-        };
+        let factory3 = factory.cast::<IDWriteFactory3>().ok()?;
+        let factory5 = factory.cast::<IDWriteFactory5>().ok()?;
+        let builder = unsafe { factory5.CreateFontSetBuilder() }.ok()?;
         for path in files {
             let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
             // SAFETY: wide is a valid NUL-terminated string for the calls.
@@ -371,13 +484,13 @@ mod imp {
             };
             let _ = unsafe { builder.AddFontFile(&file) };
         }
-        let Ok(set) = (unsafe { builder.CreateFontSet() }) else {
-            return Vec::new();
-        };
-        let Ok(collection) = (unsafe { factory3.CreateFontCollectionFromFontSet(&set) }) else {
-            return Vec::new();
-        };
-        collect(&collection)
+        let set = unsafe { builder.CreateFontSet() }.ok()?;
+        unsafe { factory3.CreateFontCollectionFromFontSet(&set) }.ok().map(Into::into)
+    }
+
+    #[cfg(test)]
+    unsafe fn file_faces(factory: &IDWriteFactory, files: &[std::path::PathBuf]) -> Vec<(String, bool)> {
+        unsafe { file_collection(factory, files) }.map(|c| collect(&c)).unwrap_or_default()
     }
 
     fn collect(collection: &IDWriteFontCollection) -> Vec<(String, bool)> {
@@ -521,6 +634,7 @@ mod imp {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 mod imp {
+    use std::path::PathBuf;
     use std::process::{Command, Stdio};
 
     /// fontconfig's view, which WebKitGTK resolves names with. Empty when
@@ -536,11 +650,40 @@ mod imp {
             .map(|o| super::parse_fc_list(&String::from_utf8_lossy(&o.stdout)))
             .unwrap_or_default()
     }
+
+    pub(crate) fn user_faces() -> Vec<super::UserFace> {
+        let mut roots = vec![PathBuf::from("/usr/local/share/fonts"), PathBuf::from("/usr/share/fonts")];
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+            roots.push(PathBuf::from(xdg).join("fonts"));
+        } else if let Some(home) = std::env::var_os("HOME") {
+            roots.push(PathBuf::from(home).join(".local/share/fonts"));
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            roots.push(PathBuf::from(home).join(".fonts"));
+        }
+        let roots: Vec<_> = roots.into_iter().filter_map(|r| r.canonicalize().ok()).collect();
+        if roots.is_empty() {
+            return Vec::new();
+        }
+        Command::new("fc-list")
+            .args(["-f", "%{family[0]}\t%{file}\t%{weight}\t%{slant}\n"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| super::parse_fc_faces(&String::from_utf8_lossy(&o.stdout), &roots))
+            .unwrap_or_default()
+    }
 }
 
 #[cfg(not(any(unix, windows)))]
 mod imp {
     pub(crate) fn list(_refresh: bool) -> Vec<(String, bool)> {
+        Vec::new()
+    }
+
+    pub(crate) fn user_faces() -> Vec<super::UserFace> {
         Vec::new()
     }
 }
@@ -691,6 +834,40 @@ mod tests {
             ]
             .map(|(n, m)| (n.to_owned(), m))
         );
+    }
+
+    #[test]
+    fn fc_faces_maps_weights_slants_and_enforces_roots() {
+        let root = std::env::current_dir().unwrap().join(format!("../../.font-fc-test-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let reg = root.join("reg.ttf");
+        let bold = root.join("bold.ttf");
+        let italic = root.join("italic.ttf");
+        std::fs::write(&reg, b"r").unwrap();
+        std::fs::write(&bold, b"b").unwrap();
+        std::fs::write(&italic, b"i").unwrap();
+        let outside = std::env::current_exe().unwrap();
+        let out = format!(
+            "MesloLGM\\-NF\t{}\t80\t0\n\
+             MesloLGM\\-NF\t{}\t80\t0\n\
+             MesloLGM\\-NF\t{}\t200\t0\n\
+             MesloLGM\\-NF\t{}\t80\t100\n\
+             Outside\t{}\t80\t0\n\
+             \t{}\t80\t0\n",
+            reg.display(),
+            reg.display(),
+            bold.display(),
+            italic.display(),
+            outside.display(),
+            reg.display(),
+        );
+        let faces = parse_fc_faces(&out, std::slice::from_ref(&root));
+        assert_eq!(
+            faces.iter().map(|f| (f.family.as_str(), f.weight, f.italic)).collect::<Vec<_>>(),
+            [("MesloLGM-NF", 400, false), ("MesloLGM-NF", 700, false), ("MesloLGM-NF", 400, true),]
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

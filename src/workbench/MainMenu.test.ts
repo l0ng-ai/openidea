@@ -1,11 +1,37 @@
 import { describe, expect, it } from "vitest";
 import { registerAction } from "@/platform/actions";
 import { resolveMenuItems } from "@/ui/Menu";
-import { menuItems, onLoneAlt } from "./MainMenu";
+import { menuItems, onLoneAlt, visibleMenuCount } from "./MainMenu";
+
+it("reserves the overflow button only when needed and keeps at least one title", () => {
+  const ends = [48, 102, 162, 218];
+  expect(visibleMenuCount(ends, 218, 30)).toBe(4);
+  expect(visibleMenuCount(ends, 217, 30)).toBe(3);
+  expect(visibleMenuCount(ends, 192, 30)).toBe(3);
+  expect(visibleMenuCount(ends, 191.5, 30)).toBe(2);
+  expect(visibleMenuCount(ends, 50, 30)).toBe(1);
+});
 
 describe("lone Alt opens the main menu", () => {
   const key = (type: string, k: string, init: KeyboardEventInit = {}) =>
     window.dispatchEvent(new KeyboardEvent(type, { key: k, bubbles: true, cancelable: true, ...init }));
+  it.each(["pointerup", "pointercancel", "blur"])("ignores Alt pressed during a drag but rearms after %s", (end) => {
+    let opened = 0;
+    const off = onLoneAlt(window, () => void opened++);
+    const pointer = (type: string, pointerId: number) => window.dispatchEvent(new PointerEvent(type, { pointerId }));
+    pointer("pointerdown", 1);
+    pointer("pointerdown", 2);
+    pointer("pointerup", 2);
+    key("keydown", "Alt", { altKey: true });
+    key("keyup", "Alt");
+    const duringDrag = opened;
+    if (end === "blur") window.dispatchEvent(new Event(end));
+    else pointer(end, 1);
+    key("keydown", "Alt", { altKey: true });
+    key("keyup", "Alt");
+    off();
+    expect([duringDrag, opened]).toEqual([0, 1]);
+  });
   it.each<[string, () => void, number]>([
     ["Alt alone", () => (key("keydown", "Alt", { altKey: true }), key("keyup", "Alt")), 1],
     [

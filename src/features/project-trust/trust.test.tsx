@@ -84,6 +84,19 @@ it("asks in a remote window when only the server has a trust decision, and recor
   expect(remoteDecide).toHaveBeenCalledWith(false, false);
 });
 
+it("returns a timed out trust decision to the remote open for retry", async () => {
+  remoteSession();
+  render(<OverlayHost />);
+  decide.mockResolvedValueOnce({ status: "error", error: { kind: "timedOut", message: "timeout" } });
+  const opening = confirmProjectTrust("/srv/app").catch((error: unknown) => error);
+  await screen.findByRole("dialog");
+  fireEvent.click(screen.getByRole("button", { name: "Trust Project" }));
+  await act(async () => {
+    expect(await opening).toMatchObject({ kind: "timedOut" });
+  });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
 it("answers a remote open's prompt while the window is already opening the project (#8302)", async () => {
   remoteSession();
   useProject.setState({ openingPath: "/srv/app" });
@@ -332,4 +345,68 @@ it("asks over the splash of a window launched for an untrusted project, not over
   } finally {
     splash.remove();
   }
+});
+
+it("names and trusts the project that keeps a workspace restricted", async () => {
+  useProject.setState({
+    project: {
+      root: "/ws",
+      name: "ws",
+      trusted: false,
+      isGit: false,
+      settings: {},
+      workspace: { version: 1, name: "ws", projects: ["/new", "/restricted"] },
+    },
+  });
+  // "/new" has no decision of its own: the workspace's covers it.
+  status.mockImplementation(async (root: string) => ({
+    status: "ok",
+    data: { root, trusted: root === "/ws", decided: root !== "/new" },
+  }));
+  const Banner = useContributions.getState().workbenchBanners.get("project.restrictedMode")!.component;
+  render(
+    <>
+      <Banner />
+      <OverlayHost />
+    </>,
+  );
+  await screen.findByText("/restricted");
+  expect(screen.queryByText("/new")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Trust Project" }));
+  expect(await screen.findByRole("dialog", { name: "Trust and Open Project?" })).toHaveTextContent("/restricted");
+  fireEvent.click(screen.getAllByRole("button", { name: "Trust Project" }).at(-1)!);
+  await act(async () => {});
+  expect(decide).toHaveBeenCalledWith("/restricted", true, false);
+});
+
+it("trusts the workspace folder first when it is not trusted itself", async () => {
+  useProject.setState({
+    project: {
+      root: "/ws",
+      name: "ws",
+      trusted: false,
+      isGit: false,
+      settings: {},
+      workspace: { version: 1, name: "ws", projects: ["/restricted"] },
+    },
+  });
+  status.mockImplementation(async (root: string) => ({ status: "ok", data: { root, trusted: false, decided: true } }));
+  await act(async () => executeAction("project.trust"));
+  expect(decide).toHaveBeenCalledWith("/ws", true, false);
+});
+
+it("requires the desktop's trust before building even when the SSH host already trusts the project", async () => {
+  remoteSession();
+  status.mockResolvedValue({ status: "ok", data: { root: "/srv/app", trusted: true, decided: true } });
+  render(<OverlayHost />);
+  const opening = confirmProjectTrust("/srv/app", "current", true).then(
+    () => "trusted",
+    () => "cancelled",
+  );
+  await screen.findByRole("dialog");
+  expect(screen.queryByRole("button", { name: "Preview in Restricted Mode" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Don't Open" }));
+  expect(await opening).toBe("cancelled");
+  expect(decide).not.toHaveBeenCalled();
+  expect(remoteDecide).not.toHaveBeenCalled();
 });

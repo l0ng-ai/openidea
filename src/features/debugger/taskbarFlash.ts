@@ -6,18 +6,14 @@
  * paused session resumes or ends.
  */
 import { call, commands, isTauri } from "@/platform/ipc";
+import { holdsTaskbarFlash, holdTaskbarFlash, releaseTaskbarFlash } from "@/workbench/taskbarFlash";
 
-/** Whether this window started a flash that nothing has stopped yet. */
-let flashing = false;
 /** The reset listener is attached once per page, on the first flash request. */
 let listening = false;
 
-/** Stops the flash this window started (no-op when none is running: no extra IPC). */
+/** Stops the flash a breakpoint started in this window (no-op when none is running). */
 export function stopTaskbarFlash() {
-  if (!flashing) return;
-  flashing = false;
-  if (!isTauri()) return;
-  void call(commands.windowFlashTaskbar(false)).catch(() => undefined);
+  releaseTaskbarFlash("breakpoint");
 }
 
 /**
@@ -32,9 +28,6 @@ export function flashTaskbarForBreakpoint() {
     listening = true;
     window.addEventListener("focus", stopTaskbarFlash);
   }
-  if (flashing || document.hasFocus()) return;
-  flashing = true;
-  void call(commands.windowFlashTaskbar(true)).catch(() => {
-    flashing = false;
-  });
+  if (holdsTaskbarFlash("breakpoint") || document.hasFocus()) return;
+  holdTaskbarFlash("breakpoint", () => call(commands.windowFlashTaskbar(true)));
 }

@@ -7,6 +7,7 @@
 }
 
 .toolbar {
+  composes: toolWindowToolbar from "../../ui/Toolbar.module.css";
   flex: none;
   display: flex;
   align-items: center;
@@ -42,6 +43,7 @@
   user-select: text;
   cursor: text;
   position: relative;
+  container-type: inline-size;
 }
 .canvas {
   position: relative;
@@ -59,12 +61,25 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* Soft-Wrap off: a message stays on one line and the log scrolls sideways; a long
+   row (and its hover band) grows past the viewport instead of wrapping. */
+.noWrap .row {
+  width: max-content;
+  min-width: 100%;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+.noWrap .message {
+  flex: none;
+}
 .row:hover {
   background: var(--bg-hover);
 }
 .time {
   flex: none;
-  width: 92px;
+  /* "12:52:39.123": in characters, so a larger code font does not wrap it. */
+  width: 12ch;
+  white-space: nowrap;
   color: var(--fg-subtle);
 }
 .pid {
@@ -81,9 +96,48 @@
   white-space: nowrap;
   color: var(--fg-muted);
 }
+.package {
+  flex: none;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-subtle);
+}
+.package:empty {
+  display: none;
+}
+/* A narrow tool window keeps its width for the message: the process name and most of the tag go. */
+@container (max-width: 720px) {
+  .package {
+    display: none;
+  }
+  .tag {
+    max-width: 12ch;
+  }
+}
+@container (max-width: 480px) {
+  .pid {
+    display: none;
+  }
+  .tag {
+    max-width: 8ch;
+  }
+}
 .message {
   flex: 1;
   min-width: 0;
+}
+.link {
+  color: var(--link);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--link) 45%, transparent);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.link:hover {
+  color: var(--link-hover);
+  text-decoration-color: currentColor;
 }
 
 /* Level colours follow Android Studio: errors red, warnings amber, info default,
@@ -141,4 +195,48 @@
   color: var(--danger);
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.completionPopup {
+  padding: 4px;
+  max-height: 240px;
+  overflow: auto;
+}
+.completionItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  width: 100%;
+  padding: 4px 8px;
+  border: none;
+  border-radius: var(--radius-selection, 5px);
+  background: transparent;
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  text-align: left;
+}
+.completionItem:hover {
+  background: var(--bg-tree-hover);
+  color: var(--fg-strong);
+}
+.completionActive,
+.completionActive:hover {
+  background: var(--bg-tree-selected);
+  color: var(--fg-strong);
+}
+.completionLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.completionDetail {
+  flex: none;
+  font-family: var(--font-ui);
+  color: var(--fg-subtle);
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

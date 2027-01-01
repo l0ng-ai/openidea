@@ -1,0 +1,26 @@
+.root {
+  --tree-detail-flex-shrink: 1000000000;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-0-5);
+  min-height: 32px;
+  padding: var(--space-0-5) var(--space-1-5);
+  flex: none;
+}
+
+.content {
+  flex: 1;
+  min-height: 0;
+}
+
+.tree {
+  height: 100%;
+}

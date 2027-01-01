@@ -1,19 +1,40 @@
+import { useFormFactor } from "@/platform/formFactor";
+import { lazyFunction } from "@/platform/lazyFunction";
 import type { Commit } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import type { MenuItem } from "@/ui";
 import { branchMenu, inRepo } from "../branchMenu";
+import { gitLogContextActions } from "../gitPluginActions";
 import { canApplyCommits, commitKey, commitRepo, type RepoCommit } from "../multiRoot";
 import { undoCommitProblem } from "../rebasePlan";
-import { browseRepositoryAt } from "../RevisionBrowser";
-import { currentRepoRoot, useVcs, vcsKindOf } from "../store";
+import { branchLines, currentRepoRoot, knownGitBranches, useVcs, vcsKindOf } from "../store";
 import type { FileHistoryCommitArg, FileHistoryCommitsArg } from "../historyActions";
+
+const browseRepositoryAt = lazyFunction(() => import("../RevisionBrowser"), "browseRepositoryAt");
 
 /**
  * The commit context menu in Git Log and File History, in the order of the IDE's Git Log menu.
  * The selection is ordered newest first. For several commits, actions that edit one commit are hidden
  * and the other single-commit actions are disabled.
  */
+/** How long a phone's row menu waits for the branches at its commit before it opens without them. */
+const BRANCHES_WAIT_MS = 1500;
+
+/**
+ * Reads the branches {@link commitMenu} lists for `c` when the log did not load them (a phone).
+ * `null` when there is nothing to wait for.
+ */
+export function loadMenuBranches(c: Commit): Promise<unknown> | null {
+  const repo = commitRepo(c);
+  if (useFormFactor.getState().formFactor !== "phone" || !repo || !c.refs.length) return null;
+  if ((c as RepoCommit).refBranches || knownGitBranches(repo) || vcsKindOf(repo) !== "git") return null;
+  return Promise.race([
+    branchLines(repo).catch(() => undefined),
+    new Promise((resolve) => setTimeout(resolve, BRANCHES_WAIT_MS)),
+  ]);
+}
+
 export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarget?: string | null): MenuItem[] {
   const actionCommit: Commit | FileHistoryCommitArg = fileHistoryTarget
     ? { kind: "file-history-commit", commit: c, target: fileHistoryTarget }
@@ -53,9 +74,13 @@ export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarg
     disabled: many || !!extra.disabled,
   });
 
-  const branches = ((c as RepoCommit).refBranches ?? []).filter(
-    (branch) => !branch.current && (branch.remote || branch.name !== head),
-  );
+  const rawBranches =
+    (c as RepoCommit).refBranches ??
+    (repo
+      ? knownGitBranches(repo)?.filter((branch) => branch.commit === c.id && c.refs.includes(branch.name))
+      : undefined) ??
+    [];
+  const branches = rawBranches.filter((branch) => !branch.current && (branch.remote || branch.name !== head));
   const local = branches.filter((branch) => !branch.remote).sort((a, b) => a.name.localeCompare(b.name));
   const revision = c.shortId;
   const checkoutRepo = repo ?? currentRepoRoot();
@@ -102,6 +127,16 @@ export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarg
     { kind: "action", action: "vcs.log.maximizeCommitMessage", arg: many ? selection : c },
     { kind: "action", action: "vcs.log.copyCommitMessage", arg: many ? selection : c },
     { kind: "action", action: "vcs.log.createPatch", arg: many ? selection : c, icon: "patch" },
+    ...(vcsKindOf(repo) === "git" && !many
+      ? [
+          {
+            kind: "action" as const,
+            action: "deployment.deployCommit",
+            arg: { id: c.id, repo: checkoutRepo },
+            icon: "export" as const,
+          },
+        ]
+      : []),
     {
       kind: "action",
       action: "vcs.log.cherryPick",
@@ -150,5 +185,6 @@ export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarg
     single("vcs.log.goToParent", { disabled: !c.parents.length }),
     { kind: "separator" },
     { kind: "action", action: "vcs.log.openInBrowser", arg: c, disabled: many },
+    ...gitLogContextActions(commits),
   ];
 }

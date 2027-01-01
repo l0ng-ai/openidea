@@ -1,0 +1,19 @@
+<#@ template language="C#" #>
+<#@ output extension=".g.cs" #>
+<#@ import namespace="System.Collections.Generic" #>
+<#
+    // Generates the OrderStatus enum from this list.
+    var statuses = new List<string> { "Pending", "Paid", "Shipped", "Delivered" };
+#>
+namespace Orders;
+
+public enum OrderStatus
+{
+<# foreach (var status in statuses) { #>
+    <#= status #>,
+<# } #>
+}
+<#+
+    // Class feature blocks add members to the generated template class.
+    string Describe(string status) => status.ToLowerInvariant();
+#>

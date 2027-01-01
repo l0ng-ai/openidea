@@ -156,6 +156,8 @@
 }
 .current {
   font-style: italic;
+  /* Italic glyphs overhang their advance width; leave room so a clipped "d" stays visible. */
+  padding-right: 2px;
 }
 .fileName,
 .locationName {
