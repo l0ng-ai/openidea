@@ -1,0 +1,33 @@
+package openidea:plugin@1.28.0;
+
+/// Optional export (API 1.28, world `plugin-definition-origin`): Go to
+/// Declaration that can name the source range of the symbol at `at`. A plugin
+/// exporting it is called instead of `providers.definition` for its
+/// `definition` provider kind. Existing plugins that only export `definition`
+/// keep working; the editor then tokenizes the word as before.
+interface definition-origin-provider {
+    use types.{position, range, location};
+    use providers.{document};
+
+    /// Targets of the symbol at the query position, and the source range the
+    /// ⌘-hover underline and ⌘-click hit area should use.
+    record definition-origin {
+        targets: list<location>,
+        /// Range in the queried document, 0-based lines and UTF-16 columns.
+        /// `none`: the host tokenizes the word. Must contain `at` when set.
+        origin: option<range>,
+    }
+
+    definition: func(doc: document, at: position) -> definition-origin;
+}
+
+/// The optional export-only world the SDK merges with `plugin`.
+world definition-origin-exports {
+    export definition-origin-provider;
+}
+
+/// The host-side world used to instantiate a component that exports it.
+world plugin-definition-origin {
+    include plugin;
+    export definition-origin-provider;
+}

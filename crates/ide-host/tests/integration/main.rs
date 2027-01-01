@@ -72,6 +72,7 @@ mod plugin_completion_list;
 mod plugin_completion_resolve;
 mod plugin_data_tools;
 mod plugin_database_open;
+mod plugin_definition_origin;
 mod plugin_dependencies;
 mod plugin_diagnostics;
 mod plugin_hover;

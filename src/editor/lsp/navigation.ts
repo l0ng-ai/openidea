@@ -156,6 +156,7 @@ import {
   invalidateConfigurationNavigation,
   isConfigurationDocument,
   requestNavigation,
+  definitionOriginAt,
 } from "./configurationNavigation";
 
 const highlightsBackoff = featureBackoff();
@@ -1620,6 +1621,8 @@ function linkAt(view: EditorView, x: number, y: number): { from: number; to: num
   const text =
     (doc && !doc.virtual && workflowUsesAt(view.state.doc, pos, doc.path)) || textReference(view.state.doc, pos);
   if (text) return { from: text.from, to: text.to, link: true };
+  const origin = definitionOriginAt(view, pos);
+  if (origin) return { from: origin.from, to: origin.to, link: false };
   const word = navigationWord(view, pos);
   return word && word.from < word.to ? { from: word.from, to: word.to, link: false } : null;
 }
@@ -1896,9 +1899,14 @@ const linkPlugin = ViewPlugin.fromClass(
         (!hit.result || !config || hasConfigurationNavigation(view, target.from))
       ) {
         const found = hit.result;
+        const origin = definitionOriginAt(view, target.from);
         this.set(
           found
-            ? { from: found.plugin?.from ?? target.from, to: found.plugin?.to ?? target.to, info: found.info }
+            ? {
+                from: origin?.from ?? found.plugin?.from ?? target.from,
+                to: origin?.to ?? found.plugin?.to ?? target.to,
+                info: found.info,
+              }
             : null,
         );
         return;
@@ -1935,11 +1943,16 @@ const linkPlugin = ViewPlugin.fromClass(
           clearTimeout(this.probeTimer);
           if (this.probed.size >= 128) this.probed.delete(this.probed.keys().next().value!);
           this.probed.set(key, { result, at: Date.now() });
+          const origin = definitionOriginAt(view, target.from);
+          if (origin) this.probed.set(`${origin.from}:${origin.to}`, { result, at: Date.now() });
           if (this.probing !== key) return;
           this.probing = null;
           if (!result) this.set(null);
           if (result) {
-            this.set({ from: result.plugin?.from ?? target.from, to: result.plugin?.to ?? target.to, info: null });
+            const from = origin?.from ?? result.plugin?.from ?? target.from;
+            const to = origin?.to ?? result.plugin?.to ?? target.to;
+            if (origin) this.hovered = `${from}:${to}`;
+            this.set({ from, to, info: null });
             // Configuration navigation is a link gesture. Plain hover still
             // shows schema/type documentation; do not cover the key with it here.
             if (result.plugin || isConfigurationDocument(view)) return;
@@ -1951,7 +1964,12 @@ const linkPlugin = ViewPlugin.fromClass(
                 if (stale() || !hover) return;
                 const info = declarationSummary(hover.contents);
                 this.probed.set(key, { result: { info }, at: Date.now() });
-                this.set({ from: target.from, to: target.to, info });
+                const origin = definitionOriginAt(view, target.from);
+                this.set({
+                  from: origin?.from ?? target.from,
+                  to: origin?.to ?? target.to,
+                  info,
+                });
               })
               .catch(() => {});
           }
