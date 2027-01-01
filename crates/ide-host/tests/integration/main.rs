@@ -44,6 +44,7 @@ mod ilspy;
 mod java_analyzer_encoding;
 mod java_analyzer_exclusions;
 mod java_analyzer_hard_wrap;
+mod java_analyzer_profile_indent;
 mod java_build;
 mod java_builds_while_open;
 mod jdtls_excluded_checkout;

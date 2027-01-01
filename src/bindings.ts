@@ -14298,6 +14298,8 @@ export type FormatOptions = {
 	tool?: ExternalFormatter | null,
 	/**  Run only the language server (skip external and plugin formatters), without waiting for startup. */
 	lspOnly?: boolean,
+	/**  The indent was chosen for the file in the status bar: a formatting profile doesn't replace it. */
+	indentChosen?: boolean,
 };
 
 export type FormatterChoice = {
