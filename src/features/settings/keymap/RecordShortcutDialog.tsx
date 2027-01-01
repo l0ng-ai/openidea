@@ -4,7 +4,7 @@
  * other assignments (Remove / Leave / Cancel). With `mouse` it is the "Mouse
  * Shortcut" dialog: the pad records mouse buttons and wheel gestures.
  */
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { Checkbox, Dialog, Icon, Kbd, T } from "@/ui";
 import type { Action } from "@/platform/actions";
 import { useEditorPrefs } from "@/platform/editorSettings";
@@ -28,8 +28,8 @@ import { useTx } from "@/platform/i18n";
 import { usePlatform } from "@/platform/platformInfo";
 
 export interface RecordShortcutDialogProps {
-  action: Pick<Action, "id" | "title" | "category" | "when" | "keyWhen">;
-  actions: readonly Pick<Action, "id" | "title" | "category" | "when" | "keyWhen">[];
+  action: Pick<Action, "id" | "title" | "verbatim" | "category" | "when" | "keyWhen">;
+  actions: readonly Pick<Action, "id" | "title" | "verbatim" | "category" | "when" | "keyWhen">[];
   draft: KeymapDraft;
   onCancel: () => void;
   /** `removeConflicts`: also unbind the conflicting assignments. */
@@ -44,7 +44,7 @@ export function RecordShortcutDialog({ action, actions, draft, onCancel, onSubmi
   const [useSecond, setUseSecond] = useState(false);
   const os = usePlatform((s) => s.os);
   const tx = useTx();
-  const actionName = tx(action.title);
+  const actionName = action.verbatim ? action.title : tx(action.title);
   const rectangularSelection = action.id === "editor.createRectangularSelectionOnMouseDrag";
   const wheelZoom = useEditorPrefs().general.wheelZoom;
 
@@ -113,6 +113,7 @@ export function RecordShortcutDialog({ action, actions, draft, onCancel, onSubmi
             first={first}
             second={second}
             useSecond={useSecond && allowsSecond}
+            secondRequested={useSecond}
             allowsSecond={allowsSecond}
             setFirst={setFirst}
             setSecond={setSecond}
@@ -169,7 +170,7 @@ function ConflictList({ conflicts }: { conflicts: readonly Conflict[] }) {
       {conflicts.map((c) => (
         <li key={`${c.actionId}|${c.binding}`}>
           <div className={styles.conflictAction}>
-            <div>{tx(c.title)}</div>
+            <div>{c.verbatim ? c.title : tx(c.title)}</div>
             <span className={styles.actionPath}>
               {groupPath({ id: c.actionId, category: c.category })
                 .map((part) => tx(part))
@@ -193,31 +194,67 @@ interface KeyStrokesProps {
   first: string;
   second: string;
   useSecond: boolean;
+  secondRequested: boolean;
   allowsSecond: boolean;
   setFirst: (v: string) => void;
   setSecond: (v: string) => void;
   setUseSecond: (v: boolean) => void;
 }
 
-function KeyStrokes({ first, second, useSecond, allowsSecond, setFirst, setSecond, setUseSecond }: KeyStrokesProps) {
+function KeyStrokes({
+  first,
+  second,
+  useSecond,
+  secondRequested,
+  allowsSecond,
+  setFirst,
+  setSecond,
+  setUseSecond,
+}: KeyStrokesProps) {
   const tx = useTx();
+  const firstRef = useRef<HTMLDivElement>(null);
+  const secondRef = useRef<HTMLDivElement>(null);
+  const pendingFocus = useRef<"first" | "second" | null>(null);
+
+  useLayoutEffect(() => {
+    const target = pendingFocus.current;
+    if (!target) return;
+    pendingFocus.current = null;
+    if (target === "second" && useSecond) secondRef.current?.focus();
+    else firstRef.current?.focus();
+  }, [first, second, useSecond]);
+
+  const onFirstChange = (next: string) => {
+    const nextAllowsSecond = !isPageSwipe(next) && !parseDoubleModifier(next);
+    if (next && nextAllowsSecond && secondRequested && !second) pendingFocus.current = "second";
+    setFirst(next);
+  };
+
+  const onUseSecondChange = (checked: boolean) => {
+    pendingFocus.current = checked && first && allowsSecond ? "second" : "first";
+    setUseSecond(checked);
+  };
+
   return (
     <>
       <StrokeRecorder
+        ref={firstRef}
         autoFocus
         className={styles.shortcutField}
         value={first}
-        onChange={setFirst}
+        onChange={onFirstChange}
         aria-label={tx("First stroke")}
       />
       <div className={styles.secondStroke}>
-        <Checkbox checked={useSecond} onChange={setUseSecond} disabled={!allowsSecond} label="Second stroke:" />
+        <Checkbox checked={useSecond} onChange={onUseSecondChange} disabled={!allowsSecond} label="Second stroke:" />
         <StrokeRecorder
+          ref={secondRef}
           className={styles.shortcutField}
           value={second}
           onChange={setSecond}
           disabled={!useSecond}
           allowDoubleModifier={false}
+          allowPageSwipe={false}
           placeholder={useSecond ? "Press a shortcut" : ""}
           aria-label={tx("Second stroke")}
         />

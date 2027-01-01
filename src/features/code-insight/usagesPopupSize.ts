@@ -12,6 +12,13 @@ export const MAX_VISIBLE_ROWS = 30;
 export const MAX_VISIBLE_ROWS_WITH_PREVIEW = 20;
 /** Popup and ScreenUtil.fitToScreen keep 6px of padding on each side. */
 export const SCREEN_PADDING = 6;
+/** Streaming session defaults when no user-saved popup size is available. */
+export const STREAMING_DEFAULT_WIDTH = 960;
+export const STREAMING_VIEWPORT_WIDTH_RATIO = 0.65;
+export const STREAMING_FILE_WIDTH_RATIO = 0.28;
+export const STREAMING_MAX_FILE_WIDTH = 300;
+export const STREAMING_MAX_FILE_WIDTH_RATIO = 0.45;
+export const STREAMING_MIN_LINE_WIDTH = 44;
 
 export function visibleRowCount(modelRows: number, showCodePreview: boolean): number {
   return Math.min(showCodePreview ? MAX_VISIBLE_ROWS_WITH_PREVIEW : MAX_VISIBLE_ROWS, modelRows);
@@ -72,4 +79,45 @@ export function getPreferredBounds({
   const fittedMinHeight = minHeight + (space === 0 ? rowHeight / 2 : space);
   const rows = Math.max(1, Math.floor((availableHeight - fittedMinHeight) / rowHeight));
   return { height: rows * rowHeight + fittedMinHeight, rows };
+}
+
+export interface StreamingWidthParams {
+  viewportWidth: number;
+  minWidth: number;
+  headerWidth: number;
+  naturalWidth: number;
+  savedWidth: number | null;
+}
+
+/**
+ * Unclamped locked width for a streaming Show Usages session once the first
+ * partial batch arrives. Respects a user-saved width directly; otherwise picks
+ * a stable width wide enough for subsequent batches without jumping later.
+ * Clamping to the current viewport happens separately so enlarging a narrow
+ * window recovers the target width.
+ */
+export function calcStreamingWidth({
+  viewportWidth,
+  minWidth,
+  headerWidth,
+  naturalWidth,
+  savedWidth,
+}: StreamingWidthParams): number {
+  if (savedWidth !== null) {
+    return Math.max(minWidth, Math.ceil(savedWidth));
+  }
+  const defaultWidth = Math.min(STREAMING_DEFAULT_WIDTH, Math.round(viewportWidth * STREAMING_VIEWPORT_WIDTH_RATIO));
+  return Math.max(minWidth, defaultWidth, Math.ceil(headerWidth), Math.ceil(naturalWidth));
+}
+
+/**
+ * Stable filename column width while streaming: at least a comfortable share of
+ * the locked popup width (capped at STREAMING_MAX_FILE_WIDTH) and wide enough
+ * for the first partial batch's measured filenames up to 45% of the popup width
+ * (capped at MAX_COLUMN_WIDTH), leaving room for the code column.
+ */
+export function calcStreamingFileColumnWidth(popupWidth: number, measuredFileWidth = 0): number {
+  const proportional = Math.min(STREAMING_MAX_FILE_WIDTH, Math.round(popupWidth * STREAMING_FILE_WIDTH_RATIO));
+  const maxForPopup = Math.min(MAX_COLUMN_WIDTH, Math.round(popupWidth * STREAMING_MAX_FILE_WIDTH_RATIO));
+  return Math.min(maxForPopup, Math.max(proportional, Math.ceil(measuredFileWidth)));
 }

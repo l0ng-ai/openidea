@@ -18,9 +18,12 @@ import type {
   CommandAnswer,
   CommitSelection,
   Consent,
+  ConsentedPackage,
+  DownloadedPluginUpdate,
   EventKind,
   InstalledIntellijTheme,
   InstallPreview,
+  InstallSet,
   IntellijThemeSource,
   MarketPlugin,
   PluginCommitCheckRef,
@@ -29,16 +32,20 @@ import type {
   PluginEditor,
   PluginEndpoint,
   PluginSearchPage,
+  PickerAction,
+  PickerPage,
   RequestId,
   PluginEvent,
   PluginInfo,
   PluginOutputLine,
+  PluginProgram,
   PluginSecretState,
   PluginsSnapshot,
   PluginStatusItem,
   PluginViewBadge,
   ServiceTab,
   UiContribution,
+  UpdateProgress,
   View,
   ViewEvent,
   Viewport,
@@ -59,7 +66,10 @@ export interface PluginsBackend {
   /** Sets or clears a per-project enablement override for this window's project. */
   setProjectEnabled(id: string, enabled: boolean | null, onlyThisProject?: boolean): Promise<void>;
   /** Validates a package for the install page; nothing is copied. */
-  previewInstall(path: string): Promise<InstallPreview>;
+  /** `together`: the folders of the packages installed together with it. */
+  previewInstall(path: string, together?: readonly string[]): Promise<InstallPreview>;
+  /** Installs all of `packages` in order, or none. */
+  installSet(packages: ConsentedPackage[]): Promise<PluginInfo[]>;
   installDir(path: string, consent: Consent): Promise<PluginInfo>;
   /** Confirms a plugin waiting for consent. */
   grant(id: string, consent: Consent): Promise<PluginInfo>;
@@ -69,7 +79,8 @@ export interface PluginsBackend {
     scope: "global" | "project",
     path: string | null,
   ): Promise<PluginInfo>;
-  program(pluginId: string, program: string, scope: "global" | "project"): Promise<string>;
+  program(pluginId: string, program: string, scope: "global" | "project"): Promise<PluginProgram | null>;
+  reapproveProgram(pluginId: string, program: string, scope: "global" | "project", revision: string): Promise<void>;
   pickProgram(): Promise<string | null>;
   setCapability(id: string, capability: string, granted: boolean): Promise<PluginInfo>;
   revokeNetHost(id: string, host: string): Promise<PluginInfo>;
@@ -78,7 +89,13 @@ export interface PluginsBackend {
   /** Approves `host` for a `net:setting:` grant; refused when the setting no longer holds it. */
   approveNetSetting(id: string, setting: string, http: boolean, host: string): Promise<PluginInfo>;
   /** Drops the approved host of a `net:setting:` grant (revoked, or the setting cleared). */
-  forgetNetSetting(id: string, setting: string, http: boolean): Promise<PluginInfo>;
+  forgetNetSetting(id: string, setting: string, http: boolean, host?: string): Promise<PluginInfo>;
+  /** The folder path a `fs.read:setting:` grant derives from `value`; an error refuses it. */
+  fsReadSettingPath(id: string, setting: string, value: string): Promise<string>;
+  /** Approves `path` for a `fs.read:setting:` grant; refused when the setting no longer holds it. */
+  approveFsReadSetting(id: string, setting: string, path: string): Promise<PluginInfo>;
+  /** Drops the approved folder path of a `fs.read:setting:` grant (revoked, or the setting cleared). */
+  forgetFsReadSetting(id: string, setting: string): Promise<PluginInfo>;
   /** Validated assets (icon theme mapping and SVGs) whose id starts with `prefix`. */
   assets(pluginId: string, prefix: string): Promise<[string, string][]>;
   /** `language` / `file` / `view` activation events. */
@@ -127,7 +144,8 @@ export interface PluginsBackend {
   viewBadges(): Promise<PluginViewBadge[]>;
   contextKeys(): Promise<PluginContextKey[]>;
   cancelTask(taskId: string): Promise<void>;
-  /** Reports the answer to a plugin's `promptRequested`: keys, `[text]`, anything for OK, `null` when dismissed. */
+  pickerAction(promptId: string, action: PickerAction): Promise<PickerPage | null>;
+  /** Reports the answer to a plugin's `promptRequested`: keys, `[text]`, `[key]`, anything for OK, `null` when dismissed. */
   answerPrompt(promptId: string, answer: string[] | null): Promise<void>;
   /** This window's answer to a plugin's `commitRequested`. */
   answerCommand(requestId: string, answer: CommandAnswer): Promise<void>;
@@ -154,10 +172,26 @@ export interface PluginsBackend {
   commitChecks(selection: CommitSelection, checks: PluginCommitCheckRef[]): Promise<PluginCommitCheckResult[]>;
   /** Marketplace plugins: the index read again (`refresh`) or the last one read. */
   market(refresh: boolean): Promise<MarketPlugin[]>;
+  /** When the index was read (Unix ms). */
+  marketReadAt(): Promise<number | null>;
   marketUrl(): Promise<string | null>;
   setMarketUrl(url: string | null): Promise<void>;
-  /** Downloads and checks a marketplace plugin; the folder to install from. */
-  marketDownload(id: string): Promise<string>;
+  /**
+   * Downloads and checks a marketplace plugin (`version`, or the one offered); the folder to install from.
+   * Aborting `signal` stops the download, which then rejects as cancelled.
+   */
+  marketDownload(
+    id: string,
+    version: string | undefined,
+    onProgress: (p: UpdateProgress) => void,
+    signal: AbortSignal,
+  ): Promise<string>;
+  /** What installing a marketplace plugin brings along, with these optional dependencies. */
+  marketInstallSet(id: string, optional: string[]): Promise<InstallSet>;
+  /** Downloads and checks the marketplace's update of the installed `id`, kept for the next start; null when none is offered. */
+  downloadUpdate(id: string): Promise<DownloadedPluginUpdate | null>;
+  /** The updates downloaded ahead, for the first window of this run to install; later calls get none. */
+  takeDownloadedUpdates(): Promise<DownloadedPluginUpdate[]>;
   /** Unpacks a package file (`.oiplugin` or `.zip`); the folder to install from. */
   unpackPackage(path: string): Promise<string>;
   releasePackagePreview(path: string): Promise<void>;
@@ -204,8 +238,12 @@ export interface PluginsBackend {
     onError: (message: string) => void,
     onExit: (code: number | null) => void,
   ): () => void;
-  /** The URL of a web view's page (`web = …`), under the `openidea-plugin` scheme. */
-  webPageUrl(pluginId: string, view: string): Promise<string>;
+  /**
+   * The URL of a web view's page (`web = …`). In a detached window on Windows it is a
+   * loopback URL of that frame, valid until `releaseWebPage`; otherwise it uses the scheme.
+   */
+  webPageUrl(pluginId: string, view: string, detachedFrame?: string): Promise<string>;
+  releaseWebPage(detachedFrame: string): Promise<void>;
   /** Save dialog for a web view's `openidea.saveFile`; the path written, or `null` when cancelled. */
   saveWebFile(name: string, filters: FileFilter[] | undefined, bytes: Uint8Array): Promise<string | null>;
   /** Open dialog for a web view's `openidea.openFile`; `null` when cancelled. */
@@ -213,6 +251,8 @@ export interface PluginsBackend {
   /** The bytes of a file on this machine, at most 64 MiB (a web custom editor's `document.bytes`). */
   readFileBytes(path: string): Promise<Uint8Array>;
   readFileRange(path: string, offset: number, length: number): Promise<{ total: number; data: Uint8Array }>;
+  /** The language id the text editor would use for the file. */
+  fileLanguage(path: string): Promise<string>;
   /** Which of a plugin's declared secrets are stored (values never come back). */
   secrets(pluginId: string): Promise<PluginSecretState[]>;
   /** Stores a secret (`null` removes it). */
@@ -241,6 +281,15 @@ export interface FileFilter {
  */
 export const webSchemeUrl = sandboxFrameUrl;
 
+/**
+ * The URL of a plugin web view page. The desktop serves the page from a
+ * loopback HTTP server on Windows (WebView2 cannot load a cross-origin
+ * iframe's files from a custom protocol inside a `window.open()` popup) and
+ * returns that absolute URL; elsewhere the page path is relative to the scheme.
+ */
+export const pluginPageUrl = (path: string): string =>
+  /^http:\/\/127\.0\.0\.1:\d+\//.test(path) ? path : webSchemeUrl(path);
+
 let windowEventChain: Promise<void> = Promise.resolve();
 
 /** Serializes async window-event IPC calls so focus and document deltas arrive in order. */
@@ -258,7 +307,8 @@ export const tauriPluginsBackend: PluginsBackend = {
   setProjectEnabled: async (id, enabled, onlyThisProject = false) => {
     await call(commands.pluginSetProjectEnabled(id, enabled, onlyThisProject));
   },
-  previewInstall: (path) => call(commands.pluginPreviewInstall(path)),
+  previewInstall: (path, together = []) => call(commands.pluginPreviewInstall(path, [...together])),
+  installSet: (packages) => call(commands.pluginInstallSet(packages)),
   installDir: (path, consent) => call(commands.pluginInstallDir(path, consent)),
   grant: (id, consent) => call(commands.pluginGrant(id, consent)),
   chooseProgram: async (id, cap, scope, path) => {
@@ -270,12 +320,20 @@ export const tauriPluginsBackend: PluginsBackend = {
     return chosen;
   },
   program: (id, program, scope) => call(commands.pluginProgram(id, program, scope)),
+  reapproveProgram: async (id, program, scope, revision) => {
+    await call(commands.pluginReapproveProgram(id, program, scope, revision));
+  },
   pickProgram: () => choosePath({ directory: false, title: tx("Choose plugin executable") }),
   setCapability: (id, capability, granted) => call(commands.pluginSetCapability(id, capability, granted)),
   revokeNetHost: (id, host) => call(commands.pluginRevokeNetHost(id, host)),
   netSettingHost: (id, setting, value) => call(commands.pluginNetSettingHost(id, setting, value)),
   approveNetSetting: (id, setting, http, host) => call(commands.pluginApproveNetSetting(id, setting, http, host)),
-  forgetNetSetting: (id, setting, http) => call(commands.pluginForgetNetSetting(id, setting, http)),
+  // The bare key clears all approvals. Neither a key nor an exact host can contain a colon.
+  forgetNetSetting: (id, setting, http, host) =>
+    call(commands.pluginForgetNetSetting(id, host ? `${setting}:${host}` : setting, http)),
+  fsReadSettingPath: (id, setting, value) => call(commands.pluginFsReadSettingPath(id, setting, value)),
+  approveFsReadSetting: (id, setting, path) => call(commands.pluginApproveFsReadSetting(id, setting, path)),
+  forgetFsReadSetting: (id, setting) => call(commands.pluginForgetFsReadSetting(id, setting)),
   assets: (pluginId, prefix) => call(commands.pluginAssets(pluginId, prefix)),
   activationEvent: async (kind, value) => {
     await call(commands.pluginActivationEvent(kind, value));
@@ -345,6 +403,7 @@ export const tauriPluginsBackend: PluginsBackend = {
   cancelTask: async (taskId) => {
     await commands.pluginCancelTask(taskId);
   },
+  pickerAction: (promptId, action) => call(commands.pluginPickerAction(promptId, action)),
   answerPrompt: async (promptId, answer) => {
     await commands.pluginAnswerPrompt(promptId, answer);
   },
@@ -376,11 +435,26 @@ export const tauriPluginsBackend: PluginsBackend = {
   },
   commitChecks: (selection, checks) => call(commands.pluginCommitChecks(selection, checks, nextRequestId())),
   market: (refresh) => call(commands.pluginMarket(refresh)),
+  marketReadAt: () => commands.pluginMarketReadAt(),
   marketUrl: () => commands.pluginMarketUrl(),
   setMarketUrl: async (url) => {
     await commands.pluginSetMarketUrl(url);
   },
-  marketDownload: (id) => call(commands.pluginMarketDownload(id)),
+  marketDownload: async (id, version, onProgress, signal) => {
+    const request = nextRequestId();
+    const progress = new Channel<UpdateProgress>();
+    progress.onmessage = onProgress;
+    const cancel = () => void commands.cancelRequest(request).catch(() => {});
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      return await call(commands.pluginMarketDownload(id, version ?? null, request, progress));
+    } finally {
+      signal.removeEventListener("abort", cancel);
+    }
+  },
+  marketInstallSet: (id, optional) => call(commands.pluginMarketInstallSet(id, optional)),
+  downloadUpdate: (id) => call(commands.pluginDownloadUpdate(id)),
+  takeDownloadedUpdates: () => call(commands.pluginTakeDownloadedUpdates()),
   unpackPackage: (path) => call(commands.pluginUnpackPackage(path)),
   releasePackagePreview: async (path) => {
     await call(commands.pluginReleasePackagePreview(path));
@@ -429,9 +503,12 @@ export const tauriPluginsBackend: PluginsBackend = {
     });
     return () => void commands.cancelRequest(request);
   },
-  webPageUrl: async (pluginId, view) => {
-    const page = await call(commands.pluginWebPage(pluginId, view));
-    return webSchemeUrl(page.path);
+  webPageUrl: async (pluginId, view, detachedFrame) => {
+    const page = await call(commands.pluginWebPage(pluginId, view, detachedFrame ?? null));
+    return pluginPageUrl(page.path);
+  },
+  releaseWebPage: async (detachedFrame) => {
+    await commands.pluginWebPageRelease(detachedFrame);
   },
   saveWebFile: async (name, filters, bytes) => {
     const { save } = await import("@/platform/dialog");
@@ -453,6 +530,7 @@ export const tauriPluginsBackend: PluginsBackend = {
     const { total, data } = await call(commands.fsReadRange(path, offset, length));
     return { total, data: fromBase64(data) };
   },
+  fileLanguage: (path) => call(commands.fsLanguage(path)),
   secrets: (pluginId) => call(commands.pluginSecrets(pluginId)),
   setSecret: async (pluginId, name, value) => {
     await call(commands.pluginSetSecret(pluginId, name, value));
@@ -559,6 +637,7 @@ function samplePlugins(): PluginInfo[] {
     capabilities: [],
     netHosts: [],
     netSettings: [],
+    fsReadSettings: [],
     contributions: [],
     activation: [],
     warnings: [],
@@ -683,6 +762,7 @@ export function createMemoryPluginsBackend(
       authors: entry.authors,
       hasCode: entry.hasCode,
       capabilities: entry.capabilities,
+      gained: entry.capabilities.map((c) => c.id),
       contributions: entry.contributions,
       warnings: [],
       replaces: plugins.find((p) => p.id === entry.id)?.version ?? null,
@@ -726,6 +806,9 @@ export function createMemoryPluginsBackend(
       if (theme?.pluginId === id) emit({ type: "themeChanged", theme: activeTheme() });
     },
     previewInstall: async (path) => preview(path),
+    installSet: async () => {
+      throw new IpcError({ kind: "unavailable", message: "installing plugins together requires the desktop app" });
+    },
     installDir: async (path) => {
       // Only catalog packages can be "installed" here; there are no files in the browser.
       const entry = catalog.find((c) => c.path === path);
@@ -748,7 +831,10 @@ export function createMemoryPluginsBackend(
     chooseProgram: async (id) => {
       return { ...find(id) };
     },
-    program: async (_id, program) => program,
+    program: async (_id, program) => ({ kind: "ready", path: program }),
+    reapproveProgram: async () => {
+      throw new Error("No changed executable");
+    },
     pickProgram: async () => null,
     setCapability: async (id, capability, granted) => {
       const p = find(id);
@@ -765,34 +851,73 @@ export function createMemoryPluginsBackend(
       return { ...p };
     },
     netSettingHost: async (_id, _setting, value) => {
-      let host = value.trim();
-      if (host.includes("://"))
-        host = host
-          .replace(/^[a-z][a-z0-9+.-]*:\/\//i, "")
-          .replace(/[/?#].*$/, "")
-          .replace(/.*@/, "");
-      host = host.replace(/:\d+$/, "").replace(/\.$/, "").toLowerCase();
-      if (
-        !host ||
-        host.includes("*") ||
-        !/^[a-z0-9.-]+$/.test(host) ||
-        host.split(".").some((l) => !l || /[^a-z0-9-]/.test(l))
-      )
-        throw new IpcError({ kind: "invalidInput", message: `${value}: not a host (example.com) or a URL` });
-      return host;
+      const hosts = value
+        .trim()
+        .split(/\s+/)
+        .map((item, index) => {
+          let host = item;
+          if (host.includes("://"))
+            host = host
+              .replace(/^[a-z][a-z0-9+.-]*:\/\//i, "")
+              .replace(/[/?#].*$/, "")
+              .replace(/.*@/, "");
+          host = host.replace(/:\d+$/, "").replace(/\.$/, "").toLowerCase();
+          if (
+            !host ||
+            host.includes("*") ||
+            !/^[a-z0-9.-]+$/.test(host) ||
+            host.split(".").some((l) => !l || /[^a-z0-9-]/.test(l))
+          )
+            throw new IpcError({
+              kind: "invalidInput",
+              message: `item ${index + 1}: not a host (example.com) or a URL`,
+            });
+          return host;
+        });
+      return [...new Set(hosts)].sort().join(" ");
     },
     approveNetSetting: async (id, setting, http, host) => {
       const p = find(id);
       p.netSettings = [
-        ...p.netSettings.filter((n) => n.setting !== setting || n.http !== http),
+        ...p.netSettings.filter((n) => n.setting !== setting || n.http !== http || (n.host ?? n.pending) !== host),
         { setting, http, host, pending: null },
       ];
       emit({ type: "commandsChanged" });
       return { ...p };
     },
-    forgetNetSetting: async (id, setting, http) => {
+    forgetNetSetting: async (id, setting, http, host) => {
       const p = find(id);
-      p.netSettings = p.netSettings.filter((n) => n.setting !== setting || n.http !== http);
+      p.netSettings = host
+        ? p.netSettings.map((n) =>
+            n.setting === setting && n.http === http && n.host === host ? { ...n, host: null, pending: host } : n,
+          )
+        : p.netSettings.filter((n) => n.setting !== setting || n.http !== http);
+      emit({ type: "commandsChanged" });
+      return { ...p };
+    },
+    fsReadSettingPath: async (_id, _setting, value) => {
+      const trimmed = value.trim();
+      const driveRoot = /^[A-Za-z]:[\\/]*$/.test(trimmed);
+      const unixRoot = /^[/\\]+$/.test(trimmed);
+      const absolute = trimmed.startsWith("/") || trimmed.startsWith("\\\\") || /^[A-Za-z]:[\\/]/.test(trimmed);
+      const hasParent = trimmed.split(/[/\\]/).some((segment) => segment.trimEnd() === "..");
+      if (!trimmed || (!absolute && !trimmed.startsWith("~")) || hasParent || driveRoot || unixRoot) {
+        throw new IpcError({ kind: "invalidInput", message: `${value}: enter an absolute folder path (or ~/…)` });
+      }
+      return trimmed;
+    },
+    approveFsReadSetting: async (id, setting, path) => {
+      const p = find(id);
+      p.fsReadSettings = [
+        ...(p.fsReadSettings ?? []).filter((entry) => entry.setting !== setting),
+        { setting, path, pending: null },
+      ];
+      emit({ type: "commandsChanged" });
+      return { ...p };
+    },
+    forgetFsReadSetting: async (id, setting) => {
+      const p = find(id);
+      p.fsReadSettings = (p.fsReadSettings ?? []).filter((entry) => entry.setting !== setting);
       emit({ type: "commandsChanged" });
       return { ...p };
     },
@@ -836,15 +961,24 @@ export function createMemoryPluginsBackend(
     viewBadges: async () => [],
     contextKeys: async () => [],
     cancelTask: async () => {},
+    pickerAction: async () => null,
     answerPrompt: async () => {},
     market: async () => [],
+    marketReadAt: async () => null,
     marketUrl: async () => marketUrl,
     setMarketUrl: async (url) => {
       marketUrl = url;
     },
+    marketInstallSet: async (id) => ({
+      plugins: [{ id, name: id, version: "", replaces: null }],
+      optional: [],
+      problem: null,
+    }),
     marketDownload: async (id) => {
       throw new IpcError({ kind: "unavailable", message: `installing ${id} requires the desktop app` });
     },
+    downloadUpdate: async () => null,
+    takeDownloadedUpdates: async () => [],
     unpackPackage: async (path) => {
       throw new IpcError({ kind: "unavailable", message: `unpacking ${path} requires the desktop app` });
     },
@@ -896,6 +1030,7 @@ export function createMemoryPluginsBackend(
     webPageUrl: async (pluginId, view) => {
       throw new IpcError({ kind: "unavailable", message: `${pluginId} · ${view}: web views need the desktop app` });
     },
+    releaseWebPage: async () => {},
     saveWebFile: async () => null,
     openWebFile: async () => null,
     readFileBytes: async () => {
@@ -904,6 +1039,7 @@ export function createMemoryPluginsBackend(
     readFileRange: async () => {
       throw new IpcError({ kind: "unavailable", message: "reading the document needs the desktop app" });
     },
+    fileLanguage: async () => "plaintext",
     secrets: async (pluginId) =>
       [...secrets.entries()]
         .filter(([k]) => k.startsWith(`${pluginId}/`))

@@ -1,18 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import type { AgentTask } from "@/bindings";
+import type { AgentSubagentSummary, AgentTask } from "@/bindings";
 import * as actions from "@/platform/actions";
 import { registerActions } from "@/platform/actions";
-import { getContext } from "@/platform/context";
+import { commands } from "@/platform/ipc";
+import { useConversationJump } from "./historySearch";
+import { getContext, setContext } from "@/platform/context";
 import { EDITOR_TAB_MIME, type EditorInput } from "@/workbench/contributions";
 import { ask, confirm, showError } from "@/workbench/messages";
 import { promptInput } from "@/workbench/inputDialogs";
 import { ContextMenuHost, dragSession, hideContextMenu } from "@/ui";
 import { AgentsHeaderActions, AgentsView } from "./AgentsView";
-import { GROUP_DRAG, REGISTRY_PAGE, SESSION_KIND, TASK_DRAG } from "./model";
+import { GROUP_DRAG, REGISTRY_PAGE, SESSION_KIND, TASK_DRAG, subagentKey } from "./model";
 import { usePlatform } from "@/platform/platformInfo";
 import { archiveTask, unarchiveTask, deleteTask, dockTask, openTask, useAgents } from "./store";
 import { taskActions, taskMenu, useAgentsHeaderMenu } from "./taskActions";
+import { loadTaskListOptions, useTaskListOptions } from "./taskListOptions";
+import { sortTasksBy } from "./storeOrganize";
 import { EMPTY_AUTOMATION_SNAPSHOT, useAutomations } from "./automationsModel";
 import styles from "./Agents.module.css";
 
@@ -22,8 +26,18 @@ const editor = vi.hoisted(() => ({
   tabInput: undefined as ((paneId: string, tabId: string) => EditorInput | null) | undefined,
 }));
 
+const opened = vi.hoisted(() => ({
+  inputs: [] as EditorInput[],
+}));
+
 vi.mock("@/workbench/contributions", async (original) => ({
   ...(await original<typeof import("@/workbench/contributions")>()),
+  editorService: () => ({
+    openTabs: () => [],
+    openInput: async (input: EditorInput) => {
+      opened.inputs.push(input);
+    },
+  }),
   maybeEditorService: () => ({
     activeInput: () => editor.active,
     onActiveInputChange: (listener: typeof editor.listener) => {
@@ -113,9 +127,12 @@ const pointAt = (el: Element) => {
 let dispose: () => void;
 beforeEach(() => {
   vi.clearAllMocks();
+  localStorage.clear();
+  useTaskListOptions.setState({ groupByProject: false, sortBy: "created" });
   vi.spyOn(actions, "executeAction");
   editor.active = undefined;
   editor.tabInput = undefined;
+  opened.inputs = [];
   vi.mocked(ask).mockResolvedValue({ button: "ok", checked: false });
   useAgents.setState({
     loaded: true,
@@ -124,10 +141,11 @@ beforeEach(() => {
     organize: { groups: [], groupOf: {}, pinned: [] },
     organizeRoot: null,
     docked: null,
+    dockedTabs: [],
     homeOpen: false,
     sessionLocation: "editor",
   });
-  dispose = registerActions(taskActions);
+  dispose = registerActions([...taskActions, { id: "agents.newTask", title: "New Agent Task", run: vi.fn() }]);
 });
 afterEach(() => {
   dispose();
@@ -148,13 +166,14 @@ function setup() {
 it("removes the redundant Automations header button and opens Agent Settings from the gear", () => {
   const settings = vi.fn();
   const unregister = registerActions([{ id: "file.settings", title: "Settings…", run: settings }]);
+  vi.spyOn(actions, "executeActionFrom");
   try {
     const { container } = render(<AgentsHeaderActions />);
     expect(container.querySelectorAll("button")).toHaveLength(2);
     const gear = screen.getByRole("button", { name: "Agent Settings" });
     expect(gear).toHaveAttribute("data-tooltip", "Agent Settings");
     fireEvent.click(gear);
-    expect(actions.executeAction).toHaveBeenCalledWith("file.settings", REGISTRY_PAGE);
+    expect(actions.executeActionFrom).toHaveBeenCalledWith("toolbar", "file.settings", REGISTRY_PAGE);
   } finally {
     unregister();
   }
@@ -243,6 +262,44 @@ describe("Agents selection", () => {
 });
 
 describe("Agents docked view", () => {
+  it("switches and closes conversation tabs without opening files or removing tasks", () => {
+    useAgents.setState({ sessionLocation: "toolWindow", docked: "one", dockedTabs: ["one", "two"] });
+    setup();
+    const tabs = within(screen.getByRole("tablist", { name: "Agent sessions" }));
+    const one = tabs.getByRole("tab", { name: "one" });
+    const two = tabs.getByRole("tab", { name: "two" });
+    expect(one).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(two);
+    expect(two).toHaveAttribute("aria-selected", "true");
+    expect(screen.getAllByTestId("docked-session")).toHaveLength(1);
+    fireEvent.keyDown(two, { key: "ArrowLeft" });
+    expect(one).toHaveFocus();
+    fireEvent.keyDown(one, { key: "Delete" });
+    expect(two).toHaveFocus();
+    expect(two).toHaveAttribute("aria-selected", "true");
+    expect(one).not.toBeInTheDocument();
+    expect(openTask).not.toHaveBeenCalled();
+    fireEvent.click(tabs.getByRole("button", { name: "Close Tab" }));
+    expect(screen.queryByRole("tablist")).toBeNull();
+    expect(row("one")).toBeVisible();
+    expect(row("two")).toBeVisible();
+    expect(deleteTask).not.toHaveBeenCalled();
+    expect(archiveTask).not.toHaveBeenCalled();
+  });
+
+  it("keeps New Task and history after the tabs and updates tab titles in place", () => {
+    useAgents.setState({ sessionLocation: "toolWindow", docked: "one", dockedTabs: ["one"] });
+    setup();
+    const tab = screen.getByRole("tab", { name: "one" });
+    const history = screen.getByRole("button", { name: "Agent sessions" });
+    expect(history).toHaveAttribute("data-tooltip", "Agent Session History");
+    const create = screen.getByRole("button", { name: "New Agent Task" });
+    expect(tab.compareDocumentPosition(create) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(create.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    act(() => useAgents.setState({ tasks: new Map([["one", { ...task("one"), title: "Debug" }]]) }));
+    expect(screen.getByRole("tab", { name: "Debug" })).toBe(tab);
+  });
+
   it("opens session history on demand and closes it after switching tasks", () => {
     useAgents.setState({ docked: "one" });
     setup();
@@ -365,6 +422,27 @@ describe("Agents docked view", () => {
           },
         ],
       },
+      {
+        kind: "item",
+        id: "sort-tasks",
+        label: "Sort By",
+        submenu: [
+          {
+            kind: "action",
+            action: "agents.sortByCreated",
+            label: "Created",
+            icon: "",
+            checked: true,
+          },
+          {
+            kind: "action",
+            action: "agents.sortByUpdated",
+            label: "Updated",
+            icon: "",
+            checked: false,
+          },
+        ],
+      },
       { kind: "separator" },
       { kind: "action", action: "agents.newTaskGroup", label: "New Group…", icon: "plus" },
       { kind: "action", action: "agents.importSessions", icon: "download" },
@@ -441,6 +519,55 @@ describe("Agents bulk actions", () => {
     await waitFor(() => expect(archiveTask).toHaveBeenCalledExactlyOnceWith("two"));
   });
 
+  const inGroup = (tasks: AgentTask[], pinned: string[] = []) => {
+    const groupOf = Object.fromEntries(tasks.map((t) => [t.id, "g1"]));
+    useAgents.setState({
+      tasks: new Map(tasks.map((t) => [t.id, t])),
+      organize: { groups: [{ id: "g1", name: "Release" }], groupOf, pinned },
+    });
+  };
+  const groupContext = () => fireEvent.contextMenu(row("Release"));
+
+  it("archives the tasks a group counts, leaving running, pinned and searched-out ones", async () => {
+    inGroup([task("one", "running"), task("two"), task("three", "archived"), task("four"), task("five")], ["four"]);
+    setup();
+    fireEvent.change(screen.getByRole("textbox", { name: "Search tasks" }), { target: { value: "t" } });
+    groupContext();
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Archive/ }));
+    await waitFor(() => expect(archiveTask).toHaveBeenCalledExactlyOnceWith("two"));
+  });
+
+  it("disables Archive for a group with nothing to archive", () => {
+    inGroup([task("one", "archived")]);
+    setup();
+    groupContext();
+    expect(screen.getByRole("menuitem", { name: /^Archive/ }).getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("starts a New Task from a collapsed group and opens the group, from the keyboard", async () => {
+    inGroup([task("one")]);
+    const newTask = vi.fn();
+    const disposeNewTask = registerActions([{ id: "agents.newTask", title: "New Agent Task", run: newTask }]);
+    setup();
+    fireEvent.mouseDown(row("Release"), { button: 0 });
+    fireEvent.doubleClick(screen.getByText("Release"));
+    const tree = screen.getByRole("tree", { name: "Agent tasks" });
+    expect(row("Release").getAttribute("aria-expanded")).toBe("false");
+    fireEvent.keyDown(tree, { key: "ContextMenu" });
+    fireEvent.click(screen.getByRole("menuitem", { name: "New Task" }));
+    await waitFor(() => expect(newTask).toHaveBeenCalledWith(expect.objectContaining({ arg: { group: "g1" } })));
+    expect(row("Release").getAttribute("aria-expanded")).toBe("true");
+    disposeNewTask();
+  });
+
+  it("leaves Shift+F10 in the search field to the field", () => {
+    setup();
+    select("one");
+    const search = screen.getByRole("textbox", { name: "Search tasks" });
+    expect(fireEvent.keyDown(search, { key: "F10", shiftKey: true })).toBe(true);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
   it("unarchives only archived tasks in a mixed selection", async () => {
     const tasks = [task("one"), task("two", "archived"), task("three", "archived")];
     useAgents.setState({ tasks: new Map(tasks.map((t) => [t.id, t])) });
@@ -506,7 +633,7 @@ describe("Agents task menu", () => {
     expect(menu).toContainEqual(expect.objectContaining({ action: "agents.renameTask" }));
   });
 
-  it("orders the single-task menu: pin, rename, copy session id, unread; fork, group; archive, archive below, delete", () => {
+  it("orders the single-task menu: pin, rename, copy session id, unread; fork, show changes, export, group; archive, archive below, delete", () => {
     const one = useAgents.getState().tasks.get("one")!;
     const two = useAgents.getState().tasks.get("two")!;
     const menu = taskMenu([{ ...one, capabilities: { fork: true } }], [two]);
@@ -520,6 +647,8 @@ describe("Agents task menu", () => {
       "agents.markTasksUnread",
       "-",
       "agents.forkTask",
+      "changes:open",
+      "agents.exportMarkdown",
       "move-to-group",
       "-",
       "agents.archiveTasks",
@@ -528,6 +657,19 @@ describe("Agents task menu", () => {
     ]);
     expect(menu).not.toContainEqual(expect.objectContaining({ action: "terminal.openAt" }));
     expect(menu).not.toContainEqual(expect.objectContaining({ action: "agents.moveToNewWindow" }));
+  });
+
+  it("includes Delete… for non-archived tasks in the phone action sheet, matching desktop", () => {
+    const ready = useAgents.getState().tasks.get("one")!;
+    const running = { ...ready, id: "busy", status: "running" as const };
+    const archived = { ...ready, id: "old", status: "archived" as const };
+    const phoneActions = [{ id: "changes", label: "Show Changes", run: () => {} }];
+    for (const current of [ready, running, archived]) {
+      const menu = taskMenu([current], [], { phoneActions });
+      expect(menu).toContainEqual(
+        expect.objectContaining({ action: "agents.deleteTasks", label: "Delete…", arg: [current.id] }),
+      );
+    }
   });
 
   it("marks tasks unread, then offers to mark them read", async () => {
@@ -682,6 +824,44 @@ describe("Agents pinned and grouped tasks", () => {
     expect(promptInput).toHaveBeenCalledWith(expect.objectContaining({ title: "New Group" }));
   });
 
+  it("unpins a pinned task and clears its pinned order when creating a new group", async () => {
+    const order = { pinned: ["two", "one"] };
+    useAgents.setState({ organize: { groups: [], groupOf: {}, pinned: ["two", "one"], order } });
+    setup();
+    vi.mocked(promptInput).mockResolvedValueOnce("Docs");
+    const menu = taskMenu([useAgents.getState().tasks.get("two")!]);
+    const move = menu.find((item) => "label" in item && item.label === "Group") as {
+      submenu: { label?: string; run?: () => void }[];
+    };
+    act(() => move.submenu.find((item) => item.label === "New Group…")!.run!());
+    await waitFor(() => expect(useAgents.getState().organize.groups.map((g) => g.name)).toEqual(["Docs"]));
+    const { organize } = useAgents.getState();
+    expect(organize.groupOf.two).toBe(organize.groups[0]!.id);
+    expect(organize.pinned).toEqual(["one"]);
+    expect(organize.order).toEqual({ pinned: ["one"] });
+    const rows = treeRows();
+    expect(rows[0]).toContain("Pinned");
+    expect(rows[1]).toContain("one");
+    expect(rows[2]).toContain("Docs");
+    expect(rows[3]).toContain("two");
+    expect(rows.filter((text) => text.includes("two"))).toHaveLength(1);
+  });
+
+  it("clears previous group order on new group and keeps state intact for an empty group", async () => {
+    const order = { pinned: ["one"], "ug:g1": ["two"] };
+    useAgents.setState({ organize: { groups: [frontend], groupOf: { two: "g1" }, pinned: ["one"], order } });
+    const runNewGroup = taskActions.find((action) => action.id === "agents.newTaskGroup")!.run;
+    vi.mocked(promptInput).mockResolvedValueOnce("Empty");
+    await runNewGroup({ ctx: {} });
+    expect(useAgents.getState().organize).toMatchObject({ groupOf: { two: "g1" }, pinned: ["one"], order });
+
+    vi.mocked(promptInput).mockResolvedValueOnce("Docs");
+    await runNewGroup({ ctx: {}, arg: ["two"] });
+    const { organize } = useAgents.getState();
+    expect(organize.groupOf.two).toBe(organize.groups.find((g) => g.name === "Docs")!.id);
+    expect(organize.order).toEqual({ pinned: ["one"] });
+  });
+
   it("removes a group from its row menu, returning its tasks to the status groups", async () => {
     useAgents.setState({ organize: { groups: [frontend], groupOf: { two: "g1" }, pinned: [] } });
     setup();
@@ -788,6 +968,103 @@ describe("Agents pinned and grouped tasks", () => {
     });
 
     expect(visibleIds()).toEqual(["pin-first", "pin-second", "ready-new", "ready-old"]);
+  });
+
+  it("lets the user sort active tasks by last updated time from the Agents options menu while keeping creation time as default", () => {
+    const tasks = new Map(
+      [
+        { ...task("pin-first"), createdMs: 10, updatedMs: 10 },
+        { ...task("pin-second"), createdMs: 20, updatedMs: 900 },
+        { ...task("grp-old-active"), createdMs: 10, updatedMs: 800 },
+        { ...task("grp-new-quiet"), createdMs: 50, updatedMs: 50 },
+        { ...task("ready-old-active"), createdMs: 30, updatedMs: 700 },
+        { ...task("ready-mid"), createdMs: 40, updatedMs: 400 },
+        { ...task("ready-new-quiet"), createdMs: 60, updatedMs: 60 },
+      ].map((t) => [t.id, t]),
+    );
+    useAgents.setState({
+      tasks,
+      organize: {
+        groups: [frontend],
+        groupOf: { "grp-old-active": "g1", "grp-new-quiet": "g1" },
+        pinned: ["pin-first", "pin-second"],
+      },
+    });
+    setup();
+
+    const visibleIds = () =>
+      Array.from(document.querySelectorAll<HTMLElement>("[data-tree-key]"))
+        .map((el) => el.dataset.treeKey)
+        .filter((k) => k && !k.startsWith("g:") && !k.startsWith("ug:") && k !== "pinned");
+
+    const { result, rerender } = renderHook(() => useAgentsHeaderMenu());
+    const sortSubmenu = () =>
+      (
+        result.current.find((item) => "id" in item && item.id === "sort-tasks") as {
+          submenu: { action?: string; label?: string; checked?: boolean }[];
+        }
+      ).submenu;
+
+    // Default sort is creation time: newer created tasks stay on top in both custom and status groups.
+    expect(sortSubmenu().map((item) => [item.action, item.label, item.checked])).toEqual([
+      ["agents.sortByCreated", "Created", true],
+      ["agents.sortByUpdated", "Updated", false],
+    ]);
+    expect(visibleIds()).toEqual([
+      "pin-first",
+      "pin-second",
+      "grp-new-quiet",
+      "grp-old-active",
+      "ready-new-quiet",
+      "ready-mid",
+      "ready-old-active",
+    ]);
+
+    // Switching to Updated sorts custom and active status groups by updatedMs while preserving Pinned order.
+    act(() => sortTasksBy("updated"));
+    rerender();
+    expect(sortSubmenu().map((item) => [item.action, item.label, item.checked])).toEqual([
+      ["agents.sortByCreated", "Created", false],
+      ["agents.sortByUpdated", "Updated", true],
+    ]);
+    expect(visibleIds()).toEqual([
+      "pin-first",
+      "pin-second",
+      "grp-old-active",
+      "grp-new-quiet",
+      "ready-old-active",
+      "ready-mid",
+      "ready-new-quiet",
+    ]);
+
+    // Dragging in Updated mode captures the visible Updated order rather than the Created order.
+    dropOnRow(row("ready-old-active"), TASK_DRAG, "ready-new-quiet", "before");
+    expect(useAgents.getState().organize.order?.["g:ready"]).toEqual([
+      "ready-new-quiet",
+      "ready-old-active",
+      "ready-mid",
+    ]);
+
+    // Explicitly selecting Sort By › Created clears manual order in governed sections so creation sort applies immediately.
+    act(() => sortTasksBy("created"));
+    expect(useAgents.getState().organize.order?.["g:ready"]).toBeUndefined();
+    expect(visibleIds()).toEqual([
+      "pin-first",
+      "pin-second",
+      "grp-new-quiet",
+      "grp-old-active",
+      "ready-new-quiet",
+      "ready-mid",
+      "ready-old-active",
+    ]);
+
+    // Persists sortBy cleanly and defaults legacy/invalid storage back to created.
+    act(() => sortTasksBy("updated"));
+    expect(loadTaskListOptions()).toEqual({ groupByProject: false, sortBy: "updated" });
+    localStorage.setItem("openidea.agents.taskList.v1", JSON.stringify({ groupByProject: true }));
+    expect(loadTaskListOptions()).toEqual({ groupByProject: true, sortBy: "created" });
+    localStorage.setItem("openidea.agents.taskList.v1", JSON.stringify({ sortBy: "bogus" }));
+    expect(loadTaskListOptions()).toEqual({ groupByProject: false, sortBy: "created" });
   });
 
   it("reorders tasks within a section by dragging before or after a sibling", () => {
@@ -1099,4 +1376,281 @@ it("uses the shared pinned, custom and status order on the phone, and finds filt
   fireEvent.change(screen.getByLabelText("Search tasks"), { target: { value: "auto-1" } });
   expect(screen.getAllByRole("listitem")).toHaveLength(1);
   expect(screen.getByRole("listitem")).toHaveTextContent("auto-1");
+});
+
+describe("searching past conversations", () => {
+  const found = {
+    taskId: "two",
+    matchCount: 5,
+    topHits: [
+      {
+        subagentId: "sub-9",
+        entryIndex: 14,
+        kind: "agent" as const,
+        snippet: "Updated retry_backoff_ms to 500ms",
+        highlights: [{ start: 14, end: 21 }],
+      },
+    ],
+  };
+  const answer = (results: (typeof found)[], indexing = false) =>
+    vi.spyOn(commands, "agentSearchHistory").mockResolvedValue({ status: "ok", data: { indexing, results } });
+  const seed = () =>
+    useAgents.setState({
+      loaded: true,
+      tasks: new Map([
+        ["one", { ...task("one"), title: "Deployment checklist" }],
+        ["two", { ...task("two", "archived"), title: "Auth cleanup" }],
+      ]),
+      unread: new Set(),
+      organize: { groups: [], groupOf: {}, pinned: [] },
+    });
+  const type = (value: string) => fireEvent.change(screen.getByLabelText("Search tasks"), { target: { value } });
+  const jumped = { task: "two", subagent: "sub-9", entryIndex: 14 };
+
+  beforeEach(() => {
+    vi.spyOn(commands, "cancelRequest").mockResolvedValue(undefined as never);
+    seed();
+  });
+  afterEach(() => {
+    useConversationJump.setState({ jump: null, queries: {} });
+    vi.restoreAllMocks();
+  });
+
+  it("lists the messages below their task and opens the one clicked", async () => {
+    const search = answer([found, { ...found, taskId: "deleted" }]);
+    render(<AgentsView />);
+    type("backoff");
+    await screen.findByText("In Conversations");
+    expect(search).toHaveBeenCalledWith(expect.any(Number), "backoff", 30);
+    expect(screen.getByText("Auth cleanup")).toBeInTheDocument();
+    expect(screen.getByText("+4 more")).toBeInTheDocument();
+    const row = screen.getAllByRole("treeitem").find((item) => item.textContent?.includes("Updated retry_"))!;
+    expect([...row.querySelectorAll("mark")].map((m) => m.textContent).join("")).toBe("backoff");
+
+    fireEvent.click(row);
+    expect(openTask).toHaveBeenCalledWith("two", { focus: false });
+    expect(useConversationJump.getState()).toMatchObject({ jump: jumped, queries: { two: "backoff" } });
+  });
+
+  it("shows matching titles at once, and that conversations are still being indexed", async () => {
+    answer([], true);
+    render(<AgentsView />);
+    type("deploy");
+    expect(treeRows().some((text) => text.includes("Deployment checklist"))).toBe(true);
+    expect(await screen.findByText("Indexing…")).toBeInTheDocument();
+  });
+
+  it("opens a message from the phone's task list", async () => {
+    answer([found]);
+    const { AgentsPhone } = await import("./AgentsPhone");
+    render(<AgentsPhone />);
+    type("backoff");
+    fireEvent.click(await screen.findByRole("button", { name: /Updated retry_backoff_ms/ }));
+    expect(useConversationJump.getState().jump).toMatchObject(jumped);
+  });
+});
+
+const subagent = (id: string, overrides: Partial<AgentSubagentSummary> = {}): AgentSubagentSummary => ({
+  id,
+  parent: null,
+  title: `Sub ${id}`,
+  description: null,
+  status: "done",
+  error: null,
+  activity: null,
+  startedMs: 1,
+  endedMs: 2,
+  cancellable: false,
+  ...overrides,
+});
+
+describe("subagents in the task list", () => {
+  const tree = () => screen.getByRole("tree", { name: "Agent tasks" });
+  const rowOf = (text: string) => within(tree()).getByText(text).closest('[role="treeitem"]')!;
+  const withSubagents = () =>
+    useAgents.setState({
+      tasks: new Map([
+        [
+          "one",
+          {
+            ...task("one"),
+            title: "Parent task",
+            subagents: [
+              subagent("c1", { title: "Explore" }),
+              subagent("c2", { title: "Search", parent: "c1", status: "running", endedMs: null, cancellable: true }),
+            ],
+          },
+        ],
+        ["two", task("two")],
+      ]),
+    });
+
+  it("lists each subagent under its task, a child under the subagent that started it", () => {
+    withSubagents();
+    setup();
+    const parent = rowOf("Parent task");
+    const child = rowOf("Explore");
+    const grandchild = rowOf("Search");
+    expect(Number(child.getAttribute("aria-level"))).toBe(Number(parent.getAttribute("aria-level")) + 1);
+    expect(Number(grandchild.getAttribute("aria-level"))).toBe(Number(child.getAttribute("aria-level")) + 1);
+    expect(child.querySelector('[data-subagent="c1"]')).toBeTruthy();
+    expect(grandchild.querySelector('[data-subagent="c2"]')).toBeTruthy();
+    // A task that started one starts expanded; collapsing hides the whole subtree.
+    expect(parent).toHaveAttribute("aria-expanded", "true");
+    fireEvent.mouseDown(parent.querySelector("[data-tree-toggle]")!, { button: 0 });
+    expect(screen.queryByText("Explore")).toBeNull();
+  });
+
+  it("shows a subagent the way its task row shows it: its title, status marker and time", () => {
+    const now = Date.now();
+    useAgents.setState({
+      tasks: new Map([
+        [
+          "one",
+          {
+            ...task("one"),
+            title: "Parent task",
+            subagents: [
+              subagent("c1", {
+                title: "cd /repo/apps && audit",
+                description: "Audit apps/admin-portal",
+                status: "running",
+                activity: "rg --files",
+                startedMs: now - 60_000,
+                endedMs: null,
+                cancellable: true,
+              }),
+            ],
+          },
+        ],
+      ]),
+    });
+    setup();
+    const el = rowOf("Audit apps/admin-portal") as HTMLElement;
+    const line = el.querySelector('[data-subagent="c1"]')!;
+    // The task it was given reads better than the command OpenCode named the session after.
+    expect(within(el).queryByText("cd /repo/apps && audit")).toBeNull();
+    // Its live activity stays in the tooltip, not in the row.
+    expect(within(el).queryByText("rg --files")).toBeNull();
+    expect(line.getAttribute("title")).toContain("rg --files");
+    expect(within(el).getByText("1m")).toBeTruthy();
+  });
+
+  it("keeps a finished subagent only as the parent of one still working", () => {
+    // c1 ended, but c2, which it started, works: both rows stay so c2 keeps its indent.
+    withSubagents();
+    setup();
+    const el = rowOf("Explore") as HTMLElement;
+    expect(within(el).getByLabelText("Done")).toBeTruthy();
+    expect(rowOf("Search")).toBeTruthy();
+  });
+
+  it("lists only the subagents still working, a finished one without children gone", () => {
+    const finished = (id: string, status: AgentSubagentSummary["status"]) =>
+      subagent(id, { title: `Sub ${id}`, status, endedMs: 2 });
+    useAgents.setState({
+      tasks: new Map([
+        [
+          "one",
+          {
+            ...task("one"),
+            title: "Parent task",
+            subagents: [
+              finished("done", "done"),
+              finished("stopped", "cancelled"),
+              finished("failed", "failed"),
+              subagent("waiting", { title: "Needs me", status: "needsInput", endedMs: null }),
+            ],
+          },
+        ],
+      ]),
+    });
+    setup();
+    // The one waiting for an answer is the only row; the finished ones are not tasks of their own.
+    expect(within(tree()).queryAllByText(/^Sub /)).toEqual([]);
+    expect(within(rowOf("Needs me") as HTMLElement).getByLabelText("Needs input")).toBeTruthy();
+    expect(rowOf("Parent task")).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("drops the rows of a task whose subagents all ended", () => {
+    useAgents.setState({
+      tasks: new Map([
+        [
+          "one",
+          {
+            ...task("one"),
+            title: "Parent task",
+            subagents: [subagent("c1", { title: "Explore" })],
+          },
+        ],
+      ]),
+    });
+    setup();
+    expect(screen.queryByText("Explore")).toBeNull();
+    // Nothing to open: the task row draws no chevron.
+    expect(rowOf("Parent task").querySelector("[data-tree-toggle] svg")).toBeNull();
+  });
+
+  it("keeps a working subagent of a parent it no longer has at the top level", () => {
+    useAgents.setState({
+      tasks: new Map([
+        [
+          "one",
+          {
+            ...task("one"),
+            title: "Parent task",
+            subagents: [
+              subagent("c2", {
+                title: "Search",
+                parent: "gone",
+                status: "running",
+                endedMs: null,
+                cancellable: true,
+              }),
+            ],
+          },
+        ],
+      ]),
+    });
+    setup();
+    expect(rowOf("Search")).toBeTruthy();
+  });
+
+  it("offers a subagent only opening, stopping and copying it", () => {
+    withSubagents();
+    setup();
+    const el = rowOf("Explore");
+    fireEvent.mouseDown(el, { button: 2 });
+    fireEvent.contextMenu(el);
+    expect(screen.getByRole("menuitem", { name: "Open Subagent" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Copy Session ID" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: /^(Pin|Unpin|Delete|Archive|Rename|Move to Group)/ })).toBeNull();
+  });
+
+  it("opens a subagent's page as its own tab, not its task", () => {
+    setContext("projectOpen", true);
+    try {
+      withSubagents();
+      setup();
+      const el = rowOf("Explore");
+      fireEvent.mouseDown(el, { button: 0 });
+      fireEvent.click(el, { button: 0 });
+      expect(opened.inputs.at(-1)).toMatchObject({
+        kind: SESSION_KIND,
+        key: subagentKey("one", "c1"),
+        data: { task: "one", subagent: "c1", subTitle: "Explore" },
+      });
+      expect(openTask).not.toHaveBeenCalled();
+    } finally {
+      setContext("projectOpen", false);
+    }
+  });
+
+  it("never finds a subagent as a task of its own", () => {
+    withSubagents();
+    setup();
+    fireEvent.change(screen.getByLabelText("Search tasks"), { target: { value: "Explore" } });
+    expect(screen.getByText("No matching tasks")).toBeTruthy();
+    expect(screen.queryByText("Explore")).toBeNull();
+  });
 });

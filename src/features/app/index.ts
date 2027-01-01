@@ -2,6 +2,7 @@
  * Desktop shell integration: native menu bridge, multi-window, window title,
  * close / quit guards, About, Keymap Reference, logs, update check and i18n wiring.
  */
+import { lazyWhen } from "@/ui";
 import { registerMenuGroup, registerOverlay, registerStatusItem } from "@/workbench/contributions";
 import { AboutOverlay } from "./AboutDialog";
 import { appActions, updateActions } from "./appActions";
@@ -13,21 +14,39 @@ import { InvalidateCachesOverlay, registerInvalidateCachesActions } from "./Inva
 import { buildInfo } from "./host";
 import { KeymapReferenceOverlay } from "./KeymapReference";
 import { LightEditStatus } from "./LightEditStatus";
+import { installAppearanceSync } from "./appearance";
 import { installLocaleSync, registerLocalizedActions } from "./locale";
 import { installMenuBridge } from "./menuBridge";
-import { NewProjectOverlay } from "./NewProject";
-import { NewModuleOverlay } from "./NewModule";
 import { useProject } from "@/platform/project";
 import { projectActions, registerPowerSaveBanner } from "./projectActions";
 import { installAutoSync, settingsSyncActions } from "./settingsSync";
 import { installWindowTitle } from "./title";
-import { installHibernationGuard, installLaunchHandling, installLightEditAutoClose, windowActions } from "./windows";
-import { WorkspaceDialogHost } from "./WorkspaceDialog";
+import { installHibernationGuard, installLightEditAutoClose } from "./editorWindowGuards";
+import { installLaunchHandling, windowActions } from "./windows";
 import { installWindowGroups } from "@/platform/windowGroups";
+import { useWorkspaceDialog } from "./workspaceDialogState";
+import { installNewProjectHandoff, useNewProject } from "./newProjectState";
+import { useNewModule } from "./newModuleState";
+
+const NewModuleOverlay = lazyWhen(
+  () => useNewModule((s) => s.request !== null),
+  () => import("./NewModule").then((m) => m.NewModuleOverlay),
+);
+
+const NewProjectOverlay = lazyWhen(
+  () => useNewProject((s) => s.open),
+  () => import("./NewProject").then((m) => m.NewProjectOverlay),
+);
+
+const WorkspaceDialogHost = lazyWhen(
+  () => useWorkspaceDialog((s) => s.mode !== null),
+  () => import("./WorkspaceDialog").then((m) => m.WorkspaceDialogHost),
+);
 
 export function activate(): () => void {
   const disposers = [
     installLocaleSync(),
+    installAppearanceSync(),
     registerLocalizedActions(() => [...appActions(), ...windowActions()]),
     registerLocalizedActions(cliActions),
     registerOverlay({ id: "app.about", component: AboutOverlay }),
@@ -62,6 +81,7 @@ export function activate(): () => void {
     installWindowTitle(),
     installCloseGuard(),
     installLaunchHandling(),
+    installNewProjectHandoff(),
     installHibernationGuard(),
     installWindowGroups(),
     registerOverlay({ id: "app.workspace", component: WorkspaceDialogHost }),

@@ -5,15 +5,14 @@
  */
 import { Change, Chunk, type DiffConfig } from "@codemirror/merge";
 import type { ChangeDesc, Text } from "@codemirror/state";
-import { compareTexts, type ComparisonPolicy, type LineFragment } from "./comparison";
-import { DiffTooBigError } from "./comparison/lcs";
-import { findMovedBlocks, type MovedBlock } from "./comparison/moves";
-import { stripSpaces } from "./comparison/text";
-import { tx } from "@/platform/i18n";
+import { compareTexts, type ComparisonPolicy, type LineFragment } from "@/editor/comparison";
+import { DiffTooBigError } from "@/editor/comparison/lcs";
+import { findMovedBlocks, type MovedBlock } from "@/editor/comparison/moves";
+import { stripSpaces } from "@/editor/comparison/text";
 
 export type DiffMode = "split" | "unified";
 export type IgnorePolicy = "none" | "trim" | "whitespace" | "whitespaceAndLines";
-export type HighlightPolicy = "words" | "lines" | "none";
+export type HighlightPolicy = "lines" | "words" | "split" | "characters" | "none";
 export type DiffSoftWrapMode = "follow-editor" | "wrap" | "no-wrap";
 /**
  * How the image diff compares revisions: side by side, a swipe divider over both,
@@ -35,6 +34,10 @@ export interface DiffViewOptions {
   alignChanges: boolean;
   /** Whether long lines wrap, follow editor file patterns, or never wrap. */
   softWrap: DiffSoftWrapMode;
+  showWhitespaces: boolean;
+  showLineNumbers: boolean;
+  showIndentGuides: boolean;
+  breadcrumbs: "top" | "bottom" | "hidden";
   /**
    * The image diff's comparison mode: the last choice is remembered.
    */
@@ -49,8 +52,10 @@ export const IGNORE_OPTIONS: ReadonlyArray<{ value: IgnorePolicy; label: string 
 ];
 
 export const HIGHLIGHT_OPTIONS: ReadonlyArray<{ value: HighlightPolicy; label: string }> = [
-  { value: "words", label: "Highlight words" },
   { value: "lines", label: "Highlight lines" },
+  { value: "words", label: "Highlight words" },
+  { value: "split", label: "Highlight split changes" },
+  { value: "characters", label: "Highlight characters" },
   { value: "none", label: "Do not highlight" },
 ];
 
@@ -62,9 +67,9 @@ export const IMAGE_DIFF_MODES: ReadonlyArray<{ value: ImageDiffMode; label: stri
 ];
 
 export const SOFT_WRAP_MODES: ReadonlyArray<{ value: DiffSoftWrapMode; label: string }> = [
-  { value: "follow-editor", label: tx("Follow Editor Settings") },
-  { value: "wrap", label: tx("Wrap") },
-  { value: "no-wrap", label: tx("Don't Wrap") },
+  { value: "follow-editor", label: "Follow Editor Settings" },
+  { value: "wrap", label: "Wrap" },
+  { value: "no-wrap", label: "Don't Wrap" },
 ];
 
 export const DEFAULT_DIFF_OPTIONS: DiffViewOptions = {
@@ -75,6 +80,10 @@ export const DEFAULT_DIFF_OPTIONS: DiffViewOptions = {
   syncScroll: true,
   alignChanges: false,
   softWrap: "follow-editor",
+  showWhitespaces: false,
+  showLineNumbers: true,
+  showIndentGuides: false,
+  breadcrumbs: "hidden",
   imageMode: "sideBySide",
 };
 
@@ -114,6 +123,10 @@ export function parseDiffOptions(raw: unknown): DiffViewOptions {
           ? "wrap"
           : "no-wrap"
         : oneOf(o.softWrap, SOFT_WRAP_MODES, d.softWrap),
+    showWhitespaces: typeof o.showWhitespaces === "boolean" ? o.showWhitespaces : d.showWhitespaces,
+    showLineNumbers: typeof o.showLineNumbers === "boolean" ? o.showLineNumbers : d.showLineNumbers,
+    showIndentGuides: typeof o.showIndentGuides === "boolean" ? o.showIndentGuides : d.showIndentGuides,
+    breadcrumbs: o.breadcrumbs === "top" || o.breadcrumbs === "bottom" ? o.breadcrumbs : d.breadcrumbs,
     imageMode: parseImageMode(o),
   };
 }
@@ -140,6 +153,8 @@ const IDEA = Symbol("ideaDiff");
 interface IdeaDiff {
   policy: ComparisonPolicy;
   words: boolean;
+  characters: boolean;
+  split: boolean;
   trimChunks: boolean;
 }
 
@@ -158,7 +173,9 @@ const COMPARISON_POLICY: Record<IgnorePolicy, ComparisonPolicy> = {
 export function ideaDiffConfig(ignore: IgnorePolicy, highlight: HighlightPolicy): DiffConfig {
   const idea: IdeaDiff = {
     policy: COMPARISON_POLICY[ignore],
-    words: highlight === "words",
+    words: highlight === "words" || highlight === "split",
+    characters: highlight === "characters",
+    split: highlight === "split",
     trimChunks: ignore === "whitespaceAndLines",
   };
   const config: DiffConfig = {};
@@ -309,6 +326,24 @@ export function transferChunk(
     return { from, to, insert: "" };
   }
   return { from, to, insert: linesContent(src, srcFrom, srcTo) };
+}
+
+/** Whether both sides of the change have lines: one can then be added below the other. */
+export const isAppendable = (chunk: Chunk) => chunk.fromA < chunk.toA && chunk.fromB < chunk.toB;
+
+/**
+ * The change that puts a chunk's lines from `source` after the other side's (IDEA's Append),
+ * in the destination's coordinates; null unless `isAppendable`.
+ */
+export function appendedChunk(chunk: Chunk, source: "a" | "b", src: Text, dst: Text) {
+  if (!isAppendable(chunk)) return null;
+  const [from, to, end] = source === "a" ? [chunk.fromA, chunk.toA, chunk.toB] : [chunk.fromB, chunk.toB, chunk.toA];
+  // A side ends one past its last line, even at the end of the document.
+  const text = src.sliceString(from, to - 1);
+  const last = dst.lineAt(end - 1);
+  // The empty line after a final line break stays the last one.
+  if (last.number === dst.lines && last.length === 0) return { from: last.from, insert: text + "\n" };
+  return { from: end - 1, insert: "\n" + text };
 }
 
 /** `transferChunk` for chunks not built from line fragments. */

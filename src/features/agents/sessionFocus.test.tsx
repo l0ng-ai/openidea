@@ -1,3 +1,4 @@
+import { conversationOf } from "@/test/conversation";
 import { act, fireEvent, render } from "@testing-library/react";
 import { useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +19,9 @@ vi.mock("@/platform/ipc", async (original) => ({
   commands: {
     agentProviders: () => ok([]),
     agentProbe: () => ok({ available: true, version: "1.0.0", detail: null }),
+    get agentConversation() {
+      return conversationOf(this.agentEntries);
+    },
     agentEntries: () => ok([]),
     agentTaskChanges: () => ok({ uncommitted: [], commits: [] }),
     agentCommands: () => ok([]),
@@ -117,6 +121,46 @@ describe("Agent editor focus forwarding (#8319)", () => {
 
     const composer = container.querySelector<HTMLElement>(".cm-content")!;
     expect(document.activeElement).toBe(composer);
+  });
+
+  it("focuses the composer when its tab is shown by a click on the tab header", () => {
+    const task = taskOf();
+    useAgents.setState({ loaded: true, tasks: new Map([[task.id, task]]) });
+    const input = { kind: SESSION_KIND, key: sessionKey(task.id), data: { task: task.id } };
+    const view = (shown: boolean) => (
+      <>
+        <button role="tab">Fix focus</button>
+        <EditorShownProvider value={shown}>
+          <div tabIndex={-1}>
+            <SessionEditor input={input} />
+          </div>
+        </EditorShownProvider>
+      </>
+    );
+    const { container, rerender, getByRole } = render(view(false));
+    const tab = getByRole("tab");
+    act(() => tab.focus());
+    rerender(view(true));
+    expect(document.activeElement).toBe(container.querySelector(".cm-content"));
+  });
+
+  it("leaves focus in another field when the tab is shown", () => {
+    const task = taskOf();
+    useAgents.setState({ loaded: true, tasks: new Map([[task.id, task]]) });
+    const input = { kind: SESSION_KIND, key: sessionKey(task.id), data: { task: task.id } };
+    const view = (shown: boolean) => (
+      <>
+        <input aria-label="search" />
+        <EditorShownProvider value={shown}>
+          <SessionEditor input={input} />
+        </EditorShownProvider>
+      </>
+    );
+    const { rerender, getByLabelText } = render(view(false));
+    const field = getByLabelText("search");
+    act(() => field.focus());
+    rerender(view(true));
+    expect(document.activeElement).toBe(field);
   });
 
   it("forwards [data-editor-focus] focus in HomeEditor into its composer", () => {

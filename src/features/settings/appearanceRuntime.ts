@@ -16,7 +16,15 @@ import { loadSystemFonts, useSystemFontStore } from "@/platform/systemFonts";
 import { setDragRequiresAlt } from "@/ui";
 import { setCompactMode } from "@/ui/density";
 import { setTreeStickyScroll } from "@/ui/treeStickyScroll";
-import { ZOOM_LIMITS } from "@/platform/zoom";
+import {
+  applyPhoneZoom,
+  isPhoneZoomClient,
+  loadPhoneZoom,
+  PHONE_ZOOM_LIMITS,
+  PHONE_ZOOM_STEPS,
+  savePhoneZoom,
+  ZOOM_LIMITS,
+} from "@/platform/zoom";
 import type { ThemeAppearance } from "@/platform/themes";
 import { DEFAULT_SETTINGS, validateSettings, type ValidSettings } from "./model/schema";
 import {
@@ -190,7 +198,10 @@ export function applyLigatures(raw: unknown, root: HTMLElement = document.docume
 let lastZoom = 100;
 
 function applyZoom(percent: number, root: HTMLElement) {
-  if (hasMachineRoute()) return;
+  if (isPhoneZoomClient()) {
+    applyPhoneZoom(loadPhoneZoom(), root);
+    return;
+  }
   if (percent === lastZoom && (isTauri() || !root.style.zoom)) return;
   lastZoom = percent;
   if (isTauri()) {
@@ -205,7 +216,8 @@ let lastSmoothScrolling: boolean | undefined;
 
 /** WebKitGTK only smooth scrolling */
 function applySmoothScrolling(enabled: boolean) {
-  if (enabled === lastSmoothScrolling || !isTauri() || usePlatform.getState().os !== "linux") return;
+  if (enabled === lastSmoothScrolling || !isTauri() || hasMachineRoute() || usePlatform.getState().os !== "linux")
+    return;
   lastSmoothScrolling = enabled;
   call(commands.windowSetSmoothScrolling(enabled)).catch((e) => console.warn("cannot set smooth scrolling", e));
 }
@@ -215,13 +227,19 @@ function applySmoothScrolling(enabled: boolean) {
 
 const ZOOM_STEPS = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
 
-export function nextZoom(current: number, direction: 1 | -1): number {
-  const steps = direction > 0 ? ZOOM_STEPS : [...ZOOM_STEPS].reverse();
+export function nextZoom(current: number, direction: 1 | -1, phone = false): number {
+  const source = phone ? PHONE_ZOOM_STEPS : ZOOM_STEPS;
+  const limits = phone ? PHONE_ZOOM_LIMITS : ZOOM_LIMITS;
+  const steps = direction > 0 ? source : [...source].reverse();
   const hit = steps.find((z) => (direction > 0 ? z > current : z < current));
-  return Math.min(ZOOM_LIMITS.max, Math.max(ZOOM_LIMITS.min, hit ?? current));
+  return Math.min(limits.max, Math.max(limits.min, hit ?? current));
 }
 
 async function setZoom(percent: number) {
+  if (isPhoneZoomClient()) {
+    applyPhoneZoom(savePhoneZoom(percent));
+    return;
+  }
   if (!isTauri()) {
     const settings = useProject.getState().settings;
     if (settings)
@@ -233,7 +251,17 @@ async function setZoom(percent: number) {
   useProject.setState({ settings });
 }
 
-const currentZoom = () => validateSettings(useProject.getState().settings).appearance.zoom;
+let cachedSettingsRaw: unknown = Symbol();
+let cachedValidatedSettings: ReturnType<typeof validateSettings> | null = null;
+
+function currentValidatedSettings() {
+  const raw = useProject.getState().settings;
+  if (cachedValidatedSettings && raw === cachedSettingsRaw) return cachedValidatedSettings;
+  cachedSettingsRaw = raw;
+  return (cachedValidatedSettings = validateSettings(raw));
+}
+
+const currentZoom = () => (isPhoneZoomClient() ? loadPhoneZoom() : currentValidatedSettings().appearance.zoom);
 
 export function zoomActions(): Action[] {
   return [
@@ -242,14 +270,14 @@ export function zoomActions(): Action[] {
       title: "Zoom In IDE",
       category: "View",
       keywords: ["zoom", "scale", "bigger", "accessibility"],
-      run: () => setZoom(nextZoom(currentZoom(), 1)),
+      run: () => setZoom(nextZoom(currentZoom(), 1, isPhoneZoomClient())),
     },
     {
       id: "view.zoomOut",
       title: "Zoom Out IDE",
       category: "View",
       keywords: ["zoom", "scale", "smaller", "accessibility"],
-      run: () => setZoom(nextZoom(currentZoom(), -1)),
+      run: () => setZoom(nextZoom(currentZoom(), -1, isPhoneZoomClient())),
     },
     {
       id: "view.resetZoom",
@@ -266,10 +294,9 @@ export function zoomActions(): Action[] {
 
 type AppearanceFlag = "compactMode" | "showMainToolbar" | "showToolWindowBars" | "showStatusBar";
 
-const appearanceFlag = (key: AppearanceFlag) => validateSettings(useProject.getState().settings).appearance[key];
+const appearanceFlag = (key: AppearanceFlag) => currentValidatedSettings().appearance[key];
 
-const navigationBarPosition = (): NavigationBarPosition =>
-  validateSettings(useProject.getState().settings).appearance.navigationBar;
+const navigationBarPosition = (): NavigationBarPosition => currentValidatedSettings().appearance.navigationBar;
 
 function appearanceToggle(id: string, title: string, key: AppearanceFlag, keywords: string[]): Action {
   return {
@@ -303,7 +330,7 @@ export function appearanceToggleActions(): Action[] {
 
 /** View › Appearance › Presentation Assistant. */
 export function presentationAssistantAction(): Action {
-  const enabled = () => validateSettings(useProject.getState().settings).appearance.presentationAssistant.enabled;
+  const enabled = () => currentValidatedSettings().appearance.presentationAssistant.enabled;
   return {
     id: "view.togglePresentationAssistant",
     title: "Presentation Assistant",
@@ -392,13 +419,13 @@ export function installLinterOnTheFly(enabled: () => boolean): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let off: (() => void) | undefined;
   let disposed = false;
-  // Loaded on demand: the Settings window shares this module and must not pull in the editor.
+  // Loaded on demand: windows without an editor share this module.
   void import("@/editor/api").then(({ onEditorEvent }) => {
     if (disposed) return;
     off = onEditorEvent((e) => {
       if (e.type !== "docChanged" || !/\.rs$/i.test(e.path) || !enabled()) return;
       clearTimeout(timer);
-      timer = setTimeout(() => void executeAction("file.save"), LINTER_ON_THE_FLY_DELAY_MS);
+      timer = setTimeout(() => void executeAction("file.save", { skipUntitled: true }), LINTER_ON_THE_FLY_DELAY_MS);
     });
   });
   return () => {

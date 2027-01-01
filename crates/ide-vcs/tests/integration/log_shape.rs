@@ -215,10 +215,29 @@ fn remotes_and_worktrees_are_managed() {
     repo.move_worktree(&wt, &moved).unwrap();
     assert!(!wt.exists() && moved.join("a.txt").exists());
     let list = repo.worktrees().unwrap();
-    assert_eq!(dunce::canonicalize(&list[1].path).unwrap(), dunce::canonicalize(&moved).unwrap());
+    assert_eq!(ide_core::canonicalize(&list[1].path).unwrap(), ide_core::canonicalize(&moved).unwrap());
     let wt = moved;
     repo.remove_worktree(&wt, false).unwrap();
     assert_eq!(repo.worktrees().unwrap().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn worktree_paths_can_contain_newlines() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("work");
+    std::fs::create_dir(&dir).unwrap();
+    git(&dir, &["init", "-q"], None);
+    commit(&dir, "a.txt", "base", 1000);
+    let repo = Repo::discover(&dir).unwrap().unwrap();
+    let path = tmp.path().join("review\nlocked");
+    repo.add_worktree(&path, "HEAD", Some("review")).unwrap();
+
+    let trees = repo.worktrees().unwrap();
+    assert_eq!(trees.len(), 2);
+    assert_eq!(trees[1].path, ide_core::canonicalize(&path).unwrap());
+    assert_eq!(trees[1].branch.as_deref(), Some("review"));
+    assert!(!trees[1].locked);
 }
 
 #[test]

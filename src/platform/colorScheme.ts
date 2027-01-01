@@ -85,6 +85,12 @@ const py = (
   defaults: Pick<AttributeDef, "defaultBold" | "defaultItalic" | "defaultEffect"> = {},
 ): AttributeDef => ({ ...syn(id, name, ["Python"], token, defaults), language: "Python" });
 
+/** A JSON page attribute: language-scoped, so its overrides apply to JSON editors only. */
+const json = (id: string, name: string, token: string, inherit?: string): AttributeDef => ({
+  ...syn(id, name, ["JSON"], token, inherit ? { inherit } : {}),
+  language: "JSON",
+});
+
 /** IDEA-style attribute tree: General, Language Defaults, then languages. */
 const BASE_ATTRIBUTES: readonly AttributeDef[] = [
   { id: "text", name: "Default text", path: ["General", "Text"], fg: "--fg-editor", bg: "--bg-editor" },
@@ -362,6 +368,11 @@ const BASE_ATTRIBUTES: readonly AttributeDef[] = [
     fg: "--diff-separator-wave",
   },
 
+  // Color Scheme › Database: IDEA's DataGridColors GRID_NULL_VALUE and GRID_STRIPE_COLOR. The data grids
+  // read the variables directly; their defaults follow the muted text and the caret row in tokens.css.
+  syn("dbNull", "Null data", ["Database"], "db-null", { defaultItalic: true }),
+  { id: "dbRowStripe", name: "Alternating row color", path: ["Database"], bg: "--bg-grid-row-stripe" },
+
   syn("keyword", "Keyword", [LD], "keyword"),
   // `true`, `false`, `null`: keywords in JetBrains schemes, which have no key of their own for them.
   syn("literalKeyword", "Literal keyword", [LD], "literal", { inherit: "keyword" }),
@@ -461,6 +472,19 @@ const BASE_ATTRIBUTES: readonly AttributeDef[] = [
   syn("mdCode", "Code span", ["Markdown"], "markup-code"),
   syn("mdLink", "Link", ["Markdown"], "link", { defaultEffect: "underline" }),
   syn("regexp", "Regular expression", ["RegExp"], "regexp"),
+  // IntelliJ's JSON page (JsonSyntaxHighlighterFactory): punctuation and property keys have colours of
+  // their own, unset they keep the Language Defaults' punctuation and property; the rest shadow the
+  // Language Defaults token inside JSON editors only.
+  json("jsonBraces", "Braces", "json-braces", "punct"),
+  json("jsonBrackets", "Brackets", "json-brackets", "punct"),
+  json("jsonColon", "Colon", "json-colon", "punct"),
+  json("jsonComma", "Comma", "json-comma", "punct"),
+  json("jsonKeyword", "Keyword", "keyword"),
+  json("jsonNumber", "Number", "number"),
+  json("jsonPropertyKey", "Property key", "json-property-key", "property"),
+  json("jsonString", "String", "string"),
+  json("jsonValidEscape", "Valid escape sequence", "escape"),
+  json("jsonInvalidEscape", "Invalid escape sequence", "invalid"),
 ];
 
 const JS = "JavaScript and TypeScript";
@@ -476,8 +500,8 @@ const SCHEME_LANGUAGES = {
   rust: "Rust",
   sql: "SQL",
 } as const;
-/** Languages that scope their overrides into a per-language editor block; Python ships its own attributes. */
-const SCHEME_LANGUAGE_SCOPES = { ...SCHEME_LANGUAGES, python: "Python" } as const;
+/** Languages that scope their overrides into a per-language editor block; Python and JSON ship their own attributes. */
+const SCHEME_LANGUAGE_SCOPES = { ...SCHEME_LANGUAGES, json: "JSON", python: "Python", scala: "Scala" } as const;
 /** `data-language` of the editors a page styles, where they are not the page's own name. */
 const SCHEME_EDITORS: Record<string, readonly string[]> = {
   [JS]: ["JavaScript", "JSX", "TypeScript", "TSX", "Angular TypeScript", "Svelte"],
@@ -605,6 +629,13 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
       ["rust.formatSpecifier", "Format specifier", "rust-format-specifier", "escape"],
     ] as const
   ).map(([id, name, token, inherit]) => ({ ...syn(id, name, ["Rust"], token, { inherit }), language: "Rust" })),
+  {
+    id: "sqlStatementToExecute",
+    name: "Statement to execute",
+    path: ["SQL"],
+    effect: "--border-sql-statement",
+    bg: "--bg-sql-statement",
+  },
   // DataGrip's SQL names.
   ...(
     [
@@ -613,6 +644,13 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
       ["alias", "Alias", "sql-alias", "variable"],
     ] as const
   ).map(([id, name, token, inherit]) => ({ ...syn(`sql.${id}`, name, ["SQL"], token, { inherit }), language: "SQL" })),
+  {
+    ...syn("java.staticMethodCall", "Identifiers › Static method call", ["Java"], "java-static-method-call", {
+      inherit: "function-call",
+      defaultItalic: true,
+    }),
+    language: "Java",
+  },
   // IntelliJ's Java › Class Fields: unset, each keeps the Language Defaults instance / static field style.
   ...(
     [
@@ -624,6 +662,28 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
   ).map(([id, name, token, inherit, italic]) => ({
     ...syn(`java.${id}`, name, ["Java"], token, { inherit, defaultItalic: italic }),
     language: "Java",
+  })),
+  // IntelliJ's Scala page: declaration roles with their own colours. Unset, each keeps the
+  // Language Defaults token its `inherit` names; the built-in themes alias every token to it.
+  ...(
+    [
+      ["class", "Classes › Class", "scala-class", "type"],
+      ["trait", "Classes › Trait", "scala-trait", "type"],
+      ["object", "Classes › Object", "scala-object", "type"],
+      ["enum", "Classes › Enum", "scala-enum", "type"],
+      ["enumEntry", "Classes › Enum entry", "scala-enum-entry", "constant"],
+      ["typeAlias", "Classes › Type alias", "scala-type-alias", "type"],
+      ["typeParameter", "Classes › Type parameter", "scala-type-parameter", "java-type-parameter"],
+      ["val", "Identifiers › Value (val)", "scala-val", "property"],
+      ["var", "Identifiers › Variable (var)", "scala-var", "property"],
+      ["localVariable", "Identifiers › Local variable", "scala-local-variable", "variable"],
+      ["patternVariable", "Identifiers › Pattern variable", "scala-pattern-variable", "variable"],
+      ["implicitParameter", "Parameters › Implicit parameter", "scala-implicit-parameter", "param"],
+      ["docCommentTag", "Comments › Scaladoc tag", "scala-doc-comment-tag", "doc-comment-tag"],
+    ] as const
+  ).map(([id, name, token, inherit]) => ({
+    ...syn(`scala.${id}`, name, ["Scala"], token, { inherit, defaultItalic: id === "enumEntry" }),
+    language: "Scala",
   })),
   // IntelliJ's Kotlin page: calls of top-level functions, and enum entries (IntelliJ falls back to
   // static method and static field, which are a function call and a constant here).
@@ -1160,7 +1220,8 @@ const LANGUAGE_DEFAULTS: Partial<Record<string, LanguageAttributes>> = {
 
 /**
  * Rider's SQL colours in the built-in schemes. Rider shows them on SQL injected into a C# string, so they
- * apply to that fragment only (see `EMBEDDED_SQL`): SQL files and consoles keep the Language Defaults.
+ * apply to such a fragment only, in C# and Go (see `EMBEDDED_SQL`): SQL files and consoles keep the
+ * Language Defaults.
  */
 const EMBEDDED_SQL_DEFAULTS: Partial<Record<string, LanguageAttributes>> = {
   dark: riderSql({
@@ -1447,6 +1508,8 @@ const italicFromCss = (value: string | undefined): boolean | undefined => {
 export function inheritChain(attr: AttributeDef, suffix = ""): string[] {
   // A doc comment has its own colours and effects but sits inside the block comment's font.
   if (attr.token === "doc-comment" && (suffix === "-bold" || suffix === "-italic")) return ["doc-comment", "comment"];
+  // Static calls take their colour from Function call, but their italic from Static symbol.
+  if (attr.token === "java-static-method-call" && suffix === "-italic") return [attr.token, "static"];
   const chain = attr.token ? [attr.token] : [];
   for (let parent = attr.inherit; parent && !chain.includes(parent);) {
     chain.push(parent);
@@ -1456,9 +1519,9 @@ export function inheritChain(attr: AttributeDef, suffix = ""): string[] {
 }
 
 /**
- * The attributes an editor shows for a scheme before user overrides: imported
- * values where the scheme sets them, otherwise the theme token and the editor's
- * built-in defaults.
+ * The attributes an editor shows for a scheme before the user's change of this
+ * one: imported values where the scheme sets them, otherwise the theme token
+ * and the editor's built-in defaults.
  */
 export function resolvedAttribute(
   id: string,
@@ -1472,13 +1535,10 @@ export function resolvedAttribute(
   if (!attr) return {};
   const custom = customSchemes(customs)[id];
   const own = custom?.attributes[attr.id];
-  // A language's attribute inherits the user's Language Defaults overrides (`lineComment`, …).
-  const inherited = attr.language
-    ? baseOverrides
-    : attr.id === "docComment" && baseOverrides?.lineComment
-      ? { lineComment: baseOverrides.lineComment }
-      : undefined;
-  const vars = resolvedSchemeTokens(id, customs, redGreen, inherited, themeTokens);
+  // The user's other changes show where the attribute follows them: Language Defaults in a language, the caret
+  // row's colour in a data grid's stripes. Its own change is no part of what it falls back to.
+  const { [attr.id]: _own, ...others } = baseOverrides ?? {};
+  const vars = resolvedSchemeTokens(id, customs, redGreen, others, themeTokens);
   if (attr.language) {
     // Match the PHP editor's language-scoped aliases before applying its own overrides.
     if (attr.language === "PHP") {
@@ -1536,6 +1596,12 @@ export function resolvedAttribute(
     const effectColor = hexIn(effectCss);
     if (effectColor) out.effectColor = effectColor;
   }
+  // The preview uses the accent for both its outline and its translucent fill by default.
+  if (attr.id === "sqlStatementToExecute") {
+    const accent = hexIn(vars.get("--accent"));
+    out.effectColor ??= accent;
+    out.background ??= accent;
+  }
   if (token) {
     if (!attr.italicOnly) out.bold = own?.bold ?? boldFromCss(syn("-bold")) ?? attr.defaultBold ?? false;
     const italicCss = syn("-italic") ?? (token === "comment" ? vars.get("--syn-comment-style") : undefined);
@@ -1562,7 +1628,7 @@ const SAFE = /^[^;{}<>]*$/;
 /**
  * Stylesheet text for the chosen scheme and its overrides: a `:root` block unless the theme's own colours are
  * used unchanged, then a block per language with anything to set — the built-in scheme's language defaults
- * (Rider's C#, RustRover's Rust, and Rider's SQL on the SQL fragment of a C# string only), the imported
+ * (Rider's C#, RustRover's Rust, and Rider's SQL on the SQL fragment of a C# or Go string only), the imported
  * scheme's own and the user's language overrides. "" only when none of these applies.
  */
 export function schemeCss(

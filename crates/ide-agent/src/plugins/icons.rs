@@ -77,6 +77,30 @@ pub(super) fn encode_data_uri(mime: &str, bytes: &[u8]) -> Option<String> {
     Some(format!("data:{mime};base64,{b64}"))
 }
 
+/// Reads an SVG or PNG file as a `data:` URI; the error says why the file cannot be used.
+pub(crate) fn read_image_file(path: &Path) -> Result<String, String> {
+    let unsupported = || "it is not an SVG or PNG image".to_owned();
+    let mime = icon_mime_for_path(&path.to_string_lossy())
+        .filter(|mime| matches!(*mime, "image/svg+xml" | "image/png"))
+        .ok_or_else(unsupported)?;
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("it is not a file".into());
+    }
+    if meta.len() > MAX_INLINE_ICON_BYTES as u64 {
+        return Err(format!("it is larger than {} KiB", MAX_INLINE_ICON_BYTES / 1024));
+    }
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let valid = match mime {
+        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        _ => bytes.windows(4).any(|w| w == b"<svg"),
+    };
+    if !valid {
+        return Err(unsupported());
+    }
+    encode_data_uri(mime, &bytes).ok_or_else(unsupported)
+}
+
 pub(super) fn percent_encode_path_segment(segment: &str) -> String {
     let mut out = String::with_capacity(segment.len());
     for byte in segment.bytes() {

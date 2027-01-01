@@ -74,6 +74,7 @@ pnpm tauri dev
 | 命令                | 作用                                                                              |
 | ------------------- | --------------------------------------------------------------------------------- |
 | `pnpm build`        | 前端类型检查并打包，然后按 WebKit 最低版本检查产物（`scripts/check-webkit.ts`）。 |
+| `pnpm check:bundle` | 按 `perf/bundle-budgets.json` 检查每个窗口启动时加载的内容。                      |
 | `pnpm gen:bindings` | 根据 Rust 命令签名重新生成 `src/bindings.ts`。                                    |
 | `pnpm dev`          | 只起 Vite：在普通浏览器里运行 UI，后端用内存实现（不需要 Rust）。                 |
 

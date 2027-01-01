@@ -65,6 +65,17 @@ function page(): string {
 }
 
 describe("JSP pages", () => {
+  it("keeps $ inside a Java identifier word in a scriptlet", () => {
+    const doc = "<% int my$var = 1; %><p>a$b</p>";
+    const state = completedSyntaxState(EditorState.create({ doc, extensions: [jsp()] }));
+    const word = (text: string, at: number) => {
+      const range = state.wordAt(doc.indexOf(text) + at)!;
+      return state.sliceDoc(range.from, range.to);
+    };
+    expect(word("my$var", 4)).toBe("my$var");
+    expect(word("a$b", 2)).toBe("b");
+  });
+
   it("highlights directives and JSP comments", () => {
     expect(tokens(`<%@ page import="java.util.*" %><%-- <b>off</b> --%>`)).toEqual([
       "<%@:pi",

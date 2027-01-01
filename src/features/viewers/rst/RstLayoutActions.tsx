@@ -1,6 +1,6 @@
 import { tx } from "@/platform/i18n";
 import { LayoutActions } from "../LayoutActions";
-import { createLayoutModes, modeOf } from "../layoutModes";
+import { createLayoutModes, modeOf } from "@/workbench/layoutModes";
 
 /** reStructuredText editor layout per editor tab: Editor only / Editor and Preview / Preview only. */
 export const rstModes = createLayoutModes("openidea.rst.defaultMode");

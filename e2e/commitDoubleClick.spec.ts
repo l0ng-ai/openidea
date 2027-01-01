@@ -61,7 +61,7 @@ async function setCommitSetting(page: Page, key: "nonModal" | "doubleClickOpensD
   );
 }
 
-const diffTab = (page: Page) => page.getByRole("tab", { name: `${FILE} (HEAD ↔ Your version)` });
+const diffTab = (page: Page) => page.getByRole("tab", { name: `Commit: ${FILE}` });
 const sourceTab = (page: Page) =>
   page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab", { name: FILE, exact: true });
 

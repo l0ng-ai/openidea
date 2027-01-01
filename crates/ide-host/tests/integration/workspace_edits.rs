@@ -304,7 +304,7 @@ impl ide_jsonrpc::Handler for Gopls {
 async fn a_server_edit_may_version_files_the_editor_never_opened() {
     use ide_lsp::types::Command;
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("goapp");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("goapp");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("go.mod"), "module example.com/x\n\ngo 1.22\n").unwrap();
     let source = root.join("add.go");

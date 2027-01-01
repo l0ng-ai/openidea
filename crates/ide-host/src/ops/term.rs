@@ -2,9 +2,14 @@ use super::{Channel, Emit};
 use crate::Host;
 use ide_command::command;
 use ide_core::{IdeResult, IpcBytes, TerminalId};
-use ide_terminal::{TerminalAttach, TerminalInfo, TerminalOptions, TerminalSessionInfo};
+use ide_terminal::{
+    TerminalAttach, TerminalCompletionRequest, TerminalInfo, TerminalOptions, TerminalSessionInfo, TerminalSuggestion,
+};
 
+mod agents;
 mod images;
+
+pub use agents::TerminalAgent;
 
 const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 
@@ -55,7 +60,7 @@ pub async fn term_spawn(
                     &mut options.env,
                 );
             }
-            // Python activation is typed into the same shell the PTY starts.
+            // Generate activation for the same shell the PTY starts.
             let activation = ide_sdk::apply::terminal_activation(&project.root, &settings, &shell);
             Ok((options, activation))
         })
@@ -63,18 +68,17 @@ pub async fn term_spawn(
     } else {
         (options, None)
     };
-    let info = host.terminals.spawn(
+    let mut options = options;
+    options.env.extend(host.claude_ide.terminal_env(host.owner_window(window)));
+    let info = host.terminals.spawn_shell(
         options,
+        activation.as_deref(),
         (host.terminal_key(window), host.owner_window(window).to_owned()),
         host.window_sink(window),
         Box::new(move |chunk| {
             let _ = on_output.send(chunk);
         }),
-        None,
     )?;
-    if let Some(line) = activation {
-        let _ = host.terminals.write(info.id, &format!(" {line}\r"));
-    }
     announce_terminal(host, window, &info);
     Ok(info)
 }
@@ -274,6 +278,33 @@ pub async fn term_is_busy(host: &Host, id: TerminalId) -> IdeResult<bool> {
     host.terminals.is_busy(id)
 }
 
+/// The agent CLIs (`claude`, `codex`, …) reading input in this window's terminals right now.
+#[command(trust = always)]
+pub async fn term_agents(host: &Host, window: &str) -> IdeResult<Vec<TerminalAgent>> {
+    let processes = host.blocking(agents::processes).await?;
+    Ok(agents::running(&host.terminals, &host.terminal_key(window), &processes))
+}
+
+/// What continues the word being typed at a prompt: programs on the shell's `PATH` or paths, and
+/// in fish what its own completions offer. Those run programs such as `git` in the folder while
+/// the user types, so not in Restricted Mode.
+#[command(trust = always)]
+pub async fn term_completions(
+    host: &Host,
+    window: &str,
+    request: TerminalCompletionRequest,
+) -> IdeResult<Vec<TerminalSuggestion>> {
+    let restricted = host.project(window).is_ok_and(|p| !p.is_trusted());
+    let fish = request.fish.as_ref().filter(|_| !restricted).and_then(|f| host.terminals.fish_program(f.terminal));
+    host.blocking(move || Ok(ide_terminal::complete(&request, fish.as_deref()))).await
+}
+
+/// The newest commands of a shell's history that start with `line`; `source` is what its integration reported.
+#[command(trust = always)]
+pub async fn term_history(host: &Host, source: String, line: String) -> IdeResult<Vec<String>> {
+    host.blocking(move || Ok(ide_terminal::history(&source, &line))).await
+}
+
 /// Shell used when Settings › Terminal › Shell path is empty.
 #[command(trust = always)]
 pub fn term_default_shell() -> String {
@@ -282,8 +313,8 @@ pub fn term_default_shell() -> String {
 
 /// Installed shells for the Terminal's "New Predefined Session" menu.
 #[command(trust = always)]
-pub fn term_available_shells() -> Vec<String> {
-    ide_terminal::available_shells()
+pub async fn term_available_shells() -> Vec<String> {
+    super::blocking_value(ide_terminal::available_shells).await.unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -322,8 +353,11 @@ mod tests {
 
 ide_command::domain!(
     term:
+    term_agents,
     term_attach,
     term_available_shells,
+    term_completions,
+    term_history,
     term_default_shell,
     term_is_busy,
     term_kill,

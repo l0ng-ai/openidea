@@ -22,4 +22,14 @@ String secondParameter){combine(firstParameter, // retain call break
 secondParameter, "third");}
 public void arrays(){int[] values=new int[]{1,2,3};int[] empty=new int[]{};Function<String,String> clean=value->{return value.trim();};Runnable run=()->{System.out.println(values.length);};}
 // A comment which intentionally exceeds the right margin and should remain unwrapped with the built-in profile even when it contains many ordinary words and spaces to split on.
+
+    void firstColumn() {
+//        firstColumn( 1 );
+//firstColumn();
+/*
+  kept   as it is
+*/
+  firstColumn();
+    // indented
+    }
 }

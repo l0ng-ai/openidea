@@ -91,7 +91,7 @@ fn parse(filter: &Value) -> Option<Filter> {
             // `{ baseUri, pattern }`, the base a `WorkspaceFolder` or a URI.
             let base = relative.get("baseUri")?;
             let base = uri::uri_to_path(base.get("uri").unwrap_or(base).as_str()?)?;
-            let base = dunce::canonicalize(&base).unwrap_or(base);
+            let base = ide_core::canonicalize(&base).unwrap_or(base);
             Some(Pattern { base: Some(base), glob: matcher(relative.get("pattern")?.as_str()?)? })
         }
     };

@@ -15,7 +15,9 @@ export function installPointerFocus(win: Window = window): () => void {
   let navigating = false;
   const onPointerDown = (e: PointerEvent) => {
     navigating = false;
-    if (e.target instanceof Element) e.target.closest(CONTROL)?.setAttribute(MARK, "");
+    const control = e.target instanceof Element ? e.target.closest<HTMLElement>(CONTROL) : null;
+    // ProseMirror redraws a link in editable text when its attributes change, and the press loses its click.
+    if (control && !control.isContentEditable) control.setAttribute(MARK, "");
   };
   const onKeyDown = (e: KeyboardEvent) => {
     navigating = NAVIGATION.has(e.key);

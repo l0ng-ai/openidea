@@ -21,12 +21,12 @@ export const liveTool = (entry: AgentEntry) =>
 /**
  * Reasoning and tool calls fold together, running calls included: the run keeps its place while
  * a call finishes, and its summary line says what is running. Direct `!` shell commands stay on
- * their own row, as do edits with a preview to review inline.
+ * their own row, as do edits with a preview to review inline and compactions of the conversation.
  */
 export const isProcessEntry = (entry: AgentEntry) =>
   entry.type === "thought" ||
   entry.type === "plan" ||
-  (entry.type === "tool" && !entry.id.startsWith("shell-") && !entry.diffs.some((d) => d.preview));
+  (entry.type === "tool" && !entry.compaction && !entry.id.startsWith("shell-") && !entry.diffs.some((d) => d.preview));
 
 // Older snapshots only stored a file list. Prefer a command and its following
 // explanation that both name the file, ahead of a command that only lists it.

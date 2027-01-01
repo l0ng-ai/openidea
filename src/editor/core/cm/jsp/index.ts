@@ -22,6 +22,7 @@ import {
   type TreeFragment,
 } from "@lezer/common";
 import { JAVA_TAGS } from "../languages";
+import { javaWordChars } from "../javaInjections";
 import { parser } from "./parser";
 
 const baseHTML = html({
@@ -177,5 +178,6 @@ export function jsp(): LanguageSupport {
     baseHTML.support,
     // Markup comments out of the page, with a JSP comment, as in IntelliJ.
     baseHTML.language.data.of({ commentTokens: JSP_COMMENT }),
+    javaWordChars,
   ]);
 }

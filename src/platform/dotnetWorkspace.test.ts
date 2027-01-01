@@ -5,6 +5,8 @@ const host = vi.hoisted(() => ({
   listeners: new Set<(e: { run: number; code: number | null }) => void>(),
   dirs: new Map<string, Array<{ name: string; path: string; kind: string; excluded?: boolean }>>(),
   files: new Map<string, string>(),
+  finder: true,
+  requests: 0,
 }));
 vi.mock("@tauri-apps/api/core", () => ({
   Channel: class {
@@ -15,7 +17,22 @@ vi.mock("./ipc", () => ({
   commands: {
     runStart: host.start,
     runStop: vi.fn(async () => {}),
-    fsReadDir: async (dir: string) => host.dirs.get(dir) ?? [],
+    fsReadDir: async (dir: string) => {
+      host.requests++;
+      return host.dirs.get(dir) ?? [];
+    },
+    fsFindByExtension: async (root: string, extensions: string[], skip: string[]) => {
+      host.requests++;
+      const found: string[] = [];
+      const queue = [root];
+      while (queue.length)
+        for (const entry of host.dirs.get(queue.shift()!) ?? [])
+          if (entry.kind === "dir") {
+            if (!skip.includes(entry.name)) queue.push(entry.path);
+          } else if (extensions.some((e) => entry.name.endsWith(`.${e}`))) found.push(entry.path);
+      return found;
+    },
+    cancelRequest: async () => {},
     fsReadText: async (path: string) => {
       const text = host.files.get(path);
       if (text === undefined) throw new Error(`no ${path}`);
@@ -23,12 +40,14 @@ vi.mock("./ipc", () => ({
     },
   },
   call: <T>(promise: Promise<T>) => promise,
+  nextRequestId: () => 1,
   ideEventsReady: () => Promise.resolve(),
   onIdeEvent: (_kind: string, fn: (e: { run: number; code: number | null }) => void) => {
     host.listeners.add(fn);
     return () => host.listeners.delete(fn);
   },
 }));
+vi.mock("./hostCommands", () => ({ hostSupports: () => host.finder }));
 vi.mock("./project", () => ({
   dirname: (p: string) => p.slice(0, p.lastIndexOf("/")),
   useProject: { getState: () => ({ project: null }) },
@@ -39,6 +58,31 @@ const file = (path: string) => ({ name: path.slice(path.lastIndexOf("/") + 1), p
 const dir = (path: string) => ({ name: path.slice(path.lastIndexOf("/") + 1), path, kind: "dir" });
 
 describe(".NET workspace scan", () => {
+  it.each([
+    ["in one request", true, 1],
+    ["folder by folder on an earlier server", false, 3],
+  ])("finds the projects %s", async (_name, finder, requests) => {
+    host.finder = finder;
+    host.requests = 0;
+    host.dirs.clear();
+    host.dirs.set("/repo", [dir("/repo/b"), dir("/repo/bin"), file("/repo/App.csproj")]);
+    host.dirs.set("/repo/b", [dir("/repo/b/c"), file("/repo/b/B.fsproj"), file("/repo/b/notes.txt")]);
+    host.dirs.set("/repo/b/c", [file("/repo/b/c/C.vbproj")]);
+    host.dirs.set("/repo/bin", [file("/repo/bin/Out.csproj")]);
+    host.start.mockReset().mockRejectedValue(new Error("evaluated"));
+    try {
+      const { errors } = await dotnetWorkspace("/repo");
+      expect(errors?.map((e) => e.split(":")[0])).toEqual([
+        "/repo/App.csproj",
+        "/repo/b/B.fsproj",
+        "/repo/b/c/C.vbproj",
+      ]);
+      expect(host.requests).toBe(requests);
+    } finally {
+      host.finder = true;
+    }
+  });
+
   it("keeps a solution's .esproj in the solution but evaluates only .NET language projects (#9255)", async () => {
     host.dirs.clear();
     host.files.clear();
@@ -61,6 +105,37 @@ describe(".NET workspace scan", () => {
     ]);
     expect(evaluated).toEqual(["/repo/server/server.csproj"]);
     expect((model.errors ?? []).map((e) => e.split(":")[0])).toEqual(["/repo/server/server.csproj"]);
+  });
+
+  it("skips a native solution with no .NET language project (CMake's VS generator, #13292)", async () => {
+    host.dirs.clear();
+    host.files.clear();
+    host.dirs.set("/repo", [file("/repo/Native.sln"), dir("/repo/Native")]);
+    host.dirs.set("/repo/Native", [file("/repo/Native/ALL_BUILD.vcxproj")]);
+    host.files.set(
+      "/repo/Native.sln",
+      [
+        `Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "ALL_BUILD", "Native/ALL_BUILD.vcxproj", "{1}"`,
+        "EndProject",
+      ].join("\n"),
+    );
+    host.start.mockReset();
+    host.start.mockImplementation(async () => {
+      throw new Error("nothing should be evaluated");
+    });
+    const model = await dotnetWorkspace("/repo");
+    expect(model.solutions).toEqual([]);
+    expect(model.projects).toEqual([]);
+  });
+
+  it("keeps a solution without projects and one of other MSBuild projects", async () => {
+    host.dirs.clear();
+    host.files.clear();
+    host.dirs.set("/repo", [file("/repo/Empty.sln"), file("/repo/Db.slnx")]);
+    host.files.set("/repo/Empty.sln", "Microsoft Visual Studio Solution File, Format Version 12.00\n");
+    host.files.set("/repo/Db.slnx", '<Solution><Project Path="Db/Db.sqlproj" /></Solution>');
+    const model = await dotnetWorkspace("/repo");
+    expect(model.solutions.map((s) => s.path)).toEqual(["/repo/Empty.sln", "/repo/Db.slnx"]);
   });
 
   it("hands over the solutions first, then evaluates projects side by side in discovery order", async () => {

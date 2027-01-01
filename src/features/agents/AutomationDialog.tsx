@@ -19,7 +19,9 @@ import type {
 } from "@/bindings";
 import { useMarkupHtml } from "@/editor/lsp/markdown";
 import { executeAction } from "@/platform/actions";
+import { useFormFactor } from "@/platform/formFactor";
 import { useTx } from "@/platform/i18n";
+import { proseInputProps } from "@/platform/ime";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { basename, useProject } from "@/platform/project";
 import {
@@ -40,7 +42,7 @@ import { ConfigPickers } from "./ConfigPickers";
 import { McpPicker } from "./McpPicker";
 import { MemoryPicker } from "./MemoryPicker";
 import { SkillsPicker } from "./SkillsPicker";
-import { isPerModelOption, isPerModelOptionId, TASK_ONLY_APPROVAL } from "./composerModel";
+import { isPerModelOption, isPerModelOptionId, TASK_ONLY_APPROVAL, withCustomModels } from "./composerModel";
 import {
   closeAutomationDialog,
   confirmDiscardAutomationPrompt,
@@ -53,9 +55,8 @@ import {
   type AutomationsBackend,
 } from "./automationsModel";
 import { useAgentSettings } from "@/platform/agentSettings";
-import { providerIcon } from "./model";
-import { providerOptions as buildProviderOptions } from "./providerOptions";
-import { draftModelSettings, refreshModelsForProvider, useAgents } from "./store";
+import { ADD_AGENT, providerOptions as buildProviderOptions } from "./providerOptions";
+import { customModels, draftModelSettings, refreshModelsForProvider, useAgents, useVisibleProviders } from "./store";
 import styles from "./Automations.module.css";
 
 type TriggerKind = AutomationTrigger["kind"];
@@ -229,6 +230,7 @@ function PromptPreview({ text }: { text: string }) {
 
 function PromptContent({ preview }: { preview: boolean }) {
   const tx = useTx();
+  const touch = useFormFactor((s) => s.touch);
   const text = useAutomations((s) => s.draftPrompt);
   return (
     <div className={styles.promptContent}>
@@ -236,6 +238,7 @@ function PromptContent({ preview }: { preview: boolean }) {
         id="automation-prompt-input"
         hidden={preview}
         className={styles.promptTextarea}
+        {...proseInputProps(touch, { desktopSpellCheck: true })}
         value={text}
         onChange={(e) => setAutomationPrompt(e.target.value)}
         placeholder={tx("Describe what the agent should inspect, verify, or report on each run…")}
@@ -288,7 +291,8 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
   const agentSettings = useAgentSettings();
   const dialog = useAutomations((s) => s.dialog);
   const project = useProject((s) => s.project);
-  const providers = useAgents((s) => s.providers);
+  const providers = useVisibleProviders(dialog.editing?.provider);
+  const hidden = useAgents((s) => s.hiddenProviders);
   const draftProvider = useAgents((s) => s.draft.provider);
 
   const editing = dialog.editing;
@@ -321,7 +325,9 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
     editing && editing.workspace.kind === "project" ? editing.workspace.autoCleanWorktree : true,
   );
   const [continuity, setContinuity] = useState<AutomationContinuity>(() => editing?.continuity ?? "newTask");
-  const initialProviderId = editing?.provider || preSettings?.provider || fallbackProvider;
+  const initialProviderId =
+    editing?.provider ||
+    (preSettings?.provider && !hidden.includes(preSettings.provider) ? preSettings.provider : fallbackProvider);
   const [providerId, setProviderId] = useState(() => initialProviderId);
   const [configChoices, setConfigChoices] = useState<ConfigChoicesState>(() => {
     const state = useAgents.getState();
@@ -506,6 +512,8 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
     [selectedProvider, agentSettings.defaults],
   );
 
+  const typedModels = useProject((s) => customModels(selectedProvider, s.settings));
+
   // Exclude interactive permission/approval controls here so they don't conflict with Unattended Permissions.
   const providerConfig = useMemo<AgentConfigOption[]>(() => {
     const offered = catalog?.config ?? selectedProvider?.config ?? [];
@@ -514,7 +522,9 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
       priorModel && configChoices.base[priorModel.id] !== undefined && !offered.some((o) => o.category === "model")
         ? [...offered, { ...priorModel, values: [] }]
         : offered;
-    const base = source.filter((o) => !isPerModelOption(o) && !isExcludedAutomationOption(o));
+    const base = withCustomModels(source, typedModels).filter(
+      (o) => !isPerModelOption(o) && !isExcludedAutomationOption(o),
+    );
     const resolved = base.map((o) => {
       const explicit = configChoices.base[o.id];
       const choice = explicit ?? providerDefaultsMap[o.id];
@@ -547,7 +557,7 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
       );
     }
     return resolved;
-  }, [catalog, selectedProvider, configChoices, providerDefaultsMap]);
+  }, [catalog, selectedProvider, configChoices, providerDefaultsMap, typedModels]);
 
   const modelOption = providerConfig.find((o) => o.category === "model");
   const selectedModel = modelOption?.current ?? null;
@@ -575,7 +585,10 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
     selectedModel && Object.hasOwn((catalog ?? selectedProvider)?.thoughtLevels ?? {}, selectedModel),
   );
   const unknownModelSettings = Boolean(
-    selectedModel && modelOption?.values.some((v) => v.value === selectedModel) && !thoughtLevelsLoaded,
+    selectedModel &&
+    modelOption?.values.some((v) => v.value === selectedModel) &&
+    !typedModels?.includes(selectedModel) &&
+    !thoughtLevelsLoaded,
   );
   useEffect(() => {
     if (!selectedProviderId || !canRefreshModels || !selectedModel || !unknownModelSettings) return;
@@ -635,15 +648,15 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
   };
 
   const providerSelectOptions = useMemo<SelectOption[]>(() => {
-    const built = buildProviderOptions(providers, tx, providerIcon).filter((o) => o.value !== "__add__");
-    if (built.length) return built;
+    const built = buildProviderOptions(providers, tx).filter((o) => o.value !== ADD_AGENT);
+    if (built.length || hidden.length) return built;
     return [
       { value: "claude", label: "Claude Code" },
       { value: "codex", label: "Codex" },
       { value: "copilot", label: "GitHub Copilot" },
       { value: "gemini", label: "Gemini CLI" },
     ];
-  }, [providers, tx]);
+  }, [providers, hidden, tx]);
 
   const workspaceProjects = project?.workspace?.projects ?? (project?.root ? [project.root] : []);
   const branchOptions = useMemo<SelectOption[]>(
@@ -766,7 +779,11 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
         {
           label: editing ? "Save Changes" : "Create Automation",
           role: "default",
-          disabled: saving || !!previewError,
+          disabled:
+            saving ||
+            !!previewError ||
+            !providerId ||
+            (providerId !== editing?.provider && hidden.includes(providerId)),
           onClick: () => void handleSave(),
         },
       ]}
@@ -839,6 +856,7 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
             <div className={styles.promptBar}>
               <ConfigPickers
                 key={providerId}
+                provider={providerId}
                 config={providerConfig}
                 onChange={handleConfigChange}
                 modelRefresh={

@@ -3,11 +3,12 @@
  * test runner) and run/debug/stop actions.
  */
 import { registerEditorContribution } from "@/editor/api";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { executeAction, executeActionOrThrow, getAction, registerActions } from "@/platform/actions";
 import { initAndroidModules } from "@/platform/android";
 import { useBuildModel } from "@/platform/buildModel";
 import { getContext, setContext, useContextKeys } from "@/platform/context";
-import { call, commands, onIdeEvent, type RunConfig } from "@/platform/ipc";
+import { call, commands, isTauri, onIdeEvent, type RunConfig } from "@/platform/ipc";
 import { projectFolder, useProject } from "@/platform/project";
 import { watchSavesForAutoRerun } from "./autoRerun";
 import { parseRemoteLocation, projectLocation } from "@/platform/remote";
@@ -35,6 +36,7 @@ import {
   registerServiceSelectionItems,
   registerTitleItem,
   registerToolWindow,
+  toolWindowService,
   onBuildCompleted,
   onRunConfigurationsChanged,
 } from "@/workbench/contributions";
@@ -45,7 +47,7 @@ import {
   selectFlutterDevice,
   useFlutterDevices,
 } from "@/workbench/flutterDevices";
-import { chooserJustClosed, ConfigChooserOverlay } from "./ConfigChooser";
+import { chooserJustClosed } from "./chooserClosed";
 import {
   discover,
   resetUnitTests,
@@ -64,9 +66,11 @@ import {
   modifyContext,
   prepareMenu,
   runContextAction,
+  runPoints,
+  type RunPoint,
 } from "./contextRun";
 import { runWithExecutor } from "./executors";
-import { notifyCwdError, withExpandedCwd } from "./cwdMacros";
+import { notifyMacroError, withExpandedRunMacros } from "./cwdMacros";
 import { debugPluginJava, debugWithAgent, jdwpLaunch } from "./javaDebug";
 import { debugDotnetTest } from "./dotnetDebug";
 import { debugXcodeApp } from "./xcodeDebug";
@@ -77,6 +81,7 @@ import { RunDialogsOverlay } from "./dialogs";
 import { registerExternalTools } from "./externalTools";
 import { openImport } from "./importConfigs";
 import { watchJetbrainsImportOffer } from "./importOffer";
+import { registerUnlinkedProject } from "./unlinkedProject";
 import { registerComposerInstall } from "./composerInstall";
 import { registerNpmInstall } from "./npmInstall";
 import { registerInstallDependencies } from "./installDependencies";
@@ -101,13 +106,13 @@ import {
   runServiceSelection,
   watchServiceRunningCount,
 } from "./services";
-import { tomcatDebugExtension } from "./TomcatSessionPanel";
+import { tomcatDebugExtension } from "./tomcatDebug";
 import { liveServiceSession, serviceSessions, withoutAttachedDebug } from "./serviceSessions";
 import { ServiceImportHost } from "./serviceImport";
 import { selectedBuildTarget } from "./buildTarget";
 import { configurationChecks } from "./configurationChecks";
 import { runBeforeLaunch } from "./beforeLaunch";
-import { compoundChildren, createdConfigs } from "./configs";
+import { compoundChildren, configLabel, createdConfigs } from "./configs";
 import { targetDebuggable, remoteDebugBlocked } from "./remote";
 import { debugOnTarget } from "./targetDebug";
 import { isDebugOnly, registerBuiltinTypes, typeForConfig } from "./types";
@@ -117,9 +122,12 @@ import {
   installBuildTomcatSync,
   listenForApplicationDeactivation,
   showApplicationUpdate,
+  updateClasses,
+  updateTargetConfigId,
   updatableSessions,
 } from "./applicationUpdate";
 import { hotReload, hotReloadSession, hotRestart, syncFlutterRunApps } from "./flutterHotReload";
+import { registerAndroidBuildActions } from "./androidBuild";
 import { registerFlutterBuildActions } from "./flutterBuild";
 import { selectAndroidVariant, toggleAndroidVariants } from "./AndroidVariantChooser";
 import {
@@ -138,13 +146,24 @@ import { makeGutter } from "./makeGutter";
 import { npmGutter } from "./npmGutter";
 import { syncClangdDatabase } from "./clangdDatabase";
 import { launchSettingsGutter } from "./launchSettingsGutter";
+import { terraformGutter } from "./terraformGutter";
 import { runGutter } from "./runGutter";
-import { markdownCommandGutter } from "./markdownCommands";
+import { previewBlockCommands } from "@/platform/markdownCommands";
+import { commandMenuItems, markdownCommandGutter, type CommandEntry } from "./markdownCommands";
 import { gradleDelegation } from "./gradleRun";
 import { activateStackTrace, useStackTraces } from "./stackTrace";
+import { watchCopiedTraces } from "./clipboardTraces";
+import { activateTestImport } from "./importedTests";
 import { activateThreadDumps } from "./threadDump/actions";
 import { activateDotnetDiagnostics } from "./dotnetDiagnostics/actions";
 import { clearRuntimeCache } from "./runtimes";
+import {
+  openRunConfigsWindow,
+  RUN_CONFIGS_CHANGED,
+  RUN_CONFIGS_CLOSED,
+  type RunConfigsChangedPayload,
+  type RunConfigsClosedPayload,
+} from "./runConfigsWindow";
 import {
   adoptTemporary,
   applyConsoleSettings,
@@ -152,6 +171,7 @@ import {
   currentFileSelected,
   prepareLaunch,
   rescheduleConsoleFlushes,
+  settlePendingModify,
   setBeforeLaunchRunner,
   loadConfigs,
   failedTests,
@@ -161,6 +181,7 @@ import {
   rerunConfig,
   rerunSession,
   resetRuns,
+  ownsRunTab,
   runningSessions,
   saveUserConfigs,
   dropStaleContextConfigs,
@@ -174,8 +195,11 @@ import {
   trackRecentConfigurations,
   useRun,
   isLive,
+  type SessionStatus,
+  whenStopped,
 } from "./store";
 import { rerunFailedConfigs } from "./testing/rerun";
+import { recentTests, useRecentTests } from "./recentTests";
 import { TEST_TREE_FOCUS, testTree } from "./testTree";
 import { startAgentRun, trimAgentArchive, type AgentRunRequest } from "./agentRuns";
 import { selectedTarget } from "./sessionTargets";
@@ -185,18 +209,55 @@ import { tx } from "@/platform/i18n";
 import { UNITY_CONFIG_KIND, UNITY_TEST_KIND, showUnityAttach } from "./unity";
 import { registerUnityTestActions } from "./unityActions";
 
+const ConfigChooserOverlay = lazyWhen(
+  () => useRun((s) => s.chooserOpen),
+  () => import("./ConfigChooser").then((m) => m.ConfigChooserOverlay),
+);
+
+const RecentTestsOverlay = lazyWhen(
+  () => useRecentTests((s) => s.open),
+  () => import("./RecentTestsPopup").then((m) => m.RecentTestsOverlay),
+);
+
 function trackFailedTestSelection(): () => void {
   let signature = "";
   let generation = 0;
+  const EMPTY: string[][] = [];
+  let lastId: string | null | undefined;
+  let lastStatus: SessionStatus | undefined;
+  let lastBase: RunConfig | undefined;
+  let lastPaths: string[][] = EMPTY;
   const update = () => {
     const state = useRun.getState();
-    const id =
-      (state.activeSession && failedTests(state.activeSession).length ? state.activeSession : null) ??
-      [...state.sessions].reverse().find((s) => failedTests(s.id).length > 0)?.id;
+    let id: string | null = null;
+    let paths: string[][] = EMPTY;
+    if (state.activeSession) {
+      const activePaths = failedTests(state.activeSession);
+      if (activePaths.length) {
+        id = state.activeSession;
+        paths = activePaths;
+      }
+    }
+    if (!id) {
+      for (const s of [...state.sessions].reverse()) {
+        const p = failedTests(s.id);
+        if (p.length) {
+          id = s.id;
+          paths = p;
+          break;
+        }
+      }
+    }
     const session = state.sessions.find((s) => s.id === id);
     const base = session && baseConfigOf(session);
-    const paths = id ? failedTests(id) : [];
-    const next = JSON.stringify([id, session?.status, base, paths]);
+    const status = session?.status;
+    // Fast path for output flushes: the cached paths array changes whenever the tree's version does.
+    if (id === lastId && status === lastStatus && base === lastBase && paths === lastPaths) return;
+    const next = JSON.stringify([id, status, base, paths]);
+    lastId = id;
+    lastStatus = status;
+    lastBase = base;
+    lastPaths = paths;
     if (next === signature) return;
     signature = next;
     const request = ++generation;
@@ -272,9 +333,9 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
   if (android && (await androidDebugRefused(config, show))) return;
   config = await withChosenVariant(config);
   try {
-    config = await withExpandedCwd(config);
+    config = await withExpandedRunMacros(config);
   } catch (e) {
-    return notifyCwdError(config, e);
+    return notifyMacroError(config, e);
   }
   try {
     // An Android App's run gets the device ready itself, where Stop can end the wait for an emulator.
@@ -559,12 +620,7 @@ function stopAction(arg?: unknown) {
   }
   const debug = useDebugRunSessions.getState().sessions;
   const items = [
-    ...withoutAttachedDebug(running, useDebugRunSessions.getState().serviceSessions).map((s): MenuItem => ({
-      label: s.config.name,
-      verbatim: true,
-      icon: "run",
-      run: () => void stopSession(s.id),
-    })),
+    ...runningItems((id) => void stopSession(id)),
     ...menuGroupItems("stopProcess", { paths: [] }),
     // The build running in the Build window (Build Project, a CMake build configuration).
     ...(ctx["build.running"] && getAction("build.stop")
@@ -599,6 +655,35 @@ function stopAction(arg?: unknown) {
   ]);
 }
 
+/** Live runs not already listed through their debugger, by the name their tab shows. */
+function runningItems(run: (sessionId: string) => void): MenuItem[] {
+  const { configs } = useRun.getState();
+  return withoutAttachedDebug(runningSessions(), useDebugRunSessions.getState().serviceSessions).map((s) => ({
+    label: configLabel(s.config, configs),
+    verbatim: true,
+    icon: "run",
+    run: () => run(s.id),
+  }));
+}
+
+/** IDEA's Show Running List: the live Run and Debug sessions; a chosen one comes to the front. */
+function showRunningList() {
+  const items = [
+    ...runningItems((id) => {
+      if (!useRun.getState().sessions.some((s) => s.id === id)) return;
+      useRun.setState({ activeSession: id });
+      toolWindowService().show("run", true);
+    }),
+    ...useDebugRunSessions.getState().sessions.map((s): MenuItem => ({
+      label: s.config ? configLabel(s.config, useRun.getState().configs) : s.name,
+      verbatim: true,
+      icon: "debug",
+      run: () => s.show(),
+    })),
+  ];
+  if (items.length) showContextMenu(stopMenuAt(false), [{ kind: "header", label: "Running" }, ...items]);
+}
+
 /** Under the run widget's Stop when it was clicked, else under the configuration chooser. */
 function stopMenuAt(fromWidget: boolean) {
   const anchor =
@@ -623,7 +708,7 @@ function useRunningCount(): number | null {
 }
 
 const CONFIG_FILES =
-  /(?:^|\/)(?:\.openidea\/run(?:\.local)?\.toml|package\.json|deno\.jsonc?|Cargo\.toml|build\.gradle(?:\.kts)?|pom\.xml|go\.(?:mod|work)|pyproject\.toml|setup\.cfg|pytest\.ini|manage\.py|Makefile|justfile|CMakeLists\.txt|CMakeCache\.txt|index-[^/]+\.json)$/;
+  /(?:^|\/)(?:\.openidea\/run(?:\.local)?\.toml|package\.json|deno\.jsonc?|Cargo\.toml|gleam\.toml|build\.gradle(?:\.kts)?|pom\.xml|go\.(?:mod|work)|pyproject\.toml|setup\.cfg|pytest\.ini|manage\.py|Makefile|justfile|CMakeLists\.txt|CMakeCache\.txt|index-[^/]+\.json)$/;
 
 const RELOAD_DEBOUNCE_MS = 300;
 const RELOAD_MAX_WAIT_MS = 1000;
@@ -644,8 +729,35 @@ function scheduleReload() {
 
 const useEditConfigsOpen = () => useRun((s) => s.editorOpen);
 
+function listenForRunConfigsWindow(): () => void {
+  if (!isTauri()) return () => {};
+  let disposed = false;
+  const unlisteners: Array<() => void> = [];
+  const win = getCurrentWebviewWindow();
+  void win
+    .listen<RunConfigsChangedPayload>(RUN_CONFIGS_CHANGED, async ({ payload }) => {
+      settlePendingModify(true);
+      await loadConfigs();
+      if (payload.selectedId) selectConfig(payload.selectedId);
+      if (payload.launch) {
+        void executeAction(payload.launch.debug ? "run.debugConfig" : "run.runConfig", payload.launch.id);
+      }
+    })
+    .then((u) => (disposed ? u() : unlisteners.push(u)));
+  void win
+    .listen<RunConfigsClosedPayload>(RUN_CONFIGS_CLOSED, ({ payload }) => {
+      settlePendingModify(payload.saved);
+    })
+    .then((u) => (disposed ? u() : unlisteners.push(u)));
+  return () => {
+    disposed = true;
+    unlisteners.forEach((u) => u());
+  };
+}
+
 export function activate(): () => void {
   const disposers: Array<() => void> = [
+    listenForRunConfigsWindow(),
     // The performance harness (`perf/`): a console streaming generated output.
     import.meta.env.DEV || import.meta.env.MODE === "perf"
       ? registerActions([
@@ -670,6 +782,15 @@ export function activate(): () => void {
       stripe: "onUse",
       order: 7,
       component: lazyComponent(() => import("./UnitTestsView").then((m) => m.UnitTestsView)),
+    }),
+    // The Debug tool window's console toolbar shows the Update button for debugged application
+    // configurations; the Run view has its own button. `ContributedToolbar` passes the session's
+    // `defaultArg` ({ id, configId, kind, running, debug }) to `run.updateApplication`.
+    registerMenuSlotItem("runConsole.toolbar", {
+      action: "run.updateApplication",
+      label: "Update Application",
+      icon: "refresh",
+      when: 'runDebug && runActive && (runConfigKind == "tomcat" || runConfigKind == "spring-boot")',
     }),
     registerActions([
       {
@@ -754,18 +875,21 @@ export function activate(): () => void {
     registerUnityTestActions(),
     registerGoActions(),
     registerSwiftPackageActions(),
+    registerAndroidBuildActions(),
     registerFlutterBuildActions(),
     registerXcodeCleanActions(),
     syncCMakeBuildMenu(),
     registerCocoaPodsActions(),
     registerRunTabActions(),
     registerComposerInstall(),
+    registerUnlinkedProject(),
     registerNpmInstall(),
     registerInstallDependencies(),
     syncClangdDatabase(),
     registerXcodeFiles(),
     registerPubspecCommands(),
     registerOverlay({ id: "run.chooser", component: ConfigChooserOverlay }),
+    registerOverlay({ id: "run.recentTests", component: RecentTestsOverlay }),
     registerOverlay({
       id: "run.editConfigs",
       component: lazyWhen(useEditConfigsOpen, () => import("./EditConfigsDialog").then((m) => m.EditConfigsOverlay)),
@@ -800,8 +924,11 @@ export function activate(): () => void {
       },
     }),
     onWorkflowSettingsChange((w) => w.console, applyConsoleSettings),
+    onWorkflowSettingsChange((w) => [w.run.autoDetectConfigurations, w.run.excludedConfigurationTypes], scheduleReload),
     registerExternalTools(),
     activateStackTrace(),
+    watchCopiedTraces(),
+    activateTestImport(),
     activateThreadDumps(),
     activateDotnetDiagnostics(),
     listenForApplicationDeactivation(),
@@ -823,6 +950,7 @@ export function activate(): () => void {
     registerEditorContribution({ id: "run.npmScripts", order: 58, extensions: npmGutter }),
     registerEditorContribution({ id: "run.markdownCommands", order: 58, extensions: markdownCommandGutter }),
     registerEditorContribution({ id: "run.launchSettings", order: 58, extensions: launchSettingsGutter }),
+    registerEditorContribution({ id: "run.terraform", order: 58, extensions: terraformGutter }),
     registerMenuGroup({
       id: "run.context",
       menus: ["editor", "projectView", "editorTab"],
@@ -831,12 +959,45 @@ export function activate(): () => void {
     }),
     registerActions([
       {
+        id: "run.markdownBlock",
+        title: "Run Markdown Code Block",
+        category: "Run",
+        hidden: true,
+        run: async ({ arg }) => {
+          if (!arg || typeof arg !== "object") return;
+          const { language, source, path, x, y } = arg as {
+            language?: string | null;
+            source?: string;
+            path?: string;
+            x?: number;
+            y?: number;
+          };
+          if (!path || typeof source !== "string") return;
+          const commands = previewBlockCommands(typeof language === "string" ? language : null, source);
+          if (!commands.length) return;
+          const entry: CommandEntry = { kind: "block", name: "preview", line: 0, lines: commands };
+          const items = await commandMenuItems(entry, path);
+          const first = items.length === 1 ? items[0] : undefined;
+          if (first && "run" in first) first.run?.();
+          else if (items.length > 1)
+            showContextMenu({ clientX: typeof x === "number" ? x : 0, clientY: typeof y === "number" ? y : 0 }, items);
+        },
+      },
+      {
         id: "run.updateApplication",
         title: "Update Application",
         category: "Run",
         icon: "refresh",
         when: "run.updatableRunning",
-        run: () => showApplicationUpdate(),
+        run: ({ arg }) => showApplicationUpdate(updateTargetConfigId(arg)),
+      },
+      {
+        id: "run.updateClasses",
+        title: "Update classes and resources",
+        category: "Run",
+        hidden: true,
+        run: ({ arg }) =>
+          updateClasses(arg && typeof arg === "object" && "configId" in arg ? String(arg.configId) : ""),
       },
       {
         id: "run.run",
@@ -898,6 +1059,14 @@ export function activate(): () => void {
         run: ({ arg }) => stopAction(arg),
       },
       {
+        id: "run.showRunningList",
+        title: "Show Running List",
+        category: "Run",
+        when: "projectOpen",
+        enabled: () => runningSessions().length > 0 || useDebugRunSessions.getState().sessions.length > 0,
+        run: showRunningList,
+      },
+      {
         id: "run.stopProcess",
         title: "Stop",
         category: "Run",
@@ -908,6 +1077,13 @@ export function activate(): () => void {
           if (session) await stopSession(session.id);
           else await call(commands.runStop(arg));
         },
+      },
+      {
+        id: "run.whenStopped",
+        title: "Wait for a Stopping Process",
+        category: "Run",
+        hidden: true,
+        run: ({ arg }) => (typeof arg === "number" ? whenStopped(arg) : undefined),
       },
       {
         id: "run.rerun",
@@ -1148,10 +1324,13 @@ export function activate(): () => void {
         keywords: ["run configuration", "launch"],
         run: async ({ arg }) => {
           await ensureConfigs();
+          const target = typeof arg === "string" ? arg : null;
+          useRun.setState({ chooserOpen: false });
+          if (await openRunConfigsWindow({ target })) return;
           useRun.setState({
             editorOpen: true,
             chooserOpen: false,
-            editTarget: typeof arg === "string" ? arg : null,
+            editTarget: target,
           });
         },
       },
@@ -1204,6 +1383,16 @@ export function activate(): () => void {
               key: "run-rerun-failed",
             });
         },
+      },
+      {
+        id: "run.recentTests",
+        title: "Recent Tests",
+        description: "Rerun a test that failed lately, or tests that passed",
+        category: "Run",
+        when: "projectOpen",
+        keywords: ["rerun", "failed tests"],
+        enabled: () => recentTests().length > 0,
+        run: () => useRecentTests.setState({ open: true }),
       },
       {
         id: "run.expandAllTests",
@@ -1305,6 +1494,24 @@ export function activate(): () => void {
             prepared: true,
           });
           if (!session || session.status === "failed") throw new Error("The run did not start");
+        },
+      },
+      {
+        id: "run.mcpPoints",
+        title: "Find Run Points for an Agent",
+        description:
+          "Reports the run points of `{ path, text, line }` to the MCP server's `get_run_configurations`: all of the file's, or the one at `line`.",
+        category: "Run",
+        hidden: true,
+        when: "projectOpen",
+        run: async ({ arg }) => {
+          const { path, text, line, onFound } = arg as {
+            path: string;
+            text: string;
+            line: number | null;
+            onFound: (points: RunPoint[]) => void;
+          };
+          onFound(await runPoints(path, text, line));
         },
       },
       {
@@ -1453,14 +1660,44 @@ export function activate(): () => void {
           const config = configFromArg(arg);
           if (!config) return;
           // `{ config, onExit }`: told when the process exits, or right away when it didn't start.
-          const onExit = (arg as { onExit?: (code: number | null, stopped: boolean) => void } | null)?.onExit;
+          // With it, `show: false` leaves the Run window closed, aborting `signal` stops the process, and
+          // runs with the same `launch` keep each other's tabs.
+          const { onExit, show, signal, launch } = (typeof arg === "object" && arg !== null ? arg : {}) as {
+            onExit?: (code: number | null, stopped: boolean) => void;
+            show?: boolean;
+            signal?: AbortSignal;
+            launch?: string;
+          };
           if (typeof onExit !== "function") {
             await startRun(config);
             return;
           }
-          const session = await startRun(config, undefined, undefined, { onExit });
-          if (!session || session.status === "failed") onExit(null, false);
-          else if (session.runId === null && session.status === "finished") onExit(session.exitCode, !!session.stopped);
+          let ended = false;
+          const end = (code: number | null, stopped: boolean) => {
+            if (ended) return;
+            ended = true;
+            onExit(code, stopped);
+          };
+          const session = await startRun(config, undefined, undefined, {
+            onExit: end,
+            show,
+            chain: launch ? [launch] : undefined,
+          });
+          if (!session || session.status === "failed") return end(null, false);
+          if (session.runId === null && session.status === "finished") return end(session.exitCode, !!session.stopped);
+          const { id } = session;
+          // A tab closed or rerun meanwhile takes its exit listener with it.
+          const watch = () => {
+            if (!ended && !ownsRunTab(id, end)) end(null, true);
+            if (ended) unsubscribe();
+          };
+          const unsubscribe = useRun.subscribe(watch);
+          watch();
+          const stop = () => {
+            if (!ended && ownsRunTab(id, end)) void stopSession(id);
+          };
+          if (signal?.aborted) stop();
+          else signal?.addEventListener("abort", stop, { once: true });
         },
       },
       {
@@ -1632,6 +1869,8 @@ export function activate(): () => void {
     onIdeEvent("settingsChanged", (e) => {
       if (
         !e.key ||
+        // `run.local.toml` was edited; Git ignores it, so `fsChanged` leaves it out.
+        e.key === "run.local" ||
         e.key === "languages" ||
         e.key.startsWith("languages.") ||
         e.key === "cmake" ||

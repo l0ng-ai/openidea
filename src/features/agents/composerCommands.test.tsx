@@ -855,10 +855,10 @@ describe("New Task composer OS file drop", () => {
       images: [{ mimeType: "image/png", data: "iVBORw0KGgo=", name: "shot.png", inlineNumber: 1 }],
       imageSequence: 1,
     });
-    expect(screen.getByTitle("/Users/me/Desktop/recording one.mov")).toHaveTextContent("recording one.mov");
-    fireEvent.click(
-      within(screen.getByTitle("/Users/me/Desktop/huge.png")).getByRole("button", { name: "Remove File" }),
-    );
+    // A chip's tooltip leads with the file's path; size and capability notes follow it.
+    const chip = (path: string) => screen.getByTitle((title) => title === path || title.startsWith(`${path} `));
+    expect(chip("/Users/me/Desktop/recording one.mov")).toHaveTextContent("recording one.mov");
+    fireEvent.click(within(chip("/Users/me/Desktop/huge.png")).getByRole("button", { name: "Remove File" }));
     expect(composerDraft(HOME).files.map((f) => f.rel)).toEqual(["recording one.mov"]);
   });
 });

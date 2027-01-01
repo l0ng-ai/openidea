@@ -32,7 +32,8 @@ import {
 import type { SelectOption } from "@/ui/Select";
 import { revealVertically } from "@/ui/Tabs";
 import { setMuted, useBreakpoints } from "../breakpoints/store";
-import { frameLabel, frameSourceNote, groupFrames } from "../frames";
+import { frameLabel, frameName, frameSourceNote, groupFrames, withoutArguments } from "../frames";
+import { toggleFramesView, useFramesView } from "../framesView";
 import { blurDebugView, focusDebugView } from "./focusedView";
 import { useActionEnabled } from "./useActionEnabled";
 import {
@@ -40,7 +41,9 @@ import {
   closeSessionTab,
   evaluate,
   frameLocals,
+  isFinished,
   isLive,
+  isProcessStopping,
   isThreadSuspended,
   selectFrame,
   selectSession,
@@ -53,7 +56,7 @@ import {
 } from "../state";
 import { ContributedToolbar } from "@/workbench/ContributedToolbar";
 import { remoteWaitingNote } from "../remote";
-import { sessionTabs } from "./sessionTabs";
+import { sessionTabGroups } from "./sessionTabs";
 import { debugTabMenu } from "../tabActions";
 import { stopNote } from "../js/eventBreakpoints";
 import { NetworkView } from "../js/NetworkView";
@@ -65,6 +68,7 @@ import { memoryViewRevealed, useMemoryView } from "../memoryView/memoryViewState
 import { DisassemblyPane } from "../disassembly/DisassemblyPane";
 import { disassemblyRevealed, useDisassembly } from "../disassembly/disassemblyState";
 import { DebugConsole } from "./DebugConsole";
+import { useInlineWatches } from "../inlineWatches";
 import { VariablesView, type VarRoot } from "./VariablesView";
 import { useExpressionCompletion } from "./ExpressionCompletion";
 import { pushHistory, readHistory } from "./expressionHistory";
@@ -75,12 +79,13 @@ import { useToolWindowPanelAnchor } from "@/workbench/toolwindows/store";
 import styles from "./DebugToolWindow.module.css";
 import { tx, useTx } from "@/platform/i18n";
 
-function ToolButton({ action, icon, tone }: { action: string; icon: string; tone?: "danger" }) {
+function ToolButton({ action, icon, tone, title }: { action: string; icon: string; tone?: "danger"; title?: string }) {
   const enabled = useActionEnabled(action);
   return (
     <IconButton
       icon={icon}
       action={action}
+      title={title}
       size="small"
       iconSize={16}
       disabled={!enabled}
@@ -98,6 +103,7 @@ const MORE_ITEMS: MenuItem[] = [
   { kind: "separator" },
   { kind: "action", action: "debug.runToCursor", icon: "run-to-cursor" },
   { kind: "action", action: "debug.forceRunToCursor", icon: "force-run-to-cursor" },
+  { kind: "action", action: "debug.setNextStatement" },
   { kind: "separator" },
   { kind: "action", action: "debug.showExecutionPoint", icon: "show-execution-point" },
   { kind: "separator" },
@@ -109,6 +115,8 @@ const MORE_ITEMS: MenuItem[] = [
   { kind: "action", action: "debug.dotnetHeapSnapshot", icon: "heap-snapshot" },
 ];
 
+const MORE_SETTINGS: MenuItem[] = [{ kind: "separator" }, { kind: "action", action: "debug.unmuteOnFinish" }];
+
 function MoreActions() {
   const ref = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
@@ -117,7 +125,10 @@ function MoreActions() {
     return a && isLive(a) && a.caps?.jsPage ? a.id : null;
   });
   const recording = useJsProfile((s) => page != null && !!s.recording[page]);
-  const items = useMemo(() => [...MORE_ITEMS, ...pageProfileItems(page != null, recording)], [page, recording]);
+  const items = useMemo(
+    () => [...MORE_ITEMS, ...pageProfileItems(page != null, recording), ...MORE_SETTINGS],
+    [page, recording],
+  );
   return (
     <>
       <IconButton
@@ -150,49 +161,85 @@ async function setVariablesOnBreakpoint(on: boolean) {
 }
 
 function statusText(s: DebugSession): string {
+  if (isProcessStopping(s) || s.status === "stopping") return "Stopping…";
   if (s.status === "terminated") return s.exitCode != null ? `Finished · exit code ${s.exitCode}` : "Finished";
   if (s.status === "starting") return "Starting…";
   return s.status === "paused" ? "Suspended" : "Running";
 }
 
-/** Tool window header: one tab per debug session (`main ×`), like IDEA's content tabs. */
+/** Tool window header: one tab per root debug session (`main ×`), like IDEA's content tabs. */
 export function DebugTabs() {
   const sessions = useDebug((s) => s.sessions);
   const active = useDebug((s) => s.active);
   const list = Object.values(sessions);
   if (!list.length) return null;
-  const tabs = sessionTabs(list);
-  const ownerOf = (id: string) => tabs.find((t) => t.session.id === +id)?.owner ?? +id;
-  const items: TabItem[] = tabs.map(({ session: s, child, owner }) => ({
+  const groups = sessionTabGroups(list);
+  const ownerOf = (id: string) => groups.find((g) => g.tab.session.id === +id)?.tab.owner ?? +id;
+  const items: TabItem[] = groups.map(({ tab: { session: s, child, owner } }) => ({
     id: String(s.id),
     label: child ? tx`${s.name} (child)` : s.name,
     text: s.name,
     verbatim: true,
     icon: "debug",
-    italic: s.status === "terminated",
+    italic: isFinished(s),
     closable: true,
     pinned: !child && !!sessions[owner]?.pinned,
     tooltip: statusText(s),
   }));
   // A browser launch's own session has no tab: its page's tab stands for it.
-  const shown = tabs.find((t) => t.session.id === active) ?? tabs.find((t) => t.owner === active);
+  const activeGroup =
+    groups.find((g) => g.tab.session.id === active || g.tab.owner === active) ??
+    groups.find((g) => g.children.some((c) => c.session.id === active || c.owner === active));
+  const activeChild = activeGroup?.children.find((c) => c.session.id === active || c.owner === active);
+  const children = activeGroup?.children ?? [];
+  const childOptions: SelectOption[] = children.map(({ session: child }) => ({
+    value: String(child.id),
+    label: child.name,
+    verbatim: true,
+    icon: "debug",
+    tree: { depth: childDepth(child, activeGroup!.tab.session.id, sessions) },
+  }));
+  const shown = activeGroup?.tab.session.id;
   return (
-    <Tabs
-      variant="compact"
-      className={styles.sessionTabs}
-      aria-label="Debug sessions"
-      items={items}
-      activeId={shown ? String(shown.session.id) : null}
-      onSelect={(id) => selectSession(+id)}
-      onClose={(id) => void closeSessionTab(ownerOf(id))}
-      onTogglePin={(id) => void executeAction("debug.pinTab", ownerOf(id))}
-      onContextMenu={(id, e) => {
-        e.preventDefault();
-        showContextMenu(e, debugTabMenu(ownerOf(id)), { owner: e.currentTarget });
-      }}
-      panelIdPrefix="openidea-debug"
-    />
+    <div className={styles.sessionHeader}>
+      <Tabs
+        variant="compact"
+        className={styles.sessionTabs}
+        aria-label="Debug sessions"
+        items={items}
+        activeId={shown != null ? String(shown) : null}
+        onSelect={(id) => selectSession(+id)}
+        onClose={(id) => void closeSessionTab(ownerOf(id))}
+        onTogglePin={(id) => void executeAction("debug.pinTab", ownerOf(id))}
+        onContextMenu={(id, e) => {
+          e.preventDefault();
+          showContextMenu(e, debugTabMenu(ownerOf(id)), { owner: e.currentTarget });
+        }}
+        panelIdPrefix="openidea-debug"
+      />
+      {children.length > 0 && (
+        <Select
+          variant="ghost"
+          className={styles.sessionChildren}
+          aria-label={tx("Processes")}
+          title={tx("Processes")}
+          placeholder={tx("Processes")}
+          value={activeChild ? String(activeChild.session.id) : null}
+          options={childOptions}
+          onChange={(id) => selectSession(+id)}
+          searchable={children.length > 5}
+        />
+      )}
+    </div>
   );
+}
+
+/** Indentation of a child session under its root tab: direct children at 1. */
+function childDepth(session: DebugSession, root: number, sessions: Record<number, DebugSession>): number {
+  let depth = 1;
+  for (let parent = session.parent; parent != null && parent !== root; parent = sessions[parent]?.parent ?? null)
+    depth++;
+  return depth;
 }
 
 /**
@@ -318,8 +365,13 @@ function DebugView({ consolePane, sideDocked = false }: { consolePane?: ReactNod
     <div className={styles.root}>
       <div className={styles.toolbar}>
         <Toolbar className={styles.actions} aria-label="Debugger actions">
-          <ToolButton action="debug.rerun" icon="rerun" />
-          <ToolButton action="debug.stop" icon="stop" tone="danger" />
+          <ToolButton action="debug.rerun" icon="restart-debug" />
+          <ToolButton
+            action="debug.stop"
+            icon="stop"
+            tone="danger"
+            title={isProcessStopping(active) ? tx`Stopping… (click to kill)` : undefined}
+          />
           <span className={styles.sep} aria-hidden />
           <ToolButton action="debug.resume" icon="resume" />
           <ToolButton action="debug.pause" icon="pause" />
@@ -528,8 +580,10 @@ function ThreadSelector({ session }: { session: DebugSession }) {
 }
 
 function FramesPane({ session }: { session: DebugSession }) {
+  const processStopping = useDebug(() => isProcessStopping(session));
   const root = useProject((s) => s.project?.root ?? null);
   const [showAll, setShowAll] = useState(false);
+  const view = useFramesView();
   const list = useRef<HTMLDivElement>(null);
   const selectedRow = useRef<HTMLButtonElement>(null);
   const items = useMemo(
@@ -566,21 +620,13 @@ function FramesPane({ session }: { session: DebugSession }) {
         aria-label={tx("Frames")}
         tabIndex={0}
         onKeyDown={onKeyDown}
-        onFocus={() =>
-          focusDebugView({
-            view: "frames",
-            jumpToSource: () => {
-              const f = session.frames.find((x) => x.id === session.selectedFrame);
-              if (f) void revealFrame(f, true);
-            },
-          })
-        }
+        onFocus={() => focusDebugView({ view: "frames" })}
         onBlur={() => blurDebugView("frames")}
       >
         {!paused && (
           <div className={styles.note}>
             {session.status === "terminated"
-              ? tx("Finished")
+              ? tx(processStopping ? "Stopping…" : "Finished")
               : (remoteWaitingNote(rootOf(session).runConfig, reconnecting, session.status === "starting") ??
                 tx("Running…"))}
           </div>
@@ -630,7 +676,7 @@ function FramesPane({ session }: { session: DebugSession }) {
                   {
                     label: "Jump to Source",
                     shortcut: shortcutLabel("debug.jumpToSource", "F4"),
-                    disabled: !item.frame.path,
+                    disabled: !item.frame.path && !item.frame.sourceUrl,
                     run: () => void revealFrame(item.frame, true),
                   },
                   {
@@ -654,6 +700,28 @@ function FramesPane({ session }: { session: DebugSession }) {
                     run: () => setShowAll((v) => !v),
                   },
                   {
+                    label: "Customize Threads View",
+                    submenu: [
+                      {
+                        label: "Show Line Numbers",
+                        checked: view.lineNumbers,
+                        run: () => toggleFramesView("lineNumbers"),
+                      },
+                      {
+                        label: "Show Source File Names",
+                        checked: view.fileNames,
+                        run: () => toggleFramesView("fileNames"),
+                      },
+                      {
+                        label: "Show Argument Types",
+                        checked: view.argumentTypes,
+                        // Most adapters, debugpy for one, send names without them.
+                        disabled: session.frames.every((f) => withoutArguments(f.name) === f.name),
+                        run: () => toggleFramesView("argumentTypes"),
+                      },
+                    ],
+                  },
+                  {
                     label: "Copy Stack",
                     icon: "copy",
                     run: () =>
@@ -669,12 +737,14 @@ function FramesPane({ session }: { session: DebugSession }) {
               <Icon name="method" size={16} className={styles.frameIcon} />
               <span className={styles.frameText}>
                 <span className={styles.frameLabel}>
-                  <span className={styles.frameName}>{item.frame.name}</span>
-                  {item.frame.path && item.frame.line >= 0 && (
+                  <span className={styles.frameName}>{frameName(item.frame, view)}</span>
+                  {view.lineNumbers && item.frame.path && item.frame.line >= 0 && (
                     <span className={styles.frameLine}>:{item.frame.line + 1}</span>
                   )}
                 </span>
-                {item.frame.path && <span className={styles.frameFile}>, {basename(item.frame.path)}</span>}
+                {view.fileNames && item.frame.path && (
+                  <span className={styles.frameFile}>, {basename(item.frame.path)}</span>
+                )}
                 {item.frame.missingSource && (
                   <span className={styles.frameFile}>
                     {`${item.frame.module && !item.frame.path ? `, ${item.frame.module}` : ""} (${
@@ -700,7 +770,10 @@ interface EvalRow {
 }
 
 function VariablesPane({ session }: { session: DebugSession }) {
+  const processStopping = useDebug(() => isProcessStopping(session));
   const watches = useDebug((s) => s.watches);
+  const inlineWatches = useInlineWatches((s) => s.watches);
+  const inlineResults = useInlineWatches((s) => s.results);
   const stopSeq = useDebug((s) => s.stopSeq);
   const variablesEpoch = useDebug((s) => s.variablesEpoch);
   const settings = useProject((s) => s.settings);
@@ -723,6 +796,7 @@ function VariablesPane({ session }: { session: DebugSession }) {
     rows: [],
   });
   const frame = session.status === "paused" ? session.selectedFrame : null;
+  const framePath = session.frames.find((f) => f.id === frame)?.path;
   // The stop, refresh and frame the variables are shown for. Variable references are only valid within it.
   const generation = (stopSeq * 1000 + (variablesEpoch % 1000)) * 100000 + (frame ?? 0);
   const historyOpen = frame != null && history?.sessionId === session.id && history.stopSeq === stopSeq;
@@ -792,6 +866,19 @@ function VariablesPane({ session }: { session: DebugSession }) {
         variable: lastEval.result,
         error: lastEval.error,
       });
+    for (const w of inlineWatches) {
+      if (frame == null || w.path !== framePath) continue;
+      const r = inlineResults[w.id];
+      out.push({
+        // An edited watch is another row: nothing loaded for the old expression applies to it.
+        key: `inline:${w.id}:${w.expression}`,
+        kind: "watch",
+        name: w.expression,
+        variable: r?.variable ?? null,
+        error: r?.error ?? null,
+        inlineWatch: w,
+      });
+    }
     // While the program runs, a debugger that evaluates without suspending gives the values.
     const watchRows = frame == null ? liveWatches : watchData.generation === generation ? watchData.rows : [];
     for (const w of watches) {
@@ -829,7 +916,19 @@ function VariablesPane({ session }: { session: DebugSession }) {
       }
     }
     return out;
-  }, [lastEval, watches, watchData, scopeData, frame, generation, live, liveWatches]);
+  }, [
+    lastEval,
+    inlineWatches,
+    inlineResults,
+    framePath,
+    watches,
+    watchData,
+    scopeData,
+    frame,
+    generation,
+    live,
+    liveWatches,
+  ]);
 
   const run = async () => {
     const e = expression.trim();
@@ -950,7 +1049,7 @@ function VariablesPane({ session }: { session: DebugSession }) {
       {frame == null && !watches.length && !lastEval ? (
         <div className={styles.note}>
           {session.status === "terminated"
-            ? tx("The session has finished.")
+            ? tx(processStopping ? "Stopping…" : "The session has finished.")
             : tx("Variables are available while suspended.")}
         </div>
       ) : (

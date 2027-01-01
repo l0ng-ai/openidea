@@ -5,6 +5,11 @@
 //! points `xsi:schemaLocation` at that URL fails with `TargetNamespace.1` /
 //! `cvc-elt.1.a`. An OASIS catalog maps the namespace and those system IDs to the
 //! correct upstream schema we ship.
+//!
+//! liquibase.org answers downloads of its schemas with 403, so every changelog failed with
+//! `DownloadProblem` and `cvc-elt.1.a`. Its namespace maps to the schema of Liquibase 4.33
+//! (Apache-2.0) for all versions: each one extends those before it, and Liquibase itself
+//! validates with the copies in its jar.
 
 use ide_language::LanguageServerConfig;
 use serde_json::{Value, json};
@@ -14,12 +19,21 @@ pub const SERVER: &str = "lemminx";
 
 const DOCTRINE_XSD: &str = include_str!("../schemas/xml/doctrine-mapping.xsd");
 
+/// The schemas the catalog names, written next to it.
+const SCHEMAS: [(&str, &str); 3] = [
+    ("doctrine-mapping.xsd", DOCTRINE_XSD),
+    ("liquibase-dbchangelog.xsd", include_str!("../schemas/xml/liquibase-dbchangelog.xsd")),
+    ("liquibase-dbchangelog-ext.xsd", include_str!("../schemas/xml/liquibase-dbchangelog-ext.xsd")),
+];
+
 const CATALOG_TEMPLATE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog">
   <uri name="http://doctrine-project.org/schemas/orm/doctrine-mapping" uri="doctrine-mapping.xsd"/>
   <uri name="https://www.doctrine-project.org/schemas/orm/doctrine-mapping.xsd" uri="doctrine-mapping.xsd"/>
   <system systemId="https://www.doctrine-project.org/schemas/orm/doctrine-mapping.xsd" uri="doctrine-mapping.xsd"/>
   <system systemId="http://www.doctrine-project.org/schemas/orm/doctrine-mapping.xsd" uri="doctrine-mapping.xsd"/>
+  <uri name="http://www.liquibase.org/xml/ns/dbchangelog" uri="liquibase-dbchangelog.xsd"/>
+  <uri name="http://www.liquibase.org/xml/ns/dbchangelog-ext" uri="liquibase-dbchangelog-ext.xsd"/>
 </catalog>
 "#;
 
@@ -59,10 +73,12 @@ fn ensure_catalog() -> Option<PathBuf> {
         tracing::warn!("xml catalog: cannot create {}: {e}", dir.display());
         return None;
     }
-    let xsd = dir.join("doctrine-mapping.xsd");
-    if !write_if_changed(&xsd, DOCTRINE_XSD.as_bytes()) {
-        tracing::warn!("xml catalog: cannot write {}", xsd.display());
-        return None;
+    for (name, schema) in SCHEMAS {
+        let xsd = dir.join(name);
+        if !write_if_changed(&xsd, schema.as_bytes()) {
+            tracing::warn!("xml catalog: cannot write {}", xsd.display());
+            return None;
+        }
     }
     let catalog = dir.join("catalog.xml");
     if !write_if_changed(&catalog, CATALOG_TEMPLATE.as_bytes()) {
@@ -133,8 +149,22 @@ mod tests {
         let body = std::fs::read_to_string(&catalog).unwrap();
         assert_eq!(body, CATALOG_TEMPLATE);
         assert!(body.contains(&format!(r#"name="{DOCTRINE_NS}""#)));
-        let xsd = catalog.with_file_name("doctrine-mapping.xsd");
-        assert_eq!(std::fs::read_to_string(xsd).unwrap(), DOCTRINE_XSD);
+        for (name, schema) in SCHEMAS {
+            assert_eq!(std::fs::read_to_string(catalog.with_file_name(name)).unwrap(), schema);
+        }
+    }
+
+    /// A namespace the catalog maps to a schema of another one leaves every element unknown.
+    #[test]
+    fn liquibase_namespaces_map_to_their_schemas() {
+        for (namespace, file) in [
+            ("http://www.liquibase.org/xml/ns/dbchangelog", "liquibase-dbchangelog.xsd"),
+            ("http://www.liquibase.org/xml/ns/dbchangelog-ext", "liquibase-dbchangelog-ext.xsd"),
+        ] {
+            assert!(CATALOG_TEMPLATE.contains(&format!(r#"<uri name="{namespace}" uri="{file}"/>"#)));
+            let (_, schema) = SCHEMAS.iter().find(|(name, _)| *name == file).unwrap();
+            assert!(schema.contains(&format!("targetNamespace=\"{namespace}\"")), "{file}");
+        }
     }
 
     #[test]

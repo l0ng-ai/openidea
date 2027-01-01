@@ -176,7 +176,8 @@ pub fn output_metadata(build_dir: &Path, variant: &str) -> IdeResult<PathBuf> {
     while let Some((dir, depth)) = stack.pop() {
         let file = dir.join("output-metadata.json");
         if let Ok(text) = std::fs::read_to_string(&file)
-            && serde_json::from_str::<OutputMetadata>(&text).is_ok_and(|m| m.variant_name.as_deref() == Some(variant))
+            && serde_json::from_str::<OutputMetadata>(&text)
+                .is_ok_and(|m| m.variant_name.as_deref().is_some_and(|name| names_variant(name, variant)))
         {
             return Ok(file);
         }
@@ -192,6 +193,19 @@ pub fn output_metadata(build_dir: &Path, variant: &str) -> IdeResult<PathBuf> {
         "The build wrote no APK for the {variant} variant: no output-metadata.json for it under {}",
         base.display()
     )))
+}
+
+/// Whether `name`, an `output-metadata.json`'s `variantName`, is `variant`. AGP 4.1 wrote the name
+/// of the task that processed the resources there (`processFreeDebugResources`).
+fn names_variant(name: &str, variant: &str) -> bool {
+    if name == variant {
+        return true;
+    }
+    let mut chars = variant.chars();
+    let Some(first) = chars.next() else { return false };
+    name.strip_prefix("process")
+        .and_then(|rest| rest.strip_suffix("Resources"))
+        .is_some_and(|task| task.chars().eq(first.to_uppercase().chain(chars)))
 }
 
 /// The APK of `metadata` (an `output-metadata.json`) for a device with ABIs `abis`, most
@@ -621,6 +635,25 @@ mod tests {
         let err = output_metadata(&module, "paidDebug").unwrap_err();
         assert!(err.message.contains("paidDebug"), "{}", err.message);
         assert!(output_metadata(&fixture("missing"), "debug").is_err());
+    }
+
+    #[test]
+    fn agp_4_1_metadata_names_the_resources_task_instead_of_the_variant() {
+        let build = tempfile::tempdir().unwrap();
+        let write = |dir: &str, name: &str| {
+            let dir = build.path().join("outputs/apk").join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let json = format!(r#"{{"version":2,"variantName":"{name}","elements":[]}}"#);
+            std::fs::write(dir.join("output-metadata.json"), json).unwrap();
+        };
+        write("mtk6735/debug", "processMtk6735DebugResources");
+        write("release", "processReleaseResources");
+        let found = output_metadata(build.path(), "mtk6735Debug").unwrap();
+        assert!(found.ends_with("mtk6735/debug/output-metadata.json"), "{}", found.display());
+        assert!(output_metadata(build.path(), "release").unwrap().ends_with("release/output-metadata.json"));
+        assert!(output_metadata(build.path(), "mtk6735Release").is_err());
+        assert!(!names_variant("processMtk6735DebugResources", "mtk6735"));
+        assert!(!names_variant("processResources", ""));
     }
 
     #[test]

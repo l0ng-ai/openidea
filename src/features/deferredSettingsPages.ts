@@ -1,3 +1,4 @@
+import { activateSettingsPages as accountPages } from "./account/settingsPages";
 import { activateSettingsPages as githubPages } from "./github/settingsPages";
 import { activateSettingsPages as templatesPages } from "./templates/settingsPages";
 import { activateSettingsPages as todoPages } from "./todo/settingsPages";
@@ -12,4 +13,5 @@ export const deferredSettingsPages: Array<[string, () => () => void]> = [
   ["tools.settings", toolsPages],
   ["vim.settings", vimPages],
   ["github.settings", githubPages],
+  ["account.settings", accountPages],
 ];

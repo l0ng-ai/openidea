@@ -3,10 +3,12 @@
 //! The command is the app's own executable run in CLI mode: it parses its
 //! arguments ([`args`]), sends one [`Request`] to the running app over a local
 //! socket ([`socket`]) and exits. [`install`] links the bundle's launcher
-//! script into a directory on `PATH`.
+//! script into a directory on `PATH`. [`link`] reads the links to remote
+//! projects that the command and the app open.
 
 pub mod args;
 pub mod install;
+pub mod link;
 pub mod socket;
 
 use serde::{Deserialize, Serialize};
@@ -32,11 +34,17 @@ pub struct Request {
     pub targets: Vec<Target>,
     #[serde(default)]
     pub diff: bool,
+    /// Files open in a window of their own.
+    #[serde(default)]
+    pub new_window: bool,
+    /// The link to open instead of `targets` ([`link::parse`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 impl Request {
     pub fn open(targets: Vec<Target>) -> Self {
-        Self { version: PROTOCOL_VERSION, targets, diff: false }
+        Self { version: PROTOCOL_VERSION, targets, diff: false, new_window: false, link: None }
     }
 }
 

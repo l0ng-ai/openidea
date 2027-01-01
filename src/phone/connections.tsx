@@ -34,7 +34,7 @@ export function PageBar({
 }) {
   return (
     <header className={styles.bar}>
-      <IconButton icon="chevron-left" iconSize={22} title="Back" data-back="" onClick={back} />
+      <IconButton icon="chevron-left" iconSize={18} title="Back" data-back="" onClick={back} />
       <div className={styles.barText}>
         <h1 title={title}>{title}</h1>
         {detail && <span title={detail}>{detail}</span>}
@@ -519,7 +519,7 @@ export function FolderBrowser({
   const up = dirname(path);
   return (
     <>
-      <PageBar title={t("Open Folder")} detail={host.name} back={onBack} />
+      <PageBar title={t("Open Project")} detail={host.name} back={onBack} />
       <div className={styles.panel}>
         <form
           className={styles.pathBar}
@@ -578,7 +578,7 @@ export function FolderBrowser({
               <T>Cancel</T>
             </Button>
             <Button disabled={!entries || input !== path} variant="primary" onClick={() => onSelect(path)}>
-              <T>Open Folder</T>
+              <T>Open Project</T>
             </Button>
           </div>
         </div>

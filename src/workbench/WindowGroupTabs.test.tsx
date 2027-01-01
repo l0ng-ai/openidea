@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { executeAction } from "@/platform/actions";
 import type { Settings } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
 import { useWindowGroup } from "@/platform/windowGroups";
 import { setDragRequiresAlt } from "@/ui";
 import { useContextMenuStore } from "@/ui/Menu";
@@ -18,6 +19,7 @@ beforeEach(() => {
   vi.mocked(executeAction).mockClear();
   localStorage.clear();
   useProject.setState({ settings: null });
+  useRemote.setState({ session: null, lost: null, takenOver: false, reconnecting: false, irohLink: null });
   useWindowGroup.setState({
     tabs: [
       { label: "main", name: "Frontend", root: "/front", current: true },
@@ -202,6 +204,84 @@ it("renders a flat remote host label on remote project tabs and leaves local tab
   );
 });
 
+it("keeps direct P2P tabs quiet and surfaces relay state with warning tint and link tooltips", () => {
+  useWindowGroup.setState({
+    tabs: [
+      {
+        label: "main",
+        name: "acme-api",
+        root: "iroh://host-1/home/dev/acme-api",
+        remoteHost: "dev-box",
+        current: true,
+      },
+      {
+        label: "project-1",
+        name: "companion",
+        root: "iroh://host-1/home/dev/companion",
+        remoteHost: "dev-box",
+        current: false,
+      },
+      {
+        label: "project-2",
+        name: "other",
+        root: "iroh://host-2/home/dev/other",
+        remoteHost: "lab-box",
+        current: false,
+      },
+    ],
+  });
+
+  // Direct P2P: quiet chip label, no warning attribute, tooltip carries path & RTT.
+  useRemote.setState({
+    irohLink: { hostId: "host-1", direct: true, rttMs: 12, customRelay: false },
+  });
+  const { rerender } = render(<WindowGroupTabs />);
+  const mainChip = () => document.querySelector('[data-project-tab="main"] [data-remote-kind="iroh"]')!;
+  const siblingChip = () => document.querySelector('[data-project-tab="project-1"] [data-remote-kind="iroh"]')!;
+  const otherChip = () => document.querySelector('[data-project-tab="project-2"] [data-remote-kind="iroh"]')!;
+
+  expect(mainChip().textContent).toBe("P2P · dev-box");
+  expect(mainChip()).not.toHaveAttribute("data-remote-relayed");
+  expect(mainChip()).not.toHaveClass(styles.remoteChipRelayed!);
+  expect(document.querySelector('[data-project-tab="main"] [role="tab"]')).toHaveAttribute(
+    "title",
+    "P2P: dev-box — /home/dev/acme-api (Direct P2P, 12 ms)",
+  );
+
+  // Public relay: host-1 tabs show P2P (Relay) + warning class; other host stays unaffected.
+  useRemote.setState({
+    irohLink: { hostId: "host-1", direct: false, rttMs: 84, customRelay: false },
+  });
+  rerender(<WindowGroupTabs />);
+  expect(mainChip().textContent).toBe("P2P (Relay) · dev-box");
+  expect(mainChip()).toHaveAttribute("data-remote-relayed", "");
+  expect(mainChip()).toHaveClass(styles.remoteChipRelayed!);
+  expect(siblingChip().textContent).toBe("P2P (Relay) · dev-box");
+  expect(siblingChip()).toHaveAttribute("data-remote-relayed", "");
+  expect(otherChip().textContent).toBe("P2P · lab-box");
+  expect(otherChip()).not.toHaveAttribute("data-remote-relayed");
+  expect(document.querySelector('[data-project-tab="main"] [role="tab"]')).toHaveAttribute(
+    "title",
+    "P2P (Relay): dev-box — /home/dev/acme-api (Public iroh relay, 84 ms)",
+  );
+
+  // Custom relay without RTT omits the ms suffix.
+  useRemote.setState({
+    irohLink: { hostId: "host-1", direct: false, rttMs: null, customRelay: true },
+  });
+  rerender(<WindowGroupTabs />);
+  expect(document.querySelector('[data-project-tab="main"] [role="tab"]')).toHaveAttribute(
+    "title",
+    "P2P (Relay): dev-box — /home/dev/acme-api (Custom iroh relay)",
+  );
+
+  // Lost connection clears relay cue on the tab.
+  useRemote.setState({ lost: "dev-box" });
+  rerender(<WindowGroupTabs />);
+  expect(mainChip().textContent).toBe("P2P · dev-box");
+  expect(mainChip()).not.toHaveAttribute("data-remote-relayed");
+});
+
 describe("WindowGroupTabs drag reordering", () => {
   let hit: Element | null;
   const pointer = (el: Element | Window, type: string, x: number, y = 15, extra: MouseEventInit = {}) =>
@@ -333,5 +413,136 @@ describe("WindowGroupTabs drag reordering", () => {
     expect(tablist).toHaveAttribute("data-dragging", "");
     pointer(window, "pointerup", 350, 15);
     expect(executeAction).toHaveBeenCalledWith("window.reorderTabs", ["b", "a", "c"]);
+  });
+});
+
+describe("WindowGroupTabs stripe alignment", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("ignores nested workbench DOM mutations while still tracking stripe resize, mount, unmount, and remount", async () => {
+    let leftWidth = 44;
+    let rightWidth = 36;
+    const observed = new Set<Element>();
+    const observeCalls: Element[] = [];
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class FakeResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(el: Element) {
+        observed.add(el);
+        observeCalls.push(el);
+      }
+      unobserve(el: Element) {
+        observed.delete(el);
+      }
+      disconnect() {
+        observed.clear();
+      }
+    }
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const side = this.getAttribute("data-stripe-side");
+      if (side === "left") return new DOMRect(0, 0, leftWidth, 600);
+      if (side === "right") return new DOMRect(0, 0, rightWidth, 600);
+      return new DOMRect(0, 0, 0, 0);
+    });
+
+    const { container } = render(
+      <div data-testid="workbench-content">
+        <WindowGroupTabs />
+        <div data-toolwindow-frame="">
+          <nav data-stripe-side="left" />
+          <div data-testid="editor-stream" />
+          <nav data-stripe-side="right" />
+        </div>
+      </div>,
+    );
+
+    const bar = container.querySelector<HTMLElement>("[data-window-group]")!;
+    expect(bar.style.getPropertyValue("--window-tabs-left")).toBe("44px");
+    expect(bar.style.getPropertyValue("--window-tabs-right")).toBe("36px");
+    expect(observeCalls).toHaveLength(2);
+
+    const setPropertySpy = vi.spyOn(bar.style, "setProperty");
+    rectSpy.mockClear();
+
+    // Mutate deeply inside the editor/tool-window subtree (streaming output, typing, tree updates).
+    const stream = screen.getByTestId("editor-stream");
+    for (let i = 0; i < 20; i++) {
+      const row = document.createElement("div");
+      row.textContent = `chunk ${i}`;
+      stream.appendChild(row);
+    }
+    await Promise.resolve();
+    expect(rectSpy).not.toHaveBeenCalled();
+    expect(setPropertySpy).not.toHaveBeenCalled();
+    expect(observeCalls).toHaveLength(2);
+
+    // Resizing an observed stripe updates the CSS variable without re-subscribing.
+    leftWidth = 68;
+    resizeCallbacks.forEach((cb) => cb([], {} as ResizeObserver));
+    expect(bar.style.getPropertyValue("--window-tabs-left")).toBe("68px");
+    expect(observeCalls).toHaveLength(2);
+
+    // Removing the right stripe updates --window-tabs-right to the gap fallback.
+    const toolFrame = container.querySelector("[data-toolwindow-frame]")!;
+    const rightStripe = toolFrame.querySelector('[data-stripe-side="right"]')!;
+    rightStripe.remove();
+    await Promise.resolve();
+    expect(bar.style.getPropertyValue("--window-tabs-right")).toBe("var(--island-gap)");
+    expect(observed.has(rightStripe)).toBe(false);
+
+    // Remounting the tool window frame (as on project switch) rebinds the stripe observer.
+    leftWidth = 56;
+    rightWidth = 48;
+    const nextFrame = document.createElement("div");
+    nextFrame.setAttribute("data-toolwindow-frame", "");
+    const nextLeft = document.createElement("nav");
+    nextLeft.setAttribute("data-stripe-side", "left");
+    const nextRight = document.createElement("nav");
+    nextRight.setAttribute("data-stripe-side", "right");
+    nextFrame.append(nextLeft, nextRight);
+    toolFrame.replaceWith(nextFrame);
+    await Promise.resolve();
+    expect(bar.style.getPropertyValue("--window-tabs-left")).toBe("56px");
+    expect(bar.style.getPropertyValue("--window-tabs-right")).toBe("48px");
+    expect(observed.has(nextLeft)).toBe(true);
+    expect(observed.has(nextRight)).toBe(true);
+  });
+
+  it("re-aligns with stripes when showProjectTabs is toggled back on", () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this.getAttribute("data-stripe-side") === "left" ? new DOMRect(0, 0, 52, 600) : new DOMRect(0, 0, 0, 0);
+    });
+    useProject.setState({ settings: { appearance: { showProjectTabs: false } } as unknown as Settings });
+    const { container, rerender } = render(
+      <div>
+        <WindowGroupTabs />
+        <div data-toolwindow-frame="">
+          <nav data-stripe-side="left" />
+        </div>
+      </div>,
+    );
+    expect(container.querySelector("[data-window-group]")).toBeNull();
+
+    useProject.setState({ settings: { appearance: { showProjectTabs: true } } as unknown as Settings });
+    rerender(
+      <div>
+        <WindowGroupTabs />
+        <div data-toolwindow-frame="">
+          <nav data-stripe-side="left" />
+        </div>
+      </div>,
+    );
+    const bar = container.querySelector<HTMLElement>("[data-window-group]")!;
+    expect(bar.style.getPropertyValue("--window-tabs-left")).toBe("52px");
+    expect(bar.style.getPropertyValue("--window-tabs-right")).toBe("var(--island-gap)");
   });
 });

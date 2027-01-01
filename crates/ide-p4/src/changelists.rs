@@ -167,7 +167,8 @@ impl Workspace {
         }
         let number = change.to_string();
         let out = if paths.is_empty() {
-            self.tagged(&args(["shelve", "-r", "-c", &number]))?
+            // Replacing the entire shelf would drop files no longer open in this changelist.
+            self.tagged(&args(["shelve", "-f", "-c", &number]))?
         } else {
             self.each_batch(&["shelve", "-f", "-c", &number], &self.file_args(paths))?
         };

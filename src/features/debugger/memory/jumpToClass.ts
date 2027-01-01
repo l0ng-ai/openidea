@@ -1,15 +1,9 @@
+import { inJavaPackage as inPackage } from "@/editor/lsp/docLinks/symbols";
 import { call, commands, nextRequestId, type SymbolKind, type WorkspaceSymbol } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 
 const TYPE_KINDS = new Set<SymbolKind>(["class", "interface", "enum", "struct"]);
-
-/** Some servers put more before the package (`app.jar com.x`); a bare suffix match would also take `com.ax` or `a.x` for `x`. */
-function inPackage(container: string | null, pkg: string): boolean {
-  const c = container ?? "";
-  if (c === pkg) return true;
-  return pkg !== "" && c.endsWith(pkg) && /[^\w$.]$/.test(c.slice(0, -pkg.length));
-}
 
 /** Opens the source of a JVM class (`com.x.Order$Line[]` opens `com.x.Order`); `false` and a notification when none is found. */
 export async function jumpToClass(className: string): Promise<boolean> {

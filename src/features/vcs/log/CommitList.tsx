@@ -2,7 +2,6 @@ import type { Commit } from "@/bindings";
 import { setContext } from "@/platform/context";
 import { registerKeyClaim } from "@/platform/keymap";
 import { tx } from "@/platform/i18n";
-import { call, commands } from "@/platform/ipc";
 import { Scrollbar, Spinner, T, hideNativeScrollbar } from "@/ui";
 import { useRowHeight } from "@/ui/density";
 import { useGitLogChecks } from "@/workbench/contributions";
@@ -30,15 +29,17 @@ import { anchoredScrollTop } from "../logScrollAnchor";
 import { nextSpeedMatch } from "../logSearch";
 import { changesDiffData, showChangesDiff, useLogChanges } from "../logChanges";
 import {
-  PAGE,
+  prefetchRows,
   extendCommitSelection,
   goToChild,
   goToParent,
   goToRef,
   isMine,
   loadMore,
+  goToLogTop,
   loadNewer,
   selectCommit,
+  speedSearchLog,
   toggleCommitSelection,
   useGitLog,
 } from "../logStore";
@@ -48,10 +49,20 @@ import { currentRepo, currentRepoRoot, useVcs } from "../store";
 import { ColumnHeaders } from "./ColumnHeaders";
 import { CommitSignature } from "./CommitMessage";
 import { CommitRow } from "./CommitRow";
+import type { GraphContinuation } from "./GraphCell";
 import { rootSegment } from "./RootCell";
 import { ROW, SUBJECT_COLUMN, type LogColumn, type RowEvents } from "./shared";
 
 const remoteNameSets = new WeakMap<readonly string[], ReadonlySet<string>>();
+
+/** The checked-out branch of a row's repository: the current repository's, or another root's. */
+function rowCurrentBranch(
+  repo: string | null | undefined,
+  heads: Record<string, { head: string | null }>,
+  currentHead: string | null,
+): string | null {
+  return repo && repo !== currentRepoRoot() ? (heads[repo]?.head ?? null) : currentHead;
+}
 
 /** A commit's own remote names (multi-root logs) as one set per array, else the shared one. */
 function rowRemoteNames(own: readonly string[] | undefined, shared: ReadonlySet<string>): ReadonlySet<string> {
@@ -85,10 +96,16 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
   const options = useLogOptions();
   const opts = useMemo(() => {
     if (!fileHistory || options.columnOrder.includes(SUBJECT_COLUMN.id)) return options;
-    const extraColumns = options.columnOrder.filter((id) => id !== "author" && id !== "date");
-    return { ...options, columnOrder: ["author", "date", SUBJECT_COLUMN.id, ...extraColumns] };
+    const extraColumns = options.columnOrder.filter((id) => id !== "revision" && id !== "author" && id !== "date");
+    return { ...options, columnOrder: ["revision", "author", "date", SUBJECT_COLUMN.id, ...extraColumns] };
   }, [fileHistory, options]);
   const ChecksCell = useGitLogChecks((s) => s.cell);
+  const kinds = useVcs((s) => s.kinds);
+  // The Revision column is Subversion's: a Git-only log does not get an empty one.
+  const svnLog = useMemo(
+    () => opts.showRevision && all.some((c) => kinds[commitRepo(c) ?? currentRepoRoot() ?? ""] === "subversion"),
+    [opts.showRevision, all, kinds],
+  );
   const bookmarks = useGitLog((s) => s.bookmarks);
   const fragments = useGitLog((s) => s.fragments);
   const { expanded: expandedFragments, collapsed: collapsedFragments, merges: expandedMerges } = fragments;
@@ -115,13 +132,24 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
             {
               id: "date",
               title: "Date",
-              // Fits a 12-hour date and time ("11/05/2026 02:30 PM", "Yesterday 09:07 AM").
-              width: 140,
+              // Fits a 12-hour date and time ("11/05/2026 02:30 PM", "Yesterday 09:07 AM") without ellipsis.
+              width: 156,
               render: (c: Commit) => formatTime(opts.commitTimestamp ? (c.commitTimeMs ?? c.timeMs) : c.timeMs),
             },
           ]
         : []),
       ...(opts.showHash ? [{ id: "hash", title: "Hash", width: 72, render: (c: Commit) => c.shortId }] : []),
+      ...(svnLog
+        ? [
+            {
+              id: "revision",
+              title: "Revision",
+              width: 72,
+              render: (c: Commit) =>
+                kinds[commitRepo(c) ?? currentRepoRoot() ?? ""] === "subversion" ? `r${c.id}` : "",
+            },
+          ]
+        : []),
       ...(opts.showSignature
         ? [{ id: "signature", title: "Signature", width: 100, render: (c: Commit) => <CommitSignature commit={c} /> }]
         : []),
@@ -145,6 +173,8 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
     opts.showAuthor,
     opts.showDate,
     opts.showHash,
+    svnLog,
+    kinds,
     opts.showSignature,
     opts.showGitHubChecks,
     opts.commitTimestamp,
@@ -158,6 +188,7 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
   // Date, No Merges and First Parent are applied by the backend with parent rewriting,
   // so the graph stays connected under them.
   const heads = useVcs((s) => s.heads);
+  const currentHead = useVcs((s) => s.branch?.head ?? null);
   const headKeys = useMemo(
     () =>
       new Set(
@@ -188,19 +219,38 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
     () => presentLogGraph(all, { collapseLinear, linearizeMerges, longEdges }, fragments, keep ?? new Set()),
     [all, collapseLinear, linearizeMerges, longEdges, fragments, keep],
   );
-  const { edges: highlighted, nodes: highlightedNodes } = useMemo(() => {
-    const empty = { edges: new Set<string>(), nodes: new Set<string>() };
+  const {
+    edges: highlighted,
+    nodes: highlightedNodes,
+    continuation,
+  } = useMemo(() => {
+    const empty = {
+      edges: new Set<string>(),
+      nodes: new Set<string>(),
+      continuation: null as GraphContinuation | null,
+    };
     if (!hoverColor) return empty;
     const nodeId = hoverColor.startsWith("node:") ? hoverColor.slice(5) : null;
     const merge = nodeId ?? linear?.fragments.get(hoverColor);
     const fragment = merge ? linear?.nodes.get(merge) : null;
     const nodes = new Set(fragment);
+    let continuation: GraphContinuation | null = null;
     if (!fragment) {
-      const source = nodeId
-        ? displayedGraph.find((c) => c.id === nodeId)
-        : displayedGraph.find((c) => c.parents.some((p) => `${c.id}\0${p}` === hoverColor));
+      const sourceIndex = nodeId
+        ? displayedGraph.findIndex((c) => c.id === nodeId)
+        : displayedGraph.findIndex((c) => c.parents.some((p) => `${c.id}\0${p}` === hoverColor));
+      const source = sourceIndex >= 0 ? displayedGraph[sourceIndex] : undefined;
       const target = source?.parents.find((p) => nodeId || `${source.id}\0${p}` === hoverColor);
       if (source) nodes.add(source.id);
+      if (!nodeId && sourceIndex >= 0) {
+        // A merge parent already on another lane is drawn as a diagonal into that lane;
+        // keep the hovered path going along the lane from the join down to its target.
+        const stub = rows[sourceIndex]?.down.find((s) => s.edge === hoverColor);
+        const nextEdge = stub ? rows[sourceIndex + 1]?.up.find((u) => u.from === stub.to)?.edge : undefined;
+        if (stub && nextEdge && nextEdge !== hoverColor) {
+          continuation = { edge: nextEdge, fromRow: sourceIndex + 1, color: stub.color };
+        }
+      }
       const byId = new Map(displayedGraph.map((c) => [c.id, c]));
       const children = new Map<string, number>();
       for (const c of displayedGraph) for (const p of c.parents) children.set(p, (children.get(p) ?? 0) + 1);
@@ -219,8 +269,9 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
           nodes.has(c.id) ? c.parents.filter((p) => nodes.has(p)).map((p) => `${c.id}\0${p}`) : [],
         ),
       ),
+      continuation,
     };
-  }, [hoverColor, linear, displayedGraph, headKeys]);
+  }, [hoverColor, linear, displayedGraph, headKeys, rows]);
   const filterBranches = useGitLog((s) => s.filters.branches);
   const currentBranch = useVcs((s) => s.branch?.head ?? null);
   // Nothing to tell apart when the log is filtered to the current branch.
@@ -311,7 +362,8 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
   // The next page is requested while a page of rows is still ahead, so scrolling
   // quickly doesn't reach the end before `git log` answers.
   useEffect(() => {
-    if (!finished && !loading && last && last.index >= commits.length - PAGE) void loadMore(scope ?? undefined);
+    if (!finished && !loading && last && last.index >= commits.length - prefetchRows())
+      void loadMore(scope ?? undefined);
   }, [last, commits.length, finished, loading, active, scope]);
 
   useLayoutEffect(() => {
@@ -367,30 +419,8 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
           virtualizer.scrollToIndex(found, { align: "auto" });
         } else if (query.length >= 2) {
           const generation = ++speedGeneration.current;
-          const roots = [...new Set(all.map(commitRepo))];
-          void Promise.all(
-            roots.map(async (repo) => {
-              const [hit] = await call(
-                commands.vcsLog(repo ?? currentRepo(), {
-                  skip: 0,
-                  limit: 1,
-                  summaryOnly: true,
-                  speedSearch: query,
-                  searchFields: [...(opts.showAuthor ? ["author"] : []), ...(opts.showHash ? ["hash"] : [])],
-                  branch: null,
-                  path: null,
-                  author: null,
-                  text: null,
-                }),
-              );
-              return hit ? { ...hit, repo } : null;
-            }),
-          )
-            .then((hits) => {
-              const hit = hits.find(Boolean);
-              if (hit && speedGeneration.current === generation) void goToRef(hit.id, commitRepo(hit));
-            })
-            .catch(() => undefined);
+          const searchFields = [...(opts.showAuthor ? ["author"] : []), ...(opts.showHash ? ["hash"] : [])];
+          void speedSearchLog(query, searchFields, scope ?? undefined, () => speedGeneration.current === generation);
         }
       }
       e.preventDefault();
@@ -407,6 +437,11 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
       e.preventDefault();
       if (e.key === "ArrowLeft") goToChild(lead);
       else void goToParent(lead);
+      return;
+    }
+    if (e.key === "Home" && earlier && !e.shiftKey) {
+      e.preventDefault();
+      void goToLogTop(scope ?? undefined);
       return;
     }
     let next: number;
@@ -563,9 +598,19 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
   return (
     <div className={styles.listWrap}>
       {earlier && (
-        <button type="button" disabled={loading} onClick={() => void loadNewer(scope ?? undefined)}>
-          {tx("Load Newer Commits")}
-        </button>
+        <div className={styles.newer}>
+          <button
+            type="button"
+            className={styles.linkButton}
+            disabled={loading}
+            onClick={() => void loadNewer(scope ?? undefined)}
+          >
+            {tx("Load Newer Commits")}
+          </button>
+          <button type="button" className={styles.linkButton} onClick={() => void goToLogTop(scope ?? undefined)}>
+            {tx("Go to Top")}
+          </button>
+        </div>
       )}
       {speedSearch && (
         <div role="status" className={styles.speedSearch}>
@@ -660,6 +705,7 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
                 commit={c}
                 fileHistoryTarget={fileHistoryTarget}
                 graph={rows[v.index]}
+                rowIndex={v.index}
                 top={v.start - ROW}
                 height={row}
                 selected={selectedSet.has(commitKey(c))}
@@ -669,10 +715,12 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
                 outsideUnpicked={unmatchedByRepo?.get(commitRepo(c) ?? null)?.has(c.id) === false}
                 opts={opts}
                 remoteNames={rowRemoteNames((c as RepoCommit).remoteNames, remoteNames)}
+                currentBranch={rowCurrentBranch(commitRepo(c), heads, currentHead)}
                 onPick={pick}
                 hoverColor={hoverColor}
                 highlighted={highlighted}
                 highlightedNodes={highlightedNodes}
+                continuation={continuation}
                 onHover={rowHandlers.onHover}
                 onFragment={rowHandlers.onFragment}
                 onNavigate={rowHandlers.onNavigate}

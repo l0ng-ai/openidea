@@ -66,7 +66,7 @@ async fn run_once(
     })
     .await
     .map_err(|e| e.to_string())??;
-    let cwd = dunce::canonicalize(&root).unwrap_or(root);
+    let cwd = ide_core::canonicalize(&root).unwrap_or(root);
     let updates = Arc::new(DiscoveryUpdates { provider: spec.base_id().to_owned(), ..Default::default() });
     let client = Dialect::wrap(updates.clone());
     let on_stderr: Box<dyn Fn(String) + Send + Sync> = Box::new(|_| {});
@@ -97,6 +97,7 @@ async fn run_once(
                         resumed_without_models: false,
                         config: options,
                         commands,
+                        subagent_types: Vec::new(),
                         levels,
                     });
                 }
@@ -229,7 +230,13 @@ async fn run_once(
             .lock()
             .clone()
             .or_else(|| new.get("availableCommands").map(|_| config::commands_of(&new, launch.base_id())));
-        Ok::<_, String>(Discovered { resumed_without_models, config: options, commands, levels })
+        Ok::<_, String>(Discovered {
+            resumed_without_models,
+            config: options,
+            commands,
+            subagent_types: Vec::new(),
+            levels,
+        })
     };
     let result = tokio::time::timeout(DISCOVER_TIMEOUT, work).await;
     // Try restoring even if the probe timed out or failed after changing the model.

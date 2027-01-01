@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setMachineRoute } from "@/platform/tauriCore";
 import { writeClipboardText } from "@/platform/clipboard";
@@ -6,12 +6,14 @@ import { commands } from "@/platform/ipc";
 import { ExportDialog } from "./ExportDialog";
 import { cellPreview } from "./cellPreview";
 import type { ExportData } from "./export";
+import { closeDialog } from "./store";
 
+const notify = vi.hoisted(() => vi.fn());
 vi.mock("@/platform/clipboard", () => ({ writeClipboardText: vi.fn(async () => {}) }));
 vi.mock("./store", () => ({ closeDialog: vi.fn() }));
 vi.mock("@/workbench/contributions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/workbench/contributions")>()),
-  notifications: () => ({ notify: vi.fn() }),
+  notifications: () => ({ notify }),
 }));
 vi.mock("@tauri-apps/api/path", () => ({ homeDir: async () => "/home/test" }));
 
@@ -61,6 +63,120 @@ it("creates the export on the paired host without the desktop file writer", asyn
     setMachineRoute(null);
   }
 });
+
+it("exports an Excel workbook to a file, with the sheet as preview", async () => {
+  const replace = vi.spyOn(commands, "fsReplaceFileBytes").mockResolvedValue({ status: "ok", data: null });
+  const text = vi.spyOn(commands, "dbExportFile");
+  const rows = Array.from({ length: 101 }, (_, i) => [String(i), i ? "x" : null]);
+  render(
+    <ExportDialog
+      data={{
+        columns: [
+          { name: "id", type: "bigint" },
+          { name: "note", type: "text" },
+        ],
+        rows,
+        table: "items",
+        driver: "postgres",
+      }}
+      source="items"
+    />,
+  );
+  await waitFor(() => expect(screen.getByLabelText("Output file")).toHaveValue("/home/test/items.csv"));
+  fireEvent.click(screen.getByRole("button", { name: "Extractor" }));
+  fireEvent.click(screen.getByRole("option", { name: "Excel" }));
+
+  expect(screen.getByLabelText("Output file")).toHaveValue("/home/test/items.xlsx");
+  const preview = within(screen.getByRole("table", { name: "Export preview" }));
+  expect(preview.getAllByRole("row")).toHaveLength(102);
+  expect(preview.getByRole("columnheader", { name: "B" })).toBeInTheDocument();
+  expect(preview.getByRole("cell", { name: "note" })).toBeInTheDocument();
+  expect(screen.getByText("1 more rows")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Copy to Clipboard" })).toBeDisabled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Export to File" }));
+  await waitFor(() => expect(replace).toHaveBeenCalledWith("/home/test/items.xlsx", expect.any(String)));
+  expect(atob(replace.mock.calls[0]![1]).startsWith("PK")).toBe(true);
+  expect(text).not.toHaveBeenCalled();
+});
+
+it("starts Pipe-separated without the header that CSV starts with", async () => {
+  vi.mocked(writeClipboardText).mockClear();
+  const data: ExportData = {
+    columns: [{ name: "n", type: "text" }],
+    rows: [["a"]],
+    table: "items",
+    driver: "postgres",
+  };
+  render(<ExportDialog data={data} source="items" />);
+  await waitFor(() => expect(screen.getByLabelText("Output file")).toHaveValue("/home/test/items.csv"));
+  const header = screen.getByRole("checkbox", { name: "Add column header" });
+  expect(header).toBeChecked();
+  fireEvent.click(screen.getByRole("button", { name: "Extractor" }));
+  fireEvent.click(screen.getByRole("option", { name: "Pipe-separated" }));
+  expect(screen.getByLabelText("Output file")).toHaveValue("/home/test/items.txt");
+  expect(header).not.toBeChecked();
+  expect(screen.getByLabelText("Export preview").textContent).toBe("a\n");
+  fireEvent.click(header);
+  fireEvent.click(screen.getByRole("button", { name: "Copy to Clipboard" }));
+  await waitFor(() => expect(writeClipboardText).toHaveBeenCalledExactlyOnceWith("n\na\n"));
+});
+
+it("offers Pretty transposed, without the header options it does not have", async () => {
+  vi.mocked(writeClipboardText).mockClear();
+  const data: ExportData = {
+    columns: [{ name: "n", type: "text" }],
+    rows: [["a"], ["b"]],
+    table: "items",
+    driver: "postgres",
+  };
+  render(<ExportDialog data={data} source="items" initialFormat="pretty" />);
+  await waitFor(() => expect(screen.getByLabelText("Output file")).toHaveValue("/home/test/items.txt"));
+  expect(screen.getByRole("checkbox", { name: "Add column header" })).toBeDisabled();
+  expect(screen.getByRole("checkbox", { name: "Add row header" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Transpose" }));
+  expect(screen.getByLabelText("Export preview").textContent).toBe("+-+---+\n|n|a|b|\n+-+---+\n");
+  fireEvent.click(screen.getByRole("button", { name: "Copy to Clipboard" }));
+  await waitFor(() => expect(writeClipboardText).toHaveBeenCalledExactlyOnceWith("+-+---+\n|n|a|b|\n+-+---+\n"));
+});
+
+it.each(["SQL Inserts", "SQL-Insert-Multirow"])(
+  "%s of two columns with one name shows why, and copies and writes nothing",
+  async (label) => {
+    const reason =
+      "More than one column is named 'name', and an INSERT sets a column only once. Rename them in the query with AS.";
+    const dbExportFile = vi.spyOn(commands, "dbExportFile").mockResolvedValue({ status: "ok", data: null });
+    vi.mocked(writeClipboardText).mockClear();
+    vi.mocked(closeDialog).mockClear();
+    notify.mockClear();
+    const data: ExportData = {
+      columns: [
+        { name: "name", type: "text" },
+        { name: "name", type: "text" },
+      ],
+      rows: [["one", "two"]],
+      table: "t",
+      driver: "sqlite",
+    };
+    render(<ExportDialog data={data} source="t" />);
+    await waitFor(() => expect(screen.getByLabelText("Output file")).toHaveValue("/home/test/t.csv"));
+    fireEvent.click(screen.getByRole("button", { name: "Extractor" }));
+    fireEvent.click(screen.getByRole("option", { name: label }));
+    expect(screen.getByLabelText("Export preview").textContent).toBe(reason);
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy to Clipboard" }));
+    await waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "Export to File" }));
+    await waitFor(() => expect(notify).toHaveBeenCalledTimes(2));
+    expect(notify.mock.calls).toEqual([
+      [{ level: "error", title: "Cannot export data", body: reason }],
+      [{ level: "error", title: "Cannot export data", body: reason }],
+    ]);
+    expect(writeClipboardText).not.toHaveBeenCalled();
+    expect(dbExportFile).not.toHaveBeenCalled();
+    expect(closeDialog).not.toHaveBeenCalled();
+  },
+);
 
 describe("large value export", () => {
   it("bounds preview values while exporting every row in full", async () => {

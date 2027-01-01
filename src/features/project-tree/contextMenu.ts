@@ -39,6 +39,7 @@ import {
   deleteSelection,
   findFileUsages,
   folderOf,
+  jumpFile,
   openCopyDialog,
   openFile,
   openMoveDialog,
@@ -53,7 +54,7 @@ import {
 import { canDownload } from "./download";
 import { isSameOrInside } from "./paths";
 import { ensureMenuProjectType, menuProjectTypes } from "./projectTypes";
-import { isUnavailablePath, useProjectTree } from "./store";
+import { isReadOnlyPath, isUnavailablePath, useProjectTree } from "./store";
 import { gitEnabled } from "@/platform/gitEnabled";
 
 /** Keys handled by the project view itself (the default keymap has no entries for them). */
@@ -169,7 +170,7 @@ function delegated(
   id: string,
   arg: unknown,
   label: string,
-  extra: { icon?: string; shortcut?: string } = {},
+  extra: { icon?: string; shortcut?: string; shortcutAction?: string } = {},
 ): MenuItem | null {
   if (!getAction(id)) return null;
   return { id, label, ...extra, shortcut: extra.shortcut ?? shortcutLabel(id), run: () => void delegate(id, arg) };
@@ -180,10 +181,10 @@ type Entry = MenuItem | null | false | undefined;
 type MenuPoint = { x: number; y: number } | "center";
 
 /** A submenu of the present entries, or nothing when none is left (never an empty submenu). */
-function submenu(id: string, label: string, entries: Entry[], icon?: string): MenuItem | null {
+function submenu(id: string, label: string, entries: Entry[]): MenuItem | null {
   const items = entries.filter((i): i is MenuItem => !!i);
   if (!items.some((i) => i.kind !== "separator" && i.kind !== "header")) return null;
-  return { id, label, icon, submenu: items };
+  return { id, label, submenu: items };
 }
 
 /** Project view actions available for the selected files and directories. */
@@ -247,7 +248,7 @@ export function contextMenuItems(
     nodes = nodes.filter((n) => !n.virtualFolder);
     if (!nodes.length) return menuGroupItems("projectView", contributionContext);
   }
-  if (nodes.some((n) => n.readOnly))
+  if (nodes.some((n) => n.readOnly || (!isUnavailablePath(n.path) && isReadOnlyPath(n.path))))
     return libraryMenuItems(
       nodes.filter((n) => !n.group),
       at,
@@ -276,6 +277,9 @@ export function contextMenuItems(
   const nonRoot = nodes.filter((n) => !n.root);
   const folder = folderOf(lead);
   const files = nodes.filter((n) => !n.dir);
+  // Files Jump to Source opens: selected files, and the project / solution file of a generated
+  // project or solution node (or of a project reference).
+  const jump = nodes.map(jumpFile).filter((p): p is string => !!p);
   const singleFile = single && !single.dir ? single : null;
   const project = useProject.getState().project;
   // Scratches and other contributed roots live outside the project: no VCS, roots or LSP usages.
@@ -298,6 +302,7 @@ export function contextMenuItems(
     single && single.chain.length > 1 && act("project.showIndividualFolders", single.path),
     single?.root && act("maven.importExternal", undefined, "Import Module from Existing Sources"),
     { kind: "separator" },
+    ...menuGroupItems("projectView", contributionContext, "top"),
   );
 
   // Clipboard and opening files.
@@ -308,7 +313,7 @@ export function contextMenuItems(
       icon: "cut",
       shortcut: keyLabel("project.cut"),
       disabled: !nonRoot.length,
-      run: () => copySelection(true),
+      run: () => copySelection(true, nodes),
     },
     {
       id: "copy",
@@ -316,7 +321,7 @@ export function contextMenuItems(
       icon: "copy",
       shortcut: keyLabel("project.copy"),
       disabled: !nonRoot.length,
-      run: () => copySelection(false),
+      run: () => copySelection(false, nodes),
     },
     copyPathItem(nodes, at, false),
     {
@@ -327,12 +332,11 @@ export function contextMenuItems(
       disabled: !canPaste(),
       run: () => void paste(folder),
     },
-    files.length > 0 && {
+    jump.length > 0 && {
       id: "jumpToSource",
       label: "Jump to Source",
-      icon: "edit",
       shortcut: shortcutLabel("project.open", "F4"),
-      run: () => files.forEach((f) => void openFile(f.path)),
+      run: () => jump.forEach((f) => void openFile(f)),
     },
     { kind: "separator" },
   );
@@ -345,7 +349,7 @@ export function contextMenuItems(
         shortcut: keyLabel("project.findUsages"),
         run: () => void findFileUsages(singleFile.path),
       },
-    !!folder && delegated("find.inPath", { directory: folder }, "Find in Files…", { icon: "search" }),
+    !!folder && delegated("find.inPath", { directory: folder }, "Find in Files…"),
     !!folder && delegated("find.replaceInPath", { directory: folder }, "Replace in Files…"),
     { kind: "separator" },
   );
@@ -396,6 +400,7 @@ export function contextMenuItems(
       getAction(singleFile ? "code.reformatFile" : "code.reformatFiles") && {
         id: "reformat",
         label: "Reformat Code",
+        icon: "reformat-code",
         shortcut: keyLabel("project.reformatCode"),
         run: () => void reformatNodes(nodes),
       },
@@ -410,7 +415,7 @@ export function contextMenuItems(
   );
 
   // Contributed groups (Run / Debug '…', More Run/Debug ›), each followed by a separator.
-  push(...menuGroupItems("projectView", contributionContext));
+  push(...menuGroupItems("projectView", contributionContext, "rest"));
 
   // Open in Right Split / Open In ›
   push(
@@ -419,14 +424,12 @@ export function contextMenuItems(
       canRevealInFileManager() && {
         id: "finder",
         label: revealLabel(),
-        icon: "external-link",
         run: () => void revealInFinder(nodes),
       },
       files.length > 0 &&
         canOpenWithSystemApp() && {
           id: "associatedApp",
           label: "Associated Application",
-          icon: "external-link",
           run: () => void openWithAssociatedApp(files),
         },
       folder && getAction("terminal.openAt")
@@ -461,16 +464,12 @@ export function contextMenuItems(
       submenu(
         "git",
         vcsMenuLabel(nodes.map((n) => n.path)),
-        [
-          // Shared with the editor and editor tab menus (IDEA keeps the per-menu groups in sync).
-          ...gitMenuItems({
-            paths: nodes.map((n) => n.path),
-            dirs,
-            file: !!singleFile,
-            ignore: nonRoot.length === nodes.length && nodes.length > 0 && nodes.every((n) => !n.placeholder),
-          }),
-        ],
-        "branch",
+        gitMenuItems({
+          paths: nodes.map((n) => n.path),
+          dirs,
+          file: !!singleFile,
+          ignore: nonRoot.length === nodes.length && nodes.length > 0 && nodes.every((n) => !n.placeholder),
+        }),
       ),
     );
   }
@@ -491,7 +490,7 @@ export function contextMenuItems(
     push(
       delegated(compare.action, compare.arg, compare.label, {
         icon: "diff",
-        shortcut: keyLabel("project.compareWith"),
+        shortcutAction: "project.compareWith",
       }),
     );
   const editorPath = getContext().editorPath;
@@ -504,7 +503,7 @@ export function contextMenuItems(
     !isVirtualUri(editorPath) &&
     editorPath !== single.path
   )
-    push(delegated("diff.compareFileWithEditor", single.path, "Compare File with Editor", { icon: "diff" }));
+    push(delegated("diff.compareFileWithEditor", single.path, "Compare File with Editor"));
 
   // Open Module Settings under Compare With, above Mark Directory as: on a module folder or a
   // sources / resources root, where F4 / ⌘↓ (Jump to Source) opens it on a module folder.
@@ -558,24 +557,28 @@ function libraryMenuItems(nodes: ProjectNode[], at: MenuPoint): MenuItem[] {
   const single = nodes.length === 1 ? nodes[0]! : null;
   const folder = single?.dir ? single.path : null;
   const items: Entry[] = [
-    { id: "copy", label: "Copy", icon: "copy", shortcut: keyLabel("project.copy"), run: () => copySelection(false) },
+    {
+      id: "copy",
+      label: "Copy",
+      icon: "copy",
+      shortcut: keyLabel("project.copy"),
+      run: () => copySelection(false, nodes),
+    },
     copyPathItem(nodes, at, true),
     { kind: "separator" },
-    !!folder && delegated("find.inPath", { directory: folder }, "Find in Files…", { icon: "search" }),
+    !!folder && delegated("find.inPath", { directory: folder }, "Find in Files…"),
     !!folder && { kind: "separator" },
     nodes.every((n) => !n.dir) && openInRightSplitItem(nodes),
     submenu("openIn", "Open In", [
       canRevealInFileManager() && {
         id: "finder",
         label: revealLabel(),
-        icon: "external-link",
         run: () => void revealInFinder(nodes),
       },
       nodes.every((n) => !n.dir) &&
         canOpenWithSystemApp() && {
           id: "associatedApp",
           label: "Associated Application",
-          icon: "external-link",
           run: () => void openWithAssociatedApp(nodes),
         },
     ]),

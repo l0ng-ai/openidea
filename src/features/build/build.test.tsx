@@ -11,8 +11,10 @@ import {
   provideEditorService,
   provideNotificationService,
   provideToolWindowService,
+  registerBuildStepRunner,
   useContributions,
   type BuildCompletedEvent,
+  type BuildStep,
   type EditorService,
   type NotificationService,
   type ToolWindowService,
@@ -347,6 +349,7 @@ const result = (messages: BuildMessage[], success: boolean): BuildResult => ({
   warnings: messages.filter((m) => m.severity === "warning").length,
   durationMs: 3000,
   messages,
+  outputDirs: [],
 });
 
 describe("build feature", () => {
@@ -818,6 +821,7 @@ describe("build feature", () => {
     });
     expect(show).not.toHaveBeenCalled();
     expect(openFile).not.toHaveBeenCalled();
+    expect(notes.at(-1)).toMatchObject({ key: "build-finished", suppressGroupAction: false });
     notes
       .at(-1)
       ?.actions?.find((a) => a.label === "Show Build")
@@ -844,6 +848,7 @@ describe("build feature", () => {
       fake.resolve(result([], true));
       await run;
     });
+    expect(notes.at(-1)).toMatchObject({ key: "build-finished", suppressGroupAction: true });
     expect(show).not.toHaveBeenCalled();
 
     const failed = executeAction("build.buildProject", { activate: false });
@@ -1034,6 +1039,25 @@ describe("build feature", () => {
     expect(JSON.parse(localStorage.getItem("openidea.build.treeFilters")!)).toEqual({ showWarnings: true });
   });
 
+  it("links a Go SDK mismatch to the Go settings page", async () => {
+    const message = "go.mod requires Go 1.25.1, but the selected SDK is Go 1.24.0";
+    const run = startBuild("build");
+    await act(async () => {});
+    await act(async () => {
+      fake.reject(new IpcError({ kind: "invalidInput", message, data: { type: "tool", tool: "go", missing: false } }));
+      await run;
+    });
+    const settings = vi.fn();
+    const off = registerActions([{ id: "file.settings", title: "Settings", run: ({ arg }) => void settings(arg) }]);
+    try {
+      expect(notes.at(-1)).toMatchObject({ body: message, actions: [{ label: "Go Settings…" }] });
+      notes.at(-1)?.actions?.[0]?.run();
+      expect(settings).toHaveBeenCalledExactlyOnceWith("languages.go");
+    } finally {
+      off();
+    }
+  });
+
   it("builds the module of the given file and can be stopped", async () => {
     const run = startBuild("build", "/p/core/src/A.java");
     await act(async () => {});
@@ -1086,6 +1110,118 @@ describe("build feature", () => {
     await next;
     expect(useBuildRun.getState().status).toBe("cancelled");
     expect(isActionEnabled(getAction("build.stop")!)).toBe(false);
+  });
+
+  describe("steps around a build", () => {
+    let steps: BuildStep[];
+    let run: (step: BuildStep) => Promise<boolean>;
+    let off: () => void;
+    beforeEach(() => {
+      steps = [];
+      run = () => Promise.resolve(true);
+      off = registerBuildStepRunner((step) => {
+        steps.push(step);
+        return run(step);
+      });
+    });
+    afterEach(() => off());
+    const finish = (messages: BuildMessage[], success: boolean) =>
+      act(async () => fake.resolve(result(messages, success)));
+
+    it("run before the build and after a successful one, before listeners hear of it", async () => {
+      const events: string[] = [];
+      const offCompleted = onBuildCompleted(() => events.push("completed"));
+      let release!: (ok: boolean) => void;
+      run = (step) => {
+        events.push(step.when);
+        step.onProgress("Running 'app [validate]'…");
+        return new Promise((resolve) => (release = resolve));
+      };
+      const build = startBuild("rebuild", null);
+      await act(async () => {});
+      expect(steps).toMatchObject([{ when: "before", kind: "rebuild", file: null }]);
+      expect(fake.calls).toEqual([]);
+      await vi.waitFor(() => expect(useBuildRun.getState().message).toBe("Running 'app [validate]'…"));
+      await act(async () => release(true));
+      expect(fake.calls).toHaveLength(1);
+      await finish([], true);
+      expect(events).toEqual(["before", "after"]);
+      expect(getContext()["build.running"]).toBe(true);
+      await act(async () => release(true));
+      expect((await build)?.success).toBe(true);
+      expect(events).toEqual(["before", "after", "completed"]);
+      expect(getContext()["build.lastStatus"]).toBe("success");
+      offCompleted();
+    });
+
+    it("are not run after a failed build, nor around a CMake target or a compiled file", async () => {
+      const build = startBuild("build", "/p/core");
+      await act(async () => {});
+      await finish([err("/p/A.java", 1)], false);
+      await build;
+      expect(steps.map((s) => [s.when, s.file])).toEqual([["before", "/p/core"]]);
+
+      steps = [];
+      const cmake = startBuild("build", null, true, "cmake:app");
+      await act(async () => {});
+      await finish([], true);
+      await cmake;
+      const file = startCompileFile("/p/A.java");
+      await act(async () => {});
+      await finish([], true);
+      await file;
+      expect(steps).toEqual([]);
+    });
+
+    it("fail the build before it starts, and the next build still clears the old diagnostics", async () => {
+      const first = startBuild("build");
+      await act(async () => {});
+      await finish([err("/p/A.java", 1)], false);
+      await first;
+      run = () => Promise.reject(new Error("Maven goal 'app [validate]' failed with exit code 1."));
+      await act(async () => void (await startBuild("build")));
+      expect(fake.calls).toHaveLength(1);
+      expect(useBuildRun.getState()).toMatchObject({ status: "failed", files: ["/p/A.java"] });
+      expect(notes.at(-1)).toMatchObject({
+        title: "Build failed",
+        body: "Maven goal 'app [validate]' failed with exit code 1.",
+      });
+      expect(getContext()["build.lastStatus"]).toBe("failed");
+
+      run = () => Promise.resolve(true);
+      const next = startBuild("build");
+      await act(async () => {});
+      expect(fake.calls.at(-1)?.clear).toEqual(["/p/A.java"]);
+      await finish([], true);
+      await next;
+    });
+
+    it("fail a built project when the step after it fails, keeping its warnings to clear", async () => {
+      const completed = vi.fn();
+      const offCompleted = onBuildCompleted(completed);
+      run = (step) => (step.when === "after" ? Promise.reject(new Error("no")) : Promise.resolve(true));
+      const build = startBuild("build");
+      await act(async () => {});
+      await finish([warn("/p/B.java", 3)], true);
+      expect(await build).toBeNull();
+      expect(useBuildRun.getState()).toMatchObject({ status: "failed", files: ["/p/B.java"] });
+      expect(getContext()["build.lastStatus"]).toBe("failed");
+      expect(completed).not.toHaveBeenCalled();
+      offCompleted();
+    });
+
+    it("hear when the build is stopped, which ends it as cancelled", async () => {
+      run = (step) =>
+        new Promise((resolve) => step.signal.addEventListener("abort", () => resolve(false), { once: true }));
+      const build = startBuild("build");
+      await act(async () => {});
+      stopBuild();
+      await act(async () => void (await build));
+      expect(fake.calls).toEqual([]);
+      expect(useBuildRun.getState().status).toBe("cancelled");
+      expect(getContext()["build.running"]).toBe(false);
+      expect(notes).toEqual([]);
+    });
   });
 
   it("drops a previous project's build that was waiting for Save All", async () => {
@@ -1176,7 +1312,7 @@ describe("build feature", () => {
       fake.resolve(result([], true));
       await single;
       expect(events).toEqual([
-        { kind: "compileFile", file: "/p/core/src/A.java", system: "maven", userInitiated: true },
+        { kind: "compileFile", file: "/p/core/src/A.java", system: "maven", userInitiated: true, outputDirs: [] },
       ]);
 
       const failed = startCompileFile("/p/core/src/Broken.java", true);

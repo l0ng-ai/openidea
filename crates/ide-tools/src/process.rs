@@ -9,7 +9,7 @@ use ide_core::{CancellationToken, IdeError, IdeResult};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 pub type Emit<'a> = &'a dyn Fn(InstallEvent);
@@ -182,46 +182,94 @@ pub fn run_collect(mut cmd: Command, cancel: &CancellationToken, emit: Emit) -> 
     }
     drop(tx);
     let mut output = String::new();
+    let mut exited: Option<(std::process::ExitStatus, Instant)> = None;
     let status = loop {
         if cancel.is_cancelled() {
             kill_tree(&mut child);
             return Err(IdeError::cancelled());
         }
-        match rx.recv_timeout(Duration::from_millis(100)) {
-            Ok(line) => {
-                let line = strip_ansi(&line);
-                if !line.trim().is_empty() {
-                    emit(InstallEvent::Line { text: line.clone() });
-                }
-                output.push_str(&line);
-                output.push('\n');
+        if exited.is_none()
+            && let Some(status) = child.try_wait()?
+        {
+            exited = Some((status, Instant::now()));
+        }
+        if exited.as_ref().is_some_and(|(_, at)| at.elapsed() >= OUTPUT_AFTER_EXIT) {
+            while let Ok(line) = rx.try_recv() {
+                take_collect_line(&line, emit, &mut output);
             }
+            break exited.expect("drain deadline only after exit").0;
+        }
+        let wait = match &exited {
+            Some((_, at)) => Duration::from_millis(100).min(OUTPUT_AFTER_EXIT.saturating_sub(at.elapsed())),
+            None => Duration::from_millis(100),
+        };
+        match rx.recv_timeout(wait) {
+            Ok(line) => take_collect_line(&line, emit, &mut output),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => match child.try_wait()? {
-                Some(s) => break s,
-                None => std::thread::sleep(Duration::from_millis(50)),
+            Err(mpsc::RecvTimeoutError::Disconnected) => match exited {
+                Some((status, _)) => break status,
+                None => match child.try_wait()? {
+                    Some(s) => break s,
+                    None => std::thread::sleep(Duration::from_millis(50)),
+                },
             },
         }
     };
     Ok((status.success(), output, status.to_string()))
 }
 
+/// How long output may keep arriving after the child exits before a run stops reading it.
+/// Absolute: a descendant that keeps writing must not hold the call open.
+const OUTPUT_AFTER_EXIT: Duration = Duration::from_secs(1);
+
+fn take_collect_line(line: &str, emit: Emit, output: &mut String) {
+    let line = strip_ansi(line);
+    if !line.trim().is_empty() {
+        emit(InstallEvent::Line { text: line.clone() });
+    }
+    output.push_str(&line);
+    output.push('\n');
+}
+
+type SharedPipe = (Arc<Mutex<Vec<u8>>>, mpsc::Receiver<()>);
+
+fn read_shared(mut pipe: impl Read + Send + 'static) -> SharedPipe {
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let out = buf.clone();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut tmp = [0u8; 8192];
+        loop {
+            match pipe.read(&mut tmp) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => out.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&tmp[..n]),
+            }
+        }
+        let _ = tx.send(());
+    });
+    (buf, rx)
+}
+
+fn collect_shared(buf: &Arc<Mutex<Vec<u8>>>, done: &mpsc::Receiver<()>, deadline: Instant) -> String {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        let _ = done.try_recv();
+    } else {
+        let _ = done.recv_timeout(left);
+    }
+    let bytes = buf.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    decode_tool_output(&bytes)
+}
+
 /// Runs `cmd` to completion within `timeout`; returns (success, stdout + stderr).
 pub fn run_quiet(mut cmd: Command, timeout: Duration) -> Option<(bool, String)> {
-    ide_core::process::prepare_tool(&mut cmd, None).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    ide_core::process::prepare_tool(&mut cmd, None);
+    own_group(&mut cmd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().ok()?;
-    let mut stdout = child.stdout.take()?;
-    let mut stderr = child.stderr.take()?;
-    let out_t = std::thread::spawn(move || {
-        let mut s = Vec::new();
-        let _ = stdout.read_to_end(&mut s);
-        decode_tool_output(&s)
-    });
-    let err_t = std::thread::spawn(move || {
-        let mut s = Vec::new();
-        let _ = stderr.read_to_end(&mut s);
-        decode_tool_output(&s)
-    });
+    let stdout = child.stdout.take()?;
+    let stderr = child.stderr.take()?;
+    let (out_buf, out_done) = read_shared(stdout);
+    let (err_buf, err_done) = read_shared(stderr);
     let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
@@ -233,8 +281,9 @@ pub fn run_quiet(mut cmd: Command, timeout: Duration) -> Option<(bool, String)> 
             }
         }
     };
-    let mut text = out_t.join().unwrap_or_default();
-    text.push_str(&err_t.join().unwrap_or_default());
+    let drain_until = Instant::now() + OUTPUT_AFTER_EXIT;
+    let mut text = collect_shared(&out_buf, &out_done, drain_until);
+    text.push_str(&collect_shared(&err_buf, &err_done, drain_until));
     Some((status.success(), text))
 }
 
@@ -414,7 +463,7 @@ fn curl_proxy(url: &str, system: impl FnOnce() -> Option<String>) -> Option<Stri
 /// `url`, which curl doesn't read itself.
 fn system_proxy(url: &str) -> Option<String> {
     #[cfg(target_os = "macos")]
-    let pac = ide_http::system_pac_route(url);
+    let pac = ide_http::system_route(url);
     #[cfg(not(target_os = "macos"))]
     let pac = None;
     system_proxy_args(url, pac, &hyper_util::client::proxy::matcher::Matcher::from_system()).into_iter().nth(1)
@@ -500,6 +549,9 @@ struct Fetch {
     write_out: bool,
 }
 
+/// curl's "failed writing received data" exit, usually a full disk.
+const CURL_WRITE_ERROR: i32 = 23;
+
 /// curl's "a libcurl function was given a bad argument" exit.
 const CURL_BAD_ARGUMENT: i32 = 43;
 
@@ -517,6 +569,17 @@ fn curl_would_retry(status: std::process::ExitStatus, stderr: &str) -> bool {
         }),
         _ => false,
     }
+}
+
+/// The pause before the next of the two retries `--retry 2` would make (1 s, then 2 s, as curl
+/// waits), or `None` when curl would not retry the failure or both are used up.
+/// shortcut: ignores `Retry-After`, which curl honours.
+fn next_retry(retried: &mut u32, status: std::process::ExitStatus, stderr: &str) -> Option<Duration> {
+    if *retried >= 2 || !curl_would_retry(status, stderr) {
+        return None;
+    }
+    *retried += 1;
+    Some(Duration::from_secs(1 << (*retried - 1)))
 }
 
 /// Waits `pause`, or until `cancel` fires; the next attempt then reports the cancellation.
@@ -607,16 +670,10 @@ impl Http {
         })
     }
 
-    /// For a curl run with `--retry 0` ([`retry_reports_failures`]), the pause before the next of
-    /// the two retries `--retry 2` would make (1 s, then 2 s, as curl waits), or `None` when the
-    /// failure is not one curl retries, both are used up, or curl retries by itself.
-    /// shortcut: ignores `Retry-After`, which curl honours; only matters on curl 8.14.
+    /// [`next_retry`] for a curl run with `--retry 0` ([`retry_reports_failures`]); `None` when curl
+    /// retries by itself.
     fn retry_pause(&self, retried: &mut u32, status: std::process::ExitStatus, stderr: &str) -> Option<Duration> {
-        if self.retry || *retried >= 2 || !curl_would_retry(status, stderr) {
-            return None;
-        }
-        *retried += 1;
-        Some(Duration::from_secs(1 << (*retried - 1)))
+        if self.retry { None } else { next_retry(retried, status, stderr) }
     }
 
     /// Refuses every protocol but HTTPS, redirects included (this is the default).
@@ -903,9 +960,7 @@ impl Http {
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
-        let mut url_path = dest.as_os_str().to_owned();
-        url_path.push(".url");
-        let url_path = std::path::PathBuf::from(url_path);
+        let url_path = url_sidecar(dest);
         if !std::fs::read_to_string(&url_path).is_ok_and(|previous| previous == url) {
             match std::fs::remove_file(dest) {
                 Ok(()) => {}
@@ -930,7 +985,7 @@ impl Http {
                 write_out = false;
                 continue;
             }
-            if let Some(wait) = self.retry_pause(&mut retried, status, &stderr) {
+            if let Some(wait) = next_retry(&mut retried, status, &stderr) {
                 pause(wait, cancel);
                 had_partial = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0) > 0;
                 continue;
@@ -943,6 +998,10 @@ impl Http {
             }
             if status.success() && http_code != 416 {
                 break;
+            }
+            if status.code() == Some(CURL_WRITE_ERROR) {
+                // Bytes to continue from are not worth keeping the disk full.
+                let _ = std::fs::remove_file(dest);
             }
             let message = format!("download of {url} failed: {}", redact_auth(stderr.trim(), token.as_deref()));
             return Err(IdeError::new(
@@ -980,6 +1039,8 @@ impl Http {
         if write_out {
             cmd.args(["--write-out", "%{http_code}"]);
         }
+        // `download` retries: curl's own retry first throws away what the attempt received.
+        cmd.args(["--retry", "0"]);
         cmd.arg("-o").arg(dest).arg("--").arg(url);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| IdeError::unavailable(format!("cannot run curl: {e}")))?;
@@ -1015,6 +1076,13 @@ impl Http {
         child.stdout.take().expect("piped").read_to_string(&mut http_code)?;
         Ok((status, http_code.trim().parse().unwrap_or(0), err_t.join().unwrap_or_default(), token))
     }
+}
+
+/// The file next to a partial `dest` that names the URL its bytes came from.
+pub(crate) fn url_sidecar(dest: &Path) -> std::path::PathBuf {
+    let mut path = dest.as_os_str().to_owned();
+    path.push(".url");
+    path.into()
 }
 
 pub fn progress_event(bytes: u64, size: Option<u64>) -> InstallEvent {
@@ -1417,6 +1485,116 @@ mod tests {
         let mut cmd = Command::new("sh");
         cmd.args(["-c", "echo v1.2.3"]);
         assert_eq!(run_quiet(cmd, Duration::from_secs(5)), Some((true, "v1.2.3\n".into())));
+    }
+
+    /// Runs `work` on another thread and fails if it does not finish within `limit`, so a
+    /// hang on pipe EOF cannot stall `cargo test`.
+    #[cfg(unix)]
+    fn finish_within<T: Send + 'static>(limit: Duration, work: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(work());
+        });
+        rx.recv_timeout(limit).unwrap_or_else(|_| panic!("did not return within {limit:?}"))
+    }
+
+    #[cfg(unix)]
+    fn kill_recorded_pid(pid_file: &Path) {
+        if let Ok(text) = std::fs::read_to_string(pid_file)
+            && let Ok(pid) = text.trim().parse::<i32>()
+        {
+            // SAFETY: SIGKILL of the leftover descendant this test started.
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    struct KillRecordedPid(std::path::PathBuf);
+    #[cfg(unix)]
+    impl Drop for KillRecordedPid {
+        fn drop(&mut self) {
+            kill_recorded_pid(&self.0);
+        }
+    }
+
+    /// The tool prints, leaves a descendant holding stdout, and exits. The call must return
+    /// without waiting for that descendant.
+    #[cfg(unix)]
+    #[test]
+    fn streamed_run_returns_when_a_descendant_holds_the_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", &format!("echo hi; (sleep 30 & echo $! > '{}'); exit 0", pid_file.display())]);
+        let _cleanup = KillRecordedPid(pid_file.clone());
+        let started = Instant::now();
+        let output = finish_within(Duration::from_secs(3), move || {
+            run_streamed(cmd, &CancellationToken::new(), &|_| {}).unwrap()
+        });
+        assert!(output.contains("hi"), "{output:?}");
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    }
+
+    /// A descendant that keeps writing after the tool exits must not hold the install open.
+    #[cfg(unix)]
+    #[test]
+    fn streamed_run_returns_when_a_descendant_keeps_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            &format!("echo hi; (while :; do echo y; sleep 0.05; done & echo $! > '{}'); exit 0", pid_file.display()),
+        ]);
+        let _cleanup = KillRecordedPid(pid_file);
+        let started = Instant::now();
+        let output = finish_within(Duration::from_secs(3), move || {
+            run_streamed(cmd, &CancellationToken::new(), &|_| {}).unwrap()
+        });
+        assert!(output.contains("hi"), "{output:?}");
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quiet_run_returns_when_a_descendant_holds_the_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", &format!("echo hi; (sleep 30 & echo $! > '{}'); exit 0", pid_file.display())]);
+        let _cleanup = KillRecordedPid(pid_file);
+        let started = Instant::now();
+        let result = finish_within(Duration::from_secs(3), move || run_quiet(cmd, Duration::from_secs(1)));
+        assert_eq!(result, Some((true, "hi\n".into())));
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quiet_run_timeout_kills_what_the_child_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", &format!("sleep 30 & echo $! > '{}'; wait", pid_file.display())]);
+        let started = Instant::now();
+        assert!(finish_within(Duration::from_secs(3), move || run_quiet(cmd, Duration::from_millis(200))).is_none());
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !pid_file.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let pid: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        let gone_by = Instant::now() + Duration::from_secs(5);
+        // SAFETY: signal 0 only checks that the process exists.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            if Instant::now() >= gone_by {
+                kill_recorded_pid(&pid_file);
+                panic!("the grandchild {pid} survived the timeout");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 

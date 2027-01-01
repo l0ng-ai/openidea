@@ -1,6 +1,14 @@
 /** Session state of the deployment feature: the Sync dialog, the SSH secret prompt and the Remote Host tree. */
 import { create } from "zustand";
-import type { TransferReport, ResolvedMapping, RemoteEntry, RequestId, SyncEntry } from "@/platform/ipc";
+import {
+  commands,
+  type IrohHostInfo,
+  type TransferReport,
+  type ResolvedMapping,
+  type RemoteEntry,
+  type RequestId,
+  type SyncEntry,
+} from "@/platform/ipc";
 import type { FocusedPart, SyncChoice } from "./model";
 
 export const REMOTE_HOST_WINDOW = "remoteHost";
@@ -41,10 +49,12 @@ interface DeploymentState {
   secret: SecretPrompt | null;
   /** Which workbench part had focus last (targets of actions run from Find Action). */
   part: FocusedPart;
-  /** Server or direct SSH target id shown in the Remote Host tool window. */
+  /** Server, direct SSH, or paired P2P target id shown in the Remote Host tool window. */
   remoteServer: string | null;
-  /** Navigated root paths for direct SSH targets (keyed by target id). */
+  /** Navigated root paths for direct SSH and P2P targets (keyed by target id). */
   customRoots: Record<string, string>;
+  /** Desktop-paired P2P (iroh) remote hosts available to browse in local windows. */
+  irohHosts: IrohHostInfo[];
   trees: Record<string, RemoteTreeState>;
 }
 
@@ -54,8 +64,23 @@ export const useDeployment = create<DeploymentState>(() => ({
   part: null,
   remoteServer: null,
   customRoots: {},
+  irohHosts: [],
   trees: {},
 }));
+
+/** Reloads paired P2P hosts from the desktop backend (cleared when unavailable, e.g. remote/web windows). */
+let irohRefreshGeneration = 0;
+
+export async function refreshIrohHosts(enabled: boolean): Promise<IrohHostInfo[]> {
+  const generation = ++irohRefreshGeneration;
+  if (!enabled) {
+    if (useDeployment.getState().irohHosts.length) useDeployment.setState({ irohHosts: [] });
+    return [];
+  }
+  const hosts = await commands.irohHosts().catch(() => [] as IrohHostInfo[]);
+  if (generation === irohRefreshGeneration) useDeployment.setState({ irohHosts: hosts });
+  return hosts;
+}
 
 export function setCustomRoot(targetId: string, path: string) {
   useDeployment.setState((s) => ({ customRoots: { ...s.customRoots, [targetId]: path } }));

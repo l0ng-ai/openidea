@@ -18,6 +18,7 @@
 use crate::Host;
 use crate::catalogue::TrustClass;
 use crate::clients::{ClientKind, Clients};
+use crate::coalesce::{Room, WindowSinks};
 use crate::ops::{self, Emit};
 use ide_core::{IdeError, IdeEvent, IdeResult};
 use ide_jsonrpc::{Handler, Peer, codes};
@@ -37,7 +38,6 @@ use std::sync::{Arc, OnceLock};
 /// of another version would highlight the wrong characters of non-ASCII names.
 pub const PROTOCOL_VERSION: u32 = 5;
 // The phone's SSH client does not link ide-host; it checks this version in the bridge banner.
-#[cfg(unix)]
 const _: () = assert!(PROTOCOL_VERSION == ide_pair::ssh::RPC_VERSION);
 pub const SESSION_REPLACED: &str = "session_replaced";
 /// What `openidea-server --attach` reports when another build's backend keeps the project
@@ -117,6 +117,10 @@ impl Drop for ChannelDropGuard {
 /// of a persistent daemon ([`crate::clients::Clients`]).
 pub trait PeerHandle: Send + Sync + 'static {
     fn current(&self) -> Option<Peer>;
+    /// The desktop that keeps the secrets of a command server window `window` made.
+    fn desktop_of(&self, _window: &str) -> Option<Peer> {
+        self.current()
+    }
     fn install(&self, peer: Peer) -> (u64, Option<Peer>);
     fn clear(&self, generation: u64) -> bool;
 }
@@ -140,6 +144,7 @@ impl PeerHandle for OnceLock<Peer> {
 pub struct Call {
     pub host: Arc<Host>,
     pub window: String,
+    pub(crate) client: Option<ClientKind>,
     pub args: Value,
     channel_sink: ChannelSink,
 }
@@ -369,8 +374,8 @@ impl Dispatcher {
         let Some((trust, handler)) = self.handlers.get(cmd).cloned() else {
             return Err(IdeError::unavailable(format!("command {cmd} is not available")));
         };
-        host.authorize(&window, trust)?;
-        let call = Call { host, window, args, channel_sink };
+        host.authorize_call(&window, trust, &args)?;
+        let call = Call { host, window, client: None, args, channel_sink };
         handler(call).await
     }
 }
@@ -458,7 +463,6 @@ async fn serve_client<R, W, P>(
 
 /// One client of a persistent daemon. Returns its connection and its generation in `clients`;
 /// the daemon cleans up after it when the connection closes.
-#[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn connect_persistent<R, W>(
     host: Arc<Host>,
@@ -511,16 +515,32 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         IdeEvent::WindowGroupsChanged
         | IdeEvent::McpBackgroundProjectsChanged
         | IdeEvent::MobileDevicesChanged
+        | IdeEvent::AccountChanged
+        | IdeEvent::IrohHostsChanged
         | IdeEvent::WindowFullscreenChanged
         | IdeEvent::RemoteConnectionLost { .. }
         | IdeEvent::UpdateStatusChanged { .. }
-        | IdeEvent::UpdateAvailable { .. } => false,
-        IdeEvent::McpRequest { .. } | IdeEvent::McpRequestClosed { .. } => trusted,
+        | IdeEvent::UpdateAvailable { .. }
+        // Link and password prompts are answered on the machine that asks. Their ids are counted per process,
+        // so one of the server would stand for a prompt of this machine.
+        | IdeEvent::UrlApiProbe { .. }
+        | IdeEvent::UrlApiConfirm { .. }
+        | IdeEvent::UrlApiConfirmDone { .. }
+        | IdeEvent::Askpass { .. }
+        | IdeEvent::AskpassDone { .. } => false,
+        IdeEvent::McpRequest { .. }
+        | IdeEvent::McpRequestClosed { .. }
+        | IdeEvent::DeploymentConflicts { .. }
+        | IdeEvent::PluginServerLaunchFailed { .. } => trusted,
+        // Without a path it opens a URL in this machine's browser.
+        IdeEvent::LspShowDocument { path, .. } => trusted || path.is_some(),
         IdeEvent::DbSourcesChanged
         | IdeEvent::AutomationsChanged
         | IdeEvent::PlotAdded { .. }
         | IdeEvent::ProjectTrustChanged { .. }
+        | IdeEvent::FileTrustChanged
         | IdeEvent::AndroidSdkChanged { .. }
+        | IdeEvent::AndroidPreviewAnimation { .. }
         | IdeEvent::Direnv { .. }
         | IdeEvent::FlutterDevices { .. }
         | IdeEvent::UnityEditor { .. }
@@ -549,7 +569,6 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::LspRefresh { .. }
         | IdeEvent::LspMessageRequest { .. }
         | IdeEvent::LspMessageRequestDone { .. }
-        | IdeEvent::LspShowDocument { .. }
         | IdeEvent::TerminalOpened { .. }
         | IdeEvent::TerminalExited { .. }
         | IdeEvent::RunExited { .. }
@@ -557,13 +576,22 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::Notify { .. }
         | IdeEvent::SettingsChanged { .. }
         | IdeEvent::ProjectRootsChanged { .. }
-        | IdeEvent::Askpass { .. }
-        | IdeEvent::AskpassDone { .. }
         | IdeEvent::FileApiConfirm { .. }
         | IdeEvent::FileApiConfirmDone { .. }
         | IdeEvent::NotebookKernel { .. }
         | IdeEvent::WebServerStatusChanged => true,
     }
+}
+
+/// [`event_sink`] for every window of a server's client, with diagnostics that wait while the
+/// client's queue is busy (see [`crate::coalesce`]).
+pub fn window_sinks<P: PeerHandle>(peer: Arc<P>, runtime: tokio::runtime::Handle) -> WindowSinks {
+    WindowSinks::new(runtime, move |window| {
+        let sink = event_sink(peer.clone(), Some(window.to_owned()));
+        let peer = peer.clone();
+        let room: Room = Box::new(move || peer.current().is_none_or(|p| p.has_write_room()));
+        (sink, room)
+    })
 }
 
 struct PeerSink {
@@ -740,6 +768,11 @@ impl Handler for ServerHandler {
         let internal = |e: serde_json::Error| (codes::INTERNAL_ERROR, e.to_string());
         match method {
             "initialize" => {
+                if params.get("acceptEncoding").and_then(Value::as_str) == Some("gzip")
+                    && let Some(peer) = self.peer.current()
+                {
+                    peer.compress_output();
+                }
                 if let Some((daemon, generation)) = daemon {
                     daemon.initialize(&self.host, &params, generation).map_err(error_reply)?;
                 }
@@ -763,19 +796,21 @@ impl Handler for ServerHandler {
                             format!("window {} belongs to another client", call.window),
                         )));
                     }
-                    let window = match daemon {
+                    let (window, client) = match daemon {
                         Some((daemon, generation)) => {
                             // A client that calls before `initialize` (an earlier version) gives no name.
                             if daemon.kind(generation) == ClientKind::Pending {
                                 daemon.initialize(&self.host, &Value::Null, generation).map_err(error_reply)?;
                             }
-                            daemon.kind(generation).server_window(&call.window).map_err(error_reply)?
+                            let client = daemon.kind(generation);
+                            (client.server_window(&call.window).map_err(error_reply)?, Some(client))
                         }
-                        None => call.window,
+                        None => (call.window, None),
                     };
                     let c = Call {
                         host: self.host.clone(),
                         window,
+                        client,
                         args: call.args,
                         channel_sink: channels.sink(peer_channel_sink(self.peer.clone())),
                     };
@@ -789,8 +824,9 @@ impl Handler for ServerHandler {
                             format!("command {} is not available remotely", call.cmd),
                         ));
                     };
-                    self.host.authorize(&c.window, trust).map_err(error_reply)?;
-                    self.host.runtime.block_on(handler(c)).map_err(error_reply)
+                    self.host.authorize_call(&c.window, trust, &c.args).map_err(error_reply)?;
+                    let command = ide_ssh::secrets::called_by(c.window.clone(), handler(c));
+                    self.host.runtime.block_on(command).map_err(error_reply)
                 })();
                 for id in channels.unclaimed() {
                     end_channel(&*self.peer, id);
@@ -964,6 +1000,9 @@ mod tests {
         ] {
             assert!(!client_accepts(&event, false), "{event:?}");
         }
+        let failed = IdeEvent::PluginServerLaunchFailed { plugin_id: "toy".into(), program: "toylsp".into() };
+        assert!(!client_accepts(&failed, false));
+        assert!(client_accepts(&failed, true));
         // Even for a trusted remote project, desktop-owned events stay blocked while remote MCP prompts pass.
         assert!(client_accepts(&IdeEvent::McpRequest { id: 1, request: confirm }, true));
         assert!(client_accepts(&IdeEvent::McpRequestClosed { id: 1 }, true));
@@ -976,6 +1015,10 @@ mod tests {
             IdeEvent::WindowFullscreenChanged,
             IdeEvent::McpBackgroundProjectsChanged,
             IdeEvent::MobileDevicesChanged,
+            IdeEvent::AccountChanged,
+            IdeEvent::IrohHostsChanged,
+            IdeEvent::Askpass { id: 1, prompt: "Password".into(), kind: AskpassKind::Secret, remember: false },
+            IdeEvent::AskpassDone { id: 1 },
         ] {
             assert!(!client_accepts(&event, true), "{event:?}");
         }
@@ -993,7 +1036,6 @@ mod tests {
             IdeEvent::VcsChanged { root: "/srv/app".into() },
             IdeEvent::VcsLogFilterChanged { root: "/srv/app".into(), branches: Some(vec!["main".into()]), paths: None },
             IdeEvent::Notify { level: NotifyLevel::Info, title: "Build".into(), body: None },
-            IdeEvent::Askpass { id: 1, prompt: "Password".into(), kind: AskpassKind::Secret, remember: false },
             IdeEvent::ProjectTrustChanged { root: "/srv/app".into(), trusted: true },
         ] {
             assert!(client_accepts(&event, false), "{event:?}");
@@ -1092,5 +1134,60 @@ mod tests {
         let body = ide_jsonrpc::framing::read_message(&mut stream).await.unwrap().unwrap();
         assert!(body.iter().filter(|byte| **byte == b'x').count() >= payload.len());
         assert!(!peer.is_closed(), "large frame that kept making progress was cut by the write timeout");
+    }
+
+    /// The sink a `--stdio` server gives a window.
+    fn sink_under_test(peer: Arc<OnceLock<Peer>>) -> ide_core::SharedSink {
+        window_sinks(peer, tokio::runtime::Handle::current()).sink("main")
+    }
+
+    #[tokio::test]
+    async fn a_burst_of_diagnostics_does_not_disconnect_a_slow_stdio_client() {
+        use std::time::Duration;
+        use tokio::io::BufReader;
+
+        const FILES: usize = 5_000;
+        let tmp = tempfile::tempdir().unwrap();
+        let peer_slot = Arc::new(OnceLock::new());
+        let host = Arc::new(Host::new(crate::HostConfig::for_test(tmp.path())));
+        let (client_io, server) = tokio::io::duplex(64 * 1024);
+        let (server_read, server_write) = tokio::io::split(server);
+        tokio::spawn(serve(host, Dispatcher::default(), peer_slot.clone(), server_read, server_write));
+
+        let mut client = BufReader::new(client_io);
+        let request = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":null}"#;
+        ide_jsonrpc::framing::write_message(&mut client, request).await.unwrap();
+        let response = ide_jsonrpc::framing::read_message(&mut client).await.unwrap().unwrap();
+        assert!(serde_json::from_slice::<Value>(&response).unwrap()["id"] == 1);
+        let peer = peer_slot.get().unwrap().clone();
+
+        let sink = sink_under_test(peer_slot.clone());
+        for file in 0..FILES {
+            sink.emit(IdeEvent::Diagnostics {
+                path: format!("/p/{file}.rs").as_str().into(),
+                source: "rust-analyzer".into(),
+                items: Vec::new(),
+            });
+        }
+        // An overflow only cancels the connection; a background task closes it.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!peer.is_closed(), "a client that is only slow was disconnected");
+
+        let mut received = std::collections::HashSet::new();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while received.len() < FILES {
+                let body = ide_jsonrpc::framing::read_message(&mut client).await.unwrap().expect("connection closed");
+                let message: Value = serde_json::from_slice(&body).unwrap();
+                if message["method"] != "event" {
+                    continue;
+                }
+                let message: EventMessage = serde_json::from_value(message["params"].clone()).unwrap();
+                if let IdeEvent::Diagnostics { path, .. } = message.event {
+                    received.insert(path);
+                }
+            }
+        })
+        .await
+        .expect("diagnostics of every file");
     }
 }

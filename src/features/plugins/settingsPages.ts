@@ -3,6 +3,7 @@
  * page, projects plugin commands/keymaps/settings/themes/snippets/templates,
  * and follows plugin updates without pulling in CodeMirror editor extensions.
  */
+import type { PluginEvent } from "@/bindings";
 import type { DialogDecl } from "./views/dialog";
 import { deliverViewMessage } from "./views/viewStore";
 import { useFormFactor } from "@/platform/formFactor";
@@ -11,7 +12,8 @@ import { languageListChanged } from "@/platform/languageList";
 import { lazyComponent, lazyWhen } from "@/ui";
 import { registerOverlay, registerSettingsPage } from "@/workbench/contributions";
 import { pluginsBackend } from "./backend";
-import { ConsentDialogHost, provideConsentDialog } from "./consent";
+import { provideConsentDialog, usePending } from "./consentQueue";
+import { usePluginIssueReport } from "./reportIssueStore";
 import { defineCoreUiPoints, pluginActionId } from "./corePoints";
 import { trackIconTheme } from "./iconThemes";
 import { useIntellijThemesDialog } from "./intellijThemesDialogStore";
@@ -21,6 +23,16 @@ import { projectSettings, type SettingsDecl } from "./settings";
 import { refreshPlugins, setActivePluginTheme, SETTINGS_PAGE_ID } from "./store";
 import { defineTemplateUiPoints } from "./templatePoints";
 import { providePluginThemePreviews, syncPluginProjection, trackPluginTheme } from "./themeRuntime";
+
+const ConsentDialogHost = lazyWhen(
+  () => usePending((s) => s.queue.length > 0),
+  () => import("./consent").then((m) => m.ConsentDialogHost),
+);
+
+const ReportPluginIssueDialogHost = lazyWhen(
+  () => usePluginIssueReport((s) => s.draft !== null),
+  () => import("./ReportPluginIssueDialog").then((m) => m.ReportPluginIssueDialogHost),
+);
 
 export function registerPluginsPage(): () => void {
   // Plugins are installed and managed on the desktop a phone is paired with.
@@ -56,11 +68,13 @@ const VIEW_ONLY_POINTS: ReadonlyArray<[string, string]> = [
   ["editorPanels", "Editor Panels"],
   ["overlays", "Overlays"],
   ["progressBar", "Progress Bars"],
+  ["caretEffects", "Caret Effects"],
   ["runConfigTypes", "Run Configuration Types"],
   ["runAnything", "Run Anything"],
   ["markerIcons", "Marker Icons"],
   ["fileIcons", "File Icons"],
   ["commitChecks", "Commit Checks"],
+  ["urlHandlers", "URL Handlers"],
 ];
 
 /** Keep the webview runtime out of Settings until a page action opens a dialog. */
@@ -76,7 +90,7 @@ export function projectSettingsDialog(pluginId: string, decl: DialogDecl): () =>
     void import("./views/dialog").then(({ projectDialog, openPluginDialog }) => {
       if (disposed) return;
       remove ??= projectDialog(pluginId, decl);
-      openPluginDialog(pluginId, decl.id);
+      openPluginDialog(pluginId, decl.id, e.anchor ?? null);
     });
   });
   return () => {
@@ -143,15 +157,38 @@ function followSettingsPluginChanges(): () => void {
   };
 }
 
+/** What a settings-page action can raise here: its questions and its result balloon. */
+const ACTION_REQUESTS = new Set(["notification", "failureNotice", "promptRequested", "promptClosed", "promptWaiting"]);
+
+/**
+ * A page action asks the user and reports its result in this window, which has no plugin
+ * bridge: answer those with the runtime UI, pulled in when the first request arrives.
+ */
+function startPluginActionRequests(): () => void {
+  const queued: PluginEvent[] = [];
+  let handle: ((e: PluginEvent) => boolean) | undefined;
+  return pluginsBackend().onEvent((e) => {
+    if (!ACTION_REQUESTS.has(e.type)) return;
+    if (handle) return void handle(e);
+    queued.push(e);
+    void import("./runtimeUi").then(({ handlePluginRequest }) => {
+      handle = handlePluginRequest;
+      queued.splice(0).forEach((q) => handle?.(q));
+    });
+  });
+}
+
 export function activateSettingsPages(): () => void {
   const disposers = [
     registerPluginsPage(),
     registerOverlay({ id: "plugins.consent", component: ConsentDialogHost }),
+    registerOverlay({ id: "plugins.reportIssue", component: ReportPluginIssueDialogHost }),
     registerOverlay({ id: "plugins.intellijThemes", component: IntellijThemesDialogHost }),
     provideConsentDialog(),
     defineSettingsUiPoints(),
     followSettingsPluginChanges(),
     startRunTargets(false),
+    startPluginActionRequests(),
     syncPluginProjection(),
     trackPluginTheme(),
     providePluginThemePreviews(),

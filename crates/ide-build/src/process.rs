@@ -695,4 +695,48 @@ mod tests {
             assert_eq!(next, 300_001, "lines were lost");
         }
     }
+
+    /// mise's shims set the `JAVA_HOME` of the Java they select, not the one they are given.
+    #[cfg(unix)]
+    #[test]
+    fn a_mise_shim_of_maven_runs_on_the_given_jdk() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let shims = tmp.path().join("shims");
+        std::fs::create_dir(&shims).unwrap();
+        let script =
+            "#!/bin/sh\nexport JAVA_HOME=\"${MISE_JAVA_VERSION:-path:/mise/java/25}\"\necho \"${JAVA_HOME#path:}\"\n";
+        for tool in ["mvn", "gradle"] {
+            std::fs::write(shims.join(tool), script).unwrap();
+            std::fs::set_permissions(shims.join(tool), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let jdk = tmp.path().join("jdk17");
+        let spaced = tmp.path().join("Application Support/jdk 17");
+        for home in [&jdk, &spaced] {
+            std::fs::create_dir_all(home.join("bin")).unwrap();
+            std::fs::write(home.join("bin/java"), "").unwrap();
+        }
+        let mut env = BTreeMap::from([
+            ("JAVA_HOME".to_owned(), jdk.to_string_lossy().into_owned()),
+            ("PATH".to_owned(), shims.to_string_lossy().into_owned()),
+        ]);
+        ide_core::project_env::set(
+            tmp.path(),
+            vec![("MISE_DATA_DIR".into(), Some(tmp.path().into())), ("MISE_JAVA_VERSION".into(), None)],
+        );
+        let java = |program: &str, env: &BTreeMap<String, String>| {
+            run(program, &[], tmp.path(), env, &CancellationToken::new(), |_, _| {}).unwrap().text.trim().to_owned()
+        };
+        for program in ["mvn", "gradle", &shims.join("mvn").to_string_lossy()] {
+            assert_eq!(java(program, &env), jdk.to_string_lossy(), "{program}");
+        }
+        // mise splits the variable at white space.
+        env.insert("JAVA_HOME".into(), spaced.to_string_lossy().into_owned());
+        let home = java("mvn", &env);
+        assert!(!home.contains(' '), "{home}");
+        assert_eq!(ide_core::canonicalize(&home).unwrap(), ide_core::canonicalize(&spaced).unwrap());
+        env.insert("MISE_JAVA_VERSION".into(), "21".into());
+        assert_eq!(java("mvn", &env), "21", "the user's own choice stays");
+        ide_core::project_env::set(tmp.path(), Vec::new());
+    }
 }

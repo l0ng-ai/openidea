@@ -8,7 +8,7 @@ use ide_core::{IdeError, IdeResult, RequestId, ServerId};
 use ide_lsp::LspManager;
 use ide_sdk::Sdk;
 use ide_tools::jdk::{JdkReleases, JdkVendor};
-use ide_tools::{InstallEvent, ToolInfo, ToolUpdate, Tools};
+use ide_tools::{InstallEvent, ToolCatalogEntry, ToolInfo, ToolUpdate, Tools};
 use parking_lot::Mutex;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -57,11 +57,15 @@ fn workspace_vue_release(
 
 /// The installer, reporting the executables chosen in the window's settings.
 fn tools(host: &Host, window: &str) -> IdeResult<Tools> {
-    host.require_trust_if_project(window)?;
     let data = host.local_data_dir.clone();
-    let (settings, root) = match host.project(window) {
-        Ok(project) => (project.settings.effective(), project.root.clone()),
-        Err(_) => (host.global_settings.effective(), Default::default()),
+    // The folder of loose files isn't a project: nothing is taken from it.
+    let project = host.project(window).ok().filter(|p| !p.light);
+    if let Some(project) = &project {
+        project.require_trust()?;
+    }
+    let (settings, root) = match project {
+        Some(project) => (project.settings.effective(), project.root.clone()),
+        None => (host.global_settings.effective(), Default::default()),
     };
     let mut downloads = settings.tool_downloads.clone();
     if let Some(release) = workspace_vue_release(&host.config_dir, &data, &root, &settings) {
@@ -122,12 +126,27 @@ fn reconfigure_servers(host: &Host) {
     }
 }
 
-/// Status of every known language server / debug adapter and the languages using it.
-#[command(trust = outside_restricted)]
-pub async fn tools_list(host: &Host, window: &str) -> IdeResult<Vec<ToolInfo>> {
+/// Status of every known language server / debug adapter and the languages using it; of `names`
+/// only when given, which doesn't wait for the other tools' version checks.
+#[command(trust = outside_project)]
+pub async fn tools_list(host: &Host, window: &str, names: Option<Vec<String>>) -> IdeResult<Vec<ToolInfo>> {
     let tools = tools(host, window)?;
     let langs = languages(host, window);
-    blocking_value(move || tools.list(&langs)).await
+    blocking_value(move || match names {
+        Some(names) => tools.list_named(&names, &langs),
+        None => tools.list(&langs),
+    })
+    .await
+}
+
+/// Static language and tool list for the Language Servers page, without executable probing.
+#[command(trust = outside_project)]
+pub fn tools_catalog(host: &Host, window: &str) -> IdeResult<Vec<ToolCatalogEntry>> {
+    if let Some(project) = host.project(window).ok().filter(|p| !p.light) {
+        project.require_trust()?;
+    }
+    let langs = languages(host, window);
+    Ok(ide_tools::catalog(&langs))
 }
 
 /// A language server stopped for a tool install, in the project manager that runs it.
@@ -135,7 +154,7 @@ type StoppedServer = (Arc<LspManager>, ServerId);
 
 /// Installs (or reinstalls) a tool into `<app-data>/tools`, streaming output through
 /// `on_event`. Cancel with `cancel_request(request)`.
-#[command(trust = outside_restricted)]
+#[command(trust = outside_project)]
 pub async fn tools_install(
     host: &Host,
     window: &str,
@@ -143,7 +162,7 @@ pub async fn tools_install(
     request: RequestId,
     on_event: Channel<InstallEvent>,
 ) -> IdeResult<ToolInfo> {
-    install_restarting_servers(host, window, request, move |tools, langs, cancel| {
+    install_restarting_servers(host, window, Some(request), move |tools, langs, cancel| {
         tools.install(&name, langs, cancel, &|e| {
             let _ = on_event.send(e);
         })
@@ -156,7 +175,7 @@ pub async fn tools_install(
 async fn install_restarting_servers<T: Send + 'static>(
     host: &Host,
     window: &str,
-    request: RequestId,
+    request: Option<RequestId>,
     install: impl FnOnce(&Tools, &[ide_language::LanguageConfig], &ide_core::CancellationToken) -> IdeResult<T>
     + Send
     + 'static,
@@ -178,9 +197,11 @@ async fn install_restarting_servers<T: Send + 'static>(
         }
     });
     let langs = languages(host, window);
-    let cancel = host.begin_request(request);
+    let cancel = request.map(|id| host.begin_request(id)).unwrap_or_default();
     let result = blocking(move || install(&tools, &langs, &cancel)).await;
-    host.end_request(request);
+    if let Some(id) = request {
+        host.end_request(id);
+    }
     // Language servers whose launch depends on installed tools (jdtls loads the
     // java-debug bundle) pick the change up.
     reconfigure_servers(host);
@@ -249,7 +270,7 @@ pub async fn tools_install_downloaded_updates(
     if pending.is_empty() {
         return Ok(Vec::new());
     }
-    install_restarting_servers(host, window, request, move |tools, langs, cancel| {
+    install_restarting_servers(host, window, Some(request), move |tools, langs, cancel| {
         let emit = |e| {
             let _ = on_event.send(e);
         };
@@ -271,11 +292,7 @@ pub async fn tools_install_downloaded_updates(
 /// Removes a tool the IDE installed.
 #[command(trust = outside_restricted)]
 pub async fn tools_uninstall(host: &Host, window: &str, name: String) -> IdeResult<ToolInfo> {
-    let tools = tools(host, window)?;
-    let langs = languages(host, window);
-    let info = blocking(move || tools.uninstall(&name, &langs)).await?;
-    reconfigure_servers(host);
-    Ok(info)
+    install_restarting_servers(host, window, None, move |tools, langs, _| tools.uninstall(&name, langs)).await
 }
 
 /// JDK distributions Download JDK offers.
@@ -361,6 +378,7 @@ ide_command::domain!(
     jdk_download_releases,
     jdk_download_vendors,
     jdtls_required_java,
+    tools_catalog,
     tools_download_update,
     tools_install,
     tools_install_downloaded_updates,
@@ -438,5 +456,38 @@ mod tests {
         host.open_project("main", &vue3).unwrap();
         let info = tools(&host, "main").unwrap().info(ide_tools::vue::SERVER, &host.languages.all()).unwrap();
         assert_eq!(info.status, ToolStatus::Missing, "Vue 3 root still needs latest even when 3.0.x is installed");
+    }
+
+    #[tokio::test]
+    async fn tool_status_follows_the_ruff_formatter_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(base) });
+        let ruff = base.join("custom-ruff");
+        std::fs::write(&ruff, "").unwrap();
+        host.global_settings
+            .set(
+                ide_workspace::settings::SettingsScope::Global,
+                "languages.ruff.path",
+                serde_json::json!(ruff.to_string_lossy()),
+            )
+            .unwrap();
+        let info = tools(&host, "main").unwrap().info("ruff", &host.languages.all()).unwrap();
+        assert_eq!(info.status, ToolStatus::Custom);
+        assert_eq!(info.path.as_deref(), Some(ruff.as_path()));
+
+        // Tools › Tools path wins when both are set.
+        let general = base.join("general-ruff");
+        std::fs::write(&general, "").unwrap();
+        host.global_settings
+            .set(
+                ide_workspace::settings::SettingsScope::Global,
+                "tools.ruff.path",
+                serde_json::json!(general.to_string_lossy()),
+            )
+            .unwrap();
+        let info = tools(&host, "main").unwrap().info("ruff", &host.languages.all()).unwrap();
+        assert_eq!(info.status, ToolStatus::Custom);
+        assert_eq!(info.path.as_deref(), Some(general.as_path()));
     }
 }

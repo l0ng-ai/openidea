@@ -1,15 +1,33 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { editorContributions, type EditorDocContext } from "@/editor/api";
+import {
+  _addEditor,
+  _removeEditor,
+  _setActiveEditor,
+  editorContributions,
+  type EditorDocContext,
+  type TextEditorHandle,
+} from "@/editor/api";
+import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
+import { setContext } from "@/platform/context";
 import type { ProjectInfo, Settings } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import {
+  clearTextEditorWrapperOverrides,
   registerTextEditorWrapper,
   resolveFileEditor,
+  setTextEditorWrapperOverride,
   textEditorWrapperFor,
+  useContributions,
   useTextEditorWrappers,
 } from "@/workbench/contributions";
 import { activate as activateViewers } from "./index";
+import { setMarkdownMode, useMarkdownModes } from "./markdown/modes";
+import { rstModes } from "./rst/RstLayoutActions";
+import { svgModes } from "./svg/SvgEditor";
 import {
+  BINARY_KIND,
+  IMAGE_KIND,
+  MEDIA_KIND,
   associatedApplication,
   binaryInput,
   formatDuration,
@@ -99,9 +117,59 @@ describe("file kinds", () => {
       expect(await resolveFileEditor("/p/icon.svg")).toBeNull();
       expect(await resolveFileEditor("/p/logo.png").then((r) => r?.input.kind)).toBe("image");
       expect(await resolveFileEditor("/p/arch.diagram.svg")).toBeNull();
-      const wrappers = useTextEditorWrappers.getState().wrappers;
-      expect(textEditorWrapperFor(wrappers, "/p/icon.svg")?.id).toBe("viewers.svg");
-      expect(textEditorWrapperFor(wrappers, "/p/arch.diagram.svg")?.id).toBe("plugin.acme.diagram.canvas");
+      // SVG, Markdown, and reStructuredText built-in wrappers all yield to plugin custom editors.
+      const offMd = registerTextEditorWrapper({
+        id: "plugin.acme.md.preview",
+        matches: (p) => p.endsWith(".md"),
+        component: () => null,
+      });
+      const offRst = registerTextEditorWrapper({
+        id: "plugin.acme.rst.preview",
+        matches: (p) => p.endsWith(".rst"),
+        component: () => null,
+      });
+      const offOptPng = registerTextEditorWrapper({
+        id: "plugin.acme.png.opt",
+        optionOnly: true,
+        matches: (p) => p.endsWith(".png"),
+        component: () => null,
+      });
+      try {
+        const wrappers = useTextEditorWrappers.getState().wrappers;
+        expect(textEditorWrapperFor(wrappers, "/p/icon.svg")?.id).toBe("viewers.svg");
+        expect(textEditorWrapperFor(wrappers, "/p/arch.diagram.svg")?.id).toBe("plugin.acme.diagram.canvas");
+        expect(textEditorWrapperFor(wrappers, "/p/README.md")?.id).toBe("plugin.acme.md.preview");
+        expect(textEditorWrapperFor(wrappers, "/p/doc.rst")?.id).toBe("plugin.acme.rst.preview");
+
+        // An optionOnly override on a raster image never locks the image out of Image Viewer on normal open.
+        setTextEditorWrapperOverride("/p/logo.png", "plugin.acme.png.opt");
+        expect(await resolveFileEditor("/p/logo.png").then((r) => r?.input.kind)).toBe("image");
+
+        // Built-in Markdown layout actions disable while a plugin wrapper overrides viewers.markdown,
+        // but stay enabled on virtual Git revision Markdown tabs where viewers.markdown remains active.
+        _setActiveEditor({ tabId: "tab-md", ctx: { path: "/p/README.md" } } as unknown as TextEditorHandle);
+        expect(getAction("markdown.editorOnly")?.enabled?.({ ctx: {} })).toBe(false);
+        expect(getAction("markdown.livePreview")?.enabled?.({ ctx: {} })).toBe(false);
+        const revHex = Array.from(
+          new TextEncoder().encode(JSON.stringify({ repo: "/p", revision: "HEAD", path: "README.md" })),
+          (b) => b.toString(16).padStart(2, "0"),
+        ).join("");
+        _setActiveEditor({
+          tabId: "tab-md-rev",
+          ctx: { path: `git-revision:${revHex}/README.md`, virtual: true },
+        } as unknown as TextEditorHandle);
+        expect(getAction("markdown.editorOnly")?.enabled?.({ ctx: {} })).toBe(true);
+        _setActiveEditor({ tabId: "tab-md", ctx: { path: "/p/README.md" } } as unknown as TextEditorHandle);
+        setTextEditorWrapperOverride("/p/README.md", "viewers.markdown");
+        expect(getAction("markdown.editorOnly")?.enabled?.({ ctx: {} })).toBe(true);
+        expect(getAction("markdown.livePreview")?.enabled?.({ ctx: {} })).toBe(true);
+      } finally {
+        _setActiveEditor(null);
+        clearTextEditorWrapperOverrides();
+        offOptPng();
+        offRst();
+        offMd();
+      }
     } finally {
       offWrapper();
       offViewers();
@@ -264,5 +332,63 @@ describe("image zoom", () => {
     // Trackpad pixel deltas stay continuous.
     expect(wheelZoomFactor(-4, PIXEL)).toBeCloseTo(Math.exp(0.006));
     expect(wheelZoomFactor(0, PIXEL)).toBe(1);
+  });
+});
+
+it("reopens image, media and hex tabs with the project", () => {
+  const off = activateViewers();
+  try {
+    const { editorKinds } = useContributions.getState();
+    for (const kind of [IMAGE_KIND, MEDIA_KIND, BINARY_KIND])
+      expect(editorKinds.get(kind)?.restorable, kind).toBe(true);
+  } finally {
+    off();
+  }
+});
+
+describe("tab-strip layout actions on an inactive split", () => {
+  it("switches Markdown, SVG, and reStructuredText tab layouts by explicit tabId while textEditorActive is false", async () => {
+    const off = activateViewers();
+    const mdxHandle = { tabId: "tab-mdx", ctx: { path: "/p/guide.mdx" } } as unknown as TextEditorHandle;
+    _addEditor(mdxHandle);
+    _setActiveEditor(null);
+    setContext("textEditorActive", false);
+    setContext("markdownDraftTab", null);
+    setMarkdownMode("tab-md", "preview");
+    svgModes.set("tab-svg", "preview");
+    rstModes.set("tab-rst", "preview");
+    try {
+      // Untargeted actions (Find Action / keybindings) stay disabled while a non-text tab (e.g. Agent) is active.
+      expect(isActionEnabled(getAction("markdown.livePreview")!)).toBe(false);
+      expect(isActionEnabled(getAction("markdown.editorOnly")!)).toBe(false);
+      expect(await executeAction("markdown.livePreview")).toBe(false);
+
+      // Tab-strip buttons pass an explicit `tabId` and must work even when another split owns focus.
+      expect(await executeAction("markdown.livePreview", "tab-md")).toBe(true);
+      expect(useMarkdownModes.getState().byTab["tab-md"]).toBe("live");
+
+      expect(await executeAction("markdown.editorOnly", "tab-md")).toBe(true);
+      expect(useMarkdownModes.getState().byTab["tab-md"]).toBe("editor");
+
+      expect(await executeAction("markdown.editorAndPreview", "tab-svg")).toBe(true);
+      expect(svgModes.useModes.getState().byTab["tab-svg"]).toBe("split");
+
+      expect(await executeAction("markdown.editorOnly", "tab-rst")).toBe(true);
+      expect(rstModes.useModes.getState().byTab["tab-rst"]).toBe("editor");
+
+      // MDX tabs and SVG/RST tabs still reject Live Preview even with an explicit tabId.
+      expect(await executeAction("markdown.livePreview", "tab-mdx")).toBe(false);
+      expect(await executeAction("markdown.livePreview", "tab-svg")).toBe(false);
+      expect(await executeAction("markdown.livePreview", "tab-rst")).toBe(false);
+
+      // Untargeted draft tabs still work when markdownDraftTab is set.
+      setContext("markdownDraftTab", "draft-1");
+      expect(isActionEnabled(getAction("markdown.livePreview")!)).toBe(true);
+    } finally {
+      _removeEditor(mdxHandle);
+      setContext("markdownDraftTab", null);
+      setContext("textEditorActive", false);
+      off();
+    }
   });
 });

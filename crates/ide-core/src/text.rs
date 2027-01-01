@@ -131,7 +131,7 @@ impl WorkspaceEdit {
             match file {
                 FileEdit::Edit { path, edits, version } => {
                     let path = if resolve_aliases {
-                        dunce::canonicalize(&path).unwrap_or_else(|_| path.to_path_buf())
+                        crate::canonicalize(&path).unwrap_or_else(|_| path.to_path_buf())
                     } else {
                         path.to_path_buf()
                     };

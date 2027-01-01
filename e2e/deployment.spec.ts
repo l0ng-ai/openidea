@@ -1,6 +1,81 @@
 /** Deployment diff over an in-memory server: no SSH or filesystem writes. */
-import { test, expect } from "./fixtures";
+import { test, expect, stubDesktop } from "./fixtures";
 import type { Page } from "@playwright/test";
+
+for (const theme of ["light", "dark"]) {
+  test(`deployment overwrite protection is opt-in in ${theme}`, async ({ workbench: page }, info) => {
+    await page.setViewportSize({ width: 900, height: 650 });
+    await stubDesktop(page);
+    await page.evaluate(async (theme) => {
+      window.__ipc.handlers.settings_get_global = () => ({});
+      const settings = "/src/features/settings/model/staging.ts";
+      const pages = "/src/features/settings/dialog/LazySettingsDialog.tsx";
+      await (await import(/* @vite-ignore */ pages)).loadBuiltinPages({ pageId: "build.deployment.options" });
+      const themePath = "/src/workbench/theme.ts";
+      (await import(/* @vite-ignore */ themePath)).previewTheme(theme);
+      (await import(/* @vite-ignore */ settings)).openSettings("build.deployment.options");
+    }, theme);
+    const option = page.getByRole("checkbox", { name: "Warn before overwriting a modified remote file" });
+    await expect(option).toBeInViewport();
+    await expect(option).not.toBeChecked();
+    await option.press("Space");
+    await expect(option).toBeChecked();
+    await page.screenshot({ path: info.outputPath("deployment-options.png"), animations: "disabled" });
+  });
+
+  test(`a save conflict leaves the remote untouched until confirmed in ${theme}`, async ({ workbench: page }, info) => {
+    await page.setViewportSize({ width: 900, height: 650 });
+    await page.evaluate(async (theme) => {
+      const project = "/src/platform/project.ts";
+      const route = "/src/platform/tauriCore.ts";
+      const { useProject } = await import(/* @vite-ignore */ project);
+      const { setInvokeRoute } = await import(/* @vite-ignore */ route);
+      const settings = useProject.getState().settings;
+      useProject.setState({
+        settings: {
+          ...settings,
+          appearance: { ...settings?.appearance, theme, syncWithOs: false },
+          deployment: {
+            servers: [{ id: "staging", kind: "local", name: "Staging", rootPath: "/srv/app" }],
+            warnOnOverwrite: true,
+          },
+        },
+      });
+      const writes: string[] = [];
+      Object.assign(window, { deploymentWrites: writes });
+      setInvokeRoute((command: string, args: { conflict: { version: string } }) => {
+        if (command !== "deploy_overwrite") return null;
+        writes.push(args.conflict.version);
+        return Promise.resolve({ files: 1, skipped: 0, errors: [] });
+      });
+    }, theme);
+    const changed = (version: string) =>
+      page.evaluate(async (version) => {
+        const project = "/src/platform/project.ts";
+        const ipc = "/src/platform/ipc.ts";
+        const { useProject } = await import(/* @vite-ignore */ project);
+        const { emitLocalIdeEvent } = await import(/* @vite-ignore */ ipc);
+        const path = `${useProject.getState().project.root}/app.js`;
+        emitLocalIdeEvent({
+          type: "deploymentConflicts",
+          conflicts: [{ server: "staging", path, remotePath: "/srv/app/app.js", version }],
+        });
+      }, version);
+    const writes = () => page.evaluate(() => (window as unknown as { deploymentWrites: string[] }).deploymentWrites);
+    await page.screenshot({ path: info.outputPath("before.png"), animations: "disabled" });
+    await changed("first");
+    const notice = page.getByRole("status").filter({ hasText: "Upload paused because the remote file changed" });
+    await expect(notice.getByRole("button", { name: "Compare", exact: true })).toBeVisible();
+    await page.screenshot({ path: info.outputPath("after-1.png"), animations: "disabled" });
+    await notice.getByRole("button", { name: "Skip", exact: true }).click();
+    await expect(notice).toHaveCount(0);
+    expect(await writes()).toEqual([]);
+    await changed("second");
+    await notice.getByRole("button", { name: "Overwrite Remote", exact: true }).press("Enter");
+    await expect.poll(writes).toEqual(["second"]);
+    await page.screenshot({ path: info.outputPath("after-2.png"), animations: "disabled" });
+  });
+}
 
 test("native deployment entry fills its own window and exposes minimize and maximize controls", async ({
   page,

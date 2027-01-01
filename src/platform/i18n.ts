@@ -24,7 +24,7 @@
  *   - `{n, number}`.
  *   Branches nest. Unknown parameters are left as written.
  */
-import { createContext, useCallback, useContext, useMemo } from "react";
+import { createContext, useContext } from "react";
 import { create } from "zustand";
 import en from "./locales/en.json";
 
@@ -49,6 +49,7 @@ export const LOCALES = {
   es: { name: "Español (Spanish)", tag: "es-MX" },
   tr: { name: "Türkçe (Turkish)", tag: "tr-TR" },
   ru: { name: "Русский (Russian)", tag: "ru" },
+  it: { name: "Italiano (Italian)", tag: "it" },
 } as const;
 export type Locale = keyof typeof LOCALES;
 export const SUPPORTED_LOCALES = Object.keys(LOCALES) as Locale[];
@@ -176,17 +177,30 @@ export function t(key: string, params?: MessageParams): string {
   return translateWith(s, key, params);
 }
 
+/** English messages for diagnostics shared outside the UI. */
+export function tEnglish(key: string, params?: MessageParams): string {
+  return translateWith({ locale: DEFAULT_LOCALE, messages: fallback() }, key, params);
+}
+
 function translateWith(s: Pick<I18nState, "locale" | "messages">, key: string, params?: MessageParams): string {
   const message = lookup(key, s);
   if (message === undefined) return key;
   return formatMessage(message, params, s.locale);
 }
 
+let boundTCache: { locale: I18nState["locale"]; messages: I18nState["messages"]; fn: Translate } | null = null;
+
+function selectBoundT(s: I18nState): Translate {
+  if (boundTCache && boundTCache.locale === s.locale && boundTCache.messages === s.messages) return boundTCache.fn;
+  const state = { locale: s.locale, messages: s.messages };
+  const fn: Translate = (key, params) => translateWith(state, key, params);
+  boundTCache = { locale: s.locale, messages: s.messages, fn };
+  return fn;
+}
+
 /** `t` bound to the current locale; components re-render when it changes. */
 export function useT(): Translate {
-  const locale = useI18n((s) => s.locale);
-  const messages = useI18n((s) => s.messages);
-  return useCallback((key, params) => translateWith({ locale, messages }, key, params), [locale, messages]);
+  return useI18n(selectBoundT);
 }
 
 /**
@@ -206,19 +220,24 @@ export function tx(text: string | TemplateStringsArray | undefined, ...values: u
   return translateSource(useI18n.getState(), text, values);
 }
 
+let boundTxCache: { locale: I18nState["locale"]; texts: I18nState["texts"]; fn: typeof tx } | null = null;
+
+function selectBoundTx(s: I18nState): typeof tx {
+  if (boundTxCache && boundTxCache.locale === s.locale && boundTxCache.texts === s.texts) return boundTxCache.fn;
+  const state = { locale: s.locale, texts: s.texts };
+  function bound(strings: TemplateStringsArray, ...values: unknown[]): string;
+  function bound(text: string): string;
+  function bound(text: string | undefined): string | undefined;
+  function bound(text: string | TemplateStringsArray | undefined, ...values: unknown[]) {
+    return translateSource(state, text, values);
+  }
+  boundTxCache = { locale: s.locale, texts: s.texts, fn: bound };
+  return bound;
+}
+
 /** `tx` bound to the current locale; components re-render when it changes. */
 export function useTx(): typeof tx {
-  const locale = useI18n((s) => s.locale);
-  const texts = useI18n((s) => s.texts);
-  return useMemo(() => {
-    function bound(strings: TemplateStringsArray, ...values: unknown[]): string;
-    function bound(text: string): string;
-    function bound(text: string | undefined): string | undefined;
-    function bound(text: string | TemplateStringsArray | undefined, ...values: unknown[]) {
-      return translateSource({ locale, texts }, text, values);
-    }
-    return bound;
-  }, [locale, texts]);
+  return useI18n(selectBoundTx);
 }
 
 /**
@@ -387,11 +406,24 @@ export function txTemplate(text: string): string {
   return translateText(useI18n.getState(), text);
 }
 
+let boundTxTemplateCache: {
+  locale: I18nState["locale"];
+  texts: I18nState["texts"];
+  fn: (text: string) => string;
+} | null = null;
+
+function selectBoundTxTemplate(s: I18nState): (text: string) => string {
+  if (boundTxTemplateCache && boundTxTemplateCache.locale === s.locale && boundTxTemplateCache.texts === s.texts)
+    return boundTxTemplateCache.fn;
+  const state = { locale: s.locale, texts: s.texts };
+  const fn = (text: string) => translateText(state, text);
+  boundTxTemplateCache = { locale: s.locale, texts: s.texts, fn };
+  return fn;
+}
+
 /** `txTemplate` bound to the current locale; components re-render when it changes. */
 export function useTxTemplate(): (text: string) => string {
-  const locale = useI18n((s) => s.locale);
-  const texts = useI18n((s) => s.texts);
-  return useCallback((text: string) => translateText({ locale, texts }, text), [locale, texts]);
+  return useI18n(selectBoundTxTemplate);
 }
 
 /** All keys with `prefix`, across the active catalog and the English fallback. */
@@ -418,6 +450,11 @@ function formatNumber(n: number, locale: string): string {
   let f = numberFormats.get(locale);
   if (!f) numberFormats.set(locale, (f = new Intl.NumberFormat(locale)));
   return f.format(n);
+}
+
+/** A whole number as the UI language writes it, for text built at runtime: 6,210 in English, 6.210 in Portuguese. */
+export function txNumber(n: number): string {
+  return formatNumber(n, useI18n.getState().locale);
 }
 
 function display(value: MessageParams[string], locale: string): string {

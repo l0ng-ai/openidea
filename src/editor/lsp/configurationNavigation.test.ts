@@ -51,6 +51,22 @@ it("uses the whole Maven element value for the navigation underline", () => {
   expect(multilineView.state.sliceDoc(multilineRange.from, multilineRange.to)).toBe("cdf-parent");
 });
 
+it("uses the whole Java identifier, $ included, for the navigation underline", async () => {
+  const { findLanguageDescription, loadSupport } = await import("@/editor/core/cm/languages");
+  const java = (await loadSupport(findLanguageDescription("Java", "")!))!;
+  const text = "class A { int my$var = 1; }";
+  const view = new EditorView({
+    state: EditorState.create({
+      doc: text,
+      extensions: [lspDoc.of({ doc: 1, path: "/p/A.java", language: "java", uiMode: "java", readOnly: false }), java],
+    }),
+    parent: document.body,
+  });
+  views.push(view);
+  const range = navigationWord(view, text.indexOf("var"))!;
+  expect(view.state.sliceDoc(range.from, range.to)).toBe("my$var");
+});
+
 it("keeps a supplementary-plane letter in a configuration key", () => {
   const view = editor(1, "yaml", "𠮷key: 1\n");
   const range = navigationWord(view, 2)!;

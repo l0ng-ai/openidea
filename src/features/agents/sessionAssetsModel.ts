@@ -4,9 +4,12 @@
  * conversation entries and live Git/GitHub metadata.
  */
 import type { AgentEntry, AgentTask, PullRequestSummary } from "@/bindings";
+import { parseArgs } from "@/platform/commandLine";
+import { isAbsolutePath } from "@/platform/paths";
 import { basename } from "@/platform/project";
 import { expandHomePath, fileHref, pathLink } from "./conversation";
 import { fencedBlocks, messageTokens, parseMention, resolveTyped } from "./composerModel";
+import { ownerRepoRoot } from "./originRemote";
 
 export type PullRequestAssetState = "open" | "merged" | "closed" | "draft";
 export type IssueAssetState = "open" | "closed";
@@ -734,11 +737,44 @@ interface GhCliMatch {
   url?: string;
   repoFlag: string | null;
   titleFlag: string | null;
+  /** Resolved directory from a leading `cd <path> &&` / `;` before this `gh` call, when unambiguous. */
+  cdDir: string | null;
+  /** True when a `cd` ran before this `gh` call, so `defaultGithubRepo` must not be guessed. */
+  hasCd: boolean;
+}
+
+/** Extracts a leading `cd <path>` before `&&`, `;`, or a newline using `parseArgs`. */
+function leadingCdDir(
+  command: string,
+  cwd: string,
+  home?: string | null,
+): { dir: string | null; afterIndex: number } | null {
+  const lead = /^\s*(?:\(\s*)?/.exec(command)![0].length;
+  const trimmed = command.slice(lead);
+  if (!/^cd(?:\s|$)/.test(trimmed)) return null;
+  const sep = /&&|;|\r?\n/.exec(trimmed);
+  if (!sep) return null;
+  const args = parseArgs(trimmed.slice(0, sep.index));
+  if (args[0] !== "cd") return null;
+  let i = 1;
+  while (i < args.length && (args[i] === "-L" || args[i] === "-P")) i++;
+  if (args[i] === "--") i++;
+  const target = args[i];
+  const afterIndex = lead + sep.index + sep[0].length;
+  if (!target || target === "-" || /[$`]/.test(target)) return { dir: null, afterIndex };
+  if (/^~(?:[\\/]|$)/.test(target)) {
+    const expanded = expandHomePath(target, home);
+    return { dir: expanded ? resolveTyped("", expanded.replace(/\\/g, "/")) : null, afterIndex };
+  }
+  const normalized = target.replace(/\\/g, "/");
+  const dir = isAbsolutePath(normalized) ? resolveTyped("", normalized) : resolveTyped(cwd, normalized);
+  return { dir, afterIndex };
 }
 
 /** Finds `gh pr ...` and `gh issue ...` invocations inside a shell command string. */
-function parseGhCliCommands(command: string): GhCliMatch[] {
+function parseGhCliCommands(command: string, cwd = "", home?: string | null): GhCliMatch[] {
   const out: GhCliMatch[] = [];
+  const leadCd = leadingCdDir(command, cwd, home);
   const re =
     /\bgh\s+(pr|issue)\s+(view|checks|diff|edit|merge|ready|reopen|close|review|comment|checkout|create|status)\b([^\n|;&]*)/g;
   for (const m of command.matchAll(re)) {
@@ -747,9 +783,13 @@ function parseGhCliCommands(command: string): GhCliMatch[] {
     const args = m[3] ?? "";
     const repoFlag = parseRepoFlag(args);
     const titleFlag = parseTitleFlag(args);
+    const matchIndex = m.index ?? 0;
+    const midCd = /(?:^|&&|;|\r?\n)\s*cd(?:\s|$)/.test(command.slice(leadCd ? leadCd.afterIndex : 0, matchIndex));
+    const hasCd = !!leadCd || midCd;
+    const cdDir = leadCd && !midCd ? leadCd.dir : null;
     const urlMatch = /https?:\/\/[^\s"'`)]+/.exec(args);
     if (urlMatch) {
-      out.push({ kind, subcommand, url: cleanMatchedUrl(urlMatch[0]), repoFlag, titleFlag });
+      out.push({ kind, subcommand, url: cleanMatchedUrl(urlMatch[0]), repoFlag, titleFlag, cdDir, hasCd });
       continue;
     }
     if (subcommand !== "create" && subcommand !== "status") {
@@ -759,15 +799,28 @@ function parseGhCliCommands(command: string): GhCliMatch[] {
         .trim();
       const numMatch = /(?:^|\s)#?(\d+)\b/.exec(` ${stripped}`);
       if (numMatch) {
-        out.push({ kind, subcommand, number: Number(numMatch[1]!), repoFlag, titleFlag });
+        out.push({ kind, subcommand, number: Number(numMatch[1]!), repoFlag, titleFlag, cdDir, hasCd });
         continue;
       }
     }
     if (subcommand === "create") {
-      out.push({ kind, subcommand, repoFlag, titleFlag });
+      out.push({ kind, subcommand, repoFlag, titleFlag, cdDir, hasCd });
     }
   }
   return out;
+}
+
+/** Distinct `cd <path>` directories used by bare `gh pr <n>` / `gh issue <n>` commands in `entries`. */
+export function collectGhCdDirs(entries: readonly AgentEntry[] | null, cwd: string, home?: string | null): string[] {
+  if (!entries?.length) return [];
+  const dirs = new Set<string>();
+  for (const entry of entries) {
+    if (entry.type !== "tool" || entry.kind !== "execute" || !/\bgh\b/.test(entry.title)) continue;
+    for (const cli of parseGhCliCommands(entry.title, cwd, home)) {
+      if (!cli.url && !cli.repoFlag && cli.number !== undefined && cli.cdDir) dirs.add(cli.cdDir);
+    }
+  }
+  return [...dirs];
 }
 
 /** Extracts PR/Issue metadata from JSON objects inside tool outputs (`gh pr view --json`, MCP responses). */
@@ -901,6 +954,8 @@ export interface ExtractAssetsOptions {
   entries: readonly AgentEntry[] | null;
   home?: string | null;
   remoteUrl?: string | null;
+  /** Repository roots mapped to their `origin` remote URL for resolving `cd <path> && gh …`. */
+  repoRemotes?: ReadonlyMap<string, string | null>;
   branchPullRequests?: readonly PullRequestSummary[];
   remoteMeta?: ReadonlyMap<string, RemoteItemMeta>;
   dismissed?: ReadonlySet<string>;
@@ -911,12 +966,21 @@ export function extractSessionAssets({
   entries,
   home,
   remoteUrl,
+  repoRemotes,
   branchPullRequests,
   remoteMeta,
   dismissed,
 }: ExtractAssetsOptions): SessionAssetsData {
   const remote = parseRemoteCoordinates(remoteUrl);
   const defaultGithubRepo = remote?.kind === "github" && remote.host === "github.com" ? remote.repo : null;
+  const repoRemoteRoots = repoRemotes ? [...repoRemotes.keys()] : null;
+  const resolveCdRepo = (cdDir: string | null): string | null => {
+    if (!cdDir || !repoRemotes || !repoRemoteRoots) return null;
+    const owner = ownerRepoRoot(cdDir, repoRemoteRoots);
+    if (!owner) return null;
+    const parsed = parseRemoteCoordinates(repoRemotes.get(owner));
+    return parsed?.kind === "github" && parsed.host === "github.com" ? parsed.repo : null;
+  };
   const bases = [task.cwd, task.projectRoot ?? ""].filter(Boolean);
 
   const prs = new Map<string, SessionPullRequest & { seq: number }>();
@@ -1238,7 +1302,7 @@ export function extractSessionAssets({
         }
       }
       if (entry.kind === "execute") {
-        const cliMatches = parseGhCliCommands(entry.title);
+        const cliMatches = parseGhCliCommands(entry.title, task.cwd, home);
         const createsPr = cliMatches.find((c) => c.kind === "pr" && c.subcommand === "create");
         const createsIssue = cliMatches.find((c) => c.kind === "issue" && c.subcommand === "create");
         for (const cli of cliMatches) {
@@ -1250,7 +1314,7 @@ export function extractSessionAssets({
             });
             continue;
           }
-          const targetRepo = cli.repoFlag ?? defaultGithubRepo;
+          const targetRepo = cli.repoFlag ?? (cli.hasCd ? resolveCdRepo(cli.cdDir) : defaultGithubRepo);
           if (cli.number !== undefined && targetRepo) {
             const url =
               cli.kind === "pr"
@@ -1296,7 +1360,13 @@ export function extractSessionAssets({
     }
   };
 
-  const scope = `${task.cwd}\0${task.projectRoot ?? ""}\0${home ?? ""}\0${defaultGithubRepo ?? ""}`;
+  const repoRemotesKey = repoRemotes
+    ? [...repoRemotes.entries()]
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([k, v]) => `${k}=${v ?? ""}`)
+        .join("\0")
+    : "";
+  const scope = `${task.cwd}\0${task.projectRoot ?? ""}\0${home ?? ""}\0${defaultGithubRepo ?? ""}\0${repoRemotesKey}`;
   for (const entry of entries ?? []) {
     let known = findings.get(entry);
     if (known?.scope !== scope) {

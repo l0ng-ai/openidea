@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { useLiveMarkdown } from "./live";
+import { useLiveMarkdown, type LiveMarkdown } from "./live";
 import { followMarkdownSource } from "./splitScroll";
 
 afterEach(() => {
@@ -38,7 +38,13 @@ it("retargets one animation, settles exactly, and yields to manual scrolling", (
         caretSeq: (s.doc?.caretSeq ?? 0) + Number(navigate),
       },
     }));
-  const follow = followMarkdownSource("doc", root, (line) => line * 10);
+  const follow = followMarkdownSource(
+    "doc",
+    root,
+    (line) => line * 10,
+    (offset) => offset / 10,
+    vi.fn(),
+  );
   try {
     move(10);
     move(40);
@@ -89,6 +95,60 @@ it("retargets one animation, settles exactly, and yields to manual scrolling", (
   }
 });
 
+it("leads the source while the reader scrolls the preview, until the source is scrolled again", () => {
+  const root = document.createElement("div");
+  Object.defineProperties(root, { scrollHeight: { value: 900 }, clientHeight: { value: 100 } });
+  vi.stubGlobal("requestAnimationFrame", vi.fn());
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  let lineHeight = 10;
+  const scrollSource = vi.fn();
+  const publish = (patch: Partial<LiveMarkdown>) => useLiveMarkdown.setState((s) => ({ doc: { ...s.doc!, ...patch } }));
+  const scroll = (top: number, gesture?: string) => {
+    if (gesture) root.dispatchEvent(new Event(gesture));
+    root.scrollTop = top;
+    root.dispatchEvent(new Event("scroll"));
+  };
+  const follow = followMarkdownSource(
+    "doc",
+    root,
+    (line) => line * lineHeight,
+    (offset) => offset / lineHeight,
+    scrollSource,
+  );
+  try {
+    // Layout and code can move the preview too: only the reader's gestures lead the source.
+    scroll(100);
+    expect(scrollSource).not.toHaveBeenCalled();
+    scroll(205, "wheel");
+    expect(scrollSource).toHaveBeenLastCalledWith(20.5, false);
+    scroll(0, "wheel");
+    expect(scrollSource).toHaveBeenLastCalledWith(0, false);
+    scroll(800, "pointerdown");
+    expect(scrollSource).toHaveBeenLastCalledWith(80, true);
+    scroll(300, "keydown");
+    expect(scrollSource).toHaveBeenCalledTimes(4);
+
+    // The source that followed doesn't move the preview, and a reflow keeps the reader's line.
+    publish({ topLine: 25, sourceAtEnd: true, scrollFromPreview: true });
+    expect(root.scrollTop).toBe(300);
+    lineHeight = 20;
+    follow.align();
+    expect(root.scrollTop).toBe(600);
+    root.dispatchEvent(new Event("scroll"));
+    expect(scrollSource).toHaveBeenCalledTimes(4);
+
+    publish({ topLine: 5, sourceAtEnd: false, scrollFromPreview: false });
+    follow.align();
+    expect(root.scrollTop).toBe(100);
+    scroll(400);
+    expect(scrollSource).toHaveBeenCalledTimes(4);
+  } finally {
+    follow.dispose();
+  }
+  scroll(500, "wheel");
+  expect(scrollSource).toHaveBeenCalledTimes(4);
+});
+
 function containedPreview() {
   const root = document.createElement("div");
   root.innerHTML =
@@ -112,7 +172,13 @@ function containedPreview() {
   };
   return {
     root,
-    follow: followMarkdownSource("doc", root, () => destination),
+    follow: followMarkdownSource(
+      "doc",
+      root,
+      () => destination,
+      () => 0,
+      vi.fn(),
+    ),
     destination: (next: number) => {
       destination = next;
     },

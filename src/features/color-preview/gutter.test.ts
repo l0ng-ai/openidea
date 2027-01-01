@@ -33,19 +33,17 @@ afterEach(() => {
   disposeColorPicker();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
   ipc.isTauri.mockReturnValue(false);
   localStorage.removeItem("openidea.colorPicker.recent.v1");
 });
 
-async function openCssPicker() {
+async function openPicker(doc = "color: #112233;", path = "/p/a.css", language = "css") {
   view = new EditorView({
     state: EditorState.create({
-      doc: "color: #112233;",
-      extensions: [
-        history(),
-        colorPreviewGutter({ doc: 1, path: "/p/a.css", language: "css", uiMode: null, readOnly: false }),
-      ],
+      doc,
+      extensions: [history(), colorPreviewGutter({ doc: 1, path, language, uiMode: null, readOnly: false })],
     }),
     parent: document.body,
   });
@@ -58,7 +56,7 @@ const changeHex = async (value: string) =>
   act(async () => fireEvent.change(screen.getByRole("textbox", { name: "Hexadecimal" }), { target: { value } }));
 
 it("discards the preview on Escape and leaves other edits in the document and undo history", async () => {
-  const view = await openCssPicker();
+  const view = await openPicker();
   await changeHex("445566");
   expect(view.contentDOM.textContent).toContain("#445566");
   expect(view.state.doc.toString()).toBe("color: #112233;");
@@ -82,7 +80,7 @@ it.each([
   },
   { dismissal: "scroll", dismiss: (view: EditorView) => fireEvent.scroll(view.scrollDOM), commit: false },
 ])("$dismissal closes the picker and preserves independent edits", async ({ dismiss, commit }) => {
-  const view = await openCssPicker();
+  const view = await openPicker();
   view.dispatch({ changes: { from: 0, insert: "/* note */ " }, userEvent: "input.type" });
   await changeHex("aabbcc");
   await changeHex("445566");
@@ -97,8 +95,16 @@ it.each([
   }
 });
 
+it("keeps the alpha of an Android color first when another color is picked", async () => {
+  const view = await openPicker('val c = Color.parseColor("#80FF0000")', "/p/Theme.kt", "kotlin");
+  expect(screen.getByRole("textbox", { name: "Hexadecimal" })).toHaveValue("FF000080");
+  await changeHex("0000FF80");
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Apply" })));
+  expect(view.state.doc.toString()).toBe('val c = Color.parseColor("#800000FF")');
+});
+
 it("discards a preview whose color was changed by another edit", async () => {
-  const view = await openCssPicker();
+  const view = await openPicker();
   await changeHex("445566");
   view.dispatch({ changes: { from: 7, to: 14, insert: "#aabbcc" }, userEvent: "input.type" });
   expect(view.contentDOM.textContent).toContain("#aabbcc");
@@ -405,6 +411,9 @@ it("opens neither a picker nor a declaration from a color function with var() in
   expect(screen.queryByRole("dialog", { name: "Color picker" })).not.toBeInTheDocument();
 });
 
+/** Stops the clock the parse budget reads: a slow machine can't run out of it while the editor opens. */
+const stopClock = () => vi.spyOn(Date, "now").mockReturnValue(Date.now());
+
 /** The swatches of width the gutter keeps (its hidden spacer). */
 const keptSwatches = (view: EditorView) =>
   view.dom.querySelectorAll('.cm-openidea-gutter-colors .cm-gutterElement[style*="hidden"] span > span').length;
@@ -413,6 +422,7 @@ const longTemplate = (lines: number) =>
   `<template>\n  <div>\n${Array.from({ length: lines }, (_, i) => `    <p>Line ${i}</p>`).join("\n")}\n  </div>\n</template>`;
 
 it("keeps room for a Vue style block below a long template from the start (#10012)", async () => {
+  const clock = stopClock();
   view = new EditorView({
     state: EditorState.create({
       doc: `${longTemplate(1000)}\n\n<style scoped>\n.demo {\n  color: #409eff;\n}\n</style>`,
@@ -425,12 +435,14 @@ it("keeps room for a Vue style block below a long template from the start (#1001
   });
   expect(view.dom.querySelector('.cm-openidea-gutter-colors span[title="#409eff"]')).toBeNull();
   expect(keptSwatches(view)).toBe(1);
+  clock.mockRestore();
   // Nor does it widen when the background parse would have reached the style block (#9019).
   await new Promise((r) => setTimeout(r, 500));
   expect(keptSwatches(view)).toBe(1);
 });
 
 it("keeps room for a style attribute's colors below the visible lines (#10012)", () => {
+  stopClock();
   const lines = Array.from({ length: 1000 }, (_, i) => `<p>Line ${i}</p>`).join("\n");
   view = new EditorView({
     state: EditorState.create({
@@ -448,6 +460,7 @@ it("keeps room for a style attribute's colors below the visible lines (#10012)",
 it.each([["an uppercase style element", "<STYLE>\n.a { color: #abc; }\n</STYLE>"]])(
   "keeps room for the colors of %s below the visible lines (#10012)",
   (_name, styled) => {
+    stopClock();
     const lines = Array.from({ length: 1000 }, (_, i) => `<p>Line ${i}</p>`).join("\n");
     view = new EditorView({
       state: EditorState.create({
@@ -464,6 +477,7 @@ it.each([["an uppercase style element", "<STYLE>\n.a { color: #abc; }\n</STYLE>"
 );
 
 it("keeps room for a style attribute's colors on its later lines (#10012)", () => {
+  stopClock();
   const lines = Array.from({ length: 1000 }, (_, i) => `<p>Line ${i}</p>`).join("\n");
   view = new EditorView({
     state: EditorState.create({
@@ -479,6 +493,7 @@ it("keeps room for a style attribute's colors on its later lines (#10012)", () =
 });
 
 it("keeps room for the colors of a Jinja template's style block below the visible lines (#10012)", () => {
+  stopClock();
   const lines = Array.from({ length: 1000 }, (_, i) => `<p>{{ line${i} }}</p>`).join("\n");
   view = new EditorView({
     state: EditorState.create({
@@ -509,6 +524,7 @@ it("doesn't parse a markup file without styles up front (#10012)", () => {
 });
 
 it("parses a markup file up front only once its colors are shown (#10012)", () => {
+  stopClock();
   view = new EditorView({
     state: EditorState.create({
       doc: `${longTemplate(1000)}\n<style>\n.a { color: #409eff; }\n</style>`,
@@ -556,7 +572,25 @@ it("keeps counting the visible lines only in a very large markup file (#10012)",
   expect(keptSwatches(view)).toBe(0);
 });
 
+it("keeps counting the visible lines only when the up-front parse runs out of time (#10012)", () => {
+  let now = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => (now += 50));
+  view = new EditorView({
+    state: EditorState.create({
+      doc: `${longTemplate(1000)}\n<style>\n.a { color: #409eff; }\n</style>`,
+      extensions: [
+        vue(),
+        colorPreviewGutter({ doc: 1, path: "/p/a.vue", language: "vue", uiMode: null, readOnly: false }),
+      ],
+    }),
+    parent: document.body,
+  });
+  expect(syntaxTreeAvailable(view.state, view.state.doc.length)).toBe(false);
+  expect(keptSwatches(view)).toBe(0);
+});
+
 it("counts the whole document again once its parser loads (#10012)", () => {
+  stopClock();
   const lines = Array.from({ length: 300 }, (_, i) => `<p>Line ${i}</p>`).join("\n");
   const parser = new Compartment();
   view = new EditorView({

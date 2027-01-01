@@ -2,7 +2,7 @@
  * Title bar buttons for a merge, rebase, cherry-pick or revert that stopped, and for conflicts
  * left by anything else (IntelliJ's GitMergeRebaseWidget): Resolve and Continue green, Abort red.
  */
-import { executeAction } from "@/platform/actions";
+import { executeActionFrom } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { Icon } from "@/ui";
 import type { IconName } from "@/ui/icons";
@@ -39,7 +39,7 @@ export function MergeRebaseWidget() {
           icon={conflicts ? "resolve-continue" : "check"}
           tone="go"
           disabled={busy}
-          run={() => void executeAction("vcs.resolveConflicts")}
+          run={() => void executeActionFrom("toolbar", "vcs.resolveConflicts")}
         />
       )}
       {op && op !== "merge" && !conflicts && (

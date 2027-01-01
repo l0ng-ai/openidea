@@ -43,18 +43,28 @@ const FINE_WITH_HOVER = "(any-pointer: fine) and (any-hover: hover)";
 export function installFormFactor(win: Window = window, root: HTMLElement = win.document.documentElement): () => void {
   const coarse = win.matchMedia(COARSE_POINTER);
   const mouse = win.matchMedia(FINE_WITH_HOVER);
-  // WKWebView can report a hovering pointer on an iPhone. It has no desktop mode like DeX.
-  const iphone = navigator.userAgent.includes("iPhone");
+  // WKWebView on iPhone and Android System WebView on phones (e.g. stylus, hover touch, or
+  // virtual pointer drivers) can report a hovering fine pointer on a touch-only phone.
+  const ua = navigator.userAgent;
+  const iphone = ua.includes("iPhone");
+  const androidPhone = ua.includes("Android") && ua.includes("Mobile");
+  const phoneBuild = Boolean(import.meta.env.VITE_OPENIDEA_PHONE);
   let width = win.innerWidth;
   let height = win.innerHeight;
   const update = () => {
+    const nextWidth = win.innerWidth;
+    const nextHeight = win.innerHeight;
+    const phoneSized = nextWidth < PHONE_MAX_WIDTH || nextHeight < PHONE_MAX_HEIGHT;
+    // Keep DeX / tablet-with-mouse desktop detection on large windows, but never turn a
+    // phone-sized touch screen (or an iPhone / Android phone) into the desktop workbench.
+    const touch =
+      iphone || ((androidPhone || phoneBuild) && phoneSized) || (coarse.matches && (phoneSized || !mouse.matches));
     // Android shrinks the WebView for the IME. Switching shells would unmount the
     // focused field and immediately dismiss the keyboard. Rotation still changes width.
-    const touch = iphone || (coarse.matches && !mouse.matches);
-    const shrinking = win.innerWidth === width && win.innerHeight < height;
+    const shrinking = nextWidth === width && nextHeight < height;
     if (!touch || !shrinking || !hasFocusedTextField(root.ownerDocument)) {
-      width = win.innerWidth;
-      height = win.innerHeight;
+      width = nextWidth;
+      height = nextHeight;
     }
     const next = classifyFormFactor(touch, width, height);
     const prev = useFormFactor.getState();

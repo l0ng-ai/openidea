@@ -41,8 +41,9 @@ fn actionable_decoration_bounds_are_enforced() {
     let before = mock.actionable_decorations();
 
     let base = actionable("continue");
-    let mut five = base.clone();
-    five.actions = vec![base.actions[0].clone(); 5];
+    // API 1.26 allows 8 actions per decoration (4 before).
+    let mut nine = base.clone();
+    nine.actions = vec![base.actions[0].clone(); 9];
     let mut empty_label = base.clone();
     empty_label.actions[0].label = String::new();
     let mut big_label = base.clone();
@@ -55,7 +56,7 @@ fn actionable_decoration_bounds_are_enforced() {
     big_tooltip.actions[0].tooltip = Some("t".repeat(257));
     let mut big_arg = base.clone();
     big_arg.actions[0].argument = Some("x".repeat(4097));
-    for bad in [five, empty_label, big_label, wide_label, control_label, big_tooltip, big_arg] {
+    for bad in [nine, empty_label, big_label, wide_label, control_label, big_tooltip, big_arg] {
         assert!(host::set_actionable_decorations("a.txt", "handoff", &[bad]).is_err());
         assert_eq!(mock.actionable_decorations(), before, "a rejected call changes nothing");
     }
@@ -75,7 +76,7 @@ fn actionable_decoration_bounds_are_enforced() {
     assert!(host::set_actionable_decorations("a.txt", "todo", &[bad]).is_err());
     assert_eq!(mock.styled_decorations().len(), 1);
 
-    // Exactly at the bounds is accepted: 4 actions, 64 label bytes, 256 tooltip bytes, 4 KiB argument.
+    // Exactly at the bounds is accepted: 8 actions, 64 label bytes, 256 tooltip bytes, 4 KiB argument.
     let mut max = base;
     max.actions = vec![
         CardAction {
@@ -85,7 +86,7 @@ fn actionable_decoration_bounds_are_enforced() {
             command: "continue".into(),
             argument: Some("x".repeat(4096)),
         };
-        4
+        8
     ];
     host::set_actionable_decorations("a.txt", "handoff", &[max]).unwrap();
 }

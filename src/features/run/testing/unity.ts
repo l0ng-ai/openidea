@@ -8,30 +8,44 @@ function testStatus(status: UnityTestCase["status"]): Exclude<TestStatus, "runni
   return "skipped";
 }
 
+/** String and character arguments, which may hold dots and brackets. NUnit doesn't escape a quote in a class's ones. */
+const LITERALS = /"[^]*?"(?=[,)])|'(?:\\.[\da-f]{0,4}|[^\\])'(?=[,)])/gi;
+/** The classes of a full name up to the last one with constructor arguments: `Game.LevelTests("a.b")`. */
+const FIXTURE_ARGUMENTS = /^(?:[^(\s]*\((?:[^()]|\([^()]*\))*\)(?=[.+]))+/;
+
 /** `Namespace.Class.Method` → `[Namespace.Class, Method]`, matching C# test targets. */
 export function unityTestPath(fullName: string): string[] {
   const trimmed = fullName.trim();
   if (!trimmed) return [];
-  const paren = trimmed.indexOf("(");
-  const head = paren < 0 ? trimmed : trimmed.slice(0, paren);
-  const dot = head.lastIndexOf(".");
-  return dot > 0 ? [head.slice(0, dot), trimmed.slice(dot + 1)] : [trimmed];
+  const masked = trimmed.replace(LITERALS, (literal) => "_".repeat(literal.length));
+  const start = FIXTURE_ARGUMENTS.exec(masked)?.[0].length ?? 0;
+  const paren = masked.indexOf("(", start);
+  const dot = masked.slice(0, paren < 0 ? undefined : paren).lastIndexOf(".");
+  return dot > 0 ? [trimmed.slice(0, dot), trimmed.slice(dot + 1)] : [trimmed];
 }
 
-/** Test name filter selecting `paths` (Unity's `testName` filter matches names containing the text). */
-export function unityTestFilterForPaths(paths: readonly (readonly string[])[]): string | null {
-  const nonEmpty = paths.filter((path) => path.length);
-  if (!nonEmpty.length) return null;
-  const names = nonEmpty.map((path) => path.join("."));
-  if (names.length === 1) return names[0]!;
-  const segments = names.map((name) => name.split("."));
-  const common: string[] = [];
-  for (let i = 0; ; i++) {
-    const part = segments[0]![i];
-    if (part === undefined || !segments.every((segmentsOfName) => segmentsOfName[i] === part)) break;
-    common.push(part);
-  }
-  return common.length ? common.join(".") : names[0]!;
+/**
+ * Test name filter selecting `paths`, or null without any. The Editor takes one filter per run and matches
+ * the names that contain it, so several tests share what their class names begin with: the class itself, a
+ * namespace. Other tests that match run too. The configuration's own filter (`current`) stays when it selects
+ * them all and is narrower, or when only a few letters are shared. An empty filter runs the whole suite.
+ */
+export function unityTestFilterForPaths(paths: readonly (readonly string[])[], current = ""): string | null {
+  const names = paths.filter((path) => path.length).map((path) => path.join("."));
+  if (names.length <= 1) return names[0] ?? null;
+  const classes = paths.filter((path) => path.length).map((path) => path[0]!);
+  const shared = classes
+    .reduce((prefix, name) => {
+      let end = 0;
+      while (end < prefix.length && prefix[end] === name[end]) end++;
+      return prefix.slice(0, end);
+    })
+    // Half of an emoji in a string argument.
+    .replace(/[\ud800-\udbff]$/, "");
+  const partOfName = !/[.+(]/.test(shared) && classes.some((name) => name !== shared);
+  const holds = (filter: string) => names.every((name) => name.toLowerCase().includes(filter.toLowerCase()));
+  const own = current.trim();
+  return own && (partOfName || own.toLowerCase().includes(shared.toLowerCase())) && holds(own) ? own : shared;
 }
 
 function locationOf(location: NonNullable<UnityTestCase["location"]>, root: string | null): TestLocation {
@@ -47,7 +61,7 @@ function locationOf(location: NonNullable<UnityTestCase["location"]>, root: stri
  */
 export class UnityTestRunEvents {
   private readonly applied = new Map<string, string>();
-  private readonly failureOutput = new Map<string, Set<string>>();
+  private readonly failureOutput = new Map<string, string[]>();
   private ended = false;
 
   constructor(private readonly root: string | null) {}
@@ -73,14 +87,20 @@ export class UnityTestRunEvents {
       if (item.status !== "failed") continue;
       const path = unityTestPath(item.fullName);
       if (!path.length) continue;
-      const printed = this.failureOutput.get(key) ?? new Set<string>();
+      const printed = this.failureOutput.get(key) ?? [];
       this.failureOutput.set(key, printed);
+      // Lines of earlier snapshots; a line repeated within one is printed as often as it is there.
+      const before = [...printed];
       for (const line of [
         ...(item.message ?? "").split(/\r?\n/).filter(Boolean),
         ...(item.stackTrace ?? "").split(/\r?\n/).filter(Boolean),
       ]) {
-        if (printed.has(line)) continue;
-        printed.add(line);
+        const at = before.indexOf(line);
+        if (at >= 0) {
+          before.splice(at, 1);
+          continue;
+        }
+        printed.push(line);
         events.push({ type: "output", path, line, failure: true });
       }
     }

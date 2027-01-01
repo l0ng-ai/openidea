@@ -1,4 +1,4 @@
-use ide_core::{IdeError, IdeResult};
+use ide_core::IdeResult;
 use std::path::Path;
 
 pub(super) fn persist_local(path: &Path, data: &[u8]) -> IdeResult<()> {
@@ -6,6 +6,6 @@ pub(super) fn persist_local(path: &Path, data: &[u8]) -> IdeResult<()> {
     std::fs::create_dir_all(dir)?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     std::io::Write::write_all(&mut tmp, data)?;
-    tmp.persist(path).map_err(|e| IdeError::from(e.error))?;
+    ide_core::replace::persist(tmp, path)?;
     Ok(())
 }

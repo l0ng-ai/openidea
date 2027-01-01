@@ -32,6 +32,48 @@
 .fieldWrap {
   position: relative;
   min-width: 0;
+  /* The natural floor a dragged height may not go below (hosts override --composer-min-height). */
+  min-height: var(--composer-min-height, 44px);
+}
+/* Top edge grip: hidden until hovered, focused or dragged. */
+.resizeHandle {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 3;
+  height: 7px;
+  cursor: row-resize;
+  touch-action: none;
+  outline: none;
+}
+.resizeHandle::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  width: 28px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  opacity: 0;
+  transform: translateX(-50%);
+  transition:
+    width var(--dur-fast) var(--ease),
+    opacity var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease);
+}
+.resizeHandle:hover::after,
+.resizeHandle:active::after,
+.resizeHandle:focus-visible::after {
+  width: 40px;
+  background: var(--focus-ring);
+  opacity: 1;
+}
+.resizeHandle:focus-visible {
+  border-radius: var(--island-radius);
+  outline: 1px solid var(--focus-ring);
+  outline-offset: -1px;
 }
 .field {
   position: relative;
@@ -61,6 +103,21 @@
 }
 .expanded .field :global(.cm-content) {
   min-height: min(40vh, 280px);
+}
+/* A height dragged from the top grip fixes the field; the text scrolls inside it. */
+.composer[data-resized] .fieldWrap {
+  height: var(--composer-user-height);
+}
+.composer[data-resized] .field,
+.composer[data-resized] .field :global(.cm-editor),
+.composer[data-resized] .field :global(.cm-scroller) {
+  height: 100%;
+}
+.composer[data-resized] .field :global(.cm-scroller) {
+  max-height: 100%;
+}
+.composer[data-resized] .field :global(.cm-content) {
+  min-height: 100%;
 }
 .field :global(.cm-editor) {
   --composer-selection-bg: var(--bg-editor-selection-inactive);
@@ -125,6 +182,42 @@
   font-size: var(--fs-tiny, 11px);
   font-variant-numeric: tabular-nums;
 }
+/* Touch: real buttons in place of the key hint. The text under the finger still focuses the box. */
+.ghostTouch {
+  color: var(--fg-faint);
+  pointer-events: none;
+}
+.ghostButton {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: var(--space-2);
+  min-width: 36px;
+  height: 24px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-small);
+  background: var(--bg-hover);
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+  vertical-align: middle;
+  pointer-events: auto;
+}
+.ghostButton:active {
+  background: var(--bg-toolbar-pressed, color-mix(in srgb, var(--fg-strong) 12%, transparent));
+}
+/* A fingertip-sized target inside the text's own padding: the scroller would clip anything beyond it. */
+.ghostButton::after {
+  content: "";
+  position: absolute;
+  inset: -2px -4px -18px;
+}
+.field :global(.cm-content):has(.ghostTouch) {
+  padding-bottom: 18px;
+}
 .field :global(.cm-cursor) {
   border-left-color: var(--fg-strong);
 }
@@ -160,6 +253,16 @@
   gap: var(--space-1);
   padding: 4px 8px 8px;
   cursor: default;
+}
+/* Keep fixed-height composer controls on the IDE interface font scale when a custom chat font is
+   chosen, so toolbar pickers and attachments fit their controls and match portaled popups. */
+:global([data-agent-custom-chat]) .bar,
+:global([data-agent-custom-chat]) .attachments {
+  --fs-ui: var(--agent-ui-fs);
+  --fs-small: var(--agent-ui-fs-small);
+  --fs-tiny: var(--agent-ui-fs-tiny);
+  font-family: var(--font-ui);
+  font-size: var(--fs-ui);
 }
 .leading {
   display: flex;
@@ -680,6 +783,13 @@
   font-size: var(--fs-small);
   color: var(--fg-strong);
 }
+.attachmentWarning {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warning) 55%, var(--border));
+}
+.attachmentWarnIcon {
+  flex: none;
+  color: var(--warning);
+}
 .removeChip {
   display: grid;
   place-items: center;
@@ -762,13 +872,6 @@
   font-size: var(--fs-tiny, 11px);
 }
 
-.draft {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  font-size: var(--fs-small);
-  color: var(--fg-secondary);
-}
 .phoneModel {
   position: relative;
   display: inline-flex;

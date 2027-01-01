@@ -111,6 +111,10 @@ impl PluginHost {
         events
             .iter()
             .filter_map(|event| {
+                if let WorkbenchEvent::EditorContextChanged(sample) = event {
+                    let (root, _) = super::editor_context::current_relative(shared, client, sample.as_ref()?)?;
+                    return plugin.dev_root.as_deref().is_none_or(|r| r == root).then(|| event.clone());
+                }
                 if let WorkbenchEvent::FilesChanged(batch) = event {
                     let Some(filter) = filters.and_then(|filters| filters.get(event.kind().name())) else {
                         return Some(event.clone());
@@ -185,6 +189,12 @@ impl PluginHost {
         events
             .into_iter()
             .filter_map(|event| {
+                if let WorkbenchEvent::EditorContextChanged(sample) = event {
+                    let mut sample = sample?;
+                    let (_, path) = super::editor_context::current_relative(shared, client, &sample)?;
+                    sample.path = path;
+                    return Some(WorkbenchEvent::EditorContextChanged(Some(sample)));
+                }
                 let WorkbenchEvent::DocumentChanged(mut change) = event else { return Some(event) };
                 let path = Path::new(&change.path);
                 let root = file_project(workspace.as_deref()?, client, path)?;
@@ -232,7 +242,7 @@ mod tests {
     #[test]
     fn matchers_use_or_semantics_and_component_boundaries() {
         let root = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(root.path()).unwrap();
+        let root = ide_core::canonicalize(root.path()).unwrap();
         let filter = PathFilter::new("file-opened", vec!["./config/*.yaml".into(), "src/**/*.rs".into()]).unwrap();
         for path in ["config/a.yaml", "src/main.rs", "src/深い/a.rs"] {
             assert!(filter.matches(&root, &root.join(path)), "{path}");

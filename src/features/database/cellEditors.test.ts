@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { booleanLiterals, defaultLiteralOf, enumValuesOfType, isBooleanType, NULL_INPUT } from "./cellEditors";
+import {
+  booleanLiterals,
+  defaultLiteralOf,
+  displayedCell,
+  enumValuesOfType,
+  isBooleanType,
+  NULL_INPUT,
+  writtenCell,
+} from "./cellEditors";
 
 describe("boolean cell editing", () => {
   it("detects the column types that edit as a boolean", () => {
@@ -24,6 +32,49 @@ describe("boolean cell editing", () => {
     expect(booleanLiterals("snowflake")).toEqual({ t: "true", f: "false" });
     expect(isBooleanType("BOOLEAN", "snowflake")).toBe(true);
     expect(booleanLiterals(undefined)).toEqual({ t: "true", f: "false" });
+  });
+
+  it("shows PostgreSQL's t and f as true and false, and writes them back as t and f", () => {
+    expect(["t", "f", null, "x"].map((v) => displayedCell(v, "boolean", "postgres"))).toEqual([
+      "true",
+      "false",
+      null,
+      "x",
+    ]);
+    expect(displayedCell("t", "BOOL", "postgres")).toBe("true"); // the type name of a query result
+    expect(displayedCell("t", "text", "postgres")).toBe("t");
+    expect(displayedCell("1", "tinyint(1)", "mysql")).toBe("1");
+    expect(displayedCell("t", "boolean", "sqlite")).toBe("t");
+    const typed = ["true", "false", null, "x", "TRUE", "False", "T", "0"];
+    expect(typed.map((v) => writtenCell(v, "boolean", "postgres"))).toEqual(["t", "f", null, "x", "t", "f", "t", "f"]);
+    expect(writtenCell("true", "text", "postgres")).toBe("true");
+    expect(writtenCell("true", "boolean", "sqlite")).toBe("true");
+  });
+
+  it("shows a PostgreSQL timestamp with its whole fraction and offset, and writes it back as PostgreSQL sends it", () => {
+    const zoned = [
+      ["2026-12-30 16:16:42.05828+00", "2026-12-30 16:16:42.058280 +00:00"],
+      ["2026-12-30 16:16:42+05:30", "2026-12-30 16:16:42.000000 +05:30"],
+      ["0044-03-15 12:00:00+00 BC", "0044-03-15 12:00:00.000000 +00:00 BC"],
+      ["1900-01-01 00:00:00+00:19:32", "1900-01-01 00:00:00.000000 +00:19:32"],
+      ["infinity", "infinity"],
+      [null, null],
+    ] as const;
+    expect(zoned.map(([sent]) => displayedCell(sent, "timestamp with time zone", "postgres"))).toEqual(
+      zoned.map(([, shown]) => shown),
+    );
+    expect(zoned.map(([, shown]) => writtenCell(shown, "timestamp with time zone", "postgres"))).toEqual(
+      zoned.map(([sent]) => sent),
+    );
+    expect(displayedCell("2026-12-30 16:16:42", "TIMESTAMP", "postgres")).toBe("2026-12-30 16:16:42.000000"); // the type name of a query result
+    expect(displayedCell("2026-12-30 16:16:42+00", "text", "postgres")).toBe("2026-12-30 16:16:42+00");
+    expect(displayedCell("2026-12-30 16:16:42", "timestamp", "mysql")).toBe("2026-12-30 16:16:42");
+    expect(displayedCell("2026-12-30 16:16:42+00", "TIMESTAMPTZ", "postgres")).toBe(
+      "2026-12-30 16:16:42.000000 +00:00",
+    );
+    for (const typed of ["tomorrow", "2026-12-30 16:16:42 -0530"])
+      expect(writtenCell(typed, "timestamp with time zone", "postgres")).toBe(typed);
+    expect(writtenCell("2026-12-30 16:16:42.500 +00:00", "text", "postgres")).toBe("2026-12-30 16:16:42.500 +00:00");
   });
 
   it("keeps the select editor's NULL option value off the cell alphabet", () => {

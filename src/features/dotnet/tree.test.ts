@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   /** The file index's answers, by query. */
   findFiles: vi.fn<(query: string, limit: number) => Promise<{ status: "ok"; data: FileMatch[] }>>(),
   indexStatus: vi.fn<() => Promise<{ status: "ok"; data: { indexing: boolean; files: number; symbols: number } }>>(),
+  readText: vi.fn<(path: string) => Promise<{ status: "ok"; data: string }>>(),
   /** `onIdeEvent` subscriptions, to fire backend events from the tests. */
   events: new Map<string, (event: unknown) => void>(),
 }));
@@ -19,7 +20,12 @@ vi.mock("@/platform/ipc", async (original) => {
   const real = await original<typeof import("@/platform/ipc")>();
   return {
     ...real,
-    commands: { ...real.commands, findFiles: mocks.findFiles, indexStatus: mocks.indexStatus },
+    commands: {
+      ...real.commands,
+      findFiles: mocks.findFiles,
+      indexStatus: mocks.indexStatus,
+      fsReadText: mocks.readText,
+    },
     onIdeEvent: (type: string, callback: (event: unknown) => void) => {
       mocks.events.set(type, callback);
       return () => mocks.events.delete(type);
@@ -48,7 +54,7 @@ const indexing = (state: boolean) =>
 /** The gate's check has completed: one `findFiles` per query, one `indexStatus`. */
 const gateChecked = () =>
   vi.waitFor(() => {
-    expect(mocks.findFiles).toHaveBeenCalledTimes(3);
+    expect(mocks.findFiles).toHaveBeenCalledTimes(5);
     expect(mocks.indexStatus).toHaveBeenCalledTimes(1);
   });
 const indexSettled = () =>
@@ -228,6 +234,8 @@ describe("the .NET solution tree", () => {
       ["Frameworks", [["Microsoft.NETCore.App", ""]]],
       ["Analyzers", [["Analyzers.dll", ""]]],
     ]);
+    // A project reference names its project: opening it selects that project's row, as in Rider.
+    expect(deps[0]!.children![1]!.children!.map((c) => c.target)).toEqual(["/repo/Lib/Lib.csproj"]);
     // Rider's Dependencies menu: Manage NuGet Packages for the project that owns the node (#10983).
     expect(deps[0]!.menuItems).toEqual([
       { kind: "action", action: "dotnet.managePackages", arg: "/repo/App/App.csproj" },
@@ -257,6 +265,7 @@ describe("the .NET solution tree", () => {
       e.children ? [e.label, e.children.map(shape)] : [e.label, e.file ? "file" : e.path ? "dir" : "node"];
     const solution = useProjectViewRoots.getState().roots.get("dotnetSolution:/repo/App.sln")!;
     expect(solution.children!.map(shape)).toEqual([
+      ["empty", []],
       [
         "src",
         [
@@ -264,11 +273,10 @@ describe("the .NET solution tree", () => {
           ["README.md", "file"],
         ],
       ],
-      ["empty", []],
       ["App", "dir"],
     ]);
     // As Rider: a badged folder icon, and the projects of the folder and its subfolders after its name.
-    const [src, empty] = solution.children!;
+    const [empty, src] = solution.children!;
     expect([src!.icon, src!.detail, src!.children![0]!.detail, empty!.detail]).toEqual([
       "project-solution-folder",
       "1 project",
@@ -276,6 +284,44 @@ describe("the .NET solution tree", () => {
       undefined,
     ]);
     expect(solution.detail).toBe("2 projects");
+    // Add New Project… of a nested folder names the folder by its whole path (#11989).
+    const arg = { solution: "/repo/App.sln", folder: ["src", "libs"] };
+    expect(src!.children![0]!.menuItems).toEqual([
+      expect.objectContaining({ action: "dotnet.solution.newProject", arg }),
+      expect.objectContaining({ action: "dotnet.solution.newFolder", arg }),
+      { kind: "separator" },
+      expect.objectContaining({ action: "dotnet.solution.renameFolder", arg }),
+      expect.objectContaining({ action: "dotnet.solution.removeFolder", arg }),
+    ]);
+  });
+
+  it("sorts folders, then projects, then files by name, as Rider, case breaking a tie", async () => {
+    indexed(["/repo/App.sln"]);
+    const paths = [
+      "/repo/web/web.csproj",
+      "/repo/Web/Web.csproj",
+      "/repo/App10/App10.csproj",
+      "/repo/api/api.csproj",
+      "/repo/App9/App9.csproj",
+    ];
+    vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({
+      projects: paths.map((path) => project(path, path.split("/")[2]!)),
+      solutions: [
+        {
+          path: "/repo/App.sln",
+          projects: [...paths, "/repo/Lib/Lib.csproj"],
+          folders: [
+            { path: ["Zeta"], files: ["/repo/b.txt", "/repo/A.txt"], projects: ["/repo/Lib/Lib.csproj"] },
+            { path: ["alpha"], files: [], projects: [] },
+          ],
+        },
+      ],
+    });
+    dispose = activateTree();
+    await vi.waitFor(() => expect(dotnetRoots()).toHaveLength(1));
+    const solution = useProjectViewRoots.getState().roots.get("dotnetSolution:/repo/App.sln")!;
+    expect(solution.children!.map((e) => e.label)).toEqual(["alpha", "Zeta", "api", "App9", "App10", "Web", "web"]);
+    expect(solution.children![1]!.children!.map((e) => e.label)).toEqual(["Lib", "A.txt", "b.txt"]);
   });
 
   it("lists a solution that only has folders", async () => {
@@ -288,6 +334,29 @@ describe("the .NET solution tree", () => {
     });
     dispose = activateTree();
     await vi.waitFor(() => expect(dotnetRoots()).toHaveLength(1));
+  });
+
+  it("follows the solution folders of a file that changes on disk", async () => {
+    indexed(["/repo/App.slnx"]);
+    const solution = platform.parseSolution("/repo/App.slnx", '<Solution><Folder Name="/a/" /></Solution>');
+    vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({ projects: [], solutions: [solution] });
+    dispose = activateTree();
+    const folders = () => [...useProjectViewRoots.getState().roots.values()][0]?.children?.map((c) => c.label);
+    await vi.waitFor(() => expect(folders()).toEqual(["a"]));
+
+    let text = '<Solution><Folder Name="/b/" /></Solution>';
+    mocks.readText.mockImplementation(async () => ({ status: "ok", data: text }));
+    const changed = () =>
+      mocks.events.get("fsChanged")!({ type: "fsChanged", created: [], modified: ["/repo/App.slnx"], removed: [] });
+    changed();
+    await vi.waitFor(() => expect(folders()).toEqual(["b"]));
+
+    // Another project needs MSBuild: the model stays whole until the next scan.
+    text = '<Solution><Folder Name="/c/" /><Project Path="New.csproj" /></Solution>';
+    changed();
+    await vi.waitFor(() => expect(mocks.readText).toHaveBeenCalledTimes(2));
+    await Promise.resolve();
+    expect(folders()).toEqual(["b"]);
   });
 
   it("names the solution as Rider does, its project count translated", async () => {
@@ -633,7 +702,7 @@ describe("the .NET solution tree", () => {
 
     indexed([]);
     useProject.setState({ project: { root: "/other" } as NonNullable<typeof previousProject> });
-    await vi.waitFor(() => expect(mocks.findFiles).toHaveBeenCalledTimes(6));
+    await vi.waitFor(() => expect(mocks.findFiles).toHaveBeenCalledTimes(10));
     oldIndex.resolve({ status: "ok", data: [match("/repo/App.sln")] });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(discover).not.toHaveBeenCalled();

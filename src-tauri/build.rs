@@ -19,8 +19,41 @@ fn main() {
         // unoptimized debug frames overflow (STATUS_STACK_OVERFLOW). Match the 8 MB elsewhere.
         println!("cargo:rustc-link-arg=/STACK:8388608");
     }
+    #[cfg(target_os = "macos")]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        build_dock_tile(&manifest_dir);
+    }
     // Tauri embeds the development Dock icon and the default window icon in the binary.
     println!("cargo:rerun-if-changed=icons/icon.icns");
     println!("cargo:rerun-if-changed=icons/32x32.png");
     tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows)).expect("tauri build");
+}
+
+/// Builds the Dock tile plug-in (`dock-tile/`) as a framework the bundler copies and signs
+/// (`tauri.macos.conf.json`). Universal, so either release target can load it in the Dock. Only on a
+/// macOS host: other hosts have no `xcrun` and cannot bundle a macOS app anyway.
+#[cfg(target_os = "macos")]
+fn build_dock_tile(manifest_dir: &std::path::Path) {
+    let source = manifest_dir.join("dock-tile");
+    println!("cargo:rerun-if-changed={}", source.display());
+    let framework = manifest_dir.join("gen/dock-tile/OpenIDEADockTile.framework");
+    let version = framework.join("Versions/A");
+    let _ = std::fs::remove_dir_all(&framework);
+    std::fs::create_dir_all(version.join("Resources")).expect("dock tile framework directory");
+    std::fs::copy(source.join("Info.plist"), version.join("Resources/Info.plist")).expect("dock tile Info.plist");
+    let status = std::process::Command::new("xcrun")
+        .args(["clang", "-fobjc-arc", "-bundle", "-arch", "arm64", "-arch", "x86_64", "-mmacosx-version-min=11.0"])
+        .args(["-framework", "AppKit", "-o"])
+        .arg(version.join("OpenIDEADockTile"))
+        .arg(source.join("OpenIDEADockTile.m"))
+        .status()
+        .expect("run xcrun clang");
+    assert!(status.success(), "building the Dock tile plug-in failed");
+    for (link, target) in [
+        ("Versions/Current", "A"),
+        ("OpenIDEADockTile", "Versions/Current/OpenIDEADockTile"),
+        ("Resources", "Versions/Current/Resources"),
+    ] {
+        std::os::unix::fs::symlink(target, framework.join(link)).expect("dock tile framework link");
+    }
 }

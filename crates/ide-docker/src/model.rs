@@ -17,6 +17,8 @@ pub enum DockerAvailability {
     },
     /// No `docker` executable was found.
     NotInstalled,
+    /// The program chosen in Settings, and why it cannot be used.
+    Unusable { message: String },
     /// The CLI is there but cannot reach a daemon (not started, wrong context…).
     DaemonDown { message: String, context: Option<String> },
 }
@@ -334,6 +336,45 @@ pub const PS_FORMAT: &str = concat!(
     r#""Mounts":{{json .Mounts}},"Networks":{{json .Networks}}}"#,
 );
 
+/// Whether docker refused [`PS_FORMAT`] because it has no `State` field yet (before 20.10).
+pub(crate) fn rejects_state_field(error: &str) -> bool {
+    error.contains("can't evaluate field State ")
+}
+
+/// [`PS_FORMAT`] for those versions: the state is then read from `Status`.
+pub(crate) fn ps_format_without_state() -> String {
+    PS_FORMAT.replace(r#""State":{{json .State}},"#, "")
+}
+
+/// The state behind a status text such as `Up 2 hours (Paused)` or `Exited (0) 3 days ago`.
+fn state_of_status(status: &str) -> &'static str {
+    match status.split_whitespace().next().unwrap_or_default() {
+        "Up" if status.ends_with("(Paused)") => "paused",
+        "Up" => "running",
+        "Restarting" => "restarting",
+        "Created" => "created",
+        "Removal" => "removing",
+        "Dead" => "dead",
+        _ => "exited",
+    }
+}
+
+// Podman returns structured fields where Docker prints comma-separated columns.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Column<T> {
+    Text(String),
+    Structured(T),
+}
+
+fn labels(raw: Option<Column<BTreeMap<String, String>>>) -> BTreeMap<String, String> {
+    match raw {
+        Some(Column::Text(text)) => parse_labels(&text),
+        Some(Column::Structured(map)) => map,
+        None => BTreeMap::new(),
+    }
+}
+
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "PascalCase", default)]
 struct RawContainer {
@@ -346,8 +387,8 @@ struct RawContainer {
     status: String,
     ports: String,
     created_at: String,
-    labels: String,
-    mounts: String,
+    labels: Option<Column<BTreeMap<String, String>>>,
+    mounts: Option<Column<Vec<String>>>,
     networks: String,
 }
 
@@ -359,14 +400,11 @@ pub(crate) fn split_csv(raw: &str) -> Vec<String> {
 pub fn parse_containers(text: &str) -> Vec<DockerContainer> {
     let mut out: Vec<DockerContainer> = lines::<RawContainer>(text)
         .map(|r| {
-            let all_labels = parse_labels(&r.labels);
+            let all_labels = labels(r.labels);
             let files = all_labels.get(COMPOSE_FILES).map(|f| split_csv(f)).unwrap_or_default();
-            // Older docker versions derive `State` from nothing: fall back on the status text.
-            let state = if r.state.is_empty() {
-                if r.status.starts_with("Up") { "running".into() } else { "exited".into() }
-            } else {
-                r.state.to_ascii_lowercase()
-            };
+            // Docker before 20.10 has no `State`: fall back on the status text.
+            let state =
+                if r.state.is_empty() { state_of_status(&r.status).into() } else { r.state.to_ascii_lowercase() };
             DockerContainer {
                 name: r.names.split(',').next().unwrap_or_default().trim_start_matches('/').to_owned(),
                 id: r.id,
@@ -380,7 +418,11 @@ pub fn parse_containers(text: &str) -> Vec<DockerContainer> {
                 compose_service: all_labels.get(COMPOSE_SERVICE).filter(|s| !s.is_empty()).cloned(),
                 compose_working_dir: all_labels.get(COMPOSE_DIR).filter(|s| !s.is_empty()).cloned(),
                 compose_files: files,
-                mounts: split_csv(&r.mounts),
+                mounts: match r.mounts {
+                    Some(Column::Text(s)) => split_csv(&s),
+                    Some(Column::Structured(paths)) => paths,
+                    None => Vec::new(),
+                },
                 networks: split_csv(&r.networks),
                 labels: all_labels,
             }
@@ -426,14 +468,14 @@ struct RawVolume {
     driver: String,
     mountpoint: String,
     scope: String,
-    labels: String,
+    labels: Option<Column<BTreeMap<String, String>>>,
 }
 
 /// `docker volume ls --format '{{json .}}'`.
 pub fn parse_volumes(text: &str) -> Vec<DockerVolume> {
     let mut out: Vec<DockerVolume> = lines::<RawVolume>(text)
         .map(|r| {
-            let labels = parse_labels(&r.labels);
+            let labels = labels(r.labels);
             DockerVolume {
                 compose_project: labels.get(COMPOSE_PROJECT).filter(|s| !s.is_empty()).cloned(),
                 name: r.name,
@@ -885,9 +927,7 @@ pub fn parse_cli_stats_sample(line: &str, timestamp_ms: u64) -> Option<DockerCon
         .parse::<f64>()
         .ok()
         .filter(|v| v.is_finite() && *v >= 0.0)
-        .unwrap_or_else(|| {
-            if mem_limit_bytes > 0 { (mem_used_bytes as f64 / mem_limit_bytes as f64) * 100.0 } else { 0.0 }
-        });
+        .unwrap_or(if mem_limit_bytes > 0 { (mem_used_bytes as f64 / mem_limit_bytes as f64) * 100.0 } else { 0.0 });
     let (net_rx_bytes, net_tx_bytes) = parse_pair_bytes(&raw.net_io);
     let (disk_read_bytes, disk_write_bytes) = parse_pair_bytes(&raw.block_io);
     let pids = raw.pids.trim().parse::<u64>().unwrap_or(0);
@@ -1181,6 +1221,7 @@ struct RawEvent {
     actor: RawActor,
     /// Old-style field (`docker events` before API 1.22 had only these).
     id: String,
+    #[serde(alias = "Status")]
     status: String,
 }
 
@@ -1202,7 +1243,8 @@ pub fn parse_event(line: &str) -> Option<DockerEvent> {
         return None;
     }
     let verb = action.split(':').next().unwrap_or_default().trim();
-    let noisy = verb.starts_with("exec_")
+    let noisy = verb == "exec"
+        || verb.starts_with("exec_")
         || matches!(
             verb,
             "attach" | "detach" | "resize" | "top" | "commit" | "copy" | "archive-path" | "extract-to-dir" | "export"
@@ -1459,6 +1501,29 @@ mod tests {
         // Final stopped-container empty frame is ignored.
         let stopped = r#"{"read":"0001-01-01T00:00:00Z","cpu_stats":{},"memory_stats":{}}"#;
         assert_eq!(parse_engine_stats_frame(stopped, &mut state, 1234), None);
+    }
+
+    #[test]
+    fn docker_without_a_state_field_reads_the_state_from_the_status() {
+        let error = "Template parsing error: template: :1:110: executing \"\" at <.State>: \
+                     can't evaluate field State in type *formatter.containerContext";
+        assert!(rejects_state_field(error));
+        assert!(!rejects_state_field("Cannot connect to the Docker daemon"));
+        let format = ps_format_without_state();
+        assert!(!format.contains("State") && format.contains(r#""Status":{{json .Status}}"#), "{format}");
+
+        for (status, state) in [
+            ("Up 2 hours (healthy)", "running"),
+            ("Up 2 hours (Paused)", "paused"),
+            ("Restarting (1) 5 seconds ago", "restarting"),
+            ("Created", "created"),
+            ("Exited (0) 3 days ago", "exited"),
+            ("Removal In Progress", "removing"),
+            ("Dead", "dead"),
+        ] {
+            let line = format!(r#"{{"ID":"a","Names":"web","Status":"{status}"}}"#);
+            assert_eq!(parse_containers(&line)[0].state, state, "{status}");
+        }
     }
 
     #[test]

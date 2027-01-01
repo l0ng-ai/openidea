@@ -2,7 +2,7 @@
 
 use ide_core::event::ServerStatus;
 use ide_core::settings::ExternalFormatter;
-use ide_core::{Diagnostic, Location, Range, ServerId, SymbolKind, TextEdit, WorkspaceEdit};
+use ide_core::{Diagnostic, IpcPath, Location, Range, ServerId, SymbolKind, TextEdit, WorkspaceEdit};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -301,6 +301,10 @@ pub struct FormatOptions {
     #[serde(default)]
     #[specta(optional)]
     pub tool: Option<ExternalFormatter>,
+    /// Run only the language server (skip external and plugin formatters), without waiting for startup.
+    #[serde(default)]
+    #[specta(optional)]
+    pub lsp_only: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -347,6 +351,10 @@ pub struct SemanticTokens {
     pub data: Vec<u32>,
     pub token_types: Vec<String>,
     pub token_modifiers: Vec<String>,
+    /// The server can't send the whole file's tokens (gopls refuses files over 100 KB): `data`
+    /// is empty, and the editor asks `lsp_semantic_tokens_range` for the lines it shows.
+    #[serde(default)]
+    pub by_range: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -520,6 +528,32 @@ pub struct Renamed {
     pub preview: bool,
     pub edit: WorkspaceEdit,
     pub incomplete: Option<ReferencesIncomplete>,
+}
+
+/// A TypeScript rename's original text, captured before the rename is applied.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameCheckBaseline {
+    /// Passed back to the post-rename check.
+    pub token: u32,
+}
+
+/// TypeScript errors a rename added, checked after the rename was applied.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameCheck {
+    /// Errors the project did not have before the rename.
+    pub errors: Vec<RenameCheckError>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameCheckError {
+    pub path: IpcPath,
+    /// 0-based line.
+    pub line: u32,
+    pub message: String,
+    pub code: Option<String>,
 }
 
 /// IDEA's class-hierarchy refactorings.
@@ -788,6 +822,16 @@ pub struct CallHierarchy {
     pub root: Option<HierarchyItem>,
     pub items: Vec<HierarchyItem>,
     pub incomplete: Option<ReferencesIncomplete>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TypeHierarchy {
+    /// The type the hierarchy is for; `None` when the server prepared several at the position.
+    #[serde(default)]
+    #[specta(optional)]
+    pub root: Option<HierarchyItem>,
+    pub items: Vec<HierarchyItem>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]

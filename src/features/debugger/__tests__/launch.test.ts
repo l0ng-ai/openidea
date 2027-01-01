@@ -265,6 +265,28 @@ describe("run config → launch config", () => {
     expect(extra(globalPytest).python).toBe("python3");
   });
 
+  it("debugpy: passes showReturnValue only when Show return values is on", () => {
+    const launch = () => {
+      const config = launchConfigFor(
+        rc({ kind: "python", command: "python3", args: ["app.py"], debugAdapter: "debugpy" }),
+        "/p",
+      )!;
+      return extra(config);
+    };
+    expect(launch().showReturnValue).toBeUndefined();
+    const settings = useProject.getState().settings;
+    try {
+      useProject.setState({
+        settings: { ...settings, debugger: { python: { showReturnValues: true } } } as never,
+      });
+      expect(launch().showReturnValue).toBe(true);
+      const js = launchConfigFor(rc({ command: "node", args: ["server.js"], debugAdapter: "js-debug" }), "/p")!;
+      expect(extra(js).showReturnValue).toBeUndefined();
+    } finally {
+      useProject.setState({ settings });
+    }
+  });
+
   it("debugpy: Jinja2 templates for Flask, or when a template has a breakpoint (#6371)", () => {
     const debug = (command: string, args: string[], templates = { django: false, jinja: false }) =>
       extra(launchConfigFor(rc({ kind: "python", command, args, debugAdapter: "debugpy" }), "/p", null, templates));
@@ -538,6 +560,18 @@ describe("run config → launch config", () => {
     expect(eq.args).toEqual(["-test.run", "^TestA$"]);
   });
 
+  it("passes -artifacts to the Go test binary, not to the build", () => {
+    for (const flag of ["-artifacts", "-test.artifacts", "-artifacts=true"]) {
+      const test = launchConfigFor(
+        rc({ kind: "go", command: "go", args: ["test", flag, "./calc", "-run", "^TestA$"], debugAdapter: "delve" }),
+        "/p",
+      )!;
+      expect(test.program).toBe("/p/calc");
+      expect(test.args).toEqual([flag.replace(/^-(?:test\.)?/, "-test."), "-test.run", "^TestA$"]);
+      expect(extra(test)).toMatchObject({ __goToolArgs: [], __goTargets: ["./calc"] });
+    }
+  });
+
   it("other adapters launch the command as the program", () => {
     const l = launchConfigFor(
       rc({ command: "./bin/app", args: ["a"], env: { K: "v" }, debugAdapter: "netcoredbg" }),
@@ -727,6 +761,8 @@ describe("Go build configuration fields", () => {
       mode: "debug",
       __goToolArgs: ["-tags", "demo"],
       __goUseTags: true,
+      // `go list cmd/app` would look for an import path, not the folder (#11869).
+      __goTargets: ["./cmd/app"],
     });
   });
 });

@@ -334,15 +334,60 @@ describe("TeamcityOutput", () => {
 
 describe("command lines", () => {
   it("puts --teamcity before any path, after the runner", () => {
-    expect(withTeamcity(["tests/FooTest.php"])).toEqual(["--teamcity", "tests/FooTest.php"]);
-    expect(withTeamcity(["vendor/bin/phpunit", "--stop-on-failure", "tests"])).toEqual([
+    expect(withTeamcity("vendor/bin/phpunit", ["tests/FooTest.php"])).toEqual(["--teamcity", "tests/FooTest.php"]);
+    expect(withTeamcity("php", ["vendor/bin/phpunit", "--stop-on-failure", "tests"])).toEqual([
       "vendor/bin/phpunit",
       "--teamcity",
       "--stop-on-failure",
       "tests",
     ]);
-    expect(withTeamcity(["--testdox"])).toEqual(["--testdox"]);
-    expect(withTeamcity(["--teamcity"])).toEqual(["--teamcity"]);
+    expect(withTeamcity("vendor/bin/phpunit", ["--testdox"])).toEqual(["--testdox"]);
+    expect(withTeamcity("vendor/bin/phpunit", ["--teamcity"])).toEqual(["--teamcity"]);
+  });
+
+  it("adds --teamcity next to reports written to a file", () => {
+    for (const report of [
+      ["--log-junit", "report.xml"],
+      ["--log-junit=report.xml"],
+      ["--testdox-text", "testdox.txt"],
+      ["--testdox-html=testdox.html"],
+      ["--log-teamcity", "teamcity.txt"],
+    ])
+      expect(withTeamcity("vendor/bin/phpunit", [...report, "tests"])).toEqual(["--teamcity", ...report, "tests"]);
+  });
+
+  it("leaves a run that chose its own output alone", () => {
+    for (const args of [
+      ["--testdox", "--log-junit", "report.xml"],
+      ["--no-output"],
+      ["--log-teamcity", "php://stdout"],
+      ["--log-teamcity=php://stdout"],
+      ["--log-teamcity", "php://stderr"],
+      ["--log-teamcity", "/dev/stdout"],
+    ])
+      expect(withTeamcity("vendor/bin/phpunit", args)).toEqual(args);
+  });
+
+  it("finds the runner after PHP's own options", () => {
+    for (const php of [["-d", "memory_limit=1G"], ["-dmemory_limit=1G"], ["-n", "-c", "php.ini", "-d", "a=1"]]) {
+      const runner = [...php, "vendor/bin/phpunit"];
+      expect(withTeamcity("php", [...runner, "tests"])).toEqual([...runner, "--teamcity", "tests"]);
+      expect(phpunitArgs("php", [...runner, "--filter", "old", "tests"], { target: "a.php", filter: "/x/" })).toEqual([
+        ...runner,
+        "--filter",
+        "/x/",
+        "a.php",
+      ]);
+    }
+  });
+
+  it("does not take a test directory named phpunit for the runner", () => {
+    expect(withTeamcity("vendor/bin/phpunit", ["tests/phpunit"])).toEqual(["--teamcity", "tests/phpunit"]);
+    const args = ["-c", "ci.xml", "tests/phpunit"];
+    expect(withTeamcity("vendor/bin/phpunit", args)).toEqual(["--teamcity", ...args]);
+    expect(phpunitArgs("vendor/bin/phpunit", args, { target: "a.php" })).toEqual(["-c", "ci.xml", "a.php"]);
+    // A wrapper takes PHPUnit's options, not PHP's.
+    expect(withTeamcity("vendor/bin/simple-phpunit", args)).toEqual(["--teamcity", ...args]);
   });
 
   it("detects PHPUnit configurations", () => {
@@ -358,18 +403,15 @@ describe("command lines", () => {
   });
 
   it("replaces the target and filter, keeping options", () => {
-    expect(phpunitArgs(["-c", "ci.xml", "tests"], { target: "tests/FooTest.php" })).toEqual([
+    expect(phpunitArgs("vendor/bin/phpunit", ["-c", "ci.xml", "tests"], { target: "tests/FooTest.php" })).toEqual([
       "-c",
       "ci.xml",
       "tests/FooTest.php",
     ]);
-    expect(phpunitArgs(["--filter", "old", "--colors=never", "tests"], { filter: "/x/" })).toEqual([
-      "--colors=never",
-      "--filter",
-      "/x/",
-      "tests",
-    ]);
-    expect(phpunitArgs(["vendor/bin/phpunit", "tests"], { target: "a.php", filter: "/x/" })).toEqual([
+    expect(
+      phpunitArgs("vendor/bin/phpunit", ["--filter", "old", "--colors=never", "tests"], { filter: "/x/" }),
+    ).toEqual(["--colors=never", "--filter", "/x/", "tests"]);
+    expect(phpunitArgs("php", ["vendor/bin/phpunit", "tests"], { target: "a.php", filter: "/x/" })).toEqual([
       "vendor/bin/phpunit",
       "--filter",
       "/x/",
@@ -385,8 +427,8 @@ describe("command lines", () => {
     ]) {
       const args = ["vendor/bin/pest", ...options, "tests"];
       const target = "tests/DutyTest.php";
-      expect(phpunitArgs(args, { target })).toEqual(["vendor/bin/pest", ...options, target]);
-      expect(withTeamcity(phpunitArgs(args, { target, filter: "/duty/" }))).toEqual([
+      expect(phpunitArgs("php", args, { target })).toEqual(["vendor/bin/pest", ...options, target]);
+      expect(withTeamcity("php", phpunitArgs("php", args, { target, filter: "/duty/" }))).toEqual([
         "vendor/bin/pest",
         "--teamcity",
         ...options,

@@ -105,7 +105,8 @@ test("includes and excludes original and working lines in a unified diff selecti
   await page.keyboard.press("Space");
   await expect(marker).not.toBeChecked();
   await expect(toolbar).toContainText("1 difference, 0 included");
-  await toolbar.getByRole("button", { name: "Side-by-side Viewer", exact: true }).click();
+  await toolbar.getByRole("button", { name: "Viewer", exact: true }).click();
+  await page.getByRole("option", { name: "Side-by-side viewer", exact: true }).click();
   await expect(file).not.toBeChecked();
   await expect
     .poll(async () => {
@@ -117,6 +118,61 @@ test("includes and excludes original and working lines in a unified diff selecti
   await marker.check();
   await expect(file).toBeChecked();
   await expect(toolbar).not.toContainText("0 included");
+});
+
+test("word highlights follow the text when the commit checkboxes appear", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const path = "/dev/acme-api/config.txt";
+    const line = "theme = ocean";
+    // The long line keeps the content width unchanged when the gutter shifts the text.
+    const before = line + "\n" + "x".repeat(200) + "\n";
+    const after = before.replace("ocean", "sunset");
+    const handlers = window.__ipc.handlers;
+    handlers.vcs_file_at = () => before;
+    const ready = new Promise<void>((resolve) =>
+      window.addEventListener("show-hunks", () => resolve(), { once: true }),
+    );
+    handlers.vcs_diff_hunks = async () => {
+      await ready;
+      return [{ kind: "modified", start: 0, lines: 1, oldStart: 0, oldLines: 1, oldText: line + "\n" }];
+    };
+    handlers.fs_probe = () => ({ size: after.length, binary: false, tooLarge: false });
+    const backendPath = "/src/editor/core/backend.ts";
+    const { docBackend } = await import(/* @vite-ignore */ backendPath);
+    (docBackend() as MemoryBackend).files.set(path, after);
+    const storePath = "/src/features/vcs/store.ts";
+    const { useVcs } = await import(/* @vite-ignore */ storePath);
+    const status = { path, relPath: "config.txt", unstaged: "modified", staged: null, renamedFrom: null };
+    useVcs.setState({ status: [status], byPath: new Map([[path, status]]) });
+    const inputPath = "/src/features/vcs/diffInput.ts";
+    const { openDiff } = await import(/* @vite-ignore */ inputPath);
+    await openDiff({ path, left: { type: "rev", rev: "HEAD" }, right: { type: "worktree" }, mode: "split" });
+  });
+
+  // Let both panes paint their words before the hunk request returns.
+  await expect(page.locator(".cm-diffWordLayer .cm-diffWord")).toHaveCount(2);
+  await page.evaluate(() => window.dispatchEvent(new Event("show-hunks")));
+  await expect(page.locator(".cm-include-hunk")).toBeChecked();
+  for (const [side, word] of [
+    ["a", "ocean"],
+    ["b", "sunset"],
+  ] as const) {
+    const pane = page.locator(`.cm-merge-${side}`);
+    await expect
+      .poll(() =>
+        pane.evaluate((el, word) => {
+          const view = (el.querySelector(".cm-content") as HTMLElement & { cmTile: { view: EditorView } }).cmTile.view;
+          const start = view.state.doc.line(1).text.indexOf(word);
+          const rect = el.querySelector(".cm-diffWord")!.getBoundingClientRect();
+          return Math.max(
+            Math.abs(rect.left - view.coordsAtPos(start)!.left),
+            Math.abs(rect.right - view.coordsAtPos(start + word.length, -1)!.right),
+          );
+        }, word),
+      )
+      .toBeLessThan(1);
+  }
 });
 
 // #9508: the checkbox column emptied on every edit until the blocks were rechecked; when it came back
@@ -272,7 +328,8 @@ test("a narrow diff keeps navigation, settings and the difference count visible"
   });
   expect(clipped).toEqual([]);
   await toolbar.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByRole("menuitemcheckbox", { name: "Unified Viewer", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Viewer", exact: true }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Unified viewer", exact: true }).click();
   await expect(toolbar.locator("..").locator(".cm-editor")).toHaveCount(1);
   await toolbar.getByRole("button", { name: "Next Difference", exact: true }).click();
   await expect(toolbar).toContainText("1 of 1 differences");
@@ -367,13 +424,14 @@ test("a medium-width diff keeps its full status beside the viewer tools", async 
   await expect.poll(() => status.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThan(2);
   const message = (await status.boundingBox())!;
   const gear = (await settings.boundingBox())!;
-  expect(gear.x).toBeGreaterThanOrEqual(message.x + message.width);
+  expect(message.x).toBeGreaterThanOrEqual(gear.x + gear.width);
   expect(Math.abs(gear.y + gear.height / 2 - message.y - message.height / 2)).toBeLessThan(2);
 
   await expect(toolbar.getByRole("button", { name: "Compare Next File", exact: true })).toBeVisible();
-  await expect(toolbar.getByRole("button", { name: "Unified Viewer", exact: true })).toBeHidden();
+  await expect(toolbar.getByRole("button", { name: "Viewer", exact: true })).toBeHidden();
   await settings.click();
-  await page.getByRole("menuitemcheckbox", { name: "Unified Viewer", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Viewer", exact: true }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Unified viewer", exact: true }).click();
   await expect(toolbar.locator("..").locator(".cm-editor")).toHaveCount(1);
 });
 
@@ -427,11 +485,17 @@ test("maximizes a diff preview tab and restores its previous layout", async ({ w
   const project = page.getByRole("tree", { name: "Project", exact: true });
   await expect(project).toBeVisible();
   const before = (await viewer.boundingBox())!;
-  await toolbar.getByRole("button", { name: "Maximize Editor", exact: true }).click();
+  await page.evaluate(async () => {
+    const path = "/src/workbench/toolwindows/store.ts";
+    (await import(path)).hideAllToolWindows();
+  });
   await expect(project).toBeHidden();
   await expect.poll(async () => (await viewer.boundingBox())!.width).toBeGreaterThan(before.width + 100);
   await expect(toolbar).toContainText("1 difference");
-  await toolbar.getByRole("button", { name: "Restore Size", exact: true }).click();
+  await page.evaluate(async () => {
+    const path = "/src/workbench/toolwindows/store.ts";
+    (await import(path)).hideAllToolWindows();
+  });
   await expect(project).toBeVisible();
   await expect.poll(async () => Math.abs((await viewer.boundingBox())!.width - before.width)).toBeLessThan(2);
   await expect(toolbar).toContainText("1 difference");
@@ -489,7 +553,10 @@ test("skips binary and unchanged siblings and restores after changing preview fi
   await page.keyboard.press("Shift+F7");
   await page.keyboard.press("Shift+F7");
   await expect(selected).toContainText("a.ts");
-  await toolbar.getByRole("button", { name: "Restore Size", exact: true }).click();
+  await page.evaluate(async () => {
+    const path = "/src/workbench/toolwindows/store.ts";
+    (await import(path)).hideAllToolWindows();
+  });
   const maximized = await page.evaluate(async () => {
     const layoutPath = "/src/workbench/toolwindows/store.ts";
     return (await import(layoutPath)).useToolWindowLayout.getState().maximized;
@@ -784,4 +851,41 @@ test("Escape twice closes two diff tabs without refocusing by hand", async ({ wo
   await expect(tabs).toHaveCount(1);
   await page.keyboard.press("Escape");
   await expect(tabs).toHaveCount(0);
+});
+
+test("Go to Line stays in the focused diff pane and reveals collapsed lines", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const inputPath = "/src/features/vcs/diffInput.ts";
+    const { openDiff } = await import(inputPath);
+    const contextPath = "/src/platform/context.ts";
+    (await import(contextPath)).setContext("agentInputAvailable", true);
+    localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode: "split", collapse: true }));
+    const lines = Array.from({ length: 300 }, (_, i) => `common line ${i + 1}`).join("\n");
+    await openDiff({
+      path: "/dev/acme-api/lines.txt",
+      left: { type: "text", text: lines, label: "HEAD" },
+      right: { type: "text", text: "inserted\n" + lines, label: "Working tree", editable: true },
+    });
+  });
+  const field = page.getByRole("textbox", { name: "Line and column", exact: true });
+  for (const [side, input, text, column] of [
+    ["a", "140:5", "common line 140", 5],
+    ["b", "250", "common line 249", 1],
+  ] as const) {
+    const pane = page.locator(`.cm-merge-${side} .cm-content`);
+    await pane.focus();
+    await page.keyboard.press("Meta+l");
+    await expect(field).toBeFocused();
+    await field.fill("0");
+    await field.press("Enter");
+    await expect(field).toBeFocused();
+    await field.fill(input);
+    await field.press("Enter");
+    await expect(pane).toBeFocused();
+    await expect(pane.getByText(text, { exact: true })).toBeInViewport();
+    await page.keyboard.press("Meta+l");
+    await expect(field).toHaveValue(`${input.split(":")[0]}:${column}`);
+    await field.press("Escape");
+    await expect(pane).toBeFocused();
+  }
 });

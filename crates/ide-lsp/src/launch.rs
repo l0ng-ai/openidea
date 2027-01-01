@@ -105,7 +105,7 @@ impl Launcher for ProcessLauncher {
         let mut config = std::borrow::Cow::Borrowed(config);
         let binary = match &config.pinned {
             // A plugin's server: the approved program, unchanged since.
-            Some(pin) => Some(pin.verify().map_err(LaunchError::Failed)?.to_path_buf()),
+            Some(pin) => Some(pin.binary.verify().map_err(LaunchError::Failed)?.to_path_buf()),
             None => {
                 let mut remaining = search.clone();
                 let is_explicit = Path::new(&config.command).parent().is_some_and(|p| !p.as_os_str().is_empty());
@@ -175,7 +175,35 @@ impl Launcher for ProcessLauncher {
             .map(|peer| (peer, None));
         }
         let binary = binary.ok_or(LaunchError::Missing)?;
-        Peer::spawn(&binary.to_string_lossy(), &config.args, root, &env, handler, on_stderr)
+        // java-debug, inside jdtls, starts programs over jdtls's environment: each launch gets the
+        // proxy instead (`java_debug_auto_proxy`). A JVM doesn't read these variables itself.
+        // A write that makes no progress for this long means the server stopped reading stdin
+        // (deadlock, a long GC pause is shorter). The queue stays unbounded: a burst of didOpen
+        // can be large, and the timeout already bounds how long it can grow.
+        const WRITE_PROGRESS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+        let command = binary.to_string_lossy();
+        let spawned = if crate::is_local_jdtls(config) {
+            Peer::spawn_without_auto_proxy_with_write_timeout(
+                &command,
+                &config.args,
+                root,
+                &env,
+                handler,
+                on_stderr,
+                WRITE_PROGRESS_TIMEOUT,
+            )
+        } else {
+            Peer::spawn_with_write_timeout(
+                &command,
+                &config.args,
+                root,
+                &env,
+                handler,
+                on_stderr,
+                WRITE_PROGRESS_TIMEOUT,
+            )
+        };
+        spawned
             .map(|peer| (peer, Some(binary.clone())))
             .map_err(|e| LaunchError::Failed(format!("failed to start {}: {e}", binary.display())))
     }
@@ -185,7 +213,7 @@ impl Launcher for ProcessLauncher {
             return false;
         }
         if let Some(pin) = &config.pinned {
-            return pin.path.is_file();
+            return pin.binary.path.is_file();
         }
         ide_core::tool_path::find_command(&config.command, &server_search_path(config, root), root).is_some()
     }
@@ -283,7 +311,9 @@ fn resolve_rustup_proxy(command: &str, binary: PathBuf, root: &Path) -> Option<P
     let is_proxy = binary.parent().is_some_and(|d| {
         d.ends_with(".cargo/bin") || ide_core::tool_path::RUSTUP_PROXY_DIRS.iter().any(|p| d == Path::new(p))
     });
-    if !is_proxy || command.contains('/') {
+    // Only rustup's own tools are proxies: `cargo install`ed servers (asm-lsp) live beside them,
+    // and a path chosen in settings (`D:\…\.cargo\bin\asm-lsp.exe`) is the program to run.
+    if !is_proxy || !RUSTUP_TOOLS.contains(&command) {
         return Some(binary);
     }
     if proxy_works(&binary, root) {
@@ -291,6 +321,23 @@ fn resolve_rustup_proxy(command: &str, binary: PathBuf, root: &Path) -> Option<P
     }
     installed_rustup_tool(command)
 }
+
+/// The programs rustup installs as proxies in `~/.cargo/bin`.
+const RUSTUP_TOOLS: &[&str] = &[
+    "rust-analyzer",
+    "rustfmt",
+    "cargo-fmt",
+    "rustc",
+    "rustdoc",
+    "cargo",
+    "cargo-clippy",
+    "clippy-driver",
+    "cargo-miri",
+    "rust-lldb",
+    "rust-gdb",
+    "rust-gdbgui",
+    "rls",
+];
 
 fn installed_rustup_tool(command: &str) -> Option<PathBuf> {
     let mut candidates = rustup_home().map(|h| toolchain_binaries(&h.join("toolchains"), command)).unwrap_or_default();
@@ -531,6 +578,24 @@ mod proxy_tests {
     fn non_proxy_binaries_are_kept() {
         let p = PathBuf::from("/usr/bin/true");
         assert_eq!(resolve_rustup_proxy("true", p.clone(), Path::new(".")), Some(p));
+    }
+
+    /// `cargo install asm-lsp` puts it beside rustup's proxies, and `asm-lsp --version` fails
+    /// (it has a `version` subcommand instead): it is still the server (#11806).
+    #[cfg(unix)]
+    #[test]
+    fn cargo_installed_servers_are_not_rustup_proxies() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("Program files/Rust/.cargo/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("asm-lsp");
+        std::fs::write(&exe, "#!/bin/sh\nexit 2\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(resolve_rustup_proxy("asm-lsp", exe.clone(), tmp.path()), Some(exe.clone()));
+        // The path chosen in settings, as Windows writes it: no `/` in it.
+        let chosen = r"D:\Program files\Rust\.cargo\bin\asm-lsp.exe";
+        assert_eq!(resolve_rustup_proxy(chosen, exe.clone(), tmp.path()), Some(exe));
     }
 
     /// The binary is `rust-analyzer.exe` on Windows: a lookup of the bare name found nothing there.

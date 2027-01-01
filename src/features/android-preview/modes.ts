@@ -3,7 +3,7 @@
  * Compose preview availability per tab, and active preview tab controller registry.
  */
 import { create } from "zustand";
-import { isAndroidLayoutXmlPath } from "./paths";
+import { isAndroidPreviewXmlPath } from "./paths";
 
 export type AndroidPreviewMode = "editor" | "split" | "preview";
 
@@ -37,7 +37,7 @@ export function modeOf(state: AndroidPreviewModesState, tabId: string): AndroidP
 }
 
 export function isTabPreviewAvailable(state: AndroidPreviewModesState, tabId: string, path: string): boolean {
-  if (isAndroidLayoutXmlPath(path)) return true;
+  if (isAndroidPreviewXmlPath(path)) return true;
   return state.availableByTab[tabId] === true;
 }
 

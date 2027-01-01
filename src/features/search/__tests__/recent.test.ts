@@ -4,7 +4,7 @@ import {
   fromNavigationHistory,
   isDismissed,
   recordLocation,
-  renameLocations,
+  dropLocations,
   type RecentLocation,
 } from "../common/locations";
 import { useI18n } from "@/platform/i18n";
@@ -16,6 +16,7 @@ import {
   locationBreadcrumb,
   locationTime,
   switcherItems,
+  withListedEditors,
   switcherPaths,
   switcherSelection,
   switcherToolWindows,
@@ -87,8 +88,17 @@ describe("recent locations", () => {
     expect(list[0]!.changed).toBe(true);
   });
 
+  it("keeps a change when the caret merges two locations and the newest was only visited", () => {
+    const edited = loc("/a", 10, { changed: true });
+    const visited = loc("/a", 18);
+    const middle = loc("/a", 14, { time: 20 });
+    const list = recordLocation([visited, edited], middle);
+    expect(list).toEqual([{ ...middle, changed: true }]);
+    expect(filterLocations(list, "", { changedOnly: true, root: "/" })).toHaveLength(1);
+  });
+
   it("drops removed files", () => {
-    expect(renameLocations([loc("/d/a", 1), loc("/e", 1)], "/d", null).map((l) => l.path)).toEqual(["/e"]);
+    expect(dropLocations([loc("/d/a", 1), loc("/e", 1)], ["/d"]).map((l) => l.path)).toEqual(["/e"]);
   });
 
   it("normalises editor navigation history entries", () => {
@@ -156,6 +166,31 @@ describe("recent files switcher", () => {
     expect(initialFileIndex(items, "/p/src/Main.kt", "m")).toBe(0);
   });
 
+  it("rejects letters scattered over the folders of a path", () => {
+    const paths = [
+      "/p/scenes/game/scripts/action.gd",
+      "/p/scenes/game/scripts/actions/produce_unit_action.gd",
+      "/p/scenes/game/game.gd",
+      "/p/scenes/map/map.gd",
+    ];
+    const names = (query: string) => filterRecentFiles(paths, query, { root: "/p" }).map((f) => f.name);
+    expect(names("game.gd")).toEqual(["game.gd"]);
+    expect(names("map.gd")).toEqual(["map.gd"]);
+    expect(names("scenes/map")).toEqual(["map.gd"]);
+  });
+
+  it("selects the best name match and keeps the recency order", () => {
+    const paths = ["/p/game/notes.md", "/p/src/game.ts.bak", "/p/src/game.ts", "/p/lib/game.ts"];
+    const items = filterRecentFiles(paths, "game.ts", { root: "/p" });
+    expect(items.map((f) => f.rel)).toEqual(["src/game.ts.bak", "src/game.ts", "lib/game.ts"]);
+    expect(initialFileIndex(items, "/p/src/game.ts.bak", "game.ts")).toBe(1);
+    // A path-only match is listed but any name match is preferred.
+    const mixed = filterRecentFiles(paths, "game", { root: "/p" });
+    expect(mixed.map((f) => f.rel)[0]).toBe("game/notes.md");
+    expect(initialFileIndex(mixed, null, "game")).toBe(2);
+    expect(initialFileIndex(filterRecentFiles(paths, "lib/game", { root: "/p" }), null, "lib/game")).toBe(0);
+  });
+
   it("lists only open files in the switcher, most recent first", () => {
     expect(switcherPaths(["/c", "/x", "/a", "/c"], ["/a", "/b", "/c"])).toEqual(["/c", "/a", "/b"]);
   });
@@ -179,6 +214,30 @@ describe("recent files switcher", () => {
     expect(items[1]!.editor).toBeUndefined();
     expect(items[3]).toMatchObject({ path: "diff:x", dir: "src" });
     expect(switcherItems([], tabs, "parser", "/p").map((i) => i.name)).toEqual(["Fix the parser"]);
+  });
+
+  it("lists agent session tabs in Recent Files by when they were last active", () => {
+    const tab = (kind: string, key: string, title: string, lastActive: number, path?: string): OpenEditorTab => ({
+      input: { kind, key, path },
+      title,
+      icon: kind === "file" ? "file" : "toolwindow-agents",
+      lastActive,
+    });
+    const tabs = [
+      tab("file", "/p/a.rs", "a.rs", 4, "/p/a.rs"),
+      tab("agent-session", "agent:1", "Fix the parser", 3),
+      tab("file", "/p/b.rs", "b.rs", 2, "/p/b.rs"),
+      tab("agent-session", "agent:2", "Never opened", 0),
+      tab("diff", "diff:x", "c.rs (main ↔ x)", 5, "/p/c.rs"),
+    ];
+    const files = filterRecentFiles(["/p/a.rs", "/p/b.rs", "/p/old.rs"], "", { root: "/p" });
+    const kinds = new Set(["agent-session"]);
+    const items = withListedEditors(files, tabs, kinds, "");
+    expect(items.map((i) => i.name)).toEqual(["a.rs", "Fix the parser", "b.rs", "old.rs", "Never opened"]);
+    expect(items[1]).toMatchObject({ path: "agent:1", dir: "", editor: { icon: "toolwindow-agents" } });
+    const matching = filterRecentFiles(["/p/a.rs", "/p/b.rs", "/p/old.rs"], "parser", { root: "/p" });
+    expect(withListedEditors(matching, tabs, kinds, "parser").map((i) => i.name)).toEqual(["Fix the parser"]);
+    expect(withListedEditors(files, tabs, new Set(), "").map((i) => i.name)).toEqual(["a.rs", "b.rs", "old.rs"]);
   });
 
   it("moves the switcher selection past the end of the files into the tool windows", () => {

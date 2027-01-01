@@ -1,7 +1,7 @@
 /** New Task page: one prompt box with the agent and its settings; where it works in a quiet line under it. */
 import clsx from "clsx";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { AgentProbe, AgentTask, Branch, Worktree } from "@/bindings";
+import type { AgentConfigOption, AgentProbe, AgentTask, Branch, Worktree } from "@/bindings";
 import { useActiveWorkspace } from "@/platform/phoneWorkspace";
 import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
@@ -16,7 +16,7 @@ import { CompareModelsPopup } from "./CompareModelsPopup";
 import { Composer } from "./Composer";
 import { useForwardComposerFocus } from "./sessionFocus";
 import { SubmitButton } from "./SubmitButton";
-import { canSend, emptyDraft } from "./composerModel";
+import { canSend, emptyDraft, isPerModelOption, isPerModelOptionId } from "./composerModel";
 import { ComposerConfigPickers } from "./ConfigPickers";
 import { HermesProfilePicker } from "./HermesProfilePicker";
 import { McpPicker } from "./McpPicker";
@@ -29,12 +29,13 @@ const SWARM_HINT = "<task>";
 import { useEffortFocus } from "./effortFocus";
 import { useAgentFontZoomSurface } from "./fontZoom";
 import { AgentFontZoomIndicator } from "./AgentFontZoomIndicator";
-import { HOME_KEY, isBusy, providerIcon } from "./model";
+import { HOME_KEY, isBusy, providerLogo } from "./model";
 import { ADD_AGENT, providerOptions as agentOptions } from "./providerOptions";
 import {
   HOME,
   NO_COMMANDS,
   clearCompareTargets,
+  customModels,
   draftConfig,
   focusComposer,
   refreshProviders,
@@ -50,14 +51,24 @@ import {
   updateDraft,
   useAgentCommands,
   useAgents,
+  useVisibleProviders,
 } from "./store";
 import { useGitEnabled } from "@/platform/gitEnabled";
 import { useAgentSettings } from "@/platform/agentSettings";
 import { openAutomationDialog } from "./automationsModel";
 import styles from "./Home.module.css";
+import { useSubagentMentions } from "./subagentMentions";
 import { useSwarmMentions } from "./swarmMentions";
 
 const NO_WORKTREES: Worktree[] = [];
+
+function splitPerModelConfig(config: Record<string, string>, options: readonly AgentConfigOption[]) {
+  const perModelIds = new Set(options.filter(isPerModelOption).map((o) => o.id));
+  const base: Record<string, string> = {};
+  const perModel: Record<string, string> = {};
+  for (const [k, v] of Object.entries(config)) (perModelIds.has(k) || isPerModelOptionId(k) ? perModel : base)[k] = v;
+  return { base, perModel };
+}
 
 /** Normalizes separators, trailing slashes, and Windows drive-letter casing for worktree matching. */
 export function normalizeWorktreePath(path: string): string {
@@ -129,9 +140,10 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const tx = useTx();
   const txTemplate = useTxTemplate();
   const draft = useAgents((s) => s.draft);
-  const providers = useAgents((s) => s.providers);
+  const providers = useVisibleProviders();
   const history = useAgents((s) => s.history);
   const composer = useAgents((s) => s.composers.get(HOME)) ?? emptyDraft();
+  const group = useAgents((s) => s.organize.groups.find((g) => g.id === s.homeGroup?.id));
   const remote = useRemote((s) => s.session !== null);
   const project = useProject((s) => s.project);
   const phone = useActiveWorkspace((s) => docked && s.current);
@@ -224,7 +236,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const catalog = useAgents((s) => s.modelCatalogs.get(provider?.id ?? ""));
   const requestingModels = useAgents((s) => s.modelRequests.has(provider?.id ?? ""));
   const requestTarget = useAgents((s) => s.modelRequestTargets.get(provider?.id ?? ""));
-  const { defaults, fitWindowWidth, newTaskApprovals } = useAgentSettings();
+  const { defaults, conversationWidth, newTaskApprovals } = useAgentSettings();
   const providerDefaults = (provider && defaults[provider.id]) || {};
   const config = draftConfig(provider, draft, providerDefaults, newTaskApprovals);
   const model = config.find((o) => o.category === "model");
@@ -245,6 +257,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const unknownModelSettings =
     !!selectedModel &&
     !!model?.values.some((v) => v.value === selectedModel) &&
+    !customModels(provider)?.includes(selectedModel) &&
     !Object.hasOwn((catalog ?? provider)?.thoughtLevels ?? {}, selectedModel);
   useEffect(() => {
     if (!provider?.installed || !selectedModel || !unknownModelSettings) return;
@@ -266,7 +279,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   ]);
   const currentModelRequest = requestTarget === undefined || requestTarget === selectedModel;
   const homeRoot = useRef<HTMLDivElement>(null);
-  const { zoomStyle, indicator } = useAgentFontZoomSurface(homeRoot, input?.key ?? HOME_KEY, docked);
+  const { zoomStyle, customChat, indicator } = useAgentFontZoomSurface(homeRoot, input?.key ?? HOME_KEY, docked);
   const unavailableModel = config.some(
     (o) =>
       o.category === "model" &&
@@ -289,7 +302,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           ],
     [rawAgentCommands, remote, tx],
   );
-  const providerOptions: SelectOption[] = agentOptions(providers, tx, providerIcon);
+  const providerOptions: SelectOption[] = agentOptions(providers, tx);
 
   // When the editor area focuses this tab's wrapper ([data-editor-focus]), hand focus on to the
   // Composer so typing goes straight into the prompt box (#8736). The same pattern is used by
@@ -339,7 +352,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const createInWorktree = () => updateDraft({ isolation: "worktree", isolationChosen: true, worktreePath: null });
   const swarmPrompt = remote || compareActive ? null : stripSwarmCommand(composer.text);
   const swarmOn = !remote && !compareActive && (!!draft.swarm || swarmPrompt !== null);
-  const mentions = useSwarmMentions(swarmOn);
+  const mentions = useSubagentMentions(useSwarmMentions(swarmOn), provider);
   const swarmAvailable = useSwarmAvailable(!remote);
   const setSwarm = (on: boolean) => {
     if (on && compareActive) clearCompareTargets();
@@ -370,7 +383,10 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
     if (draft.swarm) updateDraft({ swarm: false });
     // Seed with current single-agent selection when opening Compare Models for the first time.
     if (compareTargets.length === 0 && provider?.installed) {
-      const seedConfig: Record<string, string> = { ...draft.config };
+      const seedConfig: Record<string, string> = {
+        ...splitPerModelConfig(draft.config, config).base,
+        ...(selectedModel ? draft.thoughtLevels?.[selectedModel] : undefined),
+      };
       if (model && selectedModel && seedConfig[model.id] === undefined) {
         seedConfig[model.id] = selectedModel;
       }
@@ -396,8 +412,14 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   return (
     <div
       ref={homeRoot}
-      className={clsx(styles.home, docked && styles.docked, fitWindowWidth && styles.fitWidth)}
+      className={clsx(
+        styles.home,
+        docked && styles.docked,
+        conversationWidth === "wide" && styles.wideWidth,
+        conversationWidth === "full" && styles.fitWidth,
+      )}
       style={zoomStyle}
+      data-agent-custom-chat={customChat ? "" : undefined}
     >
       {/* In the tool window the box sits at the bottom, with the question as a hint line just above it. */}
       {docked && !phone && (
@@ -410,7 +432,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
       <div className={styles.inner}>
         {(!docked || phone) && (
           <div className={styles.hero}>
-            {phone && provider && <Icon name={providerIcon(provider.id)} size={28} />}
+            {phone && provider && <Icon name={providerLogo(provider)} size={28} />}
             <h1 className={styles.heading}>
               <T>What should the agent do?</T>
             </h1>
@@ -426,7 +448,6 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           mentions={mentions}
           className={docked ? styles.dockedComposer : styles.composer}
           autoFocus={shown && !phone}
-          showDraft={!!phone && canSend(composer)}
           placeholder={docked ? "Describe a task…" : "Describe a task. @ for files, / for commands"}
           root={root}
           projectRoot={root}
@@ -578,9 +599,26 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                   // If only 1 model was left selected, return cleanly to single-model mode on that model.
                   if (compareTargets.length === 1) {
                     const sole = compareTargets[0]!;
+                    const soleProvider = providers.find((p) => p.id === sole.provider);
+                    const soleOpts = draftConfig(
+                      soleProvider,
+                      Object.entries(sole.config).map(([id, value]) => ({ id, value })),
+                      defaults[sole.provider] || {},
+                      newTaskApprovals,
+                    );
+                    const soleModel = soleOpts.find((o) => o.category === "model")?.current ?? null;
+                    const { base: nextConfig, perModel: nextPerModel } = splitPerModelConfig(sole.config, soleOpts);
+                    const nextThoughtLevels = {
+                      ...(sole.provider === draft.provider ? draft.thoughtLevels : undefined),
+                    };
+                    if (soleModel) {
+                      if (Object.keys(nextPerModel).length > 0) nextThoughtLevels[soleModel] = nextPerModel;
+                      else delete nextThoughtLevels[soleModel];
+                    }
                     updateDraft({
                       provider: sole.provider,
-                      config: sole.config,
+                      config: nextConfig,
+                      thoughtLevels: nextThoughtLevels,
                       compareTargets: [],
                       compareJudge: null,
                       compareIsolationChosen: false,
@@ -643,6 +681,20 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
         />
         {/* Under the box: where the agent works. Project and checkout on the left, the branch on the right. */}
         <div className={styles.where}>
+          {group && (
+            <span className={styles.project} title={`${tx("Group")}: ${group.name}`}>
+              <Icon name="folder" size={14} />
+              <span className={styles.label}>
+                {tx("Group")}: {group.name}
+              </span>
+              <IconButton
+                size="small"
+                icon="close"
+                title="No Group"
+                onClick={() => useAgents.setState({ homeGroup: null })}
+              />
+            </span>
+          )}
           {members.length > 1 ? (
             <Select
               variant="ghost"

@@ -112,7 +112,7 @@ fn discover_localized_markdown(
 
 /// Reads valid `locales/<tag>.json` catalogs from `pkg` (malformed catalogs are
 /// ignored here and reported by `ui_points::locales` during `prepare`).
-fn read_locale_catalogs(pkg: &Package) -> BTreeMap<String, BTreeMap<String, String>> {
+pub(super) fn read_locale_catalogs(pkg: &Package) -> BTreeMap<String, BTreeMap<String, String>> {
     let dir = Path::new(LOCALES_DIR);
     let Ok(entries) = std::fs::read_dir(pkg.dir.join(dir)) else {
         return BTreeMap::new();
@@ -133,7 +133,7 @@ fn read_locale_catalogs(pkg: &Package) -> BTreeMap<String, BTreeMap<String, Stri
     out
 }
 
-fn lookup_translation<'a>(catalog: &'a BTreeMap<String, String>, source: &str) -> Option<&'a str> {
+pub(super) fn lookup_translation<'a>(catalog: &'a BTreeMap<String, String>, source: &str) -> Option<&'a str> {
     if let Some(v) = catalog.get(source) {
         return Some(v.as_str());
     }

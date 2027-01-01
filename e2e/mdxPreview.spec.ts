@@ -157,7 +157,8 @@ test("renders OpenIDEA docs/en/introduction.mdx with Run JSX and docs/plugins.md
   const searchInput = marketFrame.getByRole("searchbox", { name: "Search plugins" });
   await expect(searchInput).toBeVisible();
   await searchInput.fill("GitLab");
-  await expect(marketFrame.getByRole("heading", { name: "GitLab", exact: true })).toBeVisible();
+  // The catalog is the published one, where several plugins can share a name.
+  await expect(marketFrame.getByRole("heading", { name: "GitLab", exact: true }).first()).toBeVisible();
 });
 
 test("renders Mermaid diagrams and docs-root <video> elements in both Safe Mode and sandboxed Run JSX mode", async ({

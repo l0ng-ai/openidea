@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
   type RefObject,
 } from "react";
 import clsx from "clsx";
@@ -27,6 +28,7 @@ import { InlineDiffOutput } from "./session/toolEntries";
 import { agentIcon, loadEntries, useAgents } from "./store";
 import { useSwarm } from "./swarm";
 import { TaskStatusMark } from "./TaskStatusMark";
+import { isWorktreeSession } from "./worktreePath";
 import styles from "./AgentsPhone.module.css";
 
 interface Scope {
@@ -34,11 +36,12 @@ interface Scope {
   head: string | null;
 }
 
-export function PhoneHeader({ task, head }: Scope) {
+export function PhoneHeader({ task, head, selectionAction }: Scope & { selectionAction: ReactNode }) {
   const tx = useTx();
   const { workspace, select } = useContext(PhoneSession)!;
   const swarm = useSwarm(task.swarm?.swarmId);
-  const provider = useAgents((s) => s.providers.find((p) => p.id === task.provider)?.name ?? task.provider);
+  const providers = useAgents((s) => s.providers);
+  const provider = providers.find((p) => p.id === task.provider)?.name ?? task.provider;
   const { branch, host, remote } = execution(task, swarm, workspace, head);
   const [expanded, setExpanded] = useState(!!task.swarm && task.swarm.member !== "coordinator");
   const members = swarm?.members.filter((m) => !m.removed && m.task);
@@ -46,7 +49,7 @@ export function PhoneHeader({ task, head }: Scope) {
   return (
     <div className={styles.environment}>
       <div className={styles.facts}>
-        <Icon name={agentIcon(task.provider)} size={16} />
+        <Icon name={agentIcon(task.provider, providers)} size={16} />
         <span>{provider}</span>
         {branch && (
           <>
@@ -54,7 +57,8 @@ export function PhoneHeader({ task, head }: Scope) {
             <span>{branch}</span>
           </>
         )}
-        <span>{remote ? host : task.isolation === "worktree" ? tx("Worktree") : tx("Shared checkout")}</span>
+        <span>{remote ? host : isWorktreeSession(task, workspace?.path) ? tx("Worktree") : tx("Shared checkout")}</span>
+        {selectionAction}
       </div>
       {swarm && members && (
         <>
@@ -77,7 +81,7 @@ export function PhoneHeader({ task, head }: Scope) {
                   className={clsx(styles.row, task.id === row.id && styles.selected)}
                   onClick={() => select({ task: row.id })}
                 >
-                  <Icon name={agentIcon(row.provider)} />
+                  <Icon name={agentIcon(row.provider, providers)} />
                   <span className={styles.rowText}>
                     <span className={styles.rowTitle}>{row.title}</span>
                     <span className={styles.rowDetail}>

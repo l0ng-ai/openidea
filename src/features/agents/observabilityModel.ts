@@ -12,6 +12,7 @@ import type {
   ObservabilityScope,
   OtelExportResult,
   SessionObservabilityReport,
+  TokenTotals,
   TraceSpan,
   TurnUsageSummary,
   WorkspaceObservabilityFilter,
@@ -19,7 +20,7 @@ import type {
 } from "@/bindings";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { editorService } from "@/workbench/contributions";
-import { OBSERVABILITY_KEY, OBSERVABILITY_KIND, USAGE_KIND, usageKey } from "./model";
+import { OBSERVABILITY_KEY, OBSERVABILITY_KIND, USAGE_KIND, isBusy, usageKey } from "./model";
 import { useMcpCatalog } from "./mcpModel";
 import { useMemoryCatalog } from "./memoryModel";
 import { useSkillsCatalog } from "./skillsModel";
@@ -722,6 +723,9 @@ export function deriveLocalSessionReport(
       ? (turns.find((t) => t.turnIndex === scope.turn)?.permissionWaitMs ?? 0)
       : turns.reduce((s, t) => s + t.permissionWaitMs, 0);
 
+  const last = turns.at(-1);
+  const running = isBusy(task.status) && last?.endedMs == null ? last : undefined;
+
   return {
     taskId: task.id,
     taskTitle: task.title,
@@ -751,6 +755,7 @@ export function deriveLocalSessionReport(
       contextUsedTokens: task.usage?.used,
       contextMaxTokens: task.usage?.size,
       cost: task.usage?.cost ?? undefined,
+      tokens: tokenTotals(scope.kind === "turn" ? turns.filter((t) => t.turnIndex === scope.turn) : turns, running),
     },
     turns,
     subagents: [],
@@ -1172,6 +1177,18 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** The turns' tokens, summed; undefined when none has counts. */
+function tokenTotals(turns: readonly TurnUsageSummary[], running?: TurnUsageSummary): TokenTotals | undefined {
+  const counted = turns.flatMap((t) => t.tokens ?? []);
+  if (!counted.length) return undefined;
+  return {
+    input: counted.reduce((s, t) => s + t.input, 0),
+    cached: counted.reduce((s, t) => s + t.cached, 0),
+    output: counted.reduce((s, t) => s + t.output, 0),
+    missingTurns: turns.filter((t) => !t.tokens && t !== running).length,
+  };
 }
 
 export function formatCompactTokens(tokens: number): string {

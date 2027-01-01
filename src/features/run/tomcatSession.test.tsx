@@ -332,6 +332,16 @@ describe("TomcatSessionPanel", () => {
     expect(await screen.findByText("localhost.2026-12-02.log")).toBeTruthy();
   });
 
+  it("passes the Tomcat configuration's selected browser from session panel Open in Browser buttons", async () => {
+    const base = tomcatConfig();
+    const cfg = tomcatConfig({ params: { ...base.params, browser: "firefox" } });
+    const session = (await startRun(cfg))!;
+    render(<SessionPanel session={session} />);
+    const browserButtons = screen.getAllByRole("button", { name: "Open in Browser" });
+    fireEvent.click(browserButtons[0]!);
+    expect(openUrlMock).toHaveBeenCalledWith("http://localhost:8080/demo/", { browser: "firefox" });
+  });
+
   it("detects Tomcat 9/10+ 'milliseconds' startup line", async () => {
     const cfg = tomcatConfig();
     const session = (await startRun(cfg))!;

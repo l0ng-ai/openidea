@@ -28,6 +28,8 @@ export interface ServiceTreeItem {
   key: string;
   label: string;
   icon: string;
+  /** Shows a loading spinner instead of `icon` (e.g. while a service is starting). */
+  loading?: boolean;
   /** Grey text after the label (status, counts…). */
   detail?: string;
   /** Greyed label (stopped, not running). */
@@ -69,6 +71,13 @@ export interface ServiceProviderContribution {
   /** Inline quick-action buttons shown directly on a tree row. */
   rowActions?(item: ServiceTreeItem): ServiceItemAction[];
   menu?(item: ServiceTreeItem): MenuItem[];
+  /**
+   * Several selected nodes, all of this provider: toolbar buttons and menu entries that
+   * replace the same-keyed ones merged from each node's own, so that one dialog covers
+   * them all (a merged entry would open one per node, and a merged `…` entry is disabled).
+   */
+  batchActions?(items: ServiceTreeItem[]): ServiceItemAction[];
+  batchMenu?(items: ServiceTreeItem[]): MenuItem[];
   /** The service a node stands for, as other contributors see it (plugins' Services menus); null for groups. */
   context?(item: ServiceTreeItem): ServiceContext | null;
   /** Double click / Enter. */
@@ -167,7 +176,8 @@ export interface DatabaseSearchObject {
 }
 
 export interface DatabaseSearchIndex {
-  objects: DatabaseSearchObject[];
+  /** Reads the tables of connected sources first; never connects one. */
+  objects(): Promise<DatabaseSearchObject[]>;
   consoleFolderLabel(folder: string): string | undefined;
 }
 
@@ -366,6 +376,161 @@ export function databaseColumnMenuItems(columns: readonly DatabaseColumnContext[
   return [...databaseColumnMenuProviders].flatMap((provider) => provider(columns));
 }
 
+/** The selected nodes of the Database tool window by kind, as contributors see them. */
+export interface DatabaseSelection {
+  sources: DatabaseSourceContext[];
+  schemas: DatabaseSchemaContext[];
+  tables: DatabaseTableContext[];
+  columns: DatabaseColumnContext[];
+}
+
+/** The `when` keys of one selected data source, schema, table or column, `count` nodes being selected. */
+export const databaseSourceWhen = (source: DatabaseSourceContext, count: number) => ({
+  databaseDriver: source.driver,
+  databaseObjectKind: "source",
+  databaseSourceId: source.sourceId,
+  databaseReadOnly: source.readOnly,
+  databaseSelectionCount: count,
+});
+export const databaseSchemaWhen = (entry: DatabaseSchemaContext, count: number) => ({
+  databaseDriver: entry.driver,
+  databaseObjectKind: entry.kind,
+  databaseSchema: entry.schema,
+  databaseSelectionCount: count,
+});
+export const databaseTableWhen = (table: DatabaseTableContext, count: number) => ({
+  databaseDriver: table.driver,
+  databaseObjectKind: table.kind,
+  databaseSchema: table.schema,
+  databaseTable: table.table,
+  databaseSelectionCount: count,
+});
+export const databaseColumnWhen = (column: DatabaseColumnContext, count: number) => ({
+  databaseDriver: column.driver,
+  databaseObjectKind: "column",
+  databaseSchema: column.schema,
+  databaseTable: column.table,
+  databaseColumn: column.column,
+  databaseColumnType: column.typeName,
+  databaseSelectionCount: count,
+});
+
+/** The `when` keys of every node of `selection`; of the empty selection without one. */
+export function databaseSelectionWhen({ sources, schemas, tables, columns }: DatabaseSelection) {
+  const count = sources.length + schemas.length + tables.length + columns.length;
+  if (!count) return [{ databaseDriver: "", databaseObjectKind: "", databaseSelectionCount: 0 }];
+  return [
+    ...sources.map((source) => databaseSourceWhen(source, count)),
+    ...schemas.map((entry) => databaseSchemaWhen(entry, count)),
+    ...tables.map((table) => databaseTableWhen(table, count)),
+    ...columns.map((column) => databaseColumnWhen(column, count)),
+  ];
+}
+
+/** A node of the Maven or Gradle tool window that belongs to a project, as contributors see it. */
+export interface BuildNodeContext {
+  tool: "maven" | "gradle";
+  /** `project`, `phase`, `goal`, `task`, `dependency`, or a folder of the tree (`lifecycle`, `plugins`, …). */
+  kind: string;
+  name: string;
+  /** Absolute path of the folder of the node's project. */
+  projectDir: string;
+  /** Absolute path of the project's `pom.xml` or build script, if any. */
+  projectFile: string | null;
+  /** Gradle path of the project (`:app`); null for Maven. */
+  projectPath: string | null;
+}
+
+export type BuildNodeMenuProvider = (tool: BuildNodeContext["tool"], nodes: readonly BuildNodeContext[]) => MenuItem[];
+const buildNodeMenuProviders = new Set<BuildNodeMenuProvider>();
+
+export function registerBuildNodeMenuProvider(provider: BuildNodeMenuProvider): () => void {
+  buildNodeMenuProviders.add(provider);
+  return () => void buildNodeMenuProviders.delete(provider);
+}
+
+/** The contributed context menu entries for the selected `nodes` of the Maven or Gradle tool window. */
+export function buildNodeMenuItems(tool: BuildNodeContext["tool"], nodes: readonly BuildNodeContext[]): MenuItem[] {
+  return [...buildNodeMenuProviders].flatMap((provider) => provider(tool, nodes));
+}
+
+/** The `when` keys of `node`, one of `count` selected; of the empty selection without it. */
+export const buildNodeWhenContext = (node: BuildNodeContext | undefined, count: number) => ({
+  buildNodeKind: node?.kind ?? "",
+  buildNodeName: node?.name ?? "",
+  buildProjectPath: node?.projectPath ?? "",
+  buildSelectionCount: count,
+});
+
+/** The argument (JSON text) of a command run on `nodes`. */
+export const buildNodesArg = (nodes: readonly BuildNodeContext[]) =>
+  JSON.stringify({
+    nodes: nodes.map(({ tool, kind, name, projectDir, projectFile, projectPath }) => ({
+      tool,
+      kind,
+      name,
+      projectDir,
+      projectFile,
+      projectPath,
+    })),
+  });
+
+/** 0-based lines and UTF-16 columns, named as in the plugin API's `range`. */
+export interface MarkdownCodeBlockRange {
+  start: { line: number; character: number };
+  end: { line: number; character: number };
+}
+
+/** A fenced code block rendered in Markdown Live Preview or Preview Only, as contributors see it. */
+export interface MarkdownCodeBlockContext {
+  /** Absolute path (or virtual URI) of the Markdown document. */
+  path: string;
+  /** Lowercased primary info-string token (for example `"mermaid"`, `"sql"`, or `""`). */
+  language: string;
+  /** Full opening-fence info string as written. */
+  info: string;
+  /** Body text of the code block without opening/closing fence delimiters. */
+  text: string;
+  /** 0-based opening fence line in the document, or null when unresolved. */
+  startLine: number | null;
+  /** 0-based closing fence line (inclusive) in the document, or null when unresolved. */
+  endLine: number | null;
+  /** Exact body range from column 0 of the first body line to column 0 of the closing fence line, or null. */
+  contentRange: MarkdownCodeBlockRange | null;
+  /** What every line written to `contentRange` must start with (`""` outside lists and quotes), or null when unresolved. */
+  linePrefix: string | null;
+  /** Whether the Markdown document is currently read-only. */
+  readOnly: boolean;
+  /** Surface hosting the button: `"live"` (Live Preview) or `"preview"` (Preview Only / Split preview). */
+  viewMode: "live" | "preview";
+}
+
+export const MARKDOWN_CODE_BLOCK_SLOT = "markdown.codeBlock";
+
+/** The `when` keys evaluated for each fenced code block in Markdown Live Preview and Preview Only. */
+export const markdownCodeBlockWhenContext = (
+  block: Pick<MarkdownCodeBlockContext, "language" | "readOnly" | "viewMode">,
+) => ({
+  markdownCodeBlockLang: block.language,
+  markdownCodeBlockReadOnly: block.readOnly,
+  markdownViewMode: block.viewMode,
+});
+
+/** The argument (JSON text) of a `markdown.codeBlock` command. */
+export const markdownCodeBlockArg = (block: MarkdownCodeBlockContext) =>
+  JSON.stringify({
+    path: block.path,
+    language: block.language,
+    info: block.info,
+    text: block.text,
+    startLine: block.startLine,
+    endLine: block.endLine,
+    contentRange: block.contentRange,
+    linePrefix: block.linePrefix,
+    readOnly: block.readOnly,
+    viewMode: block.viewMode,
+  });
+
 // ---------------------------------------------------------------------------
 // Project endpoints supplied by framework features for request-path search.
 
@@ -387,20 +552,24 @@ export interface EndpointEntry {
 
 export interface EndpointProvider {
   id: string;
+  /** Stands in until the provider of the same id loads; taking its place changes no endpoints. */
+  placeholder?: boolean;
   endpoints(root: string): Promise<EndpointEntry[]>;
+  /** Drops rebuildable indexes without changing the endpoints already shown. */
+  releaseCaches?(): void;
 }
 
 const endpointProviders = new Map<string, EndpointProvider>();
-const endpointListeners = new Set<() => void>();
-export function onEndpointsChanged(listener: () => void): () => void {
+const endpointListeners = new Set<(providersChanged: boolean) => void>();
+export function onEndpointsChanged(listener: (providersChanged: boolean) => void): () => void {
   endpointListeners.add(listener);
   return () => {
     endpointListeners.delete(listener);
   };
 }
-/** Endpoints a provider reports may have changed: `onEndpointsChanged` listeners ask again. */
-export function endpointsChanged() {
-  notifyEach(endpointListeners, (listener) => listener(), "endpoints changed");
+/** Endpoints a provider reports, or the providers themselves, may have changed: `onEndpointsChanged` listeners ask again. */
+export function endpointsChanged(providersChanged = false) {
+  notifyEach(endpointListeners, (listener) => listener(providersChanged), "endpoints changed");
 }
 
 const runConfigurationsListeners = new Set<() => void>();
@@ -416,14 +585,19 @@ export function runConfigurationsChanged() {
 }
 
 export function registerEndpointProvider(p: EndpointProvider): () => void {
+  const replaced = endpointProviders.get(p.id);
   endpointProviders.set(p.id, p);
-  endpointsChanged();
+  if (!replaced?.placeholder) endpointsChanged(true);
   return () => {
     if (endpointProviders.get(p.id) === p) {
       endpointProviders.delete(p.id);
-      endpointsChanged();
+      endpointsChanged(true);
     }
   };
+}
+
+export function releaseEndpointCaches() {
+  notifyEach(endpointProviders.values(), (provider) => provider.releaseCaches?.(), "release endpoint caches");
 }
 
 /** Endpoints of every provider, or of those `provider` accepts (by provider id). */

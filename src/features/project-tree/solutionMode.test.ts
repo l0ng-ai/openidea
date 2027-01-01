@@ -22,7 +22,7 @@ const {
   showSolutionOnFirstOpen,
   useProjectTree,
 } = await import("./store");
-const { registerProjectActions, selectInTargets } = await import("./actions");
+const { registerProjectActions, selectInProjectView, selectInTargets } = await import("./actions");
 const { getAction, isActionEnabled } = await import("@/platform/actions");
 
 /** What the .NET feature registers for `/p/Shop.sln` with one project in `/p/Api`. */
@@ -58,6 +58,7 @@ describe("Solution pane", () => {
           "/p/Api/Api.csproj": "x",
           "/p/Api/Program.cs": "x",
           "/p/Api/bin/Debug/Api.dll": "x",
+          "/data/scratches/query.sql": "x",
         },
         "/p",
       ),
@@ -125,6 +126,36 @@ describe("Solution pane", () => {
     expandSolutionRoots();
     const root = currentModel().roots[0]!.key;
     expect(useProjectTree.getState().expanded.has(root)).toBe(true);
+  });
+
+  it("lists the Scratches and Database Consoles roots after the solution", () => {
+    disposers.push(registerProjectViewRoot(SOLUTION));
+    disposers.push(
+      registerProjectViewRoot({
+        id: "scratches",
+        label: "Scratches",
+        icon: "scratches",
+        path: "/data/scratches",
+        scope: "scratches",
+      }),
+    );
+    useProjectTree.setState({ dotnet: true });
+    setViewMode("solution");
+    expandSolutionRoots();
+    expect(labels()).toEqual(["Shop", "Scratches"]);
+    // Opened on a first open: the solution, not Scratches.
+    expect([...useProjectTree.getState().expanded]).not.toContain("/data/scratches");
+    expect(modeShows("/data/scratches/query.sql")).toBe(true);
+    expect(selectInProjectView("/data/scratches/query.sql", false)).toBe(true);
+    expect(useProjectTree.getState().mode).toBe("solution");
+    // Show Scratches and Consoles off hides them here too.
+    setViewOption("showScratches", false);
+    try {
+      expect(labels()).toEqual(["Shop"]);
+      expect(modeShows("/data/scratches/query.sql")).toBe(false);
+    } finally {
+      setViewOption("showScratches", true);
+    }
   });
 
   it("keeps the remembered Solution pane while a project's roots are read", () => {

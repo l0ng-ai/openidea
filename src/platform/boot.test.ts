@@ -2,15 +2,19 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const boot = readFileSync("public/boot.js", "utf8");
+const reload = vi.fn();
+const start = () => new Function("location", boot)({ reload });
 
 beforeEach(() => {
   vi.useFakeTimers();
   document.body.innerHTML = '<div id="root"></div><div id="splash"></div>';
   delete document.documentElement.dataset.boot;
-  new Function(boot)();
+  reload.mockClear();
+  start();
 });
 afterEach(() => {
   window.dispatchEvent(new Event("openidea:boot-ready"));
+  sessionStorage.clear();
   vi.useRealTimers();
   vi.restoreAllMocks();
   document.body.innerHTML = "";
@@ -135,7 +139,40 @@ it("preserves the first failure", () => {
   expect(document.querySelector("textarea")?.value).not.toContain("later failure");
 });
 
+it("loads the page again once when a startup script fails to load", () => {
+  const link = document.createElement("link");
+  link.rel = "modulepreload";
+  link.href = "/assets/dependency.js";
+  document.head.append(link);
+  try {
+    link.dispatchEvent(new Event("error"));
+    link.dispatchEvent(new Event("error"));
+    expect(reload).toHaveBeenCalledOnce();
+    expect(document.getElementById("boot-error")).toBeNull();
+
+    // The page loaded again, and it failed again.
+    start();
+    link.dispatchEvent(new Event("error"));
+    expect(reload).toHaveBeenCalledOnce();
+    expect(document.querySelector("textarea")?.value).toContain("/assets/dependency.js");
+  } finally {
+    link.remove();
+  }
+});
+
+it("allows another reload after a startup that succeeded, and doesn't reload for other failures", () => {
+  sessionStorage.setItem("openidea.bootReloaded", "1");
+  window.dispatchEvent(new Event("openidea:boot-ready"));
+  expect(sessionStorage.getItem("openidea.bootReloaded")).toBeNull();
+  start();
+  window.dispatchEvent(new ErrorEvent("error", { error: new Error("startup failed") }));
+  expect(reload).not.toHaveBeenCalled();
+  [...document.querySelectorAll("button")].find((button) => button.textContent === "Try again")!.click();
+  expect(reload).toHaveBeenCalledOnce();
+});
+
 it("handles script load failures but ignores image failures", () => {
+  sessionStorage.setItem("openidea.bootReloaded", "1");
   const image = document.createElement("img");
   document.body.append(image);
   image.dispatchEvent(new Event("error"));
@@ -149,6 +186,7 @@ it("handles script load failures but ignores image failures", () => {
 });
 
 it("handles modulepreload load failures", () => {
+  sessionStorage.setItem("openidea.bootReloaded", "1");
   const link = document.createElement("link");
   link.rel = "modulepreload";
   link.href = "/assets/dependency.js";

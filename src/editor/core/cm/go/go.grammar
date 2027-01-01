@@ -1,0 +1,319 @@
+@precedence {
+  dot
+  index
+  slice
+  type
+  call
+  value
+
+  unary
+  mult @left
+  add @left
+  compare @left
+  and @left
+  or @left
+  send @left
+
+  convert
+  channel
+
+  else @right
+  label
+}
+
+@top SourceFile {
+  (PackageClause semi)?
+  (ImportDecl semi)*
+  semiSep<statement | FunctionDecl | MethodDecl>
+}
+
+@skip { space | LineComment | BlockComment }
+
+TypeName[@dynamicPrecedence=-1] { identifier ~identifier }
+
+typeName { QualifiedType { (VariableName ~dot ".")+ TypeName } | TypeName }
+
+VariableName { identifier ~identifier }
+
+DefName { identifier ~identifier }
+
+LabelName { identifier }
+
+FieldName { identifier ~identifier }
+
+ParameterizedType { typeName (singleTypeArg | multiTypeArgs) }
+
+singleTypeArg[@name=TypeArgs, @dynamicPrecedence=2] { "[" type ","? "]" }
+
+multiTypeArgs[@name=TypeArgs, @dynamicPrecedence=2] { "[" type ("," type)+ ","? "]" }
+
+TypeParams[@dynamicPrecedence=-1] { "[" commaSep1<TypeParam> "]" }
+
+TypeParam { typeName ("," typeName)* typeElem }
+
+type[@isGroup=Type] {
+  PointerType { star ~star type } |
+  ChannelType { "<-" kw<"chan"> type } |
+  convertibleType
+}
+
+// `*T(x)` and `<-chan T(x)` are operators on a conversion. The types need parentheses: `(*T)(x)`.
+convertibleType[@isGroup=Type] {
+  FunctionType { kw<"func"> signature } |
+  InterfaceType { kw<"interface"> InterfaceBody { "{" ((MethodElem | typeElem) semi)* "}" } } |
+  ChannelType { kw<"chan"> "<-"? type !channel } |
+  ParenthesizedType { ~paren "(" type ~paren ")" } |
+  literalType |
+  typeName |
+  ParameterizedType
+}
+
+literalType {
+  StructType { kw<"struct"> StructBody { "{" (FieldDecl semi)* "}" } } |
+  ArrayType { "[" expr "]" type } |
+  SliceType { "[" "..."? "]" type } |
+  MapType { kw<"map"> "[" type "]" type }
+}
+
+FieldDecl {
+  (FieldName ("," FieldName)* type | star? (typeName | ParameterizedType)) String?
+}
+
+signature { Parameters ~paren (Parameters | type)? }
+
+Parameters { "(" commaSep<Parameter> ~paren ")" }
+
+Parameter { idList? "..."? type }
+
+MethodElem { FieldName signature }
+typeOrUnderlying { type | UnderlyingType { "~" type } }
+typeElem {
+  typeOrUnderlying |
+  TypeElem { typeOrUnderlying (LogicOp<"|"> typeOrUnderlying)+ }
+}
+
+Block { "{" semiSep<statement> "}" }
+
+SpecList<spec> { "(" (spec semi)* ")" }
+
+ConstSpec { idList (type? "=" exprList)? }
+ConstDecl { kw<"const"> (ConstSpec | SpecList<ConstSpec>) }
+
+TypeSpec { DefName TypeParams? "="? type }
+TypeDecl { kw<"type"> (TypeSpec | SpecList<TypeSpec>) }
+
+VarSpec { idList (type ("=" exprList)? | "=" exprList)? }
+VarDecl { kw<"var"> (VarSpec | SpecList<VarSpec>) }
+shortVarDecl[@name=VarDecl] { idList ~shortvar ":=" exprList }
+
+FunctionDecl { kw<"func"> DefName TypeParams? signature Block? }
+
+MethodDecl { kw<"func"> Parameters FieldName TypeParams? signature Block? }
+
+ImportSpec { ("." | DefName)? String }
+ImportDecl { kw<"import"> (ImportSpec | SpecList<ImportSpec>) }
+
+// Kludges around expr/type ambiguity (borrowed from tree-sitter):
+//
+// - A single type argument looks like an index unless a call follows.
+//   Multiple type arguments are unambiguous even without a call.
+//
+// - Omit method expressions entirely, since calls to them look
+//   exactly like type conversions.
+
+expr[@isGroup=Expr] {
+  Number |
+  String |
+  Bool { @specialize[@export=boolToken]<identifier, "true" | "false"> } |
+  Nil[@dynamicPrecedence=1] { @extend[@export=nilToken]<identifier, "nil"> } |
+  Rune |
+  VariableName |
+  TypedLiteral { (literalType | namedLiteralType) LiteralValue } |
+  ParenthesizedExpr { "(" expr ")" } |
+  FunctionLiteral { kw<"func"> signature Block } |
+  Conversion[@dynamicPrecedence=-1] { convertibleType !convert ~paren "(" expr ","? ")" } |
+  SelectorExpr |
+  parameterizedValue |
+  IndexExpr { expr !index ~bracket "[" expr ","? "]" } |
+  SliceExpr { expr !slice ~bracket "[" expr? ":" expr? (":" expr)? "]" } |
+  TypeAssertion { expr !type "." "(" type ")" } |
+  CallExpr { (expr | ParameterizedExpr<singleTypeArg> | ParameterizedExpr<multiTypeArgs>) !call Arguments } |
+  CallExpr { (@extend[@name=make]<identifier, "make"> | @extend[@name=new]<identifier, "new">) !call newArguments } |
+  UnaryExp { (ArithOp<"+" | "-"> | LogicOp<"!"> | BitOp<"^"> | DerefOp<"*" ~star | "&"> | "<-") !unary expr } |
+  BinaryExp {
+    expr !mult (ArithOp<"*" | "/" | "%"> | BitOp<"<<" | ">>" | "&" | "&^">) expr |
+    expr !add (ArithOp<"+" | "-"> | BitOp<"|" | "^">) expr |
+    expr !compare CompareOp expr |
+    expr !and LogicOp<"&&"> expr |
+    expr !or LogicOp<"||"> expr
+  }
+}
+
+// Both rules count before the `{` or the next statement. Lezer drops one of two readings of a long
+// text early, so a precedence of the whole literal comes too late.
+
+// Read `for range m[k] {` as a loop with a body, not as a literal.
+namedLiteralType[@dynamicPrecedence=-3] { typeName | ParameterizedType }
+
+// Read `if ok {}` above `T{}.M()` as its own statement, not as the first part of `if ok{}; T {}`.
+headerStatement[@dynamicPrecedence=-8] { simpleStatement }
+
+SelectorExpr { expr !dot ~dot "." FieldName }
+
+ParameterizedExpr<args> { (VariableName | SelectorExpr) ~bracket args }
+
+// Prefer a call before "(", and a type in new(T[K, V]) or (*T[K, V])(x).
+parameterizedValue[@dynamicPrecedence=-3] { ParameterizedExpr<multiTypeArgs> !value }
+
+Arguments {
+  "(" (exprList ("..." ","?)?)? ")"
+}
+
+newArguments[@name=Arguments] {
+  "(" type ("," exprList)? ("..." ","?)? ")"
+}
+
+LiteralValue { "{" commaSep<Element { (Key { expr | LiteralValue } ":")? (expr | LiteralValue) }> "}" }
+
+exprList { expr ~ids ("," expr? ~ids)* }
+idList { DefName ~ids ("," DefName ~ids)* }
+
+statement[@isGroup=Statement] {
+  simpleStatement |
+  ConstDecl |
+  TypeDecl |
+  VarDecl |
+  Block |
+  LabeledStatement { LabelName ":" (!label statement)? } |
+  IfStatement |
+  SwitchStatement {
+    kw<"switch"> (headerStatement semi)? expr? SwitchBlock
+  } |
+  TypeSwitchStatement {
+    kw<"switch"> (headerStatement semi)? (DefName ~shortvar ":=")? expr "." "(" kw<"type"> ")" typeSwitchBlock
+  } |
+  ForStatement {
+    kw<"for"> (expr | ForClause | RangeClause)? Block
+  } |
+  GoStatement {
+    kw<"go"> expr
+  } |
+  SelectStatement {
+    kw<"select"> SelectBlock { "{" (Case<SendStatement | ReceiveStatement> semiSep<statement>)* "}" }
+  } |
+  ReturnStatement {
+    kw<"return"> exprList?
+  } |
+  GotoStatement {
+    (kw<"break"> | kw<"continue">) LabelName? |
+    kw<"goto"> LabelName
+  } |
+  FallthroughStatement {
+    kw<"fallthrough">
+  } |
+  DeferStatement {
+    kw<"defer"> expr
+  }
+}
+
+IfStatement { kw<"if"> (headerStatement semi)? expr Block (!else kw<"else"> (IfStatement | Block))? }
+
+Case<expr> { (kw<"case"> expr | kw<"default">) ":" }
+
+SwitchBlock {
+  "{" (Case<exprList> semiSep<statement>)* "}"
+}
+
+ForClause { headerStatement? ";" expr? ";" simpleStatement? }
+
+RangeClause { (exprList "=" | idList ":=")? kw<"range"> expr }
+
+typeSwitchBlock[@name=SwitchBlock] {
+  "{" (Case<commaSep1<type>> semiSep<statement>)* "}"
+}
+
+ReceiveStatement { (exprList "=" | idList ":=")? expr }
+
+PackageClause { kw<"package"> DefName }
+
+simpleStatement {
+  ExprStatement { expr } |
+  SendStatement |
+  IncDecStatement { expr IncDecOp } |
+  Assignment { exprList ("=" | UpdateOp) exprList } |
+  shortVarDecl
+}
+
+SendStatement { expr !send "<-" expr }
+
+kw<term> { @specialize[@name={term}]<identifier, term> }
+
+commaSep<expr> { (expr ("," expr)*)? ","? }
+
+commaSep1<expr> { expr ("," expr)* ","? }
+
+semiSep<expr> { (expr semi | ";")* }
+
+LogicOp<expr> { expr }
+ArithOp<expr> { expr }
+BitOp<expr> { expr }
+DerefOp<expr> { expr }
+
+semi { ";" | insertedSemi }
+
+star[@name="*"] { "*" }
+
+@local tokens {
+  blockCommentEnd[@export] { "*/" }
+  blockCommentNewline[@export] { "\n" }
+  @else blockCommentContent[@export]
+}
+
+@skip {} {
+  BlockComment[isolate] { blockCommentStart (blockCommentContent | blockCommentNewline)* blockCommentEnd }
+}
+
+@external tokens semicolon from "./tokens" { insertedSemi }
+
+@context trackTokens from "./tokens"
+
+@tokens {
+  space[@export] { $[ \t\n\r]+ }
+  blockCommentStart[@export] { "/*" }
+  LineComment { "//" ![\n]* }
+
+  @precedence { LineComment "/" }
+
+  digit { $[0-9] }
+  digits { digit ("_"? digit)* }
+  hexDigits { ("_"? (digit | $[a-fA-F]))+ }
+
+  decimalNumber { ("." digits | digits ("." digits?)?) ($[eE] $[+-]? digits)? }
+  hexNumber { "0" $[xX] ("." hexDigits | hexDigits ("." hexDigits?)?) ($[pP] $[+-]? digits)? }
+  octNumber { "0" $[oO] ("_"? $[0-7])+ }
+  binNumber { "0" $[bB] ("_"? $[01])+ }
+  Number { (decimalNumber | hexNumber | octNumber | binNumber) "i"? }
+
+  Rune[isolate] { "'" ("\\" _ | ![\\'\n])* "'"? }
+
+  String[isolate] { '"' ("\\" _ | ![\\"\n])* '"'? | '`' ![`]* '`' }
+
+  letter { $[_a-zA-Z\u{a1}-\u{10ffff}] }
+
+  identifier[@export] { letter (letter | digit)* }
+
+  @precedence { Number, identifier }
+
+  UpdateOp { ($[-+|^*/%&] | "<<" | ">>" | "&^") "=" }
+  CompareOp { "==" | "!=" | "<" | "<=" | ">" | ">=" }
+  IncDecOp { "++" | "--" }
+
+  "<-" "=" ":=" ";" ":" "..." "." "," "~"
+  "(" ")"[@export=closeParen]
+  "{" "}"[@export=closeBrace]
+  "[" "]"[@export=closeBracket]
+}
+
+@external propSource goHighlighting from "./highlight"
+
+@detectDelim

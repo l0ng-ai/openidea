@@ -48,8 +48,27 @@ export interface PathLink {
   col?: number;
 }
 
-const PATH = /^(?:\.\/)?([\w.@-]+(?:\/[\w.@-]+)*\.[A-Za-z][A-Za-z0-9]*)(?::(\d+)(?::(\d+))?|#L(\d+))?$/;
+/** `:12`, `:12:5`; and `#L12`, `#L12C5`, `#L12-L20`. A range opens at its start. */
+const COLON = String.raw`:(\d+)(?::(\d+))?`;
+const HASH = String.raw`#L(\d+)(?:C(\d+))?(?:-L?\d+(?:C\d+)?)?`;
+const RANGE_END = String.raw`-\d+(?::\d+)?`;
+const EXTENSION = String.raw`\.[A-Za-z][A-Za-z0-9]*`;
+const PATH = new RegExp(String.raw`^([\w.@-]+(?:\/[\w.@-]+)*${EXTENSION})(?:${COLON}(?:${RANGE_END})?|${HASH})?$`);
+const HREF = new RegExp(`^(.*?)(?:${COLON}|${HASH})?$`);
+/** Only after an extension: `logs/2026-12-23T10:15:30-0500` is a name. */
+const HREF_RANGE = new RegExp(`^(.*${EXTENSION})${COLON}${RANGE_END}$`);
 const HOME_REL = /^~(?:[\\/]|$)/;
+
+/** `path` at the location a match of the patterns above names. */
+function linkAt(path: string, m: RegExpExecArray): PathLink {
+  // The editor keys tabs by path. Drop current-directory segments, leaving `..` for the filesystem.
+  const link: PathLink = { path: path.replace(/\/\.(?=\/)/g, "") };
+  const line = m[2] ?? m[4];
+  const col = m[3] ?? m[5];
+  if (line) link.line = Math.max(0, Number(line) - 1);
+  if (col) link.col = Math.max(0, Number(col) - 1);
+  return link;
+}
 
 /** Expands a `~/...` or `~\...` path against `home`, returning `null` when `home` is unknown or only `~` is given. */
 export function expandHomePath(raw: string, home?: string | null): string | null {
@@ -62,19 +81,20 @@ export function expandHomePath(raw: string, home?: string | null): string | null
   return base === "/" ? `/${rest}` : `${base}/${rest}`;
 }
 
-/** Explicit Markdown links can also name files with spaces or non-ASCII names. */
+/** Explicit Markdown links can also name files with spaces, non-ASCII names, or local `file://` URLs. */
 export function fileHref(href: string, cwd: string, home?: string | null): PathLink | null {
   if (!href || href.startsWith("#")) return null;
+  const raw = href.replace(/^file:\/\/(?:localhost)?(?=\/)/i, "");
   let decoded: string;
   try {
-    decoded = decodeURIComponent(href);
+    decoded = decodeURIComponent(raw);
   } catch {
     return null;
   }
   decoded = decoded.replace(/^\/(?=[a-z]:[\\/])/i, "");
   const windows = /^[a-z]:[\\/]/i.test(decoded);
   if (!windows && /^[a-z][a-z\d+.-]*:/i.test(decoded)) return null;
-  const match = /^(.*?)(?::(\d+)(?::(\d+))?|#L(\d+))?$/.exec(decoded);
+  const match = HREF_RANGE.exec(decoded) ?? HREF.exec(decoded);
   if (!match?.[1] || [...decoded].some((char) => char.charCodeAt(0) < 32)) return null;
   let path: string;
   if (HOME_REL.test(match[1])) {
@@ -88,18 +108,14 @@ export function fileHref(href: string, cwd: string, home?: string | null): PathL
         ? match[1]
         : `${cwd.replace(/\/$/, "")}/${match[1]}`;
   }
-  if (opensOtherShare(path, match[1], cwd)) return null;
-  const link: PathLink = { path };
-  const line = match[2] ?? match[4];
-  if (line) link.line = Math.max(0, Number(line) - 1);
-  if (match[3]) link.col = Math.max(0, Number(match[3]) - 1);
-  return link;
+  const link = linkAt(path, match);
+  return opensOtherShare(link.path, match[1], cwd) ? null : link;
 }
 
 /**
  * The file an inline code span names (`src/lib.rs`, `src/main.rs:12`, `a/b.ts:3:5`,
- * `~/notes/todo.md`, `/abs/x.py#L7`), resolved against `cwd` (or `home` for `~/` paths);
- * null for text that isn't a file path (`foo()`, `cargo test`, URLs, `1.5`, folders, words without an extension).
+ * `~/notes/todo.md`, `/abs/x.py#L7`, `C:\Python\Lib\ssl.py`, `a.ts:10-20`), resolved against `cwd`
+ * (or `home` for `~/` paths); null for text that isn't a file path (`foo()`, `cargo test`, URLs, `1.5`, folders, words without an extension).
  */
 export function pathLink(text: string, cwd: string, home?: string | null): PathLink | null {
   const t = text.trim();
@@ -108,23 +124,21 @@ export function pathLink(text: string, cwd: string, home?: string | null): PathL
     const m = PATH.exec(t.slice(2).replace(/\\/g, "/"));
     if (!m) return null;
     const expanded = expandHomePath(`~/${m[1]!}`, home);
-    if (!expanded) return null;
-    const out: PathLink = { path: expanded };
-    const line = m[2] ?? m[4];
-    if (line) out.line = Math.max(0, Number(line) - 1);
-    if (m[3]) out.col = Math.max(0, Number(m[3]) - 1);
-    return out;
+    return expanded ? linkAt(expanded, m) : null;
+  }
+  const drive = /^[a-z]:[\\/]/i.exec(t)?.[0];
+  if (drive) {
+    const m = PATH.exec(t.slice(drive.length).replace(/\\/g, "/"));
+    return m ? linkAt(`${drive.slice(0, 2)}/${m[1]!}`, m) : null;
   }
   const absolute = t.startsWith("/");
-  const m = PATH.exec(absolute ? t.slice(1) : t);
+  // In a Windows folder, `src\a.ts` names a file too; elsewhere a backslash is an escape.
+  const slashed = /^[a-z]:[\\/]/i.test(cwd) ? t.replace(/\\/g, "/") : t;
+  const m = PATH.exec(absolute ? t.slice(1) : slashed);
   if (!m) return null;
   const rel = m[1]!;
   const path = absolute ? `/${rel}` : `${cwd.replace(/\/$/, "")}/${rel}`;
-  const line = m[2] ?? m[4];
-  const out: PathLink = { path };
-  if (line) out.line = Math.max(0, Number(line) - 1);
-  if (m[3]) out.col = Math.max(0, Number(m[3]) - 1);
-  return out;
+  return linkAt(path, m);
 }
 
 const HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;
@@ -201,6 +215,29 @@ export function symbolRef(text: string): SymbolRef | null {
   return null;
 }
 
+/** Minimum gap (ms) before an intermediate agent step shows a time-gap divider or a completed turn shows a start–end range. */
+export const TIME_GAP_MS = 15 * 60_000;
+
+/** Whether two epoch timestamps fall on the same local calendar day. */
+export function sameCalendarDay(aMs: number, bMs: number): boolean {
+  const a = new Date(aMs);
+  const b = new Date(bMs);
+  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+}
+
+/** Whether a completed turn spanned enough wall-clock time (or crossed midnight) to show a start–end range. */
+export function isLongTurn(sentMs: number, doneMs: number): boolean {
+  return doneMs >= sentMs && (doneMs - sentMs >= TIME_GAP_MS || !sameCalendarDay(sentMs, doneMs));
+}
+
+function formatClock(d: Date): string {
+  return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+}
+
+function formatDateClock(d: Date): string {
+  return `${d.toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${formatClock(d)}`;
+}
+
 /** `850ms`, `12s`, `1m 05s`, `2h 03m`. */
 export function formatDuration(ms: number): string {
   if (ms < 1000) return `${Math.max(0, Math.round(ms))}ms`;
@@ -211,13 +248,43 @@ export function formatDuration(ms: number): string {
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
 }
 
+/** Relative idle age (`1m`, `14m`, `2h`, `2h 05m`) for the live heartbeat while a turn runs. */
+export function formatIdleAge(ms: number): string {
+  const mins = Math.max(1, Math.floor(ms / 60_000));
+  if (mins < 60) return `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem > 0 ? `${hrs}h ${String(rem).padStart(2, "0")}m` : `${hrs}h`;
+}
+
 /** Clock time of a message: `14:03` today, else with the date. */
 export function formatSentAt(ms: number, now = Date.now()): string {
   const d = new Date(ms);
-  const time = d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-  return new Date(now).toDateString() === d.toDateString()
-    ? time
-    : `${d.toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${time}`;
+  return sameCalendarDay(ms, now) ? formatClock(d) : formatDateClock(d);
+}
+
+/** Start–end clock range for a long turn: omits redundant dates on the same day, shows both across midnight. */
+export function formatTimeRange(sentMs: number, doneMs: number, now = Date.now()): string {
+  const start = new Date(sentMs);
+  const end = new Date(doneMs);
+  if (!sameCalendarDay(sentMs, doneMs)) return `${formatDateClock(start)} – ${formatDateClock(end)}`;
+  return `${formatSentAt(sentMs, now)} – ${formatClock(end)}`;
+}
+
+/** Label for an inline time-gap divider: includes the date whenever a day boundary was crossed. */
+export function formatTimeDivider(ms: number, prevMs: number | null): string {
+  const d = new Date(ms);
+  return prevMs == null || !sameCalendarDay(prevMs, ms) ? formatDateClock(d) : formatClock(d);
+}
+
+/** Full locale clock time (or range) for hover tooltips on steps and messages. */
+export function formatClockTooltip(startMs: number, endMs?: number | null): string {
+  const start = new Date(startMs);
+  if (endMs == null || endMs <= startMs) return start.toLocaleString();
+  const end = new Date(endMs);
+  return sameCalendarDay(startMs, endMs)
+    ? `${start.toLocaleString()} – ${end.toLocaleTimeString()}`
+    : `${start.toLocaleString()} – ${end.toLocaleString()}`;
 }
 
 /** Start offsets of `query` in `text`, ignoring case; empty for an empty query. */
@@ -225,6 +292,11 @@ export function findAll(text: string, query: string): number[] {
   if (!query) return [];
   const hay = text.toLowerCase();
   const needle = query.toLowerCase();
+  // Lowercasing can expand a character (İ). DOM ranges need offsets in the original text.
+  if (hay.length !== text.length || needle.length !== query.length) {
+    const literal = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return Array.from(text.matchAll(new RegExp(literal, "giu")), (match) => match.index);
+  }
   const out: number[] = [];
   for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + needle.length)) out.push(i);
   return out;
@@ -237,6 +309,13 @@ function isUnselectable(el: Element): boolean {
   return style.userSelect === "none" || style.webkitUserSelect === "none";
 }
 
+function isSkipped(el: Element): boolean {
+  const tag = el.tagName.toUpperCase();
+  if (SKIP_FIND_TAGS.has(tag)) return true;
+  if (tag === "PRE" && el.parentElement?.getAttribute("data-mermaid-state") === "ok") return true;
+  return isUnselectable(el);
+}
+
 /**
  * DOM ranges of `query` in the selectable text under `root` (matches within one text node).
  * Skips `user-select: none` chrome (`.thought summary`, `.processSummary`, `.messageTime`,
@@ -246,22 +325,22 @@ function isUnselectable(el: Element): boolean {
 export function findRanges(root: Node, query: string): Range[] {
   const out: Range[] = [];
   if (!query) return out;
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      if (node.nodeType === Node.ELEMENT_NODE) {
-        const el = node as Element;
-        const tag = el.tagName.toUpperCase();
-        if (SKIP_FIND_TAGS.has(tag)) return NodeFilter.FILTER_REJECT;
-        if (tag === "PRE" && el.parentElement?.getAttribute("data-mermaid-state") === "ok")
-          return NodeFilter.FILTER_REJECT;
-        if (isUnselectable(el)) return NodeFilter.FILTER_REJECT;
-        return NodeFilter.FILTER_SKIP;
-      }
-      return NodeFilter.FILTER_ACCEPT;
-    },
-  });
+  // Everything but the text itself is looked at only around a match: a long conversation has many nodes,
+  // and their styles are costly for rows scrolled out of view.
+  const searched = new Map<Node, boolean>([[root, true]]);
+  const isSearched = (node: Node): boolean => {
+    let known = searched.get(node);
+    if (known === undefined) {
+      known = (!node.parentNode || isSearched(node.parentNode)) && !(node instanceof Element && isSkipped(node));
+      searched.set(node, known);
+    }
+    return known;
+  };
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    for (const at of findAll(node.textContent ?? "", query)) {
+    const found = findAll(node.nodeValue ?? "", query);
+    if (!found.length || !isSearched(node.parentNode!)) continue;
+    for (const at of found) {
       const range = document.createRange();
       range.setStart(node, at);
       range.setEnd(node, at + query.length);
@@ -272,18 +351,32 @@ export function findRanges(root: Node, query: string): Range[] {
 }
 
 /**
- * True when `range` is rendered on screen and not inside a collapsed `<details>` or
- * `user-select: none` subtree. WebKit hides closed `<details>` bodies with
- * `content-visibility: hidden` (where `getClientRects()` stays non-empty once opened)
- * and forwards unrendered or unselectable `CSS.highlights` ranges onto adjacent rows.
+ * Whether a range under `root` is rendered on screen and not inside a collapsed `<details>` or
+ * `user-select: none` subtree; made for one pass over the ranges, as each element is looked at once.
+ * WebKit hides closed `<details>` bodies with `content-visibility: hidden` (where `getClientRects()`
+ * stays non-empty once opened) and forwards unrendered or unselectable `CSS.highlights` ranges onto
+ * adjacent rows.
  */
-export function isFindRangeShown(range: Range, root: Node): boolean {
-  for (let el = range.startContainer.parentElement; el && el !== root; el = el.parentElement) {
-    if (isUnselectable(el)) return false;
-    if (el instanceof HTMLDetailsElement && !el.open) {
-      const summary = el.querySelector(":scope > summary");
-      if (!summary?.contains(range.startContainer)) return false;
+export function findRangeFilter(root: Node): (range: Range) => boolean {
+  const open = new Map<Element, boolean>();
+  /** Whether what is directly in `el` shows, as far as `el` and the elements around it decide. */
+  const isOpen = (el: Element): boolean => {
+    let known = open.get(el);
+    if (known === undefined) {
+      const parent = el.parentElement;
+      const folded =
+        parent instanceof HTMLDetailsElement &&
+        parent !== root &&
+        !parent.open &&
+        el !== parent.querySelector(":scope > summary");
+      known = !folded && !isUnselectable(el) && (!parent || parent === root || isOpen(parent));
+      open.set(el, known);
     }
-  }
-  return range.getClientRects().length > 0;
+    return known;
+  };
+  return (range) => {
+    const el = range.startContainer.parentElement;
+    if (!el || (el !== root && (!isOpen(el) || (el instanceof HTMLDetailsElement && !el.open)))) return false;
+    return range.getClientRects().length > 0;
+  };
 }

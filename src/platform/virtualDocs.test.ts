@@ -1,17 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   cachedVirtualDescription,
+  effectivePomOf,
+  effectivePomUri,
   gitRevisionOf,
+  invalidateEffectivePomDocuments,
   invalidateVirtualDocument,
   invalidateVirtualDocuments,
   isVirtualUri,
   libraryArchiveRoot,
   libraryEntryPaths,
-  matchDotnetDependencyPath,
+  matchDotnetDependency,
   matchKotlinTempEntry,
   parseCSharpVirtualUri,
   parseJvmSourceHeader,
   parseKotlinTempLibraryPath,
+  parseRoslynMetadataAsSource,
   sourceOriginEntryPaths,
   virtualContainer,
   virtualName,
@@ -207,6 +211,18 @@ describe("Git revision URIs", () => {
   });
 });
 
+describe("Effective POM URIs", () => {
+  it("round-trips the POM path and shows the module in the container", () => {
+    const uri = effectivePomUri("app/pom.xml");
+    expect(uri.startsWith("effective-pom:")).toBe(true);
+    expect(uri.endsWith("/effective-pom.xml")).toBe(true);
+    expect(effectivePomOf(uri)).toEqual({ pom: "app/pom.xml" });
+    expect(virtualContainer(uri)).toBe("Effective POM › app/pom.xml");
+    expect(virtualName(uri)).toBe("effective-pom.xml");
+    expect(effectivePomOf("effective-pom:zz/effective-pom.xml")).toBeNull();
+  });
+});
+
 describe("virtualDocument cache", () => {
   it("keeps the most recently used documents and fetches an evicted one again", async () => {
     invalidateVirtualDocuments();
@@ -232,6 +248,28 @@ describe("virtualDocument cache", () => {
     expect(cachedVirtualDescription(uris[0]!)).toBeNull();
     invalidateVirtualDocuments();
     expect(cachedVirtualDescription(uris[1]!)).toBeNull();
+    fetch.mockRestore();
+  });
+
+  it("invalidates only Effective POM documents after a Maven reload", async () => {
+    invalidateVirtualDocuments();
+    const fetch = vi
+      .spyOn(commands, "lspVirtualDocument")
+      .mockImplementation(
+        async (uri) => ({ status: "ok", data: { uri, text: uri, description: `asm:${uri}` } }) as never,
+      );
+    const pom = effectivePomUri("app/pom.xml");
+    const jdt = "jdt://contents/lib.jar/p/Lib.class";
+    await virtualDocument(pom);
+    await virtualDocument(jdt);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    invalidateEffectivePomDocuments();
+    expect(cachedVirtualDescription(pom)).toBeNull();
+    expect(cachedVirtualDescription(jdt)).toBe(`asm:${jdt}`);
+    await virtualDocument(pom);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    await virtualDocument(jdt);
+    expect(fetch).toHaveBeenCalledTimes(3);
     fetch.mockRestore();
   });
 });
@@ -473,6 +511,82 @@ describe("C# virtual URIs and .NET dependency matching", () => {
     expect(parseCSharpVirtualUri("csharp:/work/App.csproj/other/Foo.cs")).toBeNull();
   });
 
+  const ROSLYN_DIR = "/private/var/folders/lj/T/MetadataAsSource/ff96/DecompilationMetadataAsSourceFileProvider/540c";
+  it.each([
+    [
+      "a NuGet package, the header in English",
+      `${ROSLYN_DIR}/IArrayPool.cs`,
+      "#region Assembly Newtonsoft.Json, Version=13.0.0.0, Culture=neutral\n// /Users/me/.nuget/packages/newtonsoft.json/13.0.4/lib/net6.0/Newtonsoft.Json.dll\n// Decompiled with ICSharpCode.Decompiler\n#endregion\n\nnamespace Newtonsoft.Json;\n\npublic interface IArrayPool<T> {}",
+      { assemblyName: "newtonsoft.json", symbolName: "Newtonsoft.Json.IArrayPool" },
+    ],
+    [
+      "a NuGet package, the header localized, CRLF",
+      `${ROSLYN_DIR}/JsonConvert.cs`,
+      "#region сборка Newtonsoft.Json, Version=13.0.0.0\r\n// C:\\Users\\me\\.nuget\\packages\\newtonsoft.json\\13.0.4\\lib\\net6.0\\Newtonsoft.Json.dll\r\n#endregion\r\nnamespace Newtonsoft.Json\r\n{\r\n}",
+      { assemblyName: "newtonsoft.json", symbolName: "Newtonsoft.Json.JsonConvert" },
+    ],
+    [
+      "a framework reference assembly",
+      `${ROSLYN_DIR}/String.cs`,
+      "#region Assembly System.Runtime, Version=10.0.0.0\n// /usr/local/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.0/ref/net10.0/System.Runtime.dll\n#endregion\nnamespace System;",
+      { assemblyName: "System.Runtime", framework: "Microsoft.NETCore.App", symbolName: "System.String" },
+    ],
+    [
+      "a framework reference assembly from a NuGet targeting pack",
+      `${ROSLYN_DIR}/Char.cs`,
+      "#region Assembly System.Runtime, Version=10.0.0.0\n// /Users/me/.nuget/packages/microsoft.netcore.app.ref/10.0.15/ref/net10.0/System.Runtime.dll\n#endregion\nnamespace System\n{",
+      { assemblyName: "System.Runtime", framework: "microsoft.netcore.app", symbolName: "System.Char" },
+    ],
+    [
+      "a project's own assembly under a folder named packs",
+      `${ROSLYN_DIR}/Util.cs`,
+      "#region Assembly Shared.Core, Version=1.0.0.0\n// /w/src/packs/Shared/bin/Debug/net10.0/Shared.Core.dll\n#endregion\nnamespace Shared.Core;",
+      { assemblyName: "Shared.Core", symbolName: "Shared.Core.Util" },
+    ],
+    [
+      "a NuGet package whose id ends in .App, no targeting pack",
+      `${ROSLYN_DIR}/WebHost.cs`,
+      "#region Assembly Microsoft.AspNetCore, Version=2.1.0.0\n// /Users/me/.nuget/packages/microsoft.aspnetcore.app/2.1.1/lib/netcoreapp2.1/Microsoft.AspNetCore.dll\n#endregion\nnamespace Microsoft.AspNetCore;",
+      { assemblyName: "microsoft.aspnetcore.app", symbolName: "Microsoft.AspNetCore.WebHost" },
+    ],
+    [
+      "a header without the .dll line",
+      `${ROSLYN_DIR}/Log.cs`,
+      "#region Assembly Serilog, Version=4.0.0.0, Culture=neutral\n#endregion\nnamespace Serilog;",
+      { assemblyName: "Serilog", symbolName: "Serilog.Log" },
+    ],
+  ])("reads the assembly of a Roslyn metadata-as-source file: %s", (_, path, text, expected) => {
+    expect(parseRoslynMetadataAsSource(path, text)).toEqual({
+      projectPath: null,
+      projectName: null,
+      kind: "decompiled",
+      generatorName: null,
+      ...expected,
+    });
+  });
+
+  it("selects the framework, not a package of the same prefix, for a NuGet targeting pack", () => {
+    const parsed = parseRoslynMetadataAsSource(
+      `${ROSLYN_DIR}/Char.cs`,
+      "#region Assembly System.Runtime\n// /Users/me/.nuget/packages/microsoft.netcore.app.ref/10.0.15/ref/net10.0/System.Runtime.dll\nnamespace System;",
+    )!;
+    const node: DotnetDependencyNode = {
+      id: "dependencies",
+      label: "Dependencies",
+      children: [
+        { id: "packages", label: "Packages", children: [{ label: "Microsoft.NETCore" }] },
+        { id: "frameworks", label: "Frameworks", children: [{ label: "Microsoft.NETCore.App" }] },
+      ],
+    };
+    expect(matchDotnetDependency(node, parsed).segs).toEqual(["dependencies", "frameworks", "Microsoft.NETCore.App"]);
+  });
+
+  it("ignores files outside Roslyn's MetadataAsSource folder and files without a header", () => {
+    const header = "#region Assembly Serilog, Version=4.0.0.0\nnamespace Serilog;";
+    expect(parseRoslynMetadataAsSource("/w/acme/App/Log.cs", header)).toBeNull();
+    expect(parseRoslynMetadataAsSource(`${ROSLYN_DIR}/Log.cs`, "namespace Serilog;")).toBeNull();
+  });
+
   const coreId = encodeURIComponent("/p/src/Core/Core.csproj");
   const stjAnalyzerId = encodeURIComponent("/sdk/System.Text.Json.SourceGeneration.dll");
   const deps: DotnetDependencyNode = {
@@ -586,6 +700,6 @@ describe("C# virtual URIs and .NET dependency matching", () => {
     ],
   ])("maps %s", (_, uri, cachedAssembly, expected) => {
     const parsed = parseCSharpVirtualUri(uri)!;
-    expect(matchDotnetDependencyPath(deps, parsed, cachedAssembly)).toEqual(expected);
+    expect(matchDotnetDependency(deps, parsed, cachedAssembly).segs).toEqual(expected);
   });
 });

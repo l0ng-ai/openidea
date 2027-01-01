@@ -18,6 +18,8 @@ export function swipeCompletes(distance: number, velocity: number, size: number)
 export interface SwipeOptions {
   /** `x`: towards the right; `y`: downwards. */
   axis: "x" | "y";
+  /** The direction in which the finger must travel. Defaults to the positive axis direction. */
+  direction?: "positive" | "negative";
   /** Whether a touch starting here may become a swipe. */
   accept: (touch: Touch, event: TouchEvent) => boolean;
   /** The element that follows the finger, looked up when the swipe starts. */
@@ -52,10 +54,12 @@ export function installSwipe(root: HTMLElement | Window, options: SwipeOptions):
   let samples: Sample[] = [];
   let cancelSlide: (() => void) | undefined;
   const horizontal = options.axis === "x";
-  const along = (t: Touch) => (horizontal ? t.clientX - start!.clientX : t.clientY - start!.clientY);
+  const direction = options.direction === "negative" ? -1 : 1;
+  const along = (t: Touch) => direction * (horizontal ? t.clientX - start!.clientX : t.clientY - start!.clientY);
   const across = (t: Touch) => (horizontal ? t.clientY - start!.clientY : t.clientX - start!.clientX);
   const place = (target: HTMLElement, d: number) => {
-    target.style.translate = horizontal ? `${d}px 0` : `0 ${d}px`;
+    const offset = direction * d;
+    target.style.translate = horizontal ? `${offset}px 0` : `0 ${offset}px`;
   };
   const reset = (target: HTMLElement) => {
     target.style.removeProperty("translate");
@@ -72,17 +76,38 @@ export function installSwipe(root: HTMLElement | Window, options: SwipeOptions):
     const remaining = done ? size - position : position;
     const speed = Math.max(0, done ? velocity : -velocity);
     const duration = Math.min(SLIDE_MS, Math.max(90, remaining / Math.max(1, speed)));
-    const cleanup = () => {
+    const detach = () => {
       clearTimeout(timer);
       target.removeEventListener("transitionend", onTransition);
       cancelSlide = undefined;
       el = null;
+    };
+    const cleanup = () => {
+      detach();
       reset(target);
     };
     const finish = () => {
       const complete = done && options.target() === target;
-      cleanup();
-      if (complete) options.complete();
+      if (!complete) {
+        cleanup();
+        return;
+      }
+      // Keep the target off-screen until the caller unmounts it; resetting translate first
+      // lets WebKit paint one frame back at (0, 0) before React commits the close.
+      detach();
+      options.complete();
+      if (target.isConnected && typeof requestAnimationFrame === "function") {
+        let fallback = requestAnimationFrame(() => {
+          fallback = requestAnimationFrame(() => {
+            if (target.isConnected && !el) reset(target);
+          });
+        });
+        cancelSlide = () => {
+          cancelAnimationFrame(fallback);
+          cancelSlide = undefined;
+          reset(target);
+        };
+      }
     };
     const onTransition = (event: TransitionEvent) => {
       if (event.target === target && event.propertyName === "translate") finish();
@@ -130,7 +155,7 @@ export function installSwipe(root: HTMLElement | Window, options: SwipeOptions):
       if (d <= Math.abs(across(touch)) * 1.2) return stopTracking();
       el = options.target();
       if (!el) return stopTracking();
-      offset = takeOverEntrance(el, horizontal);
+      offset = direction * takeOverEntrance(el, horizontal);
       el.dataset.swiping = options.axis;
       el.style.transition = "none";
     }

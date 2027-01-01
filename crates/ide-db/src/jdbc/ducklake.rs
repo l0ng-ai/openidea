@@ -1,4 +1,4 @@
-use super::{DbJdbcDriver, JdbcPool};
+use super::{DbJdbcDriver, JdbcPool, JdkChoice};
 use crate::source::{DUCKDB_URL, duck_lake_path};
 use crate::{DataSource, DbDuckLake, DbDuckLakeKind, DbManager, Pool};
 use ide_core::{IdeError, IdeResult};
@@ -32,7 +32,8 @@ impl DbManager {
         duck_lake_path(directory, false)?;
         let driver = self.duck_lake_driver(jdbc_driver)?;
         let fields = duck_lake_fields("create", directory.to_owned(), "");
-        let pool = JdbcPool::open(driver, self.jdbc_registry()?.with_file_name("jdbc"), fields).await?;
+        let jdk = JdkChoice { home: String::new(), candidates: self.jdk_candidates() };
+        let pool = JdbcPool::open(driver, self.jdbc_registry()?.with_file_name("jdbc"), fields, jdk).await?;
         pool.close().await;
         Ok(())
     }
@@ -52,7 +53,8 @@ impl DbManager {
             }
         };
         let fields = duck_lake_fields(mode, value, lake.data_path.as_deref().unwrap_or_default());
-        JdbcPool::open(driver, cache, fields).await.map(Box::new).map(Pool::Jdbc)
+        let jdk = JdkChoice { home: source.jdk_home.clone(), candidates: self.jdk_candidates() };
+        JdbcPool::open(driver, cache, fields, jdk).await.map(Box::new).map(Pool::Jdbc)
     }
 }
 
@@ -94,7 +96,7 @@ mod tests {
             class_name: DUCKDB_CLASS.into(),
             url_template: DUCKDB_URL.into(),
         };
-        let error = JdbcPool::connect(&source, None, driver, Default::default())
+        let error = JdbcPool::connect(&source, None, driver, Default::default(), std::sync::Arc::new(Vec::new))
             .await
             .err()
             .expect("ordinary JDBC must reject DuckLake fields before opening a connection");

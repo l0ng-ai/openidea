@@ -74,8 +74,8 @@ export function VimSettingsPage() {
         </p>
         <p className={styles.hint}>
           <T>
-            Supported: set options, map / nmap / imap / vmap / noremap variants, let mapleader, source, and :action /
-            &lt;Action&gt;() mappings that run IDE actions. :w saves, :q closes the editor tab.
+            Supported: set options, map / nmap / imap / vmap / noremap variants, let mapleader / maplocalleader, source,
+            and :action / &lt;Action&gt;() mappings that run IDE actions. :w saves, :q closes the editor tab.
           </T>
         </p>
         <p className={styles.hint}>
@@ -87,7 +87,7 @@ export function VimSettingsPage() {
         {rc.ignored.length > 0 && (
           <ul className={styles.ignored} aria-label={tx("Ignored lines")}>
             {rc.ignored.map((i) => (
-              <li key={`${i.file ?? ""}:${i.line}`}>
+              <li key={`${i.file ?? ""}:${i.line}:${i.reason}`}>
                 <span className={styles.mono}>
                   {i.file ? `${i.file}:` : ""}
                   {i.line}: {i.text}

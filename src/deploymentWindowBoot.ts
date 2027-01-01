@@ -5,6 +5,7 @@ import { installMenuBridge } from "./features/app/menuBridge";
 import { activateDeploymentWindow, DeploymentWindow } from "./features/deployment/window";
 import { trackRuntimeSettings } from "./features/settings/runtime";
 import { activateDiffViewer } from "./features/vcs/diffViewer";
+import { activate as vim } from "./features/vim";
 import { activateList } from "./windowBoot";
 
 /**
@@ -15,6 +16,7 @@ export function bootDeploymentWindow(parent: string): ComponentType {
   activateList("deployment window", [
     ["locale", installLocaleSync],
     ["settings", trackRuntimeSettings],
+    ["vim", vim],
     // Without it, menu items chosen here did nothing: they run in this window, as in the diff window.
     ["menu", installMenuBridge],
     ["lsp", activateDiffLsp],

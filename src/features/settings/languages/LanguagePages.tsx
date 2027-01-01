@@ -688,6 +688,7 @@ export function MavenPage() {
   const [autoDiscover, setAutoDiscover] = useSetting<boolean>("languages.java.maven.autoDiscover");
   const [delegateBuild, setDelegateBuild] = useSetting<boolean>("languages.java.maven.delegateBuild");
   const [runTestsUsing, setRunTestsUsing] = useSetting<string>("languages.java.maven.runTestsUsing");
+  const [vmOptions, setVmOptions] = useSetting<string>("languages.java.maven.vmOptions");
   const [daemon, setDaemon] = useSetting<boolean>("languages.java.maven.daemon");
   const [downloadSources, setDownloadSources] = useSetting<boolean>("languages.java.maven.downloadSources");
   const [updateSnapshots, setUpdateSnapshots] = useSetting<boolean>("languages.java.maven.updateSnapshots");
@@ -791,6 +792,21 @@ export function MavenPage() {
           hint="JDK used for Maven sync, builds, goals and tests. An explicit JAVA_HOME in a run configuration takes precedence."
         />
         <FieldRow
+          label="VM Options"
+          htmlFor={`${id}-vm`}
+          hint="JVM options for Maven itself, passed as MAVEN_OPTS (as MVND_OPTS when the Maven Daemon runs builds): heap limits like -Xmx2g, -D properties. Leave empty to keep the environment's MAVEN_OPTS."
+        >
+          <Input
+            id={`${id}-vm`}
+            mono
+            className={styles.pathInput}
+            value={vmOptions}
+            placeholder="-Xmx2g -Dfile.encoding=UTF-8"
+            onChange={(e) => setVmOptions(e.target.value)}
+            aria-label="VM Options"
+          />
+        </FieldRow>
+        <FieldRow
           label="Active profiles"
           htmlFor={`${id}-profiles`}
           hint="Comma-separated profiles (-P), combined with Maven tool window choices; !id excludes a profile. A run configuration’s own -P replaces these profiles."
@@ -844,6 +860,13 @@ export function TypeScriptPage() {
   const workspace = list.find((s) => s.source === "workspace");
   const options = useMemo<SelectOption[]>(() => {
     const out: SelectOption[] = [
+      {
+        value: "auto",
+        label: "Auto",
+        detail: workspace
+          ? tx`uses ${workspace.name} in trusted projects, else bundled`
+          : "uses node_modules/typescript in trusted projects, else bundled",
+      },
       { value: "bundled", label: "Bundled", detail: "the language server's own TypeScript" },
       {
         value: "workspace",
@@ -873,7 +896,7 @@ export function TypeScriptPage() {
         >
           <SdkField
             kind="typeScript"
-            value={version}
+            value={version || "auto"}
             onChange={setVersion}
             extra={options}
             exclude={workspace ? [workspace.path] : []}

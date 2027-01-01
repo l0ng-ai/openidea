@@ -11,6 +11,7 @@ import {
   useAutomations,
   useAutomationsSync,
 } from "./automationsModel";
+import { useAiEnabled } from "@/platform/aiPolicy";
 import { backgroundTaskIcon, hasBackgroundTasks, isInterrupted } from "./model";
 import { openTask, useAgents } from "./store";
 import { useListedTasks } from "./storeState";
@@ -19,6 +20,7 @@ import autoStyles from "./Automations.module.css";
 
 export function AgentsStatus() {
   useAutomationsSync();
+  const aiEnabled = useAiEnabled();
   const tx = useTx();
   const tasks = useListedTasks();
   const unread = useAgents((s) => s.unread);
@@ -34,7 +36,7 @@ export function AgentsStatus() {
   const background = list.filter((t) => t.status === "ready" && hasBackgroundTasks(t));
   const hasTasks = !!(input.length || interrupted.length || running || background.length || unseen.length);
   const hasSchedules = host.activeSchedules > 0 || host.unreadRuns > 0 || host.needsInputRuns > 0;
-  if (!hasTasks && !hasSchedules) return null;
+  if (!aiEnabled || (!hasTasks && !hasSchedules)) return null;
 
   const target =
     input[0] ??

@@ -56,8 +56,12 @@ The filter box takes expressions in the same shape as Android Studio's Logcat:
 | `process:MyApp`                              | Process name contains `MyApp`                                        |
 | `pid:4242`                                   | Process or thread id is 4242                                         |
 | `level:error`, `level:warn,error`, `level:e` | Level is one of those (names or letters)                             |
+| `age:5m`                                     | Logged in the last 5 minutes (`s`, `m`, `h` or `d`)                  |
+| `is:crash`                                   | Lines of an app crash, Java or native                                |
+| `is:stacktrace`                              | Lines of a Java stack trace, at any level                            |
 | `-tag:chatty`                                | Excludes matching lines (`!` works too)                              |
 | `a b`                                        | Both (`&` works too)                                                 |
+| `tag:a tag:b`                                | Either: a field repeated without an operator                         |
 | `a\|b`                                       | Either                                                               |
 | `(a\|b) -c`                                  | Grouping                                                             |
 | `message~:^Tile.*`                           | Case-insensitive regular expression                                  |

@@ -4,13 +4,14 @@
  * `(pluginId, tabId, key)` with keep-alive, session restoration, trailing
  * unread/status dots, split placement, and visibility/close lifecycle events.
  */
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { tx, useTx } from "@/platform/i18n";
 import { Badge, EmptyState, tooltipAttrs } from "@/ui";
 import { maybeEditorService, usePaneShown, type EditorInput } from "@/workbench/contributions";
 import { pluginsBackend } from "../backend";
 import { errorText, usePlugins } from "../store";
-import { WebView, type FrameWebTab, type WebTabSnapshot } from "./WebView";
+import { WebView, type FrameWebTab, type ReviewSlot, type WebTabSnapshot } from "./WebView";
+import { ChangeReview } from "./ChangeReview";
 import styles from "./webTabEditor.module.css";
 import {
   ensureWebTabState,
@@ -24,6 +25,7 @@ import {
   useWebTabs,
   webTabDeclKey,
   type PluginWebTabInputData,
+  type RegisteredWebTabDecl,
 } from "./webTab";
 
 function parseInputData(input: EditorInput): PluginWebTabInputData | null {
@@ -133,16 +135,31 @@ export function PluginWebTabTrailing({ input }: { input: EditorInput }) {
 
 export function PluginWebTabEditor({ input }: { input: EditorInput }) {
   const data = parseInputData(input);
+  const decl = useWebTabDecls((s) => (data ? s.decls[webTabDeclKey(data.pluginId, data.tabId)] : undefined));
   if (!data) {
     return <EmptyState title={tx("This plugin tab is no longer available")} />;
   }
-  return <PluginWebTabBody inputKey={input.key} data={data} />;
+  return (
+    <PluginWebTabBody
+      key={JSON.stringify([input.key, decl?.decl.reviewGeneration])}
+      inputKey={input.key}
+      data={data}
+      decl={decl}
+    />
+  );
 }
 
-function PluginWebTabBody({ inputKey, data }: { inputKey: string; data: PluginWebTabInputData }) {
+function PluginWebTabBody({
+  inputKey,
+  data,
+  decl,
+}: {
+  inputKey: string;
+  data: PluginWebTabInputData;
+  decl?: RegisteredWebTabDecl;
+}) {
   const shown = usePaneShown();
   const plugin = usePlugins((s) => s.plugins.find((p) => p.id === data.pluginId));
-  const decl = useWebTabDecls((s) => s.decls[webTabDeclKey(data.pluginId, data.tabId)]);
   const live = useWebTabs((s) => s.tabs[inputKey]);
 
   // Hydrate live state once when restored from persisted editor session.
@@ -167,6 +184,8 @@ function PluginWebTabBody({ inputKey, data }: { inputKey: string; data: PluginWe
   );
 
   const snapshotRef = useRef(snapshot);
+  const [slot, setSlot] = useState<ReviewSlot | null>(null);
+  const review = decl?.decl.review;
   const listenersRef = useRef(new Set<(state: WebTabSnapshot) => void>());
 
   useEffect(() => {
@@ -188,6 +207,15 @@ function PluginWebTabBody({ inputKey, data }: { inputKey: string; data: PluginWe
   const frameWebTab = useMemo<FrameWebTab>(
     () => ({
       key: data.key,
+      // A resize must not replay a reveal after the user has selected another file.
+      review: review
+        ? (next) =>
+            setSlot((prev) =>
+              next && prev?.revision === next.revision && !next.revealFile
+                ? { ...next, revealFile: prev.revealFile }
+                : next,
+            )
+        : undefined,
       get: () => snapshotRef.current,
       close: () => {
         void maybeEditorService()?.closeInput?.(inputKey);
@@ -204,7 +232,7 @@ function PluginWebTabBody({ inputKey, data }: { inputKey: string; data: PluginWe
           .catch((err: unknown) => console.warn(`plugin ${data.pluginId}: ${errorText(err)}`));
       },
     }),
-    [data.pluginId, data.tabId, data.key, inputKey],
+    [data.pluginId, data.tabId, data.key, inputKey, review],
   );
 
   if (!enabled || !decl) {
@@ -216,5 +244,26 @@ function PluginWebTabBody({ inputKey, data }: { inputKey: string; data: PluginWe
     return null;
   }
 
-  return <WebView pluginId={data.pluginId} view={data.tabId} label={title} webTab={frameWebTab} />;
+  const frame = <WebView pluginId={data.pluginId} view={data.tabId} label={title} webTab={frameWebTab} />;
+  if (!review) return frame;
+  return (
+    <div className={styles.reviewTab}>
+      {frame}
+      {slot && (
+        <div
+          className={styles.reviewSlot}
+          hidden={!slot.width || !slot.height}
+          style={{ top: slot.top, left: slot.left, width: slot.width, height: slot.height }}
+        >
+          <ChangeReview
+            pluginId={data.pluginId}
+            view={`tab:${data.tabId}:${slot.revision}:${data.key}`}
+            label={title}
+            embeddedTab={data.tabId}
+            revealFile={slot.revealFile}
+          />
+        </div>
+      )}
+    </div>
+  );
 }

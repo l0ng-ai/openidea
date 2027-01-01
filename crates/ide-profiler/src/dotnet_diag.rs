@@ -97,16 +97,28 @@ pub fn parse_ps(text: &str) -> Vec<(u32, String)> {
 /// The .NET processes the diagnostics tools can attach to, by `tool ps` (`dotnet-counters`
 /// and `dotnet-gcdump` list them alike).
 pub fn dotnet_processes(tool: &Path) -> IdeResult<Vec<(u32, String)>> {
-    let mut cmd = Command::new(tool);
-    cmd.arg("ps");
-    ide_core::process::prepare(&mut cmd);
     let name = tool.display();
-    let out = cmd.output().map_err(|e| IdeError::internal(format!("Cannot run {name}: {e}")))?;
-    if !out.status.success() {
-        return Err(IdeError::internal(format!("{name} ps failed: {}", String::from_utf8_lossy(&out.stderr))));
+    let mut attempt = 1;
+    loop {
+        let mut cmd = Command::new(tool);
+        cmd.arg("ps");
+        ide_core::process::prepare(&mut cmd);
+        let out = cmd.output().map_err(|e| IdeError::internal(format!("Cannot run {name}: {e}")))?;
+        if out.status.success() {
+            return Ok(parse_ps(&String::from_utf8_lossy(&out.stdout)));
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        // `ps` reads every process of the session and fails when one exits while it is read.
+        if attempt < PS_ATTEMPTS && stderr.contains("Process has exited") {
+            attempt += 1;
+            continue;
+        }
+        return Err(IdeError::internal(format!("{name} ps failed: {stderr}")));
     }
-    Ok(parse_ps(&String::from_utf8_lossy(&out.stdout)))
 }
+
+/// How many times `tool ps` runs when a process exits while it lists them.
+const PS_ATTEMPTS: u32 = 3;
 
 /// How long `find_process` waits for `dotnet run` to start the program.
 const PROGRAM_START: Duration = Duration::from_secs(15);
@@ -416,6 +428,39 @@ fn tool_failed(tool: &str, log: &Path) -> IdeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fake `dotnet-counters` that fails its first `failures` runs of `ps` with `message`.
+    #[cfg(unix)]
+    fn flaky_tool(dir: &Path, failures: u32, message: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let tool = dir.join("dotnet-counters");
+        let count = dir.join("count");
+        let script = format!(
+            "#!/bin/sh\nn=$(cat '{c}' 2>/dev/null || echo 0)\necho $((n + 1)) > '{c}'\nif [ \"$n\" -lt {failures} ]; then echo '{message}' >&2; exit 1; fi\necho '  42 MyApp /bin/MyApp'\n",
+            c = count.display()
+        );
+        std::fs::write(&tool, script).unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        tool
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ps_is_run_again_when_a_process_exits_while_it_lists_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let race =
+            "System.InvalidOperationException: Process has exited, so the requested information is not available.";
+        let tool = flaky_tool(dir.path(), 2, race);
+        assert_eq!(dotnet_processes(&tool).unwrap(), vec![(42, "MyApp".to_owned())]);
+
+        // It gives up after a few attempts, and other failures are reported at once.
+        let dir = tempfile::tempdir().unwrap();
+        assert!(dotnet_processes(&flaky_tool(dir.path(), 5, race)).unwrap_err().message.contains("Process has exited"));
+        let dir = tempfile::tempdir().unwrap();
+        let err = dotnet_processes(&flaky_tool(dir.path(), 1, "boom")).unwrap_err();
+        assert!(err.message.contains("boom"), "{}", err.message);
+        assert_eq!(std::fs::read_to_string(dir.path().join("count")).unwrap().trim(), "1");
+    }
 
     #[test]
     fn picks_the_program_below_the_sdk() {

@@ -95,6 +95,10 @@
   font-size: var(--fs-small);
   line-height: 15px;
 }
+.remoteChipRelayed {
+  color: var(--warning);
+  --icon-color: var(--warning);
+}
 .remoteHost {
   min-width: 0;
   overflow: hidden;

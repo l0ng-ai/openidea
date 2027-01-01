@@ -3,39 +3,61 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from
 import clsx from "clsx";
 import { create } from "zustand";
 import { IconButton, SearchField } from "@/ui";
-import { ACTIVE_SEARCH_DECORATION_CLASS, type TerminalSearchOptions, type TerminalSearchResult } from "./session";
+import {
+  ACTIVE_SEARCH_DECORATION_CLASS,
+  type TerminalSearchOptions,
+  type TerminalSearchResult,
+  type TerminalSession,
+} from "./session";
 import { activeSession } from "./store";
 import styles from "./Terminal.module.css";
 import { formatBinding, hasPrimaryModifier } from "@/platform/keymap";
 import { tx } from "@/platform/i18n";
 
-export const useTerminalFind = create<{ open: boolean; seq: number; query: string; options: TerminalSearchOptions }>(
-  () => ({
-    open: false,
-    seq: 0,
-    query: "",
-    options: { caseSensitive: false, regex: false, wholeWord: false },
-  }),
-);
+export const useTerminalFind = create<{
+  open: boolean;
+  seq: number;
+  query: string;
+  options: TerminalSearchOptions;
+  /** The terminal editor tab's session the bar searches; null: the tool window's active session. */
+  target: TerminalSession | null;
+}>(() => ({
+  open: false,
+  seq: 0,
+  query: "",
+  options: { caseSensitive: false, regex: false, wholeWord: false },
+  target: null,
+}));
 
-/** Opens (or refocuses) the find bar, seeding it with the terminal selection. */
-export function openTerminalFind() {
+/** The session the find bar searches. */
+function findSession(): TerminalSession | undefined {
+  return useTerminalFind.getState().target ?? activeSession();
+}
+
+/**
+ * Opens (or refocuses) the find bar, seeding it with the terminal selection: over the tool window's
+ * active session, or over `target`, the session of a terminal editor tab.
+ */
+export function openTerminalFind(target: TerminalSession | null = null) {
   // While open, a selection placed by SearchAddon is the current match: keep the query.
   // A fresh user selection in the terminal still seeds the find bar.
-  const session = activeSession();
-  const { open } = useTerminalFind.getState();
-  const selection = session && (!open || !session.isSearchSelection) ? session.term.getSelection().trim() : "";
+  const session = target ?? activeSession();
+  const { open, target: previous } = useTerminalFind.getState();
+  const reopen = open && previous === target;
+  if (open && !reopen) findSession()?.clearSearch();
+  const selection = session && (!reopen || !session.isSearchSelection) ? session.term.getSelection().trim() : "";
   useTerminalFind.setState((s) => ({
     open: true,
     seq: s.seq + 1,
+    target,
     query: selection && !selection.includes("\n") ? selection : s.query,
   }));
 }
 
 export function closeTerminalFind() {
   if (!useTerminalFind.getState().open) return;
-  useTerminalFind.setState({ open: false });
-  const session = activeSession();
+  const session = findSession();
+  useTerminalFind.setState({ open: false, target: null });
   session?.clearSearch();
   session?.focus();
 }
@@ -51,8 +73,20 @@ export function matchCounter(r: TerminalSearchResult | null, query: string): str
 let focusedSeq = 0;
 const SEARCH_DELAY_MS = 150;
 
-export function TerminalFindBar({ sessionKey }: { sessionKey: string | null }) {
-  const { open, seq, query, options } = useTerminalFind();
+/**
+ * The find bar over the tool window's active session, or with `session` over a terminal editor
+ * tab's own session; only the bar of the session the find was opened for shows.
+ */
+export function TerminalFindBar({
+  sessionKey,
+  session: own,
+}: {
+  sessionKey: string | null;
+  session?: TerminalSession;
+}) {
+  const { seq, query, options } = useTerminalFind();
+  const open = useTerminalFind((s) => s.open && s.target === (own ?? null));
+  const current = () => own ?? activeSession();
   const bar = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const pending = useRef<number | null>(null);
@@ -70,7 +104,7 @@ export function TerminalFindBar({ sessionKey }: { sessionKey: string | null }) {
   // Each decorated search scans the scrollback and rebuilds up to 2,000 highlights.
   useEffect(() => {
     if (!open) return;
-    const session = activeSession();
+    const session = current();
     if (!session) return;
     const off = session.onSearchResults(setResult);
     if (query) {
@@ -97,7 +131,7 @@ export function TerminalFindBar({ sessionKey }: { sessionKey: string | null }) {
     if (!open) return;
     const element = bar.current;
     const output = element?.parentElement;
-    const session = activeSession();
+    const session = current();
     if (!element || !output || !session) return;
     let frame = 0;
     const update = () => {
@@ -137,7 +171,7 @@ export function TerminalFindBar({ sessionKey }: { sessionKey: string | null }) {
   const find = (direction: "next" | "previous") => {
     if (pending.current !== null) window.clearTimeout(pending.current);
     pending.current = null;
-    activeSession()?.find(query, options, direction);
+    current()?.find(query, options, direction);
   };
   const toggle = (k: keyof TerminalSearchOptions) =>
     useTerminalFind.setState((s) => ({ options: { ...s.options, [k]: !s.options[k] } }));

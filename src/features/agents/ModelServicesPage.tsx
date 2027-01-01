@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { AiModel, AiService, AiProtocol, AiSelection } from "@/bindings";
 import { tx } from "@/platform/i18n";
-import { Button, Checkbox, Dialog, EditableCombo, EmptyState, IconButton, Input, SearchField, Select, T } from "@/ui";
+import { Button, Checkbox, Dialog, EmptyState, IconButton, Input, SearchField, Select, T } from "@/ui";
 import { useSettingsPageFocus } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import { modelServices, protocolLabels, useModelServices } from "@/workbench/modelServices";
@@ -289,6 +289,7 @@ function ServiceEditor({
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [ids, setIds] = useState<string[]>([]);
+  const [selected, setSelected] = useState<string[]>([]);
   const [input, setInput] = useState("");
   const [query, setQuery] = useState("");
   const { name, protocol, baseUrl, models, hasKey, apiKey } = service;
@@ -299,6 +300,30 @@ function ServiceEditor({
   const ready = !disabled && valid && !needsKey;
   const id = input.trim();
   const canAdd = !!id && !/[{}]/.test(id) && !models.some((m) => m.id === id && m.protocol === protocol);
+  // The Model ID field also narrows a long fetched list.
+  const filter = id.toLowerCase();
+  const available = ids.filter(
+    (modelId) =>
+      !models.some((m) => m.id === modelId && m.protocol === protocol) && modelId.toLowerCase().includes(filter),
+  );
+  const allSelected = available.length > 0 && available.every((modelId) => selected.includes(modelId));
+  const count = selected.length;
+  const toggleAll = () => setSelected(allSelected ? [] : available);
+  const addSelected = () => {
+    const next = [...models];
+    for (const modelId of selected) {
+      if (!next.some((m) => m.id === modelId && m.protocol === protocol))
+        next.push({ id: modelId, enabled: true, protocol });
+    }
+    patch({ models: next });
+    setSelected([]);
+    setInput("");
+  };
+  const addSingle = () => {
+    patch({ models: [...models, { id, enabled: true, protocol }] });
+    setInput("");
+    setQuery("");
+  };
   const patch = (changes: Partial<AiService>) => {
     if (!changes.models && changes.name === undefined) {
       setIds([]);
@@ -328,6 +353,7 @@ function ServiceEditor({
       } else {
         const result = await modelServices.test(service);
         setIds(result);
+        setSelected([]);
         setStatus(tx`Connected. Models found: ${result.length}`);
       }
     } catch {
@@ -386,7 +412,7 @@ function ServiceEditor({
         />
         {baseUrl && !valid && (
           <span role="alert" className={styles.hint}>
-            <T>Use HTTPS or local HTTP. Omit credentials, query and fragment.</T>
+            <T>Use HTTPS or local/LAN HTTP. Omit credentials, query and fragment.</T>
           </span>
         )}
         <label htmlFor="service-key">
@@ -473,24 +499,49 @@ function ServiceEditor({
             {busy ? "Testing…" : "Test Connection"}
           </Button>
         </div>
+        {available.length > 0 && (
+          <div className={styles.available}>
+            <div className={styles.availableHeader}>
+              <span className={styles.hint}>
+                <T>Select models to add</T>
+              </span>
+              <Button size="small" variant="ghost" disabled={disabled} onClick={toggleAll}>
+                {allSelected ? tx("Clear") : tx("Select All")}
+              </Button>
+            </div>
+            <div className={styles.availableList} role="list">
+              {available.map((modelId) => (
+                <Checkbox
+                  key={modelId}
+                  checked={selected.includes(modelId)}
+                  disabled={disabled}
+                  onChange={(checked) =>
+                    setSelected(checked ? [...selected, modelId] : selected.filter((s) => s !== modelId))
+                  }
+                  label={
+                    <span className={styles.modelId} title={modelId}>
+                      {modelId}
+                    </span>
+                  }
+                />
+              ))}
+            </div>
+            <Button variant="primary" disabled={disabled || selected.length === 0} onClick={addSelected}>
+              {tx`Add selected (${count})`}
+            </Button>
+          </div>
+        )}
         <div className={styles.line}>
-          <EditableCombo
+          <Input
             aria-label="Model ID"
-            placeholder="Enter a model ID or select a listed model"
-            liveEdit
-            value={input}
+            mono
             disabled={disabled}
-            onChange={setInput}
-            options={ids.map((value) => ({ value, label: value, verbatim: true }))}
+            value={input}
+            placeholder="Enter a model ID or select a listed model"
+            invalid={!!id && !canAdd}
+            onChange={(e) => setInput(e.target.value)}
           />
-          <Button
-            disabled={disabled || !canAdd}
-            onClick={() => {
-              patch({ models: [...models, { id, enabled: true, protocol }] });
-              setInput("");
-              setQuery("");
-            }}
-          >
+          <Button disabled={disabled || !canAdd} onClick={addSingle}>
             Add model
           </Button>
         </div>

@@ -21,7 +21,9 @@ import {
   type ProjectViewRootContribution,
   type ProjectViewRootEntry,
 } from "@/workbench/contributions";
-import { ensureDotnetModel, useDotnet } from "./store";
+import { pageGate } from "@/workbench/mobile/pageGate";
+import { solutionFolderItems } from "./edit";
+import { ensureDotnetModel, rereadSolution, useDotnet } from "./store";
 import { isDotnetProjectPath, isDotnetSolutionPath } from "./target";
 
 const ICON = "project-dotnet";
@@ -48,8 +50,8 @@ const solutionName = (path: string) => {
   return dot > 0 ? name.slice(0, dot) : name;
 };
 
-/** File-index queries for the candidate check: the solutions by extension, `proj` fuzzy-matches every project kind. */
-const CANDIDATE_QUERIES = [".sln", ".slnx", "proj"];
+/** File-index queries for the candidate check: exact solution and project extensions so fuzzy search doesn't match non-.NET paths (e.g. `IdeaProjects` or `repro...java`). */
+const CANDIDATE_QUERIES = [".sln", ".slnx", ".csproj", ".fsproj", ".vbproj"];
 const CANDIDATE_LIMIT = 10000;
 
 /**
@@ -125,6 +127,8 @@ export function dependencies(
         label: nameOf(reference),
         icon: projectIcon(reference),
         leaf: true,
+        // As in Rider, opening a reference selects the project it names.
+        target: reference,
       })),
     },
     {
@@ -160,10 +164,15 @@ export function dependencies(
     : [];
 }
 
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+/** Names as the project tree orders them: natural and case-insensitive, `App` before `app` on a tie. */
+const compareNames = (a: string, b: string) => collator.compare(a, b) || (a < b ? -1 : a > b ? 1 : 0);
+
 /**
  * A solution's children (#7431): its solution folders as nested virtual folder nodes, each with
  * its projects and its solution items (files that open in the editor), then the projects that sit
- * outside every folder. A solution without folders lists its projects flat, as before.
+ * outside every folder. A solution without folders lists its projects flat, as before. Each level
+ * is sorted as in Rider's Solution Explorer, not in the solution file's order.
  */
 export function solutionChildren(
   solution: DotnetSolution,
@@ -191,7 +200,13 @@ export function solutionChildren(
       if (!children) {
         children = [];
         foldersByPath.set(id, children);
-        const node: ProjectViewRootEntry = { id: `folder:${id}`, label: name, icon: SOLUTION_FOLDER_ICON, children };
+        const node: ProjectViewRootEntry = {
+          id: `folder:${id}`,
+          label: name,
+          icon: SOLUTION_FOLDER_ICON,
+          children,
+          menuItems: solutionFolderItems(solution.path, folder.path.slice(0, index + 1)),
+        };
         siblings.push(node);
         counted.set(id, { node, projects: new Set() });
       }
@@ -204,7 +219,13 @@ export function solutionChildren(
     foldersByPath.get(pathId(folder.path))?.push(...folder.projects.map(leaf), ...folder.files.map(file));
   }
   for (const { node, projects } of counted.values()) if (projects.size) node.detail = projectCount(projects.size);
-  return [...roots, ...solution.projects.filter((project) => !inFolders.has(project)).map(leaf)];
+  // Rider's order on each level: solution folders, then projects, then solution items, each by name.
+  const folderNodes = new Set([...counted.values()].map(({ node }) => node));
+  const rank = (entry: ProjectViewRootEntry) => (folderNodes.has(entry) ? 0 : entry.file ? 2 : 1);
+  const sorted = (entries: ProjectViewRootEntry[]) =>
+    entries.sort((x, y) => rank(x) - rank(y) || compareNames(x.label, y.label));
+  for (const children of foldersByPath.values()) sorted(children);
+  return sorted([...roots, ...solution.projects.filter((project) => !inFolders.has(project)).map(leaf)]);
 }
 
 /**
@@ -243,9 +264,11 @@ export function treeRoots(
     return [];
   }
   const model: DotnetWorkspace = loading ? { projects: [], solutions: [...discovered] } : scanned;
-  const projectName = (path: string) => model.projects.find((p) => p.path === path)?.name ?? solutionName(path);
+  // One lookup per project: a large solution's Dependencies name every referenced project.
+  const projectsByPath = new Map(model.projects.map((p) => [p.path, p]));
+  const projectName = (path: string) => projectsByPath.get(path)?.name ?? solutionName(path);
   const projectEntry = (path: string): ProjectViewRootEntry => {
-    const project = model.projects.find((p) => p.path === path);
+    const project = projectsByPath.get(path);
     // As in Rider: the files MSBuild includes, not the project file or `.idea`; files linked from
     // outside the folder (a shared stylecop.json) among them by name.
     const linked = (project?.linkedItems ?? []).map(({ path: file, link }) => ({
@@ -357,22 +380,31 @@ export function activateTree(): () => void {
       // No index to ask yet: the armed retry asks again once it settles.
     }
   };
+  const gate = pageGate("project", () => void scanIfDotnet());
   const subscriptions = [
+    () => gate.dispose(),
     useDotnet.subscribe(sync),
     useProject.subscribe((s, prev) => {
       if (s.project?.root === prev.project?.root) return;
       // Another project's solutions must not show while this one is scanned.
       clear();
-      if (s.project) void scanIfDotnet();
+      if (s.project) gate.request();
+      else gate.cancel();
+    }),
+    // An undone edit, or one of another program.
+    onIdeEvent("fsChanged", (event) => {
+      const changed = new Set([...event.created, ...event.modified]);
+      for (const { path } of useDotnet.getState().model.solutions)
+        if (changed.has(path)) void rereadSolution(path).catch(() => {});
     }),
     // A fresh open raced the index: candidates may be there once indexing ends.
     onIdeEvent("indexState", (event) => {
       if (event.indexing || !retryWhenIndexed) return;
       retryWhenIndexed = false;
-      void scanIfDotnet();
+      gate.request();
     }),
   ];
-  if (useProject.getState().project) void scanIfDotnet();
+  if (useProject.getState().project) gate.request();
   return () => {
     clear();
     subscriptions.forEach((d) => d());

@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent } from "react";
+import type { MouseEvent } from "react";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { commands, type IrohHostInfo, type IrohLinkInfo, type RemoteSession } from "@/platform/ipc";
@@ -32,30 +32,8 @@ export function RemoteStatus() {
   const lost = useRemote((s) => s.lost !== null);
   const takenOver = useRemote((s) => s.takenOver);
   const reconnecting = useRemote((s) => s.reconnecting);
-  const [irohLink, setIrohLink] = useState<IrohLinkInfo | null>(null);
+  const irohLink = useRemote((s) => s.irohLink);
   const isIroh = session?.target.kind === "iroh" && !lost;
-
-  useEffect(() => {
-    if (!isIroh) return;
-    let live = true;
-    const poll = () => {
-      void commands
-        .irohLinkStatus()
-        .then((info) => {
-          if (live) setIrohLink(info);
-        })
-        .catch(() => {});
-    };
-    poll();
-    // Poll quickly right after connect to catch asynchronous UDP hole-punching upgrades (Relay -> Direct).
-    const earlyTimers = [1_000, 3_000, 6_000].map((ms) => setTimeout(poll, ms));
-    const timer = setInterval(poll, 15_000);
-    return () => {
-      live = false;
-      for (const t of earlyTimers) clearTimeout(t);
-      clearInterval(timer);
-    };
-  }, [isIroh, session?.host]);
 
   if (!session) return null;
   const activeIrohLink =

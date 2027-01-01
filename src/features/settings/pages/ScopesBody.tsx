@@ -89,7 +89,7 @@ export function ScopesEditor() {
   }, [scopes.length]);
   const set = (next: NamedScope[]) => setRaw(next);
   const update = (patch: Partial<NamedScope>) => set(scopes.map((s, i) => (i === index ? { ...s, ...patch } : s)));
-  const error = current?.pattern.trim() ? scopeError(current.pattern) : null;
+  const error = current?.pattern.trim() ? scopeError(current, scopes) : null;
   const taken = [...BUILTIN_SCOPES, ...scopes.map((s) => s.name)];
   const nameClash = !!current && taken.filter((n) => n === current.name).length > 1;
 
@@ -154,7 +154,19 @@ export function ScopesEditor() {
                   {errorText(error)}
                 </span>
               ) : (
-                "file:src//*.ts && !file:*.test.ts — paths are relative to the project; // is any folders, * any characters. file[module]:pattern limits a pattern to a module."
+                <>
+                  <T>
+                    {
+                      "file:src//*.ts && !file:*.test.ts — paths are relative to the project; // is any folders, * any characters. file[module]:pattern limits a pattern to a module."
+                    }
+                  </T>
+                  <br />
+                  <T>
+                    {
+                      "src:com.acme..* and test:com.acme..* match packages in source and test roots; .. is any packages. $Name refers to another scope."
+                    }
+                  </T>
+                </>
               )
             }
           >

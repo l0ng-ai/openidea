@@ -100,13 +100,25 @@ export function isPartiallyStaged(fs: FileStatus): boolean {
   );
 }
 
+/** Whether the staged copy still is the one Undo Commit left; set by the commit store. */
+let stagedByUndo: (fs: FileStatus) => boolean = () => false;
+
+export function setStagedByUndo(test: (fs: FileStatus) => boolean): void {
+  stagedByUndo = test;
+}
+
+/** An added file is committed whole anyway; a path deleted since may be a folder with other files now. */
+export const editedAfterUndo = (fs: FileStatus) =>
+  !!fs.staged && fs.staged !== "added" && fs.unstaged === "modified" && stagedByUndo(fs);
+
 /**
  * A partially staged file the commit takes only the staged part of by default. A new file
  * edited after Add to Git (which staged it as it was on creation) is committed whole: its
- * staged side is just that first snapshot, not a selection of changes.
+ * staged side is just that first snapshot, not a selection of changes. So is a file edited after
+ * Undo Commit brought it back.
  */
 export function commitsStagedPart(fs: FileStatus): boolean {
-  return isPartiallyStaged(fs) && fs.staged !== "added";
+  return isPartiallyStaged(fs) && fs.staged !== "added" && !editedAfterUndo(fs);
 }
 
 export function initialCheck(fs: FileStatus, includeByDefault = true): CheckState {
@@ -117,8 +129,15 @@ export function initialCheck(fs: FileStatus, includeByDefault = true): CheckStat
   return commitsStagedPart(fs) ? "staged" : "all";
 }
 
+/**
+ * The inclusion of a file as the commit applies it. A stored `staged` outlives the sides it was
+ * chosen for: with nothing staged it takes nothing, with nothing unstaged the whole change.
+ */
 export function checkOf(fs: FileStatus, checks: ReadonlyMap<string, CheckState>, includeByDefault = true): CheckState {
-  return checks.get(fs.path) ?? initialCheck(fs, includeByDefault);
+  const check = checks.get(fs.path) ?? initialCheck(fs, includeByDefault);
+  if (check !== "staged") return check;
+  if (!fs.staged) return "none";
+  return fs.unstaged ? "staged" : "all";
 }
 
 /** Aggregate checkbox state for a set of files. */
@@ -354,6 +373,10 @@ function tagList(nodes: ChangeNode[], id: string): ChangeNode[] {
   return nodes;
 }
 
+/** The group a file is listed under; null for one the change tree leaves out. */
+export const listedGroup = (fs: FileStatus, byStaging: boolean): GroupId | null =>
+  groupOf(fs) ?? (byStaging && addedThenDeleted(fs) ? "changes" : null);
+
 /**
  * Group roots (Merge Conflicts / Changes / Unversioned Files) with flat or directory
  * children. With change lists, "Changes" is split into one group per list
@@ -384,7 +407,7 @@ export function buildChangeTree(
   const moduleList = byModule ? modules : [];
   const byGroup = new Map<GroupId, FileStatus[]>();
   for (const fs of status) {
-    const kind = groupOf(fs) ?? (byStaging && addedThenDeleted(fs) ? "changes" : null);
+    const kind = listedGroup(fs, byStaging);
     const g = kind === "unversioned" && !showUnversionedSeparately ? "changes" : kind;
     if (!g) continue;
     let list = byGroup.get(g);
@@ -767,15 +790,33 @@ export function filesOf(nodes: readonly ChangeNode[]): FileStatus[] {
   return out;
 }
 
+/** First selected path containing a file, including the file itself. Look up only its ancestors. */
+export function selectionIndex(paths: readonly string[]) {
+  const order = new Map<string, number>();
+  let shortest = Infinity;
+  for (let i = paths.length - 1; i >= 0; i--) {
+    const path = stripSlash(paths[i]!);
+    order.set(path, i);
+    shortest = Math.min(shortest, path.length);
+  }
+  return (path: string) => {
+    let first = order.get(path) ?? paths.length;
+    for (let i = path.indexOf("/", shortest); i >= 0 && first > 0; i = path.indexOf("/", i + 1)) {
+      first = Math.min(first, order.get(path.slice(0, i)) ?? paths.length);
+    }
+    return first === paths.length ? undefined : first;
+  };
+}
+
 /**
  * Changed files at or below `paths` (absolute, a directory expands to its files):
  * the files a drop assigns to a change list. Unversioned and conflicted paths are
  * left out — an unversioned file only joins a list once it has been added to Git.
  */
 export function changedPathsUnder(paths: readonly string[], status: readonly FileStatus[]): string[] {
-  const wanted = paths.map(stripSlash);
+  const selected = selectionIndex(paths);
   return status
     .filter((f) => groupOf(f) === "changes")
     .map((f) => stripSlash(f.path))
-    .filter((p) => wanted.some((w) => p === w || p.startsWith(`${w}/`)));
+    .filter((p) => selected(p) !== undefined);
 }

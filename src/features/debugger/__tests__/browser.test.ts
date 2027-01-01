@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as ipc from "@/platform/ipc";
 import type { RunConfig } from "@/platform/ipc";
 import { registerRunConfigType } from "@/workbench/contributions";
 import { validateConfig } from "@/features/run/configs";
@@ -11,6 +12,7 @@ import {
   isNodeLaunch,
   jsBrowserType,
   loopbackUrls,
+  withBrowserExecutable,
 } from "../browser";
 
 function configOf(params: Record<string, string> = {}): RunConfig {
@@ -104,5 +106,45 @@ describe("the page of a debugged server", () => {
     expect(isNodeLaunch(browserLaunch("page", "http://localhost:5173", "edge", "/p"))).toBe(false);
     expect(isNodeLaunch({ ...node, adapter: "debugpy" })).toBe(false);
     expect(isNodeLaunch(null)).toBe(false);
+  });
+});
+
+describe("the browser program a debug session launches (#11590)", () => {
+  const extra = (l: { extraJson: string | null }) => JSON.parse(l.extraJson ?? "{}") as Record<string, unknown>;
+  const installed = (list: { id: string; executable: string | null }[]) =>
+    vi.spyOn(ipc.commands, "webBrowsers").mockResolvedValue({
+      status: "ok",
+      data: list.map((b) => ({ ...b, name: b.id })),
+    });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("names Chrome's program, or a Chromium build when Chrome isn't installed", async () => {
+    const chromium = String.raw`D:\scoop\me\apps\chromium\current\chrome.exe`;
+    installed([{ id: "chromium", executable: chromium }]);
+    const launch = await withBrowserExecutable(browserLaunch("Shop", "http://localhost:8080", "chrome", "/p"));
+    expect(extra(launch).runtimeExecutable).toBe(chromium);
+
+    installed([
+      { id: "chromium", executable: "/opt/chromium" },
+      { id: "chrome", executable: "/opt/chrome" },
+    ]);
+    expect(
+      extra(await withBrowserExecutable(browserLaunch("Shop", "http://x", "chrome", "/p"))).runtimeExecutable,
+    ).toBe("/opt/chrome");
+    // Edge is never replaced by another browser.
+    expect(extra(await withBrowserExecutable(browserLaunch("Shop", "http://x", "edge", "/p"))).runtimeExecutable).toBe(
+      undefined,
+    );
+  });
+
+  it("keeps a program the configuration names, relative to the project", async () => {
+    const spy = installed([{ id: "chrome", executable: "/opt/chrome" }]);
+    const launch = browserLaunchConfig(
+      configOf({ url: "http://localhost:8080", runtimeExecutable: "bin/chrome" }),
+      "/p",
+    )!;
+    expect(extra(launch).runtimeExecutable).toBe("/p/bin/chrome");
+    expect(extra(await withBrowserExecutable(launch)).runtimeExecutable).toBe("/p/bin/chrome");
+    expect(spy).not.toHaveBeenCalled();
   });
 });

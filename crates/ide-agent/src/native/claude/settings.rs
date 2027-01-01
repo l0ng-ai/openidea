@@ -1,6 +1,7 @@
 //! A session's settings as ACP config options: model, permission mode, effort and ultracode, from
 //! what Claude Code reports in its `initialize` and `get_settings` responses.
 
+use crate::AgentSubagentType;
 use serde_json::{Value, json};
 
 #[derive(Clone, Debug, Default)]
@@ -34,6 +35,7 @@ pub(super) struct Settings {
     pub ultracode: Option<Ultracode>,
     /// ACP `availableCommands`.
     pub commands: Vec<Value>,
+    pub subagent_types: Vec<AgentSubagentType>,
     /// Started without `--allow-dangerously-skip-permissions` (as root), so no bypass mode.
     pub no_bypass: bool,
 }
@@ -104,6 +106,7 @@ impl Settings {
                 on,
             }),
             commands: commands(init.get("commands"), &[]),
+            subagent_types: subagent_types(init.get("agents")),
             no_bypass: false,
         };
         out.model = out.model_value(configured, applied);
@@ -124,8 +127,13 @@ impl Settings {
         if let Some(m) = self.models.iter().find(|m| runs(m)) {
             return m.value.clone();
         }
-        self.models.push(Model { value: applied.to_owned(), name: applied.to_owned(), ..Model::default() });
+        self.list(applied);
         applied.to_owned()
+    }
+
+    /// Offers `model` even though Claude Code doesn't list it.
+    fn list(&mut self, model: &str) {
+        self.models.push(Model { value: model.to_owned(), name: model.to_owned(), ..Model::default() });
     }
 
     fn current_model(&self) -> Option<&Model> {
@@ -134,6 +142,9 @@ impl Settings {
 
     /// After a model change: an effort it doesn't offer goes back to the default.
     pub fn set_model(&mut self, value: &str) {
+        if !self.models.iter().any(|m| m.value == value) {
+            self.list(value);
+        }
         self.model = value.to_owned();
         let efforts = self.current_model().map(|m| m.efforts.clone()).unwrap_or_default();
         if self.effort != "default" && !efforts.contains(&self.effort) {
@@ -248,6 +259,20 @@ pub(super) fn commands(list: Option<&Value>, terminal_only: &[String]) -> Vec<Va
         .collect()
 }
 
+/// The project's, the user's, the plugins' and the built-in subagents.
+fn subagent_types(list: Option<&Value>) -> Vec<AgentSubagentType> {
+    list.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|a| {
+            Some(AgentSubagentType {
+                name: a.get("name")?.as_str()?.to_owned(),
+                description: a.get("description").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            })
+        })
+        .collect()
+}
+
 fn capitalize(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
@@ -315,6 +340,26 @@ mod tests {
         assert_eq!(s.options().as_array().unwrap().len(), 2, "no effort option without levels");
         let cmds = commands(init().get("commands"), &["doctor".into()]);
         assert_eq!(cmds, vec![json!({"name": "review", "description": "Review", "input": {"hint": "[pr]"}})]);
+    }
+
+    #[test]
+    fn subagents_keep_their_name_and_description() {
+        let agents = json!({ "agents": [
+            { "name": "code-reviewer", "description": "Reviews a finished change", "model": "sonnet" },
+            { "name": "Release Notes Writer", "description": "Writes the release notes" }
+        ] });
+        let subagent = |name: &str, description: &str| AgentSubagentType {
+            name: name.to_owned(),
+            description: description.to_owned(),
+        };
+        assert_eq!(
+            Settings::from_cli(&agents, &json!({})).subagent_types,
+            [
+                subagent("code-reviewer", "Reviews a finished change"),
+                subagent("Release Notes Writer", "Writes the release notes")
+            ]
+        );
+        assert_eq!(Settings::from_cli(&init(), &json!({})).subagent_types, []);
     }
 
     #[test]

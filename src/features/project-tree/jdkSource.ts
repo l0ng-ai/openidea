@@ -11,6 +11,7 @@
  * cross-class navigation, the same way IDEA shows SDK sources through the PSI index.
  */
 
+import { inJavaPackage as inPackage } from "@/editor/lsp/docLinks/symbols";
 import { call, commands, nextRequestId, type SymbolKind, type WorkspaceSymbol } from "@/platform/ipc";
 
 const TYPE_KINDS = new Set<SymbolKind>(["class", "interface", "enum", "struct"]);
@@ -50,13 +51,6 @@ export function jdkSourceCoordinates(path: string): JdkSourceCoordinates | null 
   if (!/^[A-Za-z_$][\w$]*$/.test(simple)) return null;
   if (pkg && !/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(pkg)) return null;
   return { simple, pkg };
-}
-
-/** Some servers prepend the archive or module to the package (`app.jar com.x`, `java.base java.lang`). */
-function inPackage(container: string | null, pkg: string): boolean {
-  const c = container ?? "";
-  if (c === pkg) return true;
-  return pkg !== "" && c.endsWith(pkg) && /[^\w$.]$/.test(c.slice(0, -pkg.length));
 }
 
 export type JdkSourceTarget = { path: string; line: number; col: number };

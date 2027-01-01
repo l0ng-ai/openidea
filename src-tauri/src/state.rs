@@ -1,6 +1,7 @@
-use crate::events::{TauriSink, coalescing_sink};
+use crate::events::TauriSink;
 use ide_core::{EventSink, IdeEvent, IdeResult, SharedSink};
 use ide_host::OpenedProject;
+use ide_host::coalesce::coalescing_sink;
 use ide_language::{LanguageRegistry, Syntax};
 use ide_workspace::RecentProjects;
 use std::path::Path;
@@ -17,6 +18,8 @@ pub struct AppState {
     pub host: Arc<Host>,
     pub startup: Startup,
     pub updates: crate::updates::Updates,
+    /// The OpenIDEA account (`None`: this build has no account service).
+    pub account: Option<Arc<ide_account::Account>>,
     pub recent: RecentProjects,
     /// Plugins (`ide_host::plugins`), shared by all windows.
     pub plugins: Arc<ide_host::plugins::PluginHost>,
@@ -24,6 +27,10 @@ pub struct AppState {
     pub askpass: Option<ide_ssh::askpass::AskpassServer>,
     /// Remote development connections, by window label.
     pub remote_dev: crate::remote_dev::Connections,
+    /// Passwords saved in remote windows of hosts without a credential store.
+    pub host_secrets: ide_host::client_secrets::HostSecrets,
+    pub new_project_hosts: crate::remote_dev::NewProjectHosts,
+    pub typed_folders: ide_ssh::folders::TypedFolders,
     /// Paired remote hosts reachable over iroh P2P.
     pub iroh: Arc<crate::remote_iroh::RemoteIroh>,
     /// Phones paired with this desktop, and their connections.
@@ -32,6 +39,8 @@ pub struct AppState {
     pub built_in_server: crate::built_in_server::BuiltInServer,
     /// The embedded web IDE server (`Settings › Tools › Web Server`).
     pub web_server: crate::web_server::DesktopWebServer,
+    /// Listeners for sign-ins in the web browser.
+    pub oauth_callbacks: crate::commands::oauth::OauthCallbacks,
     /// Broadcasts to every window.
     pub sink: SharedSink,
 }
@@ -149,17 +158,30 @@ impl AppState {
             // An encrypted SSH key's passphrase is asked for in the same dialog as `ssh`'s.
             host.ssh.set_auth_prompt(server.prompter());
         }
+        let iroh = Arc::new(crate::remote_iroh::RemoteIroh::new(&config_dir, &data_dir));
+        let iroh_fs = iroh.clone();
+        host.remote.set_iroh_fs(Arc::new(move |host_id: &str| {
+            let iroh = iroh_fs.clone();
+            let host_id = host_id.to_owned();
+            Box::pin(async move { iroh.open_fs(&host_id).await })
+        }));
         Ok(Self {
             recent: RecentProjects::load(&config_dir),
             updates: Default::default(),
+            account: ide_account::service_url()
+                .map(|url| Arc::new(ide_account::Account::new(url, data_dir.join("account.json")))),
             askpass,
             sink: global_sink,
             plugins: crate::commands::plugin::create_host(&app, &data_dir, &host)?,
             remote_dev: crate::remote_dev::Connections::default(),
-            iroh: Arc::new(crate::remote_iroh::RemoteIroh::new(&config_dir, &data_dir)),
+            host_secrets: ide_host::client_secrets::HostSecrets::new(&data_dir),
+            new_project_hosts: Default::default(),
+            typed_folders: Default::default(),
+            iroh,
             mobile,
             built_in_server: crate::built_in_server::BuiltInServer::default(),
             web_server: crate::web_server::DesktopWebServer::default(),
+            oauth_callbacks: Default::default(),
             host,
             startup: Startup {
                 process_to_main,
@@ -205,7 +227,15 @@ impl AppState {
         Ok(opened)
     }
 
+    /// Applies Settings › General › Project › recent projects limit (0 = the default cap),
+    /// trimming the stored list when the cap went down.
+    pub fn sync_recent_limit(&self) -> IdeResult<()> {
+        let limit = self.host.global_settings.effective().general.recent_projects_limit;
+        self.recent.set_max(if limit == 0 { ide_workspace::recent::MAX_RECENT_PROJECTS } else { limit as usize })
+    }
+
     pub fn record_project(&self, project: &Project) -> IdeResult<()> {
+        self.sync_recent_limit()?;
         ide_host::ops::project::record_recent(&self.recent, project)?;
         crate::jump_list::refresh(&self.app, self.recent.list());
         Ok(())
@@ -300,13 +330,13 @@ fn system_ui_language() -> Option<String> {
 }
 
 /// The window that shows a credential prompt asked while `focused` has focus. Settings (Test
-/// Connection asks for a key's passphrase) and Get from VCS (a clone asks for a password) show it
+/// Connection asks for a key's passphrase) and the Clone and New Project windows show it
 /// themselves: they stay above their project window, which would hide the prompt. Other
 /// auxiliary windows hand it to their project window.
 fn askpass_window(focused: &str) -> String {
     use crate::windows::AuxKind;
     match crate::windows::auxiliary(focused) {
-        Some((AuxKind::Settings | AuxKind::Clone, _)) => focused.to_owned(),
+        Some((AuxKind::Settings | AuxKind::Clone | AuxKind::NewProject, _)) => focused.to_owned(),
         _ => AppState::owner_window(focused).to_owned(),
     }
 }
@@ -351,6 +381,6 @@ mod tests {
         assert_eq!(super::askpass_window("main"), "main");
         assert_eq!(super::askpass_window("settings-main"), "settings-main");
         assert_eq!(super::askpass_window("clone-project-2"), "clone-project-2");
-        assert_eq!(super::askpass_window("new-project-main"), "main");
+        assert_eq!(super::askpass_window("new-project-main"), "new-project-main");
     }
 }

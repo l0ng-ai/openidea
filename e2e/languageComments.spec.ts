@@ -1,4 +1,4 @@
-import { expect, test } from "./fixtures";
+import { expect, stubDesktop, test } from "./fixtures";
 
 test("a language= comment highlights the next string as that language", async ({ workbench: page }) => {
   await page.evaluate(async () => {
@@ -72,4 +72,51 @@ test("a # language= comment highlights the next string in Python and follows edi
   });
   await expect(content.locator("span").filter({ hasText: /^SELECT$/ })).toHaveCount(0);
   await expect(content.locator("span").filter({ hasText: /^"SELECT id, total FROM orders"$/ })).toBeVisible();
+});
+
+test("Inject language writes the comment for a picked language, and Uninject language removes it", async ({
+  workbench: page,
+}) => {
+  const path = "/dev/acme-api/src/main/java/acme/Totals.java";
+  const line = '  String find = "SELECT id FROM orders";';
+  await page.evaluate(
+    async ([path, line]) => {
+      const backend = "/src/editor/core/backend.ts";
+      (await import(/* @vite-ignore */ backend))
+        .docBackend()
+        .files.set(path, ["class Totals {", line, "}", ""].join("\n"));
+      const service = "/src/workbench/contributions.ts";
+      await (
+        await import(/* @vite-ignore */ service)
+      )
+        .editorService()
+        .openFile(path, { selection: { line: 1, col: line!.indexOf("SELECT") + 2 }, focus: true });
+    },
+    [path, line],
+  );
+  await stubDesktop(page);
+  await page.evaluate(() => {
+    window.__ipc.handlers.lsp_code_actions = () => [];
+  });
+  const editor = page.locator('.cm-editor[data-language="Java"] .cm-content');
+  const lines = editor.locator(".cm-line");
+  const keyword = editor.locator("span").filter({ hasText: /^SELECT$/ });
+  await expect(editor).toBeFocused();
+  await expect(keyword).toHaveCount(0);
+
+  await page.keyboard.press("Alt+Enter");
+  await page.getByRole("option", { name: "Inject language…" }).click();
+  await expect(page.getByRole("option", { name: "JSON", exact: true })).toBeVisible();
+  await page.keyboard.type("postg");
+  await expect(page.getByRole("option")).toHaveText(["PostgreSQL"]);
+  await page.keyboard.press("Enter");
+  await expect(lines.nth(1)).toHaveText("  // language=PostgreSQL");
+  await expect(keyword).toBeVisible();
+  await expect(editor).toBeFocused();
+
+  await page.keyboard.press("Alt+Enter");
+  await page.getByRole("option", { name: "Uninject language" }).click();
+  await expect(lines.nth(1)).toHaveText(line);
+  await expect(keyword).toHaveCount(0);
+  await expect(editor).toBeFocused();
 });

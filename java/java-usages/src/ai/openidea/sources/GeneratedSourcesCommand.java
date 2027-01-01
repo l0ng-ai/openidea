@@ -1,5 +1,6 @@
 package ai.openidea.sources;
 
+import ai.openidea.maven.CompilerOutput;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -28,6 +29,9 @@ import org.eclipse.jdt.ls.core.internal.JavaLanguageServerPlugin;
  * dropped again when they are no longer in that list, so a later reload does not keep a
  * source folder Maven has cleaned. Entries m2e or build-helper already created are left
  * as they are.
+ *
+ * <p>It runs after each import and update, so it also has JDT compile every Maven module into
+ * {@link CompilerOutput}'s folder.
  */
 public final class GeneratedSourcesCommand implements IDelegateCommandHandler {
     static final String MARKER = "openidea.generatedSource";
@@ -116,6 +120,14 @@ public final class GeneratedSourcesCommand implements IDelegateCommandHandler {
                         : new IClasspathAttribute[] { JavaCore.newClasspathAttribute(MARKER, "true") };
                 next.add(JavaCore.newSourceEntry(entry.getKey(), new IPath[0], new IPath[0], null, attributes));
                 changed = true;
+            }
+            // Also moves the output of modules imported before, and of the folders just added.
+            IFolder classes = CompilerOutput.folder(project.getProject(), monitor);
+            if (classes != null) {
+                for (int i = 0; i < next.size(); i++) {
+                    IClasspathEntry entry = CompilerOutput.redirect(classes, next.get(i), project.getOutputLocation());
+                    if (entry != next.set(i, entry)) changed = true;
+                }
             }
             if (!changed) return false;
             project.setRawClasspath(next.toArray(IClasspathEntry[]::new), monitor);

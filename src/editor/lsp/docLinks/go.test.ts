@@ -6,6 +6,7 @@ const files: Record<string, string> = {
   "/p/cmd/main.go": 'package main\n\nimport (\n\t"fmt"\n\tst "example.com/p/store"\n\t_ "embed"\n)\n',
   "/p/store/store.go": 'package store\n\nimport "time"\n\ntype Note struct{ At time.Time }\n',
   "/p/conv/conv.go": 'package conv\n\nimport (\n\tam "example.com/p/a/model"\n\tbm "example.com/p/b/model"\n)\n',
+  "/p/conv/noted.go": 'package conv\n\nimport (\n\t"fmt" // for (Item).String\n\tbm "example.com/p/b/model"\n)\n',
   [`${GOROOT}/builtin/builtin.go`]:
     "package builtin\n\n// bool is…\ntype bool bool\n\nconst (\n\ttrue = 0 == 0\n)\n\ntype error interface {\n\tError() string\n}\n\nfunc len(v Type) int\n",
 };
@@ -80,6 +81,55 @@ describe("pkg.go.dev links", () => {
 });
 
 describe("Go names", () => {
+  it("reads the whole import list past brackets in comments", () => {
+    const text = [
+      "// Package x renders (some) pages.",
+      "package x",
+      "",
+      "import (",
+      '\t"fmt" // for (x)',
+      '\t/* "a/b" :) */',
+      '\t// "c/d" )',
+      '\tht "html/template" /* not text/template */',
+      "\traw `example.com/raw`",
+      '\t. "math"; _ "embed"; "os"',
+      ")",
+      'import /* one */ "text/template"',
+    ];
+    const want = [
+      ["fmt", "fmt"],
+      ["ht", "html/template"],
+      ["raw", "example.com/raw"],
+      ["os", "os"],
+      ["template", "text/template"],
+    ];
+    expect([...goImports(text.join("\n"))]).toEqual(want);
+    expect([...goImports(text.join("\r\n"))]).toEqual(want);
+  });
+
+  it.each(["const src = `", "var src = `", "func f() { g(`", "type t struct{} // `", "/*"])(
+    "reads no imports from the code after them: %s",
+    (start) => {
+      const text = `package x\n\nimport "text/template"\n\n${start}\nimport "html/template"\n`;
+      expect([...goImports(text)]).toEqual([["template", "text/template"]]);
+    },
+  );
+
+  it.each([
+    ["a quote", 'import (\n\t"fmt\n\t"os"\n)'],
+    ["a backtick", 'import (\n\t`fmt\n\t"os"\n)\n\ntype t struct {\n\tA int `json:"a"`\n}'],
+    ["an alias", 'import (\n\t_\n\t"os"\n)'],
+    ["a keyword", 'import "os"\n\nfun main() { os.Open("conf/os") }'],
+    ["a bracket", 'import (\n\t"os"\n\nfunc main() { os.Open("conf/os") }'],
+  ])("reads the other imports while %s is half typed", (_, text) => {
+    expect([...goImports(`package x\n\n${text}\n`)]).toEqual([["os", "os"]]);
+  });
+
+  it("reads no imports from a file without them", () => {
+    expect([...goImports("")]).toEqual([]);
+    expect([...goImports('package x\n\nvar a = "b/c"\n')]).toEqual([]);
+  });
+
   it("reads import names, aliases and package names", () => {
     expect([...goImports(files["/p/cmd/main.go"]!)]).toEqual([
       ["fmt", "fmt"],
@@ -124,6 +174,12 @@ describe("Go names", () => {
       { qualifier: "yaml", name: "Node" },
       { declaring: null, current },
       "/mod/yaml/yaml.go",
+    ],
+    [
+      "alias after a comment with brackets",
+      { qualifier: "bm", name: "Item" },
+      { declaring: null, current: "/p/conv/noted.go" },
+      "/p/b/model/model.go",
     ],
     ["same package name twice: ambiguous", { qualifier: "model", name: "Item" }, { declaring: null, current }, null],
     [

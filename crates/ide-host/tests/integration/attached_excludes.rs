@@ -35,7 +35,7 @@ async fn scoped(host: &Host, scope: ide_search::SearchScope, exclude: &[&str]) -
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn explicit_directory_search_enters_only_the_selected_exclusion() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let (app, member) = (base.join("app"), base.join("member"));
     let nested = app.join("nested");
     for root in [&app, &member, &nested] {
@@ -101,7 +101,7 @@ fn indexed(host: &Host, name: &str) -> Vec<PathBuf> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn attached_projects_keep_their_own_excluded_folders() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let (app, lib) = (base.join("app"), base.join("lib"));
     // Both projects have a `gen` and a `dist` folder.
     for root in [&app, &lib] {
@@ -169,7 +169,7 @@ async fn attached_projects_keep_their_own_excluded_folders() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn excluding_a_members_directory_symlink_keeps_its_target_visible() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let (app, member) = (base.join("app"), base.join("member"));
     std::fs::create_dir(&app).unwrap();
     std::fs::create_dir_all(member.join("src/alias")).unwrap();
@@ -203,7 +203,7 @@ async fn excluding_a_members_directory_symlink_keeps_its_target_visible() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mark_directory_as_excluded_writes_the_attached_projects_settings() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let (app, lib, other) = (base.join("app"), base.join("lib"), base.join("other"));
     for dir in [app.join("gen"), lib.join("gen"), other.clone()] {
         std::fs::create_dir_all(dir).unwrap();
@@ -249,7 +249,7 @@ async fn mark_directory_as_excluded_writes_the_attached_projects_settings() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_excluded_file_is_left_out_of_find_in_files_and_the_index() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let (app, lib) = (base.join("app"), base.join("lib"));
     // Both projects have a `package-lock.json` at their root.
     for root in [&app, &lib] {

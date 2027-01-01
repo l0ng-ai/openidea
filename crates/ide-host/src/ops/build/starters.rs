@@ -23,7 +23,7 @@ pub(crate) struct StarterSession {
 
 fn pom_path(project: &Project, path: &Path) -> IdeResult<PathBuf> {
     project.require_trust()?;
-    let real = dunce::canonicalize(path)?;
+    let real = ide_core::canonicalize(path)?;
     if !path.is_absolute()
         || path.file_name() != Some("pom.xml".as_ref())
         || real.file_name() != path.file_name()
@@ -114,7 +114,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn starters_recheck_trust_and_snapshot_then_apply_one_undoable_edit() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let root = base.join("demo");
         std::fs::create_dir(&root).unwrap();
         let path = root.join("pom.xml");

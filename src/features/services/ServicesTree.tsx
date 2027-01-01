@@ -13,6 +13,7 @@ import {
   EmptyState,
   Icon,
   IconButton,
+  Spinner,
   SplitGroup,
   SplitHandle,
   SplitPanel,
@@ -49,10 +50,14 @@ export const SERVICES_VIEW_FOCUS = "servicesViewFocus";
 
 /** Reports one provider's roots into the tree store (hooks can't run in a loop over providers). */
 function ProviderRoots({ provider }: { provider: ServiceProviderContribution }) {
+  const shown = usePaneShown();
   const roots = provider.useRoots();
   useEffect(() => setProviderRoots(provider.id, roots), [provider.id, roots]);
   useEffect(() => () => clearProviderRoots(provider.id), [provider.id]);
-  useEffect(() => provider.watch?.(), [provider]);
+  useEffect(() => {
+    if (!shown) return;
+    return provider.watch?.();
+  }, [provider, shown]);
   return null;
 }
 
@@ -82,7 +87,16 @@ function Row({
   const txTemplate = useTxTemplate();
   return (
     <span className={clsx(styles.row, state.selected && styles.rowSelected)}>
-      <Icon name={item.icon} size={16} className={styles.icon} />
+      {item.loading ? (
+        <Spinner
+          size={16}
+          variant="spokes"
+          className={styles.icon}
+          label={item.detail ? txTemplate(item.detail) : tx("Loading")}
+        />
+      ) : (
+        <Icon name={item.icon} size={16} className={styles.icon} />
+      )}
       <span className={clsx(styles.label, state.selected && styles.selectedLabel, item.dim && styles.dim)}>
         {item.label}
       </span>

@@ -1,3 +1,4 @@
+import { conversationOf } from "@/test/conversation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { AgentEntry, AgentEvent, AgentRecoveryReport, AgentTask } from "@/bindings";
@@ -48,6 +49,7 @@ const backend = vi.hoisted(() => ({
   markRead: vi.fn(async (_task: string) => ({ status: "ok" as const, data: null })),
   setRecoveryWindow: vi.fn(async (_task: string, _minutes: number | null) => ({ status: "ok" as const, data: null })),
   pokeNetwork: vi.fn(async () => ({ status: "ok" as const, data: null })),
+  backgroundOutput: vi.fn(),
   cancel: vi.fn(async (_task: string) => ({ status: "ok" as const, data: null })),
 }));
 
@@ -62,6 +64,10 @@ vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({
     onDragDropEvent: async () => () => {},
   }),
+}));
+
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  getCurrentWebviewWindow: () => ({ listen: async () => () => {} }),
 }));
 
 vi.mock("@/platform/ipc", async (original) => {
@@ -79,6 +85,9 @@ vi.mock("@/platform/ipc", async (original) => {
       agentProviders: async () => ({ status: "ok", data: [] }),
       agentChanges: async () => ({ status: "ok", data: [] }),
       agentGroupedChanges: async () => ({ status: "ok", data: { uncommitted: [], commits: [] } }),
+      get agentConversation(): ReturnType<typeof conversationOf> {
+        return conversationOf(this.agentEntries);
+      },
       agentEntries: async () => ({ status: "ok", data: backend.entries }),
       agentCommands: async () => ({ status: "ok", data: [] }),
       vcsRemotes: async () => ({ status: "ok", data: [] }),
@@ -90,6 +99,8 @@ vi.mock("@/platform/ipc", async (original) => {
       agentSetRecoveryWindow: (task: string, minutes: number | null) => backend.setRecoveryWindow(task, minutes),
       agentPokeNetwork: () => backend.pokeNetwork(),
       agentCancel: (task: string) => backend.cancel(task),
+      agentBackgroundOutput: (task: string, id: string, from: number | null) =>
+        backend.backgroundOutput(task, id, from),
     },
   };
 });
@@ -286,6 +297,67 @@ describe("sidebar, tab dot, and status bar indicators for closed chat tabs", () 
   });
 });
 
+describe("background command output", () => {
+  const command = { id: "b1", kind: "local_bash", description: "npm run watch", startedMs: 1000, hasOutput: true };
+  const other = { id: "m1", kind: "monitor", description: "Watch the deploy", startedMs: 1000 };
+  const composer = (task: AgentTask) => (
+    <SessionComposer
+      task={task}
+      focusRequest={0}
+      focusRoot={{ current: null }}
+      entries={[]}
+      changes={null}
+      commits={[]}
+      onOpenChanges={() => {}}
+      onOpenSubagent={() => {}}
+    />
+  );
+  const ok = (text: string, end: number, reset: boolean) => ({ status: "ok", data: { text, end, reset } });
+
+  it("opens below its row, grows while the command runs, and stays when it ends", async () => {
+    vi.useFakeTimers();
+    try {
+      const task = makeTask("t1", { background: [command] });
+      const { rerender } = render(composer(task));
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+      expect(backend.backgroundOutput).not.toHaveBeenCalled();
+
+      backend.backgroundOutput.mockResolvedValueOnce(ok("one\n", 4, true));
+      const row = screen.getByRole("button", { name: "npm run watch" });
+      await act(async () => fireEvent.click(row));
+      expect(row).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByLabelText("Output")).toHaveTextContent("one");
+
+      backend.backgroundOutput.mockResolvedValueOnce(ok("\x1b[32mtwo\x1b[0m\n", 8, false));
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      expect(backend.backgroundOutput).toHaveBeenLastCalledWith("t1", "b1", 4);
+      expect(screen.getByLabelText("Output").textContent).toBe("one\ntwo\n");
+
+      backend.backgroundOutput.mockResolvedValue(ok("one\ntwo\nend\n", 12, true));
+      await act(async () => rerender(composer({ ...task, background: [] })));
+      expect(screen.getByLabelText("Output")).toHaveTextContent("end");
+      expect(screen.getByText("Finished")).toBeInTheDocument();
+      const reads = backend.backgroundOutput.mock.calls.length;
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+      expect(backend.backgroundOutput).toHaveBeenCalledTimes(reads);
+
+      fireEvent.click(screen.getByRole("button", { name: "npm run watch" }));
+      expect(screen.queryByText("npm run watch")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says when the output can't be read, and leaves rows without one alone", async () => {
+    backend.backgroundOutput.mockResolvedValue({ status: "error", error: { kind: "notFound", message: "gone" } });
+    render(composer(makeTask("t1", { background: [command, other] })));
+    fireEvent.click(screen.getByRole("button", { expanded: false, name: /background/i }));
+    expect(screen.queryByRole("button", { name: "Watch the deploy" })).not.toBeInTheDocument();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "npm run watch" })));
+    expect(screen.getByText("The output isn't available")).toBeInTheDocument();
+  });
+});
+
 describe("reopen balloons, remote daemon restart detection, and browser online wake", () => {
   it("surfaces interrupted & auto-resumed balloons on first reconcile and suppresses duplicates on client Wi-Fi reconnect", async () => {
     backend.tasks = [makeTask("t1", { interrupted: { reason: "restart", atMs: 1000 } })];
@@ -435,13 +507,58 @@ describe("inline Interrupted banner, Waiting for network banner, and RecoveryTur
     );
 
     expect(screen.getByText("Waiting for network connection…")).toBeInTheDocument();
-    expect(screen.getByText(/Connection lost — probing in/)).toBeInTheDocument();
+    expect(screen.getByText(/Connection lost — probing in/, { ignore: "[role=status]" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Resume Now" }));
     await vi.waitFor(() => expect(backend.resumeTask).toHaveBeenCalledWith("n1"));
 
     fireEvent.click(screen.getAllByRole("button", { name: "Stop" })[0]!);
     await vi.waitFor(() => expect(backend.cancel).toHaveBeenCalledWith("n1"));
+  });
+
+  it("does not put the ticking retry countdown in the network banner status live region", async () => {
+    vi.useFakeTimers();
+    try {
+      const now = Date.now();
+      const netTask = makeTask("n-live", {
+        status: "running",
+        retry: {
+          attempt: 3,
+          maxRetries: null,
+          retryAtMs: now + 25_000,
+          error: "ENOTFOUND api.anthropic.com",
+          deadlineMs: now + 50 * 60_000,
+        },
+      });
+      useAgents.setState({ tasks: new Map([["n-live", netTask]]) });
+      render(
+        <SessionComposer
+          task={netTask}
+          focusRequest={0}
+          focusRoot={{ current: null }}
+          entries={[]}
+          changes={null}
+          commits={[]}
+          onOpenChanges={() => {}}
+          onOpenSubagent={() => {}}
+        />,
+      );
+
+      const visible = screen.getByText(/Connection lost — probing in/, { ignore: "[role=status]" });
+      expect(visible).toBeInTheDocument();
+      const visibleBefore = visible.textContent;
+      const statuses = screen.getAllByRole("status");
+      const announced = statuses.map((el) => el.textContent);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2500);
+      });
+      expect(screen.getByText(/Connection lost — probing in/, { ignore: "[role=status]" }).textContent).not.toBe(
+        visibleBefore,
+      );
+      expect(screen.getAllByRole("status").map((el) => el.textContent)).toEqual(announced);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows the retry number during backoff and offers Retry once Cursor keeps failing", async () => {
@@ -474,6 +591,36 @@ describe("inline Interrupted banner, Waiting for network banner, and RecoveryTur
     expect(screen.getByText("Cursor requests kept failing. Automatic retries have stopped.")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await vi.waitFor(() => expect(backend.resumeTask).toHaveBeenCalledWith(paused.id));
+  });
+
+  it("shows a live last-activity heartbeat once a running turn is quiet for at least a minute and clears it on streamed updates", () => {
+    const now = Date.now();
+    const task = makeTask("heartbeat", { status: "running" });
+    const entries: AgentEntry[] = [
+      { type: "user", text: "run suite", attachments: [], sentMs: now - 30 * 60_000, doneMs: null },
+      { type: "agent", text: "step 1 done", sentMs: now - 4 * 60_000 },
+    ];
+    const view = render(<WorkingRow task={task} entries={entries} subagent={null} revision={1} />);
+    expect(screen.getByText("Updated 4m ago")).toBeVisible();
+
+    // Advancing revision marks fresh streaming activity now, hiding the stale heartbeat.
+    view.rerender(<WorkingRow task={task} entries={entries} subagent={null} revision={2} />);
+    expect(screen.queryByText(/Updated .* ago/)).toBeNull();
+
+    // A short active run (< 1m idle) never shows the heartbeat.
+    const activeEntries: AgentEntry[] = [
+      { type: "user", text: "quick", attachments: [], sentMs: now - 45_000, doneMs: null },
+      { type: "agent", text: "working", sentMs: now - 10_000 },
+    ];
+    view.rerender(
+      <WorkingRow
+        task={makeTask("fast", { status: "running" })}
+        entries={activeEntries}
+        subagent={null}
+        revision={1}
+      />,
+    );
+    expect(screen.queryByText(/Updated .* ago/)).toBeNull();
   });
 
   it("renders synthetic recovery User entries as a compact separator pill instead of a chat bubble", () => {

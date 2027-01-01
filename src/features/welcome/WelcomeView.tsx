@@ -10,7 +10,7 @@ import { stageLabel, useConnectDialog } from "@/features/remote-dev/model";
 import { Icon, IconButton, Menu, ProgressBar, Spinner, type MenuItem, Button, T } from "@/ui";
 import { useSettingsPages } from "@/workbench/contributions";
 import { ErrorBoundary, Slot } from "@/workbench/ErrorBoundary";
-import logo from "@/assets/openidea-logo.svg";
+import { useAppIcon } from "@/platform/appIcon";
 import { CustomizePage } from "./CustomizePage";
 import { ProjectsPage } from "./ProjectsPage";
 import { loadRecent, useRecent } from "./recent";
@@ -137,6 +137,7 @@ function Reopening({ location }: { location: string }) {
 }
 
 export function WelcomeView() {
+  const logo = useAppIcon();
   const t = useT();
   const tx = useTx();
   const version = useRecent((s) => s.version);

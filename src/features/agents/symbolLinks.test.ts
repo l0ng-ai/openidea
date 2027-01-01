@@ -287,6 +287,18 @@ describe("lookupSymbols", () => {
     expect(asked).toEqual([["FooView", "load"], ["BarView"], ["load"]]);
   });
 
+  it("asks again after a failed request", async () => {
+    let fails = true;
+    mockIPC((cmd) => {
+      if (cmd !== "find_symbols_named") return null;
+      if (fails) throw new Error("closed");
+      return [symbol("load", "/repo/load.ts")];
+    });
+    expect(await lookupSymbols("/failing", ["load"]).get("load")).toEqual([]);
+    fails = false;
+    expect(await lookupSymbols("/failing", ["load"]).get("load")).toHaveLength(1);
+  });
+
   it("answers every name of one request even when it exceeds the per-folder limit", async () => {
     mockIPC((cmd, args) => {
       if (cmd !== "find_symbols_named") return null;

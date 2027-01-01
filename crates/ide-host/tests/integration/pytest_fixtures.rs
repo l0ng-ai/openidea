@@ -111,7 +111,7 @@ def test_b(db):
 
 async fn open() -> Opened {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("proj");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("proj");
     let tests = root.join("tests");
     std::fs::create_dir_all(&tests).unwrap();
     std::fs::write(root.join("pytest.ini"), "[pytest]\npython_files = test_*.py check_*.py\n").unwrap();

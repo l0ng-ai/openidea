@@ -4,16 +4,18 @@
  * panel, the multi-line editor). The grid's inline cell editor counts as the grid: the cell is confirmed first.
  */
 import { flushSync } from "react-dom";
-import { setContext } from "@/platform/context";
+import { setContext, type ContextKeys } from "@/platform/context";
 
 /** Toolbar and row commands of a table editor or result grid, run as `db.*` actions. */
 export type TableCommand =
   | "reload"
+  | "autoRefresh"
   | "firstPage"
   | "previousPage"
   | "nextPage"
   | "lastPage"
   | "addRow"
+  | "duplicateRows"
   | "exportData"
   | "deleteRows"
   | "restoreRows"
@@ -36,6 +38,8 @@ export interface TableEditorHandle {
   dirty: boolean;
   submit(): void;
   revert(): void;
+  /** Shows the statements Submit would run. */
+  preview(): void;
   showColumns(): void;
   /** Focuses the WHERE or ORDER BY field with its text selected; absent on editors without them. */
   editFilter?(kind: "where" | "order"): void;
@@ -45,6 +49,8 @@ export interface TableEditorHandle {
 
 const handles = new WeakMap<Element, TableEditorHandle>();
 let active: TableEditorHandle | null = null;
+/** The editor that has focus or had it last. */
+let latest: TableEditorHandle | null = null;
 let editingCell = false;
 
 const isCellEditor = (el: Element) => el.matches("[data-cell-editor]");
@@ -52,6 +58,7 @@ const isTextField = (el: Element) =>
   !isCellEditor(el) && !!el.closest("input, textarea, select, [contenteditable='true']");
 
 function update() {
+  if (active) latest = active;
   setContext("dbTableEditorFocus", !!active);
   setContext("dbTableEditorChanges", !!active && (active.dirty || editingCell));
 }
@@ -76,6 +83,7 @@ export function registerTableEditor(root: Element, handle: TableEditorHandle): (
   return () => {
     handles.delete(root);
     if (active === handle) active = null;
+    if (latest === handle) latest = null;
     update();
   };
 }
@@ -85,9 +93,12 @@ export function tableEditorChanged(handle: TableEditorHandle) {
   if (active === handle) update();
 }
 
-/** The active editor as is, for enablement checks (no side effects). */
-export function focusedTableEditor(): TableEditorHandle | null {
-  return active;
+/**
+ * The editor that has focus in `ctx`, for enablement checks (no side effects). Find Action judges by the
+ * context it opened in, while its own field has the focus.
+ */
+export function focusedTableEditor(ctx: ContextKeys): TableEditorHandle | null {
+  return ctx.dbTableEditorFocus ? latest : null;
 }
 
 /** The active editor, after confirming the cell being edited so its value counts. */

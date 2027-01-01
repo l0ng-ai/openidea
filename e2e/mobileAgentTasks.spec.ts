@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import type { AgentEntry, AgentTask } from "../src/bindings";
-import { expect, hitSize, ipcCalls, stubDesktop, test, waitForPhoneSheetLayout } from "./fixtures";
+import { expect, finger, hitSize, ipcCalls, stubDesktop, test, waitForPhoneSheetLayout } from "./fixtures";
 
 test.use({
   hasTouch: true,
@@ -78,7 +78,14 @@ async function openAgents(page: Page, theme: "light" | "dark" = "light", initial
     }),
     task("release", "Release checks", null, { status: "running", swarm: { swarmId: "s", member: "coordinator" } }),
     member,
-    task("guide", "Refresh API guide", null, { provider: "copilot", status: "ready" }),
+    task("guide", "Refresh API guide", null, {
+      provider: "copilot",
+      status: "ready",
+      promptSuggestions: [
+        "按这个版本改 README.md",
+        "Update the examples in every section of the guide, then check the links",
+      ],
+    }),
     task("past", "Older task", null, { status: "archived" }),
   ];
   const entries: Record<string, AgentEntry[]> = {
@@ -187,6 +194,10 @@ async function openAgents(page: Page, theme: "light" | "dark" = "light", initial
         organization ?? { groups: [], groupOf: {}, pinned: [], order: {} },
       ];
       handlers.agent_cancel = () => null;
+      handlers.agent_delete = ({ task }) => {
+        window.__ipc.send(channel, { type: "removed", id: String(task) });
+        return null;
+      };
       handlers.agent_create = () => ({
         ...tasks[0],
         id: "refunds",
@@ -314,6 +325,14 @@ test("switching tasks preserves the reader’s place and never sends or stops a 
   const detail = page.locator("[data-phone-detail]");
   await expect(detail.getByText("Response 29.")).toBeInViewport();
   const row = detail.locator('[data-turn-row="0"]');
+  // Reach the first turn through the phone's on-demand history before switching tasks.
+  await expect(row).toHaveCount(0);
+  await detail.locator('[data-turn-row="20"]').evaluate((node) => {
+    const scroll = node.parentElement!;
+    scroll.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -120 }));
+    scroll.scrollTop = 0;
+  });
+  await expect(row).toHaveCount(1);
   const top = await row.evaluate((node) => {
     const scroll = node.parentElement!;
     scroll.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -120 }));
@@ -418,11 +437,11 @@ test("filter by provider, branch or attention; stop only the selected task and i
   await expect(page.getByRole("listitem")).toHaveCount(2);
   await page.getByRole("button", { name: "Show only tasks that need input" }).tap();
   const row = page.getByRole("listitem").filter({ hasText: "Audit cart totals" });
-  await row.getByRole("button", { name: "Task Actions" }).tap();
+  await row.getByRole("button", { name: /Audit cart totals/ }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Pin", exact: true }).tap();
   await expect(page.getByRole("button", { name: /Pinned 1/ })).toBeVisible();
   await expect(page.getByRole("listitem").first()).toContainText("Fix retry handling");
-  await row.getByRole("button", { name: "Task Actions" }).tap();
+  await row.getByRole("button", { name: /Audit cart totals/ }).click({ button: "right" });
   const stop = page.getByRole("menuitem", { name: "Stop This Turn" });
   await expect(stop).toBeVisible();
   await waitForPhoneSheetLayout(page);
@@ -514,4 +533,215 @@ test("phone review keeps counts and file navigation visible at narrow widths", a
   }
   await bar.getByRole("button", { name: "More Actions" }).tap();
   await expect(page.getByRole("menuitem", { name: "Rollback All Changes…" })).toBeVisible();
+});
+
+test("non-archived tasks can be deleted from the mobile action sheet and from an open session", async ({ page }) => {
+  await openAgents(page);
+  const guideRow = page.getByRole("listitem").filter({ hasText: "Refresh API guide" });
+  await guideRow.getByRole("button", { name: /Refresh API guide/ }).click({ button: "right" });
+  const deleteItem = page.getByRole("menuitem", { name: "Delete…", exact: true });
+  await expect(deleteItem).toBeVisible();
+  await waitForPhoneSheetLayout(page);
+  expect((await hitSize(deleteItem)).height).toBeGreaterThanOrEqual(44);
+  await deleteItem.tap();
+  const dialog = page.getByRole("dialog", { name: "Delete Agent Task" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Delete", exact: true }).tap();
+  await expect
+    .poll(() => ipcCalls(page, "agent_delete"))
+    .toEqual([{ task: "guide", removeWorktree: false, deleteSession: false }]);
+  await expect(page.getByRole("button", { name: /Refresh API guide/ })).toHaveCount(0);
+
+  // Also verify deleting the currently open session from its header menu returns to the task list.
+  await page.getByRole("button", { name: /Audit cart totals/ }).tap();
+  const detail = page.locator("[data-phone-detail]");
+  await expect(detail).toBeVisible();
+  await page.getByRole("button", { name: "Task Actions" }).tap();
+  await page.getByRole("menuitem", { name: "Delete…", exact: true }).tap();
+  await page
+    .getByRole("dialog", { name: "Delete Agent Task" })
+    .getByRole("button", { name: "Delete", exact: true })
+    .tap();
+  await expect
+    .poll(() => ipcCalls(page, "agent_delete"))
+    .toEqual([
+      { task: "guide", removeWorktree: false, deleteSession: false },
+      { task: "totals", removeWorktree: true, deleteSession: false },
+    ]);
+  await expect(detail).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Audit cart totals/ })).toHaveCount(0);
+});
+
+test("Attach File in the mobile composer opens the device file picker and stages the chosen file", async ({ page }) => {
+  await openAgents(page);
+  await page.evaluate(async () => {
+    const choosePath = "/src/platform/choosePath.ts";
+    (await import(/* @vite-ignore */ choosePath)).setCommandsRunElsewhere(true);
+    window.__ipc.handlers.agent_stage_attachment = ({ name }) => ({
+      path: `/host/store/_drafts.attachments/phone-${String(name)}`,
+      name: String(name),
+      size: 16,
+      mimeType: "application/pdf",
+    });
+  });
+
+  await page.getByRole("button", { name: /Fix retry handling/ }).tap();
+  const detail = page.locator("[data-phone-detail]");
+  await expect(detail).toBeVisible();
+
+  await detail.getByRole("button", { name: "Add Context" }).tap();
+  const chooserPromise = page.waitForEvent("filechooser");
+  await page.getByRole("menuitem", { name: "Attach File…" }).tap();
+  const chooser = await chooserPromise;
+  await chooser.setFiles({
+    name: "phone-spec.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.from("%PDF-1.4\n%%EOF\n"),
+  });
+
+  await expect(detail.getByText("phone-spec.pdf")).toBeVisible();
+  await expect
+    .poll(() => ipcCalls(page, "agent_stage_attachment"))
+    .toEqual([expect.objectContaining({ task: "retry", name: "phone-spec.pdf" })]);
+});
+
+test("mobile prose inputs enable autocorrect and predictive text while search fields stay off", async ({ page }) => {
+  await openAgents(page);
+
+  // Task search stays technical: autocorrect, autocapitalize, and spellcheck remain disabled.
+  const search = page.getByRole("textbox", { name: "Search tasks" });
+  await expect(search).toHaveAttribute("autocorrect", "off");
+  await expect(search).toHaveAttribute("autocapitalize", "off");
+  await expect(search).toHaveAttribute("spellcheck", "false");
+
+  // Open a task with an active question so we can verify both the chat composer and the Other answer box.
+  await page.getByRole("button", { name: /Receipt wording/ }).tap();
+  const detail = page.locator("[data-phone-detail]");
+  const composer = detail.locator("[data-agent-composer] .cm-content");
+  await expect(composer).toHaveAttribute("spellcheck", "true");
+  await expect(composer).toHaveAttribute("autocorrect", "on");
+  await expect(composer).toHaveAttribute("autocapitalize", "sentences");
+  await expect(composer).toHaveAttribute("writingsuggestions", "true");
+  await expect(composer).toHaveAttribute("enterkeyhint", "send");
+
+  await detail.getByRole("radio", { name: "Other" }).tap();
+  const answer = detail.getByPlaceholder("Type your answer");
+  await expect(answer).toHaveAttribute("spellcheck", "true");
+  await expect(answer).toHaveAttribute("autocorrect", "on");
+  await expect(answer).toHaveAttribute("autocapitalize", "sentences");
+  await expect(answer).toHaveAttribute("writingsuggestions", "true");
+  await expect(answer).toHaveAttribute("enterkeyhint", "send");
+});
+
+for (const theme of ["light", "dark"] as const) {
+  test(`a prompt suggestion is used by a tap or by Space in ${theme}`, async ({ page }, testInfo) => {
+    await openAgents(page, theme);
+    await page.getByRole("button", { name: /Refresh API guide/ }).tap();
+    const composer = page.locator("[data-phone-detail] [data-agent-composer]");
+    const input = composer.locator(".cm-content");
+    const use = composer.getByRole("button", { name: "Use suggestion" });
+    const next = composer.getByRole("button", { name: "Next suggestion" });
+    await expect(use).toBeVisible();
+    for (const button of [use, next]) {
+      // Polled: the page is still sliding in.
+      await expect
+        .poll(async () => {
+          const { width, height } = await hitSize(button);
+          return Math.min(width, height);
+        })
+        .toBeGreaterThanOrEqual(44);
+    }
+    await composer.screenshot({ path: testInfo.outputPath("suggestion.png"), animations: "disabled" });
+
+    // Tapping the buttons leaves the box unfocused, so no keyboard comes up.
+    await next.tap();
+    await expect(next).toHaveText("2/2");
+    await composer.screenshot({ path: testInfo.outputPath("suggestion-long.png"), animations: "disabled" });
+    await use.tap();
+    await expect(input).toHaveText(/^Update the examples in every section/);
+    await expect(input).not.toBeFocused();
+    await expect(use).toBeHidden();
+    await composer.screenshot({ path: testInfo.outputPath("suggestion-used.png"), animations: "disabled" });
+
+    // The text itself focuses the box; Space there uses the suggestion, and is a space afterwards.
+    await input.tap();
+    await input.press("Meta+a");
+    await input.press("Backspace");
+    await expect(use).toBeVisible();
+    await next.tap();
+    await expect(input).toBeFocused();
+    await expect(next).toHaveText("1/2");
+    await composer.screenshot({ path: testInfo.outputPath("suggestion-focused.png"), animations: "disabled" });
+    await page.keyboard.press("Space");
+    await expect(input).toHaveText("按这个版本改 README.md");
+    await page.keyboard.press("Space");
+    await page.keyboard.insertText("now");
+    await expect(input).toHaveText("按这个版本改 README.md now");
+    expect(await ipcCalls(page, "agent_prompt")).toEqual([]);
+  });
+}
+
+test("phone conversation keeps native text selection, quotes just the selection and exposes code copy", async ({
+  page,
+  browserName,
+}) => {
+  await openAgents(page);
+  const code = "const amount = calculateTotalBeforeStoreCredit(cart, currency);";
+  await page.evaluate((code) => {
+    window.__ipc.handlers.agent_entries = () => [
+      { type: "user", text: "Check the cart.", attachments: [] },
+      {
+        type: "agent",
+        text: "The cart rounds each item.\n\n[Details](https://example.com)\n\n```js\n" + code + "\n```",
+      },
+    ];
+    window.__ipc.handlers.clipboard_write_text = () => null;
+  }, code);
+  await page.getByRole("button", { name: /Audit cart totals/ }).tap();
+  const detail = page.locator("[data-phone-detail]");
+  const reply = detail.getByText("The cart rounds each item.", { exact: true });
+  const copy = detail.getByRole("button", { name: "Copy Code", exact: true });
+  await expect(copy).toHaveCSS("opacity", "1");
+  expect(Math.round((await copy.boundingBox())!.width)).toBeGreaterThanOrEqual(44);
+  await copy.tap();
+  await expect.poll(() => ipcCalls(page, "clipboard_write_text")).toEqual([{ text: code }]);
+
+  if (browserName === "chromium") {
+    const touch = await finger(page);
+    const box = (await reply.boundingBox())!;
+    await touch.down(box.x + 35, box.y + 10);
+    await page.waitForTimeout(700);
+    await touch.up();
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    const link = (await detail.getByRole("link", { name: "Details" }).boundingBox())!;
+    await touch.down(link.x + 10, link.y + 8);
+    await expect(page.getByRole("menuitem", { name: "Copy Link Address" })).toBeVisible();
+    await touch.up();
+    await page.keyboard.press("Escape");
+  }
+
+  // Touch emulation doesn't provide the OS selection handles.
+  await reply.evaluate((el) => window.getSelection()!.setBaseAndExtent(el.firstChild!, 4, el.firstChild!, 15));
+  await detail.getByRole("button", { name: "Quote", exact: true }).tap();
+  const composer = detail.locator("[data-agent-composer] .cm-content");
+  await expect(composer).toContainText("cart rounds");
+  await expect(composer).not.toContainText("each item");
+  await expect(composer).toBeFocused();
+});
+
+test("find in conversation from the phone task menu searches the displayed session", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await openAgents(page, "dark");
+  await page.getByRole("button", { name: /Audit cart totals/ }).tap();
+  await page.getByRole("button", { name: "Task Actions" }).tap();
+  await page.getByRole("menuitem", { name: "Find in Conversation" }).tap();
+  const bar = page.locator("[data-phone-detail]").getByRole("search");
+  const field = bar.getByLabel("Find in Conversation");
+  await expect(field).toBeFocused();
+  await field.fill("rounds");
+  await expect(bar).toContainText("1/2");
+  await bar.getByRole("button", { name: "Next Occurrence" }).tap();
+  await expect(bar).toContainText("2/2");
+  await bar.getByRole("button", { name: "Close", exact: true }).tap();
+  await expect(bar).toBeHidden();
 });

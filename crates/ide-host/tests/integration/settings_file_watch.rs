@@ -29,7 +29,7 @@ fn write(file: &Path, text: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_external_edit_of_the_project_settings_file_applies_without_a_reopen() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     for file in ["src/main.txt", "gen/gen.txt"] {
         write(&root.join(file), "needle\n");
@@ -82,7 +82,9 @@ async fn an_external_edit_of_the_project_settings_file_applies_without_a_reopen(
 
     // The Settings UI's own write is applied once, not again when the watcher sees it.
     told.lock().unwrap().clear();
-    ops::project::settings_set(&host, "main", SettingsScope::Project, "editor.tabSize".into(), "5".into()).unwrap();
+    ops::project::settings_set(&host, "main", SettingsScope::Project, "editor.tabSize".into(), "5".into())
+        .await
+        .unwrap();
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(tab_size(), 5);
     assert_eq!(*told.lock().unwrap(), ["editor.tabSize"]);
@@ -103,5 +105,57 @@ async fn an_external_edit_of_the_project_settings_file_applies_without_a_reopen(
             && project.index.files_named("main.txt").is_empty())
         .await
     );
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn warns_when_a_project_file_edit_reveals_or_hides_an_upload_target() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    let file = root.join(".openidea/settings.toml");
+    write(
+        &base.join("config/settings.toml"),
+        r#"[deployment]
+autoUpload = "always"
+servers = [{ id = "prod", name = "Production" }]
+"#,
+    );
+    let hidden = r#"[deployment]
+defaultServer = "prod"
+defaultScope = "global"
+servers = [{ id = "dev", name = "Production" }]
+"#;
+    write(&file, hidden);
+    let (notify, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let sink: SharedSink = Arc::new(move |event: IdeEvent| {
+        if let IdeEvent::Notify { title, .. } = event
+            && title == "Automatic upload targets changed"
+        {
+            let _ = notify.send(());
+        }
+    });
+    let host =
+        Host::new(HostConfig { sink_for: Box::new(move |_| sink.clone()), ..common::host_config(&base) }).shared();
+    host.trust.decide(&root, true, false).unwrap();
+    let project = host.open_project("main", &root).unwrap();
+    assert!(project.index.wait_idle(Duration::from_secs(20)));
+    for (text, expected) in [(hidden.replace("Production", "QA"), "prod"), (hidden.to_owned(), "")] {
+        write(&file, &text);
+        tokio::time::timeout(Duration::from_secs(10), events.recv()).await.unwrap().unwrap();
+        assert_eq!(project.settings.effective().deployment.default_server, expected);
+    }
+    // Apply may run before the watcher, and a hand edit to the global file has no watcher.
+    let global = base.join("config/settings.toml");
+    let renamed = std::fs::read_to_string(&global).unwrap().replace("Production", "Live");
+    write(&global, &renamed);
+    let layers = ops::project::settings_deployment_layers(&host, "main").await.unwrap();
+    assert_eq!(layers[1].default_server, "prod");
+    assert_eq!(ops::project::settings_get_global(&host).await.deployment, layers[0]);
+    assert_eq!(ops::project::settings_get(&host, "main").await.deployment, layers[1]);
+    events.try_recv().unwrap();
+    write(&global, &renamed.replace("Live", "Site"));
+    ops::project::settings_deployment_layers(&host, "main").await.unwrap();
+    assert!(events.try_recv().is_err(), "a name alone does not change the destination");
     host.shutdown().await;
 }

@@ -9,12 +9,17 @@
 //! ```
 //!
 //! They run on the editing path: answer within ~50 ms (later results are
-//! dropped; at 500 ms the call is interrupted). Inline completion may take
+//! dropped; at 500 ms the call is interrupted). Definition, implementation and
+//! type definition requests have 500 ms and 2 s instead. Inline completion may take
 //! longer (it may use the network) but is cancelled when the user types on.
 //!
 //! Completion that depends on what has been typed (API 1.16) overrides
 //! [`Providers::completion_list`] and registers it too:
 //! `register_plugin!(T, providers, completion_list)`.
+//!
+//! Ghost text with several variants (API 1.26) overrides
+//! [`Providers::inline_completions`] and registers it too:
+//! `register_plugin!(T, providers, inline_completions)`.
 
 use crate::types::{Location, Position, Range, TextEdit};
 
@@ -193,6 +198,15 @@ pub trait Providers {
         None
     }
 
+    /// Several ghost text variants, best first (API 1.26), cycled with Show
+    /// Next/Previous Inline Proposal. Called instead of `inline_completion`
+    /// once registered with `register_plugin!(T, providers, inline_completions)`;
+    /// by default it returns `inline_completion`'s suggestion. The host keeps
+    /// the first 8.
+    fn inline_completions(&mut self, doc: &Document, at: Position) -> Vec<InlineSuggestion> {
+        self.inline_completion(doc, at).into_iter().collect()
+    }
+
     fn code_actions(&mut self, _doc: &Document, _selection: Range) -> Vec<CodeAction> {
         Vec::new()
     }
@@ -258,4 +272,33 @@ pub trait RenameProvider {
         _at: Position,
         _new_name: &str,
     ) -> Result<Vec<(String, Vec<TextEdit>)>, crate::Error>;
+}
+
+/// Whether a declared rename policy covers the symbol and permits renaming.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RenamePolicyDecision {
+    NotApplicable,
+    Allowed,
+    Rejected(String),
+}
+
+/// Optional rename policy (API 1.27): register with `register_plugin!(T, rename_policy)`.
+/// A plugin returns NotApplicable for symbols it does not own.
+pub trait RenamePolicyProvider {
+    fn rename_veto(&mut self, _doc: &Document, _at: Position) -> RenamePolicyDecision {
+        RenamePolicyDecision::NotApplicable
+    }
+
+    fn validate_name(&mut self, _doc: &Document, _at: Position, _new_name: &str) -> Option<String> {
+        None
+    }
+
+    fn check_rename(&mut self, doc: &Document, at: Position, new_name: Option<&str>) -> RenamePolicyDecision {
+        match self.rename_veto(doc, at) {
+            RenamePolicyDecision::Allowed => new_name
+                .and_then(|name| self.validate_name(doc, at, name))
+                .map_or(RenamePolicyDecision::Allowed, RenamePolicyDecision::Rejected),
+            other => other,
+        }
+    }
 }

@@ -29,6 +29,16 @@ pub fn tools() -> Vec<Tool> {
     ]
 }
 
+/// The data sources of the project the call names. The window connects those of its own project
+/// and the global ones only: an attached project's own need it open in a window of its own.
+fn sources(call: &Call) -> IdeResult<Vec<DataSource>> {
+    let mut sources = call.project().db.sources()?;
+    if call.is_attached() {
+        sources.retain(|source| source.global);
+    }
+    Ok(sources)
+}
+
 /// The connection a tool may use. The id must be exactly one data source's id: `DbManager`
 /// resolves `<id>:<database>` by prefix and takes the first matching entry, so a colon or a
 /// duplicate id could reach an entry other than the one checked here (a plugin-owned source and
@@ -39,7 +49,7 @@ fn connection(call: &Call, id: &str) -> IdeResult<DataSource> {
             "connectionId must be one id from list_database_connections, without a `:database` part",
         ));
     }
-    let mut matches = call.project().db.sources()?.into_iter().filter(|source| source.id == id);
+    let mut matches = sources(call)?.into_iter().filter(|source| source.id == id);
     let Some(source) = matches.next() else {
         return Err(IdeError::not_found(format!("no data source {id}")));
     };
@@ -68,7 +78,7 @@ fn database_field(source: &DataSource) -> String {
 /// lists them: all, or those matching the Schemas tab's patterns plus the configured one.
 fn databases_in_scope(source: &DataSource, databases: ide_db::Databases) -> Vec<String> {
     let scope = &source.introspection;
-    if source.options.single_database {
+    if source.options.single_database || source.auth == ide_db::DbAuth::Pgpass {
         return vec![databases.current];
     }
     if scope.all_databases {
@@ -105,6 +115,9 @@ async fn target(call: &Call, connection_id: &str, source: &DataSource) -> IdeRes
     };
     if database.contains(':') {
         return Err(IdeError::invalid("database must be a name from list_database_schemas' `databases`"));
+    }
+    if source.auth == ide_db::DbAuth::Pgpass && database != source.database {
+        return Err(IdeError::invalid("Choose the approved PostgreSQL database"));
     }
     let databases = bounded(call, METADATA_TIMEOUT, call.project().db.databases(connection_id))
         .await
@@ -237,11 +250,8 @@ configured only by a URL is not read here, so its URL does not appear. Global da
 stored app-wide, are listed in every project and carry `\"global\": true`.
 Never returns passwords, secrets, URLs, hosts or user names.",
         |call| async move {
-            call.project.require_trust()?;
-            let connections: Vec<_> = call
-                .project()
-                .db
-                .sources()?
+            call.require_trust()?;
+            let connections: Vec<_> = sources(&call)?
                 .into_iter()
                 .filter(|source| source.plugin_owner.is_none())
                 .map(|source| {
@@ -270,7 +280,7 @@ databases (PostgreSQL, SQL Server, Snowflake, DuckDB) `databases`: the ones in t
 introspection scope. Pass one of them as `database` here and to the other database tools to work in it.
 Needs a trusted project; in Restricted Mode the call is refused.",
         |call| async move {
-            call.project.require_trust()?;
+            call.require_trust()?;
             let connection_id = call.str("connectionId")?;
             let source = connection(&call, &connection_id)?;
             let (target, database) = target(&call, &connection_id, &source).await?;
@@ -296,14 +306,14 @@ Needs a trusted project; in Restricted Mode the call is refused.",
 fn list_schema_objects() -> Tool {
     Tool::new(
         "list_schema_objects",
-        "Lists a schema's tables, views, materialized views, routines (functions and procedures), packages, sequences
-and other objects, as `{ kind, name }`; table-like objects and routines also carry `comment`, `arguments` and
-`returns` when the database has them.
-Pass `kind` to filter (case-insensitive): `table`, `view`, `materializedView`, `function`, `procedure`, `package`,
-`sequence`, `routine` (functions and procedures), or another object kind the database reports. An unknown kind
-returns an empty list. Needs a trusted project; in Restricted Mode the call is refused.",
+        "Lists a schema's tables, foreign tables, views, materialized views, routines (functions and procedures),
+packages, sequences and other objects, as `{ kind, name }`; table-like objects and routines also carry
+`comment`, `arguments` and `returns` when the database has them.
+Pass `kind` to filter (case-insensitive): `table`, `foreignTable`, `view`, `materializedView`, `function`,
+`procedure`, `package`, `sequence`, `routine` (functions and procedures), or another object kind the database
+reports. An unknown kind returns an empty list. Needs a trusted project; in Restricted Mode the call is refused.",
         |call| async move {
-            call.project.require_trust()?;
+            call.require_trust()?;
             let connection_id = call.str("connectionId")?;
             let schema = call.str("schema")?;
             let kind = call.opt_str("kind")?;
@@ -330,7 +340,8 @@ returns an empty list. Needs a trusted project; in Restricted Mode the call is r
     .param(Param::optional(
         "kind",
         ParamType::String,
-        "Only objects of this kind: table, view, materializedView, function, procedure, package, sequence, routine",
+        "Only objects of this kind: table, foreignTable, view, materializedView, function, procedure, package, \
+         sequence, routine",
     ))
     .param(Param::optional("database", ParamType::String, DATABASE_PARAM))
 }
@@ -340,6 +351,7 @@ fn schema_objects(tables: Vec<ide_db::TableInfo>, objects: SchemaObjects, wanted
     for table in tables {
         let kind = match table.kind {
             DbTableKind::Table => "table",
+            DbTableKind::ForeignTable => "foreignTable",
             DbTableKind::View => "view",
             DbTableKind::MaterializedView => "materializedView",
         };
@@ -394,13 +406,13 @@ fn kind_matches(wanted: Option<&str>, kind: &str) -> bool {
 fn get_database_object_description() -> Tool {
     Tool::new(
         "get_database_object_description",
-        "Describes a table, view or materialized view: columns (type, nullability, default, primary key and comment),
-indexes, foreign keys, triggers and the object's comment, plus the owner, tablespace, access method,
-storage options and partitioning when the database reports them.
+        "Describes a table, foreign table, view or materialized view: columns (type, nullability, default, primary
+key and comment), indexes, foreign keys, triggers and the object's comment, plus the owner, tablespace,
+access method, storage options and partitioning when the database reports them.
 Describing routines, packages and sequences is not supported yet. Needs a trusted project; in
 Restricted Mode the call is refused.",
         |call| async move {
-            call.project.require_trust()?;
+            call.require_trust()?;
             let connection_id = call.str("connectionId")?;
             let schema = call.str("schema")?;
             let object_name = call.str("objectName")?;
@@ -426,7 +438,7 @@ Restricted Mode the call is refused.",
                 let shown = database.as_deref().or((!configured.is_empty()).then_some(configured.as_str()));
                 let searched = place(shown, &schema);
                 return Err(IdeError::not_found(format!(
-                    "no table, view or materialized view {object_name} in {searched}"
+                    "no table, foreign table, view or materialized view {object_name} in {searched}"
                 )));
             }
             Output::json(json!({
@@ -440,17 +452,17 @@ Restricted Mode the call is refused.",
     )
     .param(Param::required("connectionId", ParamType::String, "Data source id from `list_database_connections`"))
     .param(Param::required("schema", ParamType::String, "Schema name from `list_database_schemas`"))
-    .param(Param::required("objectName", ParamType::String, "Table, view or materialized view name"))
+    .param(Param::required("objectName", ParamType::String, "Table, foreign table, view or materialized view name"))
     .param(Param::optional(
         "kind",
         ParamType::String,
-        "Object kind from `list_schema_objects`; only table, view and materializedView are described",
+        "Object kind from `list_schema_objects`; only table, foreignTable, view and materializedView are described",
     ))
     .param(Param::optional("database", ParamType::String, DATABASE_PARAM))
 }
 
 fn is_table_like_kind(kind: &str) -> bool {
-    ["table", "view", "materializedView"].iter().any(|known| kind.eq_ignore_ascii_case(known))
+    ["table", "foreignTable", "view", "materializedView"].iter().any(|known| kind.eq_ignore_ascii_case(known))
 }
 
 fn schema_object_kind<'a>(objects: &'a SchemaObjects, name: &str) -> Option<&'a str> {
@@ -468,7 +480,8 @@ fn schema_object_kind<'a>(objects: &'a SchemaObjects, name: &str) -> Option<&'a 
 
 fn description_unsupported(kind: &str) -> IdeError {
     IdeError::invalid(format!(
-        "describing a {kind} is not supported yet; this tool describes tables, views and materialized views only"
+        "describing a {kind} is not supported yet; this tool describes tables, foreign tables, views and \
+         materialized views only"
     ))
 }
 
@@ -477,7 +490,10 @@ fn execute_sql_query() -> Tool {
         "execute_sql_query",
         "Runs one read-only SQL statement (SELECT, WITH or EXPLAIN) against a data source after the user confirms
 the exact statement. It runs in a driver-enforced read-only session on SQLite, PostgreSQL, MySQL/MariaDB and
-Oracle; other drivers are refused. Multiple statements, writes and DDL are refused. On Oracle, EXPLAIN is
+Oracle; other drivers are refused. For SQL Server, and for MySQL-compatible servers without such a session
+(StarRocks), the user can allow queries in the data source's options (\"Let agents run queries without a verified
+read-only session\"); you can't turn it on. Those run in an ordinary session, are always confirmed, and are
+refused when they contain a keyword that can write (WITH … DELETE, SELECT … INTO). Multiple statements, writes and DDL are refused. On Oracle, EXPLAIN is
 refused (EXPLAIN PLAN writes PLAN_TABLE). On MySQL/MariaDB, executable comments (`/*! … */`, `/*M! … */`) and
 INTO OUTFILE/INTO DUMPFILE are refused, and the connection is pinned to utf8mb4 so the server reads the
 statement exactly as the splitter did. MySQL/MariaDB and MySQL-compatible servers are supported only when
@@ -506,7 +522,13 @@ include the data source URL, host or user.",
     .param(Param::optional("database", ParamType::String, DATABASE_PARAM))
 }
 
+const UNVERIFIED: &str = "The IDE has not verified that this session is read-only. Only the permissions of the \
+     database account keep the statement from changing data.";
+
+const ALLOW_HINT: &str = "The user can allow queries in the data source's options, with an account that can only read";
+
 async fn execute_query(call: Call) -> IdeResult<Output> {
+    call.require_trust()?;
     let connection_id = call.str("connectionId")?;
     let sql = call.str("sql")?;
     let max_rows = match call.opt_i64("maxRows")? {
@@ -514,9 +536,16 @@ async fn execute_query(call: Call) -> IdeResult<Output> {
         None => DEFAULT_MAX_ROWS,
     };
     let source = connection(&call, &connection_id)?;
-    if !matches!(source.driver, DbDriver::Sqlite | DbDriver::Postgres | DbDriver::Mysql | DbDriver::Oracle) {
+    let unverified = call.project().db.agent_queries_allowed(&source);
+    if !unverified
+        && !matches!(source.driver, DbDriver::Sqlite | DbDriver::Postgres | DbDriver::Mysql | DbDriver::Oracle)
+    {
+        let hint = match source.driver {
+            DbDriver::SqlServer => format!(". {ALLOW_HINT}"),
+            _ => String::new(),
+        };
         return Err(IdeError::invalid(format!(
-            "{} has no read-only session; execute_sql_query runs on SQLite, PostgreSQL, MySQL/MariaDB and Oracle only",
+            "{} has no read-only session; execute_sql_query runs on SQLite, PostgreSQL, MySQL/MariaDB and Oracle only{hint}",
             source.driver.display_name()
         )));
     }
@@ -550,16 +579,32 @@ async fn execute_query(call: Call) -> IdeResult<Output> {
             return Err(IdeError::invalid("execute_sql_query runs SELECT, WITH and EXPLAIN statements only"));
         }
     }
+    if unverified {
+        ide_db::validate_agent_query(&statement.text, source.driver)?;
+    }
     let (target, chosen) = target(&call, &connection_id, &source).await?;
     let database = chosen.clone().unwrap_or_else(|| database_field(&source));
     let shown = if database.is_empty() { "(default)" } else { database.as_str() };
     let detail = format!("Driver: {}\nDatabase: {shown}\nSQL:\n{}", source.driver.display_name(), statement.text);
-    call.confirm(&format!("SQL on {}", source.name), Some(detail)).await?;
-
-    let token = call.cancel.child_token();
-    let work = call.project().db.execute_read_only_query(&target, &statement.text, max_rows, &token);
-    let mut result =
-        until_stopped(QUERY_TIMEOUT, &call.cancel, &token, work).await.map_err(|e| redact_error(e, &source))?;
+    let subject = format!("SQL on {}", source.name);
+    let (db, token) = (&call.project().db, call.cancel.child_token());
+    let result = if unverified {
+        // Asked for each query, also with "Run tools without confirmation" on.
+        call.confirm_always(&subject, Some(format!("{UNVERIFIED}\n\n{detail}"))).await?;
+        let work = db.execute_agent_query(&target, &statement.text, max_rows, &token);
+        until_stopped(QUERY_TIMEOUT, &call.cancel, &token, work).await
+    } else {
+        call.confirm(&subject, Some(detail)).await?;
+        let work = db.execute_read_only_query(&target, &statement.text, max_rows, &token);
+        until_stopped(QUERY_TIMEOUT, &call.cancel, &token, work).await
+    };
+    let mut result = result.map_err(|e| {
+        let mut e = redact_error(e, &source);
+        if source.driver == DbDriver::Mysql && e.message.contains("read-only session cannot be verified") {
+            e.message = format!("{}. {ALLOW_HINT}", e.message);
+        }
+        e
+    })?;
     result.cap_cells(MAX_CELL_UNITS);
     let row_count = result.rows.len();
     Output::json(json!({
@@ -809,6 +854,9 @@ mod tests {
         source.introspection.databases = vec!["svc_?_dev".into()];
         assert_eq!(databases_in_scope(&source, databases()), ["postgres", "svc_a_dev", "svc_b_dev"]);
         source.options.single_database = true;
+        assert_eq!(databases_in_scope(&source, databases()), ["postgres"]);
+        source.options.single_database = false;
+        source.auth = ide_db::DbAuth::Pgpass;
         assert_eq!(databases_in_scope(&source, databases()), ["postgres"]);
     }
 

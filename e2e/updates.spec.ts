@@ -139,7 +139,7 @@ test("Updates checks for language server updates daily and downloads them only w
   await expect(download).not.toBeChecked();
   await expect(
     dialog.getByText(
-      "OpenIDEA downloads release archives and installs them at the next startup. Update npm packages manually.",
+      "OpenIDEA downloads release archives and installs them at the next startup. Update npm packages manually. java-analyzer updates are downloaded even when this is off.",
     ),
   ).toBeVisible();
   await expect(download).toBeEnabled();
@@ -150,6 +150,36 @@ test("Updates checks for language server updates daily and downloads them only w
     expect(downloadBox.y).toBeGreaterThan(checkBox.y + checkBox.height);
     expect(downloadBox.x).toBeGreaterThan(checkBox.x);
   }
+  await download.check();
+  await dialog.getByRole("button", { name: "Apply", exact: true }).click();
+  await expect(download).toBeChecked();
+  await check.uncheck();
+  await expect(download).toBeDisabled();
+});
+
+test("Updates checks for plugin updates and downloads them only when asked to", async ({ workbench: page }) => {
+  await page.setViewportSize({ width: 1120, height: 680 });
+  await page.evaluate(async () => {
+    const ipcPath = "/src/platform/ipc.ts";
+    const actionsPath = "/src/platform/actions.ts";
+    const { commands } = await import(/* @vite-ignore */ ipcPath);
+    commands.appBuildInfo = async () => ({ version: "0.1.39", updates: true });
+    commands.appUpdateStatus = async () => ({ status: "ok", data: { lastChecked: null, checking: false } });
+    const { executeAction } = await import(/* @vite-ignore */ actionsPath);
+    await executeAction("file.settings", "general");
+  });
+  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  await dialog.getByRole("textbox", { name: "Search settings" }).fill("plugin updates");
+  await dialog.getByRole("treeitem", { name: "Updates", exact: true }).click();
+  const check = dialog.getByRole("checkbox", { name: "Check for plugin updates" });
+  const download = dialog.getByRole("checkbox", { name: "Download plugin updates automatically" });
+  await expect(check).toBeChecked();
+  await expect(download).not.toBeChecked();
+  await expect(download).toBeEnabled();
+  const [checkBox, downloadBox] = await Promise.all([check.boundingBox(), download.boundingBox()]);
+  if (!checkBox || !downloadBox) throw new Error("Missing plugin update controls");
+  expect(downloadBox.y).toBeGreaterThan(checkBox.y + checkBox.height);
+  expect(downloadBox.x).toBeGreaterThan(checkBox.x);
   await download.check();
   await dialog.getByRole("button", { name: "Apply", exact: true }).click();
   await expect(download).toBeChecked();

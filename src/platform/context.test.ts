@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { clearContext, evaluateWhen, getContext, setContext } from "./context";
+import { describe, expect, it, vi } from "vitest";
+import { clearContext, compileWhen, evaluateWhen, getContext, setContext } from "./context";
 
 describe("when clauses", () => {
   const ctx = { editorFocus: true, lang: "rust", count: 2, debug: false };
@@ -19,9 +19,23 @@ describe("when clauses", () => {
     expect(evaluateWhen(expr, ctx)).toBe(expected);
   });
 
-  it("rejects malformed clauses", () => {
-    expect(() => evaluateWhen("a &&", ctx)).toThrow();
-    expect(() => evaluateWhen("(a", ctx)).toThrow();
+  it("treats malformed clauses as false without breaking later evaluations", async () => {
+    const logger = vi.spyOn(await import("./errorLog"), "logError").mockImplementation(() => {});
+    const bad = "pluginTypo &&";
+    expect(() => evaluateWhen(bad, ctx)).not.toThrow();
+    expect(evaluateWhen(bad, ctx)).toBe(false);
+    expect(evaluateWhen("editorFocus", ctx)).toBe(true);
+    expect(logger).toHaveBeenCalledTimes(1);
+    logger.mockRestore();
+  });
+
+  it("caches malformed clauses so compileWhen does not re-parse", async () => {
+    const logger = vi.spyOn(await import("./errorLog"), "logError").mockImplementation(() => {});
+    const bad = "anotherTypo &&";
+    compileWhen(bad);
+    compileWhen(bad);
+    expect(logger).toHaveBeenCalledTimes(1);
+    logger.mockRestore();
   });
 });
 

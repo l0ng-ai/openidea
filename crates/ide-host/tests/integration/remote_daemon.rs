@@ -114,9 +114,20 @@ fn server_env(home: &Path, server_home: &Path, idle_seconds: u64) -> [(String, S
 }
 
 fn attach_client(home: &Path, server_home: &Path, attach_arg: &str, idle_seconds: u64) -> (Peer, Arc<Client>) {
+    attach_client_with_extra_env(home, server_home, attach_arg, idle_seconds, &[])
+}
+
+fn attach_client_with_extra_env(
+    home: &Path,
+    server_home: &Path,
+    attach_arg: &str,
+    idle_seconds: u64,
+    extra: &[(&str, &str)],
+) -> (Peer, Arc<Client>) {
     let client = Arc::new(Client::default());
     let args = vec!["--attach".to_owned(), attach_arg.to_owned()];
-    let env = server_env(home, server_home, idle_seconds);
+    let mut env = server_env(home, server_home, idle_seconds).into_iter().collect::<Vec<_>>();
+    env.extend(extra.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())));
     let peer = Peer::spawn(SERVER, &args, home, &env, client.clone(), Box::new(|line| eprintln!("{line}"))).unwrap();
     (peer, client)
 }
@@ -346,7 +357,7 @@ async fn ssh_disconnect_keeps_terminals_runs_index_and_dirty_docs_until_shutdown
     let project = home.join("demo");
     let subdir = project.join("sub");
     std::fs::create_dir_all(&subdir).unwrap();
-    let subdir = dunce::canonicalize(subdir).unwrap();
+    let subdir = ide_core::canonicalize(subdir).unwrap();
     std::fs::write(project.join("app.py"), "def greet():\n    return 42\n").unwrap();
     let server_home = tmp.path().join("s");
     let guard = DaemonGuard(ide_host::daemon::host_paths(&server_home).unwrap().socket);
@@ -518,7 +529,7 @@ async fn ssh_disconnect_keeps_terminals_runs_index_and_dirty_docs_until_shutdown
     assert!(dirty_reopened["text"].as_str().unwrap().starts_with("# unsaved\n"));
     assert_eq!(dirty_reopened["dirty"], true);
 
-    // 4. Explicit `"shutdown"` (Stop Remote Backend) stops the daemon and cleans up processes.
+    // 4. Explicit `"shutdown"` (Stop Project) stops the daemon and cleans up processes.
     shutdown(&peer2).await;
     until("terminal and run processes terminated on explicit backend shutdown", || {
         !pid_alive(term_pid) && !pid_alive(run_pid)
@@ -1196,7 +1207,7 @@ done
     assert_eq!(report2["instanceId"].as_str(), Some(instance1.as_str()));
     assert_eq!(report2["firstReconcile"], json!(false));
 
-    // 3. Explicit Stop Remote Backend (`"shutdown"`) settles the active turn as `Interrupted (backendStop)`.
+    // 3. Explicit Stop Project (`"shutdown"`) settles the active turn as `Interrupted (backendStop)`.
     shutdown(&second).await;
 
     // 4. Reconnect (spawns fresh daemon): new `instanceId`, task is `Interrupted (backendStop)`, and 1-click Resume finishes!
@@ -1261,6 +1272,86 @@ fn events_for(client: &Client, window: &str, kind: &str) -> usize {
         .filter(|m| m.window.as_deref() == Some(window))
         .filter(|m| serde_json::to_value(&m.event).unwrap()["type"] == kind)
         .count()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn syncing_a_second_desktop_keeps_the_first_desktops_plugin() {
+    use ide_host::plugins::remote_host::SYNC_PACKAGES;
+    use ide_host::plugins::{Consent, PluginHost};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let home = dir.join("h");
+    let base = dir.join("s");
+    let project = home.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let guard = DaemonGuard(ide_host::daemon::host_paths(&base).unwrap().socket);
+    let desktop =
+        PluginHost::new(dir.join("desktop/plugins"), Arc::new(|_: Option<&str>, _| {}), ide_plugin::Limits::default())
+            .unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/ai-completion");
+    let id = desktop.install_from_dir(&fixture, &Consent::all()).unwrap().id;
+    let (first, _) = attach_client(&home, &base, "~/project", 10_800);
+    initialize_as(&first, "0123456789abcdef.main").await;
+    let (second, _) = attach_client(&home, &base, "~/project", 10_800);
+    initialize_as(&second, "fedcba9876543210.main").await;
+    for client in [&first, &second] {
+        invoke(client, "open_project", json!({ "path": project })).await.unwrap();
+        invoke(client, "project_trust_set", json!({ "path": project, "trusted": true, "folder": false }))
+            .await
+            .unwrap();
+    }
+    let package = json!({
+        "packages": desktop.remote_packages(),
+        "files": { (id.clone()): desktop.remote_package_files(&id).unwrap() },
+    });
+    let installed = invoke(&first, SYNC_PACKAGES, package.clone()).await.unwrap();
+    assert_eq!(installed["installed"], json!([id]), "{installed}");
+    let data = base.join("data/remote-plugins/.data").join(&id);
+    std::fs::create_dir_all(&data).unwrap();
+    let saved = data.join("saved");
+    std::fs::write(&saved, "keep").unwrap();
+    let empty = json!({ "packages": [], "files": null });
+    let other = invoke(&second, SYNC_PACKAGES, empty.clone()).await.unwrap();
+    assert_eq!(other["removed"], json!([]), "{other}");
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), "keep");
+    let manifests = base.join("data/remote-plugin-manifests.json");
+    let original = std::fs::read(&manifests).unwrap();
+    std::fs::write(&manifests, "{").unwrap();
+    let failed = invoke(&second, SYNC_PACKAGES, empty.clone()).await.unwrap();
+    assert!(!failed["failed"].as_array().unwrap().is_empty(), "{failed}");
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), "keep");
+    std::fs::write(&manifests, original).unwrap();
+    invoke(&first, "plugin_run_command", json!({ "pluginId": id, "commandId": "toggle", "arg": null, "editor": null }))
+        .await
+        .unwrap();
+    // A different window on the same desktop can uninstall the package after a restart.
+    second.kill();
+    second.exited().await;
+    shutdown(&first).await;
+    until("the daemon stopped", || !guard.0.exists()).await;
+    let (second, _) = attach_client(&home, &base, "~/project", 10_800);
+    initialize_as(&second, "fedcba9876543210.main").await;
+    invoke(&second, "open_project", json!({ "path": project })).await.unwrap();
+    let other = invoke(&second, SYNC_PACKAGES, empty.clone()).await.unwrap();
+    assert_eq!(other["removed"], json!([]), "{other}");
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), "keep");
+    let (first, _) = attach_client(&home, &base, "~/project", 10_800);
+    initialize_as(&first, "0123456789abcdef.project-2").await;
+    invoke(&first, "open_project", json!({ "path": project })).await.unwrap();
+    let owner = invoke(&first, SYNC_PACKAGES, empty.clone()).await.unwrap();
+    assert_eq!(owner["removed"], json!([id]), "{owner}");
+    assert!(!data.exists());
+
+    // With two owners the last uninstall removes the package.
+    invoke(&first, SYNC_PACKAGES, package.clone()).await.unwrap();
+    invoke(&second, SYNC_PACKAGES, package).await.unwrap();
+    let one = invoke(&first, SYNC_PACKAGES, empty.clone()).await.unwrap();
+    assert_eq!(one["removed"], json!([]), "{one}");
+    let last = invoke(&second, SYNC_PACKAGES, empty).await.unwrap();
+    assert_eq!(last["removed"], json!([id]), "{last}");
+    second.kill();
+    second.exited().await;
+    shutdown(&first).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1360,6 +1451,9 @@ async fn a_background_ssh_attach_can_allow_a_phone_without_opening_a_project() {
     initialize(&phone).await;
     let window = format!("{}main", ide_pair::scope_for(&device));
     assert_eq!(invoke_in(&phone, &window, "recent_projects", json!({})).await.unwrap(), json!([]));
+    // The desktop workbench a phone shows in Samsung DeX draws the host's menu bar.
+    let menu = invoke_in(&phone, &window, "menu_model", json!({})).await.unwrap();
+    assert!(menu.as_array().is_some_and(|nodes| !nodes.is_empty()), "{menu}");
     phone.kill();
     // A host with a paired phone stays up even when the last client disconnects.
     let (cleanup, _) = ssh_attach(&ssh, "openidea-test-attach").await;
@@ -1587,4 +1681,36 @@ for raw in sys.stdin:
     .await;
 
     shutdown(&second).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daemon_log_rotates_while_the_daemon_stays_up() {
+    use std::io::Write as _;
+
+    const LIMIT: usize = 2048;
+
+    let tmp = tempfile::tempdir_in("../..").unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let base = home.join("s");
+    let paths = ide_host::daemon::host_paths(&base).unwrap();
+    let _guard = DaemonGuard(paths.socket.clone());
+
+    let (peer, _) =
+        attach_client_with_extra_env(&home, &base, "~", 3600, &[("OPENIDEA_DAEMON_LOG_MAX_BYTES", &LIMIT.to_string())]);
+    initialize(&peer).await;
+
+    {
+        let mut log = std::fs::OpenOptions::new().append(true).open(&paths.log).unwrap();
+        log.write_all(&vec![b'x'; LIMIT + 512]).unwrap();
+    }
+
+    let mut backup = paths.log.as_os_str().to_os_string();
+    backup.push(".1");
+    let backup = PathBuf::from(backup);
+
+    // The backup exists before its content is copied.
+    let rotated = || std::fs::metadata(&backup).is_ok_and(|meta| meta.len() >= LIMIT as u64);
+    until("daemon log rotation", rotated).await;
+    invoke(&peer, "host_instance", json!({})).await.unwrap();
+    shutdown(&peer).await;
 }

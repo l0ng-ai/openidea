@@ -13,7 +13,7 @@ fn git(root: &Path, args: &[&str]) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn patches_read_and_write_the_requested_repository() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let project_root = base.join("project");
     let roots = [project_root.join("front"), project_root.join("back")];
     let mut revisions = Vec::new();
@@ -86,10 +86,12 @@ async fn patches_read_and_write_the_requested_repository() {
             vcs::vcs_patch_preview(&host, "main", Some(root.clone()), patch.clone(), None, None).await.unwrap();
         assert!(preview.base.is_none());
         assert_eq!(preview.files.len(), 1);
-        vcs::vcs_apply_patch(&host, "main", Some(root.clone()), patch, Some(vec!["same.txt".into()])).await.unwrap();
+        vcs::vcs_apply_patch(&host, "main", Some(root.clone()), patch, Some(vec!["same.txt".into()]), false)
+            .await
+            .unwrap();
         assert_eq!(std::fs::read_to_string(root.join("same.txt")).unwrap(), format!("root {i}\n"));
     }
-    assert!(vcs::vcs_apply_patch(&host, "main", Some(base.join("outside")), String::new(), None).await.is_err());
+    assert!(vcs::vcs_apply_patch(&host, "main", Some(base.join("outside")), String::new(), None, false).await.is_err());
 
     for (i, root) in roots.iter().enumerate() {
         std::fs::write(root.join("same.txt"), format!("project patch {i}\n")).unwrap();
@@ -158,10 +160,12 @@ async fn patches_read_and_write_the_requested_repository() {
     .unwrap();
     assert!(explicit_repo.base.is_none());
     assert!(explicit_repo.files.iter().all(|file| !file.applies));
-    assert!(vcs::vcs_apply_project_patch(&host, "main", base.join("outside"), patch.clone(), None).await.is_err());
+    assert!(
+        vcs::vcs_apply_project_patch(&host, "main", base.join("outside"), patch.clone(), None, false).await.is_err()
+    );
     let cross_root_rename = "diff --git a/front/same.txt b/back/moved.txt\nsimilarity index 100%\nrename from front/same.txt\nrename to back/moved.txt\n";
     assert!(
-        vcs::vcs_apply_project_patch(&host, "main", project_root.clone(), cross_root_rename.into(), None)
+        vcs::vcs_apply_project_patch(&host, "main", project_root.clone(), cross_root_rename.into(), None, false)
             .await
             .is_err()
     );
@@ -171,6 +175,7 @@ async fn patches_read_and_write_the_requested_repository() {
         project_root.clone(),
         patch.clone(),
         Some(vec!["front/same.txt".into()]),
+        false,
     )
     .await
     .unwrap();
@@ -181,7 +186,8 @@ async fn patches_read_and_write_the_requested_repository() {
     git(&roots[0], &["restore", "--", "same.txt"]);
     std::fs::write(roots[1].join("same.txt"), "local edit\n").unwrap();
 
-    let partial = vcs::vcs_apply_project_patch(&host, "main", project_root.clone(), patch.clone(), None).await.unwrap();
+    let partial =
+        vcs::vcs_apply_project_patch(&host, "main", project_root.clone(), patch.clone(), None, false).await.unwrap();
     assert_eq!(partial.outcome.applied, ["front/same.txt"]);
     assert!(partial.outcome.conflicts.is_empty());
     assert_eq!(partial.failures.len(), 1);
@@ -193,7 +199,7 @@ async fn patches_read_and_write_the_requested_repository() {
     }
     git(&roots[0], &["restore", "--", "same.txt"]);
     git(&roots[1], &["commit", "-am", "conflicting local commit"]);
-    let conflicted = vcs::vcs_apply_project_patch(&host, "main", project_root, patch, None).await.unwrap();
+    let conflicted = vcs::vcs_apply_project_patch(&host, "main", project_root, patch, None, false).await.unwrap();
     assert_eq!(conflicted.outcome.applied, ["front/same.txt"]);
     assert_eq!(conflicted.outcome.conflicts, ["back/same.txt"]);
     assert_eq!(conflicted.conflicted_repositories, [roots[1].clone()]);
@@ -273,6 +279,7 @@ async fn patches_read_and_write_the_requested_repository() {
             patch.into(),
             None,
             vec![mapping(), make_invalid(base.into())],
+            false,
         )
         .await
         .is_err()
@@ -286,6 +293,7 @@ async fn patches_read_and_write_the_requested_repository() {
         patch.into(),
         Some(vec![source.into()]),
         vec![mapping()],
+        false,
     )
     .await
     .unwrap();
@@ -340,9 +348,10 @@ async fn patches_read_and_write_the_requested_repository() {
     assert!(diff.old_path.is_none());
     assert!(matches!(diff.content, ide_vcs::PatchDiffContent::Text { before: Some(before), after: Some(after) }
             if before == "content\n" && after == "repaired content\n"));
-    let applied = vcs::vcs_apply_mapped_patch(&host, "main", root, None, patch.into(), None, vec![to_file(&existing)])
-        .await
-        .unwrap();
+    let applied =
+        vcs::vcs_apply_mapped_patch(&host, "main", root, None, patch.into(), None, vec![to_file(&existing)], false)
+            .await
+            .unwrap();
     assert!(applied.failures.is_empty());
     assert_eq!(applied.outcome.applied, [ide_core::ipc_path::to_ipc(&existing)]);
     assert_eq!(std::fs::read_to_string(&existing).unwrap(), "repaired content\n");
@@ -405,7 +414,8 @@ async fn patches_read_and_write_the_requested_repository() {
     .await
     .unwrap();
     assert_eq!(diff.path, roots[1].join("located/src/settings.txt"));
-    let applied = vcs::vcs_apply_mapped_patch(&host, "main", root, None, patch.into(), None, mappings).await.unwrap();
+    let applied =
+        vcs::vcs_apply_mapped_patch(&host, "main", root, None, patch.into(), None, mappings, false).await.unwrap();
     assert!(applied.failures.is_empty());
     assert_eq!(applied.outcome.applied.len(), 2);
     assert_eq!(std::fs::read_to_string(&*report.source).unwrap(), "total=200\n");
@@ -483,6 +493,7 @@ async fn patches_read_and_write_the_requested_repository() {
         patch,
         Some(vec![new_mail.into(), new_widget.into()]),
         preview.automatic_mappings,
+        false,
     )
     .await
     .unwrap();
@@ -501,7 +512,7 @@ async fn patches_read_and_write_the_requested_repository() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn add_to_ignore_accepts_the_repositories_of_attached_projects() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let project_root = base.join("project");
     let attached_root = base.join("attached");
     for root in [&project_root, &attached_root] {
@@ -560,7 +571,7 @@ async fn add_to_ignore_accepts_the_repositories_of_attached_projects() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_repository_created_in_the_project_is_known_when_init_returns() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let project_root = base.join("project");
     std::fs::create_dir_all(&project_root).unwrap();
     let host = Host::new(common::host_config(&base));
@@ -576,7 +587,7 @@ async fn a_repository_created_in_the_project_is_known_when_init_returns() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn vcs_roots_reports_unavailable_root_until_it_returns() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let project_root = base.join("project");
     let external_main = base.join("external-main");
     let wt = project_root.join("wt");
@@ -640,7 +651,7 @@ async fn vcs_roots_reports_unavailable_root_until_it_returns() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_repository_scoped_status_keeps_nested_repositories_changes() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let (root, library) = (base.join("project"), base.join("library"));
     for dir in [&root, &library] {
         std::fs::create_dir_all(dir).unwrap();
@@ -715,7 +726,7 @@ async fn a_repository_scoped_status_keeps_nested_repositories_changes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn vcs_roots_refs_version_and_commit_refs_track_only_real_ref_changes() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     std::fs::create_dir_all(&root).unwrap();
     git(&root, &["init", "-q", "-b", "main"]);
@@ -764,4 +775,51 @@ async fn vcs_roots_refs_version_and_commit_refs_track_only_real_ref_changes() {
     assert_eq!(only_first.len(), 1);
     assert_eq!(only_first.get(&first), Some(&vec!["tag: v1".to_string()]));
     host.close_project("main");
+}
+
+/// A merge leaves every file it changed in the status. Resolving one conflict keeps the text of
+/// that file in Local History, not of the others.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn accepting_a_side_records_only_the_resolved_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-b", "main"]);
+    for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com"), ("core.autocrlf", "false")] {
+        git(&root, &["config", key, value]);
+    }
+    let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+    let names: Vec<String> = (0..20).map(|i| format!("clean{i}.txt")).collect();
+    names.iter().for_each(|name| write(name, "old\n"));
+    write("conflict.txt", "old\n");
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-m", "initial"]);
+    git(&root, &["switch", "-c", "topic"]);
+    names.iter().for_each(|name| write(name, "topic\n"));
+    write("conflict.txt", "topic\n");
+    git(&root, &["commit", "-am", "topic"]);
+    git(&root, &["switch", "main"]);
+    write("conflict.txt", "main\n");
+    git(&root, &["commit", "-am", "main"]);
+    assert!(!Command::new("git").current_dir(&root).args(["merge", "topic"]).output().unwrap().status.success());
+
+    let host = Host::new(common::host_config(&base));
+    host.trust.decide(&root, true, false).unwrap();
+    let project = host.open_project("main", &root).unwrap();
+    let conflict = root.join("conflict.txt");
+    let marked = std::fs::read_to_string(&conflict).unwrap();
+    assert!(marked.contains("<<<<<<<"), "{marked}");
+    vcs::vcs_accept_conflict_side(&host, "main", vec![conflict.clone()], ide_vcs::ConflictSide::Theirs).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&conflict).unwrap(), "topic\n");
+    assert_eq!(git(&root, &["diff", "--name-only", "--diff-filter=U"]), "");
+
+    let kept = |path: &Path| -> Vec<String> {
+        let entries = project.history.list(path).unwrap();
+        entries.iter().filter_map(|entry| project.history.content(&entry.id).ok()).collect()
+    };
+    assert!(kept(&conflict).contains(&marked));
+    for name in &names {
+        assert_eq!(kept(&root.join(name)), Vec::<String>::new(), "{name}");
+    }
 }

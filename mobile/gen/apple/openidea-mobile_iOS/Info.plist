@@ -22,6 +22,8 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>OpenIDEA uses the camera to scan the pairing code your computer shows.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>OpenIDEA uses your local network to connect directly to paired computers and servers on the same Wi-Fi.</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>UILaunchScreen</key>

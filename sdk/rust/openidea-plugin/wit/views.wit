@@ -1,4 +1,4 @@
-package openidea:plugin@1.25.0;
+package openidea:plugin@1.28.0;
 
 /// Declarative views: tool windows declared
 /// under `[[contributes.views]]` and custom editors under
@@ -122,7 +122,7 @@ interface view-types {
 
 /// What a plugin's code can ask of its views.
 interface views {
-    use types.{error};
+    use types.{error, range};
     use detail-types.{process-log};
     use process.{command};
 
@@ -160,6 +160,10 @@ interface views {
     /// The key identifies the plugin's revision. Path is display data, never read from disk.
     /// Actions come back only to the owner as diff-review-action events in this window.
     open-review-diff: func(diff: file-diff, key: string, path: string, review: diff-review) -> result<_, error>;
+    /// `open-review-diff` with the viewer scrolled to zero-based `line` of `side`
+    /// (API 1.25), as a review plugin does when opening a file for a comment on that line.
+    /// A line past the end of that side shows its last line.
+    open-review-diff-at: func(diff: file-diff, key: string, path: string, review: diff-review, line: u32, side: review-side) -> result<_, error>;
     /// Replace the threads and permissions, or reject the edit and keep its draft.
     reply-diff-review: func(request-id: string, reply: result<diff-review, string>) -> result<_, error>;
     /// Optional updates to an outstanding action or Save request.
@@ -212,6 +216,13 @@ interface views {
     /// A dialog declared `modeless = true` can also be revealed from a background
     /// event. The desktop delivers it to one window when available (API 1.24).
     reveal: func(view: string) -> result<_, error>;
+    /// Opens a declared `popup = true` dialog anchored to `range` in `path`
+    /// when that file's editor is visible in the invoking window, or moves it
+    /// there if already open (API 1.28). Falls back to the default centred
+    /// popup when no visible editor shows `path` or `range` is out of bounds.
+    /// Interactive calls from a window only; returns `invalid` for tool
+    /// windows and non-popup dialogs.
+    reveal-at: func(view: string, path: string, range: range) -> result<_, error>;
     /// Sets or clears the stripe badge of this plugin's view `view` in the invoking window (API 1.21).
     set-badge: func(view: string, badge: option<string>) -> result<_, error>;
     /// Sends a message to the script of a view's `html` body: from a command

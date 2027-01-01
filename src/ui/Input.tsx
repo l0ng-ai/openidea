@@ -340,6 +340,7 @@ export const SearchField = forwardRef<HTMLInputElement, SearchFieldProps>(functi
             shortcut={t.shortcut}
             size="small"
             pressed={t.pressed}
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => t.onToggle(!t.pressed)}
           />
         ))

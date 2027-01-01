@@ -28,12 +28,14 @@ it("drops problems a matching comment covers", () => {
 
 const FACTS: PythonFacts = {
   suppressions: [],
+  shadowings: [],
   classes: [
     {
       name: "Shape",
       selection: range(1, 6, 1, 11),
       definitionLine: 0,
       bases: [],
+      attributes: [],
       methods: [
         {
           name: "area",

@@ -438,7 +438,40 @@ impl PluginHost {
             tracing::warn!(%plugin, %error, "invalid run configurations");
             return;
         }
+        self.warn_unlisted_programs(plugin, root, &items);
         self.shared.run_configurations.write().insert((plugin.to_owned(), project), items);
+    }
+
+    /// A configuration whose program has no `process:` grant is left out of the list. Says so once,
+    /// when a program first appears in the plugin's configurations for the project.
+    fn warn_unlisted_programs(
+        &self,
+        plugin: &str,
+        root: &std::path::Path,
+        items: &[ide_plugin::PluginRunConfiguration],
+    ) {
+        let before: std::collections::HashSet<String> = self
+            .shared
+            .run_configurations
+            .read()
+            .get(&(plugin.to_owned(), root.to_path_buf()))
+            .map(|old| old.iter().map(|c| c.program.clone()).collect())
+            .unwrap_or_default();
+        let mut warned = std::collections::HashSet::new();
+        for c in items {
+            if before.contains(&c.program)
+                || !warned.insert(c.program.as_str())
+                || super::run_detectors::program_pinned(&self.pins, &self.shared.project_pins, plugin, &c.program, root)
+            {
+                continue;
+            }
+            tracing::warn!(
+                %plugin,
+                config = %c.id,
+                program = %c.program,
+                "run configuration not listed: no approved `process:` grant for its program"
+            );
+        }
     }
     /// Resolves only an owned plugin test configuration in the client's trusted project.
     fn test_configuration(
@@ -484,7 +517,8 @@ impl PluginHost {
         // A user action, not the edit path: allow the command budget (a cold instance may be compiling).
         let timeout = self.limits.timeout;
         let started = Instant::now();
-        let result = actor.call(Some(timeout), move |rt| rt.select_tests(id, tests, invocation, timeout));
+        let result =
+            actor.call_soft("test-results.select", timeout, move |rt| rt.select_tests(id, tests, invocation, timeout));
         let args = self.finish_provider_call(&plugin, &actor, started, result).flatten();
         Ok(args.filter(|args| args.len() <= 10000 && args.iter().map(String::len).sum::<usize>() <= 4 << 20))
     }
@@ -508,8 +542,9 @@ impl PluginHost {
         let invocation = ide_plugin::Invocation { workspace_root: Some(root.clone()), ..Default::default() };
         let (id, hard) = (id.to_owned(), self.limits.edit_hard);
         let started = Instant::now();
-        let result =
-            actor.call(Some(self.limits.edit_soft), move |rt| rt.parse_test_results(id, chunk, invocation, hard));
+        let result = actor.call_soft("test-results.parse", self.limits.edit_soft, move |rt| {
+            rt.parse_test_results(id, chunk, invocation, hard)
+        });
         let mut events = self.finish_provider_call(&plugin, &actor, started, result);
         if let Some(events) = &mut events {
             if serde_json::to_vec(&*events).is_ok_and(|b| b.len() > 4 << 20) {
@@ -1484,13 +1519,22 @@ impl PluginHost {
                 return Ok((missing, false));
             }
         }
-        let read_caps: Vec<ide_extension::Capability> = loaded
+        let mut read_caps: Vec<ide_extension::Capability> = loaded
             .manifest()
             .capabilities
             .all()
             .filter(|c| matches!(c, ide_extension::Capability::FsRead(_)) && grant.has(c))
             .cloned()
             .collect();
+        if loaded.manifest().capabilities.all().any(|c| matches!(c, ide_extension::Capability::FsReadSetting(_))) {
+            let api = super::api::PluginApi { pkg: loaded.pkg.clone(), shared: self.shared.clone() };
+            read_caps.extend(
+                api.approved_setting_fs_paths(&loaded.subject())
+                    .into_iter()
+                    .filter(|(cap, _)| grant.has(cap))
+                    .map(|(_, path)| path),
+            );
+        }
         if !read_caps.is_empty() {
             match ide_plugin::resolve_granted(&read_caps, asked) {
                 Ok(real) => return Ok((real, true)),

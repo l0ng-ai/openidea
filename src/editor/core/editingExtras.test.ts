@@ -6,6 +6,9 @@ import type { OutlineItem } from "@/platform/ipc";
 import {
   copyReferenceToClipboard,
   declaredName,
+  jsonPathAt,
+  jsonPointer,
+  jsonReference,
   propertiesKey,
   propertiesKeyAt,
   pythonModulePath,
@@ -105,6 +108,37 @@ describe("copy reference", () => {
     expect(
       qualifiedReference({ ...base, language: "scala", path: "/p/src/Svc.scala", text, chain: ["Svc", "get"] }),
     ).toBe("com.acme.util.Svc#get");
+  });
+
+  it.each([
+    ["kotlin", "package com.acme.`in`.api\n", "com.acme.in.api.Svc#get"],
+    ["scala", "package com.acme.`type`\n", "com.acme.type.Svc#get"],
+    ["kotlin", "package `my app`.api // `x`\n", "my app.api.Svc#get"],
+    ["kotlin", '@file:JvmName("S")\n\npackage com.магазин.été\n', "com.магазин.été.Svc#get"],
+    ["java", "package com.acme.größe;\n", "com.acme.größe.Svc#get"],
+    ["groovy", "package com.my$app\n", "com.my$app.Svc#get"],
+    ["go", "package größe\n", "größe.Svc.get"],
+    ["php", "<?php\nnamespace App\\Größe;\n", "\\App\\Größe\\Svc::get"],
+  ])("keeps every segment of a %s package: %j", (language, text, reference) => {
+    expect(qualifiedReference({ ...base, language, path: "/p/src/Svc.x", text, chain: ["Svc", "get"] })).toBe(
+      reference,
+    );
+  });
+
+  it.each([
+    ["kotlin", "/*\n package `api` holds x\n*/\npackage com.acme\n", "com.acme.Svc#get"],
+    ["java", "/*\n  package является частью проекта\n*/\n/* a */ package com.acme;\n", "com.acme.Svc#get"],
+    ["go", "/*\npackage größe is old\n*/\npackage server\n", "server.Svc.get"],
+    ["php", "<?php\n/*\nnamespace Größe;\n*/\nnamespace App;\n", "\\App\\Svc::get"],
+    // `/*` in a `#` comment or in quotes opens no comment.
+    ["php", "<?php\n# Handles /api/* routes\nnamespace App;\n/** Doc */\nclass Svc {}", "\\App\\Svc::get"],
+    ["kotlin", '@file:Suppress("/*", "\\"//")\npackage com.acme\n/** Doc */\nclass Svc', "com.acme.Svc#get"],
+    ["groovy", "@Foo('/*')\npackage com.acme\n/** Doc */\nclass Svc", "com.acme.Svc#get"],
+    ["kotlin", "package com.`c#`.api\n", "com.c#.api.Svc#get"],
+  ])("doesn't take a %s package from a comment: %j", (language, text, reference) => {
+    expect(qualifiedReference({ ...base, language, path: "/p/src/Svc.x", text, chain: ["Svc", "get"] })).toBe(
+      reference,
+    );
   });
 
   it("strips a language server's signature from a callable's name", () => {
@@ -217,6 +251,91 @@ describe("copy reference", () => {
       null,
       null,
     ]);
+  });
+
+  describe("in JSON", () => {
+    /** The reference and the pointer at `|`. */
+    const at = (marked: string) => {
+      const path = jsonPathAt(marked.replace("|", ""), marked.indexOf("|"));
+      return [jsonReference(path), jsonPointer(path)];
+    };
+
+    it.each([
+      ["a name", '{"servers": [{"po|rt": 80}]}'],
+      ["the end of a name", '{"servers": [{"port"|: 80}]}'],
+      ["the gap before a value", '{"servers": [{"port": | 80}]}'],
+      ["a value", '{"servers": [{"port": 8|0}]}'],
+      ["the end of a value", '{"servers": [{"port": 80|}]}'],
+      ["a comma at the end of a line", '{"servers": [{"port": 80,|\n"tls": true}]}'],
+      ["a trailing comment", '{"servers": [{"port": 80 // |default\n}]}'],
+    ])("names the property with the caret on %s", (_, text) => {
+      expect(at(text)).toEqual(["servers[0].port", "/servers/0/port"]);
+    });
+
+    it("counts array elements, nested and closed ones included", () => {
+      expect(at('{"a": [[1, 2], {"b": [3]}, [4, |5]]}')).toEqual(["a[2][1]", "/a/2/1"]);
+      expect(at('{"a": [1,|2]}')).toEqual(["a[1]", "/a/1"]);
+      expect(at('{"a": [|1, 2]}')).toEqual(["a[0]", "/a/0"]);
+    });
+
+    it("starts from $ when the root is an array", () => {
+      expect(at('[{"id": 1}, {"id": |2}]')).toEqual(["$[1].id", "/1/id"]);
+    });
+
+    it("names the object or array around the caret between entries", () => {
+      for (const text of [
+        '{"a": {\n  |\n  "b": 1\n}}',
+        '{"a": {"b": 1,\n  |\n  "c": 2}}',
+        '{"a": {"b": 1\n  |\n}}',
+        '{"a": {"b": 1\n|}}',
+        '{"a": |{"b": 1}}',
+        '{"a": {"b": 1}|}',
+        '{"a": [ | ]}',
+      ])
+        expect(at(text), text).toEqual(["a", "/a"]);
+    });
+
+    it("has no path at the root", () => {
+      for (const text of ["|", "|{}", "{|}", '{"a": 1}|', '{"a": 1}\n|', "tr|ue"])
+        expect(at(text), text).toEqual(["", ""]);
+    });
+
+    it("ignores brackets, quotes and commas in strings and comments", () => {
+      expect(at('{"x": "}],\\"{", /* "y": [ */ "z": 1, // "n": {\n "a": |1}')).toEqual(["a", "/a"]);
+      expect(at("[/* , */ 1, // , \n |2]")).toEqual(["$[1]", "/1"]);
+    });
+
+    it("keeps names as written in the reference and escapes them in the pointer", () => {
+      expect(at('{"paths": {"@/*": [|"src/*"]}}')).toEqual(["paths.@/*[0]", "/paths/@~1*/0"]);
+      expect(at('{"m~n": {"caf\\u00e9 \\"x\\"": |1}}')).toEqual(['m~n.café "x"', '/m~0n/café "x"']);
+      expect(at('{"[json]": {"": |1}}')).toEqual(["[json].", "/[json]/"]);
+    });
+
+    it("reads a document that is still being typed", () => {
+      expect(at('{"a": {"b": 1 "c": |2')).toEqual(["a.c", "/a/c"]);
+      expect(at('{"a": {"unclosed|\n  "b": 1')).toEqual(["a.unclosed", "/a/unclosed"]);
+      expect(at('{\n  "a":\n  "b": {"c": |1}\n}')).toEqual(["b.c", "/b/c"]);
+      expect(at('{\n  "a":\n  "|b": 1\n}')).toEqual(["b", "/b"]);
+      expect(at("}] , |")).toEqual(["", ""]);
+    });
+
+    it("reads bare and single-quoted JSON5 names", () => {
+      expect(at('{sourceMaps: "in|line"}')).toEqual(["sourceMaps", "/sourceMaps"]);
+      expect(at("{'my, presets': ['a', '|b']}")).toEqual(["my, presets[1]", "/my, presets/1"]);
+      expect(at('{pre|sets: ["a"]}')).toEqual(["presets", "/presets"]);
+    });
+
+    it("reads past a very long escaped string", () => {
+      expect(at(`{"a": "${"b\\n".repeat(700_000)}", "c": |1}`)).toEqual(["c", "/c"]);
+    });
+
+    it("has a pointer but no reference for an empty name at the root", () => {
+      expect(at('{"": |1}')).toEqual(["", "/"]);
+    });
+
+    it("takes each JSON Lines record on its own", () => {
+      expect(at('{"a": 1}\n{"b": {"c": |2}}\n')).toEqual(["b.c", "/b/c"]);
+    });
   });
 
   it("falls back to path:line", () => {

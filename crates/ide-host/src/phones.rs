@@ -233,6 +233,11 @@ pub fn list_host_dir(raw_path: &str, home: &Path) -> IdeResult<Vec<ide_ssh::Remo
         home.to_path_buf()
     } else if let Some(rest) = trimmed.strip_prefix("~/") {
         home.join(rest)
+    } else if cfg!(windows) {
+        if trimmed == "/" {
+            return Ok(drives());
+        }
+        PathBuf::from(ide_ssh::windows::native_path(trimmed).unwrap_or_else(|| trimmed.to_owned()))
     } else {
         PathBuf::from(trimmed)
     };
@@ -254,7 +259,7 @@ pub fn list_host_dir(raw_path: &str, home: &Path) -> IdeResult<Vec<ide_ssh::Remo
             .and_then(|d| u32::try_from(d.as_secs()).ok());
         entries.push(ide_ssh::RemoteEntry {
             name,
-            path: path.to_string_lossy().into_owned(),
+            path: listed_path(&path),
             is_dir,
             is_symlink,
             size,
@@ -264,6 +269,33 @@ pub fn list_host_dir(raw_path: &str, home: &Path) -> IdeResult<Vec<ide_ssh::Remo
     }
     entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     Ok(entries)
+}
+
+/// `path` for the client's folder list, which goes up by `/`: on Windows `/C:/Users`, as over SFTP.
+fn listed_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows)
+        && let Some(path) = ide_ssh::windows::drive_path(&text)
+    {
+        return path;
+    }
+    text.into_owned()
+}
+
+/// What `/` lists on Windows.
+fn drives() -> Vec<ide_ssh::RemoteEntry> {
+    ('A'..='Z')
+        .filter(|drive| Path::new(&format!("{drive}:/")).is_dir())
+        .map(|drive| ide_ssh::RemoteEntry {
+            name: format!("{drive}:"),
+            path: format!("/{drive}:"),
+            is_dir: true,
+            is_symlink: false,
+            size: 0,
+            mtime: None,
+            permissions: String::new(),
+        })
+        .collect()
 }
 
 /// Renders a compact UTF-8 half-block QR code suitable for terminal output (`openidea-server pair`).
@@ -322,8 +354,10 @@ async fn serve(serving: Serving, session: Session) {
 }
 
 fn host_name() -> String {
-    let uname = rustix::system::uname();
-    let name = uname.nodename().to_string_lossy();
+    #[cfg(unix)]
+    let name = rustix::system::uname().nodename().to_string_lossy().into_owned();
+    #[cfg(windows)]
+    let name = std::env::var("COMPUTERNAME").unwrap_or_default();
     let name = name.split('.').next().unwrap_or_default();
     if name.is_empty() { "OpenIDEA server".into() } else { name.to_owned() }
 }

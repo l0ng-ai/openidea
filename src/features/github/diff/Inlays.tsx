@@ -30,6 +30,7 @@ export function ThreadInlay({ number, threadId }: { number: number; threadId: st
 
 /** Closes a new comment; with text, after "Are you sure you want to discard the unsaved comment?". */
 export async function discardNewComment(c: NewComment, onDiscard?: () => void): Promise<void> {
+  if (c.field.getState().busy) return;
   const current = useNewComments.getState().comments.find((x) => x.id === c.id) ?? c;
   if (!(await confirmDiscard(current.text))) return;
   removeNewComment(c.id);
@@ -70,12 +71,12 @@ export function NewCommentInlay({ id, onDiscard }: { id: string; onDiscard?: () 
   // Until the pending review is known there is nothing to submit with (`submitActions` is empty).
   const actions = pending.value === undefined ? [] : submitActions(!!pending.value, preferred);
   const [primary, ...secondary] = actions;
-  const textOf = () => useNewComments.getState().comments.find((c) => c.id === id)?.text ?? "";
   return (
     <div className={styles.inlay} data-new-comment={id}>
       <div className={styles.newComment}>
         <CommentEditor
-          initialText={comment.text}
+          draft={comment.field}
+          editableWhileSubmitting
           draftBaseline=""
           submitLabel={primary ? SUBMIT_ACTION_TEXT[primary] : "Add Review Comment"}
           submitHint={primary ? tx`${submitShortcut()} to comment` : ""}
@@ -86,7 +87,7 @@ export function NewCommentInlay({ id, onDiscard }: { id: string; onDiscard?: () 
           extraActions={secondary.map((a) => ({
             label: SUBMIT_ACTION_TEXT[a],
             disabled: !comment.text.trim(),
-            onClick: () => submitNewComment(comment, a, textOf()),
+            onClick: () => submitNewComment(comment, a, comment.field.getState().text),
           }))}
           showAvatar
           variant="compact"

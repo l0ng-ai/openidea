@@ -1,8 +1,10 @@
 use ide_core::error::ErrorKind;
-use ide_core::{ChangeSet, DocId, IdeEvent, LanguageId, Pos, Range, SharedSink, TextChange, TextEdit};
+use ide_core::{
+    ChangeSet, DocId, FileEdit, IdeEvent, LanguageId, Pos, Range, SharedSink, TextChange, TextEdit, WorkspaceEdit,
+};
 use ide_text::{AppliedChange, LineEnding};
 use ide_workspace::documents::DocumentObserver;
-use ide_workspace::{DocumentInfo, Documents};
+use ide_workspace::{DocumentInfo, Documents, SaveIoBlock};
 use parking_lot::Mutex;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1543,6 +1545,22 @@ fn properties_conversion_uses_displayed_utf16_and_survives_reload() {
 }
 
 #[test]
+fn an_edit_of_a_properties_file_keeps_escaped_delimiters_elsewhere() {
+    let f = fixture();
+    let path = f.root.join("app.properties");
+    let others = "separator=\\u0020\nfolder=C:\\u005Cnew\na\\u003Db=1\n\\u0023c=2\ngreeting=\\u4F60\n";
+    fs::write(&path, format!("version=1\n{others}")).unwrap();
+    let mut defaults = (*f.docs.file_defaults()).clone();
+    defaults.native_to_ascii = true;
+    f.docs.set_file_defaults(defaults);
+    let doc = f.docs.open(&path).unwrap();
+    assert!(doc.text.ends_with("greeting=你\n"));
+    f.docs.edit(doc.id, doc.version, change(8, 9, "2")).unwrap();
+    f.docs.save(doc.id).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), format!("version=2\n{others}"));
+}
+
+#[test]
 fn properties_pasted_escapes_survive_save_and_decode_on_reload() {
     let pasted = "test.key1=Hello\ntest.key2=\\u4F60\\u597D\ntest.key3=\\u4f60\\u597d\n";
     let displayed = "test.key1=Hello\ntest.key2=你好\ntest.key3=你好\n";
@@ -2723,4 +2741,259 @@ fn local_history_keeps_the_bytes_a_save_wrote_when_the_file_changes_right_after(
     let saved = history.list(&path).unwrap().into_iter().find(|e| e.label == "Saved").unwrap();
     assert!(history.restore_deleted(&path, &saved.id).unwrap());
     assert_eq!(String::from_utf8_lossy(&fs::read(&path).unwrap()), "echo one\r\necho two\r\n");
+}
+
+#[test]
+fn edit_completes_while_another_document_save_is_blocked_on_io() {
+    let f = fixture();
+    let docs = Arc::new(f.docs);
+    let path_a = f.root.join("a.txt");
+    let path_b = f.root.join("b.txt");
+    fs::write(&path_a, "alpha\n").unwrap();
+    fs::write(&path_b, "bravo\n").unwrap();
+    let a = docs.open(&path_a).unwrap();
+    let b = docs.open(&path_b).unwrap();
+    docs.edit(b.id, b.version, change(5, 5, "!")).unwrap();
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    docs.test_block_save_io(SaveIoBlock { entered: entered_tx, release: release_rx });
+
+    let docs_save = Arc::clone(&docs);
+    let save = std::thread::spawn(move || docs_save.save(b.id));
+    entered_rx.recv_timeout(std::time::Duration::from_secs(2)).expect("save did not reach disk IO");
+
+    let docs_edit = Arc::clone(&docs);
+    let (edited_tx, edited_rx) = std::sync::mpsc::channel();
+    let edit = std::thread::spawn(move || {
+        let result = docs_edit.edit(a.id, a.version, change(5, 5, "?"));
+        let _ = edited_tx.send(result);
+    });
+    let edited = edited_rx.recv_timeout(std::time::Duration::from_secs(2));
+    let _ = release_tx.send(());
+    save.join().unwrap().unwrap();
+    edit.join().unwrap();
+    let version = edited.expect("edit of another document waited for a save blocked on IO").unwrap();
+    assert_eq!(docs.snapshot(a.id).unwrap().text, "alpha?\n");
+    assert_eq!(version, a.version + 1);
+}
+
+#[test]
+fn undo_during_a_save_write_leaves_the_document_dirty() {
+    let f = fixture();
+    let docs = Arc::new(f.docs);
+    let path = f.root.join("a.txt");
+    fs::write(&path, "alpha\n").unwrap();
+    let doc = docs.open(&path).unwrap();
+    let edited = docs.edit(doc.id, doc.version, change(5, 5, "!")).unwrap();
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    docs.test_block_save_io(SaveIoBlock { entered: entered_tx, release: release_rx });
+    let docs_save = Arc::clone(&docs);
+    let save = std::thread::spawn(move || docs_save.save(doc.id));
+    entered_rx.recv_timeout(std::time::Duration::from_secs(2)).expect("save did not reach disk IO");
+
+    // The undo takes `operations` and waits for the document while the write runs.
+    let docs_undo = Arc::clone(&docs);
+    let undo = std::thread::spawn(move || docs_undo.edit(doc.id, edited, change(5, 6, "")));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    release_tx.send(()).unwrap();
+    save.join().unwrap().unwrap();
+    undo.join().unwrap().unwrap();
+
+    assert_eq!(fs::read_to_string(&path).unwrap(), "alpha!\n");
+    let log = f.rec.log.lock().clone();
+    let saved = log.iter().position(|line| line == "save \"alpha!\\n\"").expect("saved");
+    let undone =
+        log.iter().position(|line| line.ends_with("\"alpha\\n\"") && line.starts_with("change")).expect("undo");
+    assert!(saved < undone, "{log:?}");
+    let snap = docs.snapshot(doc.id).unwrap();
+    assert_eq!(snap.text, "alpha\n");
+    assert!(snap.dirty, "the buffer differs from the file it was just saved to");
+    docs.save(doc.id).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "alpha\n");
+}
+
+#[test]
+fn autosave_waiting_on_a_save_write_does_not_report_that_save_as_an_outside_change() {
+    let f = fixture();
+    let docs = Arc::new(f.docs);
+    let path = f.root.join("a.txt");
+    fs::write(&path, "alpha\n").unwrap();
+    let doc = docs.open(&path).unwrap();
+    docs.edit(doc.id, doc.version, change(5, 5, "!")).unwrap();
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    docs.test_block_save_io(SaveIoBlock { entered: entered_tx, release: release_rx });
+    let docs_save = Arc::clone(&docs);
+    let save = std::thread::spawn(move || docs_save.save(doc.id));
+    entered_rx.recv_timeout(std::time::Duration::from_secs(2)).expect("save did not reach disk IO");
+
+    // The autosave takes `operations` and waits for the document while the write runs.
+    let docs_autosave = Arc::clone(&docs);
+    let autosave = std::thread::spawn(move || docs_autosave.autosave(doc.id));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    release_tx.send(()).unwrap();
+    save.join().unwrap().unwrap();
+    assert!(autosave.join().unwrap().unwrap());
+
+    assert!(!f.events.lock().iter().any(|e| matches!(e, IdeEvent::DocDiskConflict { .. })));
+    assert!(!docs.snapshot(doc.id).unwrap().dirty);
+}
+
+#[test]
+fn a_disconnect_during_a_save_write_closes_the_document_after_saved() {
+    let f = fixture();
+    let docs = Arc::new(f.docs);
+    let path = f.root.join("a.txt");
+    fs::write(&path, "alpha\n").unwrap();
+    let doc = docs.open(&path).unwrap();
+    docs.edit(doc.id, doc.version, change(5, 5, "!")).unwrap();
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    docs.test_block_save_io(SaveIoBlock { entered: entered_tx, release: release_rx });
+    let docs_save = Arc::clone(&docs);
+    let save = std::thread::spawn(move || docs_save.save(doc.id));
+    entered_rx.recv_timeout(std::time::Duration::from_secs(2)).expect("save did not reach disk IO");
+
+    // The remote client disconnects: it takes `operations` and waits for the document.
+    let docs_release = Arc::clone(&docs);
+    let release = std::thread::spawn(move || docs_release.release_client_refs());
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    release_tx.send(()).unwrap();
+    save.join().unwrap().unwrap();
+    release.join().unwrap();
+
+    let log = f.rec.log.lock().clone();
+    let saved = log.iter().position(|line| line == "save \"alpha!\\n\"").expect("saved");
+    let closed = log.iter().position(|line| line == "close").expect("closed");
+    assert!(saved < closed, "{log:?}");
+}
+
+/// Holds `saved` until `release` delivers a message.
+struct BlockingSaved {
+    entered: Mutex<std::sync::mpsc::Sender<()>>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl DocumentObserver for BlockingSaved {
+    fn saved(&self, _: DocId, _: &Path, _: &str, _: &[u8]) {
+        let _ = self.entered.lock().send(());
+        let _ = self.release.lock().recv();
+    }
+}
+
+#[test]
+fn edit_completes_while_another_document_save_notifies_observers() {
+    let f = fixture();
+    let docs = Arc::new(f.docs);
+    let path_a = f.root.join("a.txt");
+    let path_b = f.root.join("b.txt");
+    fs::write(&path_a, "alpha\n").unwrap();
+    fs::write(&path_b, "bravo\n").unwrap();
+    let a = docs.open(&path_a).unwrap();
+    let b = docs.open(&path_b).unwrap();
+    docs.edit(b.id, b.version, change(5, 5, "!")).unwrap();
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    docs.add_observer(Arc::new(BlockingSaved { entered: Mutex::new(entered_tx), release: Mutex::new(release_rx) }));
+    let docs_save = Arc::clone(&docs);
+    let save = std::thread::spawn(move || docs_save.save(b.id));
+    entered_rx.recv_timeout(std::time::Duration::from_secs(2)).expect("save did not notify observers");
+
+    let docs_edit = Arc::clone(&docs);
+    let (edited_tx, edited_rx) = std::sync::mpsc::channel();
+    let edit = std::thread::spawn(move || {
+        let _ = edited_tx.send(docs_edit.edit(a.id, a.version, change(5, 5, "?")));
+    });
+    let edited = edited_rx.recv_timeout(std::time::Duration::from_secs(2));
+    let _ = release_tx.send(());
+    save.join().unwrap().unwrap();
+    edit.join().unwrap();
+    edited.expect("edit of another document waited for a save's observers").unwrap();
+}
+
+#[test]
+fn reading_keeps_a_buffer_left_by_a_disconnected_client() {
+    let f = fixture();
+    let path = f.root.join("a.txt");
+    fs::write(&path, "saved\n").unwrap();
+    let doc = f.docs.open(&path).unwrap();
+    f.docs.replace_all(doc.id, "unsaved work\n").unwrap();
+    // The client is gone: its dirty buffer stays, referenced by nobody.
+    f.docs.release_client_refs();
+    let unsaved = |case: &str| assert_eq!(f.docs.text_of(&path).as_deref(), Some("unsaved work\n"), "{case}");
+
+    assert_eq!(f.docs.bytes_as_saved(&path, "one\n").unwrap(), b"one\n");
+    unsaved("bytes as saved");
+    assert_eq!(f.docs.current_text(&path).unwrap(), "unsaved work\n");
+    unsaved("current text");
+    let at = Pos { line: 0, col: 0 };
+    let edit = WorkspaceEdit {
+        files: vec![FileEdit::Edit {
+            path: path.clone().into(),
+            version: None,
+            edits: vec![TextEdit { range: Range { start: at, end: at }, new_text: "also ".into() }],
+        }],
+        ..Default::default()
+    };
+    f.docs.apply_workspace_edit(&edit).unwrap();
+    assert_eq!(f.docs.text_of(&path).as_deref(), Some("also unsaved work\n"));
+}
+
+#[test]
+fn reading_a_closed_file_opens_no_document() {
+    let f = fixture();
+    let path = f.root.join("a.txt");
+    fs::write(&path, "one\r\ntwo\r\n").unwrap();
+    assert_eq!(f.docs.bytes_as_saved(&path, "one\n").unwrap(), b"one\r\n");
+    assert_eq!(f.docs.current_text(&path).unwrap(), "one\ntwo\n");
+    assert!(f.rec.log.lock().is_empty(), "{:?}", f.rec.log.lock());
+    assert!(f.docs.open_documents().is_empty());
+}
+
+#[test]
+fn xml_is_saved_in_the_encoding_it_declares() {
+    let f = fixture();
+    let path = f.root.join("pom.xml");
+    let text = |name: &str| format!("<?xml version=\"1.0\" encoding=\"GBK\"?>\n<name>{name}</name>\n");
+    fs::write(&path, ide_vfs::encode(&text("订单"), "gbk", false).unwrap()).unwrap();
+    let info = f.docs.open(&path).unwrap();
+    assert_eq!((info.text, info.encoding.as_str()), (text("订单"), "gbk"));
+    let at = text("").find("</name>").unwrap() as u32;
+    f.docs.edit(info.id, info.version, change(at, at, "支付")).unwrap();
+    f.docs.save(info.id).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), ide_vfs::encode(&text("支付订单"), "gbk", false).unwrap());
+    f.docs.close(info.id);
+
+    // Plain ASCII that declares UTF-8 does not take the project's encoding.
+    let mut defaults = (*f.docs.file_defaults()).clone();
+    defaults.project_fallback = "gbk".into();
+    f.docs.set_file_defaults(defaults);
+    let utf8 = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<a/>\n";
+    fs::write(&path, utf8).unwrap();
+    let info = f.docs.open(&path).unwrap();
+    assert_eq!(info.encoding, "utf-8");
+    let end = utf8.len() as u32;
+    f.docs.edit(info.id, info.version, change(end, end, "<!-- 订单 -->")).unwrap();
+    f.docs.save(info.id).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), format!("{utf8}<!-- 订单 -->"));
+}
+
+#[test]
+fn html_is_saved_in_the_encoding_its_meta_names() {
+    let f = fixture();
+    let path = f.root.join("index.html");
+    let text = |title: &str| format!("<html><head><meta charset=\"gb2312\"><title>{title}</title></head></html>\n");
+    fs::write(&path, ide_vfs::encode(&text("订单"), "gbk", false).unwrap()).unwrap();
+    let info = f.docs.open(&path).unwrap();
+    assert_eq!((info.text, info.encoding.as_str()), (text("订单"), "gbk"));
+    let at = text("").find("</title>").unwrap() as u32;
+    f.docs.edit(info.id, info.version, change(at, at, "支付")).unwrap();
+    f.docs.save(info.id).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), ide_vfs::encode(&text("支付订单"), "gbk", false).unwrap());
 }

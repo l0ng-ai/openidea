@@ -1,10 +1,11 @@
-import { CompletionContext } from "@codemirror/autocomplete";
+import { CompletionContext, currentCompletions } from "@codemirror/autocomplete";
 import { StandardSQL } from "@codemirror/lang-sql";
 import { ensureSyntaxTree } from "@codemirror/language";
 import { act } from "@testing-library/react";
-import { Compartment, EditorState } from "@codemirror/state";
+import { Compartment, EditorState, StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { completionExtension, sortByNearest } from "@/editor/lsp/completion";
 import { useProject } from "@/platform/project";
 import { completionSource, consoleExtension, executeInView, previewRanges } from "./console";
 import { SQL_LANGUAGE } from "./sqlLanguage";
@@ -12,7 +13,7 @@ import { streamExecution } from "./executeStream.fixture";
 import { useDatabase } from "./store";
 import { provideToolWindowService } from "@/workbench/contributions";
 
-const backend = vi.hoisted(() => ({ execute: vi.fn(), stream: vi.fn(), statements: vi.fn() }));
+const backend = vi.hoisted(() => ({ execute: vi.fn(), stream: vi.fn(), statements: vi.fn(), cancel: vi.fn() }));
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/platform/ipc")>();
@@ -23,6 +24,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       dbExecute: backend.execute,
       dbExecuteStream: backend.stream,
       dbStatements: backend.statements,
+      cancelRequest: backend.cancel,
     },
   };
 });
@@ -78,6 +80,7 @@ beforeEach(() => {
   backend.statements.mockImplementation((_id: unknown, text: string, from: number, to: number) =>
     Promise.resolve({ status: "ok", data: statements(text, from, to) }),
   );
+  backend.cancel.mockReset().mockResolvedValue(undefined);
   backend.execute.mockImplementation((_r: unknown, _id: unknown, submitted: Array<{ text: string }>) =>
     Promise.resolve({
       status: "ok",
@@ -115,6 +118,40 @@ function makeView(doc: string, anchor: number, head = anchor) {
   });
   return view;
 }
+
+it.each([
+  ["\t--  ", "a\n  b\n\nc", "\t--  a\n\t--    b\n\t--  \n\t--  c"],
+  ["--", "a\nb", "--a\n--b"],
+  ["  SELECT 1; -- note ", "a\nb", "  SELECT 1; -- note a\n  -- b"],
+  ["SELECT '-- ", "a\nb", "SELECT '-- a\nb"],
+  ["/* -- ", "a\nb", "/* -- a\nb"],
+  ["SELECT ", "a\nb", "SELECT a\nb"],
+])("continues only actual SQL line comments after %j", (before, text, expected) => {
+  const view = makeView(before, before.length);
+  try {
+    view.dispatch({ ...view.state.replaceSelection(text), userEvent: "input.paste" });
+    expect(view.state.doc.toString()).toBe(expected);
+    expect(view.state.selection.main.head).toBe(expected.length);
+  } finally {
+    view.destroy();
+  }
+});
+
+it("shows SQL suggestions before the next character at a 60 ms typing interval", async () => {
+  vi.useFakeTimers();
+  const view = makeView("", 0);
+  try {
+    view.dispatch({ effects: StateEffect.appendConfig.of(completionExtension()) });
+    view.focus();
+    view.dispatch({ ...view.state.replaceSelection("s"), userEvent: "input.type" });
+    await vi.advanceTimersByTimeAsync(55);
+    const labels = currentCompletions(view.state).map((item) => item.label.toUpperCase());
+    expect(labels).toContain("SELECT");
+  } finally {
+    view.destroy();
+    vi.useRealTimers();
+  }
+});
 
 /** The text each execution-range box surrounds (jsdom has no layout to draw the boxes in). */
 const bordered = (view: EditorView) => previewRanges(view.state).map((r) => view.state.sliceDoc(r.from, r.to));
@@ -257,6 +294,27 @@ it("labels implicit columns when metadata arrives and follows the console schema
   }
 });
 
+it("ranks the full join condition above generic functions after ON", async () => {
+  const tables = ["users", "orders"].map((name) => ({
+    schema: "public",
+    name,
+    kind: "table" as const,
+    columns: [
+      {
+        name: name === "users" ? "id" : "user_id",
+        dataType: "int",
+        nullable: false,
+        primaryKey: name === "users",
+        hasDefault: false,
+      },
+    ],
+  }));
+  useDatabase.setState({ completion: { pg: { defaultSchema: "public", tables, foreignKeys: [] } } });
+  const doc = "SELECT * FROM users u JOIN orders o ON ";
+  const result = await completionSource(PATH)(new CompletionContext(EditorState.create({ doc }), doc.length, true));
+  expect(sortByNearest(result!, "").options[0]?.label).toBe("u.id = o.user_id");
+});
+
 it("uses DuckDB completion and highlighting only for a bound DuckDB source", async () => {
   const doc = "FROM read_parquet('sample.parquet') SELECT * EXCLUDE (\"My Col\") QUALIFY row_number() OVER () = 1";
   const view = makeView(doc, 0);
@@ -307,7 +365,7 @@ describe("the execution range preview", () => {
       await act(async () => {});
       expect(bordered(view)).toEqual(["SELECT 2"]);
       // The same splitting request an Execute with this caret would make.
-      expect(backend.statements).toHaveBeenCalledWith("pg", doc, 13, 13);
+      expect(backend.statements).toHaveBeenCalledWith("pg", doc, 13, 13, expect.any(Number));
     } finally {
       view.destroy();
     }
@@ -370,6 +428,32 @@ describe("the execution range preview", () => {
         await act(async () => {
           await pending;
         });
+      view.destroy();
+    }
+  });
+
+  it("cancels a stale preview split when the caret moves again", async () => {
+    const doc = "SELECT 1;\nSELECT 2;\nSELECT 3;";
+    let release!: (value: { status: "ok"; data: ReturnType<typeof statements> }) => void;
+    backend.statements.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    const view = makeView(doc, 3);
+    try {
+      await act(async () => {});
+      expect(backend.statements).toHaveBeenCalledTimes(1);
+      const first = backend.statements.mock.calls[0]![4] as number;
+      view.dispatch({ selection: { anchor: 13 } });
+      await act(async () => {});
+      expect(backend.cancel).toHaveBeenCalledWith(first);
+      expect(backend.statements).toHaveBeenCalledTimes(2);
+      release({ status: "ok", data: statements(doc, 3, 3) });
+      await act(async () => {});
+      expect(bordered(view)).toEqual(["SELECT 2"]);
+    } finally {
       view.destroy();
     }
   });

@@ -3,7 +3,9 @@ import { useEffect, useMemo } from "react";
 import { create } from "zustand";
 import { fileIconName, fileIconsForCode, useFileIconRevision, type IconName } from "./icons";
 import { call, commands, isTauri, onIdeEvent, type ClassKind, type JvmPresentation } from "@/platform/ipc";
+import { insideAnyOf } from "@/platform/paths";
 import { basename, relativePath, useProject } from "@/platform/project";
+import { effectivePomOf } from "@/platform/virtualDocs";
 import { rootFor, type RootFolder } from "@/platform/languageSettings";
 import { useDetectedRoots, useEffectiveRoots, useProjectRoots, type AttachedProject } from "@/platform/projectRoots";
 import { useProjectPresentation } from "@/platform/projectPresentation";
@@ -85,10 +87,11 @@ export function invalidateFilePresentations(paths: readonly string[], reindexed 
   if (running) for (const name of names) changedBases.add(name);
   if (reindexed) indexGeneration++;
   const entries = new Map(cache.getState().entries);
+  const isChanged = insideAnyOf(paths);
   for (const key of new Set([...entries.keys(), ...visible.keys()])) {
     const bases = entries.get(key)?.bases;
     const changed = bases?.some((base) => reindexed || names.has(base));
-    if (!changed && !paths.some((p) => key === p || key.startsWith(p + "/"))) continue;
+    if (!changed && !isChanged(key)) continue;
     entries.delete(key);
     versions.set(key, (versions.get(key) ?? 0) + 1);
   }
@@ -202,6 +205,7 @@ export function presentationIcon(
   root: string | null,
   spring: boolean,
 ): IconName {
+  if (effectivePomOf(path)) return "file-maven";
   const name = basename(path);
   const role = root ? rootFor(roots, relativePath(root, path))?.kind : null;
   const config = /^(application|bootstrap).*\.(yml|yaml|properties)$/.exec(name);

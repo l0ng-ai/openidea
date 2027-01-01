@@ -28,8 +28,9 @@ export async function modifyReviewedApply(root: string, review: ApplyCommitRevie
     optimizeImports: commit.optimizeImports,
     cleanup: commit.cleanup,
     ruffFix: commit.fixOnCommit,
+    goFix: commit.goFix,
   };
-  if (!mods.reformat && !mods.optimizeImports && !mods.cleanup && !mods.ruffFix) return review;
+  if (!mods.reformat && !mods.optimizeImports && !mods.cleanup && !mods.ruffFix && !mods.goFix) return review;
   return runOp(
     mods.reformat
       ? "Reformat code"
@@ -37,7 +38,9 @@ export async function modifyReviewedApply(root: string, review: ApplyCommitRevie
         ? "Optimize imports"
         : mods.cleanup
           ? "Cleanup"
-          : "Ruff safe fixes",
+          : mods.ruffFix
+            ? "Ruff safe fixes"
+            : "go fix",
     async () => {
       const staged: StagedTextEdit[] = [];
       const working: WorkingFormat[] = [];

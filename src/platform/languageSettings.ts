@@ -180,6 +180,7 @@ export interface ArtifactConfigValid {
   outputDirectory: string;
   mainClass: string;
   includeLibraries: string[];
+  extractLibraries?: boolean;
 }
 
 export interface LanguagesValid {
@@ -204,6 +205,8 @@ export interface LanguagesValid {
     profiler: PythonProfiler;
     /** matplotlib figures of Python runs go to the Plots tool window. */
     showPlotsInToolWindow: boolean;
+    /** Run the Python Console in IPython when the interpreter has it installed. */
+    useIpython: boolean;
   };
   ruby: { interpreter: string };
   zig: { zig: string };
@@ -241,6 +244,8 @@ export interface LanguagesValid {
     checkOnTheFly: boolean;
     checkCommand: "check" | "clippy";
     rustfmtArgs: string;
+    /** The Cargo features code is analysed with, by package name; others have their `default` feature. */
+    cargoFeatures: Record<string, string[]>;
   };
   go: {
     goroot: string;
@@ -274,6 +279,8 @@ export interface LanguagesValid {
     };
     maven: {
       runnerJre: string;
+      /** JVM options for Maven itself (`MAVEN_OPTS`, or `MVND_OPTS` with the Maven Daemon); empty = the environment's. */
+      vmOptions: string;
       home: string;
       userSettings: string;
       toolchains: string;
@@ -323,6 +330,8 @@ export interface ProjectStructureValid {
   excluded: string[];
   /** Auto-detected roots the user unmarked. */
   unmarked: string[];
+  /** Folders whose build files are loaded besides the discovered ones. */
+  linkedProjects: string[];
   /** Content roots besides the project folder (absolute paths). */
   contentRoots: string[];
   /** Other projects (absolute paths) this project depends on; indexed and navigable with it. */
@@ -372,6 +381,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
     testRunner: "auto",
     profiler: "auto",
     showPlotsInToolWindow: true,
+    useIpython: true,
   },
   ruby: { interpreter: "" },
   zig: { zig: "" },
@@ -392,7 +402,15 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
     pintConfig: "",
     formatter: "auto",
   },
-  rust: { toolchain: "", stdlib: "", checkOnSave: true, checkOnTheFly: false, checkCommand: "check", rustfmtArgs: "" },
+  rust: {
+    toolchain: "",
+    stdlib: "",
+    checkOnSave: true,
+    checkOnTheFly: false,
+    checkCommand: "check",
+    rustfmtArgs: "",
+    cargoFeatures: {},
+  },
   go: {
     goroot: "",
     gopath: "",
@@ -400,7 +418,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
     buildTags: DEFAULT_GO_BUILD_TAGS,
     modules: { env: {}, autoVendor: true },
   },
-  typescript: { version: "bundled" },
+  typescript: { version: "auto" },
   prettier: DEFAULT_FORMATTER,
   oxfmt: DEFAULT_FORMATTER,
   biome: DEFAULT_BIOME_FORMATTER,
@@ -417,6 +435,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
     gradle: { linkedProjects: null, jvm: "", distribution: "wrapper", home: "", userHome: "", runUsing: "gradle" },
     maven: {
       runnerJre: "",
+      vmOptions: "",
       home: "",
       userSettings: "",
       toolchains: "",
@@ -453,6 +472,7 @@ export const DEFAULT_PROJECT_STRUCTURE: ProjectStructureValid = {
   testResourceRoots: [],
   excluded: [],
   unmarked: [],
+  linkedProjects: [],
   contentRoots: [],
   dependencies: [],
   memberDependencies: {},
@@ -596,6 +616,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
       testRunner: oneOf(py.testRunner, PYTHON_TEST_RUNNERS, d.python.testRunner),
       profiler: oneOf(py.profiler, PYTHON_PROFILERS, d.python.profiler),
       showPlotsInToolWindow: bool(py.showPlotsInToolWindow, d.python.showPlotsInToolWindow),
+      useIpython: bool(py.useIpython, d.python.useIpython),
     },
     ruby: { interpreter: text(ruby.interpreter, d.ruby.interpreter) },
     zig: { zig: text(zig.zig, d.zig.zig) },
@@ -642,6 +663,9 @@ export function validateLanguages(raw: unknown): LanguagesValid {
       checkOnTheFly: bool(rust.checkOnTheFly, d.rust.checkOnTheFly),
       checkCommand: oneOf(rust.checkCommand, ["check", "clippy"] as const, d.rust.checkCommand),
       rustfmtArgs: typeof rust.rustfmtArgs === "string" ? rust.rustfmtArgs : d.rust.rustfmtArgs,
+      cargoFeatures: Object.fromEntries(
+        Object.entries(obj(rust.cargoFeatures)).map(([name, features]) => [name, strings(features)]),
+      ),
     },
     go: {
       goroot: text(go.goroot, d.go.goroot),
@@ -685,6 +709,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
       },
       maven: {
         runnerJre: text(maven.runnerJre, d.java.maven.runnerJre),
+        vmOptions: text(maven.vmOptions, d.java.maven.vmOptions),
         home: text(maven.home, d.java.maven.home),
         userSettings: text(maven.userSettings, d.java.maven.userSettings),
         toolchains: text(maven.toolchains, d.java.maven.toolchains),
@@ -854,6 +879,7 @@ function validateArtifactsList(raw: unknown): ArtifactConfigValid[] {
       outputDirectory: text(a.outputDirectory, ""),
       mainClass: text(a.mainClass, ""),
       includeLibraries: strings(a.includeLibraries),
+      ...(a.extractLibraries === true ? { extractLibraries: true } : {}),
     });
   }
   return out;
@@ -868,6 +894,7 @@ export function validateProjectStructure(raw: unknown): ProjectStructureValid {
     testResourceRoots: folders(p.testResourceRoots),
     excluded: folders(p.excluded),
     unmarked: folders(p.unmarked),
+    linkedProjects: folders(p.linkedProjects),
     contentRoots: Array.isArray(p.contentRoots)
       ? [...new Set(p.contentRoots.filter((x): x is string => typeof x === "string" && !!x.trim()))]
       : [],
@@ -946,7 +973,8 @@ export function rootRole(roots: readonly RootFolder[], rel: string): FolderRole 
   return roots.find((x) => x.path === r)?.kind ?? null;
 }
 
-const inside = (rel: string, root: string) => !root || rel === root || rel.startsWith(`${root}/`);
+const inside = (rel: string, root: string) =>
+  !root || rel === root || (rel.length > root.length && rel.charCodeAt(root.length) === 47 && rel.startsWith(root));
 
 /** The innermost root containing the project-relative path `rel`. */
 export function rootFor(roots: readonly RootFolder[], rel: string): RootFolder | null {

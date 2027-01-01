@@ -1,8 +1,8 @@
 //! JetBrains run configuration import. The fixtures are synthetic: they follow the structure
 //! PyCharm and WebStorm write (`.run/*.run.xml`, `.idea/workspace.xml`), with invented names and values.
 
-use ide_run::RunConfig;
 use ide_run::import::{RunImport, RunImportSource, SkipReason, available, import};
+use ide_run::{BeforeLaunchTask, BuildPolicy, RunConfig};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -108,6 +108,364 @@ fn dockerfile_import_reports_unmapped_settings_and_rejects_other_deployments() {
     assert_eq!(ignored(&r, "Extra"), ["unknownOption"]);
     assert!(matches!(reason(&r, "Image"), SkipReason::UnsupportedType { .. }));
     assert_eq!(reason(&r, "Missing"), &SkipReason::NothingToRun);
+}
+
+#[test]
+fn discovers_nested_run_and_idea_run_configuration_subdirectories() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let build_only = r#"<configuration default="false" name="NAME" type="docker-deploy" factoryName="dockerfile" folderName="东山" server-name="东山-Docker">
+  <deployment type="dockerfile">
+    <settings>
+      <option name="imageTag" value="uav/uav-algorithm:2.5.9" />
+      <option name="buildOnly" value="true" />
+      <option name="containerName" value="" />
+      <option name="sourceFilePath" value="ruoyi-modules/uav-algorithm/Dockerfile" />
+    </settings>
+  </deployment>
+  <method v="2" />
+</configuration>"#;
+    write(
+        root,
+        ".run/dongshan/dongshan-build-uav-algorithm.run.xml",
+        &run_file("dongshan-build-uav-algorithm", build_only),
+    );
+    write(root, ".idea/runConfigurations/team/nested/Docker.xml", &run_file("Nested Idea", DOCKERFILE));
+    // Hidden subdirectories inside `.run` are skipped.
+    write(root, ".run/.hidden/Skipped.run.xml", &run_file("Hidden", DOCKERFILE));
+
+    assert_eq!(available(root), vec![RunImportSource::Jetbrains]);
+    let r = import_from(root, &[]);
+    assert_eq!(r.imported.len(), 2, "{r:#?}");
+
+    let alg = get(&r, "dongshan-build-uav-algorithm");
+    assert_eq!(alg.kind, "docker-dockerfile");
+    assert_eq!(alg.extras.folder.as_deref(), Some("东山"));
+    assert_eq!(alg.extras.params["dockerfile"], "ruoyi-modules/uav-algorithm/Dockerfile");
+    assert_eq!(alg.extras.params["tag"], "uav/uav-algorithm:2.5.9");
+    assert_eq!(alg.extras.params["runImage"], "false");
+    assert_eq!(alg.extras.params["serverName"], "东山-Docker");
+    assert!(!alg.extras.params.contains_key("containerName"));
+    assert!(ignored(&r, "dongshan-build-uav-algorithm").is_empty());
+
+    assert_eq!(get(&r, "Nested Idea").kind, "docker-dockerfile");
+}
+
+#[test]
+fn imports_dockerfile_build_and_run_options_and_nested_project_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    let full = r#"<configuration default="false" name="NAME" type="docker-deploy" factoryName="dockerfile" server-name="Docker">
+  <deployment type="dockerfile">
+    <settings>
+      <option name="imageTag" value="acme/app:dev" />
+      <option name="containerName" value="acme-dev" />
+      <option name="contextFolderPath" value="." />
+      <option name="sourceFilePath" value="docker/Dockerfile" />
+      <option name="buildCliOptions" value="--target debug --no-cache" />
+      <option name="buildArgs">
+        <list>
+          <DockerEnvVarImpl>
+            <option name="name" value="VERSION" />
+            <option name="value" value="1.2.3" />
+          </DockerEnvVarImpl>
+          <DockerEnvVarImpl>
+            <option name="name" value="CONN" />
+            <option name="value" value="a=1;b=2" />
+          </DockerEnvVarImpl>
+        </list>
+      </option>
+      <option name="portBindings">
+        <list>
+          <DockerPortBindingImpl>
+            <option name="hostIp" value="127.0.0.1" />
+            <option name="hostPort" value="8080" />
+            <option name="containerPort" value="80" />
+          </DockerPortBindingImpl>
+          <DockerPortBindingImpl>
+            <option name="hostPort" value="25565" />
+            <option name="containerPort" value="25565" />
+            <option name="protocol" value="udp" />
+          </DockerPortBindingImpl>
+        </list>
+      </option>
+      <option name="volumeBindings">
+        <list>
+          <DockerVolumeBindingImpl>
+            <option name="hostPath" value="$PROJECT_DIR$/data/" />
+            <option name="containerPath" value="/app/data" />
+            <option name="readOnly" value="true" />
+          </DockerVolumeBindingImpl>
+          <DockerVolumeBindingImpl>
+            <option name="hostPath" value="app-cache" />
+            <option name="containerPath" value="/cache" />
+          </DockerVolumeBindingImpl>
+        </list>
+      </option>
+      <option name="envVars">
+        <list>
+          <DockerEnvVarImpl>
+            <option name="name" value="LOG_LEVEL" />
+            <option name="value" value="debug" />
+          </DockerEnvVarImpl>
+          <DockerEnvVarImpl>
+            <option name="name" value="EMPTY_VAL" />
+            <option name="value" value="" />
+          </DockerEnvVarImpl>
+        </list>
+      </option>
+      <option name="entrypoint" value="/bin/sh" />
+      <option name="commandLineOptions" value="--network host" />
+      <option name="command" value="-c 'echo hi'" />
+      <option name="showCommandPreview" value="true" />
+    </settings>
+  </deployment>
+  <method v="2" />
+</configuration>"#;
+    write(&root, "svc/.run/docker/App.run.xml", &run_file("App", full));
+    let r = import_from(&root, &[]);
+    let c = get(&r, "App");
+    assert_eq!(c.kind, "docker-dockerfile");
+    assert_eq!(c.extras.params["dockerfile"], "svc/docker/Dockerfile");
+    assert_eq!(c.extras.params["context"], "svc");
+    assert_eq!(c.extras.params["tag"], "acme/app:dev");
+    assert_eq!(c.extras.params["target"], "debug");
+    assert_eq!(c.extras.params["buildArgs"], "VERSION=1.2.3");
+    assert_eq!(c.extras.params["buildOptions"], "--no-cache --build-arg CONN=a=1;b=2");
+    assert_eq!(c.extras.params["runImage"], "true");
+    assert_eq!(c.extras.params["containerName"], "acme-dev");
+    assert_eq!(c.extras.params["ports"], "127.0.0.1:8080:80, 25565:25565/udp");
+    let data_dir = root.join("svc/data").to_string_lossy().replace('\\', "/");
+    assert_eq!(c.extras.params["volumes"], format!("{data_dir}:/app/data:ro; app-cache:/cache"));
+    assert_eq!(c.extras.params["containerEnv"], "LOG_LEVEL=debug; EMPTY_VAL=");
+    assert_eq!(c.extras.params["runOptions"], "--network host --entrypoint /bin/sh");
+    assert_eq!(c.extras.params["command"], "-c 'echo hi'");
+    assert!(ignored(&r, "App").is_empty(), "{:?}", ignored(&r, "App"));
+}
+
+#[test]
+fn imports_docker_image_and_docker_compose_configurations() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    let image_xml = r#"<configuration default="false" name="NAME" type="docker-deploy" factoryName="docker-image" server-name="Docker">
+  <deployment type="docker-image">
+    <settings>
+      <option name="imageTag" value="postgres:16" />
+      <option name="containerName" value="dev-db" />
+      <option name="pullImage" value="ALWAYS" />
+      <option name="portBindings">
+        <list>
+          <DockerPortBindingImpl>
+            <option name="hostPort" value="5432" />
+            <option name="containerPort" value="5432" />
+          </DockerPortBindingImpl>
+        </list>
+      </option>
+      <option name="envVars">
+        <list>
+          <DockerEnvVarImpl>
+            <option name="name" value="POSTGRES_PASSWORD" />
+            <option name="value" value="secret" />
+          </DockerEnvVarImpl>
+        </list>
+      </option>
+      <option name="commandLineOptions" value="--rm" />
+      <option name="command" value="-c max_connections=200" />
+    </settings>
+  </deployment>
+  <method v="2" />
+</configuration>"#;
+    let compose_xml = r#"<configuration default="false" name="NAME" type="docker-deploy" factoryName="docker-compose.yml" server-name="Docker">
+  <deployment type="docker-compose.yml">
+    <settings>
+      <option name="composeProjectName" value="acme-dev" />
+      <option name="sourceFilePath" value="docker-compose.yml" />
+      <option name="secondarySourceFiles">
+        <list>
+          <option value="docker-compose.override.yml" />
+        </list>
+      </option>
+      <option name="services">
+        <list>
+          <option value="postgres" />
+          <option value="redis" />
+        </list>
+      </option>
+      <option name="envFilePath" value="$PROJECT_DIR$/.env" />
+      <option name="envFilePaths">
+        <list>
+          <option value="$PROJECT_DIR$/.env" />
+          <option value=".env.local" />
+        </list>
+      </option>
+      <option name="envVars">
+        <list>
+          <DockerEnvVarImpl>
+            <option name="name" value="COMPOSE_PROFILES" />
+            <option name="value" value="dev" />
+          </DockerEnvVarImpl>
+        </list>
+      </option>
+      <option name="commandLineOptions" value="--build --quiet-pull" />
+      <option name="upForceRecreate" value="true" />
+      <option name="upRemoveOrphans" value="true" />
+      <option name="upDetach" value="false" />
+    </settings>
+  </deployment>
+  <method v="2" />
+</configuration>"#;
+    write(&root, ".run/docker/Postgres.run.xml", &run_file("Postgres", image_xml));
+    write(&root, ".run/docker/Stack.run.xml", &run_file("Stack", compose_xml));
+    let r = import_from(&root, &[]);
+
+    let img = get(&r, "Postgres");
+    assert_eq!(img.kind, "docker-image");
+    assert_eq!(img.extras.params["image"], "postgres:16");
+    assert_eq!(img.extras.params["containerName"], "dev-db");
+    assert_eq!(img.extras.params["pull"], "true");
+    assert_eq!(img.extras.params["ports"], "5432:5432");
+    assert_eq!(img.extras.params["containerEnv"], "POSTGRES_PASSWORD=secret");
+    assert_eq!(img.extras.params["runOptions"], "--rm");
+    assert_eq!(img.extras.params["command"], "-c max_connections=200");
+    assert_eq!(img.extras.params["serverName"], "Docker");
+    assert!(img.extras.local);
+    assert!(ignored(&r, "Postgres").is_empty());
+
+    let cmp = get(&r, "Stack");
+    assert_eq!(cmp.kind, "docker-compose");
+    assert_eq!(cmp.extras.params["project"], "acme-dev");
+    assert_eq!(cmp.extras.params["files"], "docker-compose.yml; docker-compose.override.yml");
+    assert_eq!(cmp.extras.params["services"], "postgres redis");
+    assert_eq!(cmp.extras.params["build"], "true");
+    assert_eq!(cmp.extras.params["detach"], "false");
+    assert_eq!(cmp.extras.params["upOptions"], "--quiet-pull --force-recreate --remove-orphans");
+    assert_eq!(cmp.extras.params["serverName"], "Docker");
+    assert_eq!(cmp.env, BTreeMap::from([("COMPOSE_PROFILES".into(), "dev".into())]));
+    assert_eq!(cmp.extras.params["envFiles"], ".env; .env.local");
+    assert!(cmp.extras.env_files.is_empty());
+    assert!(cmp.extras.local);
+    assert!(ignored(&r, "Stack").is_empty());
+}
+
+#[test]
+fn docker_import_handles_single_quoted_cli_options_cross_platform_paths_pull_never_and_whitespace() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    let df_xml = r#"<configuration default="false" name="NAME" type="docker-deploy" factoryName="dockerfile" server-name="Docker">
+  <deployment type="dockerfile">
+    <settings>
+      <option name="sourceFilePath" value="..\shared\Dockerfile" />
+      <option name="buildCliOptions" value="--label 'org.opencontainers.image.title=My App' --build-arg FMT=$A$B" />
+      <option name="buildArgs">
+        <list>
+          <DockerEnvVarImpl>
+            <option name="name" value="SEP" />
+            <option name="value" value=", " />
+          </DockerEnvVarImpl>
+        </list>
+      </option>
+      <option name="volumeBindings">
+        <list>
+          <DockerVolumeBindingImpl>
+            <option name="hostPath" value="/etc/localtime" />
+            <option name="containerPath" value="/etc/localtime" />
+            <option name="readOnly" value="true" />
+          </DockerVolumeBindingImpl>
+          <DockerVolumeBindingImpl>
+            <option name="hostPath" value="C:\data\models" />
+            <option name="containerPath" value="/models" />
+          </DockerVolumeBindingImpl>
+          <DockerVolumeBindingImpl>
+            <option name="hostPath" value="" />
+            <option name="containerPath" value="/anon" />
+            <option name="readOnly" value="true" />
+          </DockerVolumeBindingImpl>
+        </list>
+      </option>
+      <option name="envVars">
+        <list>
+          <DockerEnvVarImpl>
+            <option name="name" value="INDENT" />
+            <option name="value" value="  " />
+          </DockerEnvVarImpl>
+        </list>
+      </option>
+      <option name="commandLineOptions" value="--label 'hello world'" />
+      <option name="command" value="sh -c 'echo $HOST$PORT'" />
+    </settings>
+  </deployment>
+</configuration>"#;
+    let img_never = r#"<configuration default="false" name="NAME" type="docker-deploy" factoryName="docker-image" server-name="Docker">
+  <deployment type="docker-image">
+    <settings>
+      <option name="imageTag" value="local/app:1" />
+      <option name="pullImage" value="NEVER" />
+    </settings>
+  </deployment>
+</configuration>"#;
+    write(&root, "svc/.run/Quoting.run.xml", &run_file("Quoting", df_xml));
+    write(&root, "svc/.run/Offline.run.xml", &run_file("Offline", img_never));
+
+    let r = import_from(&root, &[]);
+    let q = get(&r, "Quoting");
+    assert_eq!(q.extras.params["dockerfile"], "shared/Dockerfile");
+    assert_eq!(
+        q.extras.params["buildOptions"],
+        "--label 'org.opencontainers.image.title=My App' --build-arg 'FMT=$A$B' --build-arg 'SEP=, '"
+    );
+    assert!(!q.extras.params.contains_key("buildArgs"));
+    assert_eq!(q.extras.params["volumes"], "/etc/localtime:/etc/localtime:ro; C:/data/models:/models; /anon");
+    assert!(!q.extras.params.contains_key("containerEnv"));
+    assert_eq!(q.extras.params["runOptions"], "--label 'hello world' -e 'INDENT=  '");
+    assert_eq!(q.extras.params["command"], "sh -c 'echo $HOST$PORT'");
+    assert!(ignored(&r, "Quoting").is_empty());
+
+    let off = get(&r, "Offline");
+    assert_eq!(off.extras.params["runOptions"], "--pull never");
+    assert!(!off.extras.params.contains_key("pull"));
+    assert!(ignored(&r, "Offline").is_empty());
+
+    // Explicit CLI flags override conflicting XML checkboxes (no duplicate `--pull` or `--build` + `--no-build`).
+    let conflict_img = r#"<configuration default="false" name="NAME" type="docker-deploy" factoryName="docker-image" server-name="Docker">
+  <deployment type="docker-image">
+    <settings>
+      <option name="imageTag" value="postgres:16" />
+      <option name="pullImage" value="ALWAYS" />
+      <option name="commandLineOptions" value="--pull never" />
+    </settings>
+  </deployment>
+</configuration>"#;
+    let conflict_compose_build = r#"<configuration default="false" name="NAME" type="docker-deploy" factoryName="docker-compose.yml" server-name="Docker">
+  <deployment type="docker-compose.yml">
+    <settings>
+      <option name="sourceFilePath" value="docker-compose.yml" />
+      <option name="upNoBuild" value="true" />
+      <option name="commandLineOptions" value="--build" />
+    </settings>
+  </deployment>
+</configuration>"#;
+    let conflict_compose_nobuild = r#"<configuration default="false" name="NAME" type="docker-deploy" factoryName="docker-compose.yml" server-name="Docker">
+  <deployment type="docker-compose.yml">
+    <settings>
+      <option name="sourceFilePath" value="docker-compose.yml" />
+      <option name="upForceBuild" value="true" />
+      <option name="commandLineOptions" value="--no-build" />
+    </settings>
+  </deployment>
+</configuration>"#;
+    write(&root, ".run/ConflictImg.run.xml", &run_file("ConflictImg", conflict_img));
+    write(&root, ".run/ConflictBuild.run.xml", &run_file("ConflictBuild", conflict_compose_build));
+    write(&root, ".run/ConflictNoBuild.run.xml", &run_file("ConflictNoBuild", conflict_compose_nobuild));
+    let r2 = import_from(&root, &[]);
+    let ci = get(&r2, "ConflictImg");
+    assert!(!ci.extras.params.contains_key("pull"));
+    assert_eq!(ci.extras.params["runOptions"], "--pull never");
+    let cb = get(&r2, "ConflictBuild");
+    assert_eq!(cb.extras.params.get("build").map(String::as_str), Some("true"));
+    assert!(!cb.extras.params.contains_key("upOptions"));
+    let cnb = get(&r2, "ConflictNoBuild");
+    assert!(!cnb.extras.params.contains_key("build"));
+    assert_eq!(cnb.extras.params["upOptions"], "--no-build");
 }
 
 // JarApplicationConfiguration.writeExternal serializes its bean as options and its environment as envs:
@@ -270,7 +628,39 @@ fn django_server_and_tests_from_shared_run_files() {
 }
 
 #[test]
-fn workspace_run_manager_skips_templates_and_temporary_configurations() {
+fn plain_django_server_configuration_is_a_django_configuration() {
+    let dir = django_project();
+    write(
+        dir.path(),
+        ".run/Server.run.xml",
+        &run_file(
+            "Server",
+            &format!(
+                r#"<configuration default="false" name="NAME" type="Python.DjangoServer" factoryName="Django server">
+    {PY_COMMON}
+    <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$/src" />
+    <option name="port" value="8001" />
+    <option name="host" value="0.0.0.0" />
+    <option name="additionalOptions" value="--insecure" />
+    <option name="runNoReload" value="true" />
+    <option name="useCustomRunCommand" value="false" />
+    <method v="2" />
+  </configuration>"#
+            ),
+        ),
+    );
+    let r = import_from(dir.path(), &[]);
+    assert!(r.skipped.is_empty(), "{r:#?}");
+    let server = get(&r, "Server");
+    assert_eq!(server.kind, "django");
+    assert!(!server.is_test);
+    assert_eq!(server.command, format!("../{VENV_PYTHON}"));
+    assert_eq!(server.args, s(&["manage.py", "runserver", "0.0.0.0:8001", "--noreload", "--insecure"]));
+    assert_eq!(cwd(server), Some(PathBuf::from("src")));
+}
+
+#[test]
+fn workspace_run_manager_skips_templates_and_imports_temporary_configurations() {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), "web/package.json", r#"{ "name": "web", "scripts": { "dev": "vite", "test": "vitest" } }"#);
     write(dir.path(), "web/pnpm-lock.yaml", "");
@@ -387,8 +777,25 @@ fn workspace_run_manager_skips_templates_and_temporary_configurations() {
     let names: Vec<&str> = r.imported.iter().map(|c| c.config.name.as_str()).collect();
     assert_eq!(
         names,
-        ["App", "Unit", "Case", "Path params", "Custom", "Unittests in tests", "Doctests", "Unittest case", "dev"]
+        [
+            "build",
+            "App",
+            "Unit",
+            "Case",
+            "Path params",
+            "Custom",
+            "Unittests in tests",
+            "Doctests",
+            "Unittest case",
+            "dev"
+        ]
     );
+
+    // The temporary `build` IDEA wrote is imported now, with its package dir.
+    let build = get(&r, "build");
+    assert_eq!((build.kind.as_str(), build.command.as_str()), ("npm", "pnpm"));
+    assert_eq!(build.args, s(&["run", "build"]));
+    assert_eq!(cwd(build), Some(PathBuf::from("web")));
 
     let app = get(&r, "App");
     // `$USER_HOME$` is this machine's: the configuration goes to run.local.toml.
@@ -398,7 +805,8 @@ fn workspace_run_manager_skips_templates_and_temporary_configurations() {
     assert_eq!(app.extras.env_files, s(&[".env", ".env.local"]));
     assert!(!app.extras.include_system_env && app.extras.emulate_terminal && app.allow_parallel);
     assert_eq!(app.extras.folder.as_deref(), Some("Tools"));
-    assert_eq!(ignored(&r, "App"), ["before launch"]);
+    // "Migrate" isn't among the configurations.
+    assert_eq!(ignored(&r, "App"), ["before launch ('Migrate')"]);
 
     let unit = get(&r, "Unit");
     assert_eq!(unit.kind, "pytest");
@@ -441,7 +849,7 @@ fn workspace_run_manager_skips_templates_and_temporary_configurations() {
         ]
     );
     assert_eq!(ignored(&r, "dev"), ["scripts"]);
-    // Neither the template nor the temporary `build` is listed as skipped.
+    // Only the template is absent: it is not skipped, just filtered out before parsing.
     assert_eq!(r.skipped.len(), 1);
 }
 
@@ -520,7 +928,7 @@ fn javascript_tests_node_shell_and_compounds() {
     assert_eq!((vitest.kind.as_str(), vitest.command.as_str()), ("node", "npx"));
     assert_eq!(
         vitest.args,
-        s(&["vitest", "run", "--reporter", "verbose", "src/cart.test.ts", "-t", r"^cart total \(with tax\)$"])
+        s(&["vitest", "run", "--reporter", "verbose", "src/cart.test.ts", "-t", r"^cart (?:> )?total \(with tax\)$"])
     );
     assert_eq!(cwd(vitest), Some(PathBuf::from("web")));
     assert!(vitest.is_test);
@@ -668,12 +1076,20 @@ fn sources_are_offered_when_their_files_exist() {
     write(
         dir.path(),
         ".idea/workspace.xml",
+        &workspace(r#"<configuration default="true" type="PythonConfigurationType" factoryName="Python" />"#),
+    );
+    assert!(available(dir.path()).is_empty());
+    // A temporary configuration is imported too, even without any project to run.
+    write(
+        dir.path(),
+        ".idea/workspace.xml",
         &workspace(
             r#"<configuration default="true" type="PythonConfigurationType" factoryName="Python" />
     <configuration name="once" type="js.build_tools.npm" temporary="true" />"#,
         ),
     );
-    assert!(available(dir.path()).is_empty());
+    assert_eq!(available(dir.path()), [RunImportSource::Jetbrains]);
+    assert_eq!(reason(&import_from(dir.path(), &[]), "once"), &SkipReason::NothingToRun);
     write(dir.path(), ".idea/workspace.xml", &workspace(r#"<configuration name="App" type="JUnit" />"#));
     assert_eq!(available(dir.path()), [RunImportSource::Jetbrains]);
     write(dir.path(), ".vscode/launch.json", "{}");
@@ -853,7 +1269,7 @@ fn flags_defaults_inherited_variables_and_nested_django_tests() {
 #[test]
 fn java_applications_keep_how_they_shorten_the_command_line() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     write(
         &root,
         ".idea/workspace.xml",
@@ -901,7 +1317,7 @@ fn java_applications_keep_how_they_shorten_the_command_line() {
 #[test]
 fn java_applications_and_spring_boot_keep_their_module() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     write(&root, "pom.xml", "<project><artifactId>shop</artifactId><packaging>pom</packaging></project>");
     write(
         &root,
@@ -971,7 +1387,7 @@ fn java_applications_and_spring_boot_keep_their_module() {
     assert_eq!(cwd(boot), Some(PathBuf::from("example-service")));
     assert_eq!(boot.env.get("TZ").map(String::as_str), Some("UTC"));
     assert_eq!(boot.debug_adapter.as_deref(), Some("java-debug"));
-    assert_eq!(ignored(&r, "ExampleApplication"), ["before launch", "hide banner"]);
+    assert_eq!(ignored(&r, "ExampleApplication"), ["hide banner"]);
 
     let api = get(&r, "Api");
     assert_eq!(api.kind, "application");
@@ -990,7 +1406,7 @@ fn java_applications_and_spring_boot_keep_their_module() {
 #[test]
 fn maven_module_artifact_wins_over_a_folder_of_the_same_name() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap().join("demo-service");
+    let root = ide_core::canonicalize(dir.path()).unwrap().join("demo-service");
     write(
         &root,
         "pom.xml",
@@ -1025,7 +1441,7 @@ fn maven_module_artifact_wins_over_a_folder_of_the_same_name() {
 #[test]
 fn file_url_working_directories_stay_inside_the_project() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     write(&root, "pom.xml", "<project><artifactId>shop</artifactId><packaging>pom</packaging></project>");
     write(
         &root,
@@ -1111,7 +1527,7 @@ fn file_url_working_directories_stay_inside_the_project() {
 #[test]
 fn file_urls_work_in_all_imported_path_fields() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     let cases = [
         (
             "Python",
@@ -1213,7 +1629,7 @@ fn file_urls_work_in_all_imported_path_fields() {
 #[test]
 fn file_urls_expand_module_and_home_macros() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     write(
         &root,
         ".run/Home.run.xml",
@@ -1388,7 +1804,7 @@ fn flutter_flavors_entry_points_arguments_and_envs() {
 fn reads_the_idea_projects_inside_the_opened_folder() {
     // A folder of repositories without a build file of its own, each opened in IDEA by itself.
     let dir = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(dir.path()).unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
     write(&root, "aaa/pom.xml", "<project><artifactId>aaa</artifactId></project>");
     write(
         &root,
@@ -1435,4 +1851,589 @@ fn reads_the_idea_projects_inside_the_opened_folder() {
     let bbb = get(&r, "bbb");
     assert_eq!(bbb.extras.module.as_deref(), Some("group/bbb"));
     assert_eq!(cwd(bbb), Some(PathBuf::from("group/bbb/run")));
+}
+
+/// Goals, profiles, working directory and environment, and the options IDEA passes to Maven for the
+/// configuration's own Maven and runner settings.
+#[test]
+fn maven_configurations_are_converted() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    write(&root, "api/pom.xml", "<project/>");
+    write(
+        &root,
+        ".idea/runConfigurations/deploy.xml",
+        r#"<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="deploy" type="MavenRunConfiguration" factoryName="Maven">
+    <MavenSettings>
+      <option name="myGeneralSettings" />
+      <option name="myRunnerSettings" />
+      <option name="myRunnerParameters">
+        <MavenRunnerParameters>
+          <option name="cmdOptions" />
+          <option name="profiles"><set /></option>
+          <option name="goals"><list><option value="clean" /><option value="deploy" /></list></option>
+          <option name="pomFileName" value="pom.xml" />
+          <option name="profilesMap">
+            <map><entry key="snapshot" value="true" /><entry key="dev" value="false" /></map>
+          </option>
+          <option name="workingDirPath" value="$PROJECT_DIR$" />
+        </MavenRunnerParameters>
+      </option>
+    </MavenSettings>
+    <method v="2" />
+  </configuration>
+</component>"#,
+    );
+    write(
+        &root,
+        ".idea/workspace.xml",
+        &workspace(
+            r#"    <configuration name="api" type="MavenRunConfiguration" factoryName="Maven">
+      <MavenSettings>
+        <option name="myGeneralSettings">
+          <MavenGeneralSettings>
+            <option name="workOffline" value="true" />
+            <option name="outputLevel" value="INFO" />
+            <option name="threads" value="2C" />
+            <option name="userSettingsFile" value="$PROJECT_DIR$/ci/settings.xml" />
+          </MavenGeneralSettings>
+        </option>
+        <option name="myRunnerSettings">
+          <MavenRunnerSettings>
+            <option name="environmentProperties"><map><entry key="STAGE" value="$HOME and more" /></map></option>
+            <option name="jreName" value="17" />
+            <option name="mavenProperties"><map><entry key="revision" value="1.2" /></map></option>
+            <option name="skipTests" value="true" />
+            <option name="vmOptions" value="-Xmx2g" />
+          </MavenRunnerSettings>
+        </option>
+        <option name="myRunnerParameters">
+          <MavenRunnerParameters>
+            <option name="cmdOptions" value="-am &quot;-Dtitle=a b&quot;" />
+            <option name="projectsCmdOptionValues"><list><option value="core" /><option value="web" /></list></option>
+            <option name="profiles"><set><option value="ci" /></set></option>
+            <option name="goals"><list><option value="package" /></list></option>
+            <option name="pomFileName" value="pom-ci.xml" />
+            <option name="workingDirPath" value="$PROJECT_DIR$/api/pom.xml" />
+          </MavenRunnerParameters>
+        </option>
+      </MavenSettings>
+    </configuration>
+    <configuration name="empty" type="MavenRunConfiguration" factoryName="Maven">
+      <MavenSettings>
+        <option name="myRunnerParameters"><MavenRunnerParameters /></option>
+      </MavenSettings>
+    </configuration>"#,
+        ),
+    );
+
+    let r = import_from(&root, &[]);
+
+    let deploy = get(&r, "deploy");
+    assert_eq!((deploy.kind.as_str(), deploy.command.as_str()), ("maven", "mvn"));
+    assert_eq!(deploy.args, s(&["clean", "deploy", "-P", "snapshot,!dev"]));
+    assert_eq!(deploy.cwd, None);
+    assert!(ignored(&r, "deploy").is_empty());
+
+    let api = get(&r, "api");
+    assert_eq!(
+        api.args,
+        s(&[
+            "package",
+            "-f",
+            "pom-ci.xml",
+            "-pl",
+            "core,web",
+            "-am",
+            "-Dtitle=a b",
+            "-P",
+            "ci",
+            "-DskipTests=true",
+            "-Drevision=1.2",
+            "--offline",
+            "-T",
+            "2C",
+            "-s",
+            "../ci/settings.xml",
+        ])
+    );
+    assert_eq!(api.env["STAGE"], "$HOME and more");
+    assert_eq!(api.env["MAVEN_OPTS"], "-Xmx2g");
+    assert_eq!(ignored(&r, "api"), ["JRE"]);
+    assert!(r.imported.iter().all(|c| c.config.name != "empty"));
+}
+
+/// A Gradle configuration as IDEA writes it.
+fn gradle_config(name: &str, project: &str, tasks: &[&str], options: &str) -> String {
+    let tasks: String = tasks.iter().map(|t| format!("<option value=\"{t}\" />")).collect();
+    format!(
+        r#"    <configuration name="{name}" type="GradleRunConfiguration" factoryName="Gradle">
+      <ExternalSystemSettings>
+        <option name="executionName" />
+        <option name="externalProjectPath" value="{project}" />
+        <option name="externalSystemIdString" value="GRADLE" />
+        <option name="taskDescriptions"><list /></option>
+        <option name="taskNames"><list>{tasks}</list></option>
+        {options}
+      </ExternalSystemSettings>
+      <ExternalSystemDebugServerProcess>true</ExternalSystemDebugServerProcess>
+      <ExternalSystemReattachDebugProcess>true</ExternalSystemReattachDebugProcess>
+      <DebugAllEnabled>false</DebugAllEnabled>
+      <RunAsTest>false</RunAsTest>
+      <method v="2" />
+    </configuration>
+"#
+    )
+}
+
+const GRADLEW: &str = if cfg!(windows) { "gradlew.bat" } else { "gradlew" };
+
+/// The wrapper in the run's own folder, as detection writes it.
+fn own_gradlew() -> String {
+    if cfg!(windows) { GRADLEW.to_owned() } else { format!("./{GRADLEW}") }
+}
+
+#[test]
+fn gradle_configurations_are_converted() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    for file in ["settings.gradle.kts", GRADLEW, "app/build.gradle.kts", "tools/settings.gradle"] {
+        write(&root, file, "");
+    }
+    let configs = [
+        gradle_config(
+            "shop [bootRun]",
+            "$PROJECT_DIR$",
+            &["clean", ":app:bootRun"],
+            r#"<option name="env"><map><entry key="STAGE" value="$HOME dev" /></map></option>
+        <option name="passParentEnvs" value="false" />
+        <option name="scriptParameters" value="--offline -I $PROJECT_DIR$/ci/init.gradle &quot;-Ptitle=a b&quot;" />
+        <option name="vmOptions" value="" />"#,
+        ),
+        gradle_config("app [lint]", "$PROJECT_DIR$/app", &["lint"], r#"<option name="vmOptions" value="-Xmx2g" />"#),
+        gradle_config("tools [jar]", "$PROJECT_DIR$/tools", &["jar"], r#"<option name="scriptParameters" />"#),
+        gradle_config("defaults", "$PROJECT_DIR$", &[], r#"<option name="scriptParameters" value="" />"#),
+    ];
+    write(&root, ".idea/workspace.xml", &workspace(&configs.concat()));
+
+    let r = import_from(&root, &[]);
+
+    let boot = get(&r, "shop [bootRun]");
+    assert_eq!((boot.kind.as_str(), boot.command.as_str()), ("gradle", own_gradlew().as_str()));
+    assert_eq!(boot.args, s(&["clean", ":app:bootRun", "--offline", "-I", "ci/init.gradle", "-Ptitle=a b"]));
+    assert_eq!(boot.cwd, None);
+    assert_eq!(boot.env, BTreeMap::from([("STAGE".to_owned(), "$HOME dev".to_owned())]));
+    assert!(!boot.extras.include_system_env && !boot.extras.local && !boot.is_test);
+    assert!(ignored(&r, "shop [bootRun]").is_empty());
+
+    // A subproject runs from its build, where the wrapper is.
+    let lint = get(&r, "app [lint]");
+    assert_eq!((lint.command.as_str(), cwd(lint)), (own_gradlew().as_str(), None));
+    assert_eq!(lint.args, s(&["--project-dir=app", "lint"]));
+    assert!(lint.extras.include_system_env);
+    assert_eq!(ignored(&r, "app [lint]"), ["VM options"]);
+
+    // A build of its own, with the wrapper of the project around it.
+    let jar = get(&r, "tools [jar]");
+    assert_eq!((jar.command.as_str(), cwd(jar)), (format!("../{GRADLEW}").as_str(), Some("tools".into())));
+    assert_eq!(jar.args, s(&["jar"]));
+
+    assert_eq!(*reason(&r, "defaults"), SkipReason::NothingToRun);
+}
+
+/// A folder with a wrapper is a build even without a settings file, and a build script may stand for its folder.
+#[test]
+fn gradle_configurations_run_with_the_wrapper_of_their_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    write(&root, "settings.gradle", "");
+    write(&root, &format!("legacy/{GRADLEW}"), "");
+    let configs = [
+        gradle_config("legacy", "$PROJECT_DIR$/legacy/build.gradle", &["jar"], ""),
+        gradle_config("root", "$PROJECT_DIR$", &["jar"], ""),
+        gradle_config("script", "$PROJECT_DIR$/ci.gradle", &["jar"], ""),
+        gradle_config("outside", "$PROJECT_DIR$/../other", &["jar"], ""),
+    ];
+    write(&root, ".idea/workspace.xml", &workspace(&configs.concat()));
+
+    let r = import_from(&root, &[]);
+
+    let legacy = get(&r, "legacy");
+    assert_eq!((legacy.command.as_str(), cwd(legacy)), (own_gradlew().as_str(), Some("legacy".into())));
+    assert_eq!(legacy.args, s(&["jar"]));
+    assert_eq!((get(&r, "root").command.as_str(), cwd(get(&r, "root"))), ("gradle", None));
+    assert!(ignored(&r, "legacy").is_empty());
+    assert_eq!(ignored(&r, "script"), ["build script ci.gradle"]);
+    assert!(get(&r, "outside").extras.local && !legacy.extras.local);
+}
+
+#[test]
+fn gradle_test_filters_keep_their_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    let nested = r#"<option name="scriptParameters" value="--tests &quot;shop.Outer$Middle$Inner&quot;" />"#;
+    let filters = [
+        ("quoted", vec![":test", "--tests", "&quot;shop.CartTest.adds an item&quot;"], ""),
+        ("unquoted", vec![":test", "--tests", "shop.CartTest.adds an item"], ""),
+        ("apostrophe", vec![":test", "--tests", "shop.CartTest.doesn't add"], ""),
+        ("equals", vec![":test", "--tests=&quot;shop.Cart Test&quot;"], ""),
+        ("escaped", vec!["run", "--args", r#"&quot;--name \&quot;A B\&quot;&quot;"#], ""),
+        ("nested", vec![":test"], nested),
+    ];
+    let configs: String = filters.iter().map(|(n, tasks, o)| gradle_config(n, "$PROJECT_DIR$", tasks, o)).collect();
+    write(&root, ".idea/workspace.xml", &workspace(&configs));
+
+    let r = import_from(&root, &[]);
+
+    assert_eq!(get(&r, "quoted").args, s(&[":test", "--tests", "shop.CartTest.adds an item"]));
+    assert_eq!(get(&r, "unquoted").args, get(&r, "quoted").args);
+    assert_eq!(get(&r, "apostrophe").args, s(&[":test", "--tests", "shop.CartTest.doesn't add"]));
+    assert_eq!(get(&r, "equals").args, s(&[":test", "--tests=shop.Cart Test"]));
+    assert_eq!(get(&r, "escaped").args, s(&["run", "--args", r#"--name "A B""#]));
+    assert_eq!(get(&r, "nested").args, s(&[":test", "--tests", "shop.Outer$Middle$Inner"]));
+    // Test files run with the configuration of all tests, not with one of these.
+    assert!(r.imported.iter().all(|c| !c.config.is_test && !c.config.extras.local));
+}
+
+/// Gradle reads its own path options from the project directory; what a task gets keeps the full path.
+#[test]
+fn paths_in_gradle_arguments_and_variables() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    write(&root, "settings.gradle", "");
+    // As written after the variable, on Windows too.
+    let input = format!("{}/data/in.txt", root.display());
+    let configs = [
+        gradle_config(
+            "relative",
+            "$PROJECT_DIR$/app",
+            &["jar"],
+            r#"<option name="scriptParameters" value="-I init.gradle --include-build $PROJECT_DIR$/tools" />"#,
+        ),
+        gradle_config("args", "$PROJECT_DIR$", &["run", "--args", "&quot;$PROJECT_DIR$/data/in.txt&quot;"], ""),
+        gradle_config(
+            "env",
+            "$PROJECT_DIR$",
+            &["run"],
+            r#"<option name="env"><map><entry key="INPUT" value="$PROJECT_DIR$/data/in.txt" /></map></option>"#,
+        ),
+        gradle_config(
+            "variable",
+            "$PROJECT_DIR$",
+            &["jar"],
+            r#"<option name="scriptParameters" value="-I $CI_SCRIPTS$/init.gradle" />"#,
+        ),
+    ];
+    write(&root, ".idea/workspace.xml", &workspace(&configs.concat()));
+
+    let r = import_from(&root, &[]);
+
+    let relative = get(&r, "relative");
+    assert_eq!(relative.args, s(&["--project-dir=app", "jar", "-I", "init.gradle", "--include-build", "../tools"]));
+    assert!(!relative.extras.local);
+    // The folder of this machine stays out of the shared file.
+    let args = get(&r, "args");
+    assert_eq!((args.args.last(), args.extras.local), (Some(&input), true));
+    let env = get(&r, "env");
+    assert_eq!((env.env.get("INPUT"), env.extras.local), (Some(&input), true));
+    assert_eq!(*reason(&r, "variable"), SkipReason::PathVariable { variable: "$CI_SCRIPTS$".into() });
+}
+
+#[test]
+fn a_gradle_configuration_running_a_detected_task_is_not_added() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    write(&root, "build.gradle", "plugins { id 'java' }");
+    write(&root, GRADLEW, "");
+    let isolated = r#"<option name="passParentEnvs" value="false" />"#;
+    let configs = [
+        gradle_config("shop [test]", "$PROJECT_DIR$", &["test"], ""),
+        gradle_config("shop [build]", "$PROJECT_DIR$", &["build"], ""),
+        gradle_config("isolated", "$PROJECT_DIR$", &["test"], isolated),
+        gradle_config("offline", "$PROJECT_DIR$", &["test", "--offline"], ""),
+    ];
+    write(&root, ".idea/workspace.xml", &workspace(&configs.concat()));
+
+    let r = import_from(&root, &ide_run::detect(&root));
+
+    assert_eq!(*reason(&r, "shop [test]"), SkipReason::SameAs { existing: "gradle test".into() });
+    assert_eq!(*reason(&r, "shop [build]"), SkipReason::SameAs { existing: "gradle build".into() });
+    assert!(get(&r, "isolated").is_test);
+    assert_eq!(get(&r, "offline").args, s(&["test", "--offline"]));
+}
+
+fn step(kind: &str, target: &str, project_dir: Option<&str>) -> BeforeLaunchTask {
+    BeforeLaunchTask { kind: kind.into(), target: target.into(), project_dir: project_dir.map(Into::into) }
+}
+
+/// Imports the Application "App" of module `api` with `method`, next to the shell script
+/// "Migrate" and the compound "All".
+fn with_method(method: &str) -> RunImport {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    write(&root, "api/pom.xml", "<project><artifactId>api</artifactId></project>");
+    write(
+        &root,
+        ".idea/workspace.xml",
+        &workspace(&format!(
+            r#"    <configuration name="App" type="Application" factoryName="Application">
+      <option name="MAIN_CLASS_NAME" value="shop.Main" />
+      <module name="api" />
+      {method}
+    </configuration>
+    <configuration name="Migrate" type="ShConfigurationType">
+      <option name="SCRIPT_TEXT" value="./migrate.sh" />
+      <option name="EXECUTE_SCRIPT_FILE" value="false" />
+      <method v="2" />
+    </configuration>
+    <configuration name="All" type="CompoundRunConfigurationType">
+      <toRun name="Migrate" type="ShConfigurationType" />
+      <method v="2" />
+    </configuration>"#
+        )),
+    );
+    import_from(&root, &[])
+}
+
+#[test]
+fn before_launch_steps_are_imported_in_order() {
+    let r = with_method(
+        r#"<method v="2">
+        <option name="Gradle.BeforeRunTask" enabled="true" tasks="generate :api:classes" externalProjectPath="$PROJECT_DIR$/tools" vmOptions="" scriptParameters="--offline -Pname=&quot;a b&quot;" />
+        <option name="Maven.BeforeRunTask" enabled="true" file="$PROJECT_DIR$/pom.xml" goal="clean install -s $PROJECT_DIR$/settings.xml" />
+        <option name="Maven.BeforeRunTask" enabled="true" file="$PROJECT_DIR$/api/pom-ci.xml" goal="verify" />
+        <option name="RunConfigurationTask" enabled="true" run_configuration_name="Migrate" run_configuration_type="ShConfigurationType" />
+        <option name="MakeProject" enabled="true" />
+        <option name="Make" enabled="true" />
+      </method>"#,
+    );
+    let app = get(&r, "App");
+    assert_eq!(
+        app.extras.before_launch,
+        [
+            step("gradle", "generate :api:classes --offline '-Pname=a b'", Some("tools")),
+            step("maven", "clean install -s settings.xml", Some(".")),
+            step("maven", "verify -f pom-ci.xml", Some("api")),
+            step("run", &get(&r, "Migrate").id, None),
+            step("build", "", None),
+        ]
+    );
+    assert!(!app.extras.local);
+    // The launch itself does the last one.
+    assert_eq!(app.extras.build_policy, None);
+    assert!(ignored(&r, "App").is_empty());
+}
+
+#[test]
+fn the_build_of_a_java_application_follows_its_make_step() {
+    let migrate = r#"<option name="RunConfigurationTask" enabled="true" run_configuration_name="Migrate" />"#;
+    let gone = r#"<option name="RunConfigurationTask" enabled="true" run_configuration_name="Gone" />"#;
+    let make = r#"<option name="Make" enabled="true" />"#;
+    let off = r#"<option name="Make" enabled="false" />"#;
+    let lenient = r#"<option name="MakeNoErrorCheck" enabled="true" />"#;
+    let no_build = Some(BuildPolicy::NoBuild);
+    for (method, policy, steps) in [
+        (String::new(), None, &[][..]),
+        (r#"<method v="2" />"#.to_owned(), no_build, &[]),
+        (format!(r#"<method v="2">{migrate}</method>"#), no_build, &["run"]),
+        (format!(r#"<method v="2">{off}</method>"#), no_build, &[]),
+        (format!(r#"<method v="2">{make}</method>"#), None, &[]),
+        (format!(r#"<method v="2">{lenient}</method>"#), Some(BuildPolicy::MakeAndContinueOnErrors), &[]),
+        // The script may need the classes: they are built before it as well.
+        (format!(r#"<method v="2">{make}{migrate}</method>"#), None, &["build", "run"]),
+        // Another build before the script would stop the launch on errors.
+        (format!(r#"<method v="2">{lenient}{migrate}</method>"#), Some(BuildPolicy::MakeAndContinueOnErrors), &["run"]),
+        // The one that is switched off says nothing about the other.
+        (format!(r#"<method v="2">{lenient}{off}</method>"#), Some(BuildPolicy::MakeAndContinueOnErrors), &[]),
+        (format!(r#"<method v="2">{off}{make}</method>"#), None, &[]),
+        // Before version 2, a default step that isn't listed still runs.
+        ("<method />".to_owned(), None, &[]),
+        (r#"<method><option name="MakeNoErrorCheck" enabled="false" /></method>"#.to_owned(), None, &[]),
+        // The step that needed the classes earlier isn't there.
+        (format!(r#"<method v="2">{make}{gone}</method>"#), None, &[]),
+        (format!("<method>{migrate}</method>"), None, &["run"]),
+        (format!("<method>{off}</method>"), no_build, &[]),
+    ] {
+        let r = with_method(&method);
+        let app = get(&r, "App");
+        assert_eq!(app.extras.build_policy, policy, "{method}");
+        let kinds: Vec<_> = app.extras.before_launch.iter().map(|t| t.kind.as_str()).collect();
+        assert_eq!(kinds, steps, "{method}");
+        let reordered = policy == Some(BuildPolicy::MakeAndContinueOnErrors) && !steps.is_empty();
+        assert_eq!(!ignored(&r, "App").is_empty(), reordered || method.contains("Gone"), "{method}");
+    }
+}
+
+#[test]
+fn before_launch_steps_without_an_equivalent_are_named() {
+    let r = with_method(
+        r#"<method v="2">
+        <option name="ToolBeforeRunTask" enabled="true" actionId="Tool_External Tools_lint" />
+        <option name="BuildArtifacts" enabled="false" />
+        <option name="RunConfigurationTask" enabled="true" run_configuration_name="Gone" />
+        <option name="RunConfigurationTask" enabled="true" run_configuration_name="All" />
+        <option name="Maven.BeforeRunTask" enabled="true" file="$OTHER_DIR$/pom.xml" goal="install" />
+        <option name="Maven.BeforeRunTask" enabled="true" file="$USER_HOME$/other/pom.xml" goal="install" />
+        <option name="Gradle.BeforeRunTask" enabled="true" tasks="build" externalProjectPath="$PROJECT_DIR$" vmOptions="-Xmx2g" />
+        <option name="Gradle.BeforeRunTask" enabled="true" tasks="publish" externalProjectPath="$PROJECT_DIR$" scriptParameters="-Prepo=$OTHER_DIR$ --dry-run" />
+        <option name="Gradle.BeforeRunTask" enabled="true" tasks="" externalProjectPath="$PROJECT_DIR$" />
+      </method>"#,
+    );
+    // The configuration itself is imported, whatever its steps use.
+    assert!(get(&r, "App").extras.before_launch.is_empty());
+    // The home folder was in a step that is gone.
+    assert!(!get(&r, "App").extras.local);
+    assert_eq!(
+        ignored(&r, "App"),
+        [
+            "before launch ('All')",
+            "before launch ('Gone')",
+            "before launch (Gradle.BeforeRunTask)",
+            "before launch (Maven.BeforeRunTask)",
+            "before launch (ToolBeforeRunTask)",
+        ]
+    );
+}
+
+#[test]
+fn an_npm_script_before_launch_is_a_command_in_the_same_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    write(&root, "package.json", r#"{"scripts":{"build":"tsc","start":"node ."}}"#);
+    write(&root, "web/package.json", r#"{"scripts":{"build":"vite build"}}"#);
+    let npm = |package: &str, arguments: &str, envs: &str| {
+        format!(
+            r#"<option name="NpmBeforeRunTask" enabled="true">
+          <package-json value="$PROJECT_DIR$/{package}" />
+          <command value="run" />
+          <scripts><script value="build" /></scripts>
+          <arguments value="{arguments}" />
+          <node-interpreter value="project" />
+          <envs>{envs}</envs>
+        </option>"#
+        )
+    };
+    let config = |name: &str, step: &str| {
+        run_file(
+            name,
+            &format!(
+                r#"<configuration name="NAME" type="js.build_tools.npm" factoryName="npm">
+      <package-json value="$PROJECT_DIR$/package.json" />
+      <command value="run" />
+      <scripts><script value="start" /></scripts>
+      <node-interpreter value="project" />
+      <envs />
+      <method v="2">{step}</method>
+    </configuration>"#
+            ),
+        )
+    };
+    write(&root, ".run/a.run.xml", &config("Same", &npm("package.json", "--mode ci", "")));
+    write(&root, ".run/b.run.xml", &config("Folder", &npm("web/package.json", "", "")));
+    write(&root, ".run/c.run.xml", &config("Variables", &npm("package.json", "", r#"<env name="CI" value="1" />"#)));
+    write(&root, ".run/d.run.xml", &config("Plain", ""));
+    // Each shell quotes in its own way.
+    write(&root, ".run/g.run.xml", &config("Path", &npm("package.json", "--config $PROJECT_DIR$/ci.json", "")));
+    write(&root, ".run/e.run.xml", &config("Pipe", &npm("package.json", "--grep=unit|api", "")));
+
+    let r = import_from(&root, &[]);
+    assert_eq!(ignored(&r, "Folder"), ["before launch (NpmBeforeRunTask)"]);
+    assert_eq!(ignored(&r, "Variables"), ["before launch (NpmBeforeRunTask)"]);
+    assert_eq!(ignored(&r, "Pipe"), ["before launch (NpmBeforeRunTask)"]);
+    assert_eq!(ignored(&r, "Path"), ["before launch (NpmBeforeRunTask)"]);
+
+    let mut start = get(&r, "Plain").clone();
+    start.name = "start".into();
+    // The detected `start` runs the same command, but not the step before it.
+    let r = import_from(&root, &[start]);
+    assert!(matches!(reason(&r, "Plain"), SkipReason::SameAs { .. }));
+    let same = get(&r, "Same");
+    assert_eq!(same.extras.before_launch, [step("command", "npm run build --mode ci", None)]);
+    // Only a Java application builds itself.
+    assert_eq!(same.extras.build_policy, None);
+}
+
+#[test]
+fn a_step_starts_the_configuration_of_its_type_and_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap();
+    let script = |name: &str, text: &str, method: &str| {
+        run_file(
+            name,
+            &format!(
+                r#"<configuration name="NAME" type="ShConfigurationType">
+      <option name="SCRIPT_TEXT" value="{text}" />
+      <option name="EXECUTE_SCRIPT_FILE" value="false" />
+      <method v="2">{method}</method>
+    </configuration>"#
+            ),
+        )
+    };
+    let run = |name: &str, ty: &str| {
+        format!(
+            r#"<option name="RunConfigurationTask" enabled="true" run_configuration_name="{name}" run_configuration_type="{ty}" />"#
+        )
+    };
+    let sh = "ShConfigurationType";
+    // An npm configuration named "web" lost its name to this one: it must not start itself.
+    write(&root, ".run/a.run.xml", &script("web", "./web.sh", &run("web", "js.build_tools.npm")));
+    write(&root, ".run/b.run.xml", &script("build", "./build.sh", ""));
+    write(&root, ".run/c.run.xml", &script("api", "./api.sh", &run("build", sh)));
+    write(&root, "other/.run/a.run.xml", &script("build", "./other.sh", ""));
+    write(&root, "other/.run/b.run.xml", &script("other", "./serve.sh", &run("build", sh)));
+    // "home" stays on this machine, and so does what starts it, at any distance.
+    write(&root, ".run/d.run.xml", &script("second", "./2.sh", &run("first", sh)));
+    write(&root, ".run/e.run.xml", &script("first", "./1.sh", &run("home", sh)));
+    write(&root, ".run/f.run.xml", &script("home", "$USER_HOME$/db.sh", ""));
+    let all =
+        r#"<configuration name="NAME" type="CompoundRunConfigurationType"><toRun name="first" /></configuration>"#;
+    write(&root, ".run/g.run.xml", &run_file("all", all));
+
+    let r = import_from(&root, &[]);
+    assert_eq!(ignored(&r, "web"), ["before launch ('web')"]);
+    assert_eq!(get(&r, "api").extras.before_launch, [step("run", &get(&r, "build").id, None)]);
+    assert_eq!(ignored(&r, "other"), ["before launch ('build')"]);
+    assert_eq!(get(&r, "second").extras.before_launch, [step("run", &get(&r, "first").id, None)]);
+    let local = |name: &str| get(&r, name).extras.local;
+    assert!(local("home") && local("first") && local("second") && local("all"));
+    assert!(!local("api") && !local("web"));
+
+    // The project's own "build" is something else than the script of that name.
+    let mut build = get(&r, "build").clone();
+    assert_eq!(ignored(&import_from(&root, &[build.clone()]), "api"), <[String; 0]>::default());
+    build.kind = "npm".into();
+    assert_eq!(ignored(&import_from(&root, &[build]), "api"), ["before launch ('build')"]);
+}
+
+#[test]
+fn paths_in_build_steps_are_relative_to_where_the_tool_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(dir.path()).unwrap().join("my shop");
+    write(&root, "settings.gradle.kts", "include(\"api\")");
+    let import_step = |step: &str| {
+        let config = format!(
+            r#"<configuration name="NAME" type="Application" factoryName="Application">
+      <option name="MAIN_CLASS_NAME" value="shop.Main" />
+      <method v="2">{step}</method>
+    </configuration>"#
+        );
+        write(&root, ".run/App.run.xml", &run_file("App", &config));
+        get(&import_from(&root, &[]), "App").extras.clone()
+    };
+
+    // Gradle runs a subproject's task in the folder of the build.
+    let app = import_step(
+        r#"<option name="Gradle.BeforeRunTask" enabled="true" tasks="test --tests 'shop.Money'" externalProjectPath="$PROJECT_DIR$/api" scriptParameters="-I $PROJECT_DIR$/init.gradle" />"#,
+    );
+    assert_eq!(app.before_launch, [step("gradle", "test --tests shop.Money -I init.gradle", Some("api"))]);
+    assert!(!app.local);
+
+    // A path inside a word stays this machine's.
+    let app = import_step(
+        r#"<option name="Maven.BeforeRunTask" enabled="true" file="$PROJECT_DIR$/pom.xml" goal="verify -Dconfig=$PROJECT_DIR$/ci.xml" />"#,
+    );
+    let goal = format!("verify '-Dconfig={}/ci.xml'", root.to_string_lossy());
+    assert_eq!(app.before_launch, [step("maven", &goal, Some("."))]);
+    assert!(app.local);
 }

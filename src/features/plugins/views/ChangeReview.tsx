@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import clsx from "clsx";
 import type { FileDiff, ReviewModel, ReviewReply, ReviewRequest, ReviewTarget } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { tx, VerbatimTextContext } from "@/platform/i18n";
@@ -19,15 +20,21 @@ import { pluginsBackend } from "../backend";
 import { usePluginT } from "../pluginText";
 import { bindReviewControls, runReviewAction } from "./reviewActions";
 import { openPluginReviewDiff, pluginDiffData, reviewDiffPath, reviewDiffPrefix } from "./contentTab";
-import { PluginView, openItemMenu, viewItemProps, treeNodes, type PluginViewProps, type TreeNode } from "./PluginView";
+import { viewItemProps } from "./focusedItem";
+import { PluginView, openItemMenu, treeNodes, type PluginViewProps, type TreeNode } from "./PluginView";
 import { currentViewLocation, useViewLocation, useViewRevision } from "./viewStore";
+import toolbarStyles from "@/ui/Toolbar.module.css";
 import styles from "./ChangeReview.module.css";
 import viewStyles from "./PluginView.module.css";
 
 type Request = (request: ReviewRequest) => Promise<ReviewReply>;
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-type ChangeReviewProps = PluginViewProps & { reviewInEditor?: boolean };
+type ChangeReviewProps = PluginViewProps & {
+  reviewInEditor?: boolean;
+  embeddedTab?: string;
+  revealFile?: { comparisonKey: string };
+};
 
 export function ChangeReview(props: ChangeReviewProps) {
   const location = useViewLocation();
@@ -69,7 +76,12 @@ function ReviewMount(props: ChangeReviewProps) {
     [pluginId, view, mount],
   );
   if (error) return <EmptyState title={tx("The plugin could not show this view")}>{error}</EmptyState>;
-  if (mount === null) return <PluginView {...props} />;
+  if (mount === null)
+    return props.embeddedTab ? (
+      <EmptyState title={tx("The plugin could not show this view")} />
+    ) : (
+      <PluginView {...props} />
+    );
   if (!mount || !request) return <EmptyState title={tx("Loading")} />;
   return <ReviewPane {...props} mount={mount} request={request} />;
 }
@@ -87,6 +99,8 @@ function ReviewPane({
   view,
   itemMenu,
   reviewInEditor,
+  embeddedTab,
+  revealFile,
   mount,
   request,
 }: ChangeReviewProps & {
@@ -104,7 +118,7 @@ function ReviewPane({
   const tree = useRef<TreeHandle>(null);
   const options = useRef<HTMLButtonElement>(null);
   const Diff = useContributions((state) => state.editorKinds.get("diff")?.component);
-  const revision = useViewRevision(pluginId, view);
+  const revision = useViewRevision(pluginId, embeddedTab ?? view);
   const location = useViewLocation();
   const live = useRef(false);
   const generation = useRef(0);
@@ -155,7 +169,10 @@ function ReviewPane({
         if (result.kind !== "model") throw new Error(tx("The plugin returned an unexpected response."));
         const data = result.value;
         setModel(data);
-        setSelected((key) => (data.rows.some((row) => row.item.key === key) ? key : undefined));
+        setSelected((key) => {
+          if (data.rows.some((row) => row.item.key === key)) return key;
+          return embeddedTab && !action ? data.rows.find((row) => row.file)?.item.key : undefined;
+        });
         if (action?.kind === "locate") {
           const row = data.rows.find((r) => r.file?.comparisonKey === action.value);
           if (!row) {
@@ -178,9 +195,14 @@ function ReviewPane({
       generation.current++;
     };
   }, []);
+  const lastReveal = useRef<typeof revealFile>(undefined);
   useEffect(() => {
-    refresh();
-  }, [revision]);
+    if (revealFile && (!model || lastReveal.current !== revealFile)) {
+      lastReveal.current = revealFile;
+      setPreviewEnabled(true);
+      refresh({ kind: "locate", value: revealFile.comparisonKey });
+    } else refresh();
+  }, [revision, revealFile]);
 
   useEffect(() => {
     if (!target || !previewEnabled || refreshing) return;
@@ -204,10 +226,10 @@ function ReviewPane({
 
   useLayoutEffect(() => {
     if (reveal && tree.current?.reveal(reveal)) {
-      tree.current.focus();
+      if (!embeddedTab) tree.current.focus();
       setReveal(undefined);
     }
-  }, [reveal, model]);
+  }, [reveal, model, embeddedTab]);
 
   function select(key: string) {
     if (refreshing || key === selected) return;
@@ -285,7 +307,7 @@ function ReviewPane({
     return <EmptyState title={error} actions={<Button onClick={() => refresh()}>{tx("Retry")}</Button>} />;
   }
   const expanded = new Set(model.rows.filter((r) => r.item.expanded).map((r) => r.item.key));
-  const identity = JSON.stringify([pluginId, view]);
+  const identity = JSON.stringify([pluginId, embeddedTab ?? view]);
   const togglePreview = () => runReviewAction("togglePreview", mount);
 
   const fileTree = (
@@ -337,7 +359,11 @@ function ReviewPane({
       data-readonly-review={mount}
       aria-busy={refreshing}
     >
-      <div className={styles.toolbar} role="toolbar" aria-label={tx("Changes")}>
+      <div
+        className={clsx(styles.toolbar, !embeddedTab && toolbarStyles.toolWindowToolbar)}
+        role="toolbar"
+        aria-label={tx("Changes")}
+      >
         {model.toolbar.map((button) =>
           button.icon ? (
             <IconButton
@@ -418,8 +444,11 @@ function ReviewPane({
       )}
       <div className={styles.content}>
         {previewEnabled ? (
-          <SplitGroup orientation="vertical" storageKey={`openidea.plugins.readonlyReview.${identity}`}>
-            <SplitPanel id={`${identity}-tree`} defaultSize="50%" minSize="100px">
+          <SplitGroup
+            orientation={embeddedTab ? "horizontal" : "vertical"}
+            storageKey={`openidea.plugins.readonlyReview.${identity}`}
+          >
+            <SplitPanel id={`${identity}-tree`} defaultSize={embeddedTab ? "28%" : "50%"} minSize="100px">
               {fileTree}
             </SplitPanel>
             <SplitHandle />

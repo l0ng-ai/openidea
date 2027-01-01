@@ -49,6 +49,7 @@ fn long_name(flag: char) -> &'static str {
         'H' => "header",
         'I' => "head",
         'T' => "upload-file",
+        'r' => "range",
         'u' => "user",
         'X' => "request",
         ':' => "next",

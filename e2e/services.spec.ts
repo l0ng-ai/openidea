@@ -128,6 +128,93 @@ test("Services favors details and stacks the panes when docked to the side", asy
   await expect.poll(() => share("height")).toBeCloseTo(side, 2);
 });
 
+/** One configuration of each Docker type, with `saved` as the project's stored Services types. */
+async function configureDocker(page: Page, saved: string[]) {
+  await configure(page);
+  await page.evaluate(async (saved) => {
+    const load = (path: string) => import(/* @vite-ignore */ path);
+    const { useRun } = await load("/src/features/run/store.ts");
+    const { useAddedTypes } = await load("/src/features/run/services.tsx");
+    const { useProject } = await load("/src/platform/project.ts");
+    localStorage.setItem(`openidea.services.runTypes:${useProject.getState().project.root}`, JSON.stringify(saved));
+    useAddedTypes.setState({ root: null, types: [] });
+    useRun.setState({
+      configs: [
+        ["shop-api/Dockerfile", "docker-dockerfile"],
+        ["cache", "docker-image"],
+        ["compose.yml: Compose Deployment", "docker-compose"],
+      ].map(([name, kind]) => ({
+        id: name,
+        name,
+        kind,
+        command: "docker",
+        args: [],
+        env: {},
+        cwd: null,
+        detected: false,
+        isTest: false,
+        debugAdapter: null,
+      })),
+    });
+  }, saved);
+  return page.getByRole("tree", { name: "Services", exact: true });
+}
+
+test("Docker run configurations are listed once their type is added, not by running one", async ({
+  workbench: page,
+}) => {
+  const tree = await configureDocker(page, ["npm"]);
+  await expect(tree.getByRole("treeitem")).toHaveText(["npm"]);
+  await page.evaluate(async () => {
+    const path = "/src/features/run/store.ts";
+    const { useRun } = (await import(/* @vite-ignore */ path)) as typeof import("../src/features/run/store");
+    const config = useRun.getState().configs.find((c) => c.kind === "docker-compose")!;
+    useRun.setState({
+      sessions: [
+        {
+          id: "compose-run",
+          config,
+          runId: null,
+          status: "running",
+          exitCode: null,
+          startedAt: Date.now(),
+          endedAt: null,
+          stdinClosed: false,
+        },
+      ],
+    });
+  });
+  await expect(tree.getByRole("treeitem")).toHaveText(["npm"]);
+
+  for (const type of ["Dockerfile", "Docker Compose"]) {
+    await page.locator('[data-toolwindow="services"]').getByRole("button", { name: "Add Service" }).first().click();
+    await page.getByRole("menuitem", { name: "Run Configuration Type" }).hover();
+    await page.getByRole("menuitem", { name: "Docker", exact: true }).hover();
+    await page.getByRole("menuitem", { name: type, exact: true }).click();
+  }
+  await expect(tree.getByRole("treeitem")).toHaveText([
+    "npm",
+    "Dockerfile",
+    "shop-api/Dockerfile",
+    "Docker Compose1 running",
+    "compose.yml: Compose DeploymentRunning",
+  ]);
+
+  await tree.getByRole("treeitem", { name: "Dockerfile", exact: true }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Remove from Services" }).click();
+  await expect(tree.getByRole("treeitem", { name: "shop-api/Dockerfile" })).toHaveCount(0);
+});
+
+test("a Docker type saved in the project's Services list shows its configurations", async ({ workbench: page }) => {
+  const tree = await configureDocker(page, ["docker-compose", "docker-image"]);
+  await expect(tree.getByRole("treeitem")).toHaveText([
+    "Docker Compose",
+    "compose.yml: Compose Deployment",
+    "Docker Image",
+    "cache",
+  ]);
+});
+
 test("service pointer ordering works for Java and npm and survives reload", async ({ workbench: page }) => {
   await configure(page);
   const tree = page.getByRole("tree", { name: "Services", exact: true });
@@ -236,6 +323,19 @@ test("Docker Compose editor completes service references and navigates to declar
   await page.keyboard.press("ArrowLeft");
   await page.keyboard.press("Meta+b");
   await expect(editor.locator(".cm-activeLine")).toHaveText("  backend:");
+
+  // An inline list with a quoted name completes while typing and navigates too
+  await editor.locator(".cm-line", { hasText: "build: ." }).click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type('links: ["red');
+  await expect(popup.getByText("redis", { exact: true })).toBeVisible();
+  // The lookup ignores Enter for the first 75 ms after it opens.
+  await page.waitForTimeout(200);
+  await page.keyboard.press("Enter");
+  await expect(editor.locator(".cm-activeLine")).toHaveText('    links: ["redis"]');
+  await page.keyboard.press("Meta+b");
+  await expect(editor.locator(".cm-activeLine")).toHaveText("  redis:");
 });
 
 test("the Services detail pane adds no second scrollbar over a console", async ({ workbench: page }) => {
@@ -1588,4 +1688,147 @@ test("Services context menu shows shortcuts and keyboard shortcuts control the s
   await web.click();
   await page.keyboard.press("Meta+F2");
   await expect.poll(async () => (await ipcCalls(page, "run_stop")).length).toBe(1);
+});
+
+test("Exec… runs a typed command in the container, or one run before", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const snapshot = {
+      availability: { kind: "ready", clientVersion: "27.3.1", serverVersion: "27.3.1", context: null },
+      executable: "/usr/local/bin/docker",
+      globalArgs: ["--context", "demo"],
+      containers: [
+        { id: "c1", name: "web", image: "nginx", state: "running", status: "Up", ports: "", composeFiles: [] },
+      ],
+      images: [],
+      volumes: [],
+      networks: [],
+      errors: [],
+    };
+    const settings = { connections: [{ id: "local", name: "Docker", endpoint: { kind: "default" } }], registries: [] };
+    window.__ipc.handlers.docker_settings = () => settings;
+    window.__ipc.handlers.docker_snapshot = () => snapshot;
+    window.__ipc.handlers.docker_inspect = () => "[]";
+    window.__ipc.handlers.docker_events = () => new Promise(() => {});
+    window.__ipc.handlers.cancel_request = () => null;
+    window.__ipc.handlers.term_spawn = () => 1;
+    const storeModule = "/src/features/services/store.ts";
+    const treeModule = "/src/features/services/tree.ts";
+    const { useServices } = await import(/* @vite-ignore */ storeModule);
+    const { useServicesTree } = await import(/* @vite-ignore */ treeModule);
+    useServices.setState({
+      settings,
+      conns: { local: { snapshot, loading: false, error: null } },
+      detailTab: "inspect",
+    });
+    useServicesTree.setState({ expanded: new Set(["docker:local", "docker:local:group:containers"]) });
+  });
+  const row = page.getByRole("treeitem", { name: /^web/ });
+  const dialog = page.getByRole("dialog", { name: "Run Command in Container" });
+  const field = dialog.getByRole("combobox");
+  const open = async () => {
+    // Running a command shows the terminal in place of Services.
+    await expect(row).toBeHidden();
+    await page.keyboard.press("Meta+8");
+    await row.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Exec…", exact: true }).click();
+    await expect(field).toBeFocused();
+  };
+  for (const command of ["ls -la '/my dir'", "env"]) {
+    await open();
+    // Nothing to list the first time.
+    if (command.startsWith("ls")) {
+      await page.keyboard.press("ArrowDown");
+      await expect(field).toHaveAttribute("aria-expanded", "false");
+    }
+    await page.keyboard.type(command);
+    await page.keyboard.press("Enter");
+    await expect(dialog).toBeHidden();
+  }
+  await open();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("option")).toHaveText(["env", "ls -la '/my dir'"]);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.down("Enter");
+  await expect(field).toHaveValue("ls -la '/my dir'");
+  await expect(field).toBeFocused();
+  // Still held after the choice: the command waits for an Enter of its own.
+  await page.keyboard.down("Enter");
+  await expect(dialog).toBeVisible();
+  await page.keyboard.up("Enter");
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeHidden();
+  const prefix = ["--context", "demo", "exec", "-it", "c1"];
+  await expect
+    .poll(async () => (await ipcCalls(page, "term_spawn")).map((c) => (c.options as { args: string[] }).args))
+    .toEqual([
+      [...prefix, "ls", "-la", "/my dir"],
+      [...prefix, "env"],
+      [...prefix, "ls", "-la", "/my dir"],
+    ]);
+});
+
+test("Create Container… runs the image under a name no container has", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const snapshot = {
+      availability: { kind: "ready", clientVersion: "27.3.1", serverVersion: "27.3.1", context: null },
+      executable: "/usr/local/bin/docker",
+      containers: [
+        {
+          id: "c1",
+          name: "postgres",
+          image: "postgres:16",
+          state: "running",
+          status: "Up",
+          ports: "",
+          composeFiles: [],
+        },
+      ],
+      images: [{ id: "sha256:0a1b2c", repository: "postgres", tag: "16", size: "432MB", createdSince: "2 weeks ago" }],
+      volumes: [],
+      networks: [],
+      errors: [],
+    };
+    const settings = { connections: [{ id: "local", name: "Docker", endpoint: { kind: "default" } }], registries: [] };
+    window.__ipc.handlers.docker_settings = () => settings;
+    window.__ipc.handlers.docker_snapshot = () => snapshot;
+    window.__ipc.handlers.docker_inspect = () => "[]";
+    window.__ipc.handlers.docker_events = () => new Promise(() => {});
+    window.__ipc.handlers.docker_run_env = () => ({ DOCKER_HOST: "tcp://box.example.com:2375" });
+    window.__ipc.handlers.cancel_request = () => null;
+    window.__ipc.handlers.run_start = ({ config }) => ({ id: 1, configId: (config as { id: string }).id, pid: 1 });
+    const storeModule = "/src/features/services/store.ts";
+    const treeModule = "/src/features/services/tree.ts";
+    const { useServices } = await import(/* @vite-ignore */ storeModule);
+    const { useServicesTree } = await import(/* @vite-ignore */ treeModule);
+    useServices.setState({
+      settings,
+      conns: { local: { snapshot, loading: false, error: null } },
+      detailTab: "dashboard",
+    });
+    useServicesTree.setState({ expanded: new Set(["docker:local", "docker:local:group:images"]) });
+  });
+  await page.keyboard.press("Meta+8");
+  await page.getByRole("treeitem", { name: /^postgres/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Create Container…", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Create Container" });
+  const name = dialog.getByLabel("Container name");
+  await expect(name).toBeFocused();
+  await expect(name).toHaveValue("postgres-2");
+  await name.fill("postgres");
+  await expect(dialog.getByRole("alert")).toHaveText("A container named 'postgres' already exists.");
+  await expect(dialog.getByRole("button", { name: "Run" })).toBeDisabled();
+  await name.fill("orders-db");
+  await dialog.getByLabel("Bind ports").fill("5432:5432");
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect.poll(async () => (await ipcCalls(page, "run_start")).length).toBe(1);
+  expect((await ipcCalls(page, "run_start"))[0]).toMatchObject({
+    config: {
+      name: "orders-db",
+      command: "docker run -d --name orders-db -p 5432:5432 postgres:16",
+      env: { DOCKER_HOST: "tcp://box.example.com:2375" },
+    },
+  });
 });

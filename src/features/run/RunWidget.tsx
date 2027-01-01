@@ -1,12 +1,12 @@
 import { useRef, useState } from "react";
 import clsx from "clsx";
 import { BarButton, Icon, IconButton, Menu, Spinner, type MenuItem } from "@/ui";
-import { executeAction } from "@/platform/actions";
+import { executeActionFrom } from "@/platform/actions";
 import { useContextKeys } from "@/platform/context";
 import { useTx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
 import { runExecutors, useRunExecutors, useDebugRunSessions } from "@/workbench/contributions";
-import { configIcon } from "./configs";
+import { configIcon, moduleSuffixes } from "./configs";
 import { cmakeConfigName, cmakeDebugUnavailable } from "./cmake";
 import { AndroidVariantChooser } from "./AndroidVariantChooser";
 import { currentFlutterDevice, useFlutterDevices } from "@/workbench/flutterDevices";
@@ -32,7 +32,7 @@ export function RunWidget() {
   const sessions = useRun((s) => s.sessions);
   const chooserOpen = useRun((s) => s.chooserOpen);
   const selected = configs.find((c) => c.id === selectedId);
-  const selectedName = selected ? cmakeConfigName(selected, tx) : "";
+  const selectedName = selected ? cmakeConfigName(selected, tx) + moduleSuffixes(configs)(selected) : "";
   const debugUnavailable = !!selected && cmakeDebugUnavailable(selected);
   const currentFile = selectedId === CURRENT_FILE;
   // Remote JVM Debug and the like: only Debug applies, as in IDEA.
@@ -53,7 +53,7 @@ export function RunWidget() {
   const processCount = runCount + debug.length;
   const count = processCount + (building ? 1 : 0);
   const stopping = running.some((s) => s.status === "stopping") || debug.some((s) => s.status === "stopping");
-  const stop = () => void executeAction("run.stop", "widget");
+  const stop = () => void executeActionFrom("toolbar", "run.stop", "widget");
   const targetStopping =
     selected?.kind === "flutter"
       ? target?.status === "stopping"
@@ -96,7 +96,7 @@ export function RunWidget() {
         aria-expanded={chooserOpen}
         data-run-chooser=""
         data-toolbar-icon-dropdown={selected ? "" : undefined}
-        onClick={() => void executeAction("run.chooseConfig", "select")}
+        onClick={() => void executeActionFrom("toolbar", "run.chooseConfig", "select")}
       >
         {selected && (
           // IDEA: the configuration's type icon, with a status dot on its top-right corner while active.
@@ -272,7 +272,7 @@ function useLaunchFeedback(
     launching.current.add(selectedId);
     setPendingLaunches((pending) => [...pending, { configId: selectedId, debug: action === "run.debug" }]);
     try {
-      await executeAction(action, "widget");
+      await executeActionFrom("toolbar", action, "widget");
     } finally {
       launching.current.delete(selectedId);
       setPendingLaunches((pending) => pending.filter((launch) => launch.configId !== selectedId));

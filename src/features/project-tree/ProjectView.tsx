@@ -7,6 +7,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -21,8 +22,8 @@ import {
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import type { FileEntry } from "@/bindings";
-import { isLibraryPath, markLibraryFile, revealRange, useEditorRegistry } from "@/editor/api";
-import { useDocMeta } from "@/editor/core/model/document";
+import { isLibraryPath, libraryNavigationOrigin, markLibraryFile, revealRange, useEditorRegistry } from "@/editor/api";
+import { useDocMeta } from "@/editor/core/model/docMeta";
 import { closeFilePreview, openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { formatDateTime } from "@/platform/dateFormat";
@@ -31,8 +32,9 @@ import { call, commands, isTauri } from "@/platform/ipc";
 import { canDragOut, canDragOutRemote, dragOut, dragOutRemote, isDraggingOut } from "@/platform/dragOut";
 import { nativeDropPoint } from "@/platform/nativeDrop";
 import { rootFor, validateProjectStructure, type RootFolder } from "@/platform/languageSettings";
+import { useBuildPresentation } from "@/platform/projectPresentation";
 import { useDetectedRoots, useEffectiveRoots, useProjectRoots } from "@/platform/projectRoots";
-import { isMacHost, macStroke, strokeOf } from "@/platform/keymap";
+import { isMacHost, macStroke, shortcutLabel, strokeOf } from "@/platform/keymap";
 import {
   OWNS_FILE_DROP,
   getFileDecoration,
@@ -40,10 +42,12 @@ import {
   opensExternally,
   menuGroupItems,
   prepareMenuGroups,
+  usePaneShown,
   documentLabel,
   useDocumentLabels,
   useFileDecoration,
   useFileDecorations,
+  useFileIconThumbnail,
   type DecorationSegment,
 } from "@/workbench/contributions";
 import { useFileColors } from "@/workbench/fileColors";
@@ -55,8 +59,8 @@ import {
   Popup,
   beginDrag,
   dragSession,
-  isOutsideWindow,
   registerDropTarget,
+  watchWindowLeave,
   Tree,
   acquirePopup,
   fileIconName,
@@ -69,8 +73,10 @@ import {
   T,
   type DragSession,
   type IconName,
+  type MenuItem,
   type TreeHandle,
   type TreeRowState,
+  type WindowLeaveWatch,
 } from "@/ui";
 import { badgeKind } from "@/ui/symbolKind";
 import { projectScopeForPath } from "@/ui/folderPresentation";
@@ -87,6 +93,7 @@ import {
   type NestedClass,
 } from "./classNesting";
 import { lspRequest, withDocument } from "@/features/code-insight/ipc";
+import { isArchivePath } from "@/platform/paths";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { isClassFile } from "@/platform/classFiles";
 import { classKindIcon, presentationBadge, presentationIcon, useJvmPresentation } from "@/ui/filePresentation";
@@ -258,13 +265,16 @@ export const treeHandle: { current: TreeHandle | null } = { current: null };
 
 /** ⌘N in the project view: IDEA's "New" popup under the selected row. */
 export function showNewPopup(): boolean {
+  const folder = targetFolder();
+  const node = leadNode();
+  if (!folder || isReadOnlyPath(folder) || node?.readOnly || node?.group) return false;
   const lead = treeHandle.current?.leadKey();
   const row = lead ? document.querySelector<HTMLElement>(`[data-project-key="${CSS.escape(lead)}"]`) : null;
   const rect = (
     row ?? document.querySelector<HTMLElement>('[data-project-view] [role="tree"]')
   )?.getBoundingClientRect();
   if (!rect) return false;
-  openNewPopup({ x: rect.left + 24, y: rect.bottom }, newMenuItems(targetFolder()));
+  openNewPopup({ x: rect.left + 24, y: rect.bottom }, newMenuItems(folder));
   return true;
 }
 
@@ -548,7 +558,8 @@ const Row = memo(function Row({
   );
   const typeBadge = !deco.icon && projectType ? projectTypeFolderBadge(projectType) : undefined;
   const fileRow = !node.dir && !node.placeholder && !node.icon;
-  const codeBadge = !deco.icon && fileRow ? presentationBadge(node.path, file, roots, root) : null;
+  const iconThumb = useFileIconThumbnail(!deco.icon && fileRow ? node.path : "", node.entry?.mtimeMs ?? undefined);
+  const codeBadge = !deco.icon && !iconThumb && fileRow ? presentationBadge(node.path, file, roots, root) : null;
   const icon =
     deco.icon ??
     (projectType && !typeBadge
@@ -591,7 +602,18 @@ const Row = memo(function Row({
       onPointerDown={(e) => onPointerDown(node, e)}
     >
       <span className={styles.iconStack}>
-        <Icon name={icon} size={16} className={clsx(styles.icon, dimIcon && styles.faded)} />
+        {iconThumb ? (
+          <img
+            src={iconThumb}
+            alt=""
+            width={16}
+            height={16}
+            className={clsx(styles.icon, dimIcon && styles.faded)}
+            style={{ objectFit: "contain" }}
+          />
+        ) : (
+          <Icon name={icon} size={16} className={clsx(styles.icon, dimIcon && styles.faded)} />
+        )}
         {typeBadge && projectType && (
           <Icon
             name={typeBadge}
@@ -845,6 +867,7 @@ function folderAt(container: HTMLElement | null, x: number, y: number): FolderDr
   const hoverKey = content.dataset.projectKey!;
   if (content.dataset.dir) return { key: hoverKey, path, hoverKey };
   const parent = parentOf(path);
+  if (isArchivePath(path) || isArchivePath(parent)) return null;
   const model = selectModel(useProjectTree.getState());
   const key = model.keyOfPath.get(parent);
   return key ? { key, path: model.byKey.get(key)?.path ?? parent, hoverKey } : null;
@@ -879,10 +902,13 @@ export function ProjectView() {
   const txTemplate = useTxTemplate();
   // Rows compute their file icons while rendering: redraw when the icon theme changes.
   useFileIconRevision();
-  // Decoration aliases (data source names for console folders) also decide sibling order.
-  const decorationProviders = useFileDecorations((s) => s.providers);
+  // Decoration labels (data source names for console folders) also decide sibling order.
+  const labelRevision = useFileDecorations((s) => s.labelRevision);
+  const hasLabelDecorations = useFileDecorations((s) => s.labels.size > 0);
   const root = useProjectTree((s) => s.root);
   const roots = useEffectiveRoots();
+  // Flatten Packages reads the build modules to tell source roots.
+  useBuildPresentation((s) => s.modules);
   const attached = useProjectRoots((s) => (s.root === root ? s.attached : undefined));
   const facets = useProject((s) => s.settings?.projectStructure?.facets);
   const webRoots = useMemo(
@@ -910,6 +936,7 @@ export function ProjectView() {
   const [drag, setDrag] = useState<DragState | null>(null);
   const [blankDrop, setBlankDrop] = useState(false);
   const revealing = useRef(false);
+  const passiveReveal = useRef(false);
 
   const labelProviders = useDocumentLabels((s) => s.providers);
   const pluginSettings = useProject((s) => s.settings?.plugins);
@@ -1025,7 +1052,9 @@ export function ProjectView() {
     }
     clearRevealRequest(seq);
     revealing.current = true;
+    passiveReveal.current = !focus;
     handle.current?.reveal(key);
+    passiveReveal.current = false;
     revealing.current = false;
     if (focus) handle.current?.focus();
     const shown = model.byKey.get(key)?.path;
@@ -1045,8 +1074,11 @@ export function ProjectView() {
   const tabPath = useSyncExternalStore(subscribeActiveTab, activeTabPath);
   const tabDoc = useDocMeta((s) => (tabPath ? s[tabPath]?.doc : undefined));
   const activePath = tabDoc != null && tabDoc === editorDoc ? tabPath : editorPath;
+  const paneShown = usePaneShown();
+  // An explicit navigation may itself open Project. Finishing it must not trigger another reveal.
+  const hasExplicitTarget = useEffectEvent(() => editing || revealRequest?.focus || revealRequest?.explain);
   useEffect(() => {
-    if (!options.autoscrollFromSource || !activePath) return;
+    if (!paneShown || !options.autoscrollFromSource || !activePath || hasExplicitTarget()) return;
     const tree = useProjectTree.getState();
     const parent = parentOf(activePath);
     const entries = tree.listings.get(parent);
@@ -1059,19 +1091,20 @@ export function ProjectView() {
     ) {
       let cancelled = false;
       void reloadLoadedDirs([parent]).then(() => {
-        if (!cancelled) revealPath(activePath, false);
+        if (!cancelled) revealPath(activePath, false, { from: libraryNavigationOrigin(activePath) });
       });
       return () => {
         cancelled = true;
       };
     }
-    revealPath(activePath, false);
-  }, [activePath, options.autoscrollFromSource]);
+    revealPath(activePath, false, { from: libraryNavigationOrigin(activePath) });
+  }, [activePath, options.autoscrollFromSource, paneShown]);
 
   const isExpandable = useCallback(
     (n: ProjectNode) =>
       n.dir
-        ? !n.placeholder
+        ? // A folder read and found empty has nothing to expand; one not read yet may.
+          !n.placeholder && (n.root || model.children.get(n.key)?.length !== 0)
         : n.member
           ? n.member.children.length > 0 || classChildren.has(n.key)
           : isArchiveNode(n) ||
@@ -1095,7 +1128,13 @@ export function ProjectView() {
             : loadOutline(n.path),
     [],
   );
-  const showLoadingRow = useCallback((node: ProjectNode) => !node.dir || slowListings.has(node.path), [slowListings]);
+  const showLoadingRow = useCallback(
+    (node: ProjectNode) =>
+      !node.dir ||
+      slowListings.has(node.path) ||
+      !!model.unreadPackages?.get(node.key)?.some((path) => slowListings.has(path)),
+    [slowListings, model.unreadPackages],
+  );
 
   const getChildren = useCallback(
     (n: ProjectNode) => {
@@ -1110,7 +1149,7 @@ export function ProjectView() {
       const merged = extra ? [...children, ...extra] : children;
       if (
         model.projectedDirectories?.has(n.key) ||
-        !decorationProviders.size ||
+        !hasLabelDecorations ||
         options.sortBy !== "name" ||
         !children.some((child) => decoratedLabel(child) !== child.label)
       )
@@ -1124,8 +1163,10 @@ export function ProjectView() {
       });
       return extra ? [...sorted, ...extra] : sorted;
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- labelRevision re-sorts siblings when a label changes
     [
-      decorationProviders,
+      labelRevision,
+      hasLabelDecorations,
       model,
       options.foldersFirst,
       options.sortBy,
@@ -1142,13 +1183,17 @@ export function ProjectView() {
     setExpanded(next);
   }, []);
 
+  // Avoid opening the same file twice when mouseDown changes selection and click follows.
+  const openedOnSelection = useRef<string | null>(null);
+
   const onSelectionChange = useCallback((next: Set<string>, lead: ProjectNode | null, reason?: "contextMenu") => {
-    setSelection(next, lead?.key ?? null);
+    setSelection(next, lead?.key ?? null, undefined, { passive: passiveReveal.current });
     const { options: o } = useProjectTree.getState();
+    const preview = previewTabEnabled();
     if (
       reason === "contextMenu" ||
       revealing.current ||
-      !o.autoscrollToSource ||
+      (!o.singleClickOpen && !preview) ||
       !lead ||
       lead.dir ||
       isArchiveNode(lead) ||
@@ -1157,12 +1202,15 @@ export function ProjectView() {
       next.size !== 1
     )
       return;
-    const opts = { preview: previewTabEnabled(), focus: false, external: false };
+    if (opensExternally(lead.path)) return;
+    openedOnSelection.current = lead.key;
+    const opts = { preview, focus: false, external: false };
     void openClassRow(lead, opts);
   }, []);
 
   const onActivate = useCallback((node: ProjectNode) => {
-    if (!node.dir && !node.placeholder && !node.group) void openClassRow(node, { focus: true });
+    if (node.target) revealPath(node.target, true);
+    else if (!node.dir && !node.placeholder && !node.group) void openClassRow(node, { focus: true });
   }, []);
 
   const onContextMenu = useCallback((node: ProjectNode | null, sel: Set<string>, e: ReactMouseEvent) => {
@@ -1188,9 +1236,16 @@ export function ProjectView() {
     }
     const menuPath = group?.menuPath;
     if (menuPath) {
-      // A solution group: only the contributed items of its `.sln` (Build, Add Existing Project…).
-      const items = menuGroupItems("projectView", { paths: [menuPath], dirs: [false] });
-      if (items.length) showContextMenu(e, items);
+      // A solution group: Jump to Source opens the `.sln`, then the contributed items of its `.sln`
+      // (Build, Add Existing Project…).
+      const jump: MenuItem = {
+        id: "jumpToSource",
+        label: "Jump to Source",
+        shortcut: shortcutLabel("project.open", "F4"),
+        run: () => void openFile(menuPath),
+      };
+      const contributed = menuGroupItems("projectView", { paths: [menuPath], dirs: [false] });
+      showContextMenu(e, contributed.length ? [jump, { kind: "separator" }, ...contributed] : [jump]);
       return;
     }
     if (target.every((n) => n.group && !n.virtualFolder) || target.some((n) => n.member)) return;
@@ -1232,8 +1287,13 @@ export function ProjectView() {
       return;
     }
     if (opensExternally(node.path)) return;
-    if (!o.singleClickOpen && !previewTabEnabled()) return;
-    const opts = { preview: o.singleClickOpen ? undefined : true, focus: false };
+    if (openedOnSelection.current === node.key) {
+      openedOnSelection.current = null;
+      return;
+    }
+    const preview = previewTabEnabled();
+    if (!o.singleClickOpen && !preview) return;
+    const opts = { preview, focus: false };
     void openClassRow(node, opts);
   }, []);
 
@@ -1245,7 +1305,10 @@ export function ProjectView() {
   }, []);
 
   const onRowPointerDown = useCallback((node: ProjectNode, e: ReactPointerEvent) => {
-    if (e.button === 0) dragged.current = false;
+    if (e.button === 0) {
+      dragged.current = false;
+      openedOnSelection.current = null;
+    }
     if (
       e.button !== 0 ||
       (e.pointerType === "touch" && e.currentTarget.closest("[data-mobile-shell]")) ||
@@ -1270,6 +1333,7 @@ export function ProjectView() {
     // editor opens only files, so folders carry the trailing slash `findDirs`
     // uses and the editor leaves them out.
     let files: DragSession | null = null;
+    let windowLeave: WindowLeaveWatch | null = null;
     let endDrag: (() => void) | null = null;
     // While dragging, the tree scrolls only when the pointer is near its top or bottom edge
     // (IDEA's DnD autoscroll). Leaving the tree toward a drop target elsewhere (the terminal,
@@ -1321,6 +1385,15 @@ export function ProjectView() {
         frame = requestAnimationFrame(edgeScroll);
       }
     };
+    const handOverToOsDrag = () => {
+      cleanup();
+      if (canDragOut()) void dragOut(outNodes.map((n) => n.path));
+      else
+        void dragOutRemote(
+          { kind: "remoteProject" },
+          outNodes.map((n) => ({ path: n.path, name: nameOf(n.path), isDir: n.dir })),
+        );
+    };
     const move = (ev: PointerEvent) => {
       // A press with no button held is a reordered macOS tap, not a drag (see pointerDrag.ts).
       if (!(ev.buttons & 1)) {
@@ -1343,7 +1416,7 @@ export function ProjectView() {
         // A project root is a folder to a target outside the tree (the terminal, an editor, an
         // agent composer), and PyCharm drags it the same way; moving one inside the tree is not a
         // move we make, so it stays out of what an in-tree drop moves and out of an OS drag.
-        paths = nodes.filter((n) => !n.root).map((n) => n.path);
+        paths = nodes.filter((n) => !n.root && !n.group).map((n) => n.path);
         outNodes = nodes.filter((n) => !n.group && !n.root);
         if (!nodes.length) return cleanup();
         const dragPaths = nodes.map((n) => (n.dir ? `${n.path}/` : n.path));
@@ -1358,23 +1431,10 @@ export function ProjectView() {
           overflowLocked = true;
           setOverflowX("hidden");
         }
+        if (outNodes.length && (canDragOut() || canDragOutRemote("remoteProject")))
+          windowLeave = watchWindowLeave(handOverToOsDrag);
       }
-      // Leaving the window hands the files to an OS drag: the app they land on copies them.
-      const viewport = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
-      if (outNodes.length && isOutsideWindow(viewport, ev.clientX, ev.clientY)) {
-        if (canDragOut()) {
-          const out = outNodes.map((n) => n.path);
-          cleanup();
-          void dragOut(out);
-          return;
-        }
-        if (canDragOutRemote("remoteProject")) {
-          const out = outNodes.map((n) => ({ path: n.path, name: nameOf(n.path), isDir: n.dir }));
-          cleanup();
-          void dragOutRemote({ kind: "remoteProject" }, out);
-          return;
-        }
-      }
+      if (windowLeave?.move(ev.clientX, ev.clientY)) return;
       if (!pointer) scroller?.addEventListener("scroll", keep, { passive: true });
       pointer = { x: ev.clientX, y: ev.clientY };
       keep();
@@ -1408,6 +1468,7 @@ export function ProjectView() {
       }
     };
     const cleanup = () => {
+      windowLeave?.stop();
       scroller?.removeEventListener("scroll", keep);
       cancelAnimationFrame(frame);
       frame = 0;
@@ -1647,9 +1708,9 @@ export function ProjectView() {
         }
         getChildren={getChildren}
         isExpandable={isExpandable}
-        // A nested class row expands with its chevron; double-click opens its declaration.
+        // A file, a class or a member expands with its chevron; double-click and Enter open it.
         activateExpandable={(node) =>
-          !!node.classChild || (!node.dir && !isArchiveNode(node) && model.children.has(node.key))
+          !!node.classChild || (!node.dir && !isArchiveNode(node) && (!node.group || model.children.has(node.key)))
         }
         loadChildren={loadChildren}
         showLoadingRow={showLoadingRow}
@@ -1662,7 +1723,6 @@ export function ProjectView() {
         selected={selected}
         onSelectionChange={onSelectionChange}
         onActivate={onActivate}
-        showPhoneMenu={(n) => n.key === lead && !n.placeholder && !n.member && (!n.group || !!n.virtualFolder)}
         onContextMenu={onContextMenu}
       />
       {drag &&

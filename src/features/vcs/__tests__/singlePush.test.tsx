@@ -4,6 +4,7 @@ import type { IdeError, PushSelection, RemoteOp, Settings } from "@/bindings";
 
 const mocks = vi.hoisted(() => ({
   log: vi.fn(),
+  diffRevisions: vi.fn(),
   inspect: vi.fn(),
   remote: vi.fn(),
   remoteRepo: vi.fn(),
@@ -59,10 +60,8 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
           { name: "feature", remote: false, current: true, upstream: null },
           { name: "origin/main", remote: true, current: false, upstream: null },
         ]),
-      vcsLog: (repo: string, query: unknown) => {
-        mocks.log(repo, query);
-        return ok([commit("c2", "More"), commit("c1", "Work")]);
-      },
+      vcsLog: (repo: string, query: unknown) => ok(mocks.log(repo, query)),
+      vcsDiffRevisions: (repo: string, from: string, to: string) => ok(mocks.diffRevisions(repo, from, to)),
       vcsCommitsChanges: () => ok([{ path: "src/A.java", oldPath: null, kind: "modified", before: "c0", after: "c2" }]),
       vcsCommitFiles: () => ok([{ path: "src/B.java", oldPath: null, kind: "modified" }]),
       vcsHasHook: () => ok(false),
@@ -74,7 +73,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
           : { branch, destination: mocks.destination(repo) ?? null };
         return ok({ destinations: [], ...target });
       },
-      vcsInspectPush: (_repo: string | null, _request: number, selection: PushSelection, live: boolean) =>
+      vcsInspectPush: async (_repo: string | null, _request: number, selection: PushSelection, live: boolean) =>
         ok(mocks.inspect(selection, live)),
       vcsRemote: (repo: string | null, _request: number, op: RemoteOp) => {
         mocks.remote(op);
@@ -97,7 +96,8 @@ import { registerVcsActions } from "../actions";
 
 beforeEach(() => {
   localStorage.clear();
-  mocks.log.mockReset();
+  mocks.log.mockReset().mockReturnValue([commit("c2", "More"), commit("c1", "Work")]);
+  mocks.diffRevisions.mockReset();
   mocks.inspect.mockReset();
   mocks.remote.mockReset();
   mocks.remoteRepo.mockReset();
@@ -113,7 +113,7 @@ beforeEach(() => {
   });
   mocks.failure.mockReset();
   mocks.ask.mockReset();
-  useProject.setState({ settings: null });
+  useProject.setState({ project: null, settings: null });
   provideNotificationService({ notify: () => {}, expire: () => {} });
   useVcs.setState({
     root: "/p",
@@ -142,6 +142,15 @@ it("lists only the commits no remote branch has for a branch without upstream", 
     ),
   );
   expect(mocks.log).not.toHaveBeenCalledWith("/p", expect.objectContaining({ range: null, limit: 50 }));
+});
+
+it("focuses Push once its destination resolves, not the first footer checkbox", async () => {
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog());
+
+  const push = await screen.findByRole("button", { name: "Push" });
+  await waitFor(() => expect(push).toBeEnabled());
+  expect(document.activeElement).toBe(push);
 });
 
 it("reviews a named source by its local branch ref even when it is checked out", async () => {
@@ -598,6 +607,34 @@ it("offers to define another remote without changing the destination being revie
   }
 });
 
+it("excludes files already on the target after a pull merge but still shows the merge's own files", async () => {
+  mocks.log.mockReturnValue([{ ...commit("c2", "Merge origin/main"), parents: ["c1", "r1"] }, commit("c1", "Work")]);
+  mocks.inspect.mockReturnValue({ state: "ready", localTip: "c2", remoteTip: "r1", remoteCommits: 0 });
+  mocks.diffRevisions.mockReturnValue([{ path: "src/Local.java", oldPath: null, kind: "modified" }]);
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog());
+
+  expect(await screen.findByText("Local.java")).toBeInTheDocument();
+  expect(mocks.diffRevisions).toHaveBeenCalledWith("/p", "r1", "c2");
+  expect(screen.queryByText("A.java")).toBeNull();
+
+  const merge = screen.getByRole("option", { name: /Merge origin\/main/ });
+  fireEvent.mouseDown(merge);
+  fireEvent.click(merge);
+  expect(await screen.findByText("B.java")).toBeInTheDocument();
+  expect(screen.queryByText("Local.java")).toBeNull();
+});
+
+it("does not treat a diverged target as the base of the outgoing merge", async () => {
+  mocks.log.mockReturnValue([{ ...commit("c2", "Merge topic"), parents: ["c1", "topic"] }, commit("c1", "Work")]);
+  mocks.inspect.mockReturnValue({ state: "diverged", localTip: "c2", remoteTip: "r1", remoteCommits: 1 });
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog());
+
+  expect(await screen.findByText("A.java")).toBeInTheDocument();
+  expect(mocks.diffRevisions).not.toHaveBeenCalled();
+});
+
 it("shows the selected file's diff under both panes until it is closed or another commit is picked", async () => {
   render(<VcsDialogHost />);
   await act(() => showPushDialog());
@@ -636,9 +673,12 @@ it("fetches the reviewed destination and refreshes the warning when the target c
   render(<VcsDialogHost />);
   await act(() => showPushDialog());
 
-  const fetch = await screen.findByRole("button", { name: /^Fetch$/ });
-  expect(screen.queryByRole("button", { name: /^Push$/ })).toBeNull();
+  const push = await screen.findByRole("button", { name: /^Push$/ });
+  await screen.findByText(/"origin\/feature" has new commits that were not fetched\./);
+  expect(push).toBeEnabled();
   expect(screen.getByRole("checkbox", { name: "Force (with lease)" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "Force Push" })).toBeNull();
+  const fetch = screen.getByRole("button", { name: /^Fetch$/ });
   fireEvent.click(fetch);
   expect(mocks.remote).toHaveBeenCalledWith({
     op: "fetchPushTarget",
@@ -657,6 +697,33 @@ it("fetches the reviewed destination and refreshes the warning when the target c
       }),
     ),
   );
+});
+
+it("pushes without fetching when the remote has commits that were not fetched", async () => {
+  mocks.inspect.mockReturnValue({
+    state: "fetchRequired",
+    localTip: "c2",
+    remoteTip: "r1",
+    remoteCommits: 0,
+  });
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog());
+
+  const push = await screen.findByRole("button", { name: /^Push$/ });
+  expect(push).toBeEnabled();
+  expect(screen.getByText(/"origin\/feature" has new commits that were not fetched\./)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Fetch$/ })).toBeInTheDocument();
+  expect(screen.getByRole("checkbox", { name: "Force (with lease)" })).toBeDisabled();
+  fireEvent.click(push);
+  await waitFor(() =>
+    expect(mocks.remote).toHaveBeenCalledWith(
+      expect.objectContaining({
+        op: "pushSelected",
+        selection: { branch: "feature", revision: null, remote: "origin", target: "feature" },
+      }),
+    ),
+  );
+  expect(mocks.remote.mock.calls.some(([op]) => (op as RemoteOp).op === "fetchPushTarget")).toBe(false);
 });
 
 it("checks a configured destination and fetches its history before falling back to the Push dialog", async () => {
@@ -679,6 +746,36 @@ it("checks a configured destination and fetches its history before falling back 
 
   expect(await screen.findByRole("dialog", { name: "Push Commits to origin/review/feature" })).toBeInTheDocument();
   expect(mocks.remote.mock.calls).toEqual([[{ op: "fetchPushTarget", selection }]]);
+});
+
+it.each(["destination", "remote"])("does nothing in the project opened during the %s check", async (step) => {
+  useProject.setState({
+    project: { root: "/p" } as never,
+    settings: { vcs: { git: { showPushDialog: false } } } as Settings,
+  });
+  const selection = { branch: "feature", revision: null, remote: "origin", target: "review/feature" };
+  const openOther = () => {
+    useProject.setState({ project: { root: "/q" } as never });
+    useVcs.setState({ root: "/q", repo: null, roots: [], kinds: {} });
+  };
+  mocks.destination.mockReturnValue({ selection, setUpstream: false });
+  if (step === "destination")
+    mocks.destination.mockImplementationOnce(() => {
+      openOther();
+      return null;
+    });
+  else
+    mocks.inspect.mockImplementationOnce(() => {
+      openOther();
+      // Closing a project cancels its remote check.
+      throw new Error("Cancelled");
+    });
+  render(<VcsDialogHost />);
+  await act(() => pushAfterCommit([{ repo: "/p", id: "c2" }]));
+
+  expect(useProject.getState().project?.root).toBe("/q");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(mocks.remote).not.toHaveBeenCalled();
 });
 
 it("pushes the checked source and destination directly when the committed tip can be pushed", async () => {

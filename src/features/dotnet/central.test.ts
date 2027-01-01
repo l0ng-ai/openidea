@@ -68,6 +68,33 @@ describe("outdated packages", () => {
     });
     expect(latest).toEqual({ a: "1.10.0", t: "1.1" });
   });
+  it("takes no version from the text shown for a package missing from the sources", () => {
+    // The CLI translates the text.
+    const missing = (id: string, resolvedVersion: string, latestVersion = "Not found at the sources") => ({
+      id,
+      resolvedVersion,
+      latestVersion,
+    });
+    const latest = parseOutdated({
+      projects: [
+        {
+          frameworks: [
+            {
+              topLevelPackages: [
+                missing("Pre", "1.0.0-beta.1"),
+                missing("Stable", "1.0.0"),
+                missing("Translated", "1.0.0-beta.1", "Nicht in den Quellen gefunden"),
+                missing("Mixed", "1.0.0-beta.1"),
+              ],
+              transitivePackages: [missing("Transitive", "0.0.0-dev")],
+            },
+            { topLevelPackages: [{ id: "Mixed", resolvedVersion: "1.0.0-beta.1", latestVersion: "1.0.0-beta.2" }] },
+          ],
+        },
+      ],
+    });
+    expect(latest).toEqual({ mixed: "1.0.0-beta.2" });
+  });
   it("orders versions by SemVer precedence", () => {
     expect(compareVersions("1.10.0", "1.2.0")).toBeGreaterThan(0);
     expect(compareVersions("2.0.0", "2.0.0-beta.1")).toBeGreaterThan(0);

@@ -12,13 +12,14 @@ import {
 import clsx from "clsx";
 import { openEditorPaths, useEditorRegistry } from "@/editor/api";
 import { disambiguateTitles } from "@/editor/core/model/tabTitles";
+import { ResultLine, currentRange, useResultEdits } from "@/editor/resultPositions";
 import { useFormFactor } from "@/platform/formFactor";
 import { executeAction } from "@/platform/actions";
 import { choosePath } from "@/platform/choosePath";
 import { setContext } from "@/platform/context";
 import { t, useTxTemplate, tx, txPart } from "@/platform/i18n";
 import { formatBinding, hostBinding, registerKeyClaim, shortcutLabel } from "@/platform/keymap";
-import { call, commands, onIdeEvent } from "@/platform/ipc";
+import { call, commands, onIdeEvent, type FileMatches } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useProjectModules } from "@/platform/projectRoots";
 import { EDIT_SCOPES_ACTION, useCustomScopeList } from "@/platform/search";
@@ -45,22 +46,26 @@ import { useRowHeight } from "@/ui/density";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { basename, dirname, openLocation } from "../common/open";
 import { CodePreview, MatchText, ReplaceDiffPreview } from "./parts";
+import { useEnclosingFunction } from "./enclosing";
 import { clearPreviewCache } from "./preview";
 import { confirmReplacement } from "./ReplaceAllConfirmation";
 import {
   NO_MARKS,
+  SEARCH_AGAIN_NOTICE,
   countUsages,
   groupState,
+  isOutdated,
   loadReplacePreview,
   markDone,
+  markOutdated,
   mayMatchLineBreak,
   nextPending,
   pendingUsages,
   replacePreviewLines,
   replaceTargets,
+  replacedText,
   skipTargets,
   startReplace,
-  summaryText,
   type PreviewLine,
   type ReplaceMarks,
   type ReplaceProgress,
@@ -68,7 +73,15 @@ import {
   type Usage,
 } from "./replaceFlow";
 import { SINGLE_FIRST, isRowSelected, selectRow, selectedRows, type RowSelection } from "./rowSelection";
-import { FindSession, IDLE, matchRows, type FindState, type MatchRow } from "./session";
+import {
+  FindSession,
+  IDLE,
+  MatchRowBuilder,
+  highlightsOf,
+  placeToOpen,
+  type FindState,
+  type MatchRow,
+} from "./session";
 import {
   FIND_POPUP_SPLIT_KEY,
   SEARCH_CONTEXTS,
@@ -108,6 +121,8 @@ async function chooseDirectory(current: string): Promise<string | null> {
 const POPUP_MAX_MATCHES = 2000;
 const SEARCH_DEBOUNCE_MS = 150;
 const ROW = 24;
+
+const FIND_FIELD_SELECTOR = "[data-find-field] :is(input, textarea)";
 
 export function FindInFilesOverlay() {
   const open = useFindPopup((s) => s.open);
@@ -154,13 +169,14 @@ function FindInFilesDialog() {
   const [previewVersion, setPreviewVersion] = useState(0);
   // OpenIDEA's Replace › Preview: the preview shows the replacement as a diff.
   const [previewMode, setPreviewMode] = useState(false);
-  const [diffPreview, setDiffPreview] = useState<{ key: string; lines: PreviewLine[] } | null>(null);
+  const [diffPreview, setDiffPreview] = useState<{ key: string; lines: PreviewLine[]; line: number } | null>(null);
   const [initialSize] = useState(loadFindPopupSize);
   const [marks, setMarks] = useState<ReplaceMarks>(NO_MARKS);
   const [running, setRunning] = useState<ReplaceRun | null>(null);
   const [progress, setProgress] = useState<ReplaceProgress | null>(null);
   const busy = !!running;
   const patternRef = useRef<HTMLInputElement>(null);
+  const lastFieldRef = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
   const patternBoxRef = useRef<HTMLDivElement>(null);
   const replaceBoxRef = useRef<HTMLDivElement>(null);
@@ -191,7 +207,7 @@ function FindInFilesDialog() {
         !e.altKey &&
         !e.shiftKey &&
         e.target instanceof HTMLElement &&
-        e.target.matches("[data-find-field] :is(input, textarea)"),
+        e.target.matches(FIND_FIELD_SELECTOR),
     );
     return () => {
       release();
@@ -233,6 +249,7 @@ function FindInFilesDialog() {
     preserveCase: s.preserveCase,
     maskEnabled: s.maskEnabled,
     mask: s.mask,
+    includeExcluded: s.includeExcluded,
     scopeTab: s.scopeTab,
     module: s.module,
     directory: s.directory,
@@ -242,7 +259,7 @@ function FindInFilesDialog() {
   const query = useMemo(
     () => (scope ? buildQuery(options, scope, POPUP_MAX_MATCHES) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [s.pattern, s.caseSensitive, s.wholeWord, s.isRegex, s.maskEnabled, s.mask, s.context, scope],
+    [s.pattern, s.caseSensitive, s.wholeWord, s.isRegex, s.maskEnabled, s.mask, s.includeExcluded, s.context, scope],
   );
   const queryKey = JSON.stringify(query);
 
@@ -262,6 +279,7 @@ function FindInFilesDialog() {
     [],
   );
   useLayoutEffect(() => {
+    const again = currentQuery.current === queryKey;
     currentQuery.current = queryKey;
     if (!query) {
       void session.search(null);
@@ -269,15 +287,23 @@ function FindInFilesDialog() {
     }
     session.invalidate();
     const t = setTimeout(() => {
+      // The row at the same place can be another match now: which one to replace is chosen again.
+      const chooseAgain = again && isOutdated(session.current.files);
       void session.search(query);
-      setIndex(0);
+      setIndex(chooseAgain ? -1 : 0);
       setMarks(NO_MARKS);
     }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session, queryKey, rerun]);
 
-  const rows = useMemo(() => matchRows(state.files), [state.files]);
+  const rowBuilder = useMemo(() => new MatchRowBuilder(), []);
+  const rows = useMemo(() => rowBuilder.sync(state.files), [rowBuilder, state.files]);
+  const resultsByPath = useMemo(() => new Map(state.files.map((f) => [f.path, f])), [state.files]);
+  // A very long line has several results. Once one is replaced, the others go by position: the
+  // text they show may include it.
+  const changedLines = useMemo(() => new Set([...marks.done].map((k) => k.slice(0, k.lastIndexOf(":")))), [marks.done]);
+  const resultsOf = (path: string): FileMatches | undefined => resultsByPath.get(path);
   // Files that share a name get the parent directory that tells them apart.
   const directories = useMemo(
     () => (workspace ? new Map<string, string>() : disambiguateTitles(state.files.map((f) => f.relPath))),
@@ -288,14 +314,8 @@ function FindInFilesDialog() {
   const previewDirectory = selected?.relPath.includes("/") ? dirname(selected.relPath) : "";
   const previewParentStart = Math.max(0, previewDirectory.lastIndexOf("/"));
   const chosen = useMemo(() => selectedRows(rows, sel), [rows, sel]);
-  const fileHighlights = useMemo(() => {
-    if (stale || !selected) return [];
-    const f = state.files.find((x) => x.path === selected.path);
-    return (f?.matches ?? []).map((m) => ({
-      line: m.line,
-      ranges: m.ranges.map(([a, b]) => [a + m.textOffset, b + m.textOffset] as [number, number]),
-    }));
-  }, [stale, selected, state.files]);
+  const highlightsNow = () => highlightsOf(stale || !selected ? undefined : resultsOf(selected.path));
+  const fileHighlights = useMemo(() => highlightsNow(), [stale, selected, state.files]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const close = () => {
     rememberFindString("find", s.pattern);
@@ -322,7 +342,7 @@ function FindInFilesDialog() {
   /** Opens a result; a pinned popup stays open (IDEA's pin). */
   const openRow = (row: MatchRow | undefined, side = false) => {
     if (!row) return;
-    const pos = { line: row.line, col: row.col, endLine: row.line, endCol: row.endCol };
+    const pos = placeToOpen(row.place);
     if (pinned) {
       rememberFindString("find", s.pattern);
       void openLocation(row.path, pos, { side, focus: false });
@@ -352,6 +372,13 @@ function FindInFilesDialog() {
     currentQuery.current === queryKey &&
     session.current.files === state.files;
 
+  const searchAgainFirst = () => {
+    if (!isOutdated(state.files)) return false;
+    notifications().notify(SEARCH_AGAIN_NOTICE);
+    setRerun((r) => r + 1);
+    return true;
+  };
+
   /**
    * IDEA asks before Replace All only when the results span more than one file, or when the
    * search hit its limit: then every match in the scope is replaced, listed or not.
@@ -361,6 +388,7 @@ function FindInFilesDialog() {
     const usages = pendingUsages(rows, marks);
     if (!usages.length) return;
     const allInScope = !!state.summary?.limitHit;
+    if (searchAgainFirst()) return;
     const counts = countUsages(usages);
     if (!allInScope && (rows.length <= 1 || counts.files <= 1)) {
       void replaceAll(usages);
@@ -377,36 +405,48 @@ function FindInFilesDialog() {
 
   /** Replaces `usages` in the backend, then marks them done (IDEA's Replace / Replace All). */
   const replaceUsages = async (usages: Usage[], allInScope = false): Promise<ReplaceMarks | null> => {
-    if (!query || !canReplace() || !usages.length || running) return null;
+    if (!query || !canReplace() || !usages.length || running || searchAgainFirst()) return null;
+    const targets = () =>
+      allInScope ? skipTargets(marks, resultsOf) : replaceTargets(usages, resultsOf, changedLines);
     const run = startReplace(
       {
         query,
         replacement: s.replacement,
         preserveCase: s.preserveCase,
-        targets: allInScope ? skipTargets(rows, marks) : replaceTargets(usages),
+        targets: targets(),
+        retarget: targets,
         allInScope,
       },
-      setProgress,
+      { onProgress: setProgress },
     );
     setRunning(run);
     try {
       const summary = await run.result;
       notifications().notify({
         group: "search",
-        level: summary.failed || summary.unsaved ? "warning" : "info",
-        title: summaryText(summary),
-        body: summary.files === 1 ? basename(usages[0]!.path) : undefined,
+        level: summary.failed || summary.unsaved || summary.skipped ? "warning" : "info",
+        title: replacedText(summary),
+        body: summary.files === 1 && !summary.skipped ? basename(usages[0]!.path) : undefined,
         key: "search.replace",
       });
       clearPreviewCache();
       setPreviewVersion((v) => v + 1);
+      // Stay on what was skipped: searching again would select another match for the next Replace.
+      if (summary.skipped) {
+        const current = session.current;
+        markOutdated(current.files);
+        // Those of a search still running may be from before the replacement.
+        if (current.stale) setRerun((r) => r + 1);
+        return null;
+      }
       // Positions found are stale when lines were added or removed (a multi-line replacement or
       // match), the run stopped, or a target no longer matched (#4082): search again.
       if (
         summary.cancelled ||
         /\n|\\n/.test(s.replacement) ||
         mayMatchLineBreak(s.pattern, s.isRegex) ||
-        summary.replacements < usages.length
+        // Past the limit all is replaced, a file listed under two names once.
+        (allInScope ? summary.failed > 0 : summary.replacements < usages.length)
       ) {
         setRerun((r) => r + 1);
         return null;
@@ -443,6 +483,7 @@ function FindInFilesDialog() {
     if (done) close();
   };
 
+  const selectedEdits = useResultEdits(selected?.path ?? "");
   const diffPreviewKey = JSON.stringify([
     selected?.key,
     queryKey,
@@ -450,6 +491,7 @@ function FindInFilesDialog() {
     s.preserveCase,
     rerun,
     previewVersion,
+    selectedEdits,
   ]);
   useEffect(() => {
     if (!query || stale || !previewMode || !s.replace || !selected) return;
@@ -457,8 +499,9 @@ function FindInFilesDialog() {
     const key = diffPreviewKey;
     const usages = pendingUsages([selected], marks);
     const t = setTimeout(() => {
-      loadReplacePreview(query, s.replacement, s.preserveCase, selected.path, usages).then(
-        (p) => alive && setDiffPreview({ key, lines: replacePreviewLines(p.before, p.edits) }),
+      const { line } = currentRange(selected.place);
+      loadReplacePreview(query, s.replacement, s.preserveCase, selected.path, usages, resultsOf, changedLines).then(
+        (p) => alive && setDiffPreview({ key, lines: replacePreviewLines(p.before, p.edits), line }),
         () => alive && setDiffPreview(null),
       );
     }, 80);
@@ -508,11 +551,18 @@ function FindInFilesDialog() {
 
   /** IDEA's "Clear all options" (⇧⌥⌫): back to a plain search everywhere. */
   const clearOptions = () =>
-    set({ caseSensitive: false, wholeWord: false, isRegex: false, maskEnabled: false, context: "any" });
+    set({
+      caseSensitive: false,
+      wholeWord: false,
+      isRegex: false,
+      maskEnabled: false,
+      includeExcluded: false,
+      context: "any",
+    });
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
-    const inField = target.matches("[data-find-field] :is(input, textarea)");
+    const inField = target.matches(FIND_FIELD_SELECTOR);
     if (e.key === "Backspace" && e.altKey && e.shiftKey && !e.metaKey && !e.ctrlKey) {
       e.preventDefault();
       clearOptions();
@@ -553,7 +603,9 @@ function FindInFilesDialog() {
       if (c === "nextResult" || c === "previousResult") {
         if (!rows.length) return;
         const step = c === "nextResult" ? 1 : -1;
-        moveTo((active + step + rows.length) % rows.length, false);
+        // Without a selection the previous one is the last.
+        const from = active < 0 && step < 0 ? 0 : active;
+        moveTo((from + step + rows.length) % rows.length, false);
       } else if (c === "openResult") openRow(selected);
       else {
         const el = document.activeElement;
@@ -585,9 +637,33 @@ function FindInFilesDialog() {
   const navigationHint =
     s.pattern.includes("\n") && nextKey && previousKey ? tx`Use ${nextKey} and ${previousKey} to select usages` : "";
 
+  const onFieldFocus = ({ target }: React.FocusEvent<HTMLDivElement>) => {
+    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) lastFieldRef.current = target;
+  };
+
+  const focusLastField = () => {
+    const last = lastFieldRef.current;
+    (last?.isConnected ? last : patternRef.current)?.focus({ preventScroll: true });
+  };
+
+  // Clicking the label focuses the checkbox. Space (detail 0) should leave focus there.
+  const onToolsClick = (e: MouseEvent<HTMLDivElement>) => {
+    if (e.detail > 0 && e.target instanceof Element && e.target.closest(`label.${styles.maskToggle}`)) {
+      focusLastField();
+    }
+  };
+
+  // The list doesn't take focus. Return it to the field that handles keyboard navigation.
+  const onResultsMouseDown = (e: MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || document.activeElement?.matches(FIND_FIELD_SELECTOR)) return;
+    e.preventDefault();
+    focusLastField();
+  };
+
   const resultsBox = (
     <div
       ref={resultsRef}
+      onMouseDown={onResultsMouseDown}
       className={clsx(styles.results, stale && styles.outdated)}
       data-stale={stale || undefined}
       aria-busy={stale || state.status === "searching"}
@@ -639,6 +715,7 @@ function FindInFilesDialog() {
                   source={{ path: r.path, line: r.line, col: r.textCol }}
                 />
               </span>
+              {!phone && <RowFunction row={r} active={st.active} />}
               <span className={clsx(styles.rowLocation, st.active && styles.rowLocationActive)}>
                 <span
                   className={clsx(styles.rowFile, repeatedFile && styles.rowFileRepeated)}
@@ -655,7 +732,9 @@ function FindInFilesDialog() {
                     <span className={styles.rowDirectory}> {directories.get(r.relPath)}</span>
                   )}
                 </span>{" "}
-                <span className={styles.rowLine}>{r.line + 1}</span>
+                <span className={styles.rowLine}>
+                  <ResultLine path={r.path} result={r.place} />
+                </span>
               </span>
             </>
           );
@@ -698,7 +777,7 @@ function FindInFilesDialog() {
                 icon="filter"
                 title="Options"
                 aria-expanded={showOptions}
-                pressed={showOptions || s.maskEnabled || s.context !== "any"}
+                pressed={showOptions || s.maskEnabled || s.includeExcluded || s.context !== "any"}
                 onClick={() => setShowOptions(!showOptions)}
               />
               <IconButton
@@ -710,7 +789,7 @@ function FindInFilesDialog() {
             </>
           )}
           {(!phone || showOptions) && (
-            <div className={styles.tools}>
+            <div className={styles.tools} onClick={onToolsClick}>
               <Checkbox
                 className={styles.maskToggle}
                 checked={s.maskEnabled}
@@ -736,6 +815,11 @@ function FindInFilesDialog() {
                   onClick={() => setMaskMenu(true)}
                 />
               </div>
+              <Checkbox
+                checked={s.includeExcluded}
+                onChange={(v) => set({ includeExcluded: v })}
+                label={tx("Include ignored files")}
+              />
               <IconButton
                 ref={contextRef}
                 icon="filter"
@@ -758,7 +842,7 @@ function FindInFilesDialog() {
           )}
         </header>
         <div className={styles.fields}>
-          <div data-find-field ref={patternBoxRef}>
+          <div data-find-field ref={patternBoxRef} onFocus={onFieldFocus}>
             <SearchField
               ref={patternRef}
               data-autofocus
@@ -801,7 +885,7 @@ function FindInFilesDialog() {
           </div>
           {state.status === "invalid" && state.error && <div className={styles.error}>{state.error}</div>}
           {s.replace && (
-            <div data-find-field ref={replaceBoxRef}>
+            <div data-find-field ref={replaceBoxRef} onFocus={onFieldFocus}>
               <SearchField
                 value={s.replacement}
                 onChange={(v) => set({ replacement: v })}
@@ -950,17 +1034,21 @@ function FindInFilesDialog() {
                   </div>
                 )}
                 <div className={styles.previewBox}>
-                  {!stale && previewMode && s.replace && selected && !replacementError ? (
+                  {!stale && previewMode && s.replace && selected && !replacementError && !isOutdated(state.files) ? (
                     <ReplaceDiffPreview
                       lines={diffPreview?.key === diffPreviewKey ? diffPreview.lines : null}
-                      line={selected.line}
+                      line={diffPreview?.line ?? selected.line}
                     />
                   ) : (
                     <CodePreview
                       path={selected?.path ?? null}
                       line={selected?.line ?? 0}
                       highlights={fileHighlights}
-                      findInFiles
+                      locate={() => ({
+                        line: selected ? currentRange(selected.place).line : 0,
+                        highlights: highlightsNow(),
+                      })}
+                      findInFiles="dialog"
                       version={previewVersion}
                       findScope={resultsRef}
                     />
@@ -1054,6 +1142,16 @@ function FindInFilesDialog() {
 }
 
 /** IDEA's header count: shown once something matched. */
+/** The function or method the result is in, beside its file as in IDEA. */
+function RowFunction({ row, active }: { row: MatchRow; active: boolean }) {
+  const name = useEnclosingFunction(row);
+  return name === null ? null : (
+    <span className={clsx(styles.rowFunction, active && styles.rowLocationActive)} title={name}>
+      {name}
+    </span>
+  );
+}
+
 function statusText(s: FindState): string {
   if (!s.matchCount) return "";
   const key = s.summary?.limitHit ? "search.find.matchesIncomplete" : "search.find.matches";

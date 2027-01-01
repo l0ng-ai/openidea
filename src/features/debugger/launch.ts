@@ -33,6 +33,7 @@ function base(rc: RunConfig, adapter: string, cwd: string): LaunchConfig {
     args: [],
     cwd,
     env: { ...rc.env },
+    ...(rc.elevated ? { elevated: true } : {}),
     extraJson: null,
   };
 }
@@ -132,6 +133,7 @@ function debugpyLaunch(rc: RunConfig, cwd: string, templates: TemplateBreakpoint
     subProcess: dbg.python.attachSubprocess,
   };
   if (dbg.python.gevent) extra.gevent = true;
+  if (dbg.python.showReturnValues) extra.showReturnValue = true;
   const name = commandName(rc.command);
   let args = rc.args;
   let tool: string | null = PYTHON_NAME.test(name) ? null : name;
@@ -266,6 +268,14 @@ function bunDapLaunch(rc: RunConfig, cwd: string): LaunchConfig {
   return out;
 }
 
+/**
+ * A directory target as `go` reads it from the module folder: `cmd/server` alone names an import
+ * path (`package cmd/server is not in std`), `./cmd/server` the folder.
+ */
+function goTarget(scope: string | undefined, target: string): string {
+  return scope === "directory" && !target.startsWith(".") && !isAbsolutePath(target) ? `./${target}` : target;
+}
+
 function delveLaunch(rc: RunConfig, cwd: string, root: string): LaunchConfig {
   const out = base(rc, "delve", cwd);
   const p = rc.params;
@@ -300,7 +310,7 @@ function delveLaunch(rc: RunConfig, cwd: string, root: string): LaunchConfig {
       dlvCwd: module,
       ...(p.scope === "file" ? { __goFiles: target.split("|").map((f) => join(module, f.trim())) } : {}),
       __goToolArgs: toolArgs,
-      ...(p.scope === "file" ? {} : { __goTargets: [target] }),
+      ...(p.scope === "file" ? {} : { __goTargets: [goTarget(p.scope, target)] }),
       __goBuildDir: module,
       __goExecutable: resolveCommand(rc.command, module),
       __goUseTags: p.useTags !== "false",
@@ -342,7 +352,7 @@ function delveLaunch(rc: RunConfig, cwd: string, root: string): LaunchConfig {
       /^-(?:test\.)?(run|skip|bench|benchtime|count|timeout|parallel|cpu|list|fuzz|fuzztime|fuzzminimizetime)(?:=(.*))?$/.exec(
         a,
       );
-    if (test && /^-(?:test\.)?(short|failfast|benchmem|fullpath|v)(?:=|$)/.test(a)) {
+    if (test && /^-(?:test\.)?(short|failfast|benchmem|fullpath|artifacts|v)(?:=|$)/.test(a)) {
       testFlags.push(a.startsWith("-test.") ? a : a.replace(/^-/, "-test."));
     } else if (selection) {
       const value = selection[2] ?? rest[++i];

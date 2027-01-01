@@ -51,6 +51,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 vi.mock("@/workbench/messages", () => ({ ask: mocks.ask, showError: vi.fn() }));
 
 import { provideNotificationService } from "@/workbench/contributions";
+import { useProject } from "@/platform/project";
 import { pushTargets } from "../remoteUi";
 import { useVcs } from "../store";
 
@@ -92,6 +93,7 @@ beforeEach(() => {
   mocks.upstream = "origin/release";
   mocks.settings = [];
   notes = [];
+  useProject.setState({ project: null, settings: null });
   useVcs.setState({ roots: ["/a", "/b"], remoteBusy: null });
   provideNotificationService({ notify: (n) => void notes.push(n as Note), expire: () => {} });
 });
@@ -116,6 +118,17 @@ describe("a push rejected because the remote has new commits", () => {
     expect(mocks.ask).toHaveBeenCalledTimes(1);
     expect(kinds()).toEqual(["push", "pull:merge", "pull:merge", "push", "pull:merge", "pull:merge", "push"]);
     expect(mocks.settings).toContainEqual(["vcs.git.autoUpdateOnPushRejected", "true"]);
+  });
+
+  it("updates and pushes again from the setting without asking", async () => {
+    useProject.setState({
+      settings: { vcs: { git: { autoUpdateOnPushRejected: true, updateMethod: "merge" } } } as never,
+    });
+    mocks.pushes = [REJECTED];
+    expect(await pushWithAutoUpdate(push, "main → origin/main", "/a")).toBe(true);
+    expect(mocks.ask).not.toHaveBeenCalled();
+    expect(kinds()).toEqual(["push", "pull:merge", "pull:merge", "push"]);
+    expect(mocks.settings).toEqual([]);
   });
 
   it("gives up after ten attempts", async () => {

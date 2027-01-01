@@ -1,5 +1,5 @@
 /** Update Project and Push dialogs. */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   Branch,
   BranchInfo,
@@ -18,12 +18,13 @@ import { tx, txPart } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { workflowSettings, type UpdateMethod } from "@/platform/workflowSettings";
 import { notifications } from "@/workbench/contributions";
-import { Button, Checkbox, Dialog, List, Radio, Select, Spinner, T, Tree } from "@/ui";
+import { Button, Checkbox, Dialog, List, Radio, Select, Spinner, T, Tree, type TreeHandle } from "@/ui";
 import { ask } from "@/workbench/messages";
+import { activeRepository } from "./activeRepository";
 import { isProtectedBranch } from "./branches";
 import { validateBranchName } from "./branchOps";
 import { isDialogOpen, openDialog } from "./dialogs";
-import { useBranches } from "./gitMenuDialogs";
+import { useBranches } from "./branchQueries";
 import { saveVcsSetting } from "./settingsUi";
 import { formatTime } from "./model";
 import { githubHttpsFailureHelp } from "./githubHttpsFailure";
@@ -40,7 +41,7 @@ import {
   type RemoteFailure,
   type RemoteTarget,
 } from "./ops";
-import { PushChanges, pushChangesKey } from "./PushChanges";
+import { PushChanges, pushChangesRange } from "./PushChanges";
 import { PushCheckStatus } from "./PushCheckStatus";
 import { PushTagOptions, projectPushStorageKey, usePushTagOptions } from "./PushTagOptions";
 import { RepoColor } from "./RepoColor";
@@ -58,6 +59,7 @@ import { formatPushOutcomes, partialPushReport, type RepoPushOutcome } from "./p
 import {
   currentRepo,
   currentRepoRoot,
+  logOf,
   notifySvnProjectUpdated,
   refreshNow,
   repoName,
@@ -240,9 +242,6 @@ function UpdateDialog({ repos, onClose }: UpdateDialogProps) {
     </Dialog>
   );
 }
-
-const logOf = (branch: string, limit: number, range: string | null = null, repo = currentRepo()) =>
-  call(commands.vcsLog(repo, { branch, path: null, author: null, text: null, range, skip: 0, limit }));
 
 type PushSource = Pick<BranchInfo, "head" | "headCommit" | "upstream" | "outgoing">;
 
@@ -494,6 +493,8 @@ const PUSH_DIALOG_MIN_WIDTH = 420;
 const PUSH_DIALOG_MIN_HEIGHT = 340;
 const EMPTY_PUSH_COMMITS: Commit[] = [];
 
+const protectedForceTitle = (branch: string) => tx`Force push to protected branch '${branch}' is prohibited`;
+
 const pushDialogSizeKey = (multi: boolean) =>
   multi ? "openidea.vcs.multiPushDialogSize" : "openidea.vcs.pushDialogSize";
 
@@ -604,8 +605,11 @@ function MultiPushDialog({
   const [expanded, setExpanded] = useState<Set<string>>(
     () => new Set(repositories ?? (only === undefined ? [] : [only])),
   );
-  // The selected row: a repository shows all its outgoing changes, a commit its own.
-  const [shown, setShown] = useState<PushNode | null>(null);
+  // The selected row's key: a repository shows all its outgoing changes, a commit its own.
+  const [selection, setSelection] = useState<{ root: string; commit: string | null } | null>(null);
+  const tree = useRef<TreeHandle>(null);
+  // One current repository for the initial ticks and the selected row, as IntelliJ's PushController.
+  const [current] = useState(activeRepository);
   const [loadErrors, setLoadErrors] = useState<Array<{ root: string; message: string }>>([]);
   const [project] = useState(() => useProject.getState().project);
   const [force, setForce] = useState(false);
@@ -653,7 +657,8 @@ function MultiPushDialog({
       if (!alive) return;
       const fulfilled = results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
       const loaded = fulfilled.map((r) => r.repo);
-      setRemotesOf(Object.fromEntries(fulfilled.map((r) => [r.repo.root, r.remotes])));
+      const remotes = Object.fromEntries(fulfilled.map((r) => [r.repo.root, r.remotes]));
+      setRemotesOf(remotes);
       setLoadErrors(
         selectedBranch || review || !loaded.length
           ? results.flatMap((r, index) =>
@@ -665,27 +670,24 @@ function MultiPushDialog({
       setRepos(list);
       // Push all checks what has outgoing commits, plus a new branch of the current repository;
       // Push… from one repository checks it unless it is up to date.
-      const current = currentRepo();
-      setChecked(
-        new Set(
-          list
-            .filter((r) => {
-              if (repositories) return true;
-              if (selected) return selected.includes(r.root) || (selected.includes(null) && r.root === current);
-              if (only !== undefined) return !hasNothingToPush(r);
-              const destination = r.choices?.destination?.selection;
-              const other = destination && `${destination.remote}/${destination.target}` !== r.branch.upstream;
-              return r.branch.upstream ? r.commits.length > 0 || other : r.root === current;
-            })
-            .map((r) => r.root),
-        ),
-      );
+      const initial = list.filter((r) => {
+        if (repositories) return true;
+        if (selected) return selected.includes(r.root) || (selected.includes(null) && r.root === current);
+        if (only !== undefined) return !hasNothingToPush(r);
+        const destination = r.choices?.destination?.selection;
+        const other = destination && `${destination.remote}/${destination.target}` !== r.branch.upstream;
+        return r.branch.upstream ? r.commits.length > 0 || other : r.root === current;
+      });
+      // Push all: a current repository without a remote would block pushing the others.
+      const withRemote = initial.filter((r) => remotes[r.root]?.length);
+      const pushAll = !repositories && !selected && only === undefined;
+      setChecked(new Set((pushAll && withRemote.length ? withRemote : initial).map((r) => r.root)));
     });
     return () => {
       alive = false;
       for (const request of requests) void commands.cancelRequest(request).catch(() => undefined);
     };
-  }, [roots, only, repositories, selected, selectedBranch, review]);
+  }, [roots, only, repositories, selected, selectedBranch, review, current]);
 
   const toggle = (root: string) =>
     setChecked((prev) => {
@@ -743,8 +745,9 @@ function MultiPushDialog({
       ]);
     }
   };
+  const forceable = (r: RepoPush) => !isProtectedBranch(targetNameOf(r)) && !specialTarget(r);
   const optionsOf = (r: RepoPush, tags: PushTags | null) => ({
-    forceWithLease: force && !isProtectedBranch(targetNameOf(r)) && !specialTarget(r),
+    forceWithLease: force && forceable(r),
     setUpstream:
       !!r.branch.head &&
       !specialTarget(r) &&
@@ -825,18 +828,20 @@ function MultiPushDialog({
     (outgoing?.key === outgoingKey ? outgoing.commits[r.root] : undefined) ??
     ((only !== undefined || checked.has(r.root)) && retargetedRepo(r) ? EMPTY_PUSH_COMMITS : r.commits);
   const reviewReady = picked.every((r) => !r.review || hasReviewedRemoteTip(inspection.resultOf(selectionOf(r))));
-  const forceAvailable = canPush && reviewReady && !inspection.missing.length && picked.some((r) => !specialTarget(r));
+  const forceAvailable = canPush && reviewReady && !inspection.missing.length && picked.some(forceable);
+  const protectedRepo =
+    canPush && !picked.some(forceable)
+      ? picked.find((r) => !specialTarget(r) && isProtectedBranch(targetNameOf(r)))
+      : undefined;
   const push = async () => {
     if (!canPush || inspection.fetching || useProject.getState().project !== project) return;
-    if (inspection.needsFetch) return inspection.fetch();
     // Like the single-repository dialog: each forced target is confirmed first (once, when several
     // repositories push to the same one), and declining one pushes nothing.
     const forced = new Map<string, [remote: string, target: string]>();
     for (const r of force && forceAvailable ? picked : []) {
       const target = targetNameOf(r);
       const remote = shownRemoteOf(r) ?? "";
-      if (!isProtectedBranch(target) && !specialTarget(r))
-        forced.set(JSON.stringify([remote, target]), [remote, target]);
+      if (forceable(r)) forced.set(JSON.stringify([remote, target]), [remote, target]);
     }
     for (const [remote, target] of forced.values())
       if (!(await confirmForcePush(remote, target)) || useProject.getState().project !== project) return;
@@ -864,19 +869,41 @@ function MultiPushDialog({
     repo,
     children: outgoingOf(repo).map((commit) => ({ key: `${repo.root}:${commit.id}`, repo, commit })),
   }));
+  // Read from the latest nodes; a commit missing while its repository's commits reload shows
+  // its repository until it is back.
+  const shownNode = selection ? nodes.find((n) => n.repo.root === selection.root) : undefined;
+  const shown =
+    (selection?.commit && shownNode?.children?.find((n) => n.commit?.id === selection.commit)) || shownNode || null;
+  // Like IntelliJ's PushController: Push for the whole project selects the current repository (or
+  // the first); Push for given repositories selects one that is included and has commits, the
+  // current one first. Through the tree, so its keyboard lead follows.
+  const candidates =
+    only === undefined && !repositories && !selected
+      ? nodes
+      : nodes.filter((n) => n.children?.length && (only !== undefined || checked.has(n.repo.root)));
+  const preselect = !shownNode
+    ? ((candidates.find((n) => n.repo.root === current) ?? candidates[0])?.key ?? null)
+    : // A selected commit gone once its repository's commits have reloaded: select its repository.
+      selection?.commit && !shown?.commit && outgoing?.key === outgoingKey
+      ? shownNode.key
+      : null;
+  useLayoutEffect(() => {
+    if (preselect) tree.current?.reveal(preselect);
+  }, [preselect]);
 
   const shownRepo = shown?.repo ?? (only !== undefined ? (repos?.[0] ?? null) : null);
   const repoCommits = shownRepo ? outgoingOf(shownRepo) : EMPTY_PUSH_COMMITS;
-  const shownCommits = useMemo(
-    () =>
-      shown?.commit && repoCommits.some((commit) => commit.id === shown.commit?.id) ? [shown.commit] : repoCommits,
-    [shown, repoCommits],
+  const shownCommitId = shown?.commit?.id;
+  const shownCommits = useMemo(() => {
+    const commit = shownCommitId && repoCommits.find((c) => c.id === shownCommitId);
+    return commit ? [commit] : repoCommits;
+  }, [shownCommitId, repoCommits]);
+  const changes = pushChangesRange(
+    shownRepo?.root ?? null,
+    shownCommits,
+    shownRepo ? inspection.resultOf(selectionOf(shownRepo)) : undefined,
   );
-  const {
-    diff,
-    show: showDiff,
-    close: closeDiff,
-  } = usePushDiff(shownRepo ? pushChangesKey(shownRepo.root, shownCommits) : "");
+  const { diff, show: showDiff, close: closeDiff } = usePushDiff(changes.key);
 
   return (
     <Dialog
@@ -892,19 +919,30 @@ function MultiPushDialog({
       onResized={(size) => savePushDialogSize(true, size)}
       footerStart={
         <div className={styles.pushOptions}>
-          <Checkbox
-            checked={force && forceAvailable}
-            disabled={!forceAvailable || inspection.fetching}
-            onChange={setForce}
-            label="Force (with lease)"
-          />
+          <span
+            className={styles.pushOptionWrap}
+            title={
+              protectedRepo
+                ? protectedForceTitle(targetNameOf(protectedRepo))
+                : inspection.missing.length
+                  ? tx("Fetch the remote commits before force pushing.")
+                  : undefined
+            }
+          >
+            <Checkbox
+              checked={force && forceAvailable}
+              disabled={!forceAvailable || inspection.fetching}
+              onChange={setForce}
+              label="Force (with lease)"
+            />
+          </span>
           {hasHook && <Checkbox checked={runHooks} onChange={setRunHooks} label="Run Git hooks" />}
           <PushTagOptions {...tagOptions} />
         </div>
       }
       buttons={[
         {
-          label: inspection.needsFetch ? "Fetch" : force && forceAvailable ? "Force Push" : "Push",
+          label: force && forceAvailable ? "Force Push" : "Push",
           role: "default",
           autoFocus: true,
           disabled: !canPush || inspection.fetching,
@@ -939,8 +977,9 @@ function MultiPushDialog({
             onKeyDown={(e) => {
               // Space on a selected repository row includes or excludes it, as its checkbox does.
               const target = e.target as HTMLElement;
-              if (e.key !== " " || e.metaKey || e.ctrlKey || e.altKey || only !== undefined) return;
-              if (!shown || shown.commit || target.closest("input, button, textarea, [contenteditable]")) return;
+              if (e.defaultPrevented || e.key !== " " || e.metaKey || e.ctrlKey || e.altKey || only !== undefined)
+                return;
+              if (!shown || selection?.commit || target.closest("input, button, textarea, [contenteditable]")) return;
               e.preventDefault();
               toggle(shown.repo.root);
             }}
@@ -982,9 +1021,12 @@ function MultiPushDialog({
                 }
                 selected={new Set(shown ? [shown.key] : [])}
                 multiSelect={false}
-                onSelectionChange={(_sel, lead) => setShown(lead)}
+                onSelectionChange={(_sel, lead) =>
+                  setSelection(lead ? { root: lead.repo.root, commit: lead.commit?.id ?? null } : null)
+                }
+                handleRef={tree}
                 rowHeight={rowHeight}
-                aria-label="Outgoing commits"
+                aria-label={tx("Outgoing commits")}
                 className={styles.boxList}
                 empty={
                   <span>
@@ -1063,7 +1105,8 @@ function MultiPushDialog({
         changes={
           shownRepo && (
             <PushChanges
-              key={pushChangesKey(shownRepo.root, shownCommits)}
+              key={changes.key}
+              base={changes.base}
               repo={shownRepo.root}
               commits={shownCommits}
               onSelectFile={showDiff}
@@ -1210,7 +1253,6 @@ function PushDialog({
     () => (commits && shownCommit >= 0 && commits[shownCommit] ? [commits[shownCommit]] : (commits ?? [])),
     [commits, shownCommit],
   );
-  const { diff, show: showDiff, close: closeDiff } = usePushDiff(pushChangesKey(repo, shownCommits));
   const [error, setError] = useState<string | null>(null);
   const [force, setForce] = useState(false);
   const [remoteVersion, reloadRemote] = useState(0);
@@ -1312,6 +1354,8 @@ function PushDialog({
       : null;
   const inspection = usePushInspection(selection ? [selection] : []);
   const checked = inspection.resultOf(selection);
+  const changes = pushChangesRange(repo, shownCommits, checked);
+  const { diff, show: showDiff, close: closeDiff } = usePushDiff(changes.key);
   const inspectedTip = checked?.state === "fetchRequired" ? null : checked?.remoteTip;
 
   const isTrackedTarget = !specialRef && remote === trackedRemote && target === trackedBranch;
@@ -1383,7 +1427,6 @@ function PushDialog({
     (!reviewed || hasReviewedRemoteTip(checked));
   const push = async () => {
     if (!selection || inspection.fetching || useProject.getState().project !== project) return;
-    if (inspection.needsFetch) return inspection.fetch();
     if (force && forceAvailable && !(await confirmForcePush(remote ?? "", target ?? ""))) return;
     if (useProject.getState().project !== project) return;
     const options = {
@@ -1414,7 +1457,7 @@ function PushDialog({
           activeIndex={shownCommit}
           onActiveChange={setShownCommit}
           rowHeight={rowHeight}
-          aria-label="Outgoing commits"
+          aria-label={tx("Outgoing commits")}
           className={styles.boxList}
           empty={<span>{upstream ? tx("Everything is up to date") : tx("No commits")}</span>}
           renderItem={(c) => <PushCommitSubject commit={c} />}
@@ -1442,7 +1485,13 @@ function PushDialog({
         <div className={styles.pushOptions}>
           <span
             className={styles.pushOptionWrap}
-            title={protectedTarget ? `Force push to protected branch '${target}' is prohibited` : undefined}
+            title={
+              protectedTarget
+                ? protectedForceTitle(target)
+                : inspection.missing.length
+                  ? tx("Fetch the remote commits before force pushing.")
+                  : undefined
+            }
           >
             <Checkbox
               checked={force && forceAvailable}
@@ -1465,7 +1514,7 @@ function PushDialog({
       }
       buttons={[
         {
-          label: inspection.needsFetch ? "Fetch" : force && forceAvailable ? "Force Push" : "Push",
+          label: force && forceAvailable ? "Force Push" : "Push",
           role: "default",
           autoFocus: true,
           disabled: !selection || inspection.fetching,
@@ -1549,7 +1598,8 @@ function PushDialog({
           commits={commitList}
           changes={
             <PushChanges
-              key={pushChangesKey(repo, shownCommits)}
+              key={changes.key}
+              base={changes.base}
               repo={repo}
               commits={shownCommits}
               onShowAll={shownCommit >= 0 && commits.length > 1 ? () => setShownCommit(-1) : undefined}
