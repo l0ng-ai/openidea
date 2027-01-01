@@ -1687,8 +1687,7 @@ impl Cx<'_> {
         let mut params = BTreeMap::new();
         match object {
             "class" | "method" => {
-                // Older IDEA versions keep the test class's qualified name in PACKAGE_NAME.
-                let Some(class) = class.or(package) else { return Err(SkipReason::NothingToRun) };
+                let Some(class) = class else { return Err(SkipReason::NothingToRun) };
                 params.insert("className".to_owned(), class);
                 match (object, method) {
                     ("method", Some(method)) => {
@@ -1700,17 +1699,27 @@ impl Cx<'_> {
                     }
                 }
             }
-            "allInPackage" => {
-                let Some(package) = package.or(class) else { return Err(SkipReason::NothingToRun) };
+            "package" => {
+                let Some(package) = package else { return Err(SkipReason::NothingToRun) };
                 params.insert("testKind".to_owned(), "package".to_owned());
                 params.insert("packageName".to_owned(), package);
             }
             "pattern" => {
-                let Some(pattern) = self.text(c.option("PATTERN"))?.filter(|v| !v.is_empty()) else {
+                // `<patterns><pattern testClass="a.OrderTest"/><pattern testClass="a.OrderTest,ships"/></patterns>`
+                let mut patterns = Vec::new();
+                for pattern in c.child("patterns").into_iter().flat_map(|p| p.children_named("pattern")) {
+                    let Some(test) = self.text(pattern.attr("testClass"))? else { continue };
+                    match test.split_once(',') {
+                        // The builds name the methods of a pattern in their own ways.
+                        Some(_) => ignored.push(format!("pattern {test}")),
+                        None => patterns.push(test),
+                    }
+                }
+                if patterns.is_empty() {
                     return Err(SkipReason::NothingToRun);
-                };
+                }
                 params.insert("testKind".to_owned(), "pattern".to_owned());
-                params.insert("pattern".to_owned(), pattern);
+                params.insert("pattern".to_owned(), patterns.join(","));
             }
             other => return Err(SkipReason::UnsupportedType { type_: format!("JUnit ({other})") }),
         }

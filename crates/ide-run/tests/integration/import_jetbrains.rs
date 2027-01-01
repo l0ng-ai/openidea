@@ -1447,21 +1447,25 @@ fn junit_configurations_become_junit_tests() {
     </configuration>
     <configuration name="Package tests" type="JUnit" factoryName="JUnit">
       <option name="PACKAGE_NAME" value="com.example.orders" />
-      <option name="TEST_OBJECT" value="allInPackage" />
+      <option name="TEST_OBJECT" value="package" />
     </configuration>
     <configuration name="Pattern tests" type="JUnit" factoryName="JUnit">
-      <option name="PATTERN" value="*IT,com.example.*Test" />
       <option name="TEST_OBJECT" value="pattern" />
+      <patterns>
+        <pattern testClass="*IT" />
+        <pattern testClass="com.example.*Test" />
+        <pattern testClass="com.example.CaseTest,ships" />
+      </patterns>
     </configuration>
-    <configuration name="Legacy class" type="JUnit" factoryName="JUnit">
-      <option name="PACKAGE_NAME" value="com.legacy.OldTest" />
+    <configuration name="No class" type="JUnit" factoryName="JUnit">
+      <option name="PACKAGE_NAME" value="com.example.orders" />
     </configuration>
     <configuration name="Method fallback" type="JUnit" factoryName="JUnit">
       <option name="MAIN_CLASS_NAME" value="com.example.CaseTest" />
       <option name="TEST_OBJECT" value="method" />
     </configuration>
     <configuration name="Directory tests" type="JUnit" factoryName="JUnit">
-      <option name="TEST_OBJECT" value="allInDirectory" />
+      <option name="TEST_OBJECT" value="directory" />
     </configuration>
     <configuration name="No target" type="JUnit" factoryName="JUnit">
       <option name="TEST_OBJECT" value="class" />
@@ -1498,11 +1502,7 @@ fn junit_configurations_become_junit_tests() {
     let pattern = get(&r, "Pattern tests");
     assert_eq!(pattern.extras.params["testKind"], "pattern");
     assert_eq!(pattern.extras.params["pattern"], "*IT,com.example.*Test");
-
-    // Older files keep the test class's qualified name in PACKAGE_NAME.
-    let legacy = get(&r, "Legacy class");
-    assert_eq!(legacy.extras.params["testKind"], "class");
-    assert_eq!(legacy.extras.params["className"], "com.legacy.OldTest");
+    assert_eq!(ignored(&r, "Pattern tests"), ["pattern com.example.CaseTest,ships"]);
 
     // A method test without a method name runs the class.
     let fallback = get(&r, "Method fallback");
@@ -1510,8 +1510,10 @@ fn junit_configurations_become_junit_tests() {
     assert_eq!(fallback.extras.params["className"], "com.example.CaseTest");
     assert!(!fallback.extras.params.contains_key("methodName"));
 
-    assert_eq!(reason(&r, "Directory tests"), &SkipReason::UnsupportedType { type_: "JUnit (allInDirectory)".into() });
+    assert_eq!(reason(&r, "Directory tests"), &SkipReason::UnsupportedType { type_: "JUnit (directory)".into() });
     assert_eq!(reason(&r, "No target"), &SkipReason::NothingToRun);
+    // The package alone is where the class was, not what to run.
+    assert_eq!(reason(&r, "No class"), &SkipReason::NothingToRun);
 }
 
 /// A checkout folder named like a child module's artifactId: IDEA's module is the child.
