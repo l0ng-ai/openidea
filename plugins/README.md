@@ -565,6 +565,19 @@ are always available. Calling a gated function without its capability returns
 
 ### API 1.28
 
+A `definition` provider can name the ⌘-hover source range (API 1.28). Override
+`Providers::definition_origin` and register `definition_origin`. When `origin`
+is set, the underline and ⌘-click hit area use that range, and moving the
+pointer inside it does not ask the plugin again. Omit the export to keep the
+editor's word tokenization. Find Usages and Rename are unchanged.
+
+```rust
+fn definition_origin(&mut self, doc: &Document, at: Position) -> DefinitionOrigin {
+    DefinitionOrigin { targets: self.definition(doc, at), origin: class_range(doc, at) }
+}
+register_plugin!(MyPlugin, providers, definition_origin);
+```
+
 Plugins can add [settings actions](#settings-actions-api-128) to a single schema
 and place buttons beside individual fields on any settings page.
 

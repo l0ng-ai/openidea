@@ -1,3 +1,4 @@
+use crate::types::FormatOptions;
 use ide_core::editor_settings::LanguageCodeStyle;
 use ide_core::settings::LanguageServerSettings;
 use ide_core::{IdeResult, Pos, Range, TextEdit};
@@ -150,8 +151,10 @@ fn style_profile_xml(settings: &[(&'static str, String)]) -> String {
     xml
 }
 
-/// Use the indentation and line width of the selected Eclipse profile as fallbacks.
-/// java-analyzer applies its per-file .editorconfig after these server settings.
+/// Use the indentation and line width of the selected Eclipse profile as fallbacks. The width is a
+/// setting of java-analyzer. The indentation is the one format requests start from
+/// ([`format_request_options`]): as a setting it would also replace an indent chosen for a file.
+/// java-analyzer applies explicit server settings and then the file's .editorconfig after both.
 pub fn configure_java_analyzer_profile(
     cfg: &mut LanguageServerConfig,
     style: &LanguageCodeStyle,
@@ -177,43 +180,50 @@ pub fn configure_java_analyzer_profile(
         }
         _ => return Ok(()),
     };
-    let mut defaults = java_analyzer_profile_settings(xml)?;
+    let mut profile = java_analyzer_profile_style(xml)?;
     if style.formatter.as_deref() == Some("intellij") {
-        if let Some(use_tab) = style.use_tab {
-            defaults.insert("indent_style".into(), json!(if use_tab { "tab" } else { "space" }));
-        }
-        if let Some(size) = style.indent.or(style.tab_size) {
-            defaults.insert("indent_size".into(), json!(size));
-        }
-        if let Some(size) = style.tab_size {
-            defaults.insert("tab_width".into(), json!(size));
-        }
+        profile.use_tab = style.use_tab.or(profile.use_tab);
+        profile.indent = style.indent.or(style.tab_size).or(profile.indent);
+        profile.tab_size = style.tab_size.or(profile.tab_size);
     }
     let inherited = crate::handler::all_settings(cfg);
-    if let Some(format) = inherited.get("format") {
-        let Some(explicit) = format.as_object() else { return Ok(()) };
-        for key in explicit.keys() {
-            let key = key.trim().to_ascii_lowercase();
-            // Both width keys can change the effective indent size in java-analyzer.
-            if matches!(key.as_str(), "indent_size" | "tab_width") {
-                defaults.remove("indent_size");
-                defaults.remove("tab_width");
-            } else {
-                defaults.remove(&key);
-            }
+    let mut layer = json!({});
+    if let Some(columns) = profile.hard_wrap_at {
+        let named = inherited.get("format").is_some_and(|format| {
+            format
+                .as_object()
+                .is_none_or(|format| format.keys().any(|key| key.trim().eq_ignore_ascii_case("max_line_length")))
+        });
+        if !named {
+            layer["format"]["max_line_length"] = json!(columns);
         }
     }
-    if !defaults.is_empty() {
-        let settings = cfg.settings.get_or_insert_with(|| json!({}));
-        let format = settings.as_object_mut().unwrap().entry("format").or_insert_with(|| json!({}));
-        if let Some(format) = format.as_object_mut() {
-            format.extend(defaults);
-        }
+    if let Some(tab) = profile.use_tab {
+        layer["openidea"]["format"]["insertSpaces"] = json!(!tab);
     }
+    // As in the editor's requests: with tabs the tab size, with spaces the indent.
+    if let Some(size) = if profile.use_tab == Some(true) { profile.tab_size } else { profile.indent } {
+        layer["openidea"]["format"]["tabSize"] = json!(size);
+    }
+    crate::handler::merge(cfg.settings.get_or_insert_with(|| json!({})), layer);
     Ok(())
 }
 
-fn java_analyzer_profile_settings(xml: &str) -> IdeResult<serde_json::Map<String, serde_json::Value>> {
+/// LSP `FormattingOptions` of a request to the server `config` starts: the indentation of
+/// java-analyzer's selected profile, else the asked one. An indent chosen for the file is kept.
+pub(crate) fn format_request_options(config: &LanguageServerConfig, options: &FormatOptions) -> serde_json::Value {
+    let mut request = json!({ "tabSize": options.tab_size, "insertSpaces": options.insert_spaces });
+    if config.name == "java-analyzer"
+        && !options.indent_chosen
+        && let Some(profile) = config.settings.as_ref().and_then(|settings| settings.pointer("/openidea/format"))
+    {
+        crate::handler::merge(&mut request, profile.clone());
+    }
+    request
+}
+
+/// What java-analyzer can use of an Eclipse profile.
+fn java_analyzer_profile_style(xml: &str) -> IdeResult<LanguageCodeStyle> {
     let document = roxmltree::Document::parse(xml)
         .map_err(|err| ide_core::IdeError::invalid(format!("Invalid Eclipse formatter XML: {err}")))?;
     let root = document.root_element();
@@ -232,29 +242,21 @@ fn java_analyzer_profile_settings(xml: &str) -> IdeResult<serde_json::Map<String
         }
     }
     let number = |id: &str| options.get(id)?.trim().parse::<u32>().ok().filter(|size| *size > 0);
-    let mut result = serde_json::Map::new();
     let tab = options.get(TAB_CHAR).map(|value| value.trim());
-    if let Some(style) = match tab {
-        Some("space") => Some("space"),
+    let tab_size = number(TAB_SIZE);
+    Ok(LanguageCodeStyle {
         // java-analyzer supports tabs, but not Eclipse's mixed indentation mode.
-        Some("tab") => Some("tab"),
-        _ => None,
-    } {
-        result.insert("indent_style".into(), json!(style));
-    }
-    let tab_width = number(TAB_SIZE);
-    if let Some(width) = tab_width {
-        result.insert("tab_width".into(), json!(width));
-    }
-    // JDT uses tabulation.size as the indent width except in mixed mode.
-    let indent = if tab == Some("mixed") { number(INDENT_SIZE) } else { tab_width };
-    if let Some(indent) = indent {
-        result.insert("indent_size".into(), json!(indent));
-    }
-    if let Some(width) = number(LINE_SPLIT) {
-        result.insert("max_line_length".into(), json!(width));
-    }
-    Ok(result)
+        use_tab: match tab {
+            Some("space") => Some(false),
+            Some("tab") => Some(true),
+            _ => None,
+        },
+        tab_size,
+        // JDT uses tabulation.size as the indent width except in mixed mode.
+        indent: if tab == Some("mixed") { number(INDENT_SIZE) } else { tab_size },
+        hard_wrap_at: number(LINE_SPLIT),
+        ..Default::default()
+    })
 }
 
 /// Protocol settings only: switching profiles reaches a running jdtls through
@@ -369,18 +371,41 @@ mod tests {
         serde_json::from_value(json!({"name": name, "command": name})).unwrap()
     }
 
+    /// The options of a format request made with 3 spaces.
+    fn requested(cfg: &LanguageServerConfig, indent_chosen: bool) -> serde_json::Value {
+        let options = FormatOptions {
+            tab_size: 3,
+            insert_spaces: true,
+            on_save: false,
+            tool: None,
+            lsp_only: false,
+            indent_chosen,
+        };
+        format_request_options(cfg, &options)
+    }
+
     #[test]
     fn java_analyzer_reads_selected_profile_and_leaves_default_unchanged() {
         let project = tempfile::tempdir().unwrap();
         let mut cfg = config("java-analyzer");
         let intellij = LanguageCodeStyle { formatter: Some("intellij".into()), ..Default::default() };
         configure_java_analyzer_profile(&mut cfg, &intellij, project.path()).unwrap();
-        assert_eq!(
-            cfg.settings.unwrap()["format"],
-            json!({
-                "indent_style": "space", "indent_size": 4, "tab_width": 4, "max_line_length": 120,
-            })
-        );
+        assert_eq!(crate::handler::all_settings(&cfg), json!({"format": {"max_line_length": 120}}));
+        assert_eq!(requested(&cfg, false), json!({"tabSize": 4, "insertSpaces": true}));
+        assert_eq!(requested(&cfg, true), json!({"tabSize": 3, "insertSpaces": true}));
+
+        // Code Style › Java › Tabs and Indents goes over the bundled profile.
+        for (style, indent) in [
+            (json!({"indent": 2, "tabSize": 8}), json!({"tabSize": 2, "insertSpaces": true})),
+            (json!({"tabSize": 2}), json!({"tabSize": 2, "insertSpaces": true})),
+            (json!({"useTab": true, "indent": 2, "tabSize": 8}), json!({"tabSize": 8, "insertSpaces": false})),
+        ] {
+            let mut style: LanguageCodeStyle = serde_json::from_value(style).unwrap();
+            style.formatter = Some("intellij".into());
+            let mut cfg = config("java-analyzer");
+            configure_java_analyzer_profile(&mut cfg, &style, project.path()).unwrap();
+            assert_eq!(requested(&cfg, false), indent);
+        }
 
         let xml = format!(
             r#"<profiles><profile kind="CodeFormatterProfile">
@@ -398,16 +423,14 @@ mod tests {
         };
         let mut cfg = config("java-analyzer");
         configure_java_analyzer_profile(&mut cfg, &custom, project.path()).unwrap();
-        assert_eq!(
-            cfg.settings.unwrap()["format"],
-            json!({
-                "indent_style": "tab", "indent_size": 2, "tab_width": 2, "max_line_length": 88,
-            })
-        );
+        assert_eq!(crate::handler::all_settings(&cfg), json!({"format": {"max_line_length": 88}}));
+        assert_eq!(requested(&cfg, false), json!({"tabSize": 2, "insertSpaces": false}));
+        assert_eq!(requested(&cfg, true), json!({"tabSize": 3, "insertSpaces": true}));
 
         let mut cfg = config("java-analyzer");
         configure_java_analyzer_profile(&mut cfg, &LanguageCodeStyle::default(), project.path()).unwrap();
         assert_eq!(cfg.settings, None);
+        assert_eq!(requested(&cfg, false), json!({"tabSize": 3, "insertSpaces": true}));
         std::fs::write(project.path().join("style.xml"), "<profiles>").unwrap();
         assert!(configure_java_analyzer_profile(&mut cfg, &custom, project.path()).is_err());
         assert_eq!(cfg.settings, None);

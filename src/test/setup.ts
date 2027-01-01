@@ -33,8 +33,19 @@ vi.mock("@codemirror/language", async (importOriginal) => {
 // Skip DOM/React testing imports for `// @vitest-environment node` files.
 if (typeof window !== "undefined") {
   await import("@testing-library/jest-dom/vitest");
-  const [{ afterEach }, { cleanup }] = await Promise.all([import("vitest"), import("@testing-library/react")]);
+  const [{ afterAll, afterEach }, { cleanup }] = await Promise.all([
+    import("vitest"),
+    import("@testing-library/react"),
+  ]);
   afterEach(() => cleanup());
+  // React runs work left by the last test in immediates, which find no `window` once jsdom is gone.
+  const { setImmediate } = globalThis; // Tests may leave fake timers on.
+  afterAll(async () => {
+    for (let i = 0; i < 50; i++) {
+      // oxlint-disable-next-line no-await-in-loop -- each immediate can schedule the next one
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  });
   // jsdom's user agent names the host OS; tests are written for macOS (⌘ keymaps) and opt into Windows explicitly.
   Object.defineProperty(window.navigator, "userAgent", {
     configurable: true,

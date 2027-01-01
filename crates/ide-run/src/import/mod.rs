@@ -178,6 +178,8 @@ pub(crate) fn finish(source: RunImportSource, entries: Vec<Entry>, existing: &[R
     // Names in the file of configurations that aren't the existing ones they clash with.
     let mut other_kinds: HashSet<String> = HashSet::new();
     let mut run_steps: HashMap<usize, Vec<Origin>> = HashMap::new();
+    // Detected configurations an imported entry replaces (their ids are taken).
+    let mut overridden: HashSet<String> = HashSet::new();
     let skip = |name: String, reason| SkippedRunConfig { name, reason };
 
     // Compounds last: their members may be any configuration of the file.
@@ -185,10 +187,37 @@ pub(crate) fn finish(source: RunImportSource, entries: Vec<Entry>, existing: &[R
         match e.result {
             Err(reason) => skipped.push((i, skip(e.name, reason))),
             Ok(found) if by_name.contains_key(&e.name) => {
-                if existing.iter().any(|c| c.id == by_name[&e.name] && c.kind != found.config.kind) {
-                    other_kinds.insert(e.name.clone());
+                // A detected configuration for the same program (Spring Boot from the build
+                // scan): the imported one replaces it, as a user copy edited in the dialog does.
+                let detected = existing.iter().find(|c| {
+                    c.name.trim() == e.name && overrides_detected(c, &found.config) && !overridden.contains(&c.id)
+                });
+                match detected {
+                    Some(config) => {
+                        overridden.insert(config.id.clone());
+                        let mut adopted = found.config;
+                        adopted.id = config.id.clone();
+                        if adopted.extras.module.is_none() && !adopted.extras.params.contains_key("module") {
+                            adopted.extras.module = config.extras.module.clone();
+                            // The stored params are the whole form, as the importer writes them.
+                            if let Some(module) = &adopted.extras.module
+                                && !adopted.extras.params.is_empty()
+                            {
+                                let module = if module.is_empty() { "." } else { module.as_str() };
+                                adopted.extras.params.insert("module".to_owned(), module.to_owned());
+                            }
+                        }
+                        origins.insert(e.name.clone(), found.origin);
+                        run_steps.insert(i, found.run_steps);
+                        imported.push((i, ImportedRunConfig { config: adopted, ignored: found.ignored }));
+                    }
+                    None => {
+                        if existing.iter().any(|c| c.id == by_name[&e.name] && c.kind != found.config.kind) {
+                            other_kinds.insert(e.name.clone());
+                        }
+                        skipped.push((i, skip(e.name, SkipReason::NameTaken)));
+                    }
                 }
-                skipped.push((i, skip(e.name, SkipReason::NameTaken)));
             }
             Ok(found) if found.config.kind == "compound" => {
                 run_steps.insert(i, found.run_steps.clone());
@@ -301,6 +330,25 @@ fn keep_with_local_steps(imported: &mut [(usize, ImportedRunConfig)], existing: 
             return;
         }
     }
+}
+
+/// A detected configuration an imported entry replaces instead of colliding with its name: a
+/// Java application of the same kind and main class (Spring Boot configurations come from the
+/// build scan; the imported one adds its VM options, environment and module).
+fn overrides_detected(detected: &RunConfig, imported: &RunConfig) -> bool {
+    detected.detected
+        && detected.kind == imported.kind
+        && matches!(imported.kind.as_str(), "application" | "spring-boot")
+        && match (java_main_class(detected), java_main_class(imported)) {
+            (Some(a), Some(b)) => a == b,
+            _ => false,
+        }
+}
+
+/// The main class of `java [vm options] -cp <classpath> <main class> [arguments]`.
+fn java_main_class(c: &RunConfig) -> Option<&str> {
+    let i = c.args.iter().position(|a| a == "-cp" || a == "-classpath" || a == "--class-path")?;
+    c.args.get(i + 2).map(String::as_str)
 }
 
 /// `a` and `b` start the same process (`flutter run -t lib/main.dart` detected and imported as `main.dart`).

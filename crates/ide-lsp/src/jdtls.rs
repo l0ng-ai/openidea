@@ -52,8 +52,8 @@ pub(crate) mod redefine;
 pub(crate) mod reserved_names;
 mod signature;
 pub(crate) mod stream_trace;
-pub(crate) use formatter::keep_first_column_comments;
 pub use formatter::{configure_formatter, configure_java_analyzer_profile};
+pub(crate) use formatter::{format_request_options, keep_first_column_comments};
 /// First start imports the Maven / Gradle model, which can take minutes.
 const READY_TIMEOUT: Duration = Duration::from_secs(240);
 

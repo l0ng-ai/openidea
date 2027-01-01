@@ -442,6 +442,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
           foreignKey: fkColumns.has(c.name),
           nullable: d?.nullable,
           default: d?.default ?? null,
+          generation: d?.generation,
         };
       }),
     // `pk` / `fkColumns` derive from `page` and `virtualKeys`.
@@ -465,6 +466,9 @@ export function TableEditor({ input }: { input: EditorInput }) {
     [page, edits],
   );
 
+  /** No database takes a value for a column it computes. */
+  const writable = (col: number) => gridColumns[col]!.generation !== "computed";
+
   const editRows = (left: number, rows: GridEditRow[]) => {
     if (!editable || busy) return;
     setEdits((e) =>
@@ -473,7 +477,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
         loaded,
         left,
         rows,
-        (col) => names[col]!,
+        (col) => (writable(col) ? names[col]! : null),
         (row, col) => page?.result.rows[row]?.[col] ?? null,
       ),
     );
@@ -503,7 +507,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
   const [revealCell, setRevealCell] = useState<{ row: number; col: number } | null>(null);
   const duplicateSelected = (rows: number[]) => {
     if (!editable || busy) return;
-    const copy = names.flatMap((name, index) => (pk.includes(name) ? [] : [{ name, index }]));
+    const copy = names.flatMap((name, index) => (writable(index) && !pk.includes(name) ? [{ name, index }] : []));
     if (!rows.length) return;
     setRevealCell({ row: loaded + edits.inserts.length, col: copy[0]?.index ?? 0 });
     setEdits((e) => duplicateRows(e, rows, copy, value));
