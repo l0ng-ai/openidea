@@ -190,6 +190,12 @@ interface editor {
     /// without an `inlay-hints` provider declaration.
     refresh-inlay-hints: func(project: borrow<project>, path: option<string>) -> result<_, error>;
 
+    /// Insert `text` over `range` as a highlighted preview in the invoking
+    /// window's editor. Enter, or editing inside the preview, accepts it;
+    /// Escape restores the original text. Returns true when accepted, false
+    /// when rejected. No capability; commands/events only.
+    preview-edit: func(range: range, text: string) -> result<bool, error>;
+
     /// A file open in an editor.
     resource text-editor {
         /// Absolute path of the file.

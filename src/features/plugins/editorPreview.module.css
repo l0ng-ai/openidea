@@ -1,0 +1,41 @@
+.highlight {
+  background-color: var(--accent-soft);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  user-select: none;
+}
+
+.button {
+  appearance: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--bg-control);
+  color: var(--fg);
+  font: inherit;
+  font-size: calc(1em - 1px);
+  line-height: normal;
+  padding: var(--space-1) var(--space-2);
+  cursor: pointer;
+}
+
+.button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.accept {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--fg-on-accent);
+}
+
+.accept:hover {
+  color: var(--fg-on-accent);
+}

@@ -273,6 +273,7 @@ struct State {
     file_notes: BTreeMap<(String, String), (String, Option<String>)>,
     file_icons: BTreeMap<(String, String), (String, Option<String>)>,
     revealed_ranges: Vec<Range>,
+    preview_edits: Vec<(Range, String)>,
     loopback_queries: VecDeque<Option<String>>,
     net: Option<NetHandler>,
     requests: Vec<HttpRequest>,
@@ -618,6 +619,11 @@ impl MockHost {
     /// Ranges requested to scroll into view.
     pub fn revealed_ranges(&self) -> Vec<Range> {
         self.state.borrow().revealed_ranges.clone()
+    }
+
+    /// Preview edits requested with [`crate::host::editor_preview_edit`], in order.
+    pub fn preview_edits(&self) -> Vec<(Range, String)> {
+        self.state.borrow().preview_edits.clone()
     }
 
     /// Installs a mock granting every capability that takes no value, with project `/project`.
@@ -2705,6 +2711,26 @@ pub mod current {
             }
             s.revealed_ranges.push(range);
             Ok(())
+        })
+    }
+    pub fn editor_preview_edit(range: Range, text: &str) -> Result<bool, Error> {
+        editor(|s, e| {
+            let (Some(a), Some(b)) =
+                (crate::text::offset(&e.text, range.start), crate::text::offset(&e.text, range.end))
+            else {
+                return Err(Error::Invalid("preview range is outside the document".into()));
+            };
+            if a > b {
+                return Err(Error::Invalid("preview range is outside the document".into()));
+            }
+            s.preview_edits.push((range, text.to_owned()));
+            let accepted =
+                s.answers.pop_front().flatten().and_then(|a| a.into_iter().next()).is_some_and(|v| v == "true");
+            if accepted {
+                e.text.replace_range(a..b, text);
+                e.version += 1;
+            }
+            Ok(accepted)
         })
     }
     pub fn project_search_text(_: &ProjectRes, query: &TextQuery, limit: u32) -> Result<TextSearch, Error> {

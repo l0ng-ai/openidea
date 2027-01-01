@@ -82,6 +82,7 @@ import { openRevisionComparison } from "@/workbench/gitActions";
 import { ask, confirm } from "@/workbench/messages";
 import { removeTask, upsertTask, useTasks } from "@/workbench/tasks";
 import { editorContext } from "./editorContext";
+import { showEditorPreviewRange } from "./editorPreview";
 import { pluginsBackend } from "./backend";
 import { trackSemanticContext } from "./semanticContext";
 import { askPluginPermission, confirmProgramChange } from "./permissionPrompt";
@@ -930,6 +931,11 @@ async function askUser(
       return (await confirm({ title: prompt.title, message: prompt.message, ok: tx("OK"), signal, verbatim: true }))
         ? []
         : null;
+    case "previewEdit": {
+      const view = activeEditor()?.view;
+      if (!view) return ["false"];
+      return [String(await showEditorPreviewRange(view, prompt.range, prompt.text, signal))];
+    }
     case "message": {
       const result = await ask({
         title: prompt.title,
