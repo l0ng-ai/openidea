@@ -1805,8 +1805,8 @@ export const commands = {
 	 */
 	lspCompletion: (request: RequestId, doc: DocId, pos: Pos, trigger: string | null, onEarly: Channel<CompletionList_Deserialize>) => typedError<CompletionList_Serialize, IdeError>(__TAURI_INVOKE("lsp_completion", { request, doc, pos, trigger, onEarly })),
 	/**
-	 *  Trigger characters the language servers for `doc` support, so the completion popup follows
-	 *  what a server declares (for example Lua's `:`), not only the editor's fixed set.
+	 *  Trigger characters the language servers and completion plugins for `doc` declare, so the
+	 *  completion popup follows them (for example Lua's `:` or XIDL's quote), not only the editor's fixed set.
 	 */
 	lspCompletionTriggers: (doc: DocId) => typedError<string[], IdeError>(__TAURI_INVOKE("lsp_completion_triggers", { doc })),
 	/**  The XML documentation comment stub for the `///` typed just before `pos` (Roslyn). */
