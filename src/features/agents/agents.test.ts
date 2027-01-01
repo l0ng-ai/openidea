@@ -531,6 +531,9 @@ describe("agent composer", () => {
     const paths = (text: string) => toPrompt({ text, files, images: [] }).files;
     expect(paths("Check @a.ts.")).toEqual(["/w/a.ts"]);
     expect(paths("Check @a.ts. Then report back.")).toEqual(["/w/a.ts"]);
+    expect(paths("(Check @a.ts.) Or @b")).toEqual(["/w/a.ts"]);
+    expect(paths("Check @a.ts…")).toEqual(["/w/a.ts"]);
+    expect(paths("Check @a.ts:3-5.")).toEqual(["/w/a.ts"]);
     expect(paths("Check @a.ts.bak.")).toEqual([]);
   });
 
