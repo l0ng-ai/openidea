@@ -76,6 +76,65 @@ pub enum ProviderKind {
     RenderedDoc,
 }
 
+impl ProviderKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Completion => "completion",
+            Self::InlineCompletion => "inline-completion",
+            Self::CodeActions => "code-actions",
+            Self::Definition => "definition",
+            Self::LineMarkers => "line-markers",
+            Self::SemanticTokens => "semantic-tokens",
+            Self::Hover => "hover",
+            Self::HoverAppend => "hover-append",
+            Self::InlayHints => "inlay-hints",
+            Self::Diagnostics => "diagnostics",
+            Self::Formatting => "formatting",
+            Self::SignatureHelp => "signature-help",
+            Self::DocumentHighlights => "document-highlights",
+            Self::DocumentLinks => "document-links",
+            Self::CodeLenses => "code-lenses",
+            Self::SelectionRanges => "selection-ranges",
+            Self::Folding => "folding",
+            Self::Colors => "colors",
+            Self::DocumentSymbols => "document-symbols",
+            Self::Implementation => "implementation",
+            Self::TypeDefinition => "type-definition",
+            Self::GutterActions => "gutter-actions",
+            Self::HoverActions => "hover-actions",
+            Self::Injections => "injections",
+            Self::SyntaxDecorations => "syntax-decorations",
+            Self::Rename => "rename",
+            Self::RenamePolicy => "rename-policy",
+            Self::RenderedDoc => "rendered-doc",
+        }
+    }
+
+    /// Kinds whose host dispatch reads injected documents too: a provider of the kind declared
+    /// for an injected language can answer a document of another language.
+    fn reads_injections(self) -> bool {
+        matches!(
+            self,
+            Self::Completion
+                | Self::Hover
+                | Self::Diagnostics
+                | Self::Formatting
+                | Self::SignatureHelp
+                | Self::DocumentHighlights
+                | Self::DocumentLinks
+                | Self::CodeLenses
+                | Self::SelectionRanges
+                | Self::Folding
+                | Self::Colors
+                | Self::DocumentSymbols
+                | Self::Implementation
+                | Self::TypeDefinition
+                | Self::GutterActions
+                | Self::HoverActions
+        )
+    }
+}
+
 /// Whether an applicable policy permits the rename. A nonempty reason refuses it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -166,6 +225,13 @@ impl Providers {
     /// Plugins providing `kind` for `language`, in declaration order.
     pub fn plugins_for(&self, kind: ProviderKind, language: &str) -> Vec<String> {
         self.matching::<Vec<_>>(kind, language).into_iter().map(|(plugin, _)| plugin).collect()
+    }
+
+    /// Whether any plugin declares `kind` for `language` (`"*"` matches every language).
+    pub(super) fn any_for(&self, kind: ProviderKind, language: &str) -> bool {
+        self.items.read().iter().any(|(_, _, kinds, languages)| {
+            kinds.contains(&kind) && languages.iter().any(|l| l == "*" || l == language)
+        })
     }
 
     /// Languages declared for `kind`, including `"*"` when a plugin asks for every language.
@@ -520,6 +586,17 @@ pub(crate) fn editor_plugin_host() -> Option<Arc<PluginHost>> {
 }
 
 impl PluginHost {
+    /// Whether any declared provider can answer `kind` for a document of `language`: a provider
+    /// of the kind declared for it, or, for kinds that read injected documents, an injections
+    /// provider for it while some plugin declares the kind. Completion also stays covered by an
+    /// injections provider alone.
+    pub fn provides_for(&self, kind: ProviderKind, language: &str) -> bool {
+        self.providers.any_for(kind, language)
+            || (kind.reads_injections()
+                && self.providers.any_for(ProviderKind::Injections, language)
+                && (kind == ProviderKind::Completion || self.providers.any(kind)))
+    }
+
     /// Usable plugins declaring `kind` for `language`.
     pub(super) fn provider_plugins(&self, kind: ProviderKind, language: &str) -> Vec<Arc<LoadedPlugin>> {
         self.providers
@@ -559,7 +636,7 @@ impl PluginHost {
         language: &str,
         f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
     ) -> Vec<(Arc<LoadedPlugin>, R)> {
-        self.edit_calls_plugins(self.provider_plugins(kind, language), f)
+        self.edit_calls_plugins(kind, self.provider_plugins(kind, language), f)
     }
 
     pub(super) fn document_calls<R: Send + 'static>(
@@ -587,7 +664,7 @@ impl PluginHost {
         keep: impl Fn(&str) -> bool,
         f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
     ) -> Vec<(Arc<LoadedPlugin>, R)> {
-        self.edit_calls_plugins(self.document_plugins(kind, doc, keep), f)
+        self.edit_calls_plugins(kind, self.document_plugins(kind, doc, keep), f)
     }
     /// [`Self::document_calls`] for navigation the user waits for, with its longer deadlines.
     pub(super) fn navigation_calls<R: Send + 'static>(
@@ -597,7 +674,7 @@ impl PluginHost {
         f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
     ) -> Vec<(Arc<LoadedPlugin>, R)> {
         let deadlines = (self.limits.navigation_soft, self.limits.navigation_hard);
-        self.calls_plugins_late(self.document_plugins(kind, doc, |_| true), deadlines, f).0
+        self.calls_plugins_late(kind, self.document_plugins(kind, doc, |_| true), deadlines, f).0
     }
     /// [`Self::document_calls`], plus the ids of the plugins whose call was dropped as late.
     pub(super) fn document_calls_late<R: Send + 'static>(
@@ -606,7 +683,7 @@ impl PluginHost {
         doc: &ProviderDocument,
         f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
     ) -> (Vec<(Arc<LoadedPlugin>, R)>, Vec<String>) {
-        self.edit_calls_plugins_late(self.document_plugins(kind, doc, |_| true), f)
+        self.edit_calls_plugins_late(kind, self.document_plugins(kind, doc, |_| true), f)
     }
     fn document_plugins(
         &self,
@@ -621,21 +698,24 @@ impl PluginHost {
     }
     fn edit_calls_plugins<R: Send + 'static>(
         &self,
+        kind: ProviderKind,
         plugins: Vec<Arc<LoadedPlugin>>,
         f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
     ) -> Vec<(Arc<LoadedPlugin>, R)> {
-        self.edit_calls_plugins_late(plugins, f).0
+        self.edit_calls_plugins_late(kind, plugins, f).0
     }
     /// [`Self::edit_calls_plugins`], plus the ids of the plugins whose call was dropped as late.
     fn edit_calls_plugins_late<R: Send + 'static>(
         &self,
+        kind: ProviderKind,
         plugins: Vec<Arc<LoadedPlugin>>,
         f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
     ) -> (Vec<(Arc<LoadedPlugin>, R)>, Vec<String>) {
-        self.calls_plugins_late(plugins, (self.limits.edit_soft, self.limits.edit_hard), f)
+        self.calls_plugins_late(kind, plugins, (self.limits.edit_soft, self.limits.edit_hard), f)
     }
     fn calls_plugins_late<R: Send + 'static>(
         &self,
+        kind: ProviderKind,
         plugins: Vec<Arc<LoadedPlugin>>,
         (soft, hard): (Duration, Duration),
         f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
@@ -649,7 +729,7 @@ impl PluginHost {
                 }
                 let f = f.clone();
                 let started = Instant::now();
-                let call = actor.submit(Some(soft), move |rt| f(rt, hard));
+                let call = actor.submit_soft(kind.as_str(), soft, move |rt| f(rt, hard));
                 Some((plugin, actor, started, call))
             })
             .collect();
@@ -669,31 +749,40 @@ impl PluginHost {
 
     fn edit_calls_cancellable<R: Send + 'static>(
         &self,
+        kind: ProviderKind,
         plugins: impl IntoIterator<Item = Arc<LoadedPlugin>>,
         cancel: &CancellationToken,
         f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
     ) -> Vec<(Arc<LoadedPlugin>, R)> {
+        let call_name = kind.as_str();
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
         std::thread::scope(|scope| {
             let calls: Vec<_> = plugins
                 .into_iter()
                 .map(|plugin| {
                     let f = f.clone();
+                    let dispatch = dispatch.clone();
                     scope.spawn(move || {
-                        if cancel.is_cancelled() {
-                            return None;
-                        }
-                        let (actor, activated) = self.ensure_active(&plugin, None).ok()?;
-                        if activated {
-                            self.changed();
-                        }
-                        let started = Instant::now();
-                        let hard = self.limits.edit_hard;
-                        let result =
-                            actor.call_edit_cancellable(cancel, CANCEL_GRACE, self.limits.edit_soft, move |rt| {
-                                f(rt, hard)
-                            });
-                        let items = self.finish_provider_call(&plugin, &actor, started, result)?;
-                        (!cancel.is_cancelled()).then_some((plugin, items))
+                        tracing::dispatcher::with_default(&dispatch, || {
+                            if cancel.is_cancelled() {
+                                return None;
+                            }
+                            let (actor, activated) = self.ensure_active(&plugin, None).ok()?;
+                            if activated {
+                                self.changed();
+                            }
+                            let started = Instant::now();
+                            let hard = self.limits.edit_hard;
+                            let result = actor.call_edit_cancellable(
+                                call_name,
+                                cancel,
+                                CANCEL_GRACE,
+                                self.limits.edit_soft,
+                                move |rt| f(rt, hard),
+                            );
+                            let items = self.finish_provider_call(&plugin, &actor, started, result)?;
+                            (!cancel.is_cancelled()).then_some((plugin, items))
+                        })
                     })
                 })
                 .collect();
@@ -867,7 +956,7 @@ impl PluginHost {
         let expected = plugins.len();
         let d = Arc::new(doc.clone());
         let name = new_name.map(str::to_owned);
-        let answers = self.edit_calls_plugins(plugins, move |rt, timeout| {
+        let answers = self.edit_calls_plugins(ProviderKind::RenamePolicy, plugins, move |rt, timeout| {
             rt.check_rename_policy(&d, at, name.as_deref(), invocation.clone(), timeout)
         });
         let mut check = RenamePolicyCheck::default();
@@ -952,8 +1041,9 @@ impl PluginHost {
     pub fn provide_line_markers(&self, doc: &ProviderDocument) -> (Vec<(String, LineMarker)>, Vec<String>) {
         let d = Arc::new(doc.clone());
         let plugins = self.provider_plugins(ProviderKind::LineMarkers, &doc.language);
-        let (answers, late) =
-            self.edit_calls_plugins_late(plugins, move |rt, timeout| rt.provide_line_markers(&d, timeout));
+        let (answers, late) = self.edit_calls_plugins_late(ProviderKind::LineMarkers, plugins, move |rt, timeout| {
+            rt.provide_line_markers(&d, timeout)
+        });
         let markers = answers
             .into_iter()
             .flat_map(|(p, markers)| markers.into_iter().map(move |m| (p.id().to_owned(), m)))
@@ -1038,10 +1128,12 @@ impl PluginHost {
             return Vec::new();
         }
         let doc = Arc::new(doc.clone());
-        self.edit_calls_cancellable(plugins, cancel, move |rt, timeout| rt.provide_diagnostics(&doc, timeout))
-            .into_iter()
-            .map(|(plugin, items)| (plugin.id().to_owned(), items))
-            .collect()
+        self.edit_calls_cancellable(ProviderKind::Diagnostics, plugins, cancel, move |rt, timeout| {
+            rt.provide_diagnostics(&doc, timeout)
+        })
+        .into_iter()
+        .map(|(plugin, items)| (plugin.id().to_owned(), items))
+        .collect()
     }
 
     pub fn provide_hover(&self, doc: &ProviderDocument, at: ide_core::Pos) -> Vec<PluginHover> {
@@ -1143,7 +1235,7 @@ impl PluginHost {
         let owned_ranges = Arc::<[_]>::from(ranges);
         let owned_nodes = Arc::<[_]>::from(nodes);
         let d = Arc::new(doc.clone());
-        self.edit_calls_cancellable(plugins, cancel, move |rt, timeout| {
+        self.edit_calls_cancellable(ProviderKind::SyntaxDecorations, plugins, cancel, move |rt, timeout| {
             rt.provide_syntax_decorations(&d, &owned_ranges, &owned_nodes, timeout)
         })
         .into_iter()
@@ -1327,6 +1419,23 @@ optional = ["project.read"]
         assert!(providers.tab_title_plugins(std::path::Path::new("/p/module.yaml/other.txt")).is_empty());
         drop(first);
         assert_eq!(providers.tab_title_plugins(path), vec!["second", "first"]);
+    }
+
+    #[test]
+    fn any_for_matches_language_and_wildcard() {
+        let providers = Arc::new(Providers::default());
+        let declare = |plugin: &str, kind, languages: &[&str]| {
+            providers.add(
+                plugin.into(),
+                Decl { kinds: vec![kind], languages: languages.iter().map(|l| (*l).into()).collect() },
+            )
+        };
+        let _a = declare("a", ProviderKind::Colors, &["text"]);
+        let _b = declare("b", ProviderKind::LineMarkers, &["*"]);
+        assert!(providers.any_for(ProviderKind::Colors, "text"));
+        assert!(!providers.any_for(ProviderKind::Colors, "rust"));
+        assert!(providers.any_for(ProviderKind::LineMarkers, "rust"));
+        assert!(!providers.any_for(ProviderKind::Hover, "text"));
     }
 
     #[test]

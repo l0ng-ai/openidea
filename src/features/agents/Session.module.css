@@ -31,12 +31,20 @@
 .fitWidth .stream {
   --session-content-width: 100%;
 }
+.wideWidth {
+  --session-content-width: max(var(--agent-conversation-width), var(--agent-conversation-width-wide));
+}
+.wideWidth .userMessage > .user,
+.wideWidth .userMessage > .editCard,
+.wideWidth .userMessage > .editNote,
+.wideWidth .userMessage > .editError,
 .fitWidth .userMessage > .user,
 .fitWidth .userMessage > .editCard,
 .fitWidth .userMessage > .editNote,
 .fitWidth .userMessage > .editError {
   max-width: var(--session-card-width);
 }
+.wideWidth .userMessage > .editCard,
 .fitWidth .userMessage > .editCard {
   width: var(--edit-width, var(--session-card-width));
 }
@@ -729,6 +737,9 @@
   padding: 4px 8px;
   border-bottom: 1px solid var(--border);
 }
+:global(:root[data-touch]) .findBar {
+  --size-icon-button-small: var(--phone-hit, 44px);
+}
 .findField {
   flex: 1;
   min-width: 0;
@@ -744,6 +755,27 @@
 }
 .stream ::highlight(agent-find-current) {
   background-color: var(--bg-text-search-result-current);
+}
+
+@keyframes searchHitFlash {
+  0% {
+    background-color: var(--bg-text-search-result-current);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.stream [data-search-hit] {
+  border-radius: var(--radius-control);
+  animation: searchHitFlash 1.8s var(--ease);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stream [data-search-hit] {
+    animation: none;
+    outline: 1px solid var(--focus-ring);
+  }
 }
 
 .user {
@@ -810,6 +842,8 @@
 }
 
 .markdown {
+  /* Mermaid labels are 16px: draw diagrams at the size that makes them match the chat text. */
+  --diagram-unit: calc(var(--agent-fs-ui, var(--fs-ui)) / 16);
   line-height: var(--agent-chat-line-height);
   overflow-wrap: anywhere;
 }
@@ -884,6 +918,31 @@
 .codeCopy:focus-visible,
 .codeCopy[data-copied] {
   opacity: 1;
+}
+:global(:root[data-touch]) {
+  .codeCopy {
+    opacity: 1;
+  }
+  /* Keep the button outside the horizontally scrolling code. */
+  .codeBlock:has(> .codeCopy) {
+    display: flex;
+    align-items: flex-start;
+    background: var(--md-code-bg);
+    border-radius: var(--radius-small);
+  }
+  .codeBlock:has(> .codeCopy) > :global(pre) {
+    flex: 1;
+    min-width: 0;
+    align-self: center;
+    background: transparent;
+  }
+  .codeBlock > .codeCopy {
+    position: static;
+    flex: none;
+    width: var(--phone-hit, 44px);
+    height: var(--phone-hit, 44px);
+    background: transparent;
+  }
 }
 .codeCopy[data-copied] {
   color: var(--success);
@@ -1726,6 +1785,37 @@
 .backgroundTask:hover {
   background: var(--bg-tree-hover);
 }
+.backgroundToggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+.backgroundOutput,
+.backgroundNote {
+  flex: none;
+  margin: 0;
+  padding: var(--space-1-5) var(--space-2);
+  color: var(--fg-secondary);
+  font-size: var(--agent-fs-small, var(--fs-small));
+}
+.backgroundOutput {
+  max-height: 240px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+  font-family: var(--agent-font-code, var(--font-mono));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .backgroundText {
   flex: 1;
   min-width: 0;
@@ -2295,6 +2385,13 @@
   color: var(--fg-muted);
 }
 
+/* The way out of a subagent's read-only page, at the foot where the composer would be. */
+.subagentFooter {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 0 var(--space-2) var(--space-2);
+}
 .subagentStrip {
   display: flex;
   flex-wrap: wrap;
@@ -3017,6 +3114,13 @@
   color: var(--fg);
   font-weight: 600;
 }
+.sessionInfoAccount {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .sessionInfoValue {
   color: var(--fg);
   font-size: var(--fs-small);
@@ -3287,6 +3391,10 @@
   border-top: 1px solid var(--border);
   background: var(--bg-app);
   font-size: var(--fs-small);
+}
+/* Room for the end of the output next to the other rows. */
+.activityDrawer:has(.backgroundOutput) {
+  max-height: 50vh;
 }
 .activityDrawer .planItem,
 .activityDrawer .planGoal {
@@ -3787,6 +3895,10 @@
   .permissionAnswers button {
     min-height: 36px;
     min-width: 36px;
+  }
+  /* As tall as its buttons, which the rule above makes 36px. */
+  .subagentChip {
+    height: 36px;
   }
   .question .questionOption {
     align-items: center;

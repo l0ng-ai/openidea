@@ -10,6 +10,7 @@
  * globally installed tools.
  */
 import type { CargoTarget, RunConfig } from "@/platform/ipc";
+import { cargoTestArgs } from "./cargoType";
 import { ipcPath, isAbsolutePath, isSameOrInside } from "@/platform/paths";
 import { isTestPath } from "@/platform/languageSettings";
 import { currentRoots } from "@/platform/projectRoots";
@@ -29,17 +30,17 @@ import {
   implicitPythonTests,
   projectPython,
   PYTHON_KINDS,
-  pythonTestRunner,
   testBasesFor,
   testConfigFor,
   relToCwd as relativeToCwd,
 } from "./context";
+import { pythonTestRunner } from "@/platform/pythonTestRunner";
 import { djangoLabel, djangoTestsOf, hasDjangoTests } from "./djangoTypes";
 import { dotnetProjectProduction, isDotnetProjectFile } from "./dotnetTypes";
 import { firstTopLevelType, scanJvmTargets, simpleClassName } from "./jvmTargets";
 import { isWindows } from "./jvmTypes";
 import { inheritedRunTargets } from "./inheritedMain";
-import { withMavenTests } from "./mavenTests";
+import { mavenPackagePattern, withMavenTests } from "./mavenTests";
 import { escapeRegExp } from "./testing/rerun";
 import { pytestSelection } from "./testing/pytest";
 import { unittestSelection } from "./testing/pythonUnittest";
@@ -902,7 +903,7 @@ function cargoTargetProduction(input: ContextInput, s: FileSite, target: CargoTa
   }
   const name = tests ? element.name : `cargo ${subcommand} ${target.name}`;
   const config: RunConfig = {
-    ...fileConfig(s, "cargo", "cargo", args, subcommand === "bench" ? null : "codelldb"),
+    ...fileConfig(s, "cargo", "cargo", cargoTestArgs(args), subcommand === "bench" ? null : "codelldb"),
     id: `context:file:${s.idPath}#${hash(target.manifestPath)}:${target.kind}:${target.name}${tests ? `:${element.path.join("::")}${bench ? ":bench" : ""}` : ""}`,
     name,
     cwd,
@@ -1622,7 +1623,7 @@ export function produceDirectory(input: ContextInput): Produced | null {
       const pkg = packagePath.replace(/\//g, ".");
       return base.kind === "gradle"
         ? make(moduleBase, `Tests in '${pkg}'`, [...moduleBase.args, "--tests", `${pkg}.*`])
-        : make(moduleBase, `Tests in '${pkg}'`, withMavenTests(base.args, `${pkg}.**.*`));
+        : make(moduleBase, `Tests in '${pkg}'`, withMavenTests(base.args, mavenPackagePattern(pkg)));
     }
   }
   const js = closest(["npm", "bun", "deno"]);
@@ -1646,7 +1647,8 @@ export function produceDirectory(input: ContextInput): Produced | null {
           : undefined));
   const go = closest(["go"]);
   const cargo = closest(["cargo"]);
-  if (cargo && /(^|\/)tests$/.test(rel) && !js && !py) return make(cargo, "All Tests", [...cargo.args, "--tests"]);
+  if (cargo && /(^|\/)tests$/.test(rel) && !js && !py)
+    return make(cargo, "All Tests", cargoTestArgs(cargo.args, ["--tests"]));
   if (py && (!js || /(^|\/)tests?$/.test(rel))) {
     const tests = pytestSelection(py, [relToCwd(py) || "."]);
     return make({ ...py, ...tests }, testsIn, tests.args);

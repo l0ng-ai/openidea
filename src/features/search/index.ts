@@ -23,8 +23,7 @@ import {
   registerToolWindow,
   searchCategories,
 } from "@/workbench/contributions";
-import { BookmarkPopupsOverlay } from "./bookmarks/BookmarkPopups";
-import { bookmarkGutter } from "./bookmarks/gutter";
+import { bookmarkGutter, followClosedBookmarks } from "./bookmarks/gutter";
 import {
   fileBookmarksInList,
   bookmarkByMnemonic,
@@ -33,6 +32,7 @@ import {
   followFileMoves,
   hasBookmark,
   isBookmarkThere,
+  linesOf,
   loadBookmarks,
   openBookmark,
   pathBookmarkAt,
@@ -55,6 +55,7 @@ import { ScopesDialogOverlay, showScopesDialog } from "./find/ScopesDialog";
 import { hideFindPopup, parseFindArg, runFindPopupCommand, showFindPopup, useFindPopup } from "./find/store";
 import {
   disposeFindWindow,
+  findTreeActions,
   openEditorResults,
   rerunActiveFindTab,
   rerunFindTab,
@@ -65,6 +66,12 @@ import { cycleSwitcher, hideRecentPopup, showRecentPopup, useRecentPopup } from 
 import { useFileStructurePopup } from "./structure/popupStore";
 import { useOutline, useStructureHeaderMenu, useStructureOptions } from "./structure/store";
 import { tx } from "@/platform/i18n";
+
+const BookmarkPopupsOverlay = lazyWhen(
+  () => useBookmarkPopups((s) => !!(s.chooser || s.list || s.editing || s.naming)),
+  () => import("./bookmarks/BookmarkPopups").then((m) => m.BookmarkPopupsOverlay),
+  { prefetch: true },
+);
 
 const MAX_QUERY = 200;
 
@@ -176,6 +183,28 @@ async function jumpBookmark(dir: 1 | -1) {
   }
 }
 
+/** The line of the next bookmark in the active editor's file, going round at its end as IDEA does. */
+function bookmarkLineInEditor(dir: 1 | -1): { path: string; line: number } | null {
+  const at = caretLine();
+  const handle = activeEditor();
+  if (!at || !handle) return null;
+  // The file may have got shorter while nothing watched it.
+  const { lines: count } = handle.view.state.doc;
+  const there = useBookmarks.getState().items.filter((b) => !b.lost && b.line < count);
+  const lines = linesOf(there, at.path);
+  const line =
+    dir === 1
+      ? (lines.find((l) => l > at.line) ?? lines[0])
+      : (lines.findLast((l) => l < at.line) ?? lines[lines.length - 1]);
+  // The tab's own path: a file opened through a link has the bookmarks of the file it leads to.
+  return line === undefined || line === at.line ? null : { path: handle.tabPath ?? at.path, line };
+}
+
+function jumpBookmarkInEditor(dir: 1 | -1) {
+  const next = bookmarkLineInEditor(dir);
+  if (next) return openLocation(next.path, { line: next.line, col: 0 });
+}
+
 const useEverywhereOpen = () => useSearchEverywhere((s) => s.open);
 const useRecentOpen = () => useRecentPopup((s) => s.open !== null);
 const useFindOpen = () => useFindPopup((s) => s.open);
@@ -210,6 +239,7 @@ export function activate(): void | (() => void) {
   registerCategoryActions();
 
   const disposers: Array<() => void> = [
+    followClosedBookmarks(),
     onSearchCategoriesChanged(registerCategoryActions),
     installTracking(),
     provideFindResults(openEditorResults),
@@ -324,7 +354,6 @@ export function activate(): void | (() => void) {
             : []),
           {
             label: on ? "Delete Bookmark" : "Add Bookmark",
-            ...(on ? {} : { icon: "bookmark" as const }),
             shortcut: shortcutLabel("navigate.toggleBookmark"),
             run: () => void executeAction("navigate.toggleBookmark", { path, line }),
           },
@@ -346,7 +375,6 @@ export function activate(): void | (() => void) {
         return [
           {
             label: on ? "Remove Bookmark" : "Add Bookmark",
-            icon: "bookmark",
             run: () => void executeAction("bookmarks.toggleFileBookmark", { targets }),
           },
         ];
@@ -461,7 +489,6 @@ export function activate(): void | (() => void) {
         id: "find.inPath",
         title: "Find in Files…",
         category: "Find",
-        icon: "search",
         keywords: ["grep", "search in path"],
         when: "projectOpen",
         run: ({ arg, ctx }) => {
@@ -477,6 +504,24 @@ export function activate(): void | (() => void) {
         icon: "refresh",
         when: "projectOpen && activeToolWindow == 'find'",
         run: rerunActiveFindTab,
+      },
+      {
+        id: "find.expandAll",
+        title: "Expand All",
+        category: "Find",
+        icon: "expand-all",
+        when: "projectOpen && activeToolWindow == 'find'",
+        keyWhen: "!embeddedEditorFocus && !findBarFocus",
+        run: () => findTreeActions.setAll?.(false),
+      },
+      {
+        id: "find.collapseAll",
+        title: "Collapse All",
+        category: "Find",
+        icon: "collapse-all",
+        when: "projectOpen && activeToolWindow == 'find'",
+        keyWhen: "!embeddedEditorFocus && !findBarFocus",
+        run: () => findTreeActions.setAll?.(true),
       },
       {
         // IDEA's ExportToTextFile in the Find tool window (Alt+O in the results' context menu).
@@ -502,7 +547,6 @@ export function activate(): void | (() => void) {
         id: "find.replaceInPath",
         title: "Replace in Files…",
         category: "Find",
-        icon: "replace",
         when: "projectOpen",
         run: ({ arg, ctx }) => {
           closeAllPopups("find");
@@ -667,6 +711,22 @@ export function activate(): void | (() => void) {
         category: "Bookmarks",
         when: "projectOpen",
         run: () => jumpBookmark(-1),
+      },
+      {
+        id: "navigate.nextBookmarkInEditor",
+        title: "Next Line Bookmark in Editor",
+        category: "Bookmarks",
+        when: "projectOpen",
+        enabled: () => !!bookmarkLineInEditor(1),
+        run: () => jumpBookmarkInEditor(1),
+      },
+      {
+        id: "navigate.prevBookmarkInEditor",
+        title: "Previous Line Bookmark in Editor",
+        category: "Bookmarks",
+        when: "projectOpen",
+        enabled: () => !!bookmarkLineInEditor(-1),
+        run: () => jumpBookmarkInEditor(-1),
       },
     ]),
   ];

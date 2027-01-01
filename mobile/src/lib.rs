@@ -780,9 +780,11 @@ async fn establish(
         os: String,
         home: String,
     }
-    let (info, commands): (ServerInfo, Vec<String>) =
-        tokio::try_join!(peer.request("initialize", json!({}), None), peer.request("commands", json!({}), None))
-            .map_err(|e| failure("unavailable", e))?;
+    let (info, commands): (ServerInfo, Vec<String>) = tokio::try_join!(
+        peer.request("initialize", json!({ "acceptEncoding": "gzip" }), None),
+        peer.request("commands", json!({}), None)
+    )
+    .map_err(|e| failure("unavailable", e))?;
     // A cancellation can race the last poll of the handshake.
     if attempt.fired() {
         return Err(failure("cancelled", "connection cancelled"));
@@ -1103,7 +1105,9 @@ pub fn run() {
     }));
     // HTTPS clients (iroh's relays) need a process-wide crypto provider.
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let builder = ssh::install(tauri::Builder::default());
+    let builder = ssh::install(tauri::Builder::default())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_clipboard_manager::init());
     #[cfg(target_os = "android")]
     let builder = builder.plugin(system_bars_plugin());
     // Pairing by QR code: the camera reads the code the desktop shows.

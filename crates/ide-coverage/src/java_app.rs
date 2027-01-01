@@ -1,9 +1,10 @@
 //! Coverage of a Java application (`java -cp … Main`): the JaCoCo agent records the project's
 //! classes into an execution data file the JVM writes when it exits, then JaCoCo's command line
-//! tool turns it into an XML report against the class folders on the launch's classpath.
+//! tool turns it into an XML report against the class folders on the launch's classpath, or
+//! the project's classes in the JAR it starts (`java -jar`).
 
 use crate::plan::{ready, unsupported};
-use crate::{Accumulator, CoveragePrepared, CoverageReportSpec, CoverageSuite, jacoco};
+use crate::{Accumulator, CoveragePrepared, CoverageReportSpec, CoverageSuite, jacoco, jar_app};
 use ide_core::{IdeError, IdeResult, IpcPath};
 use ide_run::{RunConfig, java_agent, java_cmdline};
 use std::path::{Path, PathBuf};
@@ -19,9 +20,9 @@ pub struct JacocoJars {
     pub cli: PathBuf,
 }
 
-/// Whether [`prepare_java`] covers this configuration: a main class started by the IDE.
+/// Whether [`prepare_java`] covers this configuration: a main class or JAR started by the IDE.
 pub fn is_java_application(config: &RunConfig) -> bool {
-    matches!(config.kind.as_str(), "application" | "spring-boot") && !config.is_test
+    matches!(config.kind.as_str(), "application" | "spring-boot" | "jar-application") && !config.is_test
 }
 
 /// `config`, whose classpath and `java` are resolved, with the agent. `sources` are the
@@ -34,9 +35,23 @@ pub fn prepare_java(
     sources: Vec<PathBuf>,
 ) -> CoveragePrepared {
     let dir = ide_run::wrap::run_dir(root, config);
+    let exec = out.join("jacoco.exec");
+    let from_jar = config.kind == "jar-application";
+    let entries = if from_jar {
+        let Some(jar) = jar_app::path(&config.args, &dir) else {
+            return unsupported("The configuration does not name a JAR.");
+        };
+        let unpacked = staged_classes(&exec);
+        if let Err(e) = jar_app::unpack(&jar, &sources, &unpacked) {
+            return unsupported(format!("Cannot read the classes of {}: {e}", jar.display()));
+        }
+        vec![unpacked]
+    } else {
+        java_cmdline::launch_paths(&config.args, &dir, cfg!(windows))
+    };
     let mut classes = Vec::new();
     let mut includes = Vec::new();
-    for entry in java_cmdline::launch_paths(&config.args, &dir, cfg!(windows)).into_iter().flat_map(class_roots) {
+    for entry in entries.into_iter().flat_map(class_roots) {
         let found = includes.len();
         packages(&entry, &mut Vec::new(), &mut includes);
         if includes.len() > found {
@@ -44,9 +59,12 @@ pub fn prepare_java(
         }
     }
     if classes.is_empty() {
-        return unsupported("The classpath has no folder with compiled classes of the project.");
+        return unsupported(if from_jar {
+            "The JAR has no classes of the project's source folders."
+        } else {
+            "The classpath has no folder with compiled classes of the project."
+        });
     }
-    let exec = out.join("jacoco.exec");
     let exec_name = exec.to_string_lossy();
     // The agent splits its options at commas and the names from the values at `=`.
     if exec_name.contains([',', '=']) {
@@ -121,6 +139,11 @@ fn packages(dir: &Path, package: &mut Vec<String>, out: &mut Vec<String>) {
     }
 }
 
+/// The folder the classes of the run writing `exec` are put together in; those of a JAR already are.
+fn staged_classes(exec: &Path) -> PathBuf {
+    exec.with_extension("classes")
+}
+
 /// Puts the classes of the class folder `dir` into `to`, keeping those already there: of two
 /// classes with one name the JVM loads the first on the classpath, and JaCoCo refuses both.
 fn stage(dir: &Path, to: &Path, depth: usize) -> std::io::Result<()> {
@@ -149,7 +172,7 @@ pub(crate) fn collect(
     classes: &[IpcPath],
     sources: &[IpcPath],
 ) -> IdeResult<CoverageSuite> {
-    let (staged, xml) = (exec.with_extension("classes"), exec.with_extension("xml"));
+    let (staged, xml) = (staged_classes(exec), exec.with_extension("xml"));
     let suite = report(java, cli, exec, classes, &staged, &xml).and_then(|xml| {
         let mut acc = Accumulator { has_branches: true, ..Default::default() };
         let roots = sources.iter().map(|root| root.to_path_buf());
@@ -230,7 +253,83 @@ mod tests {
         assert!(!is_java_application(&c));
         c.is_test = false;
         c.kind = "jar-application".into();
+        assert!(is_java_application(&c));
+        c.kind = "java".into();
         assert!(!is_java_application(&c));
+    }
+
+    /// A JAR of `entries`; a class's content is its entry name.
+    fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, content) in entries {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(if content.is_empty() { name.as_bytes() } else { content }).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    fn prepare_jar(root: &Path, args: &[&str]) -> CoveragePrepared {
+        let sources = ["app/src/main/java", "lib/src/main/kotlin"].map(|dir| root.join(dir)).to_vec();
+        let c = RunConfig { kind: "jar-application".into(), ..config(args) };
+        prepare_java(root, &c, &root.join("out"), &jars(), sources)
+    }
+
+    #[test]
+    fn a_jar_gives_the_classes_of_the_projects_packages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        touch(root.join("app/src/main/java/com/acme/app/Main.java"));
+        touch(root.join("lib/src/main/kotlin/util/Strings.kt"));
+        std::fs::write(root.join("lib/src/main/kotlin/util/Strings.kt"), "package com.acme.util\n").unwrap();
+        let library = zip(&[("com/acme/util/StringsKt.class", b""), ("com/acme/app/Main.class", b"second")]);
+        let boot = zip(&[
+            ("org/springframework/boot/loader/JarLauncher.class", b""),
+            ("BOOT-INF/lib/util.jar", &library),
+            ("BOOT-INF/lib/broken.jar", b"no zip"),
+            ("BOOT-INF/lib/dep.jar", &zip(&[("org/dep/Dep.class", b"")])),
+            ("BOOT-INF/classes/com/acme/app/Main.class", b""),
+            ("BOOT-INF/classes/com/acme/app/../../../../x.class", b""),
+            ("BOOT-INF/classes/META-INF/versions/9/com/acme/app/Main.class", b""),
+        ]);
+        std::fs::create_dir_all(root.join("libs dir")).unwrap();
+        std::fs::write(root.join("boot.jar"), boot).unwrap();
+        std::fs::write(root.join("libs dir/util.jar"), &library).unwrap();
+        let class_path = b"Manifest-Version: 1.0\r\nClass-Path: missing.jar libs%20d\r\n ir/util.jar app/\r\n\r\n";
+        let plain = zip(&[("META-INF/MANIFEST.MF", class_path), ("com/acme/app/Main.class", b"")]);
+        std::fs::write(root.join("plain.jar"), plain).unwrap();
+
+        for (jar, main) in
+            [("boot.jar", "BOOT-INF/classes/com/acme/app/Main.class"), ("plain.jar", "com/acme/app/Main.class")]
+        {
+            let plan = prepare_jar(root, &["-Xmx1g", "-jar", jar, "-jar", "arg"]);
+            let CoveragePrepared::Ready { launch, report, .. } = plan else { panic!("{plan:?}") };
+            assert!(launch.args[1].ends_with(",includes=com.acme.app.*:com.acme.util.*"), "{:?}", launch.args);
+            assert_eq!(launch.args[2..], ["-jar", jar, "-jar", "arg"]);
+            let CoverageReportSpec::JacocoExec { classes, exec, .. } = report else { panic!("{report:?}") };
+            let [unpacked] = classes.as_slice() else { panic!("{classes:?}") };
+            assert_eq!(std::fs::read_to_string(unpacked.join("com/acme/app/Main.class")).unwrap(), main);
+            assert!(unpacked.join("com/acme/util/StringsKt.class").is_file());
+            assert!(!unpacked.join("org").exists());
+            assert!(!root.join("x.class").exists());
+            // Reporting deletes them with the rest of the run's folder.
+            assert!(collect("java", Path::new("cli.jar"), &exec, &classes, &[]).is_err());
+            assert!(!root.join("out").exists());
+        }
+    }
+
+    #[test]
+    fn refuses_a_jar_without_classes_of_the_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        touch(tmp.path().join("app/src/main/java/com/acme/app/Main.java"));
+        std::fs::write(tmp.path().join("tool.jar"), zip(&[("org/tool/Main.class", b"")])).unwrap();
+        let reason = |args: &[&str]| match prepare_jar(tmp.path(), args) {
+            CoveragePrepared::Unsupported { reason } => reason,
+            plan => panic!("{plan:?}"),
+        };
+        assert!(reason(&["-jar", "tool.jar"]).contains("no classes of the project"));
+        assert!(reason(&["-jar", "missing.jar"]).contains("missing.jar"));
+        assert!(reason(&["-jar"]).contains("does not name a JAR"));
     }
 
     #[test]

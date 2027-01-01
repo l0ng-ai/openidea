@@ -4,15 +4,19 @@
 //! feature crates depend on `ide-core` and never on each other's internals.
 //! All IPC-facing types derive `specta::Type`, which generates `src/bindings.ts`.
 
+pub mod ai_policy;
 pub mod build_jobs;
 pub mod canonical;
 pub mod cli_process;
 pub mod cmake_file_api;
 pub mod container;
 pub mod editor_settings;
+pub mod elevated;
 pub mod error;
 pub mod event;
 pub mod go;
+pub mod gradle;
+pub mod html_encoding;
 pub mod ids;
 pub mod ignored;
 pub mod input;
@@ -49,6 +53,7 @@ pub mod version_managers;
 pub mod web_server_settings;
 pub mod workflow_settings;
 pub mod wsl;
+pub mod xml_encoding;
 
 pub use canonical::canonicalize;
 pub use error::{IdeError, IdeResult};

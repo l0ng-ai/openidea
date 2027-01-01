@@ -9,6 +9,7 @@ import {
   shortcutOverride,
   shortcutParent,
 } from "@/platform/keymaps/shortcutInheritance";
+import type { ActionAbbreviations } from "@/platform/actionAbbreviations";
 import { allActions, type Action } from "@/platform/actions";
 import { evaluateWhen, type ContextKeys } from "@/platform/context";
 import {
@@ -77,6 +78,44 @@ export function switchPreset(draft: KeymapDraft, preset: string): KeymapDraft {
   const next: KeymapDraft = { preset, overrides: {} };
   for (const [id, keys] of Object.entries(draft.overrides)) next.overrides = withBindings(next, id, keys);
   return next;
+}
+
+/** Whether `actionId` already has `abbreviation` (trimmed, case-sensitive). */
+export function actionHasAbbreviation(
+  abbreviations: ActionAbbreviations,
+  actionId: string,
+  abbreviation: string,
+): boolean {
+  const code = abbreviation.trim();
+  return !!code && (abbreviations[actionId] ?? []).includes(code);
+}
+
+/** Adds `abbreviation` to `actionId`; trimmed, ignoring duplicates. */
+export function addAbbreviation(
+  abbreviations: ActionAbbreviations,
+  actionId: string,
+  abbreviation: string,
+): ActionAbbreviations {
+  const code = abbreviation.trim();
+  if (!code || actionHasAbbreviation(abbreviations, actionId, code)) return abbreviations;
+  return { ...abbreviations, [actionId]: [...(abbreviations[actionId] ?? []), code] };
+}
+
+/** Removes `abbreviation` from `actionId`; drops the action when it has none left. */
+export function removeAbbreviation(
+  abbreviations: ActionAbbreviations,
+  actionId: string,
+  abbreviation: string,
+): ActionAbbreviations {
+  const current = abbreviations[actionId];
+  if (!current) return abbreviations;
+  const code = abbreviation.trim();
+  const next = current.filter((existing) => existing !== code);
+  if (next.length === current.length) return abbreviations;
+  const out = { ...abbreviations };
+  if (next.length) out[actionId] = next;
+  else delete out[actionId];
+  return out;
 }
 
 // ---------------------------------------------------------------------------

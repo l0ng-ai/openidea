@@ -3,14 +3,17 @@
 //! [`PluginEvent`]s addressed to it (notifications, consent requests, tasks)
 //! plus broadcasts (list/theme/status item changes).
 
+use crate::commands::window::{ProgressThrottle, UpdateProgress};
 use crate::state::AppState;
 use ide_command::desktop_command;
-use ide_core::{IdeError, IdeResult};
+use ide_core::{IdeError, IdeResult, RequestId};
 use ide_extension::ActivationEvent;
+use ide_extension::install_set::InstallSet;
 use ide_host::plugins::intellij::{self, InstalledIntellijTheme, IntellijThemeSource};
 use ide_host::plugins::{
-    ActiveTheme, CatalogPlugin, Consent, EventKind, HostWorkspace, InstallPreview, PackageFile, PluginEvent,
-    PluginHost, PluginInfo, PluginScreenshot, PluginsSnapshot,
+    ActiveTheme, CatalogPlugin, Consent, ConsentedPackage, DownloadWatch, EventKind, HostWorkspace, InstallPreview,
+    PackageFile, PluginEvent, PluginEventSink, PluginHost, PluginHostConfig, PluginInfo, PluginScreenshot,
+    PluginsSnapshot,
 };
 use ide_plugin::Limits;
 use parking_lot::Mutex;
@@ -43,7 +46,7 @@ impl Subscribers {
     }
 
     /// Sends `event` to `client`, or without one to every window `allowed` accepts. A modeless
-    /// dialog revealed from a background event opens in one window: `preferred` (the last
+    /// dialog revealed from a background event, or a permission dialog, opens in one window: `preferred` (the last
     /// focused) when it can take it, else the first that can; with none subscribed yet it
     /// waits for the next window.
     fn deliver(
@@ -65,7 +68,7 @@ impl Subscribers {
                 }
             }
             // The host only allows a declared modeless dialog to be revealed without a window.
-            None if matches!(event, PluginEvent::RevealView { .. }) => {
+            None if matches!(event, PluginEvent::RevealView { .. } | PluginEvent::ConsentRequested { .. }) => {
                 let mut labels: Vec<String> = self.channels.keys().filter(|l| allowed(l)).cloned().collect();
                 if let Some(first) = preferred.and_then(|p| labels.iter().position(|l| l == p)) {
                     labels[..=first].rotate_right(1);
@@ -196,10 +199,22 @@ pub fn create_host(app: &AppHandle, data_dir: &Path, project_host: &Arc<ide_host
         }
         deliver_filtered(Some(&app), client, event);
     };
+    let host = ide_host::plugins::construct(host_config(data_dir, project_host, Arc::new(sink)))?;
+    #[cfg(any(windows, target_os = "macos"))]
+    super::input_method::install_reader(input_app, &host);
+    Ok(host)
+}
+
+/// The plugins under `<app-data>/plugins`, for the projects of `project_host`.
+pub(crate) fn host_config(
+    data_dir: &Path,
+    project_host: &Arc<ide_host::Host>,
+    sink: Arc<dyn PluginEventSink>,
+) -> PluginHostConfig {
     let weak = Arc::downgrade(project_host);
-    let host = ide_host::plugins::construct(ide_host::plugins::PluginHostConfig {
+    PluginHostConfig {
         plugins_dir: data_dir.join("plugins"),
-        sink: Arc::new(sink),
+        sink,
         workspace: Some(Arc::new(HostWorkspace(Arc::downgrade(project_host)))),
         secret_store: {
             #[cfg(target_os = "macos")]
@@ -222,10 +237,7 @@ pub fn create_host(app: &AppHandle, data_dir: &Path, project_host: &Arc<ide_host
         host_wiring: Some(project_host.clone()),
         limits: Limits::default(),
         timing: Default::default(),
-    })?;
-    #[cfg(any(windows, target_os = "macos"))]
-    super::input_method::install_reader(input_app, &host);
-    Ok(host)
+    }
 }
 
 fn join_err(e: impl std::fmt::Display) -> IdeError {
@@ -311,13 +323,22 @@ pub async fn plugin_set_project_enabled(
     .await
 }
 
-/// Validates the package in `path` for the install page (nothing is copied).
+/// Validates the package in `path` for the install page (nothing is copied). `together`: the
+/// packages installed together with it, whose APIs it may call.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub async fn plugin_preview_install(state: State<'_, AppState>, path: PathBuf) -> IdeResult<InstallPreview> {
+pub async fn plugin_preview_install(
+    state: State<'_, AppState>,
+    path: PathBuf,
+    together: Vec<PathBuf>,
+) -> IdeResult<InstallPreview> {
     let host = state.plugins.clone();
-    blocking(move || host.preview_install(&path)).await
+    blocking(move || {
+        let together: Vec<&Path> = together.iter().map(PathBuf::as_path).collect();
+        host.preview_install_with(&path, &together)
+    })
+    .await
 }
 
 /// Installs the plugin package in `path` (a folder with `plugin.toml`) with
@@ -328,6 +349,18 @@ pub async fn plugin_preview_install(state: State<'_, AppState>, path: PathBuf) -
 pub async fn plugin_install_dir(state: State<'_, AppState>, path: PathBuf, consent: Consent) -> IdeResult<PluginInfo> {
     let host = state.plugins.clone();
     blocking(move || host.install_from_dir(&path, &consent)).await
+}
+
+/// Installs `packages` in order, or none of them: a plugin after the plugins it depends on.
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_install_set(
+    state: State<'_, AppState>,
+    packages: Vec<ConsentedPackage>,
+) -> IdeResult<Vec<PluginInfo>> {
+    let host = state.plugins.clone();
+    blocking(move || host.install_set(&packages)).await
 }
 
 /// Confirms a plugin waiting for consent (project plugins, new capabilities).
@@ -406,6 +439,50 @@ pub async fn plugin_forget_net_setting(
 ) -> IdeResult<PluginInfo> {
     let plugins = state.plugins.clone();
     blocking(move || plugins.forget_net_setting(&id, &setting, http)).await
+}
+
+/// The folder path a `fs.read:setting:` grant derives from `value`, validated
+/// with the manifest path rules; an error refuses the value.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_fs_read_setting_path(
+    state: State<'_, AppState>,
+    id: String,
+    setting: String,
+    value: String,
+) -> IdeResult<String> {
+    let plugins = state.plugins.clone();
+    blocking(move || plugins.fs_read_setting_path(&id, &setting, &value)).await
+}
+
+/// Approves `path` for the plugin's `fs.read:setting:<key>` grant (applied in
+/// Settings, or the pending row); refused when the setting no longer holds it.
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_approve_fs_read_setting(
+    state: State<'_, AppState>,
+    id: String,
+    setting: String,
+    path: String,
+) -> IdeResult<PluginInfo> {
+    let plugins = state.plugins.clone();
+    blocking(move || plugins.approve_fs_read_setting(&id, &setting, &path)).await
+}
+
+/// Drops the approved folder path of a `fs.read:setting:<key>` grant (revoked,
+/// or the setting's value cleared).
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_forget_fs_read_setting(
+    state: State<'_, AppState>,
+    id: String,
+    setting: String,
+) -> IdeResult<PluginInfo> {
+    let plugins = state.plugins.clone();
+    blocking(move || plugins.forget_fs_read_setting(&id, &setting)).await
 }
 
 /// Validated assets of a plugin whose id starts with `prefix` (icon theme mapping and SVGs).
@@ -495,11 +572,31 @@ pub(crate) async fn plugin_event_kinds(window: tauri::Window) -> Vec<EventKind> 
 #[tauri::command]
 #[specta::specta]
 pub fn plugin_web_page(
+    window: tauri::Window,
     state: State<'_, AppState>,
     plugin_id: String,
     view: String,
+    detached_frame: Option<String>,
 ) -> IdeResult<ide_host::plugins::web::WebPage> {
-    state.plugins.web_page(&plugin_id, &view)
+    let page = state.plugins.web_page(&plugin_id, &view)?;
+    // WebView2 does not route the subresources of a cross-origin iframe in a window.open()
+    // popup to the custom protocol (see `crate::plugin_web`).
+    if cfg!(windows)
+        && let Some(frame) = detached_frame
+        && let Some(path) =
+            crate::plugin_web::loopback_url(&state.plugins, window.label(), &frame, &plugin_id, &view, &page.path)
+    {
+        return Ok(ide_host::plugins::web::WebPage { path });
+    }
+    Ok(page)
+}
+
+/// Gives up the loopback URL [`plugin_web_page`] made for `detached_frame`.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn plugin_web_page_release(window: tauri::Window, detached_frame: String) {
+    crate::plugin_web::release_frame(window.label(), &detached_frame);
 }
 
 #[desktop_command(trust = trusted)]
@@ -631,6 +728,15 @@ pub fn plugin_market_url(state: State<'_, AppState>) -> Option<String> {
     state.plugins.market_url()
 }
 
+/// When the marketplace's plugins were last read (Unix ms).
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn plugin_market_read_at(state: State<'_, AppState>) -> Option<f64> {
+    let read = state.plugins.market_read_at()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(read.as_millis() as f64)
+}
+
 /// Sets the marketplace index URL (an `https://…/index.json` or a local path; `None` for the default).
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -639,13 +745,46 @@ pub fn plugin_set_market_url(state: State<'_, AppState>, url: Option<String>) {
     state.plugins.set_market_url(url);
 }
 
-/// Downloads and checks a marketplace plugin; returns the folder for the install page.
+/// What installing a marketplace plugin brings along, with the optional dependencies in `optional`.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub async fn plugin_market_download(state: State<'_, AppState>, id: String) -> IdeResult<PathBuf> {
+pub async fn plugin_market_install_set(
+    state: State<'_, AppState>,
+    id: String,
+    optional: Vec<String>,
+) -> IdeResult<InstallSet> {
     let host = state.plugins.clone();
-    blocking(move || host.download_market_plugin(&id)).await
+    blocking(move || host.market_install_set(&id, &optional)).await
+}
+
+/// Downloads and checks a marketplace plugin (`version`, or the one offered); returns the folder for the install page.
+/// Streams the bytes read to `on_progress`; cancellable through `request`.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_market_download(
+    state: State<'_, AppState>,
+    id: String,
+    version: Option<String>,
+    request: RequestId,
+    on_progress: Channel<UpdateProgress>,
+) -> IdeResult<PathBuf> {
+    let host = state.plugins.clone();
+    let cancel = state.begin_request(request);
+    let result = blocking(move || {
+        let throttle = Mutex::new(ProgressThrottle::default());
+        let progress = |read, total| {
+            if let Some(progress) = throttle.lock().report(read, total) {
+                let _ = on_progress.send(progress);
+            }
+        };
+        let watch = DownloadWatch { progress: &progress, cancel: &cancel };
+        host.download_market_version_watched(&id, version.as_deref(), Some(watch))
+    })
+    .await;
+    state.end_request(request);
+    result
 }
 
 /// Downloads the marketplace's newer version of the installed plugin `id` without installing it:
@@ -900,18 +1039,24 @@ pub fn plugin_set_theme_frame(state: State<'_, AppState>, color: Option<String>)
 
 ide_command::desktop_domain!(
     plugin_activation_event,
+    plugin_approve_fs_read_setting,
     plugin_approve_net_setting,
     plugin_assets,
     plugin_catalog,
     plugin_download_update,
+    plugin_forget_fs_read_setting,
     plugin_forget_net_setting,
+    plugin_fs_read_setting_path,
     plugin_grant,
     plugin_install_dir,
+    plugin_install_set,
     plugin_installed_intellij_themes,
     plugin_list,
     plugin_log_tab_spawn,
     plugin_market,
     plugin_market_download,
+    plugin_market_install_set,
+    plugin_market_read_at,
     plugin_market_screenshots,
     plugin_market_url,
     plugin_net_setting_host,
@@ -936,6 +1081,7 @@ ide_command::desktop_domain!(
     plugin_uninstall,
     plugin_unpack_package,
     plugin_web_page,
+    plugin_web_page_release,
     plugin_web_pty_spawn,
     plugin_web_read_file,
     plugin_web_save_file,
@@ -956,7 +1102,7 @@ mod tests {
     }
 
     fn reveal_dialog() -> PluginEvent {
-        PluginEvent::RevealView { plugin_id: "test.backup".to_owned(), view: "backup-results".to_owned() }
+        PluginEvent::RevealView { plugin_id: "test.backup".to_owned(), view: "backup-results".to_owned(), anchor: None }
     }
 
     #[test]
@@ -975,6 +1121,20 @@ mod tests {
         assert_eq!(second.try_iter().count(), 0);
 
         subscribers.deliver(Some("second"), event.clone(), &|_| true, None);
+        assert_eq!(second.try_iter().collect::<Vec<_>>(), [event]);
+        assert_eq!(first.try_iter().count(), 0);
+    }
+
+    #[test]
+    fn a_permission_dialog_opens_in_one_window() {
+        let mut subscribers = Subscribers::default();
+        let (first_channel, first) = recording_channel();
+        subscribers.subscribe("main", first_channel);
+        let (second_channel, second) = recording_channel();
+        subscribers.subscribe("second", second_channel);
+
+        let event = PluginEvent::ConsentRequested { plugin_id: "acme.reader".into(), capabilities: Vec::new() };
+        subscribers.deliver(None, event.clone(), &|_| true, Some("second"));
         assert_eq!(second.try_iter().collect::<Vec<_>>(), [event]);
         assert_eq!(first.try_iter().count(), 0);
     }

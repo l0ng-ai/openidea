@@ -235,7 +235,7 @@ export async function classModules(binaryName: string): Promise<string[]> {
   const matches = (await Promise.all(names.map((name) => call(commands.findFiles(name, 1000)))))
     .flat()
     .filter((file) => names.includes(file.relPath.split("/").pop()!));
-  const configs = await call(commands.runConfigs());
+  const configs = await call(commands.runConfigs(null));
   const modules = new Set<string>();
   for (const file of matches) {
     // oxlint-disable-next-line no-await-in-loop -- keep read errors in candidate order and hold only one source text at a time
@@ -292,11 +292,14 @@ export async function resolveJavaLaunch(
   request: RequestId,
   build?: JavaBuildFollower,
   includeProvided = false,
+  gradle = false,
 ): Promise<JavaLaunchInfo> {
   const channel = new Channel<BuildEvent>();
   channel.onmessage = (e) => build?.onEvent(e);
   try {
-    const info = await call(commands.javaResolveLaunch(module, test, policy, request, includeProvided, channel));
+    const info = await call(
+      commands.javaResolveLaunch(module, test, policy, request, includeProvided, gradle, channel),
+    );
     build?.finish(info.build === "failed" ? "failed" : info.build === "cancelled" ? "cancelled" : "success");
     return info;
   } catch (e) {

@@ -16,7 +16,8 @@
 //! `$randomInt` / `$random.integer`, `$random.integer(from, to)`, `$random.float`,
 //! `$random.float(from, to)`, `$random.alphabetic(length)`, `$random.alphanumeric(length)`,
 //! `$random.hexadecimal(length)`, `$random.email`) are cached only for requests with pre-request
-//! scripts. `$env.NAME` is a variable of the operating system.
+//! scripts. `$env.NAME` is a variable of the operating system. `$auth.token("id")` is an access
+//! token fetched beforehand ([`crate::auth`]).
 
 use ide_core::{IdeError, IdeResult, IpcPath};
 use serde::{Deserialize, Serialize};
@@ -35,12 +36,19 @@ type EnvMap = BTreeMap<String, BTreeMap<String, String>>;
 /// The environment object of the private file that .
 const SSL_CONFIGURATION: &str = "SSLConfiguration";
 
+/// The environment object whose `Auth` holds the configurations of `$auth.token`.
+const SECURITY: &str = "Security";
+
+/// The fields of auth configurations, by environment and id.
+type AuthMap = BTreeMap<String, BTreeMap<String, serde_json::Map<String, serde_json::Value>>>;
+
 /// One parsed environment file.
 #[derive(Default)]
 struct EnvFile {
     variables: EnvMap,
     /// `SSLConfiguration.verifyHostCertificate` per environment, where it is written.
     verify_certificate: BTreeMap<String, bool>,
+    auth: AuthMap,
 }
 
 /// Bounding roots and optional explicit source directory for HTTP Client environment lookup.
@@ -76,6 +84,8 @@ pub struct Environments {
     private: EnvMap,
     /// `SSLConfiguration.verifyHostCertificate` of the private file's environments.
     verify_certificate: BTreeMap<String, bool>,
+    public_auth: AuthMap,
+    private_auth: AuthMap,
 }
 
 fn lexical_normalize(path: &Path) -> PathBuf {
@@ -361,6 +371,17 @@ fn parse_env(text: &str) -> IdeResult<EnvFile> {
             {
                 out.verify_certificate.insert(env.clone(), verify);
             }
+            if k == SECURITY
+                && let Ok(mut security) = serde_json::from_str::<serde_json::Value>(raw)
+                && let Some(serde_json::Value::Object(configurations)) =
+                    security.get_mut("Auth").map(serde_json::Value::take)
+            {
+                let fields = |(id, value)| match value {
+                    serde_json::Value::Object(fields) => Some((id, fields)),
+                    _ => None,
+                };
+                out.auth.insert(env.clone(), configurations.into_iter().filter_map(fields).collect());
+            }
             let s = match raw.as_bytes().first() {
                 Some(b'"') => serde_json::from_str::<String>(raw).map_err(invalid)?,
                 // Keep numeric tokens: Value::Number would round decimals and large integers.
@@ -631,7 +652,13 @@ fn environment_keys(text: &str, name: &str) -> Vec<(String, ide_core::Range)> {
 impl Environments {
     /// Only the private file configures TLS: a shared file must not turn a check off for everyone.
     fn new(public: EnvFile, private: EnvFile) -> Self {
-        Self { public: public.variables, private: private.variables, verify_certificate: private.verify_certificate }
+        Self {
+            public: public.variables,
+            private: private.variables,
+            verify_certificate: private.verify_certificate,
+            public_auth: public.auth,
+            private_auth: private.auth,
+        }
     }
 
     /// Whether requests run in `env` check the server's certificate: `verifyHostCertificate` of
@@ -641,6 +668,29 @@ impl Environments {
             .or_else(|| self.verify_certificate.get(SHARED))
             .copied()
             .unwrap_or(true)
+    }
+
+    /// The fields of `Security.Auth.<id>`, each looked up like a variable of `env`: a secret can
+    /// stay in the private file while the rest is shared. `None` when no file has the configuration.
+    pub(crate) fn auth_configuration(
+        &self,
+        env: Option<&str>,
+        id: &str,
+    ) -> Option<serde_json::Map<String, serde_json::Value>> {
+        let layers = [
+            env.and_then(|env| self.private_auth.get(env)),
+            env.and_then(|env| self.public_auth.get(env)),
+            self.private_auth.get(SHARED),
+            self.public_auth.get(SHARED),
+        ];
+        let mut found = None;
+        for fields in layers.into_iter().flatten().filter_map(|configurations| configurations.get(id)) {
+            let merged = found.get_or_insert_with(serde_json::Map::new);
+            for (name, value) in fields {
+                merged.entry(name).or_insert_with(|| value.clone());
+            }
+        }
+        found
     }
 
     pub fn load(file: Option<&Path>, root: Option<&Path>) -> IdeResult<Self> {
@@ -834,6 +884,8 @@ pub struct Resolver<'a> {
     /// Plain requests generate a fresh value per occurrence. Scripts share this cache with
     /// `tryGetSubstituted` so the body that is signed is the body that is sent.
     pub dynamic: Option<DynamicCache>,
+    /// What `$auth.token("id")` stands for.
+    pub auth: Option<&'a crate::AuthTokens>,
     pub(crate) budget: Rc<crate::budget::Budget>,
 }
 
@@ -898,6 +950,8 @@ impl Resolver<'_> {
                 } else {
                     self.push(out, value);
                 }
+            } else if let Some(token) = self.auth.and_then(|tokens| tokens.get(name)) {
+                self.push(out, token);
             } else if let Some(value) = self.cached_dynamic(name) {
                 self.push(out, &value);
             } else {
@@ -971,6 +1025,7 @@ mod tests {
                 request_vars: &empty,
                 env_first: true,
                 dynamic: None,
+                auth: None,
                 budget: Default::default(),
             };
             let mut missing = BTreeSet::new();
@@ -1161,6 +1216,7 @@ mod tests {
             request_vars: &empty,
             env_first: true,
             dynamic: None,
+            auth: None,
             budget: Default::default(),
         };
         let mut missing = BTreeSet::new();
@@ -1174,6 +1230,7 @@ mod tests {
             request_vars: &empty,
             env_first: false,
             dynamic: None,
+            auth: None,
             budget: Default::default(),
         };
         assert_eq!(file_first.substitute("{{base}}", &mut BTreeSet::new()), "https://localhost");
@@ -1199,6 +1256,7 @@ mod tests {
             request_vars: &request_vars,
             env_first: true,
             dynamic: None,
+            auth: None,
             budget: Default::default(),
         };
         assert_eq!(with_env.substitute("{{token}}", &mut BTreeSet::new()), "env");
@@ -1210,6 +1268,7 @@ mod tests {
             request_vars: &request_vars,
             env_first: false,
             dynamic: None,
+            auth: None,
             budget: Default::default(),
         };
         assert_eq!(no_env.substitute("{{token}}", &mut BTreeSet::new()), "global");
@@ -1227,6 +1286,7 @@ mod tests {
             request_vars: &empty,
             env_first: true,
             dynamic: None,
+            auth: None,
             budget: Default::default(),
         };
         let mut missing = BTreeSet::new();
@@ -1337,6 +1397,7 @@ mod tests {
             request_vars: &empty,
             env_first: true,
             dynamic: None,
+            auth: None,
             budget: Default::default(),
         };
         let mut missing = BTreeSet::new();
@@ -1433,6 +1494,7 @@ mod tests {
             request_vars,
             env_first,
             dynamic: Some(dynamic),
+            auth: None,
             budget: Default::default(),
         }
     }
@@ -1548,6 +1610,7 @@ mod tests {
                 request_vars: &empty,
                 dynamic: &dynamic,
                 overrides: &[],
+                auth: None,
             },
         )
         .unwrap();
@@ -1582,6 +1645,7 @@ mod tests {
             request_vars: &request_vars,
             env_first: true,
             dynamic: Some(dynamic),
+            auth: None,
             budget: Default::default(),
         };
         let mut missing = BTreeSet::new();
@@ -1651,6 +1715,7 @@ mod tests {
             request_vars: &empty,
             env_first: true,
             dynamic: None,
+            auth: None,
             budget: Default::default(),
         };
         assert_eq!(resolver.substitute("{{host}}", &mut BTreeSet::new()), "from-env");
@@ -1683,6 +1748,7 @@ mod tests {
                 env_mount: None,
                 env_dir: None,
                 cookies: None,
+                auth: None,
             },
             &HashMap::new(),
             &ide_core::CancellationToken::new(),

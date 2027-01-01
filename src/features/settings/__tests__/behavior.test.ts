@@ -294,12 +294,15 @@ describe("appearance & behavior settings", () => {
       validateNotifications({
         groups: { vcs: { display: "weird", log: false } },
         sound: 1,
+        agentSounds: { finished: "rising", input: "siren" },
       }),
     ).toEqual({
       balloons: true,
       sound: false,
+      agentSounds: { finished: "rising", input: "none", failed: "none" },
       systemNotifications: true,
       flashTaskbarOnAgentRequest: true,
+      showAgentTasksOnAppIcon: true,
       terminalCompletion: "longRunning",
       terminalThresholdSeconds: 10,
       groups: { vcs: { display: "balloon", log: false } },
@@ -346,6 +349,11 @@ it("keeps idle tab hibernation off by default and clamps its idle time to 1–14
   expect(validateSettings({}).general.hibernateInactiveTabs).toBe(false);
   expect(validateSettings({ general: { hibernateInactiveTabs: true } }).general.hibernateInactiveTabs).toBe(true);
   expect(validateSettings({ general: { hibernateInactiveTabs: "on" } }).general.hibernateInactiveTabs).toBe(false);
+
+  expect(validateSettings({}).general).toMatchObject({
+    stopIdleLanguageServers: true,
+    stopIdleLanguageServersMinutes: 30,
+  });
 
   const minutes = (hibernateInactiveTabsMinutes: unknown) =>
     validateGeneralExtras({ hibernateInactiveTabsMinutes }).hibernateInactiveTabsMinutes;

@@ -1,27 +1,14 @@
 /** New › Resource Bundle: a base name and the locales to create properties files for. */
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { create } from "zustand";
 import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
+import { localeSuffix } from "@/platform/localeSuffix";
 import { basename, relativePath, useProject } from "@/platform/project";
 import { notifications } from "@/workbench/contributions";
 import { Checkbox, Chip, Dialog, Input, T } from "@/ui";
-import {
-  bundleLocales,
-  createBundle,
-  localeSuffix,
-  namesIn,
-  parseLocales,
-  planBundle,
-  splitLocales,
-} from "./resourceBundle";
+import { bundleLocales, createBundle, namesIn, parseLocales, planBundle, splitLocales } from "./resourceBundle";
 import styles from "./ResourceBundleDialog.module.css";
-
-const useResourceBundle = create<{ directory: string | null; seq: number }>(() => ({ directory: null, seq: 0 }));
-
-export function openResourceBundleDialog(directory: string) {
-  useResourceBundle.setState((s) => ({ directory, seq: s.seq + 1 }));
-}
+import { useResourceBundle } from "./resourceBundleState";
 
 const close = () => useResourceBundle.setState({ directory: null });
 

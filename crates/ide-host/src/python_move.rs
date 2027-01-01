@@ -1,6 +1,7 @@
 //! Move top-level Python functions, classes and variables to another module. The IDE reads the
-//! files and updates `from … import` with its module-move rewriter; `python_move.py` moves the code
-//! and rewrites `module.name` uses. Nothing is written here: the answer is a workspace edit.
+//! files and updates `from … import` (and module paths in import/patch call strings) with its
+//! module-move rewriter; `python_move.py` moves the code and rewrites `module.name` uses. Nothing
+//! is written here: the answer is a workspace edit.
 use crate::Host;
 use crate::ops::refactor::{is_python, python_module, python_package};
 use crate::python_signature::{Context, run, to_edit};
@@ -118,12 +119,24 @@ fn request(
         return Err(IdeError::invalid("The destination has the same module name"));
     }
     let existing = if dest.exists() { Some(read_text(&project.documents, &dest)?) } else { None };
+    let moves: Vec<(String, String)> =
+        args.names.iter().map(|n| (format!("{old}.{n}"), format!("{new}.{n}"))).collect();
     let mut before = BTreeMap::from([(source.to_path_buf(), text.clone())]);
     if let Some(existing) = &existing {
         before.insert(dest.clone(), existing.clone());
     }
-    let moves: Vec<(String, String)> =
-        args.names.iter().map(|n| (format!("{old}.{n}"), format!("{new}.{n}"))).collect();
+    // Recognized string calls follow the moved names here too; the other files get this with
+    // their import edits below.
+    let with_strings = |text: &str| {
+        let mut updated = ide_text::Document::new(text);
+        if updated.apply_edits(&syntax.python_module_string_edits(text, &moves)).is_ok() {
+            updated.text()
+        } else {
+            text.to_owned()
+        }
+    };
+    let source_text = with_strings(&text);
+    let dest_text = existing.as_deref().map(with_strings);
     let last = old.rsplit('.').next().unwrap_or(&old);
     let init = source.file_stem().is_some_and(|s| s == "__init__");
     // (path, the file as it is, the file with its `from … import` updated)
@@ -168,8 +181,8 @@ fn request(
     let json = json!({
         "op": "move",
         "names": args.names,
-        "source": side(source, &old, Some(&text)),
-        "dest": side(&dest, &new, existing.as_ref()),
+        "source": side(source, &old, Some(&source_text)),
+        "dest": side(&dest, &new, dest_text.as_ref()),
         "others": others,
     });
     Ok(Request { json, before, create: existing.is_none().then_some(dest) })

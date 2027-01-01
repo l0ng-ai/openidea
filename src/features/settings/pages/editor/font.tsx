@@ -5,12 +5,12 @@
 
 import { FontPicker } from "../../components/FontPicker";
 import { useSettingFocus } from "../../components/settingFocus";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Checkbox, type SelectOption, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
-import { monoFontFamily } from "@/platform/fonts";
+import { measuredFontHeight, monoFontFamily, wholePixelLetterSpacing } from "@/platform/fonts";
 import { NumberInput, Row, SearchLabel, Select } from "../../components/Form";
 import { useLabelMatch, usePageContext, useSetting } from "../../components/context";
-import { FONT_WEIGHTS, fontWeightOf, fontWeightVars } from "@/platform/editorSettings";
+import { FONT_WEIGHTS, LINE_SPACING_LIMITS, fontWeightOf, fontWeightVars } from "@/platform/editorSettings";
 import { DEFAULT_SETTINGS, LIMITS } from "../../model/schema";
 import type { PageSpec } from "../spec";
 import { EditorSections, type EditorSection, sectionLabels } from "./kit";
@@ -48,34 +48,99 @@ function FontRow() {
   );
 }
 
+const LINE_HEIGHT_UNITS: SelectOption[] = [
+  { value: "px", label: "px" },
+  { value: "font", label: "× font" },
+];
+
 function SizeRow() {
   const rowRef = useRef<HTMLDivElement>(null);
+  const [family] = useSetting<string>("editor.fontFamily");
   const [size, setSize] = useSetting<number>("editor.fontSize");
   const [line, setLine] = useSetting<number>("editor.lineHeight");
+  const [spacing, setSpacing] = useSetting<number>("editor.lineSpacing");
+  const [measured, setMeasured] = useState<{ family: string; size: number; height: number | null } | null>(null);
   const sizeId = useId();
   const lineId = useId();
 
   useSettingFocus("fontSize", rowRef, () => document.getElementById(sizeId));
 
+  // The font's own height, measured as IDEA takes it, follows the family and size.
+  useEffect(() => {
+    let live = true;
+    void measuredFontHeight(family, size).then((height) => {
+      if (live) setMeasured({ family, size, height: height ?? null });
+    });
+    return () => {
+      live = false;
+    };
+  }, [family, size]);
+
+  const known = measured?.family === family && measured.size === size;
+  const naturalHeight = (known ? measured.height : null) ?? size * 1.2;
+
+  // With a multiplier, the pixel line height follows the font and size.
+  useEffect(() => {
+    if (spacing <= 0 || !known) return;
+    const next = Math.ceil(naturalHeight * spacing);
+    if (next !== line) setLine(next);
+  }, [spacing, known, naturalHeight, line, setLine]);
+
+  const changeUnit = async (unit: string) => {
+    if (unit === "px") {
+      setSpacing(0);
+      return;
+    }
+    const measuredHeight = (await measuredFontHeight(family, size)) ?? size * 1.2;
+    const exact = line / measuredHeight;
+    const clamp = (value: number) => Math.min(LINE_SPACING_LIMITS.max, Math.max(LINE_SPACING_LIMITS.min, value));
+    let value = clamp(Math.round(exact * 100) / 100);
+    if (Math.ceil(measuredHeight * value) !== line) value = clamp(Math.round(exact * 1000) / 1000);
+    if (Math.ceil(measuredHeight * value) !== line) value = clamp(exact);
+    setSpacing(value);
+  };
+
+  const changeSpacing = (value: number) => {
+    setSpacing(value);
+    if (known) setLine(Math.ceil(naturalHeight * value));
+  };
+
   return (
-    <div ref={rowRef}>
-      <Row label="Size" htmlFor={sizeId} className={styles.fontRow}>
-        <NumberInput id={sizeId} value={size} onChange={setSize} {...LIMITS.fontSize} aria-label="Size" unit="px" />
-        <span className={styles.inline}>
-          <label htmlFor={lineId} className={styles.inlineLabel}>
-            <SearchLabel text="Line height" />
-          </label>
+    <>
+      <div ref={rowRef}>
+        <Row label="Size" htmlFor={sizeId} className={styles.fontRow}>
+          <NumberInput id={sizeId} value={size} onChange={setSize} {...LIMITS.fontSize} aria-label="Size" unit="px" />
+        </Row>
+      </div>
+      <Row label="Line height" htmlFor={lineId} className={styles.fontRow}>
+        {spacing > 0 ? (
           <NumberInput
+            key="font-height"
+            id={lineId}
+            value={spacing}
+            onChange={changeSpacing}
+            {...LINE_SPACING_LIMITS}
+            aria-label="Line height"
+          />
+        ) : (
+          <NumberInput
+            key="pixels"
             id={lineId}
             value={line}
             onChange={setLine}
             {...LIMITS.lineHeight}
             aria-label="Line height"
-            unit="px"
           />
-        </span>
+        )}
+        <Select
+          className={styles.lineUnit}
+          value={spacing > 0 ? "font" : "px"}
+          options={LINE_HEIGHT_UNITS}
+          onChange={(unit) => void changeUnit(unit)}
+          aria-label="Line height unit"
+        />
       </Row>
-    </div>
+    </>
   );
 }
 
@@ -188,8 +253,10 @@ function Preview() {
   const [ligatures] = useSetting<boolean>("editor.ligatures");
   const [weight] = useSetting<number>("editor.fontWeight");
   const [boldWeight] = useSetting<number>("editor.boldFontWeight");
+  const [wholePixelWidth] = useSetting<boolean>("editor.wholePixelWidth");
   const [text, setText] = useState(SAMPLE);
   const fam = monoFontFamily(family, fallback, "var(--font-mono)");
+  const spacing = wholePixelWidth ? wholePixelLetterSpacing(family, fallback, size) : null;
   return (
     <>
       <div className={styles.previewTitle}>
@@ -206,6 +273,7 @@ function Preview() {
           fontFamily: fam,
           fontSize: `${size}px`,
           lineHeight: `${line}px`,
+          ...(spacing !== null && { letterSpacing: `${spacing}px` }),
           fontVariantLigatures: ligatures ? "normal" : "none",
         }}
       />
@@ -219,6 +287,12 @@ const FONT_SECTIONS: EditorSection[] = [
       { t: "custom", label: "Font", keywords: ["font family", "Show only monospaced fonts"], component: FontRow },
       { t: "custom", label: "Size", keywords: ["Line height"], component: SizeRow },
       { t: "check", key: "editor.ligatures", label: "Enable ligatures" },
+      {
+        t: "check",
+        key: "editor.wholePixelWidth",
+        label: "Round character width to whole pixels",
+        hint: "Ligatures are not shown, and full-width characters may not line up with two columns.",
+      },
     ],
   },
   {
@@ -266,7 +340,18 @@ export const FONT_PAGE: PageSpec = {
   group: "Editor",
   order: 22,
   projectScope: true,
-  keywords: ["typeface", "monospace", "ligatures", "font size", "line spacing", "font weight", "bold"],
+  keywords: [
+    "typeface",
+    "monospace",
+    "ligatures",
+    "font size",
+    "line spacing",
+    "font weight",
+    "bold",
+    "letter spacing",
+    "character width",
+    "whole pixels",
+  ],
   component: FontPage,
   dynamicLabels: () => sectionLabels(FONT_SECTIONS),
 };

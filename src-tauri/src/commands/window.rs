@@ -208,6 +208,26 @@ pub async fn window_open_connect(app: AppHandle, window: WebviewWindow, backgrou
     windows::open_connect_window(&app, &window, background)
 }
 
+/// Opens (or focuses) the Run/Debug Configurations window of `window`'s project window.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn window_open_run_configs(
+    app: AppHandle,
+    window: WebviewWindow,
+    target: Option<String>,
+    dirty: bool,
+    import_source: Option<String>,
+    background: Option<String>,
+) -> IdeResult<()> {
+    windows::open_run_configs_window(
+        &app,
+        &window,
+        windows::RunConfigsLaunch { target, dirty, import: import_source },
+        background,
+    )
+}
+
 /// Focuses the next / previous window (⌘` / ⇧⌘`).
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -263,6 +283,15 @@ pub fn window_flash_taskbar(window: WebviewWindow, flash: bool) -> IdeResult<()>
 #[specta::specta]
 pub fn window_request_attention(app: AppHandle, window: WebviewWindow) -> IdeResult<()> {
     crate::events::flash_taskbar_unless_focused(&app, Some(window.label()));
+    Ok(())
+}
+
+/// The agent tasks of this window's project that wait for the user, for the number on the app's icon.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn window_set_waiting_agent_tasks(app: AppHandle, window: WebviewWindow, tasks: Vec<String>) -> IdeResult<()> {
+    crate::app_badge::set(&app, window.label(), tasks);
     Ok(())
 }
 
@@ -437,7 +466,7 @@ pub fn window_close_context(app: AppHandle, window: Window, windows: State<'_, W
         _ => all.len() + dormant,
     };
     let quitting = windows.quitting();
-    let has_document_windows = !windows::document_windows(&app, window.label()).is_empty();
+    let has_document_windows = !windows::guarded_auxiliary_windows(&app, window.label()).is_empty();
     // AppKit can deliver the selected tab's close before its siblings have registered theirs.
     let grouped = windows.groups.lock().group(window.label()).is_some();
     let batch = quitting || pending.len() > 1 || windows.in_tab_close_batch(window.label()) || grouped;
@@ -904,7 +933,7 @@ pub fn app_update_announcement(
     Ok(state.updates.claim_announcement(window.label(), &version, automatic))
 }
 
-/// Progress of [`app_install_update`], streamed to the UI's background task.
+/// Progress of [`app_install_update`] and of a plugin's download, streamed to the UI's background task.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum UpdateProgress {
@@ -1357,11 +1386,13 @@ ide_command::desktop_domain!(
     window_open_project,
     window_open_projects,
     window_open_remote,
+    window_open_run_configs,
     window_open_settings,
     window_ready_to_close,
     window_request_attention,
     window_set_smooth_scrolling,
     window_set_titlebar_height,
+    window_set_waiting_agent_tasks,
     window_start_dictation,
     window_take_launch,
     window_take_settings_init,

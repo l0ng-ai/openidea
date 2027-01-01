@@ -1,5 +1,6 @@
-import type { AgentEntry, AgentImage, AgentTask } from "@/bindings";
+import type { AgentEntry, AgentImage, AgentTask, ConversationWidth } from "@/bindings";
 import { executeAction } from "@/platform/actions";
+import { useFormFactor } from "@/platform/formFactor";
 import { canRevealInFileManager, revealInFileManager, revealInFileManagerLabel } from "@/platform/fileManager";
 import { formatMessage, tx, useTx } from "@/platform/i18n";
 import {
@@ -45,6 +46,7 @@ import {
 import { isHiddenPermission } from "../permission";
 import { selectionIn } from "../selection";
 import styles from "../Session.module.css";
+import { clearConversationJump } from "../historySearch";
 import { useObservabilityUi } from "../observabilityModel";
 import { agentIcon, loadEarlierEntries, useAgents } from "../store";
 import { loadBoard, swarmBriefReply, useBoard, useSwarm } from "../swarm";
@@ -59,7 +61,6 @@ import {
   type ConversationRow,
 } from "./conversationRows";
 import { firstEntry, firstTurn } from "../historyPage";
-import { useActiveWorkspace } from "@/platform/phoneWorkspace";
 import { FindBar } from "./FindBar";
 import { KeepFoldHeader, OpenFolds } from "./Folds";
 import { Entry, UserMessage } from "./messages";
@@ -108,7 +109,7 @@ function markUnmeasuredRows(el: HTMLElement) {
 }
 
 /**
- * Effective inline width that conversation rows lay out to. In capped mode (`!fitWindowWidth`),
+ * Effective inline width that conversation rows lay out to. In capped mode (Normal or Wide),
  * resizing a wide pane only shifts horizontal margins while every row stays at the same capped
  * width; comparing the row width avoids unmarking and synchronously re-laying out the whole
  * history on every resize settle.
@@ -125,12 +126,12 @@ function useOffscreenRows(
   ref: RefObject<HTMLElement | null>,
   visible: boolean,
   enabled: boolean,
-  fitWindowWidth: boolean,
+  conversationWidth: ConversationWidth,
   fontZoom: number,
   onRemeasure?: () => void,
 ) {
   // The row layout width, column mode and font zoom the marked rows were laid out at.
-  const measured = useRef<{ width: number; fitWindowWidth: boolean; fontZoom: number } | null>(null);
+  const measured = useRef<{ width: number; conversationWidth: ConversationWidth; fontZoom: number } | null>(null);
   const onRemeasureRef = useRef(onRemeasure);
   useLayoutEffect(() => {
     onRemeasureRef.current = onRemeasure;
@@ -147,13 +148,13 @@ function useOffscreenRows(
     const width = effectiveRowWidth(el);
     if (
       measured.current?.width === width &&
-      measured.current.fitWindowWidth === fitWindowWidth &&
+      measured.current.conversationWidth === conversationWidth &&
       measured.current.fontZoom === fontZoom
     )
       return;
-    measured.current = { width, fitWindowWidth, fontZoom };
+    measured.current = { width, conversationWidth, fontZoom };
     unmarkMeasuredRows(el);
-  }, [ref, visible, enabled, fitWindowWidth, fontZoom]);
+  }, [ref, visible, enabled, conversationWidth, fontZoom]);
   const visibleRef = useRef(visible);
   useLayoutEffect(() => {
     visibleRef.current = visible;
@@ -180,11 +181,11 @@ function useOffscreenRows(
       const width = effectiveRowWidth(el);
       if (
         measured.current?.width === width &&
-        measured.current.fitWindowWidth === fitWindowWidth &&
+        measured.current.conversationWidth === conversationWidth &&
         measured.current.fontZoom === fontZoom
       )
         return false;
-      measured.current = { width, fitWindowWidth, fontZoom };
+      measured.current = { width, conversationWidth, fontZoom };
       unmarkMeasuredRows(el);
       return true;
     };
@@ -264,7 +265,7 @@ function useOffscreenRows(
       authors.disconnect();
       resize.disconnect();
     };
-  }, [ref, enabled, fitWindowWidth, fontZoom]);
+  }, [ref, enabled, conversationWidth, fontZoom]);
   useEffect(() => {
     const el = ref.current;
     if (!el || !enabled || !visible) return;
@@ -342,6 +343,8 @@ interface StreamProps {
   rootCardIndex?: number;
   onOpenSubagent: (id: string) => void;
   traceEntry?: number;
+  searchJump?: { entryIndex: number; seq: number } | null;
+  initialFindQuery?: string;
   finding: boolean;
   /** Bumped by Find in Conversation: focus the find field again. */
   findFocus: number;
@@ -355,6 +358,7 @@ interface StreamProps {
 
 /** Entries rendered at a time when a conversation opens at its end. */
 const ENTRY_BATCH = 40;
+const PHONE_INITIAL_ENTRIES = 12;
 /**
  * Ceiling on background history preloading while following the end. Larger multi-thousand-entry
  * conversations stop once this tail budget is mounted (provided the viewport is already filled)
@@ -426,7 +430,8 @@ function historyStart(entries: readonly AgentEntry[], shown: number): number {
  */
 function nextShownBatch(entries: readonly AgentEntry[] | null, shown: number): number {
   if (!entries) return shown + ENTRY_BATCH;
-  return Math.max(shown, entries.length - historyStart(entries, shown)) + ENTRY_BATCH;
+  const painted = Math.max(shown, entries.length - historyStart(entries, shown));
+  return painted < ENTRY_BATCH ? ENTRY_BATCH : painted + ENTRY_BATCH;
 }
 
 export function Stream({
@@ -438,6 +443,8 @@ export function Stream({
   rootCardIndex,
   onOpenSubagent,
   traceEntry,
+  searchJump,
+  initialFindQuery,
   finding: findOpen,
   findFocus,
   turnsRequest,
@@ -448,6 +455,8 @@ export function Stream({
   const ref = useRef<HTMLDivElement>(null);
   // Hidden behind another tab, it has no layout to scroll; shown again, it follows the end again.
   const visible = usePaneShown();
+  const phone = useFormFactor((s) => s.formFactor === "phone");
+  const initialBatch = phone ? PHONE_INITIAL_ENTRIES : ENTRY_BATCH;
   const finding = findOpen && visible;
   useSelectionBoundary(ref);
   const [openFolds] = useState(() => new Map<string, boolean>());
@@ -455,7 +464,6 @@ export function Stream({
   const offset = firstEntry(entries);
   const child = subagent?.id ?? null;
   const positions = useAgents.getState().scrollPositions;
-  const phone = useActiveWorkspace((s) => !!s.current);
   const [follow] = useState(() => createStreamFollow(key, positions, entries === null));
   const restored = useRef(false);
   const pending = useAgents((s) => (subagent ? undefined : s.pendingPrompts.get(task.id)));
@@ -478,10 +486,10 @@ export function Stream({
   // that was painted before unmount (bounded by the background cap when no slice was recorded),
   // avoiding a full-history mount and keeping `scrollTop` relative to the same starting row.
   const [shown, setShown] = useState(() => {
-    if (positions.get(key)?.stick !== false) return ENTRY_BATCH;
+    if (positions.get(key)?.stick !== false) return initialBatch;
     const saved = savedWindow.get(positions)?.get(key);
     if (!saved) return BACKGROUND_LOAD_MAX_ENTRIES;
-    return entries ? Math.max(ENTRY_BATCH, offset + entries.length - saved.from) : saved.tail;
+    return entries ? Math.max(initialBatch, offset + entries.length - saved.from) : saved.tail;
   });
   const start = finding || !entries ? 0 : historyStart(entries, shown);
   const latest = useRef({ entries, start, visible, finding });
@@ -496,12 +504,14 @@ export function Stream({
     const { entries: list, start: currentStart } = latest.current;
     if (!list || currentStart <= 0) return false;
     if (el && el.clientHeight > 0 && el.scrollHeight > 0 && el.scrollHeight <= el.clientHeight) return true;
+    // Paint the latest replies first on a phone, then fill one batch. Older rows wait for scroll, jump or find.
+    if (phone) return list.length - currentStart < ENTRY_BATCH;
     return (
       currentStart > preloadStart.current &&
       list.length - currentStart < BACKGROUND_LOAD_MAX_ENTRIES &&
       paintedRowCount.current < BACKGROUND_LOAD_MAX_ROWS
     );
-  }, []);
+  }, [phone]);
   const dragging = useRef(false);
   /** True only when the pointer went down on the scroll container itself (e.g. its scrollbar), not message text. */
   const scrollbarDragging = useRef(false);
@@ -670,7 +680,7 @@ export function Stream({
     }, HIDDEN_TRIM_MS);
     return () => window.clearTimeout(timer);
   }, [visible, follow]);
-  const { toolCalls, fitWindowWidth } = useAgentSettings();
+  const { toolCalls, conversationWidth } = useAgentSettings();
   const setSlack = useCallback((px: number) => {
     slack.current = px;
     if (px) ref.current?.style.setProperty("--stream-slack", `${px}px`);
@@ -761,7 +771,7 @@ export function Stream({
     },
     [follow, holdShownRow, pinEnd, updateJumpVisibility],
   );
-  useOffscreenRows(ref, visible, !finding, fitWindowWidth, fontZoom, restoreOnReveal);
+  useOffscreenRows(ref, visible, !finding, conversationWidth, fontZoom, restoreOnReveal);
   /** Take the row at the top of the view again, after a scroll that is meant. */
   const takeShownRow = useCallback(() => {
     shownRow.current = null;
@@ -951,8 +961,8 @@ export function Stream({
       if (restored.current) {
         const top =
           latest.current.visible && el.ownerDocument.visibilityState !== "hidden" ? el.scrollTop : follow.position.top;
-        // Restore the same suffix after a phone workspace switch, not this offset in a newer tail.
-        follow.save(top, follow.position.stick, phone ? firstEntry(latest.current.entries) : undefined);
+        // Read back the same suffix if the conversation is loaded again, not this offset in a newer tail.
+        follow.save(top, follow.position.stick, firstEntry(latest.current.entries) + latest.current.start);
         if (follow.position.stick) {
           savedWindow.get(positions)?.delete(key);
         } else if (latest.current.entries) {
@@ -963,12 +973,12 @@ export function Stream({
           }
           byKey.set(key, {
             from: firstEntry(latest.current.entries) + latest.current.start,
-            tail: Math.max(ENTRY_BATCH, latest.current.entries.length - latest.current.start),
+            tail: Math.max(initialBatch, latest.current.entries.length - latest.current.start),
           });
         }
       }
     };
-  }, [follow, key, loadWhenStill, pinEnd, positions, trimSlack, updateJumpVisibility, phone]);
+  }, [follow, initialBatch, key, loadWhenStill, pinEnd, positions, trimSlack, updateJumpVisibility]);
   /**
    * The wheel scrolls the innermost container under the pointer, and only that one: a run of
    * calls from its headers, a tool output from its text, the conversation elsewhere. A container
@@ -1258,25 +1268,29 @@ export function Stream({
       jumpToTurn(target);
     }
   }, [jumpToTurn, start, offset]);
-  // A trace can target a folded tool in a page that hasn't been mounted yet.
+  // A trace or history-search hit can target a folded entry in a page that hasn't been mounted yet.
+  const jumpEntry = searchJump ? searchJump.entryIndex : traceEntry;
+  const jumpSeq = searchJump?.seq;
   useEffect(() => {
     const el = ref.current;
-    if (!el || !entries || traceEntry == null) return;
-    if (traceEntry < offset) {
-      void loadEarlierEntries(task.id, null, traceEntry);
+    if (!el || !entries || jumpEntry == null) return;
+    if (jumpEntry < offset) {
+      void loadEarlierEntries(task.id, child, jumpEntry);
       return;
     }
-    const index = traceEntry - offset;
+    const index = jumpEntry - offset;
     if (index < start) {
       setShown((n) => Math.max(n, entries.length - index + ENTRY_BATCH));
       return;
     }
+    let clearHitTimer: ReturnType<typeof setTimeout> | null = null;
     const frame = requestAnimationFrame(() => {
-      useObservabilityUi.setState({ jump: undefined });
+      if (jumpSeq !== undefined) clearConversationJump(jumpSeq);
+      else useObservabilityUi.setState({ jump: undefined });
       const group = [...el.querySelectorAll<HTMLElement>(":scope > [data-entry-index]")].find(
         (row) =>
-          Number(row.dataset.entryIndex) <= traceEntry &&
-          Number(row.dataset.entryEnd ?? row.dataset.entryIndex) >= traceEntry,
+          Number(row.dataset.entryIndex) <= jumpEntry &&
+          Number(row.dataset.entryEnd ?? row.dataset.entryIndex) >= jumpEntry,
       );
       if (!group) return;
       follow.release(el.scrollTop);
@@ -1284,12 +1298,25 @@ export function Stream({
       const fold = group.querySelector<HTMLDetailsElement>("details");
       if (fold && !fold.open) fold.querySelector<HTMLElement>(":scope > summary")?.click();
       const target = group.querySelector<HTMLElement>(`[data-entry-index="${index}"]`) ?? group;
+      for (let node = target.parentElement; node && node !== el; node = node.parentElement) {
+        if (node instanceof HTMLDetailsElement && !node.open) node.open = true;
+      }
+      if (target instanceof HTMLDetailsElement && !target.open) target.open = true;
       target.scrollIntoView({ block: "center" });
+      if (jumpSeq !== undefined) {
+        target.removeAttribute("data-search-hit");
+        void target.offsetWidth;
+        target.setAttribute("data-search-hit", "");
+        clearHitTimer = setTimeout(() => target.removeAttribute("data-search-hit"), 1800);
+      }
       follow.release(el.scrollTop);
       updateJumpVisibility(el);
     });
-    return () => cancelAnimationFrame(frame);
-  }, [traceEntry, task.id, entries, offset, start, follow, updateJumpVisibility]);
+    return () => {
+      cancelAnimationFrame(frame);
+      if (clearHitTimer !== null) clearTimeout(clearHitTimer);
+    };
+  }, [jumpEntry, jumpSeq, task.id, child, entries, offset, start, follow, updateJumpVisibility]);
   const paintRow = useCallback(
     (row: ConversationRow) => {
       const index = subagent ? (rootCardIndex ?? -1) : offset + row.index;
@@ -1375,11 +1402,14 @@ export function Stream({
     <OpenFolds.Provider value={openFolds}>
       <KeepFoldHeader.Provider value={keepFoldHeader}>
         <div className={styles.streamArea}>
-          {findOpen && <FindBar streamRef={ref} focus={findFocus} onClose={onCloseFind} />}
+          {findOpen && (
+            <FindBar streamRef={ref} focus={findFocus} initialQuery={initialFindQuery} onClose={onCloseFind} />
+          )}
           <div
             ref={ref}
             // The conversation is read and copied like a document; focusable so ⌘F reaches it.
             className={clsx(styles.stream, selectableText)}
+            data-native-selection=""
             tabIndex={-1}
             onFocusCapture={() => {
               follow.resetInput();

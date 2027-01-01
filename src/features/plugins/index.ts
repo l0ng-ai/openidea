@@ -1,3 +1,4 @@
+import { lazyWhen } from "@/ui";
 import { pluginLanguageVisuals } from "./languageVisuals";
 /**
  * Plugins: Settings › Plugins (installed list, enable/disable, install from
@@ -23,7 +24,8 @@ import { useProject } from "@/platform/project";
 import { editorService, registerOverlay } from "@/workbench/contributions";
 import { installDownloadedUpdatesAtStart } from "./autoUpdate";
 import { providePluginThemePreviews, startPluginBridge } from "./bridge";
-import { ConsentDialogHost, provideConsentDialog } from "./consent";
+import { provideConsentDialog, usePending } from "./consentQueue";
+import { usePluginIssueReport } from "./reportIssueStore";
 import { pluginLineMarkerGutter } from "./lineMarkerGutter";
 import { reviewActions } from "./views/reviewActions";
 import { startViewUi } from "./uiPoints";
@@ -34,6 +36,7 @@ import { startPluginDecorations } from "./decorations";
 import { startPluginSyntaxDecorations } from "./syntaxDecorations";
 import { startPluginConsoleRules } from "./consoleRules";
 import { startPluginTabTitles } from "./tabTitles";
+import { startPluginInlayHints } from "./inlayHints";
 import { startPluginRenderedDocs } from "./renderedDocs";
 import { startOneDarkNotice } from "./oneDarkNotice";
 import { startIndexedMarkers } from "./indexedMarkers";
@@ -51,10 +54,21 @@ import {
   usePlugins,
 } from "./store";
 
+const ConsentDialogHost = lazyWhen(
+  () => usePending((s) => s.queue.length > 0),
+  () => import("./consent").then((m) => m.ConsentDialogHost),
+);
+
+const ReportPluginIssueDialogHost = lazyWhen(
+  () => usePluginIssueReport((s) => s.draft !== null),
+  () => import("./ReportPluginIssueDialog").then((m) => m.ReportPluginIssueDialogHost),
+);
+
 export function activate(): () => void {
   const disposers = [
     registerPluginsPage(),
     registerOverlay({ id: "plugins.consent", component: ConsentDialogHost }),
+    registerOverlay({ id: "plugins.reportIssue", component: ReportPluginIssueDialogHost }),
     registerOverlay({ id: "plugins.intellijThemes", component: IntellijThemesDialogHost }),
     provideConsentDialog(),
     providePluginThemePreviews(),
@@ -151,6 +165,7 @@ export function activate(): () => void {
     startPluginDecorations(),
     startPluginSyntaxDecorations(),
     startPluginConsoleRules(),
+    startPluginInlayHints(),
     startPluginRenderedDocs(),
     startPluginTabTitles(),
     // Plugin custom editors (tab kind) and context menu entries.

@@ -29,6 +29,8 @@ pub struct EditorGeneralSettings {
     pub soft_wrap_files: String,
     /// Wrapped parts keep the original line's indent.
     pub soft_wrap_indent: bool,
+    /// Soft-wrapped lines of the editor also break at the hard wrap column, not only at its edge.
+    pub soft_wrap_at_margin: bool,
     /// Show virtual space at the file bottom.
     pub scroll_past_end: bool,
     /// Remove trailing spaces on save from: `modified` lines | `all` lines.
@@ -57,6 +59,7 @@ impl Default for EditorGeneralSettings {
             word_move_stops: "current".into(),
             soft_wrap_files: "*.md; *.txt; *.rst; *.adoc".into(),
             soft_wrap_indent: true,
+            soft_wrap_at_margin: false,
             scroll_past_end: false,
             strip_trailing_scope: "modified".into(),
             keep_trailing_on_caret_line: true,
@@ -176,6 +179,8 @@ pub struct CompletionSettings {
     pub documentation_delay: u32,
     pub parameter_info: bool,
     pub parameter_info_delay: u32,
+    /// Parameter Info › Show full method signatures: the method name and return type along with the parameters.
+    pub show_full_method_signatures: bool,
 }
 
 impl Default for CompletionSettings {
@@ -192,6 +197,7 @@ impl Default for CompletionSettings {
             documentation_delay: 500,
             parameter_info: true,
             parameter_info_delay: 1000,
+            show_full_method_signatures: false,
         }
     }
 }
@@ -237,6 +243,7 @@ pub struct FoldingSettings {
     pub file_header: bool,
     pub imports: bool,
     pub doc_comments: bool,
+    pub method_bodies: bool,
     pub go_short_blocks: bool,
 }
 
@@ -249,6 +256,7 @@ impl Default for FoldingSettings {
             file_header: true,
             imports: true,
             doc_comments: false,
+            method_bodies: false,
             go_short_blocks: true,
         }
     }
@@ -268,6 +276,8 @@ pub enum FoldingOutlineVisibility {
 pub struct EditorTabsSettings {
     /// `top` | `bottom` | `none`.
     pub placement: String,
+    /// With `placement` left or right: each module's tabs together, under the module's name.
+    pub group_by_module: bool,
     pub multiple_rows: bool,
     /// One row that doesn't fit: `scroll` the tabs panel | `squeeze` the tabs.
     pub one_row_overflow: String,
@@ -297,6 +307,7 @@ impl Default for EditorTabsSettings {
     fn default() -> Self {
         Self {
             placement: "top".into(),
+            group_by_module: false,
             multiple_rows: false,
             one_row_overflow: "scroll".into(),
             pinned_separate_row: false,
@@ -483,12 +494,16 @@ pub struct InlayHintsSettings {
     pub code_vision: bool,
     /// Code vision: usages above declarations.
     pub code_vision_usages: bool,
+    /// Code vision: counts of inheritors, implementations and overrides above declarations.
+    pub code_vision_inheritors: bool,
     /// Code vision: last author of a declaration (VCS blame) beside its usages.
     pub code_vision_author: bool,
     /// Code vision: "no usages" on declarations nothing uses (IDEA shows it; clicking searches everywhere).
     pub code_vision_no_usages: bool,
     /// Code vision: where the usages go, above the declaration or at the end of its line.
     pub code_vision_usages_position: CodeVisionPosition,
+    /// Code vision: where the inheritors count goes, above the declaration or at the end of its line.
+    pub code_vision_inheritors_position: CodeVisionPosition,
     /// Code vision: where the author goes, above the declaration or at the end of its line.
     pub code_vision_author_position: CodeVisionPosition,
 }
@@ -515,9 +530,11 @@ impl Default for InlayHintsSettings {
             disabled_languages: Vec::new(),
             code_vision: true,
             code_vision_usages: true,
+            code_vision_inheritors: true,
             code_vision_author: true,
             code_vision_no_usages: true,
             code_vision_usages_position: CodeVisionPosition::Top,
+            code_vision_inheritors_position: CodeVisionPosition::Top,
             code_vision_author_position: CodeVisionPosition::Top,
         }
     }
@@ -608,6 +625,19 @@ pub struct LanguageCodeStyle {
     pub wrap_values: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub align_columns: Option<bool>,
+    /// SQL query layout. Unset fields preserve the original formatter defaults.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subquery_indentation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cte_indentation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closing_parenthesis: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub join_indentation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub select_columns_wrapping: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blank_lines_around_union: Option<String>,
     /// Java: organize imports switches to a wildcard import once this many
     /// classes of one package are used (jdtls `starThreshold`; IDEA's default
     /// 5; unset keeps the language server's default).
@@ -728,6 +758,22 @@ impl Default for EncodingSettings {
             utf8_bom: "never".into(),
             mappings: BTreeMap::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod completion_settings_tests {
+    use super::CompletionSettings;
+
+    #[test]
+    fn show_full_method_signatures_is_kept_from_settings() {
+        let settings: CompletionSettings =
+            serde_json::from_str(r#"{"parameterInfo":true,"showFullMethodSignatures":true}"#).unwrap();
+        assert!(settings.parameter_info);
+        assert!(settings.show_full_method_signatures);
+
+        let without: CompletionSettings = serde_json::from_str(r#"{}"#).unwrap();
+        assert!(!without.show_full_method_signatures);
     }
 }
 
@@ -876,6 +922,9 @@ mod sql_wrapping_tests {
             json!({"keywordCase": "lower", "hardWrapAt": 90}),
             json!({"keepExistingLineBreaks": true, "wrapColumns": true, "wrapValues": false,
                    "alignColumns": false, "hardWrapAt": 80}),
+            json!({"subqueryIndentation": "indent", "cteIndentation": "indent", "indent": 4,
+                   "closingParenthesis": "parent", "joinIndentation": "from",
+                   "selectColumnsWrapping": "ifLong", "blankLinesAroundUnion": "preserve"}),
         ] {
             let decoded: LanguageCodeStyle = serde_json::from_value(style.clone()).unwrap();
             assert_eq!(serde_json::to_value(decoded).unwrap(), style);

@@ -74,7 +74,10 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
         pathListSeparator: ":",
       },
     })),
-    runTomcatSync: vi.fn(async () => ({ status: "ok", data: true })),
+    runTomcatSync: vi.fn(async () => ({
+      status: "ok",
+      data: { synced: true, reload: false, changedClasses: ["/p/web/target/classes/Changed.class"] },
+    })),
     runTomcatBuild: vi.fn(async () => ({ status: "ok", data: null })),
   },
 }));
@@ -153,6 +156,22 @@ describe("Tomcat Local", () => {
     expect(port.value).toBe("9");
     fireEvent.change(port, { target: { value: "9090" } });
     expect(port.value).toBe("9090");
+    cleanup();
+  });
+
+  it("offers Enhanced class redefinition", () => {
+    const seen: (string | undefined)[] = [];
+    function Form() {
+      const [config, setConfig] = useState(newConfigOfType(tomcatType, []));
+      seen.push(config.params?.enhancedClassRedefinition);
+      return <TomcatSettings config={config} onChange={setConfig} />;
+    }
+    render(<Form />);
+    const option = screen.getByRole("checkbox", { name: "Enhanced class redefinition" }) as HTMLInputElement;
+    expect(option.checked).toBe(false);
+    fireEvent.click(option);
+    expect(option.checked).toBe(true);
+    expect(seen.at(-1)).toBe("true");
     cleanup();
   });
 
@@ -349,7 +368,7 @@ describe("Tomcat Local", () => {
     const config = newConfigOfType(tomcatType, []);
     const change = vi.fn();
     render(<TomcatSettings config={config} onChange={change} />);
-    expect(screen.queryByLabelText("Browser")).toBeNull();
+    expect(screen.getByRole("button", { name: "Browser" }).textContent).toContain("Default");
     expect(screen.queryByLabelText("with JavaScript debugger")).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: "Startup/Connection" }));
     fireEvent.click(screen.getByRole("option", { name: "Debug" }));
@@ -394,8 +413,11 @@ describe("updating a running Tomcat deployment", () => {
   it("compiles the selected WAR module and copies its outputs instead of rebuilding the WAR", async () => {
     const c = config({ deployment: "artifact", artifact: "maven:web/pom.xml" });
     expect(await syncTomcatOutputs(c, false)).toEqual({
-      classFiles: ["/p/web/target/classes/A.class"],
+      // Only the class the sync wrote: the build reported `/p/web/target/classes/A.class` as
+      // written too, but that class did not change.
+      classFiles: ["/p/web/target/classes/Changed.class"],
       outputDirs: ["/p/web/target/classes"],
+      reload: false,
     });
     expect(commands.javaResolveLaunch).toHaveBeenCalledWith(
       "web",
@@ -403,9 +425,41 @@ describe("updating a running Tomcat deployment", () => {
       "make",
       expect.anything(),
       false,
+      false,
       expect.anything(),
     );
     expect(commands.runTomcatSync).toHaveBeenCalledWith(c, "web", ["/p/web/target/classes", "/m2/lib.jar"], false);
+  });
+
+  it("reports no class files when the sync wrote none, even if the build wrote classes", async () => {
+    const c = config({ deployment: "artifact", artifact: "maven:web/pom.xml" });
+    vi.mocked(commands.runTomcatSync).mockResolvedValueOnce({
+      status: "ok",
+      data: { synced: true, reload: false, changedClasses: [] },
+    } as never);
+    expect(await syncTomcatOutputs(c, false)).toEqual({
+      classFiles: [],
+      outputDirs: ["/p/web/target/classes"],
+      reload: false,
+    });
+  });
+
+  it("propagates the reload flag and falls back when an archive cannot be patched", async () => {
+    const c = config({ deployment: "artifact", artifact: "maven:web/pom.xml" });
+    vi.mocked(commands.runTomcatSync).mockResolvedValueOnce({
+      status: "ok",
+      data: { synced: true, reload: true, changedClasses: [] },
+    } as never);
+    expect(await syncTomcatOutputs(c, false)).toEqual({
+      classFiles: [],
+      outputDirs: ["/p/web/target/classes"],
+      reload: true,
+    });
+    vi.mocked(commands.runTomcatSync).mockResolvedValueOnce({
+      status: "ok",
+      data: { synced: false, reload: false, changedClasses: [] },
+    } as never);
+    expect(await syncTomcatOutputs(c, false)).toBe(false);
   });
 
   it("leaves WAR files, exploded directories and failed compilations to the WAR path", async () => {
@@ -472,8 +526,9 @@ describe("several Tomcat deployments", () => {
     expect(second?.params?.extraDeployments).toBeUndefined();
     vi.mocked(commands.runTomcatSync).mockClear();
     expect(await syncTomcatOutputs(c, false)).toEqual({
-      classFiles: ["/p/web/target/classes/A.class"],
+      classFiles: ["/p/web/target/classes/Changed.class"],
       outputDirs: ["/p/web/target/classes"],
+      reload: false,
     });
     expect(commands.runTomcatSync).toHaveBeenCalledTimes(2);
     expect(vi.mocked(commands.runTomcatSync).mock.calls[1]?.[0]).toEqual(second);
@@ -593,6 +648,15 @@ describe("Tomcat launch build progress and startup detection", () => {
     ).toBe(false);
   });
 
+  it("offers Enhanced class redefinition for Debug without changing the run command", () => {
+    expect(tomcatType.fields.find((field) => field.key === "enhancedClassRedefinition")).toMatchObject({
+      control: "checkbox",
+    });
+    expect(tomcatType.commandLine({ enhancedClassRedefinition: "true" })).toEqual(
+      tomcatType.commandLine({ enhancedClassRedefinition: "false" }),
+    );
+  });
+
   it("trims browserUrl and normalizes trailing slashes on contextPath", () => {
     const c = {
       ...newConfigOfType(tomcatType, []),
@@ -601,5 +665,11 @@ describe("Tomcat launch build progress and startup detection", () => {
     expect(tomcatBrowserUrl(c)).toBe("http://localhost:9090/app/");
     c.params.browserUrl = "  http://127.0.0.1:9090/custom  ";
     expect(tomcatBrowserUrl(c)).toBe("http://127.0.0.1:9090/custom");
+  });
+
+  it("exposes a per-configuration Browser selector beside Open browser after launch", () => {
+    const browserField = tomcatType.fields.find((f) => f.key === "browser");
+    expect(browserField).toMatchObject({ key: "browser", label: "Browser", control: "select" });
+    expect(browserField?.options).toEqual([{ value: "", label: "Default" }]);
   });
 });

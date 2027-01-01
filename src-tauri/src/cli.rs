@@ -77,6 +77,7 @@ fn client(identifier: &str, args: &[String]) -> Result<(), String> {
             println!("Build #{}", option_env!("OPENIDEA_BUILD").unwrap_or("dev"));
             return Ok(());
         }
+        Command::McpServe => return crate::mcp_serve::run(identifier),
         Command::Open(targets) | Command::OpenInNewWindow(targets) | Command::Diff(targets) => targets,
         Command::Link(_) => Vec::new(),
     };

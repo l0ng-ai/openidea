@@ -1,10 +1,12 @@
 //! Task worktrees and the changes made in them.
 
-use crate::model::{AgentChange, AgentChanges, AgentCommit};
+use crate::model::{AgentChange, AgentChanges, AgentChangesView, AgentCommit};
 use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath};
 use ide_vcs::{ChangeKind, LogQuery, Repo};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -168,15 +170,15 @@ pub(crate) fn spans_repos(cwd: &Path) -> bool {
 }
 
 /// The repositories a turn's files are in, and the folder those files are named from.
-struct TurnRepos {
-    base: PathBuf,
-    repos: Vec<Arc<Repo>>,
+pub(crate) struct TurnRepos {
+    pub base: PathBuf,
+    pub repos: Vec<Arc<Repo>>,
     /// The project holds nested repositories: each one's `HEAD` is recorded on its own.
     nested: bool,
 }
 
 impl TurnRepos {
-    fn of(cwd: &Path) -> IdeResult<Option<Self>> {
+    pub(crate) fn of(cwd: &Path) -> IdeResult<Option<Self>> {
         if let Some((base, repos)) = nested_repos(cwd)? {
             return Ok(Some(Self { base, repos, nested: true }));
         }
@@ -195,7 +197,7 @@ impl TurnRepos {
     }
 
     /// The innermost repository holding `path`.
-    fn owner(&self, path: &Path) -> Option<&Repo> {
+    pub(crate) fn owner(&self, path: &Path) -> Option<&Repo> {
         owning_repo(&self.repos, path)
     }
 
@@ -1117,6 +1119,7 @@ fn changes_in_repo(repo: &Repo, base: &str) -> IdeResult<Vec<AgentChange>> {
                 old_path: f.old_path,
                 repo: None,
                 read_only: false,
+                accept: None,
             }
         })
         .collect();
@@ -1152,6 +1155,7 @@ fn rename_sources(cwd: &Path, rev: &str) -> IdeResult<BTreeMap<String, AgentChan
                 old_path: None,
                 repo: None,
                 read_only: false,
+                accept: None,
             };
             Some((f.path, source))
         })
@@ -1169,6 +1173,7 @@ fn added(path: IpcPath, rel_path: String) -> AgentChange {
         old_path: None,
         repo: None,
         read_only: false,
+        accept: None,
     }
 }
 
@@ -1207,6 +1212,7 @@ pub(crate) fn commits(cwd: &Path, base: &str, head: &str) -> IdeResult<Vec<Agent
                     old_path: f.old_path,
                     repo: None,
                     read_only: false,
+                    accept: None,
                 }
             })
             .collect();
@@ -1232,9 +1238,37 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Opens a regular file only: a link is not followed, and nothing waits for a pipe.
+fn regular(path: &Path) -> io::Result<std::fs::File> {
+    if !path.symlink_metadata()?.is_file() {
+        return Err(io::Error::other("not a file"));
+    }
+    let mut options = std::fs::File::options();
+    // Something else may take its place just now.
+    #[cfg(unix)]
+    let flags = (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, flags as i32);
+    options.read(true).open(path)
+}
+
+/// Names the version of a file by its bytes, empty when there is none; `None` when it can't be read.
+pub fn file_version(path: &Path) -> Option<String> {
+    let mut hash = blake3::Hasher::new();
+    match regular(path).and_then(|mut file| io::copy(&mut file, &mut hash)) {
+        Ok(_) => Some(hash.finalize().to_hex().to_string()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(String::new()),
+        Err(_) => None,
+    }
+}
+
 /// The bytes of `path` (`Some(None)`: no file there), or `None` when it is there but can't be read.
 pub(crate) fn existing(path: &Path) -> Option<Option<Vec<u8>>> {
-    match std::fs::read(path) {
+    let read = |mut file: std::fs::File| {
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map(|_| bytes)
+    };
+    match regular(path).and_then(read) {
         Ok(bytes) => Some(Some(bytes)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(None),
         Err(_) => None,
@@ -1269,16 +1303,72 @@ impl TaskBase {
         }
     }
 
-    /// The files the task changed, less those changed before it started and untouched since.
+    /// The files the task changed, less those changed before it started and untouched since. The
+    /// ones changed before and by the task are compared with how it found them, their copies in
+    /// `saved`: what was uncommitted then is the user's.
     pub(crate) fn changes(
         &self,
         before: &BTreeMap<String, Stamp>,
+        saved: Option<&Path>,
         touched: Option<&BTreeSet<String>>,
     ) -> IdeResult<Vec<AgentChange>> {
         if touched.is_some_and(BTreeSet::is_empty) {
             return Ok(Vec::new());
         }
-        Ok(made_by_task(self.read_changes(before, touched)?, touched))
+        let listed = self.read_changes(before, touched)?;
+        let at = if before.is_empty() { None } else { TurnRepos::of(self.cwd())? };
+        let Some(at) = at else { return Ok(made_by_task(without_untouched(listed, before), touched)) };
+        let lost = self.lost_changes(&at, &listed, before, touched)?;
+        let listed = made_by_task(without_untouched(listed, before), touched);
+        Ok(compare_with_start(&at, listed, lost, before, saved))
+    }
+
+    /// The files that were changed already as the task started, that it changed and Git doesn't
+    /// list in `listed`: it deleted an untracked one, or put one back as committed, and the user's
+    /// own changes with it. One that was committed since isn't lost.
+    fn lost_changes(
+        &self,
+        at: &TurnRepos,
+        listed: &[AgentChange],
+        before: &BTreeMap<String, Stamp>,
+        touched: Option<&BTreeSet<String>>,
+    ) -> IdeResult<Vec<String>> {
+        let names: BTreeSet<&String> =
+            listed.iter().flat_map(|c| [Some(&c.rel_path), c.old_path.as_ref()]).flatten().collect();
+        // On a case-insensitive disk a file renamed by case alone is still found by its old name.
+        let spellings: BTreeMap<String, &String> = names.iter().map(|name| (name.to_lowercase(), *name)).collect();
+        let mut lost: Vec<String> = before
+            .iter()
+            .filter(|(rel, was)| {
+                let path = at.base.join(rel);
+                touched.is_none_or(|touched| touched.contains(*rel))
+                    && !names.contains(rel)
+                    && !is_regenerated(rel)
+                    && **was != stamp(&path)
+                    && !spellings.get(&rel.to_lowercase()).is_some_and(|name| same_file(&at.base.join(name), &path))
+            })
+            .map(|(rel, _)| rel.clone())
+            .collect();
+        let Self::Local { start, .. } = self else { return Ok(lost) };
+        if lost.is_empty() {
+            return Ok(lost);
+        }
+        let committed = match at.repos.as_slice() {
+            [repo] if !at.nested => committed_between(repo, start.as_deref(), repo.head()?.1.as_deref()),
+            _ => None,
+        };
+        lost.retain(|rel| match &committed {
+            Some(committed) => !committed.contains(rel),
+            // What was committed can't be told: only a file that is nowhere is surely lost.
+            None => {
+                let path = at.base.join(rel);
+                stamp(&path).is_none()
+                    && at
+                        .owner(&path)
+                        .is_some_and(|repo| repo.file_mode_at(&path, Some("HEAD")).map_or(true, |mode| mode.is_none()))
+            }
+        });
+        Ok(lost)
     }
 
     /// Read-only listing of the task's changes, additionally reading confined, trusted nested
@@ -1287,6 +1377,7 @@ impl TaskBase {
     pub(crate) fn changes_with_worktrees(
         &self,
         before: &BTreeMap<String, Stamp>,
+        saved: Option<&Path>,
         touched: Option<&BTreeSet<String>>,
         repo_trust: Option<&(dyn Fn(&Path) -> bool + Send + Sync)>,
     ) -> IdeResult<Vec<AgentChange>> {
@@ -1294,7 +1385,7 @@ impl TaskBase {
             return Ok(Vec::new());
         }
         let Self::Local { cwd, .. } = self else {
-            return self.changes(before, touched);
+            return self.changes(before, saved, touched);
         };
         let (base_root, has_nested_repos) = match nested_repos(cwd)? {
             Some((base, _)) => (base, true),
@@ -1305,9 +1396,9 @@ impl TaskBase {
         };
         let wt_roots = nested_claude_worktree_roots(&base_root, touched, repo_trust);
         if wt_roots.is_empty() {
-            return self.changes(before, touched);
+            return self.changes(before, saved, touched);
         }
-        let mut out = self.changes(before, touched)?;
+        let mut out = self.changes(before, saved, touched)?;
         out.retain(|c| {
             let p = ide_core::canonicalize(&c.path.0).unwrap_or_else(|_| c.path.0.clone());
             !wt_roots.iter().any(|(lex, canon)| c.path.0.starts_with(lex) || p.starts_with(canon))
@@ -1333,16 +1424,17 @@ impl TaskBase {
         Ok(out)
     }
 
+    /// What Git lists as changed, the files changed before the task and untouched since included.
     fn read_changes(
         &self,
         before: &BTreeMap<String, Stamp>,
         touched: Option<&BTreeSet<String>>,
     ) -> IdeResult<Vec<AgentChange>> {
         let (cwd, start) = match self {
-            Self::Worktree { cwd, base } => return Ok(without_untouched(changes(cwd, base)?, before)),
+            Self::Worktree { cwd, base } => return changes(cwd, base),
             Self::Local { cwd, start } => {
                 if let Some((base, repos)) = nested_repos(cwd)? {
-                    return Ok(without_untouched(nested_changes(&base, &repos, touched)?, before));
+                    return nested_changes(&base, &repos, touched);
                 }
                 (cwd, start.as_deref())
             }
@@ -1364,7 +1456,6 @@ impl TaskBase {
                 all
             }
         };
-        let listed = without_untouched(listed, before);
         let Some(start) = start.filter(|s| head.as_deref() != Some(*s)) else { return Ok(listed) };
         // HEAD moved (a reset, a checkout, a pull): a file that is as it was when the task
         // started is the user's doing, not the task's. Git compares tracked files, with its
@@ -1400,12 +1491,18 @@ impl TaskBase {
 
     /// The task's uncommitted changes and, for a worktree task, the commits made since it
     /// started (newest first). Both read the same `HEAD`, so a commit landing between the two
-    /// reads cannot put a file in both lists.
-    pub(crate) fn grouped_changes(&self, before: &BTreeMap<String, Stamp>) -> IdeResult<AgentChanges> {
-        let cwd = self.cwd();
-        if spans_repos(cwd) {
-            return Ok(AgentChanges { uncommitted: self.changes(before, None)?, commits: Vec::new() });
-        }
+    /// reads cannot put a file in both lists. A task in the project's checkout has no commits of
+    /// its own: these are its [`Self::changes`].
+    pub(crate) fn grouped_changes(
+        &self,
+        before: &BTreeMap<String, Stamp>,
+        saved: Option<&Path>,
+        touched: Option<&BTreeSet<String>>,
+    ) -> IdeResult<AgentChanges> {
+        let (cwd, base) = match self {
+            Self::Worktree { cwd, base } if !spans_repos(cwd) => (cwd, base),
+            _ => return Ok(AgentChanges { uncommitted: self.changes(before, saved, touched)?, ..Default::default() }),
+        };
         let Some(repo) = discover(cwd)? else { return Ok(AgentChanges::default()) };
         let head = repo.head()?.1;
         let uncommitted = match &head {
@@ -1422,11 +1519,47 @@ impl TaskBase {
                 without_untouched(all, before)
             }
         };
-        let commits = match (self, &head) {
-            (Self::Worktree { cwd, base }, Some(head)) => commits(cwd, base, head)?,
-            _ => Vec::new(),
+        let commits = match &head {
+            Some(head) => commits(cwd, base, head)?,
+            None => Vec::new(),
         };
-        Ok(AgentChanges { uncommitted, commits })
+        let kept = self.uncommitted_before(before, head.as_deref())?;
+        let drops_earlier_edits = uncommitted
+            .iter()
+            .filter(|c| drops_edits(&repo, c, base, head.as_deref(), before, &kept, saved))
+            .map(|c| c.rel_path.clone())
+            .collect();
+        let Some(at) = TurnRepos::of(cwd)?.filter(|_| !kept.is_empty()) else {
+            return Ok(AgentChanges { uncommitted, drops_earlier_edits, commits, ..Default::default() });
+        };
+        let uncommitted = compare_with_start(&at, uncommitted, Vec::new(), &kept, saved);
+        let from_start = uncommitted
+            .iter()
+            .filter(|c| kept.contains_key(&c.rel_path) || c.old_path.as_ref().is_some_and(|old| kept.contains_key(old)))
+            .map(|c| c.rel_path.clone())
+            .collect();
+        Ok(AgentChanges { uncommitted, from_start, drops_earlier_edits, commits })
+    }
+
+    /// The files of `before` that the grouped view compares with how the task found them. One that
+    /// a commit made since changed is compared with `head`, as files that were unchanged are:
+    /// going back further would undo the commit.
+    pub(crate) fn uncommitted_before<'a>(
+        &self,
+        before: &'a BTreeMap<String, Stamp>,
+        head: Option<&str>,
+    ) -> IdeResult<Cow<'a, BTreeMap<String, Stamp>>> {
+        let Self::Worktree { cwd, base } = self else { return Ok(Cow::Borrowed(before)) };
+        if before.is_empty() || spans_repos(cwd) {
+            return Ok(Cow::Borrowed(before));
+        }
+        let Some(repo) = discover(cwd)? else { return Ok(Cow::Borrowed(before)) };
+        Ok(match committed_between(&repo, Some(base), head) {
+            Some(committed) if !committed.is_empty() => Cow::Owned(
+                before.iter().filter(|(rel, _)| !committed.contains(*rel)).map(|(rel, s)| (rel.clone(), *s)).collect(),
+            ),
+            _ => Cow::Borrowed(before),
+        })
     }
 
     /// The revision the task's changed files go back to on rollback, and are compared with:
@@ -1501,6 +1634,88 @@ pub(crate) struct AppliedFileRecord {
     pub renamed_from_case: Option<String>,
 }
 
+/// Whether a rename left nothing at `old` in the checkout `root`. On a disk that takes both names for
+/// one file, its real name tells.
+fn moved_away(root: &Path, old: &str, new: &str) -> bool {
+    let old = root.join(old);
+    old.symlink_metadata()
+        .map_or(true, |meta| !meta.is_symlink() && ide_core::canonicalize(&old).is_ok_and(|real| real.ends_with(new)))
+}
+
+/// The files changed before what `view` compares with, by the task or as it started, which a diff there
+/// leaves out; `None` when that can't be told.
+fn changed_earlier(
+    repo: &Repo,
+    base: &str,
+    before: &BTreeMap<String, Stamp>,
+    view: AgentChangesView,
+    turn: Option<&TurnStart>,
+) -> Option<BTreeSet<String>> {
+    let mut files = match view {
+        AgentChangesView::Group if !spans_repos(repo.root()) => {
+            committed_between(repo, Some(base), repo.head().ok()?.1.as_deref())?
+        }
+        AgentChangesView::LastTurn => {
+            let (turn, at) = (turn?, TurnRepos::of(repo.root()).ok()??);
+            let mut files = committed_between(repo, Some(base), at.head_then(turn, repo))?;
+            files.extend(turn.before.keys().cloned());
+            files
+        }
+        _ => BTreeSet::new(),
+    };
+    files.extend(before.keys().cloned());
+    Some(files)
+}
+
+/// Marks each row of `list`, read for `view`, that differs from `base` with the version accepting it
+/// copies, whether the checkout of `root` has that, and whether its diff shows all of it.
+pub(crate) fn mark_acceptable(
+    list: &mut AgentChanges,
+    root: &Path,
+    (cwd, base): (&Path, &str),
+    before: &BTreeMap<String, Stamp>,
+    view: AgentChangesView,
+    turn: Option<&TurnStart>,
+) -> IdeResult<()> {
+    let repo = repo_at(cwd)?;
+    let local = local_checkout_root(root);
+    let sides = [Confined::new(repo.root(), Some(&repo))?, Confined::new(&local, discover(&local)?.as_ref())?];
+    let changed: BTreeMap<_, _> =
+        without_untouched(changes(cwd, base)?, before).into_iter().map(|c| (c.rel_path.clone(), c)).collect();
+    let size = |path: &Path| path.symlink_metadata().ok().map(|meta| meta.len());
+    let read = |rel: &str| -> Option<(String, bool)> {
+        let change = changed.get(rel).filter(|_| sides.iter().all(|side| side.allows(rel)))?;
+        let (path, copy) = (repo.root().join(rel), local.join(rel));
+        let version = file_version(&path)?;
+        let gone = change
+            .old_path
+            .as_ref()
+            .is_none_or(|old| !moved_away(repo.root(), old, rel) || moved_away(&local, old, rel));
+        let accepted = gone && size(&path) == size(&copy) && file_version(&copy).as_ref() == Some(&version);
+        // Only its mode changed, which isn't copied: there is nothing to accept.
+        let mode_only = accepted
+            && (change.kind, change.added, change.removed) == (ChangeKind::Modified, 0, 0)
+            && digest_of(repo.file_bytes_at(&path, Some(base)).ok()?.as_deref()).as_ref() == Some(&version);
+        (!mode_only).then_some((version, accepted))
+    };
+    let earlier = changed_earlier(&repo, base, before, view, turn);
+    let whole = |row: &AgentChange| {
+        let names = || [Some(&row.rel_path), row.old_path.as_ref()].into_iter().flatten();
+        changed.get(&row.rel_path).is_some_and(|change| change.old_path == row.old_path)
+            && earlier.as_ref().is_some_and(|earlier| !names().any(|name| earlier.contains(name)))
+    };
+    let mut files = BTreeMap::new();
+    let committed = list.commits.iter_mut().flat_map(|commit| &mut commit.files).map(|row| (row, false));
+    for (row, own) in list.uncommitted.iter_mut().map(|row| (row, true)).chain(committed) {
+        let file = files.entry(row.rel_path.clone()).or_insert_with(|| read(&row.rel_path)).clone();
+        // A row shows a file or its deletion: what became the other since is not what it shows.
+        let deleted = row.kind == ChangeKind::Deleted;
+        let Some((version, accepted)) = file.filter(|(version, _)| version.is_empty() == deleted) else { continue };
+        row.accept = Some(crate::AgentAcceptState { version, accepted, whole: own && whole(row) });
+    }
+    Ok(())
+}
+
 fn blake3_hex(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
@@ -1552,20 +1767,22 @@ pub(crate) fn accept(
     base: &str,
     changes: &[AgentChange],
 ) -> IdeResult<crate::AgentAcceptOutcome> {
-    Ok(accept_with_ledger(root, cwd, base, changes, None, &BTreeMap::new())?.0)
+    Ok(accept_with_ledger(root, cwd, base, changes, (None, &BTreeMap::new()), None, &|_| false)?.0)
 }
 
 /// Like [`accept`], and also records **only** the repo-relative paths `Accept` actually modified,
 /// created, deleted, or renamed on `local_root`, together with the exact bytes it replaced in
 /// `applied_dir`, so [`unaccept`] restores those exact bytes (including CRLF line endings) and
-/// never touches files `Accept` left alone.
+/// never touches files `Accept` left alone. With `versions`, by path, no other version is copied,
+/// and never one that is `unsaved` in an editor.
 pub(crate) fn accept_with_ledger(
     root: &Path,
     cwd: &Path,
     base: &str,
     changes: &[AgentChange],
-    applied_dir: Option<&Path>,
-    prev_applied: &BTreeMap<String, AppliedFileRecord>,
+    (applied_dir, prev_applied): (Option<&Path>, &BTreeMap<String, AppliedFileRecord>),
+    versions: Option<&BTreeMap<String, String>>,
+    unsaved: &dyn Fn(&Path) -> bool,
 ) -> IdeResult<(crate::AgentAcceptOutcome, BTreeMap<String, AppliedFileRecord>)> {
     let repo = repo_at(cwd)?;
     // Change paths are repository-relative, and the task's project may be a folder inside it.
@@ -1576,14 +1793,40 @@ pub(crate) fn accept_with_ledger(
     let task_side = Confined::new(repo.root(), Some(&repo))?;
     let checkout_side = Confined::new(&local_root, local.as_ref())?;
     let copyable = |rel: &str| task_side.allows(rel) && checkout_side.allows(rel);
-    let renamed_from: BTreeMap<String, String> =
-        repo.diff_with_worktree(base)?.into_iter().filter_map(|f| Some((f.path, f.old_path?))).collect();
+    // Without those whose old name has a file of the task again: that one has its own row.
+    let renamed_from: BTreeMap<String, String> = repo
+        .diff_with_worktree(base)?
+        .into_iter()
+        .filter_map(|f| Some((f.path, f.old_path?)))
+        .filter(|(new, old)| moved_away(repo.root(), old, new))
+        .collect();
     type TargetBytes = (Option<Vec<u8>>, Option<Vec<u8>>);
+    const OWN: &str = "the checkout has changes of its own to it; accept it by hand";
+    // Why the file read last is not copied.
+    let why = Cell::new(OWN);
+    // The task's bytes of `rel`, unless they are not to be copied: checked on what is then written.
+    let task_bytes = |rel: &str| -> Option<Option<Vec<u8>>> {
+        let path = repo.root().join(rel);
+        why.set("it has edits that are not saved; save it first");
+        if unsaved(&path) || unsaved(&local_root.join(rel)) {
+            return None;
+        }
+        why.set("it can't be read");
+        let left = renamed_from.iter().any(|(new, old)| old == rel && moved_away(repo.root(), old, new));
+        let bytes = if left { None } else { existing(&path)? };
+        why.set("it is no longer the same; review it again");
+        let version = digest_of(bytes.as_deref()).unwrap_or_default();
+        if !versions.is_none_or(|shown| shown.get(rel) == Some(&version)) {
+            return None;
+        }
+        why.set(OWN);
+        Some(bytes)
+    };
     // Returns `Some((task_bytes, prior_local_bytes))` when `rel` may be updated, or `None` when
     // the checkout changed it itself.
     let target = |rel: &str| -> IdeResult<Option<TargetBytes>> {
         let in_task = repo.root().join(rel);
-        let current = std::fs::read(&in_task).ok();
+        let Some(current) = task_bytes(rel) else { return Ok(None) };
         // A file there that can't be read is the checkout's own: never written over.
         let Some(local_bytes) = existing(&local_root.join(rel)) else { return Ok(None) };
         if local_bytes == current {
@@ -1635,10 +1878,7 @@ pub(crate) fn accept_with_ledger(
     };
     let mut accepted = Vec::with_capacity(changes.len());
     let mut skipped = Vec::new();
-    let skip = |path: &str| crate::AgentAcceptSkipped {
-        path: path.to_owned(),
-        reason: "the checkout has changes of its own to it; accept it by hand".to_owned(),
-    };
+    let skip = |path: &str| crate::AgentAcceptSkipped { path: path.to_owned(), reason: why.get().to_owned() };
     let refuse = |path: &str| crate::AgentAcceptSkipped {
         path: path.to_owned(),
         reason: "it leads into git's own files or through a link, so it is not copied".to_owned(),
@@ -1665,13 +1905,12 @@ pub(crate) fn accept_with_ledger(
                     Some(pair) => Some(pair),
                     None => target(&change.rel_path)?,
                 };
-                let Some((_, prior_bytes)) = prior_pair else {
+                let (Some((_, prior_bytes)), Some(task_bytes)) = (prior_pair, task_bytes(&change.rel_path)) else {
                     skipped.push(skip(&change.rel_path));
                     continue;
                 };
                 let replaced_blob = save_replaced_blob(applied_dir, prior_bytes.as_deref())?;
                 std::fs::rename(&old_path, &new_path)?;
-                let task_bytes = std::fs::read(repo.root().join(&change.rel_path)).ok();
                 let digest = digest_of(task_bytes.as_deref());
                 if prior_bytes != task_bytes {
                     match task_bytes {
@@ -1692,8 +1931,7 @@ pub(crate) fn accept_with_ledger(
                     skipped.push(skip(old));
                     continue;
                 };
-                let task_bytes = std::fs::read(repo.root().join(&change.rel_path)).ok();
-                let Some(at_new) = existing(&new_path) else {
+                let (Some(task_bytes), Some(at_new)) = (task_bytes(&change.rel_path), existing(&new_path)) else {
                     skipped.push(skip(&change.rel_path));
                     continue;
                 };
@@ -1907,9 +2145,17 @@ pub(crate) fn diff_summary_for_judge(
 pub(crate) type Stamp = Option<(u64, u128)>;
 
 pub(crate) fn stamp(path: &Path) -> Stamp {
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
-    Some((meta.len(), modified))
+    capture_stamp(path).unwrap_or_default()
+}
+
+fn capture_stamp(path: &Path) -> Result<Stamp, ()> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    let modified = meta.modified().map_err(|_| ())?.duration_since(UNIX_EPOCH).map_err(|_| ())?;
+    Ok(Some((meta.len(), modified.as_nanos())))
 }
 
 /// The files already changed in `cwd` against `HEAD`, stamped so later edits to them show.
@@ -1920,6 +2166,7 @@ pub(crate) fn snapshot(cwd: &Path) -> IdeResult<BTreeMap<String, Stamp>> {
 
 #[derive(Clone, Default)]
 pub(crate) struct CheckoutSnapshot {
+    pub unknown: BTreeSet<String>,
     pub base: Option<PathBuf>,
     pub before: BTreeMap<String, Stamp>,
     pub untracked: BTreeSet<String>,
@@ -1935,6 +2182,7 @@ pub(crate) fn snapshot_with_untracked(cwd: &Path) -> IdeResult<CheckoutSnapshot>
 const MAX_STATUS_WORKERS: usize = 4;
 
 struct RepoSnapshotRow {
+    unknown: Option<String>,
     rel: Option<(String, Stamp, bool)>,
     renamed_from: Option<String>,
 }
@@ -1949,14 +2197,16 @@ fn snapshot_repo_rows(
     let mut rows = Vec::with_capacity(entries.len());
     for status in entries {
         let rel = if nested { nested_rel(base, repo, roots, &status.path) } else { Some(status.rel_path) };
+        let stamp = capture_stamp(&status.path);
+        let unknown = stamp.is_err().then(|| rel.clone()).flatten();
         let rel_entry = rel.map(|rel| {
             let is_untracked = status.staged.is_none() && status.unstaged == Some(ChangeKind::Untracked);
-            (rel, stamp(&status.path), is_untracked)
+            (rel, stamp.unwrap_or_default(), is_untracked)
         });
         let renamed_from = status
             .renamed_from
             .and_then(|old| if nested { nested_rel(base, repo, roots, &repo.root().join(old)) } else { Some(old) });
-        rows.push(RepoSnapshotRow { rel: rel_entry, renamed_from });
+        rows.push(RepoSnapshotRow { unknown, rel: rel_entry, renamed_from });
     }
     rows
 }
@@ -2028,8 +2278,10 @@ fn snapshot_files(at: &TurnRepos, cancel: Option<&CancellationToken>) -> IdeResu
     };
     let mut before = BTreeMap::new();
     let mut untracked = BTreeSet::new();
+    let mut unknown = BTreeSet::new();
     for rows in per_repo {
         for row in rows {
+            unknown.extend(row.unknown);
             if let Some((rel, st, is_untracked)) = row.rel {
                 if is_untracked {
                     untracked.insert(rel.clone());
@@ -2041,7 +2293,7 @@ fn snapshot_files(at: &TurnRepos, cancel: Option<&CancellationToken>) -> IdeResu
             }
         }
     }
-    Ok(CheckoutSnapshot { base: Some(at.base.clone()), before, untracked })
+    Ok(CheckoutSnapshot { base: Some(at.base.clone()), before, untracked, unknown })
 }
 
 /// The files whose state changed between two snapshots of a checkout: edited, new, deleted,
@@ -2050,6 +2302,27 @@ pub(crate) fn changed_between(start: &BTreeMap<String, Stamp>, end: &BTreeMap<St
     let mut changed: Vec<String> =
         end.iter().filter(|(path, stamp)| start.get(*path) != Some(*stamp)).map(|(path, _)| path.clone()).collect();
     changed.extend(start.keys().filter(|path| !end.contains_key(*path)).cloned());
+    changed
+}
+
+/// [`changed_between`] for a checkout, without the files that only left Git's status: one that is
+/// on disk as it was at the start and in no commit since is ignored now, not changed.
+fn changed_in_checkout(
+    at: &TurnRepos,
+    start: &TurnStart,
+    end: &BTreeMap<String, Stamp>,
+    committed: &BTreeMap<String, BTreeSet<String>>,
+) -> Vec<String> {
+    let mut changed = changed_between(&start.before, end);
+    changed.retain(|rel| {
+        let Some(was @ Some(_)) = start.before.get(rel) else { return true };
+        if end.contains_key(rel) || committed.values().any(|files| files.contains(rel)) {
+            return true;
+        }
+        let path = at.base.join(rel);
+        // Without a commit at the start, a first one since can't be told from ignoring the file.
+        at.owner(&path).is_none_or(|repo| at.head_then(start, repo).is_none()) || stamp(&path) != *was
+    });
     changed
 }
 
@@ -2066,6 +2339,69 @@ pub(crate) fn made_by_task(changes: Vec<AgentChange>, touched: Option<&BTreeSet<
 /// Drops the changes that were there before the task and haven't been touched since.
 pub(crate) fn without_untouched(changes: Vec<AgentChange>, before: &BTreeMap<String, Stamp>) -> Vec<AgentChange> {
     changes.into_iter().filter(|c| before.get(&c.rel_path).is_none_or(|s| *s != stamp(&c.path))).collect()
+}
+
+/// The files the commits from `start` to `head` changed. `None` when that can't be told.
+fn committed_between(repo: &Repo, start: Option<&str>, head: Option<&str>) -> Option<BTreeSet<String>> {
+    if start == head {
+        return Some(BTreeSet::new());
+    }
+    let files = repo.diff_revisions(start?, head?).ok()?;
+    Some(files.into_iter().flat_map(|f| [Some(f.path), f.old_path]).flatten().collect())
+}
+
+/// `listed` and the files named by `lost`, those that were changed already as the task started
+/// compared with how it found them rather than with the commit. One back to that drops out.
+fn compare_with_start(
+    at: &TurnRepos,
+    listed: Vec<AgentChange>,
+    lost: Vec<String>,
+    before: &BTreeMap<String, Stamp>,
+    saved: Option<&Path>,
+) -> Vec<AgentChange> {
+    let mut out = Vec::new();
+    // The files to compare: which one each was at the start, and how Git lists it.
+    let mut found: BTreeMap<String, (String, Option<AgentChange>)> =
+        lost.into_iter().map(|rel| (rel.clone(), (rel, None))).collect();
+    for mut change in listed {
+        let was = std::iter::once(&change.rel_path).chain(&change.old_path).find(|rel| before.contains_key(*rel));
+        // A folder (a submodule), or a name that doesn't lead back to the file, stays as Git has it.
+        let folder = change.path.0.symlink_metadata().is_ok_and(|meta| meta.is_dir());
+        let comparable = !folder && at.base.join(&change.rel_path) == change.path.0;
+        let Some(was) = was.filter(|_| comparable).cloned() else {
+            out.push(change);
+            continue;
+        };
+        // Not moved from a file that was gone before the task.
+        change.old_path = change.old_path.filter(|old| before.get(old) != Some(&None));
+        found.insert(change.rel_path.clone(), (was, Some(change)));
+    }
+    let rels = found.keys().cloned().collect();
+    let compared = compare_turn(
+        &at.base,
+        &rels,
+        |rel| Ok(at_task_start(&found[rel].0, before, saved)?.flatten()),
+        |rel| before.get(&found[rel].0).is_some_and(Option::is_some),
+    );
+    for mut change in compared {
+        match found.remove(&change.rel_path) {
+            Some((_, Some(git))) => {
+                if git.old_path.is_some() || git.kind == ChangeKind::Conflicted {
+                    change.kind = git.kind;
+                }
+                change.old_path = git.old_path;
+                change.repo = git.repo;
+            }
+            _ if at.nested => change.repo = at.owner(&change.path.0).map(|r| IpcPath(r.root().to_path_buf())),
+            _ => {}
+        }
+        out.push(change);
+    }
+    // A file that was only moved has the content it had.
+    let moved = found.into_values().filter_map(|(_, git)| git).filter(|git| git.old_path.is_some());
+    out.extend(moved.map(|git| AgentChange { added: 0, removed: 0, ..git }));
+    out.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    out
 }
 
 /// What a path itself holds: a file's bytes, or the target a link names (what Git stores for
@@ -2234,7 +2570,7 @@ fn has_link_copy(copy: &Path) -> bool {
 }
 
 /// Files larger than this that were changed before the task keep no copy: they can't be rolled back.
-const SAVED_MAX: u64 = 8 * 1024 * 1024;
+pub(crate) const SAVED_MAX: u64 = 8 * 1024 * 1024;
 const COPY_PASS_MAX: u64 = 256 * 1024 * 1024;
 /// Untracked files a checkpoint keeps copies of. Thousands of small ones fit the byte budget but
 /// take minutes to copy, and the agent's first prompt waits for them.
@@ -2243,7 +2579,7 @@ const UNTRACKED_COPIES_MAX: usize = 5_000;
 /// has them in its snapshot, but their files are not worth a copy.
 const REGENERATED_DIRS: &[&str] = &["node_modules", ".gradle", ".next", ".venv", "__pycache__"];
 
-fn is_regenerated(rel: &str) -> bool {
+pub(crate) fn is_regenerated(rel: &str) -> bool {
     rel.rsplit_once('/').is_some_and(|(folder, _)| folder.split('/').any(|part| REGENERATED_DIRS.contains(&part)))
 }
 
@@ -2440,6 +2776,77 @@ fn copy_checkpoint(path: &Path, copy: &Path, dir: &Path, len: u64) -> io::Result
     Ok(())
 }
 
+/// The entry of `rel` as the task found it, when it was changed already then (`Some(None)`: there
+/// was no file). `None` when it was unchanged, as committed.
+pub(crate) fn at_task_start(
+    rel: &str,
+    before: &BTreeMap<String, Stamp>,
+    saved: Option<&Path>,
+) -> IdeResult<Option<Option<Entry>>> {
+    match before.get(rel) {
+        Some(None) => Ok(Some(None)),
+        Some(Some(_)) => saved.and_then(|dir| saved_copy(dir, rel)).map(|copy| Some(Some(copy))).ok_or_else(|| {
+            IdeError::invalid(format!(
+                "{rel} had changes of yours when the task started that weren't saved; roll it back in Git instead"
+            ))
+        }),
+        None => Ok(None),
+    }
+}
+
+/// Whether rolling `change` back to `head` drops edits made before the task, which started from
+/// `base`: `before` has the file and `kept` doesn't, as a commit changed it since. Also when that
+/// can't be told: the copy of the file wasn't saved, or it isn't text.
+fn drops_edits(
+    repo: &Repo,
+    change: &AgentChange,
+    base: &str,
+    head: Option<&str>,
+    before: &BTreeMap<String, Stamp>,
+    kept: &BTreeMap<String, Stamp>,
+    saved: Option<&Path>,
+) -> bool {
+    // A renamed file has the edits its old path had.
+    let was = std::iter::once(&change.rel_path).chain(&change.old_path).find(|rel| before.contains_key(*rel));
+    let Some(rel) = was.filter(|rel| !kept.contains_key(*rel)) else { return false };
+    let at = |rev: &str| at_rev(repo, &repo.root().join(rel), rev).ok().map(Option::unwrap_or_default);
+    let (Some(committed), Some(start), Some(head), Some(now)) = (
+        at(base),
+        at_task_start(rel, before, saved).ok().flatten().map(Option::unwrap_or_default),
+        head.map_or_else(|| Some(Entry::default()), at),
+        on_disk(&change.path, &change.rel_path).map(Option::unwrap_or_default),
+    ) else {
+        return true;
+    };
+    drops_lines(&committed.bytes, &start.bytes, &head.bytes, &now.bytes)
+}
+
+/// Whether going from `now` back to `head` loses edits made from `committed` to `start`: lines
+/// added then that `now` still has and `head` doesn't, or removed then that `head` still has.
+fn drops_lines(committed: &[u8], start: &[u8], head: &[u8], now: &[u8]) -> bool {
+    let all = [committed, start, head, now];
+    if start == head {
+        return false;
+    }
+    if all.iter().any(|b| b.contains(&0)) || all.iter().map(|b| b.len()).sum::<usize>() > MAX_SUMMARY_BYTES {
+        return true;
+    }
+    let [committed, start, head, now] = all.map(String::from_utf8_lossy);
+    let lines = |from: u32, count: u32| from..from + count;
+    // The lines of `old` that `new` doesn't have.
+    let gone = |old: &str, new: &str| -> BTreeSet<u32> {
+        ide_vcs::diff_hunks(old, new).iter().flat_map(|h| lines(h.old_start, h.old_lines)).collect()
+    };
+    let added: BTreeSet<u32> =
+        ide_vcs::diff_hunks(&committed, &start).iter().flat_map(|h| lines(h.start, h.lines)).collect();
+    let (not_in_head, not_now) = (gone(&start, &head), gone(&start, &now));
+    if added.iter().any(|line| not_in_head.contains(line) && !not_now.contains(line)) {
+        return true;
+    }
+    let (removed_by_head, removed_now) = (gone(&committed, &head), gone(&committed, &now));
+    gone(&committed, &start).iter().any(|line| !removed_by_head.contains(line) && removed_now.contains(line))
+}
+
 fn restore_content(
     cwd: &Path,
     rev: Option<&str>,
@@ -2447,26 +2854,13 @@ fn restore_content(
     before: &BTreeMap<String, Stamp>,
     saved: Option<&Path>,
 ) -> IdeResult<Option<Entry>> {
-    match before.get(&change.rel_path) {
-        Some(None) => Ok(None),
-        Some(Some(_)) => {
-            let copy = saved.and_then(|d| saved_copy(d, &change.rel_path)).ok_or_else(|| {
-                IdeError::invalid(format!(
-                    "{} had changes of yours when the task started that weren't saved; roll it back in Git instead",
-                    change.rel_path
-                ))
-            })?;
-            Ok(Some(copy))
-        }
-        None => match rev {
-            Some(rev) => {
-                let at = change.repo.as_ref().map_or(cwd, |r| r.0.as_path());
-                let repo = Repo::discover(at)?.ok_or_else(|| IdeError::invalid("not in a git repository"))?;
-                at_rev(&repo, &change.path.0, rev)
-            }
-            None => Ok(None),
-        },
+    if let Some(entry) = at_task_start(&change.rel_path, before, saved)? {
+        return Ok(entry);
     }
+    let Some(rev) = rev else { return Ok(None) };
+    let at = change.repo.as_ref().map_or(cwd, |r| r.0.as_path());
+    let repo = Repo::discover(at)?.ok_or_else(|| IdeError::invalid("not in a git repository"))?;
+    at_rev(&repo, &change.path.0, rev)
 }
 
 /// The folder the files of nested repositories are named from, once looked up (`Some(None)`:
@@ -2526,7 +2920,7 @@ pub(crate) fn plan_restore(
     saved: Option<&Path>,
     touched: Option<&BTreeSet<String>>,
 ) -> IdeResult<Vec<PutBack>> {
-    let changes = made_by_task(at.changes(before, None)?, touched);
+    let changes = at.changes(before, saved, touched)?;
     plan_selected(at.cwd(), at.rev()?.as_deref(), &changes, before, saved)
 }
 
@@ -2844,6 +3238,9 @@ pub(crate) fn has_saved_copy(dir: &Path, rel: &str) -> bool {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TurnStart {
+    /// An absent stamp alone cannot prove it is safe to remove a file on Undo.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub unknown: BTreeSet<String>,
     /// `HEAD` then (`None` outside a repository or before its first commit).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
@@ -2875,6 +3272,88 @@ pub(crate) struct TurnStart {
     /// before that named them by file alone.
     #[serde(default, skip_serializing_if = "is_false")]
     pub stamped: bool,
+    /// Only in the task file, see [`saved_turns`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_previous: Option<SincePrevious>,
+}
+
+/// What a turn saved as its difference from the one before it no longer has.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct SincePrevious {
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    before: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    saved: BTreeSet<String>,
+}
+
+/// How the task file keeps its turns: each records every file changed or untracked as it began,
+/// which in a checkout with thousands of them is nearly the same list each time. A long list is
+/// written as its difference from the previous turn's.
+pub(crate) mod saved_turns {
+    use super::{SincePrevious, TurnStart};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+    use std::borrow::Cow;
+
+    /// Shorter lists are written whole.
+    pub(super) const LONG: usize = 200;
+
+    pub(crate) fn serialize<S: Serializer>(turns: &[Option<TurnStart>], to: S) -> Result<S::Ok, S::Error> {
+        let mut previous: Option<&TurnStart> = None;
+        let packed = turns.iter().map(|turn| {
+            let turn = turn.as_ref()?;
+            let from = previous.replace(turn);
+            Some(from.and_then(|from| difference(from, turn)).map_or(Cow::Borrowed(turn), Cow::Owned))
+        });
+        packed.collect::<Vec<_>>().serialize(to)
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Option<TurnStart>>, D::Error> {
+        let mut turns = Vec::<Option<TurnStart>>::deserialize(from)?;
+        let mut previous: Option<usize> = None;
+        for i in 0..turns.len() {
+            let (earlier, rest) = turns.split_at_mut(i);
+            let Some(turn) = &mut rest[0] else { continue };
+            if let Some(gone) = turn.since_previous.take() {
+                let base = previous
+                    .and_then(|p| earlier[p].as_ref())
+                    .ok_or_else(|| D::Error::custom("a turn is saved without the one it follows"))?;
+                let mut before = base.before.clone();
+                before.retain(|rel, _| !gone.before.contains(rel));
+                before.append(&mut turn.before);
+                turn.before = before;
+                turn.saved.extend(base.saved.difference(&gone.saved).cloned());
+            }
+            previous = Some(i);
+        }
+        Ok(turns)
+    }
+
+    fn difference(from: &TurnStart, turn: &TurnStart) -> Option<TurnStart> {
+        if turn.before.len() < LONG {
+            return None;
+        }
+        let new = || turn.before.iter().filter(|(rel, stamp)| from.before.get(*rel) != Some(*stamp));
+        let gone = || from.before.keys().filter(|rel| !turn.before.contains_key(*rel));
+        if new().count() + gone().count() > turn.before.len() / 2 {
+            return None;
+        }
+        Some(TurnStart {
+            unknown: turn.unknown.clone(),
+            head: turn.head.clone(),
+            heads: turn.heads.clone(),
+            before: new().map(|(rel, stamp)| (rel.clone(), *stamp)).collect(),
+            saved: turn.saved.difference(&from.saved).cloned().collect(),
+            missing: turn.missing.clone(),
+            links: turn.links.clone(),
+            linked: turn.linked.clone(),
+            changed: turn.changed.clone(),
+            stamped: turn.stamped,
+            since_previous: Some(SincePrevious {
+                before: gone().cloned().collect(),
+                saved: from.saved.difference(&turn.saved).cloned().collect(),
+            }),
+        })
+    }
 }
 
 fn is_false(b: &bool) -> bool {
@@ -2975,6 +3454,7 @@ pub(crate) fn save_initial_checkpoint(
             turn: TurnStart {
                 head: snap.head.clone(),
                 heads: snap.heads.clone(),
+                unknown: snap.snapshot.unknown.clone(),
                 before: snap.snapshot.before.clone(),
                 saved: BTreeSet::new(),
                 links: BTreeSet::new(),
@@ -2982,6 +3462,7 @@ pub(crate) fn save_initial_checkpoint(
                 linked: snap.linked.clone(),
                 changed: None,
                 stamped: true,
+                since_previous: None,
             },
         });
     };
@@ -3001,6 +3482,7 @@ pub(crate) fn save_initial_checkpoint(
         turn: TurnStart {
             head: snap.head.clone(),
             heads: snap.heads.clone(),
+            unknown: snap.snapshot.unknown.clone(),
             before: snap.snapshot.before.clone(),
             saved: turn_saved,
             links: turn_links,
@@ -3008,6 +3490,7 @@ pub(crate) fn save_initial_checkpoint(
             linked: snap.linked.clone(),
             changed: None,
             stamped: true,
+            since_previous: None,
         },
     })
 }
@@ -3040,6 +3523,7 @@ pub(crate) fn start_turn_cancellable(
     Ok(TurnStart {
         head: snap.head,
         heads: snap.heads,
+        unknown: snap.snapshot.unknown,
         before: snap.snapshot.before,
         saved,
         links,
@@ -3047,6 +3531,7 @@ pub(crate) fn start_turn_cancellable(
         linked: BTreeSet::new(),
         changed: None,
         stamped: true,
+        since_previous: None,
     })
 }
 
@@ -3180,8 +3665,6 @@ pub(crate) fn changed_in_turn_full(
         return Ok(FullTurnDelta { end: BTreeMap::new(), committed: BTreeMap::new(), worktree, all });
     };
     let end = snapshot_files(&at, cancel)?.before;
-    let worktree = changed_between(&start.before, &end);
-    let mut all: BTreeSet<String> = worktree.iter().cloned().collect();
     let mut committed = BTreeMap::new();
     for repo in &at.repos {
         if cancel.is_some_and(CancellationToken::is_cancelled) {
@@ -3189,10 +3672,11 @@ pub(crate) fn changed_in_turn_full(
         }
         let files = repo_committed_since(&at, start, repo)?;
         if !files.is_empty() {
-            all.extend(files.iter().cloned());
             committed.insert(root_key(repo.root()), files);
         }
     }
+    let worktree = changed_in_checkout(&at, start, &end, &committed);
+    let all = worktree.iter().chain(committed.values().flatten()).cloned().collect();
     Ok(FullTurnDelta { end, committed, worktree, all })
 }
 
@@ -3331,16 +3815,13 @@ pub(crate) fn changed_in_turn_scoped(
         insert_snapshot_rows(live_end, rows);
     }
 
-    let worktree = changed_between(&start.before, live_end);
-    let mut all: BTreeSet<String> = worktree.iter().cloned().collect();
-    for files in committed.values() {
-        all.extend(files.iter().cloned());
-    }
+    let worktree = changed_in_checkout(&at, start, live_end, committed);
+    let all = worktree.iter().chain(committed.values().flatten()).cloned().collect();
     Ok((worktree, all))
 }
 
 /// The entry of `rel` as the turn `start` began (`None`: no file), its copies in `dir`.
-fn at_turn_start(at: &TurnRepos, rel: &str, start: &TurnStart, dir: &Path) -> IdeResult<Option<Entry>> {
+pub(crate) fn at_turn_start(at: &TurnRepos, rel: &str, start: &TurnStart, dir: &Path) -> IdeResult<Option<Entry>> {
     if let Some(entry) = saved_at_turn_start(rel, start, dir)? {
         return Ok(entry);
     }
@@ -3349,6 +3830,21 @@ fn at_turn_start(at: &TurnRepos, rel: &str, start: &TurnStart, dir: &Path) -> Id
         Some((repo, head)) => at_rev(repo, &path, head),
         None => Ok(None),
     }
+}
+
+/// Where `rel` was committed as the turn `start` began, if it was unchanged then: the
+/// repository, its `HEAD` and the file's path.
+pub(crate) fn committed_at_turn_start<'a>(
+    at: &'a TurnRepos,
+    rel: &str,
+    start: &'a TurnStart,
+) -> Option<(&'a Repo, &'a str, PathBuf)> {
+    if start.before.contains_key(rel) {
+        return None;
+    }
+    let path = at.base.join(rel);
+    let repo = at.owner(&path)?;
+    Some((repo, at.head_then(start, repo)?, path))
 }
 
 /// The entry of `rel` as the turn `start` began, when it was changed then (`Some(None)`: there
@@ -3368,7 +3864,7 @@ pub(crate) fn saved_at_turn_start(rel: &str, start: &TurnStart, dir: &Path) -> I
 
 /// Whether `rel` existed as the turn `start` began, without reading its content: files a
 /// summary cannot afford to diff still need the right `Added` / `Modified` kind.
-fn existed_at_turn_start(at: &TurnRepos, rel: &str, start: &TurnStart) -> IdeResult<bool> {
+pub(crate) fn existed_at_turn_start(at: &TurnRepos, rel: &str, start: &TurnStart) -> IdeResult<bool> {
     match start.before.get(rel) {
         Some(stamp) => Ok(stamp.is_some()),
         None => {
@@ -3499,6 +3995,11 @@ const MAX_SUMMARY_BYTES: usize = 1024 * 1024;
 /// medium files would otherwise diff them all; past this the rest are listed by kind only.
 const MAX_SUMMARY_TOTAL_BYTES: usize = 4 * MAX_SUMMARY_BYTES;
 
+/// Maximum files read from disk and baseline per turn comparison. Past this (or once
+/// [`MAX_SUMMARY_TOTAL_BYTES`] is spent), remaining paths are classified from `lstat` metadata
+/// alone so massive turns cannot stall turn completion for minutes.
+const MAX_SUMMARY_FILES: usize = 256;
+
 /// The files among `changed` that differ from how they were as the turn `start` began.
 pub(crate) fn turn_changes(
     cwd: &Path,
@@ -3534,14 +4035,39 @@ pub(crate) fn compare_turn(
     // Charged as files are diffed: a turn that rewrites hundreds of files stays bounded, and
     // the rest are listed with their kind and no counts rather than delaying the turn's end.
     let mut spent = 0usize;
+    let mut inspected = 0usize;
     for rel in changed {
         let path = base.join(rel);
+        let meta = std::fs::symlink_metadata(&path);
+        // Once the byte or file budget is exhausted, skip disk reads and git baseline lookups:
+        // reading thousands of blobs just to discard their line counts stalls turn completion.
+        if spent >= MAX_SUMMARY_TOTAL_BYTES || inspected >= MAX_SUMMARY_FILES {
+            let kind = match meta {
+                Ok(m) if m.is_dir() && !m.file_type().is_symlink() => continue,
+                Ok(_) => ChangeKind::Modified,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => ChangeKind::Deleted,
+                Err(_) => continue,
+            };
+            out.push(AgentChange {
+                rel_path: rel.clone(),
+                kind,
+                added: 0,
+                removed: 0,
+                old_path: None,
+                repo: None,
+                path: IpcPath(path),
+                read_only: false,
+                accept: None,
+            });
+            continue;
+        }
         // A regular file larger than the summary budget is never read: listing it from
         // metadata alone keeps a huge file from stalling the end of the turn.
-        let large = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() > MAX_SUMMARY_BYTES as u64);
+        let large = meta.is_ok_and(|m| m.is_file() && m.len() > MAX_SUMMARY_BYTES as u64);
         // A folder (a submodule, say) or a file that can't be read has nothing to compare.
         let now = if large { Some(Some(Entry::default())) } else { on_disk(&path, rel) };
         let Some(now) = now else { continue };
+        inspected += 1;
         // The start snapshot is only read for files a summary can afford to diff; a larger
         // file keeps an existence-only baseline so it is still `Modified`, not mistaken for
         // `Added` when it already existed at the turn's start.
@@ -3554,13 +4080,14 @@ pub(crate) fn compare_turn(
                 Err(_) => {
                     out.push(AgentChange {
                         rel_path: rel.clone(),
-                        kind: ChangeKind::Modified,
+                        kind: if now.is_none() { ChangeKind::Deleted } else { ChangeKind::Modified },
                         added: 0,
                         removed: 0,
                         old_path: None,
                         repo: None,
                         path: IpcPath(path),
                         read_only: false,
+                        accept: None,
                     });
                     continue;
                 }
@@ -3578,7 +4105,8 @@ pub(crate) fn compare_turn(
         };
         let (old, new) = (then_entry.as_ref(), now.as_ref());
         let cost = [old, new].iter().flatten().map(|e| e.bytes.len()).sum::<usize>();
-        let (added, removed) = if spent + cost > MAX_SUMMARY_TOTAL_BYTES {
+        let (added, removed) = if spent.saturating_add(cost) > MAX_SUMMARY_TOTAL_BYTES {
+            spent = MAX_SUMMARY_TOTAL_BYTES;
             (0, 0)
         } else {
             spent += cost;
@@ -3593,6 +4121,7 @@ pub(crate) fn compare_turn(
             repo: None,
             path: IpcPath(path),
             read_only: false,
+            accept: None,
         });
     }
     out
@@ -3609,6 +4138,32 @@ pub(crate) fn turn_text(cwd: &Path, path: &Path, start: &TurnStart, dir: &Path) 
     }
     let Some(Entry { bytes, .. }) = at_turn_start(&at, &rel, start, dir)? else { return Ok(None) };
     Ok(Some(decode(path, &bytes)))
+}
+
+/// The text of `path` as the task found it, when it (or the file it was renamed from) was changed
+/// already then (`Some(None)`: there was no file). `None` when it was unchanged, as committed.
+/// `rev` is what the file is compared with then.
+pub(crate) fn text_at_task_start(
+    cwd: &Path,
+    path: &Path,
+    rev: Option<&str>,
+    before: &BTreeMap<String, Stamp>,
+    saved: Option<&Path>,
+) -> IdeResult<Option<Option<String>>> {
+    let at = if before.is_empty() { None } else { TurnRepos::of(cwd)? };
+    let Some(at) = at else { return Ok(None) };
+    let path = normalize_lexical(path);
+    let Ok(mut rel) = rel_in(&at.base, &path) else { return Ok(None) };
+    if !before.contains_key(&rel)
+        && let Some(rev) = rev
+        && let Some(repo) = at.owner(&at.base.join(&rel))
+        && repo.file_mode_at(&at.base.join(&rel), Some(rev)).is_ok_and(|mode| mode.is_none())
+        && let Some(source) = rename_sources(cwd, rev)?.remove(&rel)
+    {
+        rel = source.rel_path;
+    }
+    let entry = at_task_start(&rel, before, saved)?;
+    Ok(entry.map(|entry| entry.map(|entry| decode(&path, &entry.bytes))))
 }
 
 /// An older version of the file at `path` as text, in the encoding the file has now.
@@ -3946,10 +4501,46 @@ mod tests {
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "agent edit");
         assert_eq!(std::fs::read_to_string(root.join("b.txt")).unwrap(), "edit grew after measurement");
 
-        let changes = at.changes(before, None).unwrap();
+        let changes = at.changes(before, Some(dir), None).unwrap();
         let change = changes.iter().find(|change| change.rel_path == "a.txt").unwrap();
         restore(&root, None, change, before, Some(dir)).unwrap();
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "mine");
+    }
+
+    #[test]
+    fn the_start_of_a_task_is_its_copy_for_files_changed_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = BTreeMap::from([
+            ("copied.txt".to_owned(), Some((5, 1))),
+            ("deleted.txt".to_owned(), None),
+            ("not-copied.txt".to_owned(), Some((5, 1))),
+        ]);
+        save_copy(dir.path(), "copied.txt", &Entry::new(false, b"mine\n".to_vec())).unwrap();
+        let start = |rel: &str| at_task_start(rel, &before, Some(dir.path()));
+
+        assert_eq!(start("copied.txt").unwrap(), Some(Some(Entry::new(false, b"mine\n".to_vec()))));
+        assert_eq!(start("deleted.txt").unwrap(), Some(None), "there was no file");
+        assert_eq!(start("committed.txt").unwrap(), None, "as committed");
+        assert!(start("not-copied.txt").unwrap_err().message.contains("not-copied.txt"));
+        assert!(at_task_start("copied.txt", &before, None).is_err());
+    }
+
+    #[test]
+    fn going_back_to_a_commit_drops_the_edits_it_left_out() {
+        let drops = |committed: &str, start: &str, head: &str, now: &str| {
+            drops_lines(committed.as_bytes(), start.as_bytes(), head.as_bytes(), now.as_bytes())
+        };
+        // An added line that is not in the commit, and one that is.
+        assert!(drops("a\n", "a\nmine\n", "x\na\n", "x\na\nmine\n"));
+        assert!(!drops("a\n", "a\nmine\n", "a\nmine\nx\n", "a\nmine\nx\ny\n"));
+        // A removed line that the commit still has, and one it removed too.
+        assert!(drops("a\nb\nc\n", "a\nc\n", "a\nb\nc\nx\n", "a\nc\nx\n"));
+        assert!(!drops("a\nb\nc\n", "a\nc\n", "a\nc\nx\n", "a\nc\nx\ny\n"));
+        // The task already replaced the edit: going back loses nothing more.
+        assert!(!drops("a\n", "a\nmine\n", "a\ntheirs\n", "a\ntheirs\nx\n"));
+        // Line endings alone are no edit; binary content can't be told.
+        assert!(!drops("a\n", "a\r\nmine\r\n", "a\nmine\n", "a\r\nmine\r\nx\r\n"));
+        assert!(drops("a", "a\0b", "a\0c", "a\0d"));
     }
 
     #[test]
@@ -4075,7 +4666,7 @@ mod tests {
         let read = |touched: Option<&BTreeSet<String>>| {
             std::fs::write(&log, "").unwrap();
             let start = std::time::Instant::now();
-            let changes = ide_vcs::with_git_executable(Some(&git), || at.changes(&before, touched).unwrap());
+            let changes = ide_vcs::with_git_executable(Some(&git), || at.changes(&before, None, touched).unwrap());
             let elapsed = start.elapsed();
             let calls = std::fs::read_to_string(&log).unwrap();
             eprintln!("change read: touched={:?} elapsed={elapsed:?}", touched.map(BTreeSet::len));
@@ -4118,7 +4709,7 @@ mod tests {
         std::fs::write(nested.join("b.txt"), "new\n").unwrap();
         std::fs::write(deeper.join("a.txt"), "two\n").unwrap();
         let at = TaskBase::Local { cwd: root.clone(), start: None };
-        let changed = at.changes(&before, None).unwrap();
+        let changed = at.changes(&before, None, None).unwrap();
         let listed: Vec<(&str, &Path)> =
             changed.iter().map(|c| (c.rel_path.as_str(), c.repo.as_ref().unwrap().0.as_path())).collect();
         assert_eq!(
@@ -4130,7 +4721,7 @@ mod tests {
                 ("libs/validation/pkg/sdk/a.txt", deeper.as_path()),
             ]
         );
-        assert_eq!(at.grouped_changes(&before).unwrap().uncommitted.len(), 4);
+        assert_eq!(at.grouped_changes(&before, None, None).unwrap().uncommitted.len(), 4);
         assert_eq!(file_at(&root, &nested.join("a.txt"), "HEAD").unwrap().as_deref(), Some("one\n"));
 
         let rev = at.rev().unwrap();
@@ -4144,7 +4735,8 @@ mod tests {
         assert!(root.join("mine.txt").exists(), "the user's own change stays");
         // A deleted file cannot be canonicalized, but still belongs to its innermost repo.
         std::fs::remove_file(deeper.join("a.txt")).unwrap();
-        let removed = at.changes(&before, Some(&BTreeSet::from(["libs/validation/pkg/sdk/a.txt".into()]))).unwrap();
+        let removed =
+            at.changes(&before, None, Some(&BTreeSet::from(["libs/validation/pkg/sdk/a.txt".into()]))).unwrap();
         assert_eq!(removed.len(), 1);
         assert_eq!(removed[0].repo.as_ref().unwrap().0, deeper);
         assert_eq!(removed[0].kind, ChangeKind::Deleted);
@@ -4347,13 +4939,64 @@ mod tests {
 
         // Nothing is uncommitted after the commits; editing a committed file brings it back.
         let at = TaskBase::Worktree { cwd: created.path.clone(), base: created.base_commit.clone() };
-        let grouped = at.grouped_changes(&BTreeMap::new()).unwrap();
+        let grouped = at.grouped_changes(&BTreeMap::new(), None, None).unwrap();
         assert!(grouped.uncommitted.is_empty());
         assert_eq!(grouped.commits.len(), 2);
         std::fs::write(created.path.join("a.txt"), "one\ntwo\nthree\n").unwrap();
-        let grouped = at.grouped_changes(&BTreeMap::new()).unwrap();
+        let grouped = at.grouped_changes(&BTreeMap::new(), None, None).unwrap();
         assert_eq!(grouped.uncommitted.iter().map(|c| c.rel_path.as_str()).collect::<Vec<_>>(), ["a.txt"]);
         assert_eq!(grouped.commits.len(), 2);
+    }
+
+    #[test]
+    fn an_existing_worktrees_uncommitted_files_are_compared_with_how_the_task_found_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        std::fs::write(repo.join("b.txt"), "one\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+        let created = create(&repo, &root.join("wt"), "Edit A", None).unwrap();
+        let file = |rel: &str| created.path.join(rel);
+        for rel in ["a.txt", "b.txt"] {
+            std::fs::write(file(rel), "one\nmine\n").unwrap();
+        }
+        std::fs::write(file("lost.txt"), "mine\n").unwrap();
+        let snapshot = snapshot_with_untracked(&created.path).unwrap();
+        let saved = root.join("saved");
+        assert!(save_before(&created.path, &snapshot, &saved).unwrap());
+
+        std::fs::write(file("a.txt"), "one\nmine\nagent\n").unwrap();
+        git(&created.path, &["add", "a.txt"]);
+        git(&created.path, &["commit", "-q", "-m", "agent"]);
+        git(&created.path, &["checkout", "-q", "--", "b.txt"]);
+        std::fs::remove_file(file("lost.txt")).unwrap();
+
+        let at = TaskBase::Worktree { cwd: created.path.clone(), base: created.base_commit.clone() };
+        let changes = at.changes(&snapshot.before, Some(&saved), None).unwrap();
+        let rows: Vec<_> = changes.iter().map(|c| (c.rel_path.as_str(), c.kind, c.added, c.removed)).collect();
+        // The commit is the task's own work here; the user's lines are not.
+        assert_eq!(
+            rows,
+            [
+                ("a.txt", ChangeKind::Modified, 1, 0),
+                ("b.txt", ChangeKind::Modified, 0, 1),
+                ("lost.txt", ChangeKind::Deleted, 0, 1),
+            ]
+        );
+        let text = |rel: &str| {
+            let rev = at.rev().unwrap();
+            text_at_task_start(at.cwd(), &file(rel), rev.as_deref(), &snapshot.before, Some(&saved)).unwrap()
+        };
+        assert_eq!(text("a.txt"), Some(Some("one\nmine\n".into())));
+        put_back(plan_restore(&at, &snapshot.before, Some(&saved), None).unwrap(), &snapshot.before, Some(&saved))
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(file("a.txt")).unwrap(), "one\nmine\n");
+        assert_eq!(std::fs::read_to_string(file("b.txt")).unwrap(), "one\nmine\n");
+        assert_eq!(std::fs::read_to_string(file("lost.txt")).unwrap(), "mine\n");
     }
 
     #[test]
@@ -4393,7 +5036,7 @@ mod tests {
         std::fs::write(repo.join("a.txt"), "one\ntwo\n").unwrap();
 
         let at = TaskBase::Local { cwd: repo.clone(), start: None };
-        let grouped = at.grouped_changes(&BTreeMap::new()).unwrap();
+        let grouped = at.grouped_changes(&BTreeMap::new(), None, None).unwrap();
         assert!(grouped.commits.is_empty());
         assert_eq!(grouped.uncommitted.iter().map(|c| c.rel_path.as_str()).collect::<Vec<_>>(), ["a.txt"]);
     }
@@ -4703,6 +5346,338 @@ mod tests {
         // The user's own edit survives; the other file comes over.
         assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "one\nMINE\n");
         assert_eq!(std::fs::read_to_string(repo.join("gone.txt")).unwrap(), "bye\nbye\n");
+    }
+
+    /// The rows of the list, each with what accepting it copies.
+    fn rows(repo: &Path, created: &Created) -> Vec<AgentChange> {
+        mark(repo, created, listed(&created.path, &created.base_commit), AgentChangesView::SinceStart, None)
+    }
+
+    fn mark(
+        repo: &Path,
+        created: &Created,
+        uncommitted: Vec<AgentChange>,
+        view: AgentChangesView,
+        turn: Option<&TurnStart>,
+    ) -> Vec<AgentChange> {
+        let mut list = AgentChanges { uncommitted, ..Default::default() };
+        let at = (created.path.as_path(), created.base_commit.as_str());
+        mark_acceptable(&mut list, repo, at, &BTreeMap::new(), view, turn).unwrap();
+        list.uncommitted
+    }
+
+    /// The files that can be accepted, `true` for those the checkout has.
+    fn state(repo: &Path, created: &Created) -> Vec<(String, bool)> {
+        let state = |row: AgentChange| Some((row.rel_path, row.accept?.accepted));
+        rows(repo, created).into_iter().filter_map(state).collect()
+    }
+
+    /// Accepts `rows` in the versions they show, but nothing `unsaved`; the files left alone with why.
+    fn accept_rows(
+        repo: &Path,
+        created: &Created,
+        rows: &[AgentChange],
+        unsaved: Option<&Path>,
+    ) -> Vec<(String, String)> {
+        let (cwd, base, none) = (&created.path, &created.base_commit, BTreeMap::new());
+        // As the question names them: a rename with both names.
+        let old = rows.iter().filter_map(|row| Some((row.old_path.clone()?, String::new())));
+        let new = rows.iter().filter_map(|row| Some((row.rel_path.clone(), row.accept.clone()?.version)));
+        let versions = old.chain(new).collect();
+        let unsaved = |path: &Path| Some(path) == unsaved;
+        let changes = listed(cwd, base);
+        let done = accept_with_ledger(repo, cwd, base, &changes, (None, &none), Some(&versions), &unsaved).unwrap().0;
+        done.skipped.into_iter().map(|s| (s.path, s.reason)).collect()
+    }
+
+    const SEEN: &str = "it is no longer the same; review it again";
+
+    fn commit_all(at: &Path, message: &str) {
+        git(at, &["add", "-A"]);
+        git(at, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", message]);
+    }
+
+    fn files(state: &[(&str, bool)]) -> Vec<(String, bool)> {
+        state.iter().map(|(path, accepted)| ((*path).to_owned(), *accepted)).collect()
+    }
+
+    #[test]
+    fn a_row_is_accepted_while_both_sides_have_its_version() {
+        let (_tmp, repo, created) = accept_repo();
+        let wt = &created.path;
+        std::fs::write(wt.join("a.txt"), "one\nTWO\n").unwrap();
+        std::fs::remove_file(wt.join("gone.txt")).unwrap();
+        std::fs::write(wt.join("new.bin"), [0, 159, 146, 150]).unwrap();
+        assert_eq!(state(&repo, &created), files(&[("a.txt", false), ("gone.txt", false), ("new.bin", false)]));
+        assert_eq!(accept_rows(&repo, &created, &rows(&repo, &created), None), []);
+        let all = files(&[("a.txt", true), ("gone.txt", true), ("new.bin", true)]);
+        assert_eq!(state(&repo, &created), all);
+        commit_all(wt, "as it is");
+        assert_eq!(state(&repo, &created), all, "a commit changes no file");
+
+        // Same size, as an edit right after the copy.
+        std::fs::write(wt.join("new.bin"), [0, 159, 146, 151]).unwrap();
+        git(&repo, &["checkout", "-q", "--", "a.txt", "gone.txt"]);
+        assert_eq!(state(&repo, &created), files(&[("a.txt", false), ("gone.txt", false), ("new.bin", false)]));
+    }
+
+    #[test]
+    fn accept_copies_the_versions_its_rows_show_and_nothing_else() {
+        let (_tmp, repo, created) = accept_repo();
+        let wt = &created.path;
+        std::fs::write(wt.join("a.txt"), "one\nTWO\n").unwrap();
+        std::fs::write(wt.join("b.bin"), [0, 1]).unwrap();
+        std::fs::remove_file(wt.join("gone.txt")).unwrap();
+        let shown = rows(&repo, &created);
+        std::fs::write(wt.join("a.txt"), "one\nOH!\n").unwrap();
+        std::fs::write(wt.join("b.bin"), [0, 2]).unwrap();
+        std::fs::write(wt.join("gone.txt"), "never shown\n").unwrap();
+        std::fs::write(wt.join("later.txt"), "never listed\n").unwrap();
+        let before = std::fs::read(repo.join("gone.txt")).unwrap();
+        for (path, why) in accept_rows(&repo, &created, &shown, None) {
+            assert!(why.contains("no longer the same"), "{path}: {why}");
+        }
+        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "one\ntwo\n");
+        assert_eq!(std::fs::read(repo.join("gone.txt")).unwrap(), before);
+        assert!(!repo.join("b.bin").exists() && !repo.join("later.txt").exists());
+
+        // A list read before the file changed says what it no longer is.
+        let stale = shown.into_iter().map(|row| AgentChange { accept: None, ..row }).collect();
+        let stale = mark(&repo, &created, stale, AgentChangesView::SinceStart, None);
+        assert!(stale.iter().any(|row| row.rel_path == "gone.txt" && row.accept.is_none()), "{stale:?}");
+
+        let rows = rows(&repo, &created);
+        for side in [wt, &repo] {
+            let left = accept_rows(&repo, &created, &rows, Some(&side.join("a.txt")));
+            assert!(left.len() == 1 && left[0].0 == "a.txt" && left[0].1.contains("not saved"), "{left:?}");
+            assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "one\ntwo\n");
+        }
+        assert_eq!(accept_rows(&repo, &created, &rows, None), []);
+        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "one\nOH!\n");
+    }
+
+    #[test]
+    fn a_rename_is_accepted_once_the_first_name_is_gone_too() {
+        let (_tmp, repo, created) = accept_repo();
+        let wt = &created.path;
+        git(wt, &["mv", "a.txt", "b.txt"]);
+        commit_all(wt, "b");
+        git(wt, &["mv", "b.txt", "c.txt"]);
+        git(wt, &["mv", "gone.txt", "kept.txt"]);
+        std::fs::write(repo.join("a.txt"), "mine\n").unwrap();
+        let left = accept_rows(&repo, &created, &rows(&repo, &created), None);
+        assert!(left.len() == 1 && left[0].0 == "a.txt" && left[0].1.contains("changes of its own"), "{left:?}");
+        // The other rename is not held back by it.
+        assert_eq!(state(&repo, &created), files(&[("c.txt", false), ("kept.txt", true)]));
+        // The list against the last commit knows only the second rename.
+        let row = mark(&repo, &created, changes(wt, "HEAD").unwrap(), AgentChangesView::Group, None);
+        let c = row.iter().find(|c| c.rel_path == "c.txt").unwrap().accept.as_ref().unwrap();
+        assert!(!c.accepted && !c.whole, "{row:?}");
+        std::fs::remove_file(repo.join("a.txt")).unwrap();
+        assert_eq!(state(&repo, &created), files(&[("c.txt", true), ("kept.txt", true)]));
+    }
+
+    /// `mv a.txt b.txt`, and a new `a.txt` that passes on to it.
+    #[test]
+    fn a_new_file_at_the_old_name_of_a_rename_has_its_own_answer() {
+        let (_tmp, repo, created) = accept_repo();
+        let wt = &created.path;
+        let read = |name: &str| std::fs::read_to_string(repo.join(name)).unwrap();
+        git(wt, &["mv", "a.txt", "b.txt"]);
+        let renamed = rows(&repo, &created);
+        std::fs::write(wt.join("a.txt"), "see b\n").unwrap();
+        // Written after the list was read, it is not what a question about the rename names.
+        assert_eq!(accept_rows(&repo, &created, &renamed, None), [("a.txt".to_owned(), SEEN.to_owned())]);
+        assert_eq!((read("a.txt"), read("b.txt")), ("one\ntwo\n".to_owned(), "one\ntwo\n".to_owned()));
+        assert_eq!(state(&repo, &created), files(&[("a.txt", false), ("b.txt", true)]));
+        std::fs::write(repo.join("b.txt"), "mine\n").unwrap();
+        assert_eq!(state(&repo, &created), files(&[("a.txt", false), ("b.txt", false)]));
+        std::fs::remove_file(repo.join("b.txt")).unwrap();
+        assert_eq!(accept_rows(&repo, &created, &rows(&repo, &created), None), []);
+        assert_eq!((read("a.txt"), read("b.txt")), ("see b\n".to_owned(), "one\ntwo\n".to_owned()));
+        assert_eq!(state(&repo, &created), files(&[("a.txt", true), ("b.txt", true)]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_the_old_name_of_a_rename_is_left_alone() {
+        let (_tmp, repo, created) = accept_repo();
+        let wt = &created.path;
+        git(wt, &["mv", "a.txt", "b.txt"]);
+        std::os::unix::fs::symlink("b.txt", wt.join("a.txt")).unwrap();
+        let left = accept_rows(&repo, &created, &rows(&repo, &created), None);
+        assert!(left.len() == 1 && left[0].0 == "a.txt" && left[0].1.contains("through a link"), "{left:?}");
+        assert_eq!(state(&repo, &created), files(&[("b.txt", true)]));
+        assert!(repo.join("a.txt").exists());
+    }
+
+    /// Git tells a copy from a rename only once the first file is gone.
+    #[test]
+    fn a_file_that_became_a_rename_takes_no_other_away() {
+        let (_tmp, repo, created) = accept_repo();
+        let wt = &created.path;
+        std::fs::copy(wt.join("a.txt"), wt.join("b.txt")).unwrap();
+        git(wt, &["add", "b.txt"]);
+        let shown = rows(&repo, &created);
+        std::fs::remove_file(wt.join("a.txt")).unwrap();
+        assert_eq!(accept_rows(&repo, &created, &shown, None), [("a.txt".to_owned(), SEEN.to_owned())]);
+        assert!(repo.join("a.txt").exists() && repo.join("b.txt").exists());
+    }
+
+    #[test]
+    fn what_was_changed_before_the_task_is_not_in_its_diff() {
+        let (_tmp, repo, created) = accept_repo();
+        let wt = &created.path;
+        // An earlier task left this in the worktree, not committed.
+        std::fs::write(wt.join("a.txt"), "ONE\ntwo\n").unwrap();
+        let before = snapshot(wt).unwrap();
+        std::fs::write(wt.join("a.txt"), "ONE\nTWO, more\n").unwrap();
+        std::fs::write(wt.join("new.txt"), "n\n").unwrap();
+        for view in [AgentChangesView::SinceStart, AgentChangesView::Group] {
+            let mut list = AgentChanges { uncommitted: listed(wt, &created.base_commit), ..Default::default() };
+            mark_acceptable(&mut list, &repo, (wt, &created.base_commit), &before, view, None).unwrap();
+            let whole: Vec<_> = list.uncommitted.iter().map(|row| row.accept.as_ref().unwrap().whole).collect();
+            assert_eq!(whole, [false, true], "{view:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_diff_that_starts_where_the_task_did_is_whole() {
+        let (tmp, repo, created) = accept_repo();
+        let wt = &created.path;
+        let dir = tmp.path().join("turn");
+        let whole = |rows: Vec<AgentChange>| -> Vec<(String, bool)> {
+            rows.into_iter().filter_map(|row| Some((row.rel_path, row.accept?.whole))).collect()
+        };
+        let head = || whole(mark(&repo, &created, changes(wt, "HEAD").unwrap(), AgentChangesView::Group, None));
+        let last = |start: &TurnStart| {
+            let rows = turn_changes(wt, start, &dir, &changed_in_turn(wt, start).unwrap().1).unwrap();
+            whole(mark(&repo, &created, rows, AgentChangesView::LastTurn, Some(start)))
+        };
+        let first = start_turn(wt, &dir).unwrap();
+        std::fs::write(wt.join("a.txt"), "ONE\ntwo\n").unwrap();
+        std::fs::write(wt.join("new.txt"), "n\n").unwrap();
+        let both = files(&[("a.txt", true), ("new.txt", true)]);
+        assert_eq!((head(), last(&first)), (both.clone(), both));
+        // The last turn's rows don't say that a file was moved, and accepting takes the old one away.
+        git(wt, &["mv", "gone.txt", "kept.txt"]);
+        let kept = |whole| files(&[("a.txt", true), ("kept.txt", whole), ("new.txt", true)]);
+        assert_eq!((head(), last(&first)), (kept(true), kept(false)));
+        git(wt, &["mv", "kept.txt", "gone.txt"]);
+
+        // A second turn, with the first one's work in no commit.
+        let second = start_turn(wt, &dir).unwrap();
+        std::fs::write(wt.join("a.txt"), "ONE\nTWO\n").unwrap();
+        std::fs::remove_file(wt.join("gone.txt")).unwrap();
+        assert_eq!(head(), files(&[("a.txt", true), ("gone.txt", true), ("new.txt", true)]));
+        assert_eq!(last(&second), files(&[("a.txt", false), ("gone.txt", true)]));
+
+        // And a third, with it committed.
+        commit_all(wt, "two turns");
+        let third = start_turn(wt, &dir).unwrap();
+        std::fs::write(wt.join("a.txt"), "ONE\nTWO\nthree\n").unwrap();
+        std::fs::write(wt.join("later.txt"), "l\n").unwrap();
+        let later = files(&[("a.txt", false), ("later.txt", true)]);
+        assert_eq!((head(), last(&third)), (later.clone(), later));
+        assert!(whole(rows(&repo, &created)).iter().all(|(_, whole)| *whole));
+    }
+
+    #[test]
+    fn a_commit_shows_what_the_checkout_has_and_asks_nothing() {
+        let (_tmp, repo, created) = accept_repo();
+        let wt = &created.path;
+        std::fs::write(wt.join("a.txt"), "one\nTWO\n").unwrap();
+        std::fs::write(wt.join("late.txt"), "l\n").unwrap();
+        commit_all(wt, "both");
+        std::fs::remove_file(wt.join("late.txt")).unwrap();
+        std::fs::remove_file(wt.join("gone.txt")).unwrap();
+        commit_all(wt, "gone");
+        accept(&repo, wt, &created.base_commit, &listed(wt, &created.base_commit)).unwrap();
+        std::fs::write(repo.join("gone.txt"), "back\n").unwrap();
+        let tree = TaskBase::Worktree { cwd: wt.clone(), base: created.base_commit.clone() };
+        let mut list = tree.grouped_changes(&BTreeMap::new(), None, None).unwrap();
+        let at = (wt.as_path(), created.base_commit.as_str());
+        mark_acceptable(&mut list, &repo, at, &BTreeMap::new(), AgentChangesView::Group, None).unwrap();
+        let rows = list.commits.iter().flat_map(|commit| &commit.files);
+        let shown: Vec<_> = rows
+            .map(|row| (row.rel_path.as_str(), row.accept.as_ref().map(|accept| (accept.accepted, accept.whole))))
+            .collect();
+        let none = [("gone.txt", Some((false, false))), ("late.txt", None)];
+        assert_eq!(shown, [&none[..], &[("a.txt", Some((true, false))), ("late.txt", None)]].concat());
+
+        // Taken back by a commit and changed anew: all of that is in the uncommitted row alone.
+        std::fs::write(wt.join("a.txt"), "one\ntwo\n").unwrap();
+        commit_all(wt, "back");
+        std::fs::write(wt.join("a.txt"), "ONE\ntwo\n").unwrap();
+        let mut list = tree.grouped_changes(&BTreeMap::new(), None, None).unwrap();
+        mark_acceptable(&mut list, &repo, at, &BTreeMap::new(), AgentChangesView::Group, None).unwrap();
+        let whole = |rows: &[AgentChange]| {
+            rows.iter().find(|row| row.rel_path == "a.txt").map(|row| row.accept.as_ref().unwrap().whole)
+        };
+        assert_eq!(whole(&list.uncommitted), Some(true));
+        assert_eq!(list.commits.iter().filter_map(|commit| whole(&commit.files)).collect::<Vec<_>>(), [false, false]);
+    }
+
+    /// Its mode isn't copied, so the checkout would never have it.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_with_only_a_new_mode_is_nothing_to_accept() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_tmp, repo, created) = accept_repo();
+        std::fs::set_permissions(created.path.join("a.txt"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(listed(&created.path, &created.base_commit).len(), 1);
+        assert_eq!(state(&repo, &created), []);
+    }
+
+    #[test]
+    fn a_file_back_as_the_task_found_it_is_nothing_to_accept() {
+        let (_tmp, repo, created) = accept_repo();
+        let wt = &created.path;
+        std::fs::write(wt.join("a.txt"), "one\nTWO\n").unwrap();
+        std::fs::write(wt.join("extra.txt"), "x\n").unwrap();
+        commit_all(wt, "one");
+        std::fs::write(repo.join("extra.txt"), "x\n").unwrap();
+        std::fs::write(wt.join("a.txt"), "one\ntwo\n").unwrap();
+        std::fs::remove_file(wt.join("extra.txt")).unwrap();
+        std::fs::write(wt.join("new.txt"), "n\n").unwrap();
+        // Rows of another comparison, as the last turn's.
+        let rows = mark(&repo, &created, changes(wt, "HEAD").unwrap(), AgentChangesView::Group, None);
+        assert_eq!(rows.len(), 3);
+        let offered: Vec<_> = rows.iter().filter(|row| row.accept.is_some()).map(|row| row.rel_path.as_str()).collect();
+        assert_eq!(offered, ["new.txt"]);
+        // Accepting everything leaves alone what an earlier accept brought.
+        accept(&repo, wt, &created.base_commit, &listed(wt, &created.base_commit)).unwrap();
+        assert!(repo.join("extra.txt").exists() && repo.join("new.txt").exists());
+    }
+
+    /// Reading a pipe waits for whoever writes to it, and a link may lead to one.
+    #[cfg(unix)]
+    #[test]
+    fn neither_a_link_nor_a_pipe_is_read() {
+        let (tmp, repo, created) = accept_repo();
+        let wt = created.path.clone();
+        let pipe = |path: PathBuf| assert!(std::process::Command::new("mkfifo").arg(path).status().unwrap().success());
+        pipe(tmp.path().join("pipe"));
+        std::os::unix::fs::symlink(tmp.path().join("pipe"), wt.join("link")).unwrap();
+        commit_all(&wt, "link");
+        std::fs::write(wt.join("here.txt"), "x\n").unwrap();
+        pipe(repo.join("here.txt"));
+        std::fs::write(wt.join("a.txt"), "one\nTWO\n").unwrap();
+        let (done, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let before = state(&repo, &created);
+            let left = accept_rows(&repo, &created, &rows(&repo, &created), None);
+            let undone = BTreeMap::from([(
+                "here.txt".to_owned(),
+                AppliedFileRecord { written: None, replaced_blob: None, renamed_from_case: None },
+            )]);
+            let kept = unaccept(&repo, tmp.path(), &undone).unwrap().skipped.len();
+            done.send((before, left, state(&repo, &created), kept)).unwrap();
+        });
+        let (before, left, after, kept) = answer.recv_timeout(Duration::from_secs(20)).expect("nothing waits");
+        assert_eq!(before, files(&[("a.txt", false), ("here.txt", false)]));
+        assert_eq!(left.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(), ["here.txt", "link"]);
+        assert_eq!((after, kept), (files(&[("a.txt", true), ("here.txt", false)]), 1));
     }
 
     #[test]
@@ -5239,7 +6214,7 @@ mod tests {
             let before = snapshot(&root).unwrap();
             std::fs::write(nested.join("a\\b.txt"), "two\n").unwrap();
             let at = TaskBase::Local { cwd: root.clone(), start: None };
-            let changed = at.changes(&before, None).unwrap();
+            let changed = at.changes(&before, None, None).unwrap();
             let nested_change = changed.iter().find(|c| c.rel_path == "libs/validation/a/b.txt").unwrap();
 
             restore(&root, at.rev().unwrap().as_deref(), nested_change, &before, None).unwrap();
@@ -5454,7 +6429,7 @@ mod tests {
             match how {
                 Rollback::Task => {
                     let rev = at.rev()?;
-                    let changes = at.changes(&before, None)?;
+                    let changes = at.changes(&before, Some(&f.saved), None)?;
                     let plan = plan_selected(&f.repo, rev.as_deref(), &changes, &before, Some(&f.saved))?;
                     put_back(plan, &before, Some(&f.saved))?;
                 }
@@ -5585,7 +6560,7 @@ mod tests {
             std::fs::remove_dir_all(f.repo.join("sub")).unwrap();
             symlink(&f.outside, f.repo.join("sub")).unwrap();
             let at = TaskBase::Local { cwd: f.repo.clone(), start: rev.clone() };
-            let changes = at.changes(&before, None).unwrap();
+            let changes = at.changes(&before, None, None).unwrap();
             let file = changes.iter().find(|c| c.rel_path == "sub/c.txt").unwrap();
             restore(&f.repo, rev.as_deref(), file, &before, None).unwrap_err();
             assert_eq!(std::fs::read_to_string(f.outside.join("c.txt")).unwrap(), "theirs\n");
@@ -5710,6 +6685,73 @@ mod tests {
     }
 
     #[test]
+    fn a_file_ignored_during_a_turn_is_not_changed_by_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = ide_core::canonicalize(tmp.path()).unwrap().join("repo");
+        std::fs::create_dir_all(repo.join("cache")).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+        for name in ["cache/kept", "cache/edited", "cache/gone", "added"] {
+            std::fs::write(repo.join(name), "old\n").unwrap();
+        }
+        std::fs::write(repo.join("a.txt"), "two\n").unwrap();
+
+        let start = start_turn(&repo, &repo.parent().unwrap().join("turn")).unwrap();
+        let (mut live_end, mut committed) = (start.before.clone(), BTreeMap::new());
+        std::fs::write(repo.join(".gitignore"), "cache/\n").unwrap();
+        std::fs::write(repo.join("cache/edited"), "longer than before\n").unwrap();
+        std::fs::remove_file(repo.join("cache/gone")).unwrap();
+        // Committed as they were: out of the status and unchanged on disk too, but the turn's work.
+        git(&repo, &["add", "added", "a.txt", ".gitignore"]);
+        git(&repo, &["commit", "-q", "-m", "turn"]);
+
+        let (worktree, all) = changed_in_turn(&repo, &start).unwrap();
+        let expected = ["a.txt", "added", "cache/edited", "cache/gone"];
+        assert_eq!(BTreeSet::from_iter(worktree.iter().map(String::as_str)), BTreeSet::from(expected));
+        assert!(all.contains(".gitignore") && !all.contains("cache/kept"), "{all:?}");
+        let roots = std::slice::from_ref(&repo);
+        let scoped = changed_in_turn_scoped(&repo, &start, &mut live_end, &mut committed, &[], roots, None).unwrap();
+        assert_eq!(BTreeSet::from_iter(scoped.0), BTreeSet::from_iter(worktree));
+        assert_eq!(scoped.1, all);
+    }
+
+    #[test]
+    fn turns_with_long_lists_are_saved_as_differences() {
+        #[derive(Serialize, Deserialize)]
+        struct File {
+            #[serde(with = "saved_turns")]
+            turns: Vec<Option<TurnStart>>,
+        }
+        let name = |i: usize| format!("coverage/{i}.html");
+        let mut turn = TurnStart { stamped: true, ..Default::default() };
+        for i in 0..saved_turns::LONG * 10 {
+            turn.before.insert(name(i), Some((i as u64, 1_800_000_000_000_000_000 + i as u128)));
+            turn.saved.insert(name(i));
+        }
+        let first = turn.clone();
+        turn.before.insert(name(0), None);
+        turn.before.remove(&name(1));
+        turn.saved.remove(&name(1));
+        turn.before.insert("src/new.rs".into(), Some((3, 4)));
+        turn.saved.insert("src/new.rs".into());
+        turn.changed = Some(BTreeSet::from(["src/new.rs".to_owned()]));
+        let short = TurnStart { before: BTreeMap::from([(name(2), Some((1, 1)))]), ..Default::default() };
+        let turns = vec![None, Some(first.clone()), None, Some(turn.clone()), Some(short), Some(turn)];
+
+        let one = serde_json::to_vec(&first).unwrap().len();
+        let bytes = serde_json::to_vec(&File { turns: turns.clone() }).unwrap();
+        assert!(bytes.len() < one * 5 / 2, "{} bytes for turns of {one}", bytes.len());
+        let read: File = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(serde_json::to_value(&read.turns).unwrap(), serde_json::to_value(&turns).unwrap());
+        // A file from before lists were shortened reads the same.
+        let whole = serde_json::to_vec(&serde_json::json!({ "turns": turns })).unwrap();
+        let read: File = serde_json::from_slice(&whole).unwrap();
+        assert_eq!(serde_json::to_value(&read.turns).unwrap(), serde_json::to_value(&turns).unwrap());
+    }
+
+    #[test]
     fn changed_in_turn_scoped_matches_full_scan_across_edits_deletes_reverts_and_commits() {
         let tmp = tempfile::tempdir().unwrap();
         let workspace = ide_core::canonicalize(tmp.path()).unwrap();
@@ -5792,5 +6834,80 @@ mod tests {
             changed_in_turn_scoped(&workspace, &start, &mut live_end, &mut committed, &[], &[repo_b], None).unwrap();
         assert_eq!(scoped, changed_in_turn(&workspace, &start).unwrap());
         assert!(scoped.1.contains("repo-b/committed.txt"));
+    }
+
+    #[test]
+    fn compare_turn_stops_reading_baselines_once_file_budget_is_reached() {
+        let dir = tempfile::tempdir().unwrap();
+        let total = MAX_SUMMARY_FILES + 20;
+        let mut changed = BTreeSet::new();
+        for i in 0..total {
+            let rel = format!("f{i:04}.txt");
+            if i < total - 2 {
+                std::fs::write(dir.path().join(&rel), format!("line {i}\n")).unwrap();
+            }
+            changed.insert(rel);
+        }
+        // Also include a directory entry past the budget; it must still be skipped.
+        std::fs::create_dir(dir.path().join("z_dir")).unwrap();
+        changed.insert("z_dir".into());
+
+        let then_calls = std::cell::Cell::new(0usize);
+        let existed_calls = std::cell::Cell::new(0usize);
+        let out = compare_turn(
+            dir.path(),
+            &changed,
+            |_| {
+                then_calls.set(then_calls.get() + 1);
+                Ok(None)
+            },
+            |_| {
+                existed_calls.set(existed_calls.get() + 1);
+                false
+            },
+        );
+
+        assert_eq!(then_calls.get(), MAX_SUMMARY_FILES);
+        assert_eq!(existed_calls.get(), 0);
+        assert_eq!(out.len(), total);
+        assert!(out.iter().all(|c| c.rel_path != "z_dir"));
+        assert_eq!(out[0].kind, ChangeKind::Added);
+        assert_eq!(out[0].added, 1);
+        assert_eq!(out[MAX_SUMMARY_FILES].kind, ChangeKind::Modified);
+        assert_eq!(out[MAX_SUMMARY_FILES].added, 0);
+        assert_eq!(out[total - 1].kind, ChangeKind::Deleted);
+        assert_eq!(out[total - 1].removed, 0);
+    }
+
+    #[test]
+    fn compare_turn_stops_reading_baselines_once_byte_budget_is_reached() {
+        let dir = tempfile::tempdir().unwrap();
+        let chunk = "a\n".repeat(450 * 1024); // ~900 KiB (< MAX_SUMMARY_BYTES = 1 MiB)
+        let mut changed = BTreeSet::new();
+        for i in 0..8 {
+            let rel = format!("big{i}.txt");
+            std::fs::write(dir.path().join(&rel), &chunk).unwrap();
+            changed.insert(rel);
+        }
+
+        let then_calls = std::cell::Cell::new(0usize);
+        let out = compare_turn(
+            dir.path(),
+            &changed,
+            |_| {
+                then_calls.set(then_calls.get() + 1);
+                Ok(None)
+            },
+            |_| false,
+        );
+
+        // 4 files fit in the 4 MiB budget; the 5th exceeds it and trips the budget cap,
+        // so files 6..8 skip baseline reads entirely.
+        assert_eq!(then_calls.get(), 5);
+        assert_eq!(out.len(), 8);
+        assert!(out[0].added > 0);
+        assert_eq!(out[4].added, 0);
+        assert_eq!(out[7].added, 0);
+        assert_eq!(out[7].kind, ChangeKind::Modified);
     }
 }

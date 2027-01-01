@@ -479,7 +479,7 @@ export function isXdebugListen(arg: unknown): arg is XdebugListen & { runConfig?
 }
 
 /** Launch request of an `XdebugListen`: php-debug listens, with the container's mounts mapped onto their folders here. */
-export function xdebugListenConfig(listen: XdebugListen, root: string): LaunchConfig {
+export function xdebugListenConfig(listen: Pick<XdebugListen, "name" | "port" | "mounts">, root: string): LaunchConfig {
   return requestBase(listen, "php-debug", root, "launch", {
     port: listen.port,
     pathMappings: Object.fromEntries(listen.mounts),

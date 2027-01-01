@@ -10,13 +10,16 @@ use ide_core::process::executable_names;
 use ide_core::{IdeError, IdeResult};
 use ide_language::{DebuggerConfig, LanguageRegistry, ProgramPin};
 use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::process::{Child, Command};
 
 pub const PORT_PLACEHOLDER: &str = "${port}";
@@ -42,6 +45,9 @@ pub struct AdapterSpec {
     pub cwd: PathBuf,
     /// Extra environment of the adapter process (debugpy's private copy on `PYTHONPATH`).
     pub env: Vec<(String, String)>,
+    /// Names the launch request's `env` sets for the program, which most adapters start with
+    /// their own environment underneath.
+    pub launch_env: Vec<String>,
     /// Host of an adapter that is already running (`debugServer`); `None` is the loopback interface.
     pub server_host: Option<String>,
     /// What a connection to that running adapter sends before its first message (java-debug
@@ -56,6 +62,10 @@ pub struct AdapterSpec {
     pub resolve_lazy_variables: bool,
     /// Connect to the one lldb-dap server every such session shares ([`crate::lldb_server`]).
     pub shared: bool,
+    /// Start the adapter (and everything it launches) as administrator.
+    pub elevated: bool,
+    /// One-shot remote sudo password for an elevated adapter.
+    pub elevation_password: Option<ide_core::elevated::ElevationPassword>,
 }
 
 /// Built-in adapters used when no language definition names `adapter`.
@@ -194,12 +204,15 @@ pub fn resolve(config: &DebuggerConfig, cwd: PathBuf) -> AdapterSpec {
         install_hint: config.install_hint.clone(),
         cwd,
         env: Vec::new(),
+        launch_env: Vec::new(),
         server_host: None,
         server_preamble: None,
         connect: config.connect.clone(),
         pinned: config.pinned.clone(),
         resolve_lazy_variables: config.resolve_lazy_variables,
         shared: false,
+        elevated: false,
+        elevation_password: None,
     }
 }
 
@@ -433,6 +446,85 @@ pub const DEBUGPY_TOOL: &str = "debugpy";
 /// Message prefix of the "debugpy missing" error; the UI offers the one-click install on it.
 pub const DEBUGPY_MISSING: &str = "debugpy is not installed";
 
+/// How long a successful `import debugpy.adapter` probe is trusted, so a debugpy removed from
+/// the interpreter (or a changed one at the same path) is re-probed without restarting the IDE.
+const DEBUGPY_PROBE_TTL: Duration = Duration::from_secs(60);
+/// Most interpreters remembered before the cache is cleared; projects with many venvs can
+/// otherwise grow it without bound over a long IDE session.
+const DEBUGPY_PROBE_LIMIT: usize = 32;
+
+/// Recent successful `import debugpy.adapter` probes by interpreter path. A failure is never
+/// kept: installing debugpy must work on the very next session, not after a timeout.
+#[derive(Default)]
+struct DebugpyProbeCache {
+    /// Interpreter path -> when its import probe succeeded.
+    fresh: HashMap<PathBuf, Instant>,
+}
+
+impl DebugpyProbeCache {
+    /// Whether `python` succeeded within [`DEBUGPY_PROBE_TTL`] of `now`, so the probe can be
+    /// skipped.
+    fn is_fresh(&self, python: &Path, now: Instant) -> bool {
+        self.fresh.get(python).is_some_and(|at| now.saturating_duration_since(*at) < DEBUGPY_PROBE_TTL)
+    }
+
+    /// Records the outcome of probing `python` at `now`. Failures are dropped (including any
+    /// stale success), so the next session probes again and a just-installed debugpy is found.
+    fn record(&mut self, python: PathBuf, now: Instant, ok: bool) {
+        if !ok {
+            self.fresh.remove(&python);
+            return;
+        }
+        if self.fresh.len() >= DEBUGPY_PROBE_LIMIT && !self.fresh.contains_key(&python) {
+            self.fresh.retain(|_, at| now.saturating_duration_since(*at) < DEBUGPY_PROBE_TTL);
+            if self.fresh.len() >= DEBUGPY_PROBE_LIMIT {
+                self.fresh.clear();
+            }
+        }
+        self.fresh.insert(python, now);
+    }
+
+    /// [`is_fresh`](Self::is_fresh) and [`record`](Self::record) around a synchronous probe,
+    /// for tests that count calls without spawning an interpreter.
+    #[cfg(test)]
+    fn probe_cached(&mut self, python: &Path, now: Instant, probe: impl FnOnce() -> bool) -> bool {
+        if self.is_fresh(python, now) {
+            return true;
+        }
+        let ok = probe();
+        self.record(python.to_path_buf(), now, ok);
+        ok
+    }
+}
+
+static DEBUGPY_PROBES: LazyLock<parking_lot::Mutex<DebugpyProbeCache>> = LazyLock::new(Default::default);
+
+/// The cache key of an interpreter: its directory canonicalized when it resolves, with the
+/// file name kept as is. The interpreter itself is not canonicalized: a venv's `bin/python` is
+/// usually a symlink to the base interpreter, yet imports from the venv's site-packages.
+fn debugpy_probe_key(python: &Path) -> PathBuf {
+    let Some(name) = python.file_name() else { return python.to_path_buf() };
+    python
+        .parent()
+        .and_then(|dir| std::fs::canonicalize(dir).ok())
+        .map_or_else(|| python.to_path_buf(), |dir| dir.join(name))
+}
+
+/// Whether `python` can `import debugpy.adapter` in `cwd` (the probe times out as a failure).
+async fn debugpy_importable(python: &Path, cwd: &Path) -> IdeResult<bool> {
+    let mut probe = std::process::Command::new(python);
+    probe.current_dir(cwd);
+    let mut probe = Command::from(ide_core::process::prepare_tool_async(probe, None).await?);
+    let probe = probe
+        .args(["-c", "import debugpy.adapter"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .status();
+    Ok(tokio::time::timeout(Duration::from_secs(15), probe).await.is_ok_and(|s| s.is_ok_and(|s| s.success())))
+}
+
 /// Makes `spec` (`<python> -m debugpy.adapter`) runnable like PyCharm's bundled debugger:
 /// the interpreter's own debugpy when it has one (venvs), else OpenIDEA's private copy on
 /// `PYTHONPATH`. Neither: an `unavailable` error naming the interpreter.
@@ -442,19 +534,16 @@ pub async fn prepare_debugpy(spec: &mut AdapterSpec) -> IdeResult<()> {
         return Ok(()); // Reported as a missing adapter when it is started.
     };
     spec.command = python.to_string_lossy().into_owned();
-    let mut probe = std::process::Command::new(&python);
-    probe.current_dir(&spec.cwd);
-    let mut probe = Command::from(ide_core::process::prepare_tool_async(probe, None).await?);
-    let probe = probe
-        .args(["-c", "import debugpy.adapter"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .status();
-    if let Ok(Ok(status)) = tokio::time::timeout(Duration::from_secs(15), probe).await
-        && status.success()
-    {
+    let key = debugpy_probe_key(&python);
+    let cached = DEBUGPY_PROBES.lock().is_fresh(&key, Instant::now());
+    let importable = if cached {
+        true
+    } else {
+        let ok = debugpy_importable(&python, &spec.cwd).await?;
+        DEBUGPY_PROBES.lock().record(key, Instant::now(), ok);
+        ok
+    };
+    if importable {
         return Ok(());
     }
     let lib = tools_root().map(|r| r.join(DEBUGPY_TOOL).join("lib"));
@@ -655,6 +744,8 @@ pub struct AdapterIo {
     pub stderr: Arc<parking_lot::Mutex<Vec<String>>>,
     /// (category, line) printed by the debuggee when it shares the adapter's stdio.
     pub program_output: Option<ProgramOutput>,
+    /// The administrator helper running this adapter (elevated sessions only).
+    pub elevated: Option<Arc<ide_core::elevated::ElevatedProcess>>,
 }
 
 pub type ProgramOutput = tokio::sync::mpsc::UnboundedReceiver<(&'static str, String)>;
@@ -694,7 +785,7 @@ impl AdapterLauncher for ProcessLauncher {
                     Some(host) => (host, CONNECT_TIMEOUT),
                     None => (LOOPBACK, Duration::from_secs(5)),
                 };
-                let mut stream = connect_with_retries(host, port, None, timeout).await?;
+                let mut stream = connect_with_retries(host, port, None, None, timeout).await?;
                 if let Some(preamble) = &spec.server_preamble {
                     use tokio::io::AsyncWriteExt;
                     stream.write_all(preamble.as_bytes()).await.map_err(|e| {
@@ -710,7 +801,13 @@ impl AdapterLauncher for ProcessLauncher {
                     port: Some(port),
                     stderr,
                     program_output: None,
+                    elevated: None,
                 });
+            }
+            if spec.elevated && spec.connect.is_some() {
+                return Err(IdeError::invalid(
+                    "running with elevated privileges is not available for a debug adapter embedded in another program",
+                ));
             }
             let embedded = match spec.connect.as_deref().filter(|_| spec.transport == Transport::Tcp) {
                 Some(addr) => Some(
@@ -724,6 +821,11 @@ impl AdapterLauncher for ProcessLauncher {
                 && let Ok(Ok(stream)) =
                     tokio::time::timeout(PROBE_TIMEOUT, tokio::net::TcpStream::connect((host.as_str(), *port))).await
             {
+                if spec.elevated {
+                    return Err(IdeError::invalid(
+                        "running with elevated privileges is not available for a debug adapter embedded in another program",
+                    ));
+                }
                 let _ = stream.set_nodelay(true);
                 let (r, w) = stream.into_split();
                 return Ok(AdapterIo {
@@ -734,12 +836,18 @@ impl AdapterLauncher for ProcessLauncher {
                     port: Some(*port),
                     stderr,
                     program_output: None,
+                    elevated: None,
                 });
             }
             if spec.adapter == DEBUGPY_TOOL {
                 prepare_debugpy(&mut spec).await?;
             }
             if is_plugin_bundle(&spec.command) {
+                if spec.elevated {
+                    return Err(IdeError::invalid(
+                        "running with elevated privileges is not supported for plugin debug adapters",
+                    ));
+                }
                 return Err(not_standalone(&spec));
             }
             let binary = match spec.pinned.clone() {
@@ -776,7 +884,12 @@ impl AdapterLauncher for ProcessLauncher {
                 binary
             };
             #[cfg(target_os = "macos")]
-            if spec.shared && spec.transport == Transport::Stdio && spec.connect.is_none() && spec.args.is_empty() {
+            if spec.shared
+                && !spec.elevated
+                && spec.transport == Transport::Stdio
+                && spec.connect.is_none()
+                && spec.args.is_empty()
+            {
                 match crate::lldb_server::connect(&spec, &binary).await {
                     Ok(Some(io)) => return Ok(io),
                     Ok(None) => {}
@@ -836,6 +949,23 @@ impl AdapterLauncher for ProcessLauncher {
     }
 }
 
+impl AdapterSpec {
+    /// Names of the variables the program gets on top of the inherited ones.
+    pub(crate) fn program_env(&self) -> impl Iterator<Item = &str> {
+        self.env.iter().map(|(name, _)| name).chain(&self.launch_env).map(String::as_str)
+    }
+}
+
+/// Gives `cmd` the working directory (it picks the project's environment) and the variables of
+/// an adapter, whose own environment most adapters hand to the program they start.
+pub(crate) fn prepare_adapter(cmd: &mut std::process::Command, spec: &AdapterSpec) {
+    cmd.current_dir(&spec.cwd).envs(spec.env.iter().map(|(k, v)| (k, v)));
+    // Like elevated adapters, keep the runtime reachable through cmd.exe shims such as js-debug's.
+    #[cfg(windows)]
+    ide_core::process::prepare_windows_run_path(cmd, false);
+    ide_core::process::prepare_with(cmd, spec.program_env());
+}
+
 /// Starts `binary` with `args`, then connects to it when `port` is set (a TCP adapter)
 /// or hands back its stdio when it is not. The child is stopped if it never accepts.
 async fn spawn_adapter(
@@ -846,13 +976,14 @@ async fn spawn_adapter(
     start_timeout: Duration,
 ) -> IdeResult<AdapterIo> {
     let stderr = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    if spec.elevated {
+        return spawn_elevated_adapter(spec, binary, args, port, start_timeout, stderr).await;
+    }
     let mut cmd = Command::new(binary);
     if let Some(path) = adapter_path(&spec.env, &spec.cwd) {
         cmd.env("PATH", path);
     }
-    // The working directory first: it picks the project's environment.
-    cmd.current_dir(&spec.cwd).envs(spec.env.iter().map(|(k, v)| (k, v)));
-    ide_core::process::prepare(cmd.as_std_mut());
+    prepare_adapter(cmd.as_std_mut(), spec);
     // Every adapter leads its own process group: the program an adapter launches itself
     // (java-debug's JVM) joins the group, so a forced stop reaches the whole tree with
     // one `kill(-pgid)`. On Windows the same coverage comes from the session's job object.
@@ -885,13 +1016,14 @@ async fn spawn_adapter(
                 port: None,
                 stderr,
                 program_output,
+                elevated: None,
             })
         }
         Some(port) => {
             if let Some(out) = child.stdout.take() {
                 pump_lines(out, spec.adapter.clone(), stderr.clone(), program_sink.map(|tx| (tx, "stdout")));
             }
-            let stream = match connect_with_retries(LOOPBACK, port, Some(&mut child), start_timeout).await {
+            let stream = match connect_with_retries(LOOPBACK, port, Some(&mut child), None, start_timeout).await {
                 Ok(s) => s,
                 Err(e) => {
                     if spec.adapter == "rdbg"
@@ -917,6 +1049,270 @@ async fn spawn_adapter(
                 port: Some(port),
                 stderr,
                 program_output,
+                elevated: None,
+            })
+        }
+    }
+}
+
+fn same_env_key(a: &str, b: &str) -> bool {
+    if cfg!(windows) { a.eq_ignore_ascii_case(b) } else { a == b }
+}
+
+fn set_env_var(vars: &mut BTreeMap<String, String>, key: String, value: String) {
+    if cfg!(windows) {
+        vars.retain(|k, _| !k.eq_ignore_ascii_case(&key));
+    }
+    vars.insert(key, value);
+}
+
+/// The complete environment of an elevated adapter: inherited variables plus the
+/// adapter's own, because the helper clears its inherited environment.
+fn elevated_adapter_env(spec: &AdapterSpec) -> Vec<(String, String)> {
+    let mut vars = BTreeMap::new();
+    let shell: Vec<_> = ide_core::process::shell_env_in(&spec.cwd).collect();
+    for (key, value) in ide_core::process::launch_vars_in(&spec.cwd, spec.program_env()) {
+        if ide_core::process::is_spawnable_env_pair(&key, &value)
+            && let (Ok(key), Ok(value)) = (key.into_string(), value.into_string())
+        {
+            set_env_var(&mut vars, key, value);
+        }
+    }
+    for (key, value) in shell {
+        if ide_core::process::is_spawnable_env_pair(&key, &value)
+            && let (Ok(key), Ok(value)) = (key.into_string(), value.into_string())
+            && !vars.keys().any(|k| same_env_key(k, &key))
+        {
+            vars.insert(key, value);
+        }
+    }
+    if let Some(path) = adapter_path(&spec.env, &spec.cwd) {
+        let path = path.to_string_lossy().into_owned();
+        set_env_var(&mut vars, "PATH".into(), path);
+    }
+    for (key, value) in &spec.env {
+        set_env_var(&mut vars, key.clone(), value.clone());
+    }
+    #[cfg(windows)]
+    if let Some(key) = vars.keys().find(|k| same_env_key(k, "PATH")).cloned()
+        && let Some(path) = vars.get(&key).and_then(|p| ide_core::process::windows_run_path(std::ffi::OsStr::new(p)))
+        && let Some(path) = path.to_str()
+    {
+        set_env_var(&mut vars, key, path.to_owned());
+    }
+    vars.into_iter().collect()
+}
+
+/// Reads a blocking relay stream on a worker thread and hands chunks to Tokio.
+struct RelayReader {
+    rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    pending: Vec<u8>,
+    pos: usize,
+}
+
+impl AsyncRead for RelayReader {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        while self.pos >= self.pending.len() {
+            match self.rx.poll_recv(cx) {
+                Poll::Ready(Some(chunk)) => {
+                    self.pending = chunk;
+                    self.pos = 0;
+                }
+                Poll::Ready(None) => return Poll::Ready(Ok(())),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+        let n = buf.remaining().min(self.pending.len() - self.pos);
+        buf.put_slice(&self.pending[self.pos..self.pos + n]);
+        self.pos += n;
+        Poll::Ready(Ok(()))
+    }
+}
+
+fn relay_reader(mut reader: Box<dyn Read + Send>) -> BoxReader {
+    let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(32);
+    let _ = std::thread::Builder::new().name("openidea-adapter-relay-read".into()).spawn(move || {
+        let mut buf = [0u8; 8192];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if tx.blocking_send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+    });
+    Box::new(RelayReader { rx, pending: Vec::new(), pos: 0 })
+}
+
+/// Writes a relay stream through a worker thread that owns the blocking writer.
+struct RelayWriter {
+    tx: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
+}
+
+impl AsyncWrite for RelayWriter {
+    fn poll_write(self: Pin<&mut Self>, _cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+        if buf.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        match self.tx.as_ref() {
+            Some(tx) if tx.send(buf.to_vec()).is_ok() => Poll::Ready(Ok(buf.len())),
+            _ => Poll::Ready(Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "adapter helper closed"))),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        self.tx.take();
+        Poll::Ready(Ok(()))
+    }
+}
+
+fn relay_writer<W, F>(mut writer: W, finish: F) -> BoxWriter
+where
+    W: Write + Send + 'static,
+    F: FnOnce(&mut W) + Send + 'static,
+{
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let _ = std::thread::Builder::new().name("openidea-adapter-relay-write".into()).spawn(move || {
+        while let Some(chunk) = rx.blocking_recv() {
+            if writer.write_all(&chunk).is_err() {
+                break;
+            }
+        }
+        finish(&mut writer);
+    });
+    Box::new(RelayWriter { tx: Some(tx) })
+}
+
+async fn elevated_adapter_process(
+    spec: &AdapterSpec,
+    binary: &Path,
+    args: &[String],
+    tcp_target: Option<u16>,
+) -> IdeResult<Arc<ide_core::elevated::ElevatedProcess>> {
+    let exe = std::env::current_exe()
+        .map_err(|e| IdeError::internal(format!("cannot locate the elevation helper executable: {e}")))?;
+    let elevation_password = spec.elevation_password.clone();
+    let request = ide_core::elevated::LaunchRequest {
+        program: binary.to_string_lossy().into_owned(),
+        args: args.to_vec(),
+        cwd: Some(spec.cwd.to_string_lossy().into_owned()),
+        env: elevated_adapter_env(spec),
+        clear_env: true,
+        raw_args: false,
+        stdin_file: None,
+        tcp_target,
+    };
+    tokio::task::spawn_blocking(move || {
+        ide_core::elevated::ElevatedProcess::spawn_with_password(&exe, request, elevation_password.as_ref())
+    })
+    .await
+    .map_err(|e| IdeError::internal(format!("elevation helper task failed: {e}")))?
+    .map(Arc::new)
+}
+
+async fn spawn_elevated_adapter(
+    spec: &AdapterSpec,
+    binary: &Path,
+    args: &[String],
+    port: Option<u16>,
+    start_timeout: Duration,
+    stderr: Arc<parking_lot::Mutex<Vec<String>>>,
+) -> IdeResult<AdapterIo> {
+    #[cfg(unix)]
+    let tcp_target = port;
+    #[cfg(not(unix))]
+    let tcp_target: Option<u16> = None;
+    let helper = elevated_adapter_process(spec, binary, args, tcp_target).await?;
+    let (program_sink, program_output) = if SHARES_STDIO.contains(&spec.adapter.as_str()) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        (Some(tx), Some(rx))
+    } else {
+        (None, None)
+    };
+    if let Some(err) = helper.stderr() {
+        pump_lines(
+            relay_reader(err),
+            spec.adapter.clone(),
+            stderr.clone(),
+            program_sink.clone().map(|tx| (tx, "stderr")),
+        );
+    }
+    match port {
+        None => {
+            let stdin = helper.stdin();
+            let stdout = helper.stdout().ok_or_else(|| IdeError::internal("adapter stdout unavailable"))?;
+            Ok(AdapterIo {
+                launch_after_configuration: false,
+                reader: relay_reader(stdout),
+                writer: relay_writer(stdin, |writer| writer.close()),
+                child: None,
+                port: None,
+                stderr,
+                program_output,
+                elevated: Some(helper),
+            })
+        }
+        Some(port) => {
+            helper.stdin().close();
+            if let Some(out) = helper.stdout() {
+                pump_lines(
+                    relay_reader(out),
+                    spec.adapter.clone(),
+                    stderr.clone(),
+                    program_sink.map(|tx| (tx, "stdout")),
+                );
+            }
+            #[cfg(unix)]
+            if tcp_target.is_some() {
+                // Delve's DAP server only accepts loopback clients with the same UNIX uid.
+                // The elevated helper owns the connection as the child's user and relays it.
+                let reader = helper.tcp_reader().ok_or_else(|| IdeError::internal("adapter tcp stream unavailable"))?;
+                let writer = helper.tcp_writer();
+                return Ok(AdapterIo {
+                    launch_after_configuration: false,
+                    reader: relay_reader(reader),
+                    writer: relay_writer(writer, |_| {}),
+                    child: None,
+                    port: Some(port),
+                    stderr,
+                    program_output,
+                    elevated: Some(helper),
+                });
+            }
+            let stream = match connect_with_retries(LOOPBACK, port, None, Some(&helper), start_timeout).await {
+                Ok(s) => s,
+                Err(e) => {
+                    helper.kill();
+                    let tail = stderr.lock().join("\n");
+                    return Err(if tail.is_empty() {
+                        e
+                    } else {
+                        IdeError::unavailable(format!("{}\n{tail}", e.message))
+                    });
+                }
+            };
+            let (r, w) = stream.into_split();
+            Ok(AdapterIo {
+                launch_after_configuration: false,
+                reader: Box::new(r),
+                writer: Box::new(w),
+                child: None,
+                port: Some(port),
+                stderr,
+                program_output,
+                elevated: Some(helper),
             })
         }
     }
@@ -965,6 +1361,7 @@ async fn connect_with_retries(
     host: &str,
     port: u16,
     mut child: Option<&mut Child>,
+    elevated: Option<&ide_core::elevated::ElevatedProcess>,
     timeout: Duration,
 ) -> IdeResult<tokio::net::TcpStream> {
     let deadline = Instant::now() + timeout;
@@ -980,6 +1377,11 @@ async fn connect_with_retries(
                 {
                     return Err(IdeError::unavailable(format!(
                         "debug adapter exited before accepting connections ({status})"
+                    )));
+                }
+                if let Some(code) = elevated.and_then(|p| p.try_exit_code()) {
+                    return Err(IdeError::unavailable(format!(
+                        "debug adapter exited before accepting connections (exit code {code})"
                     )));
                 }
                 if Instant::now() >= deadline {
@@ -1008,6 +1410,116 @@ mod tests {
         assert_eq!(pick_python(both.clone(), |_| false), Some(real.clone()));
         assert_eq!(pick_python(both, |_| true), Some(alias.clone()));
         assert_eq!(pick_python(vec![alias], |_| false), None);
+    }
+
+    /// A fresh success skips the interpreter probe until it expires.
+    #[test]
+    fn debugpy_probe_cache_reuses_a_fresh_success() {
+        let mut cache = DebugpyProbeCache::default();
+        let python = Path::new("python-with-debugpy");
+        let t0 = Instant::now();
+        let calls = std::cell::Cell::new(0);
+        let probe = || {
+            calls.set(calls.get() + 1);
+            true
+        };
+        assert!(cache.probe_cached(python, t0, probe));
+        assert!(cache.probe_cached(python, t0 + DEBUGPY_PROBE_TTL / 2, probe));
+        assert_eq!(calls.get(), 1);
+        // At the TTL boundary the entry is stale and the probe runs again.
+        assert!(cache.probe_cached(python, t0 + DEBUGPY_PROBE_TTL, probe));
+        assert_eq!(calls.get(), 2);
+    }
+
+    /// Interpreters are cached independently: another venv is probed on its own.
+    #[test]
+    fn debugpy_probe_cache_keys_by_interpreter() {
+        let mut cache = DebugpyProbeCache::default();
+        let t0 = Instant::now();
+        let calls = std::cell::Cell::new(0);
+        let probe = || {
+            calls.set(calls.get() + 1);
+            true
+        };
+        assert!(cache.probe_cached(Path::new("python-a"), t0, probe));
+        assert!(cache.probe_cached(Path::new("python-b"), t0, probe));
+        assert!(cache.probe_cached(Path::new("python-a"), t0, probe));
+        assert_eq!(calls.get(), 2);
+    }
+
+    /// A failed probe is not remembered, so a debugpy installed afterwards is found at once.
+    #[test]
+    fn debugpy_probe_cache_does_not_keep_failures() {
+        let mut cache = DebugpyProbeCache::default();
+        let python = Path::new("python-without-debugpy");
+        let t0 = Instant::now();
+        let calls = std::cell::Cell::new(0);
+        let probe = || {
+            calls.set(calls.get() + 1);
+            false
+        };
+        assert!(!cache.probe_cached(python, t0, probe));
+        assert!(!cache.probe_cached(python, t0, probe));
+        assert_eq!(calls.get(), 2);
+        assert!(cache.fresh.is_empty());
+    }
+
+    /// A stale success also stops being trusted when its re-probe fails.
+    #[test]
+    fn debugpy_probe_cache_drops_a_stale_success_on_failure() {
+        let mut cache = DebugpyProbeCache::default();
+        let python = Path::new("python-changed");
+        let t0 = Instant::now();
+        let calls = std::cell::Cell::new(0);
+        let probe = || {
+            calls.set(calls.get() + 1);
+            true
+        };
+        assert!(cache.probe_cached(python, t0, probe));
+        let later = t0 + DEBUGPY_PROBE_TTL;
+        let failed = || {
+            calls.set(calls.get() + 1);
+            false
+        };
+        assert!(!cache.probe_cached(python, later, failed));
+        assert!(!cache.probe_cached(python, later, failed));
+        assert_eq!(calls.get(), 3);
+        assert!(cache.fresh.is_empty());
+    }
+
+    /// Many interpreters over a long session cannot grow the cache without bound.
+    #[test]
+    fn debugpy_probe_cache_is_bounded() {
+        let mut cache = DebugpyProbeCache::default();
+        let now = Instant::now();
+        for i in 0..DEBUGPY_PROBE_LIMIT * 2 {
+            cache.record(PathBuf::from(format!("python-{i}")), now, true);
+            assert!(cache.fresh.len() <= DEBUGPY_PROBE_LIMIT);
+        }
+        let last = PathBuf::from(format!("python-{}", DEBUGPY_PROBE_LIMIT * 2 - 1));
+        assert!(cache.is_fresh(&last, now));
+    }
+
+    /// The key resolves the interpreter's directory but keeps its file name: a venv's
+    /// `bin/python` often symlinks the base interpreter while importing from the venv.
+    #[test]
+    fn debugpy_probe_key_keeps_a_symlinked_interpreter_distinct() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, venv) = (dir.path().join("base"), dir.path().join("venv"));
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::create_dir_all(&venv).unwrap();
+        let python = base.join("python");
+        std::fs::write(&python, "").unwrap();
+        let linked = venv.join("python");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&python, &linked).unwrap();
+        #[cfg(windows)]
+        std::fs::copy(&python, &linked).unwrap();
+        let key = debugpy_probe_key(&linked);
+        assert_eq!(key, std::fs::canonicalize(&venv).unwrap().join("python"));
+        assert_ne!(key, debugpy_probe_key(&python));
+        let missing = Path::new("no-such-dir/python");
+        assert_eq!(debugpy_probe_key(missing), missing.to_path_buf());
     }
 
     /// A user's `languages/python.toml` `[debugger]` is the one debugpy runs with: no other
@@ -1039,6 +1551,27 @@ mod tests {
             let dirs: Vec<PathBuf> = std::env::split_paths(&ide_core::tool_path::search_path()).collect();
             assert!(dirs.contains(&PathBuf::from("/usr/local/bin")), "{dirs:?}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn batch_adapter_finds_runtime_when_missing_tool_dirs_overflow_path() {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = root.path().join("Node Runtime");
+        std::fs::create_dir(&runtime).unwrap();
+        std::fs::write(runtime.join("test-runtime.cmd"), "@echo runtime found\r\n").unwrap();
+        let adapter = root.path().join("js-debug-adapter.cmd");
+        std::fs::write(&adapter, "@echo off\r\ncall test-runtime.cmd\r\n").unwrap();
+        let missing = (0..100).map(|i| root.path().join(format!("{}-{i}", "uninstalled".repeat(8))));
+        let path = std::env::join_paths(missing.chain([runtime])).unwrap();
+        assert!(ide_core::process::exceeds_windows_cmd_limit(&path));
+        let mut spec = resolve(&builtin("js-debug").unwrap(), root.path().to_owned());
+        spec.env.push(("Path".into(), path.into_string().unwrap()));
+        let mut cmd = std::process::Command::new(adapter);
+        prepare_adapter(&mut cmd, &spec);
+        let output = cmd.output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "runtime found");
     }
 
     #[tokio::test]

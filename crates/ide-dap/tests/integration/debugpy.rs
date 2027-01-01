@@ -66,6 +66,7 @@ async fn debugpy_end_to_end() {
                 cwd: Some(dir.clone().into()),
                 env: BTreeMap::new(),
                 extra_json: Some(r#"{"console": "internalConsole", "justMyCode": true}"#.into()),
+                elevated: false,
             },
             SessionOwner::new("main", sink),
         )

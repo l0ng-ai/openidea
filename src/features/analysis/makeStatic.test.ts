@@ -25,12 +25,14 @@ const SRC = "class C:\n    # note\n    def helper(self, x):\n        return x * 
 const pos = (line: number, col: number) => ({ line, col });
 const FACTS: PythonFacts = {
   suppressions: [],
+  shadowings: [],
   classes: [
     {
       name: "C",
       selection: { start: pos(0, 6), end: pos(0, 7) },
       definitionLine: 0,
       bases: [],
+      attributes: [],
       methods: [
         {
           name: "helper",
@@ -107,6 +109,8 @@ it("makes the method static when every usage calls it through an instance", asyn
   readLinesAt.mockResolvedValue(new Map([["/p/b.py", other.split("\n")]]));
   const fix = makeStaticChanges(view.state.doc, FACTS, view.state.doc.line(3).from + 10)!;
   await makeMethodStatic(view as unknown as EditorView, "/p/a.py", 1, fix);
+  // Not a count, which may leave usages out.
+  expect(lspReferences.mock.lastCall![6]).toBe(false);
   expect(readLinesAt).toHaveBeenCalledWith([usageIn("/p/b.py", other, 4)]);
   expect(view.state.doc.toString()).toBe(STATIC + "    def run(self):\n        return self.helper(1)\n");
   expect(showHint).not.toHaveBeenCalled();

@@ -83,11 +83,14 @@ public final class ResourceSystem {
             return size() > FRAMEWORK_CACHE_LIMIT;
         }
     };
-    /** Parsed merged AAR + project resource tables keyed by locale and file mtime/size fingerprint. */
+    /** Parsed merged AAR + project resources of one locale, as the files were at {@code fingerprint}. */
+    private record ProjectResources(String fingerprint, ResourceTable table) {}
+
+    /** By locale and resource folders. */
     private static final int PROJECT_CACHE_LIMIT = 2;
-    private final Map<String, ResourceTable> projectCacheByKey = new java.util.LinkedHashMap<>(4, 0.75f, true) {
+    private final Map<List<Object>, ProjectResources> projectCacheByKey = new java.util.LinkedHashMap<>(4, 0.75f, true) {
         @Override
-        protected boolean removeEldestEntry(Map.Entry<String, ResourceTable> eldest) {
+        protected boolean removeEldestEntry(Map.Entry<List<Object>, ProjectResources> eldest) {
             return size() > PROJECT_CACHE_LIMIT;
         }
     };
@@ -328,11 +331,14 @@ public final class ResourceSystem {
     private synchronized ResourceTable loadProjectTable(
             List<Path> aarResDirs, List<Path> projectResDirs, String language) throws MergingException {
         String langKey = (language == null || language.isEmpty()) ? "en" : language.toLowerCase(Locale.ROOT);
-        String cacheKey = computeProjectResourcesFingerprint(aarResDirs, projectResDirs, langKey);
-        ResourceTable cached = projectCacheByKey.get(cacheKey);
-        if (cached != null) {
-            return cached;
+        List<Object> cacheKey = java.util.Arrays.asList(langKey, aarResDirs, projectResDirs);
+        String fingerprint = computeProjectResourcesFingerprint(aarResDirs, projectResDirs, langKey);
+        ProjectResources cached = projectCacheByKey.get(cacheKey);
+        if (cached != null && cached.fingerprint().equals(fingerprint)) {
+            return cached.table();
         }
+        // An edit made it stale: both tables of a large project may not fit in the heap.
+        projectCacheByKey.remove(cacheKey);
         long start = System.currentTimeMillis();
         Set<String> allowedLangs = new HashSet<>();
         allowedLangs.add("en");
@@ -360,8 +366,8 @@ public final class ResourceSystem {
         if (projectResDirs != null) {
             for (Path dir : projectResDirs) {
                 if (dir != null && Files.isDirectory(dir)) {
-                    ResourceSet set = new ResourceSet(
-                            "project-" + (idx++), ResourceNamespace.RES_AUTO, null, false, null);
+                    ResourceSet set = new LocaleFilteredResourceSet(
+                            "project-" + (idx++), ResourceNamespace.RES_AUTO, allowedLangs);
                     set.setCheckDuplicates(false);
                     set.addSource(dir.toFile());
                     set.loadFromFiles(LOGGER);
@@ -372,7 +378,7 @@ public final class ResourceSystem {
         if (projectMerger.size() > 0) {
             ResourceRepositories.updateTableFromMerger(projectMerger, projectTable);
         }
-        projectCacheByKey.put(cacheKey, projectTable);
+        projectCacheByKey.put(cacheKey, new ProjectResources(fingerprint, projectTable));
         System.err.println("[preview] Loaded AAR+project resources for lang=" + langKey
                 + " (" + idx + " dirs) in " + (System.currentTimeMillis() - start) + "ms");
         return projectTable;
@@ -527,39 +533,36 @@ public final class ResourceSystem {
     }
 
     /**
-     * Filters out unrelated language folders from framework res/ (70+ locales) so loading stays fast.
+     * Leaves out the folders of languages the preview doesn't show: the framework and libraries have
+     * 70 and more, a large app many as well.
      */
     private static final class LocaleFilteredResourceSet extends ResourceSet {
         private final Set<String> allowedLanguages;
 
         LocaleFilteredResourceSet(String name, ResourceNamespace namespace, Set<String> allowedLanguages) {
             super(name, namespace, null, false, null);
-            this.allowedLanguages = allowedLanguages;
+            this.allowedLanguages = allowedLanguages.stream().map(LocaleFilteredResourceSet::current)
+                    .collect(java.util.stream.Collectors.toUnmodifiableSet());
         }
 
+        // Loading asks this of each folder; `isValidSourceFile` is only for files that change later.
         @Override
-        protected boolean isValidSourceFile(File sourceFolder, File file) {
-            if (!super.isValidSourceFile(sourceFolder, file)) {
-                return false;
-            }
-            File parent = file.getParentFile();
-            if (parent == null) {
-                return true;
-            }
-            String folderName = parent.getName();
-            int dash = folderName.indexOf('-');
-            if (dash < 0) {
+        public boolean isIgnored(File file) {
+            return super.isIgnored(file) || (file.isDirectory() && !isShown(file.getName()));
+        }
+
+        private boolean isShown(String folderName) {
+            if (folderName.indexOf('-') < 0) {
                 return true;
             }
             FolderConfiguration fc = FolderConfiguration.getConfigForFolder(folderName);
-            if (fc == null) {
-                return true;
-            }
-            LocaleQualifier lq = fc.getLocaleQualifier();
-            if (lq == null || lq.getLanguage() == null) {
-                return true;
-            }
-            return allowedLanguages.contains(lq.getLanguage().toLowerCase(Locale.ROOT));
+            LocaleQualifier lq = fc == null ? null : fc.getLocaleQualifier();
+            return lq == null || lq.getLanguage() == null || allowedLanguages.contains(current(lq.getLanguage()));
+        }
+
+        /** The code in use now: Android's folders still have the old ones, {@code iw}, {@code in} and {@code ji}. */
+        private static String current(String language) {
+            return Locale.of(language).getLanguage();
         }
     }
 

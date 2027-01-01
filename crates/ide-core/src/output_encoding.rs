@@ -349,6 +349,10 @@ enum Kind {
     Other,
 }
 
+pub fn is_maven_or_gradle(program: &str) -> bool {
+    matches!(kind(program), Kind::Maven | Kind::Gradle)
+}
+
 fn kind(program: &str) -> Kind {
     let name = program_name(program);
     if name == "java" || name == "javaw" {
@@ -389,13 +393,17 @@ pub fn fix_command_line(
     encoding: &str,
     windows: bool,
 ) -> EncodingFix {
+    fix_kind(kind(first_word(line)), None, vars, inherited, encoding, windows)
+}
+
+/// The program a shell line starts with, without its quotes.
+pub fn first_word(line: &str) -> &str {
     let line = line.trim_start();
-    let first = match line.chars().next() {
+    match line.chars().next() {
         Some(q @ ('"' | '\'')) => line[1..].split(q).next(),
         _ => line.split(char::is_whitespace).next(),
     }
-    .unwrap_or_default();
-    fix_kind(kind(first), None, vars, inherited, encoding, windows)
+    .unwrap_or_default()
 }
 
 fn fix_kind(
@@ -535,6 +543,19 @@ pub fn java_debug_encoding(
 pub fn java_analyzer_options(vm_args: &str) -> String {
     let own = |property: &str| vm_args.split_whitespace().any(|a| a.starts_with(&format!("-D{property}=")));
     STD_PROPERTIES.iter().filter(|p| !own(p)).map(|p| format!("-D{p}=UTF-8")).collect::<Vec<_>>().join(" ")
+}
+
+/// The `-Dfile.encoding` option a JVM debugged by java-analyzer needs besides those of
+/// [`java_analyzer_options`], as [`fix`] adds it for Run: on Windows the console appenders of
+/// logging frameworks write in the ANSI code page without it on a JDK before 18.
+pub fn java_analyzer_file_encoding(
+    vm_args: &str,
+    vars: &BTreeMap<String, String>,
+    inherited: impl Fn(&str) -> Option<String>,
+    windows: bool,
+) -> Option<String> {
+    let added = fix_kind(Kind::Java, Some(&[vm_args.to_owned()]), vars, inherited, "UTF-8", windows).java_args;
+    added.into_iter().find(|option| sets(option, &[FILE_ENCODING]))
 }
 
 /// `python`, `python3`, `python3.12`, `py`, and the runners that start one.

@@ -4,6 +4,7 @@
 //! per project (`maven.json`, `gradle.json` in the cache directory) and merged
 //! into the static model by [`crate::load`]; a changed build file marks them stale.
 
+use crate::compile;
 use crate::gradle::{self, GradleModel, GradleTask, ReportedProject, parse_reported_projects};
 use crate::maven::{self, MavenDependency, MavenModel, MavenPlugin, MavenProject};
 use crate::process::{self, Output};
@@ -98,17 +99,36 @@ pub struct SyncOptions {
     pub profiles: Vec<String>,
     /// Extra environment (`JAVA_HOME`).
     pub env: BTreeMap<String, String>,
-    /// Major version of the JDK Maven runs on, the same as the model is loaded with.
-    pub jdk_version: Option<u32>,
+    /// Full version of the JDK running Maven, as used when loading the model.
+    pub jdk_version: Option<String>,
     /// Maven launcher replacing the project's `mvnw` / `mvn` (Settings › Maven home).
     pub maven_command: Option<String>,
     /// Resolved Gradle launcher from Settings.
     pub gradle_command: Option<String>,
     /// Maven options before the goals (`-s`, `-Dmaven.repo.local=`).
     pub maven_options: Vec<String>,
+    /// The local repository the model is loaded with; the default one when none.
+    pub maven_repo: Option<PathBuf>,
+    /// The other projects open in the window.
+    pub others: std::sync::Arc<maven::OpenParents>,
     /// Use the results a recent sync had for a top-level Maven project with the same inputs,
     /// instead of running Maven on it again.
     pub changed_only: bool,
+}
+
+/// Maven classpath order matters. Omitted nodes and their subtrees never reach javac.
+fn resolution(tree: &[MavenDependency]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    fn visit(tree: &[MavenDependency], hash: &mut impl Hasher) {
+        for dep in tree.iter().filter(|dep| dep.resolved()) {
+            (&dep.group_id, &dep.artifact_id, &dep.version, &dep.kind, &dep.classifier, &dep.scope, dep.optional)
+                .hash(hash);
+            visit(&dep.children, hash);
+        }
+    }
+    let mut hash = std::hash::DefaultHasher::new();
+    visit(tree, &mut hash);
+    hash.finish()
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -127,6 +147,25 @@ struct CachedMavenProject {
 /// the run, for a later sync to use ([`SyncOptions::changed_only`]).
 type MavenResult = (String, Vec<CachedMavenProject>, Vec<Vec<MavenDependency>>);
 
+/// A dependency of a Maven project whose POM Maven found nowhere. Maven only warns about it and
+/// goes on without the dependency's own dependencies.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MissingPom {
+    /// `groupId:artifactId:version`.
+    pub dependency: String,
+    /// Names of the projects that use it.
+    pub modules: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct CachedMissingPom {
+    #[serde(flatten)]
+    pom: MissingPom,
+    /// Where the local repository keeps the artifact itself, which can be published without a POM.
+    file: PathBuf,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct MavenCache {
     /// Bumped whenever what the cache holds stops matching what the model would be
@@ -138,6 +177,11 @@ struct MavenCache {
     at_ms: f64,
     error: Option<String>,
     projects: Vec<CachedMavenProject>,
+    /// By POM, since separate reactors can share coordinates. Absent in older caches.
+    #[serde(default)]
+    resolutions: Option<BTreeMap<String, u64>>,
+    #[serde(default)]
+    missing_poms: Vec<CachedMissingPom>,
     /// The trees list omitted occurrences (`-Dverbose`); older caches are reloaded.
     #[serde(default)]
     verbose: bool,
@@ -338,8 +382,8 @@ pub fn save_maven_profiles(cache_dir: &Path, profiles: &[String]) -> IdeResult<b
     save_if_changed(cache_dir, MAVEN_PROFILES, &profiles.to_vec())
 }
 
-/// Whether the project was last synced offline (`-o`): the Java language server then
-/// resolves it offline too.
+/// Whether the project was last synced offline (`-o`): the Java language server and IDE-driven
+/// Maven builds then resolve it offline too.
 pub fn maven_offline(cache_dir: &Path) -> bool {
     read_cache(cache_dir, MAVEN_OFFLINE).unwrap_or(false)
 }
@@ -463,24 +507,66 @@ fn hash_parts(parts: impl IntoIterator<Item = Vec<u8>>) -> String {
     format!("{h:016x}")
 }
 
+/// Where the `settings.xml` of the Maven installation of `program` can be.
+fn installed_settings(program: &Path) -> Vec<PathBuf> {
+    let home = ide_core::canonicalize(program).ok().and_then(|p| Some(p.parent()?.parent()?.to_path_buf()));
+    home.iter().flat_map(|home| ["conf", "libexec/conf"].map(|c| home.join(c).join("settings.xml"))).collect()
+}
+
+/// The local repository of the Maven run `command` in `dir`, as Maven chooses it. `None` when that
+/// can't be told.
+fn run_repository(root: &Path, dir: &Path, command: &str, options: &SyncOptions) -> Option<PathBuf> {
+    let home = dirs::home_dir()?;
+    let var =
+        |name: &str| options.env.get(name).map(Into::into).or_else(|| ide_core::process::host_var_os_in(dir, name));
+    let config = MavenConfig::file(dir);
+    let files = [&config, &config.with_file_name("jvm.config")].map(|f| std::fs::read_to_string(f).unwrap_or_default());
+    let [opts, args] = ["MAVEN_OPTS", "MAVEN_ARGS"].map(|v| var(v).unwrap_or_default().to_string_lossy().into_owned());
+    let written = [files.join("\n"), opts, args.clone()].join("\n");
+    // `maven.repo.local.tail` and `.head` add a repository.
+    if written.contains("maven.repo.local.") {
+        return None;
+    }
+    if let Some(repo) = options.maven_options.iter().find_map(|a| a.strip_prefix("-Dmaven.repo.local=")) {
+        return Some(PathBuf::from(repo));
+    }
+    if let Some(repo) = MavenConfig::local_repository_in(dir, &home, var) {
+        return Some(repo);
+    }
+    let has = |text: &str, names: [&str; 2]| text.split_whitespace().any(|w| names.iter().any(|n| w.starts_with(n)));
+    if written.contains("maven.repo.local")
+        || has(&written, ["-gs", "--global-settings"])
+        || has(&args, ["-s", "--settings"])
+    {
+        return None;
+    }
+    // A relative file in Settings is in the folder that is open.
+    let base = if options.maven_settings.user_settings.trim().is_empty() { dir } else { root };
+    let mut settings = Vec::from_iter(maven::user_settings_file(base, &options.maven_settings));
+    settings.extend(installed_settings(&process::program_path(command, &options.env, dir)));
+    let named = settings.iter().find_map(|file| maven::local_repository_of(file));
+    Some(named.unwrap_or_else(|| home.join(".m2/repository")))
+}
+
 /// The reactor of `top` as it is now, and the hash of what the Maven run `command args` on it
-/// starts from. `None` when that can't be told, so the project always runs.
+/// starts from, resolving from `repo`. The reason when that can't be told, so the project always runs.
 fn reactor_inputs(
     root: &Path,
     top: &MavenProject,
     own: &[&MavenProject],
     unlinked: &maven::UnlinkedProjects,
-    (command, args): (&str, &[String]),
+    (command, args, repo): (&str, &[String], Option<&Path>),
     options: &SyncOptions,
     activation: &maven::ProfileActivation,
-) -> Option<(maven::Reactor, String)> {
+) -> Result<(maven::Reactor, String), &'static str> {
     let dir = root.join(&top.dir);
     let config = MavenConfig::file(&dir);
     let own_settings = MavenConfig::user_settings_in(&dir);
     let written =
         [&config, &config.with_file_name("jvm.config")].map(|f| std::fs::read_to_string(f).unwrap_or_default());
     let written = written.join("\n");
-    let has = |options: [&str; 2]| written.split_whitespace().any(|w| options.iter().any(|o| w.starts_with(o)));
+    let has =
+        |text: &str, options: [&str; 2]| text.split_whitespace().any(|w| options.iter().any(|o| w.starts_with(o)));
     let inherited: BTreeMap<_, _> =
         ide_core::process::host_vars_in(&dir).chain(ide_core::process::shell_env_in(&dir)).collect();
     let env = |name: &str| {
@@ -489,37 +575,60 @@ fn reactor_inputs(
         options.env.get(name).map(Into::into).or_else(inherited)
     };
     let program = process::program_path(command, &options.env, &dir);
-    let home = ide_core::canonicalize(&program).ok().and_then(|p| Some(p.parent()?.parent()?.to_path_buf()));
-    let installed = home.iter().flat_map(|home| ["conf", "libexec/conf"].map(|c| home.join(c).join("settings.xml")));
-    let installed: Vec<PathBuf> = installed.collect();
+    let installed = installed_settings(&program);
     let mut settings = installed.clone();
     // A project with a `.mvn` of its own doesn't read the one of the folder.
     settings.extend([root, &dir].iter().filter_map(|dir| maven::user_settings_file(dir, &options.maven_settings)));
     settings.extend(own_settings.clone());
     // On the command line this option wins; `maven.repo.local.tail` and `.head` add a repository to it.
-    let named = options.maven_options.iter().any(|option| option.starts_with("-Dmaven.repo.local="));
+    let named = ide_core::maven_config::local_repository_option(&options.maven_options).is_some();
     let unknown = if named { "maven.repo.local." } else { "maven.repo.local" };
     // A repository of its own is not the one the model is read with, and Maven versions differ in
     // how they split the options and what a relative path starts from.
     if written.contains("maven.repo.local")
         || own_settings.as_deref().and_then(maven::local_repository_of).is_some()
-        || has(["-gs", "--global-settings"])
-        || has(["-s", "--settings"]) && (own_settings.is_none() || !config.starts_with(&dir))
-        // shortcut: also when the user's settings.xml overrides it; tell them apart if such projects are common.
-        || !named && installed.iter().any(|file| maven::local_repository_of(file).is_some())
-        || ["MAVEN_OPTS", "MAVEN_ARGS"]
-            .iter()
-            .filter_map(|name| env(name))
-            .any(|options: std::ffi::OsString| options.to_string_lossy().contains(unknown))
-        || settings.iter().any(|file| maven::settings_check_files(file))
+        || has(&written, ["-gs", "--global-settings"])
+        || has(&written, ["-s", "--settings"]) && (own_settings.is_none() || !config.starts_with(&dir))
     {
-        return None;
+        return Err("the options in .mvn choose the local repository or the settings");
     }
-    let repo = maven::local_repository_for(&options.maven_options);
-    let mut reactor = maven::read_reactor(root, repo, activation, root.join(&top.pom))?;
+    let real = |path: &Path| ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // Whichever settings.xml wins, Maven uses this repository when they name the same one.
+    if !named
+        && installed
+            .iter()
+            .filter_map(|file| maven::local_repository_of(file))
+            .any(|other| repo.is_none_or(|repo| real(&other) != real(repo)))
+    {
+        return Err("the settings.xml of the Maven installation names another local repository");
+    }
+    // The model expands variables with the environment of the IDE.
+    let mut texts = settings.iter().filter(|_| !named).filter_map(|file| maven::local_repository_text(file));
+    if texts.any(|text| {
+        let mut names = text.split("${env.").skip(1).filter_map(|rest| Some(rest.split_once('}')?.0));
+        names.any(|name| env(name) != std::env::var_os(name))
+    }) {
+        return Err("Maven's environment gives another value to a variable in the local repository of a settings.xml");
+    }
+    let args_in_env: std::ffi::OsString = env("MAVEN_ARGS").unwrap_or_default();
+    let args_in_env = args_in_env.to_string_lossy();
+    if has(&args_in_env, ["-s", "--settings"]) || has(&args_in_env, ["-gs", "--global-settings"]) {
+        return Err("MAVEN_ARGS names a settings.xml");
+    }
+    if ["MAVEN_OPTS", "MAVEN_ARGS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS"]
+        .iter()
+        .filter_map(|name| env(name))
+        .any(|options: std::ffi::OsString| options.to_string_lossy().contains(unknown))
+    {
+        return Err("the options in the environment name a local repository");
+    }
+    if settings.iter().any(|file| maven::settings_check_files(file)) {
+        return Err("a file turns on a profile of a settings.xml, or it can't be read");
+    }
+    let mut reactor = maven::read_reactor(root, repo.map(Path::to_path_buf), activation, root.join(&top.pom))?;
     // A linked POM can go by another path in the model.
     if !own.iter().all(|p| reactor.projects.iter().any(|read| read.pom == p.pom)) {
-        return None;
+        return Err("a module is listed under another path");
     }
     reactor.files.extend(settings);
     // One that is missing can appear while Maven starts.
@@ -529,10 +638,10 @@ fn reactor_inputs(
     reactor.files.extend(env("JAVA_HOME").map(|home| Path::new(&home).join("release")));
     let args: Vec<_> = args.iter().filter(|a| !a.starts_with("-Doutput=")).collect();
     let shown: Vec<_> = reactor.projects.iter().map(|p| (p.key(), &p.pom, unlinked.contains(&p.pom))).collect();
-    let run = (&program, maven::maven_version(command), options.jdk_version, args, &options.env, inherited);
+    let run = (&program, maven::maven_version(command), &options.jdk_version, args, &options.env, inherited);
     let rest = format!("{run:?} {shown:?} {:?}", reactor.conditions);
     let hash = hash_parts([hash_files(&reactor.files).into_bytes(), rest.into_bytes()]);
-    Some((reactor, hash))
+    Ok((reactor, hash))
 }
 
 /// The dependencies in `trees` that are not `own` projects of the run, so come from the repositories.
@@ -559,6 +668,126 @@ fn can_move(dep: &MavenDependency, folder: &[MavenProject]) -> bool {
         || folder.iter().any(|p| p.group_id == dep.group_id && p.artifact_id == dep.artifact_id)
 }
 
+/// Checks that a later sync can use the results of a run that printed `text` and `trees`, or says why not.
+fn check_run(
+    reactor: &maven::Reactor,
+    trees: &[(String, Vec<MavenDependency>)],
+    text: &str,
+    folder: &[MavenProject],
+) -> Result<(), String> {
+    let expected: HashSet<String> = reactor.projects.iter().map(MavenProject::key).collect();
+    let lines: HashSet<&str> = text.lines().map(str::trim_end).collect();
+    if expected.len() != reactor.projects.len() {
+        return Err("two modules have the same group and artifact".into());
+    }
+    if expected != trees.iter().map(|(key, _)| key.clone()).collect()
+        || !reactor
+            .projects
+            .iter()
+            .all(|p| lines.contains(&*format!("[INFO] {}:{}:{}", p.key(), p.packaging, p.version)))
+    {
+        return Err("Maven reports other modules or versions than the POMs have".into());
+    }
+    let external = external_dependencies(trees.iter().map(|(_, tree)| tree), &reactor.projects);
+    if let Some(dep) = external.into_iter().find(|dep| can_move(dep, folder)) {
+        return Err(format!("{} can change without a change in the project", coordinates(dep)));
+    }
+    // Maven goes on without the dependencies of a POM it can't read.
+    match pom_warning(text) {
+        Some(warning) => {
+            Err(format!("the POM of {} is missing or invalid", warning.split(" is ").next().unwrap_or(warning)))
+        }
+        None => Ok(()),
+    }
+}
+
+/// Maven can exit successfully with an incomplete transitive graph.
+fn pom_warning(text: &str) -> Option<&str> {
+    text.lines().find_map(|line| line.strip_prefix("[WARNING] The POM for "))
+}
+
+/// The dependencies the projects in `trees` use whose POM a run that printed `text` didn't find.
+/// `name` names a project by its key, `None` for one that is left out. Maven notes a failed lookup in
+/// the local repository it uses: without that note `repo` can be another one, and the artifact can be
+/// in the one it used.
+fn missing_poms(
+    text: &str,
+    trees: &[(String, Vec<MavenDependency>)],
+    repo: &Path,
+    name: impl Fn(&str) -> Option<String>,
+) -> Vec<CachedMissingPom> {
+    // `[WARNING] The POM for g:a:jar:1 is missing, no dependency information available`
+    let warned: HashSet<String> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("[WARNING] The POM for ")?.split_once(" is missing"))
+        .filter_map(|(artifact, _)| {
+            let (group, rest) = artifact.split_once(':')?;
+            Some(format!("{group}:{}:{}", rest.split(':').next()?, rest.rsplit(':').next()?))
+        })
+        .collect();
+    let mut missing: Vec<CachedMissingPom> = Vec::new();
+    if warned.is_empty() {
+        return missing;
+    }
+    let file = |dep: &MavenDependency, kind: &str, classifier: Option<&str>| {
+        maven::artifact_file(repo, &dep.group_id, &dep.artifact_id, dep.version.as_deref()?, kind, classifier)
+    };
+    for (key, tree) in trees {
+        let Some(module) = name(key) else { continue };
+        let mut pending: Vec<_> = tree.iter().rev().collect();
+        while let Some(dep) = pending.pop() {
+            pending.extend(dep.children.iter().rev());
+            let dependency = coordinates(dep);
+            if !dep.resolved() || !warned.contains(&dependency) {
+                continue;
+            }
+            if !file(dep, "pom.lastUpdated", None).is_some_and(|note| note.is_file()) {
+                continue;
+            }
+            let Some(file) = file(dep, &dep.kind, dep.classifier.as_deref()) else { continue };
+            // Artifacts of one POM (`jar`, `tests`) are downloaded one by one.
+            if let Some(known) = missing.iter_mut().find(|m| m.pom.dependency == dependency && m.file == file) {
+                if !known.pom.modules.contains(&module) {
+                    known.pom.modules.push(module.clone());
+                }
+                continue;
+            }
+            missing.push(CachedMissingPom { pom: MissingPom { dependency, modules: vec![module.clone()] }, file });
+        }
+    }
+    missing
+}
+
+/// Leaves out the missing POMs of the model's own projects: one that was never installed is read
+/// from its sources. A version with an unknown `${…}` can be any.
+pub fn drop_own_missing_poms(model: &mut MavenModel) {
+    let projects = &model.projects;
+    model.missing_poms.retain(|missing| {
+        !projects.iter().any(|p| {
+            missing
+                .dependency
+                .rsplit_once(':')
+                .is_some_and(|(key, version)| key == p.key() && (version == p.version || p.version.contains("${")))
+        })
+    });
+}
+
+/// `text` without the user names and passwords of its URLs.
+fn without_credentials(text: &str) -> String {
+    let mut parts = text.split("://");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let url = part.split(|c: char| c.is_whitespace()).next().unwrap_or_default();
+        out.push_str("://");
+        out.push_str(&part[url.rfind('@').map_or(0, |at| at + 1)..]);
+    }
+    out
+}
+
+fn coordinates(dep: &MavenDependency) -> String {
+    format!("{}:{}:{}", dep.group_id, dep.artifact_id, dep.version.as_deref().unwrap_or("?"))
+}
+
 fn now_ms() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64)
 }
@@ -570,7 +799,10 @@ pub fn apply_maven_cache(root: &Path, cache_dir: &Path, model: &mut MavenModel) 
         return; // built by an older IDE: what it holds no longer matches the model
     }
     model.synced_at = Some(cache.at_ms);
-    model.sync_error = cache.error;
+    model.sync_error = cache.error.as_deref().map(without_credentials);
+    // Checked now: the Java language server can have downloaded the artifact since.
+    model.missing_poms = cache.missing_poms.into_iter().filter(|m| !m.file.is_file()).map(|m| m.pom).collect();
+    drop_own_missing_poms(model);
     // Keep an older cache usable, but include it in the next workspace reload until options are hashed.
     model.untracked_inputs |= cache.option_hash.is_none();
     // Another JDK can switch profiles of the same build files.
@@ -586,10 +818,15 @@ pub fn apply_maven_cache(root: &Path, cache_dir: &Path, model: &mut MavenModel) 
     }
     for p in &mut model.projects {
         let key = p.key();
+        // Failed reactors may have no displayed projects at all. Keep their last good digest.
+        p.resolution = cache.resolutions.as_ref().and_then(|saved| saved.get(&p.pom).copied());
         if let Some(c) = cache.projects.iter().find(|c| c.key == key && c.pom.as_ref().is_none_or(|pom| pom == &p.pom))
         {
             if !c.plugins.is_empty() {
                 p.plugins = c.plugins.clone();
+            }
+            if cache.resolutions.is_none() && cache.verbose && cache.error.is_none() {
+                p.resolution = Some(resolution(&c.dependencies));
             }
             p.dependencies = c.dependencies.clone();
         }
@@ -763,6 +1000,8 @@ pub(crate) fn error_summary(output: &Output) -> String {
         return summary;
     }
     let mut general: Vec<&str> = Vec::new();
+    // Maven's line naming the POM that the next errors are about; the errors lead.
+    let mut project = None;
     for raw in text.lines() {
         let trimmed = raw.trim_start();
         let is_gradle_progress = trimmed.starts_with("> Task ")
@@ -778,8 +1017,11 @@ pub(crate) fn error_summary(output: &Output) -> String {
         if !keep {
             continue;
         }
-        let cleaned =
-            trimmed.strip_prefix("[ERROR]").or_else(|| trimmed.strip_prefix("[error]")).unwrap_or(trimmed).trim();
+        let mut cleaned = trimmed.strip_prefix("[error]").unwrap_or(trimmed).trim();
+        // Maven repeats the mark on the errors of a POM it can't read.
+        while let Some(rest) = cleaned.strip_prefix("[ERROR]") {
+            cleaned = rest.trim();
+        }
         if cleaned.is_empty()
             || cleaned.starts_with("Re-run Maven")
             || cleaned.starts_with("To see the full stack trace")
@@ -789,18 +1031,27 @@ pub(crate) fn error_summary(output: &Output) -> String {
             || cleaned.starts_with("For more information about the errors")
             || cleaned.starts_with("-> [Help ")
             || cleaned.starts_with("[Help ")
+            // Headings of the errors in the POMs.
+            || cleaned.starts_with("Some problems were encountered while processing the POMs")
+            || (cleaned.starts_with("The build could not read ") && cleaned.contains(" project"))
             // sbt's interactive retry prompt when project loading fails.
             || cleaned.starts_with("(r)etry")
         {
             continue;
         }
+        if cleaned.starts_with("The project ") && (cleaned.ends_with(" error") || cleaned.ends_with(" errors")) {
+            general.extend(project.replace(cleaned));
+            continue;
+        }
         if !general.contains(&cleaned) {
             general.push(cleaned);
+            general.extend(project.take());
             if general.len() >= 20 {
                 break;
             }
         }
     }
+    general.extend(project);
     let mut summary = if general.is_empty() {
         text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("the build failed").trim().to_owned()
     } else {
@@ -923,16 +1174,30 @@ fn gradle_failure(text: &str) -> Option<String> {
 }
 
 /// "Gradle runs on Java 17, but this build needs JDK 25 or newer", when Gradle reports that the
-/// build, a plugin or Gradle itself needs a newer JVM than the Gradle JVM.
+/// build, a plugin or Gradle itself needs a newer JVM than the Gradle JVM, or that the Gradle JVM
+/// is too new for this Gradle.
 fn gradle_jvm_hint(text: &str) -> Option<String> {
+    const CLASS_VERSION: &str = "Unsupported class file major version ";
+    // Groovy compiling a script reads the classes of the JDK it runs on: `BUG! exception in phase
+    // 'semantic analysis' in source unit '_BuildScript_' Unsupported class file major version 65`,
+    // in older Gradle versions `General error during conversion: Unsupported class file major version 65`.
+    let too_new = text
+        .lines()
+        .filter(|l| l.contains("BUG! exception in phase ") || l.contains("General error during "))
+        .find_map(|l| number_after(l, CLASS_VERSION)?.checked_sub(44));
+    if let Some(java) = too_new {
+        return Some(format!(
+            "This Gradle version does not support Java {java}. Choose an older Gradle JVM or use a newer Gradle version."
+        ));
+    }
     // `Dependency requires at least JVM runtime version 25. This build uses a Java 17 JVM.` (a
     // plugin built for a newer Java, such as Fabric Loom), `Gradle requires JVM 17 or later to run.
     // Your build is currently configured to use JVM 11.`, `Run this build using a Java 25 or newer
-    // JVM.` (Gradle's own advice), `Unsupported class file major version 69` (Java 25 classes).
+    // JVM.` (Gradle's own advice), `Unsupported class file major version 69` (a plugin's Java 25 classes).
     let need = number_after(text, "requires at least JVM runtime version ")
         .or_else(|| number_after(text, "Gradle requires JVM "))
         .or_else(|| number_after(text, "Run this build using a Java "))
-        .or_else(|| number_after(text, "Unsupported class file major version ").and_then(|v| v.checked_sub(44)))?;
+        .or_else(|| number_after(text, CLASS_VERSION).and_then(|v| v.checked_sub(44)))?;
     let have = number_after(text, "This build uses a Java ")
         .or_else(|| number_after(text, "Your build is currently configured to use JVM "));
     Some(match have {
@@ -980,10 +1245,11 @@ pub fn sync_maven_skipping(
     // Another window's sync writes the same files.
     let _lock = lock_sync(cache_dir, "Maven sync", cancel, progress)?;
     let activation =
-        maven::ProfileActivation::new(root, &options.maven_settings, &options.profiles, options.jdk_version);
+        maven::ProfileActivation::new(root, &options.maven_settings, &options.profiles, options.jdk_version.clone());
     let linked = &options.maven_settings.linked_projects;
     let poms = maven::project_poms(root, linked, options.maven_settings.auto_discover, skip_dir);
-    let mut model = maven::load_from_poms(root, maven::default_local_repo(), &activation, linked, poms);
+    let repo = options.maven_repo.clone().or_else(maven::default_local_repo);
+    let mut model = maven::load_from_poms(root, repo, &activation, &options.maven_settings, poms, &options.others);
     let unlinked = maven::UnlinkedProjects::from_model(&model, &options.maven_settings);
     unlinked.filter(&mut model);
     let mut cache = MavenCache {
@@ -994,11 +1260,9 @@ pub fn sync_maven_skipping(
         option_hash: Some(hash_files(&model.option_files)),
         ..MavenCache::default()
     };
-    // Where the build resolves its jars, and therefore where the plugin goals are read from.
-    let repo = maven::local_repository_for(&options.maven_options);
     let effective_pom = |n: usize| cache_dir.join(format!("effective-pom-{n}.xml"));
     let command = |top: &MavenProject| options.maven_command.clone().unwrap_or_else(|| top.command.clone());
-    let args = |n: usize, top: &MavenProject| {
+    let args = |n: usize, top: &MavenProject, repo: Option<&Path>| {
         let command = command(top);
         // `-T1` keeps mvnd serial: its default parallel build interleaves the
         // `dependency:tree` output of concurrent modules, which the sync parses
@@ -1019,7 +1283,7 @@ pub fn sync_maven_skipping(
             args.push(format!("-P{}", options.profiles.join(",")));
         }
         let version = maven::maven_version(&command);
-        args.extend(maven_sync_goals(&effective_pom(n), options.offline, repo.as_deref(), version));
+        args.extend(maven_sync_goals(&effective_pom(n), options.offline, repo, version));
         args
     };
     let tops: Vec<&MavenProject> = model.projects.iter().filter(|p| !p.aggregated).collect();
@@ -1029,9 +1293,17 @@ pub fn sync_maven_skipping(
         version: u32,
         #[serde(default)]
         history: Vec<Vec<String>>,
+        #[serde(default)]
+        resolutions: Option<BTreeMap<String, u64>>,
     }
     let previous = read_cache::<Kept>(cache_dir, MAVEN_CACHE).filter(|c| c.version == MAVEN_CACHE_VERSION);
-    cache.history = previous.map(|c| c.history).unwrap_or_default();
+    let mut resolutions = BTreeMap::new();
+    if let Some(previous) = previous {
+        cache.history = previous.history;
+        resolutions = previous.resolutions.unwrap_or_default();
+        let current: HashSet<_> = model.projects.iter().map(|p| &p.pom).collect();
+        resolutions.retain(|pom, _| current.contains(pom));
+    }
     let results = cache_dir.join(MAVEN_RESULTS);
     let (mut used, mut packed, mut dropped) = (Vec::new(), Vec::new(), Vec::new());
     let mut errors: Vec<String> = Vec::new();
@@ -1040,12 +1312,19 @@ pub fn sync_maven_skipping(
             return Err(IdeError::cancelled());
         }
         let effective = effective_pom(n);
-        let (command, args) = (&command(top), args(n, top));
+        // Where the build resolves its jars, and therefore where the plugin goals are read from.
+        let repo = maven::local_repository_for(&options.maven_options);
+        let command = &command(top);
+        let mut step = compile::maven_build_step(command, &[], &root.join(&top.dir));
+        (step.args, step.env) = (args(n, top, repo.as_deref()), options.env.clone());
+        compile::offer_local_parents(&model, top, &mut step)?;
+        let args = step.args;
         // Read at the project's turn, before its run: a change while it runs belongs to the next sync.
         let own = maven::reactor_projects(&model, top);
-        let reactor = reactor_inputs(root, top, &own, &unlinked, (command, &args), options, &activation);
+        let reactor =
+            reactor_inputs(root, top, &own, &unlinked, (command, &args, repo.as_deref()), options, &activation);
         let state = || {
-            let (reactor, _) = reactor.as_ref()?;
+            let (reactor, _) = reactor.as_ref().ok()?;
             // A file moved away and back keeps its modification time.
             #[cfg(unix)]
             let changed = |m: std::fs::Metadata| {
@@ -1061,37 +1340,55 @@ pub fn sync_maven_skipping(
         };
         let before = state();
         let known = |inputs: &String| options.changed_only && cache.history.iter().flatten().any(|name| name == inputs);
-        let kept = reactor.as_ref().filter(|(_, inputs)| known(inputs)).and_then(|(reactor, inputs)| {
+        let name = &top.display_name;
+        let say = |line: String| {
+            tracing::info!("maven sync: {line}");
+            progress(SyncProgress::line(line));
+        };
+        let kept = reactor.as_ref().ok().filter(|(_, inputs)| known(inputs)).and_then(|(reactor, inputs)| {
             let (effective_pom, projects, unlinked) = read_result(&results.join(inputs))?;
             let trees = projects.iter().map(|p| &p.dependencies).chain(&unlinked);
             let external = external_dependencies(trees, &reactor.projects);
             // The folder can have got the project of a dependency since.
-            let usable = !external.iter().any(|dep| can_move(dep, &model.projects))
-                && external
-                    .into_iter()
-                    .filter(|dep| dep.resolved() && dep.scope != "system")
-                    .map(|dep| {
-                        let (version, classifier) = (dep.version.as_deref()?, dep.classifier.as_deref());
-                        let (group, artifact) = (&dep.group_id, &dep.artifact_id);
-                        maven::artifact_file(repo.as_deref()?, group, artifact, version, &dep.kind, classifier)
-                    })
-                    .collect::<HashSet<_>>()
-                    .iter()
-                    .all(|file| file.as_ref().is_some_and(|file| file.is_file()));
-            usable.then_some((inputs, effective_pom, projects))
+            let moved = external.iter().find(|dep| can_move(dep, &model.projects));
+            let files: BTreeMap<_, _> = external
+                .iter()
+                .filter(|dep| dep.resolved() && dep.scope != "system")
+                .map(|dep| {
+                    let (version, classifier) = (dep.version.as_deref().unwrap_or_default(), dep.classifier.as_deref());
+                    let (group, artifact) = (&dep.group_id, &dep.artifact_id);
+                    let file = repo
+                        .as_deref()
+                        .and_then(|repo| maven::artifact_file(repo, group, artifact, version, &dep.kind, classifier));
+                    (file, dep)
+                })
+                .collect();
+            let why = if let Some(dep) = moved {
+                format!("{} is now a project of the folder", coordinates(dep))
+            } else if let Some((_, dep)) =
+                files.iter().find(|(file, _)| !file.as_ref().is_some_and(|file| file.is_file()))
+            {
+                format!("{} isn't in the local repository", coordinates(dep))
+            } else {
+                return Some((inputs, effective_pom, projects));
+            };
+            say(format!("{name}: Maven runs again, because {why}."));
+            None
         });
         if let Some((inputs, effective_pom, projects)) = kept {
-            let name = &top.display_name;
-            progress(SyncProgress::line(format!(
+            say(format!(
                 "{name}: using the results of an earlier sync with the same files. \
                  Reload All Maven Projects runs Maven again."
-            )));
+            ));
             // The goals come from the plugins' JARs, which can have been downloaded since.
             let mut plugins: HashMap<_, _> = maven::parse_effective_pom_in(&effective_pom, repo.as_deref())
                 .into_iter()
                 .map(|(key, plugins, _)| (key, plugins))
                 .collect();
             cache.projects.extend(projects.into_iter().map(|mut project| {
+                if let Some(pom) = &project.pom {
+                    resolutions.insert(pom.clone(), resolution(&project.dependencies));
+                }
                 project.plugins = plugins.remove(&project.key).unwrap_or_default();
                 project
             }));
@@ -1102,7 +1399,7 @@ pub fn sync_maven_skipping(
         }
         let _ = std::fs::remove_file(&effective);
         // Before the run, so that no way out of this sync leaves results it has not confirmed.
-        if let Some((_, inputs)) = &reactor {
+        if let Ok((_, inputs)) = &reactor {
             let _ = std::fs::remove_file(results.join(inputs));
             dropped.push(inputs.clone());
         }
@@ -1124,31 +1421,41 @@ pub fn sync_maven_skipping(
             effective.as_deref().map(|t| maven::read_effective_pom(t, repo.as_deref())).unwrap_or_default();
         let trees = maven::parse_dependency_tree(&out.text);
         let own: Vec<&MavenProject> = match &reactor {
-            Some((reactor, _)) => reactor.projects.iter().filter(|p| !unlinked.contains(&p.pom)).collect(),
-            None => own,
+            Ok((reactor, _)) => reactor.projects.iter().filter(|p| !unlinked.contains(&p.pom)).collect(),
+            Err(_) => own,
         };
         let members: HashMap<_, _> = own.iter().map(|project| (project.key(), &project.pom)).collect();
+        // A missing tree falls back to direct dependencies for display only. Never publish
+        // that partial graph as a new classpath, even when Maven exited successfully.
+        let reported: HashSet<_> = trees.iter().map(|(key, _)| key).collect();
+        if out.success
+            && truncation_note(&out).is_none()
+            && pom_warning(&out.text).is_none()
+            && members.len() == own.len()
+            && reported.len() == trees.len()
+            && members.keys().all(|key| reported.contains(key))
+        {
+            for (key, tree) in &trees {
+                if let Some(pom) = members.get(key) {
+                    resolutions.insert((*pom).clone(), resolution(tree));
+                }
+            }
+        }
         let start = cache.projects.len();
         for (key, plugins, deps) in effective_projects {
             let Some(pom) = members.get(&key) else { continue };
             let dependencies = trees.iter().find(|(k, _)| *k == key).map(|(_, t)| t.clone()).unwrap_or(deps);
             cache.projects.push(CachedMavenProject { key, pom: Some((*pom).clone()), plugins, dependencies });
         }
-        let reusable = reactor.as_ref().filter(|(reactor, _)| {
-            let expected: HashSet<String> = reactor.projects.iter().map(MavenProject::key).collect();
-            let lines: HashSet<&str> = out.text.lines().map(str::trim_end).collect();
-            // Two versions of a module can't be told apart by their keys.
-            expected.len() == reactor.projects.len()
-                && expected == trees.iter().map(|(key, _)| key.clone()).collect()
-                && reactor.projects.iter().all(|p| {
-                    lines.contains(&*format!("[INFO] {}:{}:{}", p.key(), p.packaging, p.version))
-                })
-                && !external_dependencies(trees.iter().map(|(_, tree)| tree), &reactor.projects)
-                    .iter()
-                    .any(|dep| can_move(dep, &model.projects))
-                // Maven goes on without the dependencies of a POM it can't read.
-                && !lines.iter().any(|line| line.starts_with("[WARNING] The POM for "))
-        });
+        let checked = match &reactor {
+            Ok((reactor, inputs)) => check_run(reactor, &trees, &out.text, &model.projects).map(|()| inputs),
+            Err(why) => Err((*why).to_owned()),
+        };
+        if let Some(repo) = run_repository(root, &root.join(&top.dir), command, options) {
+            cache.missing_poms.extend(missing_poms(&out.text, &trees, &repo, |key| {
+                own.iter().find(|p| p.key() == key).map(|p| p.display_name.clone())
+            }));
+        }
         let mut unlinked_trees = Vec::new();
         // Modules whose effective POM could not be written still get their tree.
         for (key, tree) in trees {
@@ -1169,13 +1476,24 @@ pub fn sync_maven_skipping(
             errors.push(error_summary(&out));
         } else if let Some(note) = truncation_note(&out) {
             errors.push(note);
-        } else if let (Some((_, inputs)), Some(effective_pom)) = (reusable, effective)
-            && !floating
-            // A change while Maven ran, even one undone since, can be in the results.
-            && state() == before
-        {
-            packed.push((inputs.clone(), pack_result(&effective_pom, &cache.projects[start..], &unlinked_trees)?));
-            used.push(inputs.clone());
+        } else {
+            let kept = checked.and_then(|inputs| match effective {
+                None => Err("Maven wrote no effective POM".to_owned()),
+                Some(_) if floating => {
+                    Err("a version is a range, LATEST or RELEASE, or the effective POM can't be read".into())
+                }
+                // A change while Maven ran, even one undone since, can be in the results.
+                Some(_) if state() != before => Err("a POM or setting changed while Maven ran".into()),
+                Some(effective_pom) => Ok((inputs, effective_pom)),
+            });
+            match kept {
+                Ok((inputs, effective_pom)) => {
+                    let result = pack_result(&effective_pom, &cache.projects[start..], &unlinked_trees)?;
+                    packed.push((inputs.clone(), result));
+                    used.push(inputs.clone());
+                }
+                Err(why) => say(format!("{name}: the next automatic reload runs Maven again, because {why}.")),
+            }
         }
     }
     if cancel.is_cancelled() {
@@ -1195,6 +1513,7 @@ pub fn sync_maven_skipping(
             dropped.retain(|dropped| *dropped != name);
         }
     }
+    cache.resolutions = Some(resolutions);
     cache.history.insert(0, used);
     let mut seen = HashSet::new();
     cache.history.retain_mut(|sync| {
@@ -1571,6 +1890,23 @@ BUILD FAILED in 4s\n";
             gradle_jvm_hint("> Unsupported class file major version 69"),
             Some("Gradle runs on an older Java, but this build needs JDK 25 or newer.".into())
         );
+        for (line, java) in [
+            // Gradle 7.5, 7.2 and 6.9.4.
+            (
+                "> BUG! exception in phase 'semantic analysis' in source unit '_BuildScript_' Unsupported class file major version 65",
+                21,
+            ),
+            ("  General error during conversion: Unsupported class file major version 65", 21),
+            ("  General error during semantic analysis: Unsupported class file major version 61", 17),
+        ] {
+            assert_eq!(
+                gradle_jvm_hint(line),
+                Some(format!(
+                    "This Gradle version does not support Java {java}. \
+                     Choose an older Gradle JVM or use a newer Gradle version."
+                ))
+            );
+        }
         assert_eq!(gradle_jvm_hint("> Could not resolve com.example:lib:1.0."), None);
     }
 
@@ -1930,19 +2266,23 @@ printf '@openidea-model\t%s\n' '{app}'
 
     #[test]
     fn inherited_pom_changes_invalidate_the_child_cache() {
+        parent_changes_invalidate_the_child_cache("shared/pom.xml", "<relativePath>../shared/pom.xml</relativePath>");
+        parent_changes_invalidate_the_child_cache("pom.xml", "<relativePath/>");
+    }
+
+    fn parent_changes_invalidate_the_child_cache(parent: &str, relative: &str) {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("app");
-        let shared = tmp.path().join("shared");
         let cache = tmp.path().join("cache");
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(&shared).unwrap();
-        let parent = shared.join("pom.xml");
+        std::fs::create_dir_all(tmp.path().join("shared")).unwrap();
+        let parent = tmp.path().join(parent);
         let write_version = |version: &str| {
             std::fs::write(
                 &parent,
                 format!(
                     "<project><groupId>g</groupId><artifactId>parent</artifactId><version>1</version>\
-                 <properties><lib.version>{version}</lib.version></properties></project>"
+                 <packaging>pom</packaging><properties><lib.version>{version}</lib.version></properties></project>"
                 ),
             )
             .unwrap();
@@ -1951,9 +2291,10 @@ printf '@openidea-model\t%s\n' '{app}'
         std::fs::write(
             root.join("pom.xml"),
             r#"<project><parent><groupId>g</groupId><artifactId>parent</artifactId><version>1</version>
-            <relativePath>../shared/pom.xml</relativePath></parent><artifactId>child</artifactId>
+            RELATIVE</parent><artifactId>child</artifactId>
             <dependencies><dependency><groupId>g</groupId><artifactId>lib</artifactId>
-            <version>${lib.version}</version></dependency></dependencies></project>"#,
+            <version>${lib.version}</version></dependency></dependencies></project>"#
+                .replace("RELATIVE", relative),
         )
         .unwrap();
         let load = || maven::load_with_repo(&root, None);
@@ -2027,6 +2368,26 @@ printf '@openidea-model\t%s\n' '{app}'
     }
 
     #[test]
+    fn resolution_tracks_order_and_transitive_artifacts_but_not_omissions() {
+        let library = MavenDependency { artifact_id: "lib".into(), ..Default::default() };
+        let mut bridge =
+            MavenDependency { artifact_id: "bridge".into(), children: vec![library.clone()], ..Default::default() };
+        let digest = |d: &MavenDependency| resolution(std::slice::from_ref(d));
+        let original = digest(&bridge);
+        let child = &mut bridge.children[0];
+        child.managed_from = Some("old".into());
+        assert_eq!(original, digest(&bridge));
+        bridge.children[0].scope = "runtime".into();
+        assert_ne!(original, digest(&bridge));
+        bridge.children[0].omitted = Some(maven::Omission::Duplicate);
+        let omitted = digest(&bridge);
+        bridge.children.clear();
+        assert_eq!(omitted, digest(&bridge));
+        assert_ne!(original, omitted);
+        assert_ne!(resolution(&[bridge.clone(), library.clone()]), resolution(&[library, bridge]));
+    }
+
+    #[test]
     fn caches_merge_and_go_stale() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("p");
@@ -2064,6 +2425,19 @@ printf '@openidea-model\t%s\n' '{app}'
         assert!(!model.stale);
         assert_eq!(model.projects[0].plugins.len(), 1);
         assert_eq!(model.projects[0].dependencies[0].artifact_id, "dep");
+        // Upgrade from a cache with trees but no digest. A failed run can have no tree at all.
+        let digest = resolution(&model.projects[0].dependencies);
+        assert_eq!(model.projects[0].resolution, Some(digest));
+        let failed = MavenCache {
+            error: Some("failed".into()),
+            projects: Vec::new(),
+            resolutions: Some(BTreeMap::from([("pom.xml".into(), digest)])),
+            ..cache
+        };
+        write_cache(&cache_dir, MAVEN_CACHE, &failed).unwrap();
+        let mut model = maven::load_with_repo(&root, None);
+        apply_maven_cache(&root, &cache_dir, &mut model);
+        assert_eq!(model.projects[0].resolution, Some(digest));
 
         std::fs::write(
             root.join("pom.xml"),
@@ -2429,6 +2803,21 @@ printf '@openidea-model\t%s\n' '{app}'
         let text = "[INFO] root ... SUCCESS [  0.001 s]\n[ERROR] lib ........ FAILURE [  0.040 s]\n[ERROR] BUILD FAILURE\n\
                     [ERROR] Plugin x:y:1 could not be resolved: -> [Help 1]\n[ERROR] [Help 1] http://x\n";
         assert_eq!(error_summary(&out(text, false)), "Plugin x:y:1 could not be resolved: -> [Help 1]");
+        let text = "[ERROR] [ERROR] Some problems were encountered while processing the POMs:\n\
+                    [FATAL] Non-parseable POM /p/a/pom.xml: end tag\n @ \n\
+                    [ERROR] The build could not read 1 project -> [Help 1]\n[ERROR]   \n\
+                    [ERROR]   The project  (/p/a/pom.xml) has 1 error\n\
+                    [ERROR]     Non-parseable POM /p/a/pom.xml: end tag @ line 9 -> [Help 2]\n";
+        assert_eq!(
+            error_summary(&out(text, false)),
+            "Non-parseable POM /p/a/pom.xml: end tag @ line 9 -> [Help 2]\nThe project  (/p/a/pom.xml) has 1 error"
+        );
+        let text = "[ERROR]   The project g:a:1 (/p/a/pom.xml) has 1 error\n[ERROR]     No version @ line 9\n\
+                    [ERROR]   The project g:b:1 (/p/b/pom.xml) has 1 error\n[ERROR]     No version @ line 9\n\
+                    [ERROR]   The project g:c:1 (/p/c/pom.xml) has 1 error\n[ERROR]     No version @ line 9\n";
+        let summary = error_summary(&out(text, false));
+        assert!(summary.starts_with("No version @ line 9\nThe project g:a:1 "), "{summary}");
+        assert!(summary.contains("g:b:1") && summary.contains("g:c:1"), "{summary}");
         assert_eq!(error_summary(&out("one\nlast line\n\n", false)), "last line");
         let missing_jar = "错误: 找不到或无法加载主类 org.gradle.wrapper.GradleWrapperMain\n";
         assert!(error_summary(&out(missing_jar, false)).starts_with("gradle/wrapper/gradle-wrapper.jar is missing"));
@@ -2673,6 +3062,17 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
             ran
         }
 
+        /// The lines a sync adds to those of Maven about project `name`.
+        fn notes(&self, name: &str) -> Vec<String> {
+            let lines = std::sync::Mutex::new(Vec::new());
+            let progress = |p: SyncProgress| lines.lock().unwrap().extend(p.line);
+            sync_maven(&self.root(), &self.cache(), &self.options, &CancellationToken::new(), &progress).unwrap();
+            let _ = std::fs::remove_file(self.root().join(name).join("runs"));
+            let mut lines = lines.into_inner().unwrap();
+            lines.retain(|line| line.starts_with(&format!("{name}: ")));
+            lines
+        }
+
         /// The model with the cached results, checked against a full sync into another cache
         /// and against the effective POM files.
         fn check(&self) -> MavenModel {
@@ -2757,6 +3157,195 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
         side.pom("a", "<name>changed</name>");
         assert_eq!(side.sync(), ["a"]);
         assert_eq!(side.sync(), ["a"]);
+    }
+
+    /// What a run does that finds no POM of a dependency, with the local repository `repo`.
+    #[cfg(unix)]
+    fn no_pom(repo: &Path, group: &str, artifact: &str, version: &str) -> String {
+        let dir = repo.join(group).join(artifact).join(version);
+        format!(
+            "mkdir -p '{0}'; : > '{0}/{artifact}-{version}.pom.lastUpdated'\n\
+             echo '[WARNING] The POM for {group}:{artifact}:jar:{version} is missing, no dependency information available'",
+            dir.display()
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sync_names_the_dependency_whose_pom_is_missing() {
+        let side = SideBySide::new(&["a", "b"]);
+        side.write("p/a/dep", "x:lib:jar:9:compile");
+        side.write("p/a/hook", &no_pom(&side.tmp.path().join("repo"), "x", "lib", "9"));
+        assert_eq!(side.sync(), ["a", "b"]);
+        let model = side.check();
+        let missing = MissingPom { dependency: "x:lib:9".into(), modules: vec!["a".into()] };
+        assert_eq!(model.missing_poms, [missing]);
+        // The rest is as after any sync that worked.
+        assert!(model.sync_error.is_none());
+        assert_eq!(model.projects[0].dependencies[0].artifact_id, "lib");
+        assert_eq!(model.projects[1].dependencies[0].artifact_id, "b");
+        side.pom("b", "<name>changed</name>");
+        assert_eq!(side.sync(), ["a", "b"], "a can't be kept, as before");
+        assert_eq!(side.sync(), ["a"]);
+        // Published without a POM: nothing is wrong once the artifact is there, without another sync.
+        side.write("repo/x/lib/9/lib-9.jar", "");
+        assert!(side.check().missing_poms.is_empty());
+        // Corrected.
+        std::fs::remove_file(side.tmp.path().join("repo/x/lib/9/lib-9.jar")).unwrap();
+        assert_eq!(side.check().missing_poms.len(), 1);
+        std::fs::remove_file(side.root().join("a/hook")).unwrap();
+        side.depend("a", "lib", "1");
+        side.sync();
+        assert!(side.check().missing_poms.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_pom_that_changes_nothing_is_not_named() {
+        // The version that lost to another one.
+        let side = SideBySide::new(&["a"]);
+        side.write("p/a/dep", "(x:lib:jar:9:compile - omitted for conflict with 1)");
+        side.write("p/a/hook", &no_pom(&side.tmp.path().join("repo"), "x", "lib", "9"));
+        side.sync();
+        let model = side.check();
+        assert!(!model.projects[0].dependencies[0].resolved());
+        assert!(model.missing_poms.is_empty());
+        // A project beside it that was never installed.
+        let side = SideBySide::new(&["a", "b"]);
+        side.write("p/a/dep", "g:b:jar:1:compile");
+        side.write("p/a/hook", &no_pom(&side.tmp.path().join("repo"), "g", "b", "1"));
+        side.sync();
+        assert!(side.check().missing_poms.is_empty());
+        // Its version is only known to Maven.
+        side.write(
+            "p/b/pom.xml",
+            "<project><groupId>g</groupId><artifactId>b</artifactId><version>${revision}</version></project>",
+        );
+        side.sync();
+        assert!(side.check().missing_poms.is_empty());
+        // A module that is unlinked in the IDE.
+        let mut side = SideBySide::new(&["a"]);
+        side.pom("a", "<packaging>pom</packaging><modules><module>x</module></modules>");
+        side.write(
+            "p/a/x/pom.xml",
+            "<project><groupId>g</groupId><artifactId>x</artifactId><version>1</version></project>",
+        );
+        let tree = "[INFO] --- dependency:3.8.1:tree (default-cli) @ x ---' '[INFO] g:x:jar:1' '[INFO] \\- x:lib:jar:9:compile";
+        let hook = no_pom(&side.tmp.path().join("repo"), "x", "lib", "9");
+        side.write("p/a/hook", &format!("{hook}\nprintf '%s\\n' '{tree}'"));
+        side.sync();
+        assert_eq!(side.check().missing_poms.len(), 1);
+        side.options.maven_settings.unlinked_projects = vec!["a/x/pom.xml".into()];
+        side.sync();
+        let mut model = maven::load_with_repo(&side.root(), None);
+        apply_maven_cache(&side.root(), &side.cache(), &mut model);
+        assert!(model.missing_poms.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_artifact_without_a_pom_is_looked_up_where_maven_keeps_it() {
+        let named = |repo: &Path| format!("-Dmaven.repo.local={}", repo.display());
+        for source in ["installation", "VM options", "maven.config", "MAVEN_ARGS", "shim", "tail", "-gs", "-s"] {
+            let mut side = SideBySide::new(&["a"]);
+            side.write("p/a/dep", "x:lib:jar:9:compile");
+            let own = side.tmp.path().join("own");
+            side.write("p/a/hook", &no_pom(&own, "x", "lib", "9"));
+            side.write("user.xml", "<settings/>");
+            side.options.maven_options.clear();
+            side.options.maven_settings.user_settings = side.tmp.path().join("user.xml").display().to_string();
+            side.options.env = ["MAVEN_OPTS", "MAVEN_ARGS"].map(|name| (name.to_owned(), String::new())).into();
+            match source {
+                "installation" | "shim" | "-gs" | "-s" => {
+                    let maven = side.tmp.path().join("maven/bin/mvn");
+                    std::fs::create_dir_all(maven.parent().unwrap()).unwrap();
+                    std::fs::copy(side.root().join("a/mvnw"), &maven).unwrap();
+                    side.options.maven_command = Some(maven.display().to_string());
+                    let text = format!("<settings><localRepository>{}</localRepository></settings>", own.display());
+                    // A version manager's `mvn` is somewhere else than the installation it starts.
+                    let dir = if source == "shim" { "other" } else { "maven" };
+                    side.write(&format!("{dir}/conf/settings.xml"), &text);
+                    match source {
+                        "-gs" => side.write("p/a/.mvn/maven.config", "-gs other.xml"),
+                        "-s" => drop(side.options.env.insert("MAVEN_ARGS".into(), "-s other.xml".into())),
+                        _ => {}
+                    }
+                }
+                "VM options" => drop(side.options.env.insert("MAVEN_OPTS".into(), named(&own))),
+                "maven.config" => side.write("p/a/.mvn/maven.config", &named(&own)),
+                "tail" => {
+                    side.write("p/a/.mvn/maven.config", &format!("{}\n-Dmaven.repo.local.tail=/shared", named(&own)))
+                }
+                _ => drop(side.options.env.insert("MAVEN_ARGS".into(), named(&own))),
+            }
+            side.write("own/x/lib/9/lib-9.jar", "");
+            side.sync();
+            assert!(side.check().missing_poms.is_empty(), "{source}");
+            std::fs::remove_file(own.join("x/lib/9/lib-9.jar")).unwrap();
+            assert_eq!(
+                side.check().missing_poms.len(),
+                usize::from(matches!(source, "installation" | "VM options" | "maven.config")),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_poms_list_every_project_once() {
+        let dep = |version: &str| MavenDependency {
+            group_id: "x".into(),
+            artifact_id: "lib".into(),
+            version: Some(version.into()),
+            kind: "jar".into(),
+            ..Default::default()
+        };
+        let parent = MavenDependency { children: vec![dep("9"), dep("9")], ..dep("1") };
+        let trees = [("g:a".to_owned(), vec![parent]), ("g:b".to_owned(), vec![dep("9")])];
+        let text = "[WARNING] The POM for x:lib:jar:tests:9 is missing, no dependency information available\n\
+                    [WARNING] The POM for x:lib:jar:1 is invalid, transitive dependencies (if any) will not be available\n";
+        let repo = tempfile::tempdir().unwrap();
+        // Maven looked for the POM in another repository.
+        assert!(missing_poms(text, &trees, repo.path(), |key| Some(key.to_owned())).is_empty());
+        std::fs::create_dir_all(repo.path().join("x/lib/9")).unwrap();
+        std::fs::write(repo.path().join("x/lib/9/lib-9.pom.lastUpdated"), "").unwrap();
+        let missing = missing_poms(text, &trees, repo.path(), |key| Some(key.to_owned()));
+        assert_eq!(missing.len(), 1);
+        assert_eq!(
+            missing[0].pom,
+            MissingPom { dependency: "x:lib:9".into(), modules: vec!["g:a".into(), "g:b".into()] }
+        );
+        // The artifact of one project can be there while the other's isn't.
+        let tests = MavenDependency { classifier: Some("tests".into()), ..dep("9") };
+        let trees = [("g:a".to_owned(), vec![dep("9")]), ("g:b".to_owned(), vec![tests])];
+        let missing = missing_poms(text, &trees, repo.path(), |key| Some(key.to_owned()));
+        let files: Vec<_> = missing.iter().map(|m| m.file.file_name().unwrap()).collect();
+        assert_eq!(files, ["lib-9.jar", "lib-9-tests.jar"]);
+        // Maven stores these types as classified jars, even without an explicit classifier.
+        for (kind, classifier) in [("ejb-client", "client"), ("java-source", "sources"), ("javadoc", "javadoc")] {
+            let trees = [("g:a".to_owned(), vec![MavenDependency { kind: kind.into(), ..dep("9") }])];
+            let warning = format!(
+                "[WARNING] The POM for x:lib:jar:{classifier}:9 is missing, no dependency information available"
+            );
+            let missing = missing_poms(&warning, &trees, repo.path(), |key| Some(key.to_owned()));
+            assert_eq!(missing.len(), 1, "{kind}");
+            assert_eq!(missing[0].file, repo.path().join(format!("x/lib/9/lib-9-{classifier}.jar")));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_sync_does_not_repeat_the_password_of_a_repository() {
+        let side = SideBySide::new(&["a"]);
+        side.write("p/a/fail", "");
+        side.write(
+            "p/a/hook",
+            "echo '[ERROR] Could not transfer artifact x:lib:pom:9 from/to corp (https://me:p@ss/w@repo.corp/maven): 401'",
+        );
+        side.sync();
+        assert_eq!(
+            side.check().sync_error.unwrap(),
+            "Could not transfer artifact x:lib:pom:9 from/to corp (https://repo.corp/maven): 401"
+        );
     }
 
     #[cfg(unix)]
@@ -2944,7 +3533,7 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
             }),
             ("profiles", |s| s.options.profiles.push("extra".into())),
             ("offline", |s| s.options.offline = true),
-            ("JDK", |s| s.options.jdk_version = Some(21)),
+            ("JDK", |s| s.options.jdk_version = Some("21".into())),
             ("environment", |s| drop(s.options.env.insert("LIB_VERSION".into(), "2".into()))),
         ];
         for (name, change) in changes {
@@ -3062,12 +3651,11 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
     #[cfg(unix)]
     #[test]
     fn a_repository_the_model_does_not_know_runs_maven_unless_an_option_names_it() {
-        const REPOSITORY: &str = "<settings><localRepository>/elsewhere</localRepository></settings>";
         const OPTION: &str = "-Dmaven.repo.local=/elsewhere";
         type Setup = fn(&mut SideBySide);
         let cases: [(&str, Setup); 5] = [
-            ("installation", |s| s.write("maven/conf/settings.xml", REPOSITORY)),
-            ("Homebrew installation", |s| s.write("maven/libexec/conf/settings.xml", REPOSITORY)),
+            ("JAVA_TOOL_OPTIONS", |s| drop(s.options.env.insert("JAVA_TOOL_OPTIONS".into(), OPTION.into()))),
+            ("JDK_JAVA_OPTIONS", |s| drop(s.options.env.insert("JDK_JAVA_OPTIONS".into(), OPTION.into()))),
             ("MAVEN_OPTS", |s| drop(s.options.env.insert("MAVEN_OPTS".into(), OPTION.into()))),
             ("MAVEN_ARGS", |s| drop(s.options.env.insert("MAVEN_ARGS".into(), OPTION.into()))),
             ("MAVEN_ARGS of the project", |s| {
@@ -3101,6 +3689,172 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
             assert_eq!(side.sync(), ["a"], "{name}: tail");
             ide_core::project_env::remove(&side.root());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_repository_the_installation_names_too_keeps_the_results() {
+        let repository =
+            |repo: &Path| format!("<settings><localRepository>{}</localRepository></settings>", repo.display());
+        for installed in ["maven/conf/settings.xml", "maven/libexec/conf/settings.xml"] {
+            let mut side = with_installed_maven();
+            side.options.env.extend(["MAVEN_OPTS", "MAVEN_ARGS"].map(|name| (name.into(), String::new())));
+            let settings = side.tmp.path().join("settings.xml").display().to_string();
+            side.options.maven_settings.user_settings = settings.clone();
+            side.options.maven_options = vec!["-s".into(), settings];
+            let repo = side.tmp.path().join("repo");
+            side.write("settings.xml", &repository(&repo));
+            side.write(installed, &repository(&repo));
+            side.sync();
+            assert!(side.sync().is_empty(), "{installed}: the same one");
+            side.write(installed, &repository(Path::new("/elsewhere")));
+            side.sync();
+            assert_eq!(
+                side.notes("a"),
+                ["a: the next automatic reload runs Maven again, because the settings.xml of the Maven installation \
+                  names another local repository."],
+                "{installed}"
+            );
+            side.write(installed, &repository(&repo));
+            assert!(side.sync().is_empty(), "{installed}: the same one again");
+            let link = side.tmp.path().join("link");
+            std::os::unix::fs::symlink(&repo, &link).unwrap();
+            side.write(installed, &repository(&link));
+            side.sync();
+            assert!(side.sync().is_empty(), "{installed}: the same one by another path");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_repository_changed_while_another_project_syncs_is_the_one_checked() {
+        let mut side = SideBySide::new(&["a", "b"]);
+        side.options.env.extend(["MAVEN_OPTS", "MAVEN_ARGS"].map(|name| (name.into(), String::new())));
+        let settings = side.tmp.path().join("settings.xml");
+        side.options.maven_settings.user_settings = settings.display().to_string();
+        side.options.maven_options = vec!["-s".into(), settings.display().to_string()];
+        let named = |repo: &str| {
+            let repo = side.tmp.path().join(repo);
+            format!("<settings><localRepository>{}</localRepository></settings>", repo.display())
+        };
+        side.write("settings.xml", &named("repo"));
+        side.sync();
+        assert!(side.sync().is_empty());
+        // The JAR of b is only in the repository named until b's turn.
+        for file in ["a/1/a-1.jar", "b/1/b-1.jar"] {
+            side.write(&format!("other/x/{file}"), "");
+        }
+        std::fs::remove_file(side.tmp.path().join("repo/x/b/1/b-1.jar")).unwrap();
+        side.write("settings.xml", &named("other"));
+        side.write("next.xml", &named("repo"));
+        side.write("p/a/hook", &format!("cp ../../next.xml '{}'", settings.display()));
+        assert_eq!(side.sync(), ["a", "b"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_repository_or_settings_only_the_environment_of_maven_names_run_maven() {
+        for (name, value, reason) in [
+            // The IDE runs without this variable, or with another value.
+            (
+                "CARGO_MANIFEST_DIR",
+                "/elsewhere",
+                "Maven's environment gives another value to a variable in the local repository of a settings.xml",
+            ),
+            ("MAVEN_ARGS", "-B -s /elsewhere.xml", "MAVEN_ARGS names a settings.xml"),
+        ] {
+            let mut side = with_installed_maven();
+            side.options.env.extend(["MAVEN_OPTS", "MAVEN_ARGS"].map(|name| (name.into(), String::new())));
+            let settings = side.tmp.path().join("settings.xml").display().to_string();
+            side.options.maven_settings.user_settings = settings.clone();
+            side.options.maven_options = vec!["-s".into(), settings];
+            // The same folder whatever the variable is, so that only the check of it can tell.
+            let up = "/..".repeat(Path::new(env!("CARGO_MANIFEST_DIR")).components().count());
+            let repo = format!("${{env.CARGO_MANIFEST_DIR}}{up}{}", side.tmp.path().join("repo").display());
+            let text = format!("<settings><localRepository>{repo}</localRepository></settings>");
+            side.write("settings.xml", &text);
+            side.write("maven/conf/settings.xml", &text);
+            side.sync();
+            assert!(side.sync().is_empty(), "{name}: not set");
+            side.options.env.insert(name.into(), value.into());
+            side.sync();
+            assert_eq!(side.notes("a"), [format!("a: the next automatic reload runs Maven again, because {reason}.")]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sync_says_why_the_next_one_runs_maven_again() {
+        type Setup = fn(&mut SideBySide);
+        let cases: [(&str, Setup); 14] = [
+            ("x:lib:1-SNAPSHOT can change without a change in the project", |s| s.depend("a", "lib", "1-SNAPSHOT")),
+            ("a version is a range, LATEST or RELEASE, or the effective POM can't be read", |s| {
+                s.pom("a", "<dependencies><dependency><groupId>x</groupId><artifactId>l</artifactId><version>[1,2)</version></dependency></dependencies>");
+            }),
+            ("a parent or BOM is a SNAPSHOT from a repository", |s| {
+                s.install("parent", "1-SNAPSHOT", "");
+                s.pom(
+                    "a",
+                    "<parent><groupId>x</groupId><artifactId>parent</artifactId><version>1-SNAPSHOT</version></parent>",
+                );
+            }),
+            ("a file turns on a profile of the POMs, or their parents and BOMs can't be followed", |s| {
+                s.pom("a", &on_file(""))
+            }),
+            ("a parent POM wasn't found or couldn't be read", |s| {
+                s.pom("a", "<parent><groupId>x</groupId><artifactId>parent</artifactId><version>1</version></parent>");
+            }),
+            ("the POM of x:lib:jar:1 is missing or invalid", |s| {
+                s.write(
+                    "p/a/hook",
+                    "echo '[WARNING] The POM for x:lib:jar:1 is missing, no dependency information available'",
+                );
+            }),
+            ("modules can import other versions of a BOM than their parent", |s| {
+                s.install("bom", "1", "");
+                s.install("bom", "2", "");
+                let import = "<dependency><groupId>x</groupId><artifactId>bom</artifactId><version>${b}</version><type>pom</type><scope>import</scope></dependency>";
+                s.install("parent", "1", &format!("<properties><b>1</b></properties><dependencyManagement><dependencies>{import}</dependencies></dependencyManagement>"));
+                s.pom("a", "<parent><groupId>x</groupId><artifactId>parent</artifactId><version>1</version></parent><properties><b>2</b></properties>");
+            }),
+            ("the options in the environment name a local repository", |s| {
+                s.options.env.insert("MAVEN_OPTS".into(), "-Dmaven.repo.local.tail=/elsewhere".into());
+            }),
+            ("a file turns on a profile of a settings.xml, or it can't be read", |s| {
+                s.write("settings.xml", "not XML");
+                s.options.maven_settings.user_settings = s.tmp.path().join("settings.xml").display().to_string();
+            }),
+            ("Maven wrote no effective POM", |s| {
+                let mvnw = s.root().join("a/mvnw");
+                std::fs::write(&mvnw, std::fs::read_to_string(&mvnw).unwrap().replace("-Doutput=*)", "-Dnone=*)"))
+                    .unwrap();
+            }),
+            (".mvn/extensions.xml can change versions", |s| s.write("p/a/.mvn/extensions.xml", "<extensions/>")),
+            ("the options in .mvn choose the local repository or the settings", |s| {
+                s.write("p/a/.mvn/maven.config", "-Dmaven.repo.local=/elsewhere\n");
+            }),
+            ("Maven reports other modules or versions than the POMs have", |s| {
+                s.write(
+                    "p/a/hook",
+                    "echo '[INFO] --- dependency:3.8.1:tree (default-cli) @ x ---'; echo '[INFO] g:x:jar:1'",
+                );
+            }),
+            ("a POM or setting changed while Maven ran", |s| {
+                s.write("p/a/hook", "sleep 0.02; echo '<!-- -->' >> pom.xml")
+            }),
+        ];
+        for (reason, setup) in cases {
+            let mut side = SideBySide::new(&["a"]);
+            setup(&mut side);
+            assert_eq!(side.notes("a"), [format!("a: the next automatic reload runs Maven again, because {reason}.")]);
+        }
+        let side = SideBySide::new(&["a"]);
+        assert!(side.notes("a").is_empty(), "the results are kept");
+        std::fs::remove_file(side.tmp.path().join("repo/x/a/1/a-1.jar")).unwrap();
+        assert_eq!(side.notes("a"), ["a: Maven runs again, because x:a:1 isn't in the local repository."]);
+        side.write("p/a/fail", "");
+        side.pom("a", "<name>changed</name>");
+        assert!(side.notes("a").is_empty(), "a failure is reported as one");
     }
 
     #[cfg(unix)]
@@ -3196,6 +3950,10 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
         std::fs::write(&mvnw, std::fs::read_to_string(&mvnw).unwrap().replace("):jar:1\"", "):pom:1\"")).unwrap();
         side.sync();
         assert_eq!(side.sync(), ["a"]);
+        assert_eq!(
+            side.notes("a"),
+            ["a: the next automatic reload runs Maven again, because two modules have the same group and artifact."]
+        );
     }
 
     #[cfg(unix)]
@@ -3726,7 +4484,7 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
         std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
         let options = SyncOptions {
             maven_command: Some(launcher.to_string_lossy().into_owned()),
-            jdk_version: jdk,
+            jdk_version: jdk.map(|v| v.to_string()),
             ..Default::default()
         };
         sync_maven(&root, &cache, &options, &CancellationToken::new(), &|_| {}).unwrap();
@@ -3742,7 +4500,8 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
             &Default::default(),
             &Default::default(),
             &Default::default(),
-            jdk,
+            jdk.map(|v| v.to_string()),
+            &Default::default(),
             &Default::default(),
             |_| false,
         )
@@ -4085,7 +4844,9 @@ printf '%s\n' '[INFO] --- dependency:3.8.1:tree (default-cli) @ a ---' "[INFO] g
         let reused = sync();
         assert_eq!(configured(), 1, "the second sync configured the build again");
         assert_eq!(reused, stored);
-        std::fs::write(root.join("gradle.properties"), "org.gradle.daemon=false\n").unwrap();
+        // The model script uses nothing deprecated, which this setting would fail the sync for.
+        let strict = "org.gradle.daemon=false\norg.gradle.warning.mode=fail\n";
+        std::fs::write(root.join("gradle.properties"), strict).unwrap();
         assert_eq!(sync(), stored, "the same build without Isolated Projects");
         assert_eq!(configured(), 2);
         // A reused cache would keep the folder a symbolic link pointed to.

@@ -21,10 +21,12 @@ import {
 import { tx, txPart, txTemplate } from "@/platform/i18n";
 import clsx from "clsx";
 import { useFormFactor } from "@/platform/formFactor";
+import { deleteBracketPair } from "@codemirror/autocomplete";
 import { EditorSelection } from "@codemirror/state";
 import { TextField, fieldEcho, type TextFieldHandle } from "@/editor/TextField";
 import { useCommitMessageCompletion } from "./CommitMessageCompletion";
 import {
+  findLineBreak,
   reformatActiveCommitMessage,
   registerCommitMessageField,
   setCommitMessageFocus,
@@ -66,7 +68,6 @@ import {
   useFileIconRevision,
   type DragData,
   type MenuItem,
-  type TabItem,
   type TreeHandle,
   T,
 } from "@/ui";
@@ -122,6 +123,7 @@ import {
   stagingDropPlan,
   stashableRoots,
   statusForCommit,
+  unstagedOnlySelection,
   unstagedSelection,
   unstagingPaths,
   useStagingArea,
@@ -151,7 +153,8 @@ import {
 } from "./commitStore";
 import { pushAfterCommit } from "./commitUi";
 import { rebaseAfterFixup } from "./rebase";
-import { stashTabOf, stashTabs, type ContentTab } from "./gitTabs";
+import { DiffEditor } from "./DiffEditor";
+import { stashTabOf, stashTabs } from "./gitTabs";
 import {
   DIFF_KIND,
   changeNodeDiff,
@@ -164,7 +167,6 @@ import {
   targetsDiffData,
   type DiffData,
 } from "./diffInput";
-import { DiffEditor } from "./DiffEditor";
 import {
   type PreviewTree,
   previewDiffData,
@@ -177,8 +179,10 @@ import { call, commands } from "@/platform/ipc";
 import type { FileStatus } from "@/bindings";
 import { OperationBanner } from "./operations";
 import { UnavailableReposBanner } from "./UnavailableReposBanner";
-import { runOp } from "./ops";
-import { ShelfPanel, syncShelves, useShelf } from "./shelf";
+import { StatusErrorBanner } from "./StatusErrorBanner";
+import { refreshChanges, runOp } from "./ops";
+import { ShelfPanel } from "./shelf";
+import { tabItems, useStashTabCounts } from "./contentTabs";
 import {
   annotateLabel,
   existsOnDisk,
@@ -197,6 +201,7 @@ import { StashesPanel } from "./StashesPanel";
 import { saveVcsSetting } from "./settingsUi";
 import { TOGGLE_IGNORED_FILES, useIgnoredFiles } from "./ignoredFiles";
 import { commitLegend, type LegendChunk } from "./commitLegend";
+import toolbarStyles from "@/ui/Toolbar.module.css";
 import styles from "./CommitView.module.css";
 
 const EMPTY_ATTACHED: AttachedProject[] = [];
@@ -205,40 +210,6 @@ const EMPTY_ATTACHED: AttachedProject[] = [];
 function nodeText(n: ChangeNode): string {
   if (n.group === "amend" && n.historicalFileCount !== undefined) return n.label;
   return n.type === "group" && (!n.changelist || n.label === DEFAULT_LIST_NAME) ? tx(n.label) : n.label;
-}
-
-/** Content tabs as `Tabs` items, with their counts. */
-export function tabItems(tabs: readonly ContentTab[]): TabItem[] {
-  return tabs.map((t) => ({
-    id: t.id,
-    label: t.label,
-    // `Tabs` treats a missing flag as closable once it has `onClose`.
-    closable: !!t.closable,
-    trailing: t.count ? <span className={styles.count}>{t.count}</span> : undefined,
-  }));
-}
-
-/** Shelf and stash counts for the tabs (loads the shelves once VCS is available). */
-export function useStashTabCounts(available: boolean) {
-  const roots = useVcs((s) => s.roots);
-  const version = useVcs((s) => s.version);
-  const [stashCount, setStashCount] = useState(0);
-  useEffect(() => {
-    let live = true;
-    if (available)
-      void Promise.all(roots.map((r) => call(commands.vcsStashes(r))))
-        .then((lists) => live && setStashCount(lists.reduce((n, list) => n + list.length, 0)))
-        .catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, [available, roots, version]);
-  const shelfCount = useShelf((s) => s.shelves.length);
-  // An update or checkout can shelve the local changes: the Shelf tab shows up with them.
-  useEffect(() => {
-    if (available) void syncShelves().catch(() => undefined);
-  }, [available, version]);
-  return { stashCount: available ? stashCount : 0, shelfCount };
 }
 
 /** "Commit" / "Shelf" / "Stash" content tabs; they stand in for the tool window title. */
@@ -562,7 +533,7 @@ export function nodeMenu(
       if (ignoredDirectory(first)) {
         items.push({ kind: "action", action: "project.revealInFinder", arg: first.path });
       } else {
-        items.push({ label: "Jump to Source", icon: "external-link", run: () => jumpToChangeSource(first) });
+        items.push({ label: "Jump to Source", icon: "edit-source", run: () => jumpToChangeSource(first) });
       }
     }
     if (openInAssociatedApp && associatedPaths.length) items.push(openInAssociatedApp);
@@ -580,16 +551,10 @@ export function nodeMenu(
   const svnToIgnore = toIgnore.filter((p) => vcsKindOf(repoOf(p)) === "subversion");
   const gitToIgnore = toIgnore.filter((p) => vcsKindOf(repoOf(p)) !== "subversion");
   const conflicted = files.filter((f) => f.unstaged === "conflicted");
-  // Grouping by staging state without the staging area still separates an Unstaged Changes row
-  // from a Staged Changes one; only the former rolls back its working side (#11265).
-  const unstagedGroups = nodes.length > 0 && nodes.every((node) => node.group === "unstaged");
-  const unstagedRollback = unstagedSelection(nodes);
-  const rollbackPaths = staging
-    ? unstagedRollback.map((file) => file.path)
-    : unstagedGroups && unstagedRollback.length
-      ? unstagedRollback.map((file) => file.path)
-      : paths;
-  const rollbackAction = staging || (unstagedGroups && unstagedRollback.length) ? ROLLBACK_UNSTAGED : "vcs.rollback";
+  const unstagedRollback = staging ? unstagedSelection(nodes) : unstagedOnlySelection(nodes);
+  const rollsBackUnstaged = staging || unstagedRollback.length > 0;
+  const rollbackPaths = rollsBackUnstaged ? unstagedRollback.map((file) => file.path) : paths;
+  const rollbackAction = rollsBackUnstaged ? ROLLBACK_UNSTAGED : "vcs.rollback";
   const stageFiles = (
     staging ? filesOf(nodes.filter((node) => node.group === "unstaged" || node.group === "unversioned")) : files
   ).filter((file) => file.unstaged);
@@ -738,7 +703,7 @@ export function nodeMenu(
       : []),
     {
       label: "Jump to Source",
-      icon: "external-link",
+      icon: "edit-source",
       shortcut: "F4",
       disabled: jumpTargetsFor(nodes).length === 0,
       run: () => void jumpToChangeSources(nodes),
@@ -934,9 +899,9 @@ function ChangesPanel() {
       className={styles.split}
       storageKey={preview ? "openidea.vcs.commitPreviewSplit" : undefined}
     >
-      <SplitPanel id="commit" defaultSize="62%" minSize="20%">
-        <SplitGroup orientation="vertical" className={styles.split} storageKey="openidea.vcs.commitMessageSplit">
-          <SplitPanel id="changes" defaultSize="62%" minSize="20%" className={styles.changesPanel}>
+      <SplitPanel id="commit" defaultSize="62%" minSize="20%" className={styles.commitPane}>
+        <SplitGroup orientation="vertical" className={styles.commitSplit} storageKey="openidea.vcs.commitMessageSplit">
+          <SplitPanel id="changes" defaultSize="62%" minSize="120px" className={styles.changesPanel}>
             <ChangesTree mode="commit" amended={amended} runner={runner} />
           </SplitPanel>
           <SplitHandle />
@@ -963,9 +928,18 @@ function ChangesPanel() {
   );
 }
 
-/** The Commit dialog's diff of the selected file, below the changes and the message. */
-export function DialogDiffPreview() {
-  const path = useCommit((s) => (s.selection.length === 1 ? s.selection[0] : null));
+/**
+ * The Commit dialog's diff of the selected file, below the changes and the message; `left` is a
+ * selection made before another changelist was chosen.
+ */
+export function DialogDiffPreview({ left }: { left: readonly string[] | null }) {
+  const picked = useCommit((s) => (s.selection !== left && s.selection.length === 1 ? s.selection[0] : null));
+  const list = useCommit((s) => s.dialogList);
+  const lists = useChangelists((s) => s.state);
+  const file = useVcs((s) => s.status.find((f) => f.path === picked));
+  const root = useVcs((s) => s.root) ?? "";
+  // Local Changes may have selected a file of another changelist before the dialog opened.
+  const path = file && list && !inDialogList(file, root, lists, list) ? null : picked;
   const preview = usePreviewDiff("dialog", path);
   return preview.data ? (
     <DiffEditor input={diffInput(preview.data)} onNeighbour={preview.onNeighbour} />
@@ -1076,22 +1050,22 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(() => new Set(loadCollapsed(storageKey)));
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  // Another changelist chosen in the dialog starts without a selection: lists share group rows.
+  const [selectedIn, setSelectedIn] = useState(dialogList);
+  if (selectedIn !== dialogList) {
+    setSelectedIn(dialogList);
+    setSelected(new Set());
+  }
   const phone = useFormFactor((s) => s.formFactor === "phone");
   // A clipped row breaks out on hover to show its whole content, so long-hover tooltips get in the way.
   const expandOnHover = !phone;
   const treeRef = useRef<TreeHandle>(null);
   const viewRef = useRef<HTMLButtonElement>(null);
-  // The modal dialog's tree publishes its own selection; the shared store may hold
-  // the Git window's Local Changes selection instead. Mounted = empty, unmounted = null.
   const dialogMode = mode === "dialog";
-  useLayoutEffect(() => {
-    if (!dialogMode) return;
-    setCommitDialogSelection({ paths: [], keys: [] });
-    return () => setCommitDialogSelection(null);
-  }, [dialogMode]);
 
   const repos = useVcs((s) => s.roots);
   const unavailableRoots = useVcs((s) => s.unavailableRoots);
+  const unread = useVcs((s) => s.statusError !== null);
   const heads = useVcs((s) => s.heads);
   const projectRoot = useProject((s) => s.project?.root ?? null);
   // The groups and folders the user collapsed survive a restart (#8478).
@@ -1252,8 +1226,8 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
     const { checks: own, dialogList: chosen } = useCommit.getState();
     const lists = useChangelists.getState().state;
     // The list chosen in the Commit dialog is included by default, active or not.
-    const others = chosen ? st.filter((f) => !inDialogList(f, r ?? "", lists, chosen)) : st;
-    const next = withListDefaults(others, r ?? "", lists, own);
+    // Only its own files are written: another list chosen next starts from its own defaults.
+    const next = chosen ? new Map(own) : withListDefaults(st, r ?? "", lists, own);
     const cur = chosen ? dialogListChecks(st, r ?? "", lists, own, chosen) : new Map(next);
     const includeByDefault = workflowSettings().vcs.commit.includeChangesByDefault;
     const agg = aggregateCheck(files, cur, includeByDefault);
@@ -1263,23 +1237,45 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
     useCommit.setState({ checks: next });
   }, []);
 
-  const selectedNodes = () => [...selected].map((k) => byKey.get(k)).filter((n): n is ChangeNode => !!n);
+  const selectedNodes = useCallback(
+    () => [...selected].map((k) => byKey.get(k)).filter((n): n is ChangeNode => !!n),
+    [selected, byKey],
+  );
+  // The modal dialog's tree publishes its own selection, as the current tree shows it; the shared
+  // store may hold the Git window's Local Changes selection instead. Unmounted = null.
+  useLayoutEffect(() => {
+    if (!dialogMode) return;
+    const nodes = selectedNodes();
+    setCommitDialogSelection({
+      paths: filesOf(nodes.filter((n) => n.group !== "ignored")).map((f) => f.path),
+      keys: nodes.map((n) => n.key),
+      unstagedPaths: unstagedOnlySelection(nodes).map((f) => f.path),
+    });
+    return () => setCommitDialogSelection(null);
+  }, [dialogMode, selectedNodes]);
   const stagedRepository = (node: ChangeNode) =>
     staging && node.group === "staged" && node.repository && stageScope?.has(node.repository) ? node.repository : null;
   const selectedForRollback = selectedNodes();
-  const unstagedGroupSelection =
-    !staging &&
-    selectedForRollback.length > 0 &&
-    selectedForRollback.every((n) => n.group === "unstaged") &&
-    unstagedSelection(selectedForRollback).length > 0;
+  const unstagedGroupSelection = !staging && unstagedOnlySelection(selectedForRollback).length > 0;
   const rollbackOf = staging || unstagedGroupSelection ? rollbackOfSelection(selectedForRollback) : null;
-  const rollbackPaths = rollbackOf?.paths;
+  // The button takes the focus, and with it the dialog tree's selection from the action.
+  const rollbackPaths =
+    rollbackOf?.paths ??
+    (dialogMode && selectedForRollback.length ? filesOf(selectedForRollback).map((file) => file.path) : undefined);
 
   return (
     <div className={styles.changes}>
-      <div className={clsx(styles.toolbar, styles.changesToolbar)} role="toolbar" aria-label={tx("Changes")}>
+      <div
+        className={clsx(
+          styles.toolbar,
+          styles.changesToolbar,
+          mode !== "dialog" && toolbarStyles.toolWindowToolbarTight,
+        )}
+        role="toolbar"
+        aria-label={tx("Changes")}
+      >
         <div className={styles.changesTools}>
-          <IconButton icon="refresh" title="Refresh" size="small" onClick={() => void refreshNow()} />
+          <IconButton icon="refresh" title="Refresh" size="small" onClick={() => void refreshChanges()} />
           {staging && (
             <IconButton
               icon="plus"
@@ -1382,6 +1378,7 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
       </div>
       {mode !== "dialog" && <OperationBanner />}
       {mode !== "dialog" && <UnavailableReposBanner />}
+      <StatusErrorBanner />
       {ignored?.failed && (
         <span role="status" className={styles.empty}>
           <T>Could not load ignored files</T>
@@ -1490,7 +1487,6 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
               unstagedSelection: unstagedSelection(nodes).map((file) => file.path),
               selectedList: nodes.find((n) => n.changelist)?.changelist ?? null,
             });
-            if (dialogMode) setCommitDialogSelection({ paths, keys: [...sel] });
             followSelection(nodes);
           }}
           onActivate={(n) => openNode(n, roots, mode === "dialog")}
@@ -1500,8 +1496,12 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
             await jumpToChangeSources(targets);
           }}
           onContextMenu={(node, sel, e: MouseEvent) => {
-            if (!node) return;
             const owner = (e.target as Element).closest("[data-changes-tree]");
+            if (!node) {
+              // Below the rows; the staging area has no change lists.
+              if (!staging) showContextMenu(e, [{ kind: "action", action: "vcs.changelist.new" }], { owner });
+              return;
+            }
             if (node.type === "group" && node.changelist) {
               showContextMenu(e, listMenu(node.changelist, !!node.active, node.files), { owner });
               return;
@@ -1519,7 +1519,9 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
                   ? unavailableRoots.length > 1
                     ? "Repositories are unavailable"
                     : "Repository is unavailable"
-                  : "No local changes"}
+                  : unread
+                    ? "Could not load local changes"
+                    : "No local changes"}
               </T>
             </span>
           }
@@ -1711,11 +1713,17 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
                       : fileCount(n.historicalFileCount ?? n.files.length)}
                   </span>
                 )}
-                {!staging && n.type === "file" && n.files[0] && commitsStagedPart(n.files[0]) && (
-                  <span className={styles.partial} title={tx("Partially staged: only staged hunks are committed")}>
-                    <T>partial</T>
-                  </span>
-                )}
+                {!staging &&
+                  n.type === "file" &&
+                  n.files[0] &&
+                  // Local Changes has no checkboxes: Commit there starts from the default.
+                  (mode === "local"
+                    ? commitsStagedPart(n.files[0])
+                    : checkOf(n.files[0], checks, includeByDefault) === "staged") && (
+                    <span className={styles.partial} title={tx("Partially staged: only staged hunks are committed")}>
+                      <T>partial</T>
+                    </span>
+                  )}
                 {n.detail && n.detailIcon && <Icon name={n.detailIcon} size={14} className={styles.detailIcon} />}
                 {n.detail && <span className={styles.detail}>{n.detail}</span>}
                 {staging && <StageButton node={n} leadSelected={st.selected && st.lead} />}
@@ -1760,21 +1768,26 @@ export function messageProblems(
   if (c.blankLineAfterSubject && lines.length > 1 && lines[1]!.trim() !== "")
     out.push({ kind: "missingBlankLine", template: MISSING_BLANK_LINE });
   if (c.limitBody) {
-    const long = lines.slice(1).findIndex((l) => l.length > c.bodyLimit);
+    const long = lines.slice(1).findIndex((l) => l.trimEnd().length > c.bodyLimit);
     if (long >= 0)
       out.push({ kind: "bodyLineTooLong", template: `Body line ${long + 2} is longer than ${c.bodyLimit} characters` });
   }
   return out;
 }
 
-/** "Wrap when typing reaches right margin": breaks the caret line at the last space before `limit`. */
+/** The indentation and list or quote marker of a line, which stay with the text after them. */
+const LINE_PREFIX_RE = /^\s*(?:(?:[-*+>]|\d+[.)])\s+)?/;
+
+/** "Wrap when typing reaches right margin": breaks the caret line at the last good space before `limit`. */
 export function wrapAtMargin(text: string, caret: number, limit: number): { text: string; caret: number } | null {
   const start = text.lastIndexOf("\n", caret - 1) + 1;
   const end = text.indexOf("\n", caret);
   const line = text.slice(start, end < 0 ? text.length : end);
-  if (start === 0 || line.length <= limit) return null; // the subject line is never wrapped
-  const cut = line.lastIndexOf(" ", limit);
-  if (cut <= 0) return null;
+  if (start === 0 || line.trimEnd().length <= limit) return null; // the subject line is never wrapped
+  const textStart = LINE_PREFIX_RE.exec(line)![0].length;
+  const breaks = [...line.matchAll(/ (?=\S)/g)].map((m) => m.index).filter((at) => at > textStart);
+  const cut = findLineBreak(line, breaks, limit);
+  if (cut === undefined) return null;
   const at = start + cut;
   return { text: `${text.slice(0, at)}\n${text.slice(at + 1)}`, caret };
 }
@@ -1813,6 +1826,7 @@ export function useCommitRunner(included: number, onCommitted?: () => void): Com
   const excluded = useCommit((s) => s.excludedStagedRepos);
   const hasRepository = !scope || [...scope].some((repo) => !excluded.has(repo));
   const hasAvailableRepo = useVcs((s) => s.roots.length > 0 || s.unavailableRoots.length === 0);
+  const statusUnread = useVcs((s) => s.statusError !== null);
   const run = async (push: boolean, rebaseFixup = false) => {
     if (!hasAvailableRepo || useCommit.getState().operation) return;
     const fixup = rebaseFixup ? pendingFixup(useCommit.getState().message, useCommit.getState().fixupTarget) : null;
@@ -1824,6 +1838,7 @@ export function useCommitRunner(included: number, onCommitted?: () => void): Com
   };
   const canCommit =
     hasAvailableRepo &&
+    !statusUnread &&
     hasRepository &&
     (included > 0 || amend || merging) &&
     !busy &&
@@ -2016,7 +2031,21 @@ export function CommitMessageField({
         }}
         onSelectionChange={completion.onSelectionChange}
         onKeyDownFirst={completion.onKeyDownFirst}
-        onKeyDown={(e) => {
+        onKeyDown={(e, view) => {
+          if (
+            e.key === "Backspace" &&
+            !e.altKey &&
+            !e.ctrlKey &&
+            !e.metaKey &&
+            !e.shiftKey &&
+            !e.isComposing &&
+            !view.composing &&
+            editor?.smartKeys?.pairBrackets !== false
+          ) {
+            // Limit CodeMirror's pair deletion to brackets, leaving quotes in prose alone.
+            const { head } = view.state.selection.main;
+            return head > 0 && "([{".includes(view.state.sliceDoc(head - 1, head)) && deleteBracketPair(view);
+          }
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
             if (e.altKey ? runner.canPush : runner.canCommit) void runner.run(e.altKey);

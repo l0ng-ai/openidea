@@ -138,7 +138,9 @@ describe("ProjectPopup", () => {
     expect(text.indexOf("Recent Projects")).toBeLessThan(text.indexOf("other"));
     expect(within(list).getAllByText("FastAPIProject")).toHaveLength(1);
     const remoteRow = within(list).getByText("FastAPIProject").closest('[role="option"]')!;
-    expect(remoteRow.querySelector("[data-remote-badge]")).not.toBeNull();
+    // WSL runs on this computer: its tag says it, not the remote badge.
+    expect(remoteRow.querySelector("[data-remote-badge]")).toBeNull();
+    expect(within(remoteRow as HTMLElement).getByText("WSL")).toBeInTheDocument();
     expect(remoteRow.textContent).toContain("Ubuntu-24.04:/root/projetos/FastAPIProject");
   });
 

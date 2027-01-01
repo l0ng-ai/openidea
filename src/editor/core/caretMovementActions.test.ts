@@ -197,6 +197,17 @@ describe("Caret movement actions", () => {
     expect(view.state.selection.main.head).toBe(20);
   });
 
+  it("moves by a page, extending the selection when asked", async () => {
+    const view = makeView("a\nb\nc", 0);
+    _setFocusedCellEditor(view);
+    // Without a layout a page is the whole document.
+    await executeAction("editor.pageDown");
+    const down = view.state.selection.main;
+    expect(down.empty && down.head > 0).toBe(true);
+    await executeAction("editor.pageUpWithSelection");
+    expect(view.state.selection.main).toMatchObject({ anchor: down.head, head: 0 });
+  });
+
   it("maps IDEA action ids for IdeaVim and imported keymaps with only intentional preset shortcuts", () => {
     for (const [id, ideaId] of ACTIONS) {
       expect(IDEA_ACTIONS[ideaId]).toBe(id);
@@ -389,6 +400,35 @@ describe("Caret movement actions", () => {
     } finally {
       for (const fn of cleanup) fn();
     }
+  });
+
+  it("registers Page Down / Page Up with IDEA ids and pages through a long document", async () => {
+    for (const [id, ideaId, title] of [
+      ["editor.pageDown", "EditorPageDown", "Page Down"],
+      ["editor.pageUp", "EditorPageUp", "Page Up"],
+    ] as const) {
+      expect(getAction(id)).toMatchObject({ title, category: "Editor Actions" });
+      expect(getAction(id)?.hidden).not.toBe(true);
+      expect(IDEA_ACTIONS[ideaId]).toBe(id);
+      expect(resolveActionId(ideaId)).toBe(id);
+    }
+    const doc = Array.from({ length: 400 }, (_, index) => `line ${index}`).join("\n");
+    const view = makeView(doc, 0);
+    _setFocusedCellEditor(view);
+    const start = view.state.selection.main.head;
+    await executeAction("editor.pageDown");
+    const first = view.state.selection.main.head;
+    expect(first).toBeGreaterThan(start);
+    await executeAction("editor.pageDown");
+    const second = view.state.selection.main.head;
+    expect(second).toBeGreaterThan(first);
+    await executeAction("editor.pageUp");
+    expect(view.state.selection.main.head).toBeLessThan(second);
+    for (let page = 0; page < 100 && view.state.selection.main.head < doc.length; page++) {
+      // oxlint-disable-next-line no-await-in-loop -- each page starts from the previous page's caret
+      await executeAction("editor.pageDown");
+    }
+    expect(view.state.selection.main.head).toBe(doc.length);
   });
 
   it.each([

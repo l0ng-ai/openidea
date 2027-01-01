@@ -8,6 +8,9 @@ mod agent_mcp;
 #[cfg(unix)]
 mod agent_model_refresh;
 #[cfg(unix)]
+mod agent_review;
+mod agent_search;
+#[cfg(unix)]
 mod android_problems;
 #[cfg(unix)]
 mod android_resources;
@@ -37,6 +40,8 @@ mod groovy_excluded_classpath;
 mod ij_svn_roots;
 mod ilspy;
 mod java_analyzer_encoding;
+mod java_analyzer_exclusions;
+mod java_analyzer_hard_wrap;
 mod java_build;
 mod java_builds_while_open;
 mod jdtls_excluded_checkout;
@@ -52,8 +57,12 @@ mod nav_string_keys;
 #[cfg(windows)]
 mod network_images;
 mod open_project;
+mod outer_ignore;
+mod outer_ignore_random;
 mod plugin_agent_limits;
+mod plugin_apis;
 mod plugin_clipboard;
+mod plugin_code_actions;
 mod plugin_code_semantics;
 mod plugin_commit;
 mod plugin_commit_svn;
@@ -68,8 +77,10 @@ mod plugin_indexing;
 mod plugin_inlay_hints;
 mod plugin_inline_completion;
 mod plugin_input_method;
+mod plugin_install_set;
 mod plugin_language_features;
 mod plugin_merge_editor;
+mod plugin_net_redirects;
 mod plugin_net_start;
 mod plugin_problems_changed;
 mod plugin_project_structure;
@@ -137,6 +148,7 @@ mod trust_vcs_sweep;
 mod unity;
 mod vcs_backends;
 mod vcs_blame_watch;
+mod vcs_class_revision;
 mod vcs_delete_added;
 mod vcs_documents;
 mod vcs_encoding;
@@ -149,6 +161,8 @@ mod vcs_shelf_roots;
 mod vcs_watcher_moved_repository;
 mod vcs_worktrees;
 mod web_content_refs;
+#[cfg(unix)]
+mod web_server_claude_ide;
 #[cfg(windows)]
 mod windows_host;
 mod workspace_edits;

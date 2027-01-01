@@ -2968,11 +2968,13 @@ mod tests {
     fn sample_task(id: &str, provider: &str) -> AgentTask {
         AgentTask {
             turn_ended: false,
+            imported: false,
             project_root: None,
             id: id.into(),
             title: format!("Task {id}"),
             provider: provider.into(),
             previous_agents: Box::default(),
+            subagents: Box::default(),
             model: Some("claude-sonnet".into()),
             status: AgentStatus::Ready,
             isolation: Isolation::Local,
@@ -2985,6 +2987,7 @@ mod tests {
             updated_ms: 1_010_000.0,
             config: Vec::new(),
             commands: Vec::new(),
+            subagent_types: Vec::new(),
             usage: Some(AgentUsage { used: 42_000, size: 200_000, cost: None }),
             queue: Vec::new(),
             steering: Vec::new(),

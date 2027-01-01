@@ -159,3 +159,124 @@ async fn a_projects_own_values_stay_in_its_file() {
     assert!(found.len() == 1 && found[0].ends_with(Path::new(".openidea/settings.toml")), "{found:?}");
     host.close_project("main");
 }
+
+/// An MCP server that signs in itself, as those of earlier protocol revisions do. It takes only
+/// the newest access token it gave; returns its origin.
+async fn signing_in_server() -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let origin = base.clone();
+    tokio::spawn(async move {
+        let mut issued = 0;
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let (mut got, mut buffer) = (String::new(), [0; 8192]);
+            while let Ok(count @ 1..) = stream.read(&mut buffer).await {
+                got.push_str(&String::from_utf8_lossy(&buffer[..count]));
+                let Some((head, body)) = got.split_once("\r\n\r\n") else { continue };
+                let length = head.lines().find_map(|l| l.strip_prefix("content-length: ")).unwrap_or("0");
+                if body.len() >= length.parse::<usize>().unwrap() {
+                    break;
+                }
+            }
+            let authorized = got.contains(&format!("authorization: Bearer access-{issued}\r\n"));
+            let (status, body) = match got.split(' ').nth(1).unwrap_or_default() {
+                "/mcp" if authorized && got.contains("tools/list") => {
+                    (200, r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"list_issues"}]}}"#.to_owned())
+                }
+                "/mcp" if authorized => {
+                    (200, r#"{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"t"}}}"#.to_owned())
+                }
+                "/mcp" => (401, String::new()),
+                "/.well-known/oauth-authorization-server" => (
+                    200,
+                    format!(
+                        r#"{{"issuer":"{origin}","authorization_endpoint":"{origin}/authorize","token_endpoint":
+                        "{origin}/token","registration_endpoint":"{origin}/register",
+                        "code_challenge_methods_supported":["S256"]}}"#
+                    ),
+                ),
+                "/register" => (201, r#"{"client_id":"app"}"#.to_owned()),
+                "/token" => {
+                    issued += 1;
+                    (
+                        200,
+                        format!(r#"{{"access_token":"access-{issued}","refresh_token":"{VALUE}","expires_in":3600}}"#),
+                    )
+                }
+                _ => (404, String::new()),
+            };
+            let answer = format!("HTTP/1.1 {status} x\r\nConnection: close\r\n\r\n{body}");
+            let _ = stream.write_all(answer.as_bytes()).await;
+        }
+    });
+    base
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sign_in_to_a_remote_server_stays_out_of_files_and_goes_with_the_server() {
+    use ide_host::ops::agent;
+    use_memory_store();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = project(&tmp);
+    let host = host(tmp.path());
+    open(&host, &root);
+    let base = signing_in_server().await;
+    let remote = |name: &str, id: Option<&str>| McpServerInput {
+        id: id.map(str::to_owned),
+        url: Some(format!("{base}/mcp")),
+        headers: vec![],
+        ..input(name, McpScope::Workspace)
+    };
+    agent::agent_mcp_save(&host, "main", remote("tracker", None)).await.unwrap();
+    let id = || "workspace::tracker".to_owned();
+    let refused = agent::agent_mcp_test(&host, "main", id()).await.unwrap();
+    assert!(refused.error.unwrap().starts_with("HTTP 401"), "what the window tells a missing sign-in by");
+
+    let sign_in = async |id: String| {
+        let redirect = "http://127.0.0.1:4321/callback".to_owned();
+        let page = agent::agent_mcp_sign_in_start(&host, "main", id.clone(), redirect).await.unwrap();
+        let answer = format!("code=c&state={}", page.state);
+        agent::agent_mcp_sign_in_finish(&host, "main", id, answer).await.unwrap()
+    };
+    let signed_in = sign_in(id()).await;
+    assert_eq!((signed_in[0].id.as_str(), signed_in[0].expired), ("workspace::tracker", false));
+    let probe = agent::agent_mcp_test(&host, "main", id()).await.unwrap();
+    assert!(probe.ok && probe.tools[0].name == "list_issues", "{probe:?}");
+    let listed = agent::agent_mcp_list(&host, "main").await.unwrap();
+    assert!(listed[0].headers.is_empty(), "the token is no setting: {listed:?}");
+    for secret in [VALUE, "access-1"] {
+        assert_eq!(files_containing(tmp.path(), secret), Vec::<PathBuf>::new());
+    }
+
+    // Saving other servers and renaming this one keep the sign-in; another address ends it.
+    agent::agent_mcp_save(&host, "main", input("other", McpScope::User)).await.unwrap();
+    agent::agent_mcp_save(&host, "main", remote("issues", Some("workspace::tracker"))).await.unwrap();
+    assert_eq!(agent::agent_mcp_sign_ins(&host, "main").await.unwrap()[0].id, "workspace::issues");
+    let moved = McpServerInput {
+        url: Some("https://elsewhere.test/mcp".into()),
+        ..remote("issues", Some("workspace::issues"))
+    };
+    agent::agent_mcp_save(&host, "main", moved).await.unwrap();
+    assert_eq!(agent::agent_mcp_sign_ins(&host, "main").await.unwrap(), []);
+
+    agent::agent_mcp_save(&host, "main", remote("issues", Some("workspace::issues"))).await.unwrap();
+    assert_eq!(sign_in("workspace::issues".into()).await.len(), 1);
+    assert_eq!(agent::agent_mcp_sign_out(&host, "main", "workspace::issues".into()).await.unwrap(), []);
+    sign_in("workspace::issues".into()).await;
+    agent::agent_mcp_remove(&host, "main", "workspace::issues".into()).await.unwrap();
+    agent::agent_mcp_save(&host, "main", remote("issues", None)).await.unwrap();
+    assert_eq!(agent::agent_mcp_sign_ins(&host, "main").await.unwrap(), [], "a new server of an old name");
+
+    // A server a project file brought is not to be signed in to before the user turned it on.
+    std::fs::write(
+        root.join(".openidea/settings.toml"),
+        format!("[agents.mcpServers.pulled]\ntransport = \"http\"\nurl = \"{base}/mcp\"\n"),
+    )
+    .unwrap();
+    host.project("main").unwrap().settings.reload();
+    let redirect = "http://127.0.0.1:4321/callback".to_owned();
+    let pulled = agent::agent_mcp_sign_in_start(&host, "main", "workspace::pulled".into(), redirect).await;
+    assert!(pulled.unwrap_err().message.contains("Enable this workspace MCP server first"));
+    host.close_project("main");
+}

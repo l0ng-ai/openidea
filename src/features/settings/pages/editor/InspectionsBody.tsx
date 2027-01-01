@@ -58,6 +58,7 @@ import {
   canResetToEmpty,
   checkState,
   copyProfile,
+  defaultSeverityOf,
   deleteProfile,
   emptyProfileOverrides,
   exportInspectionProfile,
@@ -131,7 +132,7 @@ export function InspectionsPage() {
   const hasProject = useProject((s) => !!s.project);
   const newProjects = useSettingsDialog((s) => s.newProjects);
   const projectAvailable = hasProject && !newProjects;
-  const [chosen, setChosen] = useSetting<ProfileId>("inspections.profile", "project");
+  const [chosen, setChosen] = useSetting<ProfileId>("inspections.profile", projectAvailable ? "project" : "global");
   const [ideOverrides, setIde] = useSetting<ProfileOverrides>("inspections.default", "global");
   const [projectOverrides, setProject] = useSetting<ProfileOverrides>("inspections.project", "project");
   const [ideProfiles, setIdeProfiles] = useSetting<CustomProfiles>("inspections.ideProfiles", "global");
@@ -180,9 +181,18 @@ export function InspectionsPage() {
   const { languages, loaded: languagesLoaded } = useLanguages();
   const seen = useMemo(() => seenDiagnosticCodes(), []);
   const producerNames = useProducerNames((s) => s.names);
+  const allOverrides = useMemo(
+    () => [
+      ideOverrides,
+      projectOverrides,
+      ...Object.values(ideProfiles).map((p) => p.overrides),
+      ...Object.values(projectProfiles).map((p) => p.overrides),
+    ],
+    [ideOverrides, projectOverrides, ideProfiles, projectProfiles],
+  );
   const tree = useMemo(
-    () => buildInspectionTree(languages, seen, [ideOverrides, projectOverrides], producerNames),
-    [languages, seen, ideOverrides, projectOverrides, producerNames],
+    () => buildInspectionTree(languages, seen, allOverrides, producerNames),
+    [languages, seen, allOverrides, producerNames],
   );
   const [query, setQuery] = useState("");
   const [severityFilter, setSeverityFilter] = useState<SeverityFilter>("all");
@@ -439,7 +449,7 @@ export function InspectionsPage() {
             // Space toggles the selected inspection, as in IDEA.
             if (e.key !== " " || !selected || (e.target as HTMLElement).tagName === "INPUT") return;
             e.preventDefault();
-            setOverrides(setEnabled(overrides, selected, checkState(overrides, selected) !== "on"));
+            setOverrides(setEnabled(overrides, selected, checkState(overrides, selected) !== "on", tree));
           }}
         >
           <Tree<InspectionNode>
@@ -467,7 +477,7 @@ export function InspectionsPage() {
               <InspectionRow
                 node={n}
                 overrides={overrides}
-                onToggle={(on) => setOverrides(setEnabled(overrides, n, on))}
+                onToggle={(on) => setOverrides(setEnabled(overrides, n, on, tree))}
               />
             )}
             empty={
@@ -606,6 +616,8 @@ function Details({
   onChange: (o: ProfileOverrides) => void;
 }) {
   const id = node?.id;
+  const defaultLevel = id ? defaultSeverityOf(id) : undefined;
+  const severityOptions = defaultLevel ? LEVEL_OPTIONS.slice(1) : LEVEL_OPTIONS;
   const description = (
     <p className={styles.description}>
       <T>{node?.description ?? "Select an inspection to see its description and change its severity."}</T>
@@ -633,8 +645,8 @@ function Details({
                 <Select
                   className={styles.levelSelect}
                   aria-label="Severity"
-                  value={overrides[id]?.severity ?? AS_REPORTED}
-                  options={LEVEL_OPTIONS}
+                  value={overrides[id]?.severity ?? defaultLevel ?? AS_REPORTED}
+                  options={severityOptions}
                   disabled={!isEnabled(overrides, id)}
                   onChange={(v) =>
                     onChange(setLevel(overrides, id, v === AS_REPORTED ? undefined : (v as InspectionLevel)))

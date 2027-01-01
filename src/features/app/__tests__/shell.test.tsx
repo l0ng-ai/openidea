@@ -7,8 +7,12 @@ import { installWindowTitle, isLinkedWorktree, windowTitle } from "../title";
 import type { Worktree } from "@/bindings";
 import { useVcs, type RepoHead } from "@/features/vcs/store";
 import { commands } from "@/platform/ipc";
+import { setLocale } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
-import { aboutRows } from "../AboutDialog";
+import { AboutOverlay, aboutRows, showAbout, useAbout } from "../AboutDialog";
+import { generateReleaseArt } from "@/ui/releaseArt";
+import { releaseArtSeed } from "@/ui/releaseArtSeed";
+import * as host from "../host";
 import { ask, MessagesHost as PromptOverlay } from "@/workbench/messages";
 import { usePlatform } from "@/platform/platformInfo";
 
@@ -132,19 +136,56 @@ describe("keymap reference", () => {
 });
 
 describe("about", () => {
-  it("lists version, build and platform", () => {
-    const rows = aboutRows(
-      {
-        version: "0.1.0",
-        build: "dev",
-        profile: "debug",
-        os: "macos",
-        arch: "aarch64",
-        tauri: "2.12.4",
-        updates: false,
+  const build = {
+    version: "0.1.0",
+    build: "dev",
+    profile: "debug",
+    os: "macos",
+    arch: "aarch64",
+    tauri: "2.12.4",
+    updates: false,
+  };
+
+  it("copies English diagnostics while keeping the dialog in Chinese", async () => {
+    await setLocale("zh");
+    const buildInfo = vi.spyOn(host, "buildInfo").mockResolvedValue({ ...build, os: "web" });
+    let copied: string | undefined;
+    vi.stubGlobal("__TAURI_INTERNALS__", {
+      transformCallback: () => 1,
+      invoke: async (cmd: string, args: { text: string }) => {
+        if (cmd === "app_info") return { configDir: "/配置" };
+        if (cmd === "clipboard_write_text") copied = args.text;
+        return null;
       },
-      "/cfg",
-    );
+    });
+    try {
+      showAbout();
+      render(<AboutOverlay />);
+      await screen.findByText("浏览器 aarch64");
+      await screen.findByText("/配置");
+      await userEvent.setup().click(screen.getByRole("button", { name: "复制信息" }));
+      expect(screen.getByRole("dialog", { name: "关于 OpenIDEA" })).toHaveTextContent("平台:");
+      expect(screen.getByRole("button", { name: "已复制" })).toBeInTheDocument();
+      expect(copied).toBe(
+        [
+          "About OpenIDEA",
+          "Version: 0.1.0",
+          "Build: dev (debug)",
+          "Platform: Browser aarch64",
+          "Runtime: Tauri 2.12.4",
+          "Configuration: /配置",
+        ].join("\n"),
+      );
+    } finally {
+      act(() => useAbout.setState({ open: false }));
+      buildInfo.mockRestore();
+      vi.unstubAllGlobals();
+      await setLocale("en");
+    }
+  });
+
+  it("lists version, build and platform", () => {
+    const rows = aboutRows(build, "/cfg");
     expect(rows).toEqual([
       ["Version", "0.1.0"],
       ["Build", "dev (debug)"],
@@ -152,6 +193,34 @@ describe("about", () => {
       ["Runtime", "Tauri 2.12.4"],
       ["Configuration", "/cfg"],
     ]);
+  });
+
+  it("shows release art seeded by the build", async () => {
+    const buildId = "99fed337097be4a73edf4b25b7280c8b8c3fc14c";
+    const buildInfo = vi.spyOn(host, "buildInfo").mockResolvedValue({
+      ...build,
+      version: "0.1.64",
+      build: buildId,
+      profile: "release",
+    });
+    try {
+      showAbout();
+      render(<AboutOverlay />);
+      await screen.findByText(`Build #${buildId} (release)`);
+      expect(screen.getByText("Version 0.1.64")).toBeInTheDocument();
+      const art = (await vi.waitFor(() => {
+        const el = screen.getByRole("dialog").querySelector("[data-release-art]");
+        expect(el).not.toBeNull();
+        return el;
+      }))!;
+      expect(art).toHaveAttribute("viewBox", "0 0 520 160");
+      expect(art).toHaveAttribute("aria-hidden", "true");
+      const palette = generateReleaseArt(releaseArtSeed({ build: buildId, version: "0.1.64" })).palette;
+      expect(art.innerHTML).toContain(palette.primary);
+    } finally {
+      act(() => useAbout.setState({ open: false }));
+      buildInfo.mockRestore();
+    }
   });
 });
 

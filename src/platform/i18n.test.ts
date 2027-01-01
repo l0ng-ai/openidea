@@ -13,6 +13,7 @@ import {
   SUPPORTED_LOCALES,
   t,
   tx,
+  txNumber,
   txPart,
   txTemplate,
   useI18n,
@@ -101,8 +102,16 @@ describe("t / locales", () => {
     expect(resolveLocale("es_MX")).toBe("es");
     expect(resolveLocale("ru-RU")).toBe("ru");
     expect(resolveLocale("ru_RU")).toBe("ru");
+    expect(resolveLocale("it-IT")).toBe("it");
+    expect(resolveLocale("it_IT")).toBe("it");
     expect(resolveLocale("xx")).toBe("en");
     expect(resolveLocale(undefined)).toBe(resolveLocale(navigator.language));
+  });
+
+  it("writes a whole number with the digit grouping of the UI language", async () => {
+    expect(txNumber(6210)).toBe("6,210");
+    await setLocale("pt");
+    expect(txNumber(6210)).toBe("6.210");
   });
 
   it("translates with English fallback, then the key itself", async () => {
@@ -214,16 +223,44 @@ describe("t / locales", () => {
   });
 
   it("keeps known text a locale lacks in English rather than matching it with a template", async () => {
-    await setLocale("zh-TW");
+    await setLocale("ko");
     const rearrange = "Nothing to rearrange: members are in order, or moving them could change the class";
     expect(txTemplate(rearrange)).toBe(rearrange);
     expect(txTemplate("Nothing to put in a gist")).toBe("Nothing to put in a gist");
     // Also when a `tx` tag has built the same text.
-    expect(tx`${txPart("Amend commit")} failed`).toBe("Amend commit失敗");
+    expect(tx`${txPart("Amend commit")} failed`).toBe("Amend commit 실패");
     expect(txTemplate("Amend commit failed")).toBe("Amend commit failed");
     expect(tx("Amend commit failed")).toBe("Amend commit failed");
     // Text built at runtime still matches templates.
     expect(txTemplate("ruff is not installed")).toBe(tx`${"ruff"} is not installed`);
+  });
+
+  it("says that tests and checks passed in Traditional Chinese", async () => {
+    await setLocale("zh-TW");
+    expect(tx("Passed")).toBe("已通過");
+    expect(tx("Show Passed")).toBe("顯示已通過");
+    expect(tx`${3} passed`).toBe("3 個通過");
+    expect(tx("Passed tests are hidden")).toBe("已隱藏通過的測試");
+    expect(tx("Checks passed")).toBe("檢查通過");
+    expect(tx("All required checks have passed")).toBe("所有必需的檢查均已通過");
+    expect(tx("SKILL.md is valid")).toBe("SKILL.md 校驗通過");
+    expect(tx("SKILL.md failed validation")).toBe("SKILL.md 校驗未通過");
+  });
+
+  it.each([
+    ["zh", "正在同步 Maven 项目", "正在同步 Gradle 项目", "正在同步 sbt 项目", "正在删除远程标签", "删除远程标签"],
+    ["zh-TW", "正在同步 Maven 專案", "正在同步 Gradle 專案", "正在同步 sbt 專案", "正在刪除遠端標籤", "刪除遠端標籤"],
+  ])("translates the background task titles in %s", async (locale, maven, gradle, sbt, tag, tagDone) => {
+    await setLocale(locale);
+    expect(tx("Syncing Maven projects")).toBe(maven);
+    expect(tx("Syncing Gradle projects")).toBe(gradle);
+    expect(tx("Syncing sbt projects")).toBe(sbt);
+    expect(tx("Deleting remote tag")).toBe(tag);
+    expect(txTemplate("Delete remote tag successful")).toBe(`${tagDone}成功`);
+    expect(tx`${txPart("Delete remote tag")} failed`).toBe(tagDone + (locale === "zh" ? "失败" : "失敗"));
+    expect(tx`${txPart("Delete remote branch")} failed`).toBe(
+      locale === "zh" ? "删除远程分支失败" : "刪除遠端分支失敗",
+    );
   });
 
   it("translates text built by the tx tag, again after the locale changes", async () => {
@@ -342,6 +379,8 @@ describe("catalogs", () => {
     "API {level}",
     // A device connected over wireless debugging, the same word in Chinese, Japanese and Korean.
     "Wi-Fi",
+    // Unit symbol of the editor line-height unit selector, kept as written.
+    "px",
     // The Swift settings field naming the Xcode a project uses.
     "Xcode",
     // The Android settings page, named after the platform as in Android Studio.
@@ -358,8 +397,9 @@ describe("catalogs", () => {
     "svn:ignore",
     "Flutter DevTools",
     "openidea-pair:…",
-    // The framework's name, as a live template group.
+    // The frameworks' names, as live template groups.
     "Django",
+    "Flask",
     // The package index's name, as a project link in the Python Packages tool window.
     "PyPI",
     // Pub / Flutter command names on the pubspec.yaml banner.
@@ -375,6 +415,7 @@ describe("catalogs", () => {
     "12288 MB",
     "16384 MB",
     "Docker",
+    "Podman",
     // The OpenPGP signing format, in Configure GPG Signature.
     "OpenPGP",
     "URL",
@@ -401,6 +442,14 @@ describe("catalogs", () => {
     "FastAPI",
     // The FastAPI configuration's Application placeholder.
     "main:app",
+    // The Sphinx task's directory and builder placeholders.
+    "docs",
+    "docs/_build",
+    "html",
+    // The Django server configuration's host, port and manage script placeholders.
+    "127.0.0.1",
+    "8000",
+    "manage.py",
     "Flutter {framework}",
     "Dart {dart}",
     "C/C++",
@@ -426,6 +475,7 @@ describe("catalogs", () => {
     "pg_restore",
     "psql",
     "JavaDoc",
+    "Excel",
     "Markdown",
     "JavaScript",
     "TypeScript",

@@ -18,6 +18,11 @@ import type { PythonTestSettings } from "./pythonTests";
 
 const hint = vi.hoisted(() => ({ showHint: vi.fn() }));
 vi.mock("@/editor/lsp/hint", () => hint);
+const files = vi.hoisted(() => ({ readFileLines: vi.fn() }));
+vi.mock("@/editor/lsp/files", async (orig) => ({
+  ...(await orig<object>()),
+  readFileLines: files.readFileLines,
+}));
 const chooser = vi.hoisted(() => ({ chooseMembers: vi.fn() }));
 vi.mock("@/editor/lsp/memberChooser", async (orig) => ({
   ...(await orig<object>()),
@@ -118,6 +123,8 @@ function withOverlay() {
 beforeEach(() => {
   vi.clearAllMocks();
   hint.showHint.mockReset();
+  files.readFileLines.mockReset();
+  files.readFileLines.mockResolvedValue(null);
   chooser.chooseMembers.mockReset();
   dialog.choosePythonTest.mockReset();
   savedOverlays = useContributions.getState().overlays;
@@ -167,6 +174,122 @@ describe("createPythonTest", () => {
     );
     expect(opened[0]!.view.state.selection.main.head).toBe(doc.indexOf("assert False"));
     expect(hint.showHint).not.toHaveBeenCalled();
+  });
+
+  it("defaults the dialog to an explicit unittest test runner setting", async () => {
+    withOverlay();
+    useProject.setState({ settings: { languages: { python: { testRunner: "unittest" } } } as never });
+    dialog.choosePythonTest.mockResolvedValue({ ...defaults, framework: "unittest", selected: ["parse"] });
+    const { opened } = serveFile();
+    const view = sourceView();
+    await createPythonTest(view, ctx, { existing: null, path: "/p/tests/tasks/test_models.py" });
+    expect(files.readFileLines).not.toHaveBeenCalled();
+    expect(dialog.choosePythonTest).toHaveBeenCalledWith(view, {
+      title: "Create Test for models.py",
+      defaults: { ...defaults, framework: "unittest" },
+      members: MEMBERS,
+    });
+    expect(opened[0]!.view.state.doc.toString()).toBe(
+      `import unittest\nfrom tasks.models import parse\n\n\nclass TestModels(unittest.TestCase):\n    def test_parse(self):\n        assert False\n`,
+    );
+  });
+
+  it("keeps pytest for an explicit pytest setting despite an existing unittest file", async () => {
+    withOverlay();
+    useProject.setState({ settings: { languages: { python: { testRunner: "pytest" } } } as never });
+    files.readFileLines.mockResolvedValue([
+      "import unittest",
+      "",
+      "",
+      "class TestModels(unittest.TestCase):",
+      "    pass",
+    ]);
+    dialog.choosePythonTest.mockResolvedValue({ ...defaults, selected: ["parse"] });
+    serveFile();
+    const view = sourceView();
+    const existing = "/p/tests/tasks/test_models.py";
+    await createPythonTest(view, ctx, { existing, path: existing });
+    expect(files.readFileLines).not.toHaveBeenCalled();
+    expect(dialog.choosePythonTest).toHaveBeenCalledWith(view, {
+      title: "Create Test for models.py",
+      defaults,
+      members: MEMBERS,
+    });
+  });
+
+  it("defaults the dialog to unittest for an existing unittest test file under Autodetect", async () => {
+    withOverlay();
+    files.readFileLines.mockResolvedValue([
+      "import unittest",
+      "",
+      "from tasks.models import parse",
+      "",
+      "",
+      "class TestModels(unittest.TestCase):",
+      "    pass",
+    ]);
+    dialog.choosePythonTest.mockResolvedValue({ ...defaults, framework: "unittest", selected: ["parse"] });
+    const { opened } = serveFile();
+    const view = sourceView();
+    const existing = "/p/tests/tasks/test_models.py";
+    await createPythonTest(view, ctx, { existing, path: existing });
+    expect(files.readFileLines).toHaveBeenCalledWith(existing);
+    expect(dialog.choosePythonTest).toHaveBeenCalledWith(view, {
+      title: "Create Test for models.py",
+      defaults: { ...defaults, framework: "unittest" },
+      members: MEMBERS,
+    });
+    expect(opened[0]!.view.state.doc.toString()).toBe(
+      `import unittest\nfrom tasks.models import parse\n\n\nclass TestModels(unittest.TestCase):\n    def test_parse(self):\n        assert False\n`,
+    );
+  });
+
+  it("keeps pytest for an existing pytest test file under Autodetect", async () => {
+    withOverlay();
+    files.readFileLines.mockResolvedValue(["import pytest", "", "", "def test_other():", "    pass"]);
+    dialog.choosePythonTest.mockResolvedValue({ ...defaults, selected: ["parse"] });
+    serveFile();
+    const view = sourceView();
+    const existing = "/p/tests/tasks/test_models.py";
+    await createPythonTest(view, ctx, { existing, path: existing });
+    expect(files.readFileLines).toHaveBeenCalledWith(existing);
+    expect(dialog.choosePythonTest).toHaveBeenCalledWith(view, {
+      title: "Create Test for models.py",
+      defaults,
+      members: MEMBERS,
+    });
+  });
+
+  it("falls back to pytest when the existing test file is missing", async () => {
+    withOverlay();
+    files.readFileLines.mockResolvedValue(null);
+    dialog.choosePythonTest.mockResolvedValue({ ...defaults, selected: ["parse"] });
+    serveFile();
+    const view = sourceView();
+    const existing = "/p/tests/tasks/test_models.py";
+    await createPythonTest(view, ctx, { existing, path: existing });
+    expect(files.readFileLines).toHaveBeenCalledWith(existing);
+    expect(dialog.choosePythonTest).toHaveBeenCalledWith(view, {
+      title: "Create Test for models.py",
+      defaults,
+      members: MEMBERS,
+    });
+  });
+
+  it("falls back to pytest when reading the existing test file fails", async () => {
+    withOverlay();
+    files.readFileLines.mockRejectedValue(new Error("gone"));
+    dialog.choosePythonTest.mockResolvedValue({ ...defaults, selected: ["parse"] });
+    serveFile();
+    const view = sourceView();
+    const existing = "/p/tests/tasks/test_models.py";
+    await createPythonTest(view, ctx, { existing, path: existing });
+    expect(files.readFileLines).toHaveBeenCalledWith(existing);
+    expect(dialog.choosePythonTest).toHaveBeenCalledWith(view, {
+      title: "Create Test for models.py",
+      defaults,
+      members: MEMBERS,
+    });
   });
 
   it("creates the test file when it is new or differs from the existing file", async () => {

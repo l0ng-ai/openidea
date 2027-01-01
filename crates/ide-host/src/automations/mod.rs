@@ -9,8 +9,8 @@ pub mod peer;
 use crate::Host;
 use boot::BootServiceManager;
 use ide_agent::{
-    AgentAutomation, AgentEntry, AgentEvent, AgentManager, AgentPrompt, AgentSink, AgentStatus, AgentTask,
-    AgentTaskAutomation, AutomationContinuity, AutomationPermissionMode, AutomationRun, AutomationRunOrigin,
+    AgentAutomation, AgentBackgroundOutput, AgentEntry, AgentEvent, AgentManager, AgentPrompt, AgentSink, AgentStatus,
+    AgentTask, AgentTaskAutomation, AutomationContinuity, AutomationPermissionMode, AutomationRun, AutomationRunOrigin,
     AutomationRunStatus, AutomationRunsPage, AutomationSnapshot, AutomationTrigger, AutomationWorkspace,
     CreateSessionScheduleInput, Isolation, NewAgentTask, SaveAutomationInput, ScheduledTurnMeta, SchedulerHostStatus,
     SessionSchedule, SessionScheduleKind, canonical_repo_root, export_markdown, parse_markdown, preview_trigger_runs,
@@ -271,6 +271,16 @@ impl AutomationService {
         }
         if let Some(file) = self.lease_file.lock().take() {
             let _ = file.unlock();
+        }
+    }
+
+    /// Stops live automation agents for the project at `root` when its `.noai` marker disables
+    /// AI features. Schedules and run history stay as they are for re-enabling.
+    pub fn stop_project(&self, root: &Path) {
+        let canon = canonical(root);
+        let managers: Vec<Arc<AgentManager>> = self.headless_agents.lock().get(&canon).cloned().into_iter().collect();
+        for mgr in managers {
+            mgr.shutdown_with(ide_agent::AgentShutdownReason::Quit);
         }
     }
 
@@ -1341,6 +1351,13 @@ impl AutomationService {
     }
 
     pub async fn run_session_schedule_now(self: &Arc<Self>, host: &Arc<Host>, id: &str) -> IdeResult<()> {
+        {
+            self.reload_from_disk();
+            let state = self.state.lock();
+            if let Some(sess) = state.session_schedules.iter().find(|s| s.id == id) {
+                crate::ai_policy::require(&sess.project_root.0)?;
+            }
+        }
         self.ensure_owner_active(host);
         let now = self.now_ms();
         let claimed = self.with_mutated_state_and_claims(|state, in_flight, delta| {
@@ -1374,6 +1391,9 @@ impl AutomationService {
     /// Manually runs automation `id` immediately. If a non-parallelizable run of `id` is
     /// already active (`Local` checkout or `SameTask`), returns that active run idempotently.
     pub async fn run_now(self: &Arc<Self>, host: &Arc<Host>, id: &str) -> IdeResult<AutomationRun> {
+        if let Some(auto) = self.get(id) {
+            crate::ai_policy::require_workspace(&auto.workspace)?;
+        }
         self.ensure_owner_active(host);
         match self.claim_manual_run(id)? {
             ManualClaimOutcome::ExistingActive(active) => Ok(*active),
@@ -1411,6 +1431,9 @@ impl AutomationService {
             let auto_len = state.automations.len();
             for idx in 0..auto_len {
                 if !state.automations[idx].enabled {
+                    continue;
+                }
+                if crate::ai_policy::workspace_disabled_reason(&state.automations[idx].workspace).is_some() {
                     continue;
                 }
                 let expired_date = state.automations[idx].disable_after_ms.is_some_and(|exp| now >= exp);
@@ -1501,6 +1524,9 @@ impl AutomationService {
                 if sess.paused || sess.claimed_occurrence_id.is_some() || sess.next_run_ms > now {
                     continue;
                 }
+                if !crate::ai_policy::enabled_for_root(&sess.project_root.0) {
+                    continue;
+                }
                 let occ_id = format!("ssched:{}:{:.0}", sess.id, sess.next_run_ms);
                 sess.claimed_occurrence_id = Some(occ_id);
                 sess.claimed_by_instance = Some(self.owner.instance_id.clone());
@@ -1547,6 +1573,10 @@ impl AutomationService {
         is_manual: bool,
     ) -> IdeResult<()> {
         let sess_id = sess.id.clone();
+        if let Some(reason) = crate::ai_policy::disabled_reason(&sess.project_root.0) {
+            self.release_session_claim_on_error(host, &sess, &reason, false);
+            return Err(IdeError::invalid(reason));
+        }
         // Re-read persisted trust right before dispatching Send Later or /loop.
         let _ = host.trust.reload();
         if !host.trust.window_trusted(&sess.project_root.0).unwrap_or(false) {
@@ -1864,6 +1894,20 @@ impl AutomationService {
 
     async fn execute_claimed_run(self: &Arc<Self>, host: &Arc<Host>, work: ClaimedRunWork) -> IdeResult<AutomationRun> {
         let ClaimedRunWork { auto, run, evicted_worktree_tasks } = work;
+        if let Some(reason) = crate::ai_policy::workspace_disabled_reason(&auto.workspace) {
+            return self.finish_run_host(
+                host,
+                &run.id,
+                AutomationRunStatus::Failed,
+                Some(reason),
+                true,
+                0,
+                0,
+                None,
+                None,
+                false,
+            );
+        }
         self.broadcast_changed(host);
 
         if !evicted_worktree_tasks.is_empty() {
@@ -2511,6 +2555,12 @@ impl AutomationService {
         }
         {
             let cfg_dir = host.config_dir.clone();
+            mgr.set_review_setting_hook(move || {
+                ide_workspace::SettingsStore::load(&cfg_dir, None).effective().agents.review_edits
+            });
+        }
+        {
+            let cfg_dir = host.config_dir.clone();
             let proj_root = canon.clone();
             mgr.set_security_hook(Arc::new(move || {
                 ide_workspace::SettingsStore::load(&cfg_dir, Some(&proj_root)).effective().agent_security
@@ -2968,6 +3018,29 @@ impl AutomationService {
         host.project(window)?.agents.stop_background(&task, &background).await
     }
 
+    pub async fn route_background_output(
+        &self,
+        host: &Host,
+        window: &str,
+        task: String,
+        background: String,
+        from: Option<u64>,
+    ) -> IdeResult<AgentBackgroundOutput> {
+        let local = self.authorized_local_manager(host, window, &task, false)?;
+        if let Some(mgr) = &local
+            && mgr.has_live_session_or_permission(&task)
+        {
+            return mgr.background_output(&task, &background, from).await;
+        }
+        if let Some(ep) = self.authorized_peer_endpoint(host, window, &task, false)? {
+            return peer::peer_background_output(&ep, task, background, from).await;
+        }
+        if let Some(mgr) = local {
+            return mgr.background_output(&task, &background, from).await;
+        }
+        host.project(window)?.agents.background_output(&task, &background, from).await
+    }
+
     pub async fn route_prompt(
         &self,
         host: &Host,
@@ -3145,11 +3218,10 @@ impl AutomationService {
     }
 
     fn reload_from_disk(&self) {
-        let path = self.dir.join(STATE_FILE);
-        match read_state_file(&path) {
-            Ok(Some(loaded)) => {
-                *self.state.lock() = loaded;
-            }
+        // Locked before reading, so a write finishing in between isn't undone by the older file content.
+        let mut state = self.state.lock();
+        match read_state_file(&self.dir.join(STATE_FILE)) {
+            Ok(Some(loaded)) => *state = loaded,
             Ok(None) => {}
             Err(err) => {
                 tracing::warn!("ignoring unreadable automations state.json: {err}");
@@ -3420,4 +3492,46 @@ fn read_state_file(path: &Path) -> IdeResult<Option<StoredState>> {
         )));
     }
     Ok(Some(parsed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reload_during_a_write_keeps_the_finished_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = AutomationService::new(dir.path(), None);
+        let run: AutomationRun = serde_json::from_value(serde_json::json!({
+            "id": "run",
+            "automationId": "auto",
+            "automationName": "Auto",
+            "runNumber": 1,
+            "provider": "mock",
+            "origin": { "kind": "manual" },
+            "status": "running",
+            "startedMs": 1.0,
+        }))
+        .unwrap();
+        service
+            .with_mutated_state(|state| {
+                state.runs.push(run);
+                Ok(((), true))
+            })
+            .unwrap();
+
+        let reader = service
+            .with_mutated_state(|state| {
+                let svc = service.clone();
+                let reader = std::thread::spawn(move || svc.reload_from_disk());
+                // Long enough for a reload that doesn't wait for this write to read the old file.
+                std::thread::sleep(Duration::from_millis(200));
+                state.runs[0].status = AutomationRunStatus::Completed;
+                Ok((reader, true))
+            })
+            .unwrap();
+        reader.join().unwrap();
+
+        assert_eq!(service.state.lock().runs[0].status, AutomationRunStatus::Completed);
+    }
 }

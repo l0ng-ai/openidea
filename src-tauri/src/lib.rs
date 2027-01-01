@@ -6,6 +6,7 @@
 // `commands::catalogue!` recurses once per command, so the limit grows with the command count.
 #![recursion_limit = "1024"]
 
+mod app_badge;
 mod app_icon;
 mod application_focus;
 mod built_in_server;
@@ -19,6 +20,8 @@ mod dock_menu;
 mod events;
 mod ipc_trace;
 mod jump_list;
+#[cfg(target_os = "linux")]
+mod linux_frame_rate;
 #[cfg(any(target_os = "linux", test))]
 mod linux_webkit;
 #[cfg(any(target_os = "linux", test))]
@@ -26,6 +29,7 @@ mod linux_window_state;
 mod logging;
 #[cfg(target_os = "macos")]
 mod macos;
+mod mcp_serve;
 mod menu;
 mod mobile;
 #[cfg(target_os = "macos")]
@@ -155,14 +159,23 @@ pub fn run() {
 
     let app = tauri::Builder::default().manage(WindowsState::default()).channel_interceptor(
         |_webview, _callback, _index, body| {
-            ipc_trace::note_channel(match body {
-                tauri::ipc::InvokeResponseBody::Json(json) => json.len(),
-                tauri::ipc::InvokeResponseBody::Raw(bytes) => bytes.len(),
-            });
+            ipc_trace::note_channel(ipc_trace::body_len(body));
             // Not handled here: the channel sends it as usual.
             false
         },
     );
+    // Tauri loads the page again by itself, but says so nowhere.
+    #[cfg(target_os = "macos")]
+    let app = app.on_web_content_process_terminate(|webview| {
+        tracing::error!(
+            window = webview.label(),
+            recent_ipc = %ipc_trace::recent(),
+            "WebKit web content process stopped unexpectedly; loading the page again"
+        );
+        if let Err(error) = webview.reload() {
+            tracing::error!(window = webview.label(), %error, "cannot load the page again");
+        }
+    });
     // Single instance first: a second launch focuses this one and opens its path argument.
     // Debug builds have a separate identifier per worktree.
     let app = app.plugin(tauri_plugin_single_instance::init(windows::on_second_instance));
@@ -176,6 +189,8 @@ pub fn run() {
         .plugin(app_icon::init());
     #[cfg(windows)]
     let app = app.plugin(windows_webview_keys::init());
+    #[cfg(windows)]
+    let app = app.plugin(app_badge::init());
     #[cfg(windows)]
     let app = app.plugin(windows_webview_recovery::init());
     #[cfg(target_os = "linux")]
@@ -292,15 +307,16 @@ pub fn run() {
         mobile::start_if_paired(app.handle());
         {
             let state = app.state::<AppState>();
+            state.host.claude_ide.enable(&state.host);
             state.host.mcp.apply(&state.host);
-            let port = state.host.global_settings.effective().debugger.built_in_server_port;
-            state.built_in_server.apply(app.handle().clone(), state.host.clone(), port);
+            state.built_in_server.apply(app.handle().clone(), state.host.clone());
         }
         #[cfg(windows)]
         if let Err(error) = windows::allow_external_launches(app.handle()) {
             windows::report_cli_error(app.handle(), error);
         }
         app.manage(application_focus::ApplicationFocus::default());
+        app.manage(app_badge::AppBadge::default());
         system_notifications::init(app.handle());
         #[cfg(target_os = "macos")]
         macos::intercept_system_quit(app.handle());
@@ -310,6 +326,7 @@ pub fn run() {
         wheel_speed::install(app.handle());
         #[cfg(target_os = "macos")]
         if let Some(mtm) = objc2::MainThreadMarker::new() {
+            macos::disable_app_nap(mtm);
             macos::prepare_window_tabbing(mtm);
         }
         #[cfg(target_os = "macos")]
@@ -344,6 +361,11 @@ pub fn run() {
             }
         }
         tauri::WindowEvent::Focused(true) => {
+            if let Some(state) = window.try_state::<AppState>()
+                && let Ok(project) = state.host.project(window.label())
+            {
+                project.lsp.recheck_editor_attached_documents();
+            }
             application_focus::changed(window.app_handle(), true);
             #[cfg(windows)]
             window_display::remember(window);
@@ -367,11 +389,16 @@ pub fn run() {
                 if let Ok(project) = state.host.project(window.label()) {
                     project.agents.unsubscribe(window.label());
                 }
+                state.host.window_closed(window.label());
                 // Any window can be the one a plugin is asking, an auxiliary one included:
                 // without this its prompt survives the window and the plugin waits forever.
                 state.plugins.forget_client(window.label());
+                state.built_in_server.urls.forget_window(window.label());
+                plugin_web::forget_window(window.label());
+                state.new_project_hosts.lock().remove(window.label());
             }
             window_zoom::forget(window.label());
+            app_badge::forget(window.app_handle(), window.label());
             if let Some(menu_state) = window.try_state::<menu::MenuState>() {
                 menu_state.disabled_by_window.lock().remove(window.label());
             }
@@ -379,6 +406,18 @@ pub fn run() {
             {
                 page_swipe::forget(window.label());
                 titlebar::forget(window);
+            }
+            if let Some((windows::AuxKind::RunConfigs, parent)) = windows::auxiliary(window.label()) {
+                let _ = window.app_handle().emit_to(
+                    parent,
+                    "openidea://run-configs/closed",
+                    serde_json::json!({ "saved": false }),
+                );
+                let parent_closing =
+                    window.try_state::<WindowsState>().is_some_and(|w| w.quitting() || w.is_closing(parent));
+                if !parent_closing && let Some(parent_window) = window.app_handle().get_webview_window(parent) {
+                    windows::focus(&parent_window);
+                }
             }
             if windows::auxiliary_parent(window.label()).is_none() {
                 tracing::info!(window = window.label(), "project window closed");
@@ -463,6 +502,8 @@ pub fn run() {
             windows::flush_auxiliary_geometry(app);
             let restart = app.try_state::<WindowsState>().is_some_and(|w| w.restart_requested());
             tracing::info!(restart, "exiting");
+            #[cfg(target_os = "linux")]
+            app_badge::clear_on_exit();
             if let Some(state) = app.try_state::<AppState>() {
                 let reason = if restart {
                     ide_agent::AgentShutdownReason::Restart
@@ -576,34 +617,54 @@ pub(crate) fn dispatch_menu_action(app: &tauri::AppHandle, id: &str) {
     }
 }
 
+/// The app's directories, for a process without windows.
+struct AppDirs {
+    config: PathBuf,
+    data: PathBuf,
+    local_data: PathBuf,
+}
+
+impl AppDirs {
+    /// Creates the directories and puts the tools installed in them on `PATH`: call it before
+    /// other threads start.
+    fn resolve(identifier: &str) -> Result<Self, String> {
+        let dirs = Self {
+            config: ide_host::data_dirs::config_dir(identifier)?,
+            data: ide_host::data_dirs::data_dir(identifier)?,
+            local_data: ide_host::data_dirs::startup_local_data_dir(identifier)?,
+        };
+        for dir in [&dirs.config, &dirs.data, &dirs.local_data] {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        ide_tools::extend_process_path(&dirs.local_data);
+        Ok(dirs)
+    }
+}
+
+/// A host whose projects have no window to tell anything to.
+fn headless_host(dirs: &AppDirs, runtime: &tokio::runtime::Handle) -> ide_core::IdeResult<ide_host::Host> {
+    Ok(ide_host::Host::new(ide_host::HostConfig {
+        config_dir: dirs.config.clone(),
+        data_dir: dirs.data.clone(),
+        local_data_dir: dirs.local_data.clone(),
+        languages: Arc::new(ide_language::LanguageRegistry::load(Some(&dirs.config.join("languages")))?),
+        syntax: Arc::default(),
+        sink_for: Box::new(|_| Arc::new(ide_core::NullSink)),
+        owner: |w| w,
+        runtime: runtime.clone(),
+        project_environment: false,
+    }))
+}
+
 fn run_headless_scheduler(identifier: &str) -> i32 {
     logging::init(identifier);
     ide_core::process::raise_open_file_limit();
     let _ = ide_host::shell_env::inherit_login_shell_path(identifier);
-    let Ok(config_dir) = ide_host::data_dirs::config_dir(identifier) else { return 1 };
-    let Ok(data_dir) = ide_host::data_dirs::data_dir(identifier) else { return 1 };
-    let Ok(local_data_dir) = ide_host::data_dirs::startup_local_data_dir(identifier) else { return 1 };
-    let _ = std::fs::create_dir_all(&config_dir);
-    let _ = std::fs::create_dir_all(&data_dir);
-    let _ = std::fs::create_dir_all(&local_data_dir);
-    ide_tools::extend_process_path(&local_data_dir);
-    let Ok(languages) = ide_language::LanguageRegistry::load(Some(&config_dir.join("languages"))) else {
-        return 1;
-    };
+    let Ok(dirs) = AppDirs::resolve(identifier) else { return 1 };
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
     runtime.block_on(async move {
-        let host = ide_host::Host::new(ide_host::HostConfig {
-            config_dir,
-            data_dir,
-            local_data_dir,
-            languages: Arc::new(languages),
-            syntax: Arc::default(),
-            sink_for: Box::new(|_| Arc::new(ide_core::NullSink)),
-            owner: |w| w,
-            runtime: tokio::runtime::Handle::current(),
-            project_environment: false,
-        })
-        .shared();
+        let Ok(host) = headless_host(&dirs, &tokio::runtime::Handle::current()) else { return 1 };
+        let host = host.shared();
         host.mcp.apply(&host);
         host.automations.set_headless_worker_mode(true);
         host.automations.start(&host);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RootFolder } from "@/platform/languageSettings";
-import { javaPackageAt, pastedJavaClass, withJavaPackage } from "./javaPaste";
+import { javaPackageAt } from "./javaPackage";
+import { pastedJavaClass, withJavaPackage } from "./javaPaste";
 
 describe("Java code pasted into the Project view", () => {
   it("is named after its first public top-level type, else its first", () => {
@@ -9,6 +10,11 @@ describe("Java code pasted into the Project view", () => {
     expect(pastedJavaClass("record Point(int x, int y) {}\nenum Color { RED }")).toBe("Point");
     expect(pastedJavaClass("public @interface Marker {}")).toBe("Marker");
     expect(pastedJavaClass("interface Shape { double area(); }")).toBe("Shape");
+  });
+
+  it("uses the public modifier, ignoring annotation text and comments", () => {
+    expect(pastedJavaClass('@SuppressWarnings("not public api") class Helper {}\npublic class Main {}')).toBe("Main");
+    expect(pastedJavaClass("class Helper {}\npublic/* API */final class Main {}")).toBe("Main");
   });
 
   it("is not code without a type: a statement, prose, a class only named in a comment", () => {

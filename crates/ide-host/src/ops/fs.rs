@@ -1,7 +1,7 @@
 use super::Channel;
 use crate::{Host, Project};
 use ide_command::command;
-use ide_core::{CancellationToken, IdeError, IdeResult, IpcBytes, RequestId};
+use ide_core::{CancellationToken, IdeError, IdeResult, IpcBytes, IpcPath, RequestId, TextChange};
 use ide_vfs::FileEntry;
 use ide_workspace::DeletionUndo;
 use serde::{Deserialize, Serialize};
@@ -272,8 +272,11 @@ impl DirFilter {
 
     /// True when [`fs_read_dir`] would mark `path` as `ignored` or `excluded`.
     pub(crate) fn is_ignored_or_excluded(&self, path: &Path, is_dir: bool) -> bool {
-        let rel = path.strip_prefix(&self.exclude_base).unwrap_or(path);
-        self.excludes.is_excluded(rel) || self.gitignore.is_ignored(path, is_dir)
+        self.is_excluded(path) || self.gitignore.is_ignored(path, is_dir)
+    }
+
+    pub(crate) fn is_excluded(&self, path: &Path) -> bool {
+        self.excludes.is_excluded(path.strip_prefix(&self.exclude_base).unwrap_or(path))
     }
 }
 
@@ -281,16 +284,60 @@ impl DirFilter {
 pub async fn fs_read_dir(host: &Host, window: &str, path: PathBuf) -> IdeResult<Vec<FileEntry>> {
     // Runs on the blocking pool: on a network share (`\\wsl.localhost`) every stat is slow.
     let project = host.project(window);
-    host.blocking(move || {
-        let Ok(p) = project else { return ide_vfs::read_dir(&path, &[]) };
-        let (root, excludes) = dir_excludes_for(&p, &path);
-        if root != p.root {
-            // An external member is outside the primary watcher but still has its own exclusion root.
-            return ide_vfs::read_dir_in(&path, &root, &excludes);
-        }
-        p.watcher.read_dir(&path, &excludes)
-    })
-    .await
+    host.blocking(move || read_project_dir(project.ok().as_deref(), &path)).await
+}
+
+fn read_project_dir(project: Option<&Project>, path: &Path) -> IdeResult<Vec<FileEntry>> {
+    let Some(p) = project else { return ide_vfs::read_dir(path, &[]) };
+    let (root, excludes) = dir_excludes_for(p, path);
+    if root != p.root {
+        // An external member is outside the primary watcher but still has its own exclusion root.
+        return ide_vfs::read_dir_in(path, &root, &excludes);
+    }
+    p.watcher.read_dir(path, &excludes)
+}
+
+/// The files below `root` with one of `extensions` (no dot, any case), nearest folders first, as a
+/// walk with [`fs_read_dir`] finds them but in one request: over a remote connection each folder
+/// is a round trip. Skips excluded folders, folders named in `skip` and those starting with a dot;
+/// git-ignored files are included.
+#[command(trust = always)]
+pub async fn fs_find_by_extension(
+    host: &Host,
+    window: &str,
+    root: PathBuf,
+    extensions: Vec<String>,
+    skip: Vec<String>,
+    request: RequestId,
+) -> IdeResult<Vec<IpcPath>> {
+    let project = host.project(window);
+    let cancel = host.begin_request(request);
+    let result = host
+        .blocking(move || {
+            let project = project.ok();
+            let mut found = Vec::new();
+            let mut queue = std::collections::VecDeque::from([root]);
+            while let Some(dir) = queue.pop_front() {
+                if cancel.is_cancelled() {
+                    return Err(IdeError::cancelled());
+                }
+                for entry in read_project_dir(project.as_deref(), &dir)? {
+                    if entry.kind == ide_vfs::EntryKind::Dir {
+                        if !entry.excluded && !entry.name.starts_with('.') && !skip.contains(&entry.name) {
+                            queue.push_back(entry.path.into());
+                        }
+                    } else if let Some((_, extension)) = entry.name.rsplit_once('.')
+                        && extensions.iter().any(|e| e.eq_ignore_ascii_case(extension))
+                    {
+                        found.push(entry.path);
+                    }
+                }
+            }
+            Ok(found)
+        })
+        .await;
+    host.end_request(request);
+    result
 }
 
 /// Reload from Disk: what changed at or below `paths` without the file watcher hearing of it
@@ -346,6 +393,7 @@ pub async fn fs_create_file(host: &Host, window: &str, path: PathBuf) -> IdeResu
             if empty && !bom.is_empty() {
                 std::fs::write(&path, bom)?;
             }
+            p.agents.review_ide_created(&path);
             notify_vcs_of_created_file(&p, &path);
             Ok(())
         }
@@ -360,7 +408,38 @@ pub async fn fs_create_file_bytes(host: &Host, window: &str, path: PathBuf, data
     host.blocking(move || {
         ide_vfs::create_file_bytes(&path, &data)?;
         if let Some(p) = project {
+            p.agents.review_ide_created(&path);
             notify_vcs_of_created_file(&p, &path);
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Writes a file whose replacement the user already confirmed (a save dialog). An existing one is
+/// replaced in one step, so it is still there when the write fails.
+#[command(trust = always)]
+pub async fn fs_replace_file_bytes(host: &Host, window: &str, path: PathBuf, data: IpcBytes) -> IdeResult<()> {
+    let project = host.project(window).ok();
+    host.blocking(move || {
+        let new = path.symlink_metadata().is_err();
+        if new {
+            ide_vfs::create_file_bytes(&path, &data)?;
+        } else {
+            // Refuses what the project's rules don't let go, such as a Unity asset's `.meta`.
+            ide_workspace::file_ops::deletion_paths(&path)?;
+            if let Some(p) = &project
+                && path.is_file()
+            {
+                p.history.record_deletion(&path, DELETE_SNAPSHOT_LIMIT);
+            }
+            ide_vfs::replace_file_bytes(&path, &data)?;
+        }
+        if let Some(p) = project {
+            if new {
+                notify_vcs_of_created_file(&p, &path);
+            }
+            p.documents.on_disk_changed(&[path]);
         }
         Ok(())
     })
@@ -455,7 +534,11 @@ pub async fn fs_delete_many(
                 results.push(None);
                 let Some((repos, backends)) = &roots else { continue };
                 if let Some(backend) = crate::project::backend_for(backends, repos, &path) {
-                    let _ = backend.files_deleted(&deleted);
+                    // Subversion schedules the deletion in the frontend confirmation (`vcs_stage`),
+                    // like its additions; only the other systems record it here.
+                    if super::svn::as_svn(backend.as_ref()).is_none() {
+                        let _ = backend.files_deleted(&deleted);
+                    }
                 } else if let Some(repo) = repos.for_path(&path) {
                     by_repo.entry(repo.root().to_owned()).or_default().extend(deleted);
                 }
@@ -510,7 +593,15 @@ fn delete_recorded(
 ) -> IdeResult<DeletionUndo> {
     let (undo, paths) = delete_item(project, path, undoable, permanently)?;
     if let Some(p) = project {
-        let _ = p.with_backend_of(path, |r| r.files_deleted(&paths));
+        let result = p.with_backend_of(path, |backend| match super::svn::as_svn(backend) {
+            // New SVN paths and deletions go through the same frontend confirmation as Git's;
+            // scheduling the deletion here made Cancel keep it scheduled.
+            Some(_) => Ok(()),
+            None => backend.files_deleted(&paths),
+        });
+        if let Err(e) = result {
+            tracing::debug!("vcs files_deleted for {}: {e}", path.display());
+        }
     }
     Ok(undo)
 }
@@ -592,6 +683,7 @@ pub async fn fs_copy(host: &Host, window: &str, from: PathBuf, to: PathBuf) -> I
     host.blocking(move || {
         ide_workspace::file_ops::copy(&from, &to)?;
         if let Some(p) = project {
+            p.agents.review_ide_created(&to);
             notify_vcs_of_created_file(&p, &to);
         }
         Ok(())
@@ -655,10 +747,13 @@ pub async fn fs_rename(host: &Host, window: &str, from: PathBuf, to: PathBuf) ->
             from: from.clone().into(),
             to: to.clone().into(),
         }]);
-        ide_workspace::file_ops::rename(&from, &to)?;
-        if let Some(p) = project {
-            super::refactor::record_moves(&p, &[(from, to)], &companions, None);
-        }
+        let Some(p) = project else { return ide_workspace::file_ops::rename(&from, &to) };
+        p.documents.while_moving(|| {
+            ide_workspace::file_ops::rename(&from, &to)?;
+            p.agents.review_move(&from, &to);
+            IdeResult::Ok(())
+        })?;
+        super::refactor::record_moves(&p, &[(from, to)], &companions, None);
         Ok(())
     })
     .await
@@ -676,25 +771,88 @@ pub async fn fs_read_text(host: &Host, window: &str, path: PathBuf) -> IdeResult
     .await
 }
 
+/// `read` for each of `items`, on a few threads: `None` where it panicked.
+fn read_each<T: Sync, R: Send>(items: &[T], read: impl Fn(&T) -> Option<R> + Sync) -> Vec<Option<R>> {
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    let chunk = items.len().div_ceil(workers).max(1);
+    let read = &read;
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = items
+            .chunks(chunk)
+            .map(|part| (part.len(), scope.spawn(move || part.iter().map(read).collect::<Vec<_>>())))
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|(len, h)| h.join().unwrap_or_else(|_| std::iter::repeat_with(|| None).take(len).collect()))
+            .collect()
+    })
+}
+
 /// Reads many text files in one call, as `fs_read_text` does each (usage lists show a line from
 /// each of hundreds of files): `None` for one that can't be read.
 #[command(trust = always)]
 pub async fn fs_read_texts(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<Vec<Option<String>>> {
     let project = host.project(window).ok();
     host.blocking(move || {
-        let read = |path: &PathBuf| match &project {
+        Ok(read_each(&paths, |path| match &project {
             Some(p) => p.text_of(path).ok(),
             None => ide_vfs::load_text(path).ok().map(|t| t.text),
-        };
-        let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
-        let chunk = paths.len().div_ceil(workers).max(1);
-        Ok(std::thread::scope(|scope| {
-            let parts: Vec<_> = paths
-                .chunks(chunk)
-                .map(|part| (part.len(), scope.spawn(move || part.iter().map(read).collect::<Vec<_>>())))
-                .collect();
-            parts.into_iter().flat_map(|(len, h)| h.join().unwrap_or_else(|_| vec![None; len])).collect()
         }))
+    })
+    .await
+}
+
+/// A file and the text it had when last read.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct KnownText {
+    pub path: PathBuf,
+    pub text: String,
+}
+
+/// What [`fs_diff_texts`] says of a file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", tag = "kind", content = "changes")]
+pub enum TextDiff {
+    Changes(Vec<TextChange>),
+    /// Binary, or over [`ide_vfs::LARGE_FILE_THRESHOLD`].
+    NoText,
+    /// Missing, or it can't be read now.
+    Unread,
+}
+
+/// Changes when a file does: its modification time and size. `None` for one that is missing.
+#[command(trust = always)]
+pub async fn fs_stamps(host: &Host, paths: Vec<PathBuf>) -> IdeResult<Vec<Option<String>>> {
+    let stamp = |path: &PathBuf| {
+        let meta = std::fs::metadata(path).ok()?;
+        Some(format!("{}:{}", ide_vfs::mtime_ms(&meta), meta.len()))
+    };
+    host.blocking(move || Ok(paths.iter().map(stamp).collect())).await
+}
+
+/// What changed in each file on disk since it had `text`, as an open document gets it when it is
+/// reloaded.
+#[command(trust = always)]
+pub async fn fs_diff_texts(host: &Host, window: &str, files: Vec<KnownText>) -> IdeResult<Vec<TextDiff>> {
+    let project = host.project(window).ok();
+    host.blocking(move || {
+        let diff = |file: &KnownText| {
+            let meta = std::fs::metadata(&file.path).ok().filter(|meta| meta.is_file())?;
+            if meta.len() > ide_vfs::LARGE_FILE_THRESHOLD {
+                return Some(TextDiff::NoText);
+            }
+            let loaded = match &project {
+                Some(p) => p.documents.load_file(&file.path),
+                None => ide_vfs::load_text(&file.path),
+            }
+            .ok()?;
+            if loaded.binary {
+                return Some(TextDiff::NoText);
+            }
+            Some(TextDiff::Changes(ide_text::Document::new(&file.text).diff(&loaded.text).changes))
+        };
+        Ok(read_each(&files, diff).into_iter().map(|found| found.unwrap_or(TextDiff::Unread)).collect())
     })
     .await
 }
@@ -730,15 +888,7 @@ pub async fn fs_read_file_lines(
                 }?;
                 Some(lines_at(&text, &query.lines))
             };
-            let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
-            let chunk = files.len().div_ceil(workers).max(1);
-            let out = std::thread::scope(|scope| {
-                let parts: Vec<_> = files
-                    .chunks(chunk)
-                    .map(|part| (part.len(), scope.spawn(move || part.iter().map(read).collect::<Vec<_>>())))
-                    .collect();
-                parts.into_iter().flat_map(|(len, h)| h.join().unwrap_or_else(|_| vec![None; len])).collect::<Vec<_>>()
-            });
+            let out = read_each(&files, read);
             if cancel.is_cancelled() {
                 return Err(IdeError::cancelled());
             }
@@ -816,13 +966,13 @@ pub(crate) fn inside_any_root(path: &Path, roots: &[PathBuf]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        CopyProgress, FileLinesQuery, copy_entry, copy_items, fs_canonicalize, fs_read_file_lines, inside_any_root,
-        window_project,
+        CopyProgress, FileLinesQuery, copy_entry, copy_items, fs_canonicalize, fs_find_by_extension,
+        fs_read_file_lines, fs_read_text, fs_read_texts, fs_replace_file_bytes, inside_any_root, window_project,
     };
     use crate::ops::Channel;
     use crate::{Host, HostConfig};
     use ide_core::error::ErrorKind;
-    use ide_core::{CancellationToken, Pos, Range, TextEdit};
+    use ide_core::{CancellationToken, Pos, Range, RequestId, TextEdit};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -834,6 +984,22 @@ mod tests {
         assert!(!inside_any_root(Path::new("/work/app2/spec.pdf"), &roots));
         assert!(!inside_any_root(Path::new("/home/me/.ssh/id_rsa"), &roots));
         assert!(!inside_any_root(Path::new("/work/spec.pdf"), &[]));
+    }
+
+    #[tokio::test]
+    async fn finds_files_by_extension_nearest_folders_first_and_skips_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        for file in ["src/deep/B.csproj", "src/A.CSPROJ", "App.sln", "bin/C.csproj", ".hidden/D.csproj", "src/a.cs"] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        let host = Host::new(HostConfig::for_test(tmp.path()));
+        let extensions = vec!["csproj".to_owned(), "sln".to_owned()];
+        let found = fs_find_by_extension(&host, "main", root.clone(), extensions, vec!["bin".to_owned()], RequestId(1));
+        let found: Vec<PathBuf> = found.await.unwrap().into_iter().map(Into::into).collect();
+        assert_eq!(found, ["App.sln", "src/A.CSPROJ", "src/deep/B.csproj"].map(|f| root.join(f)));
     }
 
     #[tokio::test]
@@ -869,6 +1035,85 @@ mod tests {
         std::fs::write(right.join("a.txt"), "kept").unwrap();
         assert!(copy_entry(None, &left, &right, Path::new("a.txt"), false).is_err());
         assert_eq!(std::fs::read_to_string(right.join("a.txt")).unwrap(), "kept");
+    }
+
+    #[tokio::test]
+    async fn fs_replace_file_bytes_creates_and_replaces() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = Host::new(HostConfig::for_test(tmp.path()));
+        let replace =
+            |path: &Path, data: &[u8]| fs_replace_file_bytes(&host, "main", path.to_path_buf(), data.to_vec().into());
+        let file = tmp.path().join("new/plot.png");
+        replace(&file, b"\x89PNG\xff").await.unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"\x89PNG\xff");
+        replace(&file, b"second").await.unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"second");
+
+        // The `.meta` of a Unity asset is refused.
+        std::fs::create_dir_all(tmp.path().join("Assets")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("ProjectSettings")).unwrap();
+        std::fs::write(tmp.path().join("ProjectSettings/ProjectVersion.txt"), "").unwrap();
+        for name in ["logo.png", "logo.png.meta"] {
+            std::fs::write(tmp.path().join("Assets").join(name), name).unwrap();
+        }
+        assert!(replace(&tmp.path().join("Assets/logo.png.meta"), b"x").await.is_err());
+        assert_eq!(std::fs::read(tmp.path().join("Assets/logo.png.meta")).unwrap(), b"logo.png.meta");
+
+        // A folder is refused and kept.
+        assert!(replace(&tmp.path().join("new"), b"x").await.is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"second");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fs_replace_file_bytes_keeps_modes_and_links() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let tmp = tempfile::tempdir().unwrap();
+        let host = Host::new(HostConfig::for_test(tmp.path()));
+        let at = |name: &str| tmp.path().join(name);
+        let replace = |path: PathBuf| fs_replace_file_bytes(&host, "main", path, b"new".to_vec().into());
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+        // A new file gets the default mode, not the temporary file's.
+        std::fs::write(at("default"), "").unwrap();
+        replace(at("created")).await.unwrap();
+        assert_eq!(mode(&at("created")), mode(&at("default")));
+
+        // An existing one keeps its own.
+        std::fs::write(at("read-only"), "old").unwrap();
+        std::fs::set_permissions(at("read-only"), std::fs::Permissions::from_mode(0o444)).unwrap();
+        replace(at("read-only")).await.unwrap();
+        assert_eq!(std::fs::read(at("read-only")).unwrap(), b"new");
+        assert_eq!(mode(&at("read-only")), 0o444);
+
+        // A link is replaced; the file it points to is not touched.
+        std::fs::write(at("target"), "old").unwrap();
+        std::fs::create_dir(at("folder")).unwrap();
+        std::fs::write(at("folder/kept"), "old").unwrap();
+        for (link, target) in [("link", "target"), ("dangling", "gone"), ("folder-link", "folder")] {
+            symlink(at(target), at(link)).unwrap();
+            replace(at(link)).await.unwrap();
+            assert!(!at(link).is_symlink());
+            assert_eq!(std::fs::read(at(link)).unwrap(), b"new");
+        }
+        assert_eq!(std::fs::read(at("target")).unwrap(), b"old");
+        assert_eq!(std::fs::read(at("folder/kept")).unwrap(), b"old");
+        assert!(!at("gone").exists());
+    }
+
+    /// Longer than a name with a temporary file's suffix may be.
+    #[tokio::test]
+    async fn fs_replace_file_bytes_takes_long_names_and_read_only_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = Host::new(HostConfig::for_test(tmp.path()));
+        let dir = tmp.path().join("out");
+        let file = dir.join(format!("{}.txt", "n".repeat(240)));
+        fs_replace_file_bytes(&host, "main", file.clone(), b"old".to_vec().into()).await.unwrap();
+        ide_vfs::set_writable(&file, false).unwrap();
+        fs_replace_file_bytes(&host, "main", file.clone(), b"new".to_vec().into()).await.unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"new");
+        assert!(std::fs::metadata(&file).unwrap().permissions().readonly());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
     }
 
     #[tokio::test]
@@ -1020,6 +1265,88 @@ mod tests {
         let error = fs_read_file_lines(&host, "main", request, files).await.unwrap_err();
         assert!(matches!(error.kind, ErrorKind::Cancelled));
     }
+
+    /// Rewrites `path` with same-length `text` and restores its old mtime, so a stat-stamped cache
+    /// still sees the old stamp and only an invalidation makes the new text visible.
+    fn rewrite_keeping_stamp(path: &Path, text: &str) {
+        let old = std::fs::metadata(path).unwrap().modified().unwrap();
+        std::fs::write(path, text).unwrap();
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(old).unwrap();
+    }
+
+    #[tokio::test]
+    async fn fs_read_text_and_read_texts_use_the_closed_file_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        // Outside the project folder, so the project watcher does not invalidate it meanwhile.
+        let file = base.join("shared.py");
+        std::fs::write(&file, "aaaa").unwrap();
+
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.open_project("main", &root).unwrap();
+
+        assert_eq!(fs_read_text(&host, "main", file.clone()).await.unwrap(), "aaaa");
+        rewrite_keeping_stamp(&file, "bbbb");
+        assert_eq!(fs_read_text(&host, "main", file.clone()).await.unwrap(), "aaaa");
+        assert_eq!(fs_read_texts(&host, "main", vec![file.clone()]).await.unwrap(), vec![Some("aaaa".to_owned())]);
+
+        // A change reported by the watcher (as fs_replace_file_bytes does) invalidates the cache.
+        host.project("main").unwrap().documents.on_disk_changed(std::slice::from_ref(&file));
+        assert_eq!(fs_read_texts(&host, "main", vec![file.clone()]).await.unwrap(), vec![Some("bbbb".to_owned())]);
+
+        // A changed length or mtime reloads the file.
+        std::fs::write(&file, "changed text\n").unwrap();
+        assert_eq!(fs_read_text(&host, "main", file).await.unwrap(), "changed text\n");
+    }
+
+    #[tokio::test]
+    async fn fs_read_text_prefers_an_open_buffer_over_the_closed_file_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("open.py");
+        std::fs::write(&path, "disk\n").unwrap();
+
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        assert_eq!(fs_read_text(&host, "main", path.clone()).await.unwrap(), "disk\n");
+
+        let info = crate::ops::doc::doc_open(&host, "main", path.clone()).await.unwrap();
+        project
+            .documents
+            .apply_edits(
+                info.id,
+                &[TextEdit { range: Range::new(Pos::new(0, 0), Pos::new(0, 4)), new_text: "unsaved".into() }],
+            )
+            .unwrap();
+        assert_eq!(fs_read_text(&host, "main", path.clone()).await.unwrap(), "unsaved\n");
+        assert_eq!(fs_read_texts(&host, "main", vec![path.clone()]).await.unwrap(), vec![Some("unsaved\n".to_owned())]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "disk\n");
+    }
+
+    #[tokio::test]
+    async fn switching_projects_starts_with_a_fresh_closed_file_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let first = base.join("first");
+        let second = base.join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let file = base.join("shared.py");
+        std::fs::write(&file, "aaaa").unwrap();
+
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.open_project("main", &first).unwrap();
+        assert_eq!(fs_read_text(&host, "main", file.clone()).await.unwrap(), "aaaa");
+        rewrite_keeping_stamp(&file, "bbbb");
+        assert_eq!(fs_read_text(&host, "main", file.clone()).await.unwrap(), "aaaa");
+
+        host.open_project("main", &second).unwrap();
+        assert_eq!(fs_read_text(&host, "main", file).await.unwrap(), "bbbb");
+    }
 }
 
 ide_command::domain!(
@@ -1033,7 +1360,9 @@ ide_command::domain!(
     fs_delete,
     fs_delete_many,
     fs_delete_with_undo,
+    fs_diff_texts,
     fs_entry_kind,
+    fs_find_by_extension,
     fs_find_package_dir,
     fs_has_trash,
     fs_read_dir,
@@ -1042,9 +1371,11 @@ ide_command::domain!(
     fs_read_texts,
     fs_refresh,
     fs_rename,
+    fs_replace_file_bytes,
     fs_same_file,
     fs_scratches_dir,
     fs_set_writable,
+    fs_stamps,
     fs_synchronize_directories,
     fs_undo_delete,
 );

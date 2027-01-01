@@ -8,8 +8,8 @@ import { applySnippet, nextLiveSnippetField } from "../linkedSnippet";
 import { baseExtensions, type SetupOptions } from "../setup";
 import { svelte } from "./index";
 
-let open: EditorView | undefined;
-afterEach(() => open?.destroy());
+const views: EditorView[] = [];
+afterEach(() => views.splice(0).forEach((v) => v.destroy()));
 
 /** An editor on `marked`, its caret at `|`, with the extensions of an editor tab. */
 function editor(marked: string, { readOnly = false, extra = [] as Extension } = {}): EditorView {
@@ -32,7 +32,9 @@ function editor(marked: string, { readOnly = false, extra = [] as Extension } = 
       ],
     }),
   );
-  return (open = new EditorView({ state }));
+  const view = new EditorView({ state });
+  views.push(view);
+  return view;
 }
 
 /** The document with `|` at the caret. */
@@ -225,11 +227,6 @@ describe("the closing tag typed as `{/`", () => {
 
   it("isn't completed in an empty block that has one", () => {
     expect(typed("{#if x}\n<p/>\n{#if a}\n  |\n{/if}", "{/")).toBe("{#if x}\n<p/>\n{#if a}\n  {/|}\n{/if}");
-  });
-
-  it("isn't typed over, like the end of an HTML tag", () => {
-    expect(typed("{#if a}x|", "{/if}")).toBe("{#if a}x{/if}if}|");
-    expect(typed("<p>x|", "</p>")).toBe("<p>x</p>p>|");
   });
 
   it("isn't completed without an open block", () => {

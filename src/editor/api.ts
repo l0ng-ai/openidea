@@ -32,7 +32,7 @@ import {
 } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import type { LanguageDescription } from "@codemirror/language";
-import type { HunkKind } from "@/bindings";
+import type { Diagnostic, HunkKind } from "@/bindings";
 import type { CodeAction, LineEnding } from "@/platform/ipc";
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
@@ -45,8 +45,15 @@ import { isVirtualUri } from "@/platform/virtualDocs";
 import { cornerInset } from "@/editor/core/cm/cornerInset";
 export { iconAreaSource, mapLineStart, type IconAreaSource } from "@/editor/core/cm/iconArea";
 export { lineNumberOption, setLineNumberOptions, type LineNumberOptions } from "@/editor/core/cm/lineNumberOptions";
-export { lineMarks } from "@/editor/core/cm/lineMarks";
+export { lineMarks, type LineMarkStore } from "@/editor/core/cm/lineMarks";
 export { gutterIconsOn } from "@/editor/core/cm/localAppearance";
+export {
+  collapseEmptyTag,
+  collapseEmptyTagChange,
+  rawEmptyElements,
+  type EmptyTagCollapse,
+  type RawEmptyElement,
+} from "@/editor/core/cm/emptyTagCollapse";
 export {
   invalidateNavigationProviders,
   navigationEpoch,
@@ -69,6 +76,7 @@ export { offsetsToRange, offsetToPos, posToOffset, rangeToOffsets, textEditsToCh
 export const HEAVY_LIMIT = 8_000_000;
 
 export { sqlEditorLanguage } from "./sqlEditorLanguage";
+export { sqlBackslashEscapes } from "./core/cm/stringClipboard";
 
 export interface EditorDocContext {
   doc: number;
@@ -104,7 +112,9 @@ export interface EditorContribution {
    * language-server document and URI (see {@link cellEditorExtensions}).
    */
   cellExtensions?: (ctx: EditorDocContext) => Extension | Extension[];
-  /** Extensions for the source editor in the Find in Files dialog. */
+  /** Gutter extensions shared by Find in Files, Find and Find Usages. */
+  findPreviewGutter?: Extension;
+  /** Extensions for the source editors in the Find in Files dialog and Find Usages. */
   findPreviewExtensions?: (ctx: EditorDocContext) => Extension;
   /**
    * Extensions for a diff viewer pane that shows a file's open document (the working copy,
@@ -195,17 +205,60 @@ export const useEditorRegistry = create<EditorRegistry>(() => ({
  * register at any time.
  */
 export function registerEditorContribution(c: EditorContribution): () => void {
-  useEditorRegistry.setState((s) => ({ contributions: new Map(s.contributions).set(c.id, c) }));
-  return () =>
-    useEditorRegistry.setState((s) => {
-      const contributions = new Map(s.contributions);
-      contributions.delete(c.id);
-      return { contributions };
-    });
+  updateContributions((contributions) => contributions.set(c.id, c));
+  return () => updateContributions((contributions) => contributions.delete(c.id));
+}
+
+type ContributionsUpdate = (contributions: Map<string, EditorContribution>) => void;
+let batch: ContributionsUpdate[] | null = null;
+
+function updateContributions(update: ContributionsUpdate) {
+  if (batch) return void batch.push(update);
+  useEditorRegistry.setState((s) => {
+    const contributions = new Map(s.contributions);
+    update(contributions);
+    return { contributions };
+  });
+}
+
+/** Contributions `run` registers and removes reconfigure the open editors once, after it. */
+export function batchEditorContributions<T>(run: () => T): T {
+  if (batch) return run();
+  const updates: ContributionsUpdate[] = (batch = []);
+  try {
+    return run();
+  } finally {
+    batch = null;
+    if (updates.length) updateContributions((contributions) => updates.forEach((update) => update(contributions)));
+  }
 }
 
 export function editorContributions(): EditorContribution[] {
   return [...useEditorRegistry.getState().contributions.values()].sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+}
+
+/** Keep the Find gutter live across VCS settings changes without restarting the dialog's language features. */
+export function findPreviewGutters(): Extension {
+  const compartment = new Compartment();
+  const gutters = () =>
+    editorContributions()
+      .map((c) => c.findPreviewGutter)
+      .filter((g) => g !== undefined);
+  const initial = gutters();
+  return [
+    compartment.of(initial),
+    ViewPlugin.define((view) => {
+      let current = initial;
+      const unsubscribe = useEditorRegistry.subscribe((state, previous) => {
+        if (state.contributions === previous.contributions) return;
+        const next = gutters();
+        if (next.length === current.length && next.every((g, i) => g === current[i])) return;
+        current = next;
+        view.dispatch({ effects: compartment.reconfigure(next) });
+      });
+      return { destroy: unsubscribe };
+    }),
+  ];
 }
 
 const embeddedCompartment = new Compartment();
@@ -324,6 +377,12 @@ export function focusedCellEditor(): EditorView | null {
   return focusedCell;
 }
 
+/** Reveal a position in a diff pane, expanding any collapsed unchanged lines around it. */
+type RevealDiffPosition = (view: EditorView, pos: number) => void;
+export const revealDiffPosition = Facet.define<RevealDiffPosition, RevealDiffPosition | null>({
+  combine: (values) => values[0] ?? null,
+});
+
 /**
  * The text pane that has focus in a diff or merge editor, or a preview (`embeddedEditorFocus`)
  * (`editable`: only one that can be edited). Text actions that need nothing but the view run
@@ -331,7 +390,11 @@ export function focusedCellEditor(): EditorView | null {
  */
 export function focusedDiffPane(editable: boolean): EditorView | null {
   const el = typeof document === "undefined" ? null : document.activeElement;
-  const view = el instanceof HTMLElement ? EditorView.findFromDOM(el) : null;
+  const dom = el?.closest<HTMLElement>(".cm-editor");
+  // `findFromDOM` returns the first editor inside any other element: for the list of an all-in-one
+  // diff that is a file the user is not in, for a pane with an open comment the comment's field.
+  const view = dom ? EditorView.findFromDOM(dom) : null;
+  if (el !== view?.contentDOM && el !== view?.scrollDOM) return null;
   return view && !(editable && view.state.readOnly) ? view : null;
 }
 
@@ -722,6 +785,8 @@ export interface ContributedIntention {
   quickFix?: boolean;
   /** The preferred fix: bold, and first among the fixes. */
   emphasis?: boolean;
+  /** Acts on the line's gutter mark: listed after the other actions, as in IDEA. */
+  gutter?: boolean;
   run: () => void | Promise<void>;
   /** A fallback for what the language server may offer itself: left out of ⌥↵ when one of its actions matches. */
   supersededBy?: (action: CodeAction) => boolean;
@@ -741,11 +806,17 @@ export function shownAgain(u: ViewUpdate): boolean {
   return u.transactions.some((tr) => tr.effects.some((e) => e.is(viewShown)));
 }
 
-/** Local fixes of a diagnostic range (hover link and Apply Quick Fix). */
-export const quickFixProviders = Facet.define<(view: EditorView, from: number, to: number) => ContributedIntention[]>();
+/** Local fixes of a diagnostic range (hover link and Apply Quick Fix), and of `problem` when it is known. */
+export const quickFixProviders =
+  Facet.define<(view: EditorView, from: number, to: number, problem?: Diagnostic) => ContributedIntention[]>();
 
-export function contributedQuickFixes(view: EditorView, from: number, to: number): ContributedIntention[] {
-  return view.state.facet(quickFixProviders).flatMap((provider) => provider(view, from, to));
+export function contributedQuickFixes(
+  view: EditorView,
+  from: number,
+  to: number,
+  problem?: Diagnostic,
+): ContributedIntention[] {
+  return view.state.facet(quickFixProviders).flatMap((provider) => provider(view, from, to, problem));
 }
 
 /**
@@ -1300,6 +1371,18 @@ export function fieldLanguageExtensions(path: string): Promise<Extension> {
   return fieldLanguageProvider ? fieldLanguageProvider(path) : Promise.resolve([]);
 }
 
+let fieldIndentProvider: ((path: string | null) => Extension) | null = null;
+
+/** Tab and ⇧Tab that indent as in `path`'s editor (`TextField`'s `indents`). Empty before editor/core starts. */
+export function fieldIndentExtension(path: string | null): Extension {
+  return fieldIndentProvider ? fieldIndentProvider(path) : [];
+}
+
+/** @internal editor/core only. */
+export function _provideFieldIndent(provider: typeof fieldIndentProvider) {
+  fieldIndentProvider = provider;
+}
+
 /** @internal editor/core only. */
 export function _provideFieldLanguage(provider: typeof fieldLanguageProvider) {
   fieldLanguageProvider = provider;
@@ -1394,3 +1477,6 @@ export const workspaceEditFollowUps = Facet.define<(state: EditorState, id: numb
 
 /** Asks an editor to finish an interactive edit (an in-place rename) before refactoring `id` is undone. */
 export const settleWorkspaceEdit = StateEffect.define<number>();
+
+/** On a gutter element whose marker is dragged itself: a press there selects no lines. */
+export const GUTTER_DRAGGABLE = "cm-openidea-gutterDraggable";

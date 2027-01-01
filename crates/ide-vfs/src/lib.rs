@@ -9,6 +9,7 @@ mod ops;
 mod packages;
 mod private;
 mod rules;
+mod walk_rules;
 mod watch;
 
 use ide_core::{CancellationToken, IdeError, IdeResult};
@@ -40,9 +41,10 @@ pub use encoding::{
     encode_properties_ascii, save_file, save_file_strict, save_properties_text, sync, sync_file, write_atomic,
     write_atomic_private, write_atomic_strict, write_atomic_unsynced,
 };
-pub use packages::find_package_dir;
+pub use packages::{archive_top_folders, find_package_dir};
 pub use private::create_private_dir;
 pub use rules::{ExcludeMatcher, GitignoreStack};
+pub use walk_rules::{Folder, WalkRules};
 #[cfg(windows)]
 pub use watch::RecursiveWatchSet;
 pub use watch::{WatchMode, WatchScope, Watcher};
@@ -263,13 +265,13 @@ impl LoadedText {
     }
 }
 
-/// Loads a text file, detecting BOM / encoding (chardetng) and binary content.
+/// Loads a text file, detecting BOM / encoding (XML or HTML declaration, else chardetng) and binary content.
 ///
 /// Files over [`LARGE_FILE_THRESHOLD`] load with `large`, over
 /// [`READ_ONLY_THRESHOLD`] with `too_large`; files over [`MAX_OPEN_SIZE`] are
 /// refused with `InvalidInput`.
 pub fn load_text(path: &Path) -> IdeResult<LoadedText> {
-    encoding::load_text(path)
+    encoding::load_text(path).map(|(loaded, _)| loaded)
 }
 
 /// Loads a regular file with editor decoding, bounding both disk and decoded bytes.
@@ -281,9 +283,9 @@ pub fn load_text_bounded(path: &Path, fallback: Option<Fallback<'_>>, max_bytes:
 /// is decoded as `fallback` (the configured encoding) instead of guessed, and
 /// plain ASCII text is labelled with it when `fallback.ascii` is set.
 pub fn load_text_with_fallback(path: &Path, fallback: Option<Fallback<'_>>) -> IdeResult<LoadedText> {
-    let mut loaded = encoding::load_text(path)?;
+    let (mut loaded, declared) = encoding::load_text(path)?;
     let detected = encoding_rs::Encoding::for_label(loaded.encoding.as_bytes()).unwrap_or(encoding_rs::UTF_8);
-    match encoding::resolve(&loaded.text, detected, loaded.has_bom, loaded.binary, fallback) {
+    match encoding::resolve(&loaded.text, declared, detected, loaded.has_bom, loaded.binary, fallback) {
         encoding::Resolution::Keep => Ok(loaded),
         encoding::Resolution::Relabel(enc) => {
             loaded.encoding = encoding::encoding_label(enc);
@@ -317,6 +319,12 @@ pub fn create_file(path: &Path) -> IdeResult<()> {
 /// Creates a binary file exclusively, including missing parent directories.
 pub fn create_file_bytes(path: &Path, data: &[u8]) -> IdeResult<()> {
     ops::create_file_bytes(path, data)
+}
+
+/// Writes a file in one step, replacing an existing one (or a link, not what it points to), which
+/// keeps its mode and is still there when the write fails. Creates missing parent directories.
+pub fn replace_file_bytes(path: &Path, data: &[u8]) -> IdeResult<()> {
+    ops::replace_file_bytes(path, data)
 }
 
 /// Creates a directory and missing parents; `AlreadyExists` if present.
@@ -500,22 +508,22 @@ impl FsBatch {
 /// Detect a revision's encoding with the same rules as files opened in the editor.
 pub fn detect_encoding(bytes: &[u8], fallback: Option<Fallback<'_>>) -> &'static encoding_rs::Encoding {
     let (text, detected, has_bom, binary) = encoding::decode(bytes);
-    match encoding::resolve(&text, detected, has_bom, binary, fallback) {
+    match encoding::resolve(&text, encoding::declared_encoding(bytes), detected, has_bom, binary, fallback) {
         encoding::Resolution::Keep => detected,
         encoding::Resolution::Relabel(enc) | encoding::Resolution::Redecode(enc) => enc,
     }
 }
 
 /// Decodes file bytes with the same rules as files opened in the editor: BOM,
-/// UTF-8 and UTF-16 as detected, other text as `fallback` (else the detected
-/// encoding). `None` for binary content.
+/// UTF-8, UTF-16 and an XML or HTML declaration as detected, other text as `fallback` (else the
+/// detected encoding). `None` for binary content.
 pub fn decode_text(bytes: &[u8], fallback: Option<&str>) -> Option<String> {
     let (text, detected, has_bom, binary) = encoding::decode(bytes);
     if binary {
         return None;
     }
     let fallback = fallback.map(|encoding| Fallback { encoding, ascii: false });
-    match encoding::resolve(&text, detected, has_bom, binary, fallback) {
+    match encoding::resolve(&text, encoding::declared_encoding(bytes), detected, has_bom, binary, fallback) {
         encoding::Resolution::Redecode(enc) => Some(enc.decode_without_bom_handling(bytes).0.into_owned()),
         encoding::Resolution::Keep | encoding::Resolution::Relabel(_) => Some(text),
     }
@@ -771,6 +779,22 @@ mod tests {
         fs::write(dir.join("sub/y"), "2").unwrap();
         delete_permanently(&dir).unwrap();
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn what_is_in_a_trash_folder_is_not_trashed_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in [".Trash-1000", ".Trash/1000"] {
+            let trash = tmp.path().join(name);
+            fs::create_dir_all(trash.join("files")).unwrap();
+            for path in [trash.join("files"), trash.clone()] {
+                let err = ops::delete(&path, true).unwrap_err();
+                assert_eq!(err.data, Some(ide_core::error::ErrorData::TrashUnavailable));
+                assert!(path.exists());
+            }
+            ops::delete(&trash, false).unwrap();
+            assert!(!trash.exists());
+        }
     }
 }
 

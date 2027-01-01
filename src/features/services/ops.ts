@@ -4,15 +4,14 @@ import { parseArgs } from "@/platform/commandLine";
 import { tx, txTemplate } from "@/platform/i18n";
 import type { ComposeService, PruneTarget } from "@/platform/ipc";
 import { shortcutLabel } from "@/platform/keymap";
+import { lazyFunction } from "@/platform/lazyFunction";
 import { executeAction } from "@/platform/actions";
 import type { MenuItem } from "@/ui";
 import { confirm, confirmChecked } from "@/workbench/messages";
-import { openCreateContainerDialog } from "./createContainer";
-import { promptExec, promptText } from "./dialogs";
 import { rememberExec } from "./execHistory";
 import { openContainerLogInEditor } from "./logEditor";
 import { hasComposeSource, jumpToComposeProjectSource, jumpToContainerComposeSource } from "./composeSource";
-import { devContainerConfigOf, devContainerFolderOf, openServiceDevContainerLimitsDialog } from "./containerResources";
+import { devContainerConfigOf, devContainerFolderOf } from "./devContainerLabels";
 import {
   composeServiceOf,
   imageRemovalRef,
@@ -41,6 +40,16 @@ import {
   useServices,
   type DetailTab,
 } from "./store";
+
+const dialogs = () => import("./dialogs");
+const promptExec = lazyFunction(dialogs, "promptExec");
+const promptText = lazyFunction(dialogs, "promptText");
+const openServiceDevContainerLimitsDialog = lazyFunction(
+  () => import("./containerResources"),
+  "openServiceDevContainerLimitsDialog",
+);
+const openCreateContainerDialog = lazyFunction(() => import("./createContainer"), "openCreateContainerDialog");
+const openCreateObjectDialog = lazyFunction(() => import("./createObject"), "openCreateObjectDialog");
 
 /**
  * The operation in progress on `t`: a start / stop / … of its containers, or for a
@@ -383,7 +392,7 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
       { kind: "separator" },
       {
         label: "Jump to Source",
-        icon: "autoscroll-to-source",
+        icon: "edit-source",
         shortcut: shortcutLabel("docker.jumpToSource", "F4"),
         run: () => void jumpToComposeProjectSource(n.project, n.containers),
       },
@@ -413,7 +422,7 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
         ? [
             {
               label: "Jump to Source",
-              icon: "autoscroll-to-source",
+              icon: "edit-source",
               shortcut: shortcutLabel("docker.jumpToSource", "F4"),
               run: () => void jumpToContainerComposeSource(n.container),
             },
@@ -445,7 +454,7 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
       { label: "Show Log", icon: "file-log", run: () => showDetail("log") },
       {
         label: "Open Log in Editor",
-        icon: "external-link",
+        icon: "edit-source",
         run: () => openContainerLogInEditor(conn, n.container),
       },
       { label: "Show Processes", icon: "list", disabled: !running, run: () => showDetail("processes") },
@@ -485,6 +494,10 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
   }
   if (n.kind === "group" && n.group === "images")
     items.push({ label: "Pull Image…", icon: "docker-pull", run: () => void pullPrompt(conn) });
+  if (n.kind === "group" && n.group === "networks")
+    items.push({ label: "Create Network…", icon: "plus", run: () => openCreateObjectDialog(conn, "network") });
+  if (n.kind === "group" && n.group === "volumes")
+    items.push({ label: "Create Volume…", icon: "plus", run: () => openCreateObjectDialog(conn, "volume") });
   if (n.kind === "group") {
     if (n.group === "containers" || n.group === "devContainers") {
       const { filters } = useServices.getState();

@@ -42,7 +42,7 @@ describe("JUnit configurations", () => {
     ]);
     expect(line({ testKind: "package", packageName: "a.b" }).args).toEqual([
       "test",
-      "-Dtest=a.b.**.*",
+      "-Dtest=a/b/**/*",
       "-Dsurefire.failIfNoSpecifiedTests=false",
       "-DskipTests=false",
       "-Dmaven.test.skip=false",

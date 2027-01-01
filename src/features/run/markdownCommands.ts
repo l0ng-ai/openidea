@@ -10,13 +10,14 @@ import type { EditorDocContext } from "@/editor/api";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { markdownCommandSettings } from "@/platform/languageSettings";
+import { runnableCommands, trimPrompt } from "@/platform/markdownCommands";
 import { useProject } from "@/platform/project";
 import type { MenuItem } from "@/ui";
 import { runAnythingProviderList } from "@/workbench/contributions";
 import { entryGutter, type ScriptEntry } from "./npmGutter";
 
-const SHELL = new Set(["sh", "bash", "zsh", "shell", "shellscript", "shell-script", "console"]);
-const POWERSHELL = new Set(["powershell", "pwsh", "ps1"]);
+export { trimPrompt };
+
 /** The language of an info string: `bash`, `bash{1,3}`, or Pandoc's `{.bash .numberLines}`. */
 const LANGUAGE = /^\{(?:[^}]*?\s)??\.([^\s{}]+)|^([^\s{}]+)/;
 
@@ -24,68 +25,6 @@ export interface CommandEntry extends ScriptEntry {
   kind: "block" | "line";
   /** What runs: the block's commands, or the line's. */
   lines: string[];
-}
-
-/** `line` without a trailing `# comment` outside quotes. */
-function stripComment(line: string): string {
-  let single = false;
-  let double = false;
-  for (let i = 0; i < line.length; i++) {
-    const c = line[i];
-    if (c === "'" && !double) single = !single;
-    else if (c === '"' && !single) double = !double;
-    else if (c === "#" && !single && !double && (i === 0 || /\s/.test(line[i - 1]!))) return line.slice(0, i).trimEnd();
-  }
-  return line;
-}
-
-/** A `$` prompt; `$HOME`, `${x}` and `$(x)` start the command itself. */
-const PROMPT = /^\s*\$(?=\s|$)/;
-
-/** A here-document's redirection, `<<EOF`, `<<-EOF` or `<<'EOF'`; `<<<` is a here-string. */
-const HEREDOC = /(?:^|[^<])<<(-?)[ \t]*(["']?)([A-Za-z_][\w.-]*)\2/;
-
-/** The index of the line that ends the here-document `command` (at `index`) starts, or -1. */
-function heredocEnd(lines: readonly string[], index: number, command: string): number {
-  const [, dash, , word] = HEREDOC.exec(command) ?? [];
-  return word ? lines.findIndex((l, i) => i > index && (dash ? l.replace(/^\t+/, "") : l) === word) : -1;
-}
-
-/**
- * Shell lines without a leading `$` prompt or trailing comments; empty lines dropped. The text of a
- * here-document is input, not commands: it stays as written, except for leading tabs, which the
- * terminal's shell would take for a completion request.
- */
-export function trimPrompt(lines: readonly string[]): string[] {
-  const out: string[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    const command = stripComment(lines[i]!.replace(PROMPT, "")).trim();
-    if (!command) continue;
-    out.push(command);
-    const end = heredocEnd(lines, i, command);
-    if (end < 0) continue;
-    out.push(...lines.slice(i + 1, end + 1).map((l) => l.replace(/^\t+/, "")));
-    i = end;
-  }
-  return out;
-}
-
-/**
- * The commands of a `console` block, a recorded session: where its commands have a `$` prompt, the
- * other lines are what they printed. A command goes on after a trailing backslash (the next line may
- * have the shell's `>` prompt) and through its here-document.
- */
-function sessionCommands(lines: readonly string[]): readonly string[] {
-  if (!lines.some((l) => PROMPT.test(l))) return lines;
-  const out: string[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    if (!PROMPT.test(lines[i]!)) continue;
-    out.push(lines[i]!);
-    const end = heredocEnd(lines, i, stripComment(lines[i]!));
-    while (i < end) out.push(lines[++i]!);
-    while (end < 0 && lines[i]!.endsWith("\\") && i + 1 < lines.length) out.push(lines[++i]!.replace(/^> ?/, ""));
-  }
-  return out;
 }
 
 /** The column of `pos` within the innermost quote on its line; a tab goes to the next multiple of 4. */
@@ -143,12 +82,8 @@ export function markdownCommands(text: string, tree: Tree, accepts: (line: strin
       const [, pandoc, plain] = (info && LANGUAGE.exec(text.slice(info.from, info.to))) ?? [];
       const language = (pandoc ?? plain ?? "").toLowerCase();
       const body = fencedLines(text, node);
-      if (SHELL.has(language) || POWERSHELL.has(language)) {
-        const commands = POWERSHELL.has(language)
-          ? body.filter((l) => l.trim())
-          : trimPrompt(language === "console" ? sessionCommands(body) : body);
-        if (commands.length) out.push({ kind: "block", name: `block:${line}`, line, lines: commands });
-      }
+      const commands = runnableCommands(language, body);
+      if (commands.length) out.push({ kind: "block", name: `block:${line}`, line, lines: commands });
       body.forEach((raw, k) => {
         const [command] = trimPrompt([raw]);
         if (command && accepts(command))

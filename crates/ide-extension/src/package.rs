@@ -391,6 +391,9 @@ pub struct IndexEntry {
     /// Where to read more: the manifest's homepage, else the registry's source repository.
     #[serde(default)]
     pub homepage: Option<String>,
+    /// Source repository URL from the registry (preserved even when `homepage` points to a docs site).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
     /// This version's release notes (the manifest's `change-notes`).
     #[serde(default)]
     pub notes: Option<String>,
@@ -420,6 +423,28 @@ pub struct IndexEntry {
     /// in any folder (`*.pio`).
     #[serde(default)]
     pub suggest: Vec<String>,
+    /// The manifest's `[[depends]]`. Empty in an index written before it was listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends: Vec<IndexDependency>,
+}
+
+/// A plugin a listed version depends on. Unlike the manifest's declaration it
+/// accepts unknown fields: a later index may say more about it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexDependency {
+    pub id: String,
+    /// Semver requirement on its version; none accepts any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
+}
+
+impl From<&crate::Dependency> for IndexDependency {
+    fn from(dep: &crate::Dependency) -> Self {
+        Self { id: dep.id.clone(), version: dep.version.clone(), optional: dep.optional }
+    }
 }
 
 impl IndexEntry {
@@ -428,7 +453,7 @@ impl IndexEntry {
         crate::engine_compatible(&self.engine, false)
     }
 
-    fn semver(&self) -> Option<semver::Version> {
+    pub(crate) fn semver(&self) -> Option<semver::Version> {
         semver::Version::parse(&self.version).ok()
     }
 }
@@ -787,6 +812,7 @@ mod tests {
             categories: Vec::new(),
             icon: None,
             homepage: None,
+            repository: None,
             notes: None,
             notes_locales: BTreeMap::new(),
             downloads: None,
@@ -796,7 +822,26 @@ mod tests {
             updated_at: None,
             featured: false,
             suggest: Vec::new(),
+            depends: Vec::new(),
         }
+    }
+
+    #[test]
+    fn dependencies_are_optional_in_the_index_and_may_carry_later_fields() {
+        let mut json = serde_json::to_value(entry("acme.a", "acme")).unwrap();
+        assert!(json.get("depends").is_none(), "an entry without any reads like an older index");
+        json["depends"] = serde_json::json!([
+            { "id": "acme.base", "version": "^1.0", "later": true },
+            { "id": "acme.extra", "optional": true },
+        ]);
+        let read: IndexEntry = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            read.depends,
+            [
+                IndexDependency { id: "acme.base".into(), version: Some("^1.0".into()), optional: false },
+                IndexDependency { id: "acme.extra".into(), version: None, optional: true },
+            ]
+        );
     }
 
     #[test]
@@ -819,6 +864,7 @@ mod tests {
         assert_eq!(serde_json::from_value::<IndexEntry>(json).unwrap(), entry("acme.a", "acme"));
         let full = IndexEntry {
             homepage: Some("https://example.com".into()),
+            repository: Some("https://github.com/acme/a".into()),
             notes: Some("Fixes".into()),
             downloads: Some(42),
             featured: true,

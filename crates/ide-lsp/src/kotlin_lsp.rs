@@ -64,6 +64,8 @@ pub enum KotlinDebugUnavailable {
     /// The import did not finish in time, or the wait was cancelled.
     StillImporting,
     ImportFailed,
+    /// Its debug server refuses every session.
+    Unsupported,
     Failed(String),
 }
 

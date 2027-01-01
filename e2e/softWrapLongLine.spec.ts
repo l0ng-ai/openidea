@@ -231,3 +231,31 @@ test("long soft-wrapped TXT lines keep mouse hit-testing, selection and scrollin
   expect(afterRelease.line, "released drag caret line must match text under pointer").toBe(expectedAtRelease.line);
   expect(Math.abs(afterRelease.head - expectedAtRelease.pos)).toBeLessThanOrEqual(5);
 });
+
+test("a file with a line of several megabytes opens, scrolls and stays editable", async ({ workbench: page }) => {
+  const shown = await page.evaluate(async () => {
+    const backendModule = "/src/editor/core/backend.ts";
+    const contributionsModule = "/src/workbench/contributions.ts";
+    const controllerModule = "/src/editor/core/controller.ts";
+    const { docBackend } = await import(/* @vite-ignore */ backendModule);
+    const { editorService } = await import(/* @vite-ignore */ contributionsModule);
+    const { editorController } = await import(/* @vite-ignore */ controllerModule);
+    const path = "/dev/acme-api/report.txt";
+    const image = "iVBORw0KGgoAAAANSUhEUgAAB4AA/+x9".repeat(15_000_000 / 32);
+    docBackend().files.set(path, `before\n${image}\n${"after\n".repeat(200)}`);
+    await editorService().openFile(path);
+    const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    while (!editorController().activeSlot?.view) await frame();
+    const view: EditorView = editorController().activeSlot.view;
+    await frame();
+    const drawn = view.contentDOM.textContent!.length;
+    view.scrollDOM.scrollLeft = view.scrollDOM.scrollWidth / 2;
+    await frame();
+    const sideways = view.posAtCoords({ x: 700, y: view.coordsAtPos(view.visibleRanges[0]!.from)!.top + 30 }, false);
+    view.dispatch({ changes: { from: 0, insert: "x" } });
+    return { drawn, sideways, length: view.state.doc.line(2).length };
+  });
+  expect(shown.drawn).toBeLessThan(50_000);
+  expect(shown.sideways).toBeGreaterThan(5_000_000);
+  expect(shown.length).toBe(15_000_000);
+});

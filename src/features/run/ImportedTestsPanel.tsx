@@ -2,11 +2,10 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { tx } from "@/platform/i18n";
 import { SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
-import { ConsoleModel } from "./console";
 import { ConsoleView } from "./ConsoleView";
 import { runDirectory } from "./navigate";
 import type { ImportedTestsTab } from "./stackTrace";
-import { nodeOutput } from "./testing";
+import { testConsole } from "./testConsole";
 import { TestStatusBar, TestTreeView } from "./TestTreeView";
 import styles from "./Run.module.css";
 
@@ -26,11 +25,11 @@ export function ImportedTestsPanel({ tab: { results, title, output } }: { tab: I
     resize.observe(pane);
     return () => resize.disconnect();
   }, []);
-  const all = useMemo(() => consoleOf([...output, ...results.roots.flatMap(nodeOutput)]), [results, output]);
+  const all = useMemo(() => testConsole(results.roots, output), [results, output]);
   const own = useMemo(() => {
     const node = selected === null ? undefined : results.get(selected);
-    const lines = node ? nodeOutput(node) : [];
-    return lines.length ? consoleOf(lines) : null;
+    const model = node && testConsole([node], []);
+    return model?.size ? model : null;
   }, [results, selected]);
   const model = own ?? all;
   const cwd = runDirectory(null);
@@ -73,12 +72,4 @@ export function ImportedTestsPanel({ tab: { results, title, output } }: { tab: I
       </SplitGroup>
     </div>
   );
-}
-
-function consoleOf(lines: readonly string[]): ConsoleModel {
-  // The file is the only copy: nothing is dropped, as a running process's earlier lines are.
-  const model = new ConsoleModel({ maxLines: Infinity });
-  if (lines.length) model.append({ kind: "stdout", text: `${lines.join("\n")}\n` });
-  model.flush();
-  return model;
 }

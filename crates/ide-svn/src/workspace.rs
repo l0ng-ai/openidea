@@ -8,7 +8,7 @@ use ide_core::error::ErrorKind;
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use ide_vcs::TextEncoding;
 use parking_lot::RwLock;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -484,20 +484,25 @@ impl WorkingCopy {
             own.extend(listed.into_iter().filter(|e| links.iter().any(|l| l.as_path() == Path::new(&e.path))));
         }
         // A file in an unversioned folder is not in `svn status` (its folder is): it is unversioned too.
+        let listed: HashMap<&Path, &str> = own.iter().map(|e| (Path::new(&e.path), e.item.as_str())).collect();
+        let mut added = HashSet::new();
         for path in &inside {
-            let listed = own.iter().any(|e| Path::new(&e.path) == path.as_path());
-            if !listed && path.symlink_metadata().is_ok() && self.unversioned_top(path, &mut versioned)?.is_some() {
-                own.push(StatusEntry::unversioned(path.to_string_lossy().into_owned()));
+            if !listed.contains_key(path.as_path())
+                && path.symlink_metadata().is_ok()
+                && self.unversioned_top(path, &mut versioned)?.is_some()
+            {
+                added.insert(path.as_path());
             }
         }
         let whole: Vec<PathBuf> = plain
             .iter()
-            .filter(|path| match own.iter().find(|e| Path::new(&e.path) == path.as_path()) {
-                Some(e) => matches!(e.item.as_str(), "unversioned" | "added" | "deleted" | "missing" | "replaced"),
-                None => path.is_dir(),
+            .filter(|path| match listed.get(path.as_path()) {
+                Some(item) => matches!(*item, "unversioned" | "added" | "deleted" | "missing" | "replaced"),
+                None => added.contains(path.as_path()) || path.is_dir(),
             })
             .cloned()
             .collect();
+        own.extend(added.iter().map(|path| StatusEntry::unversioned(path.to_string_lossy().into_owned())));
         let mut entries = own;
         if !whole.is_empty() {
             entries.extend(self.entries(&whole)?);

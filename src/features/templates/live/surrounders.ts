@@ -5,6 +5,7 @@
  * expression surrounders wrap a selection within a line.
  */
 import { TS_LANGS } from "./builtins";
+import type { JsonSurroundTarget } from "./jsonSurround";
 import type { LiveTemplate, TemplateVariable } from "./model";
 
 export interface Surrounder {
@@ -229,6 +230,103 @@ const php = set("php", [
   notParens,
 ]);
 
+/** A POSIX shell has no empty blocks: the caret goes where `else` needs a command. */
+const shell = set("shell", [
+  { description: "if", body: "if $COND$; then\n\t$SELECTION$\nfi$END$" },
+  { description: "if / else", body: "if $COND$; then\n\t$SELECTION$\nelse\n\t$END$\nfi" },
+  { description: "while", body: "while $COND$; do\n\t$SELECTION$\ndone$END$" },
+  { description: "until", body: "until $COND$; do\n\t$SELECTION$\ndone$END$" },
+  {
+    description: "for",
+    body: "for $ITEM$ in $ITEMS$; do\n\t$SELECTION$\ndone$END$",
+    variables: [v("ITEM", '"item"')],
+  },
+  { description: "function", body: braceBlock("$NAME$()") },
+  { description: "{ }", body: "{\n\t$SELECTION$\n}$END$" },
+  { description: "( )", body: "(\n\t$SELECTION$\n)$END$" },
+  spacedRegion("#"),
+  { description: "$(command)", body: "$$($SELECTION$)$END$", kind: "expression" },
+]);
+
+const lua = set("lua", [
+  { description: "if", body: "if $COND$ then\n\t$SELECTION$\nend$END$" },
+  { description: "if / else", body: "if $COND$ then\n\t$SELECTION$\nelse\n\t$END$\nend" },
+  { description: "while", body: "while $COND$ do\n\t$SELECTION$\nend$END$" },
+  { description: "repeat / until", body: "repeat\n\t$SELECTION$\nuntil $COND$$END$" },
+  { description: "for", body: "for $I$ = 1, $N$ do\n\t$SELECTION$\nend$END$", variables: [v("I", '"i"')] },
+  {
+    description: "for...in",
+    body: "for $KEY$, $VALUE$ in pairs($TABLE$) do\n\t$SELECTION$\nend$END$",
+    variables: [v("KEY", '"key"'), v("VALUE", '"value"')],
+  },
+  { description: "function", body: "local function $NAME$()\n\t$SELECTION$\nend$END$" },
+  { description: "do / end", body: "do\n\t$SELECTION$\nend$END$" },
+  spacedRegion("--"),
+  parens,
+  { description: "not (expr)", body: "not ($SELECTION$)$END$", kind: "expression" },
+]);
+
+/** As in PHP, `$$` is a `$`. */
+const powershell = set("powershell", [
+  { description: "if", body: braceBlock("if ($COND$)") },
+  { description: "if / else", body: "if ($COND$) {\n\t$SELECTION$\n} else {\n\t$END$\n}" },
+  { description: "while", body: braceBlock("while ($COND$)") },
+  { description: "do / while", body: "do {\n\t$SELECTION$\n} while ($COND$)$END$" },
+  { description: "do / until", body: "do {\n\t$SELECTION$\n} until ($COND$)$END$" },
+  { description: "for", body: braceBlock("for ($$$I$ = 0; $$$I$ -lt $N$; $$$I$++)"), variables: [v("I", '"i"')] },
+  { description: "foreach", body: braceBlock("foreach ($$$ITEM$ in $ITEMS$)"), variables: [v("ITEM", '"item"')] },
+  { description: "try / catch", body: "try {\n\t$SELECTION$\n} catch {\n\t$END$\n}" },
+  { description: "try / finally", body: "try {\n\t$SELECTION$\n} finally {\n\t$END$\n}" },
+  { description: "try / catch / finally", body: "try {\n\t$SELECTION$\n} catch {\n\t$END$\n} finally {\n}" },
+  { description: "function", body: braceBlock("function $NAME$") },
+  region("#"),
+  parens,
+  { description: "-not (expr)", body: "-not ($SELECTION$)$END$", kind: "expression" },
+]);
+
+/** Django and Jinja2 template tags (`django-html`, `jinja-html`, `jinja`). */
+const templateTags = set("template", [
+  {
+    description: "if",
+    body: "{% if $COND$ %}\n\t$SELECTION$\n{% endif %}$END$",
+    variables: [v("COND", '"condition"')],
+  },
+  {
+    description: "for",
+    body: "{% for $ITEM$ in $ITEMS$ %}\n\t$SELECTION$\n{% endfor %}$END$",
+    variables: [v("ITEM", '"item"'), v("ITEMS", '"items"')],
+  },
+  {
+    description: "with",
+    body: "{% with $NAME$=$VALUE$ %}\n\t$SELECTION$\n{% endwith %}$END$",
+    variables: [v("NAME", '"name"'), v("VALUE", '"value"')],
+  },
+  {
+    description: "block",
+    body: "{% block $NAME$ %}\n\t$SELECTION$\n{% endblock %}$END$",
+    variables: [v("NAME", '"block"')],
+  },
+  { description: "{{ }}", body: "{{ $SELECTION$ }}$END$", kind: "expression" },
+]);
+
+const property = [v("NAME", '"property"')];
+const [jsonValueObject, jsonPropertiesObject, jsonArray, jsonQuotes] = set("json", [
+  { description: "Object Literal", body: '{\n\t"$NAME$": $SELECTION$\n}$END$', variables: property },
+  { description: "Object Literal", body: '"$NAME$": {\n\t$SELECTION$\n}$END$', variables: property },
+  { description: "Array Literal", body: "[\n\t$SELECTION$\n]$END$" },
+  { description: "Quotes", body: "$SELECTION$$END$" },
+]) as [Surrounder, Surrounder, Surrounder, Surrounder];
+
+/** IDEA's JSON surrounders for what is selected. */
+export function jsonSurrounders(kind: JsonSurroundTarget["kind"]): Surrounder[] {
+  if (kind === "properties") return [jsonPropertiesObject];
+  return kind === "value" ? [jsonValueObject, jsonArray, jsonQuotes] : [jsonArray, jsonQuotes];
+}
+
+/** The text a surrounder puts in place of `$SELECTION$`: JSON's Quotes makes a string of it. */
+export const surroundedText = (s: Pick<Surrounder, "id">, selection: string) =>
+  s.id === jsonQuotes.id ? JSON.stringify(selection) : selection;
+
 const BY_LANGUAGE: Record<string, readonly Surrounder[]> = {
   java,
   kotlin,
@@ -239,8 +337,12 @@ const BY_LANGUAGE: Record<string, readonly Surrounder[]> = {
   rust,
   swift,
   php,
+  shellscript: shell,
+  lua,
+  powershell,
   ...Object.fromEntries(TS_LANGS.map((l) => [l, js])),
   ...Object.fromEntries(["c", "cpp", "csharp", "scala", "dart", "objective-c"].map((l) => [l, cLike])),
+  ...Object.fromEntries(["django-html", "jinja-html", "jinja"].map((l) => [l, templateTags])),
 };
 
 export interface SurroundSelection {

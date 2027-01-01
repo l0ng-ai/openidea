@@ -38,7 +38,7 @@ fn build_output_tail_keeps_the_last_150_lines_across_streams() {
 }
 
 #[test]
-fn war_web_files_do_not_invalidate_the_java_build_model() {
+fn war_web_files_and_build_outputs_do_not_invalidate_the_java_build_model() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     write(
@@ -55,7 +55,7 @@ fn war_web_files_do_not_invalidate_the_java_build_model() {
             &step,
             None,
             "test",
-            Vec::new(),
+            Default::default(),
             &CancellationToken::new(),
         )
         .unwrap()
@@ -67,8 +67,94 @@ fn war_web_files_do_not_invalidate_the_java_build_model() {
     write(root, "src/main/webapp/index.jsp", "second");
     write(root, "src/main/webapp/css/app.css", "body {}");
     assert!(before == fingerprint());
+    // `src` can be a module itself.
+    write(root, "src/target/classes/META-INF/NOTICE", "built");
+    assert!(before == fingerprint());
+    // The Develocity extension writes it while Maven runs.
+    write(root, ".mvn/.develocity/develocity-workspace-id", "id");
+    assert!(before == fingerprint());
+    write(root, ".mvn/maven.config", "-Pdev");
+    assert!(before != fingerprint());
+    fs::remove_file(root.join(".mvn/maven.config")).unwrap();
     write(root, "src/main/proto/service.proto", "changed");
     assert!(before != fingerprint());
+}
+
+#[test]
+fn a_model_is_reused_with_the_repository_maven_is_told_to_use() {
+    let tmp = tempfile::tempdir().unwrap();
+    // The opened folder is a module: `.mvn` is above it.
+    let (build, root) = (tmp.path().join("build"), tmp.path().join("build/app"));
+    let parent = "<groupId>corp</groupId><artifactId>parent</artifactId><version>1</version>";
+    write(
+        &root,
+        "pom.xml",
+        &format!("<project><parent>{parent}<relativePath/></parent><artifactId>app</artifactId></project>"),
+    );
+    let repo = tmp.path().join("repo");
+    write(&repo, "corp/parent/1/parent-1.pom", &format!("<project>{parent}</project>"));
+    fs::create_dir_all(tmp.path().join("empty")).unwrap();
+    let env = |vars: [Option<String>; 2]| {
+        let [opts, args] = vars.map(|value| value.map(Into::into));
+        ide_core::project_env::set(&build, vec![("MAVEN_OPTS".into(), opts), ("MAVEN_ARGS".into(), args)]);
+    };
+    let config = |name: &str, text: &str| write(&build, &format!(".mvn/{name}"), text);
+    let model = BuildModel { maven: Some(maven::load(&root)), ..Default::default() };
+    let project = &model.maven.as_ref().unwrap().projects[0];
+    let fingerprint = |args: &[&str]| {
+        let (step, cancel) = (maven_build_step("mvn", args, &root), CancellationToken::new());
+        model::prepare_fingerprint(&root, &[project], &step, None, "test", Default::default(), &cancel).unwrap()
+    };
+    let option = |name: &str| format!("-Dmaven.repo.local={}", tmp.path().join(name).display());
+
+    env([None, None]);
+    config("maven.config", "");
+    assert!(fingerprint(&[]).is_none(), "the parent isn't in the default repository");
+    config("jvm.config", &format!("-Xmx1g {}\n", option("repo")));
+    assert!(fingerprint(&[]).is_some(), "jvm.config");
+    config("jvm.config", &format!("# {}\n-Xmx1g\n", option("repo")));
+    assert!(fingerprint(&[]).is_none(), "a comment");
+    config("jvm.config", &option("repo"));
+    env([Some(option("empty")), None]);
+    assert!(fingerprint(&[]).is_none(), "Maven versions differ in which of the two wins");
+    config("jvm.config", "");
+    env([Some(option("repo")), None]);
+    assert!(fingerprint(&[]).is_some(), "MAVEN_OPTS");
+    env([Some(option("empty")), None]);
+    config("maven.config", &format!("{}\n", option("repo")));
+    assert!(fingerprint(&[]).is_some(), "maven.config wins over MAVEN_OPTS");
+    config("maven.config", "-Dmaven.repo.local=../../repo\n");
+    assert!(fingerprint(&[]).is_some(), "from the folder Maven runs in");
+    env([None, Some(option("empty"))]);
+    assert!(fingerprint(&[]).is_none(), "MAVEN_ARGS wins over maven.config");
+    env([None, None]);
+    let explicit = option("empty");
+    assert!(fingerprint(&[&explicit]).is_none(), "the option of the step wins");
+    let launch =
+        || crate::compile::launch_fingerprint(&root, &model, &root, false, None, &CancellationToken::new()).unwrap();
+    assert!(launch().is_some(), "a launch Maven builds");
+
+    // What Maven reads still makes both stale.
+    config("maven.config", "-Dmaven.repo.local=../../repo\n-s\n../settings.xml\n");
+    write(&build, "settings.xml", "<settings/>");
+    let mut before = (fingerprint(&[]).unwrap(), launch().unwrap());
+    assert!(before == (fingerprint(&[]).unwrap(), launch().unwrap()));
+    let changes: [(&str, &dyn Fn()); 4] = [
+        ("parent", &|| {
+            write(&repo, "corp/parent/1/parent-1.pom", &format!("<project>{parent}<name>n</name></project>"))
+        }),
+        ("settings", &|| write(&build, "settings.xml", "<settings><offline/></settings>")),
+        ("options", &|| config("maven.config", "-Dmaven.repo.local=../../repo\n-s\n../settings.xml\n-Pdev\n")),
+        ("environment", &|| env([None, Some("-Pdev".into())])),
+    ];
+    for (what, change) in changes {
+        change();
+        let after = (fingerprint(&[]).unwrap(), launch().unwrap());
+        assert!(before.0 != after.0, "the model after {what}");
+        assert!(before.1 != after.1, "the launch after {what}");
+        before = after;
+    }
+    ide_core::project_env::remove(&build);
 }
 
 #[test]
@@ -421,6 +507,87 @@ impl Fixture {
     }
 }
 
+/// Maven 3 looks for the parent in the repositories only, even from the project that lists the module.
+#[test]
+fn modules_find_their_parent_without_a_relative_path_or_an_installed_copy() {
+    // A group of its own, so that no `root` a test or a person installed is found.
+    let detached =
+        |pom: &str| pom.replace("<groupId>t<", "<groupId>t.detached<").replace("</parent>", "<relativePath/></parent>");
+    let root = |from: &str| detached(ROOT_POM).replace("<properties>", &format!("<properties><from>{from}</from>"));
+    let Some(mut f) = Fixture::new(&[
+        ("pom.xml", &root("project")),
+        ("lib/pom.xml", &detached(LIB_POM)),
+        ("app/pom.xml", &detached(APP_POM)),
+        ("lib/src/main/java/l/L.java", "package l;\npublic class L { public static int one() { return 1; } }\n"),
+        ("app/src/main/java/a/A.java", "package a;\npublic class A { int one = l.L.one(); }\n"),
+        ("app/src/main/resources/a.txt", "1 ${from}"),
+    ]) else {
+        return;
+    };
+    let resource = |f: &Fixture| fs::read_to_string(f.out("t.detached.app/classes/a.txt")).unwrap();
+    let steps = f.steps_of_launch();
+    assert!(steps.iter().any(|s| s.starts_with("javac app")), "{steps:?}");
+    assert_eq!(resource(&f), "1 project");
+    // Maven would take an installed one: only Maven knows when there is one.
+    assert_eq!(f.steps_of_launch().len(), 1);
+    f.write("app/src/main/resources/a.txt", "2 ${from}");
+    assert_eq!(f.steps_of_launch().len(), 1);
+    assert_eq!(resource(&f), "2 project");
+    // Left to Maven.
+    let app = f.root.join("app");
+    let built =
+        crate::compile::build_for_launch(&f.root, &f.model, &app, true, BuildKind::Build, &Default::default(), &|_| {});
+    assert_eq!(built.unwrap().failure, None);
+
+    // An installed one wins, in whichever repository Maven has it.
+    let user_repo = dirs::home_dir().unwrap().join(".m2/repository");
+    let tail = f.root.join(".tail");
+    for p in &mut f.model.maven.as_mut().unwrap().projects {
+        p.options.push(format!("-Dmaven.repo.local={}", f.root.join(".repo").display()));
+        p.options.push(format!("-Dmaven.repo.local.tail={},{}", tail.display(), user_repo.display()));
+    }
+    f.write("app/src/main/resources/a.txt", "3 ${from}");
+    f.steps_of_launch();
+    assert_eq!(resource(&f), "3 project");
+    f.write(".tail/t/detached/root/1/root-1.pom", &root("installed"));
+    f.steps_of_launch();
+    assert_eq!(resource(&f), "3 installed");
+}
+
+/// The IDE reads the POM that `relativePath` leads to, which has another version, so it doesn't tell
+/// that the open parent is used, nor that Maven has an installed one in a repository the IDE doesn't know.
+#[test]
+fn a_build_with_an_open_parent_is_not_reused_once_the_parent_is_installed() {
+    let parent = |version: &str, from: &str, modules: &str| {
+        ROOT_POM
+            .replace("<groupId>t<", "<groupId>t.open<")
+            .replace("<version>1<", &format!("<version>{version}<"))
+            .replace("<module>lib</module>", "")
+            .replace("<module>app</module>", modules)
+            .replace("<properties>", &format!("<properties><from>{from}</from>"))
+    };
+    let app = LIB_POM.replace("<groupId>t<", "<groupId>t.open<").replace("<artifactId>lib<", "<artifactId>app<");
+    let Some(mut f) = Fixture::new(&[
+        ("pom.xml", &parent("2", "other", "<module>app</module><module>parent</module>")),
+        ("parent/pom.xml", &parent("1", "open", "")),
+        ("app/pom.xml", &app),
+        ("app/src/main/java/a/A.java", "package a;\npublic class A {}\n"),
+    ]) else {
+        return;
+    };
+    let user_repo = dirs::home_dir().unwrap().join(".m2/repository");
+    let tail = f.root.join(".tail");
+    for p in &mut f.model.maven.as_mut().unwrap().projects {
+        p.options.push(format!("-Dmaven.repo.local={}", f.root.join(".repo").display()));
+        p.options.push(format!("-Dmaven.repo.local.tail={},{}", tail.display(), user_repo.display()));
+    }
+    f.steps_of_launch();
+    assert_eq!(f.steps_of_launch().len(), 1, "the open parent is in use");
+    f.write(".tail/t/open/root/1/root-1.pom", &parent("1", "installed", ""));
+    f.steps_of_launch();
+    assert!(f.steps_of_launch().is_empty(), "with an installed one it is reused as before");
+}
+
 #[test]
 fn maven_application_launch_compiles_only_the_reactor_test_jar_producer() {
     let parent = ROOT_POM.replace("</modules>", "<module>fixtures</module></modules>");
@@ -460,6 +627,454 @@ fn maven_application_launch_compiles_only_the_reactor_test_jar_producer() {
     let cp =
         crate::compile::module_classpath(&f.root, &f.model, &module, false, false, None, &f.cache, &cancel).unwrap();
     assert!(!cp.contains("test-classes"), "{cp}");
+}
+
+/// An execution of `plugin` (`artifact:version:goal`) in `phase`, `body` being its configuration
+/// and the plugin's own dependencies.
+fn early_plugin(plugin: &str, phase: &str, body: &str) -> String {
+    let [artifact, version, goal] = plugin.split(':').collect::<Vec<_>>()[..] else { panic!("{plugin}") };
+    let group = if artifact.starts_with("jacoco") { "org.jacoco" } else { "org.apache.maven.plugins" };
+    format!(
+        "<plugin><groupId>{group}</groupId><artifactId>{artifact}</artifactId><version>{version}</version>\
+         <executions><execution><id>early</id><phase>{phase}</phase><goals><goal>{goal}</goal></goals></execution>\
+         </executions>{body}</plugin>"
+    )
+}
+
+/// The `lib` ← `app` reactor with `plugins` in each POM. Its group is its own, so that no `lib` a
+/// test or a person installed is found.
+fn uninstalled(lib_plugins: &str, app_plugins: &str, files: &[(&str, &str)]) -> Option<Fixture> {
+    let group = |pom: &str| pom.replace("<groupId>t</groupId>", "<groupId>t.uninstalled</groupId>");
+    let lib =
+        group(LIB_POM).replace("</project>", &format!("<build><plugins>{lib_plugins}</plugins></build></project>"));
+    let app = group(APP_POM).replace("</build>", &format!("<plugins>{app_plugins}</plugins></build>"));
+    let poms = [("pom.xml", &*group(ROOT_POM)), ("lib/pom.xml", &*lib), ("app/pom.xml", &*app)];
+    Fixture::new(&[&poms, files].concat())
+}
+
+/// Builds with a local repository of the fixture's own, filled by `install_maven_artifact`.
+fn own_repository(f: &mut Fixture) -> PathBuf {
+    let repo = f.root.join(".repo");
+    let user_repo = dirs::home_dir().unwrap().join(".m2/repository");
+    for p in &mut f.model.maven.as_mut().unwrap().projects {
+        p.options.push(format!("-Dmaven.repo.local={}", repo.display()));
+        p.options.push(format!("-Dmaven.repo.local.tail={}", user_repo.display()));
+    }
+    repo
+}
+
+const GENERATE: &str = "<configuration><target><echo file=\"${project.build.directory}/gen/l/G.java\" \
+     message=\"package l; public class G { public static String name() { return &quot;generated&quot;; } }\"/>\
+     </target></configuration>";
+const ADD_GENERATED: &str = "<plugin><groupId>org.codehaus.mojo</groupId><artifactId>build-helper-maven-plugin</artifactId>\
+     <version>3.6.0</version><executions><execution><id>add</id><phase>generate-sources</phase><goals><goal>add-source</goal>\
+     </goals><configuration><sources><source>${project.build.directory}/gen</source></sources></configuration></execution>\
+     </executions></plugin>";
+
+/// #13612: the Apache parent POM makes Maven resolve the dependencies while it processes resources,
+/// before anything is compiled.
+#[test]
+fn a_launch_builds_uninstalled_modules_that_maven_resolves_before_they_compile() {
+    let goals = [
+        early_plugin(
+            // It resolves the dependencies again while it runs, on threads of Maven's own.
+            "maven-remote-resources-plugin:1.5:process",
+            "generate-resources",
+            "<configuration><resourceBundles><resourceBundle>org.apache:apache-jar-resource-bundle:1.4</resourceBundle>\
+             </resourceBundles></configuration>",
+        ),
+        early_plugin(
+            "maven-enforcer-plugin:3.5.0:enforce",
+            "validate",
+            "<configuration><rules><requireMavenVersion><version>3</version></requireMavenVersion></rules></configuration>",
+        ),
+        early_plugin("maven-dependency-plugin:3.8.1:properties", "initialize", ""),
+        early_plugin("jacoco-maven-plugin:0.8.13:prepare-agent", "initialize", ""),
+    ];
+    let lib = early_plugin("maven-antrun-plugin:3.1.0:run", "generate-sources", GENERATE) + ADD_GENERATED;
+    let lib_source = |text: &str| {
+        format!("package l;\npublic class L {{ public static String name() {{ return \"{text} \" + G.name(); }} }}\n")
+    };
+    let app = "package a;\npublic class A { public static void main(String[] args) throws Exception {\n\
+        System.out.println(l.L.name() + \" \" + new String(A.class.getResourceAsStream(\"/a.txt\").readAllBytes())); } }\n";
+    let Some(f) = uninstalled(
+        &lib,
+        &goals.concat(),
+        &[
+            ("lib/src/main/java/l/L.java", &lib_source("first")),
+            ("app/src/main/java/a/A.java", app),
+            ("app/src/main/resources/a.txt", "${project.version}"),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(launch_output(&f), "first generated 1");
+    assert!(f.root.join("app/target/classes/META-INF/DEPENDENCIES").is_file(), "the resources Maven adds");
+    assert_eq!(f.steps_of_launch(), Vec::<String>::new(), "nothing changed");
+    f.write("lib/src/main/java/l/L.java", &lib_source("second"));
+    assert_eq!(launch_output(&f), "second generated 1");
+    assert!(f.steps().iter().all(|s| s.starts_with("javac")), "a source needs no Maven");
+
+    // Another version, as a branch switch brings: nothing of the last one is used.
+    for pom in ["pom.xml", "lib/pom.xml", "app/pom.xml"] {
+        let text = fs::read_to_string(f.root.join(pom)).unwrap();
+        f.write(
+            pom,
+            &text.replacen("<version>1</version>", "<version>2</version>", if pom == "app/pom.xml" { 2 } else { 1 }),
+        );
+    }
+    assert_eq!(launch_output(&f), "second generated 2");
+}
+
+/// The processor is compiled before the module it generates a source for, and again when it changes.
+#[test]
+fn a_launch_runs_the_annotation_processor_of_an_uninstalled_module() {
+    let resolves = early_plugin("maven-dependency-plugin:3.8.1:properties", "initialize", "");
+    let Some(f) = uninstalled(
+        "",
+        &resolves,
+        &[
+            ("lib/src/main/java/proc/P.java", &generating_processor("\"first\"")),
+            ("lib/src/main/resources/META-INF/services/javax.annotation.processing.Processor", "proc.P\n"),
+            (
+                "app/src/main/java/a/A.java",
+                "package a;\npublic class A { public static void main(String[] args) { System.out.println(Gen.TEXT); } }\n",
+            ),
+        ],
+    ) else {
+        return;
+    };
+    let lib = fs::read_to_string(f.root.join("lib/pom.xml")).unwrap();
+    let off = "<properties><maven.compiler.proc>none</maven.compiler.proc></properties><build>";
+    f.write("lib/pom.xml", &lib.replace("<build>", off));
+    assert_eq!(launch_output(&f), "first");
+    f.write("lib/src/main/java/proc/P.java", &generating_processor("\"second\""));
+    assert_eq!(launch_output(&f), "second");
+}
+
+/// The classes a goal would use don't exist in the prepare run, or are old: the module is left to
+/// Maven, which compiles them first.
+#[test]
+fn leaves_a_launch_to_maven_when_a_goal_uses_the_classes_of_an_uninstalled_module() {
+    let resolves = early_plugin("maven-dependency-plugin:3.8.1:properties", "initialize", "");
+    let on_lib = "<dependencies><dependency><groupId>t.uninstalled</groupId><artifactId>lib</artifactId>\
+        <version>1</version></dependency></dependencies>";
+    let cases = [
+        (
+            "a goal reads the class path",
+            String::new(),
+            early_plugin(
+                "maven-antrun-plugin:3.1.0:run",
+                "generate-sources",
+                "<configuration><target><echo message=\"run\"/></target></configuration>",
+            ),
+        ),
+        (
+            "a goal copies the jars",
+            String::new(),
+            early_plugin("maven-dependency-plugin:3.8.1:copy-dependencies", "generate-resources", ""),
+        ),
+        (
+            "a goal resolves the module by itself",
+            String::new(),
+            early_plugin(
+                "maven-dependency-plugin:3.8.1:copy",
+                "generate-resources",
+                "<configuration><artifactItems><artifactItem><groupId>t.uninstalled</groupId><artifactId>lib</artifactId>\
+                 <version>1</version></artifactItem></artifactItems></configuration>",
+            ),
+        ),
+        (
+            "a goal reads the module's folder",
+            early_plugin(
+                "maven-remote-resources-plugin:3.1.0:bundle",
+                "generate-resources",
+                "<configuration><includes><include>**/*.txt</include></includes></configuration>",
+            ),
+            early_plugin(
+                "maven-remote-resources-plugin:3.1.0:process",
+                "generate-resources",
+                "<configuration><resourceBundles><resourceBundle>t.uninstalled:lib:1</resourceBundle></resourceBundles>\
+                 </configuration>",
+            ),
+        ),
+        (
+            "a plugin runs with the module on its class path",
+            String::new(),
+            format!(
+                "{resolves}{}",
+                early_plugin("maven-resources-plugin:3.4.0:resources", "process-resources", on_lib)
+            ),
+        ),
+        (
+            "a rule of a goal reads the jars",
+            String::new(),
+            early_plugin(
+                "maven-enforcer-plugin:3.5.0:enforce",
+                "validate",
+                "<configuration><rules><banDuplicateClasses/></rules></configuration><dependencies><dependency>\
+                 <groupId>org.codehaus.mojo</groupId><artifactId>extra-enforcer-rules</artifactId>\
+                 <version>1.12.1</version></dependency></dependencies>",
+            ),
+        ),
+        (
+            "a goal forks others",
+            String::new(),
+            format!("{resolves}{}", early_plugin("maven-source-plugin:3.2.1:jar", "process-resources", "")),
+        ),
+    ];
+    for (case, lib, app) in cases {
+        let Some(f) = uninstalled(
+            &lib,
+            &app,
+            &[
+                ("lib/src/main/java/l/L.java", "package l;\npublic class L { }\n"),
+                ("lib/src/main/resources/r.txt", "r"),
+                ("app/src/main/java/a/A.java", "package a;\npublic class A { l.L l; }\n"),
+            ],
+        ) else {
+            return;
+        };
+        let target = f.root.join("app");
+        let launch = || f.try_build(Target::Launch { module: &target, test: false, include_provided: false }, &[]);
+        // Nothing compiled, then the classes of an earlier build.
+        for round in ["fresh", "stale"] {
+            match launch().unwrap() {
+                Built::Unsupported(_) => {
+                    let output = build_output_tail(&f.events.lock().unwrap());
+                    let missing =
+                        output.lines().any(|l| l.contains("[ERROR]") && l.contains("t.uninstalled:lib:jar:1"));
+                    // Given the folder, `copy` would reject it even when a repository has the jar.
+                    assert!(missing && !output.contains("not been packaged yet"), "{case}, {round}: {output}");
+                }
+                Built::Done(built) => panic!("{case}, {round}: built by the IDE: {:?}", built.messages),
+            }
+            f.write("lib/target/classes/l/L.class", "old");
+        }
+    }
+}
+
+/// `core` isn't installed. The goal gets it through the installed jar of `lib`, or runs with it on
+/// the plugin's own class path: of `app`, or of `lib`, which misses no module as a dependency.
+#[test]
+fn leaves_a_launch_to_maven_when_a_goal_reaches_an_uninstalled_module_indirectly() {
+    let group = |pom: &str| pom.replace("<groupId>t</groupId>", "<groupId>t.uninstalled</groupId>");
+    let on = |artifact: &str| {
+        format!(
+            "<dependencies><dependency><groupId>t.uninstalled</groupId><artifactId>{artifact}</artifactId>\
+             <version>1</version></dependency></dependencies>"
+        )
+    };
+    let run = "<configuration><target><echo message=\"run\"/></target></configuration>";
+    let antrun = early_plugin("maven-antrun-plugin:3.1.0:run", "generate-sources", run);
+    let resolves = early_plugin("maven-dependency-plugin:3.8.1:properties", "initialize", "");
+    let resources =
+        |artifact: &str| early_plugin("maven-resources-plugin:3.4.0:resources", "process-resources", &on(artifact));
+    let root = group(ROOT_POM).replace("<module>lib</module>", "<module>core</module><module>lib</module>");
+    let core = group(LIB_POM).replace("<artifactId>lib</artifactId>", "<artifactId>core</artifactId>");
+    let lib = group(LIB_POM);
+    let lib_on_core = lib.replace("</project>", &format!("{}</project>", on("core")));
+    let lib_runs_core =
+        lib.replace("</project>", &format!("<build><plugins>{}</plugins></build></project>", resources("core")));
+    let tool = lib_on_core.replace("<artifactId>lib</artifactId>", "<artifactId>tool</artifactId>");
+    let cases = [
+        ("a dependency of an installed module", "core", &lib_on_core, antrun, vec![("lib", &lib_on_core)]),
+        ("the plugin of a module that misses none", "core", &lib_runs_core, resolves.clone(), vec![]),
+        // Maven stops at the module's own dependency, as nothing is resolved from folders.
+        (
+            "a dependency of a plugin's dependency",
+            "lib",
+            &lib,
+            format!("{resolves}{}", resources("tool")),
+            vec![("tool", &tool)],
+        ),
+    ];
+    for (case, missing, lib, app, installed) in cases {
+        let files = [
+            ("pom.xml", &*root),
+            ("core/pom.xml", &*core),
+            ("lib/pom.xml", &**lib),
+            ("app/src/main/java/a/A.java", "package a;\npublic class A { }\n"),
+        ];
+        let Some(mut f) = uninstalled("", &app, &files) else { return };
+        let repo = own_repository(&mut f);
+        let parent = ["core", "lib", "app"]
+            .iter()
+            .fold(root.clone(), |pom, module| pom.replace(&format!("<module>{module}</module>"), ""));
+        // Installing these resolves `core`, which is taken away again.
+        for (name, pom) in [("root", &parent), ("core", &core)].into_iter().chain(installed) {
+            let alone =
+                pom.replace("<version>1</version>\n  </parent>", "<version>1</version><relativePath/></parent>");
+            if !install_maven_artifact(&f, name, &alone, &[]) {
+                eprintln!("skipped: mvn install failed (offline?)");
+                return;
+            }
+        }
+        fs::remove_dir_all(repo.join("t/uninstalled/core")).unwrap();
+        let target = f.root.join("app");
+        for round in ["fresh", "stale"] {
+            let launch = Target::Launch { module: &target, test: false, include_provided: false };
+            let built = f.try_build(launch, &[]).unwrap();
+            let output = build_output_tail(&f.events.lock().unwrap());
+            // Maven names its path when the repository lists the groups it has.
+            let named =
+                [format!("t.uninstalled:{missing}:jar:1"), format!("t/uninstalled/{missing}/1/{missing}-1.jar")];
+            assert!(
+                matches!(built, Built::Unsupported(_)) && named.iter().any(|n| output.contains(n)),
+                "{case}, {round}: {output}"
+            );
+            f.write("core/target/classes/c/C.class", "old");
+        }
+    }
+}
+
+/// The IDE can't build it anyway: the prepare run ends where Maven misses the module, not after
+/// all the work. Only what the launch compiles counts, without the goals the user ignores.
+#[test]
+fn leaves_a_launch_to_maven_early_when_another_plugin_compiles_its_classes() {
+    let enhances = early_plugin(
+        "maven-antrun-plugin:3.1.0:run",
+        "process-classes",
+        "<configuration><target><echo message=\"run\"/></target></configuration>",
+    );
+    let resolves = early_plugin("maven-dependency-plugin:3.8.1:properties", "initialize", "");
+    let Some(f) = uninstalled(
+        "",
+        &(resolves + &enhances),
+        &[
+            ("lib/src/main/java/l/L.java", "package l;\npublic class L { }\n"),
+            ("app/src/main/java/a/A.java", "package a;\npublic class A { l.L l; }\n"),
+        ],
+    ) else {
+        return;
+    };
+    let (app, lib) = (f.root.join("app"), f.root.join("lib"));
+    let launch = |module| Target::Launch { module, test: false, include_provided: false };
+    for target in [launch(&app), Target::Module(&app), Target::Project] {
+        match f.try_build(target, &[]).unwrap() {
+            Built::Unsupported(reason) => assert!(reason.contains("could not prepare the build"), "{reason}"),
+            Built::Done(_) => panic!("built"),
+        }
+    }
+    assert!(matches!(f.try_build(launch(&lib), &[]).unwrap(), Built::Done(_)), "it doesn't need `app`");
+    fs::remove_dir_all(&f.cache).unwrap();
+    let ignored = ["org.apache.maven.plugins:maven-antrun-plugin:run".to_owned()];
+    assert!(matches!(f.try_build(launch(&app), &ignored).unwrap(), Built::Done(_)), "the goal is ignored");
+}
+
+/// Only its shaded jar has what a classifier names; the classes folder doesn't.
+#[test]
+fn leaves_a_launch_to_maven_when_it_needs_another_jar_of_an_uninstalled_module() {
+    let resolves = early_plugin("maven-dependency-plugin:3.8.1:properties", "initialize", "");
+    let shade = early_plugin(
+        "maven-shade-plugin:3.6.0:shade",
+        "package",
+        "<configuration><shadedArtifactAttached>true</shadedArtifactAttached><shadedClassifierName>all</shadedClassifierName>\
+         </configuration>",
+    );
+    let Some(f) = uninstalled(&shade, &resolves, &[("app/src/main/java/a/A.java", "package a;\npublic class A { }\n")])
+    else {
+        return;
+    };
+    let app = fs::read_to_string(f.root.join("app/pom.xml")).unwrap();
+    f.write(
+        "app/pom.xml",
+        &app.replacen("<artifactId>lib</artifactId>", "<artifactId>lib</artifactId><classifier>all</classifier>", 1),
+    );
+    let target = f.root.join("app");
+    let built = f.try_build(Target::Launch { module: &target, test: false, include_provided: false }, &[]).unwrap();
+    let output = build_output_tail(&f.events.lock().unwrap());
+    assert!(matches!(built, Built::Unsupported(_)) && output.contains("t.uninstalled:lib:jar:all:1"), "{output}");
+}
+
+/// An installed module resolves to its jar as before: a goal may need the archive.
+#[test]
+fn a_prepare_run_keeps_the_installed_jar_of_a_reactor_module() {
+    let names = early_plugin(
+        "maven-dependency-plugin:3.8.1:build-classpath",
+        "initialize",
+        "<configuration><outputFile>${project.build.directory}/cp.txt</outputFile></configuration>",
+    );
+    let files =
+        [("lib/src/main/java/l/L.java", "package l;\npublic class L { }\n"), ("app/src/main/java/a/A.java", APP_SRC)];
+    let Some(mut f) = uninstalled("", &names, &files) else { return };
+    let lib = fs::read_to_string(f.root.join("lib/pom.xml")).unwrap();
+    let parent = fs::read_to_string(f.root.join("pom.xml")).unwrap();
+    let repo = own_repository(&mut f);
+    let user_repo = dirs::home_dir().unwrap().join(".m2/repository");
+    f.write("app/src/main/java/a/A.java", "package a;\npublic class A { l.L l; }\n");
+    let resolved = |f: &Fixture| {
+        assert_eq!(f.launch(false).failure, None);
+        fs::read_to_string(f.root.join("app/target/cp.txt")).unwrap()
+    };
+    assert!(resolved(&f).trim().ends_with("classes"), "not installed");
+    let parent = parent.replace("<module>lib</module>", "").replace("<module>app</module>", "");
+    if !install_maven_artifact(&f, "root", &parent, &[])
+        || !install_maven_artifact(
+            &f,
+            "lib",
+            &lib.replace("<version>1</version>", "<version>1</version><relativePath/>"),
+            &[],
+        )
+    {
+        eprintln!("skipped: mvn install failed (offline?)");
+        return;
+    }
+    let pom = fs::read_to_string(f.root.join("pom.xml")).unwrap();
+    f.write("pom.xml", &format!("{pom}<!-- prepared again -->\n"));
+    assert!(resolved(&f).trim().ends_with("lib-1.jar"), "installed");
+    for p in &mut f.model.maven.as_mut().unwrap().projects {
+        p.options.push(format!("-Dmaven.repo.local={}", f.root.join(".repo2").display()));
+        p.options.push(format!("-Dmaven.repo.local.tail={},{}", repo.display(), user_repo.display()));
+    }
+    assert!(resolved(&f).trim().ends_with("lib-1.jar"), "installed in a second repository");
+}
+
+#[test]
+fn a_module_that_only_shades_its_dependencies_is_packaged_for_the_others() {
+    let parent = ROOT_POM.replace("</modules>", "<module>shaded</module></modules>");
+    let shaded = LIB_POM.replace("<artifactId>lib</artifactId>", "<artifactId>shaded</artifactId>").replace(
+        "</project>",
+        "<dependencies><dependency><groupId>org.slf4j</groupId><artifactId>slf4j-api</artifactId>
+         <version>1.7.36</version></dependency></dependencies>
+         <build><plugins><plugin><groupId>org.apache.maven.plugins</groupId>
+         <artifactId>maven-shade-plugin</artifactId><version>3.6.0</version><executions><execution>
+         <phase>package</phase><goals><goal>shade</goal></goals></execution></executions><configuration>
+         <createDependencyReducedPom>false</createDependencyReducedPom><relocations><relocation>
+         <pattern>org.slf4j</pattern><shadedPattern>t.slf4j</shadedPattern></relocation></relocations>
+         </configuration></plugin></plugins></build></project>",
+    );
+    let app = APP_POM.replace(
+        "</dependencies>",
+        "<dependency><groupId>t</groupId><artifactId>shaded</artifactId><version>1</version></dependency></dependencies>",
+    );
+    let Some(f) = Fixture::new(&[
+        ("pom.xml", &parent),
+        ("shaded/pom.xml", &shaded),
+        ("lib/src/main/java/Lib.java", "public class Lib {}"),
+        ("app/pom.xml", &app),
+        ("app/src/main/java/App.java", "class App { Lib lib; t.slf4j.Logger log; }"),
+        ("app/src/test/java/AppTest.java", "class AppTest { App app; }"),
+    ]) else {
+        return;
+    };
+    let module = f.root.join("app");
+    let Ok(Built::Unsupported(reason)) = f.try_build(Target::Module(&module), &[]) else { panic!() };
+    assert!(reason.contains("maven-shade-plugin"), "{reason}");
+    let cancel = CancellationToken::new();
+    for test in [false, true] {
+        let built =
+            crate::compile::build_for_launch(&f.root, &f.model, &module, test, BuildKind::Rebuild, &cancel, &|_| {})
+                .unwrap();
+        assert_eq!(built.failure, None);
+    }
+    assert!(module.join("target/classes/App.class").is_file());
+    // The other modules stop at their classes.
+    assert!(!module.join("target/app-1.jar").exists());
+    assert!(!f.root.join("lib/target/lib-1.jar").exists());
+    let cp =
+        crate::compile::module_classpath(&f.root, &f.model, &module, false, false, None, &f.cache, &cancel).unwrap();
+    assert!(std::env::split_paths(&cp).any(|p| p.ends_with("shaded/target/shaded-1.jar")), "{cp}");
 }
 
 #[test]
@@ -1353,6 +1968,27 @@ fn a_changed_library_recompiles_only_the_sets_that_looked_into_it() {
 }
 
 #[test]
+fn a_reextracted_library_with_the_same_bytes_does_not_compile_from_scratch() {
+    let Some(f) = LibraryFixture::new() else { return };
+    let x = f.jar("x.jar", &[("l/X.java", PICK_LONG)]);
+    write(&f.root, "src/a/A.java", &main_class("import static l.X.*;", "f(1)"));
+    write(&f.root, "src/a/B.java", "package a;\nclass B {}\n");
+    assert_eq!(f.compile(&[&x], &[]), 2);
+
+    // purge-local-repository re-resolves the dependency: the same bytes under a new timestamp
+    // must not compile the set from scratch.
+    let bytes = fs::read(&x).unwrap();
+    fs::write(&x, &bytes).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    fs::OpenOptions::new().write(true).open(&x).unwrap().set_modified(later).unwrap();
+    assert_eq!(f.compile(&[&x], &[]), 0);
+
+    // Different bytes still recompile the sources that looked into the library.
+    f.jar("x.jar", &[("l/X.java", &PICK_LONG.replace("(long v)", "(int v)"))]);
+    assert_eq!(f.compile(&[&x], &[]), 2);
+}
+
+#[test]
 fn a_library_that_takes_over_a_name_or_a_constant_recompiles() {
     let Some(f) = LibraryFixture::new() else { return };
     let c = |v: u32| lib_class("l", "C", &format!("public static final int V = {v};"));
@@ -1608,6 +2244,40 @@ fn reads_the_compile_time_constants_of_a_class_file() {
 }
 
 #[test]
+fn reads_an_annotation_declaration_and_its_alias_defaults() {
+    let Some((home, _)) = tools() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "p/OpenApi.java",
+        "package p;\nimport java.lang.annotation.*;\n@RequestMapping\n@Target(ElementType.METHOD)\npublic @interface OpenApi {\n  @AliasFor(annotation = RequestMapping.class, attribute = \"value\")\n  String[] value() default {};\n  @AliasFor(annotation = RequestMapping.class, attribute = \"path\")\n  String[] path() default {};\n  @AliasFor(annotation = RequestMapping.class)\n  RequestMethod[] method() default RequestMethod.POST;\n}\n@interface RequestMapping {}\n@interface AliasFor { Class<?> annotation(); String attribute() default \"\"; }\nenum RequestMethod { GET, POST }\n",
+    );
+    let status = std::process::Command::new(home.join("bin/javac"))
+        .args(["-d", "out", "p/OpenApi.java"])
+        .current_dir(tmp.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let decl = classfile::annotation_decl(&fs::read(tmp.path().join("out/p/OpenApi.class")).unwrap()).unwrap();
+    use classfile::{AnnotationUse, ElementValue as V};
+    assert_eq!(decl.name, "p.OpenApi");
+    assert!(decl.annotations.iter().any(|a| a.ty == "p.RequestMapping"));
+    let method = decl.members.iter().find(|m| m.name == "method").unwrap();
+    assert_eq!(method.ty, "p.RequestMethod[]");
+    assert_eq!(method.default, Some(V::Array(vec![V::Enum { ty: "p.RequestMethod".into(), name: "POST".into() }])));
+    assert_eq!(
+        method.annotations,
+        vec![AnnotationUse {
+            ty: "p.AliasFor".into(),
+            values: vec![("annotation".into(), V::Class("p.RequestMapping".into()))]
+        }]
+    );
+    let value = decl.members.iter().find(|m| m.name == "value").unwrap();
+    assert_eq!(value.default, Some(V::Array(vec![])));
+    assert!(classfile::annotation_decl(b"not a class").is_none());
+}
+
+#[test]
 fn reads_what_a_class_file_declares() {
     let Some((home, _)) = tools() else { return };
     let tmp = tempfile::tempdir().unwrap();
@@ -1659,15 +2329,23 @@ fn follows_api_changes_through_the_log() {
         let set = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
         incremental::Changes { classes: set(classes), names: set(names) }
     };
+    // As the sets compiled against it read the recorded state.
+    let since = |state: &SetState, generation| {
+        // Not a `NamedTempFile`: Windows can refuse to replace a file that is open.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        model::write_json(&path, state).unwrap();
+        incremental::ApiLog::load(&path).unwrap().changes_since(generation)
+    };
     state.log(2, changes(&["a/A"], &["X"]), false);
     state.log(3, changes(&["a/B"], &[]), false);
-    assert_eq!(state.changes_since(3), Some(changes(&[], &[])));
-    assert_eq!(state.changes_since(2), Some(changes(&["a/B"], &[])));
-    assert_eq!(state.changes_since(1), Some(changes(&["a/A", "a/B"], &["X"])));
+    assert_eq!(since(&state, 3), Some(changes(&[], &[])));
+    assert_eq!(since(&state, 2), Some(changes(&["a/B"], &[])));
+    assert_eq!(since(&state, 1), Some(changes(&["a/A", "a/B"], &["X"])));
     // Unknown generations, and a log entry where everything changed, mean everything.
-    assert_eq!(state.changes_since(0), None);
+    assert_eq!(since(&state, 0), None);
     state.log(4, changes(&[], &[]), true);
-    assert_eq!(state.changes_since(3), None);
+    assert_eq!(since(&state, 3), None);
 }
 
 #[test]
@@ -1794,6 +2472,33 @@ fn javac_options_join_annotation_processor_arguments() {
     // Other map-form arguments stay two arguments, as maven-compiler-plugin passes them.
     let key = args.iter().position(|a| a == "-Xlint:all").expect("-Xlint:all");
     assert_eq!(args.get(key + 1).map(String::as_str), Some("v"), "{args:?}");
+}
+
+#[test]
+fn javac_options_isolate_only_implicit_processor_discovery() {
+    let tmp = tempfile::tempdir().unwrap();
+    let output = tmp.path().join("classes");
+    let options = |extra: &[&str]| {
+        let compiler =
+            CompilerConfig { compiler_args: extra.iter().map(|s| s.to_string()).collect(), ..Default::default() };
+        let set = SourceSet { output: output.clone(), compiler: Some(compiler), ..Default::default() };
+        javac_options(&set, &[output.clone(), "dep.jar".into()], tmp.path(), Some(25), None)
+    };
+    assert!(!options(&[]).iter().any(|arg| arg == "-processorpath"));
+    write(&output, "META-INF/services/javax.annotation.processing.Processor", "proc.P\n");
+    let args = options(&[]);
+    let cp = args.windows(2).find(|pair| pair[0] == "-classpath").unwrap();
+    assert_eq!(std::env::split_paths(&cp[1]).next(), Some(output.clone()));
+    assert!(args.windows(2).any(|pair| pair == ["-processorpath", "dep.jar"]));
+    for extra in [
+        &["-proc:none"][..],
+        &["-processor", "p.P"],
+        &["--processor-path=other.jar"],
+        &["--processor-module-path", "mods"],
+    ] {
+        assert!(!options(extra).iter().any(|arg| arg == "-processorpath"));
+    }
+    assert_eq!(options(&["-processorpath", "other.jar"]).iter().filter(|arg| *arg == "-processorpath").count(), 1);
 }
 
 #[test]
@@ -1963,6 +2668,20 @@ fn builds_gradle_projects_that_enable_isolated_projects() {
             "gradle.properties",
             "org.gradle.daemon=false\norg.gradle.configuration-cache=true\norg.gradle.isolated-projects=true\norg.gradle.unsafe.isolated-projects=true\n",
         ),
+        ("app/src/main/java/a/A.java", "package a;\npublic class A {}\n"),
+    ]) else {
+        return;
+    };
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}\n{}", built.messages, build_output_tail(&f.events.lock().unwrap()));
+    assert!(f.out("t.app/classes/a/A.class").is_file());
+}
+
+/// The prepare script uses nothing deprecated: Gradle would fail these builds for it.
+#[test]
+fn builds_gradle_projects_that_fail_on_deprecated_features() {
+    let Some(f) = Fixture::gradle(&[
+        ("gradle.properties", "org.gradle.daemon=false\norg.gradle.warning.mode=fail\n"),
         ("app/src/main/java/a/A.java", "package a;\npublic class A {}\n"),
     ]) else {
         return;
@@ -2391,7 +3110,7 @@ fn an_aggregating_processors_resource_keeps_every_source_after_an_incremental_ch
     f.steps_of_launch();
     assert_eq!(fs::read_to_string(&services).unwrap(), "p.A\np.B\n");
     f.write("app/src/main/java/p/A.java", "package p;\n@Svc public class A { int changed; }\n");
-    f.steps_of_launch();
+    assert_eq!(f.steps_of_launch(), ["javac app (main, 3 files)"]);
     assert_eq!(fs::read_to_string(&services).unwrap(), "p.A\np.B\n");
 }
 
@@ -2537,6 +3256,212 @@ fn a_generated_source_follows_its_origin_through_the_servers_processor_wrapper()
     generated_source_follows_its_origin(&[(".mvn/jvm.config", "-Dopenidea.javac.recordOrigins=true\n")]);
 }
 
+/// Hibernate before 5.4 names no element for `A_`, whose name tells it comes from `A` (#11263).
+#[test]
+fn hibernates_metamodel_follows_its_entity() {
+    let recorded = (".mvn/jvm.config", "-Dopenidea.javac.recordOrigins=true\n");
+    follows_its_origin("org.hibernate.jpamodelgen.JPAMetaModelEntityProcessor", "_", "", &[recorded]);
+}
+
+/// Like Hibernate's metamodel generator: `Address_` lists the fields or the getters of an
+/// `@Embeddable`, whichever the entity that embeds it maps, but names `Address` as its only source.
+const METAMODEL_PROCESSOR: &str = r#"package proc;
+import java.io.Writer;
+import java.util.*;
+import javax.annotation.processing.*;
+import javax.lang.model.SourceVersion;
+import javax.lang.model.element.*;
+import javax.persistence.*;
+
+@SupportedAnnotationTypes("javax.persistence.*")
+public class P extends AbstractProcessor {
+  @Override public SourceVersion getSupportedSourceVersion() { return SourceVersion.latestSupported(); }
+  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {
+    for (Element e : env.getElementsAnnotatedWith(Entity.class)) write(e, fields(e));
+    for (Element e : env.getElementsAnnotatedWith(Embeddable.class)) {
+      boolean fields = false;
+      for (Element user : env.getElementsAnnotatedWith(Entity.class))
+        for (Element m : user.getEnclosedElements())
+          if (m.getKind() == ElementKind.FIELD && m.asType().toString().equals(e.toString())) fields |= fields(user);
+      write(e, fields);
+    }
+    return false;
+  }
+  private static boolean fields(Element entity) {
+    for (Element m : entity.getEnclosedElements())
+      if (m.getAnnotation(Id.class) != null) return m.getKind() == ElementKind.FIELD;
+    return false;
+  }
+  private void write(Element e, boolean fields) {
+    StringBuilder body = new StringBuilder();
+    for (Element m : e.getEnclosedElements()) {
+      String name = m.getSimpleName().toString();
+      if (fields && m.getKind() == ElementKind.FIELD) body.append(" public static String " + name + ";");
+      if (!fields && m.getKind() == ElementKind.METHOD && name.startsWith("get")) body.append(" public static String " + name.substring(3).toLowerCase() + ";");
+    }
+    try (Writer w = processingEnv.getFiler().createSourceFile(e + "_", e).openWriter()) {
+      w.write("package p; @javax.persistence.metamodel.StaticMetamodel public class " + e.getSimpleName() + "_ {" + body + " }");
+    } catch (Exception ex) { throw new RuntimeException(ex); }
+  }
+}
+"#;
+
+#[test]
+fn an_embeddables_metamodel_follows_the_entities_that_embed_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    if tools().is_none() {
+        return;
+    }
+    let annotation = |package: &str, name: &str| {
+        let source = format!(
+            "package {package};\n@java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)\npublic @interface {name} {{}}\n"
+        );
+        (format!("{}/{name}.java", package.replace('.', "/")), source)
+    };
+    let annotations = [
+        annotation("javax.persistence", "Entity"),
+        annotation("javax.persistence", "Embeddable"),
+        annotation("javax.persistence", "Id"),
+        annotation("javax.persistence.metamodel", "StaticMetamodel"),
+    ];
+    for (path, source) in &annotations {
+        write(tmp.path(), &format!("processor/{path}"), source);
+    }
+    let dir = tmp.path().join("processor-classes");
+    write(tmp.path(), "processor/proc/P.java", METAMODEL_PROCESSOR);
+    let javac = PathBuf::from(std::env::var_os("JAVA_HOME").unwrap()).join("bin/javac");
+    let mut compile = std::process::Command::new(javac);
+    compile.arg("-d").arg(&dir).arg("-sourcepath").arg(tmp.path().join("processor"));
+    assert!(compile.arg(tmp.path().join("processor/proc/P.java")).status().unwrap().success());
+
+    let pom = app_pom_with_processor(&dir);
+    let address = |line: &str| {
+        format!(
+            "package p;\nimport javax.persistence.*;\n@Embeddable public class Address {{ private String street; public String line() {{ return \"{line}\"; }} }}\n"
+        )
+    };
+    let customer = |members: &str| {
+        format!(
+            "package p;\nimport javax.persistence.*;\n@Entity public class Customer {{ {members} Address address; }}\n"
+        )
+    };
+    let mentions = "package p;\n/** Not an {@code @Embeddable}. */\npublic class Plain { Class<?> c = javax.persistence.Embeddable.class; }\n";
+    let mut files: Vec<(String, String)> =
+        annotations.iter().map(|(path, source)| (format!("app/src/main/java/{path}"), source.clone())).collect();
+    files.extend(
+        [
+            ("app/pom.xml", pom.as_str()),
+            ("app/src/main/java/p/Address.java", &address("1")),
+            ("app/src/main/java/p/Customer.java", &customer("@Id Long id;")),
+            ("app/src/main/java/p/Search.java", "package p;\nclass Search { String s = Address_.street; }\n"),
+            ("app/src/main/java/p/Plain.java", mentions),
+        ]
+        .map(|(path, source)| (path.to_owned(), source.to_owned())),
+    );
+    let files: Vec<(&str, &str)> = files.iter().map(|(path, source)| (path.as_str(), source.as_str())).collect();
+    let Some(f) = Fixture::new(&files) else {
+        return;
+    };
+    let whole = ["javac app (main, 8 files)"];
+    let written = |outputs: LaunchOutputs| -> Vec<String> {
+        assert_eq!(outputs.failure, None, "{:?}", outputs.messages);
+        let name = |p: &PathBuf| p.file_stem().unwrap().to_string_lossy().into_owned();
+        outputs.written_classes.iter().map(name).collect()
+    };
+    f.launch(false);
+    f.steps();
+
+    // The module compiles whole, and only the class that differs is reported.
+    f.write("app/src/main/java/p/Address.java", &address("2"));
+    assert_eq!(written(f.launch(false)), ["Address"]);
+    assert_eq!(f.steps(), whole);
+
+    // Also after a build that failed.
+    f.write(
+        "app/src/main/java/p/Address.java",
+        "package p;\n@javax.persistence.Embeddable class Address { int x = y; }\n",
+    );
+    assert!(f.launch(false).failure.is_some());
+    f.write("app/src/main/java/p/Address.java", &address("3"));
+    assert_eq!(written(f.launch(false)), ["Address"]);
+    f.steps();
+
+    // An entity that maps the same way, and a class that only mentions JPA, compile alone.
+    f.write("app/src/main/java/p/Customer.java", &customer("@Id Long id; void changed() {}"));
+    assert_eq!(f.steps_of_launch(), ["javac app (main, 1 of 8 files)"]);
+    f.write("app/src/main/java/p/Plain.java", &mentions.replace("c =", "d ="));
+    assert_eq!(f.steps_of_launch(), ["javac app (main, 1 of 8 files)"]);
+
+    // Moving `@Id` to the getter makes `Address_` list getters.
+    f.write("app/src/main/java/p/Search.java", "package p;\nclass Search {}\n");
+    f.steps_of_launch();
+    f.write("app/src/main/java/p/Customer.java", &customer("Long id; @Id public Long getId() { return id; }"));
+    let reported = written(f.launch(false));
+    assert!(reported.contains(&"Address_".to_owned()) && !reported.contains(&"Plain".to_owned()), "{reported:?}");
+    assert_eq!(f.steps(), ["javac app (main, 1 of 8 files)", whole[0]]);
+}
+
+/// The server's own listing of the class path (javac 8 on Windows) finds what javac's does, in the
+/// same order: folders, archives, and a class that two folders have.
+#[test]
+fn the_servers_class_path_listing_keeps_the_order_of_the_entries() {
+    let Some(f) = Fixture::new(&[
+        (".mvn/jvm.config", "-Dopenidea.javac.packageFolders=true\n"),
+        (
+            "lib/src/main/java/p/Same.java",
+            "package p;\npublic class Same { public static int value() { return 1; } }\n",
+        ),
+        ("lib/src/main/java/p/q/OnlyLib.java", "package p.q;\npublic class OnlyLib {}\n"),
+        (
+            "app/src/main/java/p/Same.java",
+            "package p;\npublic class Same { public static String value() { return \"\"; } }\n",
+        ),
+        (
+            "app/src/test/java/r/UseTest.java",
+            "package r;\nimport p.*;\nclass UseTest { String s = Same.value(); p.q.OnlyLib lib; }\n",
+        ),
+    ]) else {
+        return;
+    };
+    f.launch(true);
+    assert!(f.out("t.app/test-classes/r/UseTest.class").is_file(), "{}", f.build_states());
+
+    // A package that a folder gets later is found, too.
+    f.write("lib/src/main/java/later/New.java", "package later;\npublic class New {}\n");
+    f.write("app/src/test/java/r/LaterTest.java", "package r;\nclass LaterTest { later.New n; }\n");
+    f.launch(true);
+    assert!(f.out("t.app/test-classes/r/LaterTest.class").is_file(), "{}", f.build_states());
+}
+
+/// The server's own listing with what goes beyond plain classes: sources a processor generates into
+/// a package it also reads, a class that is gone, and an incremental build that has the module's own
+/// classes on the class path while it writes them.
+#[test]
+fn the_servers_class_path_listing_sees_what_the_compilation_writes() {
+    generated_source_follows_its_origin(&[(".mvn/jvm.config", "-Dopenidea.javac.packageFolders=true\n")]);
+
+    let Some(f) = Fixture::new(&[
+        (".mvn/jvm.config", "-Dopenidea.javac.packageFolders=true\n"),
+        ("lib/src/main/java/p/Used.java", "package p;\npublic class Used { public static int v() { return 1; } }\n"),
+        ("app/src/main/java/r/One.java", "package r;\npublic class One { int v = p.Used.v(); Two two; }\n"),
+        ("app/src/main/java/r/Two.java", "package r;\npublic class Two {}\n"),
+    ]) else {
+        return;
+    };
+    f.launch(true);
+    f.write(
+        "app/src/main/java/r/One.java",
+        "package r;\npublic class One { int v = p.Used.v(); Two two; Three three; }\n",
+    );
+    f.write("app/src/main/java/r/Three.java", "package r;\npublic class Three { Two two; }\n");
+    f.launch(true);
+    assert!(f.out("t.app/classes/r/Three.class").is_file(), "{}", f.build_states());
+
+    fs::remove_file(f.root.join("lib/src/main/java/p/Used.java")).unwrap();
+    let failed = f.launch(false);
+    assert!(failed.failure.is_some(), "a removed class is not found any more: {:?}", failed.messages);
+}
+
 /// Lombok before 1.18.2 casts its environment to javac's own and otherwise generates nothing,
 /// so the server's wrapper must leave it alone (#3971).
 #[test]
@@ -2575,15 +3500,84 @@ fn the_servers_processor_wrapper_leaves_lombok_unwrapped() {
 }
 
 fn generated_source_follows_its_origin(extra: &[(&str, &str)]) {
+    // Like MapStruct: one generated source per annotated class, naming it as the originating element.
+    follows_its_origin("proc.P", "Impl", ", e", extra);
+}
+
+/// With `processor` generating a source named with `suffix` for each annotated class; `element` is the
+/// originating element it passes.
+fn follows_its_origin(processor: &str, suffix: &str, element: &str, extra: &[(&str, &str)]) {
     let tmp = tempfile::tempdir().unwrap();
     if tools().is_none() {
         return;
     }
-    // Like MapStruct: one generated source per annotated class, naming it as the originating element.
     let dir = processor_dir(
         tmp.path(),
         &format!(
-            "{PROCESSOR_IMPORTS}@SupportedAnnotationTypes(\"p.Svc\")\npublic class P extends AbstractProcessor {{\n  @Override public SourceVersion getSupportedSourceVersion() {{ return SourceVersion.latestSupported(); }}\n  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {{\n    for (TypeElement a : annotations) for (Element e : env.getElementsAnnotatedWith(a)) {{\n      String name = e.getSimpleName() + \"Impl\";\n      try (Writer w = processingEnv.getFiler().createSourceFile(\"p.\" + name, e).openWriter()) {{\n        w.write(\"package p;\\npublic class \" + name + \" {{ \" + e.getSimpleName() + \" of; }}\\n\");\n      }} catch (Exception ex) {{ throw new RuntimeException(ex); }}\n    }}\n    return false;\n  }}\n}}\n"
+            "{PROCESSOR_IMPORTS}@SupportedAnnotationTypes(\"p.Svc\")\npublic class P extends AbstractProcessor {{\n  @Override public SourceVersion getSupportedSourceVersion() {{ return SourceVersion.latestSupported(); }}\n  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {{\n    for (TypeElement a : annotations) for (Element e : env.getElementsAnnotatedWith(a)) {{\n      String name = e.getSimpleName() + \"{suffix}\";\n      try (Writer w = processingEnv.getFiler().createSourceFile(\"p.\" + name{element}).openWriter()) {{\n        w.write(\"package p;\\npublic class \" + name + \" {{ \" + e.getSimpleName() + \" of; }}\\n\");\n      }} catch (Exception ex) {{ throw new RuntimeException(ex); }}\n    }}\n    return false;\n  }}\n}}\n"
+        ),
+    );
+    if let Some((package, class)) = processor.rsplit_once('.').filter(|_| processor != "proc.P") {
+        let source = format!(
+            "package {package};\n@javax.annotation.processing.SupportedAnnotationTypes(\"p.Svc\")\npublic class {class} extends proc.P {{}}\n"
+        );
+        write(tmp.path(), &format!("{class}.java"), &source);
+        let javac = PathBuf::from(std::env::var_os("JAVA_HOME").unwrap()).join("bin/javac");
+        let mut compile = std::process::Command::new(javac);
+        compile.arg("-proc:none").arg("-cp").arg(&dir).arg("-d").arg(&dir);
+        assert!(compile.arg(tmp.path().join(format!("{class}.java"))).status().unwrap().success());
+    }
+    let pom = app_pom_with_processor(&dir).replace("<arg>proc.P</arg>", &format!("<arg>{processor}</arg>"));
+    let files: Vec<(&str, &str)> = [
+        ("app/pom.xml", pom.as_str()),
+        ("app/src/main/java/p/Svc.java", "package p;\npublic @interface Svc {}\n"),
+        ("app/src/main/java/p/A.java", "package p;\n@Svc public class A {}\n"),
+        ("app/src/main/java/p/B.java", "package p;\n@Svc public class B {}\n"),
+    ]
+    .into_iter()
+    .chain(extra.iter().copied())
+    .collect();
+    let Some(f) = Fixture::new(&files) else {
+        return;
+    };
+    f.steps_of_launch();
+    let [a_impl, b_impl] = ["A", "B"].map(|name| f.out(&format!("t.app/classes/p/{name}{suffix}.class")));
+    assert!(a_impl.is_file() && b_impl.is_file());
+
+    // A change to A compiles A alone, and regenerates AImpl with it.
+    f.write("app/src/main/java/p/A.java", "package p;\n@Svc public class A { void changed() {} }\n");
+    let steps = f.steps_of_launch();
+    assert_eq!(steps, ["javac app (main, 1 of 3 files)"], "{}", f.build_states());
+    assert!(a_impl.is_file());
+
+    // Deleting A takes AImpl's source and class with it.
+    fs::remove_file(f.root.join("app/src/main/java/p/A.java")).unwrap();
+    f.steps_of_launch();
+    assert!(!a_impl.exists());
+    assert!(!f.out("t.app/classes/p/A.class").exists());
+    assert!(b_impl.is_file());
+}
+
+#[test]
+fn a_single_origin_output_follows_its_source() {
+    single_origin_output_follows_its_source(&[]);
+}
+
+#[test]
+fn a_single_origin_output_follows_its_source_through_the_servers_processor_wrapper() {
+    single_origin_output_follows_its_source(&[(".mvn/jvm.config", "-Dopenidea.javac.recordOrigins=true\n")]);
+}
+
+fn single_origin_output_follows_its_source(extra: &[(&str, &str)]) {
+    let tmp = tempfile::tempdir().unwrap();
+    if tools().is_none() {
+        return;
+    }
+    // One resource per annotated class, naming that class as the originating element.
+    let dir = processor_dir(
+        tmp.path(),
+        &format!(
+            "{PROCESSOR_IMPORTS}@SupportedAnnotationTypes(\"p.Svc\")\npublic class P extends AbstractProcessor {{\n  @Override public SourceVersion getSupportedSourceVersion() {{ return SourceVersion.latestSupported(); }}\n  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {{\n    for (TypeElement a : annotations) for (Element e : env.getElementsAnnotatedWith(a)) {{\n      String simple = e.getSimpleName().toString();\n      try (Writer w = processingEnv.getFiler().createResource(StandardLocation.CLASS_OUTPUT, \"\", \"META-INF/\" + simple + \".txt\", e).openWriter()) {{\n        w.write(\"from \" + simple);\n      }} catch (Exception ex) {{ throw new RuntimeException(ex); }}\n    }}\n    return false;\n  }}\n}}\n"
         ),
     );
     let pom = app_pom_with_processor(&dir);
@@ -2599,22 +3593,106 @@ fn generated_source_follows_its_origin(extra: &[(&str, &str)]) {
     let Some(f) = Fixture::new(&files) else {
         return;
     };
+    let a = f.out("t.app/classes/META-INF/A.txt");
+    let b = f.out("t.app/classes/META-INF/B.txt");
     f.steps_of_launch();
-    let a_impl = f.out("t.app/classes/p/AImpl.class");
-    assert!(a_impl.is_file() && f.out("t.app/classes/p/BImpl.class").is_file());
+    assert_eq!(fs::read_to_string(&a).unwrap(), "from A");
+    assert_eq!(fs::read_to_string(&b).unwrap(), "from B");
 
-    // A change to A compiles A alone, and regenerates AImpl with it.
+    // A change compiles A alone and regenerates A's output.
     f.write("app/src/main/java/p/A.java", "package p;\n@Svc public class A { void changed() {} }\n");
-    let steps = f.steps_of_launch();
-    assert_eq!(steps, ["javac app (main, 1 of 3 files)"], "{}", f.build_states());
-    assert!(a_impl.is_file());
+    assert_eq!(f.steps_of_launch(), ["javac app (main, 1 of 3 files)"], "{}", f.build_states());
+    assert_eq!(fs::read_to_string(&a).unwrap(), "from A");
 
-    // Deleting A takes AImpl's source and class with it.
+    // A changed output is written again with its source.
+    fs::write(&a, "changed outside").unwrap();
+    assert_eq!(f.steps_of_launch(), ["javac app (main, 1 of 3 files)"], "{}", f.build_states());
+    assert_eq!(fs::read_to_string(&a).unwrap(), "from A");
+
+    // Deleting A removes its output; B's stays.
     fs::remove_file(f.root.join("app/src/main/java/p/A.java")).unwrap();
     f.steps_of_launch();
-    assert!(!a_impl.exists());
-    assert!(!f.out("t.app/classes/p/A.class").exists());
-    assert!(f.out("t.app/classes/p/BImpl.class").is_file());
+    assert!(!a.exists());
+    assert_eq!(fs::read_to_string(&b).unwrap(), "from B");
+}
+
+#[test]
+fn a_multi_origin_output_compiles_the_set_from_scratch() {
+    let tmp = tempfile::tempdir().unwrap();
+    if tools().is_none() {
+        return;
+    }
+    // One resource for all annotated classes, naming all of them as originating elements.
+    let dir = processor_dir(
+        tmp.path(),
+        &format!(
+            "{PROCESSOR_IMPORTS}@SupportedAnnotationTypes(\"p.Svc\")\npublic class P extends AbstractProcessor {{\n  @Override public SourceVersion getSupportedSourceVersion() {{ return SourceVersion.latestSupported(); }}\n  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {{\n    for (TypeElement a : annotations) {{\n      Element[] elements = env.getElementsAnnotatedWith(a).toArray(new Element[0]);\n      if (elements.length == 0) continue;\n      try (Writer w = processingEnv.getFiler().createResource(StandardLocation.CLASS_OUTPUT, \"\", \"META-INF/multi.txt\", elements).openWriter()) {{\n        for (Element e : elements) w.write(e.getSimpleName() + \"\\n\");\n      }} catch (Exception ex) {{ throw new RuntimeException(ex); }}\n    }}\n    return false;\n  }}\n}}\n"
+        ),
+    );
+    let Some(f) = Fixture::new(&[
+        ("app/pom.xml", &app_pom_with_processor(&dir)),
+        ("app/src/main/java/p/Svc.java", "package p;\npublic @interface Svc {}\n"),
+        ("app/src/main/java/p/A.java", "package p;\n@Svc public class A {}\n"),
+        ("app/src/main/java/p/B.java", "package p;\n@Svc public class B {}\n"),
+    ]) else {
+        return;
+    };
+    let multi = f.out("t.app/classes/META-INF/multi.txt");
+    f.steps_of_launch();
+    let before = fs::read_to_string(&multi).unwrap();
+    assert!(before.contains("A") && before.contains("B"), "{before}");
+
+    f.write("app/src/main/java/p/A.java", "package p;\n@Svc public class A { void changed() {} }\n");
+    assert_eq!(f.steps_of_launch(), ["javac app (main, 3 files)"], "{}", f.build_states());
+    let after = fs::read_to_string(&multi).unwrap();
+    assert!(after.contains("A") && after.contains("B"), "{after}");
+}
+
+#[test]
+fn a_new_annotated_class_that_takes_over_a_tracked_output_compiles_from_scratch() {
+    output_origin_change_compiles_from_scratch(false);
+}
+
+#[test]
+fn annotating_an_existing_class_that_takes_over_a_tracked_output_compiles_from_scratch() {
+    output_origin_change_compiles_from_scratch(true);
+}
+
+fn output_origin_change_compiles_from_scratch(existing_b: bool) {
+    let tmp = tempfile::tempdir().unwrap();
+    if tools().is_none() {
+        return;
+    }
+    // One resource for every annotated class of the compilation, naming all of them.
+    let dir = processor_dir(
+        tmp.path(),
+        &format!(
+            "{PROCESSOR_IMPORTS}@SupportedAnnotationTypes(\"p.Svc\")\npublic class P extends AbstractProcessor {{\n  @Override public SourceVersion getSupportedSourceVersion() {{ return SourceVersion.latestSupported(); }}\n  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {{\n    List<Element> found = new ArrayList<>();\n    for (TypeElement a : annotations) found.addAll(env.getElementsAnnotatedWith(a));\n    if (found.isEmpty()) return false;\n    try (Writer w = processingEnv.getFiler().createResource(StandardLocation.CLASS_OUTPUT, \"\", \"META-INF/multi.txt\", found.toArray(new Element[0])).openWriter()) {{\n      for (Element e : found) w.write(e.getSimpleName() + \"\\n\");\n    }} catch (Exception ex) {{ throw new RuntimeException(ex); }}\n    return false;\n  }}\n}}\n"
+        ),
+    );
+    let pom = app_pom_with_processor(&dir);
+    let mut files: Vec<(&str, &str)> = vec![
+        ("app/pom.xml", pom.as_str()),
+        ("app/src/main/java/p/Svc.java", "package p;\npublic @interface Svc {}\n"),
+        ("app/src/main/java/p/A.java", "package p;\n@Svc public class A {}\n"),
+    ];
+    if existing_b {
+        files.push(("app/src/main/java/p/B.java", "package p;\npublic class B {}\n"));
+    }
+    let Some(f) = Fixture::new(&files) else {
+        return;
+    };
+    let multi = f.out("t.app/classes/META-INF/multi.txt");
+    f.steps_of_launch();
+    assert_eq!(fs::read_to_string(&multi).unwrap().trim(), "A");
+
+    // Only B compiles incrementally, and the processor writes the same path from B alone: the
+    // build must compile every source from scratch in this build, finding A and B.
+    f.write("app/src/main/java/p/B.java", "package p;\n@Svc public class B {}\n");
+    let steps = f.steps_of_launch();
+    assert_eq!(steps.last().map(String::as_str), Some("javac app (main, 3 files)"), "{steps:?}\n{}", f.build_states());
+    let text = fs::read_to_string(&multi).unwrap();
+    assert!(text.contains('A') && text.contains('B'), "{text}");
 }
 
 /// A POM of `t:<artifact>:<version>` with `deps` (`artifact:version`) of group `t`.
@@ -2958,6 +4036,14 @@ fn launch_output(f: &Fixture) -> String {
     let built = f.launch(false);
     assert_eq!(built.failure, None, "{:?}", built.messages);
     run_app(&built.class_paths)
+}
+
+#[test]
+fn a_processor_can_compile_before_its_own_service_provider_exists() {
+    let Some(f) = processor_workspace(false, &generating_processor("\"first\"")) else { return };
+    // Let javac discover processors even while compiling the module that registers proc.P.
+    f.write("proc/pom.xml", &standalone_pom("proc", "1", &[]));
+    assert_eq!(launch_output(&f), "first");
 }
 
 #[test]
@@ -3384,7 +4470,7 @@ fn parallel_compilation_matches_sequential_outputs_byte_for_byte() {
         let force = BTreeSet::new();
         let cancel = CancellationToken::new();
         let mut messages = Vec::new();
-        let mut written_classes = Vec::new();
+        let mut compiled = Compiled::default();
         let failed = build
             .compile_projects_with_workers(
                 Reactor::Maven(&maven_project),
@@ -3396,13 +4482,13 @@ fn parallel_compilation_matches_sequential_outputs_byte_for_byte() {
                 &cancel,
                 &|_| {},
                 &mut messages,
-                &mut written_classes,
+                &mut compiled,
             )
             .unwrap();
         assert!(!failed, "{label} build failed: {messages:?}");
 
         let rel_written: Vec<PathBuf> =
-            written_classes.iter().map(|p| p.strip_prefix(&out_root).unwrap().to_path_buf()).collect();
+            compiled.classes.iter().map(|p| p.strip_prefix(&out_root).unwrap().to_path_buf()).collect();
         let mut class_bytes: BTreeMap<PathBuf, Vec<u8>> = BTreeMap::new();
         fn collect(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
             for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -3612,7 +4698,7 @@ fn a_launch_does_not_prepare_unrelated_sibling_reactors() {
         ("core", core.clone()),
         ("app", standalone_pom("app", "1", &["core:1.0-SNAPSHOT"])),
     ];
-    let Some(f) = workspace(&projects, &[core], &SOURCES) else { return };
+    let Some(mut f) = workspace(&projects, &[core], &SOURCES) else { return };
     f.steps();
     let built = f.launch(false);
     assert_eq!(built.failure, None, "{:?}", built.messages);
@@ -3624,6 +4710,19 @@ fn a_launch_does_not_prepare_unrelated_sibling_reactors() {
 
     // A second launch with nothing changed hits the prepare cache immediately.
     assert_eq!(f.steps_of_launch(), Vec::<String>::new());
+
+    // A sync of a sibling has no effect, but a linked producer refreshes the consumer
+    // even if its own effective POM did not change.
+    let set_resolution = |f: &mut Fixture, dir: &str| {
+        let projects = &mut f.model.maven.as_mut().unwrap().projects;
+        projects.iter_mut().find(|p| p.dir == dir).unwrap().resolution = Some(1);
+    };
+    set_resolution(&mut f, "ap-center");
+    assert!(f.steps_of_launch().is_empty());
+    set_resolution(&mut f, "core");
+    let steps = f.steps_of_launch();
+    assert!(steps.iter().any(|s| s.contains("process-resources") && s.contains("(in app)")), "{steps:?}");
+    assert!(f.steps_of_launch().is_empty());
 
     // Editing an unrelated sibling service must not invalidate `app`'s cached build.
     f.write("ap-center/pom.xml", &standalone_pom("ap-center", "2", &[]));
@@ -3900,4 +4999,120 @@ fn a_change_in_a_shared_linked_module_reaches_every_user() {
     f.write("core/common/src/main/java/c/C.java", &constant("22"));
     f.steps_of_launch();
     assert_eq!(run_app(&f.launch(false).class_paths), "2222");
+}
+
+#[test]
+fn a_skipped_test_compiles_when_it_is_run_or_recompiled() {
+    let pom = ROOT_POM.replacen("<properties>", "<properties><maven.test.skip>true</maven.test.skip>", 1);
+    assert_ne!(pom, ROOT_POM);
+    let Some(f) = Fixture::new(&[
+        ("pom.xml", &pom),
+        (
+            "lib/src/main/java/l/L.java",
+            "package l;\npublic class L { public static String name() { return \"l\"; } }\n",
+        ),
+        ("app/src/main/java/a/A.java", "package a;\npublic class A {}\n"),
+        ("app/src/test/java/a/ATest.java", "package a;\npublic class ATest { String s = l.L.name(); }\n"),
+        ("app/src/test/resources/case.txt", "one\n"),
+        ("lib/src/test/java/l/Broken.java", "package l;\nclass Broken { Missing m; }\n"),
+    ]) else {
+        return;
+    };
+    // Ordinary builds follow the POM.
+    assert_eq!(f.build(Target::Project).failure, None);
+    let built = f.launch(true);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    let output = built.class_paths.iter().find(|dir| dir.join("a/ATest.class").is_file()).expect("the test's classes");
+    assert_eq!(fs::read_to_string(output.join("case.txt")).unwrap(), "one\n");
+    // Nothing changed: nothing to do.
+    f.steps();
+    assert_eq!(f.launch(true).failure, None);
+    assert_eq!(f.steps(), Vec::<String>::new());
+
+    let class = output.join("a/ATest.class");
+    fs::remove_file(&class).unwrap();
+    assert_eq!(f.build(Target::File(&f.root.join("app/src/test/java/a/ATest.java"))).failure, None);
+    assert!(class.is_file());
+    assert_eq!(f.build(Target::Project).failure, None);
+    assert!(class.is_file());
+}
+
+#[test]
+fn republished_dependency_refreshes_the_launch_once() {
+    let pom = |name, deps: &[&str]| standalone_pom(name, "1", deps);
+    let installed = [pom("legacy", &[]), pom("shared", &[]), pom("bridge", &["legacy:1"])];
+    let app = pom("app", &["shared:1", "bridge:1"]);
+    let Some(mut f) = workspace(&[("app", app)], &installed, &[SOURCES[1]]) else { return };
+    let p = &f.model.maven.as_ref().unwrap().projects[0];
+    let options = crate::sync::SyncOptions {
+        maven_command: Some(p.command.clone()),
+        maven_options: p.options.clone(),
+        env: p.env.clone(),
+        maven_repo: Some(f.root.join(".repo")),
+        maven_settings: ide_core::settings::MavenSettings {
+            linked_projects: vec!["app/pom.xml".into()],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let sync = |f: &mut Fixture| {
+        crate::sync::sync_maven(&f.root, &f.cache, &options, &CancellationToken::new(), &|_| {}).unwrap();
+        // Launch reloads the project from disk, including the last sync's resolution.
+        f.model = crate::load_linked(
+            &f.root,
+            &f.cache,
+            options.maven_repo.clone(),
+            &options.maven_settings,
+            &Default::default(),
+            &Default::default(),
+        );
+        let m = f.model.maven.as_mut().unwrap();
+        assert_eq!(m.sync_error, None);
+        assert!(!m.stale);
+        let app = &mut m.projects[0];
+        assert!(app.resolution.is_some());
+        app.command = options.maven_command.clone().unwrap();
+        app.env = options.env.clone();
+        app.options = options.maven_options.clone();
+    };
+    sync(&mut f);
+    let old = |p: &PathBuf| p.ends_with("legacy-1.jar");
+    let first = f.launch(false);
+    assert_eq!(first.failure, None);
+    assert!(first.class_paths.iter().any(old), "{:?}", first.class_paths);
+    assert!(f.steps_of_launch().is_empty());
+    // Same GAV and JAR, but the new POM depends on a library the app already has.
+    f.write(".repo/t/bridge/1/bridge-1.pom", &pom("bridge", &["shared:1"]));
+    sync(&mut f);
+    let bridge =
+        f.model.maven.as_ref().unwrap().projects[0].dependencies.iter().find(|d| d.artifact_id == "bridge").unwrap();
+    assert!(bridge.children.iter().all(|d| !d.resolved()));
+    assert!(bridge.children.iter().any(|d| d.artifact_id == "shared"));
+    let next = f.launch(false);
+    assert_eq!(next.failure, None);
+    assert!(!next.class_paths.iter().any(old), "{:?}", next.class_paths);
+    assert!(next.class_paths.iter().any(|p| p.ends_with("shared-1.jar")));
+    let steps = f.steps();
+    assert_eq!(steps.iter().filter(|s| s.contains("process-resources")).count(), 1, "{steps:?}");
+    let dir = model::reactor_dir(&f.cache, "app");
+    for name in ["prepare.json", "model.json"] {
+        assert!(!std::fs::read_to_string(dir.join(name)).unwrap().contains("legacy-1.jar"));
+    }
+    sync(&mut f);
+    f.service = JavaBuildService::default();
+    assert!(f.steps_of_launch().is_empty());
+    f.write(SOURCES[1].0, &APP_SRC.replace("c.C.name()", "42"));
+    assert_eq!(f.steps_of_launch(), ["javac app (main, 1 file)"]);
+    assert_eq!(run_app(&f.launch(false).class_paths), "42");
+
+    // A failed sync cannot replace the last complete resolution with direct dependencies.
+    let m = f.model.maven.as_mut().unwrap();
+    let saved = m.projects[0].resolution;
+    let mut broken = options.clone();
+    broken.maven_options.push("invalid-lifecycle-phase".into());
+    crate::sync::sync_maven(&f.root, &f.cache, &broken, &CancellationToken::new(), &|_| {}).unwrap();
+    crate::sync::apply_maven_cache(&f.root, &f.cache, m);
+    assert!(m.sync_error.is_some());
+    assert_eq!(m.projects[0].resolution, saved);
+    assert!(f.steps_of_launch().is_empty());
 }

@@ -56,6 +56,8 @@ export interface CommentEditorProps {
   autoFocus?: boolean;
   /** Empty the field after a successful submit (new comments and replies). */
   clearOnSubmit?: boolean;
+  /** Allow the next edit while submitting a snapshot of this draft. */
+  editableWhileSubmitting?: boolean;
   /** Keep the draft editable if the provider withdraws permission while it is open. */
   submitDisabled?: boolean;
   /** Allows submitting an empty text (editing a review body to nothing is not allowed). */
@@ -82,6 +84,7 @@ export function CommentEditor({
   placeholder,
   autoFocus,
   clearOnSubmit,
+  editableWhileSubmitting,
   submitDisabled,
   allowEmpty,
   onTextChange,
@@ -125,6 +128,7 @@ export function CommentEditor({
   };
 
   const runExtra = async (a: CommentEditorAction) => {
+    if (fieldState.getState().busy) return;
     fieldState.setState({ busy: true, error: null });
     try {
       await a.onClick();
@@ -206,7 +210,7 @@ export function CommentEditor({
             path={path}
             className={styles.textarea}
             value={text}
-            readOnly={busy}
+            readOnly={busy && !editableWhileSubmitting}
             spellCheck
             placeholder={placeholder ? t(placeholder) : undefined}
             ariaLabel={placeholder ? t(placeholder) : t(submitLabel)}

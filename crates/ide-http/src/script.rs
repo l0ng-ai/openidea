@@ -439,6 +439,7 @@ mod tests {
             redirects: vec![],
             body: Some(body.into()),
             size: body.len() as f64,
+            size_at_least: false,
             truncated: false,
             saved_to: None,
             raw_body_saved: false,

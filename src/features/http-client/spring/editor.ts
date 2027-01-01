@@ -28,7 +28,6 @@ import { requestUrlAt } from "../urlIntention";
 import { executeAction } from "@/platform/actions";
 import { writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
-import { call, commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { gutterIconMarkup, iconMarkup, showContextMenu, type MenuItem } from "@/ui";
@@ -48,28 +47,13 @@ import {
 import { constantPool } from "./constants";
 import { springAt, springControllers, type Controller, type Endpoint } from "./endpoints";
 import { findClientItems } from "./feignNavigation";
-import { bodyLookup, findHost, renderRequest, requestAddress, skeleton, type SourceReader } from "./request";
+import { bodyLookup, findHost, renderRequest, requestAddress, skeleton } from "./request";
 import { parseSource } from "./source";
+import { GENERATE_REQUEST, GENERATE_CONTROLLER_REQUESTS, URL_ACTIONS, COPY_URL, MODULE_ENDPOINTS } from "./actionIds";
+import { sourceReader } from "./sourceReader";
 import styles from "../HttpClient.module.css";
 
 export const SPRING_LANGUAGES = new Set(["java", "kotlin"]);
-export const GENERATE_REQUEST = "http.generateSpringRequest";
-export const GENERATE_CONTROLLER_REQUESTS = "http.generateSpringControllerRequests";
-
-export const URL_ACTIONS = "http.springUrlActions";
-export const COPY_URL = "http.copySpringUrl";
-export const MODULE_ENDPOINTS = "http.showModuleEndpoints";
-
-export const sourceReader: SourceReader = {
-  read: async (path) => {
-    try {
-      return await call(commands.fsReadText(path));
-    } catch {
-      return null;
-    }
-  },
-  filesNamed: (name) => call(commands.findFilesNamed(name)),
-};
 
 /** Controllers of `text`, with the other classes' constants loaded so far. */
 function controllersIn(text: string): Controller[] {
@@ -105,7 +89,7 @@ export async function generateRequests(sourcePath: string, text: string, targets
   try {
     const root = useProject.getState().project?.root ?? null;
     const [host, lookup] = await Promise.all([
-      findHost(sourcePath, root, sourceReader),
+      findHost(sourcePath, root, sourceReader, targets[0]!.endpoint.framework === "Spring"),
       bodyLookup(
         sourcePath,
         parseSource(text),
@@ -211,8 +195,8 @@ export function springTarget(arg?: unknown) {
   const text = e.view.state.doc.toString();
   const at = offset ?? e.view.state.selection.main.head;
   const { spring, jaxrs } = allControllersIn(e.ctx.path, text);
-  const { controller, endpoint } = controllerAt(spring, jaxrs, at);
-  return { view: e.view, sourcePath: e.ctx.path, text, at, path, controller, endpoint };
+  const { controller, endpoint, framework } = controllerAt(spring, jaxrs, at);
+  return { view: e.view, sourcePath: e.ctx.path, text, at, path, controller, endpoint, framework };
 }
 
 /** The generate actions at the caret of the active editor. */
@@ -392,7 +376,8 @@ export async function copyUrlAtCaret(arg?: unknown): Promise<void> {
   }
   try {
     const root = useProject.getState().project?.root ?? null;
-    await writeClipboardText(requestAddress(await findHost(target.sourcePath, root, sourceReader), path));
+    const host = await findHost(target.sourcePath, root, sourceReader, target.framework === "spring");
+    await writeClipboardText(requestAddress(host, path));
   } catch (err) {
     notifications().notify({
       level: "error",

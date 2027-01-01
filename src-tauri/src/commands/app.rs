@@ -8,7 +8,7 @@ use ide_workspace::{RecentProject, RecentProjectGroup};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::PathBuf;
-use tauri::{Manager, State, Window};
+use tauri::{AppHandle, Manager, State, Window};
 
 #[derive(Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +23,8 @@ pub struct AppInfo {
     pub wayland: bool,
     /// Linux: the WebKitGTK release the app runs against (`major.minor.micro`).
     pub webkit_version: Option<String>,
+    /// Linux: the desktop shows a count on the app's launcher (`app_badge.rs`).
+    pub launcher_badge: bool,
     /// Caption buttons of the frameless title bar: the desktop's layout on Linux.
     pub window_buttons: ide_core::platform::WindowButtonLayout,
 }
@@ -39,13 +41,25 @@ fn webkit_version() -> Option<String> {
     }
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+fn launcher_badge(app: &AppHandle) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        crate::app_badge::supported(app)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 use ide_host::ops::project::LightEditInfo;
 pub use ide_host::ops::project::ProjectInfo;
 
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub fn app_info(state: State<'_, AppState>) -> AppInfo {
+pub fn app_info(app: AppHandle, state: State<'_, AppState>) -> AppInfo {
     state.note_ipc();
     AppInfo {
         version: env!("CARGO_PKG_VERSION").into(),
@@ -58,6 +72,7 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
         #[cfg(not(target_os = "linux"))]
         wayland: false,
         webkit_version: webkit_version(),
+        launcher_badge: launcher_badge(&app),
         #[cfg(target_os = "linux")]
         window_buttons: ide_core::platform::WindowButtonLayout::for_linux(
             crate::linux_window_state::decoration_layout().as_deref(),
@@ -189,20 +204,6 @@ fn project_info(project: &crate::state::Project) -> ProjectInfo {
     ide_host::ops::project::info(project)
 }
 
-/// File › Rename Project…: the project's display name (title bar, recent
-/// projects); an empty `name` restores the folder name. Stored in the project's settings.
-#[desktop_command(trust = always)]
-#[tauri::command]
-#[specta::specta]
-pub fn project_rename(window: Window, state: State<'_, AppState>, name: String) -> IdeResult<ProjectInfo> {
-    let project = ide_host::ops::project::rename(&state.host, window.label(), &name)?;
-    let info = project_info(&project);
-    state.record_project(&project)?;
-    let _ = window.set_title(&info.display_name);
-    state.sink.emit(ide_core::IdeEvent::WindowGroupsChanged);
-    Ok(info)
-}
-
 // Not on the main thread: closing stops the project's language servers, runs and file watcher.
 pub(crate) fn close_project(window: Window) {
     let state = window.state::<AppState>();
@@ -261,6 +262,12 @@ pub(crate) async fn settings_set(
     .map_err(|_| IdeError::internal("settings worker panicked"))?
 }
 
+fn apply_external_links(state: &AppState) {
+    if !state.host.global_settings.read_effective(|s| s.debugger.allow_external_links) {
+        state.built_in_server.urls.disable();
+    }
+}
+
 fn settings_set_now(
     state: &AppState,
     window: &str,
@@ -273,9 +280,11 @@ fn settings_set_now(
     if key == "toolDownloads" || key.starts_with("toolDownloads.") {
         state.plugins.set_downloads(state.host.global_settings.effective().tool_downloads);
     }
-    if key == "debugger" || key == "debugger.builtInServerPort" {
-        let port = state.host.global_settings.effective().debugger.built_in_server_port;
-        state.built_in_server.apply(state.app.clone(), state.host.clone(), port);
+    if !applied.project_scope && matches!(key, "debugger" | "debugger.allowExternalLinks") {
+        apply_external_links(state);
+    }
+    if matches!(key, "debugger" | "debugger.builtInServerEnabled" | "debugger.builtInServerPort") {
+        state.built_in_server.apply(state.app.clone(), state.host.clone());
     }
     if !applied.project_scope
         && (key == "general" || key == "general.openProjectIn")
@@ -351,6 +360,7 @@ pub async fn settings_import(window: Window, state: State<'_, AppState>, path: P
 /// After the global settings file was replaced: every window and service re-reads it. Returns
 /// the calling window's effective settings.
 async fn global_settings_replaced(window: &Window, state: &AppState) -> Settings {
+    apply_external_links(state);
     ide_host::ops::agent::move_user_mcp_values(&state.host);
     for project in state.projects() {
         let effective = project.settings.reload();
@@ -481,6 +491,13 @@ pub(crate) fn project_current(window: Window) -> Option<ProjectInfo> {
     state.project(window.label()).ok().filter(|p| !p.light).map(|p| project_info(&p))
 }
 
+// Plugin tool discovery may call into Wasm, so keep it off the IPC thread.
+pub(crate) fn mcp_server_tools(window: Window) -> IdeResult<ide_agent::McpProbeResult> {
+    let state = window.state::<AppState>();
+    state.note_ipc();
+    ide_host::mcp::service::mcp_server_tools(&state.host, window.label())
+}
+
 // Off the IPC thread: Gradle source roots may walk the project for builds, slow on a network share.
 pub(crate) fn project_roots(window: Window) -> IdeResult<ide_workspace::ProjectRoots> {
     let state = window.state::<AppState>();
@@ -592,7 +609,6 @@ ide_command::desktop_domain!(
     light_edit_open,
     light_edit_open_untitled,
     log_frontend,
-    project_rename,
     project_trust_add_location,
     recent_import_jetbrains,
     recent_project_groups,

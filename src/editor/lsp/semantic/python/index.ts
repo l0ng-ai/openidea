@@ -7,7 +7,9 @@ import type { LanguageSemantics } from "../languages";
 import { registerLanguageSemantics } from "../languages";
 import {
   pythonFallbackRanges,
+  pythonRangesIn,
   pythonSymbolClasses,
+  pythonSymbolKindAt,
   pythonSymbolKinds,
   pythonSyntaxRanges,
   type PythonSymbolKind,
@@ -18,11 +20,13 @@ import { pythonCreateFixes } from "./createFromUsage";
 import { pythonTypeHintIntentions } from "./typeHints";
 import { pythonStringIntentions } from "./stringFormat";
 import { pythonQuoteIntentions } from "./quotes";
+import { pythonRawStringIntentions } from "./rawString";
 import { pythonCopyStringIntentions } from "./copyString";
 import { pythonTripleQuotedIntentions } from "./tripleQuoted";
 import { pythonCollectionIntentions } from "./collections";
 import { pythonDictFormIntentions } from "./dictForm";
 import { pythonDocstringIntentions } from "./docstring";
+import { pythonDocstringTypeIntentions } from "./docstringTypes";
 import { pythonInvertIfIntentions } from "./invertIf";
 import { pythonDeMorganIntentions } from "./deMorgan";
 import { pythonFlipComparisonIntentions } from "./flipComparison";
@@ -30,9 +34,16 @@ import { pythonNegateComparisonIntentions } from "./negateComparison";
 import { pythonConditionalIntentions } from "./conditional";
 import { pythonSplitIfIntentions } from "./splitIf";
 import { pythonLambdaIntentions } from "./lambdaToFunction";
+import { pythonComprehensionIntentions } from "./comprehension";
+import { pythonForToComprehensionIntentions } from "./forToComprehension";
 import { pythonLibraryImports } from "./libraryImports";
+import { pythonImportStyleIntentions } from "./relativeImport";
+import { pythonImportFormIntentions } from "./importForm";
+import { pythonImportAliasIntentions } from "./importAlias";
 import { pythonYieldFromIntentions } from "./yieldFrom";
 import { pythonTypeCommentIntentions } from "./typeComment";
+import { pythonMethodToPropertyIntentions } from "./methodToProperty";
+import { pythonTemplateStringIntentions } from "./templateString";
 
 /** Server tokens these kinds override: the kind's own classes replace the generic ones. */
 const VARIABLE_KINDS = new Set<PythonSymbolKind>([
@@ -58,10 +69,14 @@ const SYMBOL_BASES = new Set([
 
 const pythonSemantics: LanguageSemantics = {
   symbolKinds: pythonSymbolKinds,
+  symbolKindAt: pythonSymbolKindAt,
   syntaxRanges: (tree, doc, symbols, format) =>
     pythonSyntaxRanges(tree, doc, symbols as Map<string, PythonSymbolKind>, format),
   fallbackRanges: (tree, doc, rainbow, symbols) =>
     pythonFallbackRanges(tree, doc, rainbow, symbols as Map<string, PythonSymbolKind>),
+  rangesIn: (tree, doc, windows, rainbow, format) => pythonRangesIn(tree, doc, windows, rainbow, format),
+  // Decorators and the first statement of a body can sit some text before the node they classify.
+  rangesReach: 300,
   tokenClasses({ type, modifiers, kind, classes }) {
     if (modifiers.includes("static")) classes.push("cm-sem-python-static");
     if (type === "method") classes.push("cm-sem-python-method-call");
@@ -79,11 +94,13 @@ const pythonSemantics: LanguageSemantics = {
       ...pythonMemberIntentions(view),
       ...pythonStringIntentions(view),
       ...pythonQuoteIntentions(view),
+      ...pythonRawStringIntentions(view),
       ...pythonCopyStringIntentions(view),
       ...pythonTripleQuotedIntentions(view),
       ...pythonCollectionIntentions(view),
       ...pythonDictFormIntentions(view),
       ...pythonDocstringIntentions(view),
+      ...pythonDocstringTypeIntentions(view),
       ...pythonInvertIfIntentions(view),
       ...pythonDeMorganIntentions(view),
       ...pythonFlipComparisonIntentions(view),
@@ -92,6 +109,9 @@ const pythonSemantics: LanguageSemantics = {
       ...pythonSplitIfIntentions(view),
       ...pythonLambdaIntentions(view),
       ...pythonYieldFromIntentions(view),
+      ...pythonMethodToPropertyIntentions(view),
+      ...pythonComprehensionIntentions(view),
+      ...pythonForToComprehensionIntentions(view),
     ];
   },
   quickFixes: pythonCreateFixes,
@@ -101,6 +121,10 @@ const pythonSemantics: LanguageSemantics = {
         pythonTypeHintIntentions(view, signal),
         pythonTypeCommentIntentions(view, signal),
         pythonLibraryImports(view, signal),
+        pythonImportStyleIntentions(view, signal),
+        pythonImportFormIntentions(view, signal),
+        pythonImportAliasIntentions(view, signal),
+        pythonTemplateStringIntentions(view, signal),
       ])
     ).flat(),
   implementMethods: implementPythonAbstractMethods,

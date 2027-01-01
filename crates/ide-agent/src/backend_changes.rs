@@ -241,6 +241,7 @@ fn read_status(wc: &dyn Backend) -> IdeResult<(Vec<FileStatus>, BTreeSet<String>
                 unstaged: Some(ChangeKind::Deleted),
                 renamed_from: None,
                 dir: false,
+                staged_version: None,
             });
         }
     }
@@ -273,7 +274,7 @@ pub(crate) fn task_start(wc: &dyn Backend) -> IdeResult<CheckoutSnapshot> {
     let untracked = untracked(&files);
     let mut before = stamped(files);
     before.extend(missing.into_iter().map(|rel| (format!("{MISSING}{rel}"), None)));
-    Ok(CheckoutSnapshot { base: Some(wc.root().to_path_buf()), before, untracked })
+    Ok(CheckoutSnapshot { base: Some(wc.root().to_path_buf()), before, untracked, unknown: BTreeSet::new() })
 }
 
 /// The content of `path` as committed; `None` when it isn't (new, or unversioned).
@@ -400,6 +401,7 @@ pub(crate) fn changes(
             old_path,
             repo: None,
             read_only: false,
+            accept: None,
         };
         if is_folder(&path) {
             // A folder copied or moved here is one row.
@@ -569,7 +571,7 @@ pub(crate) fn capture_turn_snapshot(wc: &dyn Backend, cancel: Option<&Cancellati
     Ok(TurnSnapshot {
         head: None,
         heads: BTreeMap::new(),
-        snapshot: CheckoutSnapshot { base: Some(wc.root().to_path_buf()), before, untracked },
+        snapshot: CheckoutSnapshot { base: Some(wc.root().to_path_buf()), before, untracked, unknown: BTreeSet::new() },
         missing,
         linked,
         baseline_before,
@@ -659,6 +661,7 @@ pub(crate) fn turn_changes(
             old_path: status.renamed_from,
             repo: None,
             read_only: false,
+            accept: None,
         });
     }
     out.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));

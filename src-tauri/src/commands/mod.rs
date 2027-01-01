@@ -21,10 +21,12 @@ pub mod hotkeys;
 pub mod http;
 pub mod input_method;
 pub mod notification;
+pub mod oauth;
 pub mod perf;
 pub mod plugin;
 pub mod profiler;
 pub mod ssh;
+pub mod tool_window;
 pub mod vcs;
 pub mod web;
 pub mod window;
@@ -42,12 +44,13 @@ use std::sync::LazyLock;
 // Desktop bodies of project-host commands (`#[command(desktop_body = …)]`), which their derived
 // adapters call.
 use app::{
-    close_project, open_project, project_current, project_roots, project_trust_remove_location, project_trust_set,
-    project_workspace_member_set, project_workspace_members, settings_get, settings_removed_theme, settings_set,
+    close_project, mcp_server_tools, open_project, project_current, project_roots, project_trust_remove_location,
+    project_trust_set, project_workspace_member_set, project_workspace_members, settings_get, settings_removed_theme,
+    settings_set,
 };
 use doc::doc_edit;
 use plugin::plugin_event_kinds;
-use workspace::{workspace_attach, workspace_update};
+use workspace::{project_rename, workspace_attach, workspace_update};
 
 /// A Tauri channel as the shared implementation's streaming argument.
 pub(crate) fn sender<T: tauri::ipc::IpcResponse + Send + Sync + 'static>(
@@ -64,6 +67,13 @@ macro_rules! adapter {
     (@ty plain [$($p:tt)*] $m:ident $a:ident) => { $($p)*::$m::$a };
     (@ty channel [$($p:tt)*] $m:ident $a:ident) => { tauri::ipc::Channel<$($p)*::$m::$a> };
     (@ret [$($p:tt)*] $m:ident $rt:ident) => { $($p)*::$m::$rt };
+    // A result large enough to matter is noted, with its command, when it is sent to the page.
+    (@out fallible [$($p:tt)*] $m:ident $rt:ident) => { <$($p)*::$m::$rt as $crate::ipc_trace::NoteResult>::Noted };
+    (@out infallible [$($p:tt)*] $m:ident $rt:ident) => { $($p)*::$m::$rt };
+    (@note fallible $name:ident $result:expr) => {
+        $crate::ipc_trace::NoteResult::noted($result, stringify!($name))
+    };
+    (@note infallible $name:ident $result:expr) => { $result };
     (@fn [$($p:tt)*] $name:ident) => { $($p)*::$name };
     (@val $w:ident (inj host)) => { &tauri::Manager::state::<$crate::state::AppState>(&$w).host };
     (@val $w:ident (inj window)) => { $w.label() };
@@ -85,8 +95,9 @@ macro_rules! adapter {
         pub async fn $name(
             window: tauri::Window,
             $($x: $crate::commands::adapter!(@ty $k $pp $m $a)),*
-        ) $(-> $crate::commands::adapter!(@ret $pp $m $rt))? {
-            $crate::commands::adapter!(@fn $pp $name)($($crate::commands::adapter!(@val window $c)),*).await
+        ) $(-> $crate::commands::adapter!(@out $r $pp $m $rt))? {
+            $crate::commands::adapter!(@note $r $name
+                $crate::commands::adapter!(@fn $pp $name)($($crate::commands::adapter!(@val window $c)),*).await)
         }
         $crate::commands::adapter!(@command $pp $name $m);
     };
@@ -99,8 +110,9 @@ macro_rules! adapter {
         pub fn $name(
             window: tauri::Window,
             $($x: $crate::commands::adapter!(@ty $k $pp $m $a)),*
-        ) $(-> $crate::commands::adapter!(@ret $pp $m $rt))? {
-            $crate::commands::adapter!(@fn $pp $name)($($crate::commands::adapter!(@val window $c)),*)
+        ) $(-> $crate::commands::adapter!(@out $r $pp $m $rt))? {
+            $crate::commands::adapter!(@note $r $name
+                $crate::commands::adapter!(@fn $pp $name)($($crate::commands::adapter!(@val window $c)),*))
         }
         $crate::commands::adapter!(@command $pp $name $m);
     };
@@ -204,6 +216,7 @@ fn catalogue() -> (tauri_specta::Commands<tauri::Wry>, Vec<Command>) {
         desktop input_method;
         desktop mobile;
         desktop notification;
+        desktop oauth;
         desktop perf;
         desktop plugin;
         desktop profiler;
@@ -213,6 +226,7 @@ fn catalogue() -> (tauri_specta::Commands<tauri::Wry>, Vec<Command>) {
         desktop vcs;
         desktop web;
         desktop window;
+        desktop tool_window;
         desktop window_drag;
         desktop window_group;
         desktop wsl;
@@ -287,7 +301,15 @@ mod tests {
         allowed.sort_unstable();
         assert_eq!(
             allowed,
-            ["lsp_message_request_answer", "lsp_restart", "lsp_stop", "plugin_web_page", "tools_install", "tools_list"]
+            [
+                "lsp_message_request_answer",
+                "lsp_restart",
+                "lsp_stop",
+                "plugin_web_page",
+                "tools_catalog",
+                "tools_install",
+                "tools_list",
+            ]
         );
     }
 

@@ -3,10 +3,11 @@
  * type hierarchies, and language server status. Editor-side LSP features live
  * in `editor/lsp`; the two talk only through actions.
  */
+import { lazyWhen, lazyComponent } from "@/ui";
 import { alsoInDiff } from "@/editor/lsp/lsp";
 import { forgetInheritanceGraph } from "@/editor/navigation/inheritanceGraph";
 import { registerActions } from "@/platform/actions";
-import { useProject } from "@/platform/project";
+import { useProject, basename } from "@/platform/project";
 import { isSwitchingTransport, projectLocation, useRemote } from "@/platform/remote";
 import {
   registerAgentContextSource,
@@ -17,13 +18,11 @@ import {
 } from "@/workbench/contributions";
 import { getContext } from "@/platform/context";
 import { formatMessage, tx } from "@/platform/i18n";
-import { basename } from "@/platform/project";
 import { showContextMenu } from "@/ui/Menu";
 import { clearProblems, installProblemsEvents, problemsReport, useProblems } from "./problemsStore";
 import { installProblemDecorations } from "./decorations";
-import { ProblemsTabs, ProblemsView, useProblemsHeaderMenu } from "./ProblemsView";
-import { UsagesTabs, UsagesView, canExportUsages, exportUsagesToTextFile, useUsagesHeaderMenu } from "./UsagesView";
-import { UsagesPopup } from "./UsagesPopup";
+import { useProblemsHeaderMenu } from "./problemsViewState";
+import { canExportUsages, exportUsagesToTextFile } from "./usagesExport";
 import { FindUsagesSettingsOverlay, openFindUsagesSettings } from "./FindUsagesDialog";
 import {
   findUsages,
@@ -33,16 +32,32 @@ import {
   resetUsages,
   showUsageResults,
   showUsagesPopup,
+  usagesTreeActions,
+  useUsagesPopup,
 } from "./usages";
 import { viewContext, type CaretContext } from "./ipc";
-import { HierarchyTabs, HierarchyView } from "./HierarchyView";
 import { showBytecode } from "./bytecode";
-import { resetHierarchy, showHierarchy } from "./hierarchy";
+import { canExportHierarchy, resetHierarchy, showHierarchy } from "./hierarchy";
 import { installServerEvents, linterCovers } from "./servers";
 import { ServerStatus } from "./ServerStatus";
 import { reportProblems } from "./problemsReport";
 import { showTargetFiles } from "./targetFiles";
 import { installWorkspaceEditUndo } from "./workspaceUndo";
+import { useUsagesHeaderMenu } from "./usagesOptionsMenu";
+
+const UsagesTabs = lazyComponent(() => import("./UsagesView").then((m) => m.UsagesTabs));
+const UsagesView = lazyComponent(() => import("./UsagesView").then((m) => m.UsagesView));
+
+const ProblemsTabs = lazyComponent(() => import("./ProblemsView").then((m) => m.ProblemsTabs));
+const ProblemsView = lazyComponent(() => import("./ProblemsView").then((m) => m.ProblemsView));
+
+const UsagesPopup = lazyWhen(
+  () => useUsagesPopup((s) => s.open),
+  () => import("./UsagesPopup").then((m) => m.UsagesPopup),
+);
+
+const HierarchyTabs = lazyComponent(() => import("./HierarchyView").then((m) => m.HierarchyTabs));
+const HierarchyView = lazyComponent(() => import("./HierarchyView").then((m) => m.HierarchyView));
 
 const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus";
 
@@ -209,6 +224,24 @@ export function activate(): () => void {
         run: rerunActiveUsages,
       },
       {
+        id: "usages.expandAll",
+        title: "Expand All",
+        category: "Find",
+        icon: "expand-all",
+        when: "projectOpen && activeToolWindow == 'usages'",
+        keyWhen: "!embeddedEditorFocus && !findBarFocus",
+        run: () => usagesTreeActions.setAll?.(false),
+      },
+      {
+        id: "usages.collapseAll",
+        title: "Collapse All",
+        category: "Find",
+        icon: "collapse-all",
+        when: "projectOpen && activeToolWindow == 'usages'",
+        keyWhen: "!embeddedEditorFocus && !findBarFocus",
+        run: () => usagesTreeActions.setAll?.(true),
+      },
+      {
         // IDEA's ExportToTextFile in the Find tool window.
         id: "usages.exportToTextFile",
         title: "Export to Text File…",
@@ -248,7 +281,8 @@ export function activate(): () => void {
         id: "navigate.typeHierarchy",
         title: "Type Hierarchy",
         category: "Navigate",
-        when: EDITOR_WHEN,
+        // IDEA: Ctrl+H works on a class selected in the Project tree as well as at the editor caret.
+        when: `${EDITOR_WHEN} || projectViewFocus`,
         run: () => showHierarchy("type"),
       },
       {
@@ -257,6 +291,18 @@ export function activate(): () => void {
         category: "Navigate",
         when: EDITOR_WHEN,
         run: () => showHierarchy("method"),
+      },
+      {
+        // IDEA's ExportToTextFile in the Hierarchy tool window.
+        id: "hierarchy.exportToTextFile",
+        title: "Export to Text File…",
+        description: "Save the hierarchy as a text file",
+        category: "Navigate",
+        icon: "export",
+        when: "projectOpen && activeToolWindow == 'hierarchy'",
+        keywords: ["hierarchy", "callers", "subtypes", "save", "report", "txt"],
+        enabled: () => canExportHierarchy(),
+        run: () => import("./hierarchyExport").then((m) => m.exportHierarchyToTextFile()),
       },
       {
         id: "view.showBytecode",

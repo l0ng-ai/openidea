@@ -20,10 +20,27 @@ export interface FileNestingConfig {
   rules: readonly FileNestingRule[];
 }
 
+const nest = (parent: string, ...children: string[]) => children.map((child) => ({ parent, child }));
+
+/** What a TypeScript compiler writes next to a source file, or a minifier next to a script. */
+const COMPILED = [".js", ".js.map", ".d.ts", ".d.ts.map"];
+const MINIFIED = [".min.js", ".min.js.map"];
+
+/**
+ * In order: a source file takes its whole output before the output's own files nest under a script,
+ * and a minified file goes under its script before it can take its own source map.
+ */
 export const DEFAULT_FILE_NESTING_RULES: readonly FileNestingRule[] = [
-  { parent: ".go", child: "_test.go" },
-  { parent: ".tsx", child: ".test.tsx" },
-  { parent: ".css", child: ".css.map" },
+  ...nest(".go", "_test.go"),
+  ...nest(".tsx", ".test.tsx", ".jsx", ".jsx.map", ...COMPILED, ...MINIFIED),
+  ...nest(".ts", ...COMPILED, ...MINIFIED),
+  ...nest(".mts", ".mjs", ".mjs.map", ".d.mts", ".d.mts.map"),
+  ...nest(".cts", ".cjs", ".cjs.map", ".d.cts", ".d.cts.map"),
+  ...nest(".js", ...MINIFIED, ".js.map", ".d.ts", ".d.ts.map"),
+  ...nest(".scss", ".css", ".css.map", ".min.css", ".min.css.map"),
+  ...nest(".sass", ".css", ".css.map", ".min.css", ".min.css.map"),
+  ...nest(".less", ".css", ".css.map", ".min.css", ".min.css.map"),
+  ...nest(".css", ".min.css", ".min.css.map", ".css.map"),
 ];
 
 export const DEFAULT_FILE_NESTING: FileNestingConfig = { enabled: false, rules: DEFAULT_FILE_NESTING_RULES };
@@ -133,21 +150,23 @@ export function nestSiblings(nodes: readonly ProjectNode[], rules: readonly File
     if (!parentByStem.size) continue;
     // Shorter names first: whether `Button.dark.tsx` nests is known before its own variants look for a parent.
     const order = rule.child.includes("*") ? [...files].sort((a, b) => a.label.length - b.label.length) : files;
-    const nestedNow = new Set<ProjectNode>();
     for (const child of order) {
       if (parentOf.has(child) || childrenOf.has(child)) continue;
       for (const stem of childStems(child.label, rule.child)) {
         const parent = parentByStem.get(stem);
         if (!parent || parent === child || parentOf.has(parent)) continue;
         parentOf.set(child, parent);
-        nestedNow.add(child);
-        if (!childrenOf.has(parent)) childrenOf.set(parent, []);
+        childrenOf.set(parent, []);
         break;
       }
     }
-    for (const child of files) if (nestedNow.has(child)) childrenOf.get(parentOf.get(child)!)!.push(child);
   }
   if (!childrenOf.size) return null;
+  // In the directory's order, whichever rule nested them.
+  for (const child of files) {
+    const parent = parentOf.get(child);
+    if (parent) childrenOf.get(parent)!.push(child);
+  }
   const nested = new Map<string, ProjectNode[]>();
   const top: ProjectNode[] = [];
   for (const node of nodes) {

@@ -1,8 +1,7 @@
 /** Completion of the method that starts a `.http` request, and of header names and values below it. */
 import type { Completion, CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import type { EditorState } from "@codemirror/state";
-import { METHODS } from "./language";
-import { isDirectivePosition, REQUEST_KINDS } from "./scriptScan";
+import { isDirectivePosition, METHODS, REQUEST_KINDS } from "./scriptScan";
 
 const REQUEST_LINE = new RegExp(`^\\s*(?:(?:${REQUEST_KINDS.join("|")})\\s+\\S|https?://|\\{\\{)`);
 const COMMENT = /^\s*(?:#|\/\/)/;

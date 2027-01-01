@@ -1,0 +1,4 @@
+<!-- OpenIDEA: sort (stacked up / down carets) with a dropdown arrow. The arrow is from JetBrains inline/searchHistory (Apache 2.0). -->
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M3.5 6.5L6 4L8.5 6.5M3.5 9.5L6 12L8.5 9.5" stroke="#6C707E" stroke-linecap="round" stroke-linejoin="round"/><path d="M11 7L13.5 9.5L16 7H11Z" fill="#6C707E"/>
+</svg>

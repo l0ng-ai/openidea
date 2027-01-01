@@ -5,7 +5,7 @@ description: "Run a configuration with coverage and see covered, partly covered 
 
 **Run with Coverage** runs a [run configuration](/en/guide/run) under its runtime's coverage tool, then reads the report and shows it in three places:
 
-- **Editor gutter**: a stripe per line. Green is covered, yellow is partly covered (not every branch or block ran), red is not covered. Hover a stripe for the hit count and branch count.
+- **Editor gutter**: a stripe per line. Green is covered, yellow is partly covered (not every branch or block ran), red is not covered. Hover a stripe for the hit count and branch count. Click it for a popup with the same counts and buttons that go to the next or previous line covered differently, for example from covered code to the next uncovered line. The actions **Next Coverage Mark** and **Previous Coverage Mark** do the same from the caret; they have no default shortcut, so assign one in **Settings › Keymap** or run them from **Find Action…**. On a line changed since the last commit, a click opens the change popup instead.
 - **Project view**: a percentage of covered lines next to each file and folder.
 - **Coverage tool window**: a tree of folders and files with **Line, %** and **Branch, %** columns. Click a column header to sort; open a file from the tree. **Hide Fully Covered Files** (the filter button in its header) leaves only files with uncovered lines or branches. **Show Only Modified Files** (next to it) leaves only files with uncommitted changes in your change lists; the two filters combine. The **⋮** menu has two options, both off by default: **Always Select Opened File** selects the file of the active editor tab in the tree, and **Navigate with Single Click** opens the file you select with a click or the arrow keys and leaves the focus in the tree.
 
@@ -36,7 +36,7 @@ If the coverage tool is missing, a notification names it and offers **Install**,
 | .NET                        | `dotnet test` configurations                                               | coverlet.collector or Microsoft.Testing.Extensions.CodeCoverage (see [C# and .NET](/en/languages/csharp)) |
 | Java / Kotlin (Maven)       | Maven configurations that run tests (`test`, `verify`)                     | JaCoCo Maven plugin goals                                                                                 |
 | Java / Kotlin (Gradle)      | Gradle configurations that run tests (`test`, `check`)                     | JaCoCo, applied through an init script                                                                    |
-| Java / Kotlin (application) | Application and Spring Boot configurations                                 | the JaCoCo agent (see [Java applications](#java-applications))                                            |
+| Java / Kotlin (application) | Application, Spring Boot and JAR Application configurations                | the JaCoCo agent (see [Java applications](#java-applications))                                            |
 | JavaScript / TypeScript     | `package.json` test scripts that run vitest or jest (npm, pnpm, yarn, bun) | The runner's own `--coverage` (vitest needs `@vitest/coverage-v8` or `@vitest/coverage-istanbul`)         |
 | Node.js                     | `node`, `npx`, `tsx`, `ts-node` programs                                   | `c8`                                                                                                      |
 | Deno                        | `deno test`, `deno run` and tasks that run them                            | `deno coverage`; needs Deno 2.3, and 2.4 for `deno run`                                                   |
@@ -47,7 +47,7 @@ If the coverage tool is missing, a notification names it and offers **Install**,
 
 Not supported:
 
-- JAR Application configurations and other `java` command lines: run an Application or Spring Boot configuration, or a Maven or Gradle test configuration.
+- Other `java` command lines: run an Application, Spring Boot or JAR Application configuration, or a Maven or Gradle test configuration.
 - Deno configurations and tasks that pass `--coverage` themselves: their data goes to their own directory. Remove the option to run them with coverage.
 
 A Go program reports the packages of the main module, or of every module in `go.work`. Go saves the data when `main` returns or the program calls `os.Exit`: a program that ends with a panic or a signal, or that you stop with **Stop**, gives no coverage.
@@ -61,9 +61,10 @@ A Go program reports the packages of the main module, or of every module in `go.
 
 ## Java applications
 
-**Run with Coverage** on an Application or Spring Boot configuration shows what a manual flow executes. Use the application, then exit it or press **Stop**: the coverage appears once the process has ended. A process killed before the agent has written its data, for example by a second **Stop**, leaves no coverage.
+**Run with Coverage** on an Application, Spring Boot or JAR Application configuration shows what a manual flow executes. Use the application, then exit it or press **Stop**: the coverage appears once the process has ended. A process killed before the agent has written its data, for example by a second **Stop**, leaves no coverage.
 
 - Only the project's own classes are measured: the packages of the class folders on the classpath, not libraries.
+- For a JAR Application, these are the classes in the JAR whose packages have sources in the project, also when they are in a library JAR inside it (Spring Boot) or named by its manifest's `Class-Path`.
 - The IDE builds and starts the application itself, also when **Build and run using** is set to Gradle.
 - The first run downloads JaCoCo's agent and command line tool from Maven Central.
 - JaCoCo compares classes with those the application ran. A class rebuilt while the application was running shows as not covered.

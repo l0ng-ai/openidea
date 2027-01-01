@@ -62,6 +62,9 @@ pub struct Flavor {
     pub application_id: Option<String>,
     #[serde(default)]
     pub application_id_suffix: Option<String>,
+    /// AGP's `isDefault` flag on a product flavor, used to pick the default variant (#15224).
+    #[serde(default)]
+    pub is_default: bool,
 }
 
 /// A DSL source set (`main`, `debug`, `free`, `freeDebug`, `test`, `androidTestFree`, …); absolute folders.
@@ -188,12 +191,19 @@ impl ReportedAndroid {
         out
     }
 
-    /// The chosen variant when the module has it, else the first `debug` one, else the first.
+    /// The chosen variant when the module has it, else a `debug` variant matching every flavor
+    /// marked `isDefault`, else the first `debug` one, else the first.
     pub fn select(&self, chosen: Option<&str>) -> Option<AndroidVariant> {
         let variants = self.variants();
+        let defaults: Vec<&str> =
+            self.product_flavors.iter().filter(|flavor| flavor.is_default).map(|flavor| flavor.name.as_str()).collect();
+        let matches_defaults = |variant: &AndroidVariant| {
+            !defaults.is_empty() && defaults.iter().all(|name| variant.flavors.iter().any(|flavor| flavor == name))
+        };
         variants
             .iter()
             .find(|v| Some(v.name.as_str()) == chosen)
+            .or_else(|| variants.iter().find(|v| v.build_type == "debug" && matches_defaults(v)))
             .or_else(|| variants.iter().find(|v| v.build_type == "debug"))
             .or(variants.first())
             .cloned()
@@ -484,11 +494,12 @@ fn manifest_package(text: &str) -> Option<String> {
     (!package.is_empty()).then(|| package.to_owned())
 }
 
-/// Marks the Android modules in `model` and adds their unit test tasks, with the test source
-/// folders they run: the variant `chosen` maps its Gradle path to first, then the others, those
-/// with its flavors first, then those of its build type. A folder several variants share is then
-/// the chosen one's. When the chosen variant has no unit tests (release, by default since AGP 9),
-/// the closest variant with some runs them, and another flavor's folder finds a task too.
+/// Marks the Android modules in `model` with their selected variant and adds their unit test
+/// tasks, with the test source folders they run: the variant `chosen` maps its Gradle path to
+/// first, then the others, those with its flavors first, then those of its build type. A folder
+/// several variants share is then the chosen one's. When the chosen variant has no unit tests
+/// (release, by default since AGP 9), the closest variant with some runs them, and another
+/// flavor's folder finds a task too.
 pub fn add_unit_test_tasks(
     root: &Path,
     model: &mut GradleModel,
@@ -504,9 +515,11 @@ pub fn add_unit_test_tasks(
             continue;
         };
         project.android = true;
-        let Some(selected) = a.select(chosen.get(&p.path).map(String::as_str)).filter(|_| a.kind != "test") else {
+        let Some(selected) = a.select(chosen.get(&p.path).map(String::as_str)) else { continue };
+        project.android_variant = Some(selected.name.clone());
+        if a.kind == "test" {
             continue;
-        };
+        }
         let mut variants = a.variants();
         variants.sort_by_key(|v| {
             (v.name != selected.name, v.flavors != selected.flavors, v.build_type != selected.build_type)
@@ -729,6 +742,33 @@ mod tests {
         assert_eq!(a.select(None).unwrap().name, "freeDebug", "first debug variant by default");
         assert_eq!(a.select(Some("paidRelease")).unwrap().name, "paidRelease");
         assert_eq!(a.select(Some("gone")).unwrap().name, "freeDebug", "a stale choice falls back");
+    }
+
+    #[test]
+    fn default_flavors_choose_the_debug_variant() {
+        let a = ReportedAndroid {
+            kind: "application".into(),
+            build_types: vec![bt("debug", None), bt("release", None)],
+            flavor_dimensions: vec!["product".into(), "channel".into()],
+            product_flavors: vec![
+                flavor("demo", "product"),
+                Flavor { is_default: true, ..flavor("standard", "product") },
+                Flavor { is_default: true, ..flavor("google", "channel") },
+                flavor("huawei", "channel"),
+            ],
+            ..ReportedAndroid::default()
+        };
+        // `demo` comes first, but `standard` and `google` are the declared defaults.
+        assert_eq!(a.select(None).unwrap().name, "standardGoogleDebug");
+        assert_eq!(a.select(Some("demoHuaweiRelease")).unwrap().name, "demoHuaweiRelease");
+        // Only `channel` declares a default: the product flavor stays free to choose.
+        let mut one = a.clone();
+        one.product_flavors[1].is_default = false;
+        assert_eq!(one.select(None).unwrap().name, "demoGoogleDebug");
+        // A default with no matching debug variant falls back to the first variant.
+        let mut release_only = a.clone();
+        release_only.build_types = vec![bt("release", None)];
+        assert_eq!(release_only.select(None).unwrap().name, "demoGoogleRelease");
     }
 
     #[test]
@@ -975,6 +1015,15 @@ mod tests {
             model.projects.into_iter().map(|p| (p.path, p.test_tasks.unwrap())).collect::<BTreeMap<_, _>>()
         };
         let names = |tasks: &[GradleTestTask]| tasks.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+
+        let mut marked = GradleModel::default();
+        crate::gradle::merge_reported_projects(Path::new("/p"), &mut marked, &reported);
+        let release = [(":app".to_owned(), "paidRelease".to_owned())].into();
+        add_unit_test_tasks(Path::new("/p"), &mut marked, &reported, &release);
+        let variants: BTreeMap<_, _> =
+            marked.projects.iter().map(|p| (p.path.as_str(), p.android_variant.as_deref())).collect();
+        assert_eq!((variants[":app"], variants[":jvm"]), (Some("paidRelease"), None));
+        assert!(variants[":bench"].is_some(), "a test module is built like the others");
 
         let default = tasks(&reported, &[]);
         assert_eq!(names(&default[":app"]), ["testFreeDebugUnitTest", "testPaidDebugUnitTest"], "not read yet");

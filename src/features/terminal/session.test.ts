@@ -1,4 +1,5 @@
 import { useProject } from "@/platform/project";
+import { playTerminalBell } from "@/platform/sound";
 import { workflowSettings } from "@/platform/workflowSettings";
 import {
   applySettingsToAll,
@@ -31,6 +32,7 @@ const ipc = vi.hoisted(() => ({
     termResize: vi.fn(),
     termIsBusy: vi.fn(),
     termWrite: vi.fn(),
+    termCompletions: vi.fn(),
     showSystemNotification: vi.fn(),
   },
 }));
@@ -41,6 +43,7 @@ const workbench = vi.hoisted(() => ({
 
 const clipboard = vi.hoisted(() => ({ writeClipboardText: vi.fn(async (_text: string) => undefined) }));
 
+vi.mock("@/platform/sound", () => ({ playTerminalBell: vi.fn() }));
 vi.mock("@/platform/ipc", () => ({ call: ipc.call, commands: ipc.commands, isTauri: () => true }));
 vi.mock("@/platform/clipboard", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -170,6 +173,35 @@ describe("Run Highlighted Command", () => {
       await shell("\r$ \x1b[K");
       expect(await running).toBe(true);
       expect(execute).toHaveBeenCalledWith("pytest -q", { cwd: "/repo", env: { VIRTUAL_ENV: "/repo/.venv" } });
+      expect(session.hasRecognisedCommand).toBe(false);
+    } finally {
+      dispose();
+      session.dispose();
+    }
+  });
+
+  it("completes in cmd's folder, reading its syntax", async () => {
+    const execute = vi.fn(() => true);
+    const dispose = registerRunAnythingProvider({
+      id: "smart-test",
+      group: "Test",
+      items: () => [],
+      accepts: () => true,
+      execute,
+    });
+    const mark = (data: string) => `\x1b]133;${data}\x1b\\`;
+    const { session, shell } = await started(
+      `${mark("OpenIDEA;History;cmd;")}${mark("OpenIDEA;Cwd;C:\\My Repo")}C:\\My Repo>${mark("B")}`,
+    );
+    ipc.commands.termCompletions.mockResolvedValue([]);
+    try {
+      expect(session.state.cwd).toBe("C:/My Repo");
+      await shell("type src\\m");
+      expect(session.completion.open()).toBe(true);
+      expect(ipc.commands.termCompletions).toHaveBeenCalledWith(
+        expect.objectContaining({ cwd: "C:/My Repo", word: "src/m", command: false }),
+      );
+      // cmd has no key that empties its line for the IDE.
       expect(session.hasRecognisedCommand).toBe(false);
     } finally {
       dispose();
@@ -902,6 +934,25 @@ describe("terminal tab spinner state (#3831)", () => {
       await new Promise<void>((resolve) => session.term.write(chunk, resolve));
     }
   };
+
+  it("uses the current bell settings for BEL in a running session, ignoring OSC terminators", async () => {
+    const session = new TerminalSession({ key: "s-bell", cwd: "/repo", onChange() {}, onFocus() {} });
+    const { settings } = useProject.getState();
+    try {
+      useProject.setState({ settings: { terminal: { audibleBell: true } } } as never);
+      await feed(session, "\x1b]9;4;3\x07", "\x07");
+      expect(playTerminalBell).toHaveBeenCalledExactlyOnceWith(50);
+      useProject.setState({ settings: { terminal: { bellVolume: 80 } } } as never);
+      await feed(session, "\x07");
+      expect(playTerminalBell).toHaveBeenLastCalledWith(80);
+      useProject.setState({ settings: { terminal: { audibleBell: false, bellVolume: 80 } } } as never);
+      await feed(session, "\x07");
+      expect(playTerminalBell).toHaveBeenCalledTimes(2);
+    } finally {
+      useProject.setState({ settings });
+      session.dispose();
+    }
+  });
 
   it("lets a program's OSC 9;4 progress decide the spinner over the OSC 133 boundaries", async () => {
     const session = new TerminalSession({ key: "s-progress", cwd: "/repo", onChange() {}, onFocus() {} });

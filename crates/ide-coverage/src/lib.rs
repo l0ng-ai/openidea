@@ -29,6 +29,7 @@ mod dotnet;
 mod goprofile;
 mod import;
 mod jacoco;
+mod jar_app;
 mod java_app;
 mod lcov;
 mod plan;

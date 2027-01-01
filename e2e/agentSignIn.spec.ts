@@ -185,6 +185,7 @@ test("surfaces a device-code banner during sign-in with one-click copy and brows
   await dialog.getByRole("region", { name: "Sign In" }).getByRole("button", { name: "Sign In…" }).click();
 
   const signInDialog = page.getByRole("dialog", { name: "Sign In to GitHub Copilot" });
+  await signInDialog.getByRole("button", { name: "Continue" }).click();
   const banner = signInDialog.getByRole("region", { name: "Device verification code" });
   await expect(banner).toBeVisible();
   await expect(banner.getByText("WDJB-MJHT")).toBeVisible();

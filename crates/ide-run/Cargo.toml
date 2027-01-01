@@ -27,6 +27,7 @@ zip.workspace = true
 quick-xml = "0.42"
 
 [target.'cfg(unix)'.dependencies]
+ide-jvm-attach.workspace = true
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]

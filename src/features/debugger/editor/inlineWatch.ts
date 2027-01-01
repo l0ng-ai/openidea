@@ -1,10 +1,20 @@
 /** Inline watches of the suspended frame's file, after the line's inline values. */
 import type { Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
-import type { EditorDocContext } from "@/editor/api";
+import { lineMarks, type EditorDocContext, type LineMarkStore } from "@/editor/api";
+import { followClosedFiles } from "@/editor/core/markedFiles";
 import { tx } from "@/platform/i18n";
+import { sameLineMark } from "@/platform/lineMark";
 import { iconMarkup } from "@/ui/icons";
-import { debugDocPath, inlineWatchesOf, removeInlineWatch, useInlineWatches, type InlineWatch } from "../inlineWatches";
+import { mapLines } from "../breakpoints/model";
+import {
+  debugDocPath,
+  inlineWatchesOf,
+  removeInlineWatch,
+  replaceInlineWatches,
+  useInlineWatches,
+  type InlineWatch,
+} from "../inlineWatches";
 import { activeSession, useExecutionPoint } from "../state";
 import { inlineValue, oneLine, shownValue } from "../values";
 import { showQuickValue } from "./valueTooltip";
@@ -64,9 +74,33 @@ class InlineWatchWidget extends WidgetType {
   }
 }
 
-/** Goes after `breakpointGutter`, which moves the stored lines with an edit. */
+const onWatches = (changed: () => void) =>
+  useInlineWatches.subscribe((s, prev) => s.watches !== prev.watches && changed());
+
+const watchMarks = (path: string): LineMarkStore<InlineWatch> => ({
+  key: `inlineWatches:${path}`,
+  read: () => inlineWatchesOf(path),
+  write: (moved) => replaceInlineWatches(path, moved),
+  subscribe: onWatches,
+  same: (a, b) => a.id === b.id && a.expression === b.expression && sameLineMark(a, b),
+  update: (w, patch) => ({ ...w, ...patch }),
+  // One by one: several can share a line.
+  edit: (watches, tr) => watches.flatMap((w) => mapLines([w], tr.startState.doc, tr.changes, tr.newDoc)),
+  keepsPlace: true,
+});
+
+/** Inline watches also follow their lines in files that have no editor. */
+export const followClosedInlineWatches = () =>
+  followClosedFiles<InlineWatch>({
+    watches: true,
+    paths: () => useInlineWatches.getState().watches.map((w) => w.path),
+    marks: watchMarks,
+    subscribe: onWatches,
+  });
+
 export function inlineWatches(ctx: EditorDocContext): Extension {
   const { path } = ctx;
+  const marks = lineMarks(watchMarks(path));
   const plugin = ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
@@ -97,14 +131,15 @@ export function inlineWatches(ctx: EditorDocContext): Extension {
       }
 
       update(u: ViewUpdate) {
-        if (u.docChanged) this.decorations = this.build();
+        if (u.docChanged || u.startState.field(marks.field) !== u.state.field(marks.field))
+          this.decorations = this.build();
       }
 
       build(): DecorationSet {
         if (useExecutionPoint.getState().path !== path) return Decoration.none;
         const { results } = useInlineWatches.getState();
         const { doc } = this.view.state;
-        const widgets = inlineWatchesOf(path).flatMap((watch) => {
+        const widgets = this.view.state.field(marks.field).flatMap((watch) => {
           const result = results[watch.id];
           if (!result || watch.line >= doc.lines) return [];
           const { variable, error } = result;
@@ -123,5 +158,5 @@ export function inlineWatches(ctx: EditorDocContext): Extension {
     },
     { decorations: (v) => v.decorations },
   );
-  return [debugDocPath.of(path), plugin];
+  return [debugDocPath.of(path), marks.extension, plugin];
 }

@@ -922,19 +922,22 @@ export function useOccurrenceNavigator(toolWindow: string | null, nav: Occurrenc
 
 export interface EditorBanner {
   text: string;
-  level?: "info" | "warning";
+  level?: "info" | "warning" | "error";
+  /** External text and action labels are displayed verbatim with their source. */
+  source?: string;
+  dismiss?: () => void;
   /** Icon name (`ui/icons`); defaults to the level's icon. */
   icon?: string;
   /** Links on the right ("Install", "Ignore"). */
-  actions?: Array<{ label: string; run: () => void }>;
+  actions?: Array<{ id?: string; label: string; icon?: string; tooltip?: string; run: () => void }>;
 }
 
 export interface EditorBannerContribution {
   id: string;
   /** Lower first. */
   order?: number;
-  /** A React hook (may read stores), called for each open text editor's file. */
-  useBanner(path: string): EditorBanner | null;
+  /** A React hook (may read stores), called for each open text editor's file and tab. */
+  useBanner(path: string, tabId?: string): EditorBanner | null;
 }
 
 export const useEditorBanners = create<{ banners: Map<string, EditorBannerContribution> }>(() => ({

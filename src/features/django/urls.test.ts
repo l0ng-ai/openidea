@@ -80,8 +80,19 @@ describe("URL names", () => {
     const shop = parseUrls("/p/shop/urls.py", SHOP);
     expect(shop.app).toBe("shop");
     expect(shop.names).toEqual([
-      { name: "products", range: { start: { line: 5, col: 39 }, end: { line: 5, col: 47 } } },
-      { name: "product", range: { start: { line: 6, col: 62 }, end: { line: 6, col: 69 } } },
+      {
+        name: "products",
+        range: { start: { line: 5, col: 39 }, end: { line: 5, col: 47 } },
+        params: { args: [], defaults: [] },
+      },
+      {
+        name: "product",
+        range: { start: { line: 6, col: 62 }, end: { line: 6, col: 69 } },
+        params: {
+          args: [{ name: "slug", pattern: "[-a-zA-Z0-9_]+", optional: false }],
+          defaults: [],
+        },
+      },
     ]);
     expect(shop.includes).toEqual([{ module: "shop.api.urls", namespace: null, app: null }]);
   });
@@ -122,10 +133,26 @@ describe("URL names", () => {
 `,
     );
     expect(found).toEqual([
-      { name: "list", range: { start: { line: 1, col: 36 }, end: { line: 1, col: 40 } } },
-      { name: "r", range: { start: { line: 2, col: 38 }, end: { line: 2, col: 39 } } },
-      { name: "kw", range: { start: { line: 3, col: 54 }, end: { line: 3, col: 56 } } },
-      { name: "fn", range: { start: { line: 4, col: 64 }, end: { line: 4, col: 66 } } },
+      {
+        name: "list",
+        range: { start: { line: 1, col: 36 }, end: { line: 1, col: 40 } },
+        params: { args: [], defaults: [] },
+      },
+      {
+        name: "r",
+        range: { start: { line: 2, col: 38 }, end: { line: 2, col: 39 } },
+        params: { args: [], defaults: [] },
+      },
+      {
+        name: "kw",
+        range: { start: { line: 3, col: 54 }, end: { line: 3, col: 56 } },
+        params: { args: [], defaults: ["name"] },
+      },
+      {
+        name: "fn",
+        range: { start: { line: 4, col: 64 }, end: { line: 4, col: 66 } },
+        params: null,
+      },
     ]);
     expect(
       names({

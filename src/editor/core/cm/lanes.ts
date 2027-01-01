@@ -16,6 +16,29 @@ export const changeLane: Extension = gutter({
 const MAX_RENDERED = 4000;
 const MIN_MARK_HEIGHT = { line: 3, thin: 2, full: 2 };
 
+type Row = { top: number; height: number; mark: ScrollbarMark };
+
+/** Whether two facet values describe the same marks, even when the arrays were rebuilt. */
+function sameMarks(a: readonly ScrollbarMark[], b: readonly ScrollbarMark[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!;
+    const y = b[i]!;
+    if (
+      x !== y &&
+      (x.from !== y.from ||
+        x.to !== y.to ||
+        x.color !== y.color ||
+        x.kind !== y.kind ||
+        x.tooltip !== y.tooltip ||
+        x.priority !== y.priority)
+    )
+      return false;
+  }
+  return true;
+}
+
 /** How far (px) a click may miss a mark on the overview lane. */
 const MARK_TOLERANCE = 6;
 
@@ -67,7 +90,22 @@ class OverviewLane {
   private scheduled = false;
   /** Set while a resize burst is being coalesced; see [`scheduleMarksLater`]. */
   private markTimer: number | undefined;
-  private lastKey = "";
+  /** The rows key last written to the DOM, or null before the first write. */
+  private lastRowsKey: string | null = null;
+  /** The caret position last written to the DOM. */
+  private lastCaretKey = "";
+  /** Whether the next measure must walk the marks again instead of reusing the cached rows. */
+  private needMarks = true;
+  private markCache: {
+    doc: EditorState["doc"];
+    facet: readonly ScrollbarMark[];
+    contentHeight: number;
+    unit: "px" | "%";
+    laneHeight: number;
+    rows: Row[];
+    key: string;
+  } | null = null;
+  private caretEl: HTMLElement | null = null;
   /** The last pointer position over the editor, to re-check the thumb when it scrolls. */
   private pointer: { x: number; y: number } | null = null;
   /**
@@ -102,31 +140,32 @@ class OverviewLane {
       this.scheduleMarksLater();
       return;
     }
-    if (
-      u.docChanged ||
-      u.heightChanged ||
-      u.viewportChanged ||
-      u.selectionSet ||
-      u.startState.facet(scrollbarMarks) !== u.state.facet(scrollbarMarks)
-    )
-      this.schedule();
+    if (u.docChanged || u.heightChanged || u.viewportChanged) {
+      this.schedule(true);
+      return;
+    }
+    if (!sameMarks(u.startState.facet(scrollbarMarks), u.state.facet(scrollbarMarks))) this.schedule(true);
+    else if (u.selectionSet) this.schedule(false);
   }
 
   /** Recomputes the marks once a resize burst has stopped instead of on every step of it. */
   private scheduleMarksLater() {
     this.markTimer ??= window.setTimeout(() => {
       this.markTimer = undefined;
-      this.schedule();
+      this.schedule(true);
     }, 120);
   }
 
-  private schedule() {
+  private schedule(full = true) {
+    this.needMarks ||= full;
     if (this.scheduled) return;
     this.scheduled = true;
     this.view.requestMeasure({
       key: this,
       read: (view) => {
         this.scheduled = false;
+        const rebuild = this.needMarks;
+        this.needMarks = false;
         const laneHeight = this.scroller.clientHeight;
         const bottomInset = Math.max(0, this.scroller.offsetHeight - laneHeight);
         const len = view.state.doc.length;
@@ -139,63 +178,98 @@ class OverviewLane {
         const unit = fit ? "px" : "%";
         const pos = (y: number) => (fit ? Math.floor(y) : +((y / contentHeight) * 100).toFixed(3));
         const marks = view.state.facet(scrollbarMarks);
-        const rows = new Map<string, { top: number; height: number; mark: ScrollbarMark }>();
-        for (const m of marks) {
-          if (rows.size > MAX_RENDERED) break;
-          const from = Math.min(Math.max(0, m.from), len);
-          const to = Math.min(Math.max(from, m.to ?? from), len);
-          const a = view.lineBlockAt(from);
-          const b = to === from ? a : view.lineBlockAt(to);
-          // Marks landing on the same lane pixel collapse into one.
-          const px = Math.floor(a.top * scale);
-          const top = pos(a.top);
-          // A `full` mark runs from the top of its first line to the top of its last, as IDEA's
-          // error stripe (EditorMarkupModelImpl.offsetsToYPositions): one line is a min-height dash.
-          const span = (m.kind === "full" ? b.top : b.bottom) - a.top;
-          const height = fit ? Math.round(span) : +((span / contentHeight) * 100).toFixed(3);
-          const key = `${px}:${m.color}:${m.kind ?? "line"}`;
-          const prev = rows.get(key);
-          if (!prev || (m.priority ?? 0) > (prev.mark.priority ?? 0) || height > prev.height)
-            rows.set(key, { top: prev?.top ?? top, height: Math.max(height, prev?.height ?? 0), mark: m });
+        const cache = this.markCache;
+        let rows: Row[];
+        let rowsKey: string;
+        if (
+          !rebuild &&
+          cache !== null &&
+          cache.doc === view.state.doc &&
+          sameMarks(cache.facet, marks) &&
+          cache.contentHeight === contentHeight &&
+          cache.unit === unit &&
+          cache.laneHeight === laneHeight &&
+          this.markTimer === undefined
+        ) {
+          rows = cache.rows;
+          rowsKey = cache.key;
+          cache.facet = marks;
+        } else {
+          const byKey = new Map<string, Row>();
+          for (const m of marks) {
+            if (byKey.size > MAX_RENDERED) break;
+            const from = Math.min(Math.max(0, m.from), len);
+            const to = Math.min(Math.max(from, m.to ?? from), len);
+            const a = view.lineBlockAt(from);
+            const b = to === from ? a : view.lineBlockAt(to);
+            // Marks landing on the same lane pixel collapse into one.
+            const px = Math.floor(a.top * scale);
+            const top = pos(a.top);
+            // A `full` mark runs from the top of its first line to the top of its last, as IDEA's
+            // error stripe (EditorMarkupModelImpl.offsetsToYPositions): one line is a min-height dash.
+            const span = (m.kind === "full" ? b.top : b.bottom) - a.top;
+            const height = fit ? Math.round(span) : +((span / contentHeight) * 100).toFixed(3);
+            const cell = `${px}:${m.color}:${m.kind ?? "line"}`;
+            const prev = byKey.get(cell);
+            if (!prev || (m.priority ?? 0) > (prev.mark.priority ?? 0) || height > prev.height)
+              byKey.set(cell, { top: prev?.top ?? top, height: Math.max(height, prev?.height ?? 0), mark: m });
+          }
+          rows = [...byKey.values()].sort((x, y) => (x.mark.priority ?? 0) - (y.mark.priority ?? 0));
+          rowsKey = JSON.stringify([
+            unit,
+            laneHeight,
+            rows.map((r) => [
+              r.top,
+              r.height,
+              r.mark.from,
+              r.mark.to ?? r.mark.from,
+              r.mark.color,
+              r.mark.kind ?? "line",
+              r.mark.tooltip ?? "",
+              r.mark.priority ?? 0,
+            ]),
+          ]);
+          this.markCache = { doc: view.state.doc, facet: marks, contentHeight, unit, laneHeight, rows, key: rowsKey };
         }
         const caret = pos(view.lineBlockAt(view.state.selection.main.head).top);
-        return {
-          rows: [...rows.values()].sort((x, y) => (x.mark.priority ?? 0) - (y.mark.priority ?? 0)),
-          caret,
-          unit,
-          laneHeight,
-          bottomInset,
-        };
+        return { rows, rowsKey, caret, unit, bottomInset };
       },
-      write: ({ rows, caret, unit, laneHeight, bottomInset }) => {
+      write: ({ rows, rowsKey, caret, unit, bottomInset }) => {
         this.dom.style.bottom = `${bottomInset}px`;
-        const key =
-          rows.map((r) => `${r.top},${r.height},${r.mark.color},${r.mark.kind}`).join("|") +
-          `#${caret}${unit}${laneHeight}`;
-        if (key === this.lastKey) return;
-        this.lastKey = key;
-        const frag = document.createDocumentFragment();
-        for (const r of rows) {
-          const el = document.createElement("div");
-          const kind = r.mark.kind ?? "line";
-          const minHeight = `${MIN_MARK_HEIGHT[kind]}px`;
-          el.className =
-            kind === "line" ? "cm-openidea-overviewMark" : `cm-openidea-overviewMark cm-openidea-overviewMark-${kind}`;
-          // Keep the minimum-height dash visible at the bottom, including during resize.
-          el.style.top = `clamp(0px, ${r.top}${unit}, calc(100% - ${minHeight}))`;
-          el.style.minHeight = minHeight;
-          el.style.height = `${r.height}${unit}`;
-          el.style.background = r.mark.color;
-          el.dataset.pos = String(r.mark.from);
-          if (r.mark.tooltip) el.title = r.mark.tooltip;
-          frag.appendChild(el);
+        if (rowsKey !== this.lastRowsKey) {
+          this.lastRowsKey = rowsKey;
+          const frag = document.createDocumentFragment();
+          for (const r of rows) {
+            const el = document.createElement("div");
+            const kind = r.mark.kind ?? "line";
+            const minHeight = `${MIN_MARK_HEIGHT[kind]}px`;
+            el.className =
+              kind === "line"
+                ? "cm-openidea-overviewMark"
+                : `cm-openidea-overviewMark cm-openidea-overviewMark-${kind}`;
+            // Keep the minimum-height dash visible at the bottom, including during resize.
+            el.style.top = `clamp(0px, ${r.top}${unit}, calc(100% - ${minHeight}))`;
+            el.style.minHeight = minHeight;
+            el.style.height = `${r.height}${unit}`;
+            el.style.background = r.mark.color;
+            el.dataset.pos = String(r.mark.from);
+            if (r.mark.tooltip) el.title = r.mark.tooltip;
+            frag.appendChild(el);
+          }
+          if (!this.caretEl) {
+            this.caretEl = document.createElement("div");
+            this.caretEl.className = "cm-openidea-overviewCaret";
+          }
+          frag.appendChild(this.caretEl);
+          frag.appendChild(this.thumb);
+          this.dom.replaceChildren(frag);
+          this.lastCaretKey = "";
         }
-        const c = document.createElement("div");
-        c.className = "cm-openidea-overviewCaret";
-        c.style.top = `${caret}${unit}`;
-        frag.appendChild(c);
-        frag.appendChild(this.thumb);
-        this.dom.replaceChildren(frag);
+        const caretKey = `${caret}${unit}`;
+        if (this.caretEl && caretKey !== this.lastCaretKey) {
+          this.caretEl.style.top = `${caret}${unit}`;
+          this.lastCaretKey = caretKey;
+        }
       },
     });
     this.scheduleThumb();

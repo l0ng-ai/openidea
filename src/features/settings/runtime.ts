@@ -9,6 +9,7 @@
  * through `settingsChanged`, which re-reads the effective settings.
  */
 import { LOCALES } from "@/platform/i18n";
+import { applyActionAbbreviations } from "@/platform/actionAbbreviations";
 import { registerActions } from "@/platform/actions";
 import { installMonoStack } from "@/platform/fonts";
 import { isTauri, onIdeEvent } from "@/platform/ipc";
@@ -24,7 +25,6 @@ import {
   installAltDragGuard,
   installIconFont,
   installIdleSave,
-  installLinterOnTheFly,
 } from "./appearanceRuntime";
 import { maybeWarnSystemHotkeys } from "./keymap/systemHotkeys";
 import { validateSettings } from "./model/schema";
@@ -36,6 +36,7 @@ export function applyRuntimeSettings(
 ): void {
   const s = validateSettings(raw);
   applyKeymapSettings(s.keymap, s.keymapOverrides, s.customKeymaps);
+  applyActionAbbreviations(s.actionAbbreviations);
   // The keymap just took effect: probe it once for OS-grabbed shortcuts.
   if (opts.probeSystemHotkeys) void maybeWarnSystemHotkeys();
 
@@ -43,6 +44,15 @@ export function applyRuntimeSettings(
   applyLigatures(raw, root);
 
   root.lang = LOCALES[s.appearance.locale].tag;
+}
+
+let validated: { raw: unknown; valid: ReturnType<typeof validateSettings> } | null = null;
+
+/** The settings in effect, validated once per change. */
+export function currentSettings(): ReturnType<typeof validateSettings> {
+  const raw = useProject.getState().settings;
+  if (validated?.raw !== raw) validated = { raw, valid: validateSettings(raw) };
+  return validated.valid;
 }
 
 /** Subscribes to settings changes; returns the unsubscribe function. */
@@ -72,12 +82,7 @@ export function trackRuntimeSettings(
     }
   };
   run(useProject.getState().settings);
-  let cache: { raw: unknown; valid: ReturnType<typeof validateSettings> } | null = null;
-  const current = () => {
-    const raw = useProject.getState().settings;
-    if (cache?.raw !== raw) cache = { raw, valid: validateSettings(raw) };
-    return cache.valid;
-  };
+  const current = currentSettings;
   let reload: ReturnType<typeof setTimeout> | undefined;
   const unsubs = [
     useProject.subscribe((s) => run(s.settings)),
@@ -96,10 +101,6 @@ export function trackRuntimeSettings(
     () => clearTimeout(reload),
     installAltDragGuard(() => current().appearance.dndWithAltOnly),
     installIdleSave(() => ({ enabled: current().general.saveOnIdle, seconds: current().general.idleSeconds })),
-    installLinterOnTheFly(() => {
-      const rust = current().languages.rust;
-      return rust.checkOnSave && rust.checkOnTheFly;
-    }),
     installIconFont(),
   ];
   installMonoStack();

@@ -49,6 +49,51 @@ async function stubChanges(page: Page) {
   );
 }
 
+test("the changes and message split fills the Commit pane without sizing it", async ({ workbench: page }) => {
+  await stubChanges(page);
+  await page.keyboard.press("Meta+k");
+  const tree = page.getByRole("tree", { name: "Changes" });
+  await expect(tree.getByRole("treeitem", { name: /AccountSettlement/ })).toBeVisible();
+
+  const sizes = await tree.evaluate((el) => {
+    const split = el.closest<HTMLElement>("[data-group]")!;
+    const pane = split.parentElement!;
+    const fills = split.offsetWidth === pane.clientWidth && split.offsetHeight === pane.clientHeight;
+    // Probe the intrinsic height without a timing threshold. The split must not feed its
+    // contents back into the outer flex layout on every step of a divider drag.
+    pane.style.height = "max-content";
+    const intrinsic = pane.offsetHeight;
+    pane.style.removeProperty("height");
+    return { fills, intrinsic };
+  });
+  expect(sizes).toEqual({ fills: true, intrinsic: 0 });
+});
+
+test("changes and commit actions stay reachable when Structure and Git share the window", async ({
+  workbench: page,
+}) => {
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await stubChanges(page);
+  await page.evaluate(async () => {
+    const layout = await import(/* @vite-ignore */ "/src/workbench/toolwindows/store.ts" as string);
+    layout.moveToolWindow("commit", "left");
+    layout.moveToolWindow("structure", "left-split");
+    layout.showToolWindow("commit");
+    layout.showToolWindow("structure");
+    layout.showToolWindow("git");
+    layout.setToolWindowSize("left", 240);
+    layout.setToolWindowSize("bottom", 280);
+  });
+  const commit = page.getByRole("region", { name: "Commit", exact: true });
+  const tree = commit.getByRole("tree", { name: "Changes" });
+  await expect(page.getByRole("region", { name: "Structure", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Git", exact: true })).toBeVisible();
+  await expect(tree.getByRole("treeitem").first()).toBeInViewport();
+  const submit = commit.getByRole("button", { name: "Commit and Push" });
+  await submit.scrollIntoViewIfNeeded();
+  await expect(submit).toBeInViewport();
+});
+
 test("content taller than the changes panel never narrows the commit tree (#7433)", async ({ workbench: page }) => {
   await stubChanges(page);
   await page.keyboard.press("Meta+k");

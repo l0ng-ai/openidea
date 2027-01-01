@@ -81,6 +81,7 @@ describe("documentType", () => {
 describe("Generate DTD from XML File", () => {
   let dispose: () => void;
   let view: EditorView;
+  const views: EditorView[] = [];
   beforeEach(() => {
     dispose = activate();
     setContext("textEditorActive", true);
@@ -88,7 +89,7 @@ describe("Generate DTD from XML File", () => {
   });
   afterEach(() => {
     dispose();
-    view.destroy();
+    views.splice(0).forEach((v) => v.destroy());
     notify.mockReset();
     _setActiveEditor(null);
     setContext("textEditorActive", false);
@@ -99,6 +100,7 @@ describe("Generate DTD from XML File", () => {
   async function generate(doc: string, lineSeparator?: string) {
     const extensions = [history(), ...(lineSeparator ? [EditorState.lineSeparator.of(lineSeparator)] : [])];
     view = new EditorView({ state: EditorState.create({ doc, extensions }) });
+    views.push(view);
     _setActiveEditor({ view, ctx: { path: "/p/a.xml" } } as TextEditorHandle);
     await executeAction("xml.generateDtd");
     return view.state.sliceDoc();

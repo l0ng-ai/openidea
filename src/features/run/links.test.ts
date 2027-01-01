@@ -342,6 +342,21 @@ describe("findOutputLinks", () => {
     ]);
   });
 
+  it("leaves a bracket around a URL out of the link", () => {
+    const urls = (text: string) => findOutputLinks(text).map((l) => (l.kind === "url" ? l.url : l.target.path));
+    expect(urls("Adding new peer nodes [http://localhost:8761/eureka/]")).toEqual(["http://localhost:8761/eureka/"]);
+    expect(urls("nodes=[http://10.0.0.1:9200, http://10.0.0.2:9200].")).toEqual([
+      "http://10.0.0.1:9200",
+      "http://10.0.0.2:9200",
+    ]);
+    expect(urls("([http://localhost:8080/a_(b)])")).toEqual(["http://localhost:8080/a_(b)"]);
+    expect(urls("[http://[::1]:5173] http://[::1] http://localhost/list?ids[]")).toEqual([
+      "http://[::1]:5173",
+      "http://[::1]",
+      "http://localhost/list?ids[]",
+    ]);
+  });
+
   it("ends a URL at CJK punctuation, which text puts after it without a space", () => {
     const links = findOutputLinks(
       "服务已启动：http://localhost:8080/api，文档见（http://localhost:8080/文档/a.html）。",
@@ -437,6 +452,25 @@ describe("joinPath", () => {
 
 describe("logger classes", () => {
   const classes = (text: string) => findJvmLoggerLinks(text).map((link) => text.slice(link.start, link.end));
+
+  it.each([
+    ["INFO com.acme.OrderService:42 - saved", 42],
+    ["10:00:00 INFO c.a.OrderService.save:42 - saved", 42],
+    ["10:00:00.123 [main] DEBUG c.a.M.selectOrders - [debug,143] - ==> Preparing", 143],
+    ["INFO com.acme.OrderService [save:7] saved", 7],
+    ["INFO com.acme.Shop:42 - saved", 42],
+    ["INFO com.acme.OrderService : took 42 ms", undefined],
+    ["INFO com.acme.OrderService - [main] 42", undefined],
+    ["INFO com.acme.OrderService:10:42:07 started", undefined],
+  ])("opens the line the layout prints: %s", (text, line) => {
+    expect(findJvmLoggerLinks(text)).toMatchObject([{ target: { jvmClass: true, line } }]);
+    expect(files(text)).toEqual([]);
+  });
+
+  it("still links files named after a class", () => {
+    expect(files("ERROR in com.acme.Shop.java:42")).toMatchObject([{ path: "com.acme.Shop.java", line: 42 }]);
+    expect(files("see com.acme.Shop:42")).toMatchObject([{ line: 42 }]);
+  });
 
   it("reads the class name in the usual log layouts", () => {
     // Spring Boot, Logback's default, Log4j with the method and the line, and with the method alone.

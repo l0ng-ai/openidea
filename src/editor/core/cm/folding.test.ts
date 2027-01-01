@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { EditorSelection, EditorState, StateEffect } from "@codemirror/state";
+import { EditorSelection, EditorState, StateEffect, StateField } from "@codemirror/state";
 import {
   codeFolding,
   foldEffect,
@@ -9,7 +9,7 @@ import {
   syntaxTree,
   unfoldEffect,
 } from "@codemirror/language";
-import { EditorView } from "@codemirror/view";
+import { Decoration, EditorView, type DecorationSet } from "@codemirror/view";
 import { javascript } from "@codemirror/lang-javascript";
 import {
   backendFoldingChanged,
@@ -33,6 +33,7 @@ import {
 } from "./folding";
 import { findLanguageDescription, loadSupport } from "./languages";
 import { gherkinSupport } from "./gherkin";
+import { previewHighlights } from "./renderLineContent";
 
 /** Folds `{ … }` blocks whose header line ends with `{`. */
 const braces = foldService.of((state, from, to) => {
@@ -369,6 +370,74 @@ describe("foldsFromRanges", () => {
         expect(chip.textContent).toBe(" return err ");
         expect(chip.querySelector("span")?.textContent).toBe("return");
       });
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("paints a semantic mark inside a compact fold's statement", async () => {
+    const support = await loadSupport(findLanguageDescription("Go", "/p/main.go")!);
+    const doc = ["package main", "func example(err error) {", "  if err != nil {", "    return err", "  }", "}"].join(
+      "\n",
+    );
+    const at = doc.indexOf("return err") + "return ".length;
+    const marks = Decoration.set([Decoration.mark({ class: "tok-param" }).range(at, at + "err".length)]);
+    const view = new EditorView({
+      doc,
+      extensions: [support!, previewHighlights.of(() => marks), foldingExtension(true)],
+      parent: document.body,
+    });
+    try {
+      view.dispatch({ effects: setBackendFolds.of([{ start_line: 2, end_line: 3, kind: "compact" }]) });
+      const [fold] = view.state.field(backendFolds);
+      view.dispatch({ effects: foldEffect.of(fold!) });
+      const chip = view.dom.querySelector<HTMLElement>(".cm-foldCompact")!;
+      expect(chip.textContent).toBe(" return err");
+      const mark = chip.querySelector(".tok-param")!;
+      expect(mark.textContent).toBe("err");
+      // As in the editor: the semantic mark inside the statement's syntax span.
+      expect(mark.parentElement).not.toBe(chip);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("repaints a compact chip when semantic marks arrive after the fold", async () => {
+    const support = await loadSupport(findLanguageDescription("Go", "/p/main.go")!);
+    const doc = ["package main", "func example(err error) {", "  if err != nil {", "    return err", "  }", "}"].join(
+      "\n",
+    );
+    const at = doc.indexOf("return err") + "return ".length;
+    const marks = Decoration.set([Decoration.mark({ class: "tok-param" }).range(at, at + "err".length)]);
+    const setMarks = StateEffect.define<DecorationSet>();
+    const marksField = StateField.define<DecorationSet>({
+      create: () => Decoration.none,
+      update: (set, tr) => {
+        for (const e of tr.effects) if (e.is(setMarks)) return e.value;
+        return set;
+      },
+    });
+    const view = new EditorView({
+      doc,
+      extensions: [
+        support!,
+        marksField,
+        previewHighlights.of((state) => state.field(marksField)),
+        foldingExtension(true),
+      ],
+      parent: document.body,
+    });
+    try {
+      view.dispatch({ effects: setBackendFolds.of([{ start_line: 2, end_line: 3, kind: "compact" }]) });
+      const [fold] = view.state.field(backendFolds);
+      view.dispatch({ effects: foldEffect.of(fold!) });
+      const chip = view.dom.querySelector<HTMLElement>(".cm-foldCompact")!;
+      expect(chip.querySelector(".tok-param")).toBeNull();
+      view.dispatch({ effects: setMarks.of(marks) });
+      // The same chip, so its click handler survives, with the statement repainted.
+      expect(view.dom.querySelector(".cm-foldCompact")).toBe(chip);
+      expect(chip.querySelector(".tok-param")?.textContent).toBe("err");
+      expect(chip.textContent).toBe(" return err");
     } finally {
       view.destroy();
     }

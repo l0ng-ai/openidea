@@ -35,7 +35,7 @@ import {
   type SpecName,
 } from "./minitestSpecs";
 import { withNodeTestNamePattern } from "./testing/nodeTest";
-import { cargoBenchArgs } from "./testing/cargoRerun";
+import { cargoBenchArgs, cargoTargetArgs } from "./testing/cargoRerun";
 import { cypressSelection, cypressSpecs } from "./testing/cypress";
 
 export type TargetKind = "main" | "test" | "suite" | "generate";
@@ -763,13 +763,19 @@ export function detectRunTargets(
         ? jsTargets(text)
         : [];
     case "python": {
+      // pythonTargets only reports a declaration header or a `__main__` guard, and doctests need a `>>>` line.
+      const hasTargets = /^[^\S\n]*(?:(?:async\s+)?def\s|class\s)|__main__/m.test(text);
+      const hasDoctests = text.includes(">>>");
+      if (!hasTargets && !hasDoctests) return [];
       const strings = inTripleQuotes(lines);
-      const targets = pythonTargets(lines, strings);
+      const targets = hasTargets ? pythonTargets(lines, strings) : [];
       // Docstring examples in any module; a line that is a test already keeps its test.
       const module = (relPath.split("/").pop() ?? relPath).replace(/\.py$/, "");
-      const doctests = pythonDoctestTargets(lines, strings)
-        .filter((d) => !targets.some((t) => t.line === d.line))
-        .map((d) => (d.path.length ? d : { ...d, name: module }));
+      const doctests = hasDoctests
+        ? pythonDoctestTargets(lines, strings)
+            .filter((d) => !targets.some((t) => t.line === d.line))
+            .map((d) => (d.path.length ? d : { ...d, name: module }))
+        : [];
       return [...targets, ...doctests].sort((a, b) => a.line - b.line);
     }
     case "php": {
@@ -1016,7 +1022,7 @@ export function targetConfig(
     case "cargo": {
       const path = target.path.join("::");
       const filter = target.kind === "suite" ? [`${path}::`] : [path, "--exact"];
-      if (!target.bench) return named([...file.args, "--", ...filter]);
+      if (!target.bench) return { ...named(cargoTargetArgs(file.args, filter)), params: {} };
       // A folder of that name inside `src` holds modules.
       const [, dir, binary] = /^(?!(?:.*\/)?src\/)(?:.*\/)?(benches|tests)\/([^/]+)\.rs$/.exec(relPath) ?? [];
       const only = binary ? [dir === "tests" ? "--test" : "--bench", binary] : [];

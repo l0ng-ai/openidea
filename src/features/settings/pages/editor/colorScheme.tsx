@@ -155,12 +155,21 @@ export const COLOR_SCHEME_PAGES: PageSpec[] = [
     },
     "Diff & Merge",
   ),
+  colorSchemePage(
+    {
+      id: "editor.colorScheme.database",
+      title: "Database",
+      order: 7,
+      keywords: ["data grid", "null", "stripes", "rows"],
+    },
+    "Database",
+  ),
   ...LANGUAGES.map((language, i) =>
     colorSchemePage(
       {
         id: languagePageId(language),
         title: language,
-        order: 7 + i,
+        order: 8 + i,
       },
       language,
     ),

@@ -6,7 +6,7 @@
 //! The desktop stays the authority over what is installed and granted. It
 //! pushes its live code plugins with [`SYNC_PACKAGES`]: first their digests
 //! and grants, then the files of those the server doesn't have (one package
-//! per request); a package missing from a sync is uninstalled. The server
+//! per request); a package missing from every desktop's list is uninstalled. The server
 //! installs them under `<data>/remote-plugins` and records the desktop's
 //! grants (a `process:` grant is pinned to the program on this machine's
 //! `PATH`).
@@ -20,6 +20,7 @@
 
 use super::{Consent, HostWorkspace, PluginEvent, PluginHost, PluginSource, SecretStore};
 use crate::catalogue::TrustClass;
+use crate::clients::ClientKind;
 use crate::ops::blocking;
 use crate::rpc::{Dispatcher, PeerHandle};
 use base64::Engine as _;
@@ -187,6 +188,19 @@ pub fn sanitize_forwarded(mut event: PluginEvent) -> Option<PluginEvent> {
                 !root_str.trim().is_empty() && root_str.len() <= 4096 && !root_str.chars().any(char::is_control);
             return (valid_plugin && valid_root).then_some(event);
         }
+        PluginEvent::FailureNotice { plugin_id, plugin_name, restored_version, failure, .. } => {
+            let valid_line = |s: &str, max: usize| s.len() <= max && !s.chars().any(char::is_control);
+            let valid_detail = failure.detail.len() <= 4096
+                && !failure.detail.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t'));
+            let ok = valid_id(plugin_id)
+                && !plugin_name.trim().is_empty()
+                && valid_line(plugin_name, 256)
+                && valid_line(&failure.version, 128)
+                && valid_line(&failure.summary, 512)
+                && restored_version.as_deref().is_none_or(|v| valid_line(v, 128))
+                && valid_detail;
+            return ok.then_some(event);
+        }
         _ => {}
     }
     let ok = matches!(
@@ -232,6 +246,7 @@ pub fn sanitize_forwarded(mut event: PluginEvent) -> Option<PluginEvent> {
             | PluginEvent::ClipboardRequested { .. }
             | PluginEvent::LineMarkersChanged { .. }
             | PluginEvent::TabTitleProvidersChanged
+            | PluginEvent::InlayHintsChanged { .. }
             | PluginEvent::TabTitlesChanged { .. }
             | PluginEvent::RenderedDocsChanged { .. }
             | PluginEvent::EndpointsChanged { .. }
@@ -353,6 +368,7 @@ impl PluginHost {
 pub struct RemotePlugins {
     host: Arc<PluginHost>,
     incoming: PathBuf,
+    manifests: PathBuf,
     sync: Mutex<()>,
 }
 
@@ -425,6 +441,7 @@ impl RemotePlugins {
         let mut host = PluginHost::new(data_dir.join(PLUGINS_DIR), Arc::new(sink), Limits::default())?;
         host.owns_secrets = false;
         let host = Arc::new(host);
+        host.connect_plugins();
         host.set_net_hosts_session_only();
         projects.set_plugin_host(&host);
         host.set_workspace(Some(Arc::new(HostWorkspace(Arc::downgrade(projects)))));
@@ -439,24 +456,62 @@ impl RemotePlugins {
         ide_run::set_external_detection(Some(host.run_detection()));
         host.load_all();
         spawn_supervision(&host)?;
-        Ok(Arc::new(Self { host, incoming: data_dir.join(INCOMING_DIR), sync: Mutex::new(()) }))
+        Ok(Arc::new(Self {
+            host,
+            incoming: data_dir.join(INCOMING_DIR),
+            manifests: data_dir.join("remote-plugin-manifests.json"),
+            sync: Mutex::new(()),
+        }))
     }
 
     pub fn host(&self) -> &Arc<PluginHost> {
         &self.host
     }
 
-    /// Makes the installed packages match `packages`: uninstalls the others,
-    /// follows changed grants, installs those with `files` and reports the
-    /// rest as missing.
-    pub fn sync(
+    /// Sync for a standalone host without a named desktop.
+    pub fn sync(&self, packages: Vec<RemotePackage>, files: BTreeMap<String, Vec<PackageFile>>) -> PackageSyncReport {
+        self.sync_for(None, packages, files)
+    }
+
+    // The daemon and its packages outlive individual connections. Keep only IDs here:
+    // another desktop's list protects data from uninstall, never grants capabilities.
+    fn wanted(&self, desktop: Option<&str>, packages: &[RemotePackage]) -> IdeResult<BTreeSet<String>> {
+        let mut manifests: BTreeMap<String, BTreeSet<String>> = match std::fs::read(&self.manifests) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::from)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(e) => return Err(e.into()),
+        };
+        let mut wanted: BTreeSet<_> = packages.iter().filter(|p| valid_id(&p.id)).map(|p| p.id.clone()).collect();
+        if let Some(desktop) = desktop {
+            let previous = manifests.remove(desktop).unwrap_or_default();
+            if previous != wanted {
+                if !wanted.is_empty() {
+                    manifests.insert(desktop.to_owned(), wanted.clone());
+                }
+                let bytes = serde_json::to_vec(&manifests).map_err(std::io::Error::from)?;
+                ide_vfs::write_atomic_strict(&self.manifests, &bytes)?;
+            }
+        }
+        wanted.extend(manifests.into_values().flatten());
+        Ok(wanted)
+    }
+
+    fn sync_for(
         &self,
+        desktop: Option<&str>,
         packages: Vec<RemotePackage>,
         mut files: BTreeMap<String, Vec<PackageFile>>,
     ) -> PackageSyncReport {
         let _guard = self.sync.lock();
         let mut report = PackageSyncReport::default();
-        let wanted: BTreeSet<&str> = packages.iter().map(|p| p.id.as_str()).collect();
+        let mut callers: Vec<(RemotePackage, Consent)> = Vec::new();
+        let wanted = match self.wanted(desktop, &packages) {
+            Ok(ids) => ids,
+            Err(e) => {
+                report.failed.push(format!("remote plugin manifests: {e}"));
+                return report;
+            }
+        };
         let installed: Vec<String> = self
             .host
             .plugins
@@ -493,6 +548,9 @@ impl RemotePlugins {
             }
             // The desktop asked the user, change of signer included.
             let consent = Consent { optional: pkg.granted.clone(), signer_change: true };
+            if pkg.granted.iter().any(|cap| cap.starts_with("plugin:")) {
+                callers.push((pkg.clone(), consent.clone()));
+            }
             if self.current_digest(&pkg.id).as_deref() == Some(pkg.digest.as_str()) {
                 if let Err(e) = self.follow_grants(&pkg, &consent) {
                     report.failed.push(format!("{}: {e}", pkg.id));
@@ -505,6 +563,14 @@ impl RemotePlugins {
                     Ok(()) => report.installed.push(pkg.id),
                     Err(e) => report.failed.push(format!("{}: {}", pkg.id, e.message)),
                 },
+            }
+        }
+        // The grant of an API holds once the plugin exposing it is there, which may have come after.
+        for (pkg, consent) in callers {
+            if self.current_digest(&pkg.id).as_deref() == Some(pkg.digest.as_str())
+                && let Err(e) = self.follow_grants(&pkg, &consent)
+            {
+                report.failed.push(format!("{}: {e}", pkg.id));
             }
         }
         report
@@ -573,7 +639,15 @@ impl RemotePlugins {
             async move {
                 let packages: Vec<RemotePackage> = c.arg("packages")?;
                 let files: Option<BTreeMap<String, Vec<PackageFile>>> = c.arg("files")?;
-                blocking(move || Ok(this.sync(packages, files.unwrap_or_default()))).await
+                blocking(move || {
+                    // All windows and the upload stream use <desktop id>.<window>.
+                    let desktop = match &c.client {
+                        Some(ClientKind::Desktop(Some(name))) => name.split_once('.').map(|(id, _)| id),
+                        _ => None,
+                    };
+                    Ok(this.sync_for(desktop, packages, files.unwrap_or_default()))
+                })
+                .await
             }
         });
     }
@@ -888,5 +962,38 @@ mod tests {
         ] {
             assert!(!forwarded(&bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn failure_notice_requires_valid_bounded_fields() {
+        let valid = PluginEvent::FailureNotice {
+            plugin_id: "acme.weread".into(),
+            plugin_name: "WeRead".into(),
+            disabled: true,
+            restored_version: None,
+            failure: super::super::PluginFailure {
+                kind: super::super::PluginFailureKind::Crash,
+                version: "0.2.1".into(),
+                summary: "crashed (panic / unreachable)".into(),
+                detail: "crashed (panic / unreachable)\npanicked at src/lib.rs:10:5".into(),
+                reportable: true,
+            },
+        };
+        assert!(forwarded(&valid));
+        let mut bad_id = valid.clone();
+        if let PluginEvent::FailureNotice { plugin_id, .. } = &mut bad_id {
+            *plugin_id = "../escape".into();
+        }
+        assert!(!forwarded(&bad_id));
+        let mut oversized = valid.clone();
+        if let PluginEvent::FailureNotice { failure, .. } = &mut oversized {
+            failure.detail = "x".repeat(4097);
+        }
+        assert!(!forwarded(&oversized));
+        let mut control = valid;
+        if let PluginEvent::FailureNotice { failure, .. } = &mut control {
+            failure.detail = "line\x1b[31mred".into();
+        }
+        assert!(!forwarded(&control));
     }
 }

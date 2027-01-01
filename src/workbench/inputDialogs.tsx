@@ -591,11 +591,13 @@ export function parentPath(path: string): string | null {
 }
 
 function PathDialog({ options, done }: { options: HostPathOptions; done: (v: string[] | null) => void }) {
-  const root = useProject((s) => s.project?.root ?? null);
+  type Entry = Pick<FileEntry, "name" | "path" | "kind" | "targetKind">;
+  const { ssh } = options;
+  const root = useProject((s) => (ssh ? "~" : (s.project?.root ?? null)));
   const title =
     options.title ?? (options.save ? tx("Save As") : options.directory ? tx("Choose Directory…") : tx("Choose File…"));
   const [dir, setDir] = useState<string | null>(null);
-  const [entries, setEntries] = useState<FileEntry[]>([]);
+  const [entries, setEntries] = useState<Entry[]>([]);
   const [active, setActive] = useState(-1);
   const [value, setValue] = useState(options.defaultPath || root || "");
   const [selected, setSelected] = useState<string[]>([]);
@@ -607,10 +609,11 @@ function PathDialog({ options, done }: { options: HostPathOptions; done: (v: str
   const request = useRef(0);
 
   const inDir = (dir: string, name: string) => `${ipcPath(dir).replace(/\/$/, "")}/${name}`;
-  const isAbsolute = (path: string) => /^(?:\/|[A-Za-z]:\/)/.test(ipcPath(path));
-  const isDir = (e: FileEntry) => e.kind === "dir" || (e.kind === "symlink" && e.targetKind === "dir");
+  const isAbsolute = (path: string) =>
+    (!!ssh && (path === "~" || path.startsWith("~/"))) || /^(?:\/|[A-Za-z]:\/)/.test(ipcPath(path));
+  const isDir = (e: Entry) => e.kind === "dir" || (e.kind === "symlink" && e.targetKind === "dir");
   const nameOf = (path: string) => ipcPath(path).split("/").at(-1) ?? "";
-  const accepts = (entry: FileEntry) =>
+  const accepts = (entry: Entry) =>
     isDir(entry) ||
     (!options.directory &&
       (!options.filters?.length ||
@@ -622,16 +625,24 @@ function PathDialog({ options, done }: { options: HostPathOptions; done: (v: str
     const id = ++request.current;
     setLoading(true);
     try {
-      const listed = await call(commands.fsReadDir(path));
+      const listed: Entry[] = ssh
+        ? (await call(commands.remoteBootstrapList(ssh, path))).map((e) => ({
+            name: e.name,
+            path: e.path,
+            kind: e.isDir ? "dir" : "file",
+          }))
+        : await call(commands.fsReadDir(path));
       if (id !== request.current) return true;
       const shown = listed
         .filter(accepts)
         .sort((a, b) => Number(isDir(b)) - Number(isDir(a)) || a.name.localeCompare(b.name));
-      setDir(path);
+      // SFTP returns absolute paths. Allow going up from the login directory too.
+      const folder = ssh && path.startsWith("~") && listed[0] ? (parentPath(listed[0].path) ?? path) : path;
+      setDir(folder);
       setEntries(shown);
       setActive(-1);
       if (!typing) {
-        setValue(filename ? inDir(path, filename) : path);
+        setValue(filename ? inDir(folder, filename) : folder);
         setTyped("");
       }
       setError(null);
@@ -663,7 +674,7 @@ function PathDialog({ options, done }: { options: HostPathOptions; done: (v: str
   const move = (path: string) => visit(path, options.save && value !== dir ? nameOf(value) : "");
   const toggle = (path: string) =>
     setSelected((paths) => (paths.includes(path) ? paths.filter((p) => p !== path) : [...paths, path]));
-  const choose = (entry: FileEntry) => {
+  const choose = (entry: Entry) => {
     if (isDir(entry)) void move(entry.path);
     else if (options.multiple) toggle(entry.path);
     else if (options.save) setValue(entry.path);
@@ -677,6 +688,10 @@ function PathDialog({ options, done }: { options: HostPathOptions; done: (v: str
     const path = dir && !isAbsolute(input) ? inDir(dir, input) : input;
     setSubmitting(true);
     try {
+      if (ssh) {
+        if (path !== dir) await call(commands.remoteBootstrapList(ssh, path));
+        return done([path]);
+      }
       const kind = await call(commands.fsEntryKind(path));
       const folder = kind === "dir";
       if (options.directory) return folder ? done([path]) : setError(tx("Choose a folder"));
@@ -692,7 +707,7 @@ function PathDialog({ options, done }: { options: HostPathOptions; done: (v: str
         done([path]);
     } catch (e) {
       if (options.save && isErrorKind(e, "notFound")) done([path]);
-      else setError(options.save && e instanceof Error ? e.message : tx("No such file or folder"));
+      else setError((ssh || options.save) && e instanceof Error ? e.message : tx("No such file or folder"));
     } finally {
       setSubmitting(false);
     }

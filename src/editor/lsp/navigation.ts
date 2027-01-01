@@ -22,8 +22,10 @@ import {
 } from "@codemirror/state";
 import { setSearchQuery } from "@codemirror/search";
 import { findChangedRanges, setFindOpen } from "@/editor/core/cm/find";
-import { foldedRanges, foldState, syntaxTree } from "@codemirror/language";
-import { LINE_INSET } from "@/editor/core/cm/lineInset";
+import { ensureSyntaxTree, foldedRanges, foldState, highlightingFor, syntaxTree } from "@codemirror/language";
+import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
+import { syntaxHighlightField } from "@/editor/core/cm/syntaxHighlight";
+import { columnWidth, LINE_INSET } from "@/editor/core/cm/lineInset";
 import {
   closeHoverTooltips,
   Decoration,
@@ -56,6 +58,7 @@ import {
   CONTRIBUTED_DEFINITION,
   contributedAtAll,
   activeEditor,
+  editorsFor,
   whenSynced,
   type ContributedDefinition,
   type EditorDocContext,
@@ -122,10 +125,11 @@ import {
 } from "./links";
 import { featureBackoff } from "./availability";
 import { foregroundStarted } from "./foreground";
-import { requestHover, showPhpConstructDocumentation } from "./hover";
+import { currentGesture, lastGesture, nextGesture } from "./gesture";
 import { declarationSummary, renderCode } from "./markdown";
+import { languageSemantics } from "./semantic/languages";
 import { enclosingType } from "@/editor/navigation/lineMarkers";
-import { projectPythonHierarchy, pythonImplementationTargets } from "@/editor/navigation/pythonHierarchy";
+import { isPythonPath, projectPythonHierarchy, pythonImplementationTargets } from "@/editor/navigation/pythonHierarchy";
 import { importBindings } from "@/editor/navigation/inheritanceGraph";
 import { editorPrefs } from "@/platform/editorSettings";
 import { isVirtualUri, virtualContainer } from "@/platform/virtualDocs";
@@ -137,6 +141,7 @@ import {
   isNavigationHoverGesture,
   onNavigationModifier,
   navigationModifierHeld,
+  pointerTarget,
 } from "@/platform/navigationModifier";
 import { create } from "zustand";
 import { tx } from "@/platform/i18n";
@@ -154,6 +159,9 @@ import {
 } from "./configurationNavigation";
 
 const highlightsBackoff = featureBackoff();
+
+/** Quick documentation brings completion and the intentions along: a window without them loads it on demand. */
+const loadHover = () => import("./hover");
 
 export async function navigateTo(loc: Location) {
   await openCodeLocation(loc.path, { line: loc.range.start.line, col: loc.range.start.col });
@@ -238,6 +246,36 @@ const NOT_FOUND: Record<GotoKind, string> = {
   implementation: "No implementations found",
   typeDefinition: "Cannot find type declaration",
 };
+
+const KEYWORD_HIGHLIGHTER = tagHighlighter([{ tag: t.keyword, class: "tok-keyword" }]);
+
+/**
+ * IDEA: Go to Declaration on a keyword (`if`, `return`, …) stays quiet when nothing is found.
+ * Reads both the backend tree-sitter highlights and the Lezer syntax tree, so the request is
+ * still sent and only the "cannot find" message is suppressed.
+ */
+function isKeywordAt(view: EditorView, offset: number): boolean {
+  const word = navigationWord(view, offset);
+  if (!word) return false;
+  const keywordClass = highlightingFor(view.state, [t.keyword]) ?? "tok-keyword";
+  const backend = view.state.field(syntaxHighlightField, false);
+  let keyword = false;
+  backend?.between(word.from, word.to, (_from, _to, mark) => {
+    if (mark.spec.class === keywordClass) keyword = true;
+  });
+  if (keyword) return true;
+  const tree = ensureSyntaxTree(view.state, word.to, 50) ?? syntaxTree(view.state);
+  highlightTree(
+    tree,
+    KEYWORD_HIGHLIGHTER,
+    () => {
+      keyword = true;
+    },
+    word.from,
+    word.to,
+  );
+  return keyword;
+}
 
 const TITLES: Record<GotoKind, string> = {
   definition: "Choose Declaration",
@@ -518,26 +556,19 @@ async function gotoAfterEdits(
   }
 }
 
-/** The latest go-to gesture per editor; an older one answered later must not navigate or show anything. */
-const latestGesture = new WeakMap<EditorView, number>();
 const pendingGestureHints = new WeakMap<EditorView, () => void>();
-let gestures = 0;
 
 /**
  * Starts a go-to gesture on `view`, superseding the one before (its pending hint closes): the
  * result is true once a later gesture, an edit or a closed editor outdates this one.
  */
 export function startGesture(view: EditorView): () => boolean {
-  const gesture = ++gestures;
-  latestGesture.set(view, gesture);
+  const gesture = nextGesture(view);
   pendingGestureHints.get(view)?.();
   const source = view.state.doc;
   const context = docOf(view);
   return () =>
-    latestGesture.get(view) !== gesture ||
-    !view.dom.isConnected ||
-    view.state.doc !== source ||
-    docOf(view) !== context;
+    currentGesture(view) !== gesture || !view.dom.isConnected || view.state.doc !== source || docOf(view) !== context;
 }
 
 export async function gotoTargets(view: EditorView, kind: GotoKind, at?: number): Promise<void> {
@@ -634,7 +665,9 @@ async function pythonImplementations(doc: EditorDocContext, pos: Pos): Promise<D
   const outline = (path: string) =>
     path === doc.path
       ? lspRequest(() => commands.docOutline(doc.doc))
-      : withDocument(path, (d) => lspRequest(() => commands.docOutline(d)));
+      : isPythonPath(path) && !editorsFor(path).length
+        ? lspRequest(() => commands.docPythonOutlineAt(path))
+        : withDocument(path, (d) => lspRequest(() => commands.docOutline(d)));
   const hierarchy = await projectPythonHierarchy().catch(() => null);
   if (!hierarchy) return [];
   return pythonImplementationTargets(hierarchy, doc.path, pos, outline).catch(() => []);
@@ -878,6 +911,19 @@ function importSpecifier(text: string, binding: string): string | null {
   return new RegExp(`\\bimport\\s+${binding}\\s+from\\s*(['"])([^'"]+)\\1`).exec(text)?.[2] ?? null;
 }
 
+/** Whether `offset` is on `{ name }` in an object literal, which reads the variable as well as naming the property. */
+function onShorthandProperty(state: EditorState, offset: number): boolean {
+  return ([1, -1] as const).some((side) => {
+    const key = syntaxTree(state).resolveInner(offset, side);
+    return (
+      key.name === "PropertyDefinition" &&
+      !key.nextSibling &&
+      key.parent?.name === "Property" &&
+      key.parent.parent?.name === "ObjectExpression"
+    );
+  });
+}
+
 /** Only a default binding or its explicit local .vue path can name the component file. */
 function localVueSpecifier(view: EditorView, offsets: Set<number>): string | null {
   const { state } = view;
@@ -962,7 +1008,11 @@ async function gotoResolved(
       return (await own[index]!(view, offset, superseded)) || (!superseded() && anyHandled(index + 1));
     };
     if (await anyHandled(0)) return;
-    if (showPhpConstructDocumentation(view, offset)) return;
+    if (languageSemantics(docOf(view)?.language)?.constructAt?.(view.state, offset)) {
+      const { showPhpConstructDocumentation } = await loadHover();
+      if (!superseded()) showPhpConstructDocumentation(view, offset);
+      return;
+    }
     const before = view.state.doc;
     const plugin = await contributedNavigation(view, offset).catch(() => null);
     if (view.state.doc !== before || superseded()) return;
@@ -1245,17 +1295,26 @@ async function gotoResolved(
         return;
       }
     }
-    // The server only checks this file's syntax: say why instead of just "not found".
-    const reason = serverDown ? null : outsideProjectReason(doc.path);
-    showHint(
-      view,
-      serverDown
-        ? `${NOT_FOUND[kind]}: no language server is running for this file`
-        : reason
-          ? `${tx(NOT_FOUND[kind])}. ${tx(reason)}`
-          : NOT_FOUND[kind],
-    );
+    // IDEA stays quiet on a keyword with no declaration; other words and operators still report it.
+    if (!isKeywordAt(view, offset)) {
+      // The server only checks this file's syntax: say why instead of just "not found".
+      const reason = serverDown ? null : outsideProjectReason(doc.path);
+      showHint(
+        view,
+        serverDown
+          ? `${NOT_FOUND[kind]}: no language server is running for this file`
+          : reason
+            ? `${tx(NOT_FOUND[kind])}. ${tx(reason)}`
+            : NOT_FOUND[kind],
+      );
+    }
     return;
+  }
+  // TypeScript answers `{ name }` with the variable and, when the object's type is inferred from it
+  // (Vue's `setup`), with the property itself. The variable is what the caret is on.
+  if (declaration && onShorthandProperty(view.state, offset)) {
+    const elsewhere = locs.filter((l) => !isSelfTarget([l], doc.path, pos));
+    if (elsewhere.length) locs = elsewhere;
   }
   // IDEA: ⌘B on a declaration shows its usages — also when a plugin adds targets of its own,
   // such as a MyBatis mapper method's XML statement (#1745), which its gutter icon still reaches.
@@ -1326,10 +1385,10 @@ async function gotoResolved(
  * be gone by then.
  */
 async function navigateWithNote(target: Location, note: string) {
-  const gesture = gestures;
+  const gesture = lastGesture();
   await navigateTo(target);
   setTimeout(() => {
-    if (gestures !== gesture) return;
+    if (lastGesture() !== gesture) return;
     const view = activeEditor()?.view;
     if (view) showHint(view, note, { timeout: 2500 });
   }, 150);
@@ -1662,8 +1721,14 @@ const linkPlugin = ViewPlugin.fromClass(
     constructor(readonly view: EditorView) {
       // Window-wide, so ⌘/Ctrl over an unfocused editor underlines too; released anywhere clears it.
       const offModifier = onNavigationModifier((held) => {
+        if (held && this.last && !view.dom.contains(pointerTarget())) this.last = null;
         if (!held || this.last) this.show(held);
       });
+      // Switching apps can skip mouseleave, even when no modifier was held.
+      const onBlur = () => {
+        this.last = null;
+      };
+      window.addEventListener("blur", onBlur);
       this.offProviders = onNavigationProvidersChanged(() => {
         if (this.disposed) return;
         this.probeVersion++;
@@ -1683,6 +1748,7 @@ const linkPlugin = ViewPlugin.fromClass(
       view.contentDOM.addEventListener("webkitmouseforcedown", onForceDown);
       this.off = () => {
         offModifier();
+        window.removeEventListener("blur", onBlur);
         view.contentDOM.removeEventListener("webkitmouseforcedown", onForceDown);
       };
     }
@@ -1878,9 +1944,11 @@ const linkPlugin = ViewPlugin.fromClass(
             // shows schema/type documentation; do not cover the key with it here.
             if (result.plugin || isConfigurationDocument(view)) return;
             // Documentation must never delay the link cursor or underline.
-            void requestHover(view, target.from)
+            const stale = () => this.disposed || view.state.doc !== docAt || this.probeVersion !== version;
+            void loadHover()
+              .then(({ requestHover }) => (stale() ? null : requestHover(view, target.from)))
               .then((hover) => {
-                if (this.disposed || view.state.doc !== docAt || this.probeVersion !== version || !hover) return;
+                if (stale() || !hover) return;
                 const info = declarationSummary(hover.contents);
                 this.probed.set(key, { result: { info }, at: Date.now() });
                 this.set({ from: target.from, to: target.to, info });
@@ -2025,7 +2093,7 @@ function highlightDeco(doc: Text, tabSize: number, items: readonly HighlightItem
     const col = countColumn(first.text.slice(0, i.from - first.from), tabSize);
     const tail = Decoration.line({
       class: i.kind === "write" ? "cm-lsp-occurrence-tail cm-lsp-occurrence-tail-write" : "cm-lsp-occurrence-tail",
-      attributes: { style: `--lsp-occurrence-from: calc(${LINE_INSET}px + ${col}ch)` },
+      attributes: { style: `--lsp-occurrence-from: calc(${LINE_INSET}px + ${columnWidth(col)})` },
     });
     out.push(tail.range(first.from), lineText[i.kind].range(i.from, last.from));
     for (let n = first.number + 1; n < last.number; n++) out.push(fullLines[i.kind].range(doc.line(n).from));
@@ -2595,6 +2663,16 @@ export function gotoHighlightedUsage(view: EditorView, dir: 1 | -1): boolean {
   return true;
 }
 
+/**
+ * Whether only whitespace or a line's end touches `pos`: there is no element to ask about.
+ * Punctuation may be one: rust-analyzer marks the exits of a function at `?` and `->`.
+ */
+function blankAt(doc: Text, pos: number): boolean {
+  const line = doc.lineAt(pos);
+  const at = pos - line.from;
+  return !line.text.slice(Math.max(0, at - 1), at + 1).trim();
+}
+
 const highlightPlugin = ViewPlugin.fromClass(
   class {
     // Keyboard moves wait a little, so holding an arrow key does not ask for every line.
@@ -2639,6 +2717,10 @@ const highlightPlugin = ViewPlugin.fromClass(
               this.view.dispatch({ effects: setHighlights.of({ items: known, sticky: false }) }),
             );
         });
+      if (!known && blankAt(doc, head)) {
+        clear();
+        return;
+      }
       // A click asks at once (IDEA highlights as the caret lands).
       if (u.transactions.some((tr) => tr.isUserEvent("select.pointer"))) {
         this.request.cancel();

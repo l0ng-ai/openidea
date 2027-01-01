@@ -64,11 +64,16 @@ import {
   findStyles,
   markWidgetStyles,
   overviewStyles,
+  textCursorFor,
 } from "@/editor/core/cm/theme";
 import { fileTabSizeExtension } from "@/editor/core/fileTabSize";
 import { editorPrefs } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
-import { getDiffInsights, hasInnerFragments } from "./diffOptions";
+import { usePlatform } from "@/platform/platformInfo";
+import { whitespaceMarks } from "@/editor/core/cm/prefs";
+import { indentGuides } from "@/editor/core/cm/indentGuides";
+import { getDiffInsights, hasInnerFragments, type DiffViewOptions } from "./diffOptions";
+import { hasInclusionColumn } from "./hunkInclusion";
 
 /** IDEA's change types (TextDiffType): both sides have text, only the new side, only the old side. */
 export type DiffKind = "modified" | "inserted" | "deleted";
@@ -254,6 +259,8 @@ const wordLayer = layer({
     u.docChanged ||
     u.viewportChanged ||
     u.geometryChanged ||
+    // A long line can keep the content width fixed while the checkboxes shift the text.
+    hasInclusionColumn(u.startState) !== hasInclusionColumn(u.state) ||
     getChunks(u.startState)?.chunks !== getChunks(u.state)?.chunks,
 });
 
@@ -382,6 +389,10 @@ export const diffWords: Extension = [
   chunkDecorations(emptyWordDeco),
   EditorView.editorAttributes.of({ class: "cm-diffWords" }),
 ];
+
+// DiffLineSeparatorRenderer draws four quadratic arcs per period, with a 3px amplitude.
+const separatorWave =
+  "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='8'%3E%3Cpath d='M0 1Q2 1 4 4T8 7Q10 7 12 4T16 1' fill='none' stroke='currentColor'/%3E%3C/svg%3E\") repeat-x center";
 
 export const viewerTheme = EditorView.theme(
   {
@@ -544,9 +555,11 @@ export const viewerTheme = EditorView.theme(
     ".cm-collapsedLines > button::after": {
       content: '""',
       flex: "1",
-      height: "var(--space-1)",
+      height: "var(--space-2)",
       marginInlineStart: "var(--space-2)",
-      background: "repeating-linear-gradient(-45deg, var(--diff-separator-wave) 0 1px, transparent 1px 5px)",
+      backgroundColor: "var(--diff-separator-wave)",
+      WebkitMask: separatorWave,
+      mask: separatorWave,
     },
     ".cm-diffCollapseLabel": {
       overflow: "hidden",
@@ -702,6 +715,8 @@ export function viewerBase(opts: {
       : [search({ top: true }), keymap.of([...searchKeymap, ...editorBaseKeymap])],
     embeddedEditorKeys,
     syntaxHighlighting(openideaHighlightStyle),
+    // Before the theme, whose `cursor` it replaces.
+    textCursorFor(usePlatform.getState().os),
     viewerTheme,
     changedLines,
     EditorState.readOnly.of(opts.readOnly),
@@ -715,6 +730,16 @@ export function viewerBase(opts: {
     richTextCopyExtension(editorPrefs().general.richTextCopy),
     // Non-editable revision panes still need keyboard selection and copy.
     opts.readOnly ? EditorView.contentAttributes.of({ tabindex: "0" }) : [],
+  ];
+}
+
+export function diffAppearance(
+  opts: Pick<DiffViewOptions, "showWhitespaces" | "showIndentGuides" | "showLineNumbers">,
+): Extension {
+  return [
+    opts.showWhitespaces ? whitespaceMarks({ leading: true, inner: true, trailing: true }) : [],
+    opts.showIndentGuides ? indentGuides : [],
+    opts.showLineNumbers ? [] : EditorView.editorAttributes.of({ class: "cm-diffHideLineNumbers" }),
   ];
 }
 

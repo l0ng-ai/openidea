@@ -11,6 +11,7 @@ import {
   hasEdits,
   idleTargets,
   matchesPattern,
+  parseDelimited,
   parseGridPaste,
   parseSourceUrl,
   schemaSwitchable,
@@ -20,6 +21,7 @@ import {
   sshLabel,
   targetOf,
   toCsv,
+  toSeparated,
   toTsv,
 } from "./model";
 import { OUTPUT_TAB, closeResult, listsDatabases, pageable, useDatabase, type ResultTab } from "./store";
@@ -57,6 +59,13 @@ describe("clipboard formats", () => {
     expect(parseGridPaste("Alice\n", 1)).toEqual([["Alice"]]);
   });
 
+  it.each([toTsv, toCsv])("keeps a literal leading U+FEFF in copied data and headers (%s)", (copy) => {
+    const rows = [["\uFEFFname", "id"]];
+    expect(parseGridPaste(copy(null, rows), 2)).toEqual(rows);
+    expect(parseGridPaste(copy(rows[0]!, [["Alice", "1"]]), 2)).toEqual([...rows, ["Alice", "1"]]);
+    expect(parseGridPaste("\uFEFFname\tid", 2)).toEqual([["name", "id"]]);
+  });
+
   it("copies RFC 4180 CSV", () => {
     expect(
       toCsv(
@@ -67,6 +76,12 @@ describe("clipboard formats", () => {
         ],
       ),
     ).toBe('id,note\r\n1,"say ""hi"", ok"\r\n2,');
+  });
+
+  it.each(["|", ";"])("reads a lone CR and a leading U+FEFF back from text separated by %s", (separator) => {
+    const roundTrip = (rows: string[][]) => parseDelimited(toSeparated(separator, null, rows), separator);
+    expect(roundTrip([["a\rb", "c"]])).toEqual([["a\rb", "c"]]);
+    expect(roundTrip([["\uFEFFa", "b"]])).toEqual([["\uFEFFa", "b"]]);
   });
 });
 
@@ -326,7 +341,9 @@ describe("data source types", () => {
     expect(vendorPreset(vendorById("oracle")!)).toEqual({ driver: "oracle", vendor: "", port: 1521 });
     expect(
       VENDORS.every((v) =>
-        ["postgres", "mysql", "sqlite", "sqlServer", "clickhouse", "oracle", "snowflake", "jdbc"].includes(v.driver),
+        ["postgres", "mysql", "sqlite", "sqlServer", "clickhouse", "oracle", "snowflake", "mongodb", "jdbc"].includes(
+          v.driver,
+        ),
       ),
     ).toBe(true);
     const labels = VENDORS.map((v) => v.label);

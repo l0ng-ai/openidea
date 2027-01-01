@@ -1,14 +1,15 @@
 use super::Channel;
 use crate::Host;
 use ide_command::command;
-use ide_core::{IdeResult, RequestId};
+use ide_core::{IdeResult, LanguageId, RequestId};
 use ide_index::FilesMatch;
 use ide_search::{FileMask, FileMatches, ProjectFileSet, SearchPriority, SearchQuery, SearchSummary, SearchedDoc};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, LazyLock};
 
 /// Built-in language IDs for data, serialized assets, documentation, config, and logs.
 /// Files of these languages remain fully searchable after source-code files stream.
@@ -108,6 +109,17 @@ pub fn literal_range(l: ide_language::Literal) -> ide_search::LiteralRange {
     ide_search::LiteralRange { start: l.start, end: l.end, kind }
 }
 
+/// What an entry of [`LITERALS`] is keyed by: language, content hash and length.
+type LiteralsKey = (LanguageId, blake3::Hash, usize);
+
+/// Entries [`LITERALS`] keeps before it is cleared.
+const LITERALS_CAPACITY: usize = 64;
+
+/// Literals of files already parsed, keyed by language and content, so repeated searches of an
+/// unchanged file (search context changes, Replace preview) skip the tree-sitter parse.
+static LITERALS: LazyLock<Mutex<HashMap<LiteralsKey, Arc<Vec<ide_search::LiteralRange>>>>> =
+    LazyLock::new(Default::default);
+
 /// Comments and string literals of `text`, for the search context of Find and Replace in Files.
 pub(crate) fn literals_of(
     project: &crate::project::Project,
@@ -116,7 +128,21 @@ pub(crate) fn literals_of(
     text: &str,
 ) -> Option<Vec<ide_search::LiteralRange>> {
     let language = project.languages.detect(path, text.lines().next());
-    Some(syntax.literals(&language, text)?.into_iter().map(literal_range).collect())
+    let key = (language.clone(), blake3::hash(text.as_bytes()), text.len());
+    let cached = LITERALS.lock().get(&key).cloned();
+    if let Some(found) = cached {
+        return Some(found.as_ref().clone());
+    }
+    let found: Arc<Vec<ide_search::LiteralRange>> =
+        Arc::new(syntax.literals(&language, text)?.into_iter().map(literal_range).collect());
+    {
+        let mut cache = LITERALS.lock();
+        if cache.len() >= LITERALS_CAPACITY {
+            cache.clear();
+        }
+        cache.insert(key, Arc::clone(&found));
+    }
+    Some(found.as_ref().clone())
 }
 
 /// Finding what a search leaves out longer than this is logged: nothing shows meanwhile.
@@ -229,6 +255,15 @@ pub(crate) fn search_project(
     };
     let index_scanning = prioritize && project.index.status().scan.is_some();
     let mut total = SearchSummary::default();
+    // An open document may be spelled in another case than its file on disk.
+    let spelled: HashMap<&Path, PathBuf> = open_files
+        .iter()
+        .filter(|_| cfg!(any(windows, target_os = "macos")) && !content_roots.is_empty())
+        .filter_map(|path| Some((path.as_path(), ide_core::canonicalize(path).ok()?)))
+        .filter(|(path, real)| real != path && path_starts_with(real, path))
+        .collect();
+    // Files with a match: a content root can lie in another one.
+    let mut found = HashSet::<PathBuf>::new();
     for dir in std::iter::once(root).filter(|_| include_root).chain(&content_roots) {
         let mut remaining = query.clone();
         let prefix = (dir != root).then(|| content_root_prefix(root, dir, workspace));
@@ -251,8 +286,8 @@ pub(crate) fn search_project(
             ide_search::SearchScope::Directory { path } => dir.join(&path.0),
             _ => dir.to_path_buf(),
         };
-        let nested_roots: Vec<&Path> =
-            content_roots.iter().map(PathBuf::as_path).filter(|r| *r != dir && r.starts_with(dir)).collect();
+        let nested_roots: Vec<PathBuf> =
+            content_roots.iter().filter(|r| *r != dir && r.starts_with(dir)).cloned().collect();
         let dir_open_files: Vec<PathBuf> = if prioritize {
             open_files
                 .iter()
@@ -295,8 +330,13 @@ pub(crate) fn search_project(
             open_files: &dir_open_files,
             indexed_priority_files: &indexed_files,
             defer_non_priority,
+            nested_roots: &nested_roots,
+            project_root: Some(ide_index::ignore_boundary(root, !workspace, dir)),
         });
 
+        let filter =
+            |rel: &str, path: &Path| filter(rel) && !found.contains(spelled.get(path).map_or(path, PathBuf::as_path));
+        let found_here = Mutex::new(Vec::new());
         let summary = ide_search::search_prioritized(
             dir,
             &remaining,
@@ -310,9 +350,13 @@ pub(crate) fn search_project(
                     file.rel_path = format!("{prefix}/{}", file.rel_path);
                 }
                 file.doc = read.lock().remove(&*file.path);
+                if !content_roots.is_empty() {
+                    found_here.lock().push(spelled.get(&*file.path).unwrap_or(&file.path.0).clone());
+                }
                 emit(file);
             },
         )?;
+        found.extend(found_here.into_inner());
         total.files += summary.files;
         total.matches += summary.matches;
         total.elapsed_ms += summary.elapsed_ms;
@@ -448,6 +492,49 @@ mod tests {
         // An excluded file is a path from the root: it follows the root, never a name anywhere.
         let files = vec!["/package-lock.json".into(), "/.wt/a/package-lock.json".into(), "/.wt/a/gen/x.json".into()];
         assert_eq!(super::rebase_masks(&files, ".wt/a"), ["/package-lock.json", "/gen/x.json"]);
+    }
+
+    /// The literals cache is keyed by language and content: repeated lookups of an unchanged
+    /// file agree, while edited text and other line endings are parsed anew.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn literals_cache_follows_the_file_content() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("lib.rs");
+        let text = "// note\nfn f() -> &'static str { \"text\" }\n";
+        std::fs::write(&path, text).unwrap();
+        let host = crate::Host::new(crate::HostConfig::for_test(&base));
+        host.trust.decide(&root, true, false).unwrap();
+        let project = host.open_project("main", &root).unwrap();
+        let syntax = host.syntax();
+
+        let first = super::literals_of(&project, &syntax, &path, text).unwrap();
+        let ranges: Vec<_> = first.iter().map(|l| (l.kind, &text[l.start..l.end])).collect();
+        assert_eq!(
+            ranges,
+            [(ide_search::LiteralKind::Comment, "// note"), (ide_search::LiteralKind::String, "\"text\"")]
+        );
+        assert_eq!(super::literals_of(&project, &syntax, &path, text).unwrap(), first);
+
+        let edited = "// changed\nfn f() -> &'static str { \"new\" }\n";
+        let changed = super::literals_of(&project, &syntax, &path, edited).unwrap();
+        assert_eq!(changed.len(), 2);
+        assert_eq!(&edited[changed[0].start..changed[0].end], "// changed");
+        assert_eq!(&edited[changed[1].start..changed[1].end], "\"new\"");
+        assert_ne!(changed, first);
+
+        let crlf = "// note\r\nfn f() -> &'static str { \"text\" }\r\n";
+        let wrapped = super::literals_of(&project, &syntax, &path, crlf).unwrap();
+        assert_eq!(wrapped.len(), 2);
+        // The Rust grammar's line comment swallows the `\r`, so the CRLF entry is a distinct parse.
+        assert_eq!(&crlf[wrapped[0].start..wrapped[0].end], "// note\r");
+        assert_eq!(&crlf[wrapped[1].start..wrapped[1].end], "\"text\"");
+        assert_ne!(wrapped, first);
+
+        host.close_project("main");
+        host.shutdown().await;
     }
 }
 

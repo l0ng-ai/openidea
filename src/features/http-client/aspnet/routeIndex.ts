@@ -7,10 +7,11 @@
 import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { stripJsonc } from "@/platform/jsonc";
 import { ipcPath, isSameOrInside } from "@/platform/paths";
-import { projectFolder, relativePath, useProject } from "@/platform/project";
+import { relativePath, useProject } from "@/platform/project";
 import { endpointsChanged, registerEndpointProvider, type EndpointEntry } from "@/workbench/contributions";
 import { fileChanges, type FileChange } from "../fileChanges";
 import { aspnetRoutes, mentionsRoutes, parseAspnet, type AspnetFile, type AspnetRoute } from "./routes";
+import { readRouteSources, routeFolder } from "../routeSources";
 
 export const ASPNET_ENDPOINTS = "http.aspnet";
 
@@ -138,7 +139,7 @@ function readChangedSource(index: Index, files: Map<string, AspnetFile>, path: s
 function sourcePath(root: string, path: string): string | null {
   if (!/\.(cs|cshtml|csproj)$/i.test(path)) return null;
   const project = projectOf(root);
-  const folder = project ? projectFolder(project, path)?.root : root;
+  const folder = project ? routeFolder(project, path)?.root : root;
   if (!folder) return null;
   const base = ipcPath(folder).replace(/\/$/, "");
   if (!isSameOrInside(path, base)) return null;
@@ -148,7 +149,7 @@ function sourcePath(root: string, path: string): string | null {
 
 async function scan(root: string): Promise<Map<string, AspnetFile>> {
   const files = new Map<string, AspnetFile>();
-  for (const source of await call(commands.aspnetRouteSources())) {
+  for (const source of await readRouteSources("aspnetRouteSources")) {
     const path = ipcPath(source.path);
     const rel = sourcePath(root, path);
     if (rel !== null) files.set(path, parseAspnet({ path, rel, text: source.text }));

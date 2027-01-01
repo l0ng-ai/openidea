@@ -61,6 +61,8 @@ async function openTablesTree(
         foldersLoaded: true,
         sources,
         connected: new Set(extraSource ? ["shop", "other"] : ["shop"]),
+        // The specs select ranges and read the SQL in the order `tables` lists them.
+        naturalOrder: false,
         schemas: {
           shop: { status: "ok", value: [schema] },
           ...(extraSource ? { other: { status: "ok", value: ["archive"] } } : {}),

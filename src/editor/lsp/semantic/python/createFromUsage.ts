@@ -27,8 +27,41 @@ export interface CreateFix {
   body: number;
 }
 
+/** Methods Python turns into class methods when they have no decorator of their own. */
+const IMPLICIT_CLASS_METHODS = new Set(["__init_subclass__", "__class_getitem__"]);
+
 const PASS = "pass";
 const indentOf = (doc: Text, pos: number) => /^\s*/.exec(doc.lineAt(pos).text)![0];
+
+/** Cell, region and formatter markers: they divide the file rather than describe the statement below them. */
+const DIVIDER = /^#\s*(%%|In\s*\[|#?\s*(end)?region\b|<\/?editor-fold\b|(fmt|yapf|isort):)/i;
+
+/**
+ * Start of the comment lines right above the statement at `pos`, or `pos` when there are none.
+ * A comment that opens the file (a shebang, a license) stays at its top.
+ */
+function aboveComments(tree: Tree, doc: Text, pos: number): number {
+  let line = doc.lineAt(pos);
+  while (line.number > 1) {
+    const above = doc.line(line.number - 1);
+    if (tree.resolveInner(above.from, 1).name !== "Comment" || DIVIDER.test(above.text)) return line.from;
+    line = above;
+  }
+  return pos;
+}
+
+/** End of the line at `pos`, or of the last comment below it that is indented at least by `indent`. */
+function belowComments(doc: Text, pos: number, indent: string): number {
+  const last = doc.lineAt(pos);
+  let end = last.to;
+  for (let n = last.number + 1; n <= doc.lines; n++) {
+    const { text, to } = doc.line(n);
+    if (!text.trim()) continue;
+    if (!text.startsWith(indent) || !text.trimStart().startsWith("#")) break;
+    end = to;
+  }
+  return end;
+}
 
 /**
  * Parameter names for the arguments of `args` (an ArgList), in an order a `def` accepts.
@@ -38,9 +71,12 @@ const indentOf = (doc: Text, pos: number) => /^\s*/.exec(doc.lineAt(pos).text)![
 function paramsFor(args: SyntaxNode | null, doc: Text, receiver?: string): string[] {
   if (!args) return receiver ? [receiver] : [];
   const groups: SyntaxNode[][] = [[]];
+  // `f(x for a, b in c)` passes one argument: the commas after `for` separate its targets.
+  let generator = false;
   for (let c = args.firstChild; c; c = c.nextSibling) {
     if (c.name === "(" || c.name === ")" || c.name === "Comment") continue;
-    if (c.name === ",") groups.push([]);
+    if (c.name === "for") generator = true;
+    if (c.name === "," && !generator) groups.push([]);
     else groups[groups.length - 1]!.push(c);
   }
   const positional: string[] = [];
@@ -54,7 +90,9 @@ function paramsFor(args: SyntaxNode | null, doc: Text, receiver?: string): strin
     else if (first.name === "**") starStar = true;
     else if (second?.name === "AssignOp") {
       const name = doc.sliceString(first.from, first.to);
-      keyword.set(name.normalize("NFKC"), name);
+      // `f(x := 1)` passes the value by position.
+      if (doc.sliceString(second.from, second.to) === ":=") positional.push(name);
+      else keyword.set(name.normalize("NFKC"), name);
     } else if (g.length === 1 && first.name === "VariableName") positional.push(doc.sliceString(first.from, first.to));
     else positional.push("");
   }
@@ -119,7 +157,7 @@ export function createForName(tree: Tree, doc: Text, from: number, unit: string)
   const name = doc.sliceString(node.from, node.to);
   const call = callOf(node);
   const args = call?.getChild("ArgList") ?? null;
-  const at = statement.from;
+  const at = aboveComments(tree, doc, statement.from);
   const gap = "\n\n\n";
   const fixes: CreateFix[] = [];
   if (call) {
@@ -158,17 +196,22 @@ export function createForAttribute(tree: Tree, doc: Text, from: number, unit: st
   const decorators = (holder === fn ? [] : holder!.getChildren("Decorator")).map(
     (d) => /^@\s*([\w.]+)/.exec(doc.sliceString(d.from, d.to))?.[1],
   );
-  if (decorators.includes("staticmethod") || decorators.includes("builtins.staticmethod")) return [];
+  const isStatic = decorators.includes("staticmethod") || decorators.includes("builtins.staticmethod");
+  const caller = fn.getChild("VariableName")!;
+  const callerName = doc.sliceString(caller.from, caller.to);
+  // Python passes the class to `__new__` even when it is marked static.
+  const implicit = callerName === "__new__" || (IMPLICIT_CLASS_METHODS.has(callerName) && !isStatic);
+  if (isStatic && !implicit) return [];
   const name = doc.sliceString(property.from, property.to);
   const owner = doc.sliceString(cls.getChild("VariableName")!.from, cls.getChild("VariableName")!.to);
   const indent = indentOf(doc, holder!.from);
-  const classMethod = decorators.includes("classmethod") || decorators.includes("builtins.classmethod");
+  const classMethod = implicit || decorators.includes("classmethod") || decorators.includes("builtins.classmethod");
   const f = functionText(name, paramsFor(call.getChild("ArgList"), doc, self), indent, unit, {
     awaited: outsideParentheses(call).parent?.name === "AwaitExpression",
     decorator: classMethod ? `${indent}@classmethod\n` : "",
   });
   const body = cls.getChild("Body")!;
-  const end = doc.lineAt(body.from + doc.sliceString(body.from, body.to).trimEnd().length).to;
+  const end = belowComments(doc, body.from + doc.sliceString(body.from, body.to).trimEnd().length, indent);
   return [{ kind: "method", name, owner, insert: { from: end, text: `\n\n${f.text}` }, body: 2 + f.body }];
 }
 

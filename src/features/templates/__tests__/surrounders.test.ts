@@ -67,6 +67,51 @@ describe("surround with entries", () => {
     ]);
   });
 
+  it.each([
+    [
+      "shellscript",
+      ["if", "if / else", "while", "until", "for", "function", "{ }", "( )", "# region...# endregion Comments"],
+      ["$(command)"],
+    ],
+    [
+      "lua",
+      [
+        "if",
+        "if / else",
+        "while",
+        "repeat / until",
+        "for",
+        "for...in",
+        "function",
+        "do / end",
+        "-- region...-- endregion Comments",
+      ],
+      ["(expr)", "not (expr)"],
+    ],
+    [
+      "powershell",
+      [
+        "if",
+        "if / else",
+        "while",
+        "do / while",
+        "do / until",
+        "for",
+        "foreach",
+        "try / catch",
+        "try / finally",
+        "try / catch / finally",
+        "function",
+        "#region...#endregion Comments",
+      ],
+      ["(expr)", "-not (expr)"],
+    ],
+  ])("offers the statements and expressions of %s", (language, statements, expressions) => {
+    const labels = (lines: boolean) => surroundersFor(language, { lines, inline: !lines }).map((s) => s.description);
+    expect(labels(true)).toEqual(statements);
+    expect(labels(false)).toEqual(expressions);
+  });
+
   it.each(["c", "cpp", "csharp", "scala", "dart", "objective-c"])("keeps do / while for %s", (language) => {
     const labels = surroundersFor(language, { lines: true, inline: false }).map((s) => s.description);
     expect(labels).toEqual(["if", "if / else", "while", "do / while", "{ }"]);
@@ -88,6 +133,45 @@ describe("surround with entries", () => {
       "(expr)",
       "!(expr)",
     ]);
+  });
+
+  it.each(["django-html", "jinja-html", "jinja"])("offers template tag surrounders for %s", (language) => {
+    const statements = surroundersFor(language, { lines: true, inline: false });
+    expect(statements.map((s) => [s.description, s.body])).toEqual([
+      ["if", "{% if $COND$ %}\n\t$SELECTION$\n{% endif %}$END$"],
+      ["for", "{% for $ITEM$ in $ITEMS$ %}\n\t$SELECTION$\n{% endfor %}$END$"],
+      ["with", "{% with $NAME$=$VALUE$ %}\n\t$SELECTION$\n{% endwith %}$END$"],
+      ["block", "{% block $NAME$ %}\n\t$SELECTION$\n{% endblock %}$END$"],
+    ]);
+    expect(statements.map((s) => s.variables)).toEqual([
+      [{ name: "COND", defaultValue: '"condition"' }],
+      [
+        { name: "ITEM", defaultValue: '"item"' },
+        { name: "ITEMS", defaultValue: '"items"' },
+      ],
+      [
+        { name: "NAME", defaultValue: '"name"' },
+        { name: "VALUE", defaultValue: '"value"' },
+      ],
+      [{ name: "NAME", defaultValue: '"block"' }],
+    ]);
+    expect(surroundersFor(language, { lines: false, inline: true }).map((s) => [s.description, s.body])).toEqual([
+      ["{{ }}", "{{ $SELECTION$ }}$END$"],
+    ]);
+    expect(surroundersFor(language, { lines: true, inline: true }).map((s) => s.kind)).toEqual([
+      "statement",
+      "statement",
+      "statement",
+      "statement",
+      "expression",
+    ]);
+  });
+
+  it("leaves plain HTML and text without template tag surrounders", () => {
+    for (const language of ["html", "plaintext", "text"]) {
+      expect(surroundersFor(language, { lines: true, inline: false })).toEqual([]);
+      expect(surroundersFor(language, { lines: false, inline: true })).toEqual([]);
+    }
   });
 
   it("filters statement and expression surrounders by the selection", () => {

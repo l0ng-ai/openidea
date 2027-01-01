@@ -356,6 +356,18 @@ describe("the Commit tool window with the staging area", () => {
     expect(labels).not.toContain("Staging State");
   });
 
+  it.each([
+    [false, ["vcs.changelist.new"]],
+    [true, undefined],
+  ])("offers New Changelist below the rows while change lists are on (staging area = %s)", (staging, expected) => {
+    useSettings(staging);
+    render(<ChangesTree mode="commit" />);
+    fireEvent.contextMenu(screen.getByRole("tree", { name: "Changes" }));
+    const items = useContextMenuStore.getState().menu?.items;
+    act(() => useContextMenuStore.setState({ menu: null }));
+    expect(items?.map((i) => (i.kind === "action" ? i.action : i.kind))).toEqual(expected);
+  });
+
   it("stages a file from its row's button", async () => {
     useSettings(true);
     const stageCommand = vi.spyOn(commands, "vcsStage").mockResolvedValue({ status: "ok", data: null });

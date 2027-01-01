@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useRemote } from "@/platform/remote";
 import type { Field, GeneratorInfo } from "@/bindings";
-import { NewProjectDialog, NewProjectOverlay, showNewProject } from "../NewProject";
+import { NewProjectDialog, NewProjectOverlay } from "../NewProject";
+import { showNewProject } from "../newProjectState";
 
 const mocks = vi.hoisted(() => ({
   freeName: vi.fn(),
@@ -16,6 +17,10 @@ const mocks = vi.hoisted(() => ({
   xcodeIcon: vi.fn(),
   requirements: vi.fn(),
   options: vi.fn(),
+  resolve: vi.fn(),
+  catalog: vi.fn(),
+  route: vi.fn(),
+  global: vi.fn(),
 }));
 const empty: GeneratorInfo = {
   id: "empty",
@@ -115,7 +120,7 @@ vi.mock("@/platform/ipc", async (original) => {
     isTauri: () => mocks.tauri,
     commands: {
       ...actual.commands,
-      scaffoldCatalog: () => Promise.resolve([empty, dotnet, dotnetNew, appleApp, appleFramework]),
+      scaffoldCatalog: mocks.catalog,
       scaffoldOptions: mocks.options,
       sdkDetect: mocks.detect,
       scaffoldRequirements: mocks.requirements,
@@ -123,9 +128,15 @@ vi.mock("@/platform/ipc", async (original) => {
       scaffoldTargetTaken: mocks.taken,
       scaffoldCreate: mocks.create,
       xcodeAppIcon: mocks.xcodeIcon,
+      wslResolve: mocks.resolve,
     },
   };
 });
+vi.mock("@/platform/remote", async (original) => ({
+  ...(await original<typeof import("@/platform/remote")>()),
+  routeNewProject: mocks.route,
+  localGlobalSettings: mocks.global,
+}));
 vi.mock("@/workbench/projectWindow", async (original) => ({
   ...(await original<typeof import("@/workbench/projectWindow")>()),
   openRemoteProject: mocks.remote,
@@ -142,6 +153,7 @@ vi.mock("../windows", async (original) => ({
 const ok = <T,>(data: T) => Promise.resolve({ status: "ok" as const, data });
 beforeEach(() => {
   mocks.requirements.mockImplementation(() => ok([]));
+  mocks.catalog.mockResolvedValue([empty, dotnet, dotnetNew, appleApp, appleFramework]);
 });
 const nameInput = () => screen.getByLabelText("Name:");
 const createButton = () => screen.getByRole("button", { name: "Create" });
@@ -149,6 +161,7 @@ const createButton = () => screen.getByRole("button", { name: "Create" });
 describe("File › New Project… name and location", () => {
   beforeEach(() => {
     localStorage.clear();
+    mocks.global.mockResolvedValue({});
     localStorage.setItem("openidea.newProject.location", "/work/projects");
     mocks.freeName.mockImplementation(() => ok("untitled2"));
     mocks.taken.mockImplementation((_dir: string, name: string) => ok(name === "existing"));
@@ -158,6 +171,124 @@ describe("File › New Project… name and location", () => {
   afterEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+  });
+
+  const host = { id: "dev", name: "Studio", host: "studio.test", user: "demo" };
+  const chooseHost = async (name: RegExp) => {
+    fireEvent.click(await screen.findByRole("button", { name: "Create in:" }));
+    fireEvent.click(screen.getByRole("option", { name }));
+  };
+
+  it("checks the SSH host, creates there and hands its location to the parent", async () => {
+    mocks.global.mockResolvedValue({ ssh: { configs: [host] } });
+    mocks.freeName.mockImplementation((_dir: string, name: string) => ok(name === "taken" ? "taken1" : name));
+    mocks.create.mockImplementation(() => ok("/home/demo/projects/site"));
+    const created = vi.fn();
+    render(<NewProjectDialog standalone onClose={() => {}} onCreated={created} />);
+    await chooseHost(/Studio/);
+    expect(mocks.route).toHaveBeenLastCalledWith({ kind: "ssh", config: "dev" });
+    expect(screen.getByLabelText("Location:")).toHaveValue("~");
+    fireEvent.change(screen.getByLabelText("Location:"), { target: { value: "~/projects" } });
+    fireEvent.change(nameInput(), { target: { value: "taken" } });
+    expect(await screen.findByText("A file or folder with this name already exists")).toBeInTheDocument();
+    expect(createButton()).toBeDisabled();
+    fireEvent.change(nameInput(), { target: { value: "site" } });
+    expect(createButton()).toBeDisabled();
+    await waitFor(() => expect(createButton()).toBeEnabled());
+    fireEvent.click(createButton());
+    await waitFor(() => expect(created).toHaveBeenCalledWith("ssh://dev/home/demo/projects/site"));
+    expect(mocks.create.mock.calls[0]?.[0]).toMatchObject({ location: "~/projects", name: "site" });
+    expect(localStorage.getItem("openidea.newProject.location")).toBe("/work/projects");
+  });
+
+  it("rechecks the SSH destination after losing the reply without replaying Create", async () => {
+    mocks.global.mockResolvedValue({ ssh: { configs: [host] } });
+    mocks.freeName.mockImplementation((_dir: string, name: string) => ok(name));
+    mocks.create.mockRejectedValueOnce({ kind: "unavailable", message: "Connection lost" });
+    const created = vi.fn();
+    render(<NewProjectDialog standalone onClose={() => {}} onCreated={created} />);
+    await chooseHost(/Studio/);
+    fireEvent.change(nameInput(), { target: { value: "site" } });
+    await waitFor(() => expect(createButton()).toBeEnabled());
+    fireEvent.click(createButton());
+    expect(await screen.findByText(/Check ~\/site on the SSH host before trying again/)).toBeInTheDocument();
+    mocks.freeName.mockImplementation(() => ok("site1"));
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(createButton()).toBeDisabled();
+    expect(await screen.findByText("A file or folder with this name already exists")).toBeInTheDocument();
+    expect(mocks.create).toHaveBeenCalledTimes(1);
+    expect(created).not.toHaveBeenCalled();
+  });
+
+  it("keeps a failed SSH connection off the local machine and restores its location on return", async () => {
+    mocks.global.mockResolvedValue({ ssh: { configs: [host] } });
+    render(<NewProjectDialog standalone onClose={() => {}} onCreated={vi.fn()} />);
+    await screen.findByRole("option", { name: "Empty Project" });
+    mocks.catalog.mockRejectedValueOnce({ kind: "unavailable", message: "Studio is offline" });
+    await chooseHost(/Studio/);
+    expect(await screen.findByText("Studio is offline")).toBeInTheDocument();
+    expect(createButton()).toBeDisabled();
+    expect(mocks.create).not.toHaveBeenCalled();
+    await chooseHost(/This computer/);
+    expect(screen.getByLabelText("Location:")).toHaveValue("/work/projects");
+    await waitFor(() => expect(createButton()).toBeEnabled());
+    expect(mocks.route).toHaveBeenLastCalledWith(null);
+  });
+
+  it("ignores an SSH catalog that arrives after returning to this computer", async () => {
+    mocks.global.mockResolvedValue({ ssh: { configs: [host] } });
+    render(<NewProjectDialog standalone onClose={() => {}} onCreated={vi.fn()} />);
+    await screen.findByRole("option", { name: "Empty Project" });
+    let finish!: (list: GeneratorInfo[]) => void;
+    mocks.catalog.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    await chooseHost(/Studio/);
+    expect(createButton()).toBeDisabled();
+    await chooseHost(/This computer/);
+    await act(async () => finish([{ ...empty, name: "Late generator" }]));
+    expect(await screen.findByRole("option", { name: "Empty Project" })).toBeInTheDocument();
+    expect(screen.queryByText("Late generator")).not.toBeInTheDocument();
+  });
+
+  it("creates a project on a WSL share in its distribution, with the SDKs found there", async () => {
+    localStorage.setItem("openidea.newProject.location", "C:/Work");
+    mocks.resolve.mockResolvedValue({ target: { kind: "wsl", distro: "Debian" }, path: "/home/test" });
+    mocks.detect.mockImplementation(() => ok([]));
+    mocks.create.mockImplementation(() => ok("/home/test/untitled2"));
+    const created = vi.fn(async () => {});
+    render(<NewProjectDialog standalone onClose={() => {}} onCreated={created} />);
+    fireEvent.click(await screen.findByRole("option", { name: ".NET" }));
+    await waitFor(() => expect(mocks.detect).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByLabelText("Location:"), {
+      target: { value: "\\\\wsl.localhost\\Debian\\home\\test" },
+    });
+    expect(createButton()).toBeDisabled();
+
+    expect(await screen.findByText("Project will be created in: /home/test/untitled2")).toBeInTheDocument();
+    await waitFor(() => expect(mocks.detect).toHaveBeenCalledTimes(2));
+    expect(mocks.route).toHaveBeenLastCalledWith({ kind: "wsl", distro: "Debian" });
+    expect(mocks.route.mock.invocationCallOrder.at(-1)).toBeLessThan(mocks.detect.mock.invocationCallOrder[1] ?? 0);
+    await waitFor(() => expect(createButton()).toBeEnabled());
+    fireEvent.click(createButton());
+    await waitFor(() => expect(created).toHaveBeenCalledWith("//wsl.localhost/Debian/home/test/untitled2"));
+    expect(mocks.create.mock.calls[0]?.[0]).toMatchObject({ location: "/home/test", name: "untitled2" });
+  });
+
+  it("says why the distribution cannot be reached and creates nothing", async () => {
+    mocks.resolve.mockResolvedValue({ target: { kind: "wsl", distro: "Debian" }, path: "/home/test" });
+    render(<NewProjectDialog standalone onClose={() => {}} onCreated={async () => {}} />);
+    await screen.findByRole("option", { name: ".NET" });
+    mocks.catalog.mockRejectedValue({ kind: "unavailable", message: "Debian is not installed", data: null });
+    fireEvent.change(screen.getByLabelText("Location:"), { target: { value: "//wsl.localhost/Debian/home/test" } });
+    expect(await screen.findByText("Debian is not installed")).toBeInTheDocument();
+    expect(createButton()).toBeDisabled();
+  });
+
+  it("keeps a location on another network share on this machine", async () => {
+    localStorage.setItem("openidea.newProject.location", "//server/work");
+    mocks.resolve.mockResolvedValue(null);
+    render(<NewProjectDialog standalone onClose={() => {}} onCreated={async () => {}} />);
+    expect(await screen.findByText("Project will be created in: //server/work/untitled2")).toBeInTheDocument();
+    expect(mocks.route).not.toHaveBeenCalledWith(expect.anything());
   });
 
   it("creates and opens an empty project on the connected WSL host without changing the local location", async () => {

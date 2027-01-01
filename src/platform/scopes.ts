@@ -19,6 +19,7 @@ import {
   currentDetectedRoots,
   currentRoots,
   inFileSet,
+  moduleOf,
   projectModules,
   projectRelative,
   useDetectedRoots,
@@ -84,6 +85,10 @@ export function filePatternRegExp(pattern: string, separator: "/" | "." = "/"): 
     }
   }
   if (afterStar) out += `[^${separator}]*`;
+  // A trailing separator means everything below it, as in the backend
+  // (`crates/ide-search/src/pattern.rs`: `file:src/`), not the name alone:
+  // folders are matched with a trailing separator, files without one.
+  if (afterSlash) out += `\\${separator}.*`;
   return new RegExp(`^${out}$`);
 }
 
@@ -214,18 +219,6 @@ export interface ScopeContext {
 }
 
 const isAbsolute = (path: string) => path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path);
-
-/** The innermost module holding the file (`rel` in the project, `path` absolute). */
-function moduleOf(rel: string, path: string, modules: readonly ProjectModule[]): ProjectModule | undefined {
-  let best: ProjectModule | undefined;
-  for (const m of modules) {
-    // Workspace members and external modules have absolute paths.
-    const at = isAbsolute(m.path) ? path : rel;
-    const holds = m.path === "" || at === m.path || at.startsWith(`${m.path}/`);
-    if (holds && (!best || m.path.length > best.path.length)) best = m;
-  }
-  return best;
-}
 
 /**
  * `path` relative to the project; in a module outside the project folder (a linked Maven or

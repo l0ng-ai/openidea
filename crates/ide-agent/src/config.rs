@@ -12,6 +12,20 @@ pub(crate) const CLIENT_APPROVAL: &str = "openidea.approval";
 /// Cursor keeps the original setting id and global defaults for saved tasks.
 pub(crate) const CURSOR_APPROVAL: &str = "openidea.cursor.approval";
 
+/// Whether the agent's edits are reviewed with these settings: they approve everything, or the
+/// agent writes files without asking but asks before commands. Of the latter only those listed.
+pub(crate) fn reviewable(agent: &str, config: &[AgentConfigOption]) -> bool {
+    !config.iter().any(|o| o.id == "collaboration_mode" && o.current.as_deref() == Some("plan"))
+        && (bypass_approvals(config)
+            || config.iter().any(|o| {
+                o.category.as_deref() == Some("mode")
+                    && matches!(
+                        (agent, o.current.as_deref()),
+                        ("claude" | "claude-acp", Some("acceptEdits")) | ("gemini", Some("auto_edit" | "autoEdit"))
+                    )
+            }))
+}
+
 pub(crate) fn is_client_approval(id: &str) -> bool {
     matches!(id, CLIENT_APPROVAL | CURSOR_APPROVAL)
 }

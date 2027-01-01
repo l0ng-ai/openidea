@@ -737,6 +737,36 @@ describe("VCS status ownership", () => {
     expect(second.operations).toBe(first.operations);
   });
 
+  it("looks for a deleted worktree again when the window is focused", async () => {
+    const worktree = { ...roots[0]!, root: "/wt", branchRoot: "/wt" };
+    useProject.setState({ project: git });
+    vi.mocked(commands.vcsRoots).mockResolvedValue(ok([...roots, { ...worktree, unavailable: true, deleted: true }]));
+    await refreshNow();
+    expect(useVcs.getState()).toMatchObject({ unavailableRoots: ["/wt"], deletedRoots: ["/wt"] });
+
+    vi.mocked(commands.vcsRoots).mockResolvedValue(ok([...roots, worktree]));
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(useVcs.getState().roots).toEqual([git.root, "/wt"]));
+    expect(useVcs.getState()).toMatchObject({ unavailableRoots: [], deletedRoots: [] });
+  });
+
+  it("asks about the changed files only while a deleted worktree is remembered", async () => {
+    const worktree = { ...roots[0]!, root: "/wt", branchRoot: "/wt" };
+    useProject.setState({ project: git });
+    vi.mocked(commands.vcsRoots).mockResolvedValue(ok([...roots, { ...worktree, unavailable: true, deleted: true }]));
+    await refreshNow();
+    const paths = vi.spyOn(commands, "vcsStatusPaths").mockResolvedValue(ok([modified]));
+    vi.mocked(commands.vcsStatus).mockClear();
+
+    await refreshPathsNow([modified.path]);
+    expect(paths).toHaveBeenCalledOnce();
+    expect(commands.vcsStatus).not.toHaveBeenCalled();
+
+    // Unless one of them is in the worktree: it may be back.
+    await refreshPathsNow(["/wt/README.md"]);
+    expect(commands.vcsStatus).toHaveBeenCalledOnce();
+  });
+
   it("recovers an unavailable sibling repository when refreshPathsNow receives an fsChanged batch", async () => {
     const sibling = "/a/sibling";
     const siblingStatus: FileStatus = { ...modified, path: `${sibling}/src/edited.ts` };
@@ -1029,5 +1059,94 @@ describe("a file saved in the editor", () => {
     real.resolve(ok(edited));
     await vi.advanceTimersByTimeAsync(3000);
     expect(reads()).toBe(0);
+  });
+});
+
+describe("a failed read of the changes", () => {
+  const denied = new Error("Permission denied");
+  const statusError = () => useVcs.getState().statusError;
+  const second: VcsRoot = { ...roots[0]!, root: "/a/lib", branchRoot: "/a/lib", operation: null };
+
+  beforeEach(async () => {
+    useProject.setState({ project: git });
+    await refreshNow();
+  });
+
+  it.each(["vcsRoots", "vcsStatus"] as const)("marks the list kept from before until %s answers", async (command) => {
+    vi.mocked(commands[command]).mockRejectedValueOnce(denied);
+    await refreshNow();
+    expect(useVcs.getState()).toMatchObject({ status, statusError: "Permission denied", error: "Permission denied" });
+    // Publishing rows without a read (a conflict resolved in the editor) verifies nothing.
+    applyStatus(status, branch);
+    expect(statusError()).toBe("Permission denied");
+    await refreshNow();
+    expect(useVcs.getState()).toMatchObject({ statusError: null, error: null });
+  });
+
+  it("does not mark a list that was read when only the branch lookup failed", async () => {
+    vi.mocked(commands.vcsBranchInfo).mockRejectedValueOnce(denied);
+    vi.mocked(commands.vcsStatus).mockResolvedValue(ok([modified]));
+    await refreshNow();
+    expect(useVcs.getState()).toMatchObject({ status: [modified], statusError: null, error: "Permission denied" });
+  });
+
+  it("marks it after a path batch only when the whole read fails too", async () => {
+    const paths = vi.spyOn(commands, "vcsStatusPaths").mockRejectedValue(denied);
+    await refreshPathsNow([modified.path]);
+    expect(statusError()).toBeNull();
+
+    vi.mocked(commands.vcsStatus).mockRejectedValue(denied);
+    await refreshPathsNow([modified.path]);
+    expect(statusError()).toBe("Permission denied");
+
+    // Rows of a few paths say nothing about the others.
+    paths.mockClear().mockResolvedValue(ok([modified]));
+    await refreshPathsNow([modified.path]);
+    expect(paths).not.toHaveBeenCalled();
+    expect(statusError()).toBe("Permission denied");
+    vi.mocked(commands.vcsStatus).mockResolvedValue(ok([modified]));
+    await refreshPathsNow([modified.path]);
+    expect(useVcs.getState()).toMatchObject({ status: [modified], statusError: null });
+  });
+
+  it("marks it after a failed read of one repository, and then reads them all", async () => {
+    vi.mocked(commands.vcsRoots).mockResolvedValue(ok([...roots, second]));
+    await refreshNow();
+    const scoped = vi.spyOn(commands, "vcsStatusPaths").mockRejectedValue(denied);
+    emitLocalIdeEvent({ type: "vcsChanged", root: second.root });
+    await vi.waitFor(() => expect(statusError()).toBe("Permission denied"));
+    await vi.waitFor(() => expect(useVcs.getState().loading).toBe(false));
+
+    scoped.mockClear().mockResolvedValue(ok([]));
+    const reads = vi.mocked(commands.vcsStatus).mock.calls.length;
+    emitLocalIdeEvent({ type: "vcsChanged", root: second.root });
+    await vi.waitFor(() => expect(statusError()).toBeNull());
+    expect(scoped).not.toHaveBeenCalled();
+    expect(commands.vcsStatus).toHaveBeenCalledTimes(reads + 1);
+  });
+
+  it("is forgotten in another project, where a late failure of this one does not count", async () => {
+    vi.mocked(commands.vcsStatus).mockRejectedValue(denied);
+    await refreshNow();
+    const late = deferred<Ok<FileStatus[]>>();
+    vi.mocked(commands.vcsStatus).mockReturnValueOnce(late.promise);
+    const refreshing = refreshNow();
+    useProject.setState({ project: nonGit });
+    const switched = statusError();
+    late.reject(denied);
+    await refreshing;
+    expect([switched, statusError()]).toEqual([null, null]);
+  });
+
+  it.each([true, false])("waits for the read that replaces one for a removed repository (ok: %s)", async (readable) => {
+    vi.mocked(commands.vcsRoots).mockResolvedValue(ok([second]));
+    const rest = { ...modified, path: "/a/lib/edited.ts", relPath: "edited.ts" };
+    vi.mocked(commands.vcsStatus).mockResolvedValueOnce(ok([rest]));
+    if (readable) vi.mocked(commands.vcsStatus).mockResolvedValue(ok([rest]));
+    else vi.mocked(commands.vcsStatus).mockRejectedValue(denied);
+    await refreshNow();
+    expect(useVcs.getState()).toMatchObject(
+      readable ? { repo: second.root, status: [rest], statusError: null } : { statusError: "Permission denied" },
+    );
   });
 });

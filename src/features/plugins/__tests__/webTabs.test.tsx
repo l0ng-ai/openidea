@@ -63,6 +63,7 @@ function makePlugin(id = "dengliu.slack", overrides: Partial<PluginInfo> = {}): 
     capabilities: [],
     netHosts: [],
     netSettings: [],
+    fsReadSettings: [],
     contributions: [],
     activation: [],
     warnings: [],

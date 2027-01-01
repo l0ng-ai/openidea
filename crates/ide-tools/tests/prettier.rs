@@ -74,6 +74,11 @@ fn real_prettier_config_ignore_languages_ranges_and_errors() {
         "a {\n   color: red;\n}\n"
     );
     assert_eq!(format(&tools, &project.join("a.yaml"), "yaml", "a: [1,2]\n", None).unwrap(), "a: [1, 2]\n");
+    // Prettier's own default would end the last property of a JSON-with-comments file with a comma.
+    assert_eq!(
+        format(&tools, &project.join("tsconfig.json"), "jsonc", "{\n// c\n\"a\":[1,2]}\n", None).unwrap(),
+        "{\n   // c\n   \"a\": [1, 2]\n}\n"
+    );
     let js = "const a={x:1};\nconst b={y:2};\n";
     let formatted = format(&tools, &project.join("a.ts"), "typescript", js, Some((0, 14))).unwrap();
     assert!(formatted.starts_with("const a = { x: 1 };"), "{formatted}");
@@ -94,6 +99,6 @@ fn real_prettier_config_ignore_languages_ranges_and_errors() {
     assert!(format(&tools, &md, "markdown", input, None).unwrap_err().message.contains("timed out"));
     assert!(start.elapsed() < std::time::Duration::from_secs(20));
     eprintln!(
-        "PASS: real managed Prettier, config/ignore discovery, editor defaults, YAML/CSS/Markdown, ranges, errors, project precedence, timeout; no disk writes"
+        "PASS: real managed Prettier, config/ignore discovery, editor defaults, JSONC/YAML/CSS/Markdown, ranges, errors, project precedence, timeout; no disk writes"
     );
 }

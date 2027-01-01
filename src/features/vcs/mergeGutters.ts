@@ -35,6 +35,7 @@ import { growToLineBoxes, rowBoxes } from "@/editor/core/cm/selectionLayer";
 import { hasPrimaryModifier } from "@/platform/keymap";
 import { tx } from "@/platform/i18n";
 import { iconMarkup } from "@/ui";
+import type { MergeIgnore } from "./mergeOptions";
 import type { DiffKind } from "./cm";
 import { hasInnerFragments, ideaChunks } from "./diffOptions";
 import {
@@ -205,14 +206,23 @@ export interface MergeWords {
   readonly right: readonly Chunk[];
 }
 
+export const setMergeWords = StateEffect.define<MergeWords | null>();
+const wordHighlights = StateField.define<MergeWords | null>({
+  create: () => null,
+  update(value, tr) {
+    for (const e of tr.effects) if (e.is(setMergeWords)) return e.value;
+    return value;
+  },
+});
+
 const textOf = (s: string) => Text.of(s.split(/\r\n?|\n/));
 
 /** Compares each side with the base once, for the panes' word highlighting. */
-export function mergeWords(base: string, left: string, right: string): MergeWords {
+export function mergeWords(base: string, left: string, right: string, ignore: MergeIgnore = "none"): MergeWords {
   const baseText = textOf(base);
   return {
-    left: ideaChunks(baseText, textOf(left), "none", "words"),
-    right: ideaChunks(baseText, textOf(right), "none", "words"),
+    left: ideaChunks(baseText, textOf(left), ignore, "words"),
+    right: ideaChunks(baseText, textOf(right), ignore, "words"),
   };
 }
 
@@ -317,7 +327,10 @@ const painted = (lines: Range<Decoration>[], gutters: Range<GutterMarker>[], wor
 const paintField = (paint: (state: EditorState) => Paint, changed: (tr: Transaction) => boolean) =>
   StateField.define<Paint>({
     create: paint,
-    update: (value, tr) => (tr.docChanged || changed(tr) ? paint(tr.state) : value),
+    update: (value, tr) =>
+      tr.docChanged || changed(tr) || tr.startState.field(wordHighlights) !== tr.state.field(wordHighlights)
+        ? paint(tr.state)
+        : value,
     provide: (f) => [
       EditorView.decorations.from(f, (p) => p.lines),
       gutterLineClass.from(f, (p) => p.gutters),
@@ -329,8 +342,9 @@ const paintField = (paint: (state: EditorState) => Paint, changed: (tr: Transact
  * The changes in the result, each in the colour of its type until it is resolved; a resolved one
  * keeps its lines dimmed.
  */
-export function resultMarks(words: MergeWords | null): Extension {
+export function resultMarks(initial: MergeWords | null): Extension {
   const paint = (state: EditorState): Paint => {
+    const words = state.field(wordHighlights);
     const lines: Range<Decoration>[] = [];
     const gutters: Range<GutterMarker>[] = [];
     const doc = state.doc;
@@ -344,7 +358,10 @@ export function resultMarks(words: MergeWords | null): Extension {
     }
     return painted(lines, gutters);
   };
-  return paintField(paint, (tr) => tr.startState.field(mergeField) !== tr.state.field(mergeField));
+  return [
+    wordHighlights.init(() => initial),
+    paintField(paint, (tr) => tr.startState.field(mergeField) !== tr.state.field(mergeField)),
+  ];
 }
 
 const resolvedLine = Decoration.line({ class: "cm-merge-resolved" });
@@ -411,8 +428,9 @@ const emptyWord = Object.fromEntries(
  * side's own text, with a point where the side removed lines, and its words that differ from the
  * base. A side that was accepted or ignored paints nothing.
  */
-export function sideMarks(side: MergeSide, words: MergeWords | null): Extension {
+export function sideMarks(side: MergeSide, initial: MergeWords | null): Extension {
   const paint = (state: EditorState): Paint => {
+    const words = state.field(wordHighlights);
     const lines: Range<Decoration>[] = [];
     const gutters: Range<GutterMarker>[] = [];
     const pieces: WordPiece[] = [];
@@ -448,7 +466,7 @@ export function sideMarks(side: MergeSide, words: MergeWords | null): Extension 
     update: (u) =>
       u.docChanged || u.viewportChanged || u.geometryChanged || u.startState.field(field) !== u.state.field(field),
   });
-  return [sideChanges, field, wordLayer];
+  return [sideChanges, wordHighlights.init(() => initial), field, wordLayer];
 }
 
 const stripeMark = (c: MergeChange, from: number, to: number): ScrollbarMark => {

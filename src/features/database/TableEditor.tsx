@@ -4,7 +4,7 @@
  * together in one transaction. Tables without a primary key are read-only.
  */
 import { canModifyTable, columnReference } from "./objects";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import clsx from "clsx";
 import {
   call,
@@ -16,10 +16,13 @@ import {
   type DbTablePage,
   type RequestId,
 } from "@/platform/ipc";
-import { Button, EmptyState, Icon, IconButton, Select, Spinner, Toolbar, showContextMenu, type MenuItem } from "@/ui";
-import { editorService, notifications, type EditorInput } from "@/workbench/contributions";
+import { Button, EmptyState, IconButton, Select, Spinner, Toolbar, showContextMenu, type MenuItem } from "@/ui";
+import { editorService, notifications, useEditorTabId, type EditorInput } from "@/workbench/contributions";
 import { SqlFilterInput } from "./SqlFilterInput";
 import { FilterHistoryMenu } from "./FilterHistoryMenu";
+import { AutoRefreshMenu } from "./AutoRefreshMenu";
+import { EditButtons } from "./EditButtons";
+import { pauseAutoRefresh, useAutoRefreshTimer } from "./autoRefresh";
 import { clearHistory, historyEntries, recordHistory, removeHistory, type FilterHistoryKind } from "./filterHistory";
 import { ColumnsPopup } from "./ColumnsPopup";
 import {
@@ -27,11 +30,11 @@ import {
   DataView,
   ExtractorSelect,
   PanelToggle,
-  copyFormatOf,
+  type ExtractorFormat,
   exportMenu,
   type DataPanel,
 } from "./DataView";
-import { tableTarget, type ExportData, type ExportFormat } from "./export";
+import { tableTarget, type ExportData } from "./export";
 import {
   buildRowEdits,
   colorVar,
@@ -42,15 +45,35 @@ import {
   duplicateRows,
   revertRows,
   rowsHaveEdits,
+  stageGridEdits,
+  type GridEditRow,
   type Cell,
   type PendingEdits,
 } from "./model";
-import { loadCompletion, openDialog, openDdl, prefetchDdl, sourceById, useDatabase, withConnection } from "./store";
-import { tableInput, takePendingColumn, usePendingColumns, type TableRef } from "./tableInput";
+import {
+  loadCompletion,
+  loadSources,
+  openDialog,
+  openDdl,
+  prefetchDdl,
+  previewChanges,
+  sourceById,
+  useDatabase,
+  withConnection,
+} from "./store";
+import {
+  registerTableLoad,
+  tableInput,
+  tableLoadCancel,
+  takePendingColumn,
+  usePendingColumns,
+  type TableRef,
+} from "./tableInput";
 import { relatedRows, type RelatedRows } from "./relatedRows";
+import { declaredKeys, relationModel, virtualKeysOf } from "./virtualKeys";
 import styles from "./Database.module.css";
 import { registerTableEditor, tableEditorChanged, type TableEditorHandle } from "./tableEditorFocus";
-import { tx } from "@/platform/i18n";
+import { tx, txNumber } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
 import { ALL_ROWS, ALL_ROWS_CHUNK, pageWindow, supportsAllRows } from "./resultView";
 import { discardingEdits } from "./unsubmittedEdits";
@@ -141,12 +164,14 @@ export function TableEditor({ input }: { input: EditorInput }) {
   const [edits, setEdits] = useState<PendingEdits>(emptyEdits);
   const [panel, setPanel] = useState<DataPanel | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [extractor, setExtractor] = useState<ExportFormat>("csv");
+  const [extractor, setExtractor] = useState<ExtractorFormat>("csv");
   // The ORDER BY field while it's being edited; it shows the sort otherwise.
   const [orderDraft, setOrderDraft] = useState<string | null>(null);
   const [whereHistory, setWhereHistory] = useState<string[]>(() => historyEntries(ref, "where"));
   const [orderHistory, setOrderHistory] = useState<string[]>(() => historyEntries(ref, "order"));
   const [historyOpen, setHistoryOpen] = useState<FilterHistoryKind | null>(null);
+  // The history buttons come first in the labels, so each label names its input.
+  const fieldId = useId();
   const whereField = useRef<HTMLLabelElement>(null);
   const orderField = useRef<HTMLLabelElement>(null);
   const focusField = (kind: FilterHistoryKind) =>
@@ -155,15 +180,15 @@ export function TableEditor({ input }: { input: EditorInput }) {
     if (kind === "where") setFilterText(entry);
     else setOrderDraft(entry);
     setHistoryOpen(null);
-    focusField(kind);
+    // Once the field shows the entry: an empty field opens its column list on focus, which takes Enter.
+    requestAnimationFrame(() => focusField(kind));
   };
   // The page for the current parameters (`key`); stale while loading.
   const [loadedPage, setLoadedPage] = useState<{ key: string; page: DbTablePage | null; error: string | null } | null>(
     null,
   );
   const [allLoading, setAllLoading] = useState(false);
-  const allCancel = useRef<(() => void) | null>(null);
-  // The last page state that actually reached `loadedPage`, restored when All cancels before a chunk.
+  // The page state `loadedPage` belongs to, restored when a load is cancelled before it has rows.
   const lastLoaded = useRef<{
     identity: string;
     offset: number;
@@ -173,6 +198,14 @@ export function TableEditor({ input }: { input: EditorInput }) {
     filter: string;
     nonce: number;
   } | null>(null);
+  // Submitted edits stay pending until the reload shows them: a reload that is cancelled or fails
+  // drops them, or they could be submitted twice.
+  const editsSubmitted = useRef(false);
+  const dropSubmittedEdits = () => {
+    if (editsSubmitted.current) setEdits(emptyEdits());
+    editsSubmitted.current = false;
+  };
+  const tabId = useEditorTabId() ?? input.key;
   const filterTextRef = useRef(filterText);
   filterTextRef.current = filterText;
   const identity = JSON.stringify([ref.id, ref.catalog, ref.schema, ref.table]);
@@ -223,37 +256,40 @@ export function TableEditor({ input }: { input: EditorInput }) {
       // A cancelled/errored load restored the view that is already in `loadedPage`: do not
       // restart it (especially a restored All view), and keep the old rows under their own key.
       setAllLoading(false);
-      allCancel.current = null;
       return () => {
         stopped = true;
       };
     }
     prefetchDdl(ref.id, ref.schema, ref.table, ref.catalog);
-    let cancelThis: (() => void) | undefined;
     let loadedAny = false;
     const driver = sourceById(ref.id)?.driver ?? "sqlite";
-    const pageFilterText = filterTextRef.current;
+    const view = { identity, offset, limit, sort, filterText: filterTextRef.current, filter, nonce };
     const loadId = all ? String(id) : null;
+    const failureKey = `db-all-rows-${identity}`;
     let released = false;
     const releaseCursor = () => {
       if (loadId === null || released) return;
       released = true;
       void call(commands.dbReleaseCursor(loadId)).catch(() => {});
     };
-    const restorePreviousPage = () => {
+    const restorePreviousPage = (finitePage = all) => {
       const previous = lastLoaded.current;
       if (previous && previous.identity === identity) {
         // Restore the whole showing page state (filter/sort included), never old rows under a new key.
         setOffset(previous.offset);
         setLimit(previous.limit);
         setSort(previous.sort);
-        setFilterText(previous.filterText);
+        // A text typed but not applied stays: this load did not use it.
+        if (previous.filter !== filter) setFilterText(previous.filterText);
         setFilter(previous.filter);
         setNonce(previous.nonce);
-      } else {
+      } else if (finitePage) {
         // No previous page on this table (cold open): leave All for a usable finite page.
         setOffset(0);
         setLimit(500);
+      } else {
+        // No rows to go back to: the tab says Cancelled and waits for a reload.
+        setLoadedPage({ key, page: null, error: null });
       }
     };
     if (
@@ -271,29 +307,30 @@ export function TableEditor({ input }: { input: EditorInput }) {
         stopped = true;
       };
     }
-    if (all) {
-      setAllLoading(true);
-      cancelThis = () => {
-        if (stopped) return;
-        stopped = true;
-        setAllLoading(false);
-        releaseCursor();
-        void commands.cancelRequest(currentRequest);
-        if (!loadedAny) restorePreviousPage();
-      };
-      allCancel.current = cancelThis;
-    } else {
+    setAllLoading(all);
+    const cancel = (finitePage = all) => {
+      stopped = true;
+      // Its next reload would start again what was just cancelled.
+      pauseAutoRefresh(tabId);
+      unregister();
       setAllLoading(false);
-      allCancel.current = null;
-    }
+      releaseCursor();
+      void commands.cancelRequest(currentRequest);
+      dropSubmittedEdits();
+      if (!loadedAny) restorePreviousPage(finitePage);
+    };
+    const unregister = registerTableLoad(tabId, cancel);
     void (async () => {
       try {
         if (!all) {
           const p = await pageRequest(id, offset, limit, null);
           if (!stopped) {
-            lastLoaded.current = { identity, offset, limit, sort, filterText: pageFilterText, filter, nonce };
+            // The first page may be the one a failed All fell back to: that failure stays on screen.
+            if (lastLoaded.current?.identity === identity) notifications().expire?.(failureKey);
+            lastLoaded.current = view;
             setLoadedPage({ key, page: p, error: null });
             setEdits(emptyEdits());
+            editsSubmitted.current = false;
           }
           return;
         }
@@ -307,12 +344,14 @@ export function TableEditor({ input }: { input: EditorInput }) {
           const p = await pageRequest(request, nextOffset, ALL_ROWS_CHUNK, loadId);
           if (stopped) return;
           if (!loaded) {
+            notifications().expire?.(failureKey);
             loaded = {
               ...p,
               offset: 0,
               result: { ...p.result, rows: [], truncated: [], hasMore: p.result.hasMore },
             };
             setEdits(emptyEdits());
+            editsSubmitted.current = false;
           }
           const rows: DbQueryResult["rows"] = loaded.result.rows;
           const truncated: DbQueryResult["truncated"] = loaded.result.truncated ?? (loaded.result.truncated = []);
@@ -330,45 +369,61 @@ export function TableEditor({ input }: { input: EditorInput }) {
             },
           };
           loadedAny = true;
-          lastLoaded.current = { identity, offset, limit, sort, filterText: pageFilterText, filter, nonce };
+          lastLoaded.current = view;
           setLoadedPage({ key, page: loaded, error: null });
           nextOffset += p.result.rows.length;
           if (!p.result.hasMore || p.result.rows.length === 0) break;
         }
       } catch (e) {
-        if (!stopped && !isCancelled(e)) {
+        if (!stopped && isCancelled(e)) {
+          // Deactivate and Refresh cancel the source's loads: a query for a finite page would connect it again.
+          cancel(false);
+        } else if (!stopped) {
+          // As in IDEA: trying again by itself could ask for a password at every interval.
+          pauseAutoRefresh(tabId);
+          dropSubmittedEdits();
           if (all) releaseCursor();
+          const message = e instanceof Error ? e.message : String(e);
           if (all && !loadedAny) {
             restorePreviousPage();
             setAllLoading(false);
+            // The restored rows look like a load that worked.
+            notifications().notify({
+              level: "error",
+              title: tx`Cannot load all rows of ${ref.table}`,
+              body: message,
+              key: failureKey,
+            });
           } else {
-            setLoadedPage((prev) => ({
-              key,
-              page: prev?.page ?? null,
-              error: e instanceof Error ? e.message : String(e),
-            }));
+            lastLoaded.current = view;
+            setLoadedPage((prev) => ({ key, page: prev?.page ?? null, error: message }));
           }
         }
       } finally {
         done = true;
-        if (all) {
-          if (cancelThis && allCancel.current === cancelThis) allCancel.current = null;
-          if (!stopped) setAllLoading(false);
-        }
+        unregister();
+        if (all && !stopped) setAllLoading(false);
       }
     })();
     return () => {
+      if (!done && !stopped) void commands.cancelRequest(currentRequest);
       stopped = true;
-      if (!done) void commands.cancelRequest(currentRequest);
+      unregister();
       releaseCursor();
-      if (cancelThis && allCancel.current === cancelThis) allCancel.current = null;
     };
-  }, [key, identity, ref.id, ref.catalog, ref.schema, ref.table, filter, sort, offset, limit, nonce, all]);
+  }, [key, identity, tabId, ref.id, ref.catalog, ref.schema, ref.table, filter, sort, offset, limit, nonce, all]);
 
   const columns = page?.result.columns ?? [];
   const names = columns.map((c) => c.name);
   const pk = page?.details.columns.filter((c) => c.primaryKey).map((c) => c.name) ?? [];
-  const fkColumns = new Set(page?.details.foreignKeys.flatMap((k) => k.columns) ?? []);
+  const sources = useDatabase((s) => s.sources);
+  const virtualKeys = useMemo(
+    () => virtualKeysOf(ref.schema, ref.table, page?.details, ref.catalog === undefined ? declaredKeys(ref.id) : []),
+    // `declaredKeys` reads `sources`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [page, ref.id, ref.schema, ref.table, ref.catalog, sources],
+  );
+  const fkColumns = new Set([...(page?.details.foreignKeys ?? []), ...virtualKeys].flatMap((k) => k.columns));
   const source = sourceById(ref.id);
   const driver = source?.driver ?? "sqlite";
   const target = tableTarget(driver, ref.schema, ref.table, ref.catalog);
@@ -389,9 +444,9 @@ export function TableEditor({ input }: { input: EditorInput }) {
           default: d?.default ?? null,
         };
       }),
-    // `pk` / `fkColumns` derive from `page`.
+    // `pk` / `fkColumns` derive from `page` and `virtualKeys`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [page],
+    [page, virtualKeys],
   );
 
   const value = useCallback(
@@ -410,23 +465,18 @@ export function TableEditor({ input }: { input: EditorInput }) {
     [page, edits],
   );
 
-  const onEdit = (row: number, col: number, v: Cell) => {
-    const name = names[col]!;
-    setEdits((e) => {
-      const next: PendingEdits = { updates: new Map(e.updates), deletes: new Set(e.deletes), inserts: [...e.inserts] };
-      if (row >= loaded) {
-        const ins = new Map(next.inserts[row - loaded]);
-        ins.set(name, v);
-        next.inserts[row - loaded] = ins;
-      } else {
-        const upd = new Map(next.updates.get(row));
-        if ((page?.result.rows[row]?.[col] ?? null) === v) upd.delete(name);
-        else upd.set(name, v);
-        if (upd.size) next.updates.set(row, upd);
-        else next.updates.delete(row);
-      }
-      return next;
-    });
+  const editRows = (left: number, rows: GridEditRow[]) => {
+    if (!editable || busy) return;
+    setEdits((e) =>
+      stageGridEdits(
+        e,
+        loaded,
+        left,
+        rows,
+        (col) => names[col]!,
+        (row, col) => page?.result.rows[row]?.[col] ?? null,
+      ),
+    );
   };
 
   const onResetCell = (row: number, col: number) => {
@@ -459,13 +509,16 @@ export function TableEditor({ input }: { input: EditorInput }) {
     setEdits((e) => duplicateRows(e, rows, copy, value));
   };
 
+  const submitting = useRef(false);
   const submit = async () => {
     if (!page || !editable || busy) return;
+    submitting.current = true;
     try {
       const n = await call(
         commands.dbApplyEdits(ref.id, ref.schema, ref.table, buildRowEdits(names, page.result.rows, pk, edits)),
       );
       notifications().notify({ level: "info", title: `${ref.table}: ${n} row(s) changed`, key: "db-submit" });
+      editsSubmitted.current = true;
       reload();
     } catch (e) {
       notifications().notify({
@@ -474,7 +527,15 @@ export function TableEditor({ input }: { input: EditorInput }) {
         body: e instanceof Error ? e.message : String(e),
         key: "db-submit",
       });
+    } finally {
+      submitting.current = false;
     }
+  };
+
+  const preview = () => {
+    if (!page) return;
+    const list = buildRowEdits(names, page.result.rows, pk, edits);
+    void previewChanges(() => call(commands.dbEditStatements(ref.id, ref.schema, ref.table, list)));
   };
 
   /** Shows the rows `next` describes, which drops the edits of these. */
@@ -501,14 +562,23 @@ export function TableEditor({ input }: { input: EditorInput }) {
   // Referencing rows come from the source's schema model (cached per source).
   const hasPage = !!page;
   useEffect(() => {
-    if (hasPage && ref.catalog === undefined) void loadCompletion(ref.id);
+    if (!hasPage || ref.catalog !== undefined) return;
+    void loadCompletion(ref.id);
+    // A restored tab can open before anything has read the sources, which hold the virtual keys.
+    if (!useDatabase.getState().loaded) void loadSources();
   }, [hasPage, ref.id, ref.catalog]);
   const relatedEntries = (rows: number[]): MenuItem[] => {
     const row = rows.length === 1 ? rows[0]! : -1;
     if (!page || row < 0 || row >= loaded) return [];
-    const model = ref.catalog === undefined ? useDatabase.getState().completion[ref.id] : undefined;
-    const incoming = (model?.foreignKeys ?? []).filter((k) => k.refSchema === ref.schema && k.refTable === ref.table);
-    const keys = [...page.details.foreignKeys, ...incoming.filter((k) => !page.details.foreignKeys.includes(k))];
+    const model = ref.catalog === undefined ? relationModel(ref.id) : null;
+    // The page's details already hold the table's own keys, a reference to itself included.
+    const incoming = (model?.foreignKeys ?? []).filter(
+      (k) =>
+        k.refSchema === ref.schema && k.refTable === ref.table && (k.schema !== ref.schema || k.table !== ref.table),
+    );
+    // The model also knows whether the table a virtual key points to still exists.
+    const virtual = virtualKeys.filter((k) => !model || model.foreignKeys.includes(k));
+    const keys = [...page.details.foreignKeys, ...virtual, ...incoming];
     const found = relatedRows(
       ref.schema,
       ref.table,
@@ -553,7 +623,16 @@ export function TableEditor({ input }: { input: EditorInput }) {
     showContextMenu({ x: left, y: bottom }, popup.items, { owner: popup.cell, title: "Go to Related Rows" });
   };
   const reloadPage = () => discardingEdits(edits, reload);
-  const cancelLoading = () => allCancel.current?.();
+  // Open value editors, whose text is not in `edits` yet.
+  const openEditors = useRef(0);
+  const onEditingChange = useCallback((editing: boolean) => void (openEditors.current += editing ? 1 : -1), []);
+  useAutoRefreshTimer(tabId, ref.id, {
+    loading: busy,
+    held: () => openEditors.current > 0 || submitting.current,
+    edited: hasEdits(edits),
+    reload,
+  });
+  const [refreshMenuOpen, setRefreshMenuOpen] = useState(false);
   const previousPage = () => showRows({ offset: Math.max(0, offset - limit) });
   const nextPage = () => showRows({ offset: offset + limit });
 
@@ -566,7 +645,8 @@ export function TableEditor({ input }: { input: EditorInput }) {
   };
 
   // The rows being loaded drop the edits: none can be added meanwhile.
-  const rowsEditable = editable && !busy;
+  // A failed load shows its error in place of the rows.
+  const rowsEditable = editable && !busy && !error;
   // As in IDEA, rows already marked for deletion cannot be deleted again.
   const canDeleteRows = useCallback(
     (rows: number[]) => rowsEditable && rows.length > 0 && !rows.every((r) => edits.deletes.has(r)),
@@ -591,11 +671,15 @@ export function TableEditor({ input }: { input: EditorInput }) {
     dirty: false,
     submit: () => {},
     revert: () => {},
+    preview: () => {},
     showColumns: () => {},
   }).current;
   handle.dirty = editable && dirty && !busy;
   handle.submit = () => {
     if (editable && dirty && !busy) void submit();
+  };
+  handle.preview = () => {
+    if (editable && dirty && !busy) preview();
   };
   handle.revert = () => {
     if (editable && !busy) setEdits(emptyEdits());
@@ -641,6 +725,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
     table: ref.table,
     target,
     driver,
+    rowNumber: (row) => offset + 1 + row,
   });
   const showExport = (at: { x: number; y: number }) =>
     page && showContextMenu(at, exportMenu(exportSource(page), `${ref.schema}.${ref.table}`, extractor));
@@ -648,6 +733,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
   const canNext = !!page?.result.hasMore && !busy && !all;
   handle.commands = {
     reload: { enabled: () => !busy, run: reloadPage },
+    autoRefresh: { enabled: () => true, run: () => setRefreshMenuOpen(true) },
     firstPage: { enabled: () => canPrevious, run: () => showRows({ offset: 0 }) },
     previousPage: { enabled: () => canPrevious, run: previousPage },
     nextPage: { enabled: () => canNext, run: nextPage },
@@ -696,6 +782,26 @@ export function TableEditor({ input }: { input: EditorInput }) {
           onClick={reloadPage}
           disabled={busy}
         />
+        {/* Before Cancel Running Statements, as in IDEA's data editor toolbar. */}
+        <AutoRefreshMenu tabId={tabId} open={refreshMenuOpen} onOpenChange={setRefreshMenuOpen} />
+        <IconButton
+          icon="stop"
+          className={styles.cancelStatements}
+          title="Cancel Running Statements"
+          shortcut={shortcutLabel("db.cancelRunningStatements")}
+          disabled={!busy}
+          onClick={() => tableLoadCancel(tabId)?.()}
+        />
+        <EditButtons
+          canAdd={rowsEditable}
+          canDelete={rowsEditable && canDeleteSelected}
+          canSubmit={editable && dirty && !busy}
+          onAdd={addRow}
+          onDelete={() => deleteRows(selectedRows.current)}
+          onRevert={() => setEdits(emptyEdits())}
+          onPreview={preview}
+          onSubmit={() => void submit()}
+        />
         <IconButton
           icon="search"
           title="Search"
@@ -712,42 +818,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
         >
           DDL
         </Button>
-        {editable && (
-          <>
-            <span className={styles.toolbarSeparator} />
-            <IconButton
-              icon="plus"
-              title="Add Row"
-              shortcut={shortcutLabel("db.addRow")}
-              disabled={busy}
-              onClick={addRow}
-            />
-            {/* After Add Row, as in IDEA's data editor toolbar. */}
-            <IconButton
-              icon="minus"
-              title="Delete Rows"
-              shortcut={shortcutLabel("db.deleteRows")}
-              disabled={!canDeleteSelected || busy}
-              onClick={() => deleteRows(selectedRows.current)}
-            />
-            <IconButton
-              icon="revert"
-              title="Revert"
-              shortcut={shortcutLabel("db.revertChanges")}
-              disabled={!dirty || busy}
-              onClick={() => setEdits(emptyEdits())}
-            />
-            <IconButton
-              icon="arrow-up"
-              title="Submit"
-              shortcut={shortcutLabel("db.submitChanges")}
-              disabled={!dirty || busy}
-              onClick={() => void submit()}
-            />
-          </>
-        )}
         {busy && <Spinner size={12} />}
-        {allLoading && <IconButton icon="stop" title="Cancel Loading" onClick={cancelLoading} />}
         <span className={styles.spacer} />
         <ExtractorSelect value={extractor} onChange={setExtractor} />
         <IconButton
@@ -759,7 +830,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
           onClick={(e) => showExport({ x: e.clientX, y: e.clientY })}
         />
         <IconButton
-          icon="import"
+          icon="general-import"
           title="Import Data from File…"
           disabled={!rowsEditable}
           onClick={() => openDialog({ kind: "import", id: ref.id, schema: ref.schema, table: ref.table })}
@@ -767,11 +838,24 @@ export function TableEditor({ input }: { input: EditorInput }) {
         <PanelToggle panel={panel} onChange={setPanel} />
         <TableColoringMenu />
       </Toolbar>
-      <div className={styles.filterBar}>
-        <label className={styles.filterField} ref={whereField}>
-          <Icon name="filter" size={14} />
+      <div
+        className={styles.filterBar}
+        // Both popups open under the field: its history closes when the field takes the focus.
+        onFocus={(e) => e.target.tagName === "INPUT" && setHistoryOpen(null)}
+      >
+        <label className={styles.filterField} ref={whereField} htmlFor={`${fieldId}-where`}>
+          <IconButton
+            icon="db-filter-dropdown"
+            size="small"
+            title="Filter History"
+            pressed={historyOpen === "where"}
+            aria-haspopup="listbox"
+            aria-expanded={historyOpen === "where"}
+            onClick={() => setHistoryOpen(historyOpen === "where" ? null : "where")}
+          />
           <span aria-hidden="true">WHERE</span>
           <SqlFilterInput
+            id={`${fieldId}-where`}
             kind="where"
             schema={ref.schema}
             table={ref.table}
@@ -800,19 +884,20 @@ export function TableEditor({ input }: { input: EditorInput }) {
               }
             }}
           />
-          <IconButton
-            icon="search-history"
-            size="small"
-            title="Filter History"
-            pressed={historyOpen === "where"}
-            disabled={!whereHistory.length}
-            onClick={() => setHistoryOpen(historyOpen === "where" ? null : "where")}
-          />
         </label>
-        <label className={styles.filterField} ref={orderField}>
-          <Icon name="db-sort" size={14} />
+        <label className={styles.filterField} ref={orderField} htmlFor={`${fieldId}-order`}>
+          <IconButton
+            icon="db-sort-dropdown"
+            size="small"
+            title="Order by History"
+            pressed={historyOpen === "order"}
+            aria-haspopup="listbox"
+            aria-expanded={historyOpen === "order"}
+            onClick={() => setHistoryOpen(historyOpen === "order" ? null : "order")}
+          />
           <span aria-hidden="true">ORDER BY</span>
           <SqlFilterInput
+            id={`${fieldId}-order`}
             kind="order"
             schema={ref.schema}
             table={ref.table}
@@ -821,7 +906,8 @@ export function TableEditor({ input }: { input: EditorInput }) {
             invalid={orderInvalid}
             value={orderDraft ?? formatOrderBy(sort)}
             onChange={setOrderDraft}
-            onBlur={() => !orderInvalid && setOrderDraft(null)}
+            // Not for its own history, which takes the focus: Escape there returns to the typed text.
+            onBlur={() => !orderInvalid && historyOpen !== "order" && setOrderDraft(null)}
             onKeyDown={(e) => {
               if (e.key === "Escape") {
                 if (historyOpen) setHistoryOpen(null);
@@ -847,14 +933,6 @@ export function TableEditor({ input }: { input: EditorInput }) {
               showRows({ offset: 0, sort: next });
               setOrderDraft(null);
             }}
-          />
-          <IconButton
-            icon="search-history"
-            size="small"
-            title="Order by History"
-            pressed={historyOpen === "order"}
-            disabled={!orderHistory.length}
-            onClick={() => setHistoryOpen(historyOpen === "order" ? null : "order")}
           />
         </label>
       </div>
@@ -900,7 +978,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
       {error ? (
         <pre className={styles.error}>{error}</pre>
       ) : !page ? (
-        <EmptyState title="Loading…" />
+        <EmptyState title={busy ? "Loading…" : "Cancelled"} />
       ) : (
         <div className={styles.fill}>
           <DataView
@@ -914,7 +992,6 @@ export function TableEditor({ input }: { input: EditorInput }) {
             panel={panel}
             onPanelChange={setPanel}
             onSelectedRowsChange={onSelectedRowsChange}
-            copyFormat={copyFormatOf(extractor)}
             columnReference={(column) =>
               columnReference(source?.driver ?? "sqlite", ref.schema, ref.table, column, ref.catalog)
             }
@@ -929,7 +1006,9 @@ export function TableEditor({ input }: { input: EditorInput }) {
             rowState={(r) => (r >= loaded ? "inserted" : edits.deletes.has(r) ? "deleted" : null)}
             isModified={(r, c) => !!edits.updates.get(r)?.has(names[c]!)}
             editable={rowsEditable}
-            onEdit={onEdit}
+            onEdit={(row, col, v) => editRows(col, [{ row, values: [v] }])}
+            onPasteRows={editRows}
+            onEditingChange={onEditingChange}
             onResetCell={onResetCell}
             driver={source?.driver}
             pasteInsertTarget={target}
@@ -951,9 +1030,9 @@ export function TableEditor({ input }: { input: EditorInput }) {
                     />
                     <span className={styles.resultPagerRange}>
                       {all && hasMore
-                        ? tx`1-${last} loaded`
+                        ? tx`1-${txNumber(last)} loaded`
                         : loaded
-                          ? tx`${first}-${last} of ${total ?? `${last + 1}+`}`
+                          ? tx`${txNumber(first)}-${txNumber(last)} of ${total === null ? `${txNumber(last + 1)}+` : txNumber(total)}`
                           : tx`${loaded} rows`}
                     </span>
                     <IconButton
@@ -971,14 +1050,14 @@ export function TableEditor({ input }: { input: EditorInput }) {
                   aria-label="Page size"
                   value={String(limit)}
                   options={[
-                    ...PAGE_SIZES.map((v) => ({ value: v, label: v })),
+                    ...PAGE_SIZES.map((v) => ({ value: v, label: txNumber(Number(v)), keywords: v })),
                     {
                       value: String(ALL_ROWS),
                       label: tx`All`,
                       disabled: ref.catalog !== undefined || !supportsAllRows(driver),
                     },
                   ]}
-                  renderValue={singlePage ? () => tx`${loaded} rows` : undefined}
+                  renderValue={singlePage ? () => tx`${txNumber(loaded)} rows` : undefined}
                   onChange={(v) => Number(v) !== limit && showRows({ offset: 0, limit: Number(v) })}
                 />
               </Toolbar>

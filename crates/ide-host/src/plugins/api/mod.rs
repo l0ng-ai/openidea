@@ -290,6 +290,11 @@ pub trait PluginWorkspace: Send + Sync {
     fn plugin_settings(&self, _plugin: &str, _root: Option<&Path>) -> serde_json::Map<String, serde_json::Value> {
         serde_json::Map::new()
     }
+    /// One user value of `plugin`'s setting `key`: the project's at `root`
+    /// (over global), or global.
+    fn plugin_setting(&self, plugin: &str, root: Option<&Path>, key: &str) -> Option<serde_json::Value> {
+        self.plugin_settings(plugin, root).remove(key)
+    }
 }
 /// Largest body after filling a plugin request template.
 const MAX_REQUEST_BODY: usize = 8 << 20;
@@ -1151,6 +1156,13 @@ fn env_name_eq(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> bool {
     }
 }
 
+/// Readies `command` for a call that adds `env`, which may name a proxy in place of the Auto mode's
+/// forwarder but not of the user's manual one ([`append_process_env`] refuses a name that is set).
+fn prepare_process(command: &mut StdCommand, env: &[(String, String)]) {
+    let manual = ide_core::proxy_settings::proxy().manual();
+    ide_core::process::prepare_with(command, env.iter().map(|(name, _)| name).filter(|_| !manual));
+}
+
 /// Validates against the environment after `prepare`, then freezes that snapshot
 /// so only new keys are added, including when the host environment changes later.
 fn append_process_env(command: &mut StdCommand, env: &[(String, String)]) -> Result<(), HostError> {
@@ -1194,10 +1206,13 @@ type SettingSnapshots = BTreeMap<(Option<String>, String), BTreeMap<String, Stri
 
 /// State shared by the host and every plugin's [`PluginApi`].
 pub(super) struct Shared {
+    pub(super) mcp_visibility: super::mcp::VisibilityCache,
     pub sink: Arc<dyn PluginEventSink>,
     pub websockets: super::websocket::WebSocketHub,
     pub(super) input_method_reader: RwLock<Option<super::InputMethodReader>>,
     pub workspace: RwLock<Option<Arc<dyn PluginWorkspace>>>,
+    /// The host, for calls from one plugin to another ([`super::PluginHost::connect_plugins`]).
+    pub(super) host: RwLock<std::sync::Weak<super::PluginHost>>,
     /// `<plugins>/.data`: one directory per plugin id.
     pub data_dir: PathBuf,
     pub(super) tasks: Mutex<HashMap<u64, TaskEntry>>,
@@ -1216,11 +1231,15 @@ pub(super) struct Shared {
     pub(super) prompts_blocked: Mutex<BTreeSet<String>>,
     /// One network question per plugin; refusals throttle all hosts for 30 seconds.
     net_prompts: Mutex<HashMap<String, Option<Instant>>>,
+    program_reviews: Mutex<HashMap<ReviewKey, ReviewGate>>,
     pub net_hosts_session_only: AtomicBool,
     session_net_hosts: Mutex<HashMap<String, BTreeSet<String>>>,
     /// Setting-derived approvals kept for the session only (remote hosts),
-    /// plugin → `net:setting:` grant → its approved host.
-    pub(super) session_setting_hosts: Mutex<HashMap<String, BTreeMap<String, String>>>,
+    /// plugin → `net:setting:` grant → its approved hosts.
+    pub(super) session_setting_hosts: Mutex<HashMap<String, BTreeMap<String, BTreeSet<String>>>>,
+    /// Setting-derived folder approvals kept for the session only (remote hosts),
+    /// plugin → `fs.read:setting:` grant → its approved folder path.
+    pub(super) session_setting_fs_paths: Mutex<HashMap<String, BTreeMap<String, String>>>,
     pub(super) next_prompt: AtomicU64,
     pub(super) run_configurations: super::run_detectors::DynamicConfigurations,
     pub(super) dev_roots: RwLock<HashMap<String, PathBuf>>,
@@ -1256,6 +1275,8 @@ pub(super) struct Shared {
     /// plugin → files it shows problems for, withdrawn when it stops.
     diagnostics: Mutex<HashMap<String, BTreeSet<PathBuf>>>,
     project_generations: Mutex<HashMap<PathBuf, u64>>,
+    /// How often each project was closed. Its generation also moves on with every file change.
+    project_closes: Mutex<HashMap<PathBuf, u64>>,
     pub secrets: RwLock<Arc<dyn SecretStore>>,
     pub path_var: RwLock<super::PathVar>,
     pub languages: Arc<super::PluginLanguages>,
@@ -1265,6 +1286,7 @@ pub(super) struct Shared {
     /// looks up and records "always allow" hosts right where a request runs.
     pub ledger: Arc<Mutex<Ledger>>,
     pub project_pins: ProjectPins,
+    pub(super) focused_contexts: Mutex<super::editor_context::FocusedContexts>,
     pub event_editors: RwLock<HashMap<String, ide_plugin::EditorContext>>,
     providers: Arc<super::providers::Providers>,
     /// Validated UI declarations (settings schemas, declared views).
@@ -1280,32 +1302,101 @@ pub(super) struct Shared {
     /// (plugin, window) → the log tabs its code opened there, oldest first:
     /// what a tab may run when it starts.
     log_tabs: Mutex<HashMap<(String, String), LogTabs>>,
+    /// plugin → (UiStore revision, parsed setting schemas) so `settings.get` avoids re-parsing JSON.
+    setting_schemas: RwLock<HashMap<String, (u64, Arc<SettingSchemaMap>)>>,
+    /// plugin → bounded read-through cache for small `storage.get` values and one-time dir setup.
+    storage_cache: Mutex<HashMap<String, PluginStorageCache>>,
+}
+
+type SettingSchemaMap = HashMap<String, super::ui_points::SettingSchema>;
+
+/// Values larger than this bypass the in-memory `storage.get` cache so big plugin state blobs stay off heap.
+const MAX_CACHED_STORAGE_VALUE_BYTES: usize = 64 << 10;
+/// Cap per-plugin cached `storage.get` keys.
+const MAX_CACHED_STORAGE_ENTRIES: usize = 256;
+/// Cap per-plugin cached `storage.get` bytes (UTF-8 keys + values).
+const MAX_CACHED_STORAGE_BYTES: usize = 1 << 20;
+
+#[derive(Default)]
+pub(super) struct PluginStorageCache {
+    generation: u64,
+    entries: HashMap<String, Option<String>>,
+    bytes: usize,
+}
+
+impl PluginStorageCache {
+    fn entry_bytes(key: &str, value: &Option<String>) -> usize {
+        key.len() + value.as_ref().map_or(0, String::len)
+    }
+
+    fn remove(&mut self, key: &str) {
+        if let Some(old) = self.entries.remove(key) {
+            self.bytes = self.bytes.saturating_sub(Self::entry_bytes(key, &old));
+        }
+    }
+
+    fn put(&mut self, key: &str, value: Option<String>) {
+        self.remove(key);
+        if value.as_ref().is_some_and(|v| v.len() > MAX_CACHED_STORAGE_VALUE_BYTES) {
+            return;
+        }
+        let added = Self::entry_bytes(key, &value);
+        if self.entries.len() >= MAX_CACHED_STORAGE_ENTRIES
+            || self.bytes.saturating_add(added) > MAX_CACHED_STORAGE_BYTES
+        {
+            self.entries.clear();
+            self.bytes = 0;
+        }
+        if added <= MAX_CACHED_STORAGE_BYTES {
+            self.entries.insert(key.to_owned(), value);
+            self.bytes += added;
+        }
+    }
+
+    fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.entries.clear();
+        self.bytes = 0;
+    }
 }
 
 /// A window's log tabs of one plugin: key → what it runs, oldest first.
 type LogTabs = Vec<(String, ide_plugin::ServiceLog)>;
 
-/// The settings key a `net:setting:` grant derives its host from.
+/// The settings key a `net:setting:` or `fs.read:setting:` grant derives its value from.
 fn setting_key(cap: &Capability) -> String {
     match cap {
-        Capability::NetSetting { key, .. } => key.clone(),
+        Capability::NetSetting { key, .. } | Capability::FsReadSetting(key) => key.clone(),
         _ => String::new(),
     }
 }
 
-/// The host a setting value names: a bare host, or a URL the user pasted
-/// (`https://jira.corp.example/`), checked with the manifest host rules — a `*`
-/// is refused. `Ok(None)` when the value is empty (the setting is cleared).
-pub(super) fn setting_host(value: &str) -> Result<Option<String>, String> {
-    let value = value.trim();
-    if value.is_empty() {
+/// The folder path a setting value names for `fs.read:setting:<key>`: absolute
+/// (or `~/…`), no `..`, and not a filesystem root. `Ok(None)` when empty.
+pub(super) fn setting_fs_path(value: &str) -> Result<Option<String>, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
         return Ok(None);
     }
-    let host =
-        if value.contains("://") { ide_plugin::net_host(value)? } else { value.trim_end_matches('.').to_owned() };
-    ide_extension::manifest_host(&host)
-        .map(Some)
-        .map_err(|_| format!("{value:?} is not a host (example.com) or a URL (https://example.com/)"))
+    ide_extension::valid_fs_setting_path(trimmed).map(Some)
+}
+
+/// Reject the whole list on error. Report only the item number, not a URL
+/// that could include credentials. Empty input clears the setting.
+pub(super) fn setting_hosts(value: &str) -> Result<BTreeSet<String>, String> {
+    value
+        .split_whitespace()
+        .enumerate()
+        .map(|(index, item)| {
+            let host = if item.contains("://") {
+                ide_plugin::net_host(item)
+            } else {
+                Ok(item.trim_end_matches('.').to_owned())
+            };
+            host.and_then(|h| ide_extension::manifest_host(&h))
+                .map_err(|_| format!("item {} is not a host or HTTP(S) URL", index + 1))
+        })
+        .collect()
 }
 
 /// Log tabs a plugin's code may have open in one window; opening more forgets
@@ -1330,9 +1421,11 @@ impl Shared {
             appearance: RwLock::default(),
             http_environments: RwLock::default(),
             sink: sink.clone(),
+            mcp_visibility: super::mcp::VisibilityCache::new(),
             websockets: super::websocket::WebSocketHub::new(sink.clone()),
             input_method_reader: RwLock::default(),
             workspace: RwLock::new(None),
+            host: RwLock::default(),
             secrets: RwLock::new(Arc::new(FileSecretStore { dir: data_dir.clone() })),
             path_var: RwLock::new(Arc::new(|| std::env::var_os("PATH"))),
             languages: super::PluginLanguages::new(),
@@ -1340,6 +1433,7 @@ impl Shared {
             ledger,
             project_pins: Arc::default(),
             event_editors: RwLock::default(),
+            focused_contexts: Mutex::default(),
             data_dir,
             tasks: Mutex::default(),
             next_task: AtomicU64::new(1),
@@ -1353,9 +1447,11 @@ impl Shared {
             prompts: Mutex::default(),
             prompts_blocked: Mutex::default(),
             net_prompts: Mutex::default(),
+            program_reviews: Mutex::default(),
             net_hosts_session_only: AtomicBool::new(false),
             session_net_hosts: Mutex::default(),
             session_setting_hosts: Mutex::default(),
+            session_setting_fs_paths: Mutex::default(),
             next_prompt: AtomicU64::new(1),
             run_configurations: Arc::default(),
             dev_roots: RwLock::default(),
@@ -1382,7 +1478,10 @@ impl Shared {
             timers: Mutex::default(),
             diagnostics: Mutex::default(),
             project_generations: Mutex::default(),
+            project_closes: Mutex::default(),
             log_tabs: Mutex::default(),
+            setting_schemas: RwLock::default(),
+            storage_cache: Mutex::default(),
         })
     }
 
@@ -1405,7 +1504,14 @@ impl Shared {
     /// Moves a closed project's generation on rather than forgetting it, so a handle
     /// taken before the close stays stale if the project is opened again.
     pub(super) fn close_project_generation(&self, root: &Path) {
+        *self.project_closes.lock().entry(root.to_path_buf()).or_default() += 1;
         self.bump_project_generation(root);
+    }
+
+    /// Stays the same while `root` is open, and differs once it was closed and opened again.
+    fn project_closes(&self, root: &Path) -> Result<u64, HostError> {
+        self.project_generation(root)?;
+        Ok(self.project_closes.lock().get(root).copied().unwrap_or_default())
     }
 
     pub(super) fn workspace(&self) -> Option<Arc<dyn PluginWorkspace>> {
@@ -1521,6 +1627,7 @@ impl Shared {
     /// Cancels prompts and drops context keys scoped to window `client` (it closed).
     /// Refuses further writes for it (late commands) until [`Self::reopen_client`].
     pub fn forget_client(&self, client: &str) {
+        self.mcp_visibility.forget_window(client);
         let mut closed = self.closed_clients.lock();
         closed.insert(client.to_owned());
         self.end_tasks_matching(|task| task.owner.window() == Some(client));
@@ -1538,6 +1645,7 @@ impl Shared {
         self.content_tabs.lock().retain(|(_, window, _), _| window != client);
         self.content_requests.lock().retain(|(_, window, _), _| window != client);
         self.event_editors.write().remove(client);
+        self.focused_contexts.lock().clear(client);
         self.setting_snapshots.lock().retain(|(window, _), _| window.as_deref() != Some(client));
         let mine: Vec<_> = {
             let mut processes = self.processes.lock();
@@ -1685,8 +1793,10 @@ impl Shared {
         }
         self.withdraw_prompts(plugin);
         self.net_prompts.lock().remove(plugin);
+        self.program_reviews.lock().retain(|(id, _, _), _| id != plugin);
         self.session_net_hosts.lock().remove(plugin);
         self.session_setting_hosts.lock().remove(plugin);
+        self.session_setting_fs_paths.lock().remove(plugin);
         let removed: Vec<(Option<String>, String)> = {
             let mut contexts = self.contexts.lock();
             let keys: Vec<_> = contexts.keys().filter(|(_, p, _)| p == plugin).cloned().collect();
@@ -1824,6 +1934,13 @@ impl Shared {
     pub fn storage_dir(&self, plugin: &str) -> PathBuf {
         self.data_dir.join(plugin).join("storage")
     }
+
+    /// Drops cached setting schemas and `storage.get` entries for `plugin` (on uninstall).
+    pub fn invalidate_plugin_caches(&self, plugin: &str) {
+        self.setting_schemas.write().remove(plugin);
+        let mut caches = self.storage_cache.lock();
+        caches.entry(plugin.to_owned()).or_default().invalidate();
+    }
 }
 
 fn storage_io(e: std::io::Error) -> HostError {
@@ -1881,6 +1998,10 @@ fn entries(dir: &Path) -> Result<impl Iterator<Item = (PathBuf, usize)>, HostErr
     }
     Ok(out.into_iter())
 }
+
+type ReviewKey = (String, String, Option<PathBuf>);
+/// One outstanding decision per scoped tool, retaining only the last refused revision.
+type ReviewGate = Arc<Mutex<Option<String>>>;
 
 pub(super) struct PluginApi {
     pub pkg: Package,
@@ -1970,7 +2091,7 @@ impl PluginApi {
     }
 
     /// `request` with its secrets filled in and a redirect policy that checks
-    /// every hop against its grants; the caller sets the timeout.
+    /// every hop against its grants, or follows none; the caller sets the timeout.
     fn http_request(
         &self,
         request: HttpRequest,
@@ -2073,6 +2194,7 @@ impl PluginApi {
                 Err(error) => attempt.error(error),
             }
         });
+        let policy = if request.follow_redirects { policy } else { reqwest::redirect::Policy::none() };
         let client = ide_http::client::build_with_redirect(&ide_core::proxy_settings::proxy(), policy)
             .map_err(|e| HostError::Failed(e.message))?;
         let builder = client.request(method, &request.url).headers(headers);
@@ -2110,6 +2232,15 @@ impl PluginApi {
     }
 
     pub(super) fn approved_program_in_project(&self, program: &str, root: Option<&Path>) -> Result<PathBuf, HostError> {
+        self.program_for_start(program, root, None)
+    }
+
+    fn program_for_start(
+        &self,
+        program: &str,
+        root: Option<&Path>,
+        review: Option<&ide_plugin::ProcessReview<'_>>,
+    ) -> Result<PathBuf, HostError> {
         self.require_process_trust(root)?;
         let cap = format!("process:{program}");
         let pin = self.program_pin(&cap, root).ok_or_else(|| {
@@ -2118,7 +2249,123 @@ impl PluginApi {
                  Once installed, use Reset executable in Settings › Plugins for {cap}."
             ))
         })?;
-        pin.verify().map(Path::to_path_buf).map_err(|e| HostError::Denied(format!("{cap}: {e}")))
+        match (pin.verify(), review) {
+            (Ok(path), _) => Ok(path.to_path_buf()),
+            (Err(e), None) => Err(HostError::Denied(format!("{cap}: {e}"))),
+            (Err(e), Some(request)) => {
+                let start = Instant::now();
+                let result = self.review_changed_program(program, root, &pin, request, &e);
+                request.waited.set(start.elapsed());
+                result
+            }
+        }
+    }
+}
+
+impl PluginApi {
+    fn review_changed_program(
+        &self,
+        program: &str,
+        root: Option<&Path>,
+        pin: &ProgramPin,
+        review: &ide_plugin::ProcessReview<'_>,
+        reason: &str,
+    ) -> Result<PathBuf, HostError> {
+        use super::programs::{describe, inspect_file, replace_pin, revision, scoped_pin};
+
+        let subject = review.subject;
+        let cap = Capability::Process(program.to_owned());
+        let key = cap.to_string();
+        let denied = || HostError::Denied(format!("{cap}: {reason}"));
+        let window_root = self.shared.project_of(review.client);
+        let closes = root.map(|r| self.shared.project_closes(r)).transpose()?;
+        let check = || {
+            if review.cancel.is_cancelled()
+                || self.shared.client_closed(review.client)
+                || closes != root.map(|r| self.shared.project_closes(r)).transpose()?
+                || window_root != self.shared.project_of(review.client)
+            {
+                return Err(HostError::Cancelled);
+            }
+            self.require_process_trust(root)
+        };
+        check()?;
+        let effective = |ledger: &Ledger| {
+            if root.is_some()
+                && let Some(local) = scoped_pin(ledger, subject, &cap, root)
+            {
+                return Some((root, local));
+            }
+            scoped_pin(ledger, subject, &cap, None).map(|global| (None, global))
+        };
+        let (scope, previous) = effective(&self.shared.ledger.lock()).ok_or_else(denied)?;
+        if previous.path != pin.path {
+            return Err(denied());
+        }
+        // Serialize only decisions for this grant. Never hold the ledger or a
+        // plugin lifecycle lock while a window is waiting for the user.
+        let gate = self
+            .shared
+            .program_reviews
+            .lock()
+            .entry((self.id().into(), key.clone(), scope.map(Path::to_path_buf)))
+            .or_default()
+            .clone();
+        let mut refused = loop {
+            if let Some(guard) = gate.try_lock_for(Duration::from_millis(100)) {
+                break guard;
+            }
+            check()?;
+        };
+        check()?;
+        let current = inspect_file(&previous).ok_or_else(denied)?;
+        let (owner, live) = effective(&self.shared.ledger.lock()).ok_or_else(denied)?;
+        if owner != scope || live.path != pin.path {
+            return Err(denied());
+        }
+        if live.same_file(&current) {
+            // A concurrent request already approved this version.
+            return self.approved_program_in_project(program, root);
+        }
+        if live != previous || previous.hash != pin.hash {
+            return Err(denied());
+        }
+        let version = revision(subject, &cap, scope, &previous, &current).map_err(|_| denied())?;
+        if refused.as_ref() == Some(&version) {
+            return Err(denied());
+        }
+        let change = describe(&cap, scope, &previous, &current).map_err(|_| denied())?;
+        let answer = self.ask(Some(review.client), Prompt::ProgramChanged { change }, review.cancel)?;
+        if !matches!(answer, Some(keys) if keys == ["allow"]) {
+            *refused = Some(version);
+            return Err(denied());
+        }
+        let confirmed = inspect_file(&previous).filter(|b| b.same_file(&current)).ok_or_else(denied)?;
+        check()?;
+        {
+            let mut ledger = self.shared.ledger.lock();
+            if effective(&ledger).is_none_or(|(owner, live)| owner != scope || live != previous) {
+                return Err(denied());
+            }
+            let next = replace_pin(&mut ledger, subject, &cap, scope, &previous, confirmed)
+                .map_err(|e| HostError::Failed(e.to_string()))?;
+            if let Some(project) = scope {
+                self.shared.project_pins.write().insert((self.id().into(), key, project.into()), next);
+            } else {
+                self.shared.pins.write().insert((self.id().into(), key), next);
+            }
+        }
+        *refused = None;
+        drop(refused);
+        self.shared.languages.invalidate();
+        self.shared.sink.emit(None, PluginEvent::LanguagesChanged);
+        self.shared.sink.emit(None, PluginEvent::CommandsChanged);
+        check()?;
+        let accepted = self.program_pin(&cap.to_string(), root).ok_or_else(denied)?;
+        if accepted.path != current.path || accepted.hash != current.hash {
+            return Err(denied());
+        }
+        accepted.verify().map(Path::to_path_buf).map_err(|_| denied())
     }
 }
 
@@ -2401,6 +2648,20 @@ impl PluginApi {
         serde_json::from_str::<String>(&raw).ok()
     }
 
+    /// The plugin's `net:setting:` grants whose host is approved, each with the `net:` one
+    /// it stands for.
+    pub(super) fn approved_setting_hosts(&self, subject: &Subject) -> Vec<(Capability, Capability)> {
+        self.net_setting_hosts(subject)
+            .into_iter()
+            .filter_map(|(cap, approved, _pending)| {
+                let host = approved?;
+                let Capability::NetSetting { http, key: _ } = &cap else { return None };
+                let host = if *http { Capability::NetHttp(host) } else { Capability::Net(host) };
+                Some((cap, host))
+            })
+            .collect()
+    }
+
     /// The plugin's `net:setting:` grants with their hosts: the approved host
     /// while the setting still holds it, and the pending one to approve
     /// otherwise (`None` when the value is unset or not a host).
@@ -2416,22 +2677,81 @@ impl PluginApi {
         if derived.is_empty() {
             return Vec::new();
         }
+        let mut rows = Vec::new();
+        for cap in derived {
+            let current =
+                self.setting_value(&setting_key(&cap)).and_then(|v| setting_hosts(&v).ok()).unwrap_or_default();
+            let key = cap.to_string();
+            let mut ledger = self.shared.ledger.lock();
+            // Prune as soon as a changed setting is observed, even outside Settings.
+            if ledger.retain_setting_hosts(subject, &cap, &current)
+                && let Err(error) = ledger.save()
+            {
+                tracing::warn!("saving plugin grants: {error}");
+            }
+            let record = ledger.get(subject).filter(|g| g.confirmed).and_then(|g| g.setting_hosts.get(&key));
+            let mut sessions = self.shared.session_setting_hosts.lock();
+            let session = sessions.get_mut(self.id()).and_then(|hosts| hosts.get_mut(&key)).map(|hosts| {
+                hosts.retain(|host| current.contains(host));
+                &*hosts
+            });
+            if current.is_empty() {
+                rows.push((cap.clone(), None, None));
+            }
+            for host in current {
+                if record.is_some_and(|set| set.contains(&host)) || session.is_some_and(|set| set.contains(&host)) {
+                    rows.push((cap.clone(), Some(host), None));
+                } else {
+                    rows.push((cap.clone(), None, Some(host)));
+                }
+            }
+        }
+        rows
+    }
+
+    /// The plugin's `fs.read:setting:` grants whose folder path is approved, each with the
+    /// `fs.read:<path>` capability it stands for.
+    pub(super) fn approved_setting_fs_paths(&self, subject: &Subject) -> Vec<(Capability, Capability)> {
+        self.fs_read_setting_paths(subject)
+            .into_iter()
+            .filter_map(|(cap, approved, _pending)| {
+                let path = approved?;
+                Some((cap, Capability::FsRead(path)))
+            })
+            .collect()
+    }
+
+    /// The plugin's `fs.read:setting:` grants with their folder paths: the approved path
+    /// while the setting still holds it, and the pending one to approve otherwise
+    /// (`None` when the value is unset or not a valid folder path).
+    pub(super) fn fs_read_setting_paths(&self, subject: &Subject) -> Vec<(Capability, Option<String>, Option<String>)> {
+        let derived: Vec<Capability> = self
+            .pkg
+            .manifest
+            .capabilities
+            .all()
+            .filter(|c| matches!(c, Capability::FsReadSetting(_)))
+            .cloned()
+            .collect();
+        if derived.is_empty() {
+            return Vec::new();
+        }
         let ledger = self.shared.ledger.lock();
         let grant = ledger.get(subject).filter(|g| g.confirmed);
-        let session = self.shared.session_setting_hosts.lock().get(self.id()).cloned().unwrap_or_default();
+        let session = self.shared.session_setting_fs_paths.lock().get(self.id()).cloned().unwrap_or_default();
         derived
             .into_iter()
             .map(|cap| {
-                let current = self.setting_value(&setting_key(&cap)).and_then(|v| setting_host(&v).ok()).flatten();
-                let record = grant.and_then(|g| g.setting_hosts.get(&cap.to_string())).map(String::as_str);
-                let session_host = session.get(&cap.to_string()).map(String::as_str);
-                // An approval covers requests only while the setting still holds it.
-                let approved = [record, session_host]
+                let current = self.setting_value(&setting_key(&cap)).and_then(|v| setting_fs_path(&v).ok()).flatten();
+                let record = grant.and_then(|g| g.setting_fs_paths.get(&cap.to_string())).map(String::as_str);
+                let session_path = session.get(&cap.to_string()).map(String::as_str);
+                // An approval covers reads only while the setting still holds that exact path.
+                let approved = [record, session_path]
                     .into_iter()
                     .flatten()
-                    .find(|host| current.as_deref() == Some(host))
+                    .find(|path| current.as_deref() == Some(path))
                     .map(str::to_owned);
-                let pending = current.filter(|host| approved.as_deref() != Some(host));
+                let pending = current.filter(|path| approved.as_deref() != Some(path));
                 (cap, approved, pending)
             })
             .collect()
@@ -2650,6 +2970,10 @@ impl HostApi for PluginApi {
     ) -> Result<(), HostError> {
         self.connect_database(root, client, id, cancel, timeout)
     }
+    fn mcp_tools_changed(&self) {
+        self.shared.mcp_visibility.invalidate_plugin(self.pkg.id());
+    }
+
     fn mcp_stdio_command(&self, client: &str) -> Option<Vec<String>> {
         let host = self.shared.workspace()?.database_host()?;
         let root = host.project(client).ok()?.root.clone();
@@ -2924,6 +3248,7 @@ impl HostApi for PluginApi {
         cwd: Option<String>,
         cancel: &CancellationToken,
         timeout: Duration,
+        review: Option<&ide_plugin::ProcessReview<'_>>,
     ) -> Result<String, HostError> {
         ide_plugin::validate_label(&key, 128)?;
         ide_plugin::validate_label(&title, 256)?;
@@ -2937,7 +3262,7 @@ impl HostApi for PluginApi {
             Some(cwd) => project_subdirectory(&root, cwd)?,
             None => root.clone(),
         };
-        let binary = self.approved_program_in_project(&cmd.program, Some(&root))?;
+        let binary = self.program_for_start(&cmd.program, Some(&root), review)?;
         let mut command = StdCommand::new(&binary);
         append_process_env(&mut command, &cmd.env)?;
         if cmd.args.iter().any(|a| a.contains('\0')) {
@@ -3198,6 +3523,61 @@ impl HostApi for PluginApi {
         item: Option<ide_plugin::FileDecoration>,
     ) -> Result<(), HostError> {
         self.set_decorations(path, set, Vec::new(), item, true)
+    }
+    fn editor_notice(
+        &self,
+        path: Option<&Path>,
+        id: &str,
+        notice: Option<ide_plugin::EditorNotice>,
+    ) -> Result<(), HostError> {
+        if id.is_empty() || id.len() > 128 {
+            return Err(HostError::Invalid("notice id must be 1-128 bytes".into()));
+        }
+        let replacement = if let Some(content) = notice {
+            let path = path.ok_or_else(|| HostError::Invalid("a notice needs a file".into()))?;
+            if content.text.trim().is_empty()
+                || content.text.chars().count() > 256
+                || content.text.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+            {
+                return Err(HostError::Invalid("a notice is one non-empty line of at most 256 characters".into()));
+            }
+            if content.actions.len() > 3 {
+                return Err(HostError::Invalid("at most 3 actions per notice".into()));
+            }
+            validate_card_actions(&content.actions)?;
+            for action in &content.actions {
+                if !self.owns_command(&format!("plugin.{}.{}", self.id(), action.command)) {
+                    return Err(HostError::Invalid(format!("not an unambiguous plugin command: {:?}", action.command)));
+                }
+            }
+            Some(super::DecorationSet {
+                root: self.decoration_root(path).into(),
+                path: ide_core::IpcPath(path.to_owned()),
+                set_id: id.into(),
+                tree: false,
+                items: Vec::new(),
+                file: None,
+                notice: Some(super::PublishedNotice {
+                    token: uuid::Uuid::new_v4().to_string(),
+                    source: self.pkg.manifest.name.clone(),
+                    content,
+                }),
+            })
+        } else {
+            None
+        };
+        let mut all = self.shared.decorations.lock();
+        let mut sets = all.get(self.id()).cloned().unwrap_or_default();
+        sets.retain(|s| !(s.notice.is_some() && s.set_id == id && path.is_none_or(|p| p == s.path.0)));
+        if let Some(replacement) = replacement {
+            let notices = sets.iter().filter(|s| s.notice.is_some());
+            let ids: BTreeSet<_> = notices.clone().map(|s| s.set_id.as_str()).chain([id]).collect();
+            if ids.len() > 16 || notices.filter(|s| s.path == replacement.path).count() >= 3 {
+                return Err(HostError::Invalid("at most 16 notice ids and 3 notices per file".into()));
+            }
+            sets.push(replacement);
+        }
+        self.publish_decorations(&mut all, sets)
     }
     fn file_icon_decorations(&self, set: &str, items: Vec<(PathBuf, String)>) -> Result<(), HostError> {
         self.set_file_icon_decorations(set, items)
@@ -3616,12 +3996,39 @@ impl HostApi for PluginApi {
         }
     }
 
-    fn reveal_view(&self, client: Option<&str>, view: &str, allow_dialogs: bool) -> Result<(), HostError> {
+    fn reveal_view(
+        &self,
+        client: Option<&str>,
+        view: &str,
+        allow_dialogs: bool,
+        anchor: Option<ide_plugin::RevealAnchor>,
+    ) -> Result<(), HostError> {
         // A tool window comes to the front; a dialog (API 1.18) opens only from interactive calls.
         let is_view = self.shared.ui.items(super::ui_points::VIEWS, Some(self.id())).iter().any(|i| i.key == view);
         let dialog =
             self.shared.ui.items(super::ui_points::DIALOGS, Some(self.id())).into_iter().find(|i| i.key == view);
-        if !is_view {
+        if anchor.is_some() {
+            if !allow_dialogs {
+                return Err(HostError::Invalid(format!(
+                    "cannot open plugin dialog {view:?} from a non-interactive MCP tool call"
+                )));
+            }
+            let Some(dialog) = &dialog else {
+                return Err(if is_view {
+                    HostError::Invalid(format!(
+                        "`reveal-at` only opens dialogs declared with `popup = true`, not view {view:?}"
+                    ))
+                } else {
+                    HostError::NotFound(format!("the plugin declares no dialog {view:?}"))
+                });
+            };
+            if dialog.decl["popup"] != true {
+                return Err(HostError::Invalid(format!(
+                    "dialog {view:?} must declare `popup = true` to use `reveal-at`"
+                )));
+            }
+            from_window(client, "reveal a popup at an editor range")?;
+        } else if !is_view {
             if dialog.is_some() && !allow_dialogs {
                 return Err(HostError::Invalid(format!(
                     "cannot open plugin dialog {view:?} from a non-interactive MCP tool call"
@@ -3637,7 +4044,7 @@ impl HostApi for PluginApi {
         }
         self.shared
             .sink
-            .emit(client, PluginEvent::RevealView { plugin_id: self.id().to_owned(), view: view.to_owned() });
+            .emit(client, PluginEvent::RevealView { plugin_id: self.id().to_owned(), view: view.to_owned(), anchor });
         Ok(())
     }
 
@@ -3835,6 +4242,26 @@ impl HostApi for PluginApi {
         Ok(())
     }
 
+    fn refresh_inlay_hints(&self, root: &Path, path: Option<&Path>) -> Result<(), HostError> {
+        let languages = self.shared.providers.languages_for(super::ProviderKind::InlayHints, Some(self.id()));
+        if languages.is_empty() {
+            return Err(HostError::Invalid("the plugin declares no inlay-hints provider".into()));
+        }
+        if !self.shared.workspace().is_some_and(|w| w.trusted(root)) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        self.shared.sink.emit(
+            None,
+            PluginEvent::InlayHintsChanged {
+                plugin_id: self.id().into(),
+                root: root.into(),
+                path: path.map(Into::into),
+                languages,
+            },
+        );
+        Ok(())
+    }
+
     fn refresh_tab_titles(&self, root: &Path, path: Option<&Path>) -> Result<(), HostError> {
         if !self.shared.providers.declares_tab_titles(self.id()) {
             return Err(HostError::Invalid("the plugin declares no editorTabTitles provider".into()));
@@ -3890,12 +4317,26 @@ impl HostApi for PluginApi {
     }
 
     fn storage_get(&self, key: &str) -> Result<Option<String>, HostError> {
+        let generation = {
+            let mut caches = self.shared.storage_cache.lock();
+            let cache = caches.entry(self.id().to_owned()).or_default();
+            if let Some(value) = cache.entries.get(key) {
+                return Ok(value.clone());
+            }
+            cache.generation
+        };
         let file = self.storage()?.join(entry_name(key));
-        match std::fs::read(&file) {
-            Ok(bytes) => Ok(decode_entry(&bytes).filter(|(k, _)| *k == key).map(|(_, v)| v.to_owned())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(storage_io(e)),
+        let value = match std::fs::read(&file) {
+            Ok(bytes) => decode_entry(&bytes).filter(|(k, _)| *k == key).map(|(_, v)| v.to_owned()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(storage_io(e)),
+        };
+        let mut caches = self.shared.storage_cache.lock();
+        let cache = caches.entry(self.id().to_owned()).or_default();
+        if cache.generation == generation {
+            cache.put(key, value.clone());
         }
+        Ok(value)
     }
 
     fn storage_set(&self, key: &str, value: Option<String>) -> Result<(), HostError> {
@@ -3905,10 +4346,15 @@ impl HostApi for PluginApi {
         let dir = self.storage()?;
         let file = dir.join(entry_name(key));
         let Some(value) = value else {
-            return match std::fs::remove_file(&file) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(storage_io(e)),
-                _ => Ok(()),
-            };
+            match std::fs::remove_file(&file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(storage_io(e)),
+                _ => {}
+            }
+            let mut caches = self.shared.storage_cache.lock();
+            let cache = caches.entry(self.id().to_owned()).or_default();
+            cache.generation = cache.generation.wrapping_add(1);
+            cache.put(key, None);
+            return Ok(());
         };
         let others: usize = entries(&dir)?.filter(|(name, _)| *name != file).map(|(_, size)| size).sum();
         if others + key.len() + value.len() > MAX_STORAGE {
@@ -3917,7 +4363,12 @@ impl HostApi for PluginApi {
                 MAX_STORAGE >> 20
             )));
         }
-        write_entry(&dir, key, &value)
+        write_entry(&dir, key, &value)?;
+        let mut caches = self.shared.storage_cache.lock();
+        let cache = caches.entry(self.id().to_owned()).or_default();
+        cache.generation = cache.generation.wrapping_add(1);
+        cache.put(key, Some(value));
+        Ok(())
     }
 
     fn storage_keys(&self, prefix: &str) -> Result<Vec<String>, HostError> {
@@ -4064,6 +4515,22 @@ impl HostApi for PluginApi {
         Ok(result.to_string())
     }
 
+    fn plugin_api_call(
+        &self,
+        invocation: &ide_plugin::Invocation,
+        root: &Path,
+        api: &str,
+        method: &str,
+        params: Option<String>,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<String, HostError> {
+        self.require_api("`plugin-apis`", 27)?;
+        let host = self.shared.host.read().upgrade();
+        let host = host.ok_or_else(|| HostError::NotFound(format!("{api} is not available")))?;
+        host.call_plugin_api(self.id(), invocation, root, api, method, params, cancel, timeout)
+    }
+
     fn lsp_definition(
         &self,
         root: &Path,
@@ -4106,23 +4573,18 @@ impl HostApi for PluginApi {
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<Vec<ide_plugin::Location>, HostError> {
-        let (host, project, doc) = self.open_semantic_doc(root, path, true)?;
-        let res = host.runtime.block_on(async {
-            let fut = project.lsp.references_streaming(doc.1, at, true, true, false, cancel.clone(), None);
-            tokio::select! {
-                _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
-                out = tokio::time::timeout(timeout, fut) => out.map_err(|_| ide_core::IdeError::cancelled())?,
-            }
-        });
+        let deadline = Instant::now() + timeout;
+        let (host, project, doc) = self.open_semantic_doc(root, path, cancel, deadline)?;
+        let res = host.runtime.block_on(bounded(
+            cancel,
+            deadline,
+            project.lsp.references_streaming(doc.1, at, true, true, false, cancel.clone(), None),
+        ));
         drop(doc);
         let refs = res.map_err(map_lsp_err)?;
-        Ok(refs
-            .locations
-            .into_iter()
-            .filter(|l| location_allowed_for_semantics(root, &project, l))
-            .take(limit)
-            .map(|l| ide_plugin::Location { path: l.path.0, range: l.range })
-            .collect())
+        host.runtime
+            .block_on(bounded(cancel, deadline, allowed_for_semantics(root, &project, refs.locations, limit)))
+            .map_err(map_lsp_err)
     }
 
     fn lsp_hover_info(
@@ -4133,14 +4595,9 @@ impl HostApi for PluginApi {
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<Option<String>, HostError> {
-        let (host, project, doc) = self.open_semantic_doc(root, path, true)?;
-        let res = host.runtime.block_on(async {
-            let fut = project.lsp.hover(doc.1, at, cancel.clone());
-            tokio::select! {
-                _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
-                out = tokio::time::timeout(timeout, fut) => out.map_err(|_| ide_core::IdeError::cancelled())?,
-            }
-        });
+        let deadline = Instant::now() + timeout;
+        let (host, project, doc) = self.open_semantic_doc(root, path, cancel, deadline)?;
+        let res = host.runtime.block_on(bounded(cancel, deadline, project.lsp.hover(doc.1, at, cancel.clone())));
         drop(doc);
         let hover = res.map_err(map_lsp_err)?;
         Ok(hover.map(|h| h.contents.value))
@@ -4153,15 +4610,10 @@ impl HostApi for PluginApi {
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<Vec<ide_plugin::SymbolInfo>, HostError> {
-        let (host, project, doc) = self.open_semantic_doc(root, path, true)?;
+        let deadline = Instant::now() + timeout;
+        let (host, project, doc) = self.open_semantic_doc(root, path, cancel, deadline)?;
         let resolved_path = doc.2.clone();
-        let res = host.runtime.block_on(async {
-            let fut = project.lsp.document_symbols(doc.1);
-            tokio::select! {
-                _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
-                out = tokio::time::timeout(timeout, fut) => out.map_err(|_| ide_core::IdeError::cancelled())?,
-            }
-        });
+        let res = host.runtime.block_on(bounded(cancel, deadline, project.lsp.document_symbols(doc.1)));
         drop(doc);
         let items = res.map_err(map_lsp_err)?.unwrap_or_default();
         let mut out = Vec::new();
@@ -4512,6 +4964,14 @@ impl HostApi for PluginApi {
         let _ = self.shared.websockets.disconnect(self.id(), connection);
     }
 
+    fn setting_network_grants(&self, subject: &Subject, scope: &[Capability]) -> Vec<Capability> {
+        self.approved_setting_hosts(subject)
+            .into_iter()
+            .filter(|(cap, _)| scope.contains(cap))
+            .map(|(_, host)| host)
+            .collect()
+    }
+
     /// The `net:ask` answer: a host the user allowed with "always" is
     /// remembered in the ledger (no dialog again, background included); a new
     /// host is asked about in `client`'s window when there is one. Dismissal
@@ -4535,8 +4995,10 @@ impl HostApi for PluginApi {
         // dialog (#3809).
         if self.pkg.manifest.capabilities.all().any(|cap| {
             matches!(cap, Capability::NetSetting { http: false, key: _ })
-                && self.setting_value(&setting_key(cap)).and_then(|v| setting_host(&v).ok()).flatten().as_deref()
-                    == Some(host.as_str())
+                && self
+                    .setting_value(&setting_key(cap))
+                    .and_then(|v| setting_hosts(&v).ok())
+                    .is_some_and(|hosts| hosts.contains(host.as_str()))
         }) {
             return Ok(None);
         }
@@ -4745,7 +5207,7 @@ impl HostApi for PluginApi {
             return Err(HostError::Cancelled);
         }
         self.require_process_trust(root.as_deref())?;
-        if ledger::approve_program(&binary.path).map_err(HostError::Failed)? != binary {
+        if !ledger::approve_program(&binary.path).map_err(HostError::Failed)?.same_file(&binary) {
             return Err(HostError::Failed(format!("{key}: executable changed during approval")));
         }
         let mut ledger = self.shared.ledger.lock();
@@ -4774,9 +5236,10 @@ impl HostApi for PluginApi {
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<ProcessOutput, HostError> {
-        self.run_process_with_options(cmd, cwd, stdin, cancel, timeout, None)
+        self.run_process_with_options(cmd, cwd, stdin, cancel, timeout, None, None)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_process_with_options(
         &self,
         cmd: ProcessCommand,
@@ -4785,6 +5248,7 @@ impl HostApi for PluginApi {
         cancel: &CancellationToken,
         timeout: Duration,
         options: Option<ProcessOptions>,
+        review: Option<&ide_plugin::ProcessReview<'_>>,
     ) -> Result<ProcessOutput, HostError> {
         let max_output = options
             .and_then(|o| o.max_output_bytes)
@@ -4792,11 +5256,11 @@ impl HostApi for PluginApi {
             .unwrap_or(MAX_OUTPUT);
         let mut stages = ProcessStages::new(self.id(), &cmd.program);
         self.require_process_trust(cmd.approval_root.as_deref())?;
-        let binary = self.approved_program_in_project(&cmd.program, cwd.or(cmd.approval_root.as_deref()))?;
+        let binary = self.program_for_start(&cmd.program, cwd.or(cmd.approval_root.as_deref()), review)?;
         stages.approve = stages.lap();
         let cwd = self.spawn_dir(cwd);
         let mut command = StdCommand::new(&binary);
-        ide_core::process::prepare(&mut command);
+        prepare_process(&mut command, &cmd.env);
         append_process_env(&mut command, &cmd.env)?;
         ide_core::process::own_group(&mut command);
         stages.prepare = stages.lap();
@@ -4956,7 +5420,7 @@ impl HostApi for PluginApi {
         }
     }
     fn start_process(&self, cmd: ProcessCommand, cwd: Option<&Path>, client: Option<&str>) -> Result<u64, HostError> {
-        self.start_process_stream(cmd, cwd, client, None)
+        self.start_process_stream(cmd, cwd, client, None, None)
     }
 
     fn start_process_stream(
@@ -4965,9 +5429,10 @@ impl HostApi for PluginApi {
         cwd: Option<&Path>,
         client: Option<&str>,
         options: Option<ProcessOptions>,
+        review: Option<&ide_plugin::ProcessReview<'_>>,
     ) -> Result<u64, HostError> {
         self.require_process_trust(cmd.approval_root.as_deref())?;
-        let binary = self.approved_program_in_project(&cmd.program, cwd.or(cmd.approval_root.as_deref()))?;
+        let binary = self.program_for_start(&cmd.program, cwd.or(cmd.approval_root.as_deref()), review)?;
         let cwd = self.spawn_dir(cwd);
         if client.is_some_and(|c| self.shared.closed_clients.lock().contains(c)) {
             return Err(HostError::Cancelled);
@@ -4982,7 +5447,7 @@ impl HostApi for PluginApi {
             }
         }
         let mut command = StdCommand::new(&binary);
-        ide_core::process::prepare(&mut command);
+        prepare_process(&mut command, &cmd.env);
         append_process_env(&mut command, &cmd.env)?;
         ide_core::process::own_group(&mut command);
         let mut child = command
@@ -5313,8 +5778,9 @@ impl HostApi for PluginApi {
         program: &str,
         args: Vec<String>,
         cwd: Option<&Path>,
+        review: Option<&ide_plugin::ProcessReview<'_>>,
     ) -> Result<(), HostError> {
-        let binary = self.approved_program_in_project(program, cwd)?;
+        let binary = self.program_for_start(program, cwd, review)?;
         let cwd = cwd.map(Path::to_path_buf).unwrap_or_else(|| self.shared.data_dir.join(self.id()));
         let _ = std::fs::create_dir_all(&cwd);
         let event = PluginEvent::OpenTerminal {
@@ -5345,9 +5811,10 @@ impl HostApi for PluginApi {
         key: String,
         title: String,
         log: ide_plugin::ServiceLog,
+        review: Option<&ide_plugin::ProcessReview<'_>>,
     ) -> Result<(), HostError> {
         // Fails now, rather than in the tab, when the approved file is gone or changed.
-        self.approved_program_in_project(&log.program, self.shared.project_of(client).as_deref())?;
+        self.program_for_start(&log.program, self.shared.project_of(client).as_deref(), review)?;
         {
             let mut all = self.shared.log_tabs.lock();
             let tabs = all.entry((self.id().to_owned(), client.to_owned())).or_default();
@@ -5494,16 +5961,38 @@ impl HostApi for PluginApi {
     }
 
     fn setting(&self, root: Option<&Path>, key: &str) -> Option<String> {
-        let schema: Vec<super::ui_points::SettingSchema> = self
-            .shared
-            .ui
-            .items(super::ui_points::SETTINGS, Some(self.id()))
-            .into_iter()
-            .find_map(|i| serde_json::from_value(i.decl.get("properties")?.clone()).ok())?;
-        let setting = schema.into_iter().find(|s| s.key == key)?;
-        let user = self.shared.workspace().map(|w| w.plugin_settings(self.id(), root)).unwrap_or_default();
-        let value = user.get(key).filter(|v| setting.accepts(v)).cloned().unwrap_or(setting.default);
-        serde_json::to_string(&value).ok()
+        let revision = self.shared.ui.revision();
+        let schema = {
+            let cached = self.shared.setting_schemas.read();
+            cached.get(self.id()).filter(|(rev, _)| *rev == revision).map(|(_, map)| map.clone())
+        };
+        let schema = match schema {
+            Some(cached) => cached,
+            None => {
+                let parsed: SettingSchemaMap = self
+                    .shared
+                    .ui
+                    .items(super::ui_points::SETTINGS, Some(self.id()))
+                    .into_iter()
+                    .find_map(|item| {
+                        serde_json::from_value::<Vec<super::ui_points::SettingSchema>>(
+                            item.decl.get("properties")?.clone(),
+                        )
+                        .ok()
+                    })
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|setting| (setting.key.clone(), setting))
+                    .collect();
+                let parsed = Arc::new(parsed);
+                self.shared.setting_schemas.write().insert(self.id().to_owned(), (revision, parsed.clone()));
+                parsed
+            }
+        };
+        let setting = schema.get(key)?;
+        let user = self.shared.workspace().and_then(|workspace| workspace.plugin_setting(self.id(), root, key));
+        let value = user.as_ref().filter(|v| setting.accepts(v)).unwrap_or(&setting.default);
+        serde_json::to_string(value).ok()
     }
 
     fn plugin_dir(&self) -> Result<PathBuf, HostError> {
@@ -5539,8 +6028,22 @@ impl HostApi for PluginApi {
         Ok(loaded.text)
     }
 
-    fn write_text_file(&self, real: &Path, text: &str) -> Result<(), HostError> {
+    fn check_file_write(&self, real: &Path) -> Result<bool, HostError> {
         check_unsaved(self.shared.workspace(), real)?;
+        let private = self.plugin_dir().is_ok_and(|dir| real.starts_with(dir));
+        if !private
+            && let Some(workspace) = self.shared.workspace()
+            && let Some(root) = self.project_of(real)
+            && !workspace.trusted(&root)
+        {
+            return Err(HostError::Denied("project is not trusted for file writes".into()));
+        }
+        check_write_path(real)?;
+        Ok(private)
+    }
+
+    fn write_text_file(&self, real: &Path, text: &str) -> Result<(), HostError> {
+        let private = self.check_file_write(real)?;
         // Write back in the file's own encoding, so a GBK properties file stays
         // one; a file that is not there yet becomes UTF-8.
         let (encoding, has_bom) = match ide_vfs::load_text(real) {
@@ -5551,15 +6054,6 @@ impl HostApi for PluginApi {
             Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => ("utf-8".to_string(), false),
             Err(e) => return Err(not_writable(real, e)),
         };
-        let private = self.plugin_dir().is_ok_and(|dir| real.starts_with(dir));
-        if !private
-            && let Some(workspace) = self.shared.workspace()
-            && let Some(root) = self.project_of(real)
-            && !workspace.trusted(&root)
-        {
-            return Err(HostError::Denied("project is not trusted for file writes".into()));
-        }
-        check_write_path(real)?;
         if private {
             let bytes = ide_vfs::encode(text, &encoding, has_bom).map_err(|e| not_writable(real, e))?;
             ide_vfs::write_atomic_private(real, &bytes).map(drop).map_err(|e| not_writable(real, e))
@@ -5569,16 +6063,7 @@ impl HostApi for PluginApi {
     }
 
     fn write_bytes_file(&self, real: &Path, bytes: &[u8]) -> Result<(), HostError> {
-        check_unsaved(self.shared.workspace(), real)?;
-        let private = self.plugin_dir().is_ok_and(|dir| real.starts_with(dir));
-        if !private
-            && let Some(workspace) = self.shared.workspace()
-            && let Some(root) = self.project_of(real)
-            && !workspace.trusted(&root)
-        {
-            return Err(HostError::Denied("project is not trusted for file writes".into()));
-        }
-        check_write_path(real)?;
+        let private = self.check_file_write(real)?;
         if private {
             ide_vfs::write_atomic_private(real, bytes).map(drop).map_err(|e| not_writable(real, e))
         } else {
@@ -5751,19 +6236,7 @@ impl PluginApi {
             if item.actions.len() > 4 {
                 self.require_api("more than 4 actions per decoration", 26)?;
             }
-            for a in &item.actions {
-                if a.label.is_empty() || a.label.len() > 64 || a.label.chars().any(char::is_control) {
-                    return Err(HostError::Invalid(
-                        "action label must be 1-64 bytes without control characters".into(),
-                    ));
-                }
-                if a.tooltip.as_ref().is_some_and(|t| t.len() > 256) {
-                    return Err(HostError::Invalid("action tooltip is at most 256 bytes".into()));
-                }
-                if a.argument.as_ref().is_some_and(|s| s.len() > 4096) {
-                    return Err(HostError::Invalid("action argument is at most 4 KiB".into()));
-                }
-            }
+            validate_card_actions(&item.actions)?;
         }
         if items.iter().any(|d| !d.actions.is_empty()) {
             let commands = self.shared.ui.items("commands", Some(self.id()));
@@ -5802,6 +6275,7 @@ impl PluginApi {
                 set_id: set.into(),
                 tree,
                 items,
+                notice: None,
                 file: file.filter(|f| f.note.is_some() || f.icon.is_some() || decoration_style(&f.style)),
             })
         } else {
@@ -5809,12 +6283,18 @@ impl PluginApi {
         };
         let mut all = self.shared.decorations.lock();
         let mut sets = all.get(self.id()).cloned().unwrap_or_default();
-        sets.retain(|s| !(s.tree == tree && s.set_id == set && replacement.as_ref().is_none_or(|r| r.path == s.path)));
+        sets.retain(|s| {
+            !(s.notice.is_none()
+                && s.tree == tree
+                && s.set_id == set
+                && replacement.as_ref().is_none_or(|r| r.path == s.path))
+        });
         if let Some(replacement) = replacement {
             sets.push(replacement);
         }
-        let names: BTreeSet<_> = sets.iter().filter(|s| s.tree == tree).map(|s| &s.set_id).collect();
-        if names.len() > 50 || serde_json::to_vec(&sets).map_err(failed)?.len() > 4 << 20 {
+        let names: BTreeSet<_> =
+            sets.iter().filter(|s| s.notice.is_none() && s.tree == tree).map(|s| &s.set_id).collect();
+        if names.len() > 50 {
             return Err(HostError::Invalid("decoration sets exceed plugin limits".into()));
         }
         // A plugin may spread one file's annotations across sets, but the combined limit is fixed.
@@ -5824,6 +6304,17 @@ impl PluginApi {
         }
         if counts.values().any(|n| *n > 10_000) {
             return Err(HostError::Invalid("at most 10000 decorations per file".into()));
+        }
+        self.publish_decorations(&mut all, sets)
+    }
+
+    fn publish_decorations(
+        &self,
+        all: &mut BTreeMap<String, Vec<super::DecorationSet>>,
+        sets: Vec<super::DecorationSet>,
+    ) -> Result<(), HostError> {
+        if serde_json::to_vec(&sets).map_err(failed)?.len() > 4 << 20 {
+            return Err(HostError::Invalid("decoration sets exceed plugin limits".into()));
         }
         all.insert(self.id().into(), sets.clone());
         // Emit while holding the state lock so replacement snapshots cannot arrive out of order.
@@ -5867,6 +6358,7 @@ impl PluginApi {
                 set_id: set.into(),
                 tree: true,
                 items: Vec::new(),
+                notice: None,
                 file: Some(ide_plugin::FileDecoration {
                     badge: None,
                     style: String::new(),
@@ -5877,14 +6369,27 @@ impl PluginApi {
             });
         }
         let names: BTreeSet<_> = sets.iter().filter(|s| s.tree).map(|s| &s.set_id).collect();
-        if names.len() > 50 || serde_json::to_vec(&sets).map_err(failed)?.len() > 4 << 20 {
+        if names.len() > 50 {
             return Err(HostError::Invalid("decoration sets exceed plugin limits".into()));
         }
-        all.insert(self.id().into(), sets.clone());
-        self.shared.sink.emit(None, PluginEvent::DecorationsChanged { plugin_id: self.id().into(), sets });
-        Ok(())
+        self.publish_decorations(&mut all, sets)
     }
 }
+fn validate_card_actions(actions: &[ide_plugin::CardAction]) -> Result<(), HostError> {
+    for a in actions {
+        if a.label.is_empty() || a.label.len() > 64 || a.label.chars().any(char::is_control) {
+            return Err(HostError::Invalid("action label must be 1-64 bytes without control characters".into()));
+        }
+        if a.tooltip.as_ref().is_some_and(|t| t.len() > 256) {
+            return Err(HostError::Invalid("action tooltip is at most 256 bytes".into()));
+        }
+        if a.argument.as_ref().is_some_and(|s| s.len() > 4096) {
+            return Err(HostError::Invalid("action argument is at most 4 KiB".into()));
+        }
+    }
+    Ok(())
+}
+
 /// A `set-styled` color as the editor renders it: `#rrggbb` or `#rrggbbaa`, lower case.
 fn decoration_color(color: &str) -> Option<String> {
     let hex = color.strip_prefix('#')?;
@@ -5911,6 +6416,14 @@ fn decoration_style(style: &str) -> bool {
     )
 }
 impl Shared {
+    pub(super) fn dismiss_editor_notice(&self, plugin: &str, token: &str) {
+        let mut all = self.decorations.lock();
+        let Some(sets) = all.get_mut(plugin) else { return };
+        if let Some(index) = sets.iter().position(|s| s.notice.as_ref().is_some_and(|n| n.token == token)) {
+            sets.remove(index);
+            self.sink.emit(None, PluginEvent::DecorationsChanged { plugin_id: plugin.into(), sets: sets.clone() });
+        }
+    }
     pub(super) fn decoration_sets(&self) -> BTreeMap<String, Vec<super::DecorationSet>> {
         self.decorations.lock().clone()
     }
@@ -5934,7 +6447,8 @@ impl PluginApi {
         &self,
         root: &Path,
         path: &str,
-        allow_virtual_jdt: bool,
+        cancel: &CancellationToken,
+        deadline: Instant,
     ) -> Result<(Arc<crate::Host>, Arc<crate::project::Project>, SemanticDocGuard), HostError> {
         self.require_api("language server semantic queries", 21)?;
         let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("no project is open".into()))?;
@@ -5946,7 +6460,7 @@ impl PluginApi {
             .ok_or_else(|| HostError::Failed("semantic queries unavailable on this host".into()))?;
         let project = HostWorkspace::project_covering(&HostWorkspace(Arc::downgrade(&host)), root)
             .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
-        if allow_virtual_jdt && path.starts_with("jdt://") {
+        if path.starts_with("jdt://") {
             let content =
                 host.runtime.block_on(project.lsp.virtual_document_with_provider(path)).map_err(map_lsp_err)?;
             let vd = content.document;
@@ -5966,7 +6480,19 @@ impl PluginApi {
         }
         let mut roots = vec![root.to_path_buf()];
         roots.extend(workspace.member_roots(root));
-        let resolved = ide_plugin::resolve_in_roots(&roots, path).map_err(HostError::Invalid)?;
+        let resolved = match ide_plugin::resolve_in_roots(&roots, path) {
+            Ok(resolved) => resolved,
+            Err(outside) => {
+                let library = PathBuf::from(path);
+                let known = host
+                    .runtime
+                    .block_on(bounded(cancel, deadline, async { Ok(is_library_class(&project, &library).await) }));
+                if !known.map_err(map_lsp_err)? {
+                    return Err(HostError::Invalid(outside));
+                }
+                library
+            }
+        };
         let doc = project.documents.open(&resolved).map_err(failed)?;
         Ok((host, project.clone(), SemanticDocGuard(project, doc.id, resolved)))
     }
@@ -5980,32 +6506,71 @@ impl PluginApi {
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<Vec<ide_plugin::Location>, HostError> {
-        let (host, project, doc) = self.open_semantic_doc(root, path, true)?;
-        let res = host.runtime.block_on(async {
-            let fut = project.lsp.goto(doc.1, at, kind);
-            tokio::select! {
-                _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
-                out = tokio::time::timeout(timeout, fut) => out.map_err(|_| ide_core::IdeError::cancelled())?,
-            }
-        });
+        let deadline = Instant::now() + timeout;
+        let (host, project, doc) = self.open_semantic_doc(root, path, cancel, deadline)?;
+        let res = host.runtime.block_on(bounded(cancel, deadline, project.lsp.goto(doc.1, at, kind)));
         drop(doc);
         let locs = res.map_err(map_lsp_err)?;
-        Ok(locs
-            .into_iter()
-            .filter(|l| location_allowed_for_semantics(root, &project, l))
-            .map(|l| ide_plugin::Location { path: l.path.0, range: l.range })
-            .collect())
+        host.runtime
+            .block_on(bounded(cancel, deadline, allowed_for_semantics(root, &project, locs, usize::MAX)))
+            .map_err(map_lsp_err)
     }
 }
 
-fn location_allowed_for_semantics(root: &Path, project: &crate::project::Project, loc: &ide_core::Location) -> bool {
-    if loc.uri.as_deref().is_some_and(|u| u.starts_with("jdt://")) || loc.path.0.to_string_lossy().starts_with("jdt://")
-    {
-        return true;
+/// `fut`, given up on when the plugin's call is cancelled or out of time.
+async fn bounded<T>(
+    cancel: &CancellationToken,
+    deadline: Instant,
+    fut: impl Future<Output = ide_core::IdeResult<T>>,
+) -> ide_core::IdeResult<T> {
+    tokio::select! {
+        _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
+        out = tokio::time::timeout_at(deadline.into(), fut) => out.map_err(|_| ide_core::IdeError::cancelled())?,
     }
+}
+
+/// The first `limit` of `locations` a plugin may see: in the project, or in a library class.
+async fn allowed_for_semantics(
+    root: &Path,
+    project: &crate::project::Project,
+    locations: Vec<ide_core::Location>,
+    limit: usize,
+) -> ide_core::IdeResult<Vec<ide_plugin::Location>> {
     let mut roots = vec![root.to_path_buf()];
     roots.extend(crate::project::workspace_member_roots(&project.root));
-    ide_plugin::inside_roots(&roots, &loc.path.0.to_string_lossy()).unwrap_or(false)
+    let mut outside: HashMap<PathBuf, bool> = HashMap::new();
+    let mut allowed = Vec::new();
+    for loc in locations {
+        if allowed.len() == limit {
+            break;
+        }
+        let path = loc.path.0;
+        let text = path.to_string_lossy();
+        let ok = loc.uri.as_deref().is_some_and(|u| u.starts_with("jdt://"))
+            || text.starts_with("jdt://")
+            || ide_plugin::inside_roots(&roots, &text).unwrap_or(false)
+            || match outside.get(&path) {
+                Some(known) => *known,
+                None => {
+                    let known = is_library_class(project, &path).await;
+                    outside.insert(path.clone(), known);
+                    known
+                }
+            };
+        if ok {
+            allowed.push(ide_plugin::Location { path, range: loc.range });
+        }
+    }
+    Ok(allowed)
+}
+
+/// Whether `path` is a library class java-analyzer extracted or decompiled into its cache, where
+/// jdtls has a `jdt://` document. The server that wrote the file says so, not its location.
+async fn is_library_class(project: &crate::project::Project, path: &Path) -> bool {
+    path.is_absolute()
+        && path.extension().is_some_and(|e| e == "java")
+        && !path.components().any(|c| c == std::path::Component::ParentDir)
+        && matches!(project.lsp.java_source_origin(path).await, Ok(Some(_)))
 }
 
 fn flatten_outline_symbols(

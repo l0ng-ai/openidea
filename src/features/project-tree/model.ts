@@ -5,7 +5,7 @@
  */
 import type { ClassKind, FileEntry, OutlineItem } from "@/bindings";
 import { isIgnoredName } from "@/platform/ignoredNames";
-import { ipcPath, isArchiveEntryPath, isArchiveFilePath } from "@/platform/paths";
+import { ipcPath, isArchiveEntryPath, isArchiveFilePath, isArchivePath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import type { MenuItem } from "@/ui/Menu";
 import {
@@ -41,6 +41,8 @@ export interface TreeOptions {
   individualFolders?: ReadonlySet<string>;
   /** Configured resource roots remain separate rows when compacting folders. */
   resourceRoots?: ReadonlySet<string>;
+  /** Folders a plugin pane shows as their contents: they and their children start their own rows. */
+  inlinedFolders?: ReadonlySet<string>;
   foldersFirst: boolean;
   /** Order within a folder: name, file type (extension), or newest modification first. */
   sortBy: SortKey;
@@ -122,6 +124,8 @@ export interface TreeModel {
   unreadPackages?: ReadonlyMap<string, readonly string[]>;
   /** Parent keys whose order is supplied by a project pane provider. */
   projectedDirectories?: ReadonlySet<string>;
+  /** Folders without a row: a project pane shows their children in their place. */
+  inlined?: ReadonlySet<string>;
 }
 
 export type Listings = ReadonlyMap<string, readonly FileEntry[]>;
@@ -312,6 +316,7 @@ export function buildModel(
       for (;;) {
         if (
           opts.individualFolders?.has(end.path) ||
+          opts.inlinedFolders?.has(end.path) ||
           opts.resourceRoots?.has(end.path) ||
           opts.flatRoots?.has(end.path) ||
           SOURCE_ROOT.test(relativeTo(root.path, end.path))
@@ -323,7 +328,12 @@ export function buildModel(
         if (visible.length !== 1) break;
         const only = visible[0]!;
         if (only.kind !== "dir" || only.ignored !== entry.ignored || only.excluded !== entry.excluded) break;
-        if (opts.individualFolders?.has(only.path) || opts.resourceRoots?.has(only.path)) break;
+        if (
+          opts.individualFolders?.has(only.path) ||
+          opts.resourceRoots?.has(only.path) ||
+          opts.inlinedFolders?.has(only.path)
+        )
+          break;
         if (placeholder && placeholder.parent === only.path) break;
         end = only;
         chain.push(only.path);
@@ -362,7 +372,7 @@ export function buildModel(
       }
       return;
     }
-    const kids = visibleEntries(entries, opts).map((e) => makeNode(e, compact));
+    const kids = visibleEntries(entries, opts).map((e) => makeNode(e, compact && !opts.inlinedFolders?.has(node.path)));
     if (creating) {
       const ph: ProjectNode = {
         key: node.path + PLACEHOLDER_SUFFIX,
@@ -447,6 +457,8 @@ export interface ExtraRoot {
   excludeNames?: readonly string[];
   /** When set, the only direct child names this folder lists (case-insensitive): a .NET project's items. */
   includeNames?: readonly string[];
+  /** When set, direct child names starting with any of these prefixes are also listed (case-insensitive). */
+  includePrefixes?: readonly string[];
   detail?: string;
   note?: string;
   /** A virtual row with no file or folder behind it (a package of a project's Dependencies): a childless group node. */
@@ -464,12 +476,16 @@ export interface ExtraRoot {
 
 /** Whether a folder entry lists its direct child `name`: not excluded, and included when it names what it includes. */
 export function entryListsName(
-  entry: { excludeNames?: readonly string[]; includeNames?: readonly string[] },
+  entry: { excludeNames?: readonly string[]; includeNames?: readonly string[]; includePrefixes?: readonly string[] },
   name: string,
 ): boolean {
   const lower = name.toLowerCase();
   if (entry.excludeNames?.some((n) => n.toLowerCase() === lower)) return false;
-  return !entry.includeNames || entry.includeNames.some((n) => n.toLowerCase() === lower);
+  if (!entry.includeNames && !entry.includePrefixes) return true;
+  return (
+    !!entry.includeNames?.some((n) => n.toLowerCase() === lower) ||
+    !!entry.includePrefixes?.some((p) => lower.startsWith(p.toLowerCase()))
+  );
 }
 
 /** Key prefix of group nodes that show no folder ("External Libraries", an SDK). */
@@ -638,7 +654,9 @@ export function withExtraRoots(
       if (out.byKey.has(rekey(path))) return null;
       if (ns === null && model.roots.some((r) => !r.group && isSameOrInside(path, r.path))) return null;
       const listsRootName =
-        extra.excludeNames?.length || extra.includeNames ? (name: string) => entryListsName(extra, name) : undefined;
+        extra.excludeNames?.length || extra.includeNames || extra.includePrefixes
+          ? (name: string) => entryListsName(extra, name)
+          : undefined;
       const sub = buildModel({ path, name: extra.label }, listings, opts, ro ? null : placeholder, listsRootName);
       const subRoot = sub.roots[0]!;
       const rootNode: ProjectNode = {
@@ -874,12 +892,14 @@ export function buildPathsModel(roots: readonly ExtraRoot[], paths: readonly str
     for (const dir of ancestorsWithin(root.path, path).slice(1)) {
       let d = byKey.get(dir);
       if (!d) {
-        d = node(dir, nameOf(dir), true, { readOnly: root.readOnly });
+        d = node(dir, nameOf(dir), true, { readOnly: root.readOnly || isArchivePath(dir) || undefined });
         children.get(parent.key)!.push(d);
       }
       parent = d;
     }
-    children.get(parent.key)!.push(node(path, nameOf(path), false, { readOnly: root.readOnly }));
+    children
+      .get(parent.key)!
+      .push(node(path, nameOf(path), false, { readOnly: root.readOnly || isArchivePath(path) || undefined }));
   }
   const order = (a: ProjectNode, b: ProjectNode) =>
     (foldersFirst ? Number(b.dir) - Number(a.dir) : 0) || collator.compare(a.label, b.label);

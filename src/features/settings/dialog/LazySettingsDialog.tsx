@@ -3,7 +3,7 @@
  * opens: on the desktop Settings use their own window by default, so the main
  * window rarely needs them.
  */
-import { lazyComponent } from "@/ui";
+import { lazyComponent, preloadLazy } from "@/ui";
 import { DEFAULT_PAGE, splitPageTarget, useSettingsDialog } from "../model/staging";
 
 let registry: Promise<typeof import("../pages/registry")> | null = null;
@@ -31,10 +31,13 @@ export function unloadBuiltinPages() {
   void loaded?.then((dispose) => dispose());
 }
 
-const Dialog = lazyComponent(() => import("./SettingsDialog").then((m) => m.SettingsDialog), { prefetch: true });
+const Dialog = lazyComponent(() => import("./SettingsDialog").then((m) => m.SettingsDialog));
 const ProjectStructure = lazyComponent(() =>
   import("../languages/ProjectStructurePage").then((m) => m.ProjectStructureDialog),
 );
+
+/** Loads the dialog beside its pages, which are registered before it shows. */
+export const preloadSettingsDialog = () => preloadLazy(Dialog);
 
 export function LazySettingsDialog() {
   const open = useSettingsDialog((s) => s.open);

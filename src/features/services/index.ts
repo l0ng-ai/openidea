@@ -8,7 +8,8 @@
  * Compose run configuration types; Dockerfiles and Compose files get gutter run
  * icons that start them.
  */
-import { executeAction, registerActions } from "@/platform/actions";
+import { executeAction, registerActions, type Action } from "@/platform/actions";
+import { lazyFunction } from "@/platform/lazyFunction";
 import { activeEditor, registerEditorContribution } from "@/editor/api";
 import {
   SERVICES_WINDOW,
@@ -25,7 +26,7 @@ import {
   useServicesRunningCount,
 } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
-import { addFileIconProvider } from "@/ui";
+import { lazyWhen, lazyComponent, addFileIconProvider } from "@/ui";
 import {
   activateComposeFiles,
   composeAutoDetectBanner,
@@ -38,10 +39,8 @@ import { composeEditorExtension } from "./composeEditor";
 import { dockerGutter } from "./dockerGutter";
 import { pullImageIntention, type ImageReference } from "./imageReference";
 import { gutterActions, registerDockerRunTypes } from "./runTypes";
-import { ServicesDialogHost } from "./dialogs";
-import { openCreateContainerDialog } from "./createContainer";
 import { dockerProvider, selectedTarget } from "./docker";
-import { DOCKER_LOG_EDITOR_KIND, DockerLogEditor, dockerLogEditorTitle, openContainerLogInEditor } from "./logEditor";
+import { DOCKER_LOG_EDITOR_KIND, dockerLogEditorTitle, openContainerLogInEditor } from "./logEditor";
 import { hasComposeSource, jumpToComposeProjectSource, jumpToContainerComposeSource } from "./composeSource";
 import {
   canRemove,
@@ -57,12 +56,12 @@ import {
   start,
   stop,
 } from "./ops";
-import { SERVICES_VIEW_FOCUS, ServicesTreeView, showAddServiceMenu } from "./ServicesTree";
-import { ServicesHeaderActions, ServicesHost, ServicesTabs } from "./ServicesHost";
+import { SERVICES_VIEW_FOCUS, showAddServiceMenu } from "./ServicesTree";
 import {
   connectConnection,
   connectionState,
   connections,
+  offerRestart,
   disconnectConnection,
   loadSettings,
   pullImage,
@@ -72,8 +71,25 @@ import {
 } from "./store";
 import { SERVICES_TREE_VIEW, indexTree, useServicesTree } from "./tree";
 import { selectedServices, selectionActions } from "./selection";
-import { isRunning } from "./model";
+import { isRunning, parseTreeKey } from "./model";
 import type { PruneTarget } from "@/platform/ipc";
+import { useDialogs } from "./dialogStack";
+
+const ServicesDialogHost = lazyWhen(
+  () => useDialogs((s) => s.stack.length > 0),
+  () => import("./dialogs").then((m) => m.ServicesDialogHost),
+);
+
+const ServicesHeaderActions = lazyComponent(() => import("./ServicesHost").then((m) => m.ServicesHeaderActions));
+const ServicesHost = lazyComponent(() => import("./ServicesHost").then((m) => m.ServicesHost));
+const ServicesTabs = lazyComponent(() => import("./ServicesHost").then((m) => m.ServicesTabs));
+
+const DockerLogEditor = lazyComponent(() => import("./logEditor").then((m) => m.DockerLogEditor));
+
+const ServicesTreeView = lazyComponent(() => import("./ServicesTree").then((m) => m.ServicesTreeView));
+
+const openCreateContainerDialog = lazyFunction(() => import("./createContainer"), "openCreateContainerDialog");
+const openCreateObjectDialog = lazyFunction(() => import("./createObject"), "openCreateObjectDialog");
 
 const PROJECT = "projectOpen";
 
@@ -122,6 +138,7 @@ export function activate(): () => void {
     registerDockerRunTypes(),
     () => provideServicesActionService(undefined),
     registerActions([
+      { id: "docker.offerRestart", title: "Restart to Apply the Container Engine", hidden: true, run: offerRestart },
       {
         id: "docker.setComposeFileOverride",
         title: "Set Docker Compose File Detection",
@@ -274,7 +291,7 @@ export function activate(): () => void {
         id: "docker.jumpToSource",
         title: "Jump to Source",
         category: "Docker",
-        icon: "autoscroll-to-source",
+        icon: "edit-source",
         when: PROJECT,
         sharedKeyWhen: SERVICES_VIEW_FOCUS,
         enabled: () => {
@@ -386,6 +403,31 @@ export function activate(): () => void {
           if (t?.node.kind === "image") openCreateContainerDialog(t.conn, t.node.image);
         },
       },
+      ...(["network", "volume"] as const).map((object): Action => ({
+        id: object === "network" ? "docker.createNetwork" : "docker.createVolume",
+        title: object === "network" ? "Create Network…" : "Create Volume…",
+        category: "Docker",
+        icon: "plus",
+        keywords: [`docker ${object} create`],
+        when: PROJECT,
+        run: async () => {
+          // From an editor, the Services tool window may not have been opened yet.
+          await loadSettings();
+          // The selection's own connection, also when the object selected in it is gone.
+          const key = useServicesTree.getState().selectedKey;
+          const selected = connections().find((c) => key && c.id === parseTreeKey(key)?.conn);
+          const conn = (selected ? [selected] : connections()).find((c) => !connectionState(c.id).disconnected);
+          if (conn) openCreateObjectDialog(conn.id, object);
+          else
+            notifications().notify({
+              group: "run",
+              level: "warning",
+              title:
+                object === "network" ? "Connect to Docker to create a network" : "Connect to Docker to create a volume",
+              key: "docker-op",
+            });
+        },
+      })),
       {
         id: "docker.pullImage",
         title: "Pull Docker Image…",

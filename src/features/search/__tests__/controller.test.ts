@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { resetKeyboardLayout } from "@/platform/keyboardLayout";
 import type { FileMatches, SearchQuery } from "@/platform/ipc";
 import { SeController, type SeDeps, type SeSnapshot } from "../everywhere/controller";
 import { buildRows } from "../everywhere/model";
@@ -243,6 +244,21 @@ describe("SeController", () => {
     ]);
   });
 
+  it("passes the abbreviation lookup to action matching", async () => {
+    const { c, last } = setup({
+      actions: () => [
+        { id: "image.showColorPicker", title: "Show Color Picker", run: () => {} },
+        { id: "vcs.createPatch", title: "Create Patch", run: () => {} },
+      ],
+      abbreviations: (abbreviation) => (abbreviation === "cp" ? ["image.showColorPicker"] : undefined),
+    });
+    c.run({ query: "cp", tab: "all", includeNonProject: false, extra: {} });
+    await flush();
+    const rows = buildRows(last().sections, { headers: false, mix: "cp" });
+    expect(rows[0]).toMatchObject({ kind: "action", id: "image.showColorPicker", abbreviation: "cp", score: 15000 });
+    expect(rows.some((r) => r.kind === "action" && r.id === "vcs.createPatch")).toBe(true);
+  });
+
   it("streams each section independently", async () => {
     const files = deferred<ReturnType<typeof fm>[]>();
     const { c, last } = setup({
@@ -301,20 +317,52 @@ describe("SeController", () => {
     ).toEqual(["d:/p/src/commission"]);
   });
 
-  it.each([
-    ["all", "commission"],
-    ["files", "src/commission"],
-  ] as const)("preserves the %s directory lookup for %s/", async (tab, needle) => {
-    const findDirs = vi.fn(async () => [{ ...fm("src/commission"), relPath: "src/commission/" }]);
-    const outsideFiles = vi.fn(async () => []);
-    const { c, deps, last } = setup({ findDirs, outsideFiles });
-    c.run({ query: `${needle}/`, tab, includeNonProject: false, extra: {} });
-    await flush();
-    expect(findDirs).toHaveBeenLastCalledWith(needle, expect.any(Number));
-    expect([...last().sections.keys()]).toEqual(["files"]);
-    expect(last().sections.get("files")!.items).toMatchObject([{ folder: true, name: "commission" }]);
-    expect(deps.findFiles).not.toHaveBeenCalled();
-    expect(outsideFiles).not.toHaveBeenCalled();
+  describe.each(["all", "files"] as const)("path queries in %s", (tab) => {
+    const req = { tab, includeNonProject: false, extra: {} };
+
+    it.each(["src/orders/", "src\\orders\\", "src\\orders/", "src/orders\\"])(
+      "only asks for directories for %s",
+      async (query) => {
+        const findDirs = vi.fn(async () => [{ ...fm("src/orders"), relPath: "src/orders/" }]);
+        const outsideFiles = vi.fn(async () => []);
+        const { c, deps, last } = setup({ findDirs, outsideFiles });
+        c.run({ ...req, query });
+        await flush();
+        expect(findDirs).toHaveBeenCalledWith("src/orders", expect.any(Number));
+        expect([...last().sections.keys()]).toEqual(["files"]);
+        expect(last().sections.get("files")!.items).toMatchObject([{ folder: true, name: "orders" }]);
+        expect(deps.findFiles).not.toHaveBeenCalled();
+        expect(outsideFiles).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      ["/", "/"],
+      ["\\", "/"],
+      ["src\\orders", "src/orders"],
+    ])("still searches for files for %s", async (query, text) => {
+      const findFiles = vi.fn(async () => [fm("src/orders/File.ts")]);
+      const { c, last } = setup({ findFiles });
+      c.run({ ...req, query });
+      await flush();
+      expect(findFiles).toHaveBeenCalledWith(text, expect.any(Number));
+      expect(last().sections.get("files")!.items).toMatchObject([{ name: "File.ts" }]);
+    });
+
+    it.each([
+      ["src\\orders\\File.ts:12", "src/orders/File.ts", null],
+      ["src\\orders\\File.ts:12:3", "src/orders/File.ts", 2],
+      ["src\\orders\\:12:3", "src/orders/", 2],
+    ])("keeps file locations for %s", async (query, text, col) => {
+      const findFiles = vi.fn(async () => [fm("src/orders/File.ts")]);
+      const findDirs = vi.fn(async () => []);
+      const { c, last } = setup({ findFiles, findDirs });
+      c.run({ ...req, query });
+      await flush();
+      expect(findFiles).toHaveBeenCalledWith(text, expect.any(Number));
+      expect(findDirs).not.toHaveBeenCalled();
+      expect(last().sections.get("files")!.items).toMatchObject([{ name: "File.ts", line: 11, col }]);
+    });
   });
 
   it("withdraws mixed rows while directory matches are pending", async () => {
@@ -820,6 +868,61 @@ describe("Endpoints in the All tab", () => {
   });
 });
 
+describe("keyboard layout search", () => {
+  const symbol = (name: string) => ({
+    name,
+    kind: "class" as const,
+    container: null,
+    path: `/p/${name}.java`,
+    relPath: `${name}.java`,
+    range: { start: { line: 0, col: 0 }, end: { line: 0, col: 1 } },
+    definition: true,
+    score: 1,
+    indices: [],
+  });
+
+  it("searches files and symbols through the layout after the query as typed", async () => {
+    resetKeyboardLayout();
+    try {
+      for (const [key, code] of [
+        ["з", "KeyP"],
+        ["к", "KeyR"],
+        ["щ", "KeyO"],
+        ["в", "KeyD"],
+      ] as const)
+        window.dispatchEvent(new KeyboardEvent("keydown", { key, code }));
+      const findFiles = vi.fn(async (query: string) =>
+        query === "зкщв" ? [fm("typed.ts")] : query === "prod" ? [fm("prod/app.ts")] : [],
+      );
+      const findSymbols = vi.fn(async (query: string) =>
+        query === "зкщв" ? [symbol("Typed")] : query === "prod" ? [symbol("Prod")] : [],
+      );
+      const { c, last } = setup({ findFiles, findSymbols });
+      c.run({ query: "зкщв", tab: "files", includeNonProject: false, extra: {} });
+      await flush();
+      await flush();
+      expect(findFiles.mock.calls.map(([query]) => query)).toEqual(["зкщв", "prod"]);
+      expect(
+        last()
+          .sections.get("files")!
+          .items.map((item) => item.key),
+      ).toEqual(["f:/p/typed.ts", "f:/p/prod/app.ts"]);
+
+      c.run({ query: "зкщв", tab: "symbols", includeNonProject: false, extra: {} });
+      await flush();
+      await flush();
+      expect(findSymbols.mock.calls.map(([query]) => query)).toEqual(["зкщв", "prod"]);
+      expect(
+        last()
+          .sections.get("symbols")!
+          .items.map((item) => (item.kind === "symbol" ? item.name : "")),
+      ).toEqual(["Typed", "Prod"]);
+    } finally {
+      resetKeyboardLayout();
+    }
+  });
+});
+
 describe("plugin search categories", () => {
   const id = "plugin:sample:routes" as const;
   const page = (title: string) => ({
@@ -896,5 +999,32 @@ describe("plugin search categories", () => {
     c.run(request("pending"));
     c.dispose();
     expect(deps.cancel).toHaveBeenCalledWith(3);
+  });
+});
+
+describe("a pasted path outside the project", () => {
+  const keys = (snap: SeSnapshot) => snap.sections.get("files")?.items.map((item) => item.key);
+
+  it.each(["/home/me/notes/plan.md", "~/notes/plan.md", "file:///home/me/notes/plan.md", "~/notes/plan.md:12"])(
+    "lists the file for %s",
+    async (query) => {
+      const fileAt = vi.fn(async (path: string) => (path.endsWith("/plan.md") ? "/home/me/notes/plan.md" : null));
+      const { c, last } = setup({ fileAt });
+      c.run({ query, tab: "files", includeNonProject: false, extra: {} });
+      await flush();
+      expect(keys(last())).toEqual(["f:/home/me/notes/plan.md"]);
+    },
+  );
+
+  it("asks for paths only, and lists nothing for one that names no file", async () => {
+    const fileAt = vi.fn(async () => null);
+    const { c, last } = setup({ fileAt });
+    c.run({ query: "plan.md", tab: "files", includeNonProject: false, extra: {} });
+    await flush();
+    expect(fileAt).not.toHaveBeenCalled();
+    c.run({ query: "/home/me/gone.md", tab: "files", includeNonProject: false, extra: {} });
+    await flush();
+    expect(fileAt).toHaveBeenCalledWith("/home/me/gone.md");
+    expect(keys(last())).toEqual([]);
   });
 });

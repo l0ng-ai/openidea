@@ -39,7 +39,7 @@ import {
 } from "../state";
 import { shortcutLabel } from "@/platform/keymap";
 import { blurDebugView, focusDebugView } from "./focusedView";
-import { openEvaluateDialog, openMarkObjectDialog, openTableView, useOverlays } from "./popoverStore";
+import { openEvaluateDialog, openMarkObjectDialog, openTableView } from "./popoverStore";
 import { isJvmDebugAdapter, markableObject, markForValue, unmarkObject, useObjectMarks } from "../objectMarks";
 import { canPinField, isPinnedField, pinnedFirst, togglePinnedField, usePinnedFields } from "../pinnedFields";
 import {
@@ -52,9 +52,9 @@ import {
 } from "../inlineWatches";
 import { isTableType } from "../tableView";
 import { jumpToTypeSource, typeSourceName } from "../memory/jumpToClass";
-import { classifyValue, oneLine, shownValue, sortVariables } from "../values";
+import { classifyValue, oneLine, shownValue, sortVariables, withoutNullElements } from "../values";
 import { stringText, valueText } from "../valueText";
-import { workflowSettings } from "@/platform/workflowSettings";
+import { useWorkflowSettings, workflowSettings } from "@/platform/workflowSettings";
 import styles from "./VariablesView.module.css";
 
 export type VarRoot =
@@ -184,6 +184,13 @@ function message(key: string, text: string): VarNode {
   };
 }
 
+/** The children of `key` without null elements; a last row says that some are left out. */
+function hideNullElements(key: string, list: VarNode[]): VarNode[] {
+  const kept = withoutNullElements(list);
+  if (kept.length === list.length) return list;
+  return [...kept, message(`${key}/\u0000nulls`, tx("Null elements are hidden"))];
+}
+
 /**
  * Values changed since the previous stop (IDEA paints them in a
  * distinct colour). Values are remembered per
@@ -297,10 +304,33 @@ export function VariablesView({
   );
   const jvmSession = isJvmDebugAdapter(sessionAdapter);
   const pins = usePinnedFields((s) => s.pins);
+  const hideNulls = useWorkflowSettings((s) => s.debugger.hideNullElements);
   const shownChildren = useMemo(
-    () => children && new Map([...children].map(([key, list]) => [key, pinnedFirst(list, pins)])),
-    [children, pins],
+    () =>
+      children &&
+      new Map(
+        [...children].map(([key, list]) => [key, pinnedFirst(hideNulls ? hideNullElements(key, list) : list, pins)]),
+      ),
+    [children, pins, hideNulls],
   );
+
+  const shown = useRef({ session, generation });
+  useLayoutEffect(() => {
+    shown.current = { session, generation };
+  });
+  /**
+   * The session to ask while the rows of this render are still the ones shown; null once another
+   * stop, frame, session or value replaced them. The adapter forgets a stop's references and may
+   * give them to other objects: a menu opened earlier asks nothing, a late answer is dropped.
+   */
+  const live = useCallback(
+    () => (shown.current.session === session && shown.current.generation === generation ? session : null),
+    [session, generation],
+  );
+  /** For a menu item that asks the adapter, or goes by the selected frame. */
+  const whileLive = (run: () => void) => () => {
+    if (live() != null) run();
+  };
 
   const nodes = useMemo(
     () =>
@@ -315,19 +345,21 @@ export function VariablesView({
     const walk = (list: readonly VarNode[]) =>
       list.forEach((n) => {
         m.set(n.key, n);
-        const c = children?.get(n.key);
+        const c = shownChildren?.get(n.key);
         if (c) walk(c);
       });
     walk(nodes);
     return m;
-  }, [nodes, children]);
+  }, [nodes, shownChildren]);
 
   if (changes) valueChanges.enter(changes.scope, changes.epoch);
   const changeScope = changes?.scope;
   useEffect(() => {
     if (changeScope == null) return;
-    for (const n of byKey.values()) if (tracksChanges(n)) valueChanges.record(changeScope, n.key, n.value);
-  }, [byKey, changeScope]);
+    // Hidden null elements too: one that gets a value shows as changed.
+    for (const n of [nodes, ...(children?.values() ?? [])].flat())
+      if (tracksChanges(n)) valueChanges.record(changeScope, n.key, n.value);
+  }, [nodes, children, changeScope]);
   const isChanged = (n: VarNode) =>
     !!changes && tracksChanges(n) && valueChanges.changed(changes.scope, n.key, n.value);
 
@@ -337,12 +369,14 @@ export function VariablesView({
 
   const resolve = useCallback(
     async (node: VarNode): Promise<VarNode> => {
-      if (session == null || !node.lazy) return node;
-      const next = await computeLazy(session, node);
+      const s = live();
+      if (s == null || !node.lazy) return node;
+      const next = await computeLazy(s, node);
+      if (live() == null) return node;
       setCache((c) => withResolved(c, generation, next));
       return next;
     },
-    [session, generation],
+    [live, generation],
   );
 
   const load = useCallback(
@@ -358,7 +392,7 @@ export function VariablesView({
         // Opening a lazy row computes its value first: its own reference holds only that value.
         if (opened.lazy) computed = await computeLazy(session, opened);
         const node = computed ?? opened;
-        if (node.reference > 0) {
+        if (node.reference > 0 && live() != null) {
           const raw = await call(commands.debugVariables(session, node.reference));
           const vars = workflowSettings().debugger.sortValues ? sortVariables(raw) : raw;
           const seen = new Map<string, number>();
@@ -375,6 +409,7 @@ export function VariablesView({
         loading.current.delete(tag);
       }
       setCache((c) => {
+        if (live() == null) return c;
         const base = computed
           ? withResolved(c, generation, computed)
           : c.gen === generation
@@ -383,7 +418,7 @@ export function VariablesView({
         return { ...base, map: new Map(base.map).set(key, list) };
       });
     },
-    [session, generation],
+    [session, generation, live],
   );
 
   // Re-load children of nodes that stay expanded across steps (and non-expensive scopes on first show).
@@ -395,6 +430,9 @@ export function VariablesView({
   }, [byKey, expanded, children, load]);
 
   const [editing, setEditing] = useState<{ key: string; value: string; error: string | null } | null>(null);
+  // The edited element became null and is hidden: its input is gone, so the edit ends.
+  if (editing && !byKey.has(editing.key) && [...(children?.values() ?? [])].flat().some((n) => n.key === editing.key))
+    setEditing(null);
   const [valuePopup, setValuePopup] = useState<VarNode | null>(null);
   const editable = (n: VarNode | undefined): n is VarNode =>
     !!n &&
@@ -402,11 +440,13 @@ export function VariablesView({
     !sessionSupports("coreDump") &&
     (n.kind === "var" || n.kind === "watch") &&
     (n.container > 0 || !!n.evaluateName);
-  const startEdit = (n: VarNode) => setEditing({ key: n.key, value: n.value, error: null });
+  // A menu opened earlier, or F2, may ask when the values can no longer be set.
+  const startEdit = (n: VarNode) =>
+    latest.current.session != null && setEditing({ key: n.key, value: n.value, error: null });
   const commitEdit = async () => {
     const e = editing;
     const node = e ? byKey.get(e.key) : undefined;
-    if (!e || !node) return setEditing(null);
+    if (!e || !node || !editable(node)) return setEditing(null);
     if (e.value === node.value) {
       setEditing(null);
       tree.current?.focus();
@@ -440,7 +480,7 @@ export function VariablesView({
     },
     jumpToSource: () => {
       const node = leadNode();
-      if (node) void jumpToDeclaration(node);
+      if (node && latest.current.session != null) void jumpToDeclaration(node);
     },
     jumpToTypeSource: () => {
       const typeName = typeSourceOf(leadNode());
@@ -483,8 +523,9 @@ export function VariablesView({
   /** The text Copy Value puts on the clipboard, or `undefined` after reporting why it cannot be read. */
   const fullValue = async (row: VarNode, failure: string) => {
     const node = await resolve(row);
+    const s = live();
     let text = node.value;
-    const paused = session != null ? useDebug.getState().sessions[session] : undefined;
+    const paused = s != null ? useDebug.getState().sessions[s] : undefined;
     // A long string, or a structure's summary, arrives cut short; evaluating it for the
     // clipboard returns all of it (a structure only where the adapter has a clipboard form).
     const clipboard =
@@ -498,9 +539,9 @@ export function VariablesView({
         : null;
     if (clipboard != null) {
       text = clipboard;
-    } else if (session != null && node.reference > 0) {
+    } else if (s != null && node.reference > 0) {
       try {
-        text = await valueText(node, (ref) => call(commands.debugVariables(session, ref)));
+        text = await valueText(node, (ref) => call(commands.debugVariables(s, ref)));
       } catch (e) {
         notifications().notify({
           group: "run",
@@ -572,10 +613,11 @@ export function VariablesView({
         { kind: "separator" },
       );
     }
-    if (editable(node)) items.push({ label: "Set Value…", icon: "edit", shortcut: "F2", run: () => startEdit(node) });
+    if (editable(node))
+      items.push({ label: "Set Value…", icon: "edit", shortcut: "F2", run: whileLive(() => startEdit(node)) });
     const tableExpression = node.evaluateName;
     if (tableExpression && session != null && isTableType(node.typeName) && pausedIn(session)?.adapter === "debugpy")
-      items.push({ label: "View as Table", run: () => openTableView(tableExpression, session) });
+      items.push({ label: "View as Table", run: whileLive(() => openTableView(tableExpression, session)) });
     items.push(
       { label: "Copy Value", icon: "copy", run: () => void copyValue(node) },
       { label: "Compare Value with Clipboard", icon: "diff", run: () => void compareValueWithClipboard(node) },
@@ -584,8 +626,7 @@ export function VariablesView({
 
     const expressionActions: MenuItem[] = [];
     const expression = node.evaluateName;
-    // Not in the Evaluate dialog's own result tree: the dialog is already open.
-    if (expression && pausedIn(session) && !useOverlays.getState().evaluate)
+    if (expression && pausedIn(session))
       expressionActions.push({
         label: "Evaluate Expression…",
         shortcut: shortcutLabel("debug.evaluate"),
@@ -604,7 +645,7 @@ export function VariablesView({
       expressionActions.push({
         label: "Add Field Watchpoint",
         icon: "breakpoint-field",
-        run: () => void addWatchpointFor(session!, node),
+        run: whileLive(() => void addWatchpointFor(session!, node)),
       });
     const markable = markTarget(node, session, sessionAdapter);
     if (markable) {
@@ -634,22 +675,22 @@ export function VariablesView({
       });
     if (expressionActions.length) items.push({ kind: "separator" }, ...expressionActions);
     const memoryReference = node.memoryReference;
-    if (memoryReference && sessionSupports("readMemory"))
+    if (memoryReference && session != null && sessionSupports("readMemory"))
       items.push({
         label: "View Memory",
         icon: "file-binary",
-        run: () => void executeAction("debug.viewMemory", memoryReference),
+        run: whileLive(() => void executeAction("debug.viewMemory", memoryReference)),
       });
 
-    items.push(
-      { kind: "separator" },
-      {
+    const typeName = typeSourceOf(node);
+    if (session != null || typeName) items.push({ kind: "separator" });
+    // Goes to the selected frame, which another stop's values are not from.
+    if (session != null)
+      items.push({
         label: "Jump to Source",
         shortcut: shortcutLabel("debug.jumpToSource", "F4"),
-        run: () => void jumpToDeclaration(node),
-      },
-    );
-    const typeName = typeSourceOf(node);
+        run: whileLive(() => void jumpToDeclaration(node)),
+      });
     if (typeName)
       items.push({
         label: "Jump to Type Source",
@@ -694,7 +735,7 @@ export function VariablesView({
         getKey={(n) => n.key}
         getLabel={(n) => n.name}
         getChildren={(n) => shownChildren?.get(n.key)}
-        isExpandable={(n) => n.reference > 0}
+        isExpandable={(n) => n.reference > 0 && (session != null || !!children?.has(n.key))}
         loadChildren={(n) => load(n)}
         expanded={expanded}
         onExpandedChange={(next) => setExpanded(next)}
@@ -724,7 +765,7 @@ export function VariablesView({
               changed={isChanged(n)}
               mark={!n.error ? markForValue(sessionMarks, n.value, n.typeName, jvmSession) : null}
               onShowValue={setValuePopup}
-              onResolve={(n) => void resolve(n)}
+              onResolve={session != null ? (n) => void resolve(n) : undefined}
             />
           )
         }
@@ -952,7 +993,8 @@ function VarRow({
   changed: boolean;
   mark: string | null;
   onShowValue: (node: VarNode) => void;
-  onResolve: (node: VarNode) => void;
+  /** Computes a lazy value; not offered when nothing more can be read. */
+  onResolve?: (node: VarNode) => void;
 }) {
   const valueRef = useRef<HTMLSpanElement>(null);
   const [overflow, setOverflow] = useState(false);
@@ -1003,7 +1045,7 @@ function VarRow({
             <span ref={valueRef} className={clsx(styles.value, kind && styles[kind])} title={node.value}>
               {oneLine(shown.text)}
             </span>
-            {node.lazy && (
+            {node.lazy && onResolve && (
               <button
                 type="button"
                 className={styles.showValue}

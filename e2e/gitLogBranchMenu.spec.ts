@@ -143,6 +143,7 @@ test.describe("phone log branch actions", () => {
     await page.goto("/");
     await page.locator("[data-mobile-shell]").waitFor();
     await openGitLog(page);
+    await page.getByRole("tab", { name: "Branches", exact: true }).tap();
     const tree = page.getByRole("tree", { name: "Branches" });
     await tree.getByRole("treeitem", { name: /topic/ }).click({ button: "right" });
     await expect(tree).toBeVisible();

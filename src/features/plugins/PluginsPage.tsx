@@ -6,7 +6,16 @@
  * There is no network repository: Available lists the plugin packages
  * available locally (`plugin_catalog`) and installs them from disk.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import clsx from "clsx";
 import type {
   CapabilityInfo,
@@ -15,7 +24,9 @@ import type {
   MarketPlugin,
   PluginIcon as PluginIconData,
   PluginInfo,
+  PluginProgram,
   PluginNetSetting,
+  PluginFsReadSetting,
   PluginStatus,
 } from "@/bindings";
 import {
@@ -25,6 +36,7 @@ import {
   EmptyState,
   Icon,
   IconButton,
+  ProgressBar,
   SearchField,
   Select,
   Spinner,
@@ -37,17 +49,21 @@ import {
   T,
 } from "@/ui";
 import { useAccountAvailable } from "@/workbench/account";
+import { canCancel, cancelTask, useTasks, type BackgroundTask } from "@/workbench/tasks";
 import { Reviews } from "./Reviews";
 import { Screenshots } from "./Screenshots";
 import { RatingLabel } from "./Stars";
-import { CapabilityReason, RiskBadge, sortByRisk, capabilityDescription } from "./consent";
+import { CapabilityApiText, CapabilityReason, RiskBadge, sortByRisk, capabilityDescription } from "./consent";
 import { pluginIconName } from "./pluginIcon";
+import { resolveReportTarget } from "./reportIssue";
+import { openPluginIssueReport } from "./reportIssueStore";
 import { formatDownloads, groupMarket, type MarketSort, monogram, suggestedFor, suggestionPaths } from "./market";
 import { projectHas } from "./workspaceContains";
 import { localizeContributions, usePluginCatalogs, usePluginT } from "./pluginText";
 import { itemsOf, uiPoint } from "./projection";
 import {
   compareVersions,
+  downloadTaskId,
   isUpdate,
   grantPlugin,
   installFromDisk,
@@ -58,11 +74,14 @@ import {
   refreshCatalog,
   refreshPlugins,
   reloadPlugin,
+  rescanPlugins,
   setAllInstalledEnabled,
   setPluginCapability,
   revokePluginNetHost,
   approvePluginNetSetting,
   forgetPluginNetSetting,
+  approvePluginFsReadSetting,
+  forgetPluginFsReadSetting,
   setPluginEnabled,
   setPluginProjectEnabled,
   uninstallPlugin,
@@ -71,6 +90,7 @@ import {
   PERMISSIONS_FOCUS,
   REVIEWS_FOCUS,
 } from "./store";
+import { formatTimestamp } from "@/platform/dateFormat";
 import { useProject } from "@/platform/project";
 import { onIndexListChanged } from "@/platform/indexState";
 import { openExternalUrl } from "@/platform/openUrl";
@@ -287,7 +307,7 @@ function InstalledRow({ plugin, selected, onSelect }: { plugin: PluginInfo; sele
           <span className={styles.rowTitle}>
             <span className={styles.rowName}>{plugin.name}</span>
           </span>
-          <span className={styles.rowMeta}>
+          <RowMeta id={plugin.id}>
             <span className={styles.rowVendor}>{vendorOf(plugin.authors) || plugin.id}</span>
             {plugin.source !== "installed" && (
               <span className={styles.devTag}>{plugin.source === "linked" ? tx("linked") : tx("dev")}</span>
@@ -304,7 +324,7 @@ function InstalledRow({ plugin, selected, onSelect }: { plugin: PluginInfo; sele
                 {tx("Needs permission")}
               </Badge>
             )}
-          </span>
+          </RowMeta>
         </span>
       </button>
       {update && <MarketAction entry={update} compact />}
@@ -568,6 +588,7 @@ function CapabilityRow({ cap, children, program }: { cap: CapabilityInfo; childr
         <RiskBadge risk={cap.risk} />
       </div>
       <p className={styles.capabilityDescription}>{capabilityDescription(cap)}</p>
+      <CapabilityApiText cap={cap} />
       <CapabilityReason cap={cap} />
       {program}
     </li>
@@ -577,31 +598,39 @@ function CapabilityRow({ cap, children, program }: { cap: CapabilityInfo; childr
 function ProgramPermission({ plugin, cap, disabled }: { plugin: PluginInfo; cap: CapabilityInfo; disabled: boolean }) {
   const project = useProject((s) => s.project);
   const [scope, setScope] = useState<"global" | "project">("global");
-  const [path, setPath] = useState("");
+  const program = cap.id.slice("process:".length);
+  const [inspection, setInspection] = useState<PluginProgram | Error | null>(null);
+  const file = cap.granted && !(inspection instanceof Error) ? inspection : null;
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
   useEffect(() => {
+    if (!cap.granted || working) return;
     let live = true;
     void pluginsBackend()
-      .program(plugin.id, cap.id.slice(8), scope)
-      .then((p) => {
-        if (live) setPath(p);
+      .program(plugin.id, program, scope)
+      .then((result) => {
+        if (live) setInspection(result);
       })
-      .catch(() => {
-        if (live) setPath("");
+      .catch((e: unknown) => {
+        if (live) setInspection(e instanceof Error ? e : new Error(String(e)));
       });
     return () => {
       live = false;
     };
-  }, [plugin, cap.id, scope, working]);
-  const choose = async (reset: boolean) => {
+  }, [plugin, cap.granted, program, scope, working]);
+  const choose = async (action: "choose" | "reset" | "reapprove") => {
     setError("");
     setWorking(true);
     try {
-      const selected = reset ? null : await pluginsBackend().pickProgram();
-      if (!reset && !selected) return;
-      if (!(await confirmProgram(plugin.name, selected))) return;
-      await pluginsBackend().chooseProgram(plugin.id, cap.id, scope, selected);
+      if (action === "reapprove") {
+        if (file?.kind !== "changed" || !(await confirmProgram(plugin.name, file.path))) return;
+        await pluginsBackend().reapproveProgram(plugin.id, program, scope, file.revision);
+      } else {
+        const selected = action === "reset" ? null : await pluginsBackend().pickProgram();
+        if (action === "choose" && !selected) return;
+        if (!(await confirmProgram(plugin.name, selected))) return;
+        await pluginsBackend().chooseProgram(plugin.id, cap.id, scope, selected);
+      }
       await refreshPlugins();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -609,27 +638,48 @@ function ProgramPermission({ plugin, cap, disabled }: { plugin: PluginInfo; cap:
       setWorking(false);
     }
   };
+  const path = file?.path;
+  const message = error || (cap.granted && inspection instanceof Error && inspection.message);
   return (
     <div className={styles.programPermission}>
-      {path && <span className={clsx(styles.mono, styles.programPath)}>{path}</span>}
-      <Select
+      {path &&
+        file &&
+        (file.kind === "ready" ? (
+          <span className={clsx(styles.mono, styles.programPath)}>{path}</span>
+        ) : (
+          <span className={clsx(styles.error, styles.programPath)} role="alert">
+            {file.kind === "changed" ? tx`${path} changed since you approved it.` : tx`${path} is unavailable.`}
+          </span>
+        ))}
+      <Select<"global" | "project">
         aria-label={tx("Executable scope")}
+        disabled={working}
         value={scope}
-        onChange={(value) => setScope(value as "global" | "project")}
+        onChange={(value) => {
+          if (value === scope) return;
+          setInspection(null);
+          setError("");
+          setScope(value);
+        }}
         options={[
           { value: "global", label: tx("Global") },
-          ...(project ? [{ value: "project", label: tx("Project") }] : []),
+          ...(project ? [{ value: "project" as const, label: tx("Project") }] : []),
         ]}
       />
-      <Button disabled={disabled || working} onClick={() => void choose(false)}>
+      {file?.kind === "changed" && (
+        <Button disabled={disabled || working} onClick={() => void choose("reapprove")}>
+          {tx("Approve new file")}
+        </Button>
+      )}
+      <Button disabled={disabled || working} onClick={() => void choose("choose")}>
         {tx("Choose executable…")}
       </Button>
-      <Button disabled={disabled || working} onClick={() => void choose(true)}>
+      <Button disabled={disabled || working} onClick={() => void choose("reset")}>
         {tx("Reset executable")}
       </Button>
-      {error && (
+      {message && (
         <span role="alert" className={styles.error}>
-          {error}
+          {message}
         </span>
       )}
     </div>
@@ -637,6 +687,7 @@ function ProgramPermission({ plugin, cap, disabled }: { plugin: PluginInfo; cap:
 }
 
 function CapabilityList({ plugin, busy }: { plugin: PluginInfo; busy: boolean }) {
+  const root = useProject((s) => s.project?.root);
   if (plugin.capabilities.length === 0 && plugin.netHosts.length === 0 && plugin.netSettings.length === 0) {
     return (
       <div className={styles.muted}>
@@ -653,7 +704,7 @@ function CapabilityList({ plugin, busy }: { plugin: PluginInfo; busy: boolean })
           cap={c}
           program={
             c.id.startsWith("process:") ? (
-              <ProgramPermission plugin={plugin} cap={c} disabled={busy || !confirmed} />
+              <ProgramPermission key={`${plugin.id}:${root}`} plugin={plugin} cap={c} disabled={busy || !confirmed} />
             ) : (
               c.id === "java.agent" && <JavaAgentDetail plugin={plugin} cap={c} disabled={busy || !confirmed} />
             )
@@ -672,13 +723,66 @@ function CapabilityList({ plugin, busy }: { plugin: PluginInfo; busy: boolean })
       ))}
       {plugin.netSettings.map((entry) => (
         <NetSettingRow
-          key={`${entry.setting}:${entry.http}`}
+          key={`${entry.setting}:${entry.http}:${entry.host ?? entry.pending}`}
           plugin={plugin}
           entry={entry}
           disabled={busy || !confirmed}
         />
       ))}
+      {(plugin.fsReadSettings ?? []).map((entry) => (
+        <FsReadSettingRow key={entry.setting} plugin={plugin} entry={entry} disabled={busy || !confirmed} />
+      ))}
     </ul>
+  );
+}
+
+/** A folder a `fs.read:setting:<key>` grant approved in Settings, or the pending one to approve. */
+function FsReadSettingRow({
+  plugin,
+  entry,
+  disabled,
+}: {
+  plugin: PluginInfo;
+  entry: PluginFsReadSetting;
+  disabled: boolean;
+}) {
+  const label = `fs.read:setting:${entry.setting}`;
+  const pending = entry.pending;
+  return (
+    <li className={styles.capabilityItem}>
+      <div className={styles.capabilityHeader}>
+        <span className={styles.mono}>{label}</span>
+        <RiskBadge risk="high" />
+      </div>
+      {pending ? (
+        <>
+          <p className={styles.capabilityDescription}>
+            {tx`The “${entry.setting}” setting now holds ${pending}. Approve it to let the plugin read files under this folder.`}
+          </p>
+          <div className={styles.programPermission}>
+            <Button
+              disabled={disabled}
+              onClick={() => void approvePluginFsReadSetting(plugin.id, entry.setting, pending)}
+            >
+              {tx("Approve")}
+            </Button>
+          </div>
+        </>
+      ) : (
+        entry.path && (
+          <>
+            <p className={styles.capabilityDescription}>
+              {tx`The folder set in the “${entry.setting}” setting (${entry.path}). Remove it to leave it unapproved.`}
+            </p>
+            <div className={styles.programPermission}>
+              <Button disabled={disabled} onClick={() => void forgetPluginFsReadSetting(plugin.id, entry.setting)}>
+                {tx("Remove")}
+              </Button>
+            </div>
+          </>
+        )
+      )}
+    </li>
   );
 }
 
@@ -692,6 +796,7 @@ function NetSettingRow({
   entry: PluginNetSetting;
   disabled: boolean;
 }) {
+  const host = entry.host;
   const label = entry.http ? `net.http:setting:${entry.setting}` : `net:setting:${entry.setting}`;
   const pending = entry.pending;
   return (
@@ -717,15 +822,16 @@ function NetSettingRow({
           </div>
         </>
       ) : (
-        entry.host && (
+        host && (
           <>
             <p className={styles.capabilityDescription}>
+              <span className={styles.mono}>{host}</span>{" "}
               {tx`The host set in the “${entry.setting}” setting, on any port. Remove it to leave it unapproved.`}
             </p>
             <div className={styles.programPermission}>
               <Button
                 disabled={disabled}
-                onClick={() => void forgetPluginNetSetting(plugin.id, entry.setting, entry.http)}
+                onClick={() => void forgetPluginNetSetting(plugin.id, entry.setting, entry.http, host)}
               >
                 {tx("Remove")}
               </Button>
@@ -847,8 +953,10 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
   const t = usePluginT(plugin.id);
   const busy = usePlugins((s) => !!s.busy[plugin.id]);
   const update = useMarketUpdate(plugin);
-  const updating = usePlugins((s) => !!update && !!s.downloading[update.id]);
+  const download = useDownload(plugin.id);
   const homepage = useHomepage(plugin);
+  const market = usePlugins((s) => s.market);
+  const reportTarget = useMemo(() => resolveReportTarget(plugin, market), [plugin, market]);
   const listed = usePlugins((s) => plugin.source === "installed" && !!s.market?.some((m) => m.id === plugin.id));
   const status = STATUS[plugin.status];
   const [confirmUninstall, setConfirmUninstall] = useState(false);
@@ -889,7 +997,24 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
     <>
       {plugin.error && (
         <div className={styles.error} role="alert">
-          {plugin.error}
+          <div className={styles.errorText}>{plugin.error}</div>
+          {reportTarget && plugin.lastFailure?.reportable && (
+            <div className={styles.errorActions}>
+              <Button
+                size="small"
+                onClick={() =>
+                  openPluginIssueReport({
+                    pluginId: plugin.id,
+                    pluginName: plugin.name,
+                    failure: plugin.lastFailure!,
+                    target: reportTarget,
+                  })
+                }
+              >
+                <T>Report to Author…</T>
+              </Button>
+            </div>
+          )}
         </div>
       )}
       {!!plugin.screenshots && (
@@ -1060,11 +1185,7 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
         </div>
         {(update || plugin.previousVersion || busy) && (
           <div className={styles.installedActions}>
-            {update && (
-              <Button variant="primary" disabled={busy || updating} onClick={() => void installFromMarket(update.id)}>
-                {tx`Update to ${update.version}`}
-              </Button>
-            )}
+            {update && <MarketAction entry={update} disabled={busy} />}
             {plugin.previousVersion && (
               <Button size="small" disabled={busy} onClick={() => void rollBackPlugin(plugin.id)}>
                 {tx`Roll Back to ${plugin.previousVersion}`}
@@ -1074,6 +1195,7 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
           </div>
         )}
       </header>
+      {download && <DownloadProgress task={download} detail />}
       <DetailTabs
         notes={notes}
         overview={overview}
@@ -1224,11 +1346,8 @@ function gearMenu(plugins: readonly PluginInfo[], updates: number, actions: Gear
     {
       label: "Rescan Plugins",
       icon: "refresh",
-      run: () => {
-        void refreshPlugins();
-        void refreshCatalog();
-        void refreshMarket(true);
-      },
+      disabled: usePlugins.getState().marketRefreshing,
+      run: () => void rescanPlugins(),
     },
   ];
 }
@@ -1310,22 +1429,101 @@ function CategoryFilter({
   );
 }
 
+const MINUTE = 60_000;
+
+/** Behind the gear: reading the marketplace again, and when it was last read. */
+function ListStatus({ checked }: { checked: boolean }) {
+  // The first time it is opened, the list is still to come.
+  const refreshing = usePlugins((s) => s.marketRefreshing || (s.market === null && s.marketError === null));
+  const readAt = usePlugins((s) => s.marketReadAt);
+  const error = usePlugins((s) => s.marketError);
+  // The reason, without the address it starts with; the tooltip has both.
+  const reason = usePlugins((s) => s.marketError?.replace(`${s.marketUrl}: `, "") ?? "");
+  const [, tick] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    const timer = setInterval(tick, MINUTE);
+    return () => clearInterval(timer);
+  }, []);
+  const failed = !refreshing && error !== null;
+  const fresh = !refreshing && !failed && readAt !== null && Date.now() - readAt < MINUTE;
+  const time = readAt === null ? null : formatTimestamp(readAt);
+  const text = refreshing
+    ? tx("Updating…")
+    : failed
+      ? tx`Update failed: ${reason}`
+      : time && (checked ? `${tx("Last checked")} ${time}` : tx`Last updated: ${time}`);
+  return (
+    <div className={styles.listStatus}>
+      <IconButton icon="refresh" title="Rescan Plugins" busy={refreshing} onClick={() => void rescanPlugins()} />
+      {fresh && <Icon name="check" size={14} className={styles.listFresh} />}
+      <span
+        className={clsx(styles.listStatusText, failed && styles.errorText)}
+        role="status"
+        // The outcome of a rescan is read out, its growing age isn't.
+        aria-live={refreshing || failed || fresh ? "polite" : "off"}
+        title={(failed ? error : text) ?? undefined}
+      >
+        {text}
+      </span>
+    </div>
+  );
+}
+
 const publisherOf = (m: MarketPlugin) => m.publisherName || m.publisher;
 
-/** Install / Update in a row or the details; what is installed otherwise. */
+/** The task showing how far the download of marketplace plugin `id` is, while it runs. */
+function useDownload(id: string): BackgroundTask | undefined {
+  return useTasks((s) => s.tasks.find((t) => t.id === downloadTaskId(id) && !t.done));
+}
+
+function DownloadProgress({ task, detail }: { task: BackgroundTask; detail?: boolean }) {
+  return (
+    <span className={clsx(styles.download, detail && styles.detailDownload)}>
+      <ProgressBar value={task.fraction} aria-label={task.title} />
+      <span className={styles.downloadText}>{task.message}</span>
+    </span>
+  );
+}
+
+/** The second line of a plugin's row; how far its download is, while it runs. */
+function RowMeta({ id, children }: { id: string; children: ReactNode }) {
+  const download = useDownload(id);
+  return download ? <DownloadProgress task={download} /> : <span className={styles.rowMeta}>{children}</span>;
+}
+
+/** Install / Update in a row or the details, Cancel while it downloads; what is installed otherwise. */
 function MarketAction({
   entry,
   compact,
   selected,
+  disabled,
   onInstalled,
 }: {
   entry: MarketPlugin;
   compact?: boolean;
   selected?: boolean;
+  disabled?: boolean;
   onInstalled?: (id: string) => void;
 }) {
   const downloading = usePlugins((s) => !!s.downloading[entry.id]);
+  const download = useDownload(entry.id);
   const update = isUpdate(entry);
+  if (download) {
+    return (
+      <Button
+        size={compact ? "small" : "normal"}
+        disabled={!canCancel(download)}
+        aria-label={compact ? tx`Cancel ${download.title}` : undefined}
+        onClick={(e) => {
+          e.stopPropagation();
+          // It takes the place of Install: the second click of a double click is not meant for it.
+          if (e.detail < 2) cancelTask(download.id);
+        }}
+      >
+        <T>Cancel</T>
+      </Button>
+    );
+  }
   if (!entry.compatible) {
     return compact ? <Badge tone="warning">{tx("Incompatible")}</Badge> : null;
   }
@@ -1338,7 +1536,7 @@ function MarketAction({
       size={compact ? "small" : "normal"}
       variant={update || !compact || selected ? "primary" : "secondary"}
       className={selected && !update ? styles.selectedInstall : undefined}
-      disabled={downloading}
+      disabled={downloading || disabled}
       aria-label={compact ? installActionLabel(entry.name, update) : undefined}
       onClick={(e) => {
         e.stopPropagation();
@@ -1365,7 +1563,7 @@ function MarketRow({ entry, selected, onSelect }: { entry: MarketPlugin; selecte
           <span className={styles.rowTitle}>
             <span className={styles.rowName}>{entry.name}</span>
           </span>
-          <span className={styles.rowMeta}>
+          <RowMeta id={entry.id}>
             {entry.downloads != null && (
               <span className={styles.downloads} title={tx`${entry.downloads} downloads`}>
                 <Icon name="download" size={12} />
@@ -1374,7 +1572,7 @@ function MarketRow({ entry, selected, onSelect }: { entry: MarketPlugin; selecte
             )}
             {entry.rating && <RatingLabel rating={entry.rating} />}
             <span className={styles.rowVendor}>{publisherOf(entry)}</span>
-          </span>
+          </RowMeta>
         </span>
       </button>
       <MarketAction entry={entry} compact selected={selected} />
@@ -1429,6 +1627,7 @@ function MarketDetails({
   onInstalled: (id: string) => void;
 }) {
   const locale = useI18n((s) => s.locale);
+  const download = useDownload(entry.id);
   const description = localizePluginText(entry.description, entry.descriptionLocales, locale);
   const notes = localizePluginText(entry.notes, entry.notesLocales, locale);
   const { authors, emails } = authorContacts(entry.authors ?? []);
@@ -1525,6 +1724,7 @@ function MarketDetails({
         </div>
         <MarketAction entry={entry} onInstalled={onInstalled} />
       </header>
+      {download && <DownloadProgress task={download} detail />}
       {!entry.compatible && (
         <p className={clsx(styles.notice, styles.detailsNotice)} role="note">
           <Icon name="info" size={14} />
@@ -1773,10 +1973,12 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
           },
         ]}
       />
-      {(loading || installing || downloading) && (
+      <IconButton icon="settings" title="Manage Plugins" aria-haspopup="menu" onClick={openGear} />
+      {(marketUrl || marketError) && <ListStatus checked={tab === "installed"} />}
+      {/* Last, so that nothing moves when it comes and goes. A rescan shows in its own button. */}
+      {((loading && !loaded) || installing || downloading) && (
         <Spinner size={14} label={installing || downloading ? tx("Installing plugin") : tx("Loading plugins")} />
       )}
-      <IconButton icon="settings" title="Manage Plugins" aria-haspopup="menu" onClick={openGear} />
     </div>
   );
 
@@ -1831,7 +2033,6 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
             </ul>
           ) : (
             <ul ref={marketList} className={styles.list} aria-label={tx("Available plugins")}>
-              {marketError && <li className={clsx(styles.listEmpty, styles.errorText)}>{marketError}</li>}
               <MarketGroup
                 idPrefix="suggested"
                 collapsed={collapsed.has("suggested")}

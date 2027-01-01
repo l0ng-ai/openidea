@@ -194,6 +194,9 @@ fn parse_web_args(args: &[String], default_home: &Path) -> Result<ParsedWebArgs,
 }
 
 fn main() {
+    if let Some(code) = ide_core::elevated::run_helper() {
+        std::process::exit(code);
+    }
     #[cfg(windows)]
     if let Some(code) = ide_run::run_interrupt_helper() {
         std::process::exit(code);
@@ -209,6 +212,8 @@ fn main() {
     let args: Vec<String> = raw_args.into_iter().skip(1).collect();
     if args.iter().any(|a| a == "--version") {
         println!("openidea-server {} (protocol {})", env!("CARGO_PKG_VERSION"), rpc::PROTOCOL_VERSION);
+        // The build id line `openidea --cli --version` prints, so both report the same build.
+        println!("Build #{}", option_env!("OPENIDEA_BUILD").unwrap_or("dev"));
         return;
     }
     if args.iter().any(|a| a == "--help" || a == "-h") {
@@ -424,6 +429,7 @@ async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
             .with_vcs_provider(ide_host::ops::vcs::p4::provider())
             .shared();
             start_mcp(&host, &base);
+            ide_host::client_secrets::keep_on_desktop(peer.clone());
             let plugins = start_plugins(&plugins_data, &host, peer.clone());
             inherit_trust(&host);
             tracing::info!("openidea-server {} ready", env!("CARGO_PKG_VERSION"));
@@ -517,6 +523,7 @@ async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
             .with_vcs_provider(ide_host::ops::vcs::p4::provider())
             .shared();
             start_mcp(&host, &base);
+            ide_host::client_secrets::keep_on_desktop(clients.clone());
             let plugins = start_plugins(&plugins_data, &host, clients.clone());
             inherit_trust(&host);
             tracing::info!("openidea-server {} daemon ready at {}", env!("CARGO_PKG_VERSION"), socket.display());
@@ -1008,6 +1015,7 @@ async fn run_devices_cli(base: &std::path::Path, args: &[String]) -> i32 {
 fn start_mcp(host: &Arc<Host>, base: &std::path::Path) {
     host.mcp.set_stdio_link(base.join("bin").join("openidea-server"));
     host.mcp_background.serve_none();
+    host.claude_ide.enable(host);
     host.mcp.apply(host);
 }
 
@@ -1043,6 +1051,13 @@ fn build_dispatcher(plugins: &Option<Arc<RemotePlugins>>, plugin_languages: Arc<
         async move {
             let report = remote.sync(c.arg("languages")?, c.arg::<Option<_>>("servers")?.unwrap_or_default());
             c.host.plugin_languages_changed();
+            // The desktop that keeps the proxy password answers only once its window is open.
+            let host = c.host.clone();
+            ide_host::ops::blocking(move || {
+                host.apply_proxy();
+                Ok(())
+            })
+            .await?;
             Ok(report)
         }
     });

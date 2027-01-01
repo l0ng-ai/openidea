@@ -4,7 +4,7 @@ use crate::common;
 
 use ide_core::IdeEvent;
 use ide_host::{Host, ops};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::{process::Command, sync::Arc, time::Duration};
 
@@ -20,6 +20,8 @@ struct Fixture {
     host: Arc<Host>,
     root: PathBuf,
     seen: Arc<parking_lot::Mutex<BTreeMap<String, Vec<PathBuf>>>>,
+    /// The windows told to read the run configurations again.
+    reloads: Arc<parking_lot::Mutex<BTreeSet<String>>>,
     _temp: tempfile::TempDir,
 }
 
@@ -35,12 +37,16 @@ impl Fixture {
             std::fs::write(repo.join("a.txt"), "one\n").unwrap();
         }
         let seen: Arc<parking_lot::Mutex<BTreeMap<String, Vec<PathBuf>>>> = Arc::default();
+        let reloads: Arc<parking_lot::Mutex<BTreeSet<String>>> = Arc::default();
         let mut config = common::host_config(&base);
         config.sink_for = Box::new({
-            let seen = seen.clone();
+            let (seen, reloads) = (seen.clone(), reloads.clone());
             move |window| {
-                let (seen, window) = (seen.clone(), window.to_owned());
+                let (seen, reloads, window) = (seen.clone(), reloads.clone(), window.to_owned());
                 Arc::new(move |event| {
+                    if matches!(&event, IdeEvent::SettingsChanged { key } if key == "run.local") {
+                        reloads.lock().insert(window.clone());
+                    }
                     if let IdeEvent::FsChanged { created, modified, removed, .. } = event {
                         let paths = created.into_iter().chain(modified).chain(removed).map(PathBuf::from);
                         seen.lock().entry(window.clone()).or_default().extend(paths);
@@ -59,7 +65,7 @@ impl Fixture {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
-        Self { host, root, seen, _temp: temp }
+        Self { host, root, seen, reloads, _temp: temp }
     }
 
     /// Waits until both windows heard of everything written so far.
@@ -176,4 +182,24 @@ async fn assert_modified(fx: &Fixture, path: &Path) {
         [Some(ide_vcs::ChangeKind::Modified)],
         "{status:?}"
     );
+}
+
+/// Edits of the ignored `run.local.toml`, by hand or by another window, reload the run configurations.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn edits_of_the_local_run_configs_are_announced_to_every_window() {
+    let fx = Fixture::open(&[""]);
+    fx.save_local_run_configs("npm:first");
+    fx.settle("saved.txt").await;
+    fx.reloads.lock().clear();
+
+    let local = ide_core::project_dir::path(&fx.root, "run.local.toml");
+    std::fs::write(&local, "").unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !WINDOWS.iter().all(|w| fx.reloads.lock().contains(*w)) {
+        assert!(tokio::time::Instant::now() < deadline, "announced to {:?}", fx.reloads.lock());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Git ignores the file: nothing reads the Git status again for it.
+    let reported = fx.settle("edited.txt").await;
+    assert!(!reported.contains(&local), "{reported:?}");
 }

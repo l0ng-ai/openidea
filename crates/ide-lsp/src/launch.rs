@@ -105,7 +105,7 @@ impl Launcher for ProcessLauncher {
         let mut config = std::borrow::Cow::Borrowed(config);
         let binary = match &config.pinned {
             // A plugin's server: the approved program, unchanged since.
-            Some(pin) => Some(pin.verify().map_err(LaunchError::Failed)?.to_path_buf()),
+            Some(pin) => Some(pin.binary.verify().map_err(LaunchError::Failed)?.to_path_buf()),
             None => {
                 let mut remaining = search.clone();
                 let is_explicit = Path::new(&config.command).parent().is_some_and(|p| !p.as_os_str().is_empty());
@@ -175,7 +175,35 @@ impl Launcher for ProcessLauncher {
             .map(|peer| (peer, None));
         }
         let binary = binary.ok_or(LaunchError::Missing)?;
-        Peer::spawn(&binary.to_string_lossy(), &config.args, root, &env, handler, on_stderr)
+        // java-debug, inside jdtls, starts programs over jdtls's environment: each launch gets the
+        // proxy instead (`java_debug_auto_proxy`). A JVM doesn't read these variables itself.
+        // A write that makes no progress for this long means the server stopped reading stdin
+        // (deadlock, a long GC pause is shorter). The queue stays unbounded: a burst of didOpen
+        // can be large, and the timeout already bounds how long it can grow.
+        const WRITE_PROGRESS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+        let command = binary.to_string_lossy();
+        let spawned = if crate::is_local_jdtls(config) {
+            Peer::spawn_without_auto_proxy_with_write_timeout(
+                &command,
+                &config.args,
+                root,
+                &env,
+                handler,
+                on_stderr,
+                WRITE_PROGRESS_TIMEOUT,
+            )
+        } else {
+            Peer::spawn_with_write_timeout(
+                &command,
+                &config.args,
+                root,
+                &env,
+                handler,
+                on_stderr,
+                WRITE_PROGRESS_TIMEOUT,
+            )
+        };
+        spawned
             .map(|peer| (peer, Some(binary.clone())))
             .map_err(|e| LaunchError::Failed(format!("failed to start {}: {e}", binary.display())))
     }
@@ -185,7 +213,7 @@ impl Launcher for ProcessLauncher {
             return false;
         }
         if let Some(pin) = &config.pinned {
-            return pin.path.is_file();
+            return pin.binary.path.is_file();
         }
         ide_core::tool_path::find_command(&config.command, &server_search_path(config, root), root).is_some()
     }

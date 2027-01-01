@@ -1,4 +1,5 @@
 import { writeClipboardText } from "@/platform/clipboard";
+import { fileTypeDetector } from "@/platform/fileTypes";
 import {
   onSearchCategoriesChanged,
   onEndpointsChanged,
@@ -7,7 +8,16 @@ import {
 } from "@/workbench/contributions";
 import { useFilePresentation } from "@/ui/filePresentation";
 import { useRowHeight } from "@/ui/density";
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
 import clsx from "clsx";
 import { actionToggled, executeAction, executeActionFrom, getAction } from "@/platform/actions";
 import { onIdeEvent, type LanguageInfo, type ProjectFileSet } from "@/platform/ipc";
@@ -54,7 +64,7 @@ import { setTextSearchOption, useFindPopup } from "../find/store";
 import { CodePreview, type PreviewHighlight } from "../find/parts";
 import { SeController, type SeSnapshot } from "./controller";
 import { ipcDeps, loadLanguages } from "./deps";
-import { fileTypeDetector, filterActive, isFilterTab, resolveFilter } from "./filters";
+import { filterActive, isFilterTab, resolveFilter } from "./filters";
 import { FilterPopup } from "./FilterPopup";
 import {
   MORE_STEP_ALL,
@@ -203,14 +213,23 @@ function SearchEverywhereDialog() {
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const tabsRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const tabs = tabsRef.current;
-    const selected = tabs?.querySelector<HTMLElement>('[aria-selected="true"]');
-    if (!tabs || !selected) return;
-    if (selected.offsetLeft < tabs.scrollLeft) tabs.scrollLeft = selected.offsetLeft;
-    else if (selected.offsetLeft + selected.offsetWidth > tabs.scrollLeft + tabs.clientWidth)
-      tabs.scrollLeft = selected.offsetLeft + selected.offsetWidth - tabs.clientWidth;
-  }, [tab]);
+  useLayoutEffect(() => {
+    const strip = tabsRef.current;
+    const selected = strip?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!strip || !selected) return;
+    const reveal = () => {
+      const left = selected.offsetLeft;
+      const right = left + selected.offsetWidth;
+      if (left < strip.scrollLeft) strip.scrollLeft = left;
+      else if (right > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = right - strip.clientWidth;
+    };
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(strip);
+    for (const child of strip.children) observer.observe(child);
+    return () => observer.disconnect();
+  }, [tab, tabs]);
   const [debounced, setDebounced] = useState(query);
   const [debouncedTab, setDebouncedTab] = useState(tab);
   const immediate = tab === "actions";
@@ -270,7 +289,7 @@ function SearchEverywhereDialog() {
       }),
     [controller],
   );
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (custom && !tabs.some((t) => t.id === tab)) selectSearchEverywhereTab("all");
   }, [custom, tab, tabs]);
   const [endpointVersion, setEndpointVersion] = useState(0);
@@ -1145,6 +1164,11 @@ function ResultRow({
             {shortcut && (
               <kbd className={styles.shortcut} title={shortcut}>
                 {shortcut}
+              </kbd>
+            )}
+            {row.abbreviation && (
+              <kbd className={styles.shortcut} title={tx("Abbreviation")}>
+                {row.abbreviation}
               </kbd>
             )}
           </span>

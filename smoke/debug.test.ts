@@ -204,14 +204,12 @@ const CASES: Record<string, Case> = {
       { execute: "args[0] = args[1]; book.size();", observe: ["args[0]", /^"after"$/] },
     ],
   },
+  // The pinned kotlin-lsp opens a debug server but refuses to debug.
   kotlin: {
     ...kotlin,
-    tools: ["kotlin-lsp"],
-    adapter: "kotlin-lsp",
-    // kotlin-lsp evaluates for itself after each stop, which the inspector's link waits out.
-    retryTimedOut: true,
-    // First "Collecting data…", then the `toString` kotlin-lsp invokes.
-    filledValue: /Library@/,
+    tools: ["kotlin-lsp", "kotlin-debug-adapter"],
+    adapter: "kotlin-debug-adapter",
+    notice: "Debugging Kotlin with kotlin-debug-adapter",
   },
   "kotlin-fwcd": {
     ...kotlin,
@@ -343,7 +341,7 @@ async function open(c: Case): Promise<string> {
 }
 
 async function install(tool: string) {
-  const tools = await call(commands.toolsList());
+  const tools = await call(commands.toolsList(null));
   // CI puts its pinned kotlin-lsp on `PATH`: that one is tested, not the latest release.
   const status = tools.find((t) => t.name === tool)?.status;
   if (status === "installed" || status === "onPath") return;
@@ -428,7 +426,7 @@ async function smoke(language: string, c = CASES[language]!) {
   const started = Date.now();
   const begun = events.length;
   if (c.configId) {
-    const config = (await call(commands.runConfigs())).find((cfg) => cfg.id === c.configId);
+    const config = (await call(commands.runConfigs(null))).find((cfg) => cfg.id === c.configId);
     expect(config, c.configId).toBeTruthy();
     if (c.runOutput) {
       const run = await startRun(config!);
@@ -887,7 +885,7 @@ async function dotnetExceptionTypes() {
   };
   setExceptionFilter("netcoredbg", "all", true);
   await send("System.ArgumentException");
-  const config = (await call(commands.runConfigs())).find((cfg) => cfg.id === c.configId);
+  const config = (await call(commands.runConfigs(null))).find((cfg) => cfg.id === c.configId);
   await executeAction("debug.startConfig", config);
   const first = await until("the listed exception", pausedOrEnded, 5 * 60_000);
   expect([first.stopReason, first.frames[0]?.line], shown()).toEqual(["exception", lineOf(path, "// Listed")]);
@@ -930,7 +928,7 @@ async function dotnetExternalCode(justMyCode: boolean) {
     const lambda = lineOf(path, "Called from the framework's sort");
     addBreakpoint(path, entry);
     addBreakpoint(path, lambda);
-    const config = (await call(commands.runConfigs())).find((cfg) => cfg.id === c.configId);
+    const config = (await call(commands.runConfigs(null))).find((cfg) => cfg.id === c.configId);
     expect(config, c.configId).toBeTruthy();
     await executeAction("debug.startConfig", config);
     const s = await until("the breakpoint", pausedOrEnded, 5 * 60_000);

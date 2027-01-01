@@ -22,6 +22,7 @@ import {
   type CommitMessageTarget,
   type NotificationService,
 } from "@/workbench/contributions";
+import { removeTask, upsertTask } from "@/workbench/tasks";
 import { REGISTRY_PAGE, isBusy } from "./model";
 import { modeIcon, modeOption } from "./composerModel";
 import {
@@ -36,13 +37,14 @@ import {
 
 const PATCH_BUDGET = 48_000;
 const FILE_BUDGET = 8_000;
+const OMITTED_BUDGET = 4_000;
 const RECENT_SUBJECTS = 5;
 const TIMEOUT_MS = 180_000;
 const NOTIFICATION_KEY = "agents.commitMessage";
 
 /**
  * `patch` within `budget` characters: files too long for `perFile` keep their beginning,
- * and the files that no longer fit are listed by name.
+ * and the files that no longer fit are listed by name, as many as `OMITTED_BUDGET` holds.
  */
 export function fitPatch(patch: string, budget = PATCH_BUDGET, perFile = FILE_BUDGET): string {
   if (patch.length <= budget) return patch;
@@ -62,7 +64,15 @@ export function fitPatch(patch: string, budget = PATCH_BUDGET, perFile = FILE_BU
       omitted.push(/ b\/(.*)$/.exec(head)?.[1] ?? head);
     }
   }
-  return omitted.length ? `${out}\nDiff omitted for: ${omitted.join(", ")}\n` : out;
+  if (!omitted.length) return out;
+  // Thousands of files can be left out: name the first ones and count the rest.
+  let names = 0;
+  for (let length = 0; names < omitted.length; names++) {
+    length += omitted[names]!.length + 2;
+    if (length > OMITTED_BUDGET) break;
+  }
+  const rest = omitted.length - names;
+  return `${out}\nDiff omitted for: ${omitted.slice(0, names).join(", ")}${rest ? ` and ${rest} more files` : ""}\n`;
 }
 
 export function commitMessagePrompt(
@@ -297,14 +307,20 @@ function notify(n: Omit<Parameters<NotificationService["notify"]>[0], "key" | "g
 
 let running = false;
 
+function progress(message: string) {
+  upsertTask({ id: NOTIFICATION_KEY, title: tx("Generating commit message"), message, fraction: null, done: false });
+}
+
 /** Asks the agent for the message of the commit being prepared and puts it in the commit field. */
 export async function generateCommitMessage(target?: CommitMessageTarget): Promise<void> {
   if (running) return;
   running = true;
   try {
+    progress(tx("Reading included changes"));
     await generate(target ?? maybeCommitService());
   } finally {
     running = false;
+    removeTask(NOTIFICATION_KEY);
   }
 }
 
@@ -390,6 +406,7 @@ async function generate(service: CommitMessageTarget | undefined): Promise<void>
     commit.agentInstructions,
   );
   try {
+    progress(tx("Waiting for a reply"));
     const reply = agent ? await askAgent(agent, prompt) : await askProvider(provider!, commit.agentModel, prompt);
     const message = commitMessageOf(reply);
     if (!message) throw new Error(tx("The agent did not reply with a commit message"));
@@ -400,6 +417,7 @@ async function generate(service: CommitMessageTarget | undefined): Promise<void>
       const now = await service.changes().catch(() => null);
       return now && now.patch === changes.patch ? now.revision : null;
     };
+    progress(tx("Checking for edits to the commit"));
     const at = await unchanged();
     if (at === null || !service.setMessage(at, message)) {
       notify({

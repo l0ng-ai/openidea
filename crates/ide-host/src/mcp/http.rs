@@ -179,6 +179,39 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
             let cancel_prepare = call.cancel.clone();
             let jar = call.project().http_cookies.clone();
             let cookies_prepare = jar.clone();
+            let auth = call.project().http_auth.clone();
+            let configurations = {
+                let (text, path, root, env, globals, cancel) =
+                    (text.clone(), path.clone(), root.clone(), env.clone(), globals.clone(), call.cancel.clone());
+                call.host()
+                    .blocking(move || {
+                        let input = ide_http::RunInput::new(&text, index, Some(&path), Some(&root), env.as_deref());
+                        ide_http::auth::plan(&input, &globals, &cancel)
+                    })
+                    .await?
+            };
+            // Getting a token sends the client's secret: ask before that too, not only before the request.
+            let sources: Vec<_> = configurations
+                .iter()
+                .filter(|configuration| auth.needs_request(configuration))
+                .filter_map(|configuration| Some(format!("{} from {}", configuration.id, configuration.token_url()?)))
+                .collect();
+            if !sources.is_empty() {
+                let mut detail = format!("{}\nFile: {rel}\nIndex: {index}", sources.join("\n"));
+                if let Some(env) = &env {
+                    detail.push_str(&format!("\nEnvironment: {env}"));
+                }
+                call.confirm("Get an OAuth 2.0 access token", Some(detail)).await?;
+            }
+            let tokens = auth.acquire(&configurations, &call.cancel).await.map_err(|error| {
+                // The server's own words can quote what it was sent.
+                if error.kind == ide_core::error::ErrorKind::Cancelled {
+                    error
+                } else {
+                    IdeError::invalid("Could not get an access token; run the request in the IDE to see why")
+                }
+            })?;
+            let tokens_prepare = tokens.clone();
             let (prepared, includes) = call
                 .host()
                 .blocking(move || {
@@ -189,6 +222,7 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
                     ide_http::prepare_run(
                         &ide_http::RunInput {
                             cookies: Some(&cookies_prepare),
+                            auth: Some(&tokens_prepare),
                             ..ide_http::RunInput::new(
                                 &text,
                                 index,
@@ -257,6 +291,7 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
             let redact_url = prepared.request.url.clone();
             let (exchange, delta) =
                 ide_http::execute_prepared(prepared, Some(&path), &globals, Some(jar), &call.cancel).await?;
+            auth.forget_refused(&configurations, &tokens, exchange.response.as_ref());
             delta.apply(&mut call.project().http_globals.lock());
             let history = call.project().http_history.clone();
             let saved = exchange.clone();

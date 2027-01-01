@@ -1,18 +1,16 @@
 /** IDEA's "Unresolved reference" in Gradle version catalogs: a `version.ref` or bundle member without an entry. */
 import type { Extension } from "@codemirror/state";
 import { ViewPlugin } from "@codemirror/view";
-import { offsetsToRange, onEditorEvent, type EditorDocContext } from "@/editor/api";
-import { gatedGradleCatalogExtension } from "@/editor/gradleCatalogGate";
+import { offsetsToRange, type EditorDocContext } from "@/editor/api";
+import { gatedGradleCatalogExtension, onGradleSettingsChange } from "@/editor/gradleCatalogGate";
 import { holdFileDiagnostics, setFileDiagnostics } from "@/editor/lsp/diagnostics";
-import { enclosingBuild, join } from "@/platform/gradleCatalogs";
+import { enclosingBuild, isDeclaredCatalogFile, join } from "@/platform/gradleCatalogs";
 import { tx } from "@/platform/i18n";
 import { GRADLE_CATALOG_REFERENCE_PRODUCER } from "@/platform/inspections";
-import { onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { parseCatalog, unresolvedReferences, type CatalogReference } from "./versionCatalog";
 
 const DELAY_MS = 300;
-const SETTINGS = /[\\/]settings\.gradle(?:\.kts)?$/;
 
 /** Gradle's spelling of an alias, whichever separators it is written with. */
 const normalized = (alias: string) => alias.replace(/[-_]/g, ".");
@@ -33,11 +31,13 @@ function inspection(path: string): Extension {
   return ViewPlugin.define((view) => {
     const release = holdFileDiagnostics(path, GRADLE_CATALOG_REFERENCE_PRODUCER);
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let generation = 0;
     let destroyed = false;
     const check = async () => {
+      const current = generation;
       const { doc } = view.state;
       const found = await withoutSettingsEntries(path, unresolvedReferences(parseCatalog("", path, doc.toString())));
-      if (destroyed || view.state.doc !== doc) return;
+      if (destroyed || current !== generation || view.state.doc !== doc) return;
       setFileDiagnostics(
         path,
         GRADLE_CATALOG_REFERENCE_PRODUCER,
@@ -54,15 +54,11 @@ function inspection(path: string): Extension {
       );
     };
     const schedule = () => {
+      generation++;
       clearTimeout(timer);
       timer = setTimeout(() => void check(), DELAY_MS);
     };
-    const offEditor = onEditorEvent((e) => {
-      if (e.type === "docChanged" && SETTINGS.test(e.path)) schedule();
-    });
-    const offFiles = onIdeEvent("fsChanged", (e) => {
-      if ([...e.created, ...e.modified, ...e.removed].some((file) => SETTINGS.test(file))) schedule();
-    });
+    const offSettings = onGradleSettingsChange(schedule);
     void check();
     return {
       update: (u) => {
@@ -70,8 +66,7 @@ function inspection(path: string): Extension {
       },
       destroy: () => {
         destroyed = true;
-        offEditor();
-        offFiles();
+        offSettings();
         clearTimeout(timer);
         release();
       },
@@ -81,5 +76,6 @@ function inspection(path: string): Extension {
 
 export function unresolvedCatalogReferences({ path, virtual, readOnly }: EditorDocContext): Extension {
   if (virtual || readOnly || !path.endsWith(".toml")) return [];
-  return gatedGradleCatalogExtension(path, () => inspection(path));
+  // Not for a catalog only a build further out imports: that build can add entries in ways not read here.
+  return gatedGradleCatalogExtension(path, () => inspection(path), isDeclaredCatalogFile);
 }

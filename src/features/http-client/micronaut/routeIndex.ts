@@ -8,7 +8,6 @@ import { ipcPath } from "@/platform/paths";
 import { endpointsChanged, registerEndpointProvider, type EndpointEntry } from "@/workbench/contributions";
 import {
   foldersOf,
-  indexKey,
   isScannable,
   normal,
   projectOf,
@@ -17,6 +16,7 @@ import {
   sourceAt,
   type Change,
 } from "../jaxrs/routeIndex";
+import { indexKey } from "../indexKey";
 import type { JaxrsSource } from "../jaxrs/routes";
 import { constantPool, type ConstantPool } from "../spring/constants";
 import type { Controller } from "../spring/endpoints";
@@ -127,7 +127,7 @@ function settle(root: string): Promise<Snapshot> {
     const sources = changes.size ? await reread(previous, changes, root, project, declaresMicronaut) : previous;
     entry.folders = foldersOf(sources.keys());
     const pool = constantPool();
-    await pool.load([...sources.values()].map((s) => s.file));
+    await pool.loadAll([...sources.values()].map((s) => s.file));
     const routes = micronautRoutes([...sources.values()], (file) => pool.resolverFor(file));
     entry.snapshot = { sources, pool, routes };
     return entry.snapshot;

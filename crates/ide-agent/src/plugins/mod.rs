@@ -211,7 +211,7 @@ pub fn discover_plugins(workspaces: &[PathBuf], home: Option<&Path>) -> Vec<Agen
         }
 
         // Claude Code (`~/.claude/plugins/installed_plugins.json` + `~/.claude/plugins/cache/*`).
-        for discovered in discover_claude_plugins(&home.join(".claude")) {
+        for discovered in discover_claude_plugins(&claude_config_dir(home)) {
             let ClaudeDiscoveredPlugin { dir, marketplace, enabled, scope, project_path } = discovered;
             if scope == McpScope::Workspace {
                 for workspace in &all_ws {
@@ -363,7 +363,7 @@ fn supports_harness(formats: &[AgentPluginFormat], harness: &str) -> bool {
 fn native_store_root(source: AgentPluginSource, user_home: Option<&Path>) -> IdeResult<PathBuf> {
     let home = user_home.ok_or_else(|| IdeError::unavailable("Cannot locate user home directory"))?;
     Ok(home.join(match source {
-        AgentPluginSource::ClaudeUser => ".claude/plugins/cache",
+        AgentPluginSource::ClaudeUser => return Ok(claude_config_dir(home).join("plugins/cache")),
         AgentPluginSource::CopilotUser => ".copilot/installed-plugins",
         AgentPluginSource::CodexUser => ".codex/plugins/cache",
         AgentPluginSource::GeminiUser => ".gemini/extensions",
@@ -422,7 +422,7 @@ fn native_settings_path(
         }
     };
     Ok(match (source, scope) {
-        (AgentPluginSource::ClaudeUser, McpScope::User) => root.join(".claude/settings.json"),
+        (AgentPluginSource::ClaudeUser, McpScope::User) => claude_config_dir(root).join("settings.json"),
         (AgentPluginSource::ClaudeUser, McpScope::Workspace) => root.join(".claude/settings.json"),
         (AgentPluginSource::CopilotUser, McpScope::User) => root.join(".copilot/settings.json"),
         (AgentPluginSource::CopilotUser, McpScope::Workspace) => root.join(".github/copilot/settings.json"),
@@ -879,7 +879,7 @@ fn register_native_plugin(
     let _guard = native_config_guard();
     if plugin.source == AgentPluginSource::ClaudeUser {
         let home = user_home.ok_or_else(|| IdeError::unavailable("Cannot locate user home directory"))?;
-        let path = home.join(".claude/plugins/installed_plugins.json");
+        let path = claude_config_dir(home).join("plugins/installed_plugins.json");
         let mut root = read_json_object(&path)?;
         root.insert("version".to_owned(), json!(2));
         let plugins = root
@@ -1069,7 +1069,7 @@ pub fn discover_marketplaces(policy: &PluginsPolicy, home: Option<&Path>) -> Vec
     }
     if let Some(home) = home {
         // Claude's `known_marketplaces.json`
-        if let Ok(text) = std::fs::read_to_string(home.join(".claude/plugins/known_marketplaces.json"))
+        if let Ok(text) = std::fs::read_to_string(claude_config_dir(home).join("plugins/known_marketplaces.json"))
             && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&ide_core::jsonc::strip(&text))
         {
             for (name, val) in map {
@@ -1495,9 +1495,23 @@ pub fn preview_plugin(
         subpath_override.filter(|s| !s.trim().is_empty()).map(str::to_owned).or(parsed.subpath).unwrap_or_default();
     let commit_sha =
         fetcher.git_commit_sha(RepoRef { owner: &parsed.owner, repo: &parsed.repo, git_ref: &git_ref }, cancel)?;
+    // Pin the commit's real root tree, not `git_tree(commit_sha)`: GitHub's
+    // `/git/trees/{ref}` endpoint echoes the requested ref in `sha`, so when the
+    // ref is a commit SHA the response's `sha` is the commit, not its root tree.
+    // `install_plugin` compares the previewed tree against `git_commit_tree_sha`,
+    // which only matches when the preview pins the commit's actual root tree SHA.
+    let root_tree_sha = fetcher.git_commit_tree_sha(&parsed.owner, &parsed.repo, &commit_sha, cancel)?;
     let target = RepoRef { owner: &parsed.owner, repo: &parsed.repo, git_ref: &commit_sha };
-    let scanned =
-        fetch_and_scan_subtree(fetcher, target, &subpath, None, MAX_PLUGIN_FILES, MAX_PLUGIN_BYTES, "plugin", cancel)?;
+    let scanned = fetch_and_scan_subtree(
+        fetcher,
+        target,
+        &subpath,
+        Some(&root_tree_sha),
+        MAX_PLUGIN_FILES,
+        MAX_PLUGIN_BYTES,
+        "plugin",
+        cancel,
+    )?;
     let fallback_name = subpath.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(&parsed.repo);
     let entries = match marketplace {
         Some(_) => remote_marketplace_entries(fetcher, &parsed.owner, &parsed.repo, cancel)?,
@@ -1713,8 +1727,10 @@ pub fn install_plugin(
         PathBuf::from(prov.local_path.as_deref().unwrap_or_default())
     } else {
         // Anchored at home, so a symlinked store root (e.g. `~/.claude/plugins`) is refused too.
+        let anchor = if target_parent.starts_with(home) { home.to_path_buf() } else { claude_config_dir(home) };
+        std::fs::create_dir_all(&anchor)?;
         write_staged_subtree(
-            home,
+            &anchor,
             &target_parent,
             &folder_name,
             req.overwrite,
@@ -1909,7 +1925,10 @@ fn inspect_fetched_subtree(
         } else if rel == ".lsp.json" || rel == "lsp.json" {
             has_lsp = true;
             native_harnesses.insert("claude".into());
-        } else if rel == ".app.json" || rel.starts_with("extensions/") {
+        } else if COPILOT_LSP_FILES.contains(&rel.as_str()) {
+            has_lsp = true;
+            native_harnesses.insert("copilot".into());
+        } else if rel == ".app.json" {
             has_canvas_or_app = true;
         }
     }
@@ -1920,10 +1939,15 @@ fn inspect_fetched_subtree(
         stdio_commands,
         lsp_commands,
         monitor_commands,
+        extensions,
         hook_files,
         capability_hash,
         ..
     } = executable;
+    if !extensions.is_empty() {
+        has_canvas_or_app = true;
+        native_harnesses.insert("copilot".into());
+    }
 
     if formats.is_empty()
         && skill_names.is_empty()
@@ -1932,6 +1956,7 @@ fn inspect_fetched_subtree(
         && hook_files.is_empty()
         && lsp_commands.is_empty()
         && monitor_commands.is_empty()
+        && extensions.is_empty()
         && subagent_count == 0
         && command_count == 0
     {
@@ -1965,6 +1990,7 @@ fn inspect_fetched_subtree(
             stdio_commands,
             lsp_commands,
             monitor_commands,
+            extensions,
             has_lsp,
             has_canvas_or_app,
             native_harnesses: native_harnesses.into_iter().collect(),
@@ -2221,12 +2247,55 @@ fn read_default_component(
     value
 }
 
+/// Language server files only Copilot CLI reads: of an Agent Plugins 1.0 plugin, of a legacy one,
+/// and the place its reference suggests.
+const COPILOT_LSP_FILES: [&str; 3] = ["com.github.copilot/lsp.json", ".github/lsp.json", "lsp-config/servers.json"];
+
+/// Folders whose JavaScript modules Copilot CLI runs with Node.js.
+const COPILOT_EXTENSION_DIRS: [&str; 2] = ["extensions", "com.github.copilot/extensions"];
+
+/// What a manifest's `extensions` names as Copilot extension folders: a path, a list of them or
+/// `{ "paths": … }`. In Agent Plugins 1.0 the field holds client data by namespace instead.
+fn declared_extension_dirs(value: &Value, out: &mut BTreeSet<String>) {
+    match value {
+        Value::String(raw) => {
+            out.insert(raw.trim().to_owned());
+        }
+        Value::Array(items) => items.iter().for_each(|item| declared_extension_dirs(item, out)),
+        Value::Object(map) => {
+            for nested in [map.get("paths"), map.get("com.github.copilot").and_then(|own| own.get("extensions"))] {
+                nested.into_iter().for_each(|nested| declared_extension_dirs(nested, out));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Lists each extension in the folder `raw` by its path and pins every file of it.
+fn collect_extensions(raw: &str, files: &dyn PluginFiles, out: &mut BTreeSet<String>, opaque: &mut OpaqueFiles) {
+    let rel = hook_token_relative_path(raw).map(|rel| rel.trim_end_matches('/').to_owned());
+    let mut found = rel.as_deref().map(|rel| files.files_under(rel)).unwrap_or_default();
+    if let Some(rel) = rel.as_ref().filter(|rel| found.is_empty() && files.digest(rel).is_some()) {
+        found.push(rel.clone());
+    }
+    for file in found {
+        let dir = rel.as_deref().unwrap_or_default();
+        let below = file.strip_prefix(dir).unwrap_or_default().trim_start_matches('/');
+        let name = below.split('/').next().unwrap_or_default();
+        out.insert(if name.is_empty() { dir.to_owned() } else { format!("{dir}/{name}") });
+        let digest = files.digest(&file);
+        opaque.insert(file, digest);
+    }
+}
+
 /// What a plugin can execute, resolved identically for previews and installed folders.
 struct ExecutableCapabilities {
     mcp_names: BTreeSet<String>,
     stdio_commands: Vec<String>,
     lsp_commands: Vec<String>,
     monitor_commands: Vec<String>,
+    /// Copilot extensions, by path.
+    extensions: Vec<String>,
     hook_files: Vec<String>,
     hook_harnesses: BTreeSet<String>,
     capability_hash: Option<String>,
@@ -2315,13 +2384,32 @@ fn resolve_executable_capabilities(files: &dyn PluginFiles, entries: &[&Value]) 
             collect_in_memory_mcp_summary(&value, files, &mut mcp_names, &mut stdio_commands, &mut opaque);
         }
     }
-    for rel in [".lsp.json", "lsp.json"] {
+    for rel in [".lsp.json", "lsp.json"].into_iter().chain(COPILOT_LSP_FILES) {
         if let Some(value) = read_default_component(rel, files, &mut opaque, &mut lsp_commands) {
             collect_lsp_commands(&value, files, &mut lsp_commands, &mut opaque, &mut HashSet::new());
         }
     }
     if let Some(value) = read_default_component("monitors/monitors.json", files, &mut opaque, &mut monitor_commands) {
         collect_monitor_commands(&value, files, &mut monitor_commands, &mut opaque, &mut HashSet::new());
+    }
+    let mut extensions = BTreeSet::new();
+    for rel in COPILOT_EXTENSION_DIRS {
+        collect_extensions(rel, files, &mut extensions, &mut opaque);
+    }
+    let mut declared = BTreeSet::new();
+    for (_, manifest) in &manifests {
+        manifest.get("extensions").into_iter().for_each(|value| declared_extension_dirs(value, &mut declared));
+    }
+    for raw in declared {
+        let before = opaque.len();
+        collect_extensions(&raw, files, &mut extensions, &mut opaque);
+        // Outside the plugin or missing: listed by name, as Copilot CLI may still find it.
+        if opaque.len() == before
+            && !COPILOT_EXTENSION_DIRS.contains(&raw.trim_start_matches("./").trim_end_matches('/'))
+        {
+            opaque.insert(raw.clone(), None);
+            extensions.insert(raw);
+        }
     }
     if !monitor_commands.is_empty() {
         hook_harnesses.insert("claude".into());
@@ -2357,6 +2445,7 @@ fn resolve_executable_capabilities(files: &dyn PluginFiles, entries: &[&Value]) 
         stdio_commands,
         lsp_commands,
         monitor_commands,
+        extensions: extensions.into_iter().collect(),
         hook_files: hook_files.into_iter().collect(),
         hook_harnesses,
         capability_hash,
@@ -2480,12 +2569,7 @@ fn collect_lsp_commands(
                 return;
             }
             for (name, entry) in obj {
-                let Some(cmd) = entry.get("command").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
-                else {
-                    continue;
-                };
-                let mut parts = vec![cmd.to_owned()];
-                parts.extend(extract_string_array(entry.get("args")));
+                let args = extract_string_array(entry.get("args"));
                 let env = entry
                     .get("env")
                     .and_then(Value::as_object)
@@ -2494,10 +2578,19 @@ fn collect_lsp_commands(
                     .map(|(key, value)| format!("{}={}", key, scalar_capability_value(value)))
                     .collect::<Vec<_>>()
                     .join(" ");
-                if !env.is_empty() {
-                    parts.push(format!("env:{env}"));
+                // Copilot CLI takes a script per shell instead of `command`.
+                for (key, shell) in [("command", None), ("bash", Some("bash")), ("powershell", Some("powershell"))] {
+                    let Some(cmd) = entry.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+                    else {
+                        continue;
+                    };
+                    let mut parts: Vec<String> = shell.into_iter().chain([cmd]).map(str::to_owned).collect();
+                    parts.extend(args.iter().cloned());
+                    if !env.is_empty() {
+                        parts.push(format!("env:{env}"));
+                    }
+                    out.insert(format!("{name}: {}", parts.join(" ")));
                 }
-                out.insert(format!("{name}: {}", parts.join(" ")));
             }
         }
         _ => {}
@@ -2796,7 +2889,11 @@ pub fn inspect_plugin_dir(
         has_canvas_or_app = true;
         native_harnesses.insert("codex".into());
     }
-    if dir.join("extensions").is_dir() {
+    if COPILOT_LSP_FILES.iter().any(|rel| dir.join(rel).is_file()) {
+        has_lsp = true;
+        native_harnesses.insert("copilot".into());
+    }
+    if !executable.extensions.is_empty() {
         has_canvas_or_app = true;
         native_harnesses.insert("copilot".into());
     }
@@ -2809,6 +2906,7 @@ pub fn inspect_plugin_dir(
                 && hook_rel_names.is_empty()
                 && executable.lsp_commands.is_empty()
                 && executable.monitor_commands.is_empty()
+                && executable.extensions.is_empty()
                 && subagent_count == 0
                 && command_count == 0)
         {
@@ -2868,6 +2966,7 @@ pub fn inspect_plugin_dir(
             stdio_commands: executable.stdio_commands,
             lsp_commands: executable.lsp_commands,
             monitor_commands: executable.monitor_commands,
+            extensions: executable.extensions,
             has_lsp,
             has_canvas_or_app,
             native_harnesses: native_harnesses.into_iter().collect(),
@@ -3589,6 +3688,16 @@ struct ClaudeDiscoveredPlugin {
     project_path: Option<PathBuf>,
 }
 
+/// Claude Code's configuration directory (see [`crate::native::claude::cli::config_dir`]). The user's
+/// environment only says where the one of their own home is.
+fn claude_config_dir(home: &Path) -> PathBuf {
+    claude_config_dir_of(home, crate::home_dir().as_deref(), crate::native::claude::cli::config_dir(&[]))
+}
+
+fn claude_config_dir_of(home: &Path, own_home: Option<&Path>, configured: Option<PathBuf>) -> PathBuf {
+    configured.filter(|_| own_home == Some(home)).unwrap_or_else(|| home.join(".claude"))
+}
+
 fn discover_claude_plugins(claude_dir: &Path) -> Vec<ClaudeDiscoveredPlugin> {
     let mut out = Vec::new();
     let mut seen: HashSet<(PathBuf, McpScope, Option<PathBuf>)> = HashSet::new();
@@ -4109,7 +4218,9 @@ fn parse_marketplace_json_remote(
                     };
                     (spec, String::new(), Some(ext_repo), false)
                 }
-                "git-subdir" => {
+                // `url` is the plain-git variant of `git-subdir` (external repo, optional
+                // `path` subdirectory, optional pinned `ref`/`sha`); same validation applies.
+                "url" | "git-subdir" => {
                     let Some(ext_repo) = obj
                         .get("repo")
                         .or_else(|| obj.get("url"))
@@ -4182,7 +4293,7 @@ fn plugin_installed_in(
     match source {
         AgentPluginSource::ClaudeUser => {
             let (Some(home), Some(key)) = (user_home, key) else { return (false, false) };
-            let records = read_json_object(&home.join(".claude/plugins/installed_plugins.json"))
+            let records = read_json_object(&claude_config_dir(home).join("plugins/installed_plugins.json"))
                 .ok()
                 .and_then(|root| root.get("plugins").and_then(|p| p.get(&key)).and_then(Value::as_array).cloned())
                 .unwrap_or_default();

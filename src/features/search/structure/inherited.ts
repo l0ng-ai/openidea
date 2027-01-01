@@ -3,8 +3,6 @@
  * hierarchy + the supertypes' document symbols), minus the ones the type
  * itself or a nearer supertype declares.
  */
-import { javaLanguage } from "@codemirror/lang-java";
-import type { Text } from "@codemirror/state";
 import { baseName, isUnplaced, outlineSignature, simpleTypeNames, typeOf } from "@/editor/navigation/structureNav";
 import type { HierarchyItem, OutlineItem, Pos } from "@/platform/ipc";
 import { isTypeKind } from "../common/open";
@@ -31,25 +29,6 @@ const SKIPPED = new Set(["constructor"]);
 
 /** Key of a type in the current file: its identifier's position. */
 export const typeKey = (item: OutlineItem) => `${item.selection_range.start.line}:${item.selection_range.start.col}`;
-
-export function javaRecordComponents(source: Text): Map<string, string[]> {
-  const records = new Map<string, string[]>();
-  javaLanguage.parser.parse(source.toString()).iterate({
-    enter(node) {
-      if (node.name !== "RecordDeclaration") return;
-      const name = node.node.getChild("Definition");
-      const header = node.node.getChild("RecordHeader");
-      if (!name || !header) return;
-      const line = source.lineAt(name.from);
-      const components = header.getChildren("RecordComponent").flatMap((component) => {
-        const definition = component.getChild("Definition");
-        return definition ? [source.sliceString(definition.from, definition.to)] : [];
-      });
-      records.set(`${line.number - 1}:${name.from - line.from}`, components);
-    },
-  });
-  return records;
-}
 
 /** Every type declared in `items`, nested ones included. */
 export function typesIn(items: readonly OutlineItem[], out: OutlineItem[] = []): OutlineItem[] {

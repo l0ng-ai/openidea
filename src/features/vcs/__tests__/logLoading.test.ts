@@ -33,6 +33,8 @@ vi.mock("../RevisionChooser", async (original) => ({
   chooseRepositoryRevision: api.chooseSource,
 }));
 
+import { useFormFactor } from "@/platform/formFactor";
+import { commands } from "@/platform/ipc";
 import { commitKey } from "../multiRoot";
 import { useVcs } from "../store";
 import { DEFAULT_LOG_OPTIONS, useLogOptions } from "../logOptions";
@@ -48,10 +50,13 @@ import {
   goToLogTop,
   goToRef,
   installGitLog,
+  loadMore,
   logState,
   openLogTab,
   selectGitTab,
   PAGE,
+  PHONE_PAGE,
+  prefetchRows,
   reloadLog,
   revealCommit,
   setLogBranches,
@@ -373,6 +378,27 @@ describe("commit navigation", () => {
     expect(useGitLog.getState().selected).toBe(commitKey({ ...target, repo: "/repo" }));
     expect(api.log.mock.calls.some((call) => call[1].seek === target.id)).toBe(true);
     expect(api.log.mock.calls.length).toBeLessThan(5);
+  });
+
+  it("loads small pages on a phone and leaves the branch list to what shows it", async () => {
+    const history = Array.from({ length: 180 }, (_, i) => ({ ...c(`h${i}`), logPosition: i, logTotal: 180 }));
+    api.log.mockImplementation(async (_repo: string, q: LogQuery) => ok(history.slice(q.skip, q.skip + q.limit)));
+    const branches = vi.spyOn(commands, "vcsBranches");
+    useFormFactor.setState({ formFactor: "phone", touch: true });
+    try {
+      await reloadLog();
+      expect(useGitLog.getState().commits).toHaveLength(PHONE_PAGE);
+      expect(prefetchRows()).toBeLessThan(PHONE_PAGE);
+      await loadMore();
+      expect(api.log.mock.lastCall?.[1]).toMatchObject({ skip: PHONE_PAGE, limit: PHONE_PAGE });
+      await loadMore();
+      await loadMore();
+      expect(useGitLog.getState().done).toBe(true);
+      expect(useGitLog.getState().commits.map((row) => row.id)).toEqual(history.map((row) => row.id));
+      expect(branches).not.toHaveBeenCalled();
+    } finally {
+      useFormFactor.setState({ formFactor: "desktop", touch: false });
+    }
   });
 
   it("goes to the top of the filtered history without loading the commits in between", async () => {

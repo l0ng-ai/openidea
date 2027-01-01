@@ -3,9 +3,11 @@
 //! [`parse`] splits a file into requests, [`env`] resolves `{{variables}}` from
 //! `http-client(.private).env.json`, [`exec`] sends a request (cancellable,
 //! timed), [`grpc`] sends the `GRPC` ones, [`cookies`] keeps cookies between requests and [`history`] keeps the
-//! responses. [`client`] builds every HTTP client
+//! responses. [`auth`] gets OAuth 2.0 tokens for them. [`client`] builds every HTTP client
 //! of the backend, with the proxy of System Settings › HTTP Proxy.
+//! [`oauth`] has the common parts of a sign-in in the web browser.
 
+pub mod auth;
 mod body;
 mod budget;
 mod charset;
@@ -21,11 +23,17 @@ mod import_run;
 #[cfg(target_os = "macos")]
 mod pac;
 #[cfg(target_os = "macos")]
+mod pac_proxy;
+#[cfg(target_os = "macos")]
 pub use pac::system_route;
+#[cfg(target_os = "macos")]
+pub use pac_proxy::child_proxy_url;
+pub mod oauth;
 pub mod parse;
 mod script;
 pub mod tunnel;
 
+pub use auth::{AuthConfiguration, AuthTokens, TokenStore};
 pub use body::RequestBody;
 pub use cookies::{CookieJar, HttpCookie};
 pub use env::{EnvSearch, Environments, HttpEnvironmentSource};
@@ -63,6 +71,8 @@ pub struct RunInput<'a> {
     pub env_dir: Option<&'a Path>,
     /// Saved cookies, for pre-request scripts to read those of the request's URL.
     pub cookies: Option<&'a Arc<CookieJar>>,
+    /// The tokens of [`auth::plan`], for `$auth.token("id")`.
+    pub auth: Option<&'a AuthTokens>,
 }
 
 impl<'a> RunInput<'a> {
@@ -85,6 +95,7 @@ impl<'a> RunInput<'a> {
             env_mount: None,
             env_dir: None,
             cookies: None,
+            auth: None,
         }
     }
 }
@@ -132,6 +143,7 @@ pub async fn run(
     let env_dir = input.env_dir.map(Path::to_path_buf);
     let jar = input.cookies.cloned();
     let cookies = jar.clone();
+    let auth = input.auth.cloned();
     let globals_prepare = globals.clone();
     let cancel_prepare = cancel.clone();
     let prepared = tokio::task::spawn_blocking(move || {
@@ -147,6 +159,7 @@ pub async fn run(
                 env_mount: env_mount.as_deref(),
                 env_dir: env_dir.as_deref(),
                 cookies: cookies.as_ref(),
+                auth: auth.as_ref(),
             },
             &globals_prepare,
             &cancel_prepare,
@@ -187,7 +200,8 @@ pub async fn execute_prepared_with_history(
 /// Like [`execute_prepared_with_history`], streaming response headers and body chunks through
 /// `on_event` as they arrive. Stopping after headers have arrived keeps the partial response in
 /// the returned exchange without running response-handler scripts; a `>>` file or raw history
-/// body is only kept when the response arrived in full.
+/// body is only kept when the response arrived in full. Without `>>` / `>>!`, reading stops
+/// once the body passes the 256 MiB history cap.
 pub async fn execute_prepared_stream<F>(
     prepared: PreparedRun,
     file: Option<&Path>,
@@ -425,7 +439,7 @@ fn resolve_redirect_path(
             "response redirect `{written}` requires a saved request file or an open project"
         )));
     };
-    let canonical_boundary = std::fs::canonicalize(boundary).unwrap_or_else(|_| boundary.to_path_buf());
+    let canonical_boundary = ide_core::canonicalize(boundary).unwrap_or_else(|_| boundary.to_path_buf());
     let candidate = if Path::new(trimmed).is_absolute() {
         std::path::PathBuf::from(trimmed)
     } else {
@@ -439,7 +453,7 @@ fn resolve_redirect_path(
 
     if let Ok(meta) = std::fs::symlink_metadata(&normalized) {
         if meta.file_type().is_symlink() {
-            let resolved = std::fs::canonicalize(&normalized)
+            let resolved = ide_core::canonicalize(&normalized)
                 .map_err(|_| IdeError::invalid(format!("response redirect `{written}` is outside the project")))?;
             if !resolved.starts_with(&canonical_boundary) {
                 return Err(IdeError::invalid(format!("response redirect `{written}` is outside the project")));
@@ -468,7 +482,7 @@ fn resolve_redirect_path(
         };
         existing = parent;
     }
-    let mut resolved = std::fs::canonicalize(existing)
+    let mut resolved = ide_core::canonicalize(existing)
         .map_err(|_| IdeError::invalid(format!("response redirect `{written}` is outside the project")))?;
     if !resolved.starts_with(&canonical_boundary) {
         return Err(IdeError::invalid(format!("response redirect `{written}` is outside the project")));
@@ -565,6 +579,7 @@ fn prepare_unchecked(
             base_dir: base_dir.as_deref(),
             overrides: input.overrides,
             cookies: input.cookies,
+            auth: input.auth,
             budget: Rc::clone(&budget),
         })
         .map_err(|error| match error {
@@ -587,6 +602,7 @@ fn prepare_unchecked(
             request_vars: &request_vars,
             dynamic: &dynamic,
             overrides: input.overrides,
+            auth: input.auth,
         },
     )?;
     budget.check()?;

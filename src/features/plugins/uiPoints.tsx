@@ -25,9 +25,10 @@ import { executeAction, getAction } from "@/platform/actions";
 import { evaluateWhen, getContext, useContextKeys } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { isMacHost, registerExtensionBindings } from "@/platform/keymap";
-import { addFileIconProvider, bumpFileIconRevision, registerExternalIcons, type MenuItem } from "@/ui";
+import { addFileIconProvider, bumpFileIconRevision, lazyComponent, registerExternalIcons, type MenuItem } from "@/ui";
 import {
   buildNodesArg,
+  MARKDOWN_CODE_BLOCK_SLOT,
   buildNodeWhenContext,
   registerBuildNodeMenuProvider,
   registerDatabaseColumnMenuProvider,
@@ -35,12 +36,14 @@ import {
   registerDatabaseSchemaMenuProvider,
   registerDatabaseSourceMenuProvider,
   registerDatabaseTableMenuProvider,
+  databaseColumnWhen,
+  databaseSchemaWhen,
+  databaseSourceWhen,
+  databaseTableWhen,
   type DatabaseColumnContext,
   type DatabaseSchemaContext,
   type DatabaseSourceContext,
   type DatabaseTableContext,
-} from "@/workbench/contributions";
-import {
   defaultTextEditorWrapperFor,
   firstMatchedFileEditorCandidate,
   maybeEditorService,
@@ -75,7 +78,7 @@ import { matchesPattern } from "./fileMatch";
 import { pluginIconName } from "./pluginIcon";
 import { resourceWhenContext } from "./resourceContext";
 import { projectMarkerIcon, type MarkerIconDecl } from "./markerIcons";
-import { usePlugins } from "./store";
+import { isGranted, usePlugins } from "./store";
 import { pluginActionId } from "./points";
 import { defineUiPoint } from "./projection";
 import { declareStatusItem } from "./runtimeUi";
@@ -108,14 +111,9 @@ import { projectRunConfigType, type RunConfigTypeDecl } from "./views/runConfigF
 import { projectRunAnything, type RunAnythingDecl } from "./runAnything";
 import { projectUrlHandler, type UrlHandlerDecl } from "./urlHandlers";
 import { registerContentActions } from "./views/contentActions";
-import {
-  PluginContentEditor,
-  pluginContentEditorDocument,
-  pluginContentEditorIcon,
-  pluginContentEditorTitle,
-} from "./views/contentEditor";
+import { pluginContentEditorDocument, pluginContentEditorIcon, pluginContentEditorTitle } from "./views/contentSession";
 import { type DocumentSessionDecl, PLUGIN_CONTENT_EDITOR_KIND } from "./views/contentTab";
-import { PLUGIN_LOG_EDITOR_KIND, PluginLogEditor, pluginLogEditorTitle } from "./views/logEditor";
+import { PLUGIN_LOG_EDITOR_KIND, pluginLogEditorTitle } from "./views/logEditorKind";
 import {
   PLUGIN_WEB_TAB_EDITOR_KIND,
   clearWebTabs,
@@ -164,6 +162,7 @@ interface MenuDecl {
     | "database.source.context"
     | "database.schema.context"
     | "database.column.context"
+    | "database.toolbar"
     | "openIn"
     | "runConsole.toolbar"
     | "customEditor.toolbar"
@@ -171,10 +170,12 @@ interface MenuDecl {
     | "maven.context"
     | "maven.toolbar"
     | "gradle.context"
-    | "gradle.toolbar";
+    | "gradle.toolbar"
+    | "markdown.codeBlock";
   view?: string | null;
   command: string;
   projectViewContext?: boolean;
+  primary?: boolean;
   when?: string | null;
   /** Groups the plugin's entries of one context menu under this label. */
   submenu?: string | null;
@@ -326,11 +327,7 @@ export function pluginDatabaseTableMenuItems(tables: readonly DatabaseTableConte
       !tables.every((table) =>
         evaluateWhen(decl.when ?? undefined, {
           ...getContext(),
-          databaseDriver: table.driver,
-          databaseObjectKind: table.kind,
-          databaseSchema: table.schema,
-          databaseTable: table.table,
-          databaseSelectionCount: tables.length,
+          ...databaseTableWhen(table, tables.length),
         }),
       )
     )
@@ -357,11 +354,7 @@ export function pluginDatabaseSourceMenuItems(sources: readonly DatabaseSourceCo
       !sources.every((source) =>
         evaluateWhen(decl.when ?? undefined, {
           ...getContext(),
-          databaseDriver: source.driver,
-          databaseObjectKind: "source",
-          databaseSourceId: source.sourceId,
-          databaseReadOnly: source.readOnly,
-          databaseSelectionCount: sources.length,
+          ...databaseSourceWhen(source, sources.length),
         }),
       )
     )
@@ -394,10 +387,7 @@ export function pluginDatabaseSchemaMenuItems(schemas: readonly DatabaseSchemaCo
       !schemas.every((entry) =>
         evaluateWhen(decl.when ?? undefined, {
           ...getContext(),
-          databaseDriver: entry.driver,
-          databaseObjectKind: entry.kind,
-          databaseSchema: entry.schema,
-          databaseSelectionCount: schemas.length,
+          ...databaseSchemaWhen(entry, schemas.length),
         }),
       )
     )
@@ -437,13 +427,7 @@ export function pluginDatabaseColumnMenuItems(columns: readonly DatabaseColumnCo
       !columns.every((col) =>
         evaluateWhen(decl.when ?? undefined, {
           ...getContext(),
-          databaseDriver: col.driver,
-          databaseObjectKind: "column",
-          databaseSchema: col.schema,
-          databaseTable: col.table,
-          databaseColumn: col.column,
-          databaseColumnType: col.typeName,
-          databaseSelectionCount: columns.length,
+          ...databaseColumnWhen(col, columns.length),
         }),
       )
     )
@@ -572,11 +556,12 @@ function projectMenu(pluginId: string, decl: MenuDecl, plugin: PluginInfo): () =
     decl.menu === "editor.title" ||
     decl.menu === "mainToolbar" ||
     decl.menu === "runConsole.toolbar" ||
+    decl.menu === "database.toolbar" ||
     decl.menu === "maven.toolbar" ||
     decl.menu === "gradle.toolbar"
   ) {
     const action = pluginActionId(pluginId, decl.command);
-    const label = getAction(action)?.title ?? `${plugin.name}: ${decl.command}`;
+    const label = decl.commandTitle ?? getAction(action)?.title ?? `${plugin.name}: ${decl.command}`;
     return registerMenuSlotItem(decl.menu === "commit.message" ? "commitMessage" : decl.menu, {
       action,
       label,
@@ -585,9 +570,39 @@ function projectMenu(pluginId: string, decl: MenuDecl, plugin: PluginInfo): () =
       when: decl.when ?? null,
     });
   }
+  if (decl.menu === "markdown.codeBlock") return projectCodeBlockMenu(pluginId, decl, plugin);
   const key = `${++menuSeq}`;
   contextItems.set(key, { pluginId, decl });
   return () => void contextItems.delete(key);
+}
+
+/** A button on Markdown code blocks, while `editor.read` is granted: its command gets the block's text. */
+function projectCodeBlockMenu(pluginId: string, decl: MenuDecl, plugin: PluginInfo): () => void {
+  const action = pluginActionId(pluginId, decl.command);
+  let remove: (() => void) | null = null;
+  const refresh = () => {
+    const show = isGranted(pluginId, "editor.read");
+    if (show === !!remove) return;
+    if (!show) {
+      remove?.();
+      remove = null;
+      return;
+    }
+    remove = registerMenuSlotItem(MARKDOWN_CODE_BLOCK_SLOT, {
+      action,
+      label: decl.commandTitle ?? getAction(action)?.title ?? `${plugin.name}: ${decl.command}`,
+      verbatim: true,
+      icon: getAction(action)?.icon ?? pluginIconName(pluginId, plugin.icon),
+      when: decl.when ?? null,
+      primary: decl.primary,
+    });
+  };
+  const offPlugins = usePlugins.subscribe(refresh);
+  refresh();
+  return () => {
+    offPlugins();
+    remove?.();
+  };
 }
 
 // --- commit checks ----------------------------------------------------------------
@@ -1083,14 +1098,14 @@ export function startViewUi(
     }),
     registerEditorKind({
       kind: PLUGIN_LOG_EDITOR_KIND,
-      component: PluginLogEditor,
+      component: lazyComponent(() => import("./views/logEditor").then((m) => m.PluginLogEditor)),
       keepAlive: true,
       title: pluginLogEditorTitle,
       icon: () => "file-log",
     }),
     registerEditorKind({
       kind: PLUGIN_CONTENT_EDITOR_KIND,
-      component: PluginContentEditor,
+      component: lazyComponent(() => import("./views/contentEditor").then((m) => m.PluginContentEditor)),
       keepAlive: true,
       restorable: true,
       title: pluginContentEditorTitle,

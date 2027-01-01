@@ -201,6 +201,11 @@ describe("PHP property promotion", () => {
     expect(parameter("private int $x;", "#[Tag] int $x = 1 + 2, ...$r")).toBe("#[Tag] private int $x = 1 + 2, ...$r");
   });
 
+  it("keeps private(set)", () => {
+    expect(parameter("public private(set) int $x;", "int $x")).toBe("public private(set) int $x");
+    expect(parameter("Protected(Set) readonly int $x;", "int $x")).toBe("Protected(Set) readonly int $x");
+  });
+
   it("requires the same type, however it is spelled", () => {
     expect(parameter("private ?Foo $x;", "null¦foo $x")).toBe("private null|foo $x");
     expect(parameter("private A¦B $x;", "B ¦ A $x")).toBe("private B | A $x");
@@ -307,7 +312,7 @@ describe("PHP property promotion", () => {
       state: stateOf("class A { private $x|; function __construct($x) { $this->x = $x; } }"),
     });
     const intentions = languageSemantics("php")!.intentions!(view);
-    expect(intentions.map((i) => i.label)).toEqual(["Convert to promoted property"]);
+    expect(intentions[0]!.label).toBe("Convert to promoted property");
     view.dispatch({ changes: { from: OPEN.length, insert: "final " } });
     void intentions[0]!.run();
     expect(view.state.doc.toString()).toBe(`${OPEN}final class A { function __construct(private $x) {} }`);

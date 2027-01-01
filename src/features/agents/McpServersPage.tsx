@@ -23,7 +23,9 @@ import { MCP_SERVER_PAGE } from "@/features/settings/pages/mcpServer";
 import { executeAction } from "@/platform/actions";
 import { formatMessage, useTx } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
+import { isPhoneApp } from "@/platform/phoneApp";
 import { useProject } from "@/platform/project";
+import { isWebMode } from "@/platform/webBridge";
 import {
   Button,
   Dialog,
@@ -54,6 +56,7 @@ import { formatArgs, parseArgs } from "./agentArgs";
 import { formatEnvLines, parseEnvLines } from "./agentEnv";
 import { defaultMcpBackend, useMcpCatalog, type McpBackend } from "./mcpModel";
 import { McpRegistryBrowse } from "./McpRegistryBrowse";
+import { McpSignInSection, takesSignIn, useMcpSignIns } from "./McpSignIn";
 import { AGENT_PLUGINS_PAGE, providerIcon } from "./model";
 import { agentIcon, useAgents } from "./store";
 import page from "./SettingsPage.module.css";
@@ -447,6 +450,8 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
     },
     [backend],
   );
+
+  const signIn = useMcpSignIns(backend, servers, probes, probeServer);
 
   const toggleServer = async (server: McpServer, enabled: boolean) => {
     setBusyId(server.id);
@@ -941,6 +946,20 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
                 );
               }}
               onDelete={() => void removeServer(resolvedSelected.server)}
+              signIn={
+                signIn.signIns &&
+                takesSignIn(resolvedSelected.server) && (
+                  <McpSignInSection
+                    server={resolvedSelected.server}
+                    signIns={signIn.signIns}
+                    attempt={signIn.attempts[resolvedSelected.server.id]}
+                    probe={probes[resolvedSelected.server.id]}
+                    canOpenBrowser={!isWebMode() && !isPhoneApp()}
+                    onSignIn={() => void signIn.signIn(resolvedSelected.server)}
+                    onSignOut={() => void signIn.signOut(resolvedSelected.server)}
+                  />
+                )
+              }
             />
           ) : resolvedSelected?.kind === "detected" ? (
             <DetectedServerDetail
@@ -1016,6 +1035,7 @@ function ConfiguredServerDetail({
   onEditJson,
   onCopyJson,
   onDelete,
+  signIn,
 }: {
   server: McpServer;
   probe?: McpProbeResult;
@@ -1029,6 +1049,7 @@ function ConfiguredServerDetail({
   onEditJson: () => void;
   onCopyJson: () => void;
   onDelete: () => void;
+  signIn?: ReactNode;
 }) {
   const tx = useTx();
   return (
@@ -1108,6 +1129,8 @@ function ConfiguredServerDetail({
           </Button>
         )}
       </div>
+
+      {signIn}
 
       <div className={masterStyles.detailSection}>
         <h4 className={masterStyles.detailSectionTitle}>

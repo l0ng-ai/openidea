@@ -71,6 +71,14 @@ export function unstagedSelection(nodes: readonly ChangeNode[]): FileStatus[] {
 }
 
 /**
+ * The files whose working side alone Rollback restores without the staging area: Group By Staging
+ * State still tells the rows under Unstaged Changes apart, and only they are selected (#11265).
+ */
+export function unstagedOnlySelection(nodes: readonly ChangeNode[]): FileStatus[] {
+  return nodes.every((node) => node.group === "unstaged") ? unstagedSelection(nodes) : [];
+}
+
+/**
  * Rollback of selected rows with the staging area on: Git's unstaged side of them, else the
  * rows of a working copy without an index (listed under Changes), which roll back whole.
  */

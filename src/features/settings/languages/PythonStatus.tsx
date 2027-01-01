@@ -9,7 +9,7 @@ import { notifications, registerEditorBanner, registerStatusItem, type EditorBan
 import { useEditorRegistry } from "@/editor/api";
 import { BarButton, Menu, type MenuItem } from "@/ui";
 import { Icon } from "@/ui/icons";
-import { effectivePython, interpreterTarget, targetChoices, useSdks, type Sdk } from "./api";
+import { detectSdks, effectivePython, interpreterTarget, targetChoices, useSdks, type Sdk } from "./api";
 import { CREATE_VENV_ACTION, isCreateVenvArgs, runCreateVenvTask } from "./createVenvTask";
 import { tildify } from "./components";
 import { validateRunTargets } from "@/platform/remoteSettings";
@@ -55,8 +55,35 @@ const markers = [
   ".python-version",
 ];
 
+/**
+ * Names that make a project change able to add or remove a Python interpreter: an
+ * environment directory, its `pyvenv.cfg` / `conda-meta` marker, or an interpreter binary.
+ */
+const environmentNames = new Set([".venv", "venv", "env", ".conda", "conda-meta", "pyvenv.cfg"]);
+
+function fileName(path: string): string {
+  return path.replaceAll("\\", "/").split("/").at(-1)!;
+}
+
+/** `path` relative to `root` when it lies inside it, so project folders above it do not count. */
+function insideProject(path: string, root: string): string {
+  const normalized = path.replaceAll("\\", "/");
+  const base = root.replaceAll("\\", "/").replace(/\/+$/, "");
+  return normalized.toLowerCase().startsWith(`${base.toLowerCase()}/`) ? normalized.slice(base.length + 1) : normalized;
+}
+
+function isEnvironmentPath(path: string): boolean {
+  return path
+    .replaceAll("\\", "/")
+    .split("/")
+    .some((segment) => {
+      const name = segment.toLowerCase();
+      return environmentNames.has(name) || /^python(?:3(?:\.\d+)?|w)?(?:\.exe)?$/.test(name);
+    });
+}
+
 export function isPythonPath(path: string): boolean {
-  const name = path.replaceAll("\\", "/").split("/").at(-1)!;
+  const name = fileName(path);
   return /\.(py|pyi|pyw)$/.test(name) || markers.includes(name) || /^requirements[\w.-]*\.txt$/.test(name);
 }
 
@@ -115,47 +142,41 @@ function PythonStatus() {
     if (!root || !visible || !trusted || !isTauri()) return;
     let live = true;
     let sequence = 0;
-    let detected: Promise<Sdk[]> | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const refresh = async () => {
+    // Only an interpreter-changing event forces a new scan; store updates we caused
+    // ourselves must follow up with the cached list rather than force again.
+    let pendingForce = false;
+    const refresh = async (force: boolean) => {
       const request = ++sequence;
       try {
-        const [python, sdks] = await Promise.all([
-          effectivePython(near),
-          (detected ??= call(commands.sdkDetect("python"))).then((found) => [
-            ...(useSdks.getState().byKind.python ?? []),
-            ...found,
-          ]),
-        ]);
+        const [python, sdks] = await Promise.all([effectivePython(near), detectSdks("python", force)]);
         if (live && sequence === request) usePopup.setState({ status: { root, configured, python, sdks } });
       } catch (e) {
         console.warn("Cannot refresh Python interpreter status", e);
       }
     };
-    const schedule = () => {
+    const schedule = (force = false) => {
+      if (force) pendingForce = true;
       clearTimeout(timer);
-      timer = setTimeout(() => void refresh(), 300);
+      timer = setTimeout(() => {
+        const force = pendingForce;
+        pendingForce = false;
+        void refresh(force);
+      }, 300);
     };
-    void refresh();
+    void refresh(false);
     const off = [
       onIdeEvent("fsChanged", (e) => {
-        if (e.created.length || e.removed.length) detected = undefined;
-        if (
-          e.created.length ||
-          e.removed.length ||
-          e.modified.some((path) => markers.includes(path.replaceAll("\\", "/").split("/").at(-1)!))
-        )
-          schedule();
+        const changed = [...e.created, ...e.removed];
+        const environment = changed.some((path) => isEnvironmentPath(insideProject(path, root)));
+        const marker = [...changed, ...e.modified].some((path) => markers.includes(fileName(path)));
+        if (environment || marker) schedule(true);
       }),
-      onIdeEvent("settingsChanged", () => {
-        detected = undefined;
-        schedule();
-      }),
+      onIdeEvent("settingsChanged", () => schedule(true)),
       // An environment created or added in Settings may live outside the project (conda's
       // envs directory), so no file event announces it; the configured path may not change.
       useSdks.subscribe((s, prev) => {
         if (s.byKind.python === prev.byKind.python) return;
-        detected = undefined;
         schedule();
       }),
     ];

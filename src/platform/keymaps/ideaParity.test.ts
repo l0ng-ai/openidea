@@ -23,6 +23,8 @@ describe("IDEA keymap parity", () => {
     ["editor.resetFontSizeAll", [], []],
     ["vcs.changelist.move", ["Meta+Shift+M"], ["Alt+Shift+M"]],
     ["vcs.changelist.edit", ["F2", "Shift+F6"], ["F2", "Shift+F6"]],
+    ["code.previousMethodOverload", ["Alt+Up"], ["Ctrl+Up"]],
+    ["code.nextMethodOverload", ["Alt+Down"], ["Ctrl+Down"]],
     ["code.quickDocumentation", ["F1", "Ctrl+J"], ["Ctrl+Q"]],
     ["code.externalDocumentation", ["Shift+F1"], ["Shift+F1"]],
     // Git.Branches: the macOS keymaps remove ⇧⌘` (it cycles windows there).
@@ -38,9 +40,11 @@ describe("IDEA keymap parity", () => {
     ["project.open", ["F4", "Meta+Down"], ["F4"]],
     ["project.quickPreview", ["Space"], ["Space"]],
     ["diff.compareFileWithEditor", [], []],
+    ["vcs.showCurrentChange", [], []],
     ["file.lineSeparators.crLf", [], []],
     ["file.lineSeparators.lf", [], []],
     ["file.lineSeparators.cr", [], []],
+    ["file.associateFileType", [], []],
     // Diff.OpenInEditor copies EditSource's shortcuts.
     ["diff.jumpToSource", ["F4", "Meta+Down"], ["F4"]],
     ["project.delete", ["Delete", "Backspace", "Meta+Backspace"], ["Delete"]],
@@ -92,6 +96,11 @@ describe("IDEA keymap parity", () => {
     // Only IDEA's Xcode keymap binds these (Home / End).
     ["editor.scrollToTop", [], []],
     ["editor.scrollToBottom", [], []],
+    // Page Up / Down themselves are the editor's own keys.
+    ["editor.pageUp", [], []],
+    ["editor.pageDown", [], []],
+    ["editor.pageUpWithSelection", [], []],
+    ["editor.pageDownWithSelection", [], []],
     // `$default` Ctrl reads as ⌘ in the Mac keymaps that inherit it.
     ["editor.moveToPageTop", ["Meta+PageUp"], ["Ctrl+PageUp"]],
     ["editor.moveToPageBottom", ["Meta+PageDown"], ["Ctrl+PageDown"]],
@@ -104,9 +113,11 @@ describe("IDEA keymap parity", () => {
     ["code.deleteToLineStart", [], []],
     ["code.deleteToLineEnd", [], []],
     ["code.hungryBackspace", [], []],
-    // EditorKillToWordStart / End: only the Emacs keymap binds them.
+    // EditorKillToWordStart / End, EditorKillRegion, EditorKillRingSave: only the Emacs keymap binds them.
     ["code.killToWordStart", [], []],
     ["code.killToWordEnd", [], []],
+    ["code.killSelectedRegion", [], []],
+    ["code.saveToKillRing", [], []],
     // EditorTranspose has no shortcut.
     ["code.transpose", [], []],
     // EditorSwapSelectionBoundaries has no shortcut.
@@ -215,6 +226,7 @@ describe("IDEA keymap parity", () => {
     ["file.saveAs", ["Meta+Shift+S"], ["Ctrl+Shift+S"]],
     ["settings.copyPath", [], []],
     ["file.projectStructure", ["Meta+;"], ["Ctrl+Alt+Shift+S"]],
+    ["run.recentTests", ["Meta+Shift+;"], ["Ctrl+Shift+;"]],
     ["build.compileFile", ["Meta+Shift+F9"], ["Ctrl+Shift+F9"]],
     ["build.buildModule", [], []],
   ])("%s", (id, mac, win) => {
@@ -250,6 +262,25 @@ describe("IDEA keymap parity", () => {
     order(km, "vcs.newBranch", "refactor.inline");
     order(km, "vcs.addToVcs", "diff.applyRightSide");
     order(km, "code.reformat", "vcs.reformatCommitMessage");
+    order(km, "run.stop", "db.cancelRunningStatements");
+  });
+
+  // IDEA's action uses the shortcut of Stop in every keymap; VS Code has no counterpart.
+  it.each([
+    ["intellij-macos", ["Meta+F2"]],
+    ["intellij-windows", ["Ctrl+F2"]],
+    ["eclipse-macos", ["Meta+F2"]],
+    ["eclipse-windows", ["Ctrl+F2"]],
+    ["netbeans-macos", ["Shift+F5", "Ctrl+Shift+Delete"]],
+    ["netbeans-windows", ["Shift+F5", "Ctrl+Shift+Delete"]],
+    ["visualstudio-macos", ["Shift+F5"]],
+    ["visualstudio-windows", ["Shift+F5"]],
+    ["resharper-macos", ["Shift+F5"]],
+    ["resharper-windows", ["Shift+F5"]],
+    ["vscode-macos", []],
+    ["vscode-windows", []],
+  ])("binds Cancel Running Statements in %s", (preset, keys) => {
+    expect(PRESETS[preset]!["db.cancelRunningStatements"]).toEqual(keys);
   });
 });
 

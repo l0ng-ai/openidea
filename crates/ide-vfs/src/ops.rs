@@ -67,6 +67,47 @@ pub(crate) fn create_file_bytes(path: &Path, data: &[u8]) -> IdeResult<()> {
     Ok(())
 }
 
+/// Written beside `path` and renamed over it, so a failed write leaves the old file and nothing else.
+pub(crate) fn replace_file_bytes(path: &Path, data: &[u8]) -> IdeResult<()> {
+    use std::io::Write;
+    // A link's own metadata: the link is replaced, never the file it points to.
+    let Ok(existing) = fs::symlink_metadata(path) else { return create_file_bytes(path, data) };
+    if existing.is_dir() {
+        return Err(IdeError::invalid(format!("{} is a directory", path.display())));
+    }
+    // Not named after `path`: the longest names leave no room for a suffix.
+    let tmp = crate::encoding::temp_path_for(&path.with_file_name("export"));
+    // Windows doesn't rename over a read-only file.
+    let locked = cfg!(windows) && existing.is_file() && existing.permissions().readonly();
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if existing.is_file() {
+        // Not readable by others before the old file's mode is copied.
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    }
+    let mut file = options.open(&tmp)?;
+    let result = (|| {
+        file.write_all(data)?;
+        crate::encoding::sync(&file, path)?;
+        drop(file);
+        if existing.is_file() {
+            fs::set_permissions(&tmp, existing.permissions())?;
+        }
+        if locked {
+            set_writable(path, true)?;
+        }
+        Ok(ide_core::replace::rename_over(&tmp, path)?)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+        if locked {
+            let _ = set_writable(path, false);
+        }
+    }
+    result
+}
+
 /// IDEA's "Toggle Read-only Attribute": read-only clears every write bit,
 /// writable adds the owner's.
 pub(crate) fn set_writable(path: &Path, writable: bool) -> IdeResult<()> {
@@ -182,6 +223,19 @@ pub(crate) fn delete_with(
     remove_permanently(path)
 }
 
+/// Whether `path` is a drive's trash folder or inside one: `.Trash-<user id>` or `.Trash`, which Linux
+/// makes at the root of a drive other than the home folder's.
+#[cfg(not(target_os = "android"))]
+fn in_trash_folder(path: &Path) -> bool {
+    path.components().any(|part| {
+        let name = part.as_os_str().to_string_lossy();
+        name.strip_prefix(".Trash").is_some_and(|rest| {
+            rest.is_empty()
+                || rest.strip_prefix('-').is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        })
+    })
+}
+
 #[cfg(target_os = "android")]
 fn move_to_trash(_path: &Path) -> Result<(), String> {
     Err("this system has no Trash".into())
@@ -189,6 +243,10 @@ fn move_to_trash(_path: &Path) -> Result<(), String> {
 
 #[cfg(not(target_os = "android"))]
 fn move_to_trash(path: &Path) -> Result<(), String> {
+    // It would get another trash folder, inside this one.
+    if in_trash_folder(path) {
+        return Err("it is in the Trash already".into());
+    }
     #[allow(unused_mut)]
     let mut ctx = trash::TrashContext::default();
     #[cfg(target_os = "macos")]

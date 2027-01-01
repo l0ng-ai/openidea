@@ -4,6 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ commit: vi.fn(), log: vi.fn() }));
 
+vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tauri-apps/api/core")>()),
+  Channel: class {},
+}));
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
   return {
@@ -297,7 +301,6 @@ describe("with Amend on over a draft and an author in both changelists", () => {
       tick("a.ts");
       await act(() => setAmend(true));
       choose("Feature");
-      tick("b.ts");
       press("Commit");
       await waitFor(() => expect(mocks.commit).toHaveBeenCalled());
       const [repo, text, options] = mocks.commit.mock.calls[0]!;
@@ -309,6 +312,35 @@ describe("with Amend on over a draft and an author in both changelists", () => {
         ["/p/y/b.ts"],
       ]);
       await waitFor(() => expect(useCommit.getState().operation).toBeNull());
+    });
+
+    it.each([
+      ["the last commit's message is empty", false],
+      ["files are checked again after Amend", true],
+    ])("keeps Amend and what was typed when %s", async (_, unchecked) => {
+      await act(() => setAmend(false));
+      act(() => repositories("git"));
+      mocks.log.mockResolvedValue([{ id: "head", message: "" }]);
+      if (unchecked) tick("a.ts");
+      await act(() => setAmend(true));
+      if (unchecked) tick("a.ts");
+      type("Edited");
+      act(() => setCommitAuthor({ author: ANN }));
+      choose("Feature");
+      expect(amending().slice(0, 3)).toEqual([true, "Edited", ANN]);
+      choose("Changes");
+      expect(amending()).toEqual([true, "Edited", ANN, ["x/a.ts"]]);
+    });
+
+    it("keeps Amend and what was typed when the dialog is closed with every file unchecked", async () => {
+      await act(() => setAmend(false));
+      act(() => repositories("git"));
+      choose("Feature");
+      tick("b.ts");
+      await act(() => setAmend(true));
+      type("Edited");
+      press("Cancel");
+      expect(amending().slice(0, 2)).toEqual([true, "Edited"]);
     });
 
     it("does not commit a Subversion list with the amended message", async () => {
