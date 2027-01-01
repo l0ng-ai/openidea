@@ -3,11 +3,11 @@
 mod download;
 
 use crate::commands::window::{
-    ProgressThrottle, UpdateChannel, UpdateProgress, UpdateSource, check_update, download_settings, find_update,
-    install_verified, update_endpoint_env, updates_configured,
+    ProgressThrottle, UpdateChannel, UpdateProgress, UpdateSource, download_settings, find_update, install_verified,
+    update_endpoint_env, updater_for, updates_configured,
 };
 use crate::state::AppState;
-use ide_core::updates::{UpdateCheck, UpdatePolicy};
+use ide_core::updates::{UpdateCheck, UpdateInfo, UpdatePolicy, is_newer};
 use ide_core::{CancellationToken, IdeError, IdeEvent, IdeResult, RequestId};
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::Update;
@@ -23,6 +23,10 @@ use tokio::sync::{Notify, watch};
 
 /// App-wide Tauri event carrying [`UpdateInstallSnapshot`] to every open window.
 pub const UPDATE_INSTALL_EVENT: &str = "ide://update-install";
+
+/// Beside the packages: the manifest of the release downloaded ahead and verified. Every window
+/// offers and installs that one, without asking a server, until a newer one is verified.
+const READY: &str = "ready.json";
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "phase", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -124,6 +128,8 @@ pub struct Updates {
     system_locale: Mutex<String>,
     pub wake: Notify,
     gate: tokio::sync::Mutex<()>,
+    /// Held while a package downloads.
+    downloading: tokio::sync::Mutex<()>,
     pub state: Mutex<CheckState>,
     pub install: Mutex<InstallCoordinator>,
 }
@@ -133,7 +139,18 @@ pub struct CheckState {
     pub policy: UpdatePolicy,
     revision: u64,
     result: Option<IdeResult<UpdateCheck>>,
+    /// Manifest of the release to download ahead, until that ends or somebody clicks.
+    pending: Option<serde_json::Value>,
     announced_owner: HashMap<String, String>,
+}
+
+impl CheckState {
+    /// What to announce: the release that is `ready`, else the one found unless it is downloaded first.
+    fn offer(&self, ready: Option<UpdateInfo>, ahead: bool) -> Option<UpdateInfo> {
+        let found = || self.result.as_ref()?.as_ref().ok()?.update.clone();
+        let update = if ready.is_some() || (ahead && self.pending.is_some()) { ready } else { found() };
+        update.filter(|update| !self.policy.announced(&update.version))
+    }
 }
 
 struct ActiveInstall {
@@ -304,6 +321,38 @@ impl Updates {
         self.install.lock().replay_snapshot()
     }
 
+    /// Only a newer release than the one `ready` is downloaded ahead, and none during an install.
+    fn wants(&self, version: &str, ready: Option<&str>) -> bool {
+        self.replay_install_snapshot().is_none() && ready.is_none_or(|ready| is_newer(version, ready))
+    }
+
+    /// Runs the `download` of the pending `manifest`, at most until the next check is `due`. It stops
+    /// when a click or another check changes what is pending, or when no longer `allowed`.
+    async fn download_ahead(
+        &self,
+        manifest: &serde_json::Value,
+        due: Duration,
+        allowed: impl Fn() -> bool,
+        download: impl Future<Output = IdeResult<String>>,
+    ) {
+        let stopped = async {
+            while allowed() && self.state.lock().pending.as_ref() == Some(manifest) {
+                self.wake.notified().await;
+            }
+        };
+        let result = tokio::select! {
+            result = tokio::time::timeout(due, download) => result,
+            () = stopped => return,
+        };
+        let mut current = self.state.lock();
+        current.pending.take_if(|pending| pending == manifest);
+        match result {
+            Ok(Ok(version)) => _ = current.policy.unannounce(&version),
+            Ok(Err(error)) => tracing::warn!(%error, "cannot download the update ahead"),
+            Err(_) => tracing::warn!("the update is still downloading when the next check is due"),
+        }
+    }
+
     pub fn claim_announcement(&self, window: &str, version: &str, automatic: bool) -> bool {
         let mut current = self.state.lock();
         let claimed = current.policy.announce(version);
@@ -353,6 +402,72 @@ fn automatic_enabled(app: &AppHandle) -> bool {
         && settings.read_effective(|s| s.general.auto_check_updates && !s.general.block_background_requests)
 }
 
+/// The channel whose releases are downloaded ahead, when that is on.
+fn ahead(app: &AppHandle) -> Option<UpdateChannel> {
+    let state = app.state::<AppState>();
+    state.global_settings.read_effective(|s| s.general.auto_download_updates).then(|| configured_channel(&state))
+}
+
+/// The update a manifest describes, unless this version has it already.
+fn restore(app: &AppHandle, manifest: serde_json::Value) -> Option<Update> {
+    updater_for(app, "https://localhost").ok()?.restore_update(manifest).ok()?
+}
+
+fn ready(app: &AppHandle) -> Option<Update> {
+    let channel = ahead(app)?;
+    let manifest = std::fs::read(cache_directory(app).ok()?.join(READY)).ok()?;
+    let update = restore(app, serde_json::from_slice(&manifest).ok()?)?;
+    (UpdateChannel::of_version(&update.version) == channel && package_path(app, &update).ok()?.exists())
+        .then_some(update)
+}
+
+pub(crate) fn ready_info(app: &AppHandle) -> Option<UpdateInfo> {
+    ready(app).map(|update| UpdateInfo { downloaded: true, ..update_info(&update) })
+}
+
+fn update_info(update: &Update) -> UpdateInfo {
+    UpdateInfo {
+        version: update.version.clone(),
+        current_version: update.current_version.clone(),
+        notes: update.body.clone(),
+        date: update.date.map(|d| d.to_string()),
+        downloaded: false,
+    }
+}
+
+/// Whether `window` shows `version`. Once one shows the release that is ready, the others hear of
+/// it too, to replace what they still offer.
+pub(crate) fn announced(app: &AppHandle, window: &str, version: &str, automatic: bool) -> bool {
+    let state = app.state::<AppState>();
+    let claimed = state.updates.claim_announcement(window, version, automatic);
+    if claimed && let Some(update) = ready_info(app).filter(|update| update.version == version) {
+        for other in crate::windows::project_window_labels(app).iter().filter(|label| *label != window) {
+            state.window_sink(other).emit(IdeEvent::UpdateAvailable { update: update.clone() });
+        }
+    }
+    claimed
+}
+
+/// Downloads the release of `manifest` and makes it the one that is ready; returns its version.
+async fn fetch_ahead(app: &AppHandle, manifest: &serde_json::Value) -> IdeResult<String> {
+    let state = app.state::<AppState>();
+    let _downloading = state.updates.downloading.lock().await;
+    let update = restore(app, manifest.clone()).ok_or_else(|| IdeError::not_found("no update available"))?;
+    let client = ahead_client(Duration::from_secs(60))?;
+    let package = download(app, update, &client, &CancellationToken::new(), |_, _| {}).await?;
+    tokio::fs::write(package.path.with_file_name(READY), manifest.to_string()).await?;
+    let _ = cleanup_stale_cache_files(&package.path, None).await;
+    Ok(package.update.version)
+}
+
+/// Nobody watches a download ahead: an address that sends nothing for `silence` gives way to the next.
+fn ahead_client(silence: Duration) -> IdeResult<reqwest::Client> {
+    use ide_http::client::{base_builder, with_proxy};
+    let builder = base_builder(reqwest::redirect::Policy::default())?.read_timeout(silence);
+    let client = with_proxy(builder, &ide_core::proxy_settings::proxy()).build();
+    client.map_err(|error| IdeError::internal(error.to_string()))
+}
+
 /// Called after an ordinary window has installed its event handlers. The task survives window closes and HMR.
 pub fn window_ready(app: &AppHandle, window: &str, ready: bool, system_locale: String) {
     if !ready {
@@ -382,6 +497,13 @@ pub fn window_ready(app: &AppHandle, window: &str, ready: bool, system_locale: S
                 if let Err(error) = check(&app, None).await {
                     tracing::warn!(%error, "automatic update check failed");
                 }
+                continue;
+            }
+            let pending = state.updates.state.lock().pending.clone();
+            if let (Some(due), Some(manifest), Some(_)) = (delay, pending, ahead(&app)) {
+                let allowed = || automatic_enabled(&app) && ahead(&app).is_some();
+                state.updates.download_ahead(&manifest, due, allowed, fetch_ahead(&app, &manifest)).await;
+                announce_available(&app);
                 continue;
             }
             match delay {
@@ -416,7 +538,11 @@ pub async fn check(app: &AppHandle, source: Option<UpdateSource>) -> IdeResult<U
     let source = source.unwrap_or_else(|| configured_source(&state));
     state.updates.state.lock().policy.begin(Instant::now());
     emit_status(&state);
-    let result = check_update(app, source).await;
+    let enabled = updates_configured(app);
+    let found = if enabled { find_update(app, source).await } else { Ok(None) };
+    let checked = |found: &Option<Update>| UpdateCheck { enabled, update: found.as_ref().map(update_info) };
+    let result = found.as_ref().map(checked).map_err(Clone::clone);
+    let ready = ready(app).map(|ready| ready.version);
     let checked_at = result
         .as_ref()
         .ok()
@@ -426,7 +552,14 @@ pub async fn check(app: &AppHandle, source: Option<UpdateSource>) -> IdeResult<U
         let mut current = state.updates.state.lock();
         current.policy.finish(checked_at);
         current.revision += 1;
-        current.result = Some(result.clone());
+        // After a failed check, the release being downloaded ahead can still be offered.
+        if result.is_ok() || ahead(app).is_none() || current.pending.is_none() {
+            current.result = Some(result.clone());
+        }
+        if let Ok(found) = found {
+            let newer = found.filter(|found| state.updates.wants(&found.version, ready.as_deref()));
+            current.pending = newer.map(|found| found.raw_json);
+        }
     }
     emit_status(&state);
     state.updates.wake.notify_one();
@@ -443,33 +576,63 @@ pub(crate) async fn download_update(
     source: UpdateSource,
     token: &CancellationToken,
     mut on_version: impl FnMut(&str),
-    mut progress: impl FnMut(u64, Option<u64>),
+    progress: impl FnMut(u64, Option<u64>),
 ) -> IdeResult<DownloadedUpdate> {
     if !updates_configured(app) {
         return Err(IdeError::unavailable("updates are not configured"));
+    }
+    // A click ends the download ahead, also when it is cancelled later, and goes on from its part.
+    let updates = &app.state::<AppState>().updates;
+    updates.state.lock().pending = None;
+    updates.wake.notify_one();
+    let _downloading = updates.downloading.lock().await;
+    if let Some(update) = ready(app) {
+        let path = package_path(app, &update)?;
+        if let Ok(bytes) = cancellable(token, verify_file(update.clone(), path.clone())).await {
+            on_version(&update.version);
+            return Ok(DownloadedUpdate { update, bytes, path });
+        }
     }
     let update = cancellable(token, find_update(app, source))
         .await?
         .ok_or_else(|| IdeError::not_found("no update available"))?;
     on_version(&update.version);
-    let directory = app
-        .path()
-        .app_cache_dir()
-        .map_err(|error| IdeError::internal(format!("update cache directory: {error}")))?
-        .join("updates");
-    tokio::fs::create_dir_all(&directory).await?;
+    download(app, update, &ide_http::client::shared()?, token, progress).await
+}
+
+fn cache_directory(app: &AppHandle) -> IdeResult<PathBuf> {
+    let directory = app.path().app_cache_dir();
+    Ok(directory.map_err(|error| IdeError::internal(format!("update cache directory: {error}")))?.join("updates"))
+}
+
+fn package_path(app: &AppHandle, update: &Update) -> IdeResult<PathBuf> {
     let key = cache_key(&update.version, &update.target, &update.signature);
-    let path = directory.join(format!("{key}.part"));
-    if let Err(error) = cleanup_stale_cache_files(&path).await {
+    Ok(cache_directory(app)?.join(format!("{key}.part")))
+}
+
+/// Downloads and verifies `update`. A package that is ready stays meanwhile.
+async fn download(
+    app: &AppHandle,
+    update: Update,
+    client: &reqwest::Client,
+    token: &CancellationToken,
+    mut progress: impl FnMut(u64, Option<u64>),
+) -> IdeResult<DownloadedUpdate> {
+    tokio::fs::create_dir_all(cache_directory(app)?).await?;
+    let path = package_path(app, &update)?;
+    let previous = ready(app).and_then(|ready| package_path(app, &ready).ok());
+    if previous.is_none() {
+        let _ = std::fs::remove_file(path.with_file_name(READY));
+    }
+    if let Err(error) = cleanup_stale_cache_files(&path, previous.as_deref()).await {
         tracing::warn!(%error, "cannot clean obsolete update downloads");
     }
-    let client = ide_http::client::shared()?;
     // The package goes through the same GitHub mirrors as the manifest. Its signature covers
     // the bytes, not the address, and `verify_file` checks it whichever host served them.
     let candidates = ide_tools::mirror::candidates(update.download_url.as_str(), &download_settings(app));
     let bytes = cancellable(
         token,
-        download::fetch_verified(&client, candidates, &path, &mut progress, |path| verify_file(update.clone(), path)),
+        download::fetch_verified(client, candidates, &path, &mut progress, |path| verify_file(update.clone(), path)),
     )
     .await?;
     Ok(DownloadedUpdate { update, bytes, path })
@@ -502,9 +665,9 @@ async fn verify_file(update: Update, path: PathBuf) -> IdeResult<Vec<u8>> {
     .map_err(|error| IdeError::internal(error.to_string()))?
 }
 
-/// Keeps the current signed artifact's checkpoint and backup while removing
-/// obsolete releases and abandoned fallback temporaries.
-async fn cleanup_stale_cache_files(path: &Path) -> IdeResult<()> {
+/// Keeps the current signed artifact's checkpoint and backup, and a `previous` package, while
+/// removing obsolete releases and abandoned fallback temporaries.
+async fn cleanup_stale_cache_files(path: &Path, previous: Option<&Path>) -> IdeResult<()> {
     let Some(directory) = path.parent() else { return Ok(()) };
     let keep_part = path.file_name();
     let mut keep_backup = path.file_name().unwrap_or_default().to_os_string();
@@ -515,7 +678,7 @@ async fn cleanup_stale_cache_files(path: &Path) -> IdeResult<()> {
             continue;
         }
         let name = entry.file_name();
-        if Some(name.as_os_str()) == keep_part || name == keep_backup {
+        if Some(name.as_os_str()) == keep_part || name == keep_backup || Some(&*entry.path()) == previous {
             continue;
         }
         let text = name.to_string_lossy();
@@ -648,6 +811,7 @@ async fn run_detached_install(app: AppHandle, id: u64, source: UpdateSource, req
         if token.is_cancelled() {
             return Err(IdeError::cancelled());
         }
+        let _ = std::fs::remove_file(path.with_file_name(READY));
         if let Some(snapshot) = state.updates.install.lock().update_progress(id, UpdateProgress::Installing) {
             let _ = app.emit(UPDATE_INSTALL_EVENT, &snapshot);
         }
@@ -720,11 +884,8 @@ fn announce_available(app: &AppHandle) {
         ready_owner(focused.as_ref().map(|window| window.label()), &live, &ready)
     };
     let Some(owner) = owner else { return };
-    let update = {
-        let current = state.updates.state.lock();
-        let update = current.result.as_ref().and_then(|r| r.as_ref().ok()).and_then(|r| r.update.clone());
-        update.filter(|update| !current.policy.announced(&update.version))
-    };
+    let ready = ready_info(app);
+    let update = state.updates.state.lock().offer(ready, ahead(app).is_some());
     if let Some(update) = update {
         state.window_sink(&owner).emit(IdeEvent::UpdateAvailable { update });
     }
@@ -801,7 +962,12 @@ mod tests {
         }
         tokio::fs::write(dir.path().join("unrelated.json"), b"{}").await.unwrap();
 
-        cleanup_stale_cache_files(&current).await.unwrap();
+        let previous = dir.path().join("previous.part");
+        tokio::fs::write(&previous, b"x").await.unwrap();
+        cleanup_stale_cache_files(&current, Some(&previous)).await.unwrap();
+        assert!(previous.exists(), "a package that is ready stays until the newer one is");
+        cleanup_stale_cache_files(&current, None).await.unwrap();
+        assert!(!previous.exists());
 
         assert!(current.exists());
         assert!(dir.path().join("current.part.backup").exists());
@@ -918,6 +1084,111 @@ mod tests {
             Some(&UpdateInstallPhase::Failed { message: "network down".into() })
         );
         assert_eq!(coord.replay_snapshot(), None);
+    }
+
+    const DUE: Duration = Duration::from_secs(3600);
+
+    fn update(version: &str, downloaded: bool) -> UpdateInfo {
+        UpdateInfo { version: version.into(), current_version: "1.0.0".into(), notes: None, date: None, downloaded }
+    }
+
+    /// A check found 3.0.0, which is still to be downloaded ahead.
+    fn found() -> (Updates, serde_json::Value) {
+        let manifest = serde_json::json!({ "version": "3.0.0" });
+        let updates = Updates::default();
+        let mut state = updates.state.lock();
+        state.result = Some(Ok(UpdateCheck { enabled: true, update: Some(update("3.0.0", false)) }));
+        state.pending = Some(manifest.clone());
+        drop(state);
+        (updates, manifest)
+    }
+
+    /// The version announced, and whether its package is here.
+    fn offer(updates: &Updates, ready: Option<&str>, ahead: bool) -> Option<(String, bool)> {
+        let ready = ready.map(|version| update(version, true));
+        updates.state.lock().offer(ready, ahead).map(|update| (update.version, update.downloaded))
+    }
+
+    #[tokio::test]
+    async fn the_ready_release_is_offered_until_a_newer_one_is_ready() {
+        let (updates, manifest) = found();
+        assert_eq!(offer(&updates, None, false), Some(("3.0.0".into(), false)));
+        assert_eq!(offer(&updates, None, true), None, "it is downloaded first");
+        assert_eq!(offer(&updates, Some("2.0.0"), true), Some(("2.0.0".into(), true)));
+
+        // Also when a check failed meanwhile and this window had it announced before.
+        updates.state.lock().result = Some(Err(IdeError::unavailable("offline")));
+        updates.claim_announcement("main", "3.0.0", false);
+        updates.download_ahead(&manifest, DUE, || true, async { Ok("3.0.0".into()) }).await;
+        assert_eq!(offer(&updates, Some("3.0.0"), true), Some(("3.0.0".into(), true)));
+    }
+
+    #[tokio::test]
+    async fn a_download_ahead_without_a_package_offers_the_update_as_usual() {
+        let (updates, manifest) = found();
+        updates.download_ahead(&manifest, DUE, || true, async { Err(IdeError::unavailable("HTTP 503")) }).await;
+        assert_eq!(offer(&updates, None, true), Some(("3.0.0".into(), false)));
+
+        // Still arriving when the next check is due.
+        let (updates, manifest) = found();
+        updates.download_ahead(&manifest, Duration::from_millis(10), || true, std::future::pending()).await;
+        assert_eq!(offer(&updates, None, true), Some(("3.0.0".into(), false)));
+
+        // Switched off, and on again: it goes on.
+        let (updates, manifest) = found();
+        updates.download_ahead(&manifest, DUE, || false, std::future::pending()).await;
+        assert_eq!(offer(&updates, None, false), Some(("3.0.0".into(), false)));
+        assert_eq!(updates.state.lock().pending, Some(manifest));
+    }
+
+    #[tokio::test]
+    async fn a_click_ends_the_download_ahead() {
+        let (updates, manifest) = found();
+        let download = async {
+            let _downloading = updates.downloading.lock().await;
+            std::future::pending().await
+        };
+        let click = async {
+            assert!(updates.downloading.try_lock().is_err());
+            updates.state.lock().pending = None;
+            updates.wake.notify_one();
+            let _downloading = updates.downloading.lock().await;
+        };
+        let both = async { tokio::join!(biased; updates.download_ahead(&manifest, DUE, || true, download), click) };
+        tokio::time::timeout(Duration::from_secs(5), both).await.expect("the click waits for the download ahead");
+        assert_eq!(updates.state.lock().pending, None, "cancelling the install does not bring it back");
+    }
+
+    #[test]
+    fn only_a_newer_release_replaces_the_one_that_is_ready() {
+        let updates = Updates::default();
+        assert!(updates.wants("2.0.0", None));
+        assert!(updates.wants("3.0.0", Some("2.0.0")));
+        assert!(!updates.wants("3.0.0", Some("3.0.0")));
+        assert!(!updates.wants("2.0.0", Some("3.0.0")), "the other source may lag behind");
+    }
+
+    #[test]
+    fn a_check_during_an_install_leaves_nothing_to_download_after_cancel() {
+        let updates = Updates::default();
+        updates.install.lock().begin_or_join("main", None, UpdateSource::Cnb, RequestId(1));
+        assert!(!updates.wants("2.0.0", None));
+        updates.install.lock().finish(1, Err(IdeError::cancelled()));
+        assert!(updates.wants("2.0.0", None), "the next check downloads it again");
+    }
+
+    #[tokio::test]
+    async fn a_silent_address_gives_way_to_the_next() {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let refused = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let candidates = [silent.local_addr().unwrap(), refused]
+            .map(|address| ide_tools::mirror::Candidate { url: format!("http://{address}/update"), mirror: None });
+        let path = tempfile::tempdir().unwrap().path().join("update.part");
+        let client = ahead_client(Duration::from_millis(100)).unwrap();
+        let verify = |_| async { Ok(()) };
+        let download = download::fetch_verified(&client, candidates.into(), &path, |_, _| {}, verify);
+        let result = tokio::time::timeout(Duration::from_secs(10), download).await.expect("waits for the silent one");
+        assert!(result.unwrap_err().message.contains(&refused.to_string()));
     }
 
     #[test]

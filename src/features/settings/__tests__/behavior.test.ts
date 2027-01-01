@@ -18,6 +18,11 @@ describe("appearance & behavior settings", () => {
     expect(validateSettings({ general: { autoCheckUpdates: "off" } }).general.autoCheckUpdates).toBe(true);
   });
 
+  it("downloads updates of the IDE ahead only when switched on", () => {
+    expect(validateSettings({ general: { autoCheckUpdates: true } }).general.autoDownloadUpdates).toBe(false);
+    expect(validateSettings({ general: { autoDownloadUpdates: true } }).general.autoDownloadUpdates).toBe(true);
+  });
+
   it("notes that Wayland with WebKitGTK 2.54 or newer ignores Smooth scrolling", () => {
     const base = smoothScrollingHint(false, "2.54.4");
     expect(base).toBe("Animates each mouse wheel step. Turn it off if scrolling stutters");

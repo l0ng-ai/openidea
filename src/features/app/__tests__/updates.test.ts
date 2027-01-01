@@ -77,6 +77,7 @@ const {
 } = await import("../updates");
 const { emitLocalUpdateInstall } = await import("@/platform/updateInstall");
 const { provideNotificationService } = await import("@/workbench/contributions");
+const { clearNotifications, notify } = await import("@/workbench/notificationStore");
 const { updateSource } = await import("@/platform/updateSource");
 const { useProject } = await import("@/platform/project");
 const { useTasks } = await import("@/workbench/tasks");
@@ -411,6 +412,27 @@ describe("Check for Updates", () => {
     expect(notes.at(-1)).toMatchObject({ title: "OpenIDEA 0.1.22 is available", userInitiated: false });
     dispose();
     expect(updateListeners.has("updateAvailable")).toBe(false);
+  });
+
+  it("offers a downloaded update as a restart, and does nothing until it is chosen", async () => {
+    await notifyUpdate({ version: "0.1.22", currentVersion: "0.1.21", notes: null, date: null, downloaded: true });
+    const ready = notes.at(-1)!;
+    expect(ready.title).toBe("OpenIDEA 0.1.22 is ready to install");
+    expect(ready.actions![0]!.label).toBe("Restart to Install");
+    expect(appInstallUpdate).not.toHaveBeenCalled();
+    expect(appRestart).not.toHaveBeenCalled();
+  });
+
+  it("replaces an older offer with the downloaded update another window announced", async () => {
+    const ready = { version: "0.1.23", currentVersion: "0.1.21", notes: null, date: null, downloaded: true };
+    const elsewhere = { status: "ok", data: false };
+    appUpdateAnnouncement.mockResolvedValueOnce(elsewhere).mockResolvedValueOnce(elsewhere);
+    await notifyUpdate(ready);
+    expect(notes).toEqual([]);
+    notify({ level: "info", title: "OpenIDEA 0.1.22 is available", key: UPDATE_KEY });
+    await notifyUpdate(ready);
+    expect(notes.at(-1)!.title).toBe("OpenIDEA 0.1.23 is ready to install");
+    clearNotifications();
   });
 
   it("does not start a schedule after its window has been disposed", async () => {

@@ -20,6 +20,7 @@ export const CLIENT_SETTINGS_KEYS = [
   "general.updateSource",
   "general.updateChannel",
   "general.autoCheckUpdates",
+  "general.autoDownloadUpdates",
   "general.autoCheckPluginUpdates",
   "general.autoDownloadPluginUpdates",
   "general.blockBackgroundRequests",

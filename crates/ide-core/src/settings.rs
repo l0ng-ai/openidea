@@ -1499,6 +1499,8 @@ pub struct GeneralSettings {
     /// `stable` | `nightly`; defaults to the running build's channel.
     pub update_channel: String,
     pub auto_check_updates: bool,
+    /// Download a new version of the IDE before offering it.
+    pub auto_download_updates: bool,
     /// System Settings › Updates › Plugins: announce the marketplace's newer versions of installed
     /// plugins. The daily marketplace read (revocations) happens either way.
     pub auto_check_plugin_updates: bool,
@@ -1537,6 +1539,7 @@ impl Default for GeneralSettings {
             update_source: "auto".into(),
             update_channel: crate::updates::UpdateChannel::of_version(env!("CARGO_PKG_VERSION")).as_str().into(),
             auto_check_updates: true,
+            auto_download_updates: false,
             auto_check_plugin_updates: true,
             auto_download_plugin_updates: false,
             block_background_requests: false,

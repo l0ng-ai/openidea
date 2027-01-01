@@ -63,6 +63,7 @@ test("Updates shows check status and keeps manual checks available when automati
   await expect(dialog.getByText("0.1.39", { exact: true })).toBeVisible();
   await expect(dialog.getByText("Never", { exact: true })).toBeVisible();
   const automatic = dialog.getByRole("checkbox", { name: "Check for updates automatically" });
+  const download = dialog.getByRole("checkbox", { name: "Download updates automatically", exact: true }).first();
   const channel = dialog.getByRole("button", { name: "Update channel", exact: true });
   const source = dialog.getByRole("button", { name: "Update source", exact: true });
   const check = dialog.getByRole("button", { name: "Check Now", exact: true });
@@ -84,12 +85,16 @@ test("Updates shows check status and keeps manual checks available when automati
     await expect(check).toBeInViewport({ ratio: 1 });
   }
   await expect(automatic).toBeChecked();
+  await expect(download).not.toBeChecked();
+  await download.check();
   await automatic.uncheck();
+  await expect(download).toBeDisabled();
   await expect(source).toBeEnabled();
   await source.click();
   await page.getByRole("option", { name: "CNB (China mirror)", exact: true }).click();
   await dialog.getByRole("button", { name: "Apply", exact: true }).click();
   await expect(automatic).not.toBeChecked();
+  await expect(download).toBeChecked();
   await expect(source).toHaveText("CNB (China mirror)");
   await check.click();
   await expect(page.locator("body")).toHaveAttribute("data-update-checked", "true");
@@ -134,7 +139,7 @@ test("Updates checks for language server updates daily and downloads them only w
   await dialog.getByRole("textbox", { name: "Search settings" }).fill("language server updates");
   await dialog.getByRole("treeitem", { name: "Updates", exact: true }).click();
   const check = dialog.getByRole("checkbox", { name: "Check for language server updates" });
-  const download = dialog.getByRole("checkbox", { name: "Download updates automatically" });
+  const download = dialog.getByRole("checkbox", { name: "Download updates automatically", exact: true }).last();
   await expect(check).toBeChecked();
   await expect(download).not.toBeChecked();
   await expect(
