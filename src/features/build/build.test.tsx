@@ -424,6 +424,9 @@ describe("build feature", () => {
       fake.resolve(stopped);
       await act(() => done);
       expect(vi.mocked(confirm).mock.lastCall?.[0]).toMatchObject({ ok: "Delete and Rebuild", focusCancel: true });
+      const { message } = vi.mocked(confirm).mock.lastCall![0];
+      expect(message).toContain("This also rebuilds the Unreal Engine");
+      expect(message).not.toContain("UnrealEditor.exe");
       expect(calls()).toEqual([["rebuild", false]]);
       expect(getContext()["build.lastStatus"]).toBe("cancelled");
       expect(notes).toEqual([]);

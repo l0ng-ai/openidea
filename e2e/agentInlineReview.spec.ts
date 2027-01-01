@@ -994,6 +994,40 @@ for (const [name, caret, scrolled] of [
   });
 }
 
+test("a tab opened long ago shows nothing to review after Keep All in another one", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const store = "/src/platform/project.ts";
+    const { useProject } = await import(/* @vite-ignore */ store);
+    useProject.setState({ settings: { ...useProject.getState().settings, agents: { reviewEdits: true } } as never });
+  });
+  const text = `${lines.join("\n")}\n`;
+  const path = "/dev/acme-api/long-ago.txt";
+  const last = "/dev/acme-api/last.txt";
+  await queueFiles(page, {
+    [path]: { text, hunks: [valueHunk(3)] },
+    [last]: { text: "last\n", hunks: [changed(0, "first")] },
+  });
+  const highlight = page.locator(".cm-openidea-reviewLine, .cm-openidea-reviewRemovedRow");
+  await expect(highlight).toHaveCount(2);
+  await expect(bar(page)).toContainText("2 of 2 Files");
+  // More tabs than the editor keeps views for: this one is left with its state only.
+  for (let i = 1; i <= 9; i++) {
+    // oxlint-disable-next-line no-await-in-loop -- one tab after another
+    await openPath(page, `/dev/acme-api/later-${i}.txt`, `later ${i}\n`);
+    // oxlint-disable-next-line no-await-in-loop -- each has to be shown before the next
+    await expect(page.locator(".cm-content > .cm-line").first()).toHaveText(`later ${i}`);
+  }
+  await openPath(page, last, "");
+  await bar(page).getByRole("button", { name: "Keep All" }).click();
+  await expect(waiting(page)).toHaveCount(0);
+
+  await openPath(page, path, text);
+  await expect(page.locator(".cm-content > .cm-line").first()).toHaveText(lines[0]!);
+  await expect(highlight).toHaveCount(0);
+  await expect(bar(page)).toHaveCount(0);
+});
+
 test("the problem count of a file stays in sight under the bar", async ({ workbench: page }) => {
   await stubDesktop(page);
   const text = `${lines.join("\n")}\n`;
