@@ -55,8 +55,8 @@ pub enum Capability {
     /// the manifest does not list; each answer applies to one host. Plain
     /// HTTP elsewhere always needs `net.http:<host>`.
     NetAsk,
-    /// The host of the `string` setting `key`, approved when the user applies
-    /// its value in Settings (`net:setting:server`, `net.http:setting:server`).
+    /// The hosts of the `string` or `array` setting `key`, approved when the user
+    /// applies its value in Settings (`net:setting:server`, `net.http:setting:server`).
     /// HTTPS (and loopback HTTP) unless `http`.
     NetSetting {
         http: bool,
@@ -474,8 +474,8 @@ impl FromStr for Capability {
                     if kind == "net" && arg == "ask" {
                         return Ok(Self::NetAsk);
                     }
-                    // `net:setting:<key>` names the plugin's `string` setting the
-                    // host comes from; the same key rule as a settings schema.
+                    // `net:setting:<key>` names the plugin's `string` or `array`
+                    // setting the hosts come from; the same key rule as a settings schema.
                     if let Some(key) = arg.strip_prefix("setting:") {
                         let valid_key = !key.is_empty()
                             && key.len() <= 64
