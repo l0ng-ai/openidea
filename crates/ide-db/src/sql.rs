@@ -211,9 +211,10 @@ pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
              if(default_kind = '', NULL, default_expression), is_in_primary_key, comment \
              FROM system.columns WHERE database = {s} AND table = {t} ORDER BY position"
         ),
+        // pragma_table_xinfo adds generated columns (hidden 2/3); hidden 1 columns are omitted from SELECT *.
         DbDriver::Sqlite => format!(
             "SELECT name, type, CASE WHEN \"notnull\" = 0 THEN 'YES' ELSE 'NO' END, dflt_value, \
-             CASE WHEN pk > 0 THEN 1 ELSE 0 END FROM pragma_table_info({t}, {s}) ORDER BY cid"
+             CASE WHEN pk > 0 THEN 1 ELSE 0 END FROM pragma_table_xinfo({t}, {s}) WHERE hidden != 1 ORDER BY cid"
         ),
         // The key comes from `pg_constraint`: `information_schema` hides the constraints of a table
         // the login can only read.
@@ -570,8 +571,9 @@ pub fn completion_columns(driver: DbDriver, scope: CompletionScope) -> String {
              CASE WHEN p.dflt_value IS NOT NULL THEN 1 \
              WHEN p.pk = 1 AND upper(p.type) = 'INTEGER' \
              AND (SELECT count(*) FROM pragma_table_info(m.name) k WHERE k.pk > 0) = 1 THEN 1 ELSE 0 END, NULL \
-             FROM sqlite_master m JOIN pragma_table_info(m.name) p \
-             WHERE m.type IN ('table', 'view') AND m.name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
+             FROM sqlite_master m JOIN pragma_table_xinfo(m.name) p \
+             WHERE m.type IN ('table', 'view') AND m.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
+             AND p.hidden != 1",
             "'main'",
             "m.name, p.cid",
         ),
@@ -2065,6 +2067,17 @@ mod tests {
         assert!(routines(driver, "default").is_none());
         assert!(sequences(driver, "default").is_none());
         assert!(object_ddl(driver, "default", crate::DbObjectKind::Trigger, "t").is_none());
+    }
+
+    #[test]
+    fn sqlite_metadata_and_completion_include_generated_columns() {
+        for query in
+            [columns(DbDriver::Sqlite, "main", "orders"), completion_columns(DbDriver::Sqlite, CompletionScope::All)]
+        {
+            assert!(query.contains("pragma_table_xinfo"), "{query}");
+            assert!(query.contains("hidden != 1"), "{query}");
+            assert!(!query.contains("JOIN pragma_table_info("), "{query}");
+        }
     }
 
     #[test]
