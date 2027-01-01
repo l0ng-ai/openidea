@@ -103,8 +103,9 @@ const builtConfig: RunConfig = {
 
 it("builds before launching the native debugger, keeping the original Run command", async () => {
   ipc.pluginPrepareDebugRun.mockResolvedValueOnce({ status: "ok", data: builtConfig });
-  const build = vi.fn(async () => {
+  const build = vi.fn(async ({ arg }: { arg: unknown }) => {
     expect(ipc.debugStart).not.toHaveBeenCalled();
+    (arg as { onBuilt: (id: number) => void }).onBuilt(42);
   });
   const disposeBuild = registerActions([
     {
@@ -123,6 +124,7 @@ it("builds before launching the native debugger, keeping the original Run comman
         adapter: "codelldb",
         program: "/p/build/app",
         args: [],
+        extraJson: expect.stringContaining('"buildRun":42'),
       }),
     );
     expect(useDebug.getState().sessions[77]?.runConfig).toEqual(nativeConfig);

@@ -1511,7 +1511,11 @@ export function activate(): () => void {
         hidden: true,
         when: "projectOpen",
         run: async ({ arg }) => {
-          const { config, show } = arg as { config: RunConfig; show?: boolean };
+          const { config, show, onBuilt } = arg as {
+            config: RunConfig;
+            show?: boolean;
+            onBuilt: (id: import("@/bindings").RunId) => void;
+          };
           const build = JSON.parse(config.params?.["plugin.launchBuilt"] ?? "{}") as {
             program: string;
             args: string[];
@@ -1539,9 +1543,10 @@ export function activate(): () => void {
             onExit: (code, stopped) => finish(code === 0 && !stopped),
           });
           if (session?.status === "finished") finish(session.exitCode === 0 && !session.stopped);
-          if (!session || session.status === "failed" || !(await exited)) {
+          if (!session || session.status === "failed" || session.runId === null || !(await exited)) {
             throw new Error("Plugin build failed");
           }
+          onBuilt(session.runId);
         },
       },
       {

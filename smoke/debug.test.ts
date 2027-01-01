@@ -1175,4 +1175,21 @@ test.skipIf(!process.env.OPENIDEA_C3_SMOKE || process.platform !== "linux")("plu
   const build = useRun.getState().sessions.find((s) => s.config.id.endsWith(":launch-built-build"));
   expect(build, shown()).toMatchObject({ status: "finished", exitCode: 0 });
   console.info("C3 launch-built: Run succeeded; Debug rebuilt the missing executable and hit its first line.");
+  await executeAction("debug.resume");
+  await until(
+    "the short-lived debuggee to exit",
+    () => useDebug.getState().sessions[stopped.id]?.status === "terminated",
+  );
+  // A stale, previously built executable must not start when the next build fails.
+  writeFileSync(file, "invalid C3 source");
+  const debugCount = Object.keys(useDebug.getState().sessions).length;
+  await executeAction("run.debugConfig", config);
+  const failed = await until("failed rebuild", () =>
+    useRun
+      .getState()
+      .sessions.find((s) => s.config.id.endsWith(":launch-built-build") && s.status === "finished" && s.exitCode !== 0),
+  );
+  expect(failed.exitCode, shown()).not.toBe(0);
+  expect(Object.keys(useDebug.getState().sessions)).toHaveLength(debugCount);
+  console.info("C3 launch-built: a failed compilation did not start the stale executable.");
 });

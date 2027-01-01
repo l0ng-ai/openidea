@@ -285,6 +285,8 @@ async fn debug_start_with_password(
 struct PluginRun {
     config: ide_run::RunConfig,
     program: String,
+    #[serde(default, rename = "buildRun")]
+    build_run: Option<ide_core::RunId>,
 }
 
 /// The key a native launch of a CMake target names its profile's toolchain with (empty = the
@@ -371,6 +373,11 @@ async fn verify_plugin_run(
         return Err(denied("plugin debug configuration changed before launch"));
     }
     if checked.extras.params.contains_key(crate::plugins::DEBUG_BUILD) {
+        let root = &host.project(&window)?.root;
+        let build_id = format!("{}{}", run.config.id, crate::plugins::DEBUG_BUILD_SUFFIX);
+        if !run.build_run.is_some_and(|id| host.processes.successful_run_of(id, root, &build_id)) {
+            return Err(denied("plugin native debug requires a successful build of this configuration"));
+        }
         let config = checked.clone();
         checked.command = host
             .blocking(move || plugins.resolve_launch_built_program(&window, &config))
