@@ -17,8 +17,8 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
   };
 });
 
-vi.mock("@/ui", async (original) => ({
-  ...(await original<typeof import("@/ui")>()),
+vi.mock("@/ui/icons", async (original) => ({
+  ...(await original<typeof import("@/ui/icons")>()),
   Icon: ({ name, className }: { name: string; className?: string }) => (
     <span data-testid={`icon-${name}`} className={className} />
   ),
