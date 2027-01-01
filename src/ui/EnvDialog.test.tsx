@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import styles from "./Run.module.css";
+import styles from "./EnvDialog.module.css";
 import { usePlatform } from "@/platform/platformInfo";
 import { EnvDialog } from "./EnvDialog";
 
@@ -141,5 +141,14 @@ describe("env variable multi-select", () => {
     render(<EnvDialog env={{ A: "1", B: "2" }} includeSystemEnv={false} onOk={() => {}} onClose={() => {}} />);
     await copySelected();
     expect(writeClipboardText).toHaveBeenLastCalledWith("A=1\nB=2");
+  });
+});
+
+describe("env dialog without system variables", () => {
+  it("hides Include system environment variables", () => {
+    render(<EnvDialog env={{ A: "1" }} onOk={() => {}} onClose={() => {}} />);
+    expect(screen.queryByRole("checkbox", { name: "Include system environment variables" })).toBeNull();
+    expect(screen.queryByRole("table", { name: "System environment variables" })).toBeNull();
+    expect(screen.getByRole("table", { name: "User environment variables" })).toBeInTheDocument();
   });
 });

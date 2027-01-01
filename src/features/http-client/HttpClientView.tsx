@@ -23,6 +23,7 @@ import {
   type HttpPreScriptResult,
   type HttpScriptResult,
 } from "@/platform/ipc";
+import { openExternalUrl } from "@/platform/openUrl";
 import { hasMachineRoute } from "@/platform/tauriCore";
 import { isWebMode } from "@/platform/webBridge";
 import { editorService, notifications } from "@/workbench/contributions";
@@ -600,6 +601,9 @@ export function HttpClientView() {
   const exchange = useHttpClient((s) => s.exchanges.find((e) => e.entry.id === s.selected));
   const running = useHttpClient((s) => s.running);
   const viewingLive = useHttpClient((s) => s.viewingLive);
+  const pending = running?.signInUrl
+    ? tx("Waiting for sign-in in the browser…")
+    : running && tx`Sending request #${running.index + 1}…`;
   useEffect(() => {
     void refreshHistory();
   }, []);
@@ -612,7 +616,7 @@ export function HttpClientView() {
               type="button"
               className={clsx(styles.entry, viewingLive && styles.entrySelected)}
               onClick={selectRunning}
-              title={running.live?.entry.url ?? running.url ?? tx`Sending request #${running.index + 1}…`}
+              title={running.live?.entry.url ?? running.url ?? pending ?? undefined}
             >
               <Spinner size={12} />
               {running.live?.response ? (
@@ -625,7 +629,7 @@ export function HttpClientView() {
                   <span className={styles.when}>{formatResponseSize(running.live.response)}</span>
                 </>
               ) : (
-                <span className={styles.url}>{tx`Sending request #${running.index + 1}…`}</span>
+                <span className={styles.url}>{pending}</span>
               )}
             </button>
           )}
@@ -648,14 +652,19 @@ export function HttpClientView() {
           ) : (
             <div className={styles.pending} role="status">
               <div className={styles.pendingLine}>
-                <Spinner size={12} /> {tx`Sending request #${running.index + 1}…`}
+                <Spinner size={12} /> {pending}
               </div>
               {running.method && (
                 <div className={styles.pendingRequest}>
                   <span className={styles.pendingMethod}>{running.method}</span> {running.url}
                 </div>
               )}
-              <div>
+              <div className={styles.pendingActions}>
+                {running.signInUrl && (
+                  <Button onClick={() => void openExternalUrl(running.signInUrl!)}>
+                    <T>Open Page Again</T>
+                  </Button>
+                )}
                 <Button onClick={cancelRunning}>
                   <T>Stop Request</T>
                 </Button>

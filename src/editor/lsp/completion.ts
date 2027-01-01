@@ -66,7 +66,7 @@ import {
   completionSymbolKind,
   identifierEnd,
   toCmCompletion,
-  followsServerTriggers,
+  followsDeclaredTriggers,
   triggerCharacter,
   typeColumnText,
   withoutDuplicates,
@@ -1094,10 +1094,10 @@ function dropRemainder(view: EditorView, remainder: Remainder) {
 const earlyResults = new WeakSet<CompletionResult>();
 /** Incomplete results the server gave for less of the word than is typed by now. */
 const outdatedResults = new WeakSet<CompletionResult>();
-/** Trigger characters the document's servers declare, read once per document context. */
+/** Trigger characters the document's servers or completion plugins declare, read once per context. */
 const triggerCache = new WeakMap<object, Promise<Set<string>>>();
 
-function languageServerTriggers(doc: object & { doc: number }): Promise<Set<string>> {
+function declaredCompletionTriggers(doc: object & { doc: number }): Promise<Set<string>> {
   let pending = triggerCache.get(doc);
   if (!pending) {
     pending = lspRequest(() => commands.lspCompletionTriggers(doc.doc)).then(
@@ -1122,8 +1122,8 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
   const line = ctx.state.doc.lineAt(ctx.pos);
   const before = line.text.slice(0, ctx.pos - line.from);
   let trigger = triggerCharacter(beforeText, doc.language);
-  if (!trigger && !word && !ctx.explicit && /\S$/.test(before) && followsServerTriggers(doc.language))
-    trigger = triggerCharacter(beforeText, doc.language, [...(await languageServerTriggers(doc))]);
+  if (!trigger && !word && !ctx.explicit && /\S$/.test(before) && followsDeclaredTriggers(doc.language))
+    trigger = triggerCharacter(beforeText, doc.language, [...(await declaredCompletionTriggers(doc))]);
   const fstringEligible =
     doc.language?.toLowerCase() === "python" &&
     before.includes("{") &&

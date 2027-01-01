@@ -140,7 +140,7 @@ OpenIDEA 会从请求文件所在目录开始，逐级向上查找到项目根�
 
 ### OAuth 2.0
 
-在环境的 `Security` › `Auth` 下描述如何获取访问令牌，并在需要令牌的地方写 `{{$auth.token("<名称>")}}`。为 JetBrains HTTP Client 编写的配置，只要授权类型受支持，就可以直接使用。
+在环境的 `Security` › `Auth` 下描述如何获取访问令牌，并在需要令牌的地方写 `{{$auth.token("<名称>")}}`（ID 令牌写 `{{$auth.idToken("<名称>")}}`）。为 JetBrains HTTP Client 编写的配置，只要授权类型受支持，就可以直接使用。
 
 ```json http-client.env.json
 {
@@ -166,19 +166,30 @@ GET https://api.example.com/v1/orders
 Authorization: Bearer {{$auth.token("my-api")}}
 ```
 
-OpenIDEA 会在发送请求之前获取令牌，在项目打开期间保存在内存中，过期后重新获取。如果 API 返回 `401`，该令牌会被丢弃：再次运行请求即可使用新令牌。获取令牌的请求使用 IDE 的代理设置和所选环境的证书校验设置，不会记录到响应历史中。
+OpenIDEA 会在发送请求之前获取令牌，在项目打开期间保存在内存中，过期后重新获取；如果服务器提供了刷新令牌，则用它刷新。如果 API 返回 `401`，该令牌不会再被使用：再次运行请求即可使用新令牌。获取令牌的请求使用 IDE 的代理设置和所选环境的证书校验设置，不会记录到响应历史中。
 
-| 字段                        | 值                                                                                                                                        |
-| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `Type`                      | `OAuth2`；或 `Mock`，直接使用 `Token` 的值，不访问服务器                                                                                  |
-| `Grant Type`                | `Client Credentials`                                                                                                                      |
-| `Token URL`                 | 服务器的令牌端点。不会跟随重定向                                                                                                          |
-| `Client ID`                 | 客户端 ID                                                                                                                                 |
-| `Client Secret`             | 客户端密钥                                                                                                                                |
-| `Client Credentials`        | ID 和密钥的发送位置：`basic`（`Authorization` 请求头，默认）、`in body`（请求体）或 `none`（请求体中只有 ID，不发送密钥）                 |
-| `Scope`                     | 可选。用空格分隔的权限范围                                                                                                                |
-| `Custom Request Parameters` | 可选。附加的表单参数，例如 `{ "audience": "orders" }`。值可以是字符串、数组（重复该参数）或 `{ "Value": "…", "Use": "In Token Request" }` |
-| `Custom Request Headers`    | 可选。附加的请求头，写法相同                                                                                                              |
+| 字段                        | 值                                                                                                                                                                                                   |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Type`                      | `OAuth2`；或 `Mock`，直接使用 `Token` 和 `ID Token` 的值，不访问服务器                                                                                                                               |
+| `Grant Type`                | `Client Credentials` 或 `Authorization Code`                                                                                                                                                         |
+| `Token URL`                 | 服务器的令牌端点。不会跟随重定向                                                                                                                                                                     |
+| `Client ID`                 | 客户端 ID                                                                                                                                                                                            |
+| `Client Secret`             | 客户端密钥。使用 `Authorization Code` 时可选                                                                                                                                                         |
+| `Client Credentials`        | ID 和密钥的发送位置：`basic`（`Authorization` 请求头，默认）、`in body`（请求体）或 `none`（请求体中只有 ID，不发送密钥）                                                                            |
+| `Scope`                     | 可选。用空格分隔的权限范围                                                                                                                                                                           |
+| `Custom Request Parameters` | 可选。附加的表单参数，例如 `{ "audience": "orders" }`。值可以是字符串、数组（重复该参数）或 `{ "Value": "…", "Use": "In Token Request" }`（`In Auth Request` 表示用于登录页面，默认为 `Everywhere`） |
+| `Custom Request Headers`    | 可选。令牌请求的附加请求头，写法相同                                                                                                                                                                 |
+| `Use ID Token`              | `true`：`$auth.token` 表示 ID 令牌                                                                                                                                                                   |
+
+使用 `Authorization Code` 时，首次运行需要在网页浏览器中登录。响应面板最多等待五分钟，并可以再次打开登录页面；**停止请求** 会取消登录。以下字段描述登录方式：
+
+| 字段           | 值                                                                                                                                                                                 |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Auth URL`     | 服务器的登录页面                                                                                                                                                                   |
+| `Redirect URL` | 可选。浏览器登录后返回的地址，必须是本机的 `http` 地址，例如 `http://localhost:8080/callback`，并且要在服务器上登记相同的地址。不填写时使用 `http://127.0.0.1:<空闲端口>/callback` |
+| `PKCE`         | 默认启用，使用 SHA-256。`false` 表示关闭；`{ "Code Challenge Method": "Plain", "Code Verifier": "…" }` 设置方法（`Plain` 或 `SHA-256`），需要时还可以指定 verifier                 |
+
+即使项目在远程主机上，浏览器和回调地址也都在你的电脑上。在网页浏览器中打开的项目无法登录，请使用桌面应用。
 
 各字段的查找方式与变量相同：先是私有文件中的所选环境，再是公共文件中的所选环境，然后是两个文件中的 `$shared`。因此可以只把 `Client Secret` 写在 `http-client.private.env.json` 中。字段的值可以使用该环境的变量和 `{{$env.NAME}}`。
 
@@ -516,7 +527,7 @@ client.global.set("token", response.body.token);
 
 - 用 `<>` 引用之前的响应（会跳过）。
 - 引用另一个请求的响应，例如 `{{login.response.body.token}}`。请在响应处理脚本里通过 `client.global` 传递这个值。
-- `Client Credentials` 以外的 OAuth 2.0 授权类型、`$auth.idToken`，以及在脚本中把 `$auth` 当作 JavaScript 变量使用。
+- OAuth 2.0 授权类型 `Password`、`Device Authorization` 和 `Implicit`，以及在脚本中把 `$auth` 当作 JavaScript 变量使用。
 - 在被导入文件的 `import` 里查找 `run #name`。请直接导入定义这个名字的文件。
 - 在 `.http` 文件中发送 WebSocket 和 GraphQL 请求。GraphQL 在 `.graphql` 文件中有单独的支持。
 - 接收消息流的 gRPC 方法（客户端流和双向流），以及在服务端流进行时实时显示消息。

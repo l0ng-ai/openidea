@@ -20,7 +20,6 @@ import { useProject } from "@/platform/project";
 import { projectSession } from "@/platform/projectSession";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { Button, Checkbox, Dialog, Icon, Input, Radio, Select, Spinner, T, Toolbar, type MenuItem } from "@/ui";
-import { useFilePresentation } from "@/ui/filePresentation";
 import { notifications } from "@/workbench/contributions";
 import type { RevisionComparison } from "@/workbench/gitActions";
 import { ask, confirm } from "@/workbench/messages";
@@ -1175,16 +1174,8 @@ export interface ComparisonResults {
   skippedPaths: CompareResult["skippedPaths"];
 }
 
-function WorktreeFileIcon({ path }: { path: string }) {
-  const { icon } = useFilePresentation(path);
-  return <Icon name={icon} size={14} />;
-}
-
-/** A working-tree file shows the Project tree's icon (Java and Kotlin declarations, Spring config). */
-function renderWorktreeFileIcon(file: ComparisonFile) {
-  if (!file.root || file.kind === "deleted") return null;
-  return <WorktreeFileIcon path={repositoryPath(file.root, file.path)} />;
-}
+const worktreePath = (file: ComparisonFile) =>
+  file.root && file.kind !== "deleted" ? repositoryPath(file.root, file.path) : null;
 
 /**
  * Diff content of one comparison file. `swapped` exchanges the two sides
@@ -1486,7 +1477,7 @@ export function ChangesBetweenDialog({
           onSelect={setCurrent}
           followCurrent={ownerDriven}
           diffFor={diffFor}
-          renderFileIcon={listOnly && !to ? renderWorktreeFileIcon : undefined}
+          filePath={worktreePath}
           getColor={(f) => KIND_COLOR[f.kind === "untracked" ? "added" : f.kind]}
           ariaLabel="Changed files"
           // In its own window the tree is where keyboard focus starts.

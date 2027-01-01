@@ -1,43 +1,72 @@
-//! OAuth 2.0 access tokens for `{{$auth.token("id")}}`, as in IntelliJ's HTTP Client.
+//! OAuth 2.0 tokens for `{{$auth.token("id")}}` and `{{$auth.idToken("id")}}`, as in IntelliJ's
+//! HTTP Client.
 //!
 //! `Security.Auth.<id>` of an environment file says how to get a token ([`config`]). Getting one
 //! needs the network and preparing a request does not wait for it, so a run has three steps:
 //! [`plan`] finds the configurations a request refers to, [`TokenStore::acquire`] gets their
 //! tokens, and [`crate::prepare_run`] substitutes them ([`crate::RunInput::auth`]).
+//!
+//! A sign-in in the web browser ([`sign_in`]) needs the window: it gets
+//! [`crate::HttpStreamEvent::SignIn`] and gives the browser's answer to [`TokenStore::answer`].
 
 mod config;
+mod sign_in;
 mod store;
 
 pub use config::AuthConfiguration;
-pub use store::TokenStore;
+pub use sign_in::{HttpSignIn, HttpSignInAnswer};
+pub use store::{ShowSignIn, TokenStore};
 
 use crate::env::Resolver;
 use crate::{EnvSearch, Environments, RunInput, budget, exec, parse};
 use ide_core::{CancellationToken, IdeResult};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::rc::Rc;
 
 const PREFIX: &str = "$auth.";
 
-/// Access tokens by configuration id.
+/// Tokens by configuration id.
 #[derive(Default, Clone)]
-pub struct AuthTokens(HashMap<String, String>);
+pub struct AuthTokens(HashMap<String, Issued>);
+
+/// The tokens of one configuration.
+#[derive(Clone)]
+struct Issued {
+    access: String,
+    id: Option<String>,
+    /// `Use ID Token`: `$auth.token` is the ID token.
+    use_id: bool,
+}
+
+/// Which token a reference stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Token,
+    Id,
+}
 
 impl AuthTokens {
     /// The token `name` (`$auth.token("id")`) stands for.
     pub(crate) fn get(&self, name: &str) -> Option<&str> {
-        self.0.get(reference(name)?).map(String::as_str)
+        let (kind, id) = reference(name)?;
+        let issued = self.0.get(id)?;
+        if kind == Kind::Id || issued.use_id { issued.id.as_deref() } else { Some(&issued.access) }
     }
 }
 
-/// The configuration id in `$auth.token("id")`.
-pub(crate) fn reference(name: &str) -> Option<&str> {
-    let argument = name.strip_prefix(PREFIX)?.strip_prefix("token")?.trim_start();
-    let argument = argument.strip_prefix('(')?.strip_suffix(')')?.trim();
-    ['"', '\'']
+/// The token and the configuration id in `$auth.token("id")` or `$auth.idToken("id")`.
+pub(crate) fn reference(name: &str) -> Option<(Kind, &str)> {
+    let function = name.strip_prefix(PREFIX)?;
+    let (kind, argument) = match function.strip_prefix("token") {
+        Some(argument) => (Kind::Token, argument),
+        None => (Kind::Id, function.strip_prefix("idToken")?),
+    };
+    let argument = argument.trim_start().strip_prefix('(')?.strip_suffix(')')?.trim();
+    let id = ['"', '\'']
         .into_iter()
-        .find_map(|quote| argument.strip_prefix(quote)?.strip_suffix(quote).filter(|id| !id.contains(quote)))
+        .find_map(|quote| argument.strip_prefix(quote)?.strip_suffix(quote).filter(|id| !id.contains(quote)))?;
+    Some((kind, id))
 }
 
 /// The auth configurations that request `input.index` needs a token of. Pre-request scripts do
@@ -91,8 +120,12 @@ pub fn plan(
         }
     }
     budget.check()?;
-    let ids: BTreeSet<&str> = unresolved.iter().filter_map(|name| reference(name)).collect();
-    ids.into_iter().map(|id| config::resolve(&envs, input.env, id)).collect()
+    // By id: whether its ID token is needed.
+    let mut ids = BTreeMap::new();
+    for (kind, id) in unresolved.iter().filter_map(|name| reference(name)) {
+        *ids.entry(id).or_insert(false) |= kind == Kind::Id;
+    }
+    ids.into_iter().map(|(id, id_token)| config::resolve(&envs, input.env, id, id_token)).collect()
 }
 
 #[cfg(test)]
@@ -102,8 +135,9 @@ mod tests {
     #[test]
     fn references_name_a_configuration() {
         for name in [r#"$auth.token("my api")"#, "$auth.token('my api')", r#"$auth.token ( "my api" )"#] {
-            assert_eq!(reference(name), Some("my api"), "{name}");
+            assert_eq!(reference(name), Some((Kind::Token, "my api")), "{name}");
         }
+        assert_eq!(reference(r#"$auth.idToken("a")"#), Some((Kind::Id, "a")));
         for name in [
             "$auth",
             "$auth.token",
@@ -112,7 +146,8 @@ mod tests {
             r#"$auth.token("a", "b")"#,
             r#"$auth.token("a')"#,
             r#"$auth.token(")"#,
-            r#"$auth.idToken("a")"#,
+            "$auth.idToken()",
+            r#"$auth.id("a")"#,
             r#"auth.token("a")"#,
         ] {
             assert_eq!(reference(name), None, "{name}");

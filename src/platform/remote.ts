@@ -680,15 +680,23 @@ export async function shutdownRemoteBackend() {
 
 // ---------------------------------------------------------------------------
 // Remote project locations: `ssh://<configuration id>/<absolute path>`,
-// `wsl://<distribution>/<absolute path>` or `devcontainer://<local folder>[:<config>]/<container path>`,
+// `wsl://<distribution>/<absolute path>`, `devcontainer://<local folder>[:<config>]/<container path>`,
+// or `ssh-devcontainer://<ssh>:<source folder>:<config>/<container path>`,
 // what the session and the recent projects remember for a remote window.
 
-const SCHEMES = { ssh: "ssh://", wsl: "wsl://", devContainer: "devcontainer://", iroh: "iroh://" } as const;
+const SCHEMES = {
+  ssh: "ssh://",
+  wsl: "wsl://",
+  devContainer: "devcontainer://",
+  sshDevContainer: "ssh-devcontainer://",
+  iroh: "iroh://",
+} as const;
 
 const REMOTE_KIND_LABEL: Record<RemoteTarget["kind"], string> = {
   ssh: "SSH",
   wsl: "WSL",
   devContainer: "Dev Container",
+  sshDevContainer: "Dev Container",
   iroh: "P2P",
 };
 
@@ -718,22 +726,26 @@ export function targetName(target: RemoteTarget): string {
       return target.distro;
     case "devContainer":
       return target.folder;
+    case "sshDevContainer":
+      return target.ssh;
     case "iroh":
       return target.host;
   }
 }
 
+function targetAuthority(target: RemoteTarget): string {
+  if (target.kind === "sshDevContainer")
+    return [target.ssh, target.folder, target.config].map(encodeURIComponent).join(":");
+  const config = target.kind === "devContainer" && target.config ? `:${encodeURIComponent(target.config)}` : "";
+  return encodeURIComponent(targetName(target)) + config;
+}
+
 export function sameTarget(a: RemoteTarget, b: RemoteTarget): boolean {
-  return (
-    a.kind === b.kind &&
-    targetName(a) === targetName(b) &&
-    (a.kind !== "devContainer" || b.kind !== "devContainer" || a.config === b.config)
-  );
+  return a.kind === b.kind && targetAuthority(a) === targetAuthority(b);
 }
 
 export function remoteLocation(target: RemoteTarget, path: string): string {
-  const config = target.kind === "devContainer" && target.config ? `:${encodeURIComponent(target.config)}` : "";
-  return `${SCHEMES[target.kind]}${encodeURIComponent(targetName(target))}${config}${path.startsWith("/") ? "" : "/"}${path}`;
+  return `${SCHEMES[target.kind]}${targetAuthority(target)}${path.startsWith("/") ? "" : "/"}${path}`;
 }
 
 export function parseRemoteLocation(location: string): { target: RemoteTarget; path: string } | null {
@@ -743,6 +755,15 @@ export function parseRemoteLocation(location: string): { target: RemoteTarget; p
   const slash = rest.indexOf("/");
   if (slash <= 0) return null;
   const authority = rest.slice(0, slash);
+  if (kind === "sshDevContainer") {
+    try {
+      const [ssh, folder, config, extra] = authority.split(":", 4).map(decodeURIComponent);
+      if (!ssh || !folder?.startsWith("/") || config === undefined || extra !== undefined) return null;
+      return { target: { kind, ssh, folder, config }, path: rest.slice(slash) };
+    } catch {
+      return null;
+    }
+  }
   const colon = kind === "devContainer" ? authority.indexOf(":") : -1;
   const name = decodeURIComponent(colon < 0 ? authority : authority.slice(0, colon));
   const config = colon < 0 ? "" : decodeURIComponent(authority.slice(colon + 1));
@@ -852,13 +873,19 @@ function saveRemotes(list: RecentRemote[]) {
   syncRemoteRecentMenu();
 }
 
+/** What tells a remote project from others: containers of different projects may share a path. */
+export function shownPath(target: RemoteTarget, path: string): string {
+  if (target.kind !== "sshDevContainer") return path;
+  return target.config ? `${target.folder} (${target.config})` : target.folder;
+}
+
 /** Hands the recent remote projects to File › Open Recent, which lists them among the local ones. */
 export function syncRemoteRecentMenu() {
   if (!isTauri()) return;
   const projects = recentRemotes().map((r) => ({
     location: remoteLocation(r.target, r.path),
     name: r.name,
-    detail: `${r.host || targetName(r.target)}:${r.path}`,
+    detail: `${r.host || targetName(r.target)}:${shownPath(r.target, r.path)}`,
     openedAtMs: r.openedAtMs,
   }));
   void Promise.resolve()
@@ -867,7 +894,7 @@ export function syncRemoteRecentMenu() {
 }
 
 const sameRemote = (a: Pick<RecentRemote, "target" | "path">, b: Pick<RecentRemote, "target" | "path">) =>
-  sameTarget(a.target, b.target) && a.path === b.path;
+  sameTarget(a.target, b.target) && (a.target.kind === "sshDevContainer" || a.path === b.path);
 
 export function rememberRemote(entry: RecentRemote) {
   saveRemotes([entry, ...recentRemotes().filter((r) => !sameRemote(r, entry))]);

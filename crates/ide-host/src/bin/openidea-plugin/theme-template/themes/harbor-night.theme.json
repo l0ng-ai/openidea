@@ -58,6 +58,8 @@
     "--danger": "#f57e84",
     "--warning": "#d59637",
     "--success": "#6db083",
+    "--bg-run-active": "#338555",
+    "--bg-run-stop": "#c54e58",
     "--db-connected": "#2fe02f",
     "--db-connected-ring": "#1d6b1d",
     "--info": "#4fb0d0",

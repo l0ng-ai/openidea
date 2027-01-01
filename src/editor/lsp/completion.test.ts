@@ -272,10 +272,12 @@ describe("completion helpers", () => {
     expect(triggerCharacter('"@string/', "java")).toBeNull();
     expect(triggerCharacter("a::")).toBe(":");
     expect(triggerCharacter("a:")).toBeNull();
-    // A server-declared trigger (Lua's `:`) opens completion on that character.
+    // A declared extra trigger (Lua's `:` or a plugin's quote) opens completion on that character.
     expect(triggerCharacter("obj:", "lua", [":", "."])).toBe(":");
     expect(triggerCharacter("obj:", "lua")).toBeNull();
     expect(triggerCharacter("obj", "lua", ["j"])).toBeNull();
+    expect(triggerCharacter('include { "', "xidl")).toBeNull();
+    expect(triggerCharacter('include { "', "xidl", ['"'])).toBe('"');
     expect(triggerCharacter("a->")).toBe(">");
     expect(triggerCharacter("a>")).toBeNull();
     expect(triggerCharacter(" @")).toBe("@");
@@ -2237,13 +2239,19 @@ describe("`(` completion trigger", () => {
   });
 });
 
-describe("server-declared completion triggers", () => {
+describe("declared completion triggers", () => {
   afterEach(() => {
     setInvokeRoute(null);
     clearBackoffs();
   });
 
-  async function colonTypedInto(language: string, triggers: string[], doc: number): Promise<number> {
+  async function triggerTypedInto(
+    language: string,
+    triggers: string[],
+    before: string,
+    typed: string,
+    doc: number,
+  ): Promise<number> {
     let completionCalls = 0;
     setInvokeRoute((cmd) => {
       if (cmd === "cancel_request") return Promise.resolve(null);
@@ -2263,14 +2271,18 @@ describe("server-declared completion triggers", () => {
     };
     const view = new EditorView({
       state: EditorState.create({
-        doc: "obj",
-        selection: { anchor: 3 },
+        doc: before,
+        selection: { anchor: before.length },
         extensions: [lspDoc.of(ctx), completionExtension()],
       }),
       parent: document.body,
     });
     try {
-      view.dispatch({ changes: { from: 3, insert: ":" }, selection: { anchor: 4 }, userEvent: "input.type" });
+      view.dispatch({
+        changes: { from: before.length, insert: typed },
+        selection: { anchor: before.length + typed.length },
+        userEvent: "input.type",
+      });
       await new Promise((r) => setTimeout(r, 150));
       return completionCalls;
     } finally {
@@ -2278,15 +2290,23 @@ describe("server-declared completion triggers", () => {
     }
   }
 
-  it("asks the server when it declares the typed character", async () => {
+  async function colonTypedInto(language: string, triggers: string[], doc: number): Promise<number> {
+    return triggerTypedInto(language, triggers, "obj", ":", doc);
+  }
+
+  it("asks for completion when the typed character is declared", async () => {
     expect(await colonTypedInto("lua", [".", ":"], 907)).toBe(1);
+  });
+
+  it("asks for completion when a plugin declares a quote in XIDL", async () => {
+    expect(await triggerTypedInto("xidl", ['"'], "include { ", '"', 910)).toBe(1);
   });
 
   it("keeps the usual triggers of a language that has its own", async () => {
     expect(await colonTypedInto("rust", [".", ":"], 909)).toBe(0);
   });
 
-  it("does not ask the server when it does not declare the character", async () => {
+  it("does not ask when no declaration includes the character", async () => {
     expect(await colonTypedInto("lua", ["."], 908)).toBe(0);
   });
 });

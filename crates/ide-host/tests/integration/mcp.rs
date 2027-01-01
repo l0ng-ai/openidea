@@ -2915,6 +2915,19 @@ async fn http_run_request_asks_before_getting_an_access_token() {
     assert_eq!(result["body"], "ok", "{result}");
     assert!(!result.to_string().contains("t1"), "{result}");
     assert!(seen[1].contains("authorization: bearer t1"), "{seen:?}");
+
+    // A sign-in is the user's: no question that could only end in an error, and no browser.
+    let environment = json!({ "dev": { "Security": { "Auth": { "api": {
+        "Grant Type": "Authorization Code",
+        "Auth URL": format!("http://{addr}/authorize"),
+        "Token URL": format!("http://{addr}/token"),
+        "Client ID": "id",
+    } } } } });
+    std::fs::write(h.root.join("http-client.env.json"), environment.to_string()).unwrap();
+    h.events.lock().unwrap().clear();
+    let error = h.error("http_run_request", args()).await;
+    assert!(error.contains("ask them to run the request in the IDE first"), "{error}");
+    assert!(h.shown("main").is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

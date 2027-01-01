@@ -53,7 +53,7 @@ import {
   type ConfigErrors,
 } from "./configs";
 import { gradleContainsModule } from "./gradleRun";
-import { EnvDialog } from "./EnvDialog";
+import { EnvDialog } from "@/ui/EnvDialog";
 import { PluginArgsInput } from "./PluginArgsInput";
 import { pluginOwnedConfig } from "./pluginArgsCompletion";
 import { useBuildModel } from "@/platform/buildModel";
