@@ -165,6 +165,8 @@
 }
 .centeredList .listMain,
 .centeredList .listBody,
+.compactListPopup .listMain,
+.compactListPopup .listBody,
 .targetPopup .listMain,
 .targetPopup .listBody {
   flex-shrink: 1;
