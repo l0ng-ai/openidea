@@ -9,19 +9,21 @@ const OK_LABELS = { build: "Build", rebuild: "Rebuild", artifacts: "Build", clea
  * or clean changes the engine's own files.
  */
 export function confirmEngineChanges(changes: EngineChanges, kind: keyof typeof OK_LABELS): Promise<boolean> {
-  const { count, deletes, editor, files } = changes;
-  const text = [
-    deletes
-      ? tx`This project shares its build with the engine. Files and folders of the engine that will be deleted: ${count}.`
-      : tx`This project shares its build with the engine. Files of the engine that will be rebuilt: ${count}.`,
-    ...(deletes && editor ? [tx("The Unreal Editor is one of them and won't start until it is built again.")] : []),
+  const { count, deletes, editor } = changes;
+  const rebuilds = deletes && kind === "rebuild";
+  const message = [
+    rebuilds
+      ? tx`This also rebuilds the Unreal Engine, because the project shares its build with the engine. ${count} files and folders of the engine will be deleted first.`
+      : deletes
+        ? tx`This also deletes the build of the Unreal Engine, because the project shares its build with the engine. ${count} files and folders will be deleted.`
+        : tx`This also rebuilds ${count} files of the Unreal Engine, because the project shares its build with the engine.`,
+    ...(deletes && editor ? [tx("The Unreal Editor won't start until the engine is built again.")] : []),
     tx("Building the engine again can take a long time."),
   ].join(" ");
-  const list = [...files, ...(count > files.length ? [tx("The Build window lists all of them.")] : [])].join("\n");
   return confirm({
-    title: deletes ? "Delete Engine Files?" : "Rebuild Engine Files?",
-    message: `${text}\n\n${list}`,
-    ok: deletes && kind === "rebuild" ? "Delete and Rebuild" : OK_LABELS[kind],
+    title: rebuilds ? "Rebuild the Engine Too?" : deletes ? "Delete Engine Files?" : "Rebuild Engine Files?",
+    message,
+    ok: rebuilds ? "Delete and Rebuild" : OK_LABELS[kind],
     icon: "warning",
     focusCancel: true,
   });
