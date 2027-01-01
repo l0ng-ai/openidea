@@ -71,7 +71,7 @@ import {
   type TreeHandle,
   T,
 } from "@/ui";
-import { useFilePresentation } from "@/ui/filePresentation";
+import { ChangedFileIcon } from "@/ui/ChangedFileIcon";
 import { directoryIconName } from "@/ui/folderPresentation";
 import {
   editorService,
@@ -457,11 +457,6 @@ function onDiskFilePath(node: ChangeNode): string | null {
     return null;
   if (node.files[0] && !onDisk(node.files[0])) return null;
   return node.path;
-}
-
-function ChangeFileIcon({ path }: { path: string }) {
-  const { icon } = useFilePresentation(path);
-  return <Icon name={icon} size={16} className={styles.icon} />;
 }
 
 export function deletableFiles(nodes: ChangeNode[]): string[] {
@@ -1700,7 +1695,7 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
                     className={styles.icon}
                   />
                 ) : iconPath ? (
-                  <ChangeFileIcon path={iconPath} />
+                  <ChangedFileIcon path={iconPath} className={styles.icon} />
                 ) : (
                   <Icon name={fileIconName(n.label, n.path ?? null)} size={16} className={styles.icon} />
                 )}

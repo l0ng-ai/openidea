@@ -32,18 +32,8 @@ import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
 import { relativeDir, useProject } from "@/platform/project";
-import {
-  Icon,
-  IconButton,
-  Menu,
-  type MenuItem,
-  SplitGroup,
-  SplitHandle,
-  SplitPanel,
-  T,
-  fileIconName,
-  isPopupOpen,
-} from "@/ui";
+import { IconButton, Menu, type MenuItem, SplitGroup, SplitHandle, SplitPanel, T, isPopupOpen } from "@/ui";
+import { ChangedFileIcon } from "@/ui/ChangedFileIcon";
 import { lockScrollbarCursor } from "@/ui/dragCursor";
 import { scrollNow } from "@/ui/Scrollbar";
 import { editorService, usePaneShown, type EditorInput } from "@/workbench/contributions";
@@ -610,7 +600,7 @@ const Block = memo(function Block({
         )}
         <span className={styles.sep} aria-hidden="true" />
         <div className={styles.file} title={`${item.path}\n${tx(KIND_LABEL[kind])}`}>
-          <Icon name={fileIconName(name)} size={16} />
+          <ChangedFileIcon path={kind === "deleted" ? null : item.path} name={name} />
           <span className={styles.name} style={{ color: KIND_COLOR[kind] }}>
             {name}
           </span>

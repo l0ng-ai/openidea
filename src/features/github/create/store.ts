@@ -141,7 +141,7 @@ let checkSeq = 0;
 let changesSeq = 0;
 
 /** The repository's root, which the preview's repository-relative paths are relative to. */
-function repoRoot(): string | null {
+export function repoRoot(): string | null {
   return connectedRoot() ?? useVcs.getState().roots[0] ?? useProject.getState().project?.root ?? null;
 }
 
