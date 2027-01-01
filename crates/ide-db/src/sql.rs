@@ -242,9 +242,19 @@ pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
              ORDER BY c.ordinal_position"
         ),
         // `extra` is `VIRTUAL GENERATED` or `STORED GENERATED`, on older MariaDB `VIRTUAL` or
-        // `PERSISTENT`. MySQL's `DEFAULT_GENERATED` is a default that is an expression.
+        // `PERSISTENT`. MySQL's `DEFAULT_GENERATED` is a default that is an expression, written as
+        // it is; a text default such as `new` is stored unquoted and must come back as `'new'`.
+        // MariaDB writes the quotes into `column_default` itself, so a leading quote stays as it is.
         DbDriver::Mysql => format!(
-            "SELECT column_name, column_type, is_nullable, column_default, \
+            "SELECT column_name, column_type, is_nullable, \
+             CASE WHEN column_default IS NULL THEN NULL \
+               WHEN extra LIKE '%DEFAULT_GENERATED%' THEN column_default \
+               WHEN LOWER(data_type) IN ('char', 'varchar', 'tinytext', 'text', 'mediumtext', 'longtext', \
+                 'binary', 'varbinary', 'tinyblob', 'blob', 'mediumblob', 'longblob', 'enum', 'set', 'json') \
+                 AND column_default NOT LIKE '''%' AND column_default NOT LIKE '(%' \
+                 AND LOWER(column_default) NOT LIKE 'current\\_timestamp%' \
+                 AND LOWER(column_default) NOT LIKE 'current\\_date%' AND LOWER(column_default) NOT LIKE 'current\\_time%' \
+                 THEN QUOTE(column_default) ELSE column_default END, \
              CASE WHEN column_key = 'PRI' THEN 1 ELSE 0 END, column_comment, \
              CASE WHEN extra LIKE '%VIRTUAL%' OR extra LIKE '%STORED%' OR extra LIKE '%PERSISTENT%' THEN 'c' \
                WHEN extra LIKE '%auto_increment%' THEN 'g' END \
@@ -2425,6 +2435,14 @@ mod tests {
         assert!(routines(DbDriver::Oracle, "hr").unwrap().contains("all_objects"));
         assert!(packages(DbDriver::Oracle, "hr").unwrap().contains("object_type = 'PACKAGE'"));
         assert!(sequences(DbDriver::Oracle, "hr").unwrap().contains("all_sequences"));
+    }
+
+    #[test]
+    fn mysql_column_defaults_keep_expressions_and_quote_text() {
+        let query = columns(DbDriver::Mysql, "shop", "orders");
+        assert!(query.contains("extra LIKE '%DEFAULT_GENERATED%'"), "{query}");
+        assert!(query.contains("QUOTE(column_default)"), "{query}");
+        assert!(query.contains("'varchar'"), "{query}");
     }
 
     #[test]
