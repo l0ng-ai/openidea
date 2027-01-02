@@ -8,6 +8,7 @@ mod import_jetbrains;
 mod import_vscode;
 #[cfg(unix)]
 mod process;
+mod run_trees;
 #[cfg(unix)]
 mod stop_group;
 #[cfg(windows)]

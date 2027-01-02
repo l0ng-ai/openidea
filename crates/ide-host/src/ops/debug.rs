@@ -7,12 +7,21 @@ mod output;
 
 use crate::Host;
 use ide_command::command;
-use ide_core::process::manual_proxy_twins;
+use ide_core::process::{OwnershipState, manual_proxy_twins};
 use ide_core::settings::Settings;
 use ide_core::{DebugSessionId, IdeResult};
 use ide_dap::*;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub(crate) fn weak_debug_source<T: Send + Sync + 'static>(
+    debugger: &Arc<T>,
+    read: fn(&T, DebugSessionId) -> OwnershipState,
+) -> impl Fn(DebugSessionId) -> OwnershipState + Send + Sync + 'static {
+    let weak = Arc::downgrade(debugger);
+    move |session| weak.upgrade().map_or(OwnershipState::Ended, |debugger| read(&debugger, session))
+}
 
 /// Starts a session owned by this window: its events (and those of child sessions) go here only.
 #[command(trust = trusted)]
@@ -118,6 +127,8 @@ async fn debug_start_with_password(
         && project.require_trust().is_ok()
     {
         window_sink = plugins.wrap_debug_output_sink(label, None, window_sink);
+        let read = weak_debug_source(&host.debugger, DebugManager::local_debuggee_state);
+        window_sink = plugins.wrap_debug_metrics_sink(label, read, window_sink);
     }
     let (sink, flush_output) = output::coalescing_sink(window_sink);
     let owner = SessionOwner::new(host.owner_window(label), sink);

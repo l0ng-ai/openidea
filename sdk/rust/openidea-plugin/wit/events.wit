@@ -92,6 +92,14 @@ interface events {
     /// subscribes. It runs in that window, so `ui.set-window-status-item` writes there. The same
     /// window taking the focus again, with no other window in between, sends nothing. It
     /// requires `events`.
+    /// API 1.28 delivers `run-metrics` through `other` with `run.metrics` in a trusted project:
+    /// JSON {event, id, kind, atMs} (started, sample or ended, run or debug, Unix milliseconds),
+    /// with up to 64 processes per sample, root first. Each row has pid, parentPid, name (file name only),
+    /// residentBytes, cpuPercent (one core is 100%) and threads. Unavailable values are null.
+    /// Descendants follow by depth then pid, then other owned processes by pid. An unlisted root gives
+    /// an empty list. The sample sets truncated if more than 64 processes exist or the job list is partial.
+    /// Later minor versions may add fields or event values. Ignore unknown fields and events.
+    /// Row order, the root-first rule and the meaning of null stay the same.
     /// Kinds: `file-opened`, `file-saved`, `document-changed` (versioned UTF-16
     /// replacements from explicit path subscriptions), `websocket-ready`
     /// (a host-owned connection has messages to drain), `caret-moved`, `files-changed` (batched disk changes
@@ -99,7 +107,7 @@ interface events {
     /// changed), `vcs-changed` (a repository's state changed: commit,
     /// checkout, fetch…), `action-performed` (an IDE action ran),
     /// `project-closed` (a project closed), `project-tree-expanded` (Project tree folders expanded),
-    /// `run-started`, `run-exited`, `java-classes-redefined` (Java HotSwap reloaded classes),
+    /// `run-started`, `run-metrics`, `run-exited`, `java-classes-redefined` (Java HotSwap reloaded classes),
     /// `agent-limits-changed` (an agent provider's usage limits changed or were cleared),
     /// `input-method-changed` (the OS keyboard layout or IME state changed),
     /// `problems-changed` (problems changed; re-read all problems), `problems-changed-paths`
@@ -108,7 +116,7 @@ interface events {
     /// `scheduled` (the `on-schedule` period elapsed); later IDEs add more,
     /// and an IDE that doesn't know one fails with `invalid`.
     /// Requires `events` (`events.input` for `action-performed` and `input-method-changed`,
-    /// `agents.limits` for `agent-limits-changed`).
+    /// `agents.limits` for `agent-limits-changed`, `run.metrics` for `run-metrics`).
     subscribe: func(kind: string) -> result<_, error>;
     /// Options for file path subscriptions (API 1.18).
     record subscription-options {

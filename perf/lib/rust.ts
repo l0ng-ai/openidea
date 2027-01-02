@@ -65,7 +65,15 @@ export const RUST_BENCHMARKS: Readonly<Record<string, readonly string[]>> = {
     "search_long_line/5mb",
     "search_long_line/20mb",
   ],
-  "ide-host": ["plugins/load_50", "plugins/cold_activation", "plugins/syntax_highlights_2k_lines"],
+  "ide-host": [
+    "plugins/load_50",
+    "plugins/cold_activation",
+    "plugins/syntax_highlights_2k_lines",
+    "plugins/run_metrics_tick_8x1",
+    "plugins/run_metrics_tick_8x8",
+  ],
+  "ide-run": ["run/ownership_state_8"],
+  "ide-dap": ["dap/local_debuggee_state_8"],
   "ide-heap": ["heap/index_1m_objects", "heap/dominators_1m_random"],
   "ide-jsonrpc": [
     "jsonrpc/prepare_notify/small",
@@ -110,6 +118,13 @@ const OBSERVE_ONLY: Readonly<Record<string, true>> = {
   "search_long_line/1mb": true,
   "search_long_line/5mb": true,
   "search_long_line/20mb": true,
+  // Each tick scans the machine's process table, whose size varies with other work.
+  "plugins/run_metrics_tick_8x1": true,
+  "plugins/run_metrics_tick_8x8": true,
+  // On Windows the ownership read lists the processes in each job.
+  "run/ownership_state_8": true,
+  // The in-memory debug adapter reports a local process without creating a Windows job.
+  "dap/local_debuggee_state_8": true,
   "jsonrpc/prepare_notify/small": true,
   "jsonrpc/prepare_notify/text_1mb": true,
   "jsonrpc/prepare_notify/text_5mb": true,

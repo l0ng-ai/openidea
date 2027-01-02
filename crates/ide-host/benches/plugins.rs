@@ -7,14 +7,21 @@
 //! - `cold_activation`: an idle-reclaimed plugin's next command: activation
 //!   from the precompiled component plus the call.
 //! - `syntax_highlights_2k_lines`: an edit-path call (Solidity highlighting).
+//! - `run_metrics_tick_8x1` and `run_metrics_tick_8x8`: one pass of the run-metrics thread
+//!   over eight runs with one or eight processes each.
 
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
-use ide_core::LanguageId;
+use criterion::{
+    BatchSize, BenchmarkGroup, Criterion, black_box, criterion_group, criterion_main, measurement::WallTime,
+};
+use ide_core::process::{Ownership, OwnershipState};
+use ide_core::{LanguageId, RunId};
 use ide_host::plugins::{Consent, PluginHost};
-use ide_plugin::{Invocation, Limits};
+use ide_plugin::{Invocation, Limits, RunMetricsEvent};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
@@ -130,7 +137,87 @@ fn install_50(plugins: &Path, work: &Path) {
     }
 }
 
+fn metrics_children(count: usize, grandchildren: usize) -> Vec<Child> {
+    let exe = std::env::current_exe().unwrap();
+    let mut children = Vec::new();
+    for _ in 0..count {
+        let child = Command::new(&exe)
+            .env("OPENIDEA_METRICS_CHILD", grandchildren.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        children.push(child);
+    }
+    for child in &mut children {
+        let mut stdout = BufReader::new(child.stdout.as_mut().unwrap());
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "ready");
+    }
+    children
+}
+
+fn bench_run_metrics_tick(g: &mut BenchmarkGroup<'_, WallTime>) {
+    for (name, rows) in [("run_metrics_tick_8x1", 1), ("run_metrics_tick_8x8", 8)] {
+        let mut children = metrics_children(8, rows - 1);
+        let tmp = tempfile::tempdir().unwrap();
+        let host = Arc::new(PluginHost::new(tmp.path().join("plugins"), sink(), Limits::default()).unwrap());
+        let fixture = repo().join("crates/ide-plugin/tests/fixtures/run-metrics");
+        host.install_from_dir(&fixture, &Consent::all()).unwrap();
+        let invoke = |command| {
+            let inv = Invocation { client: Some("main".into()), ..Default::default() };
+            host.run_command("test.run-metrics", command, None, inv).unwrap()
+        };
+        invoke("subscribe");
+        for (id, child) in (1..).zip(&children) {
+            let pid = child.id();
+            host.track_run_metrics("main", RunId(id), move || OwnershipState::Live(Ownership::Tree { root: pid }));
+        }
+
+        let mut now = Instant::now();
+        let drain = || {
+            assert!(host.wait_events(Duration::from_secs(5)));
+            invoke("drain").unwrap()
+        };
+        host.sample_run_metrics_at(now);
+        host.flush_events_at(now);
+        let events: Vec<RunMetricsEvent> = serde_json::from_str(&drain()).unwrap();
+        let samples = events.iter().filter_map(|e| match e {
+            RunMetricsEvent::Sample { processes, truncated: false, .. } => Some(processes.len()),
+            _ => None,
+        });
+        assert_eq!(samples.collect::<Vec<_>>(), vec![rows; children.len()]);
+
+        g.bench_function(name, |b| {
+            b.iter_batched(
+                || {
+                    drain();
+                    now += Duration::from_secs(1);
+                    now
+                },
+                |tick| host.sample_run_metrics_at(tick),
+                BatchSize::PerIteration,
+            )
+        });
+        for child in &mut children {
+            assert!(child.wait().unwrap().success());
+        }
+    }
+}
+
 fn bench(c: &mut Criterion) {
+    if let Ok(count) = std::env::var("OPENIDEA_METRICS_CHILD") {
+        let mut children = metrics_children(count.parse().unwrap(), 0);
+        println!("ready");
+        std::io::stdout().flush().unwrap();
+        std::io::stdin().read_line(&mut String::new()).unwrap();
+        for child in &mut children {
+            assert!(child.wait().unwrap().success());
+        }
+        return;
+    }
+
     let tmp = tempfile::tempdir().unwrap();
     let plugins = tmp.path().join("plugins");
     install_50(&plugins, &tmp.path().join("work"));
@@ -167,6 +254,7 @@ fn bench(c: &mut Criterion) {
     g.bench_function("syntax_highlights_2k_lines", |b| {
         b.iter(|| black_box(provider.highlights(&lang, &text).map(|t| t.len())))
     });
+    bench_run_metrics_tick(&mut g);
     g.finish();
 }
 

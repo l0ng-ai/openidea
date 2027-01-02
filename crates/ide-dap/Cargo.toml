@@ -37,11 +37,22 @@ tree-sitter.workspace = true
 tree-sitter-java = "0.23.5"
 
 [target.'cfg(unix)'.dependencies]
+ide-workspace.workspace = true
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Wdk_System_Threading", "Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
 
+[features]
+testing = []
+
 [dev-dependencies]
+# Build the fixture for plain cargo bench as well as tests.
+ide-dap = { workspace = true, features = ["testing"] }
+criterion = { version = "0.5", default-features = false }
 tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "macros", "test-util"] }
+
+[[bench]]
+name = "dap"
+harness = false

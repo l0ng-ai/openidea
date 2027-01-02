@@ -621,6 +621,50 @@ fn signal_group(child: &Child, signal: libc::c_int) {
 #[cfg(windows)]
 const TREE_EXIT_WAIT: Duration = Duration::from_secs(5);
 
+/// The result of one ownership read for a run or debug session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OwnershipState {
+    /// The run or debuggee owns these processes at the time of this read.
+    Live(Ownership),
+    /// Skip this sample. The session has no known local debuggee yet (or is remote),
+    /// or its Windows job lock is busy. A busy job must never fall back to root only.
+    Pending,
+    /// The run exited, the session ended, or its manager was dropped.
+    Ended,
+}
+
+/// Processes a local launch owns at the time of a sample.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ownership {
+    /// Descendants and, for a group leader, the rest of its process group.
+    Tree { root: u32 },
+    /// A Windows run owns every member of its job.
+    Job {
+        root: u32,
+        members: Vec<u32>,
+        /// Windows returned only part of the job's process ID list.
+        partial: bool,
+    },
+    /// A Windows debuggee shares its job with the adapter.
+    JobSubtree {
+        root: u32,
+        members: Vec<u32>,
+        /// Windows returned only part of the job's process ID list.
+        partial: bool,
+    },
+    /// The OS tracks no ownership for this launch, so only the root is listed.
+    Root { root: u32 },
+}
+
+impl Ownership {
+    /// The process ID at the root of this launch.
+    pub fn root(&self) -> u32 {
+        match self {
+            Self::Tree { root } | Self::Root { root } | Self::Job { root, .. } | Self::JobSubtree { root, .. } => *root,
+        }
+    }
+}
+
 #[cfg(windows)]
 pub use windows_job::Job;
 #[cfg(windows)]
@@ -981,6 +1025,13 @@ mod windows_job {
     /// launch record (a run entry, a debug session) is finally dropped.
     pub struct Job(OwnedHandle);
 
+    // The Win32 list includes its first id. The remaining ids follow it in the same buffer.
+    #[repr(C)]
+    struct ProcessList<const EXTRA: usize> {
+        header: JOBOBJECT_BASIC_PROCESS_ID_LIST,
+        extra: [usize; EXTRA],
+    }
+
     impl Job {
         /// Takes the just-started `child` into a new job, so everything it starts is in
         /// there too. `None` when the job could not be made or the process rejected the
@@ -1105,29 +1156,62 @@ mod windows_job {
         /// cannot be read, reports gone: waits on this must not wedge, and a kill via
         /// [`Job::terminate`] does not depend on the answer.
         pub fn is_running(&self) -> bool {
-            // A list of one is the common case; `ERROR_MORE_DATA` says the real list is
-            // longer, which means there are processes.
-            let mut list = JOBOBJECT_BASIC_PROCESS_ID_LIST {
-                NumberOfAssignedProcesses: 0,
-                NumberOfProcessIdsInList: 0,
-                ProcessIdList: [0],
+            self.query_process_ids::<0>(1)
+                .is_some_and(|(list, partial)| partial || list.header.NumberOfProcessIdsInList > 0)
+        }
+
+        /// The job's process ids and whether the list may be incomplete.
+        pub fn process_ids(&self) -> (Vec<u32>, bool) {
+            self.process_ids_with_limit(1024)
+        }
+
+        pub(super) fn process_ids_with_limit(&self, limit: usize) -> (Vec<u32>, bool) {
+            let Some((list, partial)) = self.query_process_ids::<63>(limit.min(64)) else {
+                return (Vec::new(), true);
             };
-            let mut returned = 0u32;
-            // SAFETY: the job handle is owned here and `list` is sized as the API requires.
+            if !partial || limit <= 64 {
+                return (list.ids(), partial);
+            }
+            let assigned = list.header.NumberOfAssignedProcesses as usize;
+            let capacity = assigned.saturating_add(8).clamp(64, limit);
+            match self.query_process_ids::<1023>(capacity) {
+                Some((larger, partial)) => (larger.ids(), partial),
+                None => (list.ids(), true),
+            }
+        }
+
+        fn query_process_ids<const EXTRA: usize>(&self, capacity: usize) -> Option<(ProcessList<EXTRA>, bool)> {
+            let mut buffer = ProcessList { header: Default::default(), extra: [0; EXTRA] };
+            let bytes = size_of::<JOBOBJECT_BASIC_PROCESS_ID_LIST>() + (capacity - 1) * size_of::<usize>();
+            assert!(bytes <= size_of::<ProcessList<EXTRA>>());
+            let mut returned = 0;
+            // SAFETY: the job handle is owned here and the aligned buffer holds at least `bytes` bytes.
             let ok = unsafe {
                 QueryInformationJobObject(
                     self.0.as_raw_handle(),
                     JobObjectBasicProcessIdList,
-                    &mut list as *mut _ as *mut _,
-                    size_of::<JOBOBJECT_BASIC_PROCESS_ID_LIST>() as u32,
+                    &mut buffer as *mut _ as *mut _,
+                    bytes as u32,
                     &mut returned,
                 )
             };
-            if ok != 0 {
-                list.NumberOfProcessIdsInList > 0
-            } else {
-                std::io::Error::last_os_error().raw_os_error() == Some(ERROR_MORE_DATA as i32)
+            if ok == 0 && std::io::Error::last_os_error().raw_os_error() != Some(ERROR_MORE_DATA as i32) {
+                return None;
             }
+            let partial = ok == 0 || buffer.header.NumberOfProcessIdsInList < buffer.header.NumberOfAssignedProcesses;
+            Some((buffer, partial))
+        }
+    }
+
+    impl<const EXTRA: usize> ProcessList<EXTRA> {
+        fn ids(&self) -> Vec<u32> {
+            self.header
+                .ProcessIdList
+                .iter()
+                .chain(&self.extra)
+                .take(self.header.NumberOfProcessIdsInList as usize)
+                .filter_map(|&pid| u32::try_from(pid).ok().filter(|&pid| pid != 0))
+                .collect()
         }
     }
 }
@@ -1841,6 +1925,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn ownership_reports_the_root_process() {
+        assert_eq!(Ownership::Tree { root: 10 }.root(), 10);
+        assert_eq!(Ownership::Job { root: 20, members: vec![21, 20], partial: false }.root(), 20);
+        assert_eq!(Ownership::JobSubtree { root: 30, members: vec![31], partial: true }.root(), 30);
+        assert_eq!(Ownership::Root { root: 40 }.root(), 40);
+    }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
@@ -2822,10 +2914,18 @@ mod job_tests {
     /// `cmd` that keeps a `ping` grandchild for a minute, like a launcher that started an
     /// application: the job must reach both.
     fn launch_tree() -> (std::process::Child, Job, ProcessTree) {
+        use std::io::Write;
+
         let mut cmd = Command::new("cmd");
-        cmd.args(["/D", "/S", "/C", "ping -n 60 127.0.0.1 >NUL"]).stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW);
-        let child = cmd.spawn().unwrap();
+        cmd.args(["/D", "/Q"]).stdin(Stdio::piped()).stdout(Stdio::null()).creation_flags(CREATE_NO_WINDOW);
+        let mut child = cmd.spawn().unwrap();
         let job = Job::for_child(&child).expect("the job takes the launch");
+        child.stdin.take().unwrap().write_all(b"ping -n 60 127.0.0.1 >NUL\r\n").unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while windows_tree::descendants(child.id()).is_empty() {
+            assert!(Instant::now() < until, "cmd did not start ping");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let tree = ProcessTree::capture(child.id());
         assert!(tree.is_running(), "cmd started a grandchild the job inherits");
         (child, job, tree)
@@ -2839,6 +2939,27 @@ mod job_tests {
             assert!(Instant::now() < until, "the tree survived the job");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn job_process_ids_lists_a_child_tree() {
+        let (mut child, job, _tree) = launch_tree();
+        let (ids, partial) = job.process_ids();
+        assert!(job.terminate());
+        let _ = child.wait();
+        assert!(!partial);
+        assert!(ids.contains(&child.id()));
+        assert!(ids.len() >= 2);
+    }
+
+    #[test]
+    fn job_process_ids_marks_a_partial_list() {
+        let (mut child, job, _tree) = launch_tree();
+        let (ids, partial) = job.process_ids_with_limit(1);
+        assert!(job.terminate());
+        let _ = child.wait();
+        assert!(partial);
+        assert!(ids.len() <= 1);
     }
 
     #[test]

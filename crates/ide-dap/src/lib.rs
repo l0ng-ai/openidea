@@ -34,6 +34,8 @@ mod portable_pdb;
 mod session;
 mod stream_trace;
 mod swiftpm;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod unity;
 
 pub use dotnet_symbols::{set_cache_root, set_decompiler};
@@ -44,6 +46,7 @@ pub use console::SessionConsole;
 pub use disassembly::{Instruction, MAX_INSTRUCTIONS};
 pub use exception_classes::{ExceptionClassBreakpoint, ExceptionClassSupport};
 use futures::future::join_all;
+use ide_core::process::{Ownership, OwnershipState};
 use ide_core::{DebugSessionId, IdeError, IdeResult, RunId, SharedSink};
 use ide_language::LanguageRegistry;
 pub use js_cdp::JsResponseRule;
@@ -53,7 +56,7 @@ pub use memory::{MAX_READ, MemoryBlock};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use session::Session;
+use session::{MetricsTarget, Session};
 use specta::Type;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -521,9 +524,18 @@ fn bundles_debug(gemfile: &Path) -> bool {
 /// The language CodeLLDB formats and evaluates in when the configuration names none: Rust for a
 /// program or project of a Cargo package, else C++. Rust formatters can crash it on C++ values.
 fn codelldb_language(cwd: &Path, arguments: &Value) -> &'static str {
-    let program = arguments.get("program").and_then(Value::as_str).map(PathBuf::from).or_else(|| {
-        let pid = arguments.get("pid").and_then(Value::as_u64)?;
-        attach::exe_path(u32::try_from(pid).ok()?).map(PathBuf::from)
+    let program = arguments.get("program").and_then(Value::as_str).map(PathBuf::from);
+    #[cfg(any(target_os = "macos", windows))]
+    let program = program.or_else(|| {
+        let pid = u32::try_from(arguments.get("pid").and_then(Value::as_u64)?).ok()?;
+        #[cfg(target_os = "macos")]
+        {
+            ide_workspace::memory::exe_path(pid)
+        }
+        #[cfg(windows)]
+        {
+            attach::exe_path(pid).map(PathBuf::from)
+        }
     });
     let in_cargo_package = |path: &Path| path.ancestors().any(|dir| dir.join("Cargo.toml").is_file());
     if program.is_some_and(|program| in_cargo_package(&cwd.join(program))) || in_cargo_package(cwd) {
@@ -578,6 +590,32 @@ fn no_session(s: DebugSessionId) -> IdeError {
     IdeError::not_found(format!("no debug session {}", s.0))
 }
 
+fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim();
+    let ip = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
+    host.eq_ignore_ascii_case("localhost") || ip.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+fn local_adapter(spec: &AdapterSpec, reuse_port: Option<u16>, spawned: bool) -> bool {
+    if reuse_port.is_some() {
+        return spec.server_host.as_deref().is_none_or(is_loopback_host);
+    }
+    if !spawned
+        && spec.transport == adapter::Transport::Tcp
+        && let Some(address) = &spec.connect
+    {
+        return adapter::parse_address(address).is_some_and(|(host, _)| is_loopback_host(&host));
+    }
+    true
+}
+
+fn requested_pid(arguments: &Value) -> Option<u32> {
+    match arguments.get("processId")? {
+        Value::String(s) => s.split(':').next()?.trim().parse().ok(),
+        other => u32::try_from(other.as_u64()?).ok(),
+    }
+}
+
 /// debugpy hands a subprocess (`subProcess: true`, forked or spawned) over as an `attach` whose
 /// `connect` is its own client listener: the child session is another connection to the running
 /// adapter, as VS Code makes it, not a new adapter that would take that port for a debug server.
@@ -587,8 +625,7 @@ fn subprocess_connection(configuration: &Value, spec: &AdapterSpec) -> Option<(A
     let port = u16::try_from(connect.get("port")?.as_u64()?).ok()?;
     let mut spec = spec.clone();
     if let Some(host) = connect.get("host").and_then(Value::as_str) {
-        let loopback = host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
-        spec.server_host = (!loopback).then(|| host.to_owned());
+        spec.server_host = (!is_loopback_host(host)).then(|| host.to_owned());
     }
     Some((spec, port))
 }
@@ -1139,7 +1176,7 @@ impl DebugManager {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn set_jvm_finder(&self, finder: jvm_memory::JvmFinder) {
         *self.jvm_finder.lock() = finder;
     }
@@ -1407,23 +1444,22 @@ impl DebugManager {
         if let Some(spm) = arguments.as_object_mut().and_then(|o| o.remove("swiftpm")) {
             arguments["program"] = json!(swiftpm::program(&cwd, &spm, &cancel).await?);
         }
+        let process_id = requested_pid(&arguments);
         // Attach to a Node process started without `--inspect`: open its inspector first.
-        if config.adapter == "js-debug" && config.request == "attach" && arguments.get("port").is_none() {
-            let pid = arguments.get("processId").and_then(|p| match p {
-                Value::String(s) => s.split(':').next().and_then(|p| p.trim().parse::<u32>().ok()),
-                other => other.as_u64().and_then(|p| u32::try_from(p).ok()),
-            });
-            if let Some(pid) = pid {
-                let port = tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => return Err(IdeError::cancelled()),
-                    port = attach::enable_node_inspector(pid) => port?,
-                };
-                if let Some(obj) = arguments.as_object_mut() {
-                    obj.remove("processId");
-                    obj.insert("port".into(), port.into());
-                    obj.entry("address").or_insert_with(|| "127.0.0.1".into());
-                }
+        if config.adapter == "js-debug"
+            && config.request == "attach"
+            && arguments.get("port").is_none()
+            && let Some(pid) = process_id
+        {
+            let port = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(IdeError::cancelled()),
+                port = attach::enable_node_inspector(pid) => port?,
+            };
+            if let Some(obj) = arguments.as_object_mut() {
+                obj.remove("processId");
+                obj.insert("port".into(), port.into());
+                obj.entry("address").or_insert_with(|| "127.0.0.1".into());
             }
         }
         substitute_free_port(&mut arguments, &mut || adapter::free_port().map_err(IdeError::from))?;
@@ -1462,6 +1498,7 @@ impl DebugManager {
             config.adapter,
             None,
             config.request,
+            process_id,
             arguments,
             spec,
             port,
@@ -1511,6 +1548,7 @@ impl DebugManager {
             adapter,
             None,
             "attach".into(),
+            requested_pid(&arguments),
             arguments,
             spec,
             None,
@@ -1545,8 +1583,9 @@ impl DebugManager {
             parent.owner.clone(),
             name,
             parent.adapter.clone(),
-            Some(parent.id),
+            Some(parent),
             request,
+            requested_pid(&configuration),
             configuration,
             spec,
             port,
@@ -1565,8 +1604,9 @@ impl DebugManager {
         owner: SessionOwner,
         name: String,
         adapter_name: String,
-        parent: Option<DebugSessionId>,
+        parent: Option<&Session>,
         request: String,
+        process_id: Option<u32>,
         mut arguments: Value,
         mut spec: AdapterSpec,
         reuse_port: Option<u16>,
@@ -1594,6 +1634,9 @@ impl DebugManager {
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
+        let known_transport = connected.is_none() && parent.is_none_or(|s| s.local_adapter);
+        let launch_rooted = parent.map_or(request == "launch", |s| s.launch_rooted);
+        let parent = parent.map(|s| s.id);
         let (io, notebook_cells) = match connected {
             Some((io, cells)) => (io, cells),
             None => (
@@ -1620,8 +1663,18 @@ impl DebugManager {
             })
             .flatten();
         let elevated = io.elevated;
+        let local = known_transport && local_adapter(&spec, reuse_port, io.child.is_some() || elevated.is_some());
         let mut session =
             Session::new(id, owner, name, adapter_name, parent, request, conn, spec, io.port, io.child, elevated);
+        session.local_adapter = local;
+        session.launch_rooted = launch_rooted;
+        session.metrics_target = if parent.is_some() && !launch_rooted {
+            MetricsTarget::Unavailable
+        } else if launch_rooted && (parent.is_none() || arguments.get("processId").is_none()) {
+            MetricsTarget::Launched
+        } else {
+            process_id.map_or(MetricsTarget::Unavailable, MetricsTarget::Requested)
+        };
         session.exception_classes = exception_classes;
         session.notebook_cells = notebook_cells;
         session.run = take_run_link(&mut arguments);
@@ -1632,7 +1685,7 @@ impl DebugManager {
         }
         // rdbg execs the debuggee in its own process and sends no DAP process event.
         if let Some(pid) = rdbg_pid {
-            session.debuggee_pid.store(i64::from(pid), Ordering::Release);
+            session.record_debuggee_pid(Some(i64::from(pid)), true);
         }
         let cancelled = {
             let mut sessions = self.sessions.lock();
@@ -2980,11 +3033,56 @@ impl DebugManager {
         jvm_memory::session_heap_dump(session, dir, cancel).await
     }
 
-    /// The program session `s` debugs, from the adapter's `process` event; `None` before it
-    /// came or when the program ran elsewhere.
+    /// The pid reported by the adapter, without checking which machine it belongs to.
+    /// Use [`Self::local_debuggee_pid`] to sample a local process.
     pub fn debuggee_pid(&self, s: DebugSessionId) -> IdeResult<Option<u32>> {
         let session = self.session(s)?;
         Ok(u32::try_from(session.debuggee_pid.load(Ordering::Acquire)).ok().filter(|&p| p > 0))
+    }
+
+    /// A local launch and its children, or a direct attach to the exact pid requested.
+    pub fn local_debuggee_pid(&self, s: DebugSessionId) -> IdeResult<Option<u32>> {
+        Ok(self.local_debuggee(s)?.map(|(_, pid)| pid))
+    }
+
+    fn local_debuggee(&self, s: DebugSessionId) -> IdeResult<Option<(Arc<Session>, u32)>> {
+        let sessions = self.sessions.lock();
+        let session = sessions.get(&s).ok_or_else(|| no_session(s))?;
+        let pid = session.metrics_pid.load(Ordering::Acquire);
+        if pid <= 0 {
+            return Ok(None);
+        }
+        let mut current = session;
+        while let Some(parent) = current.parent {
+            let Some(ancestor) = sessions.get(&parent) else { return Ok(None) };
+            if ancestor.metrics_pid.load(Ordering::Acquire) < 0 {
+                return Ok(None);
+            }
+            current = ancestor;
+        }
+        Ok(u32::try_from(pid).ok().map(|pid| (session.clone(), pid)))
+    }
+
+    /// The local debuggee's subtree, excluding the adapter and its other children.
+    /// Returns `Pending` for an unknown or remote debuggee or a busy Windows job lock, `Ended` if the session is gone.
+    pub fn local_debuggee_state(&self, s: DebugSessionId) -> OwnershipState {
+        let (_session, root) = match self.local_debuggee(s) {
+            Ok(Some(local)) => local,
+            Ok(None) => return OwnershipState::Pending,
+            Err(_) => return OwnershipState::Ended,
+        };
+        #[cfg(windows)]
+        {
+            let Some(job) = _session.job.try_lock() else { return OwnershipState::Pending };
+            if let Some(job) = job.as_ref() {
+                let (members, partial) = job.process_ids();
+                return OwnershipState::Live(Ownership::JobSubtree { root, members, partial });
+            }
+        }
+        #[cfg(unix)]
+        return OwnershipState::Live(Ownership::Tree { root });
+        #[cfg(not(unix))]
+        OwnershipState::Live(Ownership::Root { root })
     }
 
     /// `Thread.print -l` of the session's JVM, taking the session's class-table turn, and on JDK

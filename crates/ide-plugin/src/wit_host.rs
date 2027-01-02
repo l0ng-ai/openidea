@@ -2655,6 +2655,11 @@ impl events::Host for StoreData {
         {
             return Ok(Err(to_wit(e)));
         }
+        if kind == EventKind::RunMetrics
+            && let Err(e) = self.host.require_api(kind.name(), 28)
+        {
+            return Ok(Err(to_wit(e)));
+        }
         if kind == EventKind::EditorContextChanged
             && let Err(e) = self.host.require_api(kind.name(), 27)
         {

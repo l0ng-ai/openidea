@@ -14,9 +14,11 @@
 //! from those of other apps started by that terminal. Responsibility
 //! ([`responsible_webkit_helpers`]) is the fallback for a bundled app.
 
+use ide_core::process::Ownership;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// One row of a process listing.
@@ -27,17 +29,43 @@ pub struct ProcEntry {
     pub name: String,
 }
 
+#[derive(Default)]
+struct Listing {
+    entries: Vec<ProcEntry>,
+    groups: HashMap<u32, u32>,
+    threads: HashMap<u32, u32>,
+}
+
 /// A snapshot of the processes on the machine with their parent links.
 #[derive(Clone, Debug, Default)]
 pub struct ProcessTable {
     entries: HashMap<u32, ProcEntry>,
     children: HashMap<u32, Vec<u32>>,
+    groups: HashMap<u32, u32>,
+    threads: HashMap<u32, u32>,
 }
 
 impl ProcessTable {
     /// Every process the OS lists (empty where unsupported).
     pub fn snapshot() -> Self {
-        Self::from_entries(imp::list_processes())
+        let Listing { entries, groups, threads } = imp::list_processes();
+        Self { groups, threads, ..Self::from_entries(entries) }
+    }
+
+    /// Process group ID from the snapshot, if the OS reported one.
+    pub(crate) fn group(&self, pid: u32) -> Option<u32> {
+        self.groups.get(&pid).copied()
+    }
+
+    #[cfg(test)]
+    fn with_groups(mut self, groups: impl IntoIterator<Item = (u32, u32)>) -> Self {
+        self.groups.extend(groups);
+        self
+    }
+
+    /// Thread count recorded during a Windows process snapshot, if available.
+    pub fn threads(&self, pid: u32) -> Option<u32> {
+        self.threads.get(&pid).copied()
     }
 
     pub fn from_entries(entries: impl IntoIterator<Item = ProcEntry>) -> Self {
@@ -70,21 +98,64 @@ impl ProcessTable {
 
     /// `root` and all its descendants (empty if `root` is not running).
     pub fn tree(&self, root: u32) -> Vec<u32> {
+        self.walk(root).0
+    }
+
+    fn walk(&self, root: u32) -> (Vec<u32>, HashSet<u32>) {
         if !self.entries.contains_key(&root) {
-            return Vec::new();
+            return Default::default();
         }
         let mut out = vec![root];
         let mut seen = HashSet::from([root]);
-        let mut i = 0;
-        while i < out.len() {
-            for &c in self.children(out[i]) {
-                if seen.insert(c) {
-                    out.push(c);
+        let mut level = 0;
+        while level < out.len() {
+            let next = out.len();
+            for i in level..next {
+                for &child in self.children(out[i]) {
+                    if seen.insert(child) {
+                        out.push(child);
+                    }
                 }
             }
-            i += 1;
+            if next - level > 1 {
+                out[next..].sort_unstable();
+            }
+            level = next;
         }
-        out
+        (out, seen)
+    }
+
+    /// Root first, then descendants by level and pid, then detached members by pid.
+    pub fn owned_tree(&self, owner: &Ownership) -> Vec<u32> {
+        let root = owner.root();
+        if matches!(owner, Ownership::Root { .. }) {
+            return self.get(root).map(|e| e.pid).into_iter().collect();
+        }
+        let (mut tree, seen) = self.walk(root);
+        if tree.is_empty() {
+            return tree;
+        }
+        let mut detached: Vec<u32> = match owner {
+            Ownership::Tree { .. } if self.group(root) == Some(root) => self
+                .groups
+                .iter()
+                .filter_map(|(&pid, &group)| {
+                    (group == root && !seen.contains(&pid) && self.entries.contains_key(&pid)).then_some(pid)
+                })
+                .collect(),
+            Ownership::Job { members, .. } | Ownership::JobSubtree { members, .. } => {
+                let members: HashSet<_> = members.iter().copied().collect();
+                tree.retain(|pid| *pid == root || members.contains(pid));
+                if matches!(owner, Ownership::JobSubtree { .. }) {
+                    return tree;
+                }
+                members.difference(&seen).filter(|pid| self.entries.contains_key(pid)).copied().collect()
+            }
+            _ => return tree,
+        };
+        detached.sort_unstable();
+        tree.extend(detached);
+        tree
     }
 }
 
@@ -596,6 +667,26 @@ fn parse_procargs2(data: &[u8]) -> Option<Vec<String>> {
     (!args.is_empty()).then_some(args)
 }
 
+/// Resource counters for one process, excluding its children.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProcessCounters {
+    /// Resident memory in bytes, or None when the OS cannot report it.
+    pub resident_bytes: Option<u64>,
+    /// Number of threads, or None when unavailable.
+    pub threads: Option<u32>,
+}
+
+/// Windows uses the caller's snapshot for process membership and thread counts.
+/// Other systems query the process directly.
+pub fn process_counters(pid: u32, table: Option<&ProcessTable>) -> ProcessCounters {
+    imp::process_counters(pid, table)
+}
+
+/// Path of the running executable, if the OS permits reading it.
+pub fn exe_path(pid: u32) -> Option<PathBuf> {
+    imp::exe_path(pid)
+}
+
 /// CPU load per process from the change of its CPU time between measurements.
 #[derive(Debug, Default)]
 pub struct CpuSampler {
@@ -619,7 +710,8 @@ impl CpuSampler {
         self.record(pid, cpu_time(pid)?, Instant::now())
     }
 
-    fn record(&mut self, pid: u32, time: Duration, at: Instant) -> Option<f32> {
+    /// Compute usage from a CPU reading at a shared sampling instant.
+    pub fn record(&mut self, pid: u32, time: Duration, at: Instant) -> Option<f32> {
         let percent = match self.last.get(&pid) {
             Some(prev) if at.duration_since(prev.at) < MIN_CPU_INTERVAL => return prev.percent,
             // A reused pid restarts its CPU time.
@@ -630,6 +722,11 @@ impl CpuSampler {
         };
         self.last.insert(pid, CpuSample { time, at, percent });
         percent
+    }
+
+    /// Forget processes outside this series even if the OS still lists them.
+    pub fn retain_pids(&mut self, pids: &[u32]) {
+        self.last.retain(|pid, _| pids.contains(pid));
     }
 
     /// Forgets processes that are no longer listed.
@@ -735,10 +832,24 @@ pub fn responsible_webkit_helpers(table: &ProcessTable, self_pid: u32) -> Vec<(u
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod imp {
-    use super::{ProcEntry, WebKitPids};
+    use super::{Listing, ProcEntry, WebKitPids};
     use std::ffi::{c_char, c_void};
 
     const PROC_PIDTBSDINFO: i32 = 3;
+    const PROC_PIDTASKINFO: i32 = 4;
+    const PROC_PIDPATHINFO_MAXSIZE: usize = 4096;
+
+    /// Layout of proc_taskinfo in `<sys/proc_info.h>`.
+    #[repr(C)]
+    #[derive(Default)]
+    struct ProcTaskInfo {
+        sizes_and_times: [u64; 6],
+        policy_through_csw: [i32; 9],
+        threadnum: i32,
+        numrunning: i32,
+        priority: i32,
+    }
+
     const RUSAGE_INFO_V4: i32 = 4;
     const CTL_KERN: i32 = 1;
     const KERN_PROCARGS2: i32 = 49;
@@ -747,6 +858,7 @@ mod imp {
     /// (16-byte uuid, then user/system time, idle/interrupt wakeups, pageins,
     /// wired size, resident size).
     const PHYS_FOOTPRINT_WORD: usize = 9;
+    const RESIDENT_SIZE_WORD: usize = 8;
 
     /// `struct proc_bsdinfo` from `<sys/proc_info.h>` (pbi_ppid is word 4).
     #[repr(C)]
@@ -761,6 +873,7 @@ mod imp {
     }
 
     unsafe extern "C" {
+        fn proc_pidpath(pid: i32, buffer: *mut c_void, size: u32) -> i32;
         fn proc_listallpids(buffer: *mut c_void, size: i32) -> i32;
         fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut c_void, size: i32) -> i32;
         fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut c_void) -> i32;
@@ -798,11 +911,11 @@ mod imp {
         String::from_utf8_lossy(&bytes[..end]).into_owned()
     }
 
-    pub fn list_processes() -> Vec<ProcEntry> {
+    pub(super) fn list_processes() -> Listing {
         // SAFETY: a null buffer asks for the number of pids.
         let n = unsafe { proc_listallpids(std::ptr::null_mut(), 0) };
         if n <= 0 {
-            return Vec::new();
+            return Listing::default();
         }
         let mut pids = vec![0i32; n as usize + 64];
         let bytes = (pids.len() * std::mem::size_of::<i32>()) as i32;
@@ -810,7 +923,9 @@ mod imp {
         let n = unsafe { proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
         pids.truncate(n.max(0) as usize);
         let size = std::mem::size_of::<ProcBsdInfo>() as i32;
-        pids.into_iter()
+        let mut groups = super::HashMap::new();
+        let entries = pids
+            .into_iter()
             .filter(|&p| p > 0)
             .filter_map(|pid| {
                 // SAFETY: an all-zero proc_bsdinfo is a valid value of this plain C struct.
@@ -819,6 +934,7 @@ mod imp {
                 let got =
                     unsafe { proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, (&mut info as *mut ProcBsdInfo).cast(), size) };
                 (got == size).then(|| {
+                    groups.insert(pid as u32, info.rest[1]); // pbi_pgid
                     let name = c_name(&info.name);
                     ProcEntry {
                         pid: pid as u32,
@@ -827,14 +943,42 @@ mod imp {
                     }
                 })
             })
-            .collect()
+            .collect();
+        Listing { entries, groups, ..Listing::default() }
     }
 
-    pub fn footprint_bytes(pid: u32) -> Option<u64> {
+    fn rusage(pid: u32) -> Option<[u64; 64]> {
         let mut info = [0u64; 64];
         // SAFETY: `info` (512 bytes) is larger than `rusage_info_v4`.
         let rc = unsafe { proc_pid_rusage(pid as i32, RUSAGE_INFO_V4, info.as_mut_ptr().cast()) };
-        (rc == 0).then_some(info[PHYS_FOOTPRINT_WORD])
+        (rc == 0).then_some(info)
+    }
+
+    pub fn footprint_bytes(pid: u32) -> Option<u64> {
+        Some(rusage(pid)?[PHYS_FOOTPRINT_WORD])
+    }
+
+    pub fn process_counters(pid: u32, _table: Option<&super::ProcessTable>) -> super::ProcessCounters {
+        let mut info = ProcTaskInfo::default();
+        let size = std::mem::size_of::<ProcTaskInfo>() as i32;
+        // SAFETY: info is a writable proc_taskinfo with the exact size passed to proc_pidinfo.
+        let got = unsafe { proc_pidinfo(pid as i32, PROC_PIDTASKINFO, 0, (&raw mut info).cast(), size) };
+        super::ProcessCounters {
+            resident_bytes: rusage(pid).map(|usage| usage[RESIDENT_SIZE_WORD]),
+            threads: (got == size).then_some(info.threadnum).and_then(|n| n.try_into().ok()),
+        }
+    }
+
+    pub fn exe_path(pid: u32) -> Option<super::PathBuf> {
+        use std::os::unix::ffi::OsStringExt;
+        let mut buf = vec![0u8; PROC_PIDPATHINFO_MAXSIZE];
+        // SAFETY: buf has the full capacity required by proc_pidpath.
+        let n = unsafe { proc_pidpath(pid.try_into().ok()?, buf.as_mut_ptr().cast(), buf.len() as u32) };
+        if n <= 0 {
+            return None;
+        }
+        buf.truncate(n as usize);
+        Some(std::ffi::OsString::from_vec(buf).into())
     }
 
     pub fn fast_resident_bytes(pid: u32) -> Option<u64> {
@@ -850,10 +994,8 @@ mod imp {
             let ok = unsafe { mach_timebase_info(&mut tb) } == 0 && tb.denom != 0;
             if ok { (tb.numer as u64, tb.denom as u64) } else { (1, 1) }
         });
-        let mut info = [0u64; 64];
-        // SAFETY: `info` (512 bytes) is larger than `rusage_info_v4`.
-        let rc = unsafe { proc_pid_rusage(pid as i32, RUSAGE_INFO_V4, info.as_mut_ptr().cast()) };
-        let ticks = (rc == 0).then(|| info[2].saturating_add(info[3]))?;
+        let info = rusage(pid)?;
+        let ticks = info[2].saturating_add(info[3]);
         Some(std::time::Duration::from_nanos((ticks as u128 * numer as u128 / denom as u128) as u64))
     }
 
@@ -930,25 +1072,46 @@ mod imp {
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use super::ProcEntry;
+    use super::{Listing, ProcEntry};
 
-    /// `/proc/<pid>/stat`: `pid (comm) state ppid …`; comm may contain spaces and parens.
-    fn parse_stat(pid: u32, text: &str) -> Option<ProcEntry> {
+    /// `/proc/<pid>/stat`: `pid (comm) state ppid pgrp …`; comm may contain spaces and parens.
+    fn parse_stat(pid: u32, text: &str) -> Option<(ProcEntry, u32)> {
         let open = text.find('(')?;
         let close = text.rfind(')')?;
         let name = text.get(open + 1..close)?.to_owned();
         let mut rest = text.get(close + 1..)?.split_whitespace();
         rest.next()?; // state
         let ppid = rest.next()?.parse().ok()?;
-        Some(ProcEntry { pid, ppid, name })
+        let group = rest.next()?.parse().ok()?;
+        Some((ProcEntry { pid, ppid, name }, group))
     }
 
-    pub fn list_processes() -> Vec<ProcEntry> {
-        let Ok(dir) = std::fs::read_dir("/proc") else { return Vec::new() };
-        dir.flatten()
+    pub(super) fn list_processes() -> Listing {
+        let Ok(dir) = std::fs::read_dir("/proc") else { return Listing::default() };
+        let mut groups = super::HashMap::new();
+        let entries = dir
+            .flatten()
             .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
-            .filter_map(|pid| parse_stat(pid, &std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?))
-            .collect()
+            .filter_map(|pid| {
+                let (entry, group) = parse_stat(pid, &std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)?;
+                groups.insert(pid, group);
+                Some(entry)
+            })
+            .collect();
+        Listing { entries, groups, ..Listing::default() }
+    }
+
+    fn status_threads(text: &str) -> Option<u32> {
+        text.lines().find_map(|line| line.strip_prefix("Threads:"))?.trim().parse().ok()
+    }
+
+    pub fn process_counters(pid: u32, _table: Option<&super::ProcessTable>) -> super::ProcessCounters {
+        let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) else { return Default::default() };
+        super::ProcessCounters { resident_bytes: kb_field(&status, "VmRSS:"), threads: status_threads(&status) }
+    }
+
+    pub fn exe_path(pid: u32) -> Option<super::PathBuf> {
+        std::fs::read_link(format!("/proc/{pid}/exe")).ok()
     }
 
     fn kb_field(text: &str, key: &str) -> Option<u64> {
@@ -1017,6 +1180,19 @@ mod imp {
 
     #[cfg(test)]
     #[test]
+    fn status_threads_parses_the_threads_line() {
+        assert_eq!(status_threads("Name:\tThreads: 9\nThreads:\t17\nVmRSS: 100 kB\n"), Some(17));
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn status_without_threads_is_none() {
+        assert_eq!(status_threads("VmRSS: 100 kB\n"), None);
+        assert_eq!(status_threads("Threads:\tunknown\n"), None);
+    }
+
+    #[cfg(test)]
+    #[test]
     fn reads_cpu_ticks_from_stat() {
         let text = "7 (a (b) c) S 3 7 7 0 -1 4194560 100 0 0 0 250 50 0 0 20 0 1 0";
         assert_eq!(stat_ticks(text), Some(300));
@@ -1025,15 +1201,35 @@ mod imp {
     #[cfg(test)]
     #[test]
     fn parses_stat_with_parens_in_name() {
-        let e = parse_stat(7, "7 (a (b) c) S 3 7 7 0").unwrap();
+        let (e, _) = parse_stat(7, "7 (a (b) c) S 3 7 7 0").unwrap();
         assert_eq!((e.ppid, e.name.as_str()), (3, "a (b) c"));
     }
+
+    #[cfg(test)]
+    #[test]
+    fn parse_stat_reads_the_group() {
+        let (_, group) = parse_stat(7, "7 (a (b) c) S 3 5 9 0").unwrap();
+        assert_eq!(group, 5);
+    }
+}
+
+#[cfg(any(windows, test))]
+fn windows_process_counters(
+    pid: u32,
+    table: Option<&ProcessTable>,
+    working_set: impl FnOnce() -> Option<u64>,
+) -> ProcessCounters {
+    // OpenProcess can still open a terminated process while another handle keeps it alive.
+    if table.is_some_and(|t| t.get(pid).is_none()) {
+        return ProcessCounters::default();
+    }
+    ProcessCounters { resident_bytes: working_set(), threads: table.and_then(|t| t.threads(pid)) }
 }
 
 #[cfg(windows)]
 #[allow(non_snake_case, unsafe_code)]
 mod imp {
-    use super::ProcEntry;
+    use super::{Listing, ProcEntry};
     use std::ffi::c_void;
 
     const TH32CS_SNAPPROCESS: u32 = 0x2;
@@ -1078,6 +1274,7 @@ mod imp {
         fn Process32NextW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
         fn CloseHandle(handle: *mut c_void) -> i32;
         fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn QueryFullProcessImageNameW(process: *mut c_void, flags: u32, name: *mut u16, size: *mut u32) -> i32;
         fn K32GetProcessMemoryInfo(process: *mut c_void, counters: *mut c_void, cb: u32) -> i32;
         fn GetProcessTimes(
             process: *mut c_void,
@@ -1091,21 +1288,22 @@ mod imp {
 
     const PROCESS_TERMINATE: u32 = 0x1;
 
-    pub fn list_processes() -> Vec<ProcEntry> {
+    pub(super) fn list_processes() -> Listing {
         // SAFETY: plain Win32 call; the handle is closed below.
         let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
         if snap.is_null() || snap == INVALID_HANDLE_VALUE {
-            return Vec::new();
+            return Listing::default();
         }
-        let mut out = Vec::new();
+        let mut out = Listing::default();
         // SAFETY: an all-zero PROCESSENTRY32W is valid; dwSize is set before use.
         let mut e: ProcessEntry32W = unsafe { std::mem::zeroed() };
         e.dwSize = std::mem::size_of::<ProcessEntry32W>() as u32;
         // SAFETY: `snap` is a valid snapshot and `e` a writable entry with dwSize set.
         let mut ok = unsafe { Process32FirstW(snap, &mut e) };
         while ok != 0 {
+            out.threads.insert(e.th32ProcessID, e.cntThreads);
             let end = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
-            out.push(ProcEntry {
+            out.entries.push(ProcEntry {
                 pid: e.th32ProcessID,
                 ppid: e.th32ParentProcessID,
                 name: String::from_utf16_lossy(&e.szExeFile[..end]),
@@ -1118,7 +1316,7 @@ mod imp {
         out
     }
 
-    pub fn footprint_bytes(pid: u32) -> Option<u64> {
+    fn memory_info(pid: u32) -> Option<ProcessMemoryCountersEx> {
         // SAFETY: plain Win32 call; the handle is closed below.
         let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if h.is_null() {
@@ -1130,7 +1328,33 @@ mod imp {
         let ok = unsafe { K32GetProcessMemoryInfo(h, (&raw mut c).cast(), c.cb) };
         // SAFETY: `h` came from OpenProcess.
         unsafe { CloseHandle(h) };
-        (ok != 0).then_some(c.PrivateUsage as u64)
+        (ok != 0).then_some(c)
+    }
+
+    pub fn footprint_bytes(pid: u32) -> Option<u64> {
+        Some(memory_info(pid)?.PrivateUsage as u64)
+    }
+
+    pub fn process_counters(pid: u32, table: Option<&super::ProcessTable>) -> super::ProcessCounters {
+        super::windows_process_counters(pid, table, || memory_info(pid).map(|info| info.WorkingSetSize as u64))
+    }
+
+    // Same reader as ide-dap's attach::windows_processes::image_path, which keeps its own copy
+    // because ide-dap depends on this crate only on Unix.
+    pub fn exe_path(pid: u32) -> Option<super::PathBuf> {
+        use std::os::windows::ffi::OsStringExt;
+        // SAFETY: the returned handle is closed below.
+        let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if h.is_null() {
+            return None;
+        }
+        let mut buf = vec![0u16; 32 * 1024];
+        let mut len = buf.len() as u32;
+        // SAFETY: h has query access and len is the capacity in UTF-16 code units.
+        let ok = unsafe { QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) };
+        // SAFETY: h came from OpenProcess.
+        unsafe { CloseHandle(h) };
+        (ok != 0).then(|| std::ffi::OsString::from_wide(&buf[..len as usize]).into())
     }
 
     pub fn fast_resident_bytes(pid: u32) -> Option<u64> {
@@ -1176,10 +1400,16 @@ mod imp {
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 mod imp {
-    use super::ProcEntry;
+    use super::Listing;
 
-    pub fn list_processes() -> Vec<ProcEntry> {
-        Vec::new()
+    pub(super) fn list_processes() -> Listing {
+        Listing::default()
+    }
+    pub fn process_counters(_pid: u32, _table: Option<&super::ProcessTable>) -> super::ProcessCounters {
+        Default::default()
+    }
+    pub fn exe_path(_pid: u32) -> Option<super::PathBuf> {
+        None
     }
     pub fn footprint_bytes(_pid: u32) -> Option<u64> {
         None
@@ -1247,6 +1477,99 @@ mod tests {
     }
 
     #[test]
+    fn owned_tree_of_a_tree_lists_the_root_then_descendants_breadth_first() {
+        let t = ProcessTable::from_entries([e(9, 0, "root"), e(3, 9, "b"), e(2, 9, "a"), e(8, 2, "d"), e(5, 3, "c")]);
+        assert_eq!(t.owned_tree(&Ownership::Tree { root: 9 }), [9, 2, 3, 5, 8]);
+    }
+
+    #[test]
+    fn owned_tree_of_a_tree_adds_orphans_of_the_root_group() {
+        let t = table().with_groups([(400, 400), (401, 400), (700, 400), (200, 400), (900, 900)]);
+        assert_eq!(t.owned_tree(&Ownership::Tree { root: 400 }), [400, 401, 402, 200, 700]);
+    }
+
+    #[test]
+    fn owned_tree_of_a_tree_ignores_the_group_of_a_root_that_does_not_lead_one() {
+        let t = table().with_groups([(400, 100), (500, 100), (600, 400)]);
+        assert_eq!(t.owned_tree(&Ownership::Tree { root: 400 }), [400, 401, 402]);
+    }
+
+    #[test]
+    fn owned_tree_of_a_job_lists_every_member_root_first() {
+        let job = Ownership::Job { root: 100, members: vec![900, 301, 100, 200, 999, 300, 700, 300], partial: false };
+        assert_eq!(table().owned_tree(&job), [100, 200, 300, 301, 700, 900]);
+    }
+
+    #[test]
+    fn owned_tree_of_a_job_subtree_keeps_only_descendants_in_the_job() {
+        let job = Ownership::JobSubtree { root: 400, members: vec![100, 400, 401, 900], partial: false };
+        assert_eq!(table().owned_tree(&job), [400, 401]);
+    }
+
+    #[test]
+    fn owned_tree_of_a_root_is_the_root_alone() {
+        assert_eq!(table().owned_tree(&Ownership::Root { root: 400 }), [400]);
+    }
+
+    #[test]
+    fn owned_tree_of_a_missing_root_is_empty() {
+        for owner in [
+            Ownership::Root { root: 99 },
+            Ownership::Tree { root: 99 },
+            Ownership::Job { root: 99, members: vec![400], partial: true },
+            Ownership::JobSubtree { root: 99, members: vec![400], partial: true },
+        ] {
+            assert!(table().owned_tree(&owner).is_empty());
+        }
+    }
+
+    #[test]
+    fn owned_tree_survives_a_parent_cycle() {
+        let t = ProcessTable::from_entries([e(2, 3, "a"), e(3, 2, "b")]);
+        assert_eq!(t.owned_tree(&Ownership::Tree { root: 2 }), [2, 3]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_in_its_own_group_is_found_by_group() {
+        use std::process::Command;
+
+        if let Some(ready) = std::env::var_os("OPENIDEA_GROUP_CHILD") {
+            let output = Command::new("sh").args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!"]).output().unwrap();
+            assert!(output.status.success());
+            std::fs::write(ready, output.stdout).unwrap();
+            std::thread::sleep(Duration::from_secs(30));
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "memory::tests::a_child_in_its_own_group_is_found_by_group"])
+            .env("OPENIDEA_GROUP_CHILD", &ready);
+        let mut child = ide_core::process::own_group(&mut cmd).spawn().unwrap();
+        let root = child.id();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let orphan = loop {
+            if let Ok(text) = std::fs::read_to_string(&ready)
+                && let Some(pid) = text.strip_suffix('\n')
+            {
+                break pid.parse::<u32>().ok();
+            }
+            if Instant::now() >= deadline {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let t = ProcessTable::snapshot();
+        ide_core::process::kill_tree(&mut child);
+        let orphan = orphan.expect("the shell started a child before exiting");
+        assert_eq!(t.group(root), Some(root));
+        assert_eq!(t.group(orphan), Some(root));
+        assert!(!t.tree(root).contains(&orphan));
+        assert_eq!(t.owned_tree(&Ownership::Tree { root }), [root, orphan]);
+    }
+
+    #[test]
     fn groups_every_process_once() {
         let t = table();
         let mut jdtls = root(200, MemoryCategory::LanguageServer, "jdtls", true);
@@ -1294,6 +1617,20 @@ mod tests {
     }
 
     #[test]
+    fn cpu_history_keeps_only_the_sampled_pids() {
+        let mut sampler = CpuSampler::default();
+        let now = Instant::now();
+        let second = Duration::from_secs(1);
+        sampler.record(1, Duration::ZERO, now);
+        sampler.record(2, Duration::ZERO, now);
+        sampler.retain_pids(&[2]);
+        assert_eq!(sampler.record(1, second, now + second), None);
+        assert_eq!(sampler.record(2, second, now + second), Some(100.0));
+        sampler.retain_pids(&[]);
+        assert!(sampler.last.is_empty());
+    }
+
+    #[test]
     fn cpu_percent_comes_from_the_change_in_cpu_time() {
         let mut s = CpuSampler::default();
         let t0 = Instant::now();
@@ -1326,6 +1663,100 @@ mod tests {
         assert!(end_process_tree(std::process::id(), child.id(), Duration::from_secs(2)));
         assert!(child.wait().is_ok());
         assert!(ProcessTable::snapshot().get(sleeper).is_none(), "grandchild ended too");
+    }
+
+    #[test]
+    fn process_counters_counts_new_threads_of_this_process() {
+        use std::sync::Barrier;
+
+        // Isolate the thread count from other tests running in parallel.
+        if std::env::var_os("OPENIDEA_COUNT_THREADS").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "memory::tests::process_counters_counts_new_threads_of_this_process"])
+                .env("OPENIDEA_COUNT_THREADS", "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+
+        let read = || process_counters(std::process::id(), Some(&ProcessTable::snapshot()));
+        let before = read();
+        let barrier = Barrier::new(4);
+        let after = std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    barrier.wait();
+                    barrier.wait();
+                });
+            }
+            barrier.wait();
+            let counters = read();
+            barrier.wait();
+            counters
+        });
+        assert_eq!(after.threads.unwrap(), before.threads.unwrap() + 3);
+        assert!(after.resident_bytes.is_some_and(|bytes| bytes > 0));
+    }
+
+    #[test]
+    fn windows_counters_only_read_processes_in_the_supplied_snapshot() {
+        let mut table = ProcessTable::from_entries([e(7, 1, "child")]);
+        table.threads.insert(7, 3);
+        let missing = windows_process_counters(8, Some(&table), || panic!("queried an unlisted process"));
+        assert_eq!(missing, ProcessCounters::default());
+        let listed = windows_process_counters(7, Some(&table), || Some(32_768));
+        assert_eq!(listed, ProcessCounters { resident_bytes: Some(32_768), threads: Some(3) });
+        let direct = windows_process_counters(8, None, || Some(32_768));
+        assert_eq!(direct, ProcessCounters { resident_bytes: Some(32_768), threads: None });
+    }
+
+    #[test]
+    fn a_missing_process_has_no_counters() {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "no_such_test"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        drop(child);
+        let table = ProcessTable::snapshot();
+        if table.get(pid).is_some() {
+            // The OS may already have reused the child's PID.
+            return;
+        }
+        let counters = process_counters(pid, Some(&table));
+        assert_eq!(counters.resident_bytes, None);
+        assert_eq!(counters.threads, None);
+        assert_eq!(exe_path(pid), None);
+    }
+
+    #[test]
+    fn exe_path_of_a_child_is_its_program() {
+        if std::env::var_os("OPENIDEA_WAIT_FOR_STDIN").is_some() {
+            std::io::stdin().read_line(&mut String::new()).unwrap();
+            return;
+        }
+        let program = std::env::current_exe().unwrap();
+        let mut child = std::process::Command::new(&program)
+            .args(["--exact", "memory::tests::exe_path_of_a_child_is_its_program"])
+            .env("OPENIDEA_WAIT_FOR_STDIN", "1")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let path = exe_path(child.id());
+        assert!(child.wait().unwrap().success());
+        assert_eq!(path.unwrap().canonicalize().unwrap(), program.canonicalize().unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn snapshot_threads_match_this_process() {
+        let pid = std::process::id();
+        let table = ProcessTable::snapshot();
+        assert!(table.threads(pid).is_some_and(|n| n >= 1));
+        assert_eq!(process_counters(pid, Some(&table)).threads, table.threads(pid));
+        assert_eq!(process_counters(pid, None).threads, None);
     }
 
     #[test]

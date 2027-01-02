@@ -248,7 +248,7 @@ async fn analyze(
                 label: origin.label(),
                 summary: index.summary().clone(),
                 origin,
-                created_ms: now_ms(),
+                created_ms: crate::now_ms(),
             };
             let info = host.heap.insert(|_| OpenSnapshot::new(info, index, dir, dump));
             host.heap_windows.lock().insert(info.id, host.owner_window(window).to_owned());
@@ -482,12 +482,6 @@ fn copy_replacing(source: &Path, target: &Path) -> IdeResult<()> {
         return Err(e.into());
     }
     Ok(())
-}
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 #[cfg(test)]

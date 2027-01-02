@@ -456,6 +456,7 @@ impl RemotePlugins {
         ide_run::set_external_detection(Some(host.run_detection()));
         host.load_all();
         spawn_supervision(&host)?;
+        super::run_metrics::spawn_run_metrics_worker(&host)?;
         Ok(Arc::new(Self {
             host,
             incoming: data_dir.join(INCOMING_DIR),

@@ -447,6 +447,8 @@ pub enum EventKind {
     RunStarted,
     /// Stdout/stderr line chunks from Run and Debug consoles (`Event::Other` `"run-output"`, requires `run.output`, API 1.21).
     RunOutput,
+    /// Run and Debug resource usage (`Event::Other` `"run-metrics"`, requires `run.metrics`, API 1.28).
+    RunMetrics,
     RunExited,
     TerminalExited,
     ContentTabAction,
@@ -507,6 +509,7 @@ impl EventKind {
             Self::InputMethodChanged => "input-method-changed",
             Self::RunStarted => "run-started",
             Self::RunOutput => "run-output",
+            Self::RunMetrics => "run-metrics",
             Self::RunExited => "run-exited",
             Self::TerminalExited => "terminal-exited",
             Self::ContentTabAction => "content-tab-action",
@@ -555,6 +558,45 @@ pub struct ProblemsChangedPaths {
     pub paths: Vec<String>,
     #[serde(default)]
     pub full: bool,
+}
+
+/// One process of a local run or debug session. Unknown counters are null.
+/// CPU is a percentage of one core and needs two readings of the same process.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessSample {
+    pub pid: u32,
+    pub parent_pid: Option<u32>,
+    pub name: Option<String>,
+    pub resident_bytes: Option<u64>,
+    pub cpu_percent: Option<f32>,
+    pub threads: Option<u32>,
+}
+
+/// Resource usage of a local run or debug session (API 1.28).
+/// Samples list up to 64 processes, root first. `at_ms` counts milliseconds since the Unix epoch.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "event", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum RunMetricsEvent {
+    Started {
+        id: String,
+        kind: String,
+        at_ms: u64,
+    },
+    Sample {
+        id: String,
+        kind: String,
+        at_ms: u64,
+        truncated: bool,
+        processes: Vec<ProcessSample>,
+    },
+    Ended {
+        id: String,
+        kind: String,
+        at_ms: u64,
+    },
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
