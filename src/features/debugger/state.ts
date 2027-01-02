@@ -754,15 +754,6 @@ function scanConsoleStartup(id: DebugSessionId): StartupState | undefined {
   return announcedStartup.get(id);
 }
 
-export function sessionHttpPort(id: DebugSessionId): number | undefined {
-  return sessionServer(id)?.port;
-}
-
-/** The servlet context path the same line reported, "" when it reported none. */
-export function sessionHttpPath(id: DebugSessionId): string {
-  return sessionServer(id)?.path ?? "";
-}
-
 /** Republishes Services metadata only when a console announced an address or Spring Boot startup transition it had not shown yet. */
 function republishForPorts() {
   const published = useDebugRunSessions.getState().serviceSessions;
