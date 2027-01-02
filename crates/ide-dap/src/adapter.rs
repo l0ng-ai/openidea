@@ -779,6 +779,16 @@ impl AdapterLauncher for ProcessLauncher {
     fn launch(&self, mut spec: AdapterSpec, reuse_port: Option<u16>) -> LaunchFuture {
         Box::pin(async move {
             let stderr = Arc::new(parking_lot::Mutex::new(Vec::new()));
+            let windows_server = ide_core::elevated::is_windows_server();
+            let server_elevated = ide_core::elevated::should_de_elevate_children();
+            if spec.elevated && windows_server && !server_elevated {
+                return Err(IdeError::new(
+                    ide_core::error::ErrorKind::PermissionDenied,
+                    "elevated launches on Windows Remote Dev require an administrator SSH login",
+                ));
+            }
+            let inherited_high = spec.elevated && windows_server && server_elevated;
+            let helper_elevated = spec.elevated && !inherited_high;
             if let Some(port) = reuse_port {
                 // A remote adapter (`dlv --headless` on another machine) may answer slowly.
                 let (host, timeout) = match spec.server_host.as_deref() {
@@ -804,7 +814,7 @@ impl AdapterLauncher for ProcessLauncher {
                     elevated: None,
                 });
             }
-            if spec.elevated && spec.connect.is_some() {
+            if helper_elevated && spec.connect.is_some() {
                 return Err(IdeError::invalid(
                     "running with elevated privileges is not available for a debug adapter embedded in another program",
                 ));
@@ -821,7 +831,7 @@ impl AdapterLauncher for ProcessLauncher {
                 && let Ok(Ok(stream)) =
                     tokio::time::timeout(PROBE_TIMEOUT, tokio::net::TcpStream::connect((host.as_str(), *port))).await
             {
-                if spec.elevated {
+                if helper_elevated {
                     return Err(IdeError::invalid(
                         "running with elevated privileges is not available for a debug adapter embedded in another program",
                     ));
@@ -843,7 +853,7 @@ impl AdapterLauncher for ProcessLauncher {
                 prepare_debugpy(&mut spec).await?;
             }
             if is_plugin_bundle(&spec.command) {
-                if spec.elevated {
+                if helper_elevated {
                     return Err(IdeError::invalid(
                         "running with elevated privileges is not supported for plugin debug adapters",
                     ));
@@ -885,7 +895,7 @@ impl AdapterLauncher for ProcessLauncher {
             };
             #[cfg(target_os = "macos")]
             if spec.shared
-                && !spec.elevated
+                && !helper_elevated
                 && spec.transport == Transport::Stdio
                 && spec.connect.is_none()
                 && spec.args.is_empty()
@@ -976,8 +986,19 @@ async fn spawn_adapter(
     start_timeout: Duration,
 ) -> IdeResult<AdapterIo> {
     let stderr = Arc::new(parking_lot::Mutex::new(Vec::new()));
-    if spec.elevated {
-        return spawn_elevated_adapter(spec, binary, args, port, start_timeout, stderr).await;
+    let windows_server = ide_core::elevated::is_windows_server();
+    let server_elevated = ide_core::elevated::should_de_elevate_children();
+    if spec.elevated && windows_server && !server_elevated {
+        return Err(IdeError::new(
+            ide_core::error::ErrorKind::PermissionDenied,
+            "elevated launches on Windows Remote Dev require an administrator SSH login",
+        ));
+    }
+    let inherited_high = spec.elevated && windows_server && server_elevated;
+    let helper_elevated = spec.elevated && !inherited_high;
+    let de_elevated = !spec.elevated && server_elevated;
+    if helper_elevated || de_elevated {
+        return spawn_elevated_adapter(spec, binary, args, port, start_timeout, stderr, de_elevated).await;
     }
     let mut cmd = Command::new(binary);
     if let Some(path) = adapter_path(&spec.env, &spec.cwd) {
@@ -1200,6 +1221,7 @@ async fn elevated_adapter_process(
     binary: &Path,
     args: &[String],
     tcp_target: Option<u16>,
+    de_elevated: bool,
 ) -> IdeResult<Arc<ide_core::elevated::ElevatedProcess>> {
     let exe = std::env::current_exe()
         .map_err(|e| IdeError::internal(format!("cannot locate the elevation helper executable: {e}")))?;
@@ -1215,7 +1237,11 @@ async fn elevated_adapter_process(
         tcp_target,
     };
     tokio::task::spawn_blocking(move || {
-        ide_core::elevated::ElevatedProcess::spawn_with_password(&exe, request, elevation_password.as_ref())
+        if de_elevated {
+            ide_core::elevated::ElevatedProcess::spawn_de_elevated(&exe, request)
+        } else {
+            ide_core::elevated::ElevatedProcess::spawn_with_password(&exe, request, elevation_password.as_ref())
+        }
     })
     .await
     .map_err(|e| IdeError::internal(format!("elevation helper task failed: {e}")))?
@@ -1229,12 +1255,13 @@ async fn spawn_elevated_adapter(
     port: Option<u16>,
     start_timeout: Duration,
     stderr: Arc<parking_lot::Mutex<Vec<String>>>,
+    de_elevated: bool,
 ) -> IdeResult<AdapterIo> {
     #[cfg(unix)]
     let tcp_target = port;
     #[cfg(not(unix))]
     let tcp_target: Option<u16> = None;
-    let helper = elevated_adapter_process(spec, binary, args, tcp_target).await?;
+    let helper = elevated_adapter_process(spec, binary, args, tcp_target, de_elevated).await?;
     let (program_sink, program_output) = if SHARES_STDIO.contains(&spec.adapter.as_str()) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         (Some(tx), Some(rx))

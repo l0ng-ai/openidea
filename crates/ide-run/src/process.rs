@@ -187,7 +187,7 @@ struct Entry {
     /// meaning along). `None` when the assignment failed; the kill then falls back to
     /// `taskkill /T /F` from the pid.
     #[cfg(windows)]
-    job: Option<ide_core::process::Job>,
+    job: Mutex<Option<ide_core::process::Job>>,
     stop: Option<StopCommand>,
     output: Mutex<RunOutputState>,
     sink: Mutex<SharedSink>,
@@ -701,6 +701,22 @@ impl ProcessManager {
         }
         crate::detect::cmake::prepare(config, &cwd)?;
         let extras = &config.extras;
+        // An administrator SSH session starts the remote server with the elevated token.
+        // Ordinary launches then run through the helper under the current user's filtered
+        // (medium-integrity) token; explicitly elevated launches inherit the server token.
+        let windows_server = ide_core::elevated::is_windows_server();
+        let server_elevated = ide_core::elevated::should_de_elevate_children();
+        if windows_server
+            && !server_elevated
+            && (extras.elevated || followup.as_ref().is_some_and(|(run, _)| run.extras.elevated))
+        {
+            return Err(IdeError::new(
+                ide_core::error::ErrorKind::PermissionDenied,
+                "elevated launches on Windows Remote Dev require an administrator SSH login",
+            ));
+        }
+        let elevated_direct = extras.elevated && windows_server && server_elevated;
+        let de_elevated = !extras.elevated && server_elevated;
         if extras.emulate_terminal && extras.stdin_file.is_some() {
             return Err(IdeError::invalid("input cannot be redirected from a file when emulating a terminal"));
         }
@@ -783,12 +799,26 @@ impl ProcessManager {
         if extras.elevated && followup.is_some() {
             return Err(IdeError::invalid("Go build and run cannot elevate the build step"));
         }
-        if extras.emulate_terminal {
+        if extras.emulate_terminal && !de_elevated {
             return self.start_pty(root, config, &inv, &cwd, &env, stop, options, sink, on_output, client, temp);
         }
-        if extras.elevated {
-            return self
-                .start_elevated(root, config, &inv, &cwd, &env, stop, options, sink, on_output, client, temp, notice);
+        if (extras.elevated && !elevated_direct) || de_elevated {
+            return self.start_elevated(
+                root,
+                config,
+                &inv,
+                &cwd,
+                &env,
+                stop,
+                options,
+                sink,
+                on_output,
+                client,
+                temp,
+                notice,
+                de_elevated,
+                followup.clone(),
+            );
         }
 
         let mut cmd = Command::new(&inv.program);
@@ -871,7 +901,7 @@ impl ProcessManager {
             pty: None,
             elevated: Mutex::new(None),
             #[cfg(windows)]
-            job,
+            job: Mutex::new(job),
             stop,
             output: Mutex::new(RunOutputState::new(on_output)),
             sink: Mutex::new(sink),
@@ -1045,7 +1075,7 @@ impl ProcessManager {
             elevated: Mutex::new(None),
             // By pid, not by handle: the PTY's child exposes its id only.
             #[cfg(windows)]
-            job: child.process_id().and_then(ide_core::process::Job::for_pid),
+            job: Mutex::new(child.process_id().and_then(ide_core::process::Job::for_pid)),
             stop,
             output: Mutex::new(RunOutputState::new(on_output)),
             sink: Mutex::new(sink),
@@ -1091,7 +1121,8 @@ impl ProcessManager {
         Ok(entry.info())
     }
 
-    /// Starts a run as administrator through the elevation helper (pipes, not a PTY).
+    /// Starts a run through the helper: elevated for an elevated configuration, or under the
+    /// current user's filtered token when an elevated Windows server runs an ordinary launch.
     #[allow(clippy::too_many_arguments)]
     fn start_elevated(
         &self,
@@ -1107,15 +1138,21 @@ impl ProcessManager {
         client: RunClient,
         temp: TempFile,
         notice: Option<String>,
+        de_elevated: bool,
+        followup: Option<(RunConfig, PathBuf)>,
     ) -> IdeResult<RunInfo> {
-        let proc = Arc::new(spawn_elevated(
-            root,
-            inv,
-            cwd,
-            env,
-            config.extras.stdin_file.as_deref(),
-            options.elevation_password.as_ref(),
-        )?);
+        let proc = Arc::new(if de_elevated {
+            spawn_de_elevated(root, inv, cwd, env, config.extras.stdin_file.as_deref())?
+        } else {
+            spawn_elevated(
+                root,
+                inv,
+                cwd,
+                env,
+                config.extras.stdin_file.as_deref(),
+                options.elevation_password.as_ref(),
+            )?
+        });
         let id = RunId::next();
         let test_reports = options.junit_report_snapshot.clone();
         let redirected = config.extras.stdin_file.is_some();
@@ -1141,7 +1178,7 @@ impl ProcessManager {
             pty: None,
             elevated: Mutex::new(Some(proc.clone())),
             #[cfg(windows)]
-            job: None,
+            job: Mutex::new(None),
             stop,
             output: Mutex::new(RunOutputState::new(on_output)),
             sink: Mutex::new(sink),
@@ -1189,15 +1226,29 @@ impl ProcessManager {
         }
         let waiter_tx = tx;
         let waiter_proc = proc.clone();
+        let waiter_entry = entry.clone();
+        let waiter_root = root.to_path_buf();
+        let followup_password = options.elevation_password.clone();
         std::thread::Builder::new()
             .name(format!("openidea-run-wait-{}", id.0))
             .spawn(move || {
                 let code = waiter_proc.wait_code();
+                let exit = if code == 0
+                    && let Some((run, cwd)) = followup
+                {
+                    match run_followup(&waiter_root, &run, &cwd, &waiter_entry, &waiter_tx, followup_password.as_ref())
+                    {
+                        Ok(exit) => exit,
+                        Err(e) => Exit::Pipes(Err(e)),
+                    }
+                } else {
+                    Exit::Code(code)
+                };
                 drop(temp);
-                let _ = waiter_tx.send(Msg::Exited(Exit::Code(code)));
+                let _ = waiter_tx.send(Msg::Exited(exit));
             })
             .map_err(|e| IdeError::internal(format!("failed to start waiter thread: {e}")))?;
-        tracing::debug!(%id, config = %config.id, pid = ?entry.pid, "elevated run started");
+        tracing::debug!(%id, config = %config.id, pid = ?entry.pid, de_elevated, "run started through helper");
         Ok(entry.info())
     }
 
@@ -1332,7 +1383,7 @@ impl ProcessManager {
                         entry.stdin.lock().as_ref().is_some_and(|stdin| stdin.write(b"\x03").is_ok())
                     } else {
                         pid.is_some_and(|pid| {
-                            entry.job.as_ref().is_some_and(|job| crate::windows_console::interrupt(job, pid))
+                            entry.job.lock().as_ref().is_some_and(|job| crate::windows_console::interrupt(job, pid))
                         })
                     };
                     if interrupted && exits_within(grace) {
@@ -1536,11 +1587,25 @@ fn run_followup(
     }
     let inv = invocation(config, cwd);
     let env = launch_env(root, config).map_err(|e| std::io::Error::other(e.to_string()))?;
-    if config.extras.elevated {
+    let windows_server = ide_core::elevated::is_windows_server();
+    let server_elevated = ide_core::elevated::should_de_elevate_children();
+    if windows_server && !server_elevated && config.extras.elevated {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "elevated launches on Windows Remote Dev require an administrator SSH login",
+        ));
+    }
+    let elevated_direct = config.extras.elevated && windows_server && server_elevated;
+    let de_elevated = !config.extras.elevated && server_elevated;
+    if (config.extras.elevated && !elevated_direct) || de_elevated {
         entry.emit_output(OutputChunk::System { text: format!("{}\n", inv.display) });
         let proc = Arc::new(
-            spawn_elevated(root, &inv, cwd, &env, config.extras.stdin_file.as_deref(), elevation_password)
-                .map_err(std::io::Error::other)?,
+            (if de_elevated {
+                spawn_de_elevated(root, &inv, cwd, &env, config.extras.stdin_file.as_deref())
+            } else {
+                spawn_elevated(root, &inv, cwd, &env, config.extras.stdin_file.as_deref(), elevation_password)
+            })
+            .map_err(std::io::Error::other)?,
         );
         let mut pid = entry.pid.lock();
         if entry.stopping.load(Ordering::Acquire) {
@@ -1635,10 +1700,17 @@ fn run_followup(
         return Err(std::io::Error::other("run stopped after build"));
     }
     // The follow-up run continues the same launch: it joins the run's job, so a Stop
-    // reaches its tree too.
+    // reaches its tree too. A de-elevated build used a helper and has no job yet.
     #[cfg(windows)]
-    if let Some(job) = entry.job.as_ref() {
-        job.assign_pid(child.id());
+    {
+        let mut job = entry.job.lock();
+        if let Some(existing) = job.as_ref() {
+            existing.assign_pid(child.id());
+        } else {
+            *job = ide_core::process::Job::for_child(&child);
+        }
+        // The build helper has exited; the follow-up runs directly or through its own helper.
+        *entry.elevated.lock() = None;
     }
     *pid = Some(child.id());
     *entry.stdin.lock() = (|| -> std::io::Result<_> {
@@ -1851,14 +1923,13 @@ fn elevated_env(cwd: &Path, env: &LaunchEnv) -> Vec<(String, String)> {
     vars.into_iter().collect()
 }
 
-fn spawn_elevated(
+fn launch_request(
     root: &Path,
     inv: &Invocation,
     cwd: &Path,
     env: &LaunchEnv,
     stdin_file: Option<&str>,
-    elevation_password: Option<&ide_core::elevated::ElevationPassword>,
-) -> IdeResult<ide_core::elevated::ElevatedProcess> {
+) -> IdeResult<ide_core::elevated::LaunchRequest> {
     let stdin_file = match stdin_file {
         Some(file) => {
             let path = resolve_cwd(root, Some(Path::new(file)));
@@ -1868,7 +1939,7 @@ fn spawn_elevated(
         }
         None => None,
     };
-    let request = ide_core::elevated::LaunchRequest {
+    Ok(ide_core::elevated::LaunchRequest {
         program: inv.program.to_string_lossy().into_owned(),
         args: inv.args.clone(),
         cwd: Some(cwd.to_string_lossy().into_owned()),
@@ -1877,10 +1948,37 @@ fn spawn_elevated(
         raw_args: inv.raw_args,
         stdin_file,
         tcp_target: None,
-    };
-    let exe = std::env::current_exe()
-        .map_err(|e| IdeError::internal(format!("cannot locate the elevation helper executable: {e}")))?;
+    })
+}
+
+fn helper_exe() -> IdeResult<PathBuf> {
+    std::env::current_exe()
+        .map_err(|e| IdeError::internal(format!("cannot locate the elevation helper executable: {e}")))
+}
+
+fn spawn_elevated(
+    root: &Path,
+    inv: &Invocation,
+    cwd: &Path,
+    env: &LaunchEnv,
+    stdin_file: Option<&str>,
+    elevation_password: Option<&ide_core::elevated::ElevationPassword>,
+) -> IdeResult<ide_core::elevated::ElevatedProcess> {
+    let request = launch_request(root, inv, cwd, env, stdin_file)?;
+    let exe = helper_exe()?;
     ide_core::elevated::ElevatedProcess::spawn_with_password(&exe, request, elevation_password)
+}
+
+fn spawn_de_elevated(
+    root: &Path,
+    inv: &Invocation,
+    cwd: &Path,
+    env: &LaunchEnv,
+    stdin_file: Option<&str>,
+) -> IdeResult<ide_core::elevated::ElevatedProcess> {
+    let request = launch_request(root, inv, cwd, env, stdin_file)?;
+    let exe = helper_exe()?;
+    ide_core::elevated::ElevatedProcess::spawn_de_elevated(&exe, request)
 }
 
 /// Runs `stop` and waits for it (bounded), echoing it and any error output to the console.
@@ -1993,7 +2091,8 @@ fn group_alive(_pid: u32, entry: &Entry) -> bool {
     }
     // The job sees what an exited launcher left behind; without one (the assignment
     // failed), a run is over when the launcher itself is.
-    match entry.job.as_ref() {
+    let job = entry.job.lock();
+    match job.as_ref() {
         Some(job) => job.is_running(),
         None => !entry.exited.load(Ordering::Acquire),
     }
@@ -2080,7 +2179,7 @@ fn kill_tree(entry: &Entry, _force: bool) {
     }
     // The job ends the whole launch kernel-side, members included that the launcher
     // started after any snapshot would have been taken.
-    if entry.job.as_ref().is_some_and(|job| job.terminate()) {
+    if entry.job.lock().as_ref().is_some_and(|job| job.terminate()) {
         return;
     }
     // Without a job the tree can only be found from the tracked root's pid.
@@ -2305,7 +2404,7 @@ fn spawn_pump(
         // Without a job the exited flag is the only probe, and it always reads "alive"
         // here: this thread is the one that sets it.
         #[cfg(windows)]
-        if entry.stopping.load(Ordering::Acquire) && entry.job.is_some() {
+        if entry.stopping.load(Ordering::Acquire) && entry.job.lock().is_some() {
             while group_alive(0, &entry) {
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -2461,7 +2560,7 @@ mod tests {
             pty: None,
             elevated: Mutex::new(None),
             #[cfg(windows)]
-            job: None,
+            job: Mutex::new(None),
             stop: None,
             output: Mutex::new(RunOutputState::new(Arc::new(|_| {}))),
             sink: Mutex::new(Arc::new(|_| {})),
@@ -2866,7 +2965,7 @@ mod tests {
             pty: None,
             elevated: Mutex::new(None),
             #[cfg(windows)]
-            job: None,
+            job: Mutex::new(None),
             stop: None,
             output: Mutex::new(RunOutputState::new(Arc::new(|_| {}))),
             sink: Mutex::new(sink.clone()),

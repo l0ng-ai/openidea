@@ -78,7 +78,8 @@ describe("Run with elevated privileges option", () => {
 
   it.each([
     ["linux", true],
-    ["windows", false],
+    ["windows", true],
+    ["macos", true],
   ])("follows the remote host's system: %s", (os, offered) => {
     useRemote.setState({ session: { os, root: "/p" } as never });
     render(<ConfigForm config={config} all={[]} type={undefined} errors={{}} onChange={vi.fn()} modifyRequest={0} />);

@@ -6,7 +6,9 @@
 //! status over the same connection. On Windows the helper is started through
 //! `ShellExecuteExW` with the `runas` verb (UAC); on macOS through
 //! `osascript ... with administrator privileges`.
-//! Remote Dev Unix hosts start the helper through `sudo -S` with a one-shot password.
+//! Remote Dev Unix hosts start the helper through `sudo -S` with a one-shot password;
+//! Windows Remote Dev hosts start it through a one-shot administrator logon; when the server itself
+//! runs elevated, ordinary launches start the helper with the current user's filtered token.
 
 use crate::{IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
@@ -427,7 +429,7 @@ impl ElevatedProcess {
         Self::spawn_with_password(exe, request, None)
     }
 
-    /// Launches the helper elevated, optionally using a one-shot sudo password on Unix.
+    /// Launches the helper elevated, optionally using one-shot credentials on Remote Dev hosts.
     pub fn spawn_with_password(
         exe: &Path,
         request: LaunchRequest,
@@ -436,12 +438,12 @@ impl ElevatedProcess {
         #[cfg(windows)]
         {
             let _ = password;
-            spawn_elevated_process(exe, request, None)
+            spawn_elevated_process(exe, request, None, false)
         }
         #[cfg(unix)]
         {
             if password.is_some() || cfg!(target_os = "macos") {
-                spawn_elevated_process(exe, request, password)
+                spawn_elevated_process(exe, request, password, false)
             } else {
                 let _ = (exe, request);
                 Err(IdeError::unavailable("elevated launches are not supported on this platform"))
@@ -451,6 +453,19 @@ impl ElevatedProcess {
         {
             let _ = (exe, request, password);
             Err(IdeError::unavailable("elevated launches are not supported on this platform"))
+        }
+    }
+
+    /// Launches the helper under the current user's filtered (medium-integrity) token.
+    pub fn spawn_de_elevated(exe: &Path, request: LaunchRequest) -> IdeResult<Self> {
+        #[cfg(windows)]
+        {
+            spawn_elevated_process(exe, request, None, true)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (exe, request);
+            Err(IdeError::unavailable("de-elevated launches are only used on Windows Remote Dev hosts"))
         }
     }
 
@@ -540,29 +555,132 @@ impl Drop for ElevatedProcess {
     }
 }
 
+/// The process the parent monitors while the helper connects. On Unix it is the
+/// elevation launcher (`sudo`, `osascript`); on Windows with one-shot
+/// credentials it is the helper process itself.
+enum ElevationLauncher {
+    #[cfg(unix)]
+    Child(std::process::Child),
+    #[cfg(windows)]
+    Process(std::os::windows::io::OwnedHandle),
+}
+
+enum LauncherExit {
+    #[cfg(unix)]
+    Status(std::process::ExitStatus),
+    #[cfg(windows)]
+    Code(u32),
+}
+
+impl std::fmt::Display for LauncherExit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            #[cfg(unix)]
+            Self::Status(status) => write!(f, "{status}"),
+            #[cfg(windows)]
+            Self::Code(code) => write!(f, "exit code {code}"),
+        }
+    }
+}
+
+impl LauncherExit {}
+
+impl ElevationLauncher {
+    fn try_wait(&mut self) -> io::Result<Option<LauncherExit>> {
+        match self {
+            #[cfg(unix)]
+            Self::Child(child) => child.try_wait().map(|status| status.map(LauncherExit::Status)),
+            #[cfg(windows)]
+            Self::Process(handle) => {
+                use std::os::windows::io::AsRawHandle;
+                use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+                use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+
+                let raw = handle.as_raw_handle() as _;
+                let wait = unsafe { WaitForSingleObject(raw, 0) };
+                if wait == WAIT_TIMEOUT {
+                    return Ok(None);
+                }
+                if wait != WAIT_OBJECT_0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let mut code = 1u32;
+                if unsafe { GetExitCodeProcess(raw, &mut code) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(Some(LauncherExit::Code(code)))
+            }
+        }
+    }
+
+    fn stderr_detail(&mut self) -> String {
+        match self {
+            #[cfg(unix)]
+            Self::Child(child) => {
+                let mut detail = String::new();
+                if let Some(mut stderr) = child.stderr.take() {
+                    let _ = stderr.read_to_string(&mut detail);
+                }
+                detail.trim().to_owned()
+            }
+            #[cfg(windows)]
+            Self::Process(_) => String::new(),
+        }
+    }
+
+    fn kill(&mut self) {
+        match self {
+            #[cfg(unix)]
+            Self::Child(child) => {
+                let _ = child.kill();
+            }
+            #[cfg(windows)]
+            Self::Process(handle) => {
+                use std::os::windows::io::AsRawHandle;
+                use windows_sys::Win32::System::Threading::TerminateProcess;
+
+                unsafe { TerminateProcess(handle.as_raw_handle() as _, 1) };
+            }
+        }
+    }
+
+    fn wait(&mut self) {
+        match self {
+            #[cfg(unix)]
+            Self::Child(child) => {
+                let _ = child.wait();
+            }
+            #[cfg(windows)]
+            Self::Process(handle) => {
+                use std::os::windows::io::AsRawHandle;
+                use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+                unsafe { WaitForSingleObject(handle.as_raw_handle() as _, u32::MAX) };
+            }
+        }
+    }
+}
+
 #[cfg(any(windows, unix))]
 fn spawn_elevated_process(
     exe: &Path,
     request: LaunchRequest,
     password: Option<&ElevationPassword>,
+    filtered: bool,
 ) -> IdeResult<ElevatedProcess> {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
     listener.set_nonblocking(true)?;
     let secret = SecretFile::create()?;
-    let mut launcher = launch_helper(exe, port, secret.path(), password)?;
+    let mut launcher = launch_helper(exe, port, secret.path(), password, filtered)?;
     let (tx, rx) = std::sync::mpsc::channel::<io::Result<TcpStream>>();
     let deadline = std::time::Instant::now() + Duration::from_secs(300);
     let mut stream = loop {
         if let Some(child) = launcher.as_mut() {
             match child.try_wait() {
                 Ok(Some(status)) => {
-                    // The helper runs in the launcher's foreground, so it is gone too, whatever the status.
-                    let mut detail = String::new();
-                    if let Some(mut stderr) = child.stderr.take() {
-                        let _ = stderr.read_to_string(&mut detail);
-                    }
-                    return Err(launcher_error(status, detail.trim()));
+                    let detail = child.stderr_detail();
+                    return Err(launcher_error(status, &detail));
                 }
                 Ok(None) => {}
                 Err(e) => return Err(IdeError::unavailable(format!("cannot monitor elevation launcher: {e}"))),
@@ -590,8 +708,8 @@ fn spawn_elevated_process(
         }
         if std::time::Instant::now() >= deadline {
             if let Some(child) = launcher.as_mut() {
-                let _ = child.kill();
-                let _ = child.wait();
+                child.kill();
+                child.wait();
             }
             return Err(IdeError::unavailable(
                 "elevation helper did not connect (elevation may have been cancelled or timed out)",
@@ -603,7 +721,7 @@ fn spawn_elevated_process(
     drop(secret);
     if let Some(mut child) = launcher.take() {
         std::thread::spawn(move || {
-            let _ = child.wait();
+            child.wait();
         });
     }
     let _ = stream.set_nonblocking(false);
@@ -725,7 +843,7 @@ fn quote_windows_arg(value: &str) -> String {
 }
 
 #[cfg(any(windows, unix))]
-fn launcher_error(status: std::process::ExitStatus, stderr: &str) -> IdeError {
+fn launcher_error(status: LauncherExit, stderr: &str) -> IdeError {
     let lower = stderr.to_ascii_lowercase();
     if lower.contains("sorry, try again")
         || lower.contains("incorrect password")
@@ -750,10 +868,15 @@ fn launch_helper(
     port: u16,
     secret_path: &Path,
     password: Option<&ElevationPassword>,
-) -> IdeResult<Option<std::process::Child>> {
+    filtered: bool,
+) -> IdeResult<Option<ElevationLauncher>> {
+    let _ = filtered;
     #[cfg(windows)]
     {
         let _ = password;
+        if filtered {
+            return launch_helper_with_filtered_token(exe, port, secret_path);
+        }
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::UI::Shell::{
@@ -815,7 +938,7 @@ fn launch_helper(
                     return Err(IdeError::unavailable(format!("could not send the sudo password: {e}")));
                 }
             }
-            Ok(Some(child))
+            Ok(Some(ElevationLauncher::Child(child)))
         } else {
             #[cfg(target_os = "macos")]
             {
@@ -835,7 +958,7 @@ fn launch_helper(
                 let child = command
                     .spawn()
                     .map_err(|e| IdeError::unavailable(format!("could not start osascript for elevation: {e}")))?;
-                Ok(Some(child))
+                Ok(Some(ElevationLauncher::Child(child)))
             }
             #[cfg(not(target_os = "macos"))]
             {
@@ -843,6 +966,264 @@ fn launch_helper(
                 Err(IdeError::unavailable("elevated launches are not supported on this platform"))
             }
         }
+    }
+}
+
+/// Whether this process is the Windows Remote Dev server binary.
+pub fn is_windows_server() -> bool {
+    #[cfg(windows)]
+    {
+        std::env::current_exe()
+            .ok()
+            .and_then(|path| path.file_stem().map(|stem| stem.to_string_lossy().to_ascii_lowercase()))
+            .is_some_and(|stem| stem == "openidea-server")
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Whether ordinary launches on this Windows server must use a filtered token: the server was
+/// started elevated (for example by an administrator SSH login).
+pub fn should_de_elevate_children() -> bool {
+    #[cfg(windows)]
+    {
+        if !is_windows_server() {
+            return false;
+        }
+        static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *AVAILABLE.get_or_init(|| current_filtered_token().is_ok())
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Builds a medium-integrity filtered token equivalent to the one UAC gives a standard user:
+/// the Administrators group is deny-only, administrator privileges are removed, and the
+/// integrity level and default DACL match a filtered administrator token. A high-integrity
+/// admin session started by OpenSSH has no `TokenLinkedToken`, so the token is derived here.
+#[cfg(windows)]
+fn current_filtered_token() -> io::Result<std::os::windows::io::OwnedHandle> {
+    use std::ffi::c_void;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::{GENERIC_ALL, HANDLE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+    use windows_sys::Win32::Security::{
+        ACL, ACL_REVISION, AddAccessAllowedAceEx, CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx,
+        GetLengthSid, GetTokenInformation, InitializeAcl, LUA_TOKEN, SID_AND_ATTRIBUTES, SecurityImpersonation,
+        SetTokenInformation, TOKEN_ALL_ACCESS, TOKEN_DEFAULT_DACL, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL, TOKEN_USER,
+        TokenDefaultDacl, TokenElevation, TokenIntegrityLevel, TokenPrimary, TokenUser,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    const SE_GROUP_INTEGRITY: u32 = 0x0000_0020;
+
+    struct LocalSid(*mut c_void);
+    impl Drop for LocalSid {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { LocalFree(self.0) };
+            }
+        }
+    }
+    fn sid_from_string(text: &str) -> io::Result<LocalSid> {
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut sid: *mut c_void = std::ptr::null_mut();
+        if unsafe { ConvertStringSidToSidW(wide.as_ptr(), &mut sid) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if sid.is_null() {
+            return Err(io::Error::other("cannot create a Windows SID"));
+        }
+        Ok(LocalSid(sid))
+    }
+
+    let mut raw: HANDLE = std::ptr::null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut raw) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let token = unsafe { OwnedHandle::from_raw_handle(raw as _) };
+    let raw = token.as_raw_handle() as HANDLE;
+
+    let mut elevation: TOKEN_ELEVATION = unsafe { std::mem::zeroed() };
+    let mut len = 0u32;
+    if unsafe {
+        GetTokenInformation(
+            raw,
+            TokenElevation,
+            &mut elevation as *mut _ as *mut c_void,
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if elevation.TokenIsElevated == 0 {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the process is not elevated"));
+    }
+
+    let mut user_len = 0u32;
+    unsafe { GetTokenInformation(raw, TokenUser, std::ptr::null_mut(), 0, &mut user_len) };
+    if user_len == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut user_buf = vec![0usize; (user_len as usize).div_ceil(std::mem::size_of::<usize>())];
+    if unsafe { GetTokenInformation(raw, TokenUser, user_buf.as_mut_ptr() as *mut c_void, user_len, &mut user_len) }
+        == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let user_sid = unsafe { (*(user_buf.as_ptr() as *const TOKEN_USER)).User.Sid };
+    if user_sid.is_null() {
+        return Err(io::Error::other("the process token has no user SID"));
+    }
+
+    let mut dup_raw: HANDLE = std::ptr::null_mut();
+    if unsafe {
+        DuplicateTokenEx(raw, TOKEN_ALL_ACCESS, std::ptr::null(), SecurityImpersonation, TokenPrimary, &mut dup_raw)
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let duplicated = unsafe { OwnedHandle::from_raw_handle(dup_raw as _) };
+
+    let admin_sid = sid_from_string("S-1-5-32-544")?;
+    let disable = SID_AND_ATTRIBUTES { Sid: admin_sid.0, Attributes: 0 };
+    let mut restricted_raw: HANDLE = std::ptr::null_mut();
+    if unsafe {
+        CreateRestrictedToken(
+            duplicated.as_raw_handle() as HANDLE,
+            DISABLE_MAX_PRIVILEGE | LUA_TOKEN,
+            1,
+            &disable,
+            0,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            &mut restricted_raw,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let restricted = unsafe { OwnedHandle::from_raw_handle(restricted_raw as _) };
+    let restricted_raw = restricted.as_raw_handle() as HANDLE;
+
+    let medium_sid = sid_from_string("S-1-16-8192")?;
+    let sid_len = unsafe { GetLengthSid(medium_sid.0) } as usize;
+    let label_len = std::mem::size_of::<TOKEN_MANDATORY_LABEL>() + sid_len;
+    let mut label_buf = vec![0usize; label_len.div_ceil(std::mem::size_of::<usize>())];
+    let label = label_buf.as_mut_ptr() as *mut TOKEN_MANDATORY_LABEL;
+    unsafe {
+        *label =
+            TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: medium_sid.0, Attributes: SE_GROUP_INTEGRITY } };
+        std::ptr::copy_nonoverlapping(
+            medium_sid.0 as *const u8,
+            (label as *mut u8).add(std::mem::size_of::<TOKEN_MANDATORY_LABEL>()),
+            sid_len,
+        );
+    }
+    if unsafe { SetTokenInformation(restricted_raw, TokenIntegrityLevel, label as *const c_void, label_len as u32) }
+        == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+
+    // The original admin token's default DACL names Administrators rather than the user.
+    // Once that group is deny-only, child processes started with the token fail DLL
+    // initialization; give the token the usual user/SYSTEM/Administrators default DACL.
+    let acl_size = 256usize;
+    let mut acl_buf = vec![0usize; acl_size.div_ceil(std::mem::size_of::<usize>())];
+    let acl = acl_buf.as_mut_ptr() as *mut ACL;
+    if unsafe { InitializeAcl(acl, acl_size as u32, ACL_REVISION) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let system_sid = sid_from_string("S-1-5-18")?;
+    for sid in [system_sid.0, admin_sid.0, user_sid] {
+        if unsafe { AddAccessAllowedAceEx(acl, ACL_REVISION, 0, GENERIC_ALL, sid) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    let dacl = TOKEN_DEFAULT_DACL { DefaultDacl: acl };
+    if unsafe {
+        SetTokenInformation(
+            restricted_raw,
+            TokenDefaultDacl,
+            &dacl as *const TOKEN_DEFAULT_DACL as *const c_void,
+            std::mem::size_of::<TOKEN_DEFAULT_DACL>() as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+
+    Ok(restricted)
+}
+
+#[cfg(windows)]
+fn launch_helper_with_filtered_token(
+    exe: &Path,
+    port: u16,
+    secret_path: &Path,
+) -> IdeResult<Option<ElevationLauncher>> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::Threading::{
+        CREATE_UNICODE_ENVIRONMENT, CreateProcessWithTokenW, PROCESS_INFORMATION, STARTUPINFOW,
+    };
+
+    let token = current_filtered_token()
+        .map_err(|e| IdeError::unavailable(format!("cannot obtain a filtered Windows token: {e}")))?;
+    let wide = |s: &std::ffi::OsStr| -> Vec<u16> { s.encode_wide().chain(std::iter::once(0)).collect() };
+    let wide_str = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let exe_text = exe.to_string_lossy();
+    let secret_text = secret_path.to_string_lossy();
+    let command = format!("{} {HELPER_FLAG} {port} {}", quote_windows_arg(&exe_text), quote_windows_arg(&secret_text));
+    let mut command_w = wide_str(&command);
+    let application_w = wide(exe.as_os_str());
+    let startup = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..unsafe { std::mem::zeroed() } };
+    let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        CreateProcessWithTokenW(
+            token.as_raw_handle() as HANDLE,
+            0,
+            application_w.as_ptr(),
+            command_w.as_mut_ptr(),
+            CREATE_UNICODE_ENVIRONMENT | crate::process::CREATE_NO_WINDOW,
+            std::ptr::null(),
+            std::ptr::null(),
+            &startup,
+            &mut info,
+        )
+    };
+    if ok == 0 {
+        return Err(windows_elevation_error(io::Error::last_os_error(), "could not start the de-elevated helper"));
+    }
+    unsafe { CloseHandle(info.hThread) };
+    let handle = unsafe { OwnedHandle::from_raw_handle(info.hProcess as _) };
+    Ok(Some(ElevationLauncher::Process(handle)))
+}
+
+#[cfg(windows)]
+fn windows_elevation_error(err: io::Error, fallback: &str) -> IdeError {
+    match err.raw_os_error() {
+        Some(1326 | 1327 | 1328 | 1329 | 1330 | 1331) => {
+            IdeError::new(crate::error::ErrorKind::PermissionDenied, "Windows administrator authentication failed")
+        }
+        Some(5 | 1314) => IdeError::new(
+            crate::error::ErrorKind::PermissionDenied,
+            "Windows administrator privileges are required on the remote host",
+        ),
+        Some(1385) => IdeError::new(
+            crate::error::ErrorKind::PermissionDenied,
+            "the Windows administrator account is not allowed to log on as a batch job",
+        ),
+        _ => IdeError::unavailable(format!("{fallback}: {err}")),
     }
 }
 
@@ -887,6 +1268,48 @@ fn helper_main(port: u16, secret_path: &Path) -> i32 {
         }
     };
     helper_execute(stream, request)
+}
+
+/// A Windows job for the helper's child process tree, so Stop ends the whole tree even
+/// when the helper runs under a filtered token (where `taskkill` can be refused).
+struct HelperJob {
+    #[cfg(windows)]
+    job: crate::process::Job,
+}
+
+impl HelperJob {
+    #[cfg(windows)]
+    fn for_child(child: &std::process::Child) -> Option<Arc<Self>> {
+        crate::process::Job::for_child(child).map(|job| Arc::new(Self { job }))
+    }
+
+    #[cfg(not(windows))]
+    fn for_child(_child: &std::process::Child) -> Option<Arc<Self>> {
+        None
+    }
+
+    #[cfg(windows)]
+    fn terminate(&self) -> bool {
+        self.job.terminate()
+    }
+
+    #[cfg(not(windows))]
+    fn terminate(&self) -> bool {
+        false
+    }
+}
+
+fn terminate_helper_child(pid: u32, force: bool, job: Option<&Arc<HelperJob>>) {
+    if let Some(job) = job
+        && job.terminate()
+    {
+        return;
+    }
+    signal_child_tree(pid, force);
+}
+
+fn kill_child_tree(pid: u32, job: Option<&Arc<HelperJob>>) {
+    terminate_helper_child(pid, true, job);
 }
 
 fn helper_execute(mut stream: TcpStream, request: LaunchRequest) -> i32 {
@@ -948,6 +1371,7 @@ fn helper_execute(mut stream: TcpStream, request: LaunchRequest) -> i32 {
         }
     };
     let pid = child.id();
+    let job = HelperJob::for_child(&child);
     let mut tcp_stream = None;
     if let Some(target_port) = request.tcp_target {
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
@@ -979,7 +1403,7 @@ fn helper_execute(mut stream: TcpStream, request: LaunchRequest) -> i32 {
                                 )),
                             },
                         );
-                        kill_child_tree(pid);
+                        kill_child_tree(pid, job.as_ref());
                         let _ = child.wait();
                         return 1;
                     }
@@ -989,14 +1413,14 @@ fn helper_execute(mut stream: TcpStream, request: LaunchRequest) -> i32 {
         }
     }
     if send_response(&mut stream, &HelperResponse { pid: Some(pid), error: None }).is_err() {
-        kill_child_tree(pid);
+        kill_child_tree(pid, job.as_ref());
         let _ = child.wait();
         return 1;
     }
     let write_stream = match stream.try_clone() {
         Ok(stream) => Arc::new(Mutex::new(stream)),
         Err(_) => {
-            kill_child_tree(pid);
+            kill_child_tree(pid, job.as_ref());
             let _ = child.wait();
             return 1;
         }
@@ -1057,6 +1481,7 @@ fn helper_execute(mut stream: TcpStream, request: LaunchRequest) -> i32 {
     }
     let child_done = Arc::new(AtomicBool::new(false));
     let child_done_reader = child_done.clone();
+    let job_reader = job.clone();
     let mut read_stream = stream;
     let command_writer = write_stream.clone();
     let reader = std::thread::Builder::new().name("openidea-elevated-helper-reader".into()).spawn(move || {
@@ -1089,12 +1514,16 @@ fn helper_execute(mut stream: TcpStream, request: LaunchRequest) -> i32 {
                         }
                     }
                 }
-                Ok(Some((FRAME_CONTROL, data))) if data == b"kill" => signal_child_tree(pid, true),
-                Ok(Some((FRAME_CONTROL, data))) if data == b"term" => signal_child_tree(pid, false),
+                Ok(Some((FRAME_CONTROL, data))) if data == b"kill" => {
+                    terminate_helper_child(pid, true, job_reader.as_ref())
+                }
+                Ok(Some((FRAME_CONTROL, data))) if data == b"term" => {
+                    terminate_helper_child(pid, false, job_reader.as_ref())
+                }
                 Ok(Some(_)) => {}
                 Ok(None) | Err(_) => {
                     if !child_done_reader.load(Ordering::Acquire) {
-                        kill_child_tree(pid);
+                        kill_child_tree(pid, job_reader.as_ref());
                     }
                     break;
                 }
@@ -1103,7 +1532,7 @@ fn helper_execute(mut stream: TcpStream, request: LaunchRequest) -> i32 {
         let _ = command_writer;
     });
     if reader.is_err() {
-        kill_child_tree(pid);
+        kill_child_tree(pid, job.as_ref());
         let _ = child.wait();
         return 1;
     }
@@ -1170,10 +1599,6 @@ fn spawn_pipe_reader<R: Read + Send + 'static>(
         }
         let _ = done.send(());
     });
-}
-
-fn kill_child_tree(pid: u32) {
-    signal_child_tree(pid, true);
 }
 
 fn signal_child_tree(pid: u32, force: bool) {
