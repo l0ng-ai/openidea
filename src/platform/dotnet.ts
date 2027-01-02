@@ -61,7 +61,7 @@ export interface DotnetWorkspace {
 export function dotnetLaunchArgs(params: Readonly<Record<string, string>>, windows: boolean): string[] {
   const override = params.programArgs?.trim() ? params.programArgs : undefined;
   const text = override ?? params.profileArgs ?? "";
-  return windows && params.profileExecutable ? parseWindowsArgs(text, override !== undefined) : parseArgs(text);
+  return windows ? parseWindowsArgs(text, override !== undefined) : parseArgs(text);
 }
 
 export function dotnetConfig(args: string[], cwd: string): RunConfig {
