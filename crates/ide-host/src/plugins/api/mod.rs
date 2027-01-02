@@ -116,6 +116,20 @@ pub trait PluginWorkspace: Send + Sync {
     ) -> Result<Vec<ide_plugin::AgentUsageLimit>, HostError> {
         Ok(Vec::new())
     }
+    /// The text `model` of the user-configured service `service` answers `prompt`
+    /// with, through `protocol` (API 1.28). The service is host-wide, so any open
+    /// project resolves it.
+    fn ai_complete(
+        &self,
+        _service: &str,
+        _model: &str,
+        _protocol: ide_plugin::AiProtocol,
+        _prompt: &str,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<String, HostError> {
+        Err(HostError::Invalid("AI completion is unavailable on this host".into()))
+    }
 
     /// Roots of the open projects.
     fn projects(&self) -> Vec<PathBuf>;
@@ -2712,6 +2726,18 @@ fn failed(e: impl std::fmt::Display) -> HostError {
     HostError::Failed(e.to_string())
 }
 
+fn ai_protocol(protocol: ide_plugin::AiProtocol) -> ide_ai::AiProtocol {
+    use ide_ai::AiProtocol as A;
+    use ide_plugin::AiProtocol as P;
+    match protocol {
+        P::Responses => A::Responses,
+        P::ChatCompletions => A::ChatCompletions,
+        P::Anthropic => A::Anthropic,
+        P::AnthropicBearer => A::AnthropicBearer,
+        P::Gemini => A::Gemini,
+    }
+}
+
 /// `cwd` of `open-terminal-session-in`: a directory of the project, relative to `root`
 /// (`""` is the root), that exists and stays inside the project once symlinks are resolved.
 fn project_subdirectory(root: &Path, cwd: &str) -> Result<PathBuf, HostError> {
@@ -2920,6 +2946,21 @@ impl PluginApi {
 }
 
 impl HostApi for PluginApi {
+    fn ai_complete(
+        &self,
+        service: &str,
+        model: &str,
+        protocol: ide_plugin::AiProtocol,
+        prompt: &str,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<String, HostError> {
+        self.require_api("ai.complete", 28)?;
+        self.shared
+            .workspace()
+            .ok_or(HostError::Cancelled)?
+            .ai_complete(service, model, protocol, prompt, cancel, timeout)
+    }
     fn database_table_schema(
         &self,
         root: &Path,

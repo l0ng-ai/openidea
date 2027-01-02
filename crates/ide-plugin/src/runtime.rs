@@ -116,6 +116,20 @@ pub trait HostApi: Send + Sync {
     ) -> Result<crate::PluginDatabaseTableSchema, HostError> {
         Err(HostError::Invalid("Database schema access is unavailable on this host".into()))
     }
+    /// Asks `model` of the user-configured service `service` (Model Services) with
+    /// `prompt`, through `protocol` (API 1.28). No capability: the host resolves
+    /// the service's endpoint and key itself.
+    fn ai_complete(
+        &self,
+        _service: &str,
+        _model: &str,
+        _protocol: crate::AiProtocol,
+        _prompt: &str,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<String, HostError> {
+        Err(HostError::Invalid("AI completion is unavailable on this host".into()))
+    }
     /// Lists already-connected project sources; database.schema was checked (API 1.21).
     fn database_connected_sources(
         &self,

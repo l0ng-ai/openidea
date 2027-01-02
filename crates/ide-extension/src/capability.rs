@@ -95,6 +95,9 @@ pub enum Capability {
     /// Call an API another plugin exposes (API 1.27). Never declared directly: it comes from
     /// `apis` in `[[depends]]`. Its risk is what that plugin's export says, not [`risk`](Self::risk).
     PluginApi(String),
+    /// Ask a model the user configured in Settings to complete text, spending the user's
+    /// quota and sending the prompt to the model service (API 1.28).
+    AiComplete,
 }
 
 /// How a grant is presented (plan 4.2).
@@ -150,6 +153,8 @@ impl Capability {
             | Self::FsReadSetting(_)
             | Self::FsWrite(_)
             | Self::JavaAgent
+            // Spending the user's model quota and sending prompts to a service.
+            | Self::AiComplete
             // Whatever the other plugin does for its callers: unknown from here.
             | Self::PluginApi(_) => Risk::High,
         }
@@ -220,6 +225,7 @@ impl Capability {
                 "Query language server symbol definitions, types, references and outlines in trusted projects".into()
             }
             Self::PluginApi(api) => format!("Use the {api} API of another plugin"),
+            Self::AiComplete => "Ask the models configured in Settings to answer prompts, spending the user's quota and sending the prompt to the model service".into(),
         }
     }
 
@@ -454,6 +460,7 @@ impl fmt::Display for Capability {
             Self::AgentsLimits => f.write_str("agents.limits"),
             Self::RunOutput => f.write_str("run.output"),
             Self::CodeSemantics => f.write_str("code.semantics"),
+            Self::AiComplete => f.write_str("ai.complete"),
             Self::PluginApi(api) => write!(f, "plugin:{api}"),
         }
     }
@@ -576,6 +583,7 @@ impl FromStr for Capability {
             "agents.limits" => Self::AgentsLimits,
             "run.output" => Self::RunOutput,
             "code.semantics" => Self::CodeSemantics,
+            "ai.complete" => Self::AiComplete,
             _ => return Err(format!("unknown capability {s:?}")),
         })
     }
@@ -727,6 +735,22 @@ mod tests {
     fn writing_project_files_is_a_high_risk_grant() {
         assert_eq!(Capability::ProjectWrite.risk(), Risk::High);
         assert!(!Capability::ProjectWrite.auto_migrates());
+    }
+
+    #[test]
+    fn ai_complete_is_high_risk_and_requires_api28() {
+        let cap: Capability = "ai.complete".parse().unwrap();
+        assert_eq!(cap, Capability::AiComplete);
+        assert_eq!(cap.to_string(), "ai.complete");
+        assert_eq!(cap.risk(), Risk::High);
+        assert!(!cap.auto_migrates());
+        assert!(!Capability::ProjectRead.covers(&cap));
+        for (api, valid) in [("^1.27", false), ("^1.28", true)] {
+            let text = format!(
+                "id='ai'\nname='AI'\nversion='1.0.0'\nengines.openidea='{api}'\n[capabilities]\nrequired=['ai.complete']"
+            );
+            assert_eq!(crate::Manifest::parse(&text).is_ok(), valid, "engines {api}");
+        }
     }
 
     #[test]

@@ -237,6 +237,26 @@ impl PluginWorkspace for HostWorkspace {
         Ok(Vec::new())
     }
 
+    fn ai_complete(
+        &self,
+        service: &str,
+        model: &str,
+        protocol: ide_plugin::AiProtocol,
+        prompt: &str,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<String, HostError> {
+        let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
+        let Some(project) = host.projects().into_iter().next() else {
+            return Err(HostError::NotFound("no project is open".into()));
+        };
+        let (service, model) =
+            project.agents.model_of_service(service, model, super::ai_protocol(protocol)).map_err(failed)?;
+        host.runtime
+            .block_on(super::bounded(cancel, Instant::now() + timeout, service.complete(&model, prompt)))
+            .map_err(failed)
+    }
+
     fn buffer_text_in(&self, client: Option<&str>, path: &Path) -> Option<String> {
         client
             .and_then(|w| self.0.upgrade()?.project(w).ok()?.documents.text_of(path))

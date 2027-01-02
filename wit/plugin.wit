@@ -46,6 +46,7 @@ world plugin {
     import extensions;
     import plugin-apis;
     import agents;
+    import ai;
 
     export lifecycle;
     export commands;

@@ -4,6 +4,17 @@ use super::*;
 type WindowEvent = (Option<String>, PluginEvent);
 
 #[test]
+fn ai_protocol_maps_every_variant_to_ide_ai() {
+    use ide_ai::AiProtocol as A;
+    use ide_plugin::AiProtocol as P;
+    assert_eq!(ai_protocol(P::Responses), A::Responses);
+    assert_eq!(ai_protocol(P::ChatCompletions), A::ChatCompletions);
+    assert_eq!(ai_protocol(P::Anthropic), A::Anthropic);
+    assert_eq!(ai_protocol(P::AnthropicBearer), A::AnthropicBearer);
+    assert_eq!(ai_protocol(P::Gemini), A::Gemini);
+}
+
+#[test]
 fn terminal_directories_stay_inside_the_project() {
     let tmp = tempfile::tempdir().unwrap();
     let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");

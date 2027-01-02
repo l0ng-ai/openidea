@@ -39,6 +39,7 @@
 //! Build with `openidea-plugin build` (or `cargo build --release --target
 //! wasm32-wasip2`); see `plugins/README.md`.
 
+pub mod ai;
 pub mod api_provider;
 pub mod commit;
 pub mod details;

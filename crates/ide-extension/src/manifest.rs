@@ -491,6 +491,9 @@ impl Manifest {
             if matches!(cap, Capability::FsReadSetting(_)) {
                 self.needs_api(&format!("capability `{cap}`"), 27)?;
             }
+            if matches!(cap, Capability::AiComplete) {
+                self.needs_api(&format!("capability `{cap}`"), 28)?;
+            }
             if matches!(cap, Capability::JavaAgent) {
                 return Err(
                     "`java.agent` comes from `[[contributes.javaAgents]]`: remove it from [capabilities]".into()

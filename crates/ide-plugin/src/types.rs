@@ -13,6 +13,18 @@ pub enum NotificationLevel {
     Error,
 }
 
+/// The wire protocol of a model service, as `ai.complete` takes it (API 1.28).
+/// Mirrors `ide_ai::AiProtocol`; the host translates between the two.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AiProtocol {
+    Responses,
+    ChatCompletions,
+    Anthropic,
+    AnthropicBearer,
+    Gemini,
+}
+
 /// Whether the IDE window is light or dark, as `ui.appearance()` reports it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
