@@ -61,10 +61,15 @@ async function openReply(
   await page.evaluate(
     async ({ task, text, imageData, theme }) => {
       if (theme) document.documentElement.dataset.theme = theme;
-      if (imageData) {
+      const commits = ["87a608d25", "a1b2c3d"];
+      if (imageData || commits.some((sha) => text.includes(sha))) {
         const routePath = "/src/platform/tauriCore.ts";
         const { setInvokeRoute } = await import(routePath);
-        setInvokeRoute((cmd: string) => (cmd === "fs_read_image" ? Promise.resolve(imageData) : null));
+        setInvokeRoute((cmd: string, args: unknown) => {
+          const sha = cmd === "vcs_log" ? (args as { query: { branch: string } }).query.branch : "";
+          if (commits.includes(sha)) return Promise.resolve([{ id: sha.padEnd(40, "0") }]);
+          return cmd === "fs_read_image" ? Promise.resolve(imageData) : null;
+        });
       }
       // Paths go through variables: knip can't resolve these browser-absolute URLs.
       const storePath = "/src/features/agents/store.ts";
@@ -315,6 +320,7 @@ test("keeps icons with short references and wraps long labels in narrow tables",
   await reply.evaluate((el) => (el.style.width = "320px"));
   const links = reply.locator("td a, td code, p a");
   await expect(links).toHaveCount(labels.length + 1);
+  await expect(reply.locator("code[data-commit-sha] svg")).toBeVisible();
   for (const [i, link] of (await links.all()).entries()) {
     const layout = await link.evaluate((el) => {
       const icon = el.querySelector("svg")!.getBoundingClientRect();

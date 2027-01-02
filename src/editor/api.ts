@@ -32,7 +32,7 @@ import {
 } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import type { LanguageDescription } from "@codemirror/language";
-import type { HunkKind } from "@/bindings";
+import type { Diagnostic, HunkKind } from "@/bindings";
 import type { CodeAction, LineEnding } from "@/platform/ipc";
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
@@ -390,7 +390,11 @@ export const revealDiffPosition = Facet.define<RevealDiffPosition, RevealDiffPos
  */
 export function focusedDiffPane(editable: boolean): EditorView | null {
   const el = typeof document === "undefined" ? null : document.activeElement;
-  const view = el instanceof HTMLElement ? EditorView.findFromDOM(el) : null;
+  const dom = el?.closest<HTMLElement>(".cm-editor");
+  // `findFromDOM` returns the first editor inside any other element: for the list of an all-in-one
+  // diff that is a file the user is not in, for a pane with an open comment the comment's field.
+  const view = dom ? EditorView.findFromDOM(dom) : null;
+  if (el !== view?.contentDOM && el !== view?.scrollDOM) return null;
   return view && !(editable && view.state.readOnly) ? view : null;
 }
 
@@ -460,6 +464,26 @@ export const remoteChange = Annotation.define<boolean>();
  * panes share one document model; each pane has its own selection/undo).
  */
 export const mirroredChange = Annotation.define<boolean>();
+
+/**
+ * Set to true on remote and mirrored transactions that put text back rather than edit it:
+ * a reload from disk (a file rollback, a checkout), or another view's rollback or undo.
+ * For this view's own transactions see {@link restoresVcsText}.
+ */
+export const restoredChange = Annotation.define<boolean>();
+
+/**
+ * User events of edits that put back text as it was: a diff's revert arrow, a gutter rollback,
+ * or undo (which also takes back a save cleanup applied to that text).
+ */
+const RESTORE_EVENTS = ["revert", "input.rollback", "undo"];
+
+/** Whether `tr` (or an edit with user event `event`) puts back text as it was (a rollback or undo). */
+export function restoresVcsText(tr: Transaction | string): boolean {
+  return typeof tr === "string"
+    ? RESTORE_EVENTS.some((e) => tr === e || tr.startsWith(`${e}.`))
+    : RESTORE_EVENTS.some((e) => tr.isUserEvent(e));
+}
 
 /**
  * A temporary change that must not reach the document model or the backend
@@ -802,11 +826,17 @@ export function shownAgain(u: ViewUpdate): boolean {
   return u.transactions.some((tr) => tr.effects.some((e) => e.is(viewShown)));
 }
 
-/** Local fixes of a diagnostic range (hover link and Apply Quick Fix). */
-export const quickFixProviders = Facet.define<(view: EditorView, from: number, to: number) => ContributedIntention[]>();
+/** Local fixes of a diagnostic range (hover link and Apply Quick Fix), and of `problem` when it is known. */
+export const quickFixProviders =
+  Facet.define<(view: EditorView, from: number, to: number, problem?: Diagnostic) => ContributedIntention[]>();
 
-export function contributedQuickFixes(view: EditorView, from: number, to: number): ContributedIntention[] {
-  return view.state.facet(quickFixProviders).flatMap((provider) => provider(view, from, to));
+export function contributedQuickFixes(
+  view: EditorView,
+  from: number,
+  to: number,
+  problem?: Diagnostic,
+): ContributedIntention[] {
+  return view.state.facet(quickFixProviders).flatMap((provider) => provider(view, from, to, problem));
 }
 
 /**

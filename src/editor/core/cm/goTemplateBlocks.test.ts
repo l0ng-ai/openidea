@@ -277,6 +277,10 @@ describe("Enter between a block's start and its {{ end }}", () => {
     // Text and YAML keep the indentation: it is part of the output.
     expect(await typed(TEXT, "\t|", "{{ range .A }}\nx")).toBe("\t{{ range .A }}\n\tx|\n\t{{ end }}");
     expect(await typed(HELM, "spec:\n  |", "{{- if .A }}\nx")).toBe("spec:\n  {{- if .A }}\n  x|\n  {{- end }}");
+    // The block is indented as the first line of its action.
+    expect(await typed(TEXT, "  {{ if and .A\n      .B }}|{{ end }}", "\nx")).toBe(
+      "  {{ if and .A\n      .B }}\n  x|\n  {{ end }}",
+    );
   });
 
   it("is a plain Enter elsewhere", async () => {

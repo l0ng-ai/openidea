@@ -28,6 +28,7 @@ const {
 } = await import("./inlineCompletion");
 const { lspDoc } = await import("./lsp");
 const { clearBackoffs } = await import("./availability");
+const { useAiPolicy } = await import("@/platform/aiPolicy");
 
 const item = (insertText: string, extra: Partial<InlineCompletionItem> = {}): InlineCompletionItem => ({
   insertText,
@@ -43,6 +44,7 @@ afterEach(() => {
   views.splice(0).forEach((v) => v.destroy());
   vi.clearAllMocks();
   clearBackoffs();
+  useAiPolicy.setState({ projectNoai: false });
 });
 
 function editor(doc: string, caret = doc.length) {
@@ -76,6 +78,18 @@ describe("inline completion", () => {
     ).toBe(true);
     expect(ipc.lspInlineCompletion.mock.calls[0]!.slice(1)).toEqual([3, { line: 0, col: 10 }, true]);
     expect(ghostDom(view)).toBe("o(1);");
+  });
+
+  it("is suppressed by the project's .noai marker", async () => {
+    const view = editor("let x = ");
+    useAiPolicy.setState({ projectNoai: true });
+    expect(await requestInline(view, true)).toBe(false);
+    expect(ipc.lspInlineCompletion).not.toHaveBeenCalled();
+
+    useAiPolicy.setState({ projectNoai: false });
+    expect(await suggest(view, item("foo()"))).toBe(true);
+    expect(ipc.lspInlineCompletion).toHaveBeenCalledOnce();
+    expect(ghostDom(view)).toBe("foo()");
   });
 
   it.each(["before", "after"])("hides a suggestion arriving %s the lookup opens", async (when) => {

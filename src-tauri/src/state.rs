@@ -39,6 +39,8 @@ pub struct AppState {
     pub built_in_server: crate::built_in_server::BuiltInServer,
     /// The embedded web IDE server (`Settings › Tools › Web Server`).
     pub web_server: crate::web_server::DesktopWebServer,
+    /// Listeners for sign-ins in the web browser.
+    pub oauth_callbacks: crate::commands::oauth::OauthCallbacks,
     /// Broadcasts to every window.
     pub sink: SharedSink,
 }
@@ -179,6 +181,7 @@ impl AppState {
             mobile,
             built_in_server: crate::built_in_server::BuiltInServer::default(),
             web_server: crate::web_server::DesktopWebServer::default(),
+            oauth_callbacks: Default::default(),
             host,
             startup: Startup {
                 process_to_main,

@@ -235,7 +235,7 @@ describe("SSH secret staging", () => {
     const { deps, setSecret } = fakeBackend();
     stageSshSecret(id, secret);
     resetPage("appearance");
-    expect(useSettingsDialog.getState().stagedSecrets[id] === secret).toBe(true);
+    expect(useSettingsDialog.getState().stagedSecrets[`global|${id}`] === secret).toBe(true);
     resetPage(SSH_SETTINGS_PAGE);
     expect(useSettingsDialog.getState().stagedSecrets).toEqual({});
     stageSshSecret(id, secret);
@@ -251,7 +251,7 @@ describe("SSH secret staging", () => {
     stageSshSecret(id, secret);
     stage("editor.general", "global", "editor.tabSize", 2);
     expect(await applySettings(deps)).toBe(false);
-    expect(useSettingsDialog.getState().stagedSecrets[id] === secret).toBe(true);
+    expect(useSettingsDialog.getState().stagedSecrets[`global|${id}`] === secret).toBe(true);
     expect(useSettingsDialog.getState()).toMatchObject({ error: "SSH secret: Unavailable", saving: false, staged: {} });
     expect(await applySettings(deps)).toBe(true);
     expect(set).toHaveBeenCalledOnce();
@@ -266,7 +266,7 @@ describe("SSH secret staging", () => {
     stage(SSH_SETTINGS_PAGE, "global", "ssh.configs", []);
     expect(await applySettings(deps)).toBe(false);
     expect(setSecret).not.toHaveBeenCalled();
-    expect(useSettingsDialog.getState().stagedSecrets[id] === secret).toBe(true);
+    expect(useSettingsDialog.getState().stagedSecrets[`global|${id}`] === secret).toBe(true);
   });
 
   it("does not write a credential for a configuration removed before Apply", async () => {

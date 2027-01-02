@@ -34,10 +34,11 @@ import { PULL_REQUEST_DIFF } from "../data/local";
 import { clearPullRequests, setPullRequestData } from "../data/pullRequest";
 import { useGhRepository } from "../data/repository";
 import { activateReviewDiff } from ".";
-import { clearNewComments, requestNewComment, useNewComments } from "./newComments";
+import { clearNewComments, requestNewComment, updateNewComment, useNewComments } from "./newComments";
 import { newCommentLocation } from "./model";
 import { setReviewDiffSettings, useReviewDiffSettings } from "./settings";
-import { setFieldText } from "@/test/editorField";
+import { deferred } from "@/test/deferred";
+import { fieldValue, setFieldText } from "@/test/editorField";
 
 const N = 7;
 const PATH = "src/a.ts";
@@ -258,6 +259,81 @@ describe("review threads in a pull request diff", () => {
 });
 
 describe("new comments", () => {
+  async function reopenWhileSending(action: string) {
+    const diff = view();
+    act(() => void requestNewComment(N, PATH, null, newCommentLocation("right", 1, 1)));
+    const box = within(await newCommentBox());
+    setFieldText(box.getByRole("textbox"), "Check the quantity");
+    const response = deferred<void>();
+    ghApi.mockImplementationOnce(async (req) => {
+      await response.promise;
+      return { status: "ok", data: respond(req) };
+    });
+    fireEvent.click(box.getByRole("button", { name: action }));
+    await waitFor(() => expect(calls(/addPullRequestReview/)).toHaveLength(1));
+    diff.unmount();
+    view();
+    return { response, reopened: within(await newCommentBox()) };
+  }
+
+  it("keeps text written in the reopened diff when Start Review succeeds", async () => {
+    const { response, reopened } = await reopenWhileSending("Start Review");
+    const field = reopened.getByRole("textbox");
+    expect(field).toHaveAttribute("contenteditable", "true");
+    setFieldText(field, "Check the price too");
+    await act(async () => response.resolve());
+    expect(field).toBeInTheDocument();
+    expect(fieldValue(field)).toBe("Check the price too");
+    expect(reopened.getByRole("button", { name: "Start Review" })).toBeEnabled();
+    expect(calls(/addPullRequestReview/)[0]).toMatchObject({
+      threads: [expect.objectContaining({ body: "Check the quantity" })],
+    });
+  });
+
+  it("blocks both buttons and the shortcut until Add Single Comment finishes", async () => {
+    const { response, reopened } = await reopenWhileSending("Add Single Comment");
+    for (const button of reopened.getAllByRole("button")) {
+      expect.soft(button).toBeDisabled();
+      fireEvent.click(button);
+    }
+    fireEvent.keyDown(reopened.getByRole("textbox"), { key: "Enter", metaKey: true });
+    await act(async () => response.resolve());
+    expect(calls(/addPullRequestReview/)).toHaveLength(1);
+    expect(document.querySelector("[data-new-comment]")).toBeNull();
+  });
+
+  it("keeps a changed line range and leaves a different draft free to submit", async () => {
+    const { response, reopened } = await reopenWhileSending("Start Review");
+    const { id } = useNewComments.getState().comments[0]!;
+    act(() => updateNewComment(id, { location: newCommentLocation("right", 0, 1) }));
+    act(() => void requestNewComment(N, PATH, null, newCommentLocation("right", 4, 4)));
+    const other = within(
+      await waitFor(() => {
+        const boxes = document.querySelectorAll<HTMLElement>("[data-new-comment]");
+        expect(boxes).toHaveLength(2);
+        return boxes[1]!;
+      }),
+    );
+    setFieldText(other.getByRole("textbox"), "Check the name");
+    expect(other.getByRole("button", { name: "Start Review" })).toBeEnabled();
+    await act(async () => response.resolve());
+    expect(reopened.getByRole("textbox")).toBeInTheDocument();
+  });
+
+  it("shows a failed Add Review Comment in the reopened diff and lets the user retry the edited text", async () => {
+    setPullRequestData(N, "pendingReview", () => ({ id: "PRR0", state: "PENDING", commentsCount: 1 }));
+    const { response, reopened } = await reopenWhileSending("Add Review Comment");
+    setFieldText(reopened.getByRole("textbox"), "Check both columns");
+    await act(async () => response.reject(new Error("Could not add thread")));
+    expect(reopened.getByText("Could not add thread")).toBeInTheDocument();
+    fireEvent.click(reopened.getByRole("button", { name: "Add Review Comment" }));
+    await waitFor(() => expect(document.querySelector("[data-new-comment]")).toBeNull());
+    expect(calls(/addPullRequestReviewThread/).map((call) => call.body)).toEqual([
+      "Check the quantity",
+      "Check both columns",
+    ]);
+  });
+
   it("Start Review creates a pending review with the comment's thread and becomes the preferred action", async () => {
     view();
     await waitFor(() => expect(inlay("T1")).not.toBeNull());

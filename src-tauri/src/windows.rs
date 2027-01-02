@@ -303,7 +303,10 @@ pub(crate) fn same_saved_project(a: &Path, b: &Path) -> bool {
     }
     match (saved_remote(a), saved_remote(b)) {
         (Some(left), Some(right)) => {
-            left.target == right.target && left.path.trim_end_matches('/') == right.path.trim_end_matches('/')
+            // An SSH dev container is one project: its folder there is only known once it was open.
+            left.target == right.target
+                && (matches!(left.target, RemoteTarget::SshDevContainer { .. })
+                    || left.path.trim_end_matches('/') == right.path.trim_end_matches('/'))
         }
         _ => false,
     }
@@ -1998,7 +2001,9 @@ impl Holds {
         match &remote.target {
             RemoteTarget::Wsl { distro } => Holds::Wsl { distro: distro.clone(), path: remote.path.clone() },
             RemoteTarget::Ssh { config } => Holds::Ssh { config: config.clone(), path: remote.path.clone() },
-            RemoteTarget::DevContainer { .. } | RemoteTarget::Iroh { .. } => Holds::Other,
+            RemoteTarget::DevContainer { .. } | RemoteTarget::SshDevContainer { .. } | RemoteTarget::Iroh { .. } => {
+                Holds::Other
+            }
         }
     }
 
@@ -4762,6 +4767,16 @@ mod tests {
         assert!(same_saved_project(
             Path::new(r"\\wsl.localhost\Ubuntu\home\me\app"),
             Path::new("wsl://Ubuntu/home/me/app/")
+        ));
+        // Asked for with its folder on the host, saved with the one in the container.
+        let container = |folder: &str, path: &str| PathBuf::from(format!("ssh-devcontainer://box:{folder}:{path}"));
+        assert!(same_saved_project(
+            &container("%2Fsrv%2Fapi", "/workspaces/api"),
+            &container("%2Fsrv%2Fapi", "/srv/api")
+        ));
+        assert!(!same_saved_project(
+            &container("%2Fsrv%2Fapi", "/workspaces/api"),
+            &container("%2Fo%2Fapi", "/workspaces/api")
         ));
         let ssh = saved_project_launch(Path::new("ssh://box/srv/app")).unwrap();
         assert_eq!(

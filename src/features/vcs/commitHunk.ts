@@ -10,7 +10,7 @@ import { firstLine } from "./changeTargets";
 import { ensureCommitIdentity } from "./commitIdentity";
 import { rememberMessage, useCommit, type ExcludedHunkLines } from "./commitStore";
 import { closeCommittedDiffs } from "./committedDiffs";
-import { currentHunkText, hunkKeys, lineStarts } from "./hunks";
+import { currentHunkText, hunkKeys, lineStarts, resolveHunkExclusions } from "./hunks";
 import { mergeChanges } from "./mergeDiff3";
 import { effectiveKind } from "./model";
 import { errorMessage, runOp, saveAll } from "./ops";
@@ -131,7 +131,7 @@ async function remainingStaged(path: string, head: string, selected: string) {
   return result === selected ? null : result;
 }
 
-/** Removing a duplicate changes the occurrence number of every identical block after it. */
+/** A gutter commit shifts subsequent HEAD ranges and may remove a duplicate block. */
 function keepInclusion(path: string, text: string, hunks: LineHunk[], index: number) {
   const state = useCommit.getState();
   const blocks = state.excludedHunks.get(path) ?? state.excludedHunks.get(`${path}/`);
@@ -149,18 +149,20 @@ function keepInclusion(path: string, text: string, hunks: LineHunk[], index: num
   if (hunks.length > 1 && check !== "hunks") checks.set(path, check);
   if (hunks.length > 1 && check === "hunks") {
     const oldKeys = hunkKeys(text, hunks);
+    const resolved = resolveHunkExclusions(oldKeys, blocks, lines);
     const known = new Set(oldKeys);
-    const stale = [...(blocks ?? []), ...(lines?.keys() ?? [])].some((key) => !known.has(key));
+    const stale = [...(resolved.excluded ?? []), ...(resolved.lines?.keys() ?? [])].some((key) => !known.has(key));
     oldKeys.splice(index, 1);
+    const delta = hunks[index]!.lines - hunks[index]!.oldLines;
     const newKeys = hunkKeys(
       text,
-      hunks.filter((_, i) => i !== index),
+      hunks.filter((_, i) => i !== index).map((h, i) => (i < index ? h : { ...h, oldStart: h.oldStart + delta })),
     );
     const remaining = new Set<string>();
     const partial = new Map<string, ExcludedHunkLines>();
     oldKeys.forEach((key, i) => {
-      if (blocks?.has(key)) remaining.add(newKeys[i]!);
-      const offsets = lines?.get(key);
+      if (resolved.excluded?.has(key)) remaining.add(newKeys[i]!);
+      const offsets = resolved.lines?.get(key);
       if (offsets) partial.set(newKeys[i]!, offsets);
     });
     // Unknown exclusions cannot safely be treated as included after a save changed another block.

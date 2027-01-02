@@ -114,6 +114,8 @@ describe("Set DEFAULT", () => {
     expect(defaultLiteralOf("'active'::character varying")).toBe("active");
     expect(defaultLiteralOf("''::text")).toBe("");
     expect(defaultLiteralOf("'it''s'")).toBe("it's");
+    expect(defaultLiteralOf(String.raw`'C:\\it''s'`, "mysql")).toBe(String.raw`C:\it's`);
+    expect(defaultLiteralOf(String.raw`'C:\\it''s'`, "postgres")).toBe(String.raw`C:\\it's`);
     expect(defaultLiteralOf("42")).toBe("42");
     expect(defaultLiteralOf("((1))")).toBe("1");
     expect(defaultLiteralOf("('ready')")).toBe("ready");

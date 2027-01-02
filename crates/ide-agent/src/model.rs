@@ -220,6 +220,11 @@ pub struct AgentTask {
     pub config: Vec<AgentConfigOption>,
     /// Slash commands the agent offers.
     pub commands: Vec<AgentCommand>,
+    /// The subagents its session reported it can start. Until one did, the agent's last ones
+    /// ([`AgentProvider::subagent_types`]) apply.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub subagent_types: Vec<AgentSubagentType>,
     /// Context window use, when the agent reports it.
     pub usage: Option<AgentUsage>,
     /// Messages waiting for the current turn to end, oldest first.
@@ -551,6 +556,16 @@ pub struct AgentCommand {
     /// Fixed subcommand/argument choices advertised by the agent (e.g. `list`, `info` for `/skills`).
     #[serde(default)]
     pub choices: Vec<AgentCommandChoice>,
+}
+
+/// A subagent the agent can start, which a message can name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSubagentType {
+    /// A plugin's is scoped ("my-plugin:code-reviewer"); it can hold spaces.
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -995,6 +1010,29 @@ pub struct AgentSubagentContext {
     pub size: Option<u32>,
 }
 
+/// What deleting a task did with the agent's own session records.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum AgentDeleteHistory {
+    /// The agent keeps no session records OpenIDEA knows about.
+    NotApplicable,
+    /// Removed the task's session and its subagents'.
+    Removed {
+        /// Sessions removed, the task's own included when it had one.
+        sessions: u32,
+    },
+    /// Removed what it could; what is left, and why (an agent that refuses, is gone, or does not
+    /// advertise `session/delete`).
+    Left { reason: String, sessions: u32 },
+}
+
+/// What [`crate::AgentManager::delete`] did, so the caller can say it instead of guessing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentDeleteOutcome {
+    pub history: AgentDeleteHistory,
+}
+
 /// A subagent a task started, for lists that must not load its conversation (the task tree).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -1199,6 +1237,19 @@ pub enum AgentEntry {
     },
 }
 
+/// How the agent keeps the sessions OpenIDEA lists, so the UI knows what deleting can remove.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionHistory {
+    /// Nothing to delete.
+    #[default]
+    None,
+    /// Transcripts on disk, moved to the Trash.
+    Files,
+    /// Sessions the agent owns, deleted over ACP `session/delete` when it advertises it.
+    Protocol,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentProvider {
@@ -1250,7 +1301,14 @@ pub struct AgentProvider {
     pub thought_levels: BTreeMap<String, Vec<AgentConfigOption>>,
     /// Slash commands it offered last time.
     pub commands: Vec<AgentCommand>,
+    /// The subagents it could start last time, when the agent reports them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub subagent_types: Vec<AgentSubagentType>,
     pub source: AgentSource,
+    /// What deleting a task can do to the sessions OpenIDEA lists for it.
+    #[serde(default)]
+    pub session_history: SessionHistory,
 }
 
 /// An agent's own logo. Images are `data:` or HTTPS URLs, to be shown only as an `<img>`.

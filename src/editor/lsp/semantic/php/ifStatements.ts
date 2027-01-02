@@ -126,15 +126,6 @@ function splitElseIf(state: EditorState, pos: number): Rewrite | null {
   return null;
 }
 
-/** Binds looser than `&&`, so it needs parentheses as its operand. */
-function looserThanAnd(node: SyntaxNode, state: EditorState): boolean {
-  if (node.name === "BinaryExpression") {
-    const op = node.getChild("LogicOp");
-    return !!op && /^(?:\|\||\?\?|and|or|xor)$/i.test(state.sliceDoc(op.from, op.to));
-  }
-  return LOOSE.has(node.name);
-}
-
 /** Expressions that bind looser than a comparison or `&&`. */
 const LOOSE = new Set([
   "AssignmentExpression",
@@ -146,6 +137,42 @@ const LOOSE = new Set([
   "RequireExpression",
   "ThrowExpression",
 ]);
+
+const LOOSER_THAN_AND = /^(?:\|\||\?\?|and|or|xor)$/i;
+/** Than `===` and the other comparisons for equality. */
+const LOOSER_THAN_EQUALITY = /^(?:&&?|\^|\|\|?|\?\?|and|or|xor)$/i;
+/** Than `<` and the like, which PHP applies before `===`. */
+const LOOSER_THAN_ORDER = /^(?:&&?|\^|\|\|?|\?\?|and|or|xor|[!=]==?|<>|<=>)$/i;
+
+/** Expressions that begin with an operator or a keyword and end in their operand. */
+const PREFIXED = new Set(["UnaryExpression", "CastExpression", "NewExpression", "CloneExpression"]);
+
+function operatorOf(node: SyntaxNode, state: EditorState): string {
+  const op = node.getChild("LogicOp") ?? node.getChild("BitOp") ?? node.getChild("CompareOp");
+  return op ? state.sliceDoc(op.from, op.to) : "";
+}
+
+/**
+ * The part of the operand `node` that binds looser than the operator next to it, or null. It can be further in:
+ * the assignment of `!$x = f()` takes in what follows, and `@$a || $b` is parsed as `@($a || $b)`, the same
+ * after `new` and `clone`, where PHP reads `(@$a) || $b`.
+ */
+function loosePart(node: SyntaxNode, state: EditorState, looser: RegExp): SyntaxNode | null {
+  if (LOOSE.has(node.name)) return node;
+  if (node.name === "BinaryExpression" && looser.test(operatorOf(node, state))) return node;
+  if (node.name !== "BinaryExpression" && !PREFIXED.has(node.name)) return null;
+  for (const child of childrenOf(node)) {
+    const part = loosePart(child, state, looser);
+    if (part) return part;
+  }
+  return null;
+}
+
+/** Whether PHP ends the operand `node` before a looser operator that the parser put inside it. */
+function endsEarlier(node: SyntaxNode, state: EditorState, looser: RegExp): boolean {
+  const part = loosePart(node, state, looser);
+  return part?.name === "BinaryExpression" || part?.name === "ConditionalExpression";
+}
 
 /** The expression inside `if (…)`. */
 const conditionOf = (statement: SyntaxNode) => {
@@ -168,12 +195,15 @@ function splitIf(state: EditorState, pos: number): Rewrite | null {
     const condition = conditionOf(statement);
     if (!condition || !within(pos, condition.inner)) continue;
     let op: SyntaxNode | null = null;
+    let regrouped = false;
     for (let node = condition.inner; node.name === "BinaryExpression"; node = node.firstChild!) {
       const candidate = node.getChild("LogicOp");
       if (!candidate || state.sliceDoc(candidate.from, candidate.to) !== "&&") break;
       if (within(pos, candidate)) op = candidate;
+      regrouped ||= childrenOf(node).some((operand) => endsEarlier(operand, state, LOOSER_THAN_AND));
     }
-    if (!op) return null;
+    // `$a && @$b || $c` is `($a && @$b) || $c`.
+    if (!op || regrouped) return null;
     if (!single(statement) || unsafe(statement, state) || hasComment(condition.inner)) return null;
     const body = condition.parens.nextSibling!;
     if (!isBody(body)) return null;
@@ -206,7 +236,7 @@ function joinIf(state: EditorState, pos: number): Rewrite | null {
       if (!b || hasComment(a) || hasComment(b.inner)) return null;
       const operand = (node: SyntaxNode) => {
         const text = state.sliceDoc(node.from, node.to);
-        return looserThanAnd(node, state) ? `(${text})` : text;
+        return loosePart(node, state, LOOSER_THAN_AND) ? `(${text})` : text;
       };
       const innerBody = b.parens.nextSibling!;
       if (!isBody(innerBody)) return null;
@@ -254,6 +284,34 @@ interface Flip extends Rewrite {
   flipped: string;
 }
 
+/**
+ * The operand on the left of the comparison `node` as PHP reads it. The parser takes `@f() === $a` for
+ * `@(f() === $a)`, the same after `new` and `clone`. Null for `$a . @$b === $c`, where it begins further left.
+ */
+function leftOperand(node: SyntaxNode, state: EditorState): { from: number; creates: boolean } | null {
+  let { from } = node;
+  let creates = false;
+  for (let inner = node, outer = node.parent; outer; inner = outer, outer = outer.parent) {
+    if (inner.from === outer.from) {
+      if (outer.name !== "BinaryExpression" && outer.name !== "ConditionalExpression") break;
+      continue;
+    }
+    const isMisread =
+      outer.name === "NewExpression" ||
+      outer.name === "CloneExpression" ||
+      state.sliceDoc(outer.from, outer.from + 1) === "@";
+    if (PREFIXED.has(outer.name) && (isMisread || from < node.from)) {
+      from = outer.from;
+      creates ||= outer.name === "NewExpression";
+    } else {
+      if (from < node.from && outer.name === "BinaryExpression")
+        return LOOSER_THAN_EQUALITY.test(operatorOf(outer, state)) ? { from, creates } : null;
+      break;
+    }
+  }
+  return { from, creates };
+}
+
 /** The comparison around `pos` with its operands swapped. */
 function flipAt(state: EditorState, pos: number): Flip | null {
   let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, 1);
@@ -264,16 +322,20 @@ function flipAt(state: EditorState, pos: number): Flip | null {
   if (!left || !op || !right || rest.length) return null;
   const operator = state.sliceDoc(op.from, op.to);
   const flipped = FLIPPED[operator];
+  const start = leftOperand(node, state);
   // Swapping two operands with side effects swaps the order they run in.
-  if (!flipped || (!pure(left) && !pure(right))) return null;
+  if (!flipped || !start || ((start.creates || !pure(left)) && !pure(right))) return null;
+  const looser = /^[<>]=?$/.test(operator) ? LOOSER_THAN_ORDER : LOOSER_THAN_EQUALITY;
+  // `$a === @$b && $c` ends its comparison before the `&&`.
+  if (endsEarlier(right, state, looser)) return null;
   const first = state.sliceDoc(right.from, right.to);
   const insert =
-    (LOOSE.has(right.name) ? `(${first})` : first) +
+    (loosePart(right, state, looser) ? `(${first})` : first) +
     state.sliceDoc(left.to, op.from) +
     flipped +
     state.sliceDoc(op.to, right.from) +
-    state.sliceDoc(left.from, left.to);
-  return { from: node.from, to: node.to, insert, operator, flipped };
+    state.sliceDoc(start.from, left.to);
+  return { from: start.from, to: node.to, insert, operator, flipped };
 }
 
 type Finder = (state: EditorState, pos: number) => Rewrite | null;

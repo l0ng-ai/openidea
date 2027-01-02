@@ -181,6 +181,24 @@ describe("Maven tree", () => {
     expect(nodeIcon(children(top[0]!)[0]!)).toBe("build-task");
   });
 
+  it("shows a module that several aggregators list once, and keeps a listed top-level project on top", () => {
+    const modules = ["core/pom.xml", "tools/pom.xml"];
+    const model = {
+      ...maven,
+      projects: [
+        project({ pom: "all/pom.xml", displayName: "all", modules }),
+        project({ pom: "release/pom.xml", displayName: "release", modules: [...modules, "extra/pom.xml"] }),
+        project({ pom: "core/pom.xml", displayName: "core", aggregated: true }),
+        project({ pom: "tools/pom.xml", displayName: "tools", aggregated: false }),
+        project({ pom: "extra/pom.xml", displayName: "extra", aggregated: true }),
+      ],
+    };
+    const rows = mavenRoots(model).flatMap((n) => [n, ...(mavenChildren(n, model, []) ?? [])]);
+    expect(labels(rows.filter((n) => n.kind === "mavenProject"))).toEqual(["all", "core", "release", "extra", "tools"]);
+    const keys = rows.map((n) => n.key);
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
   it("sorts Maven profiles by ID ignoring case while preserving the order used for Maven arguments", () => {
     const model = {
       ...maven,

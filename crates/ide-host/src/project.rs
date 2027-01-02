@@ -166,6 +166,8 @@ pub struct Project {
     pub http_cookies: Arc<ide_http::CookieJar>,
     /// Session variables from `client.global.set` in `.http` response handlers.
     pub http_globals: Arc<Mutex<std::collections::HashMap<String, String>>>,
+    /// OAuth 2.0 access tokens of `$auth.token("id")` in `.http` files, in memory only.
+    pub http_auth: Arc<ide_http::TokenStore>,
     /// Coding agent tasks (Agents tool window).
     pub agents: Arc<ide_agent::AgentManager>,
     pub(crate) statuslines: Mutex<HashMap<String, crate::ops::agent::StatuslineSlot>>,
@@ -426,6 +428,7 @@ impl Host {
             let sink = sink.clone();
             let trust_store = self.trust.clone();
             let formatter_problem = std::sync::Mutex::new(None);
+            let analyzer_formatter_problem = std::sync::Mutex::new(None);
             lsp.set_config_hook(Box::new(move |cfg, server_root| {
                 // A loose file's folder isn't a project: its workspace and settings files don't count.
                 let member = if loose {
@@ -663,6 +666,22 @@ impl Host {
                 ide_sdk::php::configure_intelephense_storage(cfg, &data_dir);
                 let java = effective.editor.code_style.languages.get("java");
                 ide_sdk::apply::configure_java_analyzer_hard_wrap(cfg, java.and_then(|s| s.hard_wrap_at));
+                if cfg.name == "java-analyzer" {
+                    let problem = java
+                        .and_then(|style| ide_lsp::jdtls::configure_java_analyzer_profile(cfg, style, root).err())
+                        .map(|err| err.to_string());
+                    let mut previous = analyzer_formatter_problem.lock().unwrap();
+                    if problem != *previous {
+                        if let Some(body) = &problem {
+                            sink.emit(IdeEvent::Notify {
+                                level: ide_core::event::NotifyLevel::Warning,
+                                title: "Java formatter configuration unavailable".into(),
+                                body: Some(body.clone()),
+                            });
+                        }
+                        *previous = problem;
+                    }
+                }
                 if cfg.name == "java-analyzer" && !loose {
                     let detected = detected_roots.read().clone();
                     let window = java_import_exclusions(window_root, &settings.effective(), &detected, false);
@@ -1175,6 +1194,13 @@ impl Host {
                     {
                         crate::ops::project::project_settings_file_changed(&host, &root);
                     }
+                    // The project's `.noai` marker added, removed or edited: AI policy reacts live.
+                    let noai_file = root.join(ide_core::ai_policy::NOAI_FILE);
+                    if changed.iter().chain(&batch.removed).chain(&batch.ignored).any(|p| p == &noai_file)
+                        && let Some(host) = host.upgrade()
+                    {
+                        crate::ai_policy::project_noai_changed(&host, &root);
+                    }
                     // The local run configurations, which Git ignores: `FsChanged` leaves them out.
                     if batch.ignored.contains(&local_run_configs) {
                         run_configs_flight.invalidate();
@@ -1658,6 +1684,7 @@ impl Host {
             http_history,
             http_cookies: self.http_cookie_jar(&project_key),
             http_globals: Arc::default(),
+            http_auth: Arc::default(),
             agents,
             statuslines: Mutex::default(),
             notebooks,
@@ -1997,8 +2024,26 @@ impl Host {
                 }),
             )));
         }
+        let sign_ins = self.mcp_sign_ins.clone();
+        let servers = {
+            let root = root.clone();
+            Arc::new(move || crate::ops::agent::session_mcp_servers(&settings, &approvals, &secrets, &root))
+        };
+        {
+            let (servers, sign_ins, root) = (servers.clone(), sign_ins.clone(), root.clone());
+            agents.set_mcp_prepare_hook(Box::new(move || {
+                let (servers, sign_ins, root) = (servers.clone(), sign_ins.clone(), root.clone());
+                Box::pin(async move {
+                    if let Ok(servers) = crate::ops::blocking(move || Ok(servers())).await {
+                        sign_ins.prepare(&servers, Some(&root)).await;
+                    }
+                })
+            }));
+        }
         agents.set_mcp_servers_hook(Box::new(move || {
-            crate::ops::agent::session_mcp_servers(&settings, &approvals, &secrets, &root)
+            let mut servers = servers();
+            sign_ins.authorize(&mut servers, Some(&root));
+            servers
         }));
         {
             let mcp_executable = self.mcp_executable.clone();
@@ -2223,6 +2268,7 @@ impl Host {
             http_history,
             http_cookies: self.http_cookie_jar(&project_key),
             http_globals: Arc::default(),
+            http_auth: Arc::default(),
             agents,
             statuslines: Mutex::default(),
             notebooks,

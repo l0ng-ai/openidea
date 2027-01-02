@@ -203,6 +203,24 @@ impl LaunchConfigurations for Execution {
                     command_contains: Some("Worker.dll".into()),
                 }),
             },
+            PluginLaunchConfiguration {
+                config: PluginRunConfiguration {
+                    id: "built".into(),
+                    name: "Built native app".into(),
+                    program: "execution-tool".into(),
+                    args: vec!["run".into(), "app".into()],
+                    ..Default::default()
+                },
+                env: Vec::new(),
+                debugger: Some(Debugger::LaunchBuilt {
+                    build: openidea_plugin::DebugBuildCommand {
+                        program: "execution-tool".into(),
+                        args: vec!["build".into(), "app".into()],
+                    },
+                    program: "build/app".into(),
+                    args: vec![],
+                }),
+            },
         ]
     }
 }

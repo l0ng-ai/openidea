@@ -265,13 +265,13 @@ impl LoadedText {
     }
 }
 
-/// Loads a text file, detecting BOM / encoding (XML declaration, else chardetng) and binary content.
+/// Loads a text file, detecting BOM / encoding (XML or HTML declaration, else chardetng) and binary content.
 ///
 /// Files over [`LARGE_FILE_THRESHOLD`] load with `large`, over
 /// [`READ_ONLY_THRESHOLD`] with `too_large`; files over [`MAX_OPEN_SIZE`] are
 /// refused with `InvalidInput`.
 pub fn load_text(path: &Path) -> IdeResult<LoadedText> {
-    encoding::load_text(path)
+    encoding::load_text(path).map(|(loaded, _)| loaded)
 }
 
 /// Loads a regular file with editor decoding, bounding both disk and decoded bytes.
@@ -283,9 +283,9 @@ pub fn load_text_bounded(path: &Path, fallback: Option<Fallback<'_>>, max_bytes:
 /// is decoded as `fallback` (the configured encoding) instead of guessed, and
 /// plain ASCII text is labelled with it when `fallback.ascii` is set.
 pub fn load_text_with_fallback(path: &Path, fallback: Option<Fallback<'_>>) -> IdeResult<LoadedText> {
-    let mut loaded = encoding::load_text(path)?;
+    let (mut loaded, declared) = encoding::load_text(path)?;
     let detected = encoding_rs::Encoding::for_label(loaded.encoding.as_bytes()).unwrap_or(encoding_rs::UTF_8);
-    match encoding::resolve(&loaded.text, detected, loaded.has_bom, loaded.binary, fallback) {
+    match encoding::resolve(&loaded.text, declared, detected, loaded.has_bom, loaded.binary, fallback) {
         encoding::Resolution::Keep => Ok(loaded),
         encoding::Resolution::Relabel(enc) => {
             loaded.encoding = encoding::encoding_label(enc);
@@ -508,22 +508,22 @@ impl FsBatch {
 /// Detect a revision's encoding with the same rules as files opened in the editor.
 pub fn detect_encoding(bytes: &[u8], fallback: Option<Fallback<'_>>) -> &'static encoding_rs::Encoding {
     let (text, detected, has_bom, binary) = encoding::decode(bytes);
-    match encoding::resolve(&text, detected, has_bom, binary, fallback) {
+    match encoding::resolve(&text, encoding::declared_encoding(bytes), detected, has_bom, binary, fallback) {
         encoding::Resolution::Keep => detected,
         encoding::Resolution::Relabel(enc) | encoding::Resolution::Redecode(enc) => enc,
     }
 }
 
 /// Decodes file bytes with the same rules as files opened in the editor: BOM,
-/// UTF-8, UTF-16 and an XML declaration as detected, other text as `fallback` (else the detected
-/// encoding). `None` for binary content.
+/// UTF-8, UTF-16 and an XML or HTML declaration as detected, other text as `fallback` (else the
+/// detected encoding). `None` for binary content.
 pub fn decode_text(bytes: &[u8], fallback: Option<&str>) -> Option<String> {
     let (text, detected, has_bom, binary) = encoding::decode(bytes);
     if binary {
         return None;
     }
     let fallback = fallback.map(|encoding| Fallback { encoding, ascii: false });
-    match encoding::resolve(&text, detected, has_bom, binary, fallback) {
+    match encoding::resolve(&text, encoding::declared_encoding(bytes), detected, has_bom, binary, fallback) {
         encoding::Resolution::Redecode(enc) => Some(enc.decode_without_bom_handling(bytes).0.into_owned()),
         encoding::Resolution::Keep | encoding::Resolution::Relabel(_) => Some(text),
     }

@@ -1,4 +1,4 @@
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import type { AgentQueued } from "@/bindings";
 import { emptyDraft } from "./composerModel";
 import {
@@ -6,6 +6,7 @@ import {
   flushComposerDrafts,
   loadSavedComposerDrafts,
   loadSavedStashes,
+  saveQueuedEditDrafts,
   updateComposer,
   useAgents,
 } from "./store";
@@ -84,4 +85,27 @@ it("leaves nothing to recover once the queued edit ended before the reload", asy
   expect(useAgents.getState().composers.get(ID)?.text).toBe("Update our release checklist");
   reload();
   expect(useAgents.getState().stashes).toEqual([]);
+});
+
+it("keeps preserved drafts from another window and recovers all of them on reload", () => {
+  saveQueuedEditDrafts(new Map([["other-task", { ...emptyDraft(), text: "Keep the other tab's draft" }]]));
+  editWithDraft();
+  reload();
+  expect(useAgents.getState().stashes.map((s) => s.text)).toEqual([
+    "Keep the other tab's draft",
+    "Update our release checklist",
+  ]);
+});
+
+it("retries recovering a preserved draft if saving to Stashed Prompts fails once", () => {
+  editWithDraft();
+  const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+    throw new Error("Storage unavailable");
+  });
+  try {
+    expect(loadSavedStashes().map((s) => s.text)).toEqual(["Update our release checklist"]);
+  } finally {
+    setItem.mockRestore();
+  }
+  expect(loadSavedStashes().map((s) => s.text)).toEqual(["Update our release checklist"]);
 });

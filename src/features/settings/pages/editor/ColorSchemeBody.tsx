@@ -372,6 +372,21 @@ const SAMPLES: Record<string, CodeSample> = {
       ],
     ],
   },
+  // Rows of a data grid, numbered by the preview's gutter; every second one is striped.
+  Database: {
+    code: [
+      [
+        ["customer-1@example.com  shipped  ", "text"],
+        ["<null>", "dbNull"],
+      ],
+      [["customer-2@example.com  open     2026-03-04", "dbRowStripe"]],
+      [
+        ["customer-3@example.com  open     ", "text"],
+        ["<null>", "dbNull"],
+      ],
+      [["customer-4@example.com  shipped  2026-03-09", "dbRowStripe"]],
+    ],
+  },
   "Language Defaults": {
     code: [
       [["# Language Defaults", "lineComment"]],

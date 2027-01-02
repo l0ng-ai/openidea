@@ -337,7 +337,7 @@ const generateItem = (e: GenerateEntry) => ({
 
 /** Code action titles of Implement Methods (⌃I) and Override Methods (⌃O). */
 export const IMPLEMENT_TITLE =
-  /\bimplement\b|\b(add|generate) (missing|unimplemented|all missing)\b|missing (members|methods|trait items)/i;
+  /\bimplement\b|\b(add|generate) (?:(?:all )?missing|unimplemented) (?:(?:default|abstract) )?(?:members?|methods?|trait items?|overrides?)\b|missing (?:members?|methods?|trait items?)\b/i;
 export const OVERRIDE_TITLE = /\boverride\b/i;
 
 const refactorings = () => import("@/editor/refactor");

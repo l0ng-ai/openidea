@@ -18,6 +18,7 @@ struct Entry {
     staged: Option<ChangeKind>,
     unstaged: Option<ChangeKind>,
     renamed_from: Option<String>,
+    staged_version: Option<String>,
 }
 
 const CANCEL_POLL: Duration = Duration::from_millis(10);
@@ -710,6 +711,7 @@ pub(crate) fn ignored_files(r: &Repo) -> IdeResult<Vec<FileStatus>> {
             unstaged: Some(ChangeKind::Ignored),
             renamed_from: None,
             dir: rel.ends_with('/'),
+            staged_version: None,
         })
         .collect())
 }
@@ -786,6 +788,7 @@ fn collect(
             if conflicts.contains(&rel) {
                 e.staged = None;
                 e.renamed_from = None;
+                e.staged_version = None;
                 e.unstaged = Some(ChangeKind::Conflicted);
             }
             let untracked = e.unstaged == Some(ChangeKind::Untracked);
@@ -797,6 +800,7 @@ fn collect(
                 unstaged: e.unstaged,
                 renamed_from: e.renamed_from,
                 dir: false,
+                staged_version: e.staged_version,
             }
         })
         .collect()
@@ -1085,18 +1089,24 @@ fn gix_entries(
             },
             gix::status::Item::TreeIndex(change) => {
                 use gix::diff::index::ChangeRef;
+                let version = |mode: gix::index::entry::Mode, id: &gix::oid| Some(format!("{:06o}:{id}", mode.bits()));
                 match change {
-                    ChangeRef::Addition { location, .. } => {
-                        map.entry(to_string(location.as_ref())).or_default().staged = Some(ChangeKind::Added);
+                    ChangeRef::Addition { location, entry_mode, id, .. } => {
+                        let e = map.entry(to_string(location.as_ref())).or_default();
+                        e.staged = Some(ChangeKind::Added);
+                        e.staged_version = version(entry_mode, &id);
                     }
                     ChangeRef::Deletion { location, .. } => {
                         map.entry(to_string(location.as_ref())).or_default().staged = Some(ChangeKind::Deleted);
                     }
-                    ChangeRef::Modification { location, .. } => {
-                        map.entry(to_string(location.as_ref())).or_default().staged = Some(ChangeKind::Modified);
-                    }
-                    ChangeRef::Rewrite { source_location, location, copy, .. } => {
+                    ChangeRef::Modification { location, entry_mode, id, .. } => {
                         let e = map.entry(to_string(location.as_ref())).or_default();
+                        e.staged = Some(ChangeKind::Modified);
+                        e.staged_version = version(entry_mode, &id);
+                    }
+                    ChangeRef::Rewrite { source_location, location, entry_mode, id, copy, .. } => {
+                        let e = map.entry(to_string(location.as_ref())).or_default();
+                        e.staged_version = version(entry_mode, &id);
                         if copy {
                             e.staged = Some(ChangeKind::Added);
                         } else {
@@ -1329,11 +1339,19 @@ fn parse_porcelain_v2(out: &str, ignored: &IgnoredNames) -> Entries {
                 let mut parts = rest.splitn(fields, ' ');
                 let xy = parts.next().unwrap_or("..").as_bytes();
                 let sub = parts.next();
-                let Some(path) = parts.nth(fields - 3) else { continue };
+                let mut parts = parts.skip(1);
+                let mode = parts.next();
+                let id = parts.nth(2);
+                let Some(path) = parts.nth(fields - 8) else { continue };
                 // S..U has only untracked content. The parent may still have a staged gitlink.
                 let worktree = xy.get(1).copied().filter(|&c| c != b'M' || sub != Some("S..U")).and_then(kind);
                 let e = map.entry(path.to_owned()).or_default();
                 e.staged = xy.first().copied().and_then(kind);
+                e.staged_version = match (e.staged, mode, id) {
+                    (None | Some(ChangeKind::Deleted), ..) => None,
+                    (_, Some(mode), Some(id)) => Some(format!("{mode}:{id}")),
+                    _ => None,
+                };
                 // Intent to add shows as `.A`. Git pairs an intent-to-add file with a deleted one
                 // as a worktree rename (`.R`), which gitoxide (worktree renames off) reports as
                 // an addition and a deletion. The deleted source may get its own record too.
@@ -1940,6 +1958,7 @@ mod tests {
             unstaged: Some(ChangeKind::Modified),
             renamed_from: None,
             dir: false,
+            staged_version: None,
         };
 
         std::thread::scope(|scope| {

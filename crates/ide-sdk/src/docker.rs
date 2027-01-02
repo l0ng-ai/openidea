@@ -324,11 +324,15 @@ fn parse_semver_major_minor(token: &str) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::apply::server_protocol_overrides;
+    #[cfg(unix)]
     use ide_core::settings::{LanguageServerSettings, ToolSettings};
 
+    #[cfg(unix)]
     static TEST_LOCK: Mutex<()> = Mutex::new(());
 
+    #[cfg(unix)]
     fn expire_daemon_cache_for_test() {
         let mut cache = lock(&PROBE_CACHE);
         for entry in cache.daemon.values_mut() {
@@ -336,6 +340,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn legacy_cfg() -> LanguageServerConfig {
         let mut cfg = crate::tests::server(LEGACY_SERVER);
         cfg.command = "docker-langserver".into();
@@ -344,6 +349,7 @@ mod tests {
         cfg
     }
 
+    #[cfg(unix)]
     fn modern_cfg() -> LanguageServerConfig {
         let mut cfg = crate::tests::server(MODERN_SERVER);
         cfg.command = MODERN_SERVER.into();

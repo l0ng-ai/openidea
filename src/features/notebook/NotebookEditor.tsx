@@ -31,7 +31,7 @@ import {
   type SelectOption,
 } from "@/ui";
 import { setEditorOutline, useEditorTabId, type EditorInput, type EditorOutlineNode } from "@/workbench/contributions";
-import { CELL_CLIPBOARD_MENU, cellClipboardKey } from "./cellClipboard";
+import { CELL_CLIPBOARD_MENU, cellClipboardKey, outputContextMenuFor } from "./cellClipboard";
 import { CellEditor } from "./CellEditor";
 import { CellTiming } from "./CellTiming";
 import { debugCell } from "./debugCell";
@@ -565,8 +565,10 @@ function NotebookCellView({
         if (view && pos !== null && !view.state.selection.ranges.some((r) => r.from <= pos && pos <= r.to))
           view.dispatch({ selection: EditorSelection.cursor(pos) });
         const text = copyMenuFor(target) ?? textFieldMenuFor(target);
+        const output = outputContextMenuFor(target, cell.outputs);
         showContextMenu(event, [
           ...(text ? [...text, { kind: "separator" as const }] : []),
+          ...(output ? [...output, { kind: "separator" as const }] : []),
           ...CELL_CLIPBOARD_MENU,
           { kind: "separator" },
           ...SPLIT_MERGE_MENU,

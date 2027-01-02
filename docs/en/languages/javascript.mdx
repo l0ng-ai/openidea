@@ -127,6 +127,10 @@ A back reference to a group that can't have matched when it is reached is report
 
 There is no quick fix, because the IDE can't tell which group you meant. Patterns passed to `new RegExp(…)` as strings are not checked.
 
+### Octal escape
+
+An octal escape in a regular expression literal, such as the `\033` in `/\033\[0m/`, is easily confused with a back reference: `\1` is one as soon as the expression has a group. With the caret on it, `⌥⏎` / `Alt+Enter` offers **Replace with '\x1b'**, which writes the same character in hexadecimal. This is the **RegExp › Octal escape** inspection. It has no highlighting by default; raise its level in **Settings › Editor › Inspections** to see the escapes marked. `\0` on its own, the usual way to write a null character, and patterns passed to `new RegExp(…)` as strings are left alone.
+
 ### Single character alternation
 
 An alternation of single characters in a regular expression literal, such as `/(?:a|b|c)+/`, is reported by the **RegExp › Single character alternation** inspection, and `⌥⏎` / `Alt+Enter` offers **Replace with '[abc]'**, which gives `/[abc]+/`. A `(?:…)` that only held the alternation together goes away; capturing groups and lookarounds stay (`(a|b)` becomes `([ab])`). Escapes and `\d`, `\s` and `\w` count as single characters. Alternations with `.`, `\p{…}`, `\0`, a character class or an empty branch, and patterns passed to `new RegExp(…)` as strings, are not reported.
@@ -138,6 +142,22 @@ A non-capturing group that changes nothing in a regular expression literal, such
 ### Redundant character escape
 
 A backslash that changes nothing in a regular expression literal, such as the ones in `/\-\;[\.]/`, is reported by the **RegExp › Redundant character escape** inspection. `⌥⏎` / `Alt+Enter` on it offers **Remove redundant escape**; without all three the expression is `/-;[.]/`. Some escapes are not reported although they could go, such as braces and square brackets, `\/`, `\^` and `\-` in a character class, and letters, where the backslash is more likely a typo. Neither are patterns passed to `new RegExp(…)` as strings.
+
+### Regular expression can be simplified
+
+A part of a regular expression literal that has a shorter equivalent is reported by the **RegExp › Regular expression can be simplified** inspection as a weak warning, and `⌥⏎` / `Alt+Enter` offers **Replace with** what it can be written as:
+
+| Reported                   | Simplified       |
+| -------------------------- | ---------------- |
+| `[a]`, `[\d]`              | `a`, `\d`        |
+| `[^\d]`, `[^\S]`           | `\D`, `\s`       |
+| `[a-abc]`                  | `[abc]`          |
+| `xx*`                      | `x+`             |
+| `x{0,1}`, `x{0,}`, `x{1,}` | `x?`, `x*`, `x+` |
+| `x{3,3}`                   | `x{3}`           |
+| `x{1}`                     | `x`              |
+
+A metacharacter in brackets, such as `[.]`, is left alone, and so are `[0-9]`, a class that keeps its neighbors apart, such as the one in `/(a)\1[2]/`, and patterns passed to `new RegExp(…)` as strings.
 
 ### Begin or end anchor in unexpected position
 

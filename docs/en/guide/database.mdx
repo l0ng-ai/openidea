@@ -230,6 +230,7 @@ Closing a selected result activates its left neighbor, or its right neighbor if 
 - A cell longer than 8,192 characters of a read-only query shows its start with a **truncated** tag. Copying it, editing it, opening it in the side panel (**Load whole value**) or exporting the page reads the whole value first. Local filter, search and sort see only the start.
 - **Search in results** and a per-column local filter on the loaded rows.
 - A side panel with **Record**, **Value** and **Aggregates** (count, distinct, nulls, sum, average, median, min, max).
+- **SQL**, next to the side panel's button, shows the statement that produced the result. In its popup, **Execute** runs the statement again, **Copy** copies its text, and **Navigate to Source** opens the console or SQL file at the statement.
 - The status bar shows what is selected in the grid that has the focus: the number of cells and rows, the first selected row and column, and an aggregate, the **Sum** at first (the count when the values are not numbers). Click the aggregate to copy it, to choose another one or to open the **Aggregates** panel.
 - JSON values get a JSON editor with **Reformat** and **Open in Window**. In a read-only grid, double-click a JSON cell or press `Enter` to view it.
 - **Alternate row colors** under **Settings** → **Tools** → **Database** shades every second row of every data grid, including query workspaces and CSV tables. **Alternate Row Colors** in Find Action toggles the same switch. It is off by default.
@@ -238,7 +239,8 @@ Closing a selected result activates its left neighbor, or its right neighbor if 
   - **Options**: **Whole Table** (the default) places a value in the range of all numeric columns, **Each Column Independently** in the range of its own column. A range covers the loaded rows (in a query workspace, the page shown), so a local filter or the search bar's **Filter rows** does not change the colors.
   - **Color Boolean Columns** (on by default) also shades the true and false cells of boolean columns while a mapping is on.
   - A selected cell, a search match and a cell with a pending change keep their own colors.
-- Every data grid shades each row that holds a selected cell, its row number included. With **Alternate row colors** on, that color differs from the stripes.
+- **Settings › Editor › Color Scheme › Database** sets how every data grid draws NULL cells and stripes. Give **Null data** a background to make missing values stand out; a selected cell, a search match and a cell with a pending change keep their own colors, and an empty string is not NULL. **Alternating row color** is the color of the stripes.
+- Every data grid shades each row that holds a selected cell, its row number included. With **Alternate row colors** on, that color comes from the interface theme and does not follow **Alternating row color**.
 
 ### Edit data
 
@@ -276,7 +278,25 @@ Each input allows up to 100,000 rows, 128 columns, 16 MiB of data and 1 MiB per 
 
 ## Export and import
 
-The export button offers **Export Data…** and quick copies: **Copy as CSV**, **Copy as TSV**, **Copy as JSON**, **Copy as SQL Inserts**, **Copy as Markdown** and **Copy as One-Row**. The **Export Data** dialog adds **Transpose**, column and row headers, a preview, **Copy to Clipboard** and **Export to File**. It also exports to **Excel** (`.xlsx`): numbers and dates become Excel numbers and dates when Excel keeps every digit, and all other values stay text. Export covers the rows that are loaded (the current page).
+The export button offers **Export Data…** and quick copies: **Copy as CSV**, **Copy as TSV**, **Copy as Pipe-separated**, **Copy as Semicolon-separated**, **Copy as JSON**, **Copy as SQL Inserts**, **Copy as SQL-Insert-Multirow**, **Copy as Markdown**, **Copy as One-Row**, **Copy as Pretty**, **Copy as Python-DataFrame** and **Copy as XML**. The **Export Data** dialog adds **Transpose**, column and row headers, a preview, **Copy to Clipboard** and **Export to File**. It also exports to **Excel** (`.xlsx`): numbers and dates become Excel numbers and dates when Excel keeps every digit, and all other values stay text. Export covers the rows that are loaded (the current page).
+
+**Pretty** is an aligned text table, **Python-DataFrame** a pandas script, **SQL-Insert-Multirow** one `INSERT` for all rows and **XML** a document with one `<row>` element per row. **Pipe-separated** and **Semicolon-separated** have no header unless you turn on **Add column header** in the **Export Data** dialog.
+
+**Configure CSV Formats…**, under the delimited formats in the extractor list of the toolbar, is for delimited formats of your own. Add one or copy a built-in one, then set:
+
+- the value and the row separator. Type `\t`, `\n` or `\r` for a tab, a line feed or a carriage return.
+- the text that stands for `NULL`, and a prefix and suffix for every row.
+- which values are quoted, with which character, and how that character is written inside a value. **When needed** quotes the values that would not read back as they are, such as one that holds a separator or equals the text for `NULL`. **Never** writes every value as it is.
+- whether the first row holds the column names and the first column the row numbers.
+
+Your formats apply to every data grid. They are in the extractor list, in **Copy as** and in the **Export Data** dialog. With **Add row header**, a format of your own numbers the rows as the grid shows them (from 501 on the second page of 500), while the built-in formats count from 1.
+
+Two switches decide which columns **SQL Inserts**, **SQL-Insert-Multirow** and the `SET` of **SQL Updates** leave out. They are in the extractor list of the toolbar, under the SQL formats, and in the **Export Data** dialog, and apply to every data grid:
+
+- **Skip Computed Columns**, on by default, leaves out the columns the database computes from an expression. Databases refuse a written value there.
+- **Skip Generated Columns**, off by default, leaves out the columns the database fills when no value is given, such as an identity or auto-increment key. The `WHERE` of **SQL Updates** keeps its key columns.
+
+They apply to PostgreSQL, MySQL, MariaDB, SQLite, SQL Server and Oracle, in a table and in a query result that reads one table.
 
 **Import Data from File…** loads CSV, TSV or TXT into a table: the separator is detected, the first row can be a header matched to columns by name, and empty values can become `NULL`. The import runs in one transaction. It is not available for ClickHouse.
 

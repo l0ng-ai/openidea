@@ -1671,7 +1671,7 @@ export class EditorController implements SlotHost {
 
   async openInput(input: EditorInput, o: OpenOptions = {}) {
     const { kind, path } = input;
-    if (path && (isClassFile(path) || (kind === "file" && isLibraryJavaSource(path)))) return this.openFile(path, o);
+    if (path && kind === "file" && (isClassFile(path) || isLibraryJavaSource(path))) return this.openFile(path, o);
     this.recordLeaving();
     return this.admitInput(input, o, this.openingGeneration(o));
   }

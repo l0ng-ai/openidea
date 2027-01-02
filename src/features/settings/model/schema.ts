@@ -777,6 +777,11 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
         ["ask", "restart", "window", "off"] as const,
         d.agents.resumeInterrupted,
       ),
+      deleteAgentSessions: oneOf(
+        agents.deleteAgentSessions,
+        ["ask", "record", "recordAndHistory"] as const,
+        d.agents.deleteAgentSessions,
+      ),
       confirmTerminateOnClose: bool(agents.confirmTerminateOnClose, d.agents.confirmTerminateOnClose),
       idleReleaseMinutes: num(agents.idleReleaseMinutes, d.agents.idleReleaseMinutes, AGENT_IDLE_RELEASE_LIMITS, true),
       defaults: agentDefaults(agents.defaults),

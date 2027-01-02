@@ -139,6 +139,29 @@ impl RemoteFs {
         }
     }
 
+    /// Whether the regular file at `remote` has the size and, to the second, the time of `local`, as
+    /// an upload that preserves times leaves it. One request; anything unclear is a no. FTP isn't
+    /// asked, because its `stat` lists the whole folder. Nor does it hold for a file saved just now: two
+    /// saves within a second can share their size and time.
+    pub async fn up_to_date(&self, local: &Path, remote: &str) -> bool {
+        let there = match self {
+            Self::Ftp(_) => None,
+            Self::Sftp(fs) => fs.stat_file(remote).await,
+            Self::Custom(_) | Self::Local => self.stat(remote).await.ok().flatten().filter(|e| !e.is_dir),
+        };
+        // Only after the answer, so that a save while waiting for it counts.
+        let here = Self::Local.stat(&path_string(local)).await.ok().flatten();
+        let (Some(there), Some(here)) = (there, here) else { return false };
+        let Some(saved) = here.mtime else { return false };
+        if (there.size, there.mtime) != (here.size, here.mtime) || just_saved(saved) {
+            return false;
+        }
+        // Only a local upload carries the permissions over, and one onto the file itself stays an error.
+        let to = Path::new(remote);
+        !matches!(self, Self::Local)
+            || (there.permissions == here.permissions && to.is_file() && reject_same_file(local, to).await.is_ok())
+    }
+
     pub async fn list(&self, dir: &str) -> IdeResult<Vec<RemoteEntry>> {
         match self {
             Self::Sftp(fs) => fs.list(dir).await,
@@ -208,8 +231,9 @@ impl RemoteFs {
             Self::Custom(fs) => fs.upload_cancellable(local, remote, preserve_time, cancel).await,
             Self::Local => {
                 reject_same_file(local, Path::new(remote)).await?;
+                let mtime = preserve_time.then(|| crate::sftp::mtime_of(local)).flatten();
                 copy_file(local, Path::new(remote)).await?;
-                if let Some(t) = preserve_time.then(|| crate::sftp::mtime_of(local)).flatten() {
+                if let Some(t) = mtime {
                     set_mtime(remote, t).await;
                 }
                 Ok(())
@@ -481,6 +505,11 @@ async fn copy_file(from: &Path, to: &Path) -> IdeResult<()> {
 }
 
 /// Sets the time of a file on this machine; when that fails, the file only looks newer.
+fn just_saved(mtime: u32) -> bool {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    now.abs_diff(u64::from(mtime)) <= 2
+}
+
 pub async fn set_mtime(path: impl AsRef<Path>, seconds: u32) {
     let path = path.as_ref();
     let result = async {

@@ -765,10 +765,15 @@ pub struct SettingSchema {
     /// API 1.21: shown only while another setting of the page has one of some values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<SettingWhen>,
+    /// API 1.28: `"uri"` marks a string column as a `net:setting:` host source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
 }
 
 /// The plugin API minor that adds `presentation`, `enumOptions`, `when` and number bounds.
 const SETTING_CONTROLS_API: u64 = 21;
+/// The plugin API minor that adds `format`, and array settings as the source of a `net:setting:` grant.
+pub(super) const SETTING_FORMAT_API: u64 = 28;
 const RADIO: &str = "radio";
 const SEGMENTED: &str = "segmented";
 const SLIDER: &str = "slider";
@@ -996,6 +1001,17 @@ fn setting_at(
             Some(w)
         }
     };
+    let format = match o.get("format") {
+        None => None,
+        Some(Value::String(f)) if f == "uri" && kind == "string" => {
+            needs(&format!("setting {key:?}: `format`"), SETTING_FORMAT_API)?;
+            Some(f.clone())
+        }
+        Some(Value::String(_)) if kind != "string" => {
+            return Err(format!("setting {key:?}: `format` is for a string setting"));
+        }
+        Some(_) => return Err(format!("setting {key:?}: `format` is \"uri\"")),
+    };
     let s = SettingSchema {
         key: key.to_owned(),
         kind: kind.to_owned(),
@@ -1014,6 +1030,7 @@ fn setting_at(
         maximum,
         step,
         when,
+        format,
     };
     if let Some(p) = &s.presentation {
         check_presentation(&s, p, depth)?;
@@ -1323,7 +1340,7 @@ fn frame_origins(pkg: &Package, frames: &[String], web: bool, what: &str) -> Res
     let mut origins = Vec::new();
     for frame in frames {
         let origin = frame_origin(frame).map_err(|e| format!("{what}: frames: {frame:?}: {e}"))?;
-        let cap = ide_plugin::net_capability(&origin).map_err(|e| format!("{what}: frames: {frame:?}: {e}"))?;
+        let cap = frame_net_capability(&origin).map_err(|e| format!("{what}: frames: {frame:?}: {e}"))?;
         if !pkg.manifest.capabilities.all().any(|c| c.covers(&cap)) {
             return Err(format!("{what}: frames: {frame:?} needs the `{cap}` capability (required or optional)"));
         }
@@ -1334,8 +1351,27 @@ fn frame_origins(pkg: &Package, frames: &[String], web: bool, what: &str) -> Res
     Ok(origins)
 }
 
-/// `https://host[:port]` (or `http://` to a loopback host) with nothing after it.
+// A CSP port wildcard is not a URL port. Accept only these literal sources.
+fn wildcard_frame_host(frame: &str) -> Option<&str> {
+    match frame {
+        "http://localhost:*" => Some("localhost"),
+        "http://127.0.0.1:*" => Some("127.0.0.1"),
+        _ => None,
+    }
+}
+
+pub(super) fn frame_net_capability(origin: &str) -> Result<ide_extension::Capability, String> {
+    if let Some(host) = wildcard_frame_host(origin) {
+        return Ok(ide_extension::Capability::Net(host.into()));
+    }
+    ide_plugin::net_capability(origin)
+}
+
+/// One HTTP(S) origin, or a supported CSP source with a loopback port wildcard.
 fn frame_origin(frame: &str) -> Result<String, String> {
+    if wildcard_frame_host(frame).is_some() {
+        return Ok(frame.to_owned());
+    }
     let url = url::Url::parse(frame).map_err(|e| format!("not a URL ({e})"))?;
     let loopback = matches!(
         url.host(),
@@ -3265,6 +3301,26 @@ schema = "settings.json"
     }
 
     #[test]
+    fn uri_format_marks_a_string_column() {
+        let table = one(
+            r#"{"type":"array","items":{"type":"object","properties":{"url":{"type":"string","format":"uri"},"user":{"type":"string"}}}}"#,
+        )
+        .unwrap();
+        let url = table.items.as_ref().unwrap().properties.iter().find(|p| p.key == "url").unwrap();
+        assert_eq!(url.format.as_deref(), Some("uri"));
+        let user = table.items.as_ref().unwrap().properties.iter().find(|p| p.key == "user").unwrap();
+        assert_eq!(user.format, None);
+        for (field, error) in [
+            (r#"{"type":"string","format":"url"}"#, "`format` is \"uri\""),
+            (r#"{"type":"integer","format":"uri"}"#, "`format` is for a string setting"),
+            (r#"{"type":"string","format":1}"#, "`format` is \"uri\""),
+        ] {
+            let err = one(field).unwrap_err();
+            assert!(err.contains(error), "{field}\n→ {err}");
+        }
+    }
+
+    #[test]
     fn enum_options_describe_each_enum_value_once() {
         let s = one(r#"{"type":"string","enum":["b","a"],"enumOptions":[
                 {"value":"a","label":"Alpha","icon":"icons/a.svg","iconDark":"icons/a_dark.svg"},
@@ -3517,6 +3573,23 @@ web = "web/view.html"
     }
 
     #[test]
+    fn wildcard_frame_ports_are_only_for_exact_http_loopback_hosts() {
+        for origin in ["http://localhost:*", "http://127.0.0.1:*"] {
+            assert_eq!(frame_origin(origin).as_deref(), Ok(origin));
+        }
+        for origin in [
+            "https://example.com:*",
+            "https://localhost:*",
+            "http://127.0.0.2:*",
+            "http://*.localhost:*",
+            "http://localhost.example.com:*",
+            "http://localhost:*/path",
+        ] {
+            assert!(frame_origin(origin).is_err(), "{origin}");
+        }
+    }
+
+    #[test]
     fn web_pages_declare_frames_their_net_capabilities_cover() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("web")).unwrap();
@@ -3565,6 +3638,7 @@ web = "web/view.html"
 
         for (frames, error) in [
             (r#"["https://other.com"]"#, "`net:other.com` capability"),
+            (r#"["http://127.0.0.1:*"]"#, "`net:127.0.0.1` capability"),
             (r#"["https://games.test"]"#, "`net:games.test` capability"),
             (r#"["http://example.com"]"#, "https://, or http:// to localhost"),
             (r#"["ftp://example.com"]"#, "https://, or http:// to localhost"),

@@ -234,7 +234,7 @@ export async function librarySubtypes(
  */
 export async function pythonAncestorsWithLibraries(
   project: PythonHierarchy,
-  deps: LibraryDeps,
+  deps: Omit<LibraryDeps, "relatedClasses">,
   path: string,
   pos: Pos,
   depth = 12,

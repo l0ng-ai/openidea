@@ -194,6 +194,27 @@ fn unescape(text: &str) -> String {
     String::from_utf16_lossy(&out)
 }
 
+/// Whether `platform` leaves out the minor version its folder has: from Android 37 on those are
+/// `android-37.0`, `android-37.1`, but a Kotlin Multiplatform module only reports `37`.
+fn lacks_minor(platform: &str) -> bool {
+    platform.strip_prefix("android-").and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| v >= 37)
+}
+
+/// The folder of `platform` (`android-36`) in `sdk`, installed or not. `android-37` is the lowest
+/// installed 37.x: Gradle takes 37.0 unless the module asks for another.
+pub fn platform_dir(sdk: &Path, platform: &str) -> PathBuf {
+    let root = sdk.join("platforms");
+    let exact = root.join(platform);
+    if !lacks_minor(platform) || exact.join("android.jar").is_file() {
+        return exact;
+    }
+    let minors = std::fs::read_dir(&root).into_iter().flatten().flatten().filter_map(|entry| {
+        let minor = entry.file_name().to_str()?.strip_prefix(platform)?.strip_prefix('.')?.parse::<u32>().ok()?;
+        Some((minor, entry.path()))
+    });
+    minors.filter(|(_, dir)| dir.join("android.jar").is_file()).min().map_or(exact, |(_, dir)| dir)
+}
+
 /// What the Android SDK lacks for `platforms` (`android-36`): the `sdkmanager` packages, with
 /// `platform-tools` first. Empty when everything is installed.
 pub fn missing_packages(sdk: &Path, platforms: &[String]) -> Vec<String> {
@@ -202,8 +223,8 @@ pub fn missing_packages(sdk: &Path, platforms: &[String]) -> Vec<String> {
         out.push("platform-tools".to_owned());
     }
     for p in platforms {
-        let package = format!("platforms;{p}");
-        if !sdk.join("platforms").join(p).join("android.jar").is_file() && !out.contains(&package) {
+        let package = format!("platforms;{p}{}", if lacks_minor(p) { ".0" } else { "" });
+        if !platform_dir(sdk, p).join("android.jar").is_file() && !out.contains(&package) {
             out.push(package);
         }
     }
@@ -685,6 +706,33 @@ mod tests {
         assert_eq!(resolve_sdk("~/x", &project, props(), env), Some((home.join("x"), SdkSource::Setting)));
         let native = if cfg!(windows) { home.join("x") } else { project.join("~\\x") };
         assert_eq!(resolve_sdk("~\\x", &project, props(), env), Some((native, SdkSource::Setting)));
+    }
+
+    #[test]
+    fn platforms_with_a_minor_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let sdk = dir.path();
+        let install = |name: &str| {
+            std::fs::create_dir_all(sdk.join("platforms").join(name)).unwrap();
+            std::fs::write(sdk.join("platforms").join(name).join("android.jar"), "").unwrap();
+        };
+        let found =
+            |platform: &str| platform_dir(sdk, platform).strip_prefix(sdk.join("platforms")).unwrap().to_owned();
+        std::fs::create_dir_all(sdk.join("platform-tools")).unwrap();
+        std::fs::write(sdk.join("platform-tools").join(exe("adb")), "").unwrap();
+
+        install("android-36.1");
+        install("android-37.2-beta1");
+        let platforms = ["android-36", "android-37", "android-37.0"].map(str::to_owned);
+        assert_eq!(missing_packages(sdk, &platforms), ["platforms;android-36", "platforms;android-37.0"]);
+
+        install("android-37.10");
+        install("android-37.2");
+        assert_eq!(found("android-37"), Path::new("android-37.2"));
+        install("android-37.0");
+        assert_eq!(found("android-37"), Path::new("android-37.0"));
+        assert_eq!(found("android-37.1"), Path::new("android-37.1"));
+        assert_eq!(missing_packages(sdk, &platforms), ["platforms;android-36"]);
     }
 
     #[test]

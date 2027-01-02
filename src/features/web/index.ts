@@ -22,6 +22,7 @@ import {
   textEditorWrapperFor,
   useTextEditorWrappers,
 } from "@/workbench/contributions";
+import { UrlApiConfirmHost, listenForUrlRequests } from "./UrlApiConfirm";
 import { FileApiConfirmHost } from "./FileApiConfirmDialog";
 import { dropFileApiConfirm, enqueueFileApiConfirm, useFileApiConfirm } from "./fileApiConfirm";
 import { activeEditor, registerEditorContribution } from "@/editor/api";
@@ -120,6 +121,8 @@ function browserMenu(path: string): MenuItem {
 export function activate(): () => void {
   const disposers = [
     syncWebSettingsFromStorage(),
+    registerOverlay({ id: "web.urlApiConfirm", component: UrlApiConfirmHost }),
+    listenForUrlRequests(),
     registerOverlay({ id: "web.fileApiConfirm", component: FileApiConfirmHost }),
     onIdeEvent("fileApiConfirm", (e) =>
       enqueueFileApiConfirm({ id: e.id, source: e.source, path: e.path, line: e.line }),

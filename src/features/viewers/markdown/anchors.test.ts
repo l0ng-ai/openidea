@@ -29,6 +29,13 @@ describe("following a link to a Markdown heading", () => {
     await heading("# План работ", "план-работ");
   });
 
+  it("follows a heading whose slug itself starts with the preview prefix", async () => {
+    const lines = ["Intro", "", "## User Content Guide"];
+    expect(await opened(lines, "user-content-guide")).toBe("## User Content Guide");
+    expect(await opened(lines, "user-content-user-content-guide")).toBe("## User Content Guide");
+    expect(await opened(["# Guide"], "user-content-guide")).toBe("# Guide");
+  });
+
   it("numbers repeated headings", async () => {
     const lines = ["# Same", "", "a", "", "## Same", "b", "", "## Same"];
     expect(await fragmentOffset(lines.join("\n"), "/p/x.md", "same")).toBe(0);

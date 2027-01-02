@@ -61,6 +61,24 @@ describe("color schemes", () => {
       expect(resolvedAttribute("custom-old", id, customs)).toEqual(resolvedAttribute(parent, id));
   });
 
+  it("gives a scheme saved without data grid colours the defaults (#11741)", () => {
+    const customs = {
+      "custom-old": { name: "Old", parent: "light" as const, attributes: { caretRow: { background: "#eeeeee" } } },
+    };
+    expect(resolvedAttribute("custom-old", "dbNull", customs)).toEqual({
+      foreground: "#6c707e",
+      bold: false,
+      italic: true,
+    });
+    // The stripes follow the scheme's caret row, as they did before the scheme could set them.
+    expect(resolvedAttribute("custom-old", "dbRowStripe", customs)).toEqual({ background: "#eeeeee" });
+    // So they do after the user's own change of the caret row.
+    const mine = { caretRow: { background: "#ffe0e0" } };
+    expect(resolvedAttribute("custom-old", "dbRowStripe", customs, false, undefined, mine)).toEqual({
+      background: "#ffe0e0",
+    });
+  });
+
   it("gives PHP variables and function calls their own colours, as PhpStorm (#1532)", () => {
     expect(schemeTokens("dark").get("--syn-php-variable")).toBe("#c77dbb");
     expect(schemeTokens("dark").get("--syn-php-function-call")).toBe("#56a8f5");

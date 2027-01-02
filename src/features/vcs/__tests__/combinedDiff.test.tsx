@@ -1,18 +1,36 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { Fragment, StrictMode, useEffect } from "react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DiffEditorProps } from "../DiffEditor";
 
+const blocks = vi.hoisted(() => ({ loading: false }));
 vi.mock("../DiffEditor", () => ({
-  ResolvedDiffEditor: ({ input, fit }: { input: { data: { path: string; mode?: string } }; fit?: boolean }) => (
-    <div data-testid="block-diff" data-path={input.data.path} data-mode={input.data.mode} data-fit={String(!!fit)} />
-  ),
+  plainEscape: () => false,
+  ResolvedDiffEditor: function BlockDiff({ input, fit, onBlockHandle, onChunksChange }: DiffEditorProps) {
+    const data = input.data as DiffData;
+    useEffect(() => {
+      if (blocks.loading) return;
+      onBlockHandle?.({
+        step: () => false,
+        jumpToChunk: () => true,
+        hasFocus: () => false,
+        isReady: () => true,
+        chunkCount: () => 1,
+        text: () => "",
+      });
+      onChunksChange?.([], true);
+      return () => onBlockHandle?.(null);
+    }, [onBlockHandle, onChunksChange]);
+    return <div data-testid="block-diff" data-path={data.path} data-mode={data.mode} data-fit={String(!!fit)} />;
+  },
 }));
 
 import { provideEditorService, type EditorInput } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
 import { allInOneDiff, combinedOf, setAllInOneDiff } from "../allInOneDiff";
 import { CombinedDiffTab, blockKind } from "../CombinedDiff";
-import { COMBINED_DIFF_KIND } from "../allInOneDiff";
-import { combinedDiffInput, openDiff, withChain, type DiffData } from "../diffInput";
+import { COMBINED_DIFF_KIND, type CombinedDiffData } from "../allInOneDiff";
+import { combinedDiffInput, diffInput, openDiff, withChain, type DiffData } from "../diffInput";
 
 const diff = (path: string, extra: Partial<DiffData> = {}): DiffData => ({
   path,
@@ -218,6 +236,120 @@ describe("the all-in-one diff tab with many files", () => {
     expect(atTop()).toBe("/r/src/File40.ts");
   });
 
+  it.each([0, 1, 2])("goes back to entry %i it opened at, whatever is at the top of the view", async (at) => {
+    const path = "/r/src/b.ts";
+    const partial = [
+      diff("/r/src/a.ts"),
+      diff(path, { right: { type: "rev", rev: ":0" } }),
+      diff(path, { left: { type: "rev", rev: ":0" } }),
+    ];
+    setAllInOneDiff(true);
+    await openDiff(withChain(partial, at));
+    render(<CombinedDiffTab input={openInput.mock.calls[0]![0]} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Show Files in Separate Diff Tabs" }));
+    });
+    expect(openInput.mock.calls[1]![0].key).toBe(diffInput(partial[at]!).key);
+  });
+
+  it("goes back to the file in view once the user scrolled", async () => {
+    render(<CombinedDiffTab input={combinedDiffInput({ items: many(60), reveal: "/r/src/File40.ts" })} />);
+    await act(() => new Promise((r) => setTimeout(r, 50)));
+    fireEvent.wheel(document.querySelector("[data-combined-scroll]")!, { deltaY: -1 });
+    scrollBy(-600);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Show Files in Separate Diff Tabs" }));
+    });
+    expect(openInput.mock.calls[0]![0].path).toBe("/r/src/File39.ts");
+  });
+
+  describe.each([
+    ["", Fragment],
+    [" in StrictMode", StrictMode],
+  ])("reused by its change's files%s", (_, wrapper) => {
+    const files = many(60);
+    const settle = () => act(() => new Promise((r) => setTimeout(r, 50)));
+    /** Opens a file of the change as the Commit and Compare trees do; the tab gets the input. */
+    const open = async (at: number) => {
+      openInput.mockClear();
+      await openDiff(withChain(files, at));
+      return openInput.mock.calls[0]![0];
+    };
+    const wheelToStart = () => {
+      const el = document.querySelector<HTMLElement>("[data-combined-scroll]")!;
+      fireEvent.wheel(el, { deltaY: -1 });
+      scrollBy(-el.scrollTop);
+      expect(atTop()).toBe("/r/src/File0.ts");
+    };
+    beforeEach(() => setAllInOneDiff(true));
+
+    it("moves to the file opened, and back to it after scrolling away", async () => {
+      const { rerender } = render(<CombinedDiffTab input={await open(40)} />, { wrapper });
+      await settle();
+      expect(atTop()).toBe("/r/src/File40.ts");
+      rerender(<CombinedDiffTab input={await open(20)} />);
+      await settle();
+      expect(atTop()).toBe("/r/src/File20.ts");
+      wheelToStart();
+      rerender(<CombinedDiffTab input={await open(20)} />);
+      await settle();
+      expect(atTop()).toBe("/r/src/File20.ts");
+    });
+
+    it("stays where the user scrolled when its data changes without opening a file", async () => {
+      const first = await open(40);
+      const { rerender } = render(<CombinedDiffTab input={first} />, { wrapper });
+      const second = await open(20);
+      rerender(<CombinedDiffTab input={second} />);
+      await settle();
+      wheelToStart();
+      const data = second.data as CombinedDiffData;
+      for (const next of [
+        // The same files read again, a new title, a restored session, Back to the first opening.
+        { ...data, items: data.items.map((item) => ({ ...item })) },
+        { ...data, title: "Changes" },
+        JSON.parse(JSON.stringify(data)) as CombinedDiffData,
+        first.data,
+      ]) {
+        rerender(<CombinedDiffTab input={{ ...second, data: next }} />);
+        // oxlint-disable-next-line no-await-in-loop -- each change of the data is checked on its own
+        await settle();
+        expect(atTop()).toBe("/r/src/File0.ts");
+      }
+    });
+  });
+
+  describe("while the file opened is still loading", () => {
+    const scroller = () => document.querySelector<HTMLElement>("[data-combined-scroll]")!;
+    const settle = () => act(() => new Promise((r) => setTimeout(r, 50)));
+    beforeEach(async () => {
+      blocks.loading = true;
+      render(<CombinedDiffTab input={combinedDiffInput({ items: many(60), reveal: "/r/src/File40.ts" })} />);
+      await settle();
+      expect(atTop()).toBe("/r/src/File40.ts");
+    });
+    afterEach(() => {
+      blocks.loading = false;
+    });
+
+    it("goes back to it when something other than the user moves the view", async () => {
+      scrollBy(-scroller().scrollTop);
+      await settle();
+      expect(atTop()).toBe("/r/src/File40.ts");
+    });
+
+    it("lets the user leave with a key on a focused header button", async () => {
+      fireEvent.keyDown(screen.getAllByRole("button", { name: "Collapse File" })[0]!, { key: "PageUp" });
+      scrollBy(-scroller().scrollTop);
+      await settle();
+      expect(atTop()).toBe("/r/src/File0.ts");
+      openInput.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "Show Files in Separate Diff Tabs" }));
+      await waitFor(() => expect(openInput).toHaveBeenCalled());
+      expect(openInput.mock.calls[0]![0].path).toBe("/r/src/File0.ts");
+    });
+  });
+
   it("steps to the next and previous file", async () => {
     render(<CombinedDiffTab input={combinedDiffInput({ items: many(60) })} />);
     const click = async (name: string) => {
@@ -282,6 +414,58 @@ describe("the all-in-one diff tab with many files", () => {
       grow(38, 3000);
       grow(39, 5000);
       expect(atTop()).toBe("/r/src/File40.ts");
+    });
+
+    describe("at the end of the change, with the blocks above the opened one in view", () => {
+      const last = "/r/src/File59.ts";
+      const openLast = async () => {
+        // Still loading, a view full of short blocks.
+        Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+          configurable: true,
+          get(this: HTMLElement) {
+            return this.matches("[data-combined-scroll]") ? 600 : 40;
+          },
+        });
+        render(<CombinedDiffTab input={combinedDiffInput({ items: many(60), reveal: last })} />);
+        await act(() => new Promise((r) => setTimeout(r, 50)));
+        expect(below("/r/src/File50.ts")).toBeGreaterThan(0);
+        return below(last);
+      };
+
+      it("keeps the opened file in place as they load", async () => {
+        const opened = await openLast();
+        grow(50, 3000);
+        grow(55, 5000);
+        expect(below(last)).toBe(opened);
+      });
+
+      it.each([
+        ["scrolls", () => fireEvent.wheel(document.querySelector("[data-combined-scroll]")!, { deltaY: 1 })],
+        ["clicks", () => fireEvent.pointerDown(document.querySelector("[data-combined-scroll]")!)],
+        ["folds a file", () => fireEvent.click(screen.getAllByRole("button", { name: "Collapse File" })[0]!)],
+        ["moves the focus to another file", () => fireEvent.focus(screen.getAllByTestId("block-diff")[0]!)],
+      ])("leaves the view alone once the user %s", async (_, gesture) => {
+        await openLast();
+        const { scrollTop } = document.querySelector("[data-combined-scroll]")!;
+        gesture();
+        grow(55, 540);
+        expect(document.querySelector("[data-combined-scroll]")!.scrollTop).toBe(scrollTop);
+      });
+    });
+
+    it("ignores blocks below the view after moving up from the opened file", async () => {
+      render(<CombinedDiffTab input={combinedDiffInput({ items: many(60), reveal: "/r/src/File40.ts" })} />);
+      await act(() => new Promise((r) => setTimeout(r, 50)));
+      // Nothing the view listens to: no wheel, touch, key or press.
+      scrollBy(-3000);
+      const el = document.querySelector<HTMLElement>("[data-combined-scroll]")!;
+      const { scrollTop } = el;
+      const mountedBelow = [...el.querySelectorAll<HTMLElement>("[data-index]")].filter(
+        (slot) => Number.parseFloat(slot.style.top) >= scrollTop + 600 && Number(slot.dataset.index) < 40,
+      );
+      expect(mountedBelow.length).toBeGreaterThan(0);
+      for (const slot of mountedBelow) grow(Number(slot.dataset.index), 5000);
+      expect(el.scrollTop).toBe(scrollTop);
     });
 
     it("keeps what is shown in place while scrolling up", async () => {

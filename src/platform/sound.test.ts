@@ -103,6 +103,18 @@ describe("playSound", () => {
   it("knows its own sounds only", () => {
     expect(["chime", "none", "toString", undefined].map(isSoundId)).toEqual([true, false, false, false]);
   });
+
+  it("plays at the notification volume: 50% keeps the old gain, 100% is four times louder", () => {
+    playSound("chime", 0);
+    expect(FakeAudioContext.instances).toHaveLength(0);
+    playSound("chime");
+    playSound("chime", 100);
+    playSound("rising", 25);
+    const gains = FakeAudioContext.instances.flatMap((ctx) =>
+      ctx.gains.map((g) => g.gain.setValueAtTime.mock.calls[0]![0]),
+    );
+    expect(gains).toEqual([0.08, 0.32, 0.02, 0.02]);
+  });
 });
 
 describe("playTerminalBell", () => {

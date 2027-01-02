@@ -7,6 +7,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
+import { isJumpToSourceKey } from "@/platform/keymap";
 import { call, commands, type MethodStat, type Profile } from "@/platform/ipc";
 import { Button, EmptyState, Icon, IconButton, Input, Select, Tabs, Tree, T, showContextMenu } from "@/ui";
 import { editorService, notifications } from "@/workbench/contributions";
@@ -191,10 +192,10 @@ function FlameGraph({ profile, query }: { profile: Profile; query: string }) {
       ArrowRight: "next",
     };
     const move = moves[e.key];
-    if (move) setCurrent(flameStep(layout.rects, shown, move));
+    if (isJumpToSourceKey(e)) openFrame(profile, profile.nodes[shown]!.frame);
+    else if (move) setCurrent(flameStep(layout.rects, shown, move));
     else if (e.key === "Enter") setFocus(shown);
     else if (e.key === "Escape" && focus !== 0) setFocus(0);
-    else if (e.key === "F4") openFrame(profile, profile.nodes[shown]!.frame);
     else return;
     e.preventDefault();
     e.stopPropagation();

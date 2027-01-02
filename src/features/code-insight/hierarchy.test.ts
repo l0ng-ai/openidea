@@ -177,6 +177,10 @@ vi.mock("@/platform/ipc", async (orig) => {
       navPythonFileClasses: fileClasses,
       navPythonLibraryClasses: relatedClasses,
       lspGoto: async (_doc: number, pos: { line: number; col: number }) => definition(pos),
+      lspGotoDefinition: async (_doc: number, pos: { line: number; col: number }) => ({
+        targets: await definition(pos),
+        origin: null,
+      }),
       lspRootedTypeHierarchy: async (_request: number, _doc: number, pos: { line: number; col: number }) => {
         if (serverUnavailable) throw new real.IpcError({ kind: "unavailable", message: "no type hierarchy" });
         if (olderBackend) throw olderBackend;

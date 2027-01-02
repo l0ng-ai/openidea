@@ -41,16 +41,22 @@ function inHoverCardPath(
   point: { x: number; y: number } | null,
 ): boolean {
   if (!subject || !point) return false;
+  const anchor = subject.getBoundingClientRect();
   const card = (body?.closest<HTMLElement>("[data-popup]") ?? body)?.getBoundingClientRect();
-  const boxes = [subject.getBoundingClientRect(), card].filter(
-    (rect): rect is DOMRect => !!rect && (rect.width > 0 || rect.height > 0),
+  const withinWidth = (rect: DOMRect) =>
+    point.x >= rect.left - HOVER_CARD_PATH_PAD && point.x <= rect.right + HOVER_CARD_PATH_PAD;
+  const contains = (rect: DOMRect) =>
+    withinWidth(rect) && point.y >= rect.top - HOVER_CARD_PATH_PAD && point.y <= rect.bottom + HOVER_CARD_PATH_PAD;
+  if (contains(anchor)) return true;
+  if (!card || !card.width || !card.height) return false;
+  if (contains(card)) return true;
+  // The popup can flip above the subject. Only bridge the gap where their widths overlap.
+  return (
+    withinWidth(anchor) &&
+    withinWidth(card) &&
+    point.y >= Math.min(anchor.bottom, card.bottom) &&
+    point.y <= Math.max(anchor.top, card.top)
   );
-  if (!boxes.length) return false;
-  const left = Math.min(...boxes.map((r) => r.left)) - HOVER_CARD_PATH_PAD;
-  const right = Math.max(...boxes.map((r) => r.right)) + HOVER_CARD_PATH_PAD;
-  const top = Math.min(...boxes.map((r) => r.top)) - HOVER_CARD_PATH_PAD;
-  const bottom = Math.max(...boxes.map((r) => r.bottom)) + HOVER_CARD_PATH_PAD;
-  return point.x >= left && point.x <= right && point.y >= top && point.y <= bottom;
 }
 
 function CommitRowView({

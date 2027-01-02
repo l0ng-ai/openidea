@@ -7,6 +7,7 @@
 mod chosen;
 mod connection;
 mod engine;
+mod machine;
 mod model;
 mod podman;
 mod process;
@@ -209,10 +210,18 @@ fn command(ep: &ResolvedEndpoint<'_>, args: &[&str]) -> IdeResult<Command> {
 /// Runs a docker command, mapping a non-zero exit to an error with docker's message.
 fn run(ep: &ResolvedEndpoint<'_>, args: &[&str], timeout: Duration) -> IdeResult<String> {
     let out = process::run(command(ep, args)?, timeout, None)?;
-    if out.success { Ok(out.stdout) } else { Err(failure(args, &out.stderr, &out.stdout)) }
+    if out.success { Ok(out.stdout) } else { Err(failure(ep, args, &out.stderr, &out.stdout)) }
 }
 
-fn failure(args: &[&str], stderr: &str, stdout: &str) -> IdeError {
+/// The Podman machine that is not up, when it is why `ep` could not be reached.
+fn off(ep: &ResolvedEndpoint<'_>, said: &str) -> Option<IdeError> {
+    machine::off(ep.cli.as_deref()?, said).map(IdeError::unavailable)
+}
+
+fn failure(ep: &ResolvedEndpoint<'_>, args: &[&str], stderr: &str, stdout: &str) -> IdeError {
+    if let Some(off) = off(ep, stderr) {
+        return off;
+    }
     let msg = [stderr, stdout].iter().map(|s| s.trim()).find(|s| !s.is_empty()).unwrap_or_default();
     let msg = msg.strip_prefix("Error response from daemon: ").unwrap_or(msg).to_owned();
     let msg = if msg.is_empty() { format!("docker {} failed", args.first().copied().unwrap_or_default()) } else { msg };
@@ -256,7 +265,12 @@ fn availability_for(ep: &ResolvedEndpoint<'_>) -> DockerAvailability {
         return DockerAvailability::NotInstalled;
     };
     match process::run(cmd, Duration::from_secs(15), None) {
-        Ok(out) => parse_version(&out.stdout, &out.stderr, out.success),
+        Ok(out) => match parse_version(&out.stdout, &out.stderr, out.success) {
+            down @ DockerAvailability::DaemonDown { .. } => {
+                off(ep, &out.stderr).map_or(down, |e| DockerAvailability::Unusable { message: e.message })
+            }
+            answer => answer,
+        },
         Err(e) => DockerAvailability::DaemonDown { message: e.message, context: None },
     }
 }
@@ -566,7 +580,7 @@ pub fn stream_container_stats(
             on_sample(sample);
         }
     })?;
-    if ok { Ok(()) } else { Err(failure(&args, &stderr.join("\n"), "")) }
+    if ok { Ok(()) } else { Err(failure(ep, &args, &stderr.join("\n"), "")) }
 }
 
 /// CPU and memory capacity of the Docker daemon / VM (`docker info`).
@@ -733,7 +747,7 @@ fn stream_logs(
     let (ok, stderr) = process::stream(command(ep, &args)?, cancel, &mut |stream, text| {
         on_line(DockerLogLine { stderr: stream == Stream::Stderr, text })
     })?;
-    if ok { Ok(()) } else { Err(failure(&args, &stderr.join("\n"), "")) }
+    if ok { Ok(()) } else { Err(failure(ep, &args, &stderr.join("\n"), "")) }
 }
 
 /// Follows `docker events` until it ends (daemon gone) or `cancel` fires.
@@ -747,7 +761,7 @@ pub fn watch_events(ep: &DockerEndpoint, cancel: &CancellationToken, on_event: &
             on_event(e);
         }
     })?;
-    if ok { Ok(()) } else { Err(failure(&args, &stderr.join("\n"), "")) }
+    if ok { Ok(()) } else { Err(failure(ep, &args, &stderr.join("\n"), "")) }
 }
 
 // Services resolves short references to Docker Hub. Podman's registry search list can differ.
@@ -788,7 +802,7 @@ fn run_streaming(
             on_output(line);
         }
     })?;
-    if ok { Ok(()) } else { Err(failure(args, &stderr.join("\n"), "")) }
+    if ok { Ok(()) } else { Err(failure(ep, args, &stderr.join("\n"), "")) }
 }
 
 /// `docker pull <reference>`; with `auth` it logs in to the registry first, in a
@@ -821,7 +835,7 @@ pub fn pull(
     };
     let config = TempConfig::new()?;
     on_output(format!("Logging in to {} as {}", auth.address, auth.username));
-    login_answer(login_in(ep, Some(&config.dir), &auth.address, Some(auth), Some(cancel))?)?;
+    login_answer(ep, login_in(ep, Some(&config.dir), &auth.address, Some(auth), Some(cancel))?)?;
     run(Some(&config.dir), qualified.as_deref().unwrap_or(reference))
 }
 
@@ -850,7 +864,7 @@ pub fn push(
     let Some(auth) = auth else { return run_streaming(ep, None, &["push", target], cancel, on_output) };
     let config = TempConfig::new()?;
     on_output(format!("Logging in to {} as {}", auth.address, auth.username));
-    login_answer(login_in(ep, Some(&config.dir), &auth.address, Some(auth), Some(cancel))?)?;
+    login_answer(ep, login_in(ep, Some(&config.dir), &auth.address, Some(auth), Some(cancel))?)?;
     run_streaming(ep, Some(&config.dir), &["push", target], cancel, on_output)
 }
 
@@ -859,21 +873,21 @@ pub fn push(
 pub fn login(ep: &DockerEndpoint, auth: &RegistryAuth) -> IdeResult<String> {
     let config = TempConfig::new()?;
     let ep = &resolve(ep);
-    login_answer(login_in(ep, Some(&config.dir), &auth.address, Some(auth), None)?)
+    login_answer(ep, login_in(ep, Some(&config.dir), &auth.address, Some(auth), None)?)
 }
 
 /// [`login`] with a cancellation signal (stops the docker CLI child when cancelled).
 pub fn login_cancellable(ep: &DockerEndpoint, auth: &RegistryAuth, cancel: &CancellationToken) -> IdeResult<String> {
     let config = TempConfig::new()?;
     let ep = &resolve(ep);
-    login_answer(login_in(ep, Some(&config.dir), &auth.address, Some(auth), Some(cancel))?)
+    login_answer(ep, login_in(ep, Some(&config.dir), &auth.address, Some(auth), Some(cancel))?)
 }
 
-fn login_answer(out: process::Output) -> IdeResult<String> {
+fn login_answer(ep: &ResolvedEndpoint<'_>, out: process::Output) -> IdeResult<String> {
     if out.success {
         Ok(out.stdout.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("Login Succeeded").to_owned())
     } else {
-        Err(failure(&["login"], &out.stderr, &out.stdout))
+        Err(failure(ep, &["login"], &out.stderr, &out.stdout))
     }
 }
 
@@ -1137,7 +1151,7 @@ pub fn compose_config(ep: &DockerEndpoint, dir: &Path, files: &[String]) -> IdeR
     let mut cmd = command(ep, &args)?;
     cmd.current_dir(dir);
     let out = process::run(cmd, QUICK, None)?;
-    if out.success { Ok(out.stdout) } else { Err(failure(&args, &out.stderr, &out.stdout)) }
+    if out.success { Ok(out.stdout) } else { Err(failure(ep, &args, &out.stderr, &out.stdout)) }
 }
 
 /// Runs the docker CLI with `args` in `dir` and returns its standard output; a non-zero
@@ -1156,7 +1170,7 @@ pub fn cli(
         cmd.current_dir(dir);
     }
     let out = process::run(cmd, timeout, cancel)?;
-    if out.success { Ok(out.stdout) } else { Err(failure(&args, &out.stderr, &out.stdout)) }
+    if out.success { Ok(out.stdout) } else { Err(failure(ep, &args, &out.stderr, &out.stdout)) }
 }
 
 #[cfg(test)]

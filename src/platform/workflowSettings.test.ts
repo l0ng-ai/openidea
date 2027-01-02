@@ -3,6 +3,14 @@ import { usePlatform } from "./platformInfo";
 import { DEFAULT_WORKFLOW, validateVcs, validateWorkflow } from "./workflowSettings";
 
 describe("validateWorkflow", () => {
+  it("preserves the external link switch independently of the built-in server port", () => {
+    expect(validateWorkflow({ debugger: { builtInServerPort: 63343 } }).debugger.allowExternalLinks).toBe(true);
+    expect(validateWorkflow({ debugger: { allowExternalLinks: false } }).debugger).toMatchObject({
+      allowExternalLinks: false,
+      builtInServerPort: 63342,
+    });
+  });
+
   it("defaults the bell volume for old settings and bounds it to whole percentages", () => {
     const terminal = (bellVolume?: unknown) => validateWorkflow({ terminal: { bellVolume } }).terminal;
     expect(terminal()).toMatchObject({ audibleBell: true, bellVolume: 50 });

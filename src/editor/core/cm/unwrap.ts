@@ -62,6 +62,9 @@ const CLAUSES: Record<string, string> = {
   catch_clause: "catch",
   except_clause: "except",
   finally_clause: "finally",
+  // Lua.
+  elseif_statement: "elseif",
+  else_statement: "else",
 };
 
 /** The child on the caret's path must be a body, not the condition / header. */
@@ -79,8 +82,12 @@ const HEADER_FIELDS = new Set([
   "name",
 ]);
 
-function isBody(n: ChainNode): boolean {
-  if (n.field && HEADER_FIELDS.has(n.field)) return false;
+/** Shell grammars whose branches are not nodes: their commands sit right in the `if`, next to the condition. */
+const NO_BRANCH_NODES = new Set(["shellscript", "fish"]);
+
+function isBody(n: ChainNode, language: string): boolean {
+  if (n.kind in CLAUSES || (n.field && HEADER_FIELDS.has(n.field))) return false;
+  if (NO_BRANCH_NODES.has(language)) return n.field === "body";
   return (
     /block|body|statement|compound|suite/.test(n.kind) ||
     n.field === "consequence" ||
@@ -91,19 +98,40 @@ function isBody(n: ChainNode): boolean {
 
 const leading = (s: string) => /^[ \t]*/.exec(s)![0];
 
+/** The markup between two pieces of PHP, with the tags around it. */
+const MARKUP = /^\?>[^]*?<\?(?:php\b|(?!=|xml\b))/i;
+
+/** The code of `body`: without its braces, or with the comments next to it when it has none. */
+function bodyRange(state: EditorState, body: ChainNode): { from: number; to: number; delimited: boolean } {
+  const { from, to } = body;
+  const raw = state.doc.sliceString(from, to);
+  if (raw.startsWith("{") && raw.endsWith("}")) return { from: from + 1, to: to - 1, delimited: true };
+  // PHP's `if (…): … endif;`. The comments and the markup after the last statement are outside the node.
+  if (body.kind === "colon_block") {
+    let end = skipComments(state, to, 1);
+    for (let markup: RegExpExecArray | null; (markup = MARKUP.exec(state.doc.sliceString(end)));)
+      end = skipComments(state, end + markup[0].length, 1);
+    return { from: from + 1, to: end, delimited: true };
+  }
+  if (body.kind === "do_group") return { from: from + "do".length, to: to - "done".length, delimited: true };
+  // The body starts at its first statement, and in Lua it also ends at the last one.
+  const lua = state.facet(documentLanguage) === "lua";
+  return {
+    from: skipComments(state, from - 1, -1) + 1,
+    to: lua ? skipComments(state, to, 1) : to,
+    delimited: false,
+  };
+}
+
 /**
  * Body text without its braces, re-indented to `base`, and its original range. Lines that start
  * inside a multi-line string are part of its value and stay as they are.
  */
 function unwrapBody(state: EditorState, body: ChainNode, base: string) {
   const { doc } = state;
-  let from = body.from;
-  let to = body.to;
-  const raw = doc.sliceString(from, to);
-  if (raw.startsWith("{") && raw.endsWith("}")) {
-    from += 1;
-    to -= 1;
-  }
+  const range = bodyRange(state, body);
+  const { to, delimited } = range;
+  let { from } = range;
   const first = doc.lineAt(from);
   // Text after the opening brace (`{ // why`) has no indentation of its own.
   const inline = !!doc.sliceString(first.from, from).trim();
@@ -118,7 +146,10 @@ function unwrapBody(state: EditorState, body: ChainNode, base: string) {
   while (lines.length && !lines[0]!.text.trim()) lines.shift();
   while (lines.length && !lines[lines.length - 1]!.text.trim()) lines.pop();
   const indents = lines.filter((l) => l.text.trim() && !l.inString && !l.inline).map((l) => leading(l.text).length);
-  const strip = indents.length ? Math.min(...indents) : 0;
+  // Without braces the first statement sets the indentation; a comment may have less.
+  const start = doc.lineAt(body.from);
+  const own = delimited || doc.sliceString(start.from, body.from).trim() ? null : body.from - start.from;
+  const strip = own ?? (indents.length ? Math.min(...indents) : 0);
   const retained = lines.length
     ? { from: from + text.length - text.trimStart().length, to: from + text.trimEnd().length }
     : null;
@@ -126,7 +157,7 @@ function unwrapBody(state: EditorState, body: ChainNode, base: string) {
     .map((l) => {
       if (l.inString) return l.text;
       if (!l.text.trim()) return "";
-      return base + (l.inline ? l.text.trimStart() : l.text.slice(strip));
+      return base + (l.inline ? l.text.trimStart() : l.text.slice(Math.min(strip, leading(l.text).length)));
     })
     .join("\n");
   return { insert, retained };
@@ -191,6 +222,9 @@ const SWIFT_NO_VALUE = /^(?:throw|return|break|continue|fallthrough|for|while|re
 /** A Swift label before a statement, and the statements that can have one. */
 const SWIFT_LABEL = /[\p{L}_][\p{L}\p{N}_]*\s*:\s*$/u;
 const SWIFT_LABELLED = /^(?:for|while|repeat|if|switch|do)\b/;
+
+/** Shell nodes that make one command of the ones in them. */
+const SHELL_COMMANDS = new Set(["pipeline", "list", "redirected_statement", "negated_command"]);
 
 /** What `parent` takes in the place of `target`: any statements, a single one or a block, or a value. */
 function placeOf(target: ChainNode, parent: ChainNode | undefined, language: string): "list" | "body" | "value" {
@@ -287,6 +321,15 @@ function replacement(
       return inLine(insert, retained, dropLabel ? start : target.from);
     }
   }
+  // The shell has nothing to put in the place of a loop that is part of a longer command.
+  if (body.kind === "do_group" && (!wholeLines || SHELL_COMMANDS.has(parent?.kind ?? ""))) return null;
+  if (body.kind === "colon_block") {
+    if (placeOf(target, parent, language) === "body") return null;
+    if (!wholeLines) {
+      const { insert, retained } = unwrapBody(state, body, base);
+      return inLine(insert, retained);
+    }
+  }
   if (wholeLines) {
     const { insert, retained } = unwrapBody(state, body, base);
     // An empty body removes the statement's lines altogether.
@@ -307,13 +350,14 @@ function replacement(
 export function unwrapOptions(state: EditorState, chain: readonly ChainNode[]): UnwrapOption[] {
   const out: UnwrapOption[] = [];
   const seen = new Set<string>();
-  const swift = state.facet(documentLanguage) === "swift";
+  const language = state.facet(documentLanguage);
+  const swift = language === "swift";
   for (let i = 1; i < chain.length; i++) {
     const w = chain[i]!;
     let child = chain[i - 1]!;
     const clause = swift && w.kind === "catch_block" ? "catch" : CLAUSES[w.kind];
     if (!clause && !STATEMENTS.has(w.kind)) continue;
-    if (!isBody(child)) continue;
+    if (!isBody(child, language)) continue;
     // The Swift grammar puts the `catch` blocks right in the `do`, which goes with the block itself.
     if (swift && child.kind === "catch_block") continue;
     if (swift && child.kind === "statements") {

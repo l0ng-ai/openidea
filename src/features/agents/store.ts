@@ -24,7 +24,9 @@ import type {
   AgentProvider,
   AgentRecordedChange,
   AgentSkillMode,
+  AgentSubagentType,
   AgentTask,
+  ExternalSession,
   Isolation,
   NewAgentBatchTarget,
   RequestId,
@@ -122,7 +124,6 @@ import {
   HISTORY_KEY,
   HISTORY_SIZE,
   HOME,
-  MAX_STASHES,
   PINNED_MODELS_KEY,
   SESSION_LOCATION_KEY,
   cancelPendingComposerDrafts,
@@ -140,7 +141,7 @@ import {
   save,
   saveComposerDraftsImmediate,
   saveQueuedEditDrafts,
-  saveStashes,
+  updateStashes,
   savedDraft,
   scheduleSaveComposerDraft,
   setDraftWorkspace,
@@ -158,6 +159,7 @@ export {
   flushComposerDrafts,
   loadSavedComposerDrafts,
   loadSavedStashes,
+  saveQueuedEditDrafts,
   savedDraft,
   sessionLocation,
   useAgents,
@@ -487,11 +489,7 @@ export function stashComposerDraft(key: string): StashedPrompt | null {
   const draft = composerDraft(key);
   if (!canSend(draft)) return null;
   const entry = stashEntry(draft);
-  useAgents.setState((s) => {
-    const stashes = [entry, ...s.stashes].slice(0, MAX_STASHES);
-    saveStashes(stashes);
-    return { stashes };
-  });
+  useAgents.setState((s) => ({ stashes: updateStashes(s.stashes, [entry]) }));
   clearConsumedDraft(key, draft);
   focusComposer(key);
   return entry;
@@ -507,9 +505,7 @@ export function restoreStashedPrompt(key: string, stashId: string): boolean {
   if (preserved) drafts.push(preserved);
   const swap = drafts.filter(canSend).map(stashEntry);
   useAgents.setState((s) => {
-    const remaining = s.stashes.filter((entry) => entry.id !== stashId);
-    const stashes = [...swap, ...remaining].slice(0, MAX_STASHES);
-    saveStashes(stashes);
+    const stashes = updateStashes(s.stashes, swap, stashId);
     const queuedEdits = s.queuedEdits.has(key) ? new Map(s.queuedEdits) : s.queuedEdits;
     queuedEdits.delete(key);
     return { stashes, queuedEdits };
@@ -522,10 +518,8 @@ export function restoreStashedPrompt(key: string, stashId: string): boolean {
 /** Deletes a saved prompt stash by id. */
 export function deleteStashedPrompt(stashId: string) {
   useAgents.setState((s) => {
-    const stashes = s.stashes.filter((entry) => entry.id !== stashId);
-    if (stashes.length === s.stashes.length) return s;
-    saveStashes(stashes);
-    return { stashes };
+    if (!s.stashes.some((entry) => entry.id === stashId)) return s;
+    return { stashes: updateStashes(s.stashes, [], stashId) };
   });
 }
 
@@ -851,9 +845,14 @@ async function subscribeTasks(channel: Channel<AgentEvent>) {
   if (phoneServes("agent_subscribe_mobile") && typeof DecompressionStream !== "undefined") {
     try {
       const snapshot = await call(commands.agentSubscribeMobile(channel, windowLabel()));
-      const [tasks, commandsByIndex, indices] =
-        await decodeSnapshot<[AgentTask[], AgentCommand[], number[][]]>(snapshot);
-      for (const [i, task] of tasks.entries()) task.commands = indices[i]!.map((id) => commandsByIndex[id]!);
+      // An older host sends no subagents.
+      const [tasks, commandsByIndex, indices, subagentsByIndex = [], subagentIndices = []] =
+        await decodeSnapshot<[AgentTask[], AgentCommand[], number[][], AgentSubagentType[]?, number[][]?]>(snapshot);
+      for (const [i, task] of tasks.entries()) {
+        task.commands = indices[i]!.map((id) => commandsByIndex[id]!);
+        const subagents = subagentIndices[i];
+        if (subagents?.length) task.subagentTypes = subagents.map((id) => subagentsByIndex[id]!);
+      }
       return tasks;
     } catch (error) {
       if (
@@ -1267,6 +1266,7 @@ type PhoneDrafts = Pick<
   | "lastTask"
 >;
 const phoneDrafts = new Map<string, PhoneDrafts>();
+let leavingWorkspace = false;
 
 function leaveWorkspace() {
   const workspace = draftWorkspace();
@@ -1288,21 +1288,26 @@ function leaveWorkspace() {
   setDraftWorkspace(null);
   submittedDrafts.clear();
   shellRuns.clear();
-  useAgents.setState({
-    draft: savedDraft({}),
-    composers: new Map(),
-    stashes: [],
-    history: [],
-    queuedEdits: new Map(),
-    scrollPositions: new Map(),
-    shellRunning: new Set(),
-    lastComposer: HOME,
-    lastTask: null,
-    homeOpen: false,
-    homeGroup: null,
-    docked: null,
-    focus: null,
-  });
+  leavingWorkspace = true;
+  try {
+    useAgents.setState({
+      draft: savedDraft({}),
+      composers: new Map(),
+      stashes: [],
+      history: [],
+      queuedEdits: new Map(),
+      scrollPositions: new Map(),
+      shellRunning: new Set(),
+      lastComposer: HOME,
+      lastTask: null,
+      homeOpen: false,
+      homeGroup: null,
+      docked: null,
+      focus: null,
+    });
+  } finally {
+    leavingWorkspace = false;
+  }
 }
 
 export function disconnect() {
@@ -2626,6 +2631,32 @@ export const hideImportSessions = () => useAgents.setState({ importOpen: false }
 
 export const externalKey = (provider: string, sessionId: string) => `${provider}:${sessionId}`;
 
+const parentKey = (s: ExternalSession) => (s.parentSessionId ? externalKey(s.provider, s.parentSessionId) : null);
+
+/** `sessions` without the ones `gone` names and the subagents' sessions they started. */
+export function withoutSessions(sessions: readonly ExternalSession[], gone: ReadonlySet<string>): ExternalSession[] {
+  if (!gone.size) return [...sessions];
+  const parents = new Map(sessions.map((s) => [externalKey(s.provider, s.sessionId), parentKey(s)]));
+  return sessions.filter((s) => {
+    let key: string | null = externalKey(s.provider, s.sessionId);
+    // Bounded: recorded parents may form a cycle.
+    for (let steps = 0; key && steps <= parents.size; steps++) {
+      if (gone.has(key)) return false;
+      key = parents.get(key) ?? null;
+    }
+    return true;
+  });
+}
+
+/** The sessions to offer on their own: a subagent's belongs to the listed session that started it. */
+export function ownSessions(sessions: readonly ExternalSession[]): ExternalSession[] {
+  const listed = new Set(sessions.map((s) => externalKey(s.provider, s.sessionId)));
+  return sessions.filter((s) => {
+    const parent = parentKey(s);
+    return !parent || !listed.has(parent);
+  });
+}
+
 function markImporting(keys: readonly string[], on: boolean) {
   useAgents.setState((s) => {
     const importing = new Set(s.importing);
@@ -2641,7 +2672,7 @@ function markImporting(keys: readonly string[], on: boolean) {
 function adoptSessionTask(provider: string, sessionId: string, task: AgentTask, open: boolean) {
   useAgents.setState((s) => ({
     tasks: s.tasks.has(task.id) ? s.tasks : new Map(s.tasks).set(task.id, task),
-    external: s.external.filter((e) => !(e.provider === provider && e.sessionId === sessionId)),
+    external: withoutSessions(s.external, new Set([externalKey(provider, sessionId)])),
   }));
   if (open) openTask(task.id);
   return task;
@@ -3244,12 +3275,17 @@ export const resendMessage = (task: string, text: string) =>
  * original queued message stays unqueued instead of coming back through a restored Cancel.
  */
 useAgents.subscribe((s, prev) => {
-  if (s.queuedEdits === prev.queuedEdits) return;
-  const drafts = new Map<string, ComposerDraft>();
+  if (leavingWorkspace || s.queuedEdits === prev.queuedEdits) return;
+  const changes = new Map<string, ComposerDraft | null>();
   for (const [task, edit] of s.queuedEdits) {
-    if (edit.stashed && canSend(edit.stashed)) drafts.set(task, edit.stashed);
+    if (edit !== prev.queuedEdits.get(task)) {
+      changes.set(task, edit.stashed && canSend(edit.stashed) ? edit.stashed : null);
+    }
   }
-  saveQueuedEditDrafts(drafts);
+  for (const task of prev.queuedEdits.keys()) {
+    if (!s.queuedEdits.has(task)) changes.set(task, null);
+  }
+  if (changes.size) saveQueuedEditDrafts(changes);
 });
 
 /** Takes a queued message into the composer to edit it without losing any current draft or prior edit. */

@@ -26,6 +26,10 @@ vi.mock("../ops", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../ops")>()),
   saveAll: mocks.saveAll,
 }));
+vi.mock("../store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../store")>()),
+  refreshNow: async () => {},
+}));
 vi.mock("../DiffEditor", () => ({ DiffEditor: () => <div /> }));
 
 import type { FileStatus, Settings } from "@/bindings";

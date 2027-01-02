@@ -216,6 +216,31 @@ done
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn ai_policy_refuses_new_agent_tasks_in_noai_project() {
+    let f = Fixture::new();
+    f.host.trust.decide(&f.root, true, false).unwrap();
+    f.host.open_project("main", &f.root).unwrap();
+    let request = || NewAgentTask {
+        provider: "claude-acp".into(),
+        prompt: AgentPrompt { text: "Say hi".into(), ..Default::default() },
+        idle: true,
+        ..Default::default()
+    };
+    // `.noai` in the project root refuses new agent tasks until the marker is removed.
+    fs::write(f.root.join(".noai"), "").unwrap();
+    let err = agent_create(&f.host, "main", request()).await.unwrap_err();
+    assert!(err.message.contains(".noai"), "{}", err.message);
+    // Nor are interrupted ones picked up again.
+    let err = agent_reconcile_interrupted(&f.host, "main").await.map(|_| ()).unwrap_err();
+    assert!(err.message.contains(".noai"), "{}", err.message);
+    let err = agent_resume_all_interrupted(&f.host, "main").await.unwrap_err();
+    assert!(err.message.contains(".noai"), "{}", err.message);
+    fs::remove_file(f.root.join(".noai")).unwrap();
+    let task = agent_create(&f.host, "main", request()).await.unwrap();
+    agent_delete(&f.host, "main", task.id, true, None).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn agent_review_untrusted() {
     let f = Fixture::new();
     f.host.trust.decide(&f.root, false, false).unwrap();

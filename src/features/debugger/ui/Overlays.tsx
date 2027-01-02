@@ -1100,7 +1100,7 @@ function ExceptionCondition({ adapter, filter }: { adapter: string; filter: Exce
         value={draft}
         disabled={!filter.enabled}
         placeholder={field.placeholder}
-        aria-label={`${tx(field.label)}: ${filter.label}`}
+        aria-label={`${tx(field.label)}: ${tx(filter.label)}`}
         title={tx(
           "Full names of exception types, separated by commas or spaces. A leading ! stops at every type except these.",
         )}

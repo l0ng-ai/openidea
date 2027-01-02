@@ -286,8 +286,13 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_remote_jvm_is_not_read_before_the_debugger_attaches() {
         let (mut jvm, _local) = connected_jvm().await;
-        let flood = vec![0; 64 << 20];
-        assert!(timeout(Duration::from_secs(1), jvm.write_all(&flood)).await.is_err(), "the relay buffered it all");
+        // In pieces: Windows takes a single write of any size into the send buffer.
+        let flood = async {
+            for _ in 0..1024 {
+                jvm.write_all(&[0; 64 << 10]).await.unwrap();
+            }
+        };
+        assert!(timeout(Duration::from_secs(1), flood).await.is_err(), "the relay buffered it all");
     }
 
     #[tokio::test]
