@@ -348,6 +348,23 @@
   flex: 1;
   min-height: 0;
 }
+.phoneList .search {
+  --h-field: 44px;
+  --size-icon-button-small: 44px;
+  margin: var(--space-2) var(--space-3);
+}
+.phoneList .tree [role="treeitem"] {
+  height: 44px;
+}
+.phoneList .tree [data-tree-toggle] {
+  margin-inline-start: var(--space-3);
+}
+.draftNote {
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  padding: 0 var(--space-4) var(--space-2);
+  line-height: 1.45;
+}
 .phonePage > :last-child {
   flex: 1;
   min-height: 0;
@@ -355,6 +372,39 @@
 /* Pages lay out against their width as in the dialog's content pane. */
 .phonePage {
   container: settings-content / inline-size;
+  --h-field: 44px;
+  --h-button: 44px;
+  --h-tab: 50px;
+  --size-icon-button-small: 44px;
+  --toolbar-icon-button-size: 44px;
+}
+.phonePage [role="toolbar"] {
+  min-height: 44px;
+  flex-wrap: wrap;
+  height: auto;
+}
+.phonePage .groupLinks {
+  align-items: stretch;
+  padding-inline-start: 0;
+}
+.phonePage .groupLink {
+  min-height: 44px;
+  height: auto;
+}
+.phonePage .reset:disabled {
+  color: var(--fg-faint);
+  cursor: default;
+  text-decoration: none;
+}
+.appearanceNote {
+  max-width: calc(100% - 60px);
+  color: var(--fg-secondary);
+  line-height: 1.4;
+  font-size: var(--fs-small);
+}
+.phonePage input:not([type="checkbox"], [type="radio"], [type="color"], [type="range"]),
+.phonePage textarea {
+  font-size: max(16px, var(--fs-ui));
 }
 /* The dialog's header names the page and leads back: no breadcrumb or page history. */
 .phonePage .crumbs,
@@ -375,7 +425,8 @@
 }
 .phonePage .scopeButton,
 .phonePage .reset {
-  min-height: var(--h-list-row);
+  min-width: 44px;
+  min-height: 44px;
 }
 .phonePage[data-showing-detail] > :is(.pageHeader, .scopeNote) {
   display: none;

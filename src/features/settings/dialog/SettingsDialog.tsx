@@ -164,15 +164,43 @@ function PageHost({
   const pageId = node?.key ?? "";
   const query = useSettingsDialog((s) => s.query);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const phone = useFormFactor((s) => s.formFactor === "phone");
   const hasProject = useProject((s) => !!s.project);
   const newProjects = useSettingsDialog((s) => s.newProjects);
   const history = useSettingsDialog((s) => s.history);
   // Scroll the first matching option into view when the page or search text changes, not on edits.
   useEffect(() => {
-    if (!query) return;
-    const first = bodyRef.current?.querySelector<HTMLElement>("[data-search-match]");
-    first?.scrollIntoView?.({ block: "center", inline: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
-  }, [pageId, query]);
+    const body = bodyRef.current;
+    if (!query || !body) return;
+    const match = () => body.querySelector<HTMLElement>("[data-search-match]");
+    if (!phone) {
+      match()?.scrollIntoView?.({ block: "center", inline: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
+      return;
+    }
+    // A lazy page can mount while the keyboard is retracting. Follow its first match
+    // through viewport resizes until the reader takes over.
+    const reveal = () => {
+      const first = match();
+      if (!first) return;
+      observer.disconnect();
+      first.scrollIntoView?.({ block: "center", inline: "nearest", behavior: "instant" });
+    };
+    const observer = new MutationObserver(reveal);
+    observer.observe(body, { childList: true, subtree: true });
+    const resize = new ResizeObserver(reveal);
+    resize.observe(body);
+    const stop = () => {
+      observer.disconnect();
+      resize.disconnect();
+      body.removeEventListener("pointerdown", stop, true);
+      body.removeEventListener("wheel", stop, true);
+      body.removeEventListener("keydown", stop, true);
+    };
+    body.addEventListener("pointerdown", stop, true);
+    body.addEventListener("wheel", stop, true);
+    body.addEventListener("keydown", stop, true);
+    return stop;
+  }, [pageId, query, phone]);
   const spec = page ? builtinSpec(page.id) : undefined;
   const projectScope = !!(spec?.projectScope ?? page?.projectScope) && hasProject && !newProjects;
   const scopeKey = spec?.scopeGroup ?? pageId;
@@ -191,6 +219,7 @@ function PageHost({
   // IDEA's breadcrumb: the entries before the current page are links back up the tree.
   const crumbs = breadcrumbNodes(tree, node.key);
   const parents = crumbs.slice(0, -1);
+  const phoneAppearance = phone && pageId === "appearance";
   return (
     <PageContext.Provider value={ctx}>
       <SettingsFormContext.Provider value={form}>
@@ -221,9 +250,14 @@ function PageHost({
                   <T>{node.title}</T>
                 </span>
               </div>
+              {phoneAppearance && (
+                <span className={styles.appearanceNote}>
+                  <T>Menu and window options apply to the desktop IDE.</T>
+                </span>
+              )}
               <div ref={setHeaderSlot} className={styles.headerSlot} />
-              {dirty && (
-                <button type="button" className={styles.reset} onClick={onReset}>
+              {(dirty || phoneAppearance) && (
+                <button type="button" className={styles.reset} onClick={onReset} disabled={!dirty}>
                   <T>Reset</T>
                 </button>
               )}
@@ -269,7 +303,7 @@ function PageHost({
               </div>
             )}
             <div className={clsx(styles.pageViewport, query && styles.searching)}>
-              {query && <div className={styles.searchScrim} data-search-scrim aria-hidden="true" />}
+              {query && !phone && <div className={styles.searchScrim} data-search-scrim aria-hidden="true" />}
               <div ref={bodyRef} className={clsx(styles.pageBody, page?.bleed && styles.pageBodyBleed)}>
                 <PageErrorBoundary pageId={pageId}>{Body ? <Body /> : <GroupPage node={node} />}</PageErrorBoundary>
               </div>
@@ -396,7 +430,7 @@ export function SettingsLayout() {
         className={styles.search}
         value={query}
         onChange={onQuery}
-        placeholder=""
+        placeholder={phone ? "Search settings" : ""}
         aria-label="Search settings"
         onKeyDown={(e) => {
           // IDEA: Esc clears the filter before it closes the dialog; ↑/↓ move through the pages, focus stays here.
@@ -410,8 +444,14 @@ export function SettingsLayout() {
           }
         }}
       />
+      {phone && dirtyPages.size > 0 && (
+        <div className={styles.draftNote} role="status">
+          <T>Tap the checkmark to save. Closing discards your changes.</T>
+        </div>
+      )}
       <div className={styles.tree}>
         <Tree<PageNode>
+          rowHeight={phone ? 44 : undefined}
           handleRef={treeRef}
           aria-label="Settings pages"
           roots={filtered}

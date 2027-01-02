@@ -11085,5 +11085,9 @@
   "Uploaded: {n}": "Uploaded: {n}",
   "Skipped (unchanged): {n}": "Skipped (unchanged): {n}",
   "Skipped for other reasons: {n}": "Skipped for other reasons: {n}",
-  "To send unchanged files too, turn on “Overwrite up-to-date files” in the Deployment options.": "To send unchanged files too, turn on “Overwrite up-to-date files” in the Deployment options."
+  "To send unchanged files too, turn on “Overwrite up-to-date files” in the Deployment options.": "To send unchanged files too, turn on “Overwrite up-to-date files” in the Deployment options.",
+  "Tap the checkmark to save. Closing discards your changes.": "Tap the checkmark to save. Closing discards your changes.",
+  "Change the app icon in the desktop IDE.": "Change the app icon in the desktop IDE.",
+  "Menu and window options apply to the desktop IDE.": "Menu and window options apply to the desktop IDE.",
+  "Configure external MCP servers for agents and OpenIDEA's built-in IDE MCP server.": "Configure external MCP servers for agents and OpenIDEA's built-in IDE MCP server."
 }

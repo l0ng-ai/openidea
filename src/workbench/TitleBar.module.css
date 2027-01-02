@@ -384,3 +384,6 @@
     display: none;
   }
 }
+.widget [data-vcs-symbol] {
+  display: none;
+}

@@ -427,6 +427,40 @@
 .liveList .toolbar {
   flex: none;
 }
+:global(:root[data-form-factor="phone"]) {
+  .page [role="tab"] {
+    min-height: 44px;
+  }
+  .liveSplit {
+    min-height: 0;
+  }
+  .liveSplit:has(.liveEditor > .empty) > :not(:first-child) {
+    display: none !important;
+  }
+  .toolbar {
+    height: auto;
+    min-height: 44px;
+  }
+  .liveList .groupHeader,
+  .item,
+  .options label {
+    min-height: 44px;
+  }
+  .liveList .item {
+    padding-inline-start: var(--space-2);
+  }
+  .item > label {
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: center;
+  }
+}
+:global(:root[data-form-factor="phone"][data-keyboard])
+  .liveSplit:has(.liveEditor:focus-within)
+  > [data-panel]:first-child,
+:global(:root[data-form-factor="phone"][data-keyboard]) .liveSplit:has(.liveEditor:focus-within) > [role="separator"] {
+  display: none !important;
+}
 .liveList .groupHeader {
   font-size: var(--fs-ui);
 }

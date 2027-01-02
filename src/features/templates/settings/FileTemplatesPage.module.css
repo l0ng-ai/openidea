@@ -21,6 +21,15 @@
   flex-direction: column;
 }
 
+:global(:root[data-form-factor="phone"]) {
+  .scheme > button {
+    flex: 1;
+  }
+  .split {
+    min-height: 0;
+  }
+}
+
 .item {
   padding-inline: var(--space-2);
 }

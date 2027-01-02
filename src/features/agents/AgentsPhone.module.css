@@ -432,6 +432,15 @@
 .review > * {
   flex: none;
 }
+:global(:root[data-keyboard]) .review:has(.changes) {
+  max-height: none;
+  gap: var(--space-1);
+  padding-block: 0;
+  scroll-padding-bottom: var(--phone-hit, 44px);
+}
+:global(:root[data-keyboard]) .environment:has(~ .review .changes) .facts {
+  min-height: var(--h-control);
+}
 .scope {
   display: flex;
   flex-wrap: wrap;

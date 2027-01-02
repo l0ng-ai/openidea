@@ -17799,5 +17799,9 @@
   "Uploaded: {n}": "已上传：{n}",
   "Skipped (unchanged): {n}": "已跳过（未变更）：{n}",
   "Skipped for other reasons: {n}": "因其他原因跳过：{n}",
-  "To send unchanged files too, turn on “Overwrite up-to-date files” in the Deployment options.": "要同时发送未变更的文件，请在“部署”选项中开启“覆盖最新文件”。"
+  "To send unchanged files too, turn on “Overwrite up-to-date files” in the Deployment options.": "要同时发送未变更的文件，请在“部署”选项中开启“覆盖最新文件”。",
+  "Tap the checkmark to save. Closing discards your changes.": "点右上角的对勾保存。关闭设置将放弃更改。",
+  "Change the app icon in the desktop IDE.": "请在桌面端 IDE 中更改应用图标。",
+  "Menu and window options apply to the desktop IDE.": "菜单和窗口选项适用于桌面端 IDE。",
+  "Configure external MCP servers for agents and OpenIDEA's built-in IDE MCP server.": "配置智能体使用的外部 MCP 服务器和 OpenIDEA 内置的 MCP 服务器。"
 }

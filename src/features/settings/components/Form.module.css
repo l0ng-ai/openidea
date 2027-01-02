@@ -242,6 +242,45 @@
   outline: 1px solid var(--accent);
   outline-offset: 1px;
 }
+
+:global(:root[data-form-factor="phone"]) {
+  .indented {
+    padding-inline-start: 0;
+  }
+  .toggleRow > label {
+    min-height: 44px;
+    align-self: stretch;
+  }
+  .globRow {
+    min-height: 44px;
+  }
+  .row > .label {
+    padding-top: 0;
+    overflow-wrap: anywhere;
+  }
+  .swatches {
+    flex-wrap: wrap;
+    gap: var(--space-1);
+  }
+  .swatch {
+    width: 44px;
+    height: 44px;
+    box-shadow: none;
+    border-radius: var(--radius-control);
+  }
+  .swatchColor {
+    width: 22px;
+    height: 22px;
+    box-shadow:
+      0 0 0 3px var(--bg-dialog, var(--bg-elev)),
+      0 0 0 4px var(--border-strong);
+  }
+  .swatchOn .swatchColor {
+    box-shadow:
+      0 0 0 3px var(--bg-dialog, var(--bg-elev)),
+      0 0 0 5px var(--fg-emphasis);
+  }
+}
 .hexInput {
   width: 86px;
 }
@@ -325,7 +364,12 @@
 :global(:root[data-form-factor="phone"]) .text {
   width: 100%;
 }
+:global(:root[data-form-factor="phone"]) .control > .select:only-child {
+  flex: 1;
+  max-width: 100%;
+}
 :global(:root[data-form-factor="phone"]) .sectionTitle {
+  font-weight: 600;
   height: auto;
   min-height: var(--h-list-row);
   overflow-wrap: anywhere;
