@@ -335,6 +335,11 @@ pub enum Prompt {
         session_only: bool,
     },
     ReadKey,
+    #[serde(rename_all = "camelCase")]
+    PreviewEdit {
+        range: ide_core::Range,
+        text: String,
+    },
 }
 
 /// Kinds of workbench events a plugin can subscribe to (`on-event:<kind>`).

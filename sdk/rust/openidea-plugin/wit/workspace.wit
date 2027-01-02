@@ -190,6 +190,11 @@ interface editor {
     /// without an `inlay-hints` provider declaration.
     refresh-inlay-hints: func(project: borrow<project>, path: option<string>) -> result<_, error>;
 
+    /// Insert `text` over `range` as a highlighted preview in the invoking
+    /// window's editor. Enter, or editing inside the preview, accepts it;
+    /// Escape restores the original text. Returns true when accepted, false
+    /// when rejected. No capability; commands/events only.
+    preview-edit: func(range: range, text: string) -> result<bool, error>;
     /// The language id the IDE assigns to `path` by file name and extension only
     /// (API 1.28): exact file names, file-name patterns, then the longest matching
     /// compound extension, as for the editor. Includes the user's file type

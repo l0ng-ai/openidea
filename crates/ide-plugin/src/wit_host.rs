@@ -1921,6 +1921,10 @@ impl editor::Host for StoreData {
     fn open_as_text(&mut self, path: String, selection: Option<wit::Range>) -> Fallible<()> {
         self.open_editor(path, selection, true)
     }
+    fn preview_edit(&mut self, range: wit::Range, text: String) -> Fallible<bool> {
+        let prompt = Prompt::PreviewEdit { range: core_range(range), text };
+        Ok(self.ask(prompt).map(|answer| answer.and_then(|a| a.into_iter().next()).is_some_and(|v| v == "true")))
+    }
 }
 
 fn core_range(r: wit::Range) -> ide_core::Range {

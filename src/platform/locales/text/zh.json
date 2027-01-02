@@ -9367,6 +9367,7 @@
   "Prevent system idle sleep while schedules are active": "计划运行时阻止系统空闲休眠",
   "Prevents openidea-server --daemon from exiting on idle timeout while remote schedules are enabled.": "远程主机存在启用的计划时，防止 openidea-server --daemon 因空闲超时而退出。",
   "Preview": "预览",
+  "Preview edit": "预览编辑",
   "Preview & Install…": "预览并安装…",
   "Preview Diff": "预览差异",
   "Preview Markdown": "预览 Markdown",

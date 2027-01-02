@@ -27,6 +27,7 @@ import { providePluginThemePreviews, startPluginBridge } from "./bridge";
 import { provideConsentDialog, usePending } from "./consentQueue";
 import { usePluginIssueReport } from "./reportIssueStore";
 import { pluginLineMarkerGutter } from "./lineMarkerGutter";
+import { editorPreviewExtension } from "./editorPreview";
 import { reviewActions } from "./views/reviewActions";
 import { startViewUi } from "./uiPoints";
 import { syncPluginExecutors } from "./executors";
@@ -176,6 +177,7 @@ export function activate(): () => void {
     // Gutter icons from plugins' `line-markers` providers (next to the LSP ones).
     registerEditorContribution({ id: "plugins.languageFeatures", order: 58, extensions: pluginLanguageVisuals }),
     registerEditorContribution({ id: "plugins.lineMarkers", order: 57, extensions: pluginLineMarkerGutter }),
+    registerEditorContribution({ id: "plugins.previewEdit", extensions: () => editorPreviewExtension }),
     // Dev plugins (`<project>/.openidea/plugins`) depend on the open project.
     useProject.subscribe((s, prev) => {
       if (s.project?.root !== prev.project?.root || s.project?.trusted !== prev.project?.trusted) void refreshPlugins();

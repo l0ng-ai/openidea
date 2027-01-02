@@ -514,6 +514,9 @@ mod imp {
     pub fn editor_reveal(e: &EditorRes, range: Range) -> Result<(), Error> {
         e.reveal(range_out(range)).map_err(error)
     }
+    pub fn editor_preview_edit(range: Range, text: &str) -> Result<bool, Error> {
+        wit::editor::preview_edit(range_out(range), text).map_err(error)
+    }
     pub fn project_search_text(p: &ProjectRes, q: &TextQuery, limit: u32) -> Result<TextSearch, Error> {
         let q = wit::workspace::TextQuery {
             pattern: q.pattern.clone(),
@@ -3725,6 +3728,13 @@ pub fn open_editor(path: &str, selection: Option<Range>) -> Result<(), Error> {
 /// the file, as the IDE's own "Open as Text" does (API 1.19).
 pub fn open_editor_as_text(path: &str, selection: Option<Range>) -> Result<(), Error> {
     imp::editor_open_as_text(path, selection)
+}
+/// Inserts `text` over `range` as a highlighted preview in the invoking
+/// window's editor. Enter, or editing inside the preview, accepts it;
+/// Escape restores the original text. Returns true when accepted.
+/// Only available in commands/events of a window; no capability needed.
+pub fn editor_preview_edit(range: Range, text: &str) -> Result<bool, Error> {
+    imp::editor_preview_edit(range, text)
 }
 /// The invoking window's project Problems view. Requires project.read. Empty for remote projects.
 pub fn problems(path: Option<&str>) -> Result<Vec<FileProblems>, Error> {
