@@ -9,6 +9,7 @@ license.workspace = true
 dunce.workspace = true
 ide-core.workspace = true
 ide-language.workspace = true
+ide-vfs.workspace = true
 serde.workspace = true
 specta.workspace = true
 redb.workspace = true
@@ -20,6 +21,7 @@ blake3.workspace = true
 tracing.workspace = true
 ignore.workspace = true
 globset.workspace = true
+hashbrown.workspace = true
 postcard = { version = "1.1", default-features = false, features = ["use-std"] }
 
 [build-dependencies]

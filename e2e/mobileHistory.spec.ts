@@ -98,3 +98,84 @@ test("older phone messages appear above the reader and images wait for the viewp
   await first.locator("img[alt='shot.png']").tap();
   await expect.poll(() => calls).toEqual(["before 40", "thumbnail", "original"]);
 });
+
+test("failed phone thumbnail offers tap-to-retry and loads once recovered", async ({ page }) => {
+  await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "Tool Windows" })
+    .getByRole("button", { name: "Agents", exact: true })
+    .tap();
+  const attempts: string[] = [];
+  await page.exposeFunction("recordAttempt", (kind: string) => attempts.push(kind));
+  await page.evaluate(async () => {
+    const storePath = "/src/features/agents/store.ts";
+    const { useAgents } = await import(storePath);
+    const mobileImagesPath = "/src/features/agents/mobileImages.ts";
+    const { bindMobileImages } = await import(mobileImagesPath);
+    const ipcPath = "/src/platform/ipc.ts";
+    const { commands } = await import(ipcPath);
+    const record = (window as unknown as { recordAttempt: (kind: string) => Promise<void> }).recordAttempt;
+    let count = 0;
+    commands.agentEntryImage = async (_id: string, _child: null, _image: unknown, thumbnail: boolean) => {
+      count++;
+      await record(`${thumbnail ? "thumbnail" : "original"}#${count}`);
+      if (count <= 3) {
+        return {
+          status: "error",
+          error: { kind: "unavailable", message: "Server disconnected", data: null },
+        };
+      }
+      return {
+        status: "ok",
+        data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==",
+      };
+    };
+    const entries = [
+      {
+        type: "user",
+        text: "Check layout spacing [Image #1]",
+        attachments: ["shot.png"],
+        images: [{ name: "shot.png", mimeType: "image/png", data: "", inlineNumber: 1 }],
+        steered: false,
+      },
+      { type: "agent", text: "Tightening the vertical padding now." },
+    ];
+    bindMobileImages(
+      "retry-task",
+      null,
+      entries as never,
+      [{ entry: 0, index: 0, hash: "shot-retry", width: 1427, height: 1154 }],
+      0,
+    );
+    const task = {
+      id: "retry-task",
+      title: "Compact layout",
+      provider: "codex",
+      isolation: "local",
+      status: "ready",
+      cwd: "/work/app",
+      config: [],
+      commands: [],
+      queue: [],
+      createdMs: 0,
+      updatedMs: 0,
+    };
+    useAgents.setState({
+      loaded: true,
+      error: null,
+      tasks: new Map([[task.id, task as never]]),
+      entries: new Map([[task.id, entries as never]]),
+      docked: null,
+      homeOpen: false,
+    });
+  });
+  await page.getByRole("button", { name: /Compact layout/ }).tap();
+  const detail = page.locator("[data-phone-detail]");
+  const retryButton = detail.getByRole("button", { name: "Retry loading shot.png" });
+  await expect(retryButton).toBeVisible({ timeout: 10_000 });
+  expect(attempts).toEqual(["thumbnail#1", "thumbnail#2", "thumbnail#3"]);
+  await retryButton.tap();
+  await expect(detail.locator("img[alt='shot.png']")).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(attempts).toEqual(["thumbnail#1", "thumbnail#2", "thumbnail#3", "thumbnail#4"]);
+});

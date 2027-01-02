@@ -147,8 +147,9 @@ export function lex(text: string, driver: SqlDriver = "sqlite"): Lexed {
         push("string", i, to);
         i = to;
       } else {
+        // `$1` (positional) — and, in DuckDB, `$name` (named) parameters.
         let j = i + 1;
-        while (j < n && /\d/.test(text[j]!)) j++;
+        while (j < n && (/\d/.test(text[j]!) || (duckdb && WORD_PART.test(text[j]!)))) j++;
         push("param", i, j);
         i = j;
       }
@@ -236,6 +237,12 @@ export function inLiteral(lexed: Lexed, pos: number): "string" | "quoted" | "com
   if (t && t.text[0] !== "[" && (t.kind === "string" || t.kind === "quoted") && (pos < t.to || !closed(t)))
     return t.kind;
   return null;
+}
+
+/** The string literal around `pos`, not at its edge. */
+export function stringAt(lexed: Lexed, pos: number): Token | null {
+  const t = lastBefore(lexed.tokens, pos);
+  return t?.kind === "string" && (pos < t.to || !closed(t)) ? t : null;
 }
 
 /** Whether a quoted token has its closing quote. */

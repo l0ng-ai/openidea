@@ -1,9 +1,9 @@
 /** Project view: the "project" tool window, its file operations and actions. */
 import type { ProjectInfo } from "@/bindings";
 import { onEditorEvent, openEditorPaths } from "@/editor/api";
-import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
+import { useContextKeys } from "@/platform/context";
+import { commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
-import { userScopes } from "@/platform/scopes";
 import { useBuildModel } from "@/platform/buildModel";
 import {
   effectiveContentRoots,
@@ -17,7 +17,7 @@ import { useProject } from "@/platform/project";
 import { setContext } from "@/platform/context";
 import { initProjectRoots, useProjectRoots } from "@/platform/projectRoots";
 import { onFilesMoved } from "@/platform/fileOps";
-import { folderIconName } from "@/ui";
+import { lazyWhen, folderIconName } from "@/ui";
 import {
   localChangedPaths,
   notifyProjectViewExpanded,
@@ -32,6 +32,7 @@ import {
   registerUndoHandler,
   setProjectViewLead,
   useLocalChanges,
+  useProjectViewLead,
   useProjectViewRoots,
 } from "@/workbench/contributions";
 import { registerPluginPaneActions, registerProjectActions } from "./actions";
@@ -41,7 +42,6 @@ import { AddLibraryDialogHost } from "./AddLibraryDialog";
 import { mavenExternalRoots } from "./mavenRoots";
 import { moveMarkedFolders } from "./markDirectory";
 import { gradleModuleGroups } from "./moduleGroups";
-import { FileRefactorDialogHost } from "./FileRefactorDialogs";
 import { NewPopupHost } from "./NewPopup";
 import { RefactoringPreviewHost } from "./RefactoringPreview";
 import { ProjectHeaderActions, useProjectHeaderMenu, useProjectTitleMenu } from "./HeaderActions";
@@ -50,6 +50,7 @@ import { watchUnityTreeDecorations } from "./unityDecorations";
 import { loadHomeDir } from "./home";
 import { selectedNodes, undoLastFileOperation } from "./operations";
 import { ProjectView } from "./ProjectView";
+import { SCOPE_FILES_LIMIT, scopeFiles } from "./scopeFiles";
 import { initProjectTypes } from "./projectTypes";
 import { CachedTreePreview } from "./CachedTreePreview";
 import { startRemoteTreeCache } from "./remoteCache";
@@ -64,6 +65,7 @@ import {
   reloadArchiveDirs,
   reloadLoadedDirs,
   reloadUnavailableRoots,
+  selectionIsPassive,
   setChangedFiles,
   setOpenFiles,
   setScopeFiles,
@@ -74,9 +76,12 @@ import {
   startProjectViewPanes,
   useProjectTree,
 } from "./store";
+import { useRequest } from "./fileRefactorState";
 
-/** Files a scope pane lists at most. */
-const SCOPE_FILES_LIMIT = 20000;
+const FileRefactorDialogHost = lazyWhen(
+  () => useRequest((s) => s.request !== null),
+  () => import("./FileRefactorDialogs").then((m) => m.FileRefactorDialogHost),
+);
 
 export function activate(): () => void {
   loadHomeDir();
@@ -215,7 +220,10 @@ export function activate(): () => void {
         : [];
     const mavenRoots =
       own && project && build.root === project.root
-        ? mavenExternalRoots(build.model?.maven?.projects ?? [], project.root)
+        ? mavenExternalRoots(build.model?.maven?.projects ?? [], project.root, [
+            ...paths,
+            ...(project.workspace?.projects ?? []),
+          ])
         : [];
     const key = JSON.stringify([paths, groups, mavenRoots]);
     if (key === shownRoots) return;
@@ -304,11 +312,9 @@ export function activate(): () => void {
   const loadScopeFiles = async (gen: number) => {
     const { mode, scope } = useProjectTree.getState();
     if (mode !== "scope" || !scope || !isTauri()) return;
-    const pattern = userScopes().find((s) => s.name === scope)?.pattern;
-    if (!pattern?.trim()) return setScopeFiles([]);
     try {
-      const found = await call(commands.scopeFiles(pattern, SCOPE_FILES_LIMIT));
-      if (gen !== scopeGeneration) return;
+      const found = await scopeFiles(scope, () => gen !== scopeGeneration);
+      if (!found || gen !== scopeGeneration) return;
       setScopeFiles(found.paths);
       if (found.truncated)
         notifications().notify({
@@ -335,7 +341,11 @@ export function activate(): () => void {
   });
   const unsubScopeSettings = useProject.subscribe((s, prev) => {
     const scopes = (x: typeof s) => (x.settings as { scopes?: unknown } | null)?.scopes;
-    if (scopes(s) !== scopes(prev)) syncScope();
+    if (scopes(s) !== scopes(prev) || s.settings?.projectStructure !== prev.settings?.projectStructure) syncScope();
+  });
+  // Package patterns, `$Production` and `$Tests` follow the roots.
+  const unsubScopeRoots = useProjectRoots.subscribe((s, prev) => {
+    if (s.detected !== prev.detected) syncScope();
   });
   const unsubScopeFs = onIdeEvent("fsChanged", (e) => {
     if (e.created.length || e.removed.length) syncScope();
@@ -346,7 +356,12 @@ export function activate(): () => void {
   const publishLead = () => setProjectViewLead(leadSelection());
   publishLead();
   const unsubLead = useProjectTree.subscribe((s, prev) => {
-    if (s.selected !== prev.selected || s.lead !== prev.lead) publishLead();
+    if (s.selected !== prev.selected || s.lead !== prev.lead || s.selectedSegments !== prev.selectedSegments) {
+      if (!selectionIsPassive || useProjectViewLead.getState().lead !== null) publishLead();
+    }
+  });
+  const unsubFocus = useContextKeys.subscribe((ctx, prev) => {
+    if (ctx.projectViewFocus && !prev.projectViewFocus) publishLead();
   });
 
   const unsubCached = useProjectTree.subscribe((s, prev) => {
@@ -378,9 +393,11 @@ export function activate(): () => void {
     () => clearTimeout(scopeTimer),
     unsubScopeMode,
     unsubScopeSettings,
+    unsubScopeRoots,
     unsubScopeFs,
     () => {
       unsubLead();
+      unsubFocus();
       setProjectViewLead(null);
     },
     unsubProject,
@@ -424,10 +441,15 @@ export function activate(): () => void {
         !!focused.closest("[data-project-view]") &&
         undoLastFileOperation(),
     ),
-    provideProjectViewSelection(() =>
-      selectedNodes()
-        .filter((n) => !n.group)
-        .map((n) => n.path),
+    provideProjectViewSelection(
+      () =>
+        selectedNodes()
+          .filter((n) => !n.group)
+          .map((n) => n.path),
+      () =>
+        selectedNodes()
+          .filter((n) => !n.group && n.dir)
+          .map((n) => n.path),
     ),
     provideProjectViewExpanded(() => expandedFolderPaths(useProjectTree.getState())),
     useProjectTree.subscribe((s, prev) => {

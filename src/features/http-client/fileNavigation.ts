@@ -1,6 +1,6 @@
 /**
  * Navigate › Declaration (⌘-click, ⌘B) on the file a `.http` line names: a request body
- * (`< ./body.json`), a response handler script (`> handler.js`), a response redirect
+ * (`< ./body.json`, `<@ ./body.json`), a response handler script (`> handler.js`), a response redirect
  * (`>> out.json`) and a saved response (`<> 2026-11-10T135253.200.json`). Saved responses
  * resolve against `.idea/httpRequests/`, where IntelliJ IDEA writes them, then against the
  * request file's folder.
@@ -19,7 +19,7 @@ import { isDirectivePosition } from "./scriptScan";
  * part is `@name=value` with a non-empty name; otherwise the whole text is the path, so a path
  * with spaces opens the file the run would send. `written` has no whitespace at either end.
  */
-function runTarget(written: string): string {
+export function runTarget(written: string): string {
   const open = written.lastIndexOf("(@");
   if (open < 0 || !written.endsWith(")")) return written;
   const inside = written.slice(open + 1, -1);
@@ -50,7 +50,7 @@ export function fileReferenceAt(
     if (offset >= from && offset <= to) return { value, from, to, response: false };
     return null;
   }
-  const m = /^(\s*(<>|>>!?|<|>)\s+)(\S(?:.*\S)?)\s*$/.exec(line.text);
+  const m = /^(\s*(<>|>>!?|<@?|>)\s+)(\S(?:.*\S)?)\s*$/.exec(line.text);
   // `> {% … %}` is an inline handler script, not a file.
   if (!m || m[3]!.startsWith("{%")) return null;
   const from = line.from + m[1]!.length;

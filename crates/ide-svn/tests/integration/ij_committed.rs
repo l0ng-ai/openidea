@@ -168,3 +168,22 @@ fn a_branch_copied_locally_with_a_property_change_inside() {
     let b = branch(&repo);
     assert_eq!(files(&b, &rev), [" Added", "folder Modified"]);
 }
+
+/// A commit answers with the revision it made (the commit balloon's `revision r12`), and a
+/// commit over two working copies with each copy's own revision.
+#[test]
+fn a_commit_returns_each_working_copys_revision() {
+    let Some(repo) = repo() else { return };
+    let app = repo.checkout("app");
+    let lib = repo.checkout("lib");
+    let youngest = || repo.svn(&repo.base, &["info", "--show-item", "revision", &repo.url]).trim().to_owned();
+    write(&app, "a.txt", "a\n");
+    app.files_added(&[p(&app, "a.txt")]).unwrap();
+    let first = commit(&app, &[], "app");
+    assert_eq!(first, youngest());
+    write(&lib, "b.txt", "b\n");
+    lib.files_added(&[p(&lib, "b.txt")]).unwrap();
+    let second = commit(&lib, &[], "lib");
+    assert_eq!(second, youngest());
+    assert_eq!(second.parse::<u64>().unwrap(), first.parse::<u64>().unwrap() + 1);
+}

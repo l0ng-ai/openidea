@@ -4,12 +4,30 @@ use super::theme::ThemeDef;
 use ide_extension::package::PluginIcon;
 use ide_extension::{CapabilityInfo, ContributionInfo, UiContribution};
 pub use ide_plugin::{
-    ActionPerformed, ActionSource, CaretMoved, EventKind, NotificationLevel, PickItem, Prompt, StatusItem,
-    WorkbenchEvent,
+    ActionPerformed, ActionSource, CaretMoved, EventKind, NotificationLevel, PickItem, Prompt, RevealAnchor,
+    StatusItem, WorkbenchEvent,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::BTreeMap;
+
+/// Only the window owning a search picker may drive its session.
+#[derive(Debug, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PickerAction {
+    Search { request: u32, text: String, cursor: Option<String> },
+    Cancel { request: u32 },
+    Finish { keys: Option<Vec<String>> },
+}
+
+/// Settings can only approve the replacement it displayed, in the scope that owns it.
+#[derive(Debug, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PluginProgram {
+    Ready { path: ide_core::IpcPath },
+    Unavailable { path: ide_core::IpcPath },
+    Changed { path: ide_core::IpcPath, revision: String, change: ide_plugin::ProgramChange },
+}
 
 /// A line a view's `process` body printed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -90,8 +108,51 @@ pub struct PluginNetSetting {
     pub pending: Option<String>,
 }
 
+/// A `fs.read:setting:` grant's folder for Settings › Plugins: the approved one while the setting holds it, else the pending one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginFsReadSetting {
+    /// The setting key the folder path comes from (`uploadDir` of `fs.read:setting:uploadDir`).
+    pub setting: String,
+    /// The approved folder path, while the setting still holds it.
+    pub path: Option<String>,
+    /// The folder path the setting holds now when it is not the approved one.
+    pub pending: Option<String>,
+}
+
 fn default_true() -> bool {
     true
+}
+
+/// What stage a plugin failure happened in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum PluginFailureKind {
+    /// Manifest parsing, package validation or contribution registration failed.
+    Load,
+    /// Wasm compilation, instantiation or `activate()` failed.
+    Activation,
+    /// Runtime Wasm trap (panic, fuel/memory/table limit or timeout).
+    Crash,
+    /// An updated version failed to start and was rolled back to the previous version.
+    UpdateRollback,
+}
+
+/// Sanitized, bounded failure diagnostic attached to a plugin or crash notice for
+/// the opt-in "Report to Author…" flow.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginFailure {
+    pub kind: PluginFailureKind,
+    /// Version of the plugin that failed (for `UpdateRollback`, the broken update's version).
+    pub version: String,
+    /// Single-line sanitized reason for notifications and the pre-filled issue title.
+    pub summary: String,
+    /// Sanitized and truncated error message plus stderr tail.
+    pub detail: String,
+    /// Whether this failure represents a plugin error suitable for reporting to its author
+    /// (`false` for security revocations or incomplete local uninstalls).
+    pub reportable: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -109,6 +170,9 @@ pub struct PluginInfo {
     #[serde(default)]
     pub change_notes_locales: BTreeMap<String, String>,
     pub icon: Option<PluginIcon>,
+    /// How many screenshots its package has.
+    #[serde(default)]
+    pub screenshots: usize,
     /// The Java agent this plugin declares, and whether it is still approved.
     pub java_agent: Option<PluginJavaAgent>,
     pub source: PluginSource,
@@ -124,6 +188,9 @@ pub struct PluginInfo {
     pub project_override: Option<bool>,
     pub status: PluginStatus,
     pub error: Option<String>,
+    /// Last sanitized failure in this session, for the opt-in "Report to Author…" dialog.
+    #[serde(default)]
+    pub last_failure: Option<PluginFailure>,
     pub has_code: bool,
     /// Declared capabilities with risk and grant state.
     pub capabilities: Vec<CapabilityInfo>,
@@ -132,6 +199,9 @@ pub struct PluginInfo {
     pub net_hosts: Vec<String>,
     /// Setting-derived hosts (`net:setting:`), approved in Settings, listed next to the `net:ask` ones.
     pub net_settings: Vec<PluginNetSetting>,
+    /// Setting-derived readable folders (`fs.read:setting:`), approved in Settings.
+    #[serde(default)]
+    pub fs_read_settings: Vec<PluginFsReadSetting>,
     /// What it contributes while live (point + label).
     pub contributions: Vec<ContributionInfo>,
     /// `activation` events of the manifest.
@@ -264,6 +334,16 @@ pub struct PluginUpdate {
     pub version: String,
 }
 
+/// A plugin update downloaded ahead, installed from `dir` (its checked package).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadedPluginUpdate {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub dir: std::path::PathBuf,
+}
+
 /// Backend → UI notifications (Tauri event `ide://plugin`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -324,6 +404,10 @@ pub enum PluginEvent {
     EditorOpen { path: ide_core::IpcPath, selection: Option<ide_core::Range>, as_text: bool },
     /// Change selection or scrolling only in this window's already open editor.
     EditorRanges { path: ide_core::IpcPath, ranges: Vec<ide_core::Range>, reveal: bool },
+    /// A plugin's merge editor marked `path` resolved (`vcs.mark-resolved`, API 1.26): refresh
+    /// and go back to the Conflicts dialog, as after the built-in merge editor's Apply.
+    #[serde(rename_all = "camelCase")]
+    ConflictResolved { plugin_id: String, path: ide_core::IpcPath },
     /// A bounded output channel snapshot, or withdrawal when the plugin stops.
     #[serde(rename_all = "camelCase")]
     OutputChanged { plugin_id: String, channel: String, text: Option<String> },
@@ -343,6 +427,19 @@ pub enum PluginEvent {
         path: Option<ide_core::IpcPath>,
         languages: Vec<String>,
     },
+    /// The plugin's inlay hints may have changed in one file or throughout the project (API 1.27).
+    #[serde(rename_all = "camelCase")]
+    InlayHintsChanged {
+        plugin_id: String,
+        root: ide_core::IpcPath,
+        path: Option<ide_core::IpcPath>,
+        languages: Vec<String>,
+    },
+    /// A tab title provider registered or unregistered.
+    TabTitleProvidersChanged,
+    /// Invalidate cached tab titles for one file or the project.
+    #[serde(rename_all = "camelCase")]
+    TabTitlesChanged { plugin_id: String, root: ide_core::IpcPath, path: Option<ide_core::IpcPath> },
     /// The plugin's rendered documentation may have changed in one file or
     /// throughout the project (API 1.25): ask its `rendered-doc` provider again.
     #[serde(rename_all = "camelCase")]
@@ -371,6 +468,20 @@ pub enum PluginEvent {
         body: String,
         /// Buttons running the plugin's own commands (`ui.notify`).
         actions: Vec<ide_plugin::NotificationAction>,
+    },
+    /// Host-originated crash / failure / update-rollback notice (distinct from plugin
+    /// `Notification` so plugins cannot spoof host crash-reporting actions and the UI
+    /// can localize the copy).
+    #[serde(rename_all = "camelCase")]
+    FailureNotice {
+        plugin_id: String,
+        plugin_name: String,
+        /// True when the plugin was disabled for this session (`PluginStatus::Failed`).
+        disabled: bool,
+        /// Set for `PluginFailureKind::UpdateRollback` with the restored version.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        restored_version: Option<String>,
+        failure: PluginFailure,
     },
     /// A plugin's status bar item was set (`item`) or removed.
     #[serde(rename_all = "camelCase")]
@@ -478,9 +589,15 @@ pub enum PluginEvent {
     /// waiting prompt here, or because an OAuth browser loopback callback arrived for this window).
     #[serde(rename_all = "camelCase")]
     PromptWaiting { plugin_id: String },
-    /// Bring the tool window of the plugin's view `view` to the front.
+    /// Bring the tool window of the plugin's view `view` to the front, or open a plugin dialog
+    /// (optionally anchored to an editor range via `views.reveal-at`, API 1.28).
     #[serde(rename_all = "camelCase")]
-    RevealView { plugin_id: String, view: String },
+    RevealView {
+        plugin_id: String,
+        view: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anchor: Option<RevealAnchor>,
+    },
     /// A plugin view's stripe badge was set (`badge`) or cleared in the receiving window (API 1.21).
     #[serde(rename_all = "camelCase")]
     ViewBadgeChanged { plugin_id: String, view: String, badge: Option<String> },
@@ -508,6 +625,8 @@ impl PluginEvent {
             | Self::OpenDiff { plugin_id, .. }
             | Self::OpenReviewDiff { plugin_id, .. }
             | Self::LineMarkersChanged { plugin_id, .. }
+            | Self::InlayHintsChanged { plugin_id, .. }
+            | Self::TabTitlesChanged { plugin_id, .. }
             | Self::RenderedDocsChanged { plugin_id, .. }
             | Self::DecorationsChanged { plugin_id, .. }
             | Self::ConsoleRulesChanged { plugin_id, .. }
@@ -519,6 +638,7 @@ impl PluginEvent {
             | Self::EndpointsChanged { plugin_id, .. }
             | Self::RunConfigurationsChanged { plugin_id, .. }
             | Self::Notification { plugin_id, .. }
+            | Self::FailureNotice { plugin_id, .. }
             | Self::StatusItemChanged { plugin_id, .. }
             | Self::WindowStatusItemChanged { plugin_id, .. }
             | Self::ContextChanged { plugin_id, .. }
@@ -548,9 +668,11 @@ impl PluginEvent {
             | Self::ViewBadgeChanged { plugin_id, .. }
             | Self::OpenSettings { plugin_id, .. }
             | Self::CommitRequested { plugin_id, .. }
+            | Self::ConflictResolved { plugin_id, .. }
             | Self::ClipboardRequested { plugin_id, .. } => Some(plugin_id),
             Self::RunTargetsChanged
             | Self::CommandsChanged
+            | Self::TabTitleProvidersChanged
             | Self::OpenAgentTask { .. }
             | Self::EditorOpen { .. }
             | Self::EditorRanges { .. }
@@ -758,6 +880,16 @@ pub struct DecorationSet {
     pub tree: bool,
     pub items: Vec<ide_plugin::Decoration>,
     pub file: Option<ide_plugin::FileDecoration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<PublishedNotice>,
+}
+
+/// The token identifies one publication, even when a plugin repeats identical text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct PublishedNotice {
+    pub token: String,
+    pub source: String,
+    pub content: ide_plugin::EditorNotice,
 }
 
 /// A request that the invoking window acknowledges through plugin_answer_command.

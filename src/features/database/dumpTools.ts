@@ -11,7 +11,7 @@ import type {
   DbToolInstall,
 } from "@/platform/ipc";
 import { splitTarget } from "./model";
-import { nodeTarget, type DbNode } from "./nodes";
+import { isTable, nodeTarget, type DbNode } from "./nodes";
 
 export const DUMP_FORMATS: readonly { id: DbDumpFormat; label: string; extension: string }[] = [
   { id: "plain", label: "Plain SQL", extension: ".sql" },
@@ -198,7 +198,7 @@ export function dumpScope(n: DbNode, source: DataSource | undefined): DumpScope 
   const database = n.kind === "database" ? n.name : (splitTarget(target).database ?? source.database ?? "");
   if (n.kind === "source" || n.kind === "database") return { target, database };
   if (n.kind === "schema") return { target, database, schemas: patternName(n.schema) };
-  if (n.kind === "table" && n.table.kind === "table")
+  if (n.kind === "table" && isTable(n.table.kind))
     return { target, database, tables: `${patternName(n.schema)}.${patternName(n.table.name)}` };
   return null;
 }

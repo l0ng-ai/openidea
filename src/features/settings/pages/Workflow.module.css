@@ -80,6 +80,38 @@
   font-size: var(--fs-small);
   line-height: 1.4;
 }
+.importBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-4);
+}
+.importList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-height: 320px;
+  overflow: auto;
+}
+.importError {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  color: var(--danger);
+}
+.importRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  gap: var(--space-2);
+  align-items: center;
+}
+.importDetail {
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .ok {
   color: var(--success, var(--fg-muted));
 }
@@ -95,6 +127,10 @@
 }
 .small {
   width: 64px;
+}
+.excludedType {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Editable tables / lists. */
@@ -175,6 +211,10 @@
 .mappingsTable > .toolbar {
   flex: none;
 }
+.mappingRows:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--accent));
+  outline-offset: -2px;
+}
 .mappingRows {
   flex: 1;
   min-height: 0;
@@ -190,6 +230,22 @@
   background: var(--bg-control);
   border-bottom: 0;
   box-shadow: inset 0 -1px var(--border);
+}
+/* The sticky header covers the top of the focus ring. */
+.mappingRows:focus-visible th {
+  box-shadow:
+    inset 0 2px var(--focus-ring, var(--accent)),
+    inset 0 -1px var(--border);
+}
+.mappingRows:focus-visible th:first-child {
+  box-shadow:
+    inset 2px 2px var(--focus-ring, var(--accent)),
+    inset 0 -1px var(--border);
+}
+.mappingRows:focus-visible th:last-child {
+  box-shadow:
+    inset -2px 2px var(--focus-ring, var(--accent)),
+    inset 0 -1px var(--border);
 }
 .mappingVcsColumn {
   width: 112px;
@@ -266,6 +322,24 @@
 }
 .toolName {
   flex: 1;
+}
+/* The machine whose entries follow; it stays in sight while they scroll. */
+.listHeader {
+  position: sticky;
+  top: 0;
+  padding: var(--space-1) 8px var(--space-0-5);
+  overflow: hidden;
+  background: var(--bg-dialog, var(--bg-elev));
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.listGroup + .listGroup > .listHeader {
+  padding-top: var(--space-2);
+}
+.listGroup > .toolRow {
+  padding-inline-start: 20px;
 }
 .toolRow.empty {
   height: auto;

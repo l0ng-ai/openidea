@@ -26,7 +26,7 @@ impl RecursiveWatchSet {
                 if self.0.as_ref().is_some_and(|running| running.registrations.contains_key(&root)) {
                     return Some(root);
                 }
-                let root = dunce::canonicalize(root).ok()?;
+                let root = ide_core::canonicalize(root).ok()?;
                 root.is_dir().then_some(root)
             })
             .collect();
@@ -236,7 +236,7 @@ impl Queues {
 
     fn run(&self, on_change: OnChange) {
         while let Some((filter, events)) = self.next_batch() {
-            let (batch, _) = filter.batch_detailed(&events.into_events());
+            let (batch, ..) = filter.batch_with_folders(&events.into_events());
             if batch.is_empty() {
                 continue;
             }
@@ -314,7 +314,7 @@ mod tests {
     #[test]
     fn a_shared_watcher_delivers_from_each_root() {
         let tmp = tempfile::tempdir().unwrap();
-        let parent = dunce::canonicalize(tmp.path()).unwrap();
+        let parent = ide_core::canonicalize(tmp.path()).unwrap();
         let roots = [parent.join("left"), parent.join("right")];
         for root in &roots {
             std::fs::create_dir(root).unwrap();

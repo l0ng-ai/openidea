@@ -162,6 +162,9 @@ impl SftpFs {
         if let Some(rest) = path.strip_prefix("~/") {
             return Ok(join(&self.home().await?, rest));
         }
+        if let Some(path) = crate::windows::drive_path(path) {
+            return Ok(path);
+        }
         if path.starts_with('/') {
             return Ok(path.to_owned());
         }
@@ -177,6 +180,12 @@ impl SftpFs {
             Err(e) if err(path, e.clone()).kind == ErrorKind::NotFound => Ok(None),
             Err(e) => Err(err(path, e)),
         }
+    }
+
+    /// The regular file at `path`, when the server tells its size.
+    pub(crate) async fn stat_file(&self, path: &str) -> Option<RemoteEntry> {
+        let attrs = self.sftp.metadata(path).await.ok().filter(|a| a.is_regular() && a.size.is_some())?;
+        Some(entry(path.to_owned(), String::new(), &attrs, false))
     }
 
     /// Entries of `dir`, folders first, then by name; symlinks to folders count as folders.
@@ -206,12 +215,17 @@ impl SftpFs {
         Ok(buf)
     }
 
-    /// Writes `data`, creating missing parent folders.
-    pub async fn write(&self, path: &str, data: &[u8], mtime: Option<u32>) -> IdeResult<()> {
+    /// An empty file at `path` to write to, creating missing parent folders.
+    pub async fn create(&self, path: &str) -> IdeResult<russh_sftp::client::fs::File> {
         if let Some(dir) = parent(path) {
             self.mkdir_all(dir).await?;
         }
-        let mut file = self.sftp.create(path).await.map_err(|e| err(path, e))?;
+        self.sftp.create(path).await.map_err(|e| err(path, e))
+    }
+
+    /// Writes `data`, creating missing parent folders.
+    pub async fn write(&self, path: &str, data: &[u8], mtime: Option<u32>) -> IdeResult<()> {
+        let mut file = self.create(path).await?;
         file.write_all(data).await?;
         file.shutdown().await?;
         if let Some(t) = mtime {
@@ -245,6 +259,8 @@ impl SftpFs {
             self.mkdir_all(folder).await?;
         }
         let temp = if folder == "." { staged_upload_name() } else { join(folder, &staged_upload_name()) };
+        // Read before the content: a save during the upload must not pass for what was sent.
+        let mtime = preserve_time.then(|| mtime_of(local)).flatten();
         let mut input = tokio::fs::File::open(local).await?;
         let opened = self
             .sftp
@@ -269,7 +285,7 @@ impl SftpFs {
                     .await
                     .map_err(|e| err(&temp, e))?;
             }
-            if let Some(t) = preserve_time.then(|| mtime_of(local)).flatten() {
+            if let Some(t) = mtime {
                 let attrs = FileAttributes { atime: Some(t), mtime: Some(t), ..FileAttributes::empty() };
                 if let Err(e) = self.sftp.set_metadata(&temp, attrs).await {
                     tracing::debug!("SFTP: cannot set the time of {temp}: {e}");

@@ -56,7 +56,7 @@ async fn find(host: &Host, paths: Vec<PathBuf>, pattern: &str) -> Vec<ide_search
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn properties_search_git_and_document_coordinates_agree() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     std::fs::create_dir(&root).unwrap();
     git(&root, &["init", "-b", "main"]);
@@ -87,7 +87,9 @@ async fn properties_search_git_and_document_coordinates_agree() {
     let closed_json = serde_json::to_value(&closed).unwrap();
     let opened = doc::doc_open(&host, "main", path.clone()).await.unwrap();
     assert_eq!(opened.text, displayed);
-    assert_eq!(serde_json::to_value(find(&host, vec![path.clone()], "target").await).unwrap(), closed_json);
+    let mut found = find(&host, vec![path.clone()], "target").await;
+    assert!(found[0].doc.take().is_some());
+    assert_eq!(serde_json::to_value(found).unwrap(), closed_json);
     assert_eq!(closed[0].matches[0].ranges, vec![(10, 16)]);
     assert_eq!(find(&host, vec![path.clone()], "你好").await[0].matches.len(), 1);
     assert!(find(&host, vec![path.clone()], r"\u4f60").await.is_empty());
@@ -175,6 +177,7 @@ async fn properties_search_git_and_document_coordinates_agree() {
             path: closed_path.clone().into(),
             only: Some(vec![ide_core::Pos { line: 0, col: 10 }]),
             skip: None,
+            found: None,
         }],
         false,
         ide_host::ops::Channel::new(|_| {}),
@@ -192,7 +195,7 @@ async fn properties_search_git_and_document_coordinates_agree() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn staging_hunks_reads_the_working_file_with_a_pinned_conversion() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     std::fs::create_dir(&root).unwrap();
     git(&root, &["init", "-b", "main"]);

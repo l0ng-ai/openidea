@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { Chunk, MergeView, uncollapseUnchanged } from "@codemirror/merge";
 import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { usePlatform } from "@/platform/platformInfo";
 import { bandAt, bandPath, transferY, PaddedPanes, UnalignedPanes, type Band } from "../diffScroll";
 import { collapsedDiffLines } from "../collapsedDiffLines";
 import { readFileSync } from "node:fs";
@@ -208,6 +209,36 @@ describe("synchronized navigation scrolling", () => {
     }
   });
 
+  it.each([
+    ["windows", false],
+    ["windows", true],
+    ["linux", false],
+  ] as const)("moves both panes in every frame of a mouse notch only on Windows (%s, aligned: %s)", (os, aligned) => {
+    const before = usePlatform.getState();
+    usePlatform.setState({ os });
+    vi.useFakeTimers();
+    const p = panes(true, aligned);
+    try {
+      const [a, b] = [p.a.scrollDOM, p.b.scrollDOM];
+      a.scrollTo = ((to: ScrollToOptions) => (a.scrollTop = to.top!)) as typeof a.scrollTo;
+      const notch = new WheelEvent("wheel", { deltaY: 6, deltaMode: WheelEvent.DOM_DELTA_LINE, cancelable: true });
+      a.dispatchEvent(notch);
+      expect(notch.defaultPrevented).toBe(os === "windows");
+      const tops: number[] = [];
+      for (let i = 0; i < 60; i++) {
+        vi.advanceTimersByTime(16);
+        expect(Math.abs(b.scrollTop - a.scrollTop)).toBeLessThan(1);
+        tops.push(a.scrollTop);
+      }
+      expect(tops.at(-1)).toBe(os === "windows" ? 6 * LINE : 0);
+      if (os === "windows") expect(new Set(tops).size).toBeGreaterThan(5);
+    } finally {
+      p.controller.destroy();
+      vi.useRealTimers();
+      usePlatform.setState(before);
+    }
+  });
+
   it.each([false, true])("keeps a wheel at the bottom while the follower redraws (aligned: %s)", (aligned) => {
     vi.useFakeTimers();
     const frame = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
@@ -375,6 +406,39 @@ describe("wheel over a pane that cannot scroll further", () => {
     } finally {
       p.controller.destroy();
       frame.mockRestore();
+    }
+  });
+
+  it("animates a passed-on wheel, its way back and the divider on Windows", () => {
+    const before = usePlatform.getState();
+    usePlatform.setState({ os: "windows" });
+    vi.useFakeTimers();
+    // The right pane's end is where the left one is at 500 of 3500.
+    const p = panes(true, { left: 200, right: 50 });
+    const [a, b] = [p.a.scrollDOM, p.b.scrollDOM];
+    for (const el of [a, b]) el.scrollTo = ((to: ScrollToOptions) => (el.scrollTop = to.top!)) as typeof el.scrollTo;
+    const notch = (el: Element, lines: number) => {
+      p.wheel(el, lines, WheelEvent.DOM_DELTA_LINE);
+      const steps = new Set<number>();
+      for (let i = 0; i < 40; i++) {
+        vi.advanceTimersByTime(16);
+        steps.add(a.scrollTop);
+      }
+      expect(steps.size).toBeGreaterThan(5);
+      return [a.scrollTop, b.scrollTop].map(Math.round);
+    };
+    try {
+      expect(notch(p.divider, 20)).toEqual([400, 400]);
+      expect(notch(p.divider, 20)).toEqual([500, 500]);
+      expect(notch(b, 6)).toEqual([620, 500]);
+      expect(notch(p.divider, 6)).toEqual([740, 500]);
+      // Twice as far as the right pane, until they line up again.
+      expect(notch(b, -5)).toEqual([540, 400]);
+      expect(notch(b, -10)).toEqual([200, 200]);
+    } finally {
+      p.controller.destroy();
+      vi.useRealTimers();
+      usePlatform.setState(before);
     }
   });
 
@@ -835,38 +899,9 @@ describe("collapsed diff lines", () => {
   });
 });
 
-describe("divider arrows", () => {
-  const dividerOf = (arrows: { toA: boolean; toB: boolean } | undefined) => {
-    const root = document.createElement("div");
-    const wrapper = root.appendChild(document.createElement("div"));
-    const dom = wrapper.appendChild(document.createElement("div"));
-    const view = { dom, scrollDOM: dom.appendChild(document.createElement("div")) } as unknown as EditorView;
-    const controller = new UnalignedPanes({ sync: false, arrows: arrows && { ...arrows, apply: () => {} } });
-    controller.attach({ a: view, b: view, chunks: [] } as unknown as MergeView);
-    const divider = root.querySelector(".cm-diffDivider")!;
-    controller.destroy();
-    return divider;
-  };
-
-  it.each([
-    ["only the right pane is editable", { toA: false, toB: true }, true],
-    ["only the left pane is editable", { toA: true, toB: false }, true],
-    ["both panes are editable", { toA: true, toB: true }, false],
-    ["no pane is editable", { toA: false, toB: false }, false],
-    ["there are no arrows", undefined, false],
-  ])("centres a lone arrow only: %s", (_, arrows, lone) => {
-    expect(dividerOf(arrows).classList.contains("cm-diffDivider-lone")).toBe(lone);
-  });
-});
-
 describe("diff controls in the stylesheet", () => {
   // jsdom has no layout, so the selectors that decide how the controls are centred are read from the source.
   const css = readFileSync(resolve(import.meta.dirname, "../DiffEditor.module.css"), "utf8");
-
-  it("lets only the band layer fill the divider, not the chevrons inside the arrow buttons", () => {
-    expect(css).toMatch(/\.cm-diffDivider > svg\)\s*\{[^}]*position: absolute;[^}]*inset: 0;/);
-    expect(css).not.toMatch(/\.cm-diffDivider svg\)/);
-  });
 
   it("centres the hover Revert button on the line's own height", () => {
     const rule = css.match(/\.cm-diffHoverRevert\)\s*\{([^}]*)\}/)![1]!;

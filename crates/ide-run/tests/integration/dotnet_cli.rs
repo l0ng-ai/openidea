@@ -28,7 +28,7 @@ async fn fsharp_and_vb_configurations_build_run_and_resolve_their_assembly() {
         return;
     }
     let temp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(temp.path()).unwrap().join("sp ace é中");
+    let root = ide_core::canonicalize(temp.path()).unwrap().join("sp ace é中");
     fs::create_dir(&root).unwrap();
     for (lang, name) in [("F#", "Fs App"), ("VB", "Vb App"), ("C#", "CsApp")] {
         dotnet(&root, &["new", "console", "-lang", lang, "-o", name, "--no-restore"]);
@@ -85,7 +85,7 @@ async fn fsharp_and_vb_configurations_build_run_and_resolve_their_assembly() {
 #[ignore = "needs the .NET 10 SDK"]
 async fn executable_profile_runs_a_managed_host_on_path() {
     let temp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(temp.path()).unwrap();
+    let root = ide_core::canonicalize(temp.path()).unwrap();
     dotnet(&root, &["new", "console", "-o", "Orders", "--framework", "net10.0", "--no-restore"]);
     let app = root.join("Orders");
     fs::write(app.join("Program.cs"), "Console.WriteLine(Environment.GetEnvironmentVariable(\"MODE\"));\n").unwrap();
@@ -113,7 +113,7 @@ async fn executable_profile_runs_a_managed_host_on_path() {
     let config = detect(&root).into_iter().find(|config| config.name == "Game: Editor").unwrap();
     let resolved = resolve(&root, config).unwrap();
     let program = &resolved.extras.params["profileExecutable"];
-    assert_eq!(dunce::canonicalize(program).unwrap(), host);
+    assert_eq!(ide_core::canonicalize(program).unwrap(), host);
     assert_eq!(target_path(&root, &resolved).await.unwrap(), *program);
     let run = Command::new(program).current_dir(resolved.cwd.as_deref().unwrap()).envs(&resolved.env).output().unwrap();
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));

@@ -6,7 +6,7 @@ authors = ["OpenIDEA contributors"]
 license = "Apache-2.0"
 change-notes = "0.1.0 — first release: check on save (a newer save cancels the running check), Google style by default, quick fixes."
 categories = ["linters"]
-engines.openidea = "^1.0"
+engines.openidea = "^1.26"
 wasm = "dist/plugin.wasm"
 activation = ["on-event:file-saved", "on-command:*"]
 

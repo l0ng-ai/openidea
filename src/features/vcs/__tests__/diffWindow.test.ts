@@ -51,6 +51,29 @@ it("sends agent bases as text to the separate window", async () => {
   expect(launch.mock.calls[0]?.[0].diff.left).toEqual({ type: "text", label: "Base", text: "before" });
 });
 
+it("leaves out of the chain a file whose agent base can't be read, and says so for the one opened", async () => {
+  const launch = vi.fn();
+  mockIPC((command, args) => {
+    if (command === "agent_base_text") {
+      if ((args as { path: string }).path === "/repo/large.txt") throw { kind: "invalid", message: "wasn't saved" };
+      return "before";
+    }
+    if (command === "window_open_diff") launch(args);
+    return null;
+  });
+  const diffs = ["/repo/a.ts", "/repo/large.txt"].map((path) => ({
+    ...workingDiffData(path),
+    left: { type: "agentBase" as const, task: "one", label: "Base" },
+  }));
+
+  expect(await showDiffWindow(withChain(diffs, 0), vi.fn())).toBe(true);
+  expect(launch.mock.calls[0]?.[0].diff.chain.map((d: { path: string }) => d.path)).toEqual(["/repo/a.ts"]);
+
+  launch.mockClear();
+  expect(await showDiffWindow(withChain(diffs, 1), vi.fn())).toBe(false);
+  expect(launch).not.toHaveBeenCalled();
+});
+
 it("passes the ordered working-tree diff chain to the separate window", async () => {
   const launch = vi.fn();
   mockIPC((command, args) => {

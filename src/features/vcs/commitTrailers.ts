@@ -1,6 +1,6 @@
 import { wordMatch } from "@/ui/match";
 
-const TRAILER_PREFIX_RE = /^(co-authored-by|signed-off-by|reviewed-by|acked-by|tested-by):([ \t]*)/i;
+export const AUTHOR_TRAILER_RE = /^(co-authored-by|signed-off-by|reviewed-by|acked-by|tested-by):([ \t]*)/i;
 
 export interface TrailerQuery {
   /** Offset right after the `:` where `" Name <email>"` is inserted. */
@@ -27,7 +27,7 @@ export function trailerAuthorQuery(text: string, caret: number): TrailerQuery | 
   const nextNewline = text.indexOf("\n", safeCaret);
   const lineEnd = nextNewline < 0 ? text.length : nextNewline;
   const beforeCaret = text.slice(lineStart, safeCaret);
-  const match = TRAILER_PREFIX_RE.exec(beforeCaret);
+  const match = AUTHOR_TRAILER_RE.exec(beforeCaret);
   if (!match) return null;
   const key = match[1]!;
   const prefixLen = match[0].length;

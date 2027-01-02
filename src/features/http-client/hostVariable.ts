@@ -6,7 +6,7 @@
  */
 import { call, commands } from "@/platform/ipc";
 import { generatedRequestsPath } from "./generatedRequests";
-import { useHttpClient } from "./store";
+import { effectiveEnvironmentSource, useHttpClient } from "./store";
 
 const HOST_VARIABLES = ["host", "baseUrl"];
 
@@ -18,13 +18,14 @@ interface HostVariable {
 
 async function findHostVariable(): Promise<HostVariable | null> {
   const path = await generatedRequestsPath();
-  const environments = await call(commands.httpEnvironments(path));
+  const envDir = effectiveEnvironmentSource(path);
+  const environments = await call(commands.httpEnvironments(path, envDir));
   const chosen = useHttpClient.getState().envByFile[path];
   const selected = chosen && environments.includes(chosen) ? chosen : null;
   const own = await call(commands.fsReadText(path)).catch(() => "");
 
   const valueOf = async (name: string, env: string | null, depth = 0): Promise<string | null> => {
-    const [definition] = await call(commands.httpVariableDefinitions(path, name, env ?? "$shared"));
+    const [definition] = await call(commands.httpVariableDefinitions(path, name, env ?? "$shared", envDir));
     if (!definition) return null;
     const text = await call(commands.fsReadText(definition.path));
     const json = JSON.parse(text.replace(/^\uFEFF/, ""));

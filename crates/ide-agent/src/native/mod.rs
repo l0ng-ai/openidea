@@ -21,6 +21,7 @@ use ide_jsonrpc::{Framing, Handler, Peer};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -89,11 +90,17 @@ where
     version
 }
 
-/// Runs `cmd`, killing the child and its process tree when the deadline is reached. Covers waiting
-/// for exit and reading its pipes (a hang there must not outlive [`VERSION_PROBE_TIMEOUT`]).
-/// The kill happens while this thread still owns the [`std::process::Child`], before wait reaps it.
 pub(crate) fn bounded_command_output(cmd: &mut std::process::Command) -> Option<std::process::Output> {
-    let deadline = Instant::now() + VERSION_PROBE_TIMEOUT;
+    command_output_with_timeout(cmd, VERSION_PROBE_TIMEOUT)
+}
+
+/// The deadline covers both exit and reading the pipes. Kill the process tree while this thread
+/// still owns the [`std::process::Child`], before wait reaps it.
+pub(crate) fn command_output_with_timeout(
+    cmd: &mut std::process::Command,
+    timeout: Duration,
+) -> Option<std::process::Output> {
+    let deadline = Instant::now() + timeout;
     let mut child = cmd.spawn().ok()?;
     let stdout = read_child_pipe(child.stdout.take());
     let stderr = read_child_pipe(child.stderr.take());
@@ -223,7 +230,7 @@ pub(crate) fn installs_in(command: &str, dirs: impl IntoIterator<Item = PathBuf>
 
 /// `--version` of `program`, from the cache while it is fresh.
 pub(crate) fn install_version(program: &Path) -> Option<Vec<u64>> {
-    let real = dunce::canonicalize(program).unwrap_or_else(|_| program.to_path_buf());
+    let real = ide_core::canonicalize(program).unwrap_or_else(|_| program.to_path_buf());
     cached_version_of(program, &real)
 }
 
@@ -232,7 +239,7 @@ fn path_installs(command: &str, dirs: impl IntoIterator<Item = PathBuf>) -> Vec<
     let mut seen = Vec::new();
     install_candidates(command, dirs)
         .filter_map(|p| {
-            let real = dunce::canonicalize(&p).unwrap_or_else(|_| p.clone());
+            let real = ide_core::canonicalize(&p).unwrap_or_else(|_| p.clone());
             if seen.contains(&real) {
                 return None;
             }
@@ -328,12 +335,17 @@ pub(crate) trait Shim: Handler {
 /// shim's connection closes (`Peer::closed`); a shim closes the client's by killing its
 /// own side (`Peer::kill`) when its process exits.
 pub(crate) fn serve<S: Shim>(shim: Arc<S>, client: Arc<dyn Handler>) -> Peer {
+    serve_with_pid(shim, client, Arc::new(AtomicU32::new(0)))
+}
+
+/// [`serve`] while exposing the shim's live local child PID via [`Peer::pid`].
+pub(crate) fn serve_with_pid<S: Shim>(shim: Arc<S>, client: Arc<dyn Handler>, pid: Arc<AtomicU32>) -> Peer {
     let (ours, theirs) = tokio::io::duplex(1 << 20);
     let (or, ow) = tokio::io::split(ours);
     let (tr, tw) = tokio::io::split(theirs);
     let to_client = Peer::connect_framed(tr, tw, shim.clone(), Framing::Lines);
     shim.attach(to_client);
-    Peer::connect_framed(or, ow, client, Framing::Lines)
+    Peer::connect_framed_with_pid(or, ow, client, Framing::Lines, pid)
 }
 
 #[cfg(test)]

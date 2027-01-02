@@ -34,7 +34,7 @@ async fn codex_mode(host: &Host) -> Option<String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn new_tasks_start_asking_for_approval_when_the_user_chose_so() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir_all(root.join(".openidea")).unwrap();
     let (config, data) = (tmp.path().join("config"), tmp.path().join("data"));
     remember_codex_modes(&data, &root);

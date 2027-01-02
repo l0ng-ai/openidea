@@ -7,20 +7,12 @@ import { writeClipboardText } from "@/platform/clipboard";
 import { choosePaths } from "@/platform/choosePath";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
-import { create } from "zustand";
-import type {
-  ApplyOutcome,
-  ChangedFile,
-  Changelist,
-  ChangelistState,
-  FileStatus,
-  ShelvedChangeList,
-  ShelfDiffFile,
-} from "@/bindings";
+import type { ApplyOutcome, ChangedFile, Changelist, ChangelistState, FileStatus, ShelvedChangeList } from "@/bindings";
 import { setContext } from "@/platform/context";
 import { shortcutLabel } from "@/platform/keymap";
 import { diffInput, openDiff, openVcsDiff, withChain, workingDiffData, type DiffData } from "./diffInput";
 import { useDiffSource } from "./diffSource";
+import { deleteShortcut, isDeleteStroke } from "./deleteKey";
 import { showCreatePatchForShelf } from "./patches";
 import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
@@ -37,10 +29,10 @@ import {
   SplitHandle,
   SplitPanel,
   Tree,
-  fileIconName,
   showContextMenu,
   T,
 } from "@/ui";
+import { ChangedFileIcon } from "@/ui/ChangedFileIcon";
 import { notifications } from "@/workbench/contributions";
 import { groupOf, moduleOf } from "./changes";
 import { useChangeModules } from "./changeModules";
@@ -72,10 +64,13 @@ import {
 import { errorMessage, logConsole, runOp, saveAll } from "./ops";
 import { conflictedFiles, currentRepo, refreshNow, useVcs } from "./store";
 import { repositoryPath } from "./repositoryPaths";
+import toolbarStyles from "@/ui/Toolbar.module.css";
 import styles from "./common.module.css";
 import viewStyles from "./CommitView.module.css";
 import shelfStyles from "./Shelf.module.css";
 import { tx } from "@/platform/i18n";
+import { useShelf, ShelfTarget, shelfTarget } from "./shelfState";
+import { loadShelves } from "./shelfLoading";
 
 const DiffEditor = lazyComponent(() => import("./DiffEditor").then((m) => m.DiffEditor));
 
@@ -96,32 +91,6 @@ function saveShelfViewOption(option: ShelfViewOption, value: boolean) {
   } catch {
     // The view remains usable if browser storage is unavailable.
   }
-}
-
-interface ShelfState {
-  shelves: ShelvedChangeList[];
-  loaded: boolean;
-  diffs: Record<string, ShelfDiffFile[]>;
-  /** Expanded shelf and group nodes; kept here so the tree keeps its state while the tab is not shown. */
-  expanded: { root: string | null; grouping: string; keys: ReadonlySet<string> } | null;
-}
-
-export const useShelf = create<ShelfState>(() => ({ shelves: [], loaded: false, diffs: {}, expanded: null }));
-
-export async function loadShelves(): Promise<ShelvedChangeList[]> {
-  const root = useVcs.getState().root;
-  const shelves = await call(commands.vcsShelves());
-  if (useVcs.getState().root !== root) return shelves;
-  useShelf.setState({ shelves, loaded: true, diffs: {} });
-  for (const entry of shelves) {
-    void call(commands.vcsShelfDiff(entry.id))
-      .then((files) => {
-        if (useShelf.getState().shelves !== shelves) return;
-        useShelf.setState((state) => ({ diffs: { ...state.diffs, [entry.id]: files } }));
-      })
-      .catch(() => undefined);
-  }
-  return shelves;
 }
 
 export function showShelf() {
@@ -211,10 +180,10 @@ function filesBelow<F>(node: FileTreeNode<F>, out: F[] = []): F[] {
  * A checkable tree of changed files under the repository's node, grouped by directory (Shelve,
  * Unshelve, Create Patch), as IDEA's changes tree: a directory's box checks or clears every file
  * below it and shows a dash when only some are included. With `diffOf`, double-click, Enter and
- * Show Diff open a file's diff (the tree's files as the chain) and Space toggles the selected rows,
+ * Show Diff open a file's diff (the tree's files as the chain). Space toggles the selected rows,
  * as in IDEA's changes browsers.
  */
-function ChangeChecklist<F>({
+export function ChangeChecklist<F>({
   files,
   keyOf,
   relPath,
@@ -226,6 +195,7 @@ function ChangeChecklist<F>({
   label,
   className,
   diffOf,
+  filePath,
 }: {
   files: readonly F[];
   keyOf: (f: F) => string;
@@ -239,6 +209,8 @@ function ChangeChecklist<F>({
   label: string;
   className?: string;
   diffOf?: (file: F) => DiffData;
+  /** Where the file is in the working tree, for its icon; null when it isn't there. */
+  filePath?: (file: F) => string | null;
 }) {
   const tree: FileTreeNode<F>[] = [
     { key: "r:", name: rootName, file: null, children: buildFileTree(files, relPath), count: files.length },
@@ -299,7 +271,7 @@ function ChangeChecklist<F>({
       ref={content}
       className={clsx(styles.fileTree, className)}
       onKeyDownCapture={(e) => {
-        if (!showDiff || e.key !== " " || e.metaKey || e.ctrlKey || e.altKey) return;
+        if (e.key !== " " || e.metaKey || e.ctrlKey || e.altKey) return;
         const nodes = selectedNodes();
         if (!nodes.length) return;
         e.preventDefault();
@@ -337,7 +309,11 @@ function ChangeChecklist<F>({
                 indeterminate={on > 0 && on < below.length}
                 onChange={() => toggle(n)}
               />
-              <Icon name={path === undefined ? "folder" : fileIconName(n.name, path)} size={14} />
+              {n.file ? (
+                <ChangedFileIcon path={filePath?.(n.file) ?? null} name={n.name} size={14} />
+              ) : (
+                <Icon name="folder" size={14} />
+              )}
               <span className={styles.fileName} style={{ color: n.file ? colorOf(n.file) : undefined }} title={path}>
                 {n.name}
               </span>
@@ -380,6 +356,7 @@ export function FileChecklist({
       label={label}
       className={className}
       diffOf={(f) => workingDiffData(f.path, undefined, diffSide, f)}
+      filePath={(f) => (f.dir || effectiveKind(f) === "deleted" ? null : f.path)}
     />
   );
 }
@@ -563,6 +540,7 @@ function UnshelveDialog({ entry, path, onClose }: { entry: ShelvedChangeList; pa
         relPath={(f) => f.path}
         colorOf={(f) => KIND_COLOR[f.kind === "untracked" ? "added" : f.kind]}
         detailOf={(f) => tx(KIND_LABEL[f.kind === "untracked" ? "added" : f.kind])}
+        filePath={(f) => (f.kind === "deleted" ? null : shelvedFilePath(entry, f.path))}
         rootName={baseName(root)}
         selected={selected}
         onChange={setSelected}
@@ -650,28 +628,15 @@ function shelfDirKeys(nodes: readonly ShelfNode[], out: string[] = []): string[]
   return out;
 }
 
-export interface ShelfTarget {
-  id: string;
-  path?: string;
-}
-
-export function shelfTarget(arg?: unknown): { entry: ShelvedChangeList; path?: string } | null {
-  const key = typeof arg === "string" ? arg : useCommit.getState().selectedShelf;
-  const target =
-    arg && typeof arg === "object" && "id" in arg
-      ? (arg as ShelfTarget)
-      : key
-        ? { id: key.split("\u0000")[0]!, path: key.split("\u0000")[1] }
-        : null;
-  const entry = useShelf.getState().shelves.find((s) => s.id === target?.id);
-  if (!entry || (target?.path && !entry.files.some((f) => f.path === target.path))) return null;
-  return { entry, path: target?.path };
-}
-
 /** Legacy shelves were created in the primary repository, regardless of the selected one. */
 function shelfPathBase(entry?: ShelvedChangeList): string | null {
   const state = useVcs.getState();
   return entry?.repo ?? state.roots[0] ?? state.root;
+}
+
+function shelvedFilePath(entry: ShelvedChangeList, path: string): string | null {
+  const root = shelfPathBase(entry);
+  return root && repositoryPath(root, path);
 }
 
 export function shelfDiffs(target: ShelfTarget, local = false): DiffData[] {
@@ -773,7 +738,14 @@ function shelfMenu(node: ShelfNode, canCompare: boolean) {
       disabled: !!node.file || !!node.directory,
       run: action("vcs.shelf.rename"),
     },
-    { label: "Delete…", icon: "trash", danger: true, disabled: !available, run: action("vcs.shelf.delete") },
+    {
+      label: "Delete…",
+      icon: "trash",
+      danger: true,
+      shortcut: deleteShortcut(),
+      disabled: !available,
+      run: action("vcs.shelf.delete"),
+    },
   ];
 }
 
@@ -847,7 +819,11 @@ function ShelfTree({
           const directory = dirName(file.path);
           return (
             <>
-              <Icon name={fileIconName(baseName(file.path), file.path)} size={16} className={viewStyles.icon} />
+              <ChangedFileIcon
+                path={file.kind === "deleted" ? null : shelvedFilePath(n.entry, file.path)}
+                name={baseName(file.path)}
+                className={viewStyles.icon}
+              />
               <span className={shelfStyles.fileText} title={file.path}>
                 <span style={{ color: KIND_COLOR[file.kind === "untracked" ? "added" : file.kind] }}>
                   {baseName(file.path)}
@@ -986,8 +962,12 @@ export function ShelfPanel() {
       ref={panelRef}
       data-shelf-panel
       onKeyDown={(e) => {
-        if (e.defaultPrevented || e.altKey || e.ctrlKey || !current) return;
-        if (e.key !== "Delete" && !(e.key === "Backspace" && e.metaKey)) return;
+        // The keys it always took stay for keymaps whose project.delete lacks them (VS Code, Eclipse on macOS).
+        const own =
+          !e.altKey && !e.ctrlKey && !e.repeat && (e.key === "Delete" || (e.key === "Backspace" && e.metaKey));
+        if (e.defaultPrevented || !current || !(own || isDeleteStroke(e.nativeEvent))) return;
+        // Only the tree's selection; the diff preview and toolbar keep their own keys.
+        if (!(e.target instanceof Element) || !e.target.closest('[role="tree"]')) return;
         e.preventDefault();
         void executeAction("vcs.shelf.delete", { id: current.entry.id, path: current.path });
       }}
@@ -996,7 +976,11 @@ export function ShelfPanel() {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("shelfFocus", false);
       }}
     >
-      <div className={viewStyles.toolbar} role="toolbar" aria-label={tx("Shelf")}>
+      <div
+        className={clsx(viewStyles.toolbar, toolbarStyles.toolWindowToolbar)}
+        role="toolbar"
+        aria-label={tx("Shelf")}
+      >
         <IconButton icon="refresh" action="vcs.shelf.refresh" size="small" />
         <span className={viewStyles.sep} />
         <IconButton

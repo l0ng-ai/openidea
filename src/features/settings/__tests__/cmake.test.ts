@@ -23,6 +23,30 @@ describe("CMake settings", () => {
     expect(vs).toMatchObject({ kind: "visualStudio", path: "C:/VS/2022", arch: "x64_arm64" });
     expect(malformed).toMatchObject({ path: "", arch: "" });
   });
+  it("keeps a Docker toolchain's image, connection and run options", () => {
+    const [docker, partial] = validateSettings({
+      toolchains: [
+        {
+          name: "Ubuntu",
+          kind: "docker",
+          image: "ubuntu:24.04",
+          dockerConnection: "remote",
+          runOptions: "--network host",
+          imageUser: true,
+        },
+        // A toolchain saved before Docker existed, or one whose fields were cleared.
+        { name: "Old", kind: "system", image: 4, imageUser: "yes" },
+      ],
+    }).toolchains;
+    expect(docker).toMatchObject({
+      kind: "docker",
+      image: "ubuntu:24.04",
+      dockerConnection: "remote",
+      runOptions: "--network host",
+      imageUser: true,
+    });
+    expect(partial).toMatchObject({ image: "", dockerConnection: "", runOptions: "", imageUser: false });
+  });
   it("preserves argument arrays and drops malformed argument values", () => {
     const cmakeArgs = ["-DMESSAGE=two words", '-DQUOTE="hello"', ""];
     const buildArgs = ["-j", "8", "--", "LABEL=it's a build"];

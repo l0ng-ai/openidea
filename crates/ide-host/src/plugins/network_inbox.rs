@@ -18,47 +18,71 @@ pub(super) enum Push {
     Closed,
 }
 
+/// A queued message: its size counts against the inbox's byte budget.
+pub(super) trait Payload {
+    fn size(&self) -> usize;
+    /// Drops spare capacity, which the byte budget would not see.
+    fn compact(self) -> Self;
+}
+
+impl Payload for Vec<u8> {
+    fn size(&self) -> usize {
+        self.len()
+    }
+    fn compact(self) -> Self {
+        self.into_boxed_slice().into_vec()
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Batch {
-    pub messages: Vec<Vec<u8>>,
+pub(super) struct Batch<M = Vec<u8>> {
+    pub messages: Vec<M>,
     pub closed: bool,
     pub more: bool,
 }
 
-#[derive(Default)]
-struct State {
-    messages: VecDeque<Box<[u8]>>,
+struct State<M> {
+    messages: VecDeque<M>,
     bytes: usize,
     closed: bool,
     notified: bool,
 }
 
-pub(super) struct Inbox {
-    state: Mutex<State>,
+impl<M> Default for State<M> {
+    fn default() -> Self {
+        Self { messages: VecDeque::new(), bytes: 0, closed: false, notified: false }
+    }
+}
+
+/// Byte messages by default; the outgoing side of a WebSocket queues frames.
+pub(super) struct Inbox<M = Vec<u8>> {
+    state: Mutex<State<M>>,
     max_messages: usize,
     max_bytes: usize,
     max_frame: usize,
 }
 
-impl Inbox {
+impl<M: Payload> Inbox<M> {
     pub fn new(max_messages: usize, max_bytes: usize, max_frame: usize) -> Self {
         assert!(max_messages > 0 && max_bytes > 0 && max_frame > 0);
         Self { state: Mutex::new(State::default()), max_messages, max_bytes, max_frame }
     }
 
-    pub fn push(&self, message: Vec<u8>) -> Push {
+    pub fn push(&self, message: impl Into<M>) -> Push {
+        let message = message.into();
         let mut state = self.state.lock().unwrap();
         if state.closed {
             return Push::Closed;
         }
-        let overflow = message.len() > self.max_frame
+        let size = message.size();
+        let overflow = size > self.max_frame
             || state.messages.len() >= self.max_messages
-            || message.len() > self.max_bytes.saturating_sub(state.bytes);
+            || size > self.max_bytes.saturating_sub(state.bytes);
         if overflow {
             state.closed = true;
         } else {
-            state.bytes += message.len();
-            state.messages.push_back(message.into_boxed_slice());
+            state.bytes += size;
+            state.messages.push_back(message.compact());
         }
         let wake = !state.notified;
         state.notified = true;
@@ -84,12 +108,12 @@ impl Inbox {
 
     /// A partial drain retains the notification; the consumer must continue
     /// draining when `more` is true. An empty drain rearms the next wake-up.
-    pub fn drain(&self, limit: usize) -> Batch {
+    pub fn drain(&self, limit: usize) -> Batch<M> {
         assert!(limit > 0);
         let mut state = self.state.lock().unwrap();
         let count = limit.min(state.messages.len());
-        let messages: Vec<Vec<u8>> = state.messages.drain(..count).map(|message| message.into_vec()).collect();
-        state.bytes -= messages.iter().map(Vec::len).sum::<usize>();
+        let messages: Vec<M> = state.messages.drain(..count).collect();
+        state.bytes -= messages.iter().map(Payload::size).sum::<usize>();
         let more = !state.messages.is_empty();
         state.notified = more;
         Batch { messages, closed: state.closed, more }
@@ -102,7 +126,7 @@ mod tests {
 
     #[test]
     fn coalesces_and_rearms_wakeups() {
-        let inbox = Inbox::new(4, 16, 8);
+        let inbox = Inbox::<Vec<u8>>::new(4, 16, 8);
         assert_eq!(inbox.push(vec![1]), Push::Wake);
         assert_eq!(inbox.push(vec![2]), Push::Queued);
         assert!(inbox.drain(1).more);
@@ -114,7 +138,7 @@ mod tests {
     #[test]
     fn overflow_preserves_accepted_messages_and_reports_close() {
         for (messages, bytes, frame) in [(1, 8, 8), (4, 1, 8), (4, 8, 1)] {
-            let inbox = Inbox::new(messages, bytes, frame);
+            let inbox = Inbox::<Vec<u8>>::new(messages, bytes, frame);
             assert_eq!(inbox.push(vec![1]), Push::Wake);
             assert_eq!(inbox.push(vec![2, 3]), Push::OverflowQueued);
             let batch = inbox.drain(4);
@@ -126,19 +150,19 @@ mod tests {
 
     #[test]
     fn accepted_frame_does_not_retain_excess_capacity() {
-        let inbox = Inbox::new(2, 8, 8);
+        let inbox = Inbox::<Vec<u8>>::new(2, 8, 8);
         let mut frame = Vec::with_capacity(1024 * 1024);
         frame.push(42);
         assert_eq!(inbox.push(frame), Push::Wake);
         let state = inbox.state.lock().unwrap();
         assert_eq!(state.bytes, 1);
         assert_eq!(state.messages[0].len(), 1);
-        assert_eq!(std::mem::size_of_val(&*state.messages[0]), 1);
+        assert_eq!(state.messages[0].capacity(), 1);
     }
 
     #[test]
     fn close_during_partial_drain_remains_visible_without_duplicate_wakeup() {
-        let inbox = Inbox::new(3, 12, 4);
+        let inbox = Inbox::<Vec<u8>>::new(3, 12, 4);
         assert_eq!(inbox.push(vec![1]), Push::Wake);
         assert_eq!(inbox.push(vec![2]), Push::Queued);
         let first = inbox.drain(1);
@@ -154,7 +178,7 @@ mod tests {
 
     #[test]
     fn draining_releases_byte_budget_for_later_messages() {
-        let inbox = Inbox::new(2, 4, 4);
+        let inbox = Inbox::<Vec<u8>>::new(2, 4, 4);
         assert_eq!(inbox.push(vec![1, 2, 3, 4]), Push::Wake);
         assert_eq!(inbox.drain(1).messages, vec![vec![1, 2, 3, 4]]);
         assert_eq!(inbox.push(vec![5, 6, 7, 8]), Push::Wake);
@@ -163,7 +187,7 @@ mod tests {
 
     #[test]
     fn oversized_first_message_requests_wakeup_and_reports_refusal() {
-        let inbox = Inbox::new(2, 8, 1);
+        let inbox = Inbox::<Vec<u8>>::new(2, 8, 1);
         assert_eq!(inbox.push(vec![1, 2]), Push::OverflowWake);
         let batch = inbox.drain(2);
         assert!(batch.closed);
@@ -172,7 +196,7 @@ mod tests {
 
     #[test]
     fn close_wakes_once_even_without_messages() {
-        let inbox = Inbox::new(4, 16, 8);
+        let inbox = Inbox::<Vec<u8>>::new(4, 16, 8);
         assert!(inbox.close());
         assert!(!inbox.close());
         assert!(inbox.drain(4).closed);
@@ -181,7 +205,7 @@ mod tests {
 
     #[test]
     fn concurrent_producers_remain_bounded_and_fifo_per_producer() {
-        let inbox = std::sync::Arc::new(Inbox::new(400, 800, 2));
+        let inbox = std::sync::Arc::new(Inbox::<Vec<u8>>::new(400, 800, 2));
         std::thread::scope(|scope| {
             for producer in 0..4u8 {
                 let inbox = inbox.clone();

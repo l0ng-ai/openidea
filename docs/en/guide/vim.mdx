@@ -42,21 +42,39 @@ After editing the file, run **Reload .ideavimrc** (from the status bar widget or
 
 Supported lines:
 
-| Line                                                                              | Notes                                                                                                                                                                         |
-| --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `map`, `noremap` and their `n`, `v`, `x`, `i`, `o` variants (`nnoremap`, `vmap`…) | `<silent>`, `<unique>`, `<nowait>`, `<buffer>`, `<expr>` and `<script>` flags are accepted and ignored. Key names such as `<esc>` and `<CR>` are case-insensitive.            |
-| `let mapleader = "…"`                                                             | Also `g:mapleader`. `"\<Space>"` and `" "` both mean Space. The default leader is `\`.                                                                                        |
-| `set …`                                                                           | `textwidth` (`tw`), `pcre`, `insertModeEscKeysTimeout`, `langmap` (`lmap`) and `clipboard` (`cb`). `+=`, `-=` and `^=` work as in Vim. Other options are reported as ignored. |
-| `source <file>`                                                                   | Reads another file by the same rules. `~` is your home directory.                                                                                                             |
-| `" comment`                                                                       | Ignored.                                                                                                                                                                      |
+| Line                                                                                                             | Notes                                                                                                                                                                                                                                                     |
+| ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `map`, `noremap` and their `n`, `v`, `x`, `i`, `o` variants (`nnoremap`, `vmap`…), also abbreviated (`nn`, `nm`) | `<silent>`, `<unique>`, `<nowait>`, `<buffer>`, `<script>` and `<special>` flags are accepted and have no effect. `<expr>` mappings are reported as ignored. Key names such as `<esc>` and `<CR>` are case-insensitive.                                   |
+| `let mapleader = "…"`                                                                                            | Also `g:mapleader`, and `maplocalleader` for `<LocalLeader>`. `"\<Space>"` and `" "` both mean Space. The default for both is `\`.                                                                                                                        |
+| `set …`                                                                                                          | `textwidth` (`tw`), `pcre`, `insertModeEscKeysTimeout`, `langmap` (`lmap`) and `clipboard` (`cb`). `+=`, `-=` and `^=` work as in Vim. Other options are reported as ignored.                                                                             |
+| `source <file>`                                                                                                  | Reads another file by the same rules. `~` is your home directory.                                                                                                                                                                                         |
+| `if`, `elseif`, `else`, `endif`                                                                                  | Only the branch that holds is read, also when written on one line with `\|`. A condition can use `has()`, `exists()` of a variable the file does not set, `&ide` (`OpenIDEA`), numbers, strings, `!`, `&&`, `\|\|`, comparisons and simple `=~` patterns. |
+| `finish`                                                                                                         | Stops reading the file.                                                                                                                                                                                                                                   |
+| `" comment`                                                                                                      | Ignored, also after `set`, `let mapleader` and `source`.                                                                                                                                                                                                  |
 
 `set clipboard+=unnamedplus` (or `unnamed`) also copies yanks, deletes and changes without a register to the system clipboard. The `"+` register always reads and writes the system clipboard.
 
 `set number` (`nu`) and `set relativenumber` (`rnu`) switch the line numbers of every editor, as in IdeaVim: both together show hybrid numbers, `relativenumber` alone shows 0 on the caret line, and `nonumber norelativenumber` hides them. An option the file does not set follows **Settings › Editor › General › Appearance › Show line numbers**, and nothing is written to Settings.
 
+A line that starts with `\` continues the line above it, as in Vim.
+
 `<C-g>u` on the right-hand side of an Insert-mode mapping breaks the undo sequence, as in Vim.
 
-Anything else (functions, `if`, `autocmd`, plugin commands) is reported as ignored and never executed.
+`has('ide')` holds, as in IdeaVim, and `has()` also knows the operating system (`mac`, `unix`, `linux`, `win32`), `clipboard`, `unnamedplus` and `langmap`; other features are absent. One file can therefore serve Vim and OpenIDEA:
+
+```vim
+if has('ide')
+  nnoremap <leader>f <Action>(GotoFile)
+else
+  nnoremap <leader>f :Files<CR>
+endif
+```
+
+When a condition needs anything else, for example `executable('rg')`, all its branches are read and the `if` line is reported as ignored.
+
+A key mapped to `<Nop>` does nothing.
+
+Anything else (functions, loops, `autocmd`, plugin commands) is reported as ignored and never executed.
 
 ### Map keys to IDE actions
 

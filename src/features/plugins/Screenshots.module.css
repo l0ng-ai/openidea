@@ -1,0 +1,62 @@
+.strip {
+  display: flex;
+  gap: var(--space-2);
+  margin: 12px 0 0;
+  /* Room for the focus ring, which the scrolling box would cut off. */
+  padding: 2px;
+  overflow-x: auto;
+  list-style: none;
+}
+.strip > * {
+  flex: none;
+}
+.thumbnail,
+.placeholder {
+  display: block;
+  height: 132px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-hover);
+  overflow: hidden;
+}
+.placeholder {
+  width: 212px;
+}
+.thumbnail {
+  padding: 0;
+  cursor: zoom-in;
+}
+.thumbnail img {
+  display: block;
+  height: 100%;
+  max-width: 320px;
+  object-fit: cover;
+  object-position: top left;
+}
+.preview {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.image {
+  display: block;
+  width: 100%;
+  max-height: 76vh;
+  object-fit: contain;
+}
+.bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+}
+.caption {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.position {
+  color: var(--fg-muted);
+  white-space: nowrap;
+}

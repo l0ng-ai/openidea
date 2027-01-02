@@ -549,7 +549,7 @@ export function StagingDiff({
         {toolbarActions}
         {!aux && !data.stagingRange && getAction("vcs.showDiffInNewWindow") && (
           <IconButton
-            icon="external-link"
+            icon="move-to-window"
             title="Show Diff in New Window"
             size="small"
             onClick={() =>

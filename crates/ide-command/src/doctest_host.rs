@@ -30,6 +30,7 @@ pub mod catalogue {
         Always,
         OutsideRestricted,
         OutsideProject,
+        TrustedFile,
         Trusted,
     }
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

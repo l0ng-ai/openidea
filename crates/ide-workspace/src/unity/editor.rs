@@ -261,7 +261,7 @@ fn ask(root: &Path, pid: u32) -> io::Result<Option<(UdpSocket, UnityEditorState)
 }
 
 fn same_folder(a: &Path, b: &Path) -> bool {
-    a == b || matches!((dunce::canonicalize(a), dunce::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+    a == b || matches!((ide_core::canonicalize(a), ide_core::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 fn message(kind: i32, value: &str) -> Vec<u8> {

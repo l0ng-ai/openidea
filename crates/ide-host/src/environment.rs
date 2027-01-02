@@ -548,7 +548,7 @@ mod tests {
         let events = run(LifecycleCommand::Shell("pwd > shell.txt; echo done".into()), root);
         assert!(failure(&events).is_none(), "{events:?}");
         let pwd = std::fs::read_to_string(root.join("shell.txt")).unwrap();
-        assert_eq!(dunce::canonicalize(pwd.trim()).unwrap(), dunce::canonicalize(root).unwrap());
+        assert_eq!(ide_core::canonicalize(pwd.trim()).unwrap(), ide_core::canonicalize(root).unwrap());
         let messages: Vec<_> = events
             .iter()
             .filter_map(|e| match e {

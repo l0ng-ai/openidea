@@ -1,7 +1,8 @@
 /**
  * Typst markup, code and math as Typst's own lexer splits them (typst-syntax `lexer.rs`): markup
  * with `#` embedding a code expression, `[...]` content blocks and `$...$` math nesting in code
- * and back. A `#keyword` statement lasts to the end of its line unless a bracket keeps it open.
+ * and back. A `#keyword` statement lasts as long as its expression goes on, at most to the end of
+ * its line unless a bracket keeps it open.
  */
 import type { StreamParser, StringStream } from "@codemirror/language";
 
@@ -10,11 +11,24 @@ type Frame =
   | { kind: "content" }
   /** Code in `(...)` or `{...}`, closed by `close`. */
   | { kind: "code"; close: ")" | "}" }
-  /** A `#let` / `#set` / `#show` … statement, ending with its line. */
-  | { kind: "statement" }
-  /** An embedded `#name`: calls, content arguments and field accesses may follow it directly. */
+  | Statement
+  /** An embedded name, literal or bracket: calls, content arguments and field accesses may follow it directly. */
   | { kind: "expr" }
   | { kind: "math" };
+
+/** A `#let` / `#set` / `#show` … statement, ending with its expression or its line. */
+interface Statement {
+  kind: "statement";
+  keyword: string;
+  /** What was read last: a whole expression, the body of an `if`, another body, or nothing complete. */
+  after: "value" | "then" | "body" | null;
+  /** The `if` / `for` / `while` heads whose body is still to come. */
+  heads: string[];
+  /** Whether operators continue its expression: `#let x = a *b*` multiplies, `#context a *b*` doesn't. */
+  operators: boolean;
+  /** Whether the `:` of `#show` or `#import` has been read. */
+  colon: boolean;
+}
 
 export interface TypstState {
   stack: Frame[];
@@ -47,9 +61,15 @@ const KEYWORDS = new Set([
   "or",
   "not",
 ]);
+const STATEMENTS = new Set(["let", "set", "show", "import", "include", "return"]);
+/** The keywords whose expression is followed by a body. */
+const HEADS = new Set(["if", "for", "while"]);
 const ATOMS = new Set(["none", "auto", "true", "false"]);
 const IDENT = /^[\p{L}_][\p{L}\p{N}_-]*/u;
-const NUMBER = /^(?:0x[0-9a-fA-F]+|0o[0-7]+|0b[01]+|(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?(?:pt|mm|cm|in|em|fr|deg|rad|%)?)/;
+/** The dot of `5.signum()` and `1..2` is not the number's. */
+const NUMBER =
+  /^(?:0x[0-9a-fA-F]+|0o[0-7]+|0b[01]+|(?:\d+(?:\.(?![\p{L}_.])\d*)?|\.\d+)(?:e[+-]?\d+)?(?:pt|mm|cm|in|em|fr|deg|rad|%)?)/u;
+const BINARY = /^(?:[-+*/=<>]|!=)/;
 const LABEL = /^<[\p{L}\p{N}_\-.:]+>/u;
 const REF = /^@[\p{L}\p{N}_\-.:]*[\p{L}\p{N}_]/u;
 const URL = /^https?:\/\/[^\s<>[\](){}"]*[^\s<>[\](){}".,;:!?'"]/;
@@ -92,13 +112,9 @@ function string(stream: StringStream): string {
 function raw(stream: StringStream, state: TypstState): string {
   const fence = (stream.match(/^`+/) as RegExpMatchArray)[0];
   if (fence.length === 2) return "monospace";
-  if (fence.length >= 3) {
-    state.raw = fence;
-    if (!stream.match(/^[\p{L}\p{N}_-]+/u)) return rawBody(stream, state);
-    return "monospace";
-  }
-  while (!stream.eol()) if (stream.next() === "`") break;
-  return "monospace";
+  state.raw = fence;
+  if (fence.length >= 3 && stream.match(/^[\p{L}\p{N}_-]+/u)) return "monospace";
+  return rawBody(stream, state);
 }
 
 function rawBody(stream: StringStream, state: TypstState): string {
@@ -119,7 +135,7 @@ function embed(stream: StringStream, state: TypstState): string {
   const word = stream.match(IDENT, false) as RegExpMatchArray | null;
   if (word && KEYWORDS.has(word[0])) {
     stream.pos += word[0].length;
-    state.stack.push({ kind: "statement" });
+    state.stack.push(statement(word[0]));
     return "keyword";
   }
   if (word) {
@@ -129,16 +145,74 @@ function embed(stream: StringStream, state: TypstState): string {
   const ch = stream.peek();
   if (ch === "(" || ch === "{") {
     stream.next();
-    state.stack.push({ kind: "code", close: ch === "(" ? ")" : "}" });
+    state.stack.push({ kind: "expr" }, { kind: "code", close: ch === "(" ? ")" : "}" });
     return "keyword";
   }
   if (ch === "[") {
     stream.next();
-    state.stack.push({ kind: "content" });
+    state.stack.push({ kind: "expr" }, { kind: "content" });
     return "keyword";
   }
-  if (ch === '"') return string(stream);
+  if (ch === '"') {
+    state.stack.push({ kind: "expr" });
+    return string(stream);
+  }
+  if (ch === "`") {
+    state.stack.push({ kind: "expr" });
+    return raw(stream, state);
+  }
+  if (stream.match(NUMBER)) {
+    state.stack.push({ kind: "expr" });
+    return "number";
+  }
   return "keyword";
+}
+
+function statement(keyword: string): Statement {
+  return {
+    kind: "statement",
+    keyword,
+    after: keyword === "break" || keyword === "continue" ? "value" : null,
+    heads: HEADS.has(keyword) ? [keyword] : [],
+    operators: STATEMENTS.has(keyword) && keyword !== "set",
+    colon: false,
+  };
+}
+
+/** The statement once the token at the stream's position is read, or null when it ended before it. */
+function advance(stream: StringStream, frame: Statement): Statement | null {
+  const ch = stream.peek()!;
+  const { keyword, after, heads } = frame;
+  const word = (stream.match(IDENT, false) as RegExpMatchArray | null)?.[0];
+  if (after === null) {
+    if (word && HEADS.has(word)) return { ...frame, heads: [...heads, word] };
+    if (word && STATEMENTS.has(word)) {
+      const inner = statement(word);
+      return { ...inner, heads, operators: inner.operators || frame.operators };
+    }
+    if (word && KEYWORDS.has(word)) return frame;
+    if (word || /[\d"$`([{]/.test(ch) || stream.match(LABEL, false) || stream.match(NUMBER, false))
+      return { ...frame, after: "value" };
+    if (ch === "*" && keyword === "import" && frame.colon) return { ...frame, after: "value" };
+    return /[-+=.:]/.test(ch) ? frame : null;
+  }
+  const next: Statement = { ...frame, after: null };
+  if (after === "then" && word === "else") return next;
+  const operators = frame.operators || heads.length > 0;
+  // After an expression, a `/` can only have closed a comment.
+  const attached = !/[\s/]/.test(stream.string.charAt(stream.pos - 1));
+  if (attached && (ch === "(" || ch === "[")) return { ...frame, after: "value" };
+  if (operators ? stream.match(/^\.\s*[\p{L}_]/u, false) : attached && stream.match(/^\.[\p{L}_]/u, false)) return next;
+  if (heads.length && (ch === "{" || ch === "[")) {
+    return { ...frame, after: heads[heads.length - 1] === "if" ? "then" : "body", heads: heads.slice(0, -1) };
+  }
+  if (ch === ":" && (keyword === "show" || keyword === "import") && !frame.colon)
+    return { ...next, colon: true, operators: keyword === "show" };
+  if (keyword === "import" && (word === "as" || (ch === "," && frame.colon))) return next;
+  if (keyword === "set" && word === "if") return { ...next, keyword: word, operators: true };
+  if (!operators) return null;
+  if (word ? /^(?:and|or|not|in)$/.test(word) : stream.match(BINARY, false) && !stream.match(LABEL, false)) return next;
+  return null;
 }
 
 /** An identifier: a function when a call or content block follows, a value otherwise. */
@@ -149,12 +223,24 @@ function name(stream: StringStream): string {
   return next === "(" || next === "[" ? "variableName.function" : "variableName";
 }
 
-function code(stream: StringStream, state: TypstState): string | null {
+function code(stream: StringStream, state: TypstState): string | null | undefined {
   if (stream.eatSpace()) return null;
   const c = comment(stream, state);
   if (c) return c;
   const ch = stream.peek()!;
+  const current = top(state);
+  if (current?.kind === "statement") {
+    const next = advance(stream, current);
+    state.stack.pop();
+    if (!next) {
+      if (ch !== ";") return undefined;
+      stream.next();
+      return "operator";
+    }
+    state.stack.push(next);
+  }
   if (ch === '"') return string(stream);
+  if (ch === "`") return raw(stream, state);
   if (ch === "$") {
     stream.next();
     state.stack.push({ kind: "math" });
@@ -297,18 +383,18 @@ export const typstParser: StreamParser<TypstState> = {
     state.strong = state.emph = false;
   },
   token(stream, state) {
-    if (state.comment) return blockComment(stream, state);
-    if (state.raw) return rawBody(stream, state);
     let style: string | null | undefined;
     do {
       const frame = top(state);
-      if (frame?.kind === "expr") style = exprTail(stream, state);
+      if (state.comment) style = blockComment(stream, state);
+      else if (state.raw) style = rawBody(stream, state);
+      else if (frame?.kind === "expr") style = exprTail(stream, state);
       else if (frame?.kind === "code" || frame?.kind === "statement") style = code(stream, state);
       else if (frame?.kind === "math") style = math(stream, state);
       else style = markup(stream, state);
     } while (style === undefined);
-    // A statement ends with its line once its brackets are closed.
-    if (stream.eol()) {
+    // A statement ends with its line once its brackets, raw text and comments are closed.
+    if (stream.eol() && !state.raw && !state.comment) {
       while (top(state)?.kind === "expr") state.stack.pop();
       if (top(state)?.kind === "statement") state.stack.pop();
     }

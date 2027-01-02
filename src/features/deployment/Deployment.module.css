@@ -28,6 +28,7 @@
   pointer-events: none;
 }
 .toolbar {
+  composes: toolWindowToolbar from "../../ui/Toolbar.module.css";
   height: 32px;
   flex: none;
   display: flex;
@@ -123,6 +124,16 @@
 .reportErrors {
   margin: 0;
   padding-left: 16px;
+}
+.uploads > summary {
+  cursor: default;
+}
+.uploadNames {
+  margin: 0;
+  padding-left: 16px;
+  max-height: 160px;
+  overflow: auto;
+  overflow-wrap: anywhere;
 }
 
 /* Sync dialog */

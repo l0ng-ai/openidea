@@ -142,7 +142,8 @@ import {
   useSvnUpdates,
   type UpdateNode,
 } from "../svnUpdateInfo";
-import { formatVersion, installSvnToolWindow, newerFormats, SvnWorkingCopiesPanel } from "../svnWorkingCopies";
+import { formatVersion, newerFormats, SvnWorkingCopiesPanel } from "../svnWorkingCopies";
+import { installSvnToolWindow } from "../svnDetection";
 
 const A = "/w/app";
 const B = "/w/lib";

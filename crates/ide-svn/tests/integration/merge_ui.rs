@@ -255,3 +255,58 @@ fn source_revisions_read_a_sparse_pick_and_a_pick_larger_than_one_svn_call() {
     let found = wc.source_revisions_per_call(&trunk_url, &all, 4, &cancel).unwrap();
     assert_eq!(found.iter().map(|f| f.revision).collect::<Vec<_>>(), (3..=16).rev().collect::<Vec<u64>>());
 }
+
+#[test]
+fn a_revision_merged_into_a_part_of_the_folder_is_still_eligible() {
+    let Some(r) = common::repo() else { return };
+    let trunk_url = format!("{}/trunk", r.url);
+    let branch_url = format!("{}/branches/feat", r.url);
+    let cancel = CancellationToken::new();
+
+    let seed = r.base.join("seed");
+    r.svn(&r.base, &["checkout", "-q", &trunk_url, seed.to_str().unwrap()]);
+    std::fs::create_dir_all(seed.join("sub")).unwrap();
+    std::fs::write(seed.join("top.txt"), "top\n").unwrap();
+    std::fs::write(seed.join("sub/nested.txt"), "nested\n").unwrap();
+    r.svn(&seed, &["add", "-q", "top.txt", "sub"]);
+    r.svn(&seed, &["commit", "-q", "-m", "seed"]);
+    r.svn(&r.base, &["copy", "-q", "-m", "branch feat", &trunk_url, &branch_url]);
+
+    // One revision of the branch changes a file of the folder itself and one below it.
+    let branch = r.base.join("branch-wc");
+    r.svn(&r.base, &["checkout", "-q", &branch_url, branch.to_str().unwrap()]);
+    std::fs::write(branch.join("top.txt"), "top feat\n").unwrap();
+    std::fs::write(branch.join("sub/nested.txt"), "nested feat\n").unwrap();
+    r.svn(&branch, &["commit", "-q", "-m", "change both"]);
+
+    let wc_dir = r.base.join("trunk-wc");
+    r.svn(&r.base, &["checkout", "-q", &trunk_url, wc_dir.to_str().unwrap()]);
+    let wc = WorkingCopy::discover(&wc_dir, common::ctx()).unwrap().expect("svn wc");
+    let eligible = || wc.eligible_revisions(&branch_url, 10, None, &cancel).unwrap();
+    let before = eligible();
+    assert_eq!(before.items.len(), 1);
+
+    // Merged and committed from a checkout of depth "files": what is in `sub` is not merged yet.
+    let sparse_dir = r.base.join("trunk-files");
+    r.svn(&r.base, &["checkout", "-q", "--depth", "files", &trunk_url, sparse_dir.to_str().unwrap()]);
+    let sparse = WorkingCopy::discover(&sparse_dir, common::ctx()).unwrap().expect("svn wc");
+    let all = MergeOptions { source_url: branch_url.clone(), ..MergeOptions::default() };
+    sparse.merge_with_options(&all, &cancel, &|_| {}).unwrap();
+    r.svn(&sparse_dir, &["commit", "-q", "-m", "merge the folder's own files"]);
+    r.svn(&wc_dir, &["update", "-q"]);
+    assert_eq!(std::fs::read_to_string(wc_dir.join("top.txt")).unwrap(), "top feat\n");
+    assert_eq!(std::fs::read_to_string(wc_dir.join("sub/nested.txt")).unwrap(), "nested\n");
+    assert_eq!(eligible(), before);
+
+    // Picking it merges the rest, and nothing is left.
+    let pick = MergeOptions {
+        source_url: branch_url.clone(),
+        revisions: Some(before.items[0].revision.to_string()),
+        ..MergeOptions::default()
+    };
+    wc.merge_with_options(&pick, &cancel, &|_| {}).unwrap();
+    assert_eq!(std::fs::read_to_string(wc_dir.join("sub/nested.txt")).unwrap(), "nested feat\n");
+    r.svn(&wc_dir, &["commit", "-q", "-m", "merge the rest"]);
+    r.svn(&wc_dir, &["update", "-q"]);
+    assert_eq!(eligible().total, 0);
+}

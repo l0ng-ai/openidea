@@ -164,9 +164,9 @@ pub(crate) fn continue_op<T>(r: &Repo, stage: bool, run_command: impl FnOnce(&[&
         "revert" => &["revert", "--continue"],
         _ => &["am", "--continue"],
     };
-    let result = run_command(args);
+    let result = if op == "rebase" { r.run_rebase(args, run_command) } else { run_command(args) };
     let finished = finish_operation(r);
-    result.and_then(|value| finished.map(|()| value))
+    crate::preserve::with_restored(result, finished)
 }
 
 pub(crate) fn commit_apply_message(
@@ -202,7 +202,7 @@ pub(crate) fn abort_op(
     }
     let result = cli::run_streaming(r.root(), &[op, "--abort"], cancel, out);
     let finished = finish_operation(r);
-    result.and(finished)
+    crate::preserve::with_restored(result, finished)
 }
 
 pub(crate) fn finish_merge(
@@ -223,7 +223,7 @@ pub(crate) fn finish_merge(
     }
     let result = cli::run_streaming(r.root(), &["merge", "--continue"], cancel, out);
     let finished = finish_operation(r);
-    result.and(finished)
+    crate::preserve::with_restored(result, finished)
 }
 
 pub(crate) fn skip_op<T>(r: &Repo, run_command: impl FnOnce(&[&str]) -> IdeResult<T>) -> IdeResult<T> {
@@ -231,9 +231,10 @@ pub(crate) fn skip_op<T>(r: &Repo, run_command: impl FnOnce(&[&str]) -> IdeResul
     if op == "merge" {
         return Err(IdeError::invalid("a merge cannot be skipped; abort it instead"));
     }
-    let result = run_command(&[op, "--skip"]);
+    let args = &[op, "--skip"];
+    let result = if op == "rebase" { r.run_rebase(args, run_command) } else { run_command(args) };
     let finished = finish_operation(r);
-    result.and_then(|value| finished.map(|()| value))
+    crate::preserve::with_restored(result, finished)
 }
 
 /// Merge commits need a mainline (`-m`), which IDEA doesn't offer for cherry-pick / revert.
@@ -490,10 +491,10 @@ pub(crate) fn run_rebase_todo(
     // staged (git's --autostash would bring them all back unstaged).
     crate::preserve::save(r, "Local changes saved before rebase")?;
     let env = [("GIT_SEQUENCE_EDITOR", std::ffi::OsStr::new(&editor))];
-    let result = cli::run_streaming_env(r.root(), args, &env, cancel, out);
+    let result = r.run_rebase(args, |args| cli::run_streaming_env(r.root(), args, &env, cancel, out));
     // A stopped rebase still needs the message files for its remaining `exec` lines.
     let finished = finish_operation(r);
-    result.and(finished)
+    crate::preserve::with_restored(result, finished)
 }
 
 /// Once a rebase / merge / cherry-pick / revert is over, brings back the local changes
@@ -708,7 +709,7 @@ pub(crate) fn diff_with_worktree(r: &Repo, rev: &str) -> IdeResult<Vec<ChangedFi
             } else {
                 ChangeKind::Modified
             };
-            changes.push(ChangedFile { path, kind, old_path: None, link: None });
+            changes.push(ChangedFile { path, kind, old_path: None, link: None, version: None });
         }
         return Ok(changes);
     }
@@ -740,11 +741,11 @@ pub(crate) fn parse_numstat(text: &str) -> Vec<(String, u32, u32)> {
 /// a rename); an empty list, or one too long for the command line, diffs every file.
 pub(crate) fn diff_numstat(r: &Repo, from: &str, to: &str, paths: &[String]) -> IdeResult<Vec<FileLineStats>> {
     check_commits(&[from.to_string(), to.to_string()])?;
-    let mut args = vec!["diff", "--numstat", "-z", "-M", "--no-ext-diff", "--no-textconv", from, to];
+    let mut args =
+        vec!["--literal-pathspecs", "diff", "--numstat", "-z", "-M", "--no-ext-diff", "--no-textconv", from, to, "--"];
     // Windows command lines are short; past this, the unfiltered diff still contains these paths.
     let limited = !paths.is_empty() && paths.iter().map(|p| p.len() + 1).sum::<usize>() <= 16_000;
     if limited {
-        args.push("--");
         args.extend(paths.iter().filter(|p| !p.is_empty()).map(String::as_str));
     }
     let out = run(r.root(), &args, None)?;
@@ -817,7 +818,7 @@ fn parse_raw_diff(text: &str) -> Vec<(ChangedFile, bool)> {
         };
         let link = if kind == ChangeKind::Deleted { old_mode == LINK_MODE } else { new_mode == LINK_MODE };
         if !path.is_empty() {
-            out.push((ChangedFile { path, kind, old_path, link: None }, link));
+            out.push((ChangedFile { path, kind, old_path, link: None, version: None }, link));
         }
     }
     out.sort_by(|a, b| a.0.path.cmp(&b.0.path));
@@ -844,7 +845,7 @@ pub(crate) fn parse_name_status(text: &str) -> Vec<ChangedFile> {
             (parts.next().unwrap_or_default().to_string(), None)
         };
         if !path.is_empty() {
-            out.push(ChangedFile { path, kind, old_path, link: None });
+            out.push(ChangedFile { path, kind, old_path, link: None, version: None });
         }
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));

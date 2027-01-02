@@ -199,8 +199,8 @@ fn label(path: &Path, args: Option<&str>, vm_options: &[String]) -> String {
 /// `..`, absolute paths and symlinks that lead out of it are refused.
 fn resolve(dir: &Path, rel: &Path) -> Result<PathBuf, String> {
     ide_extension::check_relative(rel, "contributes.javaAgents: `path`")?;
-    let root = dunce::canonicalize(dir).map_err(|e| format!("plugin directory: {e}"))?;
-    let jar = dunce::canonicalize(dir.join(rel))
+    let root = ide_core::canonicalize(dir).map_err(|e| format!("plugin directory: {e}"))?;
+    let jar = ide_core::canonicalize(dir.join(rel))
         .map_err(|_| format!("contributes.javaAgents: {}: no such file in the plugin", rel.display()))?;
     if !jar.starts_with(&root) {
         return Err(format!("contributes.javaAgents: {}: points outside the plugin", rel.display()));
@@ -295,7 +295,7 @@ mod tests {
         assert_eq!(prepared.files, [PathBuf::from("agent/spring agent.jar")]);
         assert_eq!(prepared.label, "spring agent.jar=port=0,trace");
         let jar = declared_jar(&pkg.manifest, &pkg.dir).unwrap();
-        assert_eq!(jar, dunce::canonicalize(tmp.path().join("agent/spring agent.jar")).unwrap());
+        assert_eq!(jar, ide_core::canonicalize(tmp.path().join("agent/spring agent.jar")).unwrap());
 
         let store: Arc<JavaAgents> = Arc::default();
         let point = JavaAgentsPoint::new(store.clone());

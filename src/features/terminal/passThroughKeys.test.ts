@@ -6,7 +6,12 @@ import { setContext, clearContext } from "@/platform/context";
 import { usePlatform } from "@/platform/platformInfo";
 
 const mock = vi.hoisted(() => ({
-  session: { hasSelection: false, send: vi.fn(), copySelection: vi.fn() },
+  session: {
+    hasSelection: false,
+    send: vi.fn(),
+    copySelection: vi.fn(),
+    completion: { key: vi.fn((_key: string) => false), open: vi.fn(() => false) },
+  },
   settings: { terminal: { overrideIdeShortcuts: true } },
 }));
 vi.mock("./loader", () => ({
@@ -119,4 +124,37 @@ describe("terminal pass-through keys (#8651)", () => {
       }
     },
   );
+});
+
+describe("completion popup keys", () => {
+  const press = (init: KeyboardEventInit) => {
+    const event = new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  let removeKeys: () => void;
+  beforeEach(() => (removeKeys = installTerminalKeys()));
+  afterEach(() => removeKeys());
+
+  it("takes a plain key the popup uses and leaves the others to the shell", () => {
+    const { completion } = mock.session;
+    expect(press({ key: "Tab", code: "Tab" })).toBe(false);
+    completion.key.mockReturnValueOnce(true);
+    expect(press({ key: "Enter", code: "Enter" })).toBe(true);
+    completion.key.mockClear();
+    press({ key: "ArrowUp", code: "ArrowUp", shiftKey: true });
+    expect(completion.key).not.toHaveBeenCalled();
+  });
+
+  it("opens the popup on Basic Completion at a prompt only", () => {
+    useKeymap.setState({ preset: "intellij-windows" });
+    const ctrlSpace = { key: " ", code: "Space", ctrlKey: true };
+    try {
+      expect(press(ctrlSpace)).toBe(false);
+      mock.session.completion.open.mockReturnValueOnce(true);
+      expect(press(ctrlSpace)).toBe(true);
+    } finally {
+      useKeymap.setState({ preset: useKeymap.getInitialState().preset });
+    }
+  });
 });

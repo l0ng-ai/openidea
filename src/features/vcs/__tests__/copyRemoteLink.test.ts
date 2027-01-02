@@ -2,11 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { executeAction, registerActions, registerAction } from "@/platform/actions";
 import { clearContext, setContext } from "@/platform/context";
 import { menuGroupItems, provideNotificationService } from "@/workbench/contributions";
+import { deferred } from "@/test/deferred";
 import type { MenuItem } from "@/ui";
 
 const config = vi.hoisted(() => new Map<string, string>());
 const configReads = vi.hoisted(() => vi.fn());
 const remotes = vi.hoisted(() => new Map<string, { name: string; url: string; resolvedUrl?: string | null }[]>());
+
+const readRemotes = vi.hoisted(() => vi.fn(async (root: string) => remotes.get(root) ?? []));
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -15,7 +18,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     call: vi.fn(async (request: Promise<unknown>) => request),
     commands: {
       ...real.commands,
-      vcsRemotes: async (root: string) => remotes.get(root) ?? [],
+      vcsRemotes: readRemotes,
       vcsConfigGet: async (root: string, key: string) => {
         configReads(root, key);
         return config.get(`${root} ${key}`) ?? null;
@@ -56,6 +59,7 @@ beforeEach(() => {
     root: "/p",
     repo: "/p",
     roots: ["/p"],
+    branchRoot: "/p",
     branch: { name: "feature/x", upstream: "origin/feature/x" } as never,
     heads: {},
   });
@@ -70,12 +74,95 @@ afterEach(() => {
     .splice(0)
     .reverse()
     .forEach((dispose) => dispose());
-  useVcs.setState({ root: null, repo: null, roots: [], branch: null, heads: {} } as never);
+  useVcs.setState({ root: null, repo: null, roots: [], branchRoot: null, branch: null, heads: {} } as never);
   clearContext("vcsAvailable");
   vi.unstubAllGlobals();
 });
 
 describe("Copy Path/Reference… › <hosting> Link", () => {
+  it("reads each root once when roots and tracking branch arrive together", async () => {
+    const roots = Array.from({ length: 144 }, (_, i) => `/repo/${i}`);
+    for (const root of roots) remotes.set(root, [{ name: "origin", url: `https://github.com${root}` }]);
+    useVcs.setState({
+      roots: [],
+      repo: roots[0],
+      branchRoot: null,
+      branch: null,
+      heads: Object.fromEntries(roots.map((root) => [root, { headCommit: "abc123" } as never])),
+    });
+    disposers.push(registerOpenOnRemote());
+    useVcs.setState({ roots });
+    useVcs.setState({ branchRoot: roots[0], branch: { upstream: "origin/main" } as never });
+    const previews = () => roots.map((root) => items({ paths: [root + "/a.ts"] })[0]?.preview);
+    await vi.waitFor(() =>
+      expect(previews()).toEqual(
+        roots.map((root, i) => `https://github.com${root}/blob/${i ? "abc123" : "main"}/a.ts`),
+      ),
+    );
+    useVcs.setState({ repo: roots[1], branchRoot: roots[1] });
+    await Promise.resolve();
+    expect(items({ paths: [roots[1] + "/a.ts"] })[0]?.preview).toBe("https://github.com/repo/1/blob/main/a.ts");
+    expect(readRemotes.mock.calls.map(([root]) => root)).toEqual(roots);
+  });
+
+  it("keeps the new link if a previous upstream resolves last", async () => {
+    const old = deferred<{ name: string; url: string }[]>();
+    readRemotes.mockReturnValueOnce(old.promise);
+    remotes.set("/p", [{ name: "fork", url: "https://github.com/org/new" }]);
+    disposers.push(registerOpenOnRemote());
+    await vi.waitFor(() => expect(readRemotes).toHaveBeenCalledWith("/p"));
+    useVcs.setState({ branch: { upstream: "fork/topic" } as never });
+    const preview = () => items({ paths: ["/p/a.ts"] })[0]?.preview;
+    const latest = "https://github.com/org/new/blob/topic/a.ts";
+    await vi.waitFor(() => expect(preview()).toBe(latest));
+    old.resolve([{ name: "origin", url: "https://github.com/org/old" }]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(preview()).toBe(latest);
+    await executeAction("vcs.copyRemoteLink", { path: "/p/a.ts" });
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(latest));
+  });
+
+  it("copies the revision from when the remote lookup started", async () => {
+    const old = deferred<{ name: string; url: string }[]>();
+    readRemotes.mockReturnValueOnce(old.promise);
+    await executeAction("vcs.copyRemoteLink", { path: "/p/a.ts" });
+    expect(readRemotes).toHaveBeenCalledWith("/p");
+    useVcs.setState({ branch: { upstream: "fork/topic" } as never });
+    disposers.push(registerOpenOnRemote());
+    old.resolve([{ name: "origin", url: "https://github.com/org/base" }]);
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("https://github.com/org/base/blob/feature/x/a.ts"));
+  });
+
+  it("follows the selected repository when both track the same branch", async () => {
+    const roots = ["/p", "/q"];
+    for (const root of roots)
+      remotes.set(root, [
+        { name: "origin", url: "https://github.com/org/base" },
+        { name: "fork", url: "https://github.com/org/fork" },
+      ]);
+    useVcs.setState({
+      roots,
+      branch: { upstream: "fork/topic" } as never,
+      heads: { "/q": { headCommit: "abc" } as never },
+    });
+    await start();
+    const preview = () => items({ paths: ["/q/a.ts"] })[0]?.preview;
+    await vi.waitFor(() => expect(preview()).toBe("https://github.com/org/base/blob/abc/a.ts"));
+    useVcs.setState({ repo: "/q" });
+    await Promise.resolve();
+    expect(preview()).toBe("https://github.com/org/base/blob/abc/a.ts");
+    expect(readRemotes).toHaveBeenCalledTimes(2);
+    useVcs.setState({ branchRoot: "/q" });
+    expect(preview()).toBeUndefined();
+    await vi.waitFor(() => expect(preview()).toBe("https://github.com/org/fork/blob/topic/a.ts"));
+  });
+
+  it("skips a refresh disposed before it starts", async () => {
+    registerOpenOnRemote()();
+    await Promise.resolve();
+    expect(readRemotes).not.toHaveBeenCalled();
+  });
+
   it("offers the file's link at the selected lines and copies it", async () => {
     await start();
     const [item] = items({ paths: ["/p/src/a b.ts"], line: 9, endLine: 19 });

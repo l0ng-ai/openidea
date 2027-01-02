@@ -23,6 +23,7 @@ import { useDocMeta } from "./model/document";
 import type { EditorSlot } from "./model/slot";
 import { paneIds, reopenClosed, type SplitEdge, type Tab, type TabsState } from "./model/tabs";
 import { openCopyPathChooser } from "./copyPathChooser";
+import { isJsonLanguage } from "./copyReference";
 import { selectedLineContext, selectedLines } from "./selectedLines";
 import { isMaximizedInSplit } from "./splitSizes";
 
@@ -48,6 +49,8 @@ export interface TabMenuHost {
   togglePin(paneId: string, tabId: string): void;
   keepTab(paneId: string, tabId: string): void;
   detachTab(paneId: string, tabId: string): Promise<boolean>;
+  canReturnTab(tab: Tab): boolean;
+  returnTab(paneId: string, tabId: string): Promise<boolean>;
   tabText(tabId: string): string | undefined;
 }
 
@@ -90,8 +93,10 @@ export function showEditorContextMenu(slot: EditorSlot, e: MouseEvent): void {
     text: view.state.doc.toString(),
     line: caretLine,
   });
+  const groupContext = { paths: [slot.model.path], text: view.state.doc.toString(), line: caretLine };
   const items: MenuItem[] = [
-    { kind: "action", action: "code.showIntentions", label: "Show Context Actions", icon: "bulb" },
+    { kind: "action", action: "code.showIntentions", label: "Show Context Actions", icon: "bulb-grey" },
+    ...menuGroupItems("editor", groupContext, "top"),
     ...(renderedDocItems.length ? ([{ kind: "separator" }, ...renderedDocItems] as MenuItem[]) : []),
     ...(hoverItems.length ? ([{ kind: "separator" }, ...hoverItems] as MenuItem[]) : []),
     { kind: "separator" },
@@ -133,6 +138,9 @@ export function showEditorContextMenu(slot: EditorSlot, e: MouseEvent): void {
         { kind: "action", action: "editor.copyPathWithLineNumber" },
         { kind: "action", action: "editor.copyAbsolutePathWithLineNumber" },
         { kind: "action", action: "editor.copyReference" },
+        ...(isJsonLanguage(slot.model.getMeta().language)
+          ? ([{ kind: "action", action: "editor.copyJsonPointer" }] as MenuItem[])
+          : []),
         // A virtual document's `path` is not a file to point an agent at.
         ...(slot.model.virtual || isVirtualUri(slot.model.path)
           ? []
@@ -211,16 +219,13 @@ export function showEditorContextMenu(slot: EditorSlot, e: MouseEvent): void {
         { kind: "action", action: "refactor.pushMembersDown" },
         { kind: "separator" },
         { kind: "action", action: "refactor.safeDelete" },
+        { kind: "action", action: "refactor.invertBoolean" },
       ],
     },
     { kind: "action", action: "code.generate", label: "Generate…" },
     { kind: "separator" },
     // Contributed groups (Run / Debug '…', More Run/Debug).
-    ...menuGroupItems("editor", {
-      paths: [slot.model.path],
-      text: view.state.doc.toString(),
-      line: caretLine,
-    }),
+    ...menuGroupItems("editor", groupContext, "rest"),
     ...(slot.model.virtual
       ? ([
           { kind: "separator" },
@@ -234,7 +239,13 @@ export function showEditorContextMenu(slot: EditorSlot, e: MouseEvent): void {
           localHistoryMenu(slot.model.path, true),
           {
             label: vcsMenuLabel([slot.model.path]),
-            submenu: gitMenuItems({ paths: [slot.model.path], file: true, ignore: true, editorSelection: true }),
+            submenu: gitMenuItems({
+              paths: [slot.model.path],
+              file: true,
+              ignore: true,
+              editorSelection: true,
+              caretLine,
+            }),
           },
           { kind: "separator" },
           {
@@ -272,7 +283,7 @@ export function buildTabContextMenu(host: TabMenuHost, paneId: string, tab: Tab)
     run();
   };
   return [
-    { label: "Close", shortcut: shortcutLabel("editor.closeTab"), run: () => void host.closeTab(paneId, tab.id) },
+    { label: "Close", shortcutAction: "editor.closeTab", run: () => void host.closeTab(paneId, tab.id) },
     { label: "Close Other Tabs", disabled: tabs.length < 2, run: () => void host.closeOthers(paneId, tab.id) },
     { label: "Close All Tabs", run: () => void host.closeAll(paneId) },
     { label: "Close Unmodified Tabs", run: () => void host.closeUnmodified(paneId) },
@@ -306,7 +317,6 @@ export function buildTabContextMenu(host: TabMenuHost, paneId: string, tab: Tab)
       ? ([
           {
             label: "Rename…",
-            icon: "edit",
             run: () => {
               // Show the session without moving focus into it: the name field takes the keyboard.
               host.activate(paneId, tab.id, false);
@@ -356,7 +366,7 @@ export function buildTabContextMenu(host: TabMenuHost, paneId: string, tab: Tab)
         ] as MenuItem[])
       : []),
     { kind: "separator" },
-    { label: tab.pinned ? "Unpin Tab" : "Pin Tab", icon: "pin", run: () => host.togglePin(paneId, tab.id) },
+    { label: tab.pinned ? "Unpin Tab" : "Pin Tab", run: () => host.togglePin(paneId, tab.id) },
     ...(tab.preview ? ([{ label: "Keep Tab Open", run: () => host.keepTab(paneId, tab.id) }] as MenuItem[]) : []),
     ...(!phone &&
     (useContributions.getState().editorKinds.get(tab.input.kind)?.openInWindow ||
@@ -364,8 +374,17 @@ export function buildTabContextMenu(host: TabMenuHost, paneId: string, tab: Tab)
         (tab.input.kind === "file" || documentLifecycle(tab.input, useContributions.getState().editorKinds))))
       ? ([{ label: "Open in New Window", run: () => void host.detachTab(paneId, tab.id) }] as MenuItem[])
       : []),
+    ...(host.canReturnTab(tab)
+      ? ([{ label: "Move Tab to Main Window", run: () => void host.returnTab(paneId, tab.id) }] as MenuItem[])
+      : []),
     { kind: "action", action: "bookmarks.bookmarkOpenTabs" },
-    { kind: "action", action: "file.settings", arg: "editor.general.editorTabs", label: "Configure Editor Tabs…" },
+    {
+      kind: "action",
+      action: "file.settings",
+      arg: "editor.general.editorTabs",
+      label: "Configure Editor Tabs…",
+      icon: null,
+    },
     { kind: "separator" },
     { kind: "action", action: "editor.reopenClosedTab", disabled: !reopenClosed(state) },
     { kind: "separator" },
@@ -400,12 +419,13 @@ export function buildTabContextMenu(host: TabMenuHost, paneId: string, tab: Tab)
  */
 /**
  * Copy Path/Reference… on a tab. The active text editor's chooser also offers the line-number
- * rows and the reference at the caret; any other tab gets the file's rows.
+ * rows and the reference at the caret; any other tab gets the file's rows. Both open at the same
+ * place, wherever the caret is.
  */
 function openTabCopyPathChooser(path: string, inProject: boolean, current: boolean) {
   const editorChooser = getAction("editor.copyPathReference");
   if (current && editorChooser && isActionEnabled(editorChooser)) {
-    void executeAction("editor.copyPathReference");
+    void executeAction("editor.copyPathReference", "center");
     return;
   }
   const row = (id: string, label: string, preview: string | null) => ({
@@ -505,7 +525,7 @@ function phoneEditorMenu(
   const hasSel = !view.state.selection.main.empty;
   const editing = !view.state.readOnly;
   return [
-    { kind: "action", action: "code.showIntentions", label: "Show Context Actions", icon: "bulb" },
+    { kind: "action", action: "code.showIntentions", label: "Show Context Actions", icon: "bulb-grey" },
     { kind: "action", action: "code.quickDocumentation" },
     ...(hoverItems.length ? ([{ kind: "separator" }, ...hoverItems] as MenuItem[]) : []),
     { kind: "separator" },
@@ -533,7 +553,13 @@ function phoneEditorMenu(
           { kind: "separator" },
           {
             label: vcsMenuLabel([slot.model.path]),
-            submenu: gitMenuItems({ paths: [slot.model.path], file: true, ignore: true, editorSelection: true }),
+            submenu: gitMenuItems({
+              paths: [slot.model.path],
+              file: true,
+              ignore: true,
+              editorSelection: true,
+              caretLine,
+            }),
           },
         ] as MenuItem[])),
   ];

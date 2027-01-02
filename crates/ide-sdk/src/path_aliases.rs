@@ -119,7 +119,7 @@ mod tests {
     #[test]
     fn vite_aliases_become_paths() {
         let tmp = tempfile::tempdir().unwrap();
-        let t = &dunce::canonicalize(tmp.path()).unwrap();
+        let t = &ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir_all(t.join("src/components")).unwrap();
         std::fs::create_dir_all(t.join("lib")).unwrap();
         assert!(paths(t).is_empty());
@@ -157,7 +157,7 @@ export default { resolve: { alias: [
     #[test]
     fn each_workspace_member_gets_its_own_configuration() {
         let tmp = tempfile::tempdir().unwrap();
-        let t = &dunce::canonicalize(tmp.path()).unwrap();
+        let t = &ide_core::canonicalize(tmp.path()).unwrap();
         let vite = |dir: &str| {
             std::fs::create_dir_all(t.join(dir).join("src")).unwrap();
             let config = "export default { resolve: { alias: { '@': path.resolve(__dirname, 'src') } } };";
@@ -200,7 +200,7 @@ export default { resolve: { alias: [
     fn the_plugin_adds_the_aliases_of_the_projects_package_below_its_own_paths() {
         let Some(node) = crate::exec::which("node") else { return };
         let tmp = tempfile::tempdir().unwrap();
-        let t = &dunce::canonicalize(tmp.path()).unwrap();
+        let t = &ide_core::canonicalize(tmp.path()).unwrap();
         for dir in ["", "apps/web/nested", "apps/api"] {
             std::fs::create_dir_all(t.join(dir)).unwrap();
         }

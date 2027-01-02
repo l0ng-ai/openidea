@@ -79,6 +79,18 @@ test("a typed space becomes a separator and Create stays enabled", async ({ work
   expect(call).toMatchObject({ name: "fix-login-redirect" });
 });
 
+test("Pinyin candidate selection replaces the whole composition in a branch name", async ({ workbench: page }) => {
+  const { dialog, input } = await openNewBranchDialog(page);
+  await input.fill("feature/");
+  const cdp = await page.context().newCDPSession(page);
+  // A Pinyin IME can insert a space between syllables and keep the caret before the preedit.
+  await cdp.send("Input.imeSetComposition", { text: "xian zhi", selectionStart: 0, selectionEnd: 0 });
+  await cdp.send("Input.insertText", { text: "限制" });
+  expect(await input.inputValue()).toBe("feature/限制");
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
+  await expect.poll(() => ipcCalls(page, "vcs_create_branch")).toMatchObject([{ name: "feature/限制" }]);
+});
+
 test("overwrites a local branch only after explicitly opting in", async ({ workbench: page }) => {
   const from = "2".repeat(40);
   const { dialog, input } = await openNewBranchDialog(page, from);

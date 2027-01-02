@@ -18,8 +18,9 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
   };
 });
 
-import { addToVcsTargets, rollbackPlan } from "../changeOps";
-import { commitRepos, planCommit, renamedFromPath } from "../changes";
+import { rollbackPlan } from "../changeOps";
+import { addToVcsTargets } from "../changeTargets";
+import { changedPathsUnder, commitRepos, planCommit, renamedFromPath } from "../changes";
 import { refsSignature } from "../logStore";
 import { newestFirst } from "../operations";
 import {
@@ -149,6 +150,34 @@ describe("commit plan and rollback with renames", () => {
       });
     } finally {
       useVcs.setState({ roots: [], kinds: {} });
+    }
+  });
+});
+
+describe("changelist drops", () => {
+  it("keeps the first selection order for staging and status order for moving", () => {
+    const paths = ["/p/dir/b", "/p/dir/", "/p/dir/b", "/p/dir/sub"];
+    const files = ["dir/a", "dir/sub/c", "dir/b", "dir2/d"];
+    const untracked = files.map((p) => fs(p, { unstaged: "untracked" }));
+    const changed = files.map((p) => fs(p, { unstaged: "modified" }));
+    expect(addToVcsTargets(paths, untracked)).toEqual(["/p/dir/b", "/p/dir/a", "/p/dir/sub/c"]);
+    expect(changedPathsUnder(paths, changed)).toEqual(["/p/dir/a", "/p/dir/sub/c", "/p/dir/b"]);
+  });
+
+  it.each([
+    ["untracked", addToVcsTargets],
+    ["modified", changedPathsUnder],
+  ] as const)("does not compare every %s file with every selected path", (unstaged, targets) => {
+    const status = Array.from({ length: 200 }, (_, i) => fs(`src/${i}.ts`, { unstaged }));
+    const paths = status.map((f) => f.path);
+    const startsWith = vi.spyOn(String.prototype, "startsWith");
+    try {
+      const result = targets(paths, status);
+      // Scanning the selection for every file takes at least 19,900 prefix checks.
+      expect(startsWith.mock.calls.length).toBeLessThan(2_000);
+      expect(result).toEqual(paths);
+    } finally {
+      startsWith.mockRestore();
     }
   });
 });
@@ -392,6 +421,62 @@ describe("interactive rebase plan", () => {
       ["c", "pick"],
       ["b", "pick"],
     ]);
+  });
+
+  it("ignores discarded fixup messages and honors fixup -C when squashing a joined group", () => {
+    const actions = (rows: ReturnType<typeof combineRebaseRows>["rows"]) =>
+      rows.map((r) => `${rebaseRowKey(r)}:${r.action}`);
+    const plain = initialRows([commit("a"), commit("b"), commit("c")]);
+    const bc = combineRebaseRows(plain, new Set(["b", "c"]), "squash").rows;
+    const abc = combineRebaseRows(bc, new Set(["a", "b"]), "squash");
+    expect(abc.rows[0]).toMatchObject({ action: "reword", message: "a\n\n\nb\n\n\nc" });
+
+    const withFixupAndDrop = [
+      ...initialRows([commit("a"), commit("b")]),
+      { commit: commit("b1", [], "discarded fixup"), action: "fixup" as const, message: "discarded fixup" },
+      { commit: commit("d", [], "dropped"), action: "drop" as const, message: "dropped" },
+      { commit: commit("b2", [], "kept squash"), action: "squash" as const, message: "kept squash" },
+    ];
+    const mixed = combineRebaseRows(withFixupAndDrop, new Set(["a", "b"]), "squash");
+    expect(actions(mixed.rows)).toEqual(["a:reword", "b:fixup", "b1:fixup", "b2:fixup", "d:drop"]);
+    expect(mixed.rows[0]).toMatchObject({ message: "a\n\n\nb\n\n\nkept squash" });
+
+    const text = "p a111 # A\np b222 # Old B\nf -C c333 # amend! Old B\n";
+    const todo = (
+      line: number,
+      id: string,
+      summary: string,
+      extra?: { action: "fixup"; fixupMessage: "replace"; message: string },
+    ) => ({
+      kind: "commit" as const,
+      line,
+      action: "pick" as const,
+      id,
+      revision: id.slice(0, 4),
+      author: "A",
+      summary,
+      message: summary,
+      ...extra,
+    });
+    const plan = [
+      todo(0, "a1110000", "A"),
+      todo(1, "b2220000", "Old B"),
+      todo(2, "c3330000", "amend! Old B", {
+        action: "fixup",
+        fixupMessage: "replace",
+        message: "amend! Old B\n\nReplacement B",
+      }),
+    ];
+    const replaced = combineRebaseRows(nativePlanRows(plan), new Set(["a1110000", "b2220000"]), "squash");
+    expect(replaced.rows[0]).toMatchObject({ action: "reword", message: "A\n\n\nReplacement B" });
+    expect(nativePlanReply(text, plan, replaced.rows)).toEqual({
+      text: "reword a111 # A\nfixup b222 # Old B\nf c333 # amend! Old B\n",
+      rewords: { a1110000: "A\n\n\nReplacement B" },
+    });
+
+    const detached = combineRebaseRows(withFixupAndDrop, new Set(["a", "b1"]), "squash");
+    expect(detached.rows[0]).toMatchObject({ action: "reword", message: "a\n\n\ndiscarded fixup" });
+    expect(actions(detached.rows)).toEqual(["a:reword", "b1:fixup", "b:pick", "d:drop", "b2:squash"]);
   });
 
   it("builds single-commit plans for Edit Commit Message and Drop Commit", () => {

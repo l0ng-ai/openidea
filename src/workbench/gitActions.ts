@@ -1,11 +1,18 @@
 import { create } from "zustand";
 import { tx } from "@/platform/i18n";
 
-export type GitBranchActionPlace = "git.branches.popup" | "git.branch.context";
+export type GitBranchActionPlace = "git.branches.popup" | "git.branch.context" | "git.log.context";
+
+export interface GitActionCommit {
+  repository: string;
+  hash: string;
+  subject: string;
+}
 
 export interface GitActionContext {
   repositories: string[];
   branch: { name: string; fullRef: string; remote: boolean } | null;
+  commits?: GitActionCommit[];
 }
 
 export interface GitActionArgument {
@@ -21,20 +28,32 @@ export function isGitActionArgument(arg: unknown): arg is GitActionArgument {
     (context.branch === null ||
       (typeof context.branch?.name === "string" &&
         typeof context.branch.fullRef === "string" &&
-        typeof context.branch.remote === "boolean"))
+        typeof context.branch.remote === "boolean")) &&
+    (context.commits === undefined ||
+      (Array.isArray(context.commits) &&
+        context.commits.every(
+          (commit) =>
+            !!commit &&
+            typeof commit.repository === "string" &&
+            typeof commit.hash === "string" &&
+            typeof commit.subject === "string",
+        )))
   );
 }
 
 export interface GitBranchAction {
   id: string;
+  pluginId?: string;
   title?: string;
   icon?: string;
   when?: string | null;
+  submenu?: string | null;
 }
 
 export const useGitBranchActions = create<Record<GitBranchActionPlace, readonly GitBranchAction[]>>(() => ({
   "git.branches.popup": [],
   "git.branch.context": [],
+  "git.log.context": [],
 }));
 
 export function gitBranchActions(place: GitBranchActionPlace): readonly GitBranchAction[] {

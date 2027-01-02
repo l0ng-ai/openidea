@@ -55,7 +55,7 @@ impl Pending {
             return Ok(None);
         }
         let endpoint = phone.endpoint().await?;
-        let (link, _) = dial(endpoint, &self.peer.addr, true).await?;
+        let (link, _) = dial(&endpoint, &self.peer.addr, true).await?;
         let status = match ide_pair::unpair(link, &self.peer.pairing_id).await {
             Ok(true) => None,
             Ok(false) => Some(Status::Replaced),
@@ -141,7 +141,7 @@ mod tests {
         assert_eq!(restored.saved(Computers).unwrap().count(), 0);
         let peer = restored.records(Computers).unwrap().pop().unwrap();
         let request = Pending { list: Computers, peer };
-        restored.endpoint.set(endpoint).unwrap();
+        restored.set_endpoint(endpoint).await;
         let listener = Listener::start(
             host,
             DeviceStore::load(dir.path().join("devices.json")),
@@ -170,7 +170,7 @@ mod tests {
         host.pairing_id = "replacement".into();
         phone.remember_paired_host(host.clone()).unwrap();
         assert!(request.deliver(&phone).await.unwrap().is_none());
-        assert!(phone.endpoint.get().is_none());
+        assert!(!phone.has_endpoint());
         assert_eq!(phone.saved(Servers).unwrap().next().unwrap().pairing_id, host.pairing_id);
     }
 

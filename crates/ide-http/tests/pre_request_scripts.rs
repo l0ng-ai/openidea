@@ -509,3 +509,21 @@ fn large_uploads_are_outside_the_script_budget() {
     )
     .unwrap();
 }
+
+#[test]
+fn promise_jobs_run_after_one_that_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = "< {%\nPromise.resolve().then(() => { throw new Error('handled'); }).catch(() => request.variables.set('a', '1'));\nPromise.resolve().then(() => request.variables.set('b', '2'));\n%}\nGET http://localhost/?a={{a}}&b={{b}}\n";
+    assert_eq!(prepare_in(dir.path(), text, 0).unwrap().url, "http://localhost/?a=1&b=2");
+    let error = prepare_error(dir.path(), "< {%\nPromise.reject(new Error('lost'));\n%}\nGET http://localhost/\n");
+    assert!(error.contains("lost"), "{error}");
+}
+
+#[test]
+fn endless_promise_jobs_are_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let started = Instant::now();
+    let text = "< {%\nconst again = () => Promise.resolve().then(again);\nagain();\n%}\nGET http://localhost/\n";
+    prepare_error(dir.path(), text);
+    assert!(started.elapsed() < Duration::from_secs(5));
+}

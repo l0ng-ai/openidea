@@ -17,6 +17,10 @@ label = "Token"
 schema = "settings.json"
 
 [[contributes.commands]]
+id = "connect-on-activate"
+title = "connect-on-activate"
+
+[[contributes.commands]]
 id = "ipc"
 title = "ipc"
 
@@ -27,6 +31,14 @@ title = "fetch"
 [[contributes.commands]]
 id = "fetch-stream"
 title = "fetch-stream"
+
+[[contributes.commands]]
+id = "appearance"
+title = "appearance"
+
+[[contributes.commands]]
+id = "websocket"
+title = "websocket"
 
 [[contributes.commands]]
 id = "window-status"

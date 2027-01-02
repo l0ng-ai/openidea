@@ -55,6 +55,7 @@ impl MappedPatchGroup {
         }
         for (file, (index, _)) in preview.into_iter().zip(&self.entries) {
             files[*index].applies = file.applies;
+            files[*index].exists = file.exists;
         }
         Ok(())
     }
@@ -64,8 +65,8 @@ impl MappedPatchGroup {
         self.group.file_diff(repo, path, encoding)
     }
 
-    pub fn apply(&self, repo: &Repo) -> IdeResult<ApplyOutcome> {
-        let outcome = self.group.apply(repo)?;
+    pub fn apply(&self, repo: &Repo, overwrite: bool) -> IdeResult<ApplyOutcome> {
+        let outcome = self.group.apply(repo, overwrite)?;
         let absolute = |paths: Vec<String>| paths.into_iter().map(|path| to_ipc(&repo.root().join(path))).collect();
         Ok(ApplyOutcome { applied: absolute(outcome.applied), conflicts: absolute(outcome.conflicts) })
     }

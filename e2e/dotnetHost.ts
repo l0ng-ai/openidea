@@ -38,6 +38,8 @@ export async function installDotnetHost(page: Page) {
             code = 1;
           }
           window.__ipc.send(args.onOutput, { kind: "stdout", text });
+          // The backend's last chunk; without it every run waits out `dotnet()`'s two-second grace for late output.
+          window.__ipc.send(args.onOutput, { kind: "system", text: `\nProcess finished with exit code ${code}\n` });
           window.__ipc.emit({ type: "runExited", run, code });
         }, 20);
         return { id: run, configId: "x", name: "dotnet", pid: 1, running: true, pty: false };

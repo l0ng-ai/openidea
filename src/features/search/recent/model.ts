@@ -53,7 +53,8 @@ export function filterRecentFiles(
     if (query.trim()) {
       const hit = matchText(name, query);
       if (hit) indices = hit.indices;
-      else if (!matchText(rel, query)) continue;
+      // Scattered letters of a deep path match almost any query, so a path has to match word by word.
+      else if (!matchText(rel, query, { wordAligned: true })) continue;
     }
     out.push({
       path,
@@ -61,6 +62,41 @@ export function filterRecentFiles(
       name,
       dir: isVirtualUri(path) ? virtualContainer(path) : (materializedLibraryContainer(path) ?? relDir(rel)),
       indices,
+    });
+  }
+  return out;
+}
+
+/**
+ * Recent Files (⌘E) rows for open editors that are not files (agent sessions), placed among
+ * the files by when each was last active this session: before the first file that was active
+ * less recently, else at the end.
+ */
+export function withListedEditors(
+  files: readonly RecentFileItem[],
+  tabs: readonly OpenEditorTab[],
+  listedKinds: ReadonlySet<string>,
+  query: string,
+): RecentFileItem[] {
+  const activity = new Map<string, number>(tabs.filter(isFileTab).map((t) => [t.input.path!, t.lastActive]));
+  const out = [...files];
+  const rows = tabs.filter((t) => listedKinds.has(t.input.kind)).sort((a, b) => b.lastActive - a.lastActive);
+  for (const t of rows) {
+    let indices: number[] = [];
+    if (query.trim()) {
+      const hit = matchText(t.title, query);
+      if (!hit) continue;
+      indices = hit.indices;
+    }
+    activity.set(t.input.key, t.lastActive);
+    const at = out.findIndex((f) => (activity.get(f.path) ?? 0) < t.lastActive);
+    out.splice(at < 0 ? out.length : at, 0, {
+      path: t.input.key,
+      rel: t.title,
+      name: t.title,
+      dir: "",
+      indices,
+      editor: { input: t.input, icon: t.icon },
     });
   }
   return out;
@@ -78,11 +114,20 @@ export function sharedFileNames(items: readonly RecentFileItem[]): Set<string> {
   return shared;
 }
 
-/** IDEA preselects the previous file so ⌘E ↵ toggles between the last two. */
+/**
+ * IDEA preselects the previous file so ⌘E ↵ toggles between the last two. While a query filters
+ * the list, the rows stay in recency order and the best name match is selected.
+ */
 export function initialFileIndex(items: readonly RecentFileItem[], activePath: string | null, query: string): number {
   if (!items.length) return -1;
-  if (!query && items.length > 1 && items[0]!.path === activePath) return 1;
-  return 0;
+  if (!query.trim()) return items.length > 1 && items[0]!.path === activePath ? 1 : 0;
+  let best = 0;
+  let bestScore = -Infinity;
+  items.forEach((item, i) => {
+    const score = matchText(item.name, query)?.score ?? -Infinity;
+    if (score > bestScore) [best, bestScore] = [i, score];
+  });
+  return best;
 }
 
 /** Switcher (⌃⇥) files: only open editors, most recently opened first. */
@@ -95,6 +140,11 @@ export function switcherPaths(recent: readonly string[], open: readonly string[]
 }
 
 const isFileTab = (t: OpenEditorTab) => !!t.input.path && (t.input.kind === "file" || t.input.kind === "virtual");
+
+/** Switcher rows only consult recent files to order open editors not active this session. */
+export function switcherNeedsRecent(tabs: readonly OpenEditorTab[]): boolean {
+  return tabs.some((t) => t.lastActive === 0 && isFileTab(t));
+}
 
 /**
  * Switcher (⌃⇥) rows: every open editor, like IDEA (whose editors are all files). Tabs active

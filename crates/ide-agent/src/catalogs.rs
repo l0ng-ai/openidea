@@ -1,7 +1,8 @@
 //! Model availability for new tasks. Sessions own selections; discovery owns catalogs.
 
 use crate::{
-    AgentCommand, AgentConfigOption, AgentEvent, AgentModelCatalog, Known, Shared, acp, config, native, provider,
+    AgentCommand, AgentConfigOption, AgentEvent, AgentModelCatalog, AgentSubagentType, Known, Shared, acp, config,
+    native, provider,
 };
 use ide_core::{IdeError, IdeResult};
 use parking_lot::Mutex;
@@ -117,7 +118,7 @@ struct LaunchContext {
 impl LaunchContext {
     fn new(spec: provider::ProviderSpec, root: &std::path::Path) -> Self {
         let resolved = spec.clone().resolve_for_launch(root);
-        let executable = dunce::canonicalize(&resolved.command).unwrap_or_else(|_| PathBuf::from(&resolved.command));
+        let executable = ide_core::canonicalize(&resolved.command).unwrap_or_else(|_| PathBuf::from(&resolved.command));
         let metadata = std::fs::metadata(&executable).ok();
         Self {
             spec,
@@ -172,6 +173,7 @@ pub(crate) struct Discovered {
     pub resumed_without_models: bool,
     pub config: Vec<AgentConfigOption>,
     pub commands: Option<Vec<AgentCommand>>,
+    pub subagent_types: Vec<AgentSubagentType>,
     pub levels: BTreeMap<String, Vec<AgentConfigOption>>,
 }
 
@@ -320,7 +322,7 @@ impl AgentCatalogs {
         cwd: &std::path::Path,
         fingerprint: &str,
     ) -> Option<DiscoverySession<'a>> {
-        if cwd != dunce::canonicalize(&shared.paths.project_root).ok()?.as_path() {
+        if cwd != ide_core::canonicalize(&shared.paths.project_root).ok()?.as_path() {
             return None;
         }
         let key = Self::key(shared, &spec.id);
@@ -784,6 +786,7 @@ impl AgentCatalogs {
                 if let Some(commands) = found.commands {
                     known.commands.insert(shared.root_key(), commands);
                 }
+                known.keep_subagent_types(shared.root_key(), found.subagent_types);
                 let root = shared.root_key();
                 let reserved = known.catalogs.get_mut(&root).and_then(|saved| {
                     if saved.fingerprint == entry.context.fingerprint() { saved.unused_session.take() } else { None }
@@ -988,6 +991,7 @@ async fn discover(
                     &serde_json::json!({ "availableCommands": found.commands }),
                     spec.base_id(),
                 )),
+                subagent_types: found.subagent_types,
                 config: config::options_of(&serde_json::json!({ "configOptions": found.options })),
                 levels: found
                     .settings
@@ -1016,6 +1020,7 @@ async fn discover(
                         &serde_json::json!({ "availableCommands": found.commands }),
                         spec.base_id(),
                     )),
+                    subagent_types: Vec::new(),
                     config: config::options_of(&serde_json::json!({ "configOptions": found.options })),
                     levels: found
                         .per_model

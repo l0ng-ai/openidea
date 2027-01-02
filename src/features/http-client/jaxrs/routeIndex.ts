@@ -6,7 +6,7 @@
 import { onEditorEvent } from "@/editor/api";
 import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { ipcPath, isSameOrInside } from "@/platform/paths";
-import { projectFolder, relativePath, useProject } from "@/platform/project";
+import { relativePath, useProject } from "@/platform/project";
 import { endpointsChanged, registerEndpointProvider, type EndpointEntry } from "@/workbench/contributions";
 import { constantPool, resetConstantPool, type ConstantPool } from "../spring/constants";
 import type { Controller, ExternalConstant } from "../spring/endpoints";
@@ -17,6 +17,8 @@ import {
   onJavaRouteInvalidated,
   scanJavaRouteSources,
 } from "../spring/routeIndex";
+import { indexKey } from "../indexKey";
+import { routeFolder } from "../routeSources";
 import { parseSource, type SourceFile } from "../spring/source";
 import {
   customHttpMethodNames,
@@ -42,7 +44,7 @@ const JAXRS_OWNERS = ["Path", "Application", "HttpMethod", "GET", "POST", "PUT",
 const CONFIG_NAMES = ["application.properties", "application.yml", "application.yaml"] as const;
 const utf8 = new TextEncoder();
 
-type Change = "read" | "gone" | "gone under";
+export type Change = "read" | "gone" | "gone under";
 
 interface Snapshot {
   sources: Map<string, JaxrsSource>;
@@ -204,9 +206,9 @@ function isGenerated(path: string): boolean {
   );
 }
 
-const normal = (p: string) => (p.charCodeAt(0) === 47 && p.charCodeAt(1) !== 47 ? p : ipcPath(p));
+export const normal = (p: string) => (p.charCodeAt(0) === 47 && p.charCodeAt(1) !== 47 ? p : ipcPath(p));
 
-function foldersOf(paths: Iterable<string>): Set<string> {
+export function foldersOf(paths: Iterable<string>): Set<string> {
   const out = new Set<string>();
   for (const path of paths)
     for (let i = path.lastIndexOf("/"); i > 0 && !out.has(path.slice(0, i)); i = path.lastIndexOf("/", i - 1))
@@ -245,15 +247,17 @@ function sourcesChanged(changes: (readonly [string, Change])[]): void {
   endpointsChanged();
 }
 
-/** Whether `text` matches the backend's JAX-RS filter (`routes.rs`). */
-export function declaresJaxrs(path: string, text: string): boolean {
+/** The backend's limits for any Java / Kotlin source: its size, and not an installed package's. */
+export function isScannable(path: string, text: string): boolean {
   const tooLarge =
     text.length > MAX_FILE_BYTES || (text.length * 3 > MAX_FILE_BYTES && utf8.encode(text).length > MAX_FILE_BYTES);
+  return !tooLarge && !path.split("/").includes("site-packages");
+}
+
+/** Whether `text` matches the backend's JAX-RS filter (`routes.rs`). */
+export function declaresJaxrs(path: string, text: string): boolean {
   return (
-    !tooLarge &&
-    !path.split("/").includes("site-packages") &&
-    JAXRS_WORDS.some((w) => text.includes(w)) &&
-    JAXRS_OWNERS.some((w) => text.includes(w))
+    isScannable(path, text) && JAXRS_WORDS.some((w) => text.includes(w)) && JAXRS_OWNERS.some((w) => text.includes(w))
   );
 }
 
@@ -267,8 +271,8 @@ function moduleOf(path: string, base: string): { module: string; isTest: boolean
   return { module: base, isTest: false };
 }
 
-function sourceAt(root: string, project: ProjectInfo | null, path: string, text: string): JaxrsSource | null {
-  const folder = project ? projectFolder(project, path)?.root : root;
+export function sourceAt(root: string, project: ProjectInfo | null, path: string, text: string): JaxrsSource | null {
+  const folder = project ? routeFolder(project, path)?.root : root;
   if (!folder) return null;
   const base = ipcPath(folder).replace(/\/$/, "");
   if (!isSameOrInside(path, base)) return null;
@@ -276,13 +280,9 @@ function sourceAt(root: string, project: ProjectInfo | null, path: string, text:
   return { path, rel: relativePath(base, path), module, isTest, text, file: parseSource(text) };
 }
 
-function projectOf(root: string): ProjectInfo | null {
+export function projectOf(root: string): ProjectInfo | null {
   const current = useProject.getState().project;
   return current?.root === root ? current : null;
-}
-
-function indexKey(root: string, project: ProjectInfo | null): string {
-  return JSON.stringify([root, project?.workspace?.projects ?? null]);
 }
 
 function ensureIndex(root: string): Index {
@@ -330,11 +330,13 @@ function comparePaths(a: string, b: string): number {
   return x.length - y.length;
 }
 
-async function reread(
+/** `sources` with the changed files read again (or dropped); `declares` is the backend's filter for them. */
+export async function reread(
   sources: Map<string, JaxrsSource>,
   pendingChanges: Map<string, Change>,
   root: string,
   project: ProjectInfo | null,
+  declares: (path: string, text: string) => boolean = declaresJaxrs,
 ): Promise<Map<string, JaxrsSource>> {
   const changes = new Map<string, "read" | "gone">();
   const gone = [...pendingChanges].filter(([, change]) => change === "gone under").map(([path]) => path);
@@ -350,7 +352,7 @@ async function reread(
   const read = new Map(paths.map((path, i) => [path, texts[i]]));
   const found = new Map<string, JaxrsSource>();
   for (const [path, text] of read) {
-    if (text == null || text === sources.get(path)?.text || !declaresJaxrs(path, text)) continue;
+    if (text == null || text === sources.get(path)?.text || !declares(path, text)) continue;
     const source = sourceAt(root, project, path, text);
     if (source) found.set(path, source);
   }
@@ -485,9 +487,9 @@ async function settle(root: string): Promise<{ entry: Index; snapshot: Snapshot 
     const configCache = entry.quarkusPaths;
     const quarkusPaths = await ensureQuarkusPaths(sources.values(), configCache);
     const pool = constantPool();
-    await pool.load([...sources.values()].map((s) => s.file));
+    await pool.loadAll([...sources.values()].map((s) => s.file));
     const extras = await loadMissingSubresources(sources, root, project, quarkusPaths);
-    if (extras.size) await pool.load([...extras.values()].map((s) => s.file));
+    if (extras.size) await pool.loadAll([...extras.values()].map((s) => s.file));
     const folders = foldersOf([...sources.keys(), ...extras.keys()]);
     const dotted = new Set([...folders].filter((dir) => dir.lastIndexOf(".") > dir.lastIndexOf("/")));
     entry.folders = { plain: new Set([...folders].filter((dir) => !dotted.has(dir))), dotted };
@@ -522,6 +524,17 @@ export async function jaxrsRouteIndex(root: string | null): Promise<EndpointEntr
   return snapshot.routes;
 }
 
+/** Constants as of a snapshot's `pool`, then those loaded since. */
+export function snapshotConstants(pool: ConstantPool): (file: SourceFile) => ExternalConstant {
+  const live = constantPool();
+  return (file) => {
+    const settled = pool.resolverFor(file);
+    if (live === pool) return settled;
+    const current = live.resolverFor(file);
+    return (qualifier, name) => settled(qualifier, name) ?? current(qualifier, name);
+  };
+}
+
 function controllersWithOverlay(root: string, snapshot: Snapshot, path: string, text: string): Controller[] {
   const norm = ipcPath(path);
   const project = projectOf(root);
@@ -529,15 +542,8 @@ function controllersWithOverlay(root: string, snapshot: Snapshot, path: string, 
   const overlay = sourceAt(root, project, norm, text);
   if (overlay) combined.set(norm, overlay);
   else return jaxrsControllers(text, (f) => constantPool().resolverFor(f));
-  const currentPool = constantPool();
-  const external = (f: SourceFile): ExternalConstant => {
-    const snapResolver = snapshot.pool.resolverFor(f);
-    if (currentPool === snapshot.pool) return snapResolver;
-    const liveResolver = currentPool.resolverFor(f);
-    return (qualifier, name) => snapResolver(qualifier, name) ?? liveResolver(qualifier, name);
-  };
   return jaxrsControllersInSources(norm, [...combined.values()], {
-    external,
+    external: snapshotConstants(snapshot.pool),
     quarkusPaths: snapshot.quarkusPaths,
   });
 }

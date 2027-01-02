@@ -17,8 +17,9 @@ import {
   splitJvmArgs,
   vmOptionsField,
 } from "./jvmTypes";
-import { withMavenTests } from "./mavenTests";
+import { mavenPackagePattern, withMavenTests } from "./mavenTests";
 import { useRun } from "./store";
+import { withParams } from "./types";
 
 type TestKind = "all" | "package" | "class" | "method" | "pattern";
 
@@ -64,7 +65,7 @@ export function junitCommandLine(
     }
     case "package": {
       const pkg = p.packageName?.trim();
-      if (pkg) args = maven ? withMavenTests(args, `${pkg}.**.*`) : [...args, "--tests", `${pkg}.*`];
+      if (pkg) args = maven ? withMavenTests(args, mavenPackagePattern(pkg)) : [...args, "--tests", `${pkg}.*`];
       break;
     }
     case "pattern": {
@@ -153,6 +154,11 @@ export const junitType: RunConfigTypeContribution = {
     vmOptionsField("Passed to the JVM that runs the tests, not to Maven or Gradle"),
   ],
   commandLine: (p) => junitCommandLine(p, useRun.getState().configs),
+  // Imported configurations (JetBrains' JUnit type) store the selector only: the command line is
+  // the module's build command, as when the form saves.
+  async prepareImport(config) {
+    return { config: withParams(config, { ...(config.params ?? {}) }, junitType) };
+  },
   async prepareLaunch(config) {
     const p = config.params ?? {};
     const cls = ["class", "method"].includes(kindOf(p)) ? p.className?.trim() : undefined;

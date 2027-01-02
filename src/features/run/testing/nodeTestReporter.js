@@ -31,10 +31,11 @@ export default async function* reporter(source) {
     }
     const path = [...(file ? [file] : []), ...(self ? [] : [...names.slice(0, data.nesting), data.name])];
     const details = data.details ?? {};
+    // Node reports a failing `todo` test as test:fail too, but doesn't count it as a failure.
+    const failed = type === "test:fail" && data.todo === undefined;
     const record = {
       path,
-      status:
-        type === "test:fail" ? "failed" : data.skip !== undefined || data.todo !== undefined ? "skipped" : "passed",
+      status: failed ? "failed" : data.skip !== undefined || data.todo !== undefined ? "skipped" : "passed",
       ms: details.duration_ms,
       line: self ? undefined : data.line,
       col: self ? undefined : data.column,

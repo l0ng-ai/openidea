@@ -38,7 +38,8 @@ vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
 vi.mock("@/platform/dialog", () => ({ open: async () => "/work" }));
 
 import { emitLocalIdeEvent } from "@/platform/ipc";
-import { CloneDialog, installCloneFinishedEvents } from "../clone";
+import { CloneDialog } from "../clone";
+import { installCloneFinishedEvents } from "../cloneHandoff";
 import { resetSvnLocationsForTests } from "../svnLocations";
 
 beforeEach(() => {

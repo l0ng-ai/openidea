@@ -6,10 +6,13 @@ import { executeAction } from "@/platform/actions";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
+import { loadInstalledBrowsers, useInstalledBrowsers } from "@/platform/webBrowsers";
 import { choosePath } from "@/platform/choosePath";
 import { Button, Checkbox, Dialog, Icon, IconButton, Input, Menu, Select, Tabs, T, type MenuItem } from "@/ui";
 import { useTx } from "@/platform/i18n";
+import { formatBinding } from "@/platform/keymap";
 import { BeforeLaunchTasks } from "./BeforeLaunchTasks";
+import { browserSelectOptions } from "./browserField";
 import {
   TOMCAT_BUILD_TASK,
   tomcatBrowserUrl,
@@ -17,6 +20,7 @@ import {
   withTomcatDeployments,
   type TomcatDeployment,
 } from "./tomcat";
+import { enhancedRedefinitionField } from "./jvmTypes";
 import styles from "./Run.module.css";
 
 const NO_CONFIGS: readonly RunConfig[] = [];
@@ -104,6 +108,10 @@ export function TomcatSettings({
   const [savedServers, setSavedServers] = useState<TomcatServerProfile[]>(() => loadSavedServers());
   const [appServersOpen, setAppServersOpen] = useState(false);
   const [vmDialogOpen, setVmDialogOpen] = useState(false);
+  const installedBrowsers = useInstalledBrowsers((s) => s.list);
+  useEffect(() => {
+    void loadInstalledBrowsers();
+  }, []);
   const [deployMenuOpen, setDeployMenuOpen] = useState(false);
   const [jreMenuOpen, setJreMenuOpen] = useState(false);
   const [detectedJdks, setDetectedJdks] = useState<Array<{ label: string; path: string }>>([]);
@@ -447,6 +455,14 @@ export function TomcatSettings({
                   onChange={(on) => setParams({ openBrowser: on ? "true" : "false" })}
                   label="After launch"
                 />
+                <div className={styles.tomcatBrowserSelect}>
+                  <Select
+                    aria-label="Browser"
+                    value={config.params?.browser?.trim() === "default" ? "" : (config.params?.browser?.trim() ?? "")}
+                    options={browserSelectOptions(installedBrowsers, config.params?.browser)}
+                    onChange={(v) => setParams({ browser: v })}
+                  />
+                </div>
               </div>
               <div className={styles.tomcatUrlRow}>
                 <span className={styles.tomcatUrlLabel}>
@@ -480,7 +496,7 @@ export function TomcatSettings({
                   icon="expand-all"
                   size="small"
                   iconSize={13}
-                  title="Expand (⇧⏎)"
+                  title={tx`Expand (${formatBinding("Shift+Enter")})`}
                   className={styles.tomcatInlineIconBtn}
                   onClick={() => setVmDialogOpen(true)}
                 />
@@ -570,6 +586,17 @@ export function TomcatSettings({
                   items={jreMenuItems}
                   placement="bottom-end"
                   onClose={() => setJreMenuOpen(false)}
+                />
+              </div>
+            </div>
+
+            <div className={styles.tomcatFormRow}>
+              <span />
+              <div title={tx(enhancedRedefinitionField.hint)}>
+                <Checkbox
+                  checked={config.params?.enhancedClassRedefinition === "true"}
+                  onChange={(on) => setParams({ enhancedClassRedefinition: on ? "true" : "" })}
+                  label={enhancedRedefinitionField.label}
                 />
               </div>
             </div>
@@ -800,7 +827,7 @@ export function TomcatSettings({
                     icon="folder-open"
                     size="small"
                     iconSize={13}
-                    title="Browse… (⇧⏎)"
+                    title={tx`Browse… (${formatBinding("Shift+Enter")})`}
                     disabled={config.outputFile === null || config.outputFile === undefined}
                     className={styles.tomcatInlineIconBtn}
                     onClick={() =>
@@ -1579,7 +1606,7 @@ function AddTomcatServerDialog({
               icon="folder-open"
               size="small"
               iconSize={13}
-              title="Browse… (⇧⏎)"
+              title={tx`Browse… (${formatBinding("Shift+Enter")})`}
               className={styles.tomcatInlineIconBtn}
               onClick={() => {
                 if (isTauri()) {
@@ -1629,7 +1656,7 @@ function AddTomcatServerDialog({
               icon="folder-open"
               size="small"
               iconSize={13}
-              title="Browse… (⇧⏎)"
+              title={tx`Browse… (${formatBinding("Shift+Enter")})`}
               className={styles.tomcatInlineIconBtn}
               onClick={() => {
                 if (isTauri()) {

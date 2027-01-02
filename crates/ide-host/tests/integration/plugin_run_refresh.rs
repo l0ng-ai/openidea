@@ -27,7 +27,7 @@ fn fixture() -> PathBuf {
 #[tokio::test(flavor = "multi_thread")]
 async fn plugin_refresh_run_configurations_end_to_end() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let root = base.join("project");
     let other_root = base.join("other-project");
     std::fs::create_dir(&root).unwrap();

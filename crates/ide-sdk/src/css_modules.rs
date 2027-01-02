@@ -51,7 +51,7 @@ mod tests {
     #[test]
     fn a_tsconfig_with_cmk_options_turns_it_on() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = &dunce::canonicalize(tmp.path()).unwrap();
+        let root = &ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir_all(root.join("apps/web/node_modules/dep")).unwrap();
         std::fs::write(root.join("tsconfig.json"), "{ // no CSS Modules Kit\n \"compilerOptions\": {} }").unwrap();
         let on = r#"{ "cmkOptions": { "enabled": true } }"#;

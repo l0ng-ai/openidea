@@ -203,6 +203,28 @@ describe("showCachedListings", () => {
     expect(isReadOnlyPath(`${ROOT}/a.txt`)).toBe(true);
   });
 
+  it("lifts the cached state when the server refuses one folder", async () => {
+    const secret = { ...entry(`${ROOT}/secret`), kind: "dir" as const };
+    setProjectFsForTests(
+      {
+        readDir: async (path: string): Promise<FileEntry[]> => {
+          if (path !== ROOT) throw new IpcError({ kind: "permissionDenied", message: "denied" });
+          return [secret, entry(`${ROOT}/a.txt`)];
+        },
+      } as ProjectFs,
+      ROOT,
+    );
+    initProjectTree(ROOT, "app");
+    const cached = new Map([
+      [ROOT, [secret]],
+      [secret.path, [entry(`${secret.path}/old.txt`)]],
+    ]);
+    await showCachedListings(ROOT, cached, new Set([secret.path]), 1);
+    expect(useProjectTree.getState().cached).toBeNull();
+    expect(names(ROOT)).toEqual(["secret", "a.txt"]);
+    expect(names(secret.path)).toEqual([]);
+  });
+
   it("View › Reload from Disk retries a failed refresh and lifts the cached state", async () => {
     setProjectFsForTests(
       {

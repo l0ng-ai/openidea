@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 /// Bumped when [`UiDecl`]'s serialized shape changes.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 pub struct ContributionIndex {
     dir: PathBuf,

@@ -139,6 +139,17 @@ with a warning tint (and switches automatically back to **`P2P: <host>`** if dir
 Hovering over the badge displays whether the active transport is **Direct P2P**, **Custom relay**, or **Public relay**,
 along with the current round-trip time (RTT).
 
+## Choosing between Direct P2P, Relay, and SSH
+
+Because you can switch a live window between P2P and SSH at any time, use the transport that best matches your current
+network:
+
+| Transport                   | Latency & responsiveness                                                                                        | File transfers & bulk traffic                                                                                                   | When to prefer it                                                                                                                           |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Direct P2P** (UDP / QUIC) | Fast connect and multi-window reuse; independent QUIC streams avoid TCP head-of-line blocking under packet loss | Fast streaming transfers without SFTP request/reply overhead; background plugin syncs use a separate stream                     | Default when UDP hole punching succeeds (LAN, home broadband, or lossy Wi-Fi/WAN)                                                           |
+| **SSH** (TCP)               | Low, predictable latency on direct LAN/VPN links; carries all channels over one TCP stream                      | Consistent TCP throughput on clean links; Remote Host transfers use SFTP (more round-trip overhead on high-RTT links)           | When SSH is directly reachable and UDP is blocked (corporate VPN/firewall or `ProxyJump`)                                                   |
+| **Relayed P2P** (Relay hop) | Higher RTT due to the extra relay hop; upgrades to Direct P2P automatically if UDP later becomes reachable      | **Public relay** is rate-limited (OpenIDEA skips automatic upload of large plugin packages over it); custom relays are uncapped | Behind strict NAT/firewalls when SSH isn't reachable — prefer **SSH** or a **custom relay** (`OPENIDEA_IROH_RELAY_URL`) for heavy transfers |
+
 ## Remote Host file browser & transfers
 
 Paired P2P hosts appear as **`P2P: <host>`** in the **Remote Host** tool window alongside Deployment servers and direct

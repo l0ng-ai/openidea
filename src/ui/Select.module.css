@@ -88,6 +88,11 @@
   min-height: 0;
   max-height: 320px;
 }
+.separator {
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
 .check {
   width: 12px;
   flex: none;

@@ -1,4 +1,5 @@
 /** Cancellable LSP queries shared by Refactor This, the Refactor menu actions and Safe Delete. */
+import { customFileTypes } from "@/platform/customFileTypes";
 import type { EditorView } from "@codemirror/view";
 import type { CodeActionQuery, IdeError } from "@/bindings";
 import { IpcError, call, commands, isTauri, nextRequestId } from "@/platform/ipc";
@@ -45,6 +46,8 @@ let names: Promise<Map<string, string>> | null = null;
 
 /** Display name of a language id ("rust" → "Rust"). */
 export async function languageName(id: string): Promise<string> {
+  const custom = customFileTypes()[id];
+  if (custom) return custom.name;
   if (isTauri()) {
     names ??= commands
       .languages()

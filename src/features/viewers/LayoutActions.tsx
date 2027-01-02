@@ -1,5 +1,5 @@
 import { IconButton } from "@/ui";
-import type { LayoutMode } from "./layoutModes";
+import type { LayoutMode } from "@/workbench/layoutModes";
 import type { MarkdownLayoutMode } from "./markdown/modes";
 import styles from "./markdown/Markdown.module.css";
 

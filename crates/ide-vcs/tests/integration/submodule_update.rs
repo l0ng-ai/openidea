@@ -47,7 +47,7 @@ fn check_submodule_status(cli: bool) {
     use ChangeKind::{Modified, Untracked};
 
     let temp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(temp.path()).unwrap();
+    let root = ide_core::canonicalize(temp.path()).unwrap();
     let library = root.join("library");
     let workspace = root.join("workspace");
     init(&library, "library.txt");
@@ -92,7 +92,7 @@ fn check_submodule_status(cli: bool) {
 #[test]
 fn submodule_rollback_restores_the_chosen_version_without_discarding_child_edits() {
     let temp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(temp.path()).unwrap();
+    let root = ide_core::canonicalize(temp.path()).unwrap();
     let library = root.join("library");
     let workspace = root.join("workspace");
     init(&library, "library.txt");
@@ -147,7 +147,7 @@ fn submodule_rollback_restores_the_chosen_version_without_discarding_child_edits
 #[test]
 fn submodule_rollback_recreates_missing_directories_from_head_or_index() {
     let temp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(temp.path()).unwrap();
+    let root = ide_core::canonicalize(temp.path()).unwrap();
     let workspace = root.join("workspace");
     init(&workspace, "root.txt");
     let recorded = commit(&workspace, "root");
@@ -175,7 +175,7 @@ fn submodule_rollback_recreates_missing_directories_from_head_or_index() {
 #[test]
 fn worktrees_report_the_submodule_checkout_from_either_worktree() {
     let temp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(temp.path()).unwrap();
+    let root = ide_core::canonicalize(temp.path()).unwrap();
     let library = root.join("library");
     let workspace = root.join("workspace");
     init(&library, "library.txt");
@@ -207,7 +207,7 @@ fn worktrees_report_the_submodule_checkout_from_either_worktree() {
 #[test]
 fn diff_entries_keep_committed_index_and_checkout_gitlinks_distinct() {
     let temp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(temp.path()).unwrap();
+    let root = ide_core::canonicalize(temp.path()).unwrap();
     let library = root.join("library");
     let workspace = root.join("workspace");
     init(&library, "library.txt");
@@ -253,7 +253,7 @@ fn diff_entries_keep_committed_index_and_checkout_gitlinks_distinct() {
 #[test]
 fn project_update_follows_detached_gitlinks_and_preserves_staged_changes() {
     let temp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(temp.path()).unwrap();
+    let root = ide_core::canonicalize(temp.path()).unwrap();
     let upstream = root.join("upstream");
     let library = root.join("library");
     let leaf = root.join("leaf");

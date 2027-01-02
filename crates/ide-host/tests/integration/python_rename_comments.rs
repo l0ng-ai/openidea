@@ -77,7 +77,7 @@ fn read(path: &Path) -> String {
 #[ignore = "needs basedpyright-langserver on PATH"]
 async fn python_rename_searches_comments_and_strings() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir_all(&root).unwrap();
     let (lib, app, notes, closed) =
         (root.join("lib.py"), root.join("app.py"), root.join("notes.md"), root.join("x.py"));

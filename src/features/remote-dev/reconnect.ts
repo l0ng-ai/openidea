@@ -132,7 +132,7 @@ export function installReconnect(
     if (state.session?.host !== e.host || state.takenOver) return;
     const takenOver = e.takenOver === true;
     const run = ++generation;
-    useRemote.setState({ lost: e.host, takenOver });
+    useRemote.setState({ lost: e.host, takenOver, irohLink: null });
     if (!takenOver && e.oomMessage) {
       clearPassive();
       const localFolder = state.session.target.kind === "devContainer" ? state.session.target.folder : null;

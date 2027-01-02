@@ -23,7 +23,7 @@ fn row(name: &str, default: &str, index: i32) -> SignatureParameter {
 #[ignore = "needs pylsp with rope on PATH"]
 async fn changes_a_signature_from_unsaved_buffers_then_undoes_it() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("app");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("app");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("pyproject.toml"), "[project]\nname = \"app\"\n").unwrap();
     std::fs::write(root.join("lib.py"), "def f(a, b=2):\n    return a\n").unwrap();
@@ -96,7 +96,7 @@ async fn changes_a_signature_from_unsaved_buffers_then_undoes_it() {
 #[ignore = "needs pylsp with rope on PATH"]
 async fn a_closed_file_with_a_byte_order_mark_keeps_its_first_character() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("app");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("app");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("lib.py"), "def f(a, b):\n    return a\n").unwrap();
     std::fs::write(root.join("use.py"), "\u{feff}from lib import f\n\nf(1, 2)\n").unwrap();

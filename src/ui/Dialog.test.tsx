@@ -6,6 +6,8 @@ import { Checkbox } from "./Checkbox";
 import { Popup } from "./Popup";
 import { isPopupOpen, openLayer } from "./popupState";
 import { usePlatform } from "@/platform/platformInfo";
+import { registerAction } from "@/platform/actions";
+import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { Dialog, dialogPlatformOf, orderDialogButtons, type DialogButton, type DialogPlatform } from "./Dialog";
 
 const labels = (bs: readonly DialogButton[]) => bs.map((b) => b.label);
@@ -152,11 +154,11 @@ describe("Dialog chrome", () => {
     const down = (el: Element, x: number) => fireEvent.pointerDown(el, { button: 0, clientX: x, clientY: 10 });
     down(handle.querySelector("button")!, 10);
     down(dialog.querySelector("div:last-child")!, 10);
-    expect(dialog.style.translate).toBe("");
+    expect([dialog.style.left, dialog.style.top]).toEqual(["", ""]);
     down(handle, 10);
     fireEvent.pointerMove(window, { buttons: 1, clientX: 200, clientY: 40 });
     fireEvent.pointerUp(window);
-    expect(dialog.style.translate).toBe("190px 30px");
+    expect([dialog.style.left, dialog.style.top]).toEqual(["190px", "30px"]);
   });
 
   it("resizes a top popup by its corner, keeping its top edge, and reports the size", () => {
@@ -181,7 +183,7 @@ describe("Dialog chrome", () => {
     fireEvent.pointerMove(window, { buttons: 1, clientX: 500, clientY: 300 });
     fireEvent.pointerUp(window);
     expect([dialog.style.width, dialog.style.height]).toEqual(["500px", "300px"]);
-    expect(dialog.style.translate).toBe("250px 0px");
+    expect([dialog.style.left, dialog.style.top]).toEqual(["250px", ""]);
     expect(onResized).toHaveBeenCalledExactlyOnceWith({ w: 500, h: 300 });
   });
 
@@ -266,7 +268,7 @@ describe("Dialog chrome", () => {
     fireEvent.pointerMove(window, { buttons: 1, clientX: 120, clientY: 150 });
     fireEvent.pointerUp(window);
     expect([dialog.style.width, dialog.style.height]).toEqual(["480px", "300px"]);
-    expect(dialog.style.translate).toBe("-40px 0px");
+    expect([dialog.style.left, dialog.style.top]).toEqual(["-40px", ""]);
     expect(onResized).toHaveBeenCalledExactlyOnceWith({ w: 480, h: 300 });
   });
 
@@ -304,7 +306,7 @@ describe("Dialog chrome", () => {
     fireEvent.pointerMove(window, { buttons: 1, clientX: 350, clientY: 70 });
     fireEvent.pointerUp(window);
     expect([topDialog.style.width, topDialog.style.height]).toEqual(["400px", "350px"]);
-    expect(topDialog.style.translate).toBe("0px -50px");
+    expect([topDialog.style.left, topDialog.style.top]).toEqual(["", "-50px"]);
     expect(onResizedTop).toHaveBeenCalledExactlyOnceWith({ w: 400, h: 350 });
     unmount();
 
@@ -340,7 +342,7 @@ describe("Dialog chrome", () => {
     fireEvent.pointerMove(window, { buttons: 1, clientX: 350, clientY: 90 });
     fireEvent.pointerUp(window);
     expect([centerDialog.style.width, centerDialog.style.height]).toEqual(["400px", "360px"]);
-    expect(centerDialog.style.translate).toBe("0px -30px");
+    expect([centerDialog.style.left, centerDialog.style.top]).toEqual(["", "-30px"]);
     expect(onResizedCenter).toHaveBeenCalledExactlyOnceWith({ w: 400, h: 360 });
   });
 
@@ -355,7 +357,7 @@ describe("Dialog chrome", () => {
 
     fireEvent(window, new Event("resize"));
 
-    expect(dialog.style.translate).toBe("28px 0px");
+    expect([dialog.style.left, dialog.style.top]).toEqual(["28px", ""]);
   });
 
   it("marks data-resized when opened with initialSize", () => {
@@ -385,12 +387,12 @@ describe("Dialog chrome", () => {
     fireEvent.pointerDown(bar, { button: 0, clientX: 10, clientY: 10 });
     fireEvent.pointerMove(window, { buttons: 1, clientX: 60, clientY: 40 });
     fireEvent.pointerUp(window);
-    expect(dialog.style.translate).toBe("80px 30px");
+    expect([dialog.style.left, dialog.style.top]).toEqual(["80px", "30px"]);
     // The close button never starts a drag.
     fireEvent.pointerDown(within(bar).getByRole("button", { name: "Close" }), { button: 0, clientX: 10, clientY: 10 });
     fireEvent.pointerMove(window, { buttons: 1, clientX: 200, clientY: 40 });
     fireEvent.pointerUp(window);
-    expect(dialog.style.translate).toBe("80px 30px");
+    expect([dialog.style.left, dialog.style.top]).toEqual(["80px", "30px"]);
   });
 
   it("renders the help button and footer start on the left", () => {
@@ -449,6 +451,11 @@ describe("Dialog keyboard", () => {
     fireEvent.keyDown(screen.getByLabelText("Own"), { key: "Enter" });
     fireEvent.keyDown(screen.getByRole("button", { name: "Cancel" }), { key: "Enter" });
     expect(ok).not.toHaveBeenCalled();
+    // Held since it opened the dialog, Enter presses no button of it: `false`, the click was prevented.
+    const enter = (repeat: boolean) =>
+      fireEvent.keyDown(screen.getByRole("button", { name: "OK" }), { key: "Enter", repeat });
+    expect(enter(true)).toBe(false);
+    expect(enter(false)).toBe(true);
     // ⌘Enter submits from a text area.
     fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter", metaKey: true });
     fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter", metaKey: true, repeat: true });
@@ -903,5 +910,123 @@ describe("Dialog that takes no focus", () => {
     second.close();
     expect(document.activeElement).toBe(second.editor);
     expect(isPopupOpen()).toBe(false);
+  });
+});
+
+describe("the shortcut that closes a tab", () => {
+  const closeTab = vi.fn();
+  const cleanups: (() => void)[] = [];
+  const setup = (modeless: boolean) => {
+    closeTab.mockClear();
+    const keymap = useKeymap.getState();
+    useKeymap.setState({ overrides: { "editor.closeTab": ["Meta+W"] } });
+    cleanups.push(
+      registerAction({ id: "editor.closeTab", title: "Close Tab", run: closeTab }),
+      installKeyboardDispatcher(window),
+      () => useKeymap.setState(keymap),
+    );
+    const onClose = vi.fn();
+    render(
+      <>
+        <input aria-label="editor" />
+        <Dialog open title="Find in Files" modeless={modeless} onClose={onClose}>
+          <input aria-label="query" />
+        </Dialog>
+      </>,
+    );
+    return onClose;
+  };
+  const press = (label: string) =>
+    fireEvent.keyDown(screen.getByLabelText(label), { key: "w", code: "KeyW", metaKey: true });
+  afterEach(() => cleanups.splice(0).forEach((run) => run()));
+
+  it.each([false, true])("closes the dialog that has focus (modeless: %s)", (modeless) => {
+    const onClose = setup(modeless);
+    press("query");
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(closeTab).not.toHaveBeenCalled();
+  });
+
+  it("keeps a modeless dialog open for the Escape of a dialog opened from it", () => {
+    const closeInner = vi.fn();
+    const closeOuter = vi.fn();
+    render(
+      <Dialog open title="Evaluate" modeless="window" onClose={closeOuter}>
+        <Dialog open title="Value" onClose={closeInner}>
+          <input aria-label="value" />
+        </Dialog>
+      </Dialog>,
+    );
+    fireEvent.keyDown(screen.getByLabelText("value"), { key: "Escape" });
+    expect(closeInner).toHaveBeenCalledTimes(1);
+    expect(closeOuter).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the window opened later", false],
+    ["the modal opened later", true],
+  ])("Tab in a window dialog goes to the upper of it and a modal dialog: %s", (_, windowFirst) => {
+    const closeModal = vi.fn();
+    const modal = (
+      <Dialog key="modal" open title="Mark Object" onClose={closeModal}>
+        <input aria-label="label" />
+      </Dialog>
+    );
+    const beside = (
+      <Dialog key="window" open title="Evaluate" modeless="window" onClose={() => {}}>
+        <input aria-label="expression" data-autofocus="" />
+        <button type="button">History</button>
+      </Dialog>
+    );
+    render(<>{windowFirst ? [beside, modal] : [modal, beside]}</>);
+    const field = screen.getByLabelText("expression");
+    act(() => field.focus());
+    fireEvent.keyDown(field, { key: "Tab" });
+    // Under a modal dialog the window's fields are behind it: the modal takes the focus back.
+    expect(document.activeElement).toBe(
+      windowFirst ? screen.getByLabelText("label") : screen.getByRole("button", { name: "History" }),
+    );
+    expect(closeModal).not.toHaveBeenCalled();
+  });
+
+  it("gives the focus back to where it was last, however it came into a window dialog", () => {
+    const ui = (open: boolean) => (
+      <>
+        <button type="button">opener</button>
+        <button type="button">editor</button>
+        <Dialog open={open} title="Evaluate" modeless="window" onClose={() => {}}>
+          <input aria-label="expression" data-autofocus="" />
+        </Dialog>
+      </>
+    );
+    const { rerender } = render(ui(false));
+    const editor = screen.getByRole("button", { name: "editor" });
+    screen.getByRole("button", { name: "opener" }).focus();
+    rerender(ui(true));
+    editor.focus();
+    // WebKit at times: the field gets the focus from nowhere.
+    editor.blur();
+    screen.getByLabelText("expression").focus();
+    rerender(ui(false));
+    expect(document.activeElement).toBe(editor);
+  });
+
+  it("leaves the Tab of an input method to it in a window dialog", () => {
+    render(
+      <Dialog open title="Evaluate" modeless="window" onClose={() => {}}>
+        <input aria-label="expression" data-autofocus="" />
+        <button type="button">History</button>
+      </Dialog>,
+    );
+    const field = screen.getByLabelText("expression");
+    fireEvent.keyDown(field, { key: "Tab", keyCode: 229, isComposing: true });
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("still closes the tab when focus is outside a modeless dialog", () => {
+    const onClose = setup(true);
+    press("editor");
+    expect(onClose).not.toHaveBeenCalled();
+    expect(closeTab).toHaveBeenCalledTimes(1);
   });
 });

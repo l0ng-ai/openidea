@@ -33,6 +33,60 @@ describe("groupMarket", () => {
   ];
   const suggested = suggestedFor(market, new Set(["pom.xml"]));
 
+  it("sorts the full list without duplicating picks and suggestions above explicit results", () => {
+    const list = [
+      plugin("acme.rare", { downloads: 3, publishedAt: 100, updatedAt: 400 }),
+      plugin("acme.popular", { downloads: 500, featured: true }),
+      plugin("bob.maven", { downloads: 20, publishedAt: 200, updatedAt: 200 }),
+    ];
+    const updated = groupMarket(list, "", true, suggested, "updatedAt");
+    expect(updated.suggested).toEqual([]);
+    expect(updated.featured).toEqual([]);
+    expect(ids(updated.community)).toEqual(["acme.rare", "bob.maven", "acme.popular"]);
+    expect(ids(groupMarket(list, "", true, suggested, "publishedAt").community)).toEqual([
+      "bob.maven",
+      "acme.rare",
+      "acme.popular",
+    ]);
+    expect(ids(groupMarket(list, "", true, suggested, "name").community)).toEqual([
+      "bob.maven",
+      "acme.popular",
+      "acme.rare",
+    ]);
+    expect(ids(groupMarket(list, "rare", false, suggested, "downloads").community)).toEqual([
+      "acme.popular",
+      "bob.maven",
+      "acme.rare",
+    ]);
+    expect(ids(list)).toEqual(["acme.rare", "acme.popular", "bob.maven"]);
+  });
+
+  it("breaks equal dates by popularity and leaves undated entries last", () => {
+    const list = [
+      plugin("a.old", { downloads: 100 }),
+      plugin("a.one", { updatedAt: 42 }),
+      plugin("a.two", { updatedAt: 42, downloads: 3 }),
+    ];
+    expect(ids(groupMarket(list, "", false, suggested, "updatedAt").community)).toEqual(["a.two", "a.one", "a.old"]);
+  });
+
+  it("ranks by average rating, then review count and popularity, with unrated plugins last", () => {
+    const list = [
+      plugin("a.unrated", { downloads: 500 }),
+      plugin("a.new", { rating: { average: 4.5, count: 4 }, downloads: 100 }),
+      plugin("a.best", { rating: { average: 4.6, count: 3 } }),
+      plugin("a.older", { rating: { average: 4.5, count: 8 } }),
+      plugin("a.popular", { rating: { average: 4.5, count: 8 }, downloads: 10 }),
+    ];
+    expect(ids(groupMarket(list, "", true, suggested, "rating").community)).toEqual([
+      "a.best",
+      "a.popular",
+      "a.older",
+      "a.new",
+      "a.unrated",
+    ]);
+  });
+
   it("browses suggestions and picks, then every plugin by downloads", () => {
     const g = groupMarket(market, "", true, suggested);
     expect(ids(g.suggested)).toEqual(["bob.maven"]);

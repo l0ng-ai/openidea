@@ -1,11 +1,39 @@
 //! `project-structure.set` (API 1.24): Project Structure a plugin contributes, checked and
-//! turned into the settings type the IDE already reads.
+//! turned into the settings type the IDE already reads. `set-script-libraries` (API 1.26):
+//! the same for libraries of JavaScript and TypeScript code.
 
 use ide_core::settings::{
     DependencyScope, ModuleDependency, ModuleStructureSettings, ProjectLibrary, ProjectStructureSettings,
 };
 use ide_plugin::{HostError, StructureContribution};
 use std::path::{Component, Path};
+
+/// `libraries` for the language servers, or what is wrong with them.
+pub(super) fn checked_script_libraries(
+    libraries: ide_plugin::ScriptLibraries,
+) -> Result<ide_lsp::ScriptLibraries, HostError> {
+    let mut script_bytes = 0;
+    for file in &libraries.files {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        if name.ends_with(".js") {
+            script_bytes += std::fs::metadata(file).map_or(0, |m| m.len());
+        } else if !name.ends_with(".d.ts") {
+            return Err(HostError::Invalid(format!("{}: not a .d.ts or .js file", file.display())));
+        }
+    }
+    if script_bytes > ide_lsp::LIBRARY_SCRIPT_BYTES_LIMIT {
+        let limit = ide_lsp::LIBRARY_SCRIPT_BYTES_LIMIT >> 20;
+        return Err(HostError::Invalid(format!("the .js files are larger than {limit} MiB together")));
+    }
+    let lib = libraries
+        .lib
+        .iter()
+        .map(|name| {
+            ide_lsp::script_lib_file(name).ok_or_else(|| HostError::Invalid(format!("unknown lib name {name:?}")))
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(ide_lsp::ScriptLibraries { files: libraries.files, lib, shared_globals: libraries.shared_globals })
+}
 
 /// The most folders, libraries and modules one contribution holds.
 const MAX_ENTRIES: usize = 100_000;

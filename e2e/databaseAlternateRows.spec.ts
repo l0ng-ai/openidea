@@ -90,8 +90,9 @@ test("Alternate Row Colors action shades every second row", async ({ workbench: 
   const background = (cell: Locator) => cell.evaluate((el) => getComputedStyle(el).backgroundColor);
   expect((await background(cells.first())) === (await background(cells.nth(1)))).toBe(false);
 
+  // The stripes go; the row of the selected cell keeps the current row's colour.
   await toggleAlternateRowColors(page);
-  await expect.poll(() => shadedRows(grid)).toEqual([false, false, false, false]);
+  await expect.poll(() => shadedRows(grid)).toEqual([false, true, false, false]);
 });
 
 test("Settings › Tools › Database › Alternate row colors shades the open grid", async ({ workbench: page }) => {

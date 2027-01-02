@@ -15,6 +15,12 @@ describe("Generate action filter", () => {
     "Implement interface 'I'",
     "Override methods",
     "Add missing members",
+    "Add missing default members",
+    "Add missing methods",
+    "Add missing trait items",
+    "Add missing fields",
+    "Add missing match arms",
+    "Add missing branches",
     "Add derive",
     "Add impl",
     "Add getter",
@@ -43,10 +49,21 @@ describe("Generate action filter", () => {
     expect(isGenerateAction(action("添加缺少的 import", "quickfix"))).toBe(false);
   });
 
+  it("excludes import and fixAll source actions regardless of title", () => {
+    expect(isGenerateAction(action("Add missing imports", "source.addMissingImports"))).toBe(false);
+    expect(isGenerateAction(action("Generate missing imports", "source.addMissingImports.ts"))).toBe(false);
+    expect(isGenerateAction(action("Organize imports", "source.organizeImports"))).toBe(false);
+    expect(isGenerateAction(action("Generate imports", "source.fixAll"))).toBe(false);
+  });
+
   it.each([
     "Browse documentation for type T",
     "Extract declarations to new file",
     "Add import",
+    "Add missing import",
+    "Add missing imports",
+    "Add all missing imports",
+    "Add missing return statement",
     "Add test framework",
     "Add methods to documentation",
     "Declare variable",

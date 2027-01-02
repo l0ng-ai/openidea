@@ -124,8 +124,8 @@ pub async fn plots_delete(host: &Host, window: &str, paths: Vec<PathBuf>) -> Ide
 /// Paths are compared canonicalized: the watcher reports real paths, and the cache folder may be
 /// reached through a symlink.
 fn delete(dir: &Path, paths: &[PathBuf]) {
-    let Ok(dir) = dunce::canonicalize(dir) else { return };
-    let in_dir = |p: &Path| p.parent().and_then(|d| dunce::canonicalize(d).ok()).is_some_and(|d| d == dir);
+    let Ok(dir) = ide_core::canonicalize(dir) else { return };
+    let in_dir = |p: &Path| p.parent().and_then(|d| ide_core::canonicalize(d).ok()).is_some_and(|d| d == dir);
     for path in paths.iter().filter(|p| is_plot(p) && in_dir(p)) {
         let _ = std::fs::remove_file(path);
     }
@@ -177,7 +177,7 @@ mod tests {
         for f in &files {
             std::fs::write(f, b"png").unwrap();
         }
-        let reported: Vec<_> = files.iter().map(|f| dunce::canonicalize(f).unwrap()).collect();
+        let reported: Vec<_> = files.iter().map(|f| ide_core::canonicalize(f).unwrap()).collect();
         delete(&tmp.path().join("link/plots"), &reported);
         assert_eq!(files.map(|f| f.exists()), [false, true, true]);
     }
@@ -185,7 +185,7 @@ mod tests {
     #[test]
     fn reports_a_figure_once_it_is_renamed_into_place() {
         let tmp = tempfile::tempdir().unwrap();
-        let dir = dunce::canonicalize(tmp.path()).unwrap();
+        let dir = ide_core::canonicalize(tmp.path()).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let sink: SharedSink = Arc::new(move |e: IdeEvent| {
             let _ = tx.send(e);

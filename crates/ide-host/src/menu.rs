@@ -1,6 +1,7 @@
 //! The application menu as data: the spec table ([`spec`]) every window's menu is built from,
 //! and its model ([`model`]) for a menu bar drawn by the frontend. The desktop app renders the
-//! spec with the native menu API; `openidea-server --web` serves the model to the browser.
+//! spec with the native menu API; `openidea-server --web` serves the model to the browser and
+//! the phone's hosts to the phone ([`served_model`]).
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -173,6 +174,11 @@ pub const DYNAMIC_PLUGIN_TOOLS: &str = "pluginTools";
 pub const DYNAMIC_FLUTTER_BUILD: &str = "flutterBuild";
 /// Id (and `menu.` label key) of the Build › Flutter submenu.
 pub const FLUTTER_BUILD_MENU: &str = "build.flutter";
+/// Build › Android: Build APK, Build App Bundle and Clean Project, filled only when the project has
+/// Android modules with build variants. A submenu after Build › Flutter when it has items.
+pub const DYNAMIC_ANDROID_BUILD: &str = "androidBuild";
+/// Id (and `menu.` label key) of the Build › Android submenu.
+pub const ANDROID_BUILD_MENU: &str = "build.android";
 /// Build › Xcode: Clean Build Folder and Delete DerivedData, filled only when the project has
 /// Xcode schemes. A submenu after Build › Flutter when it has items, like it.
 pub const DYNAMIC_XCODE_BUILD: &str = "xcodeBuild";
@@ -181,6 +187,8 @@ pub const XCODE_BUILD_MENU: &str = "build.xcode";
 /// Build › CMake: Reload CMake Project, Reset Cache and Reload, CMake Settings, filled only when
 /// the project has CMake configurations. A submenu after Build › Xcode when it has items.
 pub const DYNAMIC_CMAKE_BUILD: &str = "cmakeBuild";
+/// Build › Clean Project of an Unreal Engine project, listed in place; empty in other projects.
+pub const DYNAMIC_UNREAL_BUILD: &str = "unrealBuild";
 /// Id (and `menu.` label key) of the Build › CMake submenu.
 pub const CMAKE_BUILD_MENU: &str = "build.cmake";
 
@@ -189,6 +197,7 @@ pub const CMAKE_BUILD_MENU: &str = "build.cmake";
 pub fn dynamic_submenu(slot: &str) -> Option<(&'static str, &'static str)> {
     match slot {
         DYNAMIC_FLUTTER_BUILD => Some((FLUTTER_BUILD_MENU, "Flutter")),
+        DYNAMIC_ANDROID_BUILD => Some((ANDROID_BUILD_MENU, "Android")),
         DYNAMIC_XCODE_BUILD => Some((XCODE_BUILD_MENU, "Xcode")),
         DYNAMIC_CMAKE_BUILD => Some((CMAKE_BUILD_MENU, "CMake")),
         _ => None,
@@ -263,12 +272,13 @@ pub fn spec(os: Os) -> Vec<Entry> {
         act("remote.connect", "Remote Development…"),
         act("remote.reopenInContainer", "Reopen in Container"),
         act("remote.disconnect", "Disconnect from Remote Host"),
-        act("remote.stopBackend", "Stop Remote Backend"),
+        act("remote.stopBackend", "Stop Project"),
         act("remote.reloadEnvironment", "Reload Environment"),
         SEP,
         act("file.saveAs", "Save As…"),
         act("file.save", "Save All"),
         act("templates.saveFileAsTemplate", "Save File as Template…"),
+        act("file.exportToHtml", "Export to HTML…"),
         act("file.reloadAllFromDisk", "Reload All from Disk"),
         sub(
             "fileProperties",
@@ -308,7 +318,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             vec![act("file.newProjectsSettings", "Settings for New Projects…")],
         ),
         SEP,
-        act("file.togglePowerSave", "Power Save Mode"),
+        toggle("file.togglePowerSave", "Power Save Mode"),
     ];
     if !mac {
         // macOS keeps Settings… and Quit in the application menu.
@@ -330,6 +340,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             SEP,
             act("find.usages", "Find Usages"),
             act("find.showUsages", "Show Usages"),
+            act("find.usagesSettings", "Find Usages Settings…"),
         ],
     );
     let macros = || {
@@ -428,6 +439,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 "appearance",
                 "Appearance",
                 vec![
+                    act("view.togglePresentationMode", "Enter Presentation Mode"),
                     act("editor.toggleZen", "Enter Distraction Free Mode"),
                     act("view.toggleZenMode", "Enter Zen Mode"),
                     act("window.toggleFullScreen", "Toggle Full Screen"),
@@ -546,6 +558,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             ),
             act("code.parameterInfo", "Parameter Info"),
             act("code.quickDocumentation", "Quick Documentation"),
+            act("code.externalDocumentation", "External Documentation"),
             act("code.expressionTypeInfo", "Expression Type Info"),
             act("code.showErrorDescription", "Error Description"),
             act("editor.contextInfo", "Context Info"),
@@ -623,6 +636,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 "Analyze Code",
                 vec![
                     act("analyze.inspectFile", "Inspect Current File"),
+                    act("analyze.runInspectionByName", "Run Inspection by Name…"),
                     act("analyze.locateDuplicates", "Locate Duplicates…"),
                 ],
             ),
@@ -654,6 +668,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             act("refactor.move", "Move…"),
             act("project.copyElement", "Copy…"),
             act("refactor.safeDelete", "Safe Delete…"),
+            act("refactor.invertBoolean", "Invert Boolean…"),
         ],
     ));
 
@@ -662,12 +677,14 @@ pub fn spec(os: Os) -> Vec<Entry> {
         "Build",
         vec![
             Entry::Dynamic(DYNAMIC_FLUTTER_BUILD),
+            Entry::Dynamic(DYNAMIC_ANDROID_BUILD),
             Entry::Dynamic(DYNAMIC_XCODE_BUILD),
             Entry::Dynamic(DYNAMIC_CMAKE_BUILD),
             act("build.buildProject", "Build Project"),
             act("build.buildModule", "Build Module"),
             act("build.compileFile", "Recompile"),
             act("build.rebuildProject", "Rebuild Project"),
+            Entry::Dynamic(DYNAMIC_UNREAL_BUILD),
             SEP,
             act("build.buildArtifacts", "Build Artifacts"),
         ],
@@ -692,6 +709,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             act("run.editConfigs", "Edit Configurations…"),
             act("run.updateApplication", "Update Application"),
             act("debug.attachToProcess", "Attach to Process…"),
+            act("debug.openCoreDump", "Open Core Dump…"),
             SEP,
             act("debug.resume", "Resume Program"),
             act("debug.pause", "Pause Program"),
@@ -703,6 +721,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             act("debug.stepOut", "Step Out"),
             act("debug.runToCursor", "Run to Cursor"),
             act("debug.forceRunToCursor", "Force Run to Cursor"),
+            act("debug.setNextStatement", "Set Next Statement"),
             act("debug.showExecutionPoint", "Show Execution Point"),
             act("debug.resetFrame", "Reset Frame"),
             act("debug.evaluate", "Evaluate Expression…"),
@@ -713,6 +732,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 vec![act("debug.reloadChangedClasses", "Reload Changed Classes")],
             ),
             SEP,
+            act("coverage.generateReport", "Generate Coverage Report…"),
             act("coverage.hide", "Hide Coverage"),
             SEP,
             act("debug.toggleBreakpoint", "Toggle Line Breakpoint"),
@@ -856,6 +876,11 @@ pub fn spec(os: Os) -> Vec<Entry> {
         act("db.newDataSource", "New Data Source…"),
         act("db.openConsole", "Open Query Console"),
         SEP,
+        act("java.generateJavadoc", "Generate Javadoc…"),
+        act("java.jshellConsole", "JShell Console"),
+        SEP,
+        act("markdown.exportHtml", "Export Markdown File to HTML…"),
+        SEP,
         act("ssh.startSession", "Start SSH Session…"),
         act("ssh.configurations", "SSH Configurations…"),
         sub(
@@ -877,6 +902,8 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 act("deployment.configure", "Configuration…"),
             ],
         ),
+        SEP,
+        sub("xmlActions", "XML Actions", vec![act("xml.generateDtd", "Generate DTD from XML File")]),
         SEP,
         act("vim.toggle", "Vim"),
         Entry::Dynamic(DYNAMIC_PLUGIN_TOOLS),
@@ -1221,15 +1248,22 @@ pub struct RecentItem {
 }
 
 fn parse_remote_recent(r: &RemoteRecent) -> (RecentSection, String) {
-    const SCHEMES: [(&str, &str, &str); 3] =
-        [("ssh://", "ssh", "SSH"), ("wsl://", "wsl", "WSL"), ("devcontainer://", "devContainer", "Dev Container")];
+    const SCHEMES: [(&str, &str, &str); 4] = [
+        ("ssh://", "ssh", "SSH"),
+        ("wsl://", "wsl", "WSL"),
+        ("devcontainer://", "devContainer", "Dev Container"),
+        ("ssh-devcontainer://", "sshDevContainer", "Dev Container"),
+    ];
     for (prefix, kind, kind_label) in SCHEMES {
         if let Some(rest) = r.location.strip_prefix(prefix)
             && let Some(slash) = rest.find('/')
             && slash > 0
         {
             let remote_path = &rest[slash..];
+            // An SSH dev container shows its folder on the host, not the one in the container.
+            let source = r.detail.find(":/").filter(|_| kind == "sshDevContainer").map(|at| r.detail.split_at(at));
             let (host, shown_path) = match r.detail.strip_suffix(remote_path).and_then(|h| h.strip_suffix(':')) {
+                _ if let Some((host, folder)) = source => (host, &folder[1..]),
                 Some(host) if !host.is_empty() => (host, remote_path),
                 _ => r.detail.split_once(':').unwrap_or((&rest[..slash], remote_path)),
             };
@@ -1351,6 +1385,33 @@ pub enum MenuNode {
 }
 
 #[test]
+fn an_ssh_dev_container_is_listed_with_its_folder_on_the_host() {
+    let recent = RemoteRecent {
+        location: "ssh-devcontainer://box:%2Fsrv%2Fapi:/workspaces/api".into(),
+        name: "api".into(),
+        detail: "me@box:22:/srv/api".into(),
+        opened_at_ms: 0.0,
+    };
+    let (section, label) = parse_remote_recent(&recent);
+    assert_eq!((section.label.as_str(), label.as_str()), ("Dev Container · me@box:22", "api  —  /srv/api"));
+}
+
+#[test]
+fn served_model_has_no_update_check_and_lists_recent_projects() {
+    let recent = ide_workspace::RecentProject {
+        path: "/srv/app".into(),
+        name: "app".into(),
+        opened_at_ms: 1.0,
+        branch: None,
+        missing: false,
+    };
+    let model = serde_json::to_string(&served_model(&[recent], &[])).unwrap();
+    assert!(model.contains(r#""id":"file""#));
+    assert!(model.contains(r#""arg":"/srv/app""#), "{model}");
+    assert!(!model.contains("app.checkForUpdates"));
+}
+
+#[test]
 fn plugin_tools_submenu_replaces_only_its_parent_and_preserves_child_order() {
     let mut config = MenuConfig::default();
     let item = |action: &str| DynamicItem { action: action.into(), arg: None, label: action.into(), checked: None };
@@ -1363,6 +1424,13 @@ fn plugin_tools_submenu_replaces_only_its_parent_and_preserves_child_order() {
     assert!(matches!(&children[..], [MenuNode::Action { id: a, .. }, MenuNode::Action { id: b, .. }]
         if a == "plugin.a.new" && b == "plugin.a.find"));
     assert!(matches!(&nodes[1], MenuNode::Action { id, .. } if id == "plugin.b.menu"));
+}
+
+/// The menu bar of a workbench a host serves (the browser, a phone): the spec as on Windows
+/// and Linux, without the update check (updates are managed with the host).
+pub fn served_model(recent: &[ide_workspace::RecentProject], remote: &[RemoteRecent]) -> Vec<MenuNode> {
+    let spec = without_action(spec(Os::Linux), "app.checkForUpdates");
+    model(&spec, &recent_items(recent, remote, dirs::home_dir().as_deref()), &MenuConfig::default())
 }
 
 /// The spec as [`MenuNode`]s; native role items (macOS only) are left out.

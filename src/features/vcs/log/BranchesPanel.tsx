@@ -1,6 +1,7 @@
 import clsx from "clsx";
 import type { Branch } from "@/bindings";
 import { executeAction } from "@/platform/actions";
+import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { hasPrimaryModifier } from "@/platform/keymap";
 import { IconButton, SearchField, T, Tree, copyText, showContextMenu, type MenuItem } from "@/ui";
@@ -22,7 +23,7 @@ import {
   favoritesInAny,
   isFavoriteBranch,
   isTagLine,
-  mergedRefTooltip,
+  branchRefTooltip,
   resolveRefName,
   shortRefName,
   type BranchTreeNode,
@@ -41,7 +42,7 @@ import { canUpdateBranch, useBranchesPane, type BranchTarget } from "../logPaneA
 import { reloadLog, scopedLogRepositories, setLogBranches, setLogFilters, useGitLog } from "../logStore";
 import { branchesByRepo } from "../multiRoot";
 import { branchRepositoryRoots, commonBranches, repoColorOf } from "../repoBranches";
-import { currentRepo, loadBranches, repoName, sameBranches, tagLines, useVcs, useVcsKind } from "../store";
+import { currentRepo, loadBranches, repoName, sameBranches, tagLines, useVcs, useVcsKind, vcsKindOf } from "../store";
 import { useBranchWorktrees } from "../worktrees";
 import { RepoSwatch } from "../RepoColor";
 import { useLogRepositories, useReadOnlyLog } from "./logHooks";
@@ -582,6 +583,8 @@ export function BranchesPanel() {
     }
     setExpanded(keep);
   };
+  // The pane can go away while its tree has focus.
+  useEffect(() => () => setContext("vcsLogBranchesFocus", false), []);
   const onKeyDownCapture = (e: KeyboardEvent<HTMLDivElement>) => {
     // Expand All / Collapse All while the branch tree has focus: ⌘+ / ⌘-, and on Windows and
     // Linux also Ctrl+= and the numeric keypad, as IDEA binds them. Not while typing a filter.
@@ -689,7 +692,11 @@ export function BranchesPanel() {
         <IconButton icon="expand-all" title="Expand All" size="small" onClick={expandAll} />
         <IconButton icon="collapse-all" title="Collapse All" size="small" onClick={collapseAll} />
       </div>
-      <div className={styles.branchesMain}>
+      <div
+        className={styles.branchesMain}
+        onFocusCapture={(event) => setContext("vcsLogBranchesFocus", event.target.matches('[role="tree"]'))}
+        onBlurCapture={() => setContext("vcsLogBranchesFocus", false)}
+      >
         <div className={styles.branchesBar}>
           <SearchField
             className={styles.branchSearch}
@@ -701,6 +708,7 @@ export function BranchesPanel() {
         </div>
         <Tree<BranchTreeNode>
           key={treeId}
+          horizontalScroll
           roots={roots}
           getKey={(n) => n.key}
           getLabel={(n) => (n.kind === "head" || n.kind === "group" ? tx(n.label) : n.label)}
@@ -736,7 +744,11 @@ export function BranchesPanel() {
                 : undefined;
             return branchDetail(n, availableRepositories.length, sync);
           }}
-          getTooltip={(n) => mergedRefTooltip(n, (r) => repoName(branchRoots[r] ?? r))}
+          getTooltip={(n) => {
+            const repo = n.repo ?? n.repos?.[0] ?? scopedRepo ?? currentRepository;
+            if ((!n.repos || n.repos.length < 2) && vcsKindOf(repo) !== "git") return undefined;
+            return branchRefTooltip(n, (r) => repoName(branchRoots[r] ?? r));
+          }}
           selected={selected}
           onSelectionChange={(sel, _lead, reason) => {
             setManual({ branches: filterBranches, key: filterKey, rows: sel });
@@ -829,7 +841,10 @@ export function BranchesPanel() {
                 ? menu.flatMap((item) =>
                     n?.branch &&
                     "label" in item &&
-                    (item.label === "Delete" || item.label === "Update Selected" || item.label === "Compare Branches")
+                    (item.label === "Delete" ||
+                      item.label === "Update Selected" ||
+                      item.label === "Compare Branches" ||
+                      item.label === "Show File Differences")
                       ? [item]
                       : inRepo(repo, [item]),
                   )

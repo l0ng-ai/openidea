@@ -14,6 +14,7 @@ const ALIASES: [string, string][] = [
   ["CopyPathWithLineNumber", "editor.copyPathWithLineNumber"],
   ["CopyContentRootPath", "project.copyRelativePath"],
   ["CopySourceRootPath", "project.copySourceRootPath"],
+  ["JsonCopyPointer", "editor.copyJsonPointer"],
 ];
 
 let dispose: (() => void) | undefined;
@@ -30,7 +31,11 @@ describe("Copy Path IDEA aliases", () => {
     "keeps the path actions visible in the keymap",
     (keymap) => {
       for (const [, id] of ALIASES) {
-        if (id === "editor.copyPathWithLineNumber" || id === "editor.copyAbsolutePathWithLineNumber")
+        if (
+          id === "editor.copyPathWithLineNumber" ||
+          id === "editor.copyAbsolutePathWithLineNumber" ||
+          id === "editor.copyJsonPointer"
+        )
           expect(keymap[id]).toEqual([]);
       }
     },

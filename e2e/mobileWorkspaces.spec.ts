@@ -1,5 +1,5 @@
 import type { Page, TestInfo } from "@playwright/test";
-import { expect, hitSize, ipcCalls, stubDesktop, test, waitForPhoneSheetLayout } from "./fixtures";
+import { expect, finger, hitSize, ipcCalls, stubDesktop, test, waitForPhoneSheetLayout } from "./fixtures";
 
 test.use({
   hasTouch: true,
@@ -697,3 +697,57 @@ test("a connected P2P server unpairs without an opt-in and reports an unconfirme
   await expect(page.getByRole("alert")).toContainText("openidea-server devices revoke");
   expect(await ipcCalls(page, "phone_forget")).toEqual([{ desktop: "peer-3" }]);
 });
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`filters by host chip, swipes an open project to close, and quick-switches via long press (${scheme})`, async ({
+    page,
+    browserName,
+  }, info) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await boot(page);
+    await connect(page, "Studio Mac");
+    await connect(page, "Orbit VM");
+
+    // 1-tap host chip filters the project list without leaving Projects.
+    const chips = page.getByRole("group", { name: "Filter hosts" });
+    await chips.getByRole("button", { name: "Orbit VM", exact: true }).tap();
+    await expect(button(page, /^Open checkout-api on Orbit VM(?! via)/)).toBeVisible();
+    await expect(button(page, /Open storefront on Studio Mac/)).toHaveCount(0);
+    await photo(page, info, `14-host-chips-${scheme}`);
+    await chips.getByRole("button", { name: "All", exact: true }).tap();
+
+    // Open two projects so previous-project quick switch and swipe-to-close can both be verified.
+    await button(page, /Open checkout-api on Studio Mac/).tap();
+    await widget(page, /checkout-api.*Studio Mac/).tap();
+    await button(page, /Open storefront on Studio Mac/).tap();
+    const storefront = widget(page, /storefront.*Studio Mac/);
+    await expect(storefront).toBeVisible();
+
+    // Long-press / context menu on workbench project pill opens quick switcher with previous project.
+    await storefront.dispatchEvent("contextmenu");
+    await expect(page.getByRole("dialog", { name: "storefront" })).toBeVisible();
+    await photo(page, info, `15-quick-popover-${scheme}`);
+    await page.getByRole("menuitem", { name: "Switch to checkout-api" }).tap();
+    await expect(widget(page, /checkout-api.*Studio Mac/)).toBeVisible();
+
+    // Open Switch Project sheet and swipe left on storefront to reveal Close.
+    await widget(page, /checkout-api.*Studio Mac/).tap();
+    const sheet = page.getByRole("dialog", { name: "Switch Project" });
+    await expect(sheet).toBeVisible();
+    const row = sheet.getByRole("button", { name: /Open storefront on Studio Mac/ });
+    const closeBtn = sheet.getByRole("button", { name: "Close storefront" });
+    await expect(closeBtn).toHaveCount(0);
+    const box = (await row.boundingBox())!;
+    const touch = browserName === "chromium" ? await finger(page) : null;
+    if (touch) {
+      const y = box.y + box.height / 2;
+      await touch.down(250, y);
+      for (let x = 230; x >= 90; x -= 20) await touch.move(x, y);
+      await touch.up();
+    } else {
+      await sheet.getByLabel("Close storefront").evaluate((el) => el.scrollIntoView({ inline: "end" }));
+    }
+    await expect(closeBtn).toBeInViewport({ ratio: 1 });
+    await photo(page, info, `16-swipe-close-${scheme}`);
+  });
+}

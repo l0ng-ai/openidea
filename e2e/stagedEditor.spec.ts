@@ -194,7 +194,8 @@ async function checkSharedIndexDraft(page: Page, comparison: "three-way" | "two-
   await index.fill("val draft = 2\n");
   await expect(staged).toContainText("val draft = 2");
   if (comparison === "two-way") {
-    await modal.getByRole("button", { name: "Unified Viewer", exact: true }).click();
+    await modal.getByRole("button", { name: "Viewer", exact: true }).click();
+    await page.getByRole("option", { name: "Unified viewer", exact: true }).click();
     await expect(modal.locator(".cm-content")).toHaveCount(1);
     await expect(index).toBeEditable();
     await expect(index).toContainText("val draft = 2");
@@ -309,7 +310,8 @@ test("applies individual changes in staging comparisons and rejects a stale inde
     ]);
 
   await compare("unstaged");
-  await page.getByRole("button", { name: "Unified Viewer", exact: true }).click();
+  await page.getByRole("button", { name: "Viewer", exact: true }).click();
+  await page.getByRole("option", { name: "Unified viewer", exact: true }).click();
   const stage = page.locator(".cm-gutter:visible").getByRole("button", { name: "Stage Change (git add hunk)" });
   await expect(stage).toHaveCount(3);
   await stage.nth(1).click();

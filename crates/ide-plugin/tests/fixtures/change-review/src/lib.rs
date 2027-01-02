@@ -10,7 +10,12 @@ impl Plugin for Changes {
         _: &openidea_plugin::Invocation,
         _: Option<&str>,
     ) -> Result<Option<String>, openidea_plugin::Error> {
-        Err(openidea_plugin::Error::NotFound(id.into()))
+        if id != "open" {
+            return Err(openidea_plugin::Error::NotFound(id.into()));
+        }
+        let tab = openidea_plugin::views::WebTab::new("comparison", "sample:1", "Compare changes");
+        openidea_plugin::host::open_web_tab(&tab)?;
+        Ok(None)
     }
 }
 
@@ -33,7 +38,8 @@ mod review {
         type ReviewView = Pane;
 
         fn open(view: String, _: &Invocation) -> Result<Option<ReviewView>, Error> {
-            Ok((view == "changes").then(|| ReviewView::new(Pane::default())))
+            let supported = view == "changes" || view.starts_with("tab:comparison:");
+            Ok(supported.then(|| ReviewView::new(Pane::default())))
         }
     }
 

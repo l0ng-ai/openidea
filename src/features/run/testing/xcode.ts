@@ -3,6 +3,8 @@
  * `xcrun xcresulttool get test-results tests` once the process exits. XCTest and Swift Testing
  * results share one schema there.
  */
+import type { Comparison } from "./comparison";
+import { xctestEquality } from "./swiftComparison";
 import type { TestEvent } from "./types";
 
 interface XcresultNode {
@@ -57,9 +59,11 @@ export function xcresultEvents(json: string): TestEvent[] {
           ? "skipped"
           : "failed";
     const durationMs = node.durationInSeconds === undefined ? undefined : node.durationInSeconds * 1000;
-    events.push({ type: "result", path, status, durationMs });
-    for (const detail of node.children ?? []) {
-      if (!/Message$/.test(detail.nodeType ?? "")) continue;
+    const details = (node.children ?? []).filter((detail) => /Message$/.test(detail.nodeType ?? ""));
+    let comparison: Comparison | null | undefined;
+    if (status === "failed") for (const { name } of details) comparison ??= xctestEquality(name ?? "")?.comparison;
+    events.push({ type: "result", path, status, durationMs, ...(comparison ? { comparison } : {}) });
+    for (const detail of details) {
       for (const line of (detail.name ?? "").split("\n")) events.push({ type: "output", path, line });
       const at = detail.sourceLocation;
       if (at?.filePath)

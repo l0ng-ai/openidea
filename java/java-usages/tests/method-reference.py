@@ -160,6 +160,29 @@ try:
     std = request('textDocument/definition', {'textDocument': {'uri': uri('Main.java')}, 'position': {'line': line, 'character': lines[line].index('getGoodsSpace') + 3}})
     print('standard definition:', std)
     assert not failed, failed
+
+    # Exercise the fallback independently of whether native completion found the type.
+    def static_methods(receiver, before=""):
+        text = sources['Main.java'].replace('children.forEach(System.out::println);',
+                                            before + 'children.stream().collect(' + receiver + ');')
+        send({'jsonrpc': '2.0', 'method': 'textDocument/didChange', 'params': {
+            'textDocument': {'uri': uri('Main.java'), 'version': seq},
+            'contentChanges': [{'text': text}]}})
+        line = next(i for i, t in enumerate(text.splitlines()) if '.collect(' in t)
+        column = text.splitlines()[line].rindex(receiver) + len(receiver)
+        return request('workspace/executeCommand', {'command': 'openidea.java.staticMethods',
+                                                    'arguments': [uri('Main.java'), line, column]})
+
+    for receiver in ('Collectors.', 'Collectors.to'):
+        methods = static_methods(receiver)
+        matches = [m for m in methods if m['label'] == 'toList']
+        assert matches, methods
+        assert any('import java.util.stream.Collectors;' in e['newText'] for e in matches[0]['additionalTextEdits'])
+    assert not static_methods('Collectors.', 'Object Collectors = null; ')
+    assert not static_methods('Collectors.', '// ')
+    assert not static_methods('List.')
+    assert not static_methods('UnknownType.')
+    print('unimported static methods: all cases passed')
     print('method-reference: all cases passed')
 finally:
     proc.terminate()

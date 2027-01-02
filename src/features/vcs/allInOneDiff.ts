@@ -3,6 +3,7 @@
  * one scrollable editor tab instead of one tab per file. The diff viewer's settings menu
  * switches it on (Show All Files in One Diff View); diffs of a chain then open this way.
  */
+import { create } from "zustand";
 import type { DiffData } from "./diffInput";
 
 export const COMBINED_DIFF_KIND = "combined-diff";
@@ -15,6 +16,22 @@ export interface CombinedDiffData {
   /** Diff key of the entry to scroll to when several share `reveal` (staged and unstaged). */
   revealKey?: string;
   title?: string;
+}
+
+/**
+ * The file each shown all-in-one diff is at, by tab key: its diff's key, and the view that set it (a
+ * split can show the tab twice). The tab's input stays the same as F7 moves through the files.
+ */
+export const useCombinedDiffFile = create<Record<string, { diff: string; view: object }>>(() => ({}));
+
+export function setCombinedDiffFile(tab: string, diff: string, view: object) {
+  useCombinedDiffFile.setState((s) => (s[tab]?.diff === diff && s[tab].view === view ? s : { [tab]: { diff, view } }));
+}
+
+/** `view` closed: forgets the tab's file unless another view of the tab set it since. */
+export function clearCombinedDiffFile(tab: string, view: object) {
+  const { [tab]: file, ...rest } = useCombinedDiffFile.getState();
+  if (file?.view === view) useCombinedDiffFile.setState(rest, true);
 }
 
 const KEY = "openidea.diff.allInOne";

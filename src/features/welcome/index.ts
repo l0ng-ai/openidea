@@ -4,11 +4,13 @@ import { onIdeEvent } from "@/platform/ipc";
 import { loadRecent } from "./recent";
 import { lazyComponent } from "@/ui";
 import {
+  provideProjectMenu,
   provideProjectPopup,
   provideWelcomeView,
   registerOverlay,
   registerRunAnythingProvider,
 } from "@/workbench/contributions";
+import { openProjectMenu } from "./RecentList";
 import { RecentProjectsPopup, showRecentProjectsPopup } from "./RecentProjectsPopup";
 import { projectsRunAnything } from "./runAnything";
 import { reopenLastProject, trackSession } from "./session";
@@ -20,15 +22,16 @@ export function activate(): () => void {
     onIdeEvent("windowGroupsChanged", () => void loadRecent()),
     provideWelcomeView(WelcomeView),
     provideProjectPopup(lazyComponent(() => import("./ProjectPopup").then((m) => m.ProjectPopup), { prefetch: true })),
+    provideProjectMenu(openProjectMenu),
     registerOverlay({ id: "welcome.recentProjects", component: RecentProjectsPopup }),
     registerRunAnythingProvider(projectsRunAnything),
     registerActions([
       {
         id: "welcome.recentProjects",
-        title: "Recent Projects…",
+        title: "Manage Projects…",
         category: "File",
-        icon: "history",
-        keywords: ["open recent", "projects"],
+        icon: "folder",
+        keywords: ["recent projects", "open recent", "projects"],
         run: showRecentProjectsPopup,
       },
       {

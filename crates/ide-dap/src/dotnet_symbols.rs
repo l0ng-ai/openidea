@@ -405,7 +405,7 @@ fn write_atomic(dest: &Path, bytes: &[u8]) -> IdeResult<()> {
     std::fs::create_dir_all(dir)?;
     let tmp = tempfile::NamedTempFile::new_in(dir)?;
     std::fs::write(tmp.path(), bytes)?;
-    tmp.persist(dest).map_err(|e| IdeError::from(e.error))?;
+    ide_core::replace::persist(tmp, dest)?;
     Ok(())
 }
 

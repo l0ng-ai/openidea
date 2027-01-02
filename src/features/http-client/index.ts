@@ -5,9 +5,18 @@
  * Kotlin sources (`spring/`). Parsing, variable resolution and sending happen in Rust
  * (`ide-http`).
  */
-import { activeEditor, registerEditorContribution, registerLanguageMode } from "@/editor/api";
+import { lazyWhen, lazyComponent } from "@/ui";
+import {
+  activeEditor,
+  invalidateNavigationProviders,
+  registerEditorContribution,
+  registerLanguageMode,
+} from "@/editor/api";
+import { activateForLanguages } from "@/editor/languageActivation";
+import { editorSupportReady } from "@/editor/pendingSupport";
 import { executeAction, getAction, registerActions } from "@/platform/actions";
 import { call, commands, emitLocalIdeEvent, IpcError, isTauri } from "@/platform/ipc";
+import { lazyFunction } from "@/platform/lazyFunction";
 import { useProject } from "@/platform/project";
 import { scratchesDir } from "@/platform/scratchesDir";
 import {
@@ -15,12 +24,14 @@ import {
   notifications,
   provideHttpClientEnvironmentService,
   registerMenuGroup,
+  registerOverlay,
   registerServiceView,
   registerToolWindow,
   showServiceView,
   toolWindowService,
 } from "@/workbench/contributions";
 import { registerFileNavigation } from "./fileNavigation";
+import { urlIntentionExtension } from "./urlIntention";
 import { registerUrlNavigation } from "./urlNavigation";
 import { registerVariableNavigation } from "./variableNavigation";
 import {
@@ -30,47 +41,58 @@ import {
   httpEditorExtension,
   runAtCaret as runHttpAtCaret,
 } from "./editor";
-import { HttpClientHeaderActions, HttpClientView } from "./HttpClientView";
-import { httpLanguageDescription } from "./language";
+import { copyResponseBodyAction } from "./copyResponse";
+import { saveResponseBodyAction } from "./saveResponse";
+import { httpLanguageDescription } from "./languageDescription";
+import { MOVE_REQUESTS, moveRequestsExtension, startMoveRequests, useMoveRequestsDialog } from "./moveRequests";
 import { SERVICE_VIEW, openEnvironmentFile, resetHttpClient, runAll, setEnvironment, useHttpClient } from "./store";
 import {
+  COPY_URL,
+  FIND_FEIGN_CLIENTS,
   GENERATE_CONTROLLER_REQUESTS,
   GENERATE_REQUEST,
-  COPY_URL,
-  copyUrlAtCaret,
+  GO_TO_FEIGN_ENDPOINT,
   MODULE_ENDPOINTS,
   URL_ACTIONS,
-  urlActionsAtCaret,
-  springTarget,
-  generateAtCaret,
-  menuGroupItems,
-  springEditorExtension,
-} from "./spring/editor";
+} from "./spring/actionIds";
+import { javaRoutes, pythonRoutes, registerRouteProviders } from "./routeProviders";
 import { endpointEditorExtension, OPEN_ENDPOINT, openEndpoint } from "./endpoints";
 import {
   ENDPOINTS_WINDOW,
-  EndpointsHeaderActions,
-  EndpointsView,
   resetEndpointsView,
   showModuleEndpoints,
   useEndpointsHeaderMenu,
-} from "./endpointsWindow/EndpointsView";
+} from "./endpointsWindow/viewState";
 import { moduleDir } from "./endpointsWindow/model";
-import { installEndpointsStore, refreshEndpoints } from "./endpointsWindow/store";
+import { installEndpointsStore, preloadEndpoints, refreshEndpoints } from "./endpointsWindow/store";
 import type { EndpointEntry } from "@/workbench/contributions";
-import { registerAspnetEndpointProvider } from "./aspnet/routeIndex";
-import { registerJaxrsEndpointProvider } from "./jaxrs/routeIndex";
-import { registerPhpEndpointProvider } from "./php/routeIndex";
-import { registerPythonEndpointProvider } from "./python/routeIndex";
-import { registerSpringEndpointProvider } from "./spring/routeIndex";
-import {
-  feignEditorExtension,
-  feignMenuItems,
-  FIND_FEIGN_CLIENTS,
-  GO_TO_FEIGN_ENDPOINT,
-  navigateFeign,
-  registerFeignNavigation,
-} from "./spring/feignNavigation";
+
+const EndpointsHeaderActions = lazyComponent(() =>
+  import("./endpointsWindow/EndpointsView").then((m) => m.EndpointsHeaderActions),
+);
+const EndpointsView = lazyComponent(() => {
+  preloadEndpoints();
+  return import("./endpointsWindow/EndpointsView").then((m) => m.EndpointsView);
+});
+
+const MoveRequestsDialog = lazyWhen(
+  () => useMoveRequestsDialog((s) => s.request !== null),
+  () => import("./MoveRequestsDialog").then((m) => m.MoveRequestsDialog),
+);
+
+const HttpClientHeaderActions = lazyComponent(() => import("./HttpClientView").then((m) => m.HttpClientHeaderActions));
+const HttpClientView = lazyComponent(() => import("./HttpClientView").then((m) => m.HttpClientView));
+
+const springEditor = async () => (await Promise.all([import("./spring/editor"), javaRoutes.load()]))[0];
+const urlActionsAtCaret = lazyFunction(springEditor, "urlActionsAtCaret");
+const copyUrlAtCaret = lazyFunction(springEditor, "copyUrlAtCaret");
+const generateAtCaret = lazyFunction(springEditor, "generateAtCaret");
+const springTarget = lazyFunction(springEditor, "springTarget");
+const navigateFeign = lazyFunction(async () => {
+  // The editor part starts the lookups' caches: one begun before it would be dropped.
+  await Promise.all([javaRoutes.load(), editorSupportReady()]);
+  return import("./spring/feignNavigation");
+}, "navigateFeign");
 
 const SPRING_WHEN = "editorLangId == java || editorLangId == kotlin";
 
@@ -173,29 +195,31 @@ export function activate(): () => void {
       headerActions: EndpointsHeaderActions,
       headerMenu: useEndpointsHeaderMenu,
     }),
-    registerSpringEndpointProvider(),
-    registerJaxrsEndpointProvider(),
-    registerPythonEndpointProvider(),
-    registerPhpEndpointProvider(),
-    registerAspnetEndpointProvider(),
-    registerFeignNavigation(),
+    registerRouteProviders(),
+    // The editor parts read the route index: with it loaded, it follows the project's changes.
+    activateForLanguages("http.spring", ["java", "kotlin"], async () => {
+      await javaRoutes.load();
+      return import("./spring/activation");
+    }),
+    activateForLanguages("http.python", ["python", "jinja", "jinja-html"], async () => {
+      await pythonRoutes.load();
+      return import("./python/activation");
+    }),
     registerVariableNavigation(),
     registerUrlNavigation(),
     registerFileNavigation(),
     useProject.subscribe((s, prev) => {
-      if (s.project?.root !== prev.project?.root) resetHttpClient();
+      if (s.project?.root !== prev.project?.root) {
+        resetHttpClient();
+        invalidateNavigationProviders();
+      }
     }),
     registerLanguageMode(httpLanguageDescription),
     registerEditorContribution({ id: "http.requests", order: 56, extensions: httpEditorExtension }),
+    registerEditorContribution({ id: "http.moveRequests", order: 60, extensions: moveRequestsExtension }),
+    registerOverlay({ id: "http.moveRequests", component: MoveRequestsDialog }),
     registerEditorContribution({ id: "http.endpoints", order: 58, extensions: endpointEditorExtension }),
-    registerEditorContribution({ id: "http.spring", order: 57, extensions: springEditorExtension }),
-    registerEditorContribution({ id: "http.feign", order: 59, extensions: feignEditorExtension }),
-    registerMenuGroup({
-      id: "http.spring",
-      menus: ["editor"],
-      order: 40,
-      items: (_menu, ctx) => [...menuGroupItems(ctx), ...feignMenuItems(ctx)],
-    }),
+    registerEditorContribution({ id: "http.urlRequest", order: 58, extensions: urlIntentionExtension }),
     registerMenuGroup({
       id: "http.copyAsCurl",
       menus: ["copyPasteSpecial"],
@@ -262,6 +286,15 @@ export function activate(): () => void {
         keywords: ["curl", "http client", "copy"],
         when: "editorLangId == http",
         run: () => copyAtCaret(),
+      },
+      {
+        // Move… (F6) in a request file runs it too.
+        id: MOVE_REQUESTS,
+        title: "Move HTTP Requests…",
+        category: "Refactor",
+        keywords: ["http client", "request file"],
+        when: "editorLangId == http",
+        run: startMoveRequests,
       },
       {
         id: "http.addPublicEnvironment",
@@ -367,8 +400,8 @@ export function activate(): () => void {
         icon: "toolwindow-endpoints",
         keywords: ["spring", "routes", "rest", "url"],
         when: SPRING_WHEN,
-        run: ({ arg }) => {
-          const target = springTarget(arg);
+        run: async ({ arg }) => {
+          const target = await springTarget(arg);
           if (!target) return;
           showModuleEndpoints(moduleDir(target.sourcePath, useProject.getState().project));
           toolWindowService().show(ENDPOINTS_WINDOW, true);
@@ -383,6 +416,8 @@ export function activate(): () => void {
         when: "projectOpen",
         run: () => showServiceView(SERVICE_VIEW, true),
       },
+      copyResponseBodyAction,
+      saveResponseBodyAction,
     ]),
   ];
   provideHttpClientEnvironmentService({

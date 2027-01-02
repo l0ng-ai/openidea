@@ -38,6 +38,8 @@ interface LogcatState {
   level: LogcatLevel;
   /** Filter expression: `tag:`, `message:`, `-term`, … (see `query.ts`). */
   query: string;
+  /** Bumped to apply an unchanged filter again: `age:` then counts back from now. */
+  applied: number;
   /** Filters used before, newest first; ↑/↓ and the toolbar list walk it. */
   history: string[];
   /** Freeze the view: lines keep arriving but are only applied when resumed. */
@@ -57,6 +59,7 @@ export const useLogcat = create<LogcatState>(() => ({
   serial: null,
   level: "verbose",
   query: "",
+  applied: 0,
   history: loadFilters(),
   paused: false,
   follow: true,
@@ -101,18 +104,24 @@ export function clearLines() {
 }
 
 /** Takes fresh device lists, keeping the watched device while it is still there. */
-export function setDevices(devices: AndroidDevice[], simulators: BootedSimulator[] = []) {
-  const { serial } = useLogcat.getState();
-  const usable = [
+/** The picker's devices that a log can be read from. */
+export function usableSerials(devices: readonly AndroidDevice[], simulators: readonly BootedSimulator[]): string[] {
+  return [
     ...devices.filter((d) => d.state === "device").map((d) => d.serial),
     ...simulators.map((s) => IOS_PREFIX + s.udid),
   ];
+}
+
+export function setDevices(devices: AndroidDevice[], simulators: BootedSimulator[] = []) {
+  const { serial, status } = useLogcat.getState();
+  const usable = usableSerials(devices, simulators);
   useLogcat.setState({
     devices,
     simulators,
     devicesError: null,
     loadingDevices: false,
-    serial: serial !== null && usable.includes(serial) ? serial : (usable[0] ?? null),
+    // A device whose stream broke stays selected until it is back.
+    serial: serial !== null && (status === "error" || usable.includes(serial)) ? serial : (usable[0] ?? null),
   });
 }
 

@@ -8,6 +8,8 @@ const ipc = vi.hoisted(() => {
   return {
     ok,
     runStop: vi.fn(() => ok(null)),
+    runList: vi.fn(async () => []),
+    runConfigs: vi.fn(() => ok([])),
     debugStep: vi.fn(() => ok(null)),
     debugStepInstruction: vi.fn(() => ok(null)),
     debugResume: vi.fn(() => ok(null)),
@@ -16,6 +18,7 @@ const ipc = vi.hoisted(() => {
     debugStepInTargets: vi.fn(() => ok([] as Array<{ id: number; label: string }>)),
     debugStepInTarget: vi.fn(() => ok(null)),
     debugRestartFrame: vi.fn(() => ok(null)),
+    debugSetNextStatement: vi.fn(() => ok(null)),
     debugAttachableProcesses: vi.fn(() =>
       ok([
         { pid: 9, name: "node", commandLine: "node a.js", kind: "node", adapter: "js-debug", host: null, port: null },
@@ -43,6 +46,8 @@ const ipc = vi.hoisted(() => {
     ),
     debugStart: vi.fn((_launch: { extraJson: string | null }) => ok(42)),
     debugStop: vi.fn((_session: number) => ok(null)),
+    fsReadDir: vi.fn(() => ok([])),
+    javaDebugAdapter: vi.fn(() => ok("java-analyzer")),
     debugSetBreakpoints: vi.fn(() => ok([])),
     debugBreakpointStates: vi.fn(() => ok([])),
     sdkPhpEffective: vi.fn(() => ok<string | null>("/opt/php81/bin/php")),
@@ -85,7 +90,7 @@ vi.mock("@/workbench/contributions", async (importOriginal) => {
   };
 });
 
-import { executeAction, getAction, isActionEnabled, registerActions } from "@/platform/actions";
+import { executeAction, executeActionOrThrow, getAction, isActionEnabled, registerActions } from "@/platform/actions";
 import { clearContext, setContext } from "@/platform/context";
 import { intellijMacos } from "@/platform/keymaps/intellij-macos";
 import type { DebugCapabilities, RunConfig } from "@/platform/ipc";
@@ -95,6 +100,7 @@ import {
   provideToolWindowService,
   type ToolWindowService,
 } from "@/workbench/contributions";
+import { clearNotifications, notify as showNotification } from "@/workbench/notificationStore";
 import { registerDebugActions } from "../actions";
 import { breakpointsOf, loadBreakpoints, toggleBreakpoint, updateBreakpoint } from "../breakpoints/store";
 import {
@@ -204,6 +210,24 @@ beforeEach(() => {
 });
 
 describe("debugger actions (IDEA parity)", () => {
+  it("uses Run's filtered chooser for Debug without an explicit configuration", async () => {
+    const previous = useProject.getState();
+    const choose = vi.fn();
+    const off = registerActions([{ id: "run.chooseDebugConfig", title: "Debug…", run: choose }]);
+    useProject.setState({
+      project: { root: "/p" } as never,
+      settings: { run: { autoDetectConfigurations: false } } as never,
+    });
+    try {
+      await executeActionOrThrow("debug.startConfig");
+      expect(choose).toHaveBeenCalledOnce();
+      expect(ipc.runConfigs).not.toHaveBeenCalled();
+    } finally {
+      off();
+      useProject.setState(previous);
+    }
+  });
+
   it("registers stable ids with IDEA's macOS shortcuts", () => {
     const expected: Record<string, string[] | undefined> = {
       "debug.attachToProcess": ["Alt+Shift+F5"],
@@ -219,6 +243,7 @@ describe("debugger actions (IDEA parity)", () => {
       "debug.jumpToTypeSource": ["Shift+F4"],
       "debug.jumpToSource": ["F4", "Meta+Down"],
       "debug.resetFrame": undefined,
+      "debug.setNextStatement": undefined,
       "debug.memory.refresh": undefined,
       "debug.memory.showInstances": undefined,
       "debug.memory.jumpToSource": undefined,
@@ -257,8 +282,9 @@ describe("debugger actions (IDEA parity)", () => {
     ["debug.runToCursor", "debugRunTo"],
     ["debug.forceRunToCursor", "debugRunTo"],
     ["debug.resetFrame", "debugRestartFrame"],
+    ["debug.setNextStatement", "debugSetNextStatement"],
   ] as const)("%s clears the old execution point before its request", async (id, command) => {
-    paused({ caps: caps({ restartFrame: true }) });
+    paused({ selectedFrame: 70, caps: caps({ restartFrame: true, gotoTargets: true }) });
     caret("/p/app.py", "python", "a\nb\nc", 2);
     const request = ipc[command].mockImplementationOnce(() => {
       expect(useExecutionPoint.getState().path).toBeNull();
@@ -851,6 +877,65 @@ describe("PHP debugging without Xdebug", () => {
   });
 });
 
+describe("Set Next Statement", () => {
+  const notify = vi.fn();
+  beforeEach(() => {
+    notify.mockClear();
+    provideNotificationService({ notify });
+  });
+
+  it("moves the execution point to the caret's line when the adapter can", async () => {
+    caret("/p/app.py", "python", "a\nb\nc\nd", 3);
+    paused();
+    await executeAction("debug.setNextStatement");
+    expect(ipc.debugSetNextStatement).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenLastCalledWith(
+      expect.objectContaining({ level: "info", title: "Set Next Statement is not supported by debugpy" }),
+    );
+    paused({ selectedFrame: 70, caps: caps({ gotoTargets: true }) });
+    await executeAction("debug.setNextStatement");
+    expect(ipc.debugSetNextStatement).toHaveBeenCalledWith(3, 1, "/p/app.py", 3);
+  });
+
+  it("keeps the frames and says why when the line can't be jumped to", async () => {
+    caret("/p/app.py", "python", "a\nb\nc\nd", 3);
+    paused({ selectedFrame: 70, caps: caps({ gotoTargets: true }) });
+    ipc.debugSetNextStatement.mockImplementationOnce(() => Promise.reject(new Error("can't jump into a loop")));
+    await executeAction("debug.setNextStatement");
+    await settle();
+    const s = useDebug.getState().sessions[3]!;
+    expect([s.status, s.selectedFrame, s.frames.length]).toEqual(["paused", 70, 2]);
+    expect(notify).toHaveBeenLastCalledWith(
+      expect.objectContaining({ level: "error", title: "Set Next Statement failed", body: "can't jump into a loop" }),
+    );
+  });
+
+  it.each<[string, string, Partial<DebugSession>]>([
+    ["the caret is in another file", "/p/other.py", {}],
+    ["a caller's frame is selected", "/p/app.py", { selectedFrame: 71 }],
+    [
+      "the selected thread only waits for the one that stopped",
+      "/p/app.py",
+      { selectedThread: 2, allThreadsStopped: true },
+    ],
+  ])("moves nothing when %s", async (_, path, session) => {
+    caret(path, "python", "a\nb\nc\nd", 3);
+    paused({ selectedFrame: 70, caps: caps({ gotoTargets: true }), ...session });
+    await executeAction("debug.setNextStatement");
+    expect(ipc.debugSetNextStatement).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Can't set the next statement here" }));
+    expect(useDebug.getState().sessions[3]!.status).toBe("paused");
+  });
+
+  it("moves another thread that reported its own stop", async () => {
+    caret("/p/app.py", "python", "a\nb\nc\nd", 3);
+    const suspendedThreads = [{ id: 2, reason: "breakpoint" }] as DebugSession["suspendedThreads"];
+    paused({ selectedFrame: 70, selectedThread: 2, suspendedThreads, caps: caps({ gotoTargets: true }) });
+    await executeAction("debug.setNextStatement");
+    expect(ipc.debugSetNextStatement).toHaveBeenCalledWith(3, 2, "/p/app.py", 3);
+  });
+});
+
 describe("output class breakpoint restrictions", () => {
   it.each([
     "debug.toggleBreakpoint",
@@ -948,6 +1033,15 @@ it("starts the PHP run after installing php-debug from the missing-adapter notif
   unregister();
 });
 
+it("keeps the module of a JVM that a build tool started, whose attach can't be rerun", async () => {
+  useProject.setState({ project: { root: "/p" } as never });
+  ipc.debugStart.mockClear();
+  ipc.debugStart.mockResolvedValueOnce({ status: "ok", data: 45 } as never);
+  const attached = () => ({ module: "/p/app", test: false, gradle: true });
+  await executeAction("debug.attach", { name: "app", module: "app", hostName: "127.0.0.1", port: 5005, attached });
+  expect(useDebug.getState().sessions[45]).toMatchObject({ launch: null, attached });
+});
+
 it("passes an attachable's extra arguments, such as Xcode's source map, to the adapter", async () => {
   useProject.setState({ project: { root: "/private/tmp/app" } as never });
   ipc.debugStart.mockClear();
@@ -1002,5 +1096,42 @@ it("reports Java Debug save failures and does not start the adapter", async () =
   });
   expect(ipc.debugStart).not.toHaveBeenCalled();
   expect(notify).toHaveBeenCalledWith(expect.objectContaining({ level: "error", body: "save failed" }));
+  useProject.setState({ project: null });
+});
+
+it("tells the agent at once why its debug configuration did not start", async () => {
+  provideNotificationService({ notify: showNotification });
+  useProject.setState({ project: { root: "/p" } as never });
+  setContext("projectOpen", true);
+  // Run's Debug action reaches the debugger through `debug.startConfig`, which reports to the user.
+  const unregister = registerActions([
+    {
+      id: "run.debugConfig",
+      title: "Debug",
+      run: async ({ arg }) => void (await executeAction("debug.startConfig", arg)),
+    },
+  ]);
+  const onStarted = vi.fn();
+  const config = {
+    id: "app",
+    name: "App",
+    kind: "application",
+    command: "java",
+    args: ["a.Main"],
+    cwd: null,
+    module: "",
+    env: {},
+    detected: false,
+    isTest: false,
+    debugAdapter: "java-debug",
+  };
+  saveAll.mockRejectedValueOnce(new Error("save failed"));
+  await expect(executeActionOrThrow("debug.mcpStart", { config, onStarted })).rejects.toThrow(
+    "Cannot start debugging: save failed",
+  );
+  expect(onStarted).not.toHaveBeenCalled();
+  unregister();
+  clearNotifications();
+  clearContext("projectOpen");
   useProject.setState({ project: null });
 });

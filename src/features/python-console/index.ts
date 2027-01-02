@@ -3,9 +3,9 @@ import { activeEditor } from "@/editor/api";
 import { registerActions } from "@/platform/actions";
 import { getContext } from "@/platform/context";
 import { lazyComponent } from "@/ui";
-import { registerMenuGroup, registerToolWindow, toolWindowService } from "@/workbench/contributions";
+import { editorService, registerMenuGroup, registerToolWindow, toolWindowService } from "@/workbench/contributions";
 import { selectionCode } from "./selection";
-import { clearOutput, execute, installConsole, toggleShowVariables, useShowVariables } from "./store";
+import { clearOutput, execute, executeFile, installConsole, toggleShowVariables, useShowVariables } from "./store";
 
 const ID = "pythonConsole";
 
@@ -61,13 +61,35 @@ export function activate(): () => void {
           execute(code);
         },
       },
+      {
+        id: "python.console.runFile",
+        title: "Run File in Python Console",
+        category: "Tools",
+        when: "editorLangId == python",
+        keyWhen: "editorTextFocus",
+        run: async () => {
+          const editor = activeEditor();
+          if (!editor || editor.ctx.virtual || editor.ctx.language !== "python") return;
+          const path = editor.ctx.path;
+          if (!path) return;
+          // The console reads the file from disk.
+          await editorService().saveAll();
+          toolWindowService().show(ID, false);
+          executeFile(path);
+        },
+      },
     ]),
     registerMenuGroup({
       id: "pythonConsole.editor",
       menus: ["editor"],
       order: 45,
       items: () =>
-        getContext().editorLangId === "python" ? [{ kind: "action", action: "python.console.executeSelection" }] : [],
+        getContext().editorLangId === "python"
+          ? [
+              { kind: "action", action: "python.console.executeSelection" },
+              { kind: "action", action: "python.console.runFile" },
+            ]
+          : [],
     }),
   ];
   return () => disposers.reverse().forEach((d) => d());

@@ -11,7 +11,7 @@
 //! it and ends it when its stdin closes: when the IDE quits or crashes, when the server idles
 //! out, or when a server for another lldb-dap or environment replaces it.
 
-use crate::adapter::{AdapterIo, AdapterSpec, adapter_path, pump_lines};
+use crate::adapter::{AdapterIo, AdapterSpec, adapter_path, prepare_adapter, pump_lines};
 use ide_core::{IdeError, IdeResult};
 use std::ffi::OsString;
 use std::fs::Permissions;
@@ -86,12 +86,10 @@ async fn connect_to(
     // The server gets the environment a per-session lldb-dap would: the project's (its Xcode's
     // `DEVELOPER_DIR`, from `cwd`), the adapter's search path and the spec's own variables.
     let mut cmd = Command::new("/bin/sh");
-    cmd.current_dir(&spec.cwd);
     if let Some(path) = adapter_path(&spec.env, &spec.cwd) {
         cmd.env("PATH", path);
     }
-    cmd.envs(spec.env.iter().map(|(k, v)| (k, v)));
-    ide_core::process::prepare(cmd.as_std_mut());
+    prepare_adapter(cmd.as_std_mut(), spec);
     let mut env: Vec<_> = cmd.as_std().get_envs().map(|(k, v)| (k.to_owned(), v.map(|v| v.to_owned()))).collect();
     env.sort();
     let key = Key { binary: binary.to_path_buf(), cwd: spec.cwd.clone(), cwd_env: env };
@@ -217,6 +215,7 @@ fn io(stream: UnixStream, stderr: Arc<parking_lot::Mutex<Vec<String>>>, lease: A
         port: None,
         stderr,
         program_output: None,
+        elevated: None,
     }
 }
 
@@ -230,13 +229,17 @@ mod tests {
     /// `DEVELOPER_DIR` it was started with.
     fn fake_lldb_dap(dir: &Path) -> Option<PathBuf> {
         use std::os::unix::fs::PermissionsExt;
-        std::process::Command::new("python3").arg("-c").arg("").status().ok()?.success().then_some(())?;
+        // The interpreter itself: macOS's `/usr/bin/python3` looks for it in `DEVELOPER_DIR`, which a test sets.
+        let found =
+            std::process::Command::new("python3").args(["-c", "import sys; print(sys.executable)"]).output().ok()?;
+        let python = String::from_utf8(found.stdout).ok().filter(|p| found.status.success() && !p.trim().is_empty())?;
+        let python = python.trim();
         let path = dir.join("lldb-dap");
         let log = dir.join("starts");
         std::fs::write(
             &path,
             format!(
-                "#!/usr/bin/env python3\nimport os, socket, sys\n\
+                "#!{python}\nimport os, socket, sys\n\
                  assert sys.argv[1] == '--connection'\n\
                  open({:?}, 'a').write('start\\n')\n\
                  path = sys.argv[2][len('accept://'):]\n\
@@ -269,12 +272,15 @@ mod tests {
             install_hint: None,
             cwd: dir.to_path_buf(),
             env: Vec::new(),
+            launch_env: Vec::new(),
             server_host: None,
             server_preamble: None,
             connect: None,
             pinned: None,
             resolve_lazy_variables: false,
             shared: true,
+            elevated: false,
+            elevation_password: None,
         }
     }
 

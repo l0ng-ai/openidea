@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 fn open(base: &Path) -> (Arc<Host>, PathBuf) {
-    let root = dunce::canonicalize(base).unwrap().join("project");
+    let root = ide_core::canonicalize(base).unwrap().join("project");
     std::fs::create_dir_all(root.join(".openidea")).unwrap();
     let host = Arc::new(Host::new(common::host_config(base)));
     host.trust.decide(&root, true, false).unwrap();

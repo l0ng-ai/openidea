@@ -20,10 +20,11 @@ import { terminalKeyAction } from "./keys";
 import { useProject } from "@/platform/project";
 import { usePlatform } from "@/platform/platformInfo";
 import { workflowSettings } from "@/platform/workflowSettings";
+import { installOsc52 } from "./osc52";
 import { OutputGate } from "./outputGate";
 import { fitScheduler, settledResize } from "./fit";
 import { watchWindowsPty, windowsPtyOptions } from "./windowsPty";
-import { LINK_HANDLER, fontFor, openExternal, openFileLink } from "./session";
+import { LINK_HANDLER, createLinkHandler, fontFor, openExternal, openFileLink } from "./session";
 import { MIN_CONTRAST_RATIO, readLinkColor, readTerminalTheme, remeasureWhenFontsLoad } from "./theme";
 import { installLinkHighlights, xtermLinksAt, type LinkHighlightController } from "./linkHighlights";
 import { installModifierPathLinks, type ModifierPathLinksController } from "./pathLinks";
@@ -46,7 +47,7 @@ export function createEmbeddedTerminal(host: HTMLElement, opts: EmbeddedTerminal
   const font = fontFor(settings);
   const term = createXterm({
     ...windowsPtyOptions(),
-    linkHandler: LINK_HANDLER,
+    linkHandler: opts.allowUrlHandlers ? createLinkHandler(true) : LINK_HANDLER,
     fontFamily: font.family,
     fontSize: font.size,
     lineHeight: font.lineHeight,
@@ -105,12 +106,13 @@ export function createEmbeddedTerminal(host: HTMLElement, opts: EmbeddedTerminal
     watchWindowsPty(term),
     term.onData((d) => opts.onData(d)),
     term.onBinary((d) => opts.onData(d)),
+    installOsc52(term, () => "Terminal"),
     term.registerLinkProvider({
       provideLinks(y, callback) {
         callback(
           xtermLinksAt(term, y, (l, event) => {
             event.preventDefault();
-            if (l.kind === "url") void openExternal(l.url);
+            if (l.kind === "url") void openExternal(l.url, opts.allowUrlHandlers);
             else void openFileLink(l, opts.cwd ?? useProject.getState().project?.root ?? "");
           }),
         );

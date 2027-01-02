@@ -6,7 +6,7 @@
 import { create } from "zustand";
 import { useProject } from "@/platform/project";
 import { call, commands, isTauri, type ExceptionClassBreakpoint } from "@/platform/ipc";
-import { newBreakpointId } from "./model";
+import { changesDebugger, newBreakpointId } from "./model";
 import { useBreakpoints } from "./store";
 
 export interface ExceptionClassEntry {
@@ -19,6 +19,10 @@ export interface ExceptionClassEntry {
   /** As typed: patterns for the class whose code throws, `-` before the excluded ones. */
   classFilters: string;
   classFiltersEnabled: boolean;
+  /** The user's note, shown in the Breakpoints dialog. */
+  description?: string;
+  /** The group it was moved to in the Breakpoints dialog. */
+  group?: string;
 }
 
 interface ExceptionClassState {
@@ -42,6 +46,8 @@ export function sanitizeExceptionClasses(raw: unknown): ExceptionClassEntry[] {
       enabled: x.enabled !== false,
       classFilters: typeof x.classFilters === "string" ? x.classFilters : "",
       classFiltersEnabled: x.classFiltersEnabled === true,
+      ...(typeof x.description === "string" && x.description ? { description: x.description } : {}),
+      ...(typeof x.group === "string" && x.group ? { group: x.group } : {}),
     }));
 }
 
@@ -82,7 +88,22 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 
 function scheduleSync() {
   clearTimeout(timer);
-  timer = setTimeout(() => void syncExceptionClasses(), 120);
+  timer = setTimeout(() => void flushExceptionClasses(), 120);
+}
+
+let sending: Promise<void> | undefined;
+
+/**
+ * Sends a pending list now and waits for one on its way: a starting session takes the list the
+ * backend has, which can be a closed window's.
+ */
+export async function flushExceptionClasses() {
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    timer = undefined;
+    sending = syncExceptionClasses();
+  }
+  await sending;
 }
 
 async function syncExceptionClasses() {
@@ -110,7 +131,7 @@ export function loadExceptionClasses(root: string | null) {
   scheduleSync();
 }
 
-function setList(list: ExceptionClassEntry[]) {
+function setList(list: ExceptionClassEntry[], sync = true) {
   useExceptionClasses.setState({ list });
   const { root } = useExceptionClasses.getState();
   if (root) {
@@ -120,7 +141,7 @@ function setList(list: ExceptionClassEntry[]) {
       // Storage unavailable: kept for this session only.
     }
   }
-  scheduleSync();
+  if (sync) scheduleSync();
 }
 
 export function addExceptionClass(className: string): ExceptionClassEntry {
@@ -138,7 +159,10 @@ export function addExceptionClass(className: string): ExceptionClassEntry {
 }
 
 export function updateExceptionClass(id: string, patch: Partial<Omit<ExceptionClassEntry, "id">>) {
-  setList(useExceptionClasses.getState().list.map((b) => (b.id === id ? { ...b, ...patch } : b)));
+  setList(
+    useExceptionClasses.getState().list.map((b) => (b.id === id ? { ...b, ...patch } : b)),
+    changesDebugger(patch),
+  );
 }
 
 export function removeExceptionClass(id: string) {

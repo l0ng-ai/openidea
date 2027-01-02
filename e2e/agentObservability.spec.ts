@@ -555,6 +555,7 @@ test("session usage inspector and workspace observability render cleanly in Ligh
   await expect(inspector).toContainText("Whole Session");
   await expect(page.getByRole("tab", { name: /Usage: Fix K8s/ })).toHaveCount(1);
   await expect(page.getByTestId("usage-mcp-table")).toBeVisible();
+  await expect(page.getByTestId("usage-kpi-strip")).toContainText("Total Tokens4.7kin 3.2k · cached 800 · out 1.5k");
   await expect(inspector).toContainText("dengliu_kubernetes__inspect_resource");
   await expect(inspector).toContainText("linear");
 
@@ -627,4 +628,27 @@ test("session usage inspector and workspace observability render cleanly in Ligh
     await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
     await page.screenshot({ path: `${shotDir}/workspace-narrow.png`, animations: "disabled" });
   }
+});
+
+test("opens OTLP settings from the push status and Find Action", async ({ workbench: page }) => {
+  await setupHarness(page);
+  await page.evaluate(async () => {
+    const path = "/src/platform/actions.ts";
+    await (await import(/* @vite-ignore */ path)).executeAction("agents.openObservability");
+  });
+  const editor = page.getByTestId("workspace-observability-editor");
+  const status = editor.getByRole("button", { name: "OTLP push: Off (opt-in)" });
+  const endpoint = page.getByTestId("observability-settings-page").getByText("OTLP traces endpoint");
+  await status.click();
+  await expect(endpoint).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(endpoint).toBeHidden();
+
+  await page.evaluate(async () => {
+    const path = "/src/platform/actions.ts";
+    await (await import(/* @vite-ignore */ path)).executeAction("navigate.findAction");
+  });
+  await page.getByRole("combobox", { name: "Search query" }).fill("OTLP");
+  await page.getByRole("dialog", { name: "Search Everywhere" }).getByText("OTLP Settings…").click();
+  await expect(endpoint).toBeVisible();
 });

@@ -215,10 +215,15 @@ impl KotlinBridge {
             }
             let root = self.root.clone();
             let cache = self.cache.clone();
-            let settings = self.settings.effective();
+            let scope = crate::ops::build::workspace::Scope {
+                others: crate::ops::build::workspace::open_parents(&root, &cache, self.settings.reader()),
+                settings: self.settings.effective(),
+                root,
+                cache,
+            };
             let workspace = tokio::task::spawn_blocking(move || {
-                let model = crate::ops::build::load(&root, &cache, &settings);
-                let poms = kotlin_bridge::reactor_poms(&root, &model).collect::<Vec<_>>();
+                let model = crate::ops::build::load(&scope);
+                let poms = kotlin_bridge::reactor_poms(&scope.root, &model).collect::<Vec<_>>();
                 (model, poms)
             })
             .await;

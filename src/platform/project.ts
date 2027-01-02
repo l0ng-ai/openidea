@@ -132,6 +132,7 @@ export function openProject(path: string): Promise<ProjectInfo> {
             const project = await commands.projectCurrent().catch(() => undefined);
             if (project !== undefined && project?.root !== current.root)
               useProject.setState({ project, ...(project ? { settings: project.settings } : {}), lightEdit: false });
+            if (project === null) await dropProjectSettings();
           }
           throw error;
         }
@@ -165,10 +166,20 @@ export function openLightEditUntitled(): Promise<void> {
 export async function closeProject() {
   await commands.closeProject();
   useProject.setState({ project: null, lightEdit: false });
+  await dropProjectSettings();
+}
+
+/** Without a project, its own values (a background image) must not stay on the welcome screen. */
+async function dropProjectSettings() {
+  await loadSettings().catch((e) => console.warn("cannot reload settings", e));
 }
 
 export async function loadSettings() {
-  useProject.setState({ settings: await commands.settingsGet() });
+  const root = () => useProject.getState().project?.root;
+  const before = root();
+  const settings = await commands.settingsGet();
+  // A project opened meanwhile brought its own settings; these are of the one before it.
+  if (root() === before) useProject.setState({ settings });
 }
 
 /** Joins and normalises POSIX-style paths returned by the backend. */
@@ -198,7 +209,15 @@ export function dirname(path: string): string {
   // Windows paths (`C:\p\src`, `\\server\share`) separate with `\` too; on POSIX it is a file-name character.
   const windows = /^([A-Za-z]:[\\/]|\\\\)/.test(path);
   const i = windows ? Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) : path.lastIndexOf("/");
-  return i <= 0 ? "/" : path.slice(0, i);
+  if (i <= 0) return "/";
+
+  let parent = path.slice(0, i);
+  if (/^[A-Za-z]:[/\\]/.test(path) && i === 2) parent = path.slice(0, 3);
+
+  const unc = path.match(/^(\\\\[^\\]+\\[^\\]+)/)?.[1];
+  if (unc && (path === unc || (parent.length < unc.length && unc.startsWith(parent)))) return unc;
+
+  return parent;
 }
 
 /** Paths compared as the OS does: Windows paths (`C:/…`, `c:\…`) without case. */

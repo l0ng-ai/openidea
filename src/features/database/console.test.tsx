@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EditorDocContext } from "@/editor/api";
 import { consoleExtension, executeInView } from "./console";
 import { unsafeStatement } from "./sql/unsafe";
-import { executeConsole, type ConfirmUnsafe } from "./store";
+import { executeConsole, useDatabase, type ConfirmUnsafe } from "./store";
+import { ALL_ROWS } from "./resultView";
 
 // No backend here: the console bar's data source read would fail and log an error.
 vi.mock("./store", async (original) => ({
@@ -135,5 +136,36 @@ describe("unsafe query warning", () => {
     await second.done;
     expect(second.answer()).toBe(true);
     expect(banner(view)).toBeNull();
+  });
+});
+
+describe("console row limit", () => {
+  it("offers All in the row limit selector", async () => {
+    useDatabase.setState({ maxRows: 500, sources: [], loaded: true });
+    const ctx = {
+      language: "sql",
+      path: "/p/limit.sql",
+      virtual: false,
+      readOnly: false,
+    } as unknown as EditorDocContext;
+    const view = new EditorView({
+      state: EditorState.create({ doc: "select 1", extensions: consoleExtension(ctx) }),
+      parent: document.body,
+    });
+    try {
+      await act(async () => {});
+      const trigger = view.dom.querySelector<HTMLButtonElement>('[aria-label="Row limit"]');
+      expect(trigger).not.toBeNull();
+      await act(async () => trigger!.click());
+      const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+        (o) => o.textContent === "All",
+      );
+      expect(option).toBeDefined();
+      await act(async () => option!.click());
+      expect(useDatabase.getState().maxRows).toBe(ALL_ROWS);
+    } finally {
+      view.destroy();
+      useDatabase.setState({ maxRows: 500 });
+    }
   });
 });

@@ -179,7 +179,7 @@ mod tests {
         let proj_dir = dir.path().join("repo");
         std::fs::create_dir_all(&proj_dir).unwrap();
         host.open_project("main", &proj_dir).unwrap();
-        assert_eq!(root(&host, "main", None).unwrap(), dunce::canonicalize(&proj_dir).unwrap());
+        assert_eq!(root(&host, "main", None).unwrap(), ide_core::canonicalize(&proj_dir).unwrap());
         let outsider = root(&host, "main", Some(dir.path().join("other"))).unwrap_err();
         assert_eq!(outsider.kind, ErrorKind::Unavailable);
     }

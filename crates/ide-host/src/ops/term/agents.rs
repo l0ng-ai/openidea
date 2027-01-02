@@ -120,7 +120,7 @@ pub(super) fn running(terminals: &TerminalManager, key: &str, processes: &Proces
         let Some((pid, agent)) = job.pids.iter().find_map(|p| Some((*p, agent_of(argv(p))?))) else { continue };
         // The shell's spelling of the same directory keeps a symlinked project's own paths.
         let cwd = ide_terminal::process_cwd(pid)
-            .filter(|cwd| dunce::canonicalize(&job.cwd).ok().as_ref() != Some(cwd))
+            .filter(|cwd| ide_core::canonicalize(&job.cwd).ok().as_ref() != Some(cwd))
             .map_or(job.cwd, |cwd| cwd.to_string_lossy().into_owned());
         out.push(TerminalAgent { id: job.id, agent: agent.to_owned(), cwd });
     }

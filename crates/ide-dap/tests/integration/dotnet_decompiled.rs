@@ -86,7 +86,14 @@ async fn stop_after(events: &Mutex<Vec<IdeEvent>>, n: usize) -> i64 {
 }
 
 fn breakpoint(line: u32) -> Vec<Breakpoint> {
-    vec![Breakpoint { line, condition: None, hit_condition: None, log_message: None, enabled: true }]
+    vec![Breakpoint {
+        line,
+        condition: None,
+        hit_condition: None,
+        log_message: None,
+        suspend_thread: false,
+        enabled: true,
+    }]
 }
 
 fn console(events: &Mutex<Vec<IdeEvent>>) -> String {
@@ -138,6 +145,7 @@ async fn steps_into_and_breaks_in_decompiled_code() {
         cwd: Some(program.parent().unwrap().into()),
         env: BTreeMap::new(),
         extra_json: Some(r#"{"justMyCode": false}"#.into()),
+        elevated: false,
     };
     let id = manager
         .start_with(config, SessionOwner::new("main", sink), |_| Some(netcoredbg.display().to_string()))

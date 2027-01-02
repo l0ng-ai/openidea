@@ -7,19 +7,21 @@ import { syntaxTree } from "@codemirror/language";
 import { RangeSetBuilder, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import type { EditorDocContext } from "@/editor/api";
-import { activePatterns, scanText, todoRegexSource, useTodoSettings, type TodoSettings } from "@/platform/todo";
+import { activePatterns, scanText, todoMatcher, useTodoSettings, type TodoSettings } from "@/platform/todo";
 import { setLiveTodos } from "./store";
 
 const LIVE_SCAN_LIMIT = 2_000_000;
 
-function compile(s: TodoSettings): { re: RegExp; colors: Map<string, string> } | null {
-  const source = todoRegexSource(s);
-  if (!source) return null;
+function compile(
+  s: TodoSettings,
+): { matches: (text: string) => RegExpExecArray[]; colors: Map<string, string> } | null {
+  const matches = todoMatcher(s);
+  if (!matches) return null;
   const colors = new Map<string, string>();
   for (const p of activePatterns(s))
     colors.set(s.caseSensitive ? p.keyword.trim() : p.keyword.trim().toLowerCase(), p.color);
   // Keyword only; the decoration runs to the end of the comment line.
-  return { re: new RegExp(source, s.caseSensitive ? "gu" : "giu"), colors };
+  return { matches, colors };
 }
 
 const markCache = new Map<string, { line: Decoration; keyword: Decoration }>();
@@ -38,7 +40,7 @@ function marks(color: string) {
 export function todoDecorations(view: EditorView, settings: TodoSettings): DecorationSet {
   const compiled = compile(settings);
   if (!compiled) return Decoration.none;
-  const { re, colors } = compiled;
+  const { matches, colors } = compiled;
   const { state } = view;
   const tree = syntaxTree(state);
   const found: Array<{ from: number; kwEnd: number; to: number; color: string }> = [];
@@ -51,12 +53,11 @@ export function todoDecorations(view: EditorView, settings: TodoSettings): Decor
         const start = Math.max(node.from, from);
         const end = Math.min(node.to, to);
         const text = state.sliceDoc(start, end);
-        re.lastIndex = 0;
-        for (const m of text.matchAll(re)) {
-          const kwFrom = start + m.index!;
+        for (const m of matches(text)) {
+          const kwFrom = start + m.index;
           const kwEnd = kwFrom + m[0].length;
           const lineEnd = Math.min(state.doc.lineAt(kwFrom).to, node.to);
-          const key = settings.caseSensitive ? m[1]! : m[1]!.toLowerCase();
+          const key = settings.caseSensitive ? m[0] : m[0].toLowerCase();
           found.push({ from: kwFrom, kwEnd, to: lineEnd, color: colors.get(key) ?? "var(--info)" });
         }
         return false;

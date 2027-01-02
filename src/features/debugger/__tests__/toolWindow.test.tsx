@@ -97,9 +97,11 @@ vi.mock("@/platform/actions", async (orig) => {
   return { ...real, executeAction };
 });
 const readClipboardPlainText = vi.hoisted(() => vi.fn(async () => ""));
+const writeClipboardText = vi.hoisted(() => vi.fn(async (_text: string) => {}));
 vi.mock("@/platform/clipboard", async (orig) => ({
   ...(await orig<typeof import("@/platform/clipboard")>()),
   readClipboardPlainText,
+  writeClipboardText,
 }));
 
 import type { RunConfig } from "@/platform/ipc";
@@ -337,6 +339,27 @@ describe("debug tool window", () => {
     expect(screen.getByText(/dtype: object/).textContent).toBe("high    7.86 low     7.66 Name: 772, dtype: object");
   });
 
+  it("shows root debug sessions as tabs and groups child processes under a dropdown", () => {
+    useDebug.setState({
+      sessions: {
+        1: { ...session, id: 1, name: "npm run dev", parent: null, status: "running" },
+        2: { ...session, id: 2, name: "npm-cli.js", parent: 1, status: "running" },
+        3: { ...session, id: 3, name: "nuxt.mjs", parent: 2, status: "running" },
+        4: { ...session, id: 4, name: "api", parent: null, status: "running" },
+      },
+      active: 1,
+    });
+    render(<DebugTabs />);
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["npm run dev", "api"]);
+    expect(screen.queryByRole("tab", { name: /child/ })).toBeNull();
+    // The active root's child processes are one dropdown, nested by their parent chain.
+    fireEvent.click(screen.getByRole("button", { name: "Processes" }));
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["npm-cli.js", "nuxt.mjs"]);
+    fireEvent.click(screen.getByRole("option", { name: /nuxt\.mjs/ }));
+    expect(useDebug.getState().active).toBe(3);
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["npm run dev", "api"]);
+  });
+
   it("closes a session tab and moves the selection to the one left", async () => {
     useDebug.setState({
       sessions: {
@@ -455,6 +478,7 @@ describe("variables the adapter computes after the stop", () => {
         "|",
         "Evaluate Expression…",
         "Add to Watches",
+        "Add as Inline Watch",
         "Add Field Watchpoint",
         "|",
         "Jump to Source",
@@ -599,12 +623,9 @@ describe("variables the adapter computes after the stop", () => {
       await screen.findByText("'hi'");
       expect(evaluateFrom("label")).toBe("label");
       expect(evaluateFrom("count + 1")).toBe("count + 1");
-      // The Evaluate dialog's own result tree: the dialog is already open.
-      useOverlays.setState({ evaluate: { expression: "label" } });
-      fireEvent.contextMenu(screen.getByText("label").closest("[role=treeitem]")!);
-      const labels = (useContextMenuStore.getState().menu?.items ?? []).map((i) => ("label" in i ? i.label : "|"));
-      act(() => hideContextMenu());
-      expect(labels).not.toContain("Evaluate Expression…");
+      // The dialog leaves the Variables view usable: its rows go to the open dialog.
+      act(() => useOverlays.setState({ evaluate: { expression: "label" } }));
+      expect(evaluateFrom("count + 1")).toBe("count + 1");
     } finally {
       useDebug.setState({ watches: [] });
       useOverlays.setState({ evaluate: null });
@@ -680,6 +701,24 @@ describe("variables the adapter computes after the stop", () => {
       } finally {
         adapterData.rows = false;
       }
+    });
+  });
+
+  describe("Copy shortcut", () => {
+    it("copies the selected variable's value", async () => {
+      writeClipboardText.mockClear();
+      debugEvaluateIn.mockImplementationOnce(async () => ({
+        status: "ok" as const,
+        data: { name: "label", value: "'hello, world'", typeName: "str", variablesReference: 0, evaluateName: null },
+      }));
+      setup();
+      await screen.findByText("'hi'");
+      const row = screen.getByText("label").closest("[role=treeitem]")! as HTMLElement;
+      fireEvent.mouseDown(row, { button: 0 });
+      fireEvent.focusIn(row);
+      const event = fireEvent.copy(row);
+      expect(event).toBe(false);
+      await waitFor(() => expect(writeClipboardText).toHaveBeenCalledWith("'hello, world'"));
     });
   });
 

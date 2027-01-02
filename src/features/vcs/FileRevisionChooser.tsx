@@ -14,7 +14,8 @@ import { repositoryPath } from "./repositoryPaths";
 import { repoOf } from "./store";
 import styles from "./FileRevisionChooser.module.css";
 
-export function compareWithFileRevision(path: string | null | undefined) {
+/** `line`: where the diff opens instead of at the first difference. */
+export function compareWithFileRevision(path: string | null | undefined, line?: number) {
   if (!path || !hasFileHistory(path)) return;
   const repo = repoOf(path);
   openDialog((close) => (
@@ -34,6 +35,7 @@ export function compareWithFileRevision(path: string | null | undefined) {
             path: commit.historyPath ? repositoryPath(repo, commit.historyPath) : path,
           },
           right: { type: "worktree" },
+          line,
         });
       }}
     />

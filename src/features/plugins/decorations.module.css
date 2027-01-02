@@ -24,17 +24,25 @@
 .removed {
   --plugin-mark-bg: color-mix(in srgb, var(--vcs-deleted) 18%, transparent);
 }
+/* Error, Warning and Typo are color-scheme attributes: their marks follow the scheme's Bold /
+   Italic settings like diagnostics. The variables are unset unless the scheme overrides them. */
 .warning {
   text-decoration: underline wavy var(--warning);
+  font-weight: var(--wave-warning-bold, inherit);
+  font-style: var(--wave-warning-italic, inherit);
 }
 .error {
   text-decoration: underline wavy var(--danger);
+  font-weight: var(--wave-error-bold, inherit);
+  font-style: var(--wave-error-italic, inherit);
 }
 .info {
   text-decoration: underline dotted var(--info);
 }
 .typo {
   text-decoration: underline wavy var(--wave-typo, var(--success));
+  font-weight: var(--wave-typo-bold, inherit);
+  font-style: var(--wave-typo-italic, inherit);
 }
 .weak {
   color: var(--fg-weak-warning);
@@ -72,15 +80,20 @@
   pointer-events: auto;
 }
 
-/* Inline text follows the scheme's Error / Warning colours, the way Inspection Lens
-   colours an annotation. The message span carries the severity class, and the line-end
-   text itself is never underlined: the wave belongs to the code token. */
+/* Inline text follows the scheme's Error / Warning colors, the way Inspection Lens
+   colors an annotation. The message span carries the severity class, and the line-end
+   text itself is never underlined or given the scheme's Bold / Italic: the wave and its
+   font attributes belong to the code token. */
 .after .error {
   color: var(--wave-error);
+  font-style: inherit;
+  font-weight: inherit;
   text-decoration: none;
 }
 .after .warning {
   color: var(--wave-warning);
+  font-style: inherit;
+  font-weight: inherit;
   text-decoration: none;
 }
 .after .info {
@@ -89,6 +102,8 @@
 }
 .after .typo {
   color: var(--wave-typo, var(--success));
+  font-style: inherit;
+  font-weight: inherit;
   text-decoration: none;
 }
 .after .weak {
@@ -124,8 +139,10 @@
   border-radius: var(--radius-small);
   background-color: var(--label-bg, var(--accent));
   color: var(--label-fg, var(--fg-on-accent));
-  font-style: normal;
-  font-weight: 600;
+  font-family: var(--label-font-family, inherit);
+  font-size: var(--label-font-size, inherit);
+  font-style: var(--label-font-style, normal);
+  font-weight: var(--label-font-weight, 600);
   pointer-events: none;
 }
 

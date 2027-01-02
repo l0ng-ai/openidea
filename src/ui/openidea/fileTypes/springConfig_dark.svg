@@ -1,0 +1,9 @@
+<!-- OpenIDEA: Spring configuration file (application.yml, bootstrap.properties): the Spring leaf without the power badge. -->
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<mask id="springLeafVein" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+<rect width="16" height="16" fill="white"/>
+<path d="M3.3 11.3Q6.8 8.4 11 3.6" stroke="black" stroke-width="1.2" stroke-linecap="round"/>
+</mask>
+<path d="M1.2 9.2C1.2 5.9 3.7 4.4 6.6 4.2C9 4 11.3 3.1 13 1.3C13.5 4.6 12.6 7.7 10.8 9.9C9.4 11.7 7.3 13.5 5.1 13.5C2.8 13.5 1.2 11.7 1.2 9.2Z" fill="#57A866" mask="url(#springLeafVein)"/>
+<path d="M3.3 11.3Q2 12.6 1.4 14.6" stroke="#57A866" stroke-width="1.3" stroke-linecap="round"/>
+</svg>

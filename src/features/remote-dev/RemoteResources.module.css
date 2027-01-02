@@ -259,6 +259,66 @@
 
 .columnsTitle {
   flex: 1;
+  min-width: 0;
+}
+
+.sortCol {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.sortNumeric {
+  justify-content: flex-end;
+}
+
+.sortButton {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  max-width: 100%;
+  min-width: 0;
+  padding: 1px 0;
+  margin: -1px 0;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: default;
+}
+
+.sortNumeric .sortButton {
+  justify-content: flex-end;
+}
+
+.sortButton:hover {
+  color: var(--fg-strong);
+}
+
+.sortButton:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.sortButton svg {
+  flex: none;
+}
+
+.sortLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sorted {
+  color: var(--fg-strong);
+  font-weight: 500;
+}
+
+.processList {
+  min-width: 0;
 }
 
 .groupRow,
@@ -272,6 +332,77 @@
 
 .indented {
   padding-left: 22px;
+}
+
+.expandableRow {
+  padding-left: 4px;
+}
+
+.expandableRow:hover,
+.childRow:hover {
+  background: var(--bg-hover);
+}
+
+.expandToggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  border-radius: var(--radius-small);
+}
+
+.expandToggle:focus-visible {
+  outline: 1px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.chevron {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  color: var(--fg-subtle);
+}
+
+.procCount {
+  flex: none;
+  padding: 0 4px;
+  line-height: 15px;
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+  border: 1px solid var(--border-popup);
+  font-family: var(--font-mono);
+  font-size: var(--fs-tiny);
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.childRow {
+  min-height: 20px;
+  padding-left: 34px;
+}
+
+.childLabel {
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+}
+
+.childValue {
+  color: var(--fg-secondary);
+}
+
+.moreRow {
+  padding: 1px 12px 2px 34px;
+  font-size: var(--fs-tiny);
+  color: var(--fg-faint);
 }
 
 .groupTitle {

@@ -4,6 +4,7 @@
  */
 import { create } from "zustand";
 import type { BuildModel, BuildTool, GradleProject, RunConfig } from "./ipc";
+import { ipcPath, isAbsolutePath, isSameOrInside } from "./paths";
 
 export interface SharedBuildModel {
   /** Project the model belongs to. */
@@ -40,7 +41,7 @@ export function withMavenRunnerToggles(config: RunConfig): RunConfig {
     : { ...config, args, isTest: mavenSkipTests ? false : config.isTest };
 }
 
-const isGradleRun = (config: Pick<RunConfig, "kind" | "command">) =>
+export const isGradleRun = (config: Pick<RunConfig, "kind" | "command">) =>
   config.kind === "gradle" || /(^|[/\\])gradlew?(\.bat)?$/.test(config.command);
 
 /** Whether `args[i]` is a task the Gradle command line runs: not an option, not left out with `-x` / `--exclude-task`. */
@@ -92,6 +93,52 @@ export function withGradleTestRun(config: RunConfig): RunConfig {
   if (config.isTest || !isGradleRun(config)) return config;
   const runsTests = gradleRunTasks(config.args).some((t) => isGradleTestTask(t) || /(^|:)(check|build)$/.test(t));
   return runsTests ? { ...config, isTest: true } : config;
+}
+
+/** A folder of the build model as an absolute path of the project at `root`. */
+const modelFolder = (root: string, dir: string) =>
+  ipcPath(isAbsolutePath(dir) ? dir : [root.replace(/\/$/, ""), dir].filter(Boolean).join("/") || root);
+
+/** The builds of the model with the folders of their modules, which a Gradle build can have outside its own. */
+function builds(root: string): { dir: string; modules: string[]; outputs: string[] }[] {
+  const { model } = useBuildModel.getState();
+  const folder = (p: { dir: string }) => modelFolder(root, p.dir);
+  const maven = model?.maven?.projects ?? [];
+  return [
+    ...maven
+      .filter((top) => !top.aggregated)
+      .map((top) => ({
+        dir: folder(top),
+        modules: maven.map(folder).filter((dir) => isSameOrInside(dir, folder(top))),
+        outputs: ["target/classes", "target/test-classes"],
+      })),
+    ...(model?.gradle ?? []).map((build) => ({
+      dir: folder(build),
+      modules: build.projects.map(folder),
+      outputs: ["build/classes"],
+    })),
+  ];
+}
+
+/** Where Maven and Gradle write the classes of the build at `folder` (`null`: of every build). */
+export function moduleOutputDirs(root: string, folder: string | null): string[] {
+  const dirs = builds(root)
+    .filter((build) => folder === null || build.dir === folder)
+    .flatMap((build) => build.modules.flatMap((dir) => build.outputs.map((output) => `${dir}/${output}`)));
+  return [...new Set(dirs)];
+}
+
+/** What a JVM started in `folder` can run: the module there, or when that folder has none or others
+ * below it, the whole build it is in (`null`: the project, when no build holds it). */
+export function modulesRunFrom(root: string, folder: string): { module: string | null; nested: boolean } {
+  const all = builds(root);
+  const at = ipcPath(folder);
+  const below = (build: (typeof all)[number]) =>
+    build.modules.some((dir) => dir !== at && (build.dir === at || isSameOrInside(dir, at)));
+  const isModule = all.some((build) => build.modules.includes(at));
+  if (!all.length || (isModule && !all.some(below))) return { module: folder, nested: false };
+  const holding = all.map((build) => build.dir).filter((dir) => isSameOrInside(at, dir));
+  return { module: holding.sort((a, b) => b.length - a.length)[0] ?? null, nested: true };
 }
 
 export function buildToolProjectDirectory(root: string, dir: string): string {

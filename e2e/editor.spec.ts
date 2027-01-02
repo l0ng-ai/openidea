@@ -197,6 +197,24 @@ test("opening several files creates tabs and ⌘W closes the active one", async 
   await expect(tabs.first()).toHaveText(/build\.gradle\.kts/);
 });
 
+testWindows("Ctrl+F4 in a background tab's menu closes that tab", async ({ workbench: page }) => {
+  await openFromTree(page, "settings.gradle.kts");
+  await openFromTree(page, "build.gradle.kts");
+  const tabs = page.getByRole("tablist", { name: "Editor tabs" });
+  const current = tabs.getByRole("tab", { name: "build.gradle.kts" });
+  const background = tabs.getByRole("tab", { name: "settings.gradle.kts" });
+  await background.click({ button: "right" });
+  const menu = page.getByRole("menu", { name: "Context menu" });
+  await expect(current).toHaveAttribute("aria-selected", "true");
+  await expect(menu.getByRole("menuitem", { name: "Close Ctrl+F4", exact: true })).toBeVisible();
+
+  await page.keyboard.press("Control+F4");
+
+  await expect(menu).toBeHidden();
+  await expect(background).toHaveCount(0);
+  await expect(current).toHaveAttribute("aria-selected", "true");
+});
+
 test("breadcrumbs follow the caret into the symbol under it", async ({ workbench: page }) => {
   const editor = await openFromTree(page, "build.gradle.kts");
   const status = page.getByRole("navigation", { name: "Breadcrumbs", exact: true });
@@ -450,7 +468,15 @@ test("Markdown preview highlights ⌘F matches, selected words and scales diagra
     .poll(() =>
       page.evaluate(() => {
         const set = CSS.highlights.get("markdown-selection-match");
-        return set ? [...set].map((r) => (r as Range).toString()) : [];
+        return set
+          ? [...set].map((r) => {
+              if (r instanceof Range) return r.toString();
+              const live = document.createRange();
+              live.setStart(r.startContainer, r.startOffset);
+              live.setEnd(r.endContainer, r.endOffset);
+              return live.toString();
+            })
+          : [];
       }),
     )
     .toEqual(["Order", "Order"]);
@@ -463,10 +489,19 @@ test("Markdown preview highlights ⌘F matches, selected words and scales diagra
   await expect(find).toHaveValue("Order");
   await expect
     .poll(() =>
-      page.evaluate(() => ({
-        current: [...(CSS.highlights.get("markdown-preview-find-current") ?? [])].map((r) => (r as Range).toString()),
-        other: [...(CSS.highlights.get("markdown-preview-find") ?? [])].map((r) => (r as Range).toString()),
-      })),
+      page.evaluate(() => {
+        const textOf = (r: AbstractRange) => {
+          if (r instanceof Range) return r.toString();
+          const live = document.createRange();
+          live.setStart(r.startContainer, r.startOffset);
+          live.setEnd(r.endContainer, r.endOffset);
+          return live.toString();
+        };
+        return {
+          current: [...(CSS.highlights.get("markdown-preview-find-current") ?? [])].map(textOf),
+          other: [...(CSS.highlights.get("markdown-preview-find") ?? [])].map(textOf),
+        };
+      }),
     )
     .toEqual({ current: ["Order"], other: ["Order", "Order"] });
 
@@ -507,6 +542,57 @@ test("Markdown preview highlights ⌘F matches, selected words and scales diagra
   const reset = await widths();
   expect(reset.mermaid).toBeCloseTo(base.mermaid, 1);
   expect(reset.excalidraw).toBeCloseTo(base.excalidraw, 1);
+});
+
+test("renames matching XML opening and closing tags together as you type", async ({ workbench: page }) => {
+  const pomPath = "/dev/acme-api/pom.xml";
+  await page.evaluate(async (path) => {
+    const backendModule = "/src/editor/core/backend.ts";
+    const contribModule = "/src/workbench/contributions.ts";
+    const [{ docBackend }, { editorService }] = await Promise.all([
+      import(/* @vite-ignore */ backendModule),
+      import(/* @vite-ignore */ contribModule),
+    ]);
+    (docBackend() as { files: Map<string, string> }).files.set(
+      path,
+      "<project>\n  <dependency>\n    <groupId>com.example</groupId>\n  </dependency>\n</project>\n",
+    );
+    await editorService().openFile(path);
+  }, pomPath);
+
+  const editor = page.locator('.cm-editor[data-language="XML"]:visible').last();
+  await expect(editor).toBeVisible();
+  await expect(editor.locator(".cm-content")).toContainText("<groupId>com.example</groupId>");
+
+  // Place caret at the end of `<groupId` and type `s` — both tags rename together.
+  await page.evaluate(async (path) => {
+    const ctrlModule = "/src/editor/core/controller.ts";
+    const { editorController } = await import(/* @vite-ignore */ ctrlModule);
+    const view = editorController().manager.get(path)!.primarySlot()!.view;
+    const text = view.state.doc.toString();
+    const at = text.indexOf("<groupId>") + "<groupId".length;
+    view.dispatch({ selection: { anchor: at } });
+    view.focus();
+  }, pomPath);
+
+  await page.keyboard.type("s");
+  await expect(editor.locator(".cm-content")).toContainText("<groupIds>com.example</groupIds>");
+
+  // Select the entire tag name, delete it to `<>...</>`, and type `artifactId` — both tags restore.
+  await page.evaluate(async (path) => {
+    const ctrlModule = "/src/editor/core/controller.ts";
+    const { editorController } = await import(/* @vite-ignore */ ctrlModule);
+    const view = editorController().manager.get(path)!.primarySlot()!.view;
+    const text = view.state.doc.toString();
+    const from = text.indexOf("<groupIds>") + 1;
+    view.dispatch({ selection: { anchor: from, head: from + "groupIds".length } });
+    view.focus();
+  }, pomPath);
+
+  await page.keyboard.press("Backspace");
+  await expect(editor.locator(".cm-content")).toContainText("<>com.example</>");
+  await page.keyboard.type("artifactId");
+  await expect(editor.locator(".cm-content")).toContainText("<artifactId>com.example</artifactId>");
 });
 
 for (const mode of ["Preview Only", "Editor and Preview"]) {
@@ -568,12 +654,15 @@ test("Markdown preview keeps following find and edits after scrolling the source
   await find.fill("needle");
   const visibleMatch = () =>
     preview.evaluate((el) => {
-      const match = (CSS.highlights.get("markdown-find-current") as unknown as Set<Range> | undefined)
+      const match = (CSS.highlights.get("markdown-find-current") as unknown as Set<AbstractRange> | undefined)
         ?.values()
         .next().value;
       if (!match) return null;
       const box = el.getBoundingClientRect();
-      const range = match.getBoundingClientRect();
+      const live = document.createRange();
+      live.setStart(match.startContainer, match.startOffset);
+      live.setEnd(match.endContainer, match.endOffset);
+      const range = live.getBoundingClientRect();
       return range.top >= box.top && range.bottom <= box.bottom ? match.startContainer.textContent : null;
     });
   await expect.poll(visibleMatch).toBe("First needle");

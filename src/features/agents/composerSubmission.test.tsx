@@ -1,3 +1,4 @@
+import { conversationOf } from "@/test/conversation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { AgentProvider, AgentTask, ProjectInfo } from "@/bindings";
@@ -30,6 +31,7 @@ const backend = vi.hoisted(() => ({
   notify: vi.fn(),
   open: vi.fn(),
   close: vi.fn(),
+  saveAll: undefined as undefined | ((opts?: { skipUntitled?: boolean }) => Promise<void>),
 }));
 vi.mock("@tauri-apps/api/core", async (original) => ({
   ...(await original<typeof import("@tauri-apps/api/core")>()),
@@ -61,8 +63,15 @@ vi.mock("@/platform/ipc", async (original) => ({
       },
     }),
     agentProbe: async () => ({ status: "ok", data: null }),
+    get agentConversation() {
+      return conversationOf(this.agentEntries);
+    },
     agentEntries: backend.entries,
     agentChanges: async () => ({ status: "ok", data: [] }),
+    agentStatusline: async () => ok({ text: null, refreshIntervalSeconds: null }),
+    cancelRequest: async () => {},
+    findFiles: async () => ({ status: "ok", data: [] }),
+    findDirs: async () => ({ status: "ok", data: [] }),
     vcsBranchInfo: async () => ({ status: "ok", data: { head: "main" } }),
     vcsBranches: async () => ({ status: "ok", data: [] }),
   },
@@ -70,7 +79,7 @@ vi.mock("@/platform/ipc", async (original) => ({
 vi.mock("@/workbench/contributions", async (original) => ({
   ...(await original<typeof import("@/workbench/contributions")>()),
   editorService: () => ({ openInput: backend.open, closeInput: backend.close }),
-  maybeEditorService: () => ({ activePath: () => null }),
+  maybeEditorService: () => ({ activePath: () => null, saveAll: backend.saveAll }),
   toolWindowService: () => ({ show: vi.fn() }),
   notifications: () => ({ notify: backend.notify }),
 }));
@@ -163,6 +172,27 @@ const paths = [
   { name: "send now", key: "A", send: () => sendMessage("A", true), mock: backend.prompt },
   { name: "new task", key: HOME, send: () => startTask(), mock: backend.create },
 ];
+
+describe.each(paths)("$name with unsaved documents", (path) => {
+  afterEach(() => {
+    backend.saveAll = undefined;
+  });
+
+  // The agent reads the files on disk: a selection sent from an unsaved editor must be there first.
+  it("saves them before the agent gets the message", async () => {
+    const order: string[] = [];
+    backend.saveAll = vi.fn(async (opts) => {
+      order.push(`save ${JSON.stringify(opts)}`);
+    });
+    path.mock.mockImplementationOnce(async () => {
+      order.push("send");
+      return ok(path.key === HOME ? task("created") : null);
+    });
+    updateComposer(path.key, { ...emptyDraft(), text: "explain this" });
+    await path.send();
+    expect(order).toEqual(['save {"skipUntitled":true}', "send"]);
+  });
+});
 
 describe("new task agent", () => {
   it("starts with the agent the composer shows when the draft names a removed agent", async () => {
@@ -527,6 +557,14 @@ describe("queued message actions", () => {
     });
   });
 
+  it("sends rather than queues while only subagents work, with Stop still offered", () => {
+    useAgents.setState({ tasks: new Map([["A", { ...task("A"), status: "running", turnEnded: true }]]) });
+    updateComposer("A", { text: "follow up" });
+    render(<SessionEditor input={{ kind: SESSION_KIND, key: sessionKey("A"), data: { task: "A" } }} />);
+    expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
+  });
+
   it("labels an attachment-only message as queued", () => {
     const queued = {
       id: "image-only",
@@ -646,7 +684,10 @@ describe("queued message actions", () => {
     await waitFor(() => expect(composerDraft("A").text).toBe(withAttachments.prompt.text));
   });
 
-  it("re-queues a prior edited item when opening a second queued item and avoids executing on idle cancel", async () => {
+  it.each([
+    ["is idle", { status: "ready" as const }],
+    ["waits for its subagents", { status: "running" as const, turnEnded: true }],
+  ])("re-queues a prior edited item and avoids executing on cancel once the task %s", async (_, ended) => {
     const queue = showQueue();
     backend.unqueue.mockResolvedValueOnce(ok(item("first")));
     fireEvent.click(queue.getAllByRole("button", { name: "Edit" })[0]!);
@@ -659,11 +700,11 @@ describe("queued message actions", () => {
     await waitFor(() => expect(composerDraft("A").text).toBe("second"));
     expect(backend.prompt).toHaveBeenCalledWith("A", item("first").prompt, false);
 
-    // If the task finishes (becomes ready/idle) while editing, Cancel must NOT start a new turn.
+    // If the turn ends while editing, Cancel must NOT start a new turn.
     backend.prompt.mockClear();
     act(() => {
       useAgents.setState({
-        tasks: new Map([["A", { ...task("A"), status: "ready", queue: [] }]]),
+        tasks: new Map([["A", { ...task("A"), ...ended, queue: [] }]]),
       });
     });
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));

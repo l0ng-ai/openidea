@@ -18,7 +18,10 @@ function tick() {
   if (reducedMotion()) return;
   step = (step + 1) % STEPS;
   const value = transform();
-  for (const node of nodes) node.style.transform = value;
+  for (const node of nodes) {
+    if (node.closest("[data-kept-hidden], [hidden]")) continue;
+    node.style.transform = value;
+  }
 }
 
 /** Runs the timer only while a spinner is mounted and the window can be seen. */

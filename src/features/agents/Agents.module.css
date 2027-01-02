@@ -48,6 +48,48 @@
   color: var(--fg-subtle);
   font-size: var(--fs-tiny);
 }
+.groupTrailing {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-left: auto;
+  margin-right: var(--space-2);
+  color: var(--fg-subtle);
+  font-size: var(--fs-tiny);
+}
+.indexingStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.hitCount {
+  flex: none;
+  color: var(--fg-subtle);
+  font-size: var(--fs-tiny);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.hitKind {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  white-space: nowrap;
+}
+.hitSnippet {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
 /* A task is being dragged over this group: dropping it puts the task there. */
 .dropOver {
   background: var(--bg-hover);
@@ -78,6 +120,23 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* A subagent row hangs under its task: a guide line on the indent boundary, and the title its
+   task row gives it. */
+.subagentLabel {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  flex: 0 1 auto;
+  border-left: 1px solid var(--border-indent-guide);
+  padding-left: var(--space-1-5);
+  margin-left: var(--space-3);
+}
+.subagentIcon {
+  flex: none;
+  color: var(--fg-subtle);
+  --icon-color: currentColor;
 }
 .title[data-unread] {
   color: var(--fg-strong);
@@ -264,7 +323,7 @@
   gap: 5px;
 }
 
-/* A docked conversation owns the tool window; history opens on demand. */
+/* Only the selected transcript is mounted. */
 .docked {
   flex: 1 1 0;
   min-height: 0;
@@ -273,19 +332,9 @@
   flex-direction: column;
 }
 .dockedBar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1-5);
-  padding: 2px 8px;
+  flex: none;
+  padding: 0 var(--space-2);
   border-bottom: 1px solid var(--border);
-}
-.dockedTitle {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 600;
 }
 .dockedSession {
   flex: 1;
@@ -293,6 +342,9 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
+}
+.dockedSession[hidden] {
+  display: none;
 }
 .tasks {
   flex: 1;
@@ -356,6 +408,14 @@
   gap: var(--space-2);
   padding: var(--space-3) var(--space-4) 0;
 }
+/* Scope on the left, sort on the right; the filter below them spans the dialog. */
+.chooserControls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
 .chooserList {
   height: 312px;
   display: flex;
@@ -375,6 +435,44 @@
   min-width: 0;
   width: 100%;
 }
+/* The caret of a parent row that started subagent sessions; the space is kept when it has none. */
+.chooserToggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: none;
+  color: var(--fg-muted);
+}
+.chooserToggle:hover:enabled {
+  background: var(--bg-tree-hover, color-mix(in srgb, var(--fg-strong) 6%, transparent));
+  color: var(--fg-strong);
+}
+.chooserToggle:disabled {
+  cursor: default;
+}
+/* A subagent's session under its parent: indented past the caret, behind a guide line. */
+.chooserChild {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  width: 100%;
+  padding-left: calc(var(--space-4) + var(--space-1));
+  margin-left: var(--space-1);
+  border-left: 1px solid var(--border);
+  color: var(--fg-muted);
+}
+.chooserChildIcon {
+  flex: none;
+  color: var(--fg-subtle);
+  --icon-color: currentColor;
+}
 .chooserFooter {
   display: flex;
   align-items: center;
@@ -387,6 +485,20 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg-subtle);
+}
+.chooserBranch {
+  flex: 0 1 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  min-width: 0;
+  max-width: 35%;
+  color: var(--fg-subtle);
+}
+.chooserBranch > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .chooserHint {
   color: var(--fg-muted);

@@ -7,6 +7,7 @@ pub(crate) fn merge(server: Option<SemanticTokens>, plugin: Vec<SemanticToken>) 
         data: Vec::new(),
         token_types: Vec::new(),
         token_modifiers: Vec::new(),
+        by_range: false,
     });
     let mut added: Vec<[u32; 5]> = Vec::with_capacity(plugin.len());
     let mut lines: HashMap<u32, Vec<(u32, u32)>> = HashMap::new();
@@ -83,6 +84,7 @@ mod tests {
             data: vec![0, 0, 6, 0, 0, 1, 4, 5, 1, 1, 1, 12, 3, 1, 0],
             token_types: vec!["variable".into(), "property".into()],
             token_modifiers: vec!["readonly".into()],
+            by_range: false,
         }
     }
 

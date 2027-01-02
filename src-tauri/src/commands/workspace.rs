@@ -1,4 +1,4 @@
-//! Desktop bodies of the workspace commands (`ide_host::ops::project`): after the shared
+//! Desktop bodies of the workspace and rename commands (`ide_host::ops::project`): after the shared
 //! implementation they record the project and retitle the window.
 
 use crate::state::AppState;
@@ -23,6 +23,20 @@ pub(crate) async fn workspace_update(window: Window, name: String, projects: Vec
     Ok(info)
 }
 
+pub(crate) async fn project_rename(window: Window, name: String) -> IdeResult<ProjectInfo> {
+    let host = window.state::<AppState>().host.clone();
+    let label = window.label().to_owned();
+    let project = tauri::async_runtime::spawn_blocking(move || ide_host::ops::project::rename(&host, &label, &name))
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()))??;
+    let state = window.state::<AppState>();
+    state.record_project(&project)?;
+    let info = ide_host::ops::project::info(&project);
+    let _ = window.set_title(&info.display_name);
+    state.sink.emit(ide_core::IdeEvent::WindowGroupsChanged);
+    Ok(info)
+}
+
 pub(crate) async fn workspace_attach(window: Window, path: PathBuf) -> IdeResult<ide_core::IpcPath> {
     let host = window.state::<AppState>().host.clone();
     let label = window.label().to_owned();
@@ -33,7 +47,7 @@ pub(crate) async fn workspace_attach(window: Window, path: PathBuf) -> IdeResult
     let state = window.state::<AppState>();
     let project = state.project(window.label())?;
     state.record_project(&project)?;
-    let _ = window.set_title(&ide_host::ops::project::info(&project).display_name);
+    let _ = window.set_title(&ide_host::ops::project::display_name(&project));
     state.sink.emit(ide_core::IdeEvent::WindowGroupsChanged);
     Ok(root)
 }

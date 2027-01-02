@@ -261,6 +261,36 @@ describe("moveTabToNewSplit", () => {
   });
 });
 
+describe("editor sessions on different hosts", () => {
+  const root = "/work/app";
+  const remote = `ssh://dev${root}`;
+  const localSession = serializeSession(open(initialTabsState(), `${root}/local.ts`), {})!;
+  const remoteSession = serializeSession(open(initialTabsState(), `${root}/remote.ts`), {})!;
+
+  afterEach(() => {
+    storeSession(root, null);
+    storeSession(remote, null);
+  });
+
+  it("does not restore tabs from a matching path on the local machine or another host", () => {
+    storeSession(root, localSession);
+    storeSession(remote, remoteSession);
+
+    expect(loadSession(`ssh://other${root}`)).toBeNull();
+    expect(loadSession(remote)).toEqual(remoteSession);
+    expect(loadSession(root)).toEqual(localSession);
+  });
+
+  it("keeps a cleared remote session empty without removing the local one", () => {
+    storeSession(root, localSession);
+    storeSession(remote, remoteSession);
+    storeSession(remote, null);
+
+    expect(loadSession(remote)).toBeNull();
+    expect(loadSession(root)).toEqual(localSession);
+  });
+});
+
 describe("sessions saved with Windows backslash paths", () => {
   const raw = String.raw;
 
@@ -286,6 +316,22 @@ describe("sessions saved with Windows backslash paths", () => {
       expect(s.files).toEqual({ "C:/p/a.ts": { anchor: 1, head: 2 } });
     } finally {
       localStorage.removeItem(key);
+    }
+  });
+
+  it.each([raw`C:\p`, raw`\\?\C:\p`])("does not restore the old %s session after clearing C:/p", (oldRoot) => {
+    const old = serializeSession(open(initialTabsState(), "C:/p/old.ts"), {})!;
+    const current = serializeSession(open(initialTabsState(), "C:/p/current.ts"), {})!;
+    storeSession(oldRoot, old);
+    try {
+      expect(loadSession("C:/p")).toEqual(old);
+      storeSession("C:/p", current);
+      expect(loadSession("C:/p")).toEqual(current);
+      storeSession("C:/p", null);
+      expect(loadSession("C:/p")).toBeNull();
+    } finally {
+      storeSession(oldRoot, null);
+      storeSession("C:/p", null);
     }
   });
 });

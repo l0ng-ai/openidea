@@ -57,6 +57,11 @@
 .ancestor .name {
   color: var(--fg-subtle);
 }
+.customPopupTree {
+  height: 400px;
+  display: flex;
+  flex-direction: column;
+}
 .structurePopup > [data-dialog-body] {
   display: flex;
   flex-direction: column;

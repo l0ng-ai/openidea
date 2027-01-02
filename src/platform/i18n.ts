@@ -49,6 +49,7 @@ export const LOCALES = {
   es: { name: "Español (Spanish)", tag: "es-MX" },
   tr: { name: "Türkçe (Turkish)", tag: "tr-TR" },
   ru: { name: "Русский (Russian)", tag: "ru" },
+  it: { name: "Italiano (Italian)", tag: "it" },
 } as const;
 export type Locale = keyof typeof LOCALES;
 export const SUPPORTED_LOCALES = Object.keys(LOCALES) as Locale[];
@@ -174,6 +175,11 @@ export function lookup(key: string, state: Pick<I18nState, "messages"> = useI18n
 export function t(key: string, params?: MessageParams): string {
   const s = useI18n.getState();
   return translateWith(s, key, params);
+}
+
+/** English messages for diagnostics shared outside the UI. */
+export function tEnglish(key: string, params?: MessageParams): string {
+  return translateWith({ locale: DEFAULT_LOCALE, messages: fallback() }, key, params);
 }
 
 function translateWith(s: Pick<I18nState, "locale" | "messages">, key: string, params?: MessageParams): string {
@@ -444,6 +450,11 @@ function formatNumber(n: number, locale: string): string {
   let f = numberFormats.get(locale);
   if (!f) numberFormats.set(locale, (f = new Intl.NumberFormat(locale)));
   return f.format(n);
+}
+
+/** A whole number as the UI language writes it, for text built at runtime: 6,210 in English, 6.210 in Portuguese. */
+export function txNumber(n: number): string {
+  return formatNumber(n, useI18n.getState().locale);
 }
 
 function display(value: MessageParams[string], locale: string): string {

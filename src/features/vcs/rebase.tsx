@@ -5,12 +5,13 @@ import { commitRepo } from "./multiRoot";
  */
 import type { BranchInfo, Commit, RebaseEntry } from "@/bindings";
 import { call, commands } from "@/platform/ipc";
+import { projectSession } from "@/platform/projectSession";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { ask, showError } from "@/workbench/messages";
 import { chooseTargetChangelist, moveToChangelist } from "./changelistsUi";
-import { setChangelistDraft, useCommit } from "./commitStore";
+import { rememberMessage, setChangelistDraft, useCommit } from "./commitStore";
 import { stripSlash } from "./model";
-import { openCommit } from "./commitUi";
+import { isModalCommit, openCommit } from "./commitUi";
 import { rememberSetting } from "./confirmations";
 import { confirmDialog, openDialog } from "./dialogs";
 import { loadLogDetails } from "./logDetails";
@@ -35,6 +36,7 @@ import {
 } from "./rebasePlan";
 import { stagingAreaOn } from "./staging";
 import { currentRepo, refreshNow, useVcs } from "./store";
+import { withUndone } from "./undoneFiles";
 import { RebasePlanDialog } from "./RebasePlanDialog";
 import { isProtectedRemoteBranch } from "./branches";
 import { notifications } from "@/workbench/contributions";
@@ -93,13 +95,17 @@ async function rangeTouchesUpstream(
 // Undo Commit
 
 export async function undoCommit(commit: Commit) {
+  const session = projectSession();
+  const project = useVcs.getState().root;
   const repo = commitRepo(commit) ?? currentRepo();
   try {
     const branch = await call(commands.vcsBranchInfo(repo));
+    if (session !== projectSession()) return;
     const problem = undoCommitProblem(commit, branch);
     if (problem) return refuse("Cannot undo commit", problem);
 
     const published = await protectedHistoryProblem(repo, commit.id);
+    if (session !== projectSession()) return;
     if (published) return refuse("Cannot undo commit", published);
 
     const warnings = [
@@ -113,20 +119,28 @@ export async function undoCommit(commit: Commit) {
         okLabel: "Undo Commit",
         danger: true,
       });
-      if (!ok) return;
+      if (!ok || session !== projectSession()) return;
     }
 
     const staging = stagingAreaOn();
     const files = staging ? [] : await call(commands.vcsCommitFiles(repo, commit.id));
+    if (session !== projectSession()) return;
     const target = staging ? null : await chooseTargetChangelist(commit.summary);
-    if (!staging && target === null) return;
+    if ((!staging && target === null) || session !== projectSession()) return;
     const message = await runOp(
       tx`Undo commit ${short(commit.id)}`,
       () => call(commands.vcsUndoCommit(repo, commit.id)),
       {
         success: tx`Undid commit ${short(commit.id)} “${commit.summary}”`,
+        refresh: false,
       },
     );
+    if (session !== projectSession()) {
+      // The commit is gone: its message waits in the message history of its own project.
+      if (message !== undefined && project) rememberMessage(message, project);
+      return;
+    }
+    const refreshed = refreshNow();
     if (message === undefined) return;
     if (target !== null) {
       const root = repo ?? useVcs.getState().root ?? "";
@@ -135,11 +149,15 @@ export async function undoCommit(commit: Commit) {
       );
       moveToChangelist(paths, target);
       setChangelistDraft(target, message);
+      await refreshed;
+      if (session !== projectSession()) return;
+      const versions = new Map(files.flatMap((f) => (f.version ? [[`${stripSlash(root)}/${f.path}`, f.version]] : [])));
+      useCommit.setState((s) => ({ undone: withUndone(s.undone, versions, useVcs.getState().status) }));
     } else {
       useCommit.setState({ message });
     }
   } catch (error) {
-    refuse("Cannot undo commit", errorMessage(error));
+    if (session === projectSession()) refuse("Cannot undo commit", errorMessage(error));
   }
 }
 
@@ -533,14 +551,18 @@ export async function squashCommits(commits: Commit[]) {
  * Fixup… / Squash Into…: prepares a `fixup!` / `squash!` commit of the local changes
  * for `target` in the commit interface; the next interactive rebase autosquashes it.
  */
-export function prepareFixup(target: Commit, kind: "fixup" | "squash") {
-  useCommit.setState({ message: `${kind}! ${target.summary}`, fixupTarget: target });
-  openCommit();
+export async function prepareFixup(target: Commit, kind: "fixup" | "squash") {
+  const session = projectSession();
+  const opened = openCommit();
+  // Opening the dialog shows its changelist's own message: this one replaces it.
+  if (isModalCommit()) await opened;
+  // A copy: preparing the same commit again while the first one is committed is another target.
+  if (session === projectSession())
+    useCommit.setState({ message: `${kind}! ${target.summary}`, fixupTarget: { ...target } });
 }
 
 /** Commit and Rebase (after Fixup… / Squash Into…): autosquashes the new commit into `target`. */
 export async function rebaseAfterFixup(target: Commit) {
-  useCommit.setState({ fixupTarget: null });
   const range = await rangeFrom(target, "rebase");
   if (!range) return;
   await runRebase(range, toEntries(initialRows(range.commits)), tx("Rebased"));

@@ -16,6 +16,7 @@ import {
   mavenChildren,
   mavenGoalConfig,
   mavenRoots,
+  mavenRunConfigs,
   mavenPomAtPath,
   nextProfileChoice,
   nodeIcon,
@@ -30,6 +31,28 @@ import {
   gradleHasTestTask,
   type BuildNode,
 } from "./model";
+
+it("runs the selected alternate POM relative to the Maven project's working directory", () => {
+  const alternate = project({ pom: "apps/pom-xc.xml", dir: "apps" });
+  const model = { profiles: [] };
+  const options = { offline: false, skipTests: false, profiles: {} };
+  const run = mavenGoalConfig(alternate, ["validate"], model, options);
+  expect(run).toMatchObject({
+    name: "pom-xc.xml (parent) [validate]",
+    cwd: "apps",
+    args: ["validate", "-f", "pom-xc.xml"],
+  });
+  const standard = project({ pom: "apps/pom.xml", dir: "apps" });
+  const defaultRun = mavenGoalConfig(standard, ["validate"], model, options);
+  expect(mavenRunConfigs(alternate, [defaultRun, run])).toEqual([run]);
+  expect(mavenRunConfigs(standard, [defaultRun, run])).toEqual([defaultRun]);
+  expect(nodeLabel({ kind: "mavenProject", project: alternate, key: "alternate" })).toBe("pom-xc.xml (parent)");
+  expect(mavenGoalConfig(alternate, ["-f", "own.xml", "validate"], model, options).args).toEqual([
+    "-f",
+    "own.xml",
+    "validate",
+  ]);
+});
 
 function project(over: Partial<MavenProject>): MavenProject {
   return {
@@ -419,6 +442,20 @@ describe("Maven runs", () => {
     expect(parseTaskLine(".\\gradlewx build")).toEqual([".\\gradlewx", "build"]);
   });
 
+  it("drops the Maven Daemon command of a typed line", () => {
+    expect(parseGoalLine("mvnd clean install")).toEqual(["clean", "install"]);
+    for (const command of ["mvnd.cmd", "mvnd.exe", "mvnd.sh", "MVND.CMD"])
+      expect(parseGoalLine(`${command} -q verify`)).toEqual(["-q", "verify"]);
+    expect(parseGoalLine("mvnd")).toEqual([]);
+    // Only as the command, and only by that name.
+    expect(parseGoalLine("verify mvnd")).toEqual(["verify", "mvnd"]);
+    expect(parseGoalLine("mvnd:goal verify")).toEqual(["mvnd:goal", "verify"]);
+    expect(parseGoalLine("mvndx verify")).toEqual(["mvndx", "verify"]);
+    // A quoted argument is one word.
+    expect(parseGoalLine('"mvn clean" verify')).toEqual(["mvn clean", "verify"]);
+    expect(parseGoalLine('"mvn" verify')).toEqual(["verify"]);
+  });
+
   it("completes phases and plugin goals for the last word, history for the whole line", () => {
     const c = goalCompletions("clean te", [surefire], ["clean test -DskipTests"]);
     expect(c.map((x) => x.label)).toEqual(["test", "test-compile"]);
@@ -759,7 +796,11 @@ describe("Gradle tree and runs", () => {
       });
       expect(beforeLaunchBuildConfig("gradle", ".\\gradlew build", "app")).toMatchObject({ args: [":app:build"] });
       expect(beforeLaunchBuildConfig("maven", ".\\mvnw.cmd verify", "app")).toMatchObject({ args: ["verify"] });
+      expect(beforeLaunchBuildConfig("maven", "mvnd verify", "app")).toMatchObject({ args: ["verify"] });
+      expect(beforeLaunchBuildConfig("maven", "mvnd", "app")).toBeNull();
       expect(lineTool(".\\mvnw clean")).toBe("maven");
+      // Run Anything and the terminal start the daemon itself.
+      expect(lineTool("mvnd clean")).toBeNull();
       expect(lineTool(".\\gradlew.bat build")).toBe("gradle");
       expect(lineTool(".\\Mvnw.Cmd clean")).toBe("maven");
       expect(lineTool(".\\mvnwx clean")).toBeNull();
