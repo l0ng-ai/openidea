@@ -5,7 +5,7 @@ description: "通过加密的点对点 QUIC（iroh）将 OpenIDEA 桌面端直�
 
 OpenIDEA 支持 **P2P (iroh)** 远程开发（`iroh://`），让桌面端无需暴露 SSH 或安装 Tailscale/VPN，即可直接连接位于家庭 NAT、防火墙或私网后的远程 Linux / macOS 主机。
 
-所有连接均基于 Ed25519 端点密钥双向认证，并通过 QUIC 进行端到端加密：可达时自动通过 UDP 打洞建立直连，不可直连时自动降级到加密中继（可通过 `OPENIDEA_IROH_RELAY_URL` 指定自建中继）。单个多路复用 QUIC 连接即可承载多个项目窗口、远程目录浏览以及 TCP 端口转发。
+所有连接均基于 Ed25519 端点密钥双向认证，并通过 QUIC 进行端到端加密：可达时自动通过 UDP 打洞建立直连，不可直连时自动降级到加密中继（可在 **设置 › 工具 › 移动配对** 中添加自建中继；已弃用的 `OPENIDEA_IROH_RELAY_URL` 仅在该设置为空时仍然有效）。单个多路复用 QUIC 连接即可承载多个项目窗口、远程目录浏览以及 TCP 端口转发。
 
 ## 两种首次配置路径
 
@@ -129,7 +129,7 @@ OpenIDEA 支持 **P2P (iroh)** 远程开发（`iroh://`），让桌面端无需�
 
 - **端口转发：** **端口**工具窗口以及内置 Web 预览地址都会通过已有的加密 QUIC 连接直接多路复用 TCP 流，无需额外建立 SSH 隧道。
 - **信任边界（主机网络可达性）：** 配对**桌面端**设备等同于授予带本地端口转发（`ssh -L`）的 SSH 级信任。除 IDE RPC（文件、终端、语言服务器）外，已配对的桌面端还可以通过 TCP 端口转发访问**远程主机所能访问的任意 `host:port`**（包括 `localhost` 以及私网/内网服务）。移动端设备无法发起 TCP 转发流，也不能在重连时提权为桌面端角色。请仅配对受信任的桌面设备；如设备丢失或不再信任，请立即运行 `openidea-server devices revoke <id>` 吊销访问权限。
-- **自建中继：** 在 `openidea-server` 与 OpenIDEA 桌面端同时设置环境变量 `OPENIDEA_IROH_RELAY_URL=https://relay.example.com`，即可将中继兜底流量路由至自建 iroh relay。
+- **自建中继：** 在 `openidea-server` 与 OpenIDEA 桌面端同时把 `https://relay.example.com` 添加到 **设置 › 工具 › 移动配对**（`[mobile] relayUrls`，默认为空），即可将中继兜底流量路由至自建 iroh relay。环境变量 `OPENIDEA_IROH_RELAY_URL` 已弃用：仅在该设置为空时生效，且会替换而不是追加中继列表。
 
 ## 管理已配对设备
 
