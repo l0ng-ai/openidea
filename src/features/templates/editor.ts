@@ -278,17 +278,20 @@ export function wordBefore(state: EditorState, pos: number): { from: number; tex
 
 /**
  * Language-data key under which features report finer template contexts at a
- * position: `(state, pos) => readonly string[]` (e.g. SQL `sql-statement`).
+ * position: `(state, pos, inComment?) => readonly string[]` (e.g. SQL `sql-statement`).
  */
 export const TEMPLATE_CONTEXT_KEY = "openideaTemplateContexts";
 
-type ContextProvider = (state: EditorState, pos: number) => readonly string[];
+type ContextProvider = (state: EditorState, pos: number, inComment?: boolean) => readonly string[];
 
 export function templatesAt(state: EditorState, pos: number): LiveTemplate[] {
   const { language } = state.facet(templateDoc);
-  const contexts = state.languageDataAt<ContextProvider>(TEMPLATE_CONTEXT_KEY, pos).flatMap((f) => f(state, pos));
+  const inComment = inCommentOrString(state, pos);
+  const contexts = state
+    .languageDataAt<ContextProvider>(TEMPLATE_CONTEXT_KEY, pos)
+    .flatMap((f) => f(state, pos, inComment));
   if (language === "csharp" && useProject.getState().project?.unity) contexts.push("unity-csharp");
-  return applicableTemplates(liveTemplates(), language, { inCommentOrString: inCommentOrString(state, pos), contexts });
+  return applicableTemplates(liveTemplates(), language, { inCommentOrString: inComment, contexts });
 }
 
 /** Find corresponding replacement ranges for the primary caret's prefix. */
@@ -926,8 +929,8 @@ export function templateEditorExtension(ctx: EditorDocContext): Extension {
   const assembly = ctx.language === "jsonc" && /\.(asmdef|asmref)$/i.exec(ctx.path)?.[1]?.toLowerCase();
   if (hasEmmet(ctx.language) && useEmmetSettings.getState().enabled) void loadEmmet().catch(() => {});
   if (isTauri()) void loadUserName();
-  const contextProvider: ContextProvider = (state, pos) => [
-    ...(state.facet(templateDoc).language === "python" ? pythonTemplateContexts(state, pos) : []),
+  const contextProvider: ContextProvider = (state, pos, inComment) => [
+    ...(state.facet(templateDoc).language === "python" ? pythonTemplateContexts(state, pos, inComment) : []),
     ...(assembly && useProject.getState().project?.unity ? [`unity-${assembly}`] : []),
   ];
   return [
