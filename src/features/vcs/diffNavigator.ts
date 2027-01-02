@@ -7,6 +7,8 @@ export interface DiffNavigator {
   jumpToSource(): void;
   /** Apply the change at the caret from the left side to the right (`a`) or back (`b`). */
   applyChange(source: "a" | "b"): boolean;
+  /** Available while the clipboard has changes that can be applied to the file or selection. */
+  applyAllClipboard?(): void;
   /** Open the next / previous file of the diff chain (changes of a commit or change list). */
   file(dir: 1 | -1): void;
   /** The viewer's settings as a popup menu (⇧⌘D). */

@@ -206,6 +206,11 @@ export function isReviewDiff(data: DiffData) {
   return kind === DIFF_REVIEW_KIND || kind === PROPOSED_EDIT_KIND;
 }
 
+export const isClipboardDiff = (data: DiffData) => data.context?.kind === "vcs.clipboard";
+
+/** A native DiffLaunch doesn't carry the review session, clipboard context or tracked selection. */
+export const canOpenDiffWindow = (data: DiffData) => !isReviewDiff(data) && !isClipboardDiff(data);
+
 export function diffInput(data: DiffData): EditorInput {
   return {
     kind: DIFF_KIND,
@@ -329,6 +334,7 @@ export async function openVcsDiff(data: DiffData, opts: { preview?: boolean; foc
   if (!vcsDiffInFront()) {
     // Settings › Version Control › Confirmation: "Open diff as editor tab" off.
     if (workflowSettings().vcs.diffAsEditorTab || combinedOf(data)) return openDiff(data, opts);
+    if (isClipboardDiff(data) && isTauri()) return openDiffOverEditor(data);
     const { showDiffWindow } = await import("./DiffWindow");
     await showDiffWindow(data, () => void openDiff(data, opts));
     return;
@@ -343,7 +349,7 @@ export async function openVcsDiff(data: DiffData, opts: { preview?: boolean; foc
  */
 export async function openDiffOverEditor(data: DiffData) {
   const { openDiffDialog } = await import("./diffDialog");
-  if (combinedOf(data) || !isTauri()) {
+  if (combinedOf(data) || isClipboardDiff(data) || !isTauri()) {
     openDiffDialog(data);
     return;
   }

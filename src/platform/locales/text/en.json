@@ -3321,6 +3321,7 @@
   "Fresh session on each run": "Fresh session on each run",
   "Fri": "Fri",
   "From Clipboard": "From Clipboard",
+  "Apply All": "Apply All",
   "The compared selection no longer exists in the file. Select the text and compare again.": "The compared selection no longer exists in the file. Select the text and compare again.",
   "From URL / Path": "From URL / Path",
   "From a parent folder. Choosing a version creates global.json in the project folder, which replaces it.": "From a parent folder. Choosing a version creates global.json in the project folder, which replaces it.",
