@@ -57,6 +57,7 @@ use crate::wit_host::editor_tab_title_bindings::exports::openidea::plugin::edito
 use crate::wit_host::execution_configurations_bindings::exports::openidea::plugin::execution_configurations as wit_exec;
 use crate::wit_host::execution_configurations_bindings::openidea::plugin::launch_configurations as wit_exec_launch;
 use crate::wit_host::hover_append_bindings::exports::openidea::plugin::hover_append_provider as wit_ha;
+use crate::wit_host::hover_image_bindings::exports::openidea::plugin::hover_image_provider as wit_hi;
 use crate::wit_host::launch_configurations_bindings::exports::openidea::plugin::launch_configurations as wit_launch;
 use crate::wit_host::rendered_doc_bindings::exports::openidea::plugin::rendered_doc_provider as wit_rd;
 use crate::wit_host::run_configurations_bindings::exports::openidea::plugin::run_configurations as wit_configs;
@@ -1681,6 +1682,7 @@ struct Exports {
     diagnostics: Option<crate::wit_host::diagnostics_bindings::exports::openidea::plugin::diagnostics_provider::Guest>,
     hover: Option<wit_hover::Guest>,
     hover_append: Option<wit_ha::Guest>,
+    hover_image: Option<wit_hi::Guest>,
     editor_tab_title: Option<wit_tab::Guest>,
     rendered_doc: Option<wit_rd::Guest>,
     commit_checks: Option<wit_cc::Guest>,
@@ -1964,6 +1966,7 @@ impl Runtime {
         use crate::wit_host::diagnostics_bindings::exports::openidea::plugin::diagnostics_provider as wit_diag;
         let diagnostics_indices = wit_diag::GuestIndices::new(&pre).ok();
         let hover_append_indices = wit_ha::GuestIndices::new(&pre).ok();
+        let hover_image_indices = wit_hi::GuestIndices::new(&pre).ok();
         let editor_tab_title_indices = wit_tab::GuestIndices::new(&pre).ok();
         let rendered_doc_indices = wit_rd::GuestIndices::new(&pre).ok();
         let hover_indices = wit_hover::GuestIndices::new(&pre).ok();
@@ -2049,6 +2052,7 @@ impl Runtime {
             None => None,
         };
         let hover_append = hover_append_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let hover_image = hover_image_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let editor_tab_title =
             editor_tab_title_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let rendered_doc = rendered_doc_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
@@ -2113,6 +2117,7 @@ impl Runtime {
                 diagnostics,
                 hover,
                 hover_append,
+                hover_image,
                 editor_tab_title,
                 rendered_doc,
                 commit_checks,
@@ -3094,12 +3099,27 @@ impl Runtime {
         .map(|result| result.filter(|html| !html.trim().is_empty() && html.len() <= MAX_RENDERED_DOC_HTML))
     }
 
+    /// What the plugin adds to the hover at `at`. Uses `hover-image-provider`
+    /// when the plugin exports it, else `hover-provider`.
     pub fn provide_hover(
         &mut self,
         doc: &ProviderDocument,
         at: ide_core::Pos,
         timeout: Duration,
     ) -> Result<Option<PluginHover>, CallError> {
+        if self.exports.hover_image.is_some() {
+            let d = wit_hi::Document {
+                path: to_ipc(&doc.path),
+                language: doc.language.clone(),
+                version: doc.version,
+                text: doc.text.clone(),
+            };
+            let invocation = self.invocation_for_path(&doc.path);
+            let hover = self.call("hover", invocation, timeout, |e, store| {
+                e.hover_image.as_ref().expect("checked").call_hover(store, &d, pos_to_wit(at))
+            })?;
+            return Ok(hover.and_then(|h| plugin_hover(h.markdown, h.range, h.image)));
+        }
         if self.exports.hover.is_none() {
             return Err(CallError::missing_export("hover-provider"));
         }
@@ -3113,9 +3133,7 @@ impl Runtime {
         let hover = self.call("hover", invocation, timeout, |e, store| {
             e.hover.as_ref().expect("checked").call_hover(store, &d, pos_to_wit(at))
         })?;
-        Ok(hover
-            .filter(|h| !h.markdown.trim().is_empty())
-            .map(|h| PluginHover { markdown: clip(h.markdown, MAX_HOVER_BYTES), range: h.range.map(range_from_wit) }))
+        Ok(hover.and_then(|h| plugin_hover(h.markdown, h.range, None)))
     }
 
     pub fn provide_inlay_hints(
@@ -4267,6 +4285,16 @@ fn gutter_action_from(v: wit_lf::GutterAction) -> crate::language_features::Gutt
         argument: v.argument.map(|v| crate::runtime::clip(v, 65536)),
     }
 }
+
+/// A plugin's hover, or `None` without text: a picture never shows alone.
+fn plugin_hover(markdown: String, range: Option<wit_types::Range>, image: Option<String>) -> Option<PluginHover> {
+    (!markdown.trim().is_empty()).then(|| PluginHover {
+        markdown: clip(markdown, MAX_HOVER_BYTES),
+        range: range.map(range_from_wit),
+        image,
+    })
+}
+
 fn hover_action_from(v: wit_hia::HoverAction) -> crate::language_features::HoverAction {
     crate::language_features::HoverAction {
         line: v.line,

@@ -15466,6 +15466,8 @@ export type HotSwapResult = {
 export type Hover = {
 	contents: Markup,
 	range: Range | null,
+	/**  Shown below `contents`. */
+	image?: HoverImage | null,
 };
 
 /**  An action rendered at the left edge of a line and revealed by hover. */
@@ -15481,6 +15483,13 @@ export type HoverAction = {
 	tooltip: string | null,
 	command: string,
 	argument: string | null,
+};
+
+/**  A picture of the project in a plugin's hover. The host checked the file and its size. */
+export type HoverImage = {
+	path: IpcPath,
+	width: number,
+	height: number,
 };
 
 export type HttpCookie = {
