@@ -36,6 +36,7 @@ import {
 import { updateFocusedContext, clearFocusedContext, type FocusedEditorContext } from "@/editor/focusedContext";
 import { insertionContext } from "../cm/literals";
 import { showContextMenu } from "@/ui";
+import { fileHighlightingLevel, setFileHighlightingLevel, type HighlightingLevel } from "@/platform/highlightingLevels";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { usePlatform } from "@/platform/platformInfo";
 import { alignScrollOnWayland } from "../cm/alignScrollOnWayland";
@@ -55,7 +56,7 @@ import {
   showSharedFontZoom,
   type LocalAppearanceKey,
 } from "../cm/prefs";
-import { highlightingLevelOf, setHighlightingLevel, type HighlightingLevel } from "../cm/localAppearance";
+import { highlightingLevelOf, setHighlightingLevel } from "../cm/localAppearance";
 import { boundedSyntaxHighlighting } from "../cm/boundedHighlighting";
 import { markdownImageFolds } from "../cm/folding";
 import { keepRevealed, revealAnchor } from "../cm/revealAnchor";
@@ -202,6 +203,7 @@ export class EditorSlot {
           docLength: model.sync.localText.length,
           indent: model.effectiveIndent(),
           formatIndent: model.formatIndent(),
+          highlightingLevel: model.primarySlot()?.highlightingLevel() ?? fileHighlightingLevel(model.path),
           wrapOverride: model.softWrapOverride,
           renderedDocsOverride: model.renderedDocsOverride,
           extra: this.slotExtensions(),
@@ -258,13 +260,19 @@ export class EditorSlot {
     return this.view ?? this.kept;
   }
 
-  /** The per-editor highlighting level (IDEA's HighlightingLevelManager), defaulting to All Problems. */
   highlightingLevel(): HighlightingLevel {
     return highlightingLevelOf(this.currentState());
   }
 
   /** Switch the highlighting level and take the lezer highlighter out at None. */
   setHighlightingLevel(level: HighlightingLevel): void {
+    if (this.disposed) return;
+    if (!this.model.virtual && !isVirtualUri(this.model.path)) setFileHighlightingLevel(this.model.path, level);
+    for (const slot of this.model.slots) slot.applyHighlightingLevel(level);
+  }
+
+  /** Shows a level without saving it. */
+  applyHighlightingLevel(level: HighlightingLevel): void {
     this.reconfigure([
       setHighlightingLevel.of(level),
       compartments.highlighting.reconfigure(level === "none" ? [] : boundedSyntaxHighlighting()),
