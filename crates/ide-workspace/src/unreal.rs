@@ -4,6 +4,7 @@
 //! content, generated output, or engine code, and must never be walked.
 
 pub mod engine;
+pub mod targets;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
