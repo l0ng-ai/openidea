@@ -163,7 +163,7 @@ function ProgressFrame({
         className={styles.skin}
         data-ready={ready}
         data-surface={surface}
-        style={{ height, width: surface === "task-list" ? undefined : skin.width }}
+        style={{ height, width: surface === "status-bar" ? skin.width : undefined }}
         role={ready ? "progressbar" : undefined}
         aria-hidden={ready ? undefined : true}
         aria-label={ready ? snapshot.title : undefined}
@@ -211,7 +211,7 @@ function SelectedSkin({ skin, ...props }: ProgressSlotProps & { skin: ProgressSk
   }, [pluginId, view, plugin]);
 
   return (
-    <span className={styles.slot} data-surface={surface} style={surface === "task-list" ? undefined : { width }}>
+    <span className={styles.slot} data-surface={surface} style={surface === "status-bar" ? { width } : undefined}>
       {url ? (
         <ProgressFrame key={url} skin={skin} url={url} hasCode={plugin?.hasCode ?? false} {...props} />
       ) : (

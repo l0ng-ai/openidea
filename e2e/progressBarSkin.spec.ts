@@ -230,3 +230,66 @@ test("a plugin skin opting into task-list skins Background Tasks up to the cap a
   await expect(popup.getByRole("progressbar", { name: "Building module 5" }).locator("iframe")).toBeAttached();
   await expect(popup.getByRole("progressbar", { name: "Building module 6" }).locator("iframe")).toHaveCount(0);
 });
+
+test("a plugin skin opting into modal-dialog skins modal progress dialogs and honors reduced motion", async ({
+  workbench: page,
+}) => {
+  const id = "fixture.progress.modal";
+  const path = "/progress-bar-modal-probe/index.html";
+  const fixture = await readFile("crates/ide-plugin/tests/fixtures/progress-bar/web/index.html", "utf8");
+  const bridge = (await readFile("src/features/plugins/views/frame-bridge.js", "utf8")).trim().replace(/;$/, "");
+  await page.route(`**${path}?openidea=progress*`, (route) => {
+    const body = fixture.replace("<body>", `<body><script>(${bridge})(null);</script>`);
+    return route.fulfill({ contentType: "text/html", body });
+  });
+  await page.evaluate(
+    async ({ id, path }) => {
+      const backendPath = "/src/features/plugins/backend.ts";
+      const storePath = "/src/features/plugins/store.ts";
+      const termPath = "/src/features/app/termination.tsx";
+      const { createMemoryPluginsBackend, setPluginsBackend } = await import(/* @vite-ignore */ backendPath);
+      const { usePlugins } = await import(/* @vite-ignore */ storePath);
+      const { beginTermination } = await import(/* @vite-ignore */ termPath);
+      const base = createMemoryPluginsBackend();
+      const template = (await base.list()).plugins[0]!;
+      setPluginsBackend({ ...base, webPageUrl: async () => path });
+      usePlugins.setState({
+        plugins: [{ ...template, id, status: "active", hasCode: false, enabled: true }],
+        ui: [
+          {
+            pluginId: id,
+            point: "progressBar",
+            key: "probe",
+            decl: {
+              id: "probe",
+              web: "web/index.html",
+              width: 120,
+              height: 20,
+              surfaces: ["modal-dialog"],
+            },
+          },
+        ],
+      });
+      beginTermination(["dev-server"], () => {});
+    },
+    { id, path },
+  );
+
+  const dialog = page.getByRole("dialog", { name: "Terminating 'dev-server'" });
+  await expect(dialog).toBeVisible();
+  const bar = dialog.getByRole("progressbar", { name: "Terminating 'dev-server'" });
+  await expect(bar.locator("iframe")).toBeAttached();
+  await expect(bar.locator("iframe").contentFrame().locator("#fill")).toHaveAttribute("style", "width: 100%;");
+
+  await page.evaluate(() => document.documentElement.toggleAttribute("data-reduce-motion", true));
+  await expect(dialog.locator(`iframe[data-plugin-webview="${id}"]`)).toHaveCount(0);
+  await expect(dialog.getByRole("progressbar", { name: "Terminating" })).toBeVisible();
+
+  await page.evaluate(async () => {
+    document.documentElement.removeAttribute("data-reduce-motion");
+    const termPath = "/src/features/app/termination.tsx";
+    const { endTermination } = await import(/* @vite-ignore */ termPath);
+    endTermination();
+  });
+  await expect(dialog).toBeHidden();
+});

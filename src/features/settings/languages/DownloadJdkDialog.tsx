@@ -6,6 +6,7 @@ import { useEffect, useId, useMemo, useState } from "react";
 import { call, commands, isCancelled, isTauri, nextRequestId, type JdkReleases, type Sdk } from "@/platform/ipc";
 import { downloadJdk, TEMURIN, type JdkDownload } from "@/platform/jdk";
 import { Dialog, IconButton, Input, ProgressBar, Select, type SelectOption, T } from "@/ui";
+import { ProgressSlot } from "@/workbench/contributions";
 import { rememberSdk } from "./api";
 import { choosePath } from "@/platform/choosePath";
 import styles from "./Sdk.module.css";
@@ -163,7 +164,16 @@ export function DownloadJdkDialog({
             </div>
             {progress && (
               <div className={styles.downloadProgress}>
-                <ProgressBar value={progress.fraction} aria-label="Downloading JDK" />
+                <ProgressSlot
+                  surface="modal-dialog"
+                  snapshot={{
+                    title: tx("Downloading JDK"),
+                    message: progress.message ?? null,
+                    fraction: progress.fraction ?? null,
+                    done: false,
+                  }}
+                  fallback={<ProgressBar value={progress.fraction} aria-label="Downloading JDK" />}
+                />
                 <span className={styles.note}>{progress.message}</span>
               </div>
             )}

@@ -25,7 +25,7 @@ import {
   showContextMenu,
   type DialogButton,
 } from "@/ui";
-import { cloneSourceList, notifications, useCloneSources } from "@/workbench/contributions";
+import { cloneSourceList, notifications, ProgressSlot, useCloneSources } from "@/workbench/contributions";
 import { windowBackgroundHex } from "@/workbench/theme";
 import { WindowDialogFrame } from "@/workbench/WindowDialogFrame";
 import { openDialog } from "./dialogs";
@@ -633,7 +633,16 @@ export function CloneDialog({
       <div className={styles.feedback}>
         {busy && (
           <div className={styles.progress} aria-live="polite">
-            <ProgressBar value={progress.fraction} aria-label="Clone progress" />
+            <ProgressSlot
+              surface="modal-dialog"
+              snapshot={{
+                title: tx("Clone progress"),
+                message: progress.line || tx("Cloning…"),
+                fraction: progress.fraction ?? null,
+                done: false,
+              }}
+              fallback={<ProgressBar value={progress.fraction} aria-label="Clone progress" />}
+            />
             <span className={styles.hint}>{progress.line || tx("Cloning…")}</span>
           </div>
         )}

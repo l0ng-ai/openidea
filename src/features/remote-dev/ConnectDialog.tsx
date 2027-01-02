@@ -20,6 +20,7 @@ import {
 } from "@/platform/sshConfigHosts";
 import { isWebMode } from "@/platform/webBridge";
 import { Button, Dialog, Icon, Input, ProgressBar, Select, Spinner, type DialogButton } from "@/ui";
+import { ProgressSlot } from "@/workbench/contributions";
 import { openRemoteProject } from "@/workbench/projectWindow";
 import { windowBackgroundHex } from "@/workbench/theme";
 import { WindowDialogFrame } from "@/workbench/WindowDialogFrame";
@@ -634,14 +635,19 @@ function ConnectProgress() {
   const progress = useRemoteProgress((s) => s.progress);
   if (!progress) return null;
   const percent = progress.fraction == null ? null : Math.round(progress.fraction * 100);
+  const label = tx(stageLabel(progress.stage));
   return (
     <div className={styles.progress} role="status">
       <div className={styles.progressLine}>
         <Spinner size={12} />
-        <span>{tx(stageLabel(progress.stage))}</span>
+        <span>{label}</span>
         {percent != null && <span className={styles.percent}>{percent}%</span>}
       </div>
-      <ProgressBar value={progress.fraction} aria-label={tx(stageLabel(progress.stage))} />
+      <ProgressSlot
+        surface="modal-dialog"
+        snapshot={{ title: label, message: null, fraction: progress.fraction ?? null, done: false }}
+        fallback={<ProgressBar value={progress.fraction} aria-label={label} />}
+      />
     </div>
   );
 }
