@@ -1,5 +1,10 @@
 {
+  "Cached from {time} · Connecting…": "Cached from {time} · Connecting…",
+  "Cached from {time} · Refreshing…": "Cached from {time} · Refreshing…",
+  "Cached · Connecting…": "Cached · Connecting…",
+  "Cached · Refreshing…": "Cached · Refreshing…",
   "Notification volume": "Notification volume",
+  "Opens when connected": "Opens when connected",
   "Preview notification sound": "Preview notification sound",
   "Audible bell in Tools › Terminal": "Audible bell in Tools › Terminal",
   "Bell volume": "Bell volume",

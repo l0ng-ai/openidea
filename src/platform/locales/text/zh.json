@@ -1,5 +1,10 @@
 {
+  "Cached from {time} · Connecting…": "缓存于 {time} · 正在连接…",
+  "Cached from {time} · Refreshing…": "缓存于 {time} · 正在刷新…",
+  "Cached · Connecting…": "已缓存 · 正在连接…",
+  "Cached · Refreshing…": "已缓存 · 正在刷新…",
   "Notification volume": "通知音量",
+  "Opens when connected": "连接后打开",
   "Preview notification sound": "试听通知提示音",
   "Audible bell in Tools › Terminal": "“工具 › 终端”中的“响铃”",
   "Bell volume": "响铃音量",
