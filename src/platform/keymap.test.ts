@@ -330,6 +330,61 @@ describe("keymap", () => {
       }
     });
 
+    it("leaves a shortcut shared with an editor action to it while an editor has the focus (#14939)", () => {
+      const initial = useKeymap.getState();
+      const diff = vi.fn();
+      const source = vi.fn();
+      const deleteLine = vi.fn();
+      const dispose = [
+        registerAction({
+          id: "vcs.showDiff",
+          title: "Show Diff",
+          keyWhen: "!vcsLogChangesFocus",
+          sharedKeyWhen: "!editorTextFocus && !vcsLogChangesFocus",
+          run: diff,
+        }),
+        registerAction({
+          id: "docker.jumpToSource",
+          title: "Jump to Source",
+          sharedKeyWhen: "servicesViewFocus",
+          run: source,
+        }),
+        registerAction({ id: "code.deleteLine", title: "Delete Line", when: "editorTextFocus", run: deleteLine }),
+      ];
+      const press = (code: string) =>
+        window.dispatchEvent(new KeyboardEvent("keydown", { code, key: code, ctrlKey: true }));
+      try {
+        useKeymap.setState({ preset: "intellij-windows" });
+        uninstall = installKeyboardDispatcher(window);
+        for (const [id, run] of [
+          ["vcs.showDiff", diff],
+          ["docker.jumpToSource", source],
+        ] as const) {
+          // Both keys set by the user, in either order, or the editor action's own Ctrl+Y.
+          for (const [code, overrides] of [
+            ["F8", { "code.deleteLine": ["Ctrl+F8"], [id]: ["Ctrl+F8"] }],
+            ["F8", { [id]: ["Ctrl+F8"], "code.deleteLine": ["Ctrl+F8"] }],
+            ["KeyY", { [id]: ["Ctrl+Y"] }],
+          ] as [string, Record<string, string[]>][]) {
+            vi.clearAllMocks();
+            useKeymap.setState({ overrides });
+            setContext("editorTextFocus", true);
+            press(code);
+            expect(deleteLine).toHaveBeenCalledOnce();
+            expect(run).not.toHaveBeenCalled();
+            setContext("editorTextFocus", false);
+            press(code);
+            expect(deleteLine).toHaveBeenCalledOnce();
+            expect(run).toHaveBeenCalledOnce();
+          }
+        }
+      } finally {
+        clearContext("editorTextFocus");
+        dispose.forEach((fn) => fn());
+        useKeymap.setState(initial);
+      }
+    });
+
     it("runs bound actions and chords", async () => {
       const single = vi.fn();
       const chord = vi.fn();
@@ -396,14 +451,17 @@ describe("keymap", () => {
       const run = vi.fn();
       const save = vi.fn();
       const findAction = vi.fn();
+      const maximizeSplit = vi.fn();
       registerAction({ id: "run.runSelected", title: "run", run });
       registerAction({ id: "file.save", title: "save", run: save });
       registerAction({ id: "navigate.findAction", title: "find action", run: findAction });
+      registerAction({ id: "editor.maximizeInSplit", title: "maximize split", run: maximizeSplit });
       useKeymap.setState({
         overrides: {
           "run.runSelected": ["Shift+F10"],
           "file.save": ["Meta+S"],
           "navigate.findAction": ["Meta+Shift+A"],
+          "editor.maximizeInSplit": ["Ctrl+D"],
         },
       });
       uninstall = installKeyboardDispatcher(window);
@@ -411,10 +469,12 @@ describe("keymap", () => {
       dispatchForwardedKey(frame, { key: "F10", code: "F10", shiftKey: true });
       dispatchForwardedKey(frame, { key: "s", code: "KeyS", metaKey: true });
       dispatchForwardedKey(frame, { key: "A", code: "KeyA", metaKey: true, shiftKey: true });
+      dispatchForwardedKey(frame, { key: "d", code: "KeyD", ctrlKey: true });
       await Promise.resolve();
       expect(run).not.toHaveBeenCalled();
       expect(save).toHaveBeenCalledOnce();
       expect(findAction).toHaveBeenCalledOnce();
+      expect(maximizeSplit).toHaveBeenCalledOnce();
       // The same key pressed by the user still runs it.
       frame.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", code: "F10", shiftKey: true, bubbles: true }));
       await Promise.resolve();

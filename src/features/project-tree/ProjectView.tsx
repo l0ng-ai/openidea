@@ -27,6 +27,7 @@ import { useDocMeta } from "@/editor/core/model/docMeta";
 import { closeFilePreview, openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { formatDateTime } from "@/platform/dateFormat";
+import { CachedStatus } from "./CachedTreePreview";
 import { tx, useTxTemplate } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { canDragOut, canDragOutRemote, dragOut, dragOutRemote, isDraggingOut } from "@/platform/dragOut";
@@ -902,8 +903,9 @@ export function ProjectView() {
   const txTemplate = useTxTemplate();
   // Rows compute their file icons while rendering: redraw when the icon theme changes.
   useFileIconRevision();
-  // Decoration aliases (data source names for console folders) also decide sibling order.
-  const decorationProviders = useFileDecorations((s) => s.providers);
+  // Decoration labels (data source names for console folders) also decide sibling order.
+  const labelRevision = useFileDecorations((s) => s.labelRevision);
+  const hasLabelDecorations = useFileDecorations((s) => s.labels.size > 0);
   const root = useProjectTree((s) => s.root);
   const roots = useEffectiveRoots();
   // Flatten Packages reads the build modules to tell source roots.
@@ -929,6 +931,7 @@ export function ProjectView() {
   const dropTarget = useProjectTree((s) => s.dropTarget);
   const revealRequest = useProjectTree((s) => s.revealRequest);
   const options = useProjectTree((s) => s.options);
+  const cached = useProjectTree((s) => s.cached);
   const home = useHomeDir((s) => s.home);
   const handle = useRef<TreeHandle | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -1121,9 +1124,9 @@ export function ProjectView() {
       n.member || n.virtualFolder
         ? Promise.resolve()
         : n.dir
-          ? loadDir(n.path)
+          ? loadDir(n.path).then(() => {})
           : isArchiveNode(n)
-            ? loadDir(archiveRoot(n.path))
+            ? loadDir(archiveRoot(n.path)).then(() => {})
             : loadOutline(n.path),
     [],
   );
@@ -1148,7 +1151,7 @@ export function ProjectView() {
       const merged = extra ? [...children, ...extra] : children;
       if (
         model.projectedDirectories?.has(n.key) ||
-        !decorationProviders.size ||
+        !hasLabelDecorations ||
         options.sortBy !== "name" ||
         !children.some((child) => decoratedLabel(child) !== child.label)
       )
@@ -1162,8 +1165,10 @@ export function ProjectView() {
       });
       return extra ? [...sorted, ...extra] : sorted;
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- labelRevision re-sorts siblings when a label changes
     [
-      decorationProviders,
+      labelRevision,
+      hasLabelDecorations,
       model,
       options.foldersFirst,
       options.sortBy,
@@ -1238,7 +1243,6 @@ export function ProjectView() {
       const jump: MenuItem = {
         id: "jumpToSource",
         label: "Jump to Source",
-        icon: "edit",
         shortcut: shortcutLabel("project.open", "F4"),
         run: () => void openFile(menuPath),
       };
@@ -1680,6 +1684,7 @@ export function ProjectView() {
       onCut={(e) => onClipboard(e, "project.cut")}
       onPaste={(e) => onClipboard(e, "project.paste")}
     >
+      {cached && <CachedStatus savedAtMs={cached.savedAtMs} connected />}
       {mode === "unity" && unity && unityLocation && (
         <UnityNotice key={unityLocation} location={unityLocation} unity={unity} onDone={focusTree} />
       )}

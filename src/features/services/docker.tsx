@@ -55,6 +55,7 @@ import {
   connectionState,
   disconnectConnection,
   errorMessage,
+  machineOff,
   refresh,
   removeConnection,
   removeRegistry,
@@ -78,7 +79,11 @@ function connectionDetail(state: ConnectionState): string | undefined {
   if (state.disconnected) return "disconnected";
   const a = state.snapshot?.availability;
   if (!a) return state.error ?? (state.loading ? "connecting…" : undefined);
-  if (a.kind === "notInstalled") return "docker not installed";
+  if (a.kind === "notInstalled") return tx("Docker or Podman not found");
+  if (a.kind === "unusable") {
+    const machine = machineOff(a.message);
+    return machine ? tx(machine.starting ? "starting" : "not running") : tx("cannot be used");
+  }
   if (a.kind === "daemonDown") return "not running";
   return a.context ?? undefined;
 }

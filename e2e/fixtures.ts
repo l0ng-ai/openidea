@@ -204,10 +204,28 @@ export async function stubDesktop(page: Page) {
           if (!handler && cmd === "lsp_mouse_hover" && ipc.handlers.lsp_hover) {
             return [await ipc.handlers.lsp_hover(args), null];
           }
+          // Definition asks `lsp_goto_definition` for an optional plugin origin; a spec that
+          // stubs only `lsp_goto` gets those targets and no origin.
+          if (!handler && cmd === "lsp_goto_definition" && ipc.handlers.lsp_goto) {
+            const targets = await ipc.handlers.lsp_goto({ ...args, kind: "definition" });
+            return { targets, origin: null };
+          }
           // A spec that stubs only `agent_entries` gets the same entries with their images inline.
           if (!handler && cmd === "agent_conversation" && ipc.handlers.agent_entries) {
             return { entries: await ipc.handlers.agent_entries(args), images: [] };
           }
+          // The phone reads a page of them, compressed.
+          if (!handler && cmd === "agent_entries_mobile" && ipc.handlers.agent_entries) {
+            const { before, from } = args as { before: number | null; from: number | null };
+            const start = from ?? 0;
+            const page = ((await ipc.handlers.agent_entries(args)) as unknown[]).slice(start, before ?? undefined);
+            const packed = new Blob([JSON.stringify(page)]).stream().pipeThrough(new CompressionStream("gzip"));
+            const bytes = new Uint8Array(await new Response(packed).arrayBuffer());
+            const entries = btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(""));
+            return { start, earlier: [], entries, images: [] };
+          }
+          // On macOS the IDE has a panel of its own for one file or folder.
+          if (!handler && cmd === "pick_link") return (await ipc.handlers["plugin:dialog|open"]?.(args)) ?? null;
           // Tauri plugin calls (windows, events) succeed quietly; app commands are what tests stub.
           if (!handler && cmd.startsWith("plugin:")) return null;
           if (!handler) throw { kind: "unavailable", message: `${cmd} is not stubbed`, detail: null };

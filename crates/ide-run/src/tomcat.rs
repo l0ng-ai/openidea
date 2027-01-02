@@ -525,7 +525,8 @@ pub fn state_dir(base: &Path, config: &RunConfig) -> PathBuf {
 }
 
 /// The archive records a build leaves in a deployment's state directory, kept across launches.
-const ARTIFACT_RECORDS: [&str; 3] = ["artifact-path.txt", "artifact-id.txt", "artifact-project.txt"];
+const ARTIFACT_RECORDS: [&str; 4] =
+    ["artifact-path.txt", "artifact-id.txt", "artifact-options.txt", "artifact-project.txt"];
 
 pub fn free_port() -> IdeResult<u16> {
     Ok(TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port())
@@ -1042,7 +1043,15 @@ pub fn sync_outputs(
         .max();
     let Some(since) = since else { return Ok(unsupported) };
     if !dest.join("WEB-INF").is_dir() {
-        tracing::info!("Tomcat update needs a WAR rebuild: the deployment has no WEB-INF");
+        // A Project Structure exploded artifact is deployed from its own directory, which its build
+        // updates in place, file by file.
+        let in_place =
+            fs::read_to_string(base.join("artifact-path.txt")).is_ok_and(|path| Path::new(path.trim()).is_dir());
+        if in_place {
+            tracing::info!("Tomcat update: building the exploded artifact in place");
+        } else {
+            tracing::info!("Tomcat update needs a WAR rebuild: the deployment has no WEB-INF");
+        }
         return Ok(unsupported);
     }
     // The IDE builds outside the source tree. Only the WAR module's own output belongs in WEB-INF/classes.

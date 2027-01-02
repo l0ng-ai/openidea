@@ -702,6 +702,7 @@ fn cmd_index(args: &[String]) -> Result<(), String> {
                 categories: m.categories(),
                 icon: plugin_icon(&pkg)?,
                 homepage: m.homepage.clone().filter(|h| !h.trim().is_empty()),
+                repository: None,
                 notes: docs.change_notes.filter(|n| !n.trim().is_empty()),
                 notes_locales: docs.change_notes_locales,
                 downloads: None,

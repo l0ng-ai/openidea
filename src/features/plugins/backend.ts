@@ -45,6 +45,7 @@ import type {
   PluginViewBadge,
   ServiceTab,
   UiContribution,
+  UpdateProgress,
   View,
   ViewEvent,
   Viewport,
@@ -88,7 +89,7 @@ export interface PluginsBackend {
   /** Approves `host` for a `net:setting:` grant; refused when the setting no longer holds it. */
   approveNetSetting(id: string, setting: string, http: boolean, host: string): Promise<PluginInfo>;
   /** Drops the approved host of a `net:setting:` grant (revoked, or the setting cleared). */
-  forgetNetSetting(id: string, setting: string, http: boolean): Promise<PluginInfo>;
+  forgetNetSetting(id: string, setting: string, http: boolean, host?: string): Promise<PluginInfo>;
   /** The folder path a `fs.read:setting:` grant derives from `value`; an error refuses it. */
   fsReadSettingPath(id: string, setting: string, value: string): Promise<string>;
   /** Approves `path` for a `fs.read:setting:` grant; refused when the setting no longer holds it. */
@@ -144,7 +145,7 @@ export interface PluginsBackend {
   contextKeys(): Promise<PluginContextKey[]>;
   cancelTask(taskId: string): Promise<void>;
   pickerAction(promptId: string, action: PickerAction): Promise<PickerPage | null>;
-  /** Reports the answer to a plugin's `promptRequested`: keys, `[text]`, anything for OK, `null` when dismissed. */
+  /** Reports the answer to a plugin's `promptRequested`: keys, `[text]`, `[key]`, anything for OK, `null` when dismissed. */
   answerPrompt(promptId: string, answer: string[] | null): Promise<void>;
   /** This window's answer to a plugin's `commitRequested`. */
   answerCommand(requestId: string, answer: CommandAnswer): Promise<void>;
@@ -171,10 +172,20 @@ export interface PluginsBackend {
   commitChecks(selection: CommitSelection, checks: PluginCommitCheckRef[]): Promise<PluginCommitCheckResult[]>;
   /** Marketplace plugins: the index read again (`refresh`) or the last one read. */
   market(refresh: boolean): Promise<MarketPlugin[]>;
+  /** When the index was read (Unix ms). */
+  marketReadAt(): Promise<number | null>;
   marketUrl(): Promise<string | null>;
   setMarketUrl(url: string | null): Promise<void>;
-  /** Downloads and checks a marketplace plugin (`version`, or the one offered); the folder to install from. */
-  marketDownload(id: string, version?: string): Promise<string>;
+  /**
+   * Downloads and checks a marketplace plugin (`version`, or the one offered); the folder to install from.
+   * Aborting `signal` stops the download, which then rejects as cancelled.
+   */
+  marketDownload(
+    id: string,
+    version: string | undefined,
+    onProgress: (p: UpdateProgress) => void,
+    signal: AbortSignal,
+  ): Promise<string>;
   /** What installing a marketplace plugin brings along, with these optional dependencies. */
   marketInstallSet(id: string, optional: string[]): Promise<InstallSet>;
   /** Downloads and checks the marketplace's update of the installed `id`, kept for the next start; null when none is offered. */
@@ -317,7 +328,9 @@ export const tauriPluginsBackend: PluginsBackend = {
   revokeNetHost: (id, host) => call(commands.pluginRevokeNetHost(id, host)),
   netSettingHost: (id, setting, value) => call(commands.pluginNetSettingHost(id, setting, value)),
   approveNetSetting: (id, setting, http, host) => call(commands.pluginApproveNetSetting(id, setting, http, host)),
-  forgetNetSetting: (id, setting, http) => call(commands.pluginForgetNetSetting(id, setting, http)),
+  // The bare key clears all approvals. Neither a key nor an exact host can contain a colon.
+  forgetNetSetting: (id, setting, http, host) =>
+    call(commands.pluginForgetNetSetting(id, host ? `${setting}:${host}` : setting, http)),
   fsReadSettingPath: (id, setting, value) => call(commands.pluginFsReadSettingPath(id, setting, value)),
   approveFsReadSetting: (id, setting, path) => call(commands.pluginApproveFsReadSetting(id, setting, path)),
   forgetFsReadSetting: (id, setting) => call(commands.pluginForgetFsReadSetting(id, setting)),
@@ -422,11 +435,23 @@ export const tauriPluginsBackend: PluginsBackend = {
   },
   commitChecks: (selection, checks) => call(commands.pluginCommitChecks(selection, checks, nextRequestId())),
   market: (refresh) => call(commands.pluginMarket(refresh)),
+  marketReadAt: () => commands.pluginMarketReadAt(),
   marketUrl: () => commands.pluginMarketUrl(),
   setMarketUrl: async (url) => {
     await commands.pluginSetMarketUrl(url);
   },
-  marketDownload: (id, version) => call(commands.pluginMarketDownload(id, version ?? null)),
+  marketDownload: async (id, version, onProgress, signal) => {
+    const request = nextRequestId();
+    const progress = new Channel<UpdateProgress>();
+    progress.onmessage = onProgress;
+    const cancel = () => void commands.cancelRequest(request).catch(() => {});
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      return await call(commands.pluginMarketDownload(id, version ?? null, request, progress));
+    } finally {
+      signal.removeEventListener("abort", cancel);
+    }
+  },
   marketInstallSet: (id, optional) => call(commands.pluginMarketInstallSet(id, optional)),
   downloadUpdate: (id) => call(commands.pluginDownloadUpdate(id)),
   takeDownloadedUpdates: () => call(commands.pluginTakeDownloadedUpdates()),
@@ -701,6 +726,31 @@ export function sampleCatalog(): CatalogPlugin[] {
 
 const live = (p: PluginInfo) => p.status === "active" || p.status === "inactive" || p.status === "static";
 
+/** Hosts a memory `netSettingHost` reads from a string or a JSON array payload. */
+function memoryNetSettingItems(value: string): string[] {
+  const trimmed = value.trim();
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      const items: string[] = [];
+      for (const entry of parsed) {
+        if (typeof entry === "string") {
+          if (entry.trim()) items.push(entry.trim());
+        } else if (entry && typeof entry === "object") {
+          for (const cell of Object.values(entry as Record<string, unknown>)) {
+            if (typeof cell === "string" && cell.includes("://") && cell.trim()) items.push(cell.trim());
+          }
+        }
+      }
+      return items;
+    } catch {
+      return [];
+    }
+  }
+  return trimmed ? trimmed.split(/\s+/) : [];
+}
+
 export function createMemoryPluginsBackend(
   initial: PluginInfo[] = samplePlugins(),
   catalog: CatalogPlugin[] = sampleCatalog(),
@@ -826,34 +876,45 @@ export function createMemoryPluginsBackend(
       return { ...p };
     },
     netSettingHost: async (_id, _setting, value) => {
-      let host = value.trim();
-      if (host.includes("://"))
-        host = host
-          .replace(/^[a-z][a-z0-9+.-]*:\/\//i, "")
-          .replace(/[/?#].*$/, "")
-          .replace(/.*@/, "");
-      host = host.replace(/:\d+$/, "").replace(/\.$/, "").toLowerCase();
-      if (
-        !host ||
-        host.includes("*") ||
-        !/^[a-z0-9.-]+$/.test(host) ||
-        host.split(".").some((l) => !l || /[^a-z0-9-]/.test(l))
-      )
-        throw new IpcError({ kind: "invalidInput", message: `${value}: not a host (example.com) or a URL` });
-      return host;
+      const items = memoryNetSettingItems(value);
+      const hosts = items.map((item, index) => {
+        let host = item;
+        if (host.includes("://"))
+          host = host
+            .replace(/^[a-z][a-z0-9+.-]*:\/\//i, "")
+            .replace(/[/?#].*$/, "")
+            .replace(/.*@/, "");
+        host = host.replace(/:\d+$/, "").replace(/\.$/, "").toLowerCase();
+        if (
+          !host ||
+          host.includes("*") ||
+          !/^[a-z0-9.-]+$/.test(host) ||
+          host.split(".").some((l) => !l || /[^a-z0-9-]/.test(l))
+        )
+          throw new IpcError({
+            kind: "invalidInput",
+            message: `item ${index + 1}: not a host (example.com) or a URL`,
+          });
+        return host;
+      });
+      return [...new Set(hosts)].sort().join(" ");
     },
     approveNetSetting: async (id, setting, http, host) => {
       const p = find(id);
       p.netSettings = [
-        ...p.netSettings.filter((n) => n.setting !== setting || n.http !== http),
+        ...p.netSettings.filter((n) => n.setting !== setting || n.http !== http || (n.host ?? n.pending) !== host),
         { setting, http, host, pending: null },
       ];
       emit({ type: "commandsChanged" });
       return { ...p };
     },
-    forgetNetSetting: async (id, setting, http) => {
+    forgetNetSetting: async (id, setting, http, host) => {
       const p = find(id);
-      p.netSettings = p.netSettings.filter((n) => n.setting !== setting || n.http !== http);
+      p.netSettings = host
+        ? p.netSettings.map((n) =>
+            n.setting === setting && n.http === http && n.host === host ? { ...n, host: null, pending: host } : n,
+          )
+        : p.netSettings.filter((n) => n.setting !== setting || n.http !== http);
       emit({ type: "commandsChanged" });
       return { ...p };
     },
@@ -926,6 +987,7 @@ export function createMemoryPluginsBackend(
     pickerAction: async () => null,
     answerPrompt: async () => {},
     market: async () => [],
+    marketReadAt: async () => null,
     marketUrl: async () => marketUrl,
     setMarketUrl: async (url) => {
       marketUrl = url;

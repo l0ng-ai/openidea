@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { FileTarget } from "@/platform/outputLinks";
+import { appendSpans, type Span } from "@/ui/ansi";
 import { resolveConsolePath, resolveFileTarget, splitOutputLines } from "./outputLinks";
+
+/**
+ * A full split with a fresh leading empty span (which contributes no text), so the incremental
+ * cache cannot share a prefix with it.
+ */
+function fullSplit(output: readonly Span[]) {
+  return splitOutputLines([{ text: "" }, ...output.map((span) => ({ ...span }))]);
+}
 
 describe("splitOutputLines", () => {
   it("splits ANSI spans across newlines, keeping styles, empty lines and trailing newlines", () => {
@@ -60,6 +69,91 @@ describe("splitOutputLines", () => {
   it("leaves targets the console cannot resolve unlinked", () => {
     const [frame] = splitOutputLines([{ text: "at com.acme.Foo.bar(Foo.kt:22)" }]);
     expect(frame!.links).toEqual([]);
+  });
+
+  it("reuses finalized lines when same-style spans merge into the last span", () => {
+    const first: Span[] = [{ text: "first\nsecond", fg: "var(--ansi-red)" }];
+    const firstLines = splitOutputLines(first);
+    const second = appendSpans(first, [{ text: " line\nthird", fg: "var(--ansi-red)" }]);
+    const lines = splitOutputLines(second);
+    expect(lines[0]).toBe(firstLines[0]);
+    expect(lines).toEqual(fullSplit(second));
+    expect(lines.map((l) => ({ text: l.text, newline: l.newline }))).toEqual([
+      { text: "first", newline: true },
+      { text: "second line", newline: true },
+      { text: "third", newline: false },
+    ]);
+    expect(lines[1]!.spans).toEqual([{ text: "second line", fg: "var(--ansi-red)" }]);
+  });
+
+  it("reuses finalized lines when spans of another style are appended", () => {
+    const first: Span[] = [{ text: "alpha\nbeta", fg: "var(--ansi-red)" }];
+    const firstLines = splitOutputLines(first);
+    const second = appendSpans(first, [{ text: " gamma\n", bg: "var(--ansi-blue)" }]);
+    const lines = splitOutputLines(second);
+    expect(lines[0]).toBe(firstLines[0]);
+    expect(lines).toEqual(fullSplit(second));
+    expect(lines.map((l) => ({ text: l.text, newline: l.newline }))).toEqual([
+      { text: "alpha", newline: true },
+      { text: "beta gamma", newline: true },
+    ]);
+    expect(lines[1]!.spans).toEqual([
+      { text: "beta", fg: "var(--ansi-red)" },
+      { text: " gamma", bg: "var(--ansi-blue)" },
+    ]);
+  });
+
+  it("rebuilds a trailing partial line as same-style spans grow", () => {
+    const first: Span[] = [{ text: "loading", fg: "var(--ansi-green)" }];
+    const firstLines = splitOutputLines(first);
+    expect(firstLines).toMatchObject([{ text: "loading", newline: false }]);
+
+    const second = appendSpans(first, [{ text: "...", fg: "var(--ansi-green)" }]);
+    const secondLines = splitOutputLines(second);
+    const third = appendSpans(second, [{ text: " done\nnext", fg: "var(--ansi-green)" }]);
+    const thirdLines = splitOutputLines(third);
+    expect(thirdLines).toEqual(fullSplit(third));
+    expect(secondLines).toEqual(fullSplit(second));
+    expect(secondLines).toMatchObject([{ text: "loading...", newline: false }]);
+    expect(secondLines[0]!.spans).toEqual([{ text: "loading...", fg: "var(--ansi-green)" }]);
+    expect(thirdLines.map((l) => ({ text: l.text, newline: l.newline }))).toEqual([
+      { text: "loading... done", newline: true },
+      { text: "next", newline: false },
+    ]);
+    expect(thirdLines[0]!.spans).toEqual([{ text: "loading... done", fg: "var(--ansi-green)" }]);
+  });
+
+  it("falls back to a full split when the first span is replaced, as after tail() cuts output", () => {
+    const first: Span[] = [{ text: "one\ntwo\n" }, { text: "three\n" }, { text: "four" }];
+    splitOutputLines(first);
+    // tail() keeps later span objects but replaces the cut first span with a new object.
+    const cut: Span[] = [{ text: "wo\n" }, first[1]!, first[2]!, { text: "\nfive" }];
+    const lines = splitOutputLines(cut);
+    expect(lines).toEqual(fullSplit(cut));
+    expect(lines.map((l) => ({ text: l.text, newline: l.newline }))).toEqual([
+      { text: "wo", newline: true },
+      { text: "three", newline: true },
+      { text: "four", newline: true },
+      { text: "five", newline: false },
+    ]);
+  });
+
+  it("handles cleared output and a fresh output after it", () => {
+    splitOutputLines([{ text: "old\noutput" }]);
+    expect(splitOutputLines([])).toEqual([]);
+    const restarted: Span[] = [{ text: "fresh\nstart" }];
+    const lines = splitOutputLines(restarted);
+    expect(lines).toEqual(fullSplit(restarted));
+    expect(lines.map((l) => l.text)).toEqual(["fresh", "start"]);
+  });
+
+  it("keeps resolving links after the line-link cache evicts old entries", () => {
+    const text = Array.from({ length: 2100 }, (_, i) => `path${i}.py:${i + 1}\n`).join("");
+    const lines = splitOutputLines([{ text }]);
+    expect(lines).toHaveLength(2100);
+    expect(lines[0]!.links).toHaveLength(1);
+    const [again] = splitOutputLines([{ text: "path0.py:1\n" }]);
+    expect(again!.links).toEqual(lines[0]!.links);
   });
 });
 

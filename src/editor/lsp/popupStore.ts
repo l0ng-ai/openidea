@@ -2,7 +2,7 @@
 import { create } from "zustand";
 import type { EditorView } from "@codemirror/view";
 import type { CSSProperties } from "react";
-import type { Location, Markup } from "@/bindings";
+import type { HoverImage, Location, Markup } from "@/bindings";
 import type { MenuItem } from "@/ui";
 import type { WorkspaceEditSummary } from "./workspaceEdit";
 
@@ -32,6 +32,8 @@ export interface ListPopupItem {
   /** Symbol badge kind (`ui/icons` `SymbolBadge`) shown instead of an icon. */
   symbol?: string;
   emphasis?: boolean;
+  /** Acts on the line's gutter mark (`ContributedIntention.gutter`). */
+  gutter?: boolean;
   /** Disabled reason; disabled rows are shown but not activatable. */
   disabled?: string | null;
   shortcut?: string;
@@ -56,6 +58,8 @@ export interface DiffLine {
 
 export interface DocEntry {
   markup: Markup;
+  /** Shown below the documentation. */
+  image?: HoverImage | null;
   language: string | null;
   /** The file the documentation was asked about in (its imports qualify Go signatures). */
   file?: string;

@@ -132,7 +132,7 @@ impl PythonLibraryIndex {
                     .ok()
                     .filter(|m| m.len() <= crate::MAX_SYMBOL_FILE)
                     .and_then(|_| std::fs::read_to_string(file).ok())
-                    .filter(|text| text.contains(name))
+                    .filter(|text| contains_word(text, name))
                     .is_some_and(|text| syntax.python_exports(&text).iter().any(|n| n == name))
                     .then_some(i as u32)
             })
@@ -306,6 +306,20 @@ fn walk_roots(roots: &[PathBuf], cancel: &CancellationToken) -> Option<Vec<Sourc
         taken.extend(sources.iter().filter(|s| !s.namespace && !s.module.contains('.')).map(|s| s.module.clone()));
     }
     if cancel.is_cancelled() { None } else { Some(sources) }
+}
+
+/// Whether `text` contains `name` as a whole identifier (or as the exact content of a plain
+/// string literal, whose quotes are boundaries), using the `is_public` alphabet.
+fn contains_word(text: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let word_char = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(name).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + name.len()..].chars().next();
+        !before.is_some_and(word_char) && !after.is_some_and(word_char)
+    })
 }
 
 /// A Python identifier that is not private (`_name`).
@@ -863,6 +877,35 @@ mod tests {
         let cancelled = CancellationToken::new();
         cancelled.cancel();
         assert!(modules.candidates("Widget", &syntax, &cancelled).is_none());
+    }
+
+    #[test]
+    fn contains_word_matches_whole_identifiers_only() {
+        assert!(!contains_word("def updated(): pass\n", "pd"));
+        assert!(!contains_word("postgres", "os"));
+        assert!(contains_word("def os(): pass\n", "os"));
+        assert!(contains_word("__all__ = [\"os\"]\n", "os"));
+        assert!(!contains_word("caféos", "café"));
+        assert!(contains_word("def café(): pass\n", "café"));
+        assert!(!contains_word("x_os", "os"));
+        assert!(!contains_word("os_1", "os"));
+        assert!(!contains_word("any", ""));
+    }
+
+    #[test]
+    fn substring_only_files_are_not_parsed_for_exports() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, "postgres.py", "def updated(): pass\n");
+        write(root, "plain/__init__.py", "def os(): pass\n");
+        write(root, "listed.py", "__all__ = [\"os\"]\n");
+        let roots = [root.to_path_buf()];
+        let modules = ModuleIndex::from_sources(walk_roots(&roots, &CancellationToken::new()).unwrap());
+        let (syntax, cancel) = (Syntax::new(), CancellationToken::new());
+        assert!(modules.candidates("pd", &syntax, &cancel).unwrap().is_empty());
+        let found = describe(modules.candidates("os", &syntax, &cancel).unwrap());
+        assert_eq!(found, ["from plain import os", "from listed import os"]);
+        assert_eq!(found, candidates(&scan(&roots), "os"));
     }
 
     #[test]

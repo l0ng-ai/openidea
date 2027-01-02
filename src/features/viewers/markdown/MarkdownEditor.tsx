@@ -20,13 +20,15 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
+import { clickedPreviewLink, DIAGRAM_LINK_CLICK } from "./previewLink";
 import { EditorSelection, Text } from "@codemirror/state";
 import { editorController, useTabErrors, useTabs } from "@/editor/core/controller";
 import { Direction, EditorView } from "@codemirror/view";
 import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
 import { editorPrefs, useEditorPrefs } from "@/platform/editorSettings";
-import { executeAction } from "@/platform/actions";
+import { executeAction, useActions } from "@/platform/actions";
+import { useContextKeys } from "@/platform/context";
 import {
   markdownCommandSettings,
   useMarkdownPreviewFontSize,
@@ -36,7 +38,13 @@ import {
 } from "@/platform/languageSettings";
 import { previewBlockCommands } from "@/platform/markdownCommands";
 import { useProject } from "@/platform/project";
-import { maybeEditorService, notifications, registerFontZoomSurface, usePaneShown } from "@/workbench/contributions";
+import {
+  maybeEditorService,
+  notifications,
+  registerFontZoomSurface,
+  usePaneShown,
+  type MenuSlotItem,
+} from "@/workbench/contributions";
 import { useToolWindowLayout, viewModeOf } from "@/workbench/toolwindows/store";
 import { editorsFor, setShownLine } from "@/editor/api";
 import { POINTER_DRAG_SLOP } from "@/editor/core/cm/prefs";
@@ -67,6 +75,8 @@ import {
   usePreviewHighlights,
 } from "./highlight";
 import { followMarkdownSource } from "./splitScroll";
+import { codeBlockItemMask, runCodeBlockItem, useCodeBlockSlotItems } from "./codeBlockActions";
+import { normalizeBody, primaryLanguage, resolveCodeBlockRange } from "./codeBlockRange";
 import {
   forwardDraftFocus,
   installMarkdownSourceScroll,
@@ -128,6 +138,7 @@ import { ASYNC_PREVIEW_LENGTH, largePreview, previewMarkupWeight } from "./previ
 import { createPreviewWorker } from "./previewWorker";
 import { markTableMath, hasPreviewMathMarkup as hasMathMarkup } from "./tableMath";
 import { syncBalancedTableColumns } from "./tableAutoBalance";
+import { syncTableColumnWidths, useTableColumnResize } from "./tableColumnWidths";
 import { analyzeAndPreprocessMdx } from "./mdxStatic";
 
 const LazyMdxLivePreview = lazyComponent(() => import("./MdxLivePreview").then((m) => m.MdxLivePreview));
@@ -523,6 +534,89 @@ function syncCodeRun(pre: HTMLElement, source: string, language: string | null, 
   parent.append(button);
 }
 
+interface CodeBlockPluginHost {
+  filePath: string;
+  readOnly: boolean;
+  getDoc: () => Text;
+}
+
+/** The rendered fences in document order. `info` is what the class name keeps of the info string. */
+function renderedFences(root: HTMLElement) {
+  return [...root.querySelectorAll<HTMLElement>("pre > code")]
+    .filter((code) => isRenderedFence(code.parentElement!))
+    .map((code) => {
+      const info = [...code.classList].find((name) => name.startsWith("language-"))?.slice("language-".length) ?? "";
+      return { code, info, language: primaryLanguage(info), text: normalizeBody(code.textContent ?? "") };
+    });
+}
+
+function syncCodeBlockPluginActions(
+  root: HTMLElement,
+  slotItems: readonly MenuSlotItem[],
+  actions: ReadonlyMap<string, { icon?: string }> | null,
+  hostRef: { current: CodeBlockPluginHost },
+) {
+  if (!slotItems.length) {
+    root.querySelectorAll(`.${styles.codePluginActions}`).forEach((existing) => existing.remove());
+    return;
+  }
+  const { readOnly } = hostRef.current;
+  for (const { code, language } of renderedFences(root)) {
+    const parent = code.parentElement!.parentElement;
+    if (!parent) continue;
+    const existing = parent.querySelector<HTMLElement>(`:scope > .${styles.codePluginActions}`);
+    const mask = codeBlockItemMask(slotItems, { language, readOnly, viewMode: "preview" });
+    const matching = slotItems.filter((_, i) => mask[i] === "1");
+    if (!matching.length) {
+      existing?.remove();
+      continue;
+    }
+    const iconOf = (item: MenuSlotItem) => actions?.get(item.action)?.icon ?? item.icon ?? "plugin";
+    const signature = JSON.stringify(
+      matching.map((item) => [item.action, item.label, iconOf(item), item.arg, item.primary]),
+    );
+    if (existing?.dataset.mdCodeActionsSig === signature) continue;
+    existing?.remove();
+
+    const container = document.createElement("div");
+    container.className = styles.codePluginActions!;
+    container.setAttribute("data-md-code-actions", "");
+    container.dataset.mdCodeActionsSig = signature;
+    for (const item of matching) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = styles.codePluginBtn!;
+      button.title = item.label;
+      button.setAttribute("aria-label", item.label);
+      button.setAttribute("data-md-code-action", item.action);
+      if (item.primary) button.dataset.mdCodePrimary = "true";
+      button.replaceChildren(iconNode(iconOf(item), 14));
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const host = hostRef.current;
+        const fences = renderedFences(root);
+        const index = fences.findIndex((fence) => fence.code === code);
+        const fence = fences[index];
+        if (!fence) return;
+        runCodeBlockItem(
+          item,
+          {
+            path: host.filePath,
+            language: fence.language,
+            info: fence.info,
+            text: fence.text,
+            readOnly: host.readOnly,
+            viewMode: "preview",
+          },
+          resolveCodeBlockRange(host.getDoc(), fences, index),
+        );
+      });
+      container.append(button);
+    }
+    parent.append(container);
+  }
+}
+
 function normalizeRootPath(p: string): string {
   const norm = p.replace(/\\/g, "/").replace(/\/+$/, "");
   return norm || "/";
@@ -739,6 +833,11 @@ function MarkdownPreview({
   const setPreviewHighlight = usePreviewHighlights();
   const project = useProject((s) => s.project);
   const runCommands = useProject((s) => !!s.project?.trusted && markdownCommandSettings(s.settings).runCommands);
+  const codeBlockSlotItems = useCodeBlockSlotItems();
+  const actions = useActions((s) => (codeBlockSlotItems.length ? s.actions : null));
+  const readOnly = draftView
+    ? false
+    : ((editorsFor(path).find((ed) => ed.tabId === tabId) ?? editorsFor(path)[0])?.ctx.readOnly ?? false);
   const allowedRoots = useMemo(() => {
     if (!project) return [path.slice(0, Math.max(0, path.lastIndexOf("/"))) || "/"];
     const roots = [project.root];
@@ -763,6 +862,7 @@ function MarkdownPreview({
   const editorSelection = useLiveMarkdown((s) => s[path]?.editorSelection ?? "");
   const highlightSelection = useEditorPrefs().codeEditing.highlightSelection;
   const breaks = useMarkdownSoftLineBreaks() === "break";
+  const previewPaneRef = useRef<HTMLDivElement>(null);
   const ref = useRef<HTMLDivElement>(null);
   const { stepZoom, indicator: zoomIndicator } = useMarkdownFontZoomIndicator(path, ref, fontSize, fontZoom, () =>
     ref.current?.focus(),
@@ -980,6 +1080,7 @@ function MarkdownPreview({
       const open = toggled.current.get(i);
       if (open !== undefined) d.open = open;
     });
+    syncTableColumnWidths(root, filePath);
     syncBalancedTableColumns(root);
     blocks.current = blocksOf(root, renderedSource);
     invalidatePreviewIndex(root);
@@ -993,12 +1094,52 @@ function MarkdownPreview({
         );
       }
     };
-  }, [markup, renderedSource, renderedBreaks, rendered.ready, slot, renderSvg, hasMath, path, runCommands]);
+  }, [markup, renderedSource, renderedBreaks, rendered.ready, slot, renderSvg, hasMath, path, filePath, runCommands]);
+
+  const { handleRef: tableColHandleRef, handleProps: tableColHandleProps } = useTableColumnResize(
+    previewPaneRef,
+    ref,
+    filePath,
+    markup,
+  );
 
   useLayoutEffect(() => {
     const root = ref.current;
     if (root) syncBalancedTableColumns(root);
   }, [fontSize, fontZoom]);
+
+  const codeBlockHostRef = useRef<CodeBlockPluginHost>({
+    filePath,
+    readOnly,
+    getDoc: () => sourceViewOf(path, tabId, draftView)?.state.doc ?? renderedSource,
+  });
+  useLayoutEffect(() => {
+    codeBlockHostRef.current = {
+      filePath,
+      readOnly,
+      getDoc: () => sourceViewOf(path, tabId, draftView)?.state.doc ?? renderedSource,
+    };
+  }, [filePath, readOnly, path, tabId, draftView, renderedSource]);
+
+  useEffect(() => {
+    const root = ref.current;
+    if (!root) return;
+    syncCodeBlockPluginActions(root, codeBlockSlotItems, actions, codeBlockHostRef);
+    if (!codeBlockSlotItems.length) return;
+    const languages = [...new Set(renderedFences(root).map((fence) => fence.language))];
+    if (!languages.length) return;
+    const masks = () =>
+      languages
+        .map((language) => codeBlockItemMask(codeBlockSlotItems, { language, readOnly, viewMode: "preview" }))
+        .join();
+    let shownMasks = masks();
+    return useContextKeys.subscribe(() => {
+      const next = masks();
+      if (next === shownMasks) return;
+      shownMasks = next;
+      syncCodeBlockPluginActions(root, codeBlockSlotItems, actions, codeBlockHostRef);
+    });
+  }, [codeBlockSlotItems, actions, readOnly, markup]);
 
   const editingMarkdown = edit !== null;
   // Reuse cached diagrams before paint and keep their SVGs visible during source edits
@@ -1807,8 +1948,8 @@ function MarkdownPreview({
     if (e.defaultPrevented || e.button !== 0) return;
     const root = ref.current;
     const el = e.target instanceof Element ? e.target : e.target instanceof Node ? e.target.parentElement : null;
-    const a = el?.closest<HTMLAnchorElement>("a[href]") ?? null;
-    if (!a) {
+    const link = root ? clickedPreviewLink(e.nativeEvent, root) : null;
+    if (!link) {
       const details = el?.closest("summary")?.parentElement;
       if (details instanceof HTMLDetailsElement && root) {
         toggled.current.set([...root.querySelectorAll("details")].indexOf(details), !details.open);
@@ -1834,11 +1975,15 @@ function MarkdownPreview({
       return;
     }
     e.preventDefault();
-    const rawHref = a.getAttribute("href") ?? "";
+    followLink(link.href, link.element, e.clientY);
+  };
+
+  const followLink = (rawHref: string, source: Element, clientY: number) => {
+    const root = ref.current;
     const target = resolveLink(filePath, rawHref);
     if (!target) return;
     const request = ++linkRequest.current;
-    const originLine = root ? previewLineAtClick(root, blocks.current, a, e.clientY, renderedSource.lines) : null;
+    const originLine = root ? previewLineAtClick(root, blocks.current, source, clientY, renderedSource.lines) : null;
     const scrollTo = (id: string) => {
       if (!root) return;
       const anchor =
@@ -1888,6 +2033,19 @@ function MarkdownPreview({
       })();
   };
 
+  useEffect(() => {
+    const root = ref.current;
+    if (!root) return;
+    const onDiagramLink = (event: Event) => {
+      if (!(event instanceof CustomEvent) || typeof event.detail !== "string" || !(event.target instanceof Element))
+        return;
+      event.preventDefault();
+      followLink(event.detail, event.target, event.target.getBoundingClientRect().top);
+    };
+    root.addEventListener(DIAGRAM_LINK_CLICK, onDiagramLink);
+    return () => root.removeEventListener(DIAGRAM_LINK_CLICK, onDiagramLink);
+  });
+
   return (
     <div
       className={styles.previewStack}
@@ -1897,7 +2055,7 @@ function MarkdownPreview({
       }}
     >
       <PreviewFind root={ref} shown={shown} previewOnly={!sync} />
-      <div className={styles.previewPane}>
+      <div ref={previewPaneRef} className={styles.previewPane}>
         <div
           ref={ref}
           className={clsx(styles.preview, hideNativeScrollbar, shown && selectableText)}
@@ -1931,6 +2089,20 @@ function MarkdownPreview({
               down.dragged = true;
           }}
           onClick={onClick}
+          onDoubleClickCapture={(e) => {
+            const target =
+              e.target instanceof Element ? e.target : e.target instanceof Node ? e.target.parentElement : null;
+            if (!target || target.closest("button, [data-mermaid-tools]")) return;
+            const mermaid = target.closest<HTMLElement>(MERMAID_SELECTOR);
+            if (!mermaid || mermaid.querySelector('.mermaid-output[data-zoomed="true"]')) return;
+            const primaryBtn = mermaid.querySelector<HTMLButtonElement>(
+              ':scope > [data-md-code-actions] > button[data-md-code-primary="true"]',
+            );
+            if (!primaryBtn) return;
+            e.preventDefault();
+            e.stopPropagation();
+            primaryBtn.click();
+          }}
           onScroll={onScroll}
         />
         {!renderError && (!rendered.ready || (renderedSource.length === 0 && nextSource.length > 0)) && (
@@ -1953,6 +2125,7 @@ function MarkdownPreview({
             </Button>
           </div>
         )}
+        <div ref={tableColHandleRef} {...tableColHandleProps} />
         <Scrollbar target={ref} contentHeight={contentHeight} />
         <MarkdownFontZoomIndicator indicator={zoomIndicator} />
       </div>

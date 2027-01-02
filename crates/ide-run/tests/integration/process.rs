@@ -975,6 +975,100 @@ fn go_build_only_supports_multiple_packages_and_explicit_output() {
 }
 
 #[test]
+fn go_directory_target_leaves_equal_flag_values_and_program_arguments_alone() {
+    let h = harness();
+    let mut config = cfg("go-directory", "go", &[]);
+    config.kind = "go".into();
+    for (kind, target, args, expected) in [
+        (
+            "test",
+            "integration",
+            vec!["test", "-tags", "integration", "integration"],
+            vec!["test", "-tags", "integration", "."],
+        ),
+        (
+            "test",
+            "integration",
+            vec!["test", "-tags", "integration", "integration", "-args", "integration"],
+            vec!["test", "-tags", "integration", ".", "-args", "integration"],
+        ),
+        // Fuzzing puts its patterns behind the target.
+        (
+            "test",
+            "integration",
+            vec!["test", "-tags", "integration", "integration", "-run", "^FuzzA$", "-fuzz", "^FuzzA$"],
+            vec!["test", "-tags", "integration", ".", "-run", "^FuzzA$", "-fuzz", "^FuzzA$"],
+        ),
+        ("test", "test", vec!["test", "test"], vec!["test", "."]),
+        // Flags may follow the package too, with one dash or two.
+        (
+            "test",
+            "integration",
+            vec!["test", "-v", "integration", "--run", "integration"],
+            vec!["test", "-v", ".", "--run", "integration"],
+        ),
+        (
+            "test",
+            "integration",
+            vec!["test", "--tags", "integration", "-test.run", "integration", "integration"],
+            vec!["test", "--tags", "integration", "-test.run", "integration", "."],
+        ),
+        (
+            "test",
+            "integration",
+            vec!["test", "-tags=integration", "integration", "--", "integration"],
+            vec!["test", "-tags=integration", ".", "--", "integration"],
+        ),
+        // Not on the command line: the subcommand and the program's arguments are no target.
+        ("test", "test", vec!["test", "./other", "--args", "test"], vec!["test", "./other", "--args", "test"]),
+        ("test", "test", vec!["test", "./other", "--", "test"], vec!["test", "./other", "--", "test"]),
+        (
+            "build",
+            "server",
+            vec!["build", "-o", "out/", "-tags", "server", "server"],
+            vec!["build", "-o", "out/", "-tags", "server", "."],
+        ),
+    ] {
+        config.args = args.iter().map(|a| a.to_string()).collect();
+        config.extras.params = BTreeMap::from([
+            ("goKind".into(), kind.into()),
+            ("scope".into(), "directory".into()),
+            ("target".into(), target.into()),
+        ]);
+        let plan = ide_run::go::plan(h.root.path(), &config).unwrap().unwrap();
+        assert_eq!(plan.build.args, expected, "{args:?}");
+        assert_eq!(plan.build.cwd.unwrap().0, h.root.path().join(target));
+    }
+}
+
+#[test]
+fn go_tagged_directory_tests_run_when_the_directory_is_named_like_the_tag() {
+    let h = harness();
+    let Some(go) = ide_core::process::find_executable("go", &std::env::var_os("PATH").unwrap_or_default()) else {
+        eprintln!("skipped: no Go toolchain");
+        return;
+    };
+    let dir = h.root.path().join("integration");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(h.root.path().join("go.mod"), "module example.com/tagged\ngo 1.22\n").unwrap();
+    std::fs::write(
+        dir.join("db_test.go"),
+        "//go:build integration\n\npackage integration\nimport \"testing\"\nfunc TestTagged(t *testing.T) {}\n",
+    )
+    .unwrap();
+    let mut config = cfg("go-tagged", &go.to_string_lossy(), &["test", "-v", "-tags", "integration", "integration"]);
+    config.kind = "go".into();
+    config.extras.params = BTreeMap::from([
+        ("goKind".into(), "test".into()),
+        ("scope".into(), "directory".into()),
+        ("target".into(), "integration".into()),
+    ]);
+    let (id, out) = start(&h, &config);
+    assert_eq!(wait_exit(&h, id, Duration::from_secs(60)), Some(0), "{} {}", text(&out, stderr), text(&out, stdout));
+    assert!(text(&out, stdout).contains("PASS: TestTagged"), "{}", text(&out, stdout));
+}
+
+#[test]
 fn go_file_tests_use_build_selected_sources_and_only_the_selected_test_file() {
     let h = harness();
     let Some(go) = ide_core::process::find_executable("go", &std::env::var_os("PATH").unwrap_or_default()) else {
@@ -1030,6 +1124,13 @@ fn go_file_tests_use_build_selected_sources_and_only_the_selected_test_file() {
     assert!(text(&out, stdout).contains("TestExternal"));
     assert!(!text(&out, stdout).contains("TestChosen"));
     assert!(!text(&out, stdout).contains("TestOutside"));
+    // A flag's value may spell the same as the file.
+    c.args = ["test", "-o", "demo_test.go", "demo_test.go", "-args", "demo_test.go"].map(str::to_owned).to_vec();
+    c.extras.params.insert("target".into(), "demo_test.go".into());
+    ide_run::go::prepare_test_file(h.root.path(), &mut c).unwrap();
+    let dir = ide_core::canonicalize(h.root.path()).unwrap().to_string_lossy().into_owned();
+    assert_eq!(c.args[..4], ["test", "-o", "demo_test.go", &dir]);
+    assert_eq!(c.args.last().unwrap(), "demo_test.go");
 }
 
 #[cfg(unix)]

@@ -340,16 +340,19 @@ fn temp_file(dir: &Path, ext: &str) -> PathBuf {
     dir.join(format!("classpath-{}-{nanos}-{n}.{ext}", std::process::id()))
 }
 
-/// Argument file lines: every argument quoted, `\` and `"` escaped (the launcher's argfile syntax).
+/// The launcher ends a quoted argument at a physical line break, so escape CR and LF too.
 pub fn argfile_text(args: &[String]) -> String {
     let mut out = String::new();
     for a in args {
         out.push('"');
         for c in a.chars() {
-            if c == '\\' || c == '"' {
-                out.push('\\');
+            match c {
+                '\\' => out.push_str("\\\\"),
+                '"' => out.push_str("\\\""),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                _ => out.push(c),
             }
-            out.push(c);
         }
         out.push_str("\"\n");
     }
@@ -579,6 +582,14 @@ mod tests {
         let urls: Vec<&str> = joined.split(' ').collect();
         assert_eq!(urls.len(), 300);
         assert_eq!(urls[7], "file:/home/u/.m2/repository/org/x/lib-7/1.0/lib%207-1.0.jar");
+    }
+
+    #[test]
+    fn argfile_keeps_line_breaks_inside_one_argument() {
+        assert_eq!(
+            argfile_text(&strings(&["-cp", "lib\none\rtwo\r\nthree", r"C:\new\repo"])),
+            "\"-cp\"\n\"lib\\none\\rtwo\\r\\nthree\"\n\"C:\\\\new\\\\repo\"\n"
+        );
     }
 
     #[test]

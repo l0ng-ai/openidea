@@ -207,12 +207,16 @@ impl RemoteService {
             }
         };
         let map = Mappings::new(server, root, &remote_root);
-        let exclude = Excludes::new(&settings.deployment, server, &remote_root);
+        let exclude = Excludes::new(&settings.deployment, server, &remote_root).with_project(root);
         let d = Deployment {
             fs: &fs,
             map: &map,
             exclude: &exclude,
             preserve_time: settings.deployment.preserve_timestamps,
+            // The overwrite warning compares contents, so it has to see every file.
+            skip_unchanged: settings.deployment.preserve_timestamps
+                && !settings.deployment.overwrite_up_to_date
+                && !settings.deployment.warn_on_overwrite,
             versions: settings.deployment.warn_on_overwrite.then(|| Versions {
                 cache: &self.cache,
                 server: &server.id,
@@ -652,12 +656,13 @@ impl RemoteService {
                 Box::pin(async move {
                     let server = DeploymentServer { root_path: remote_root.clone(), ..Default::default() };
                     let map = Mappings::new(&server, &root, &remote_root);
-                    let exclude = Excludes::new(&deployment, &server, &remote_root);
+                    let exclude = Excludes::new(&deployment, &server, &remote_root).with_project(&root);
                     let d = Deployment {
                         fs: &fs,
                         map: &map,
                         exclude: &exclude,
                         preserve_time: true,
+                        skip_unchanged: false,
                         writes: None,
                         versions: None,
                         cancel: CancellationToken::new(),

@@ -303,6 +303,10 @@ mod imp {
         wit::ui::input_multiline(prompt, value).map_err(error)
     }
 
+    pub fn read_key() -> Result<Option<String>, Error> {
+        wit::ui::read_key().map_err(error)
+    }
+
     pub fn confirm(title: &str, body: &str) -> Result<bool, Error> {
         wit::ui::confirm(title, body).map_err(error)
     }
@@ -318,6 +322,10 @@ mod imp {
 
     pub fn reveal_view(view: &str) -> Result<(), Error> {
         wit::views::reveal(view).map_err(error)
+    }
+
+    pub fn reveal_view_at(view: &str, path: &str, range: Range) -> Result<(), Error> {
+        wit::views::reveal_at(view, path, range_out(range)).map_err(error)
     }
 
     pub fn set_view_badge(view: &str, badge: Option<&str>) -> Result<(), Error> {
@@ -461,6 +469,10 @@ mod imp {
 
     pub fn editor_language(e: &EditorRes) -> String {
         e.language()
+    }
+
+    pub fn language_for_path(path: &str) -> Option<String> {
+        wit::editor::language_for_path(path)
     }
 
     pub fn editor_document(e: &EditorRes) -> Result<Document, Error> {
@@ -974,6 +986,29 @@ mod imp {
         Ok(super::fs::ByteRange { offset: range.offset, data: range.data, size: range.size })
     }
 
+    pub fn fs_source_version_of(path: &str) -> Result<super::fs::SourceVersion, Error> {
+        let v = wit::fs::source_version_of(path).map_err(error)?;
+        Ok(super::fs::SourceVersion { size: v.size, revision: v.revision })
+    }
+
+    pub type WriteSessionRes = wit::fs::WriteSession;
+
+    pub fn fs_begin_write(source: &str, expected_revision: &str, target: &str) -> Result<WriteSessionRes, Error> {
+        wit::fs::begin_write(source, expected_revision, target).map_err(error)
+    }
+
+    pub fn fs_copy_range(session: &WriteSessionRes, offset: u64, length: u64) -> Result<(), Error> {
+        session.copy_range(offset, length).map_err(error)
+    }
+
+    pub fn fs_append(session: &WriteSessionRes, data: &[u8]) -> Result<(), Error> {
+        session.append(data).map_err(error)
+    }
+
+    pub fn fs_commit(session: WriteSessionRes) -> Result<(), Error> {
+        wit::fs::commit(session).map_err(error)
+    }
+
     pub fn fs_stat(path: &str) -> Result<FileStat, Error> {
         wit::fs::stat(path).map(file_stat).map_err(error)
     }
@@ -1042,10 +1077,17 @@ mod imp {
         }
     }
 
+    fn net_options(options: &HttpOptions) -> wit::net::RequestOptions {
+        wit::net::RequestOptions { follow_redirects: options.follow_redirects }
+    }
+
     pub type ResponseStreamRes = wit::net::ResponseStream;
 
     pub fn fetch_stream(req: &HttpRequest) -> Result<ResponseStreamRes, Error> {
         wit::net::fetch_stream(&net_request(req)).map_err(error)
+    }
+    pub fn fetch_stream_with_options(req: &HttpRequest, options: &HttpOptions) -> Result<ResponseStreamRes, Error> {
+        wit::net::fetch_stream_with_options(&net_request(req), net_options(options)).map_err(error)
     }
     pub fn response_stream_status(r: &ResponseStreamRes) -> u16 {
         r.status()
@@ -1071,11 +1113,21 @@ mod imp {
     pub fn fetch(req: &HttpRequest) -> Result<HttpResponse, Error> {
         wit::net::fetch(&net_request(req)).map(http_response).map_err(error)
     }
+    pub fn fetch_with_options(req: &HttpRequest, options: &HttpOptions) -> Result<HttpResponse, Error> {
+        wit::net::fetch_with_options(&net_request(req), net_options(options)).map(http_response).map_err(error)
+    }
 
     pub type PendingResponseRes = wit::net::PendingResponse;
 
     pub fn start_fetch(req: &HttpRequest, timer: Option<&str>) -> Result<PendingResponseRes, Error> {
         wit::net::start(&net_request(req), timer).map_err(error)
+    }
+    pub fn start_fetch_with_options(
+        req: &HttpRequest,
+        timer: Option<&str>,
+        options: &HttpOptions,
+    ) -> Result<PendingResponseRes, Error> {
+        wit::net::start_with_options(&net_request(req), timer, net_options(options)).map_err(error)
     }
     pub fn pending_response_id(p: &PendingResponseRes) -> u64 {
         p.id()
@@ -1635,6 +1687,10 @@ mod imp {
         })
         .map_err(error)
     }
+    pub fn mcp_tools_changed() {
+        wit::mcp::tools_changed()
+    }
+
     pub fn mcp_stdio_command() -> Option<Vec<String>> {
         wit::mcp::stdio_command()
     }
@@ -2537,6 +2593,21 @@ pub fn fetch(request: &HttpRequest) -> Result<HttpResponse, Error> {
     imp::fetch(request)
 }
 
+/// As [`fetch`], with [`HttpOptions`] (API 1.28).
+///
+/// ```no_run
+/// # use openidea_plugin::{host, HttpOptions, HttpRequest};
+/// let request = HttpRequest::get("https://example.com/api/items");
+/// let response = host::fetch_with_options(&request, &HttpOptions::default().follow_redirects(false))?;
+/// if (300..400).contains(&response.status) {
+///     // The redirect itself: its destination was not contacted.
+/// }
+/// # Ok::<(), openidea_plugin::Error>(())
+/// ```
+pub fn fetch_with_options(request: &HttpRequest, options: &HttpOptions) -> Result<HttpResponse, Error> {
+    imp::fetch_with_options(request, options)
+}
+
 /// As [`fetch`], with the same grants, secrets and redirects, but returns as
 /// soon as the response headers arrive; the body is then read as it comes in
 /// with [`ResponseStream::read`], or as server-sent events with
@@ -2544,6 +2615,11 @@ pub fn fetch(request: &HttpRequest) -> Result<HttpResponse, Error> {
 /// the headers. At most eight streams may be open at once.
 pub fn fetch_stream(request: &HttpRequest) -> Result<ResponseStream, Error> {
     imp::fetch_stream(request).map(|inner| ResponseStream { inner })
+}
+
+/// As [`fetch_stream`], with [`HttpOptions`] (API 1.28).
+pub fn fetch_stream_with_options(request: &HttpRequest, options: &HttpOptions) -> Result<ResponseStream, Error> {
+    imp::fetch_stream_with_options(request, options).map(|inner| ResponseStream { inner })
 }
 
 /// As [`fetch`], with the same grants, secrets, redirects and response limit,
@@ -2570,6 +2646,15 @@ pub fn fetch_stream(request: &HttpRequest) -> Result<ResponseStream, Error> {
 /// ```
 pub fn start_fetch(request: &HttpRequest, timer: Option<&str>) -> Result<PendingResponse, Error> {
     imp::start_fetch(request, timer).map(|inner| PendingResponse { inner })
+}
+
+/// As [`start_fetch`], with [`HttpOptions`] (API 1.28).
+pub fn start_fetch_with_options(
+    request: &HttpRequest,
+    timer: Option<&str>,
+    options: &HttpOptions,
+) -> Result<PendingResponse, Error> {
+    imp::start_fetch_with_options(request, timer, options).map(|inner| PendingResponse { inner })
 }
 
 /// A request started with [`start_fetch`] (API 1.26). Dropping it cancels the
@@ -3167,6 +3252,16 @@ pub fn input_multiline(prompt: &str, value: Option<&str>) -> Result<Option<Strin
     imp::input_multiline(prompt, value)
 }
 
+/// Reads the next key pressed in the calling window's focused editor (API 1.28)
+/// as its DOM `KeyboardEvent.key` string (`"a"`, `"Escape"`, `"ArrowUp"`, …),
+/// or `None` when the editor loses focus, the prompt closes or the call is
+/// cancelled. Auto-repeat, IME composition and a bare modifier key are ignored;
+/// the editor does not handle the returned key. Requires `events.input`. Same
+/// window rules as [`pick`], and waiting doesn't count against the call's budget.
+pub fn read_key() -> Result<Option<String>, Error> {
+    imp::read_key()
+}
+
 /// Asks for confirmation: `true` on OK, `false` on Cancel or Escape.
 /// Same rules as [`pick`].
 pub fn confirm(title: &str, body: &str) -> Result<bool, Error> {
@@ -3184,6 +3279,14 @@ pub fn message(kind: NotificationLevel, title: &str, body: &str) -> Result<(), E
 /// current command or event came from.
 pub fn reveal_view(view: &str) -> Result<(), Error> {
     imp::reveal_view(view)
+}
+
+/// Opens a declared `popup = true` dialog anchored to `range` in `path` when
+/// that file's editor is visible in the invoking window, or moves it there if
+/// already open (API 1.28). Falls back to the default centred popup when no
+/// visible editor shows `path` or `range` is out of bounds.
+pub fn reveal_view_at(view: &str, path: &str, range: Range) -> Result<(), Error> {
+    imp::reveal_view_at(view, path, range)
 }
 
 /// Sets (`Some`) or clears (`None`) the stripe badge of this plugin's view
@@ -3354,6 +3457,53 @@ pub mod fs {
     /// At or beyond EOF, returns no bytes and clamps the offset to the size.
     pub fn read_range(path: &str, offset: u64, max: u32) -> Result<ByteRange, Error> {
         imp::fs_read_range(path, offset, max)
+    }
+
+    /// A file's size in bytes and opaque revision on disk (API 1.28).
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct SourceVersion {
+        pub size: u64,
+        pub revision: String,
+    }
+
+    /// Capture before scanning with [`read_range`] and recheck before showing a preview.
+    /// The revision detects replacement, truncation and appends, but not an in-place
+    /// edit that preserves both the size and the modification time.
+    pub fn source_version_of(path: &str) -> Result<SourceVersion, Error> {
+        imp::fs_source_version_of(path)
+    }
+
+    /// Starts an atomic rewrite (API 1.28). Pass the same path twice for an in-place
+    /// save. Needs read access to `source` and write access to `target`. Returns
+    /// [`Error::Stale`] if `source` no longer matches the revision from [`source_version_of`].
+    pub fn begin_write(source: &str, expected_revision: &str, target: &str) -> Result<WriteSession, Error> {
+        imp::fs_begin_write(source, expected_revision, target).map(|inner| WriteSession { inner })
+    }
+
+    /// Builds the target in call order. A failed operation invalidates the session;
+    /// dropping it without [`commit`] discards all output.
+    pub struct WriteSession {
+        inner: imp::WriteSessionRes,
+    }
+
+    impl WriteSession {
+        /// Appends exactly `length` bytes from absolute byte `offset` in the original
+        /// source, without transferring them to the plugin. The range must fit in the file.
+        pub fn copy_range(&self, offset: u64, length: u64) -> Result<(), Error> {
+            imp::fs_copy_range(&self.inner, offset, length)
+        }
+
+        /// Appends new bytes, at most 16 MiB per call.
+        pub fn append(&self, data: &[u8]) -> Result<(), Error> {
+            imp::fs_append(&self.inner, data)
+        }
+    }
+
+    /// Publishes exactly the assembled bytes, with no implicit suffix. Returns
+    /// [`Error::Stale`] if the source or target changed, or [`Error::Invalid`]
+    /// if the target has unsaved editor changes.
+    pub fn commit(session: WriteSession) -> Result<(), Error> {
+        imp::fs_commit(session.inner)
     }
 
     /// Metadata of an existing path; a missing path is [`Error::NotFound`].
@@ -3555,6 +3705,15 @@ pub fn output_reveal(channel: &str) -> Result<(), Error> {
 /// The invoking window's open editors. Requires editor.read; commands/events only.
 pub fn open_editors() -> Result<Vec<OpenEditor>, Error> {
     imp::open_editors()
+}
+/// The language id the IDE assigns to `path` by file name and extension only
+/// (API 1.28), or `None` for unknown paths and plain text. Uses the invoking
+/// project's language registry, or the global one outside a project, including
+/// the user's file type associations and languages from enabled plugins. Does not
+/// read the file, touch the filesystem or require project trust; available from
+/// providers, commands, activation and background/timer calls.
+pub fn language_for_path(path: &str) -> Option<String> {
+    imp::language_for_path(path)
 }
 /// Opens a project file (project.read), a plugin-dir file, or a file in the
 /// plugin's install directory, optionally selecting a range.
@@ -3808,6 +3967,11 @@ pub fn register_run_target_with_overrides(
 /// Withdraws a target owned by this plugin.
 pub fn unregister_run_target(project: &Project, id: &str) {
     imp::unregister_run_target(&project.inner, id);
+}
+
+/// Notify MCP clients after a runtime change to tool visibility. Settings invalidate automatically.
+pub fn mcp_tools_changed() {
+    imp::mcp_tools_changed()
 }
 
 /// Stdio bridge argv for the invoking project, none while the built-in MCP server is off.

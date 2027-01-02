@@ -94,6 +94,7 @@ afterEach(() => {
   mocks.reveal.mockReset();
   mocks.save.mockReset();
   useContextMenuStore.setState({ menu: null });
+  useDatabase.setState({ sources: [] });
 });
 
 describe("DiagramView", () => {
@@ -198,6 +199,32 @@ describe("DiagramView", () => {
     await run(menu(tableEl("users")), "Jump to Source");
     expect(mocks.reveal).toHaveBeenLastCalledWith("pg", "public", "users", undefined, undefined);
     expect(mocks.reveal).toHaveBeenCalledTimes(4);
+  });
+
+  it("follows virtual foreign keys as they are added and removed, and leaves the tables in place", async () => {
+    const key = (column: string, refColumn = "id") => ({
+      schema: "public",
+      table: "users",
+      columns: [column],
+      refSchema: "public",
+      refTable: "orders",
+      refColumns: [refColumn],
+    });
+    const save = (...virtualForeignKeys: ReturnType<typeof key>[]) =>
+      act(() => useDatabase.setState({ sources: [{ id: "pg", driver: "postgres", virtualForeignKeys }] }));
+    const links = () => screen.getByRole("group", { name: "public" }).querySelectorAll("path[marker-end]").length;
+    await shown();
+    drag(tableEl("orders"), 40, 90);
+    const before = position("orders");
+    await save(key("org"));
+    expect(links()).toBe(2);
+    expect(position("orders")).toEqual(before);
+    await save(key("dropped"), key("org", "dropped"));
+    expect(links()).toBe(1);
+    await save();
+    expect(links()).toBe(1);
+    expect(position("orders")).toEqual(before);
+    expect(screen.getByText("100%")).toBeInTheDocument();
   });
 
   it("zooms with the buttons and ⌘/Ctrl+wheel", async () => {

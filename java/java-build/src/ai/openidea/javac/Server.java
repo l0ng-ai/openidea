@@ -401,9 +401,15 @@ public final class Server {
                 listed.add(packageName);
                 if (recurse) opaque = true;
                 PackageFolders folders = folders();
-                if (folders != null) return folders.list(packageName, kinds, recurse);
+                if (folders != null && !recurse) return folders.list(packageName, kinds);
             }
             return super.list(location, packageName, kinds, recurse);
+        }
+
+        @Override
+        public String inferBinaryName(Location location, JavaFileObject file) {
+            if (file instanceof PackageFolders.ClassFile) return ((PackageFolders.ClassFile) file).binaryName;
+            return super.inferBinaryName(location, file);
         }
 
         private synchronized PackageFolders folders() throws IOException {
@@ -468,8 +474,32 @@ public final class Server {
             return new WrittenResource(file, () -> report(location, file, source, location == StandardLocation.SOURCE_OUTPUT));
         }
 
+        // Not @Override: compiled against Java 8, which lacks these methods. On JDK 18+ the
+        // signature overrides ForwardingJavaFileManager's method, which javac calls instead of
+        // the sibling-only methods above with every originating file.
+        public JavaFileObject getJavaFileForOutputForOriginatingFiles(Location location, String className,
+                JavaFileObject.Kind kind, FileObject... originatingFiles) throws IOException {
+            JavaFileObject file = super.getJavaFileForOutput(location, className, kind,
+                delegate(first(originatingFiles)));
+            report(location, file, origin(originatingFiles), kind == JavaFileObject.Kind.SOURCE);
+            return file;
+        }
+
+        public FileObject getFileForOutputForOriginatingFiles(Location location, String packageName,
+                String relativeName, FileObject... originatingFiles) throws IOException {
+            FileObject file = super.getFileForOutput(location, packageName, relativeName,
+                delegate(first(originatingFiles)));
+            FileObject source = origin(originatingFiles);
+            return new WrittenResource(file, () -> report(location, file, source, location == StandardLocation.SOURCE_OUTPUT));
+        }
+
+        private static FileObject first(FileObject[] files) {
+            return files != null && files.length > 0 ? files[0] : null;
+        }
+
         @Override
         public boolean isSameFile(FileObject a, FileObject b) {
+            if (a instanceof PackageFolders.ClassFile || b instanceof PackageFolders.ClassFile) return a.equals(b);
             return super.isSameFile(delegate(a), delegate(b));
         }
 
@@ -483,10 +513,17 @@ public final class Server {
             return creating != null ? creating.source : sibling;
         }
 
+        private static FileObject origin(FileObject[] originatingFiles) {
+            Origins.Creating creating = Origins.CURRENT.get();
+            return creating != null ? creating.source : Origins.single(originatingFiles);
+        }
+
         private void report(Location location, FileObject file, FileObject source, boolean generatedSource) {
+            String written = path(file.toUri());
+            if (folders != null) folders.written(new File(written));
             StringBuilder json = new StringBuilder("{\"id\":").append(id).append(",\"kind\":")
                 .append(Json.quote(generatedSource ? "generated" : "output"))
-                .append(",\"path\":").append(Json.quote(path(file.toUri())));
+                .append(",\"path\":").append(Json.quote(written));
             if (source != null && source.toUri().getScheme() != null)
                 json.append(",\"source\":").append(Json.quote(path(source.toUri())));
             json.append(",\"location\":").append(Json.quote(location.getName()));

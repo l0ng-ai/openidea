@@ -129,7 +129,13 @@ describe("import summary", () => {
 
 describe("Run/Debug Configurations › Import from .vscode/launch.json", () => {
   let dispose: () => void;
-  const detected = cfg({ id: "django:runserver", name: "manage.py runserver", command: "python3", detected: true });
+  const detected = cfg({
+    id: "django:runserver",
+    kind: "django",
+    name: "manage.py runserver",
+    command: "python3",
+    detected: true,
+  });
 
   beforeEach(() => {
     resetRuns();
@@ -160,11 +166,33 @@ describe("Run/Debug Configurations › Import from .vscode/launch.json", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Import from .vscode/launch.json" }));
     // The backend matches names against everything in the dialog, detected configurations included.
     await waitFor(() => expect(ipc.runImportConfigs).toHaveBeenCalledWith("vscode", [detected]));
-    expect(await screen.findByRole("treeitem", { name: /^Django/ })).toHaveAttribute("aria-selected", "true");
+    // The row's name is the configuration name followed by its scope span, with no space between.
+    expect(await screen.findByRole("treeitem", { name: /^Djangouser$/ })).toHaveAttribute("aria-selected", "true");
     expect(notes.at(-1)).toMatchObject({ title: "Imported 1 run configuration from .vscode/launch.json" });
     expect(ipc.runSaveConfigs).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     await waitFor(() => expect(ipc.runSaveConfigs).toHaveBeenCalledWith([cfg({})], []));
+  });
+
+  it("replaces a detected configuration an imported one overrides", async () => {
+    const override = cfg({
+      id: detected.id,
+      name: detected.name,
+      command: "python3",
+      args: ["manage.py", "runserver", "--noreload"],
+    });
+    ipc.runImportConfigs.mockImplementation(async () =>
+      ok(result({ imported: [{ config: override, ignored: [] }], skipped: [] })),
+    );
+    render(<EditConfigsOverlay />);
+    fireEvent.click(await screen.findByRole("button", { name: "Import from .vscode/launch.json" }));
+    expect(await screen.findByRole("treeitem", { name: /^manage\.py runserveruser$/ })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getAllByRole("treeitem", { name: /^manage\.py runserver/ })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(ipc.runSaveConfigs).toHaveBeenCalledWith([override], []));
   });
 
   it("offers no import without the file, and reports a file it can't read", async () => {
@@ -188,7 +216,7 @@ describe("Run/Debug Configurations › Import from .vscode/launch.json", () => {
         body: ".vscode/launch.json: EOF while parsing",
       }),
     );
-    expect(screen.queryByRole("treeitem", { name: /^Django/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("treeitem", { name: /^Djangouser$/ })).not.toBeInTheDocument();
   });
 
   it("offers one link per source with files", async () => {
@@ -203,7 +231,7 @@ describe("Run/Debug Configurations › Import from .vscode/launch.json", () => {
     render(<EditConfigsOverlay />);
     await screen.findByRole("button", { name: "Import from .vscode/launch.json" });
     act(() => useRun.setState({ editImport: "vscode" }));
-    expect(await screen.findByRole("treeitem", { name: /^Django/ })).toBeInTheDocument();
+    expect(await screen.findByRole("treeitem", { name: /^Djangouser$/ })).toBeInTheDocument();
     expect(useRun.getState().editImport).toBeNull();
     expect(ipc.runImportConfigs).toHaveBeenCalledTimes(1);
   });
@@ -233,7 +261,7 @@ describe("Run/Debug Configurations › Import from .vscode/launch.json", () => {
     render(<EditConfigsOverlay />);
     const btn = await screen.findByRole("button", { name: "Import from .vscode/launch.json" });
     fireEvent.click(btn);
-    expect(await screen.findByRole("treeitem", { name: /^Django/ })).toBeInTheDocument();
+    expect(await screen.findByRole("treeitem", { name: /^Djangouser$/ })).toBeInTheDocument();
 
     fireEvent.click(btn);
     const toast = await screen.findByRole("status");

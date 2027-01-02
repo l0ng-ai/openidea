@@ -10,7 +10,11 @@ Code intelligence has two sources:
 - **Language servers.** Each language is configured in `languages/<id>.toml` with one or more [LSP](https://microsoft.github.io/language-server-protocol/) servers (for example basedpyright and Ruff for Python, rust-analyzer for Rust, JDT LS for Java). A server starts when you open a file of its language and answers completion, navigation, usages, documentation, diagnostics, formatting and refactorings. Several servers can serve one language; their results are merged.
 - **The IDE's own index and syntax trees.** OpenIDEA parses files with bundled tree-sitter grammars and indexes the project's files and symbols in the background. This powers Go to File / Class / Symbol, the Structure view, folding, Extend Selection and syntax highlighting, and it is the fallback when no server is running: navigation, Find Usages, Rename of local variables and Introduce Variable then work from the syntax tree for what is certain, and Find Usages reports name matches as text occurrences.
 
-When a language server is missing, a notification offers to install it. Installed servers, their versions and settings are in **Settings › Languages & Frameworks › Language Servers**. The **Language Services** widget in the status bar shows which servers run for the project and lets you restart one. See [Languages](/en/languages/index) for what each language uses.
+When a language server is missing, a notification offers to install it. Installed servers, their versions and settings are in **Settings › Languages & Frameworks › Language Servers**. The **Language Services** widget in the status bar shows which servers run for the project and lets you restart one.
+
+Language servers of web projects (TypeScript, Angular, Vue, ESLint, HTML, CSS and similar) keep the whole project in memory, so they stop 30 minutes after the last file they serve was closed. Opening a file starts them again, and so does a symbol search for those that find symbols. Change the time or turn this off with **Stop unused web language servers** in **Settings › Appearance & Behavior › System Settings**.
+
+See [Languages](/en/languages/index) for what each language uses.
 
 Once a day, OpenIDEA looks for newer versions of the servers and debuggers it installed and announces each new version once, with an **Update** button. In **Settings › Appearance & Behavior › System Settings › Updates** you can turn the check off, or have OpenIDEA download release archives automatically and install them at the next startup. For npm packages, click **Update** to download and install the new version.
 
@@ -27,11 +31,11 @@ Plugins can add completion items, quick fixes and other providers on top of thes
 
 Suggestions also appear as you type. `↵` / `Enter` inserts the selected one; `⇥` / `Tab` replaces the rest of the identifier. Documentation for the selected item opens beside the list. Live and postfix templates appear in the list too (see [Live templates](/en/guide/templates)).
 
-Inside an ordinary Python string literal, typing a name after `{`, or invoking completion there, completes in-scope names as if the literal were an f-string. Accepting converts the literal to an f-string in one undo step, adding the `f` prefix (or `fr` / `fR` for raw strings) and the missing closing `}`; bytes literals (`b"..."`) and strings with a `.format()` call are left as they are.
+Inside an ordinary Python string literal, typing a name after `{`, or invoking completion there, completes in-scope names as if the literal were an f-string. Accepting converts the literal to an f-string in one undo step, adding the `f` prefix (or `fr` / `fR` for raw strings) and the missing closing `}`; docstrings, bytes literals (`b"..."`) and strings with a `.format()` call are left as they are. Other braces in the string are doubled so they stay text (`'{"id": "{name'` becomes `f'{{"id": "{name}'`); `{name}`-like fields and `{{ }}` already in it are kept as f-string syntax.
 
 Pressing **Basic** again while a Python lookup is open adds top-level classes, functions and variables from the project index, with their module shown beside the name. Accepting one adds `from <module> import <name>` when the file does not already bind the name at module level. Project symbols are not added after `.`, in `import` statements, or inside strings and comments.
 
-Parameter info opens automatically after `(` and `,`; `⇥` / `⇧⇥` move between arguments. By default it lists only the parameters; turn on **Show full method signatures** in **Settings › Editor › General › Code Completion › Parameter Info** to also show the function or method name and its return type.
+Parameter info opens automatically after `(` and `,`; `⇥` / `⇧⇥` move between arguments. When a function has several overloads, **Previous Method Overload** and **Next Method Overload** (`⌥↑` / `⌥↓` on macOS, `Ctrl+Up` / `Ctrl+Down` elsewhere) select another one; it stays selected while you fill in that call. By default it lists only the parameters; turn on **Show full method signatures** in **Settings › Editor › General › Code Completion › Parameter Info** to also show the function or method name and its return type.
 
 **Cyclic Expand Word** completes the word at the caret from other words in the file and in open editors, without a language server. Press it again to cycle.
 
@@ -117,7 +121,7 @@ In the **Documentation** tool window, click the **Find in Documentation** toolba
 
 ## Inlay hints
 
-Inline hints for parameter names, inferred types and other details (such as chained call types) come from the language server. Turn them on or off per kind and per language in **Settings › Editor › Inlay Hints**, or right-click a hint to disable that kind. `⌘`-click / `Ctrl`-click a hint part that names a declaration to go there.
+Inline hints for parameter names, inferred types and other details (such as chained call types) come from the language server. Turn them on or off per kind and per language in **Settings › Editor › Inlay Hints**, or right-click a hint to disable that kind. **URL paths** is the globe before the path of a request mapping. `⌘`-click / `Ctrl`-click a hint part that names a declaration to go there.
 
 ## Structure and hierarchies
 
@@ -130,7 +134,7 @@ Inline hints for parameter names, inferred types and other details (such as chai
 
 **File Structure** opens a popup of the file's declarations; type to filter and press `↵` / `Enter` to jump. The **Structure** tool window shows the same outline; its toolbar can make it follow the caret. Rows take the file's VCS colour where one applies (modified, added, unversioned, ignored or conflicted), while inherited members stay greyed. **View Options** can sort alphabetically or by visibility, show fields, non-public and inherited members, and group inherited members under their defining type with **Methods by Defining Type** (when inherited members are shown). The **File Structure** popup's options menu offers **Sort Alphabetically**, **Methods by Defining Type** and **Narrow down on typing**. Custom editors such as Jupyter notebooks publish their own outline; a notebook lists its cells there, and selecting a cell scrolls to and selects it while the focus stays in the tree; double-clicking the row or pressing `↵` / `Enter` focuses the cell. Breadcrumbs at the top or bottom of the editor show where the caret is; set their position and languages in **Settings › Editor › General › Breadcrumbs**.
 
-**Call Hierarchy** and **Type Hierarchy** open in the **Hierarchy** tool window. Levels load as you expand them. They need a language server that supports the LSP call and type hierarchy requests. Each level follows the language server's order; **Sort Alphabetically** on the tool window toolbar sorts it by name. The toolbar's **Expand All** opens every loaded level, loading the ones not loaded yet, and **Collapse All** closes them all while the root stays shown.
+**Call Hierarchy** and **Type Hierarchy** open in the **Hierarchy** tool window. Levels load as you expand them. They need a language server that supports the LSP call and type hierarchy requests. Each level follows the language server's order; **Sort Alphabetically** on the tool window toolbar sorts it by name. The toolbar's **Expand All** opens every loaded level, loading the ones not loaded yet, and **Collapse All** closes them all while the root stays shown. **Export to Text File** saves the tree as shown (its expanded levels, with the scope and order picked on the toolbar) to a text file.
 
 ## Generating code
 
@@ -145,6 +149,14 @@ These list what the language server can generate at the caret (constructors, get
 In a Markdown file, **Generate…** offers **Table of Contents**: a list of links to the file's headings between two `<!-- TOC -->` comments, inserted at the caret. When the file already has one, **Update Table of Contents** rewrites it from the current headings. A table whose entries differ from the headings is marked with a warning (the **Outdated table of contents** inspection); `⌥↵` / `Alt+Enter` › **Update Table of Contents** on it does the same. To keep a heading out of it, choose **Show Context Actions** (`⌥↵` / `Alt+Enter`) › **Omit heading from table of contents** on the heading, which adds `<!-- omit from toc -->` above it, and update the table. The comment also works at the end of the heading itself, and `<!-- omit in toc -->` means the same.
 
 Text such as `##Title`, which Markdown does not show as a heading, gets a warning too (**Missing space after header marker**); `⌥↵` / `Alt+Enter` › **Insert space after header marker** fixes it.
+
+So does a code span with an unescaped `|` in a table, such as `` `a|b` ``: Markdown starts a new cell at the `|` even there, and in the header this keeps the table from showing. This is the **Unescaped pipe in code span** inspection, and `⌥↵` / `Alt+Enter` › **Escape '|'** writes `\|` instead.
+
+So does a link or an image whose address is a file path with spaces, such as `[Notes](some file.md)`, which Markdown shows as text (**Links should not contain spaces**); **Replace spaces with %20** makes it a link.
+
+A link such as `[text][label]` needs a line `[label]: address` in the same file. Without one Markdown shows the brackets as text, and the label gets the warning **Unresolved link label**; so does an image such as `![label]`. A lone `[label]` may be plain text and gets none.
+
+In a shell script, **Generate…** offers **For Loop**, **While Loop** and **Until Loop**. The loop goes on the blank line at the caret, or below the command there. In a script that starts with `#!/bin/sh`, **For Loop** writes `for i in "$@"`, as `for ((…))` does not work in every `sh`. `Tab` moves from the loop variable, the limits or the condition to the body.
 
 ## Semantic highlighting
 

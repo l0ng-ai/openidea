@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { onActionExecuted } from "@/platform/actions";
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import { setLocale } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
@@ -25,7 +26,9 @@ import {
   isToolWindowVisible,
   loadToolWindowLayout,
   showToolWindow,
+  slotOfId,
   toggleMaximizeToolWindow,
+  useToolWindowLayout,
   type SlotRecord,
 } from "./toolwindows/store";
 
@@ -331,6 +334,7 @@ describe("tool window stripe", () => {
   it("renders left + bottom windows on the left stripe and toggles on click", () => {
     const C = () => null;
     const disposers = [
+      installToolWindowActions(),
       registerToolWindow({ id: "project", title: "Project", icon: "folder", anchor: "left", component: C }),
       registerToolWindow({ id: "terminal", title: "Terminal", icon: "terminal", anchor: "bottom", component: C }),
     ];
@@ -383,6 +387,76 @@ describe("tool window stripe", () => {
     expect(document.querySelectorAll('[data-stripe-side="left"] [data-stripe-separator]')).toHaveLength(1);
     expect(document.querySelectorAll('[data-stripe-side="right"] [data-stripe-separator]')).toHaveLength(0);
     unmount();
+  });
+});
+
+describe("actions run from the tool window stripe", () => {
+  const executed = vi.fn();
+  let disposers: Array<() => void> = [];
+
+  beforeEach(() => {
+    executed.mockReset();
+    localStorage.clear();
+    const common = { icon: "folder", anchor: "left", requiresProject: false, component: () => null } as const;
+    disposers = [
+      installToolWindowActions(),
+      registerToolWindow({ ...common, id: "project", title: "Project" }),
+      registerToolWindow({ ...common, id: "hidden-tool", title: "Hidden Tool", stripe: "onUse" }),
+      onActionExecuted(executed),
+    ];
+    loadToolWindowLayout("/stripe-actions");
+    render(
+      <>
+        <ToolWindowLayout editor={null} />
+        <ContextMenuHost />
+      </>,
+    );
+  });
+
+  afterEach(() => {
+    hideContextMenu();
+    disposers.forEach((dispose) => dispose());
+    Reflect.deleteProperty(document, "elementFromPoint");
+  });
+
+  const projectButton = () => screen.getByRole("button", { name: "Project" });
+
+  it("a click toggles the window through its action", () => {
+    fireEvent.click(projectButton());
+    expect(executed.mock.calls).toEqual([["toolwindow.project", "toggle", "toolbar"]]);
+    expect(isToolWindowVisible("project")).toBe(false);
+
+    fireEvent.click(projectButton());
+    expect(executed).toHaveBeenCalledTimes(2);
+    expect(isToolWindowVisible("project")).toBe(true);
+    expect(useToolWindowLayout.getState().focusRequest?.id).toBe("project");
+  });
+
+  it("picking a window from More Tool Windows runs its action", () => {
+    fireEvent.click(screen.getByRole("button", { name: "More Tool Windows" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Hidden Tool" }));
+    expect(executed.mock.calls).toEqual([["toolwindow.hidden-tool", undefined, "menu"]]);
+    expect(isToolWindowVisible("hidden-tool")).toBe(true);
+    expect(useToolWindowLayout.getState().focusRequest?.id).toBe("hidden-tool");
+  });
+
+  it("dragging a button moves it without running its action", () => {
+    const button = projectButton();
+    const stripe = button.closest("[data-stripe-side]");
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => stripe });
+    fireEvent.pointerDown(button, { button: 0, buttons: 1, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 10, clientY: 60 });
+    fireEvent.pointerUp(window, { clientX: 10, clientY: 60 });
+    fireEvent.click(projectButton());
+    expect(slotOfId("project")).toBe("bottom");
+    expect(executed).not.toHaveBeenCalled();
+  });
+
+  it("a right-click opens the button's menu without running its action", () => {
+    fireEvent.contextMenu(projectButton());
+    expect(screen.getByRole("menuitem", { name: "Hide" })).toBeInTheDocument();
+    expect(executed).not.toHaveBeenCalled();
+    expect(isToolWindowVisible("project")).toBe(true);
   });
 });
 
@@ -462,6 +536,123 @@ describe("tool window split areas", () => {
       unmount();
       disposeProject();
       useProject.setState({ project: null });
+    }
+  });
+});
+
+describe("tool window resize drags", () => {
+  const pointer = (el: Element, type: string, init: MouseEventInit) =>
+    fireEvent(
+      el,
+      new MouseEvent(type, {
+        bubbles: true,
+        button: 0,
+        buttons: type === "pointerup" ? 0 : 1,
+        ...init,
+      }),
+    );
+  const pointerCapture = (el: Element) =>
+    Object.defineProperty(el, "setPointerCapture", { configurable: true, value: vi.fn() });
+  const frames: FrameRequestCallback[] = [];
+  const spyFrames = () => {
+    frames.length = 0;
+    vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation((cb) => {
+      frames.push(cb);
+      return frames.length;
+    });
+    vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation(() => {});
+  };
+  const runFrame = () => act(() => frames.shift()?.(0));
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it("writes a gap drag's track size once per frame and stores it on release", () => {
+    const dispose = registerToolWindow({
+      id: "project",
+      title: "Project",
+      icon: "folder",
+      anchor: "left",
+      requiresProject: false,
+      component: () => <div>tree</div>,
+    });
+    loadToolWindowLayout("/resize-gap");
+    const { container, unmount } = render(<ToolWindowLayout editor={<div>editor</div>} />);
+    const gap = container.querySelector<HTMLElement>('[data-gap="left"]')!;
+    const grid = gap.parentElement!;
+    pointerCapture(gap);
+    spyFrames();
+    const sizeChanges: number[] = [];
+    const unsubscribe = useToolWindowLayout.subscribe((s, prev) => {
+      if (s.sizes !== prev.sizes) sizeChanges.push(s.sizes.left);
+    });
+    try {
+      pointer(gap, "pointerdown", { clientX: 100, clientY: 50 });
+      for (const x of [110, 120, 130]) pointer(gap, "pointermove", { clientX: x, clientY: 50 });
+      // Three pointer moves: one pending frame, no store update yet.
+      expect(frames).toHaveLength(1);
+      expect(sizeChanges).toEqual([]);
+      expect(grid.style.getPropertyValue("--tw-left")).toBe("240px");
+      runFrame();
+      expect(grid.style.getPropertyValue("--tw-left")).toBe("430px");
+      expect(sizeChanges).toEqual([]);
+      pointer(gap, "pointermove", { clientX: 140, clientY: 50 });
+      pointer(gap, "pointerup", { clientX: 140, clientY: 50 });
+      expect(grid.style.getPropertyValue("--tw-left")).toBe("440px");
+      expect(sizeChanges).toEqual([440]);
+      expect(useToolWindowLayout.getState().sizes.left).toBe(440);
+    } finally {
+      unsubscribe();
+      unmount();
+      dispose();
+    }
+  });
+
+  it("writes a split drag once per frame and stores the ratio on release", () => {
+    const disposers = [
+      registerToolWindow({
+        id: "project",
+        title: "Project",
+        icon: "folder",
+        anchor: "left",
+        requiresProject: false,
+        component: () => <div>tree</div>,
+      }),
+      registerToolWindow({
+        id: "structure",
+        title: "Structure",
+        icon: "structure",
+        anchor: "left",
+        secondary: true,
+        requiresProject: false,
+        component: () => <div>members</div>,
+      }),
+    ];
+    loadToolWindowLayout("/resize-split");
+    const { container, unmount } = render(<ToolWindowLayout editor={<div>editor</div>} />);
+    const splitter = container.querySelector<HTMLElement>('[data-split-handle="left"]')!;
+    const grow = (slot: string) => container.querySelector<HTMLElement>(`[data-slot="${slot}"]`)!.style.flexGrow;
+    pointerCapture(splitter);
+    spyFrames();
+    try {
+      act(() => {
+        showToolWindow("project");
+        showToolWindow("structure");
+      });
+      const initial = grow("left");
+      pointer(splitter, "pointerdown", { clientX: 50, clientY: 300 });
+      for (const y of [320, 340, 360]) pointer(splitter, "pointermove", { clientX: 50, clientY: y });
+      expect(frames).toHaveLength(1);
+      expect(grow("left")).toBe(initial);
+      expect(useToolWindowLayout.getState().splits.left).toBe(0.5);
+      runFrame();
+      expect(Number(grow("left"))).toBeCloseTo(0.55);
+      expect(useToolWindowLayout.getState().splits.left).toBe(0.5);
+      pointer(splitter, "pointerup", { clientX: 50, clientY: 360 });
+      expect(useToolWindowLayout.getState().splits.left).toBe(0.55);
+      expect(Number(grow("left"))).toBeCloseTo(0.55);
+    } finally {
+      unmount();
+      disposers.forEach((d) => d());
     }
   });
 });

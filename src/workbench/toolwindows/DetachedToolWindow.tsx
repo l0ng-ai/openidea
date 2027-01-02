@@ -4,6 +4,7 @@ import { Window as NativeWindow } from "@tauri-apps/api/window";
 import { TauriEvent } from "@tauri-apps/api/event";
 import { windowLabel } from "@/platform/auxWindow";
 import { createPortal } from "react-dom";
+import { EditorView } from "@codemirror/view";
 import { installKeyboardDispatcher } from "@/platform/keymap";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
@@ -14,6 +15,7 @@ import { PopupDocument, registerPopupDocument } from "@/ui/popupDocument";
 import { TooltipHost } from "@/ui/Tooltip";
 import { notify } from "../notificationStore";
 import { notifyFocusElement } from "../focus";
+import { keepBehindDialogs } from "./behindDialogs";
 import { detachedFeatures, trackDetachedBounds } from "./detachedBounds";
 import { hideToolWindow, setToolWindowViewMode, useToolWindowLayout } from "./store";
 import styles from "./ToolWindows.module.css";
@@ -190,8 +192,11 @@ export function ToolWindowSurface({
       root.append(surface);
       setDoc(docRoot);
       let stopBounds = () => {};
+      let stopBehind = () => {};
       void native.then((w) => {
-        if (live && w) stopBounds = trackDetachedBounds(id, w);
+        if (!live || !w) return;
+        stopBounds = trackDetachedBounds(id, w);
+        stopBehind = keepBehindDialogs(w, mode === "float", child);
       });
       child.addEventListener("focus", focus);
       docRoot.addEventListener("focusin", focus);
@@ -201,6 +206,7 @@ export function ToolWindowSurface({
       dispose = () => {
         child.removeEventListener("pagehide", close);
         stopBounds();
+        stopBehind();
         child.removeEventListener("focus", focus);
         docRoot.removeEventListener("focusin", focus);
         stopKeys();
@@ -226,6 +232,11 @@ export function ToolWindowSurface({
       closeChild();
     };
   }, [id, mode, scope, surface]);
+  // An editor reads its selection and focus from the document it was created in, so one that moved
+  // with the panel would neither place the caret nor take input.
+  useLayoutEffect(() => {
+    for (const dom of surface.querySelectorAll<HTMLElement>(".cm-editor")) EditorView.findFromDOM(dom)?.setRoot(doc);
+  }, [doc, surface]);
   useLayoutEffect(() => {
     if (doc === document) return;
     const element = doc.querySelector("title");

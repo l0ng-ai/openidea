@@ -20,7 +20,7 @@ import { useDocumentationSettings, updateDocumentationSettings } from "@/platfor
 import { useTx } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
 import { writeClipboardText } from "@/platform/clipboard";
-import { shortcutLabel, registerKeyClaim } from "@/platform/keymap";
+import { isJumpToSourceKey, registerKeyClaim, shortcutLabel } from "@/platform/keymap";
 import {
   docLinkHandler,
   docStep,
@@ -37,6 +37,7 @@ import {
 import { DocFindBar } from "./DocFindBar";
 import type { DocEntry } from "./popupStore";
 import { activateDocMatch, clearDocSearch, highlightDocSearch, type DocSearchMatch } from "./docSearch";
+import { hoverImage } from "./hoverImage";
 import { renderMarkup } from "./markdown";
 import { useDocumentationFontZoomSurface } from "./fontZoom";
 import styles from "./Popups.module.css";
@@ -175,6 +176,11 @@ export function DocView({
       return;
     }
     if ((e.target as Element | null)?.closest?.("input, textarea, [contenteditable='true'], [data-doc-find]")) return;
+    if (entry?.source && isJumpToSourceKey(e)) {
+      e.preventDefault();
+      void editDocSource(host);
+      return;
+    }
     if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
     // F1 focuses the frame, but the scrollable body is its child, not an ancestor.
     const body = contentRef.current;
@@ -192,9 +198,6 @@ export function DocView({
       // The focused button may be missing on the next page.
       frameRef.current?.focus({ preventScroll: true });
       docStep(host, e.key === "ArrowLeft" ? -1 : 1);
-    } else if (e.key === "F4" && entry?.source) {
-      e.preventDefault();
-      void editDocSource(host);
     }
   };
 
@@ -273,7 +276,10 @@ export function DocView({
           build={() => {
             const dom = renderMarkup(entry.markup, entry.language, docLinkHandler(host), prepareDocSignature);
             linkSignatureTypes(dom, host, entry);
-            return dom;
+            if (!entry.image) return dom;
+            const body = document.createElement("div");
+            body.append(dom, hoverImage(entry.image, onResize));
+            return body;
           }}
         />
       )}
@@ -329,12 +335,12 @@ export function DocView({
             icon="edit"
             size="small"
             title="Edit Source"
-            shortcut="F4"
+            shortcut={shortcutLabel("view.jumpToSource", "F4")}
             onClick={() => void editDocSource(host)}
           />
         )}
         {host !== "popup" && externalUrl && (
-          <IconButton icon="external-link" size="small" title="External Documentation" onClick={openExternal} />
+          <IconButton icon="web" size="small" title="External Documentation" onClick={openExternal} />
         )}
         {host === "window" && (
           <>
@@ -385,7 +391,7 @@ export function DocView({
                   shortcut: shortcutLabel("code.quickDocumentation") || undefined,
                   run: () => moveDocPopupToWindow(host),
                 },
-                ...(externalUrl ? [{ label: "External Documentation", icon: "external-link", run: openExternal }] : []),
+                ...(externalUrl ? [{ label: "External Documentation", icon: "web", run: openExternal }] : []),
                 {
                   label: "Open quick documentation in popup",
                   checked: openInPopup,

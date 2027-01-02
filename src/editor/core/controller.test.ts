@@ -28,7 +28,7 @@ import {
   useProjectViewLead,
 } from "@/workbench/contributions";
 import { registerActions } from "@/platform/actions";
-import { IpcError, type ErrorKind } from "@/platform/ipc";
+import { IpcError, commands, type ErrorKind } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
 import { hideContextMenu, resolveMenuItems, useContextMenuStore } from "@/ui";
@@ -801,6 +801,20 @@ describe("EditorController", () => {
     }
   });
 
+  it("opens a diff of a .class file as the diff, not the resolved class tab", async () => {
+    ctrl = new EditorController(createMemoryBackend({}));
+    ctrl.start();
+    const resolve = vi.spyOn(commands, "lspResolveClassFile");
+    const diff = { kind: "diff", key: "diff:/p/A.class", path: "/p/A.class" };
+    try {
+      await ctrl.openInput(diff, { preview: true });
+      expect(ctrl.activeInput()?.key).toBe(diff.key);
+      expect(resolve).not.toHaveBeenCalled();
+    } finally {
+      resolve.mockRestore();
+    }
+  });
+
   it("gives the keyboard to the next tab when the focused one closes", async () => {
     ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "a\n", "/p/b.ts": "b\n" }));
     ctrl.start();
@@ -1379,6 +1393,8 @@ describe("EditorController", () => {
     const items = resolveMenuItems(ctrl.tabMenu(pane.id, pane.tabs[0]!));
     expect(items.find((i) => i.label === "Close Tabs to the Left")?.disabled).toBe(true);
     expect(items.find((i) => i.label === "Close Tabs to the Right")?.disabled).toBe(false);
+    expect(items.find((i) => i.label === "Pin Tab")!.icon).toBeUndefined();
+    expect(items.find((i) => i.label === "Split Right")!.icon).toBe("split");
     const tabMenu = () => ctrl!.tabMenu(pane.id, pane.tabs[0]!);
     const openIn = () => resolveMenuItems(resolveMenuItems(tabMenu()).find((i) => i.label === "Open In")!.submenu!);
     const reveal = "project.revealInFinder|/p/a.ts";
@@ -1440,6 +1456,7 @@ describe("EditorController", () => {
           "vcs.showDiff",
           "vcs.compareWithBranch",
           "vcs.compareWithRevision",
+          "vcs.compareWithLatest",
           "vcs.showHistory",
           "vcs.showCurrentRevision",
           ...(menu === "editor" ? ["vcs.showHistoryForSelection"] : []),

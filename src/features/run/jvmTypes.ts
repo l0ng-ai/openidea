@@ -14,6 +14,7 @@ import { formatArgs, parseArgs } from "./configs";
 import { commandName } from "./commandName";
 import { isGradleTestTask } from "@/platform/buildModel";
 import { updatePolicyDefaults, updatePolicyFields } from "./updatePolicies";
+import { browserField, openBrowserAfterLaunchField } from "./browserField";
 
 /** Whether this window's commands run on Windows: the remote server's OS in a remote window, else the desktop's. */
 export const isWindows = () => hostOs() === "windows";
@@ -211,7 +212,7 @@ export const enhancedRedefinitionField: RunConfigTypeField = {
   key: "enhancedClassRedefinition",
   label: "Enhanced class redefinition",
   control: "checkbox",
-  hint: "When debugging on JetBrains Runtime, Reload Changed Classes can also add or remove methods and fields",
+  hint: "When debugging on JetBrains Runtime 17 or later, Reload Changed Classes can also add or remove methods and fields. Other JDKs, Java 8 included, ignore this option",
 };
 
 /**
@@ -273,6 +274,7 @@ function jvmApplicationType(spring: boolean): RunConfigTypeContribution {
       { key: "programArgs", label: "Program arguments", control: "arguments", mono: true },
       ...(spring ? [profilesField("Comma separated; passed as --spring.profiles.active")] : []),
       ...(spring ? updatePolicyFields(false) : []),
+      ...(spring ? [openBrowserAfterLaunchField, browserField] : []),
       jreField,
       enhancedRedefinitionField,
       moduleField,

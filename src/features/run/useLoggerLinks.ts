@@ -23,7 +23,13 @@ export function useLoggerLinks(text: string, links: OutputLink[], module?: strin
     if (hovered.current) lookUp();
   });
   return {
-    links: found?.key === key ? mergeLinks(links, found.links) : links,
+    links:
+      found?.key === key
+        ? mergeLinks(
+            links,
+            found.links.filter((l) => !links.some((o) => l.start < o.end && o.start < l.end)),
+          )
+        : links,
     hover: {
       onMouseEnter: () => {
         hovered.current = true;

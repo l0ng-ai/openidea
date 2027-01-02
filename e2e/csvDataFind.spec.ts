@@ -17,6 +17,22 @@ async function openFile(page: Page, path: string, text: string) {
 
 const PEOPLE = "name,city\nZhang Wei,Beijing\nLi Na,Shanghai\nWang Fang,Shenzhen\n";
 
+test("dragging a CSV header moves the corresponding fields in the file", async ({ workbench: page }) => {
+  await openFile(page, "/dev/acme-api/people.csv", PEOPLE);
+  await page.getByRole("tab", { name: "Data", exact: true }).click();
+  const headers = page.getByRole("grid", { name: "Table view of the file" }).getByRole("columnheader");
+  await headers.getByText("city", { exact: true }).dragTo(headers.getByText("name", { exact: true }));
+  await expect(headers.first()).toContainText("city");
+  await page.getByRole("tab", { name: "Text", exact: true }).click();
+  await expect(page.locator(".cm-content .cm-line")).toHaveText([
+    "city,name",
+    "Beijing,Zhang Wei",
+    "Shanghai,Li Na",
+    "Shenzhen,Wang Fang",
+    "",
+  ]);
+});
+
 test("editing a single-column CSV preserves empty records", async ({ workbench: page }) => {
   await openFile(page, "/dev/acme-api/people.csv", 'name\nAlice\n""\nBob\n');
   const data = page.getByRole("tab", { name: "Data", exact: true });

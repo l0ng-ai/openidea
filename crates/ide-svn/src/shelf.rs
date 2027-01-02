@@ -7,7 +7,9 @@ use crate::workspace::WorkingCopy;
 use ide_core::{IdeError, IdeResult};
 use ide_vcs::{ApplyOutcome, ChangeKind};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+const MERGE_INFO: &str = "svn:mergeinfo";
 
 impl WorkingCopy {
     /// The patch Shelve Changes saves for `paths`: text, binary files (Git binary patches) and
@@ -15,6 +17,7 @@ impl WorkingCopy {
     /// (and the deletion of a move's source): their history is not kept. Refused when a change
     /// of `paths` would be missing from it (an unversioned file, a conflict, a binary file this
     /// svn does not write into a patch, an empty folder), so that reverting them loses nothing.
+    /// The properties of a new folder go with its files, which stand for it in the Changes view.
     pub fn shelf_patch(&self, paths: &[PathBuf]) -> IdeResult<String> {
         let inside = self.inside(paths);
         if inside.len() != paths.len() {
@@ -41,12 +44,14 @@ impl WorkingCopy {
         // The source of a move goes with its destination: its deletion is part of the change.
         let mut targets = inside;
         targets.extend(status.iter().filter_map(|f| f.renamed_from.as_deref().map(|from| self.abs(from))));
+        let targets = outermost(targets);
         let mut argv = args(["diff", "--git", "--show-copies-as-adds", "--internal-diff"]);
-        argv.extend(outermost(targets).iter().map(|p| self.diff_target(p, false)));
+        argv.extend(targets.iter().map(|p| self.diff_target(p, false)));
         let raw = String::from_utf8(self.run(&argv)?)
             .map_err(|_| IdeError::invalid("only UTF-8 text files can be shelved in a Subversion working copy"))?;
         let repository = self.current_repository().path;
-        let (patch, files) = rooted(&raw, repository.trim_matches('/'))?;
+        let (mut patch, files) =
+            rooted(&raw, repository.trim_matches('/'), &|path| self.merge_info_hunk(&self.abs(path)))?;
         for file in &status {
             let rel = if file.rel_path.is_empty() { "." } else { file.rel_path.as_str() };
             let below = format!("{rel}/");
@@ -57,7 +62,34 @@ impl WorkingCopy {
         if files.is_empty() {
             return Err(IdeError::invalid("no changes to shelve"));
         }
+        // After their files: `svn patch` adds a folder with the first file in it.
+        for folder in self.new_folders_above(&targets)? {
+            patch.push_str(&new_folder_properties(&self.rel(&folder), &self.properties(&folder)?));
+        }
         Ok(patch)
+    }
+
+    /// The folders above `paths` that are new here, neither copied nor moved.
+    fn new_folders_above(&self, paths: &[PathBuf]) -> IdeResult<Vec<PathBuf>> {
+        let mut above: Vec<PathBuf> = paths
+            .iter()
+            .flat_map(|p| p.ancestors().skip(1).take_while(|d| d.starts_with(self.root()) && *d != self.root()))
+            .map(Path::to_path_buf)
+            .collect();
+        above.sort();
+        above.dedup();
+        if above.is_empty() {
+            return Ok(above);
+        }
+        let entries = self.entries_at(&above, &["--depth", "empty"])?;
+        Ok(entries.into_iter().filter(|e| e.item == "added" && !e.copied).map(|e| PathBuf::from(e.path)).collect())
+    }
+
+    /// The change of `svn:mergeinfo` on `path` as the hunk any other property has.
+    fn merge_info_hunk(&self, path: &Path) -> IdeResult<String> {
+        let change = self.properties_diff(path)?.into_iter().find(|p| p.name == MERGE_INFO);
+        let (old, new) = change.map(|p| (p.base_value, p.value)).unwrap_or_default();
+        Ok(property_hunk(old.as_deref().unwrap_or_default(), new.as_deref().unwrap_or_default()))
     }
 
     /// Reverts `paths` once their changes are on the shelf as `patch` (as Rollback does: added
@@ -87,7 +119,13 @@ impl WorkingCopy {
 /// `svn diff --git` output with the files named relative to the working copy's root (svn names
 /// them by their path in the repository, `repository` being the root's), and its `Index:`
 /// banners left out. The root's own change (a property) is `.`. Also the files, in order.
-fn rooted(raw: &str, repository: &str) -> IdeResult<(String, Vec<String>)> {
+/// Merge information, which svn describes (`Merged /branches/x:r3-5`) in a way `svn patch` skips
+/// without a word, is written as the hunk `merge_info` gives for a file.
+fn rooted(
+    raw: &str,
+    repository: &str,
+    merge_info: &dyn Fn(&str) -> IdeResult<String>,
+) -> IdeResult<(String, Vec<String>)> {
     let local = |path: &str| -> IdeResult<String> {
         if repository.is_empty() {
             return Ok(path.to_owned());
@@ -106,9 +144,17 @@ fn rooted(raw: &str, repository: &str) -> IdeResult<(String, Vec<String>)> {
     let mut index = String::new();
     let mut header = false;
     let mut banner = false;
+    // The property whose change is being read, and whether svn described it.
+    let mut property = "";
+    let mut described = false;
     for line in raw.split_inclusive('\n') {
         let bare = line.trim_end_matches(['\n', '\r']);
         let end = &line[bare.len()..];
+        if std::mem::take(&mut described) && (bare.starts_with("   Merged ") || bare.starts_with("   Reverse-merged "))
+        {
+            described = true;
+            continue;
+        }
         if let Some(name) = bare.strip_prefix("Index: ") {
             index = name.to_owned();
             banner = true;
@@ -143,8 +189,18 @@ fn rooted(raw: &str, repository: &str) -> IdeResult<(String, Vec<String>)> {
         }
         if let Some(path) = bare.strip_prefix("Property changes on: ") {
             header = false;
+            property = "";
             let path = local(path).unwrap_or_else(|_| path.to_owned());
             out.push_str(&format!("Property changes on: {path}{end}"));
+            continue;
+        }
+        if let Some(name) = ["Added: ", "Modified: ", "Deleted: "].iter().find_map(|verb| bare.strip_prefix(verb)) {
+            property = name;
+        }
+        // `## -0,0 +0,1 ##`: lines, but at no place on either side. Not a hunk, but svn's description.
+        if property == MERGE_INFO && bare.starts_with("## -0,") && bare.contains(" +0,") {
+            out.push_str(&merge_info(files.last().map_or(".", String::as_str))?);
+            described = true;
             continue;
         }
         if bare.starts_with("@@ ") || bare.starts_with("GIT binary patch") {
@@ -153,6 +209,41 @@ fn rooted(raw: &str, repository: &str) -> IdeResult<(String, Vec<String>)> {
         out.push_str(line);
     }
     Ok((out, files))
+}
+
+/// The properties of a new folder as `svn diff --git` writes them (which cannot leave out the
+/// files in the folder); nothing for a folder without any.
+fn new_folder_properties(rel: &str, properties: &[(String, String)]) -> String {
+    if properties.is_empty() {
+        return String::new();
+    }
+    let mut out = format!(
+        "diff --git a/{rel} b/{rel}\n--- a/{rel}\t(nonexistent)\n+++ b/{rel}\t(working copy)\n\n\
+         Property changes on: {rel}\n{}\n",
+        "_".repeat(67)
+    );
+    for (name, value) in properties {
+        out.push_str(&format!("Added: {name}\n{}", property_hunk("", value)));
+    }
+    out
+}
+
+/// A property's change from `old` to `new` (empty: not set) as one hunk of `svn diff`.
+fn property_hunk(old: &str, new: &str) -> String {
+    let side = |value: &str| match value.lines().count() {
+        0 => "0,0".to_owned(),
+        n => format!("1,{n}"),
+    };
+    let mut out = format!("## -{} +{} ##\n", side(old), side(new));
+    for (sign, value) in [('-', old), ('+', new)] {
+        for line in value.lines() {
+            out.push_str(&format!("{sign}{line}\n"));
+        }
+        if !value.is_empty() && !value.ends_with('\n') {
+            out.push_str("\\ No newline at end of property\n");
+        }
+    }
+    out
 }
 
 /// What `svn patch` printed, as applied and conflicted files. A line is `XY` status columns
@@ -189,7 +280,7 @@ fn patched(out: &str) -> ApplyOutcome {
 
 #[cfg(test)]
 mod tests {
-    use super::{patched, rooted};
+    use super::{patched, property_hunk, rooted};
 
     #[test]
     fn names_files_from_the_working_copy_root() {
@@ -212,7 +303,8 @@ mod tests {
             Added: p\n\
             ## -0,0 +1 ##\n\
             +v\n";
-        let (patch, files) = rooted(raw, "trunk").unwrap();
+        let none = |_: &str| -> ide_core::IdeResult<String> { unreachable!("no merge information") };
+        let (patch, files) = rooted(raw, "trunk", &none).unwrap();
         assert_eq!(files, ["a.txt", "."]);
         assert_eq!(
             patch,
@@ -221,8 +313,37 @@ mod tests {
              Property changes on: .\n___________________________________________________________________\n\
              Added: p\n## -0,0 +1 ##\n+v\n"
         );
-        assert!(rooted("Index: b.bin\n=====\nCannot display: file marked as a binary type.\n", "").is_err());
-        assert!(rooted("diff --git a/other/a b/other/a\n", "trunk").is_err());
+        assert!(rooted("Index: b.bin\n=====\nCannot display: file marked as a binary type.\n", "", &none).is_err());
+        assert!(rooted("diff --git a/other/a b/other/a\n", "trunk", &none).is_err());
+    }
+
+    #[test]
+    fn writes_merge_information_as_a_hunk() {
+        let raw = "diff --git a/trunk b/trunk\n\
+            --- a/trunk\t(revision 2)\n\
+            +++ b/trunk\t(working copy)\n\
+            \n\
+            Property changes on: trunk\n\
+            ___________________________________________________________________\n\
+            Modified: svn:mergeinfo\n\
+            ## -0,0 +0,2 ##\n\
+            \x20  Reverse-merged /branches/x:r3\n\
+            \x20  Merged /branches/y:r7\n\
+            Added: p\n\
+            ## -0,0 +1,2 ##\n\
+            +v\n\
+            +## -0,0 +0,1 ##\n";
+        let hunk = |path: &str| Ok(property_hunk(&format!("/branches/x:3 of {path}"), "/branches/y:7\n/branches/z:8"));
+        let (patch, _) = rooted(raw, "trunk", &hunk).unwrap();
+        assert!(
+            patch.ends_with(
+                "Modified: svn:mergeinfo\n## -1,1 +1,2 ##\n-/branches/x:3 of .\n\\ No newline at end of property\n\
+                 +/branches/y:7\n+/branches/z:8\n\\ No newline at end of property\n\
+                 Added: p\n## -0,0 +1,2 ##\n+v\n+## -0,0 +0,1 ##\n"
+            ),
+            "{patch}"
+        );
+        assert_eq!(property_hunk("a\n", ""), "## -1,1 +0,0 ##\n-a\n");
     }
 
     #[test]

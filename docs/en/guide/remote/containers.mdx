@@ -1,6 +1,6 @@
 ---
 title: "Containers"
-description: "Reopen a local project in its dev container, and run configurations in Docker or Docker Compose containers."
+description: "Reopen a local or SSH project in its dev container, and run configurations in Docker or Docker Compose containers."
 ---
 
 OpenIDEA works with containers in two ways:
@@ -13,14 +13,17 @@ OpenIDEA works with containers in two ways:
 To list, start, stop and inspect containers, images and Compose services, use the [Services](/en/guide/services)
 tool window.
 
+With Podman alone, you can use dev containers, Docker run targets and container interpreters.
+With both installed, Docker is the default. To use Podman or test an executable path, open [Settings › Build, Execution, Deployment › Docker](/en/guide/services). A valid `OPENIDEA_DOCKER` path takes precedence.
+Use a full image name such as `docker.io/library/python:3.12-alpine` if Podman cannot resolve a short name.
+
 ## Dev containers
 
 ### Requirements
 
-- Docker installed on your machine, with the daemon of the current Docker context running locally. The project folder
-  is bind-mounted into the container, so a daemon on another machine doesn't work.
-- The Dev Containers CLI (`devcontainer`). Install **Dev Containers CLI** from
-  **Settings › Languages & Frameworks › Language Servers** (it needs Node.js), or put `devcontainer` on your `PATH`.
+- A Docker or Podman engine on the machine holding the project that can bind-mount the project folder. If you use a Podman machine, start it first.
+- The Dev Containers CLI (`devcontainer`). For local projects, **Reopen in Container** offers to install the CLI and, if needed, a copy of Node.js for IDE tools. You can also put `devcontainer` on your `PATH`.
+  To avoid Node.js on Linux or macOS, install **Dev Containers CLI (Rust)** ([devcontainer-rs](https://github.com/jooh/devcontainer-rs)) from **Settings › Languages & Frameworks › Language Servers**. The IDE uses it only when the official CLI or its Node.js is missing.
 - A `.devcontainer/devcontainer.json`, `.devcontainer.json`, or `.devcontainer/<name>/devcontainer.json` in the project folder.
 - The project must be trusted: building the container runs the project's commands (`initializeCommand`, the
   Dockerfile build).
@@ -32,6 +35,9 @@ tool window.
   folder has several configurations, select the one to use. Click **Open** and trust the folder if prompted.
 - From a local project, use the **Reopen in Container** action in the editor banner for the configuration you want
   to use. You can also choose **File › Reopen in Container** to use the default configuration.
+- From a project opened over [SSH](/en/guide/remote/ssh) on a Linux host, use the same action or banner. The host
+  builds and runs the container with its own Docker and Dev Containers CLI, so install both there; your machine
+  needs neither. Trust the project if prompted. The container is reached through the SSH connection that is open.
 - When you open a trusted local project with a dev container configuration, the IDE offers **Reopen in Container**.
   Choose **Don't ask again** to hide the notification for that project.
 
@@ -39,10 +45,12 @@ OpenIDEA runs `devcontainer up` to build or start the container, then installs a
 [`openidea-server`](/en/guide/remote/server) inside it. The first build can take a while.
 
 The project then opens at the container's `remoteWorkspaceFolder`, as its `remoteUser`. The status bar shows
-**Dev Container: `<folder name>`**, and the project appears in the recent projects list on the Welcome screen.
+**Dev Container: `<folder name>`** (the SSH host for a remote container), and the project appears in the recent projects list on the Welcome screen.
 
 The Welcome dialog shows connection errors inline. In a local project, **Reopen in Container** reports failures in
 a notification. The message includes the end of the CLI's log when available.
+
+The rebuild prompt, the host requirements check and the resource limits below are for local dev containers.
 
 ### When the configuration changes
 
@@ -96,11 +104,28 @@ Language servers and debuggers that OpenIDEA installs go into the container, und
   notification and in **Services › Docker › Dev Containers**, with an action to open the `devcontainer.json` or Compose
   file that sets the limit.
 
+### Git logins, name and email
+
+Fetch, pull and push over HTTPS use the logins of your computer, in the Commit window and in the container's terminal. This is for containers of local projects, not yet for those on an SSH host. When something in the container first needs a login, OpenIDEA asks whether this project's container may use them:
+
+- Your answer is remembered for the project. Change or forget it in **Settings › Version Control › Git**. That applies at once.
+- The container asks your computer each time and keeps no login. Your computer answers with its own Git credential helper, then with the logins saved in OpenIDEA. Once no window of the container is open, it gets nothing more.
+- While a window is open, any program in the container that runs as the same user can get your login for any Git server. Allow it only for containers you trust.
+- If you choose **Don't Allow**, don't answer within two minutes, or the connection is lost, Git goes on without your login: in a terminal it asks for a user name itself, elsewhere it fails with its usual message.
+- If the container has a credential helper of its own that may apply to the server, or the container or project sets `GIT_ASKPASS`, OpenIDEA stays out of it.
+- If your computer keeps a login per repository (`credential.useHttpPath`), set that in the container too. Otherwise it can get another repository's login for the same server.
+
+A name or email that the container doesn't have is added to the global Git config there when you open it, for the whole container. What the container says itself counts, also when it is only for some folders. Nothing is added when its system Git config has settings for some folders (`includeIf`), or when it sets `GIT_CONFIG_GLOBAL`. If two projects with different emails share a container, commits use the email of the one you opened first, unless the container or the repository sets its own.
+
+To turn this off, clear **Let dev containers use my Git logins, name and email** in **Settings › Version Control › Git**. A name or email already added stays in the container. SSH keys are not shared.
+
 ### Limits
 
 - **File › Reopen in Container** uses `.devcontainer/devcontainer.json`, then `.devcontainer.json`. To select a
   configuration in a subfolder of `.devcontainer/`, use the Welcome screen or the editor banner.
-- **Reopen in Container** is available for local projects only, not from an SSH or WSL window.
+- **Reopen in Container** is available for local projects and in an SSH window, not in a WSL window.
+- Forwarded ports of an SSH project's container go through a Unix socket on the host. If its SSH server forbids that
+  (`AllowStreamLocalForwarding no`), four forwarded connections work at a time and the others wait.
 - There is no command to attach to an arbitrary running container; the container always comes from the project's
   `devcontainer.json`.
 

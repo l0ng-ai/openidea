@@ -7,7 +7,8 @@
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import clsx from "clsx";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
-import { useProject } from "@/platform/project";
+import { basename, useProject } from "@/platform/project";
+import { localGlobalSettings } from "@/platform/remote";
 import {
   WORKFLOW_LIMITS,
   commitModelOf,
@@ -642,6 +643,72 @@ function GitCredentialsRow() {
           </tbody>
         </table>
       </div>
+    </Row>
+  );
+}
+
+/**
+ * What the user answered when a dev container asked for the Git logins, to change or to be asked again.
+ * As it is now and saved at once, one answer at a time: questions are answered while the dialog is open.
+ */
+function ContainerLoginsRow() {
+  const [answers, setAnswers] = useState<Record<string, boolean>>({});
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    let latest = 0;
+    const load = () => {
+      const read = ++latest;
+      void localGlobalSettings().then(
+        (s) => read === latest && setAnswers(s.vcs?.git?.containerLogins ?? {}),
+        () => {},
+      );
+    };
+    load();
+    return onIdeEvent("settingsChanged", load);
+  }, []);
+  const projects = Object.entries(answers);
+  if (projects.length === 0) return null;
+  const answer = (project: string, allow: boolean | null) =>
+    void call(commands.gitLoginSet(project, allow)).then(
+      () => setError(undefined),
+      (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
+    );
+  return (
+    <Row label="Dev containers that asked for Git logins" stacked>
+      <div className={styles.tableBox}>
+        <table className={styles.table} aria-label={tx("Dev containers that asked for Git logins")}>
+          <tbody>
+            {projects.map(([project, allowed]) => (
+              <tr key={project}>
+                <td title={project}>
+                  {basename(project)} <span className={styles.empty}>{project}</span>
+                </td>
+                <td style={{ width: 140 }}>
+                  <Select<"yes" | "no">
+                    value={allowed ? "yes" : "no"}
+                    options={[
+                      { value: "yes", label: "Allow" },
+                      { value: "no", label: "Don't Allow" },
+                    ]}
+                    onChange={(next) => answer(project, next === "yes")}
+                    aria-label={project}
+                  />
+                </td>
+                <td style={{ width: 90 }}>
+                  <Button size="small" onClick={() => answer(project, null)}>
+                    <T>Forget</T>
+                  </Button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {error && (
+        <div className={styles.error} role="alert">
+          {error}
+        </div>
+      )}
     </Row>
   );
 }
@@ -1411,13 +1478,17 @@ export const VCS_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "vcs.git.showBranchInProjectView",
             label: "Show the current branch beside repository roots in the Project view",
-            hint: "Only applies to projects with several Git repositories.",
           },
           {
             kind: "toggle",
             key: "vcs.git.showSyncDetailsInProjectView",
             label: "Also show incoming/outgoing commits and local changes in the Project view",
-            hint: "Only applies to projects with several Git repositories and when the branch is shown.",
+          },
+          {
+            kind: "toggle",
+            key: "vcs.git.includeUntrackedInProjectView",
+            label: "Include untracked files in the local changes count in the Project view",
+            hint: "Only affects the local changes count in the Project view. Untracked files stay in the Commit window.",
           },
           {
             kind: "toggle",
@@ -1563,6 +1634,24 @@ export const VCS_PAGES: PageSpec[] = [
             label: "Passwords",
             keywords: ["credentials", "remember", "forget", "https"],
             component: GitCredentialsRow,
+          },
+          {
+            kind: "custom",
+            label: "Let dev containers use my Git logins, name and email",
+            component: () => (
+              <BoundToggle
+                k="vcs.git.shareWithContainers"
+                scope="global"
+                label="Let dev containers use my Git logins, name and email"
+                hint="The container keeps no login. OpenIDEA asks once per project."
+              />
+            ),
+          },
+          {
+            kind: "custom",
+            label: "Dev containers that asked for Git logins",
+            keywords: ["Allow", "Don't Allow", "credentials"],
+            component: ContainerLoginsRow,
           },
         ],
       },

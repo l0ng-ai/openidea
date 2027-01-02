@@ -17,6 +17,8 @@ export const intellijClassicMacos: Record<string, string[]> = {
   "code.deleteLine": ["Meta+Y"],
   "code.extendSelection": ["Meta+W"],
   "code.generate": ["Ctrl+N", "Ctrl+Enter"],
+  "code.nextMethodOverload": ["Meta+Down"],
+  "code.previousMethodOverload": ["Meta+Up"],
   "code.quickDefinition": ["Shift+Meta+I"],
   "code.quickDocumentation": ["Ctrl+J", "Ctrl+Button2"],
   "code.shrinkSelection": ["Shift+Meta+W"],

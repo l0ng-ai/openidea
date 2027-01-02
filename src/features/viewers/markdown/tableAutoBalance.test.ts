@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { computeBalancedColumnPercents, syncBalancedTableColumns } from "./tableAutoBalance";
+import { applyTableColumnWidths, clearTableColumnWidths } from "./tableColumnWidths";
 
 describe("computeBalancedColumnPercents", () => {
   it("returns null for single-column tables and compact tables that fit without wrapping", () => {
@@ -120,5 +121,35 @@ describe("syncBalancedTableColumns", () => {
     const lines = Array.from({ length: 12 }, (_, i) => `short item ${i}`).join("<br>");
     const compact = `<table><tbody><tr><th>Name</th><th>Items</th></tr><tr><td>a</td><td>${lines}</td></tr></tbody></table>`;
     expect(balanced(block(compact))).toBe(false);
+  });
+
+  it("skips user-resized tables without touching their colgroup when balancing runs again (balance -> drag -> pane resize)", () => {
+    const host = sync(block(table("Runs in the cluster")));
+    const el = host.querySelector("table")!;
+    expect(el.hasAttribute("data-col-balanced")).toBe(true);
+    expect(el.querySelectorAll(":scope > colgroup > col")).toHaveLength(3);
+
+    // User drags a balanced table -> custom widths take over the colgroup.
+    applyTableColumnWidths(el, { mode: "fill", values: [20, 50, 30] });
+    expect(el.dataset.colResized).toBe("fill");
+    expect(el.hasAttribute("data-col-balanced")).toBe(false);
+
+    // Pane resizes wider (table would now fit without auto-balance) and narrower -> resized colgroup stays untouched.
+    syncBalancedTableColumns(host, 4000);
+    syncBalancedTableColumns(host, 640);
+    expect(el.dataset.colResized).toBe("fill");
+    expect(el.hasAttribute("data-col-balanced")).toBe(false);
+    expect(
+      [...el.querySelectorAll<HTMLElement>(":scope > colgroup > col[data-md-col]")].map((c) =>
+        c.style.getPropertyValue("--md-col-width"),
+      ),
+    ).toEqual(["20%", "50%", "30%"]);
+
+    // Resetting clears the resized widths so balancing takes effect again cleanly.
+    clearTableColumnWidths(el);
+    syncBalancedTableColumns(host, 880);
+    expect(el.dataset.colResized).toBeUndefined();
+    expect(el.hasAttribute("data-col-balanced")).toBe(true);
+    expect(el.querySelectorAll(":scope > colgroup[data-md-auto-colgroup] > col[data-md-auto-col]")).toHaveLength(3);
   });
 });

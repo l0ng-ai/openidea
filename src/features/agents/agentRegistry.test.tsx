@@ -954,6 +954,24 @@ describe("Built-in executable overrides", () => {
     expect(commands.savedEnv).toEqual([["claude", { ...env, LEVEL: "2" }]]);
   });
 
+  it("edits agent environment variables as a name/value list", async () => {
+    const commands = new FakeCommands();
+    commands.list = [claudeProvider("claude")];
+    await openCommands(commands);
+    fireEvent.click(screen.getByRole("button", { name: "Edit Environment Variables" }));
+    const dialog = await screen.findByRole("dialog", { name: "Environment Variables" });
+    expect(within(dialog).queryByRole("checkbox", { name: "Include system environment variables" })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Variable 1 name" }), { target: { value: "NOTE" } });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Variable 1 value" }), {
+      target: { value: ` a;b "c" ` },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Environment Variables" })).toBeNull());
+    await act(async () => fireEvent.click(apply()));
+    expect(commands.savedEnv).toEqual([["claude", { NOTE: ` a;b "c" ` }]]);
+  });
+
   it("writes a Copilot GitHub account from the dropdown without storing a token or exposing the control variable", async () => {
     const commands = new FakeCommands();
     commands.copilotAuthStatus = vi.fn(async () => ({
@@ -2099,6 +2117,40 @@ describe("custom agents", () => {
     expect(commands.providers.mock.calls.length).toBeGreaterThan(1);
   });
 
+  it("saves custom agent environment variables edited as a name/value list", async () => {
+    const commands = new FakeCommands();
+    openList(commands);
+    await waitFor(() => expect(commands.providers).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "Add Custom Agent…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add Custom Agent" });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Name" }), { target: { value: "My Agent" } });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Command" }), {
+      target: { value: "/opt/mine" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Edit Environment Variables" }));
+    const envDialog = await screen.findByRole("dialog", { name: "Environment Variables" });
+    expect(within(envDialog).queryByRole("checkbox", { name: "Include system environment variables" })).toBeNull();
+    fireEvent.click(within(envDialog).getByRole("button", { name: "Add" }));
+    fireEvent.change(within(envDialog).getByRole("textbox", { name: "Variable 1 name" }), {
+      target: { value: "NOTE" },
+    });
+    fireEvent.change(within(envDialog).getByRole("textbox", { name: "Variable 1 value" }), {
+      target: { value: ` a;b "c" ` },
+    });
+    fireEvent.click(within(envDialog).getByRole("button", { name: "OK" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Environment Variables" })).toBeNull());
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
+    await waitFor(() =>
+      expect(commands.saveCustom).toHaveBeenCalledWith({
+        id: "my-agent",
+        name: "My Agent",
+        command: "/opt/mine",
+        args: [],
+        env: { NOTE: ` a;b "c" ` },
+      }),
+    );
+  });
+
   it("adds a custom agent with its icon files", async () => {
     const commands = new FakeCommands();
     openList(commands);
@@ -2325,6 +2377,39 @@ describe("custom agents", () => {
       expect(item("Claude Work")).toHaveAttribute("aria-selected", "true");
       await waitFor(() => expect(screen.getByRole("listbox", { name: "Agents" })).toHaveFocus());
       expect(onChanged).toHaveBeenCalled();
+    });
+
+    it("saves a copy's environment variables edited as a name/value list", async () => {
+      const commands = new FakeCommands();
+      commands.list = [claude()];
+      commands.saveCustom.mockImplementation(async () => {
+        commands.list = [...commands.list, copy()];
+      });
+      openList(commands);
+      const dialog = await duplicate();
+      fireEvent.change(within(dialog).getByRole("textbox", { name: "Name" }), { target: { value: "Claude Work" } });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Edit Environment Variables" }));
+      const envDialog = await screen.findByRole("dialog", { name: "Environment Variables" });
+      expect(within(envDialog).queryByRole("checkbox", { name: "Include system environment variables" })).toBeNull();
+      fireEvent.click(within(envDialog).getByRole("button", { name: "Add" }));
+      fireEvent.change(within(envDialog).getByRole("textbox", { name: "Variable 1 name" }), {
+        target: { value: "NOTE" },
+      });
+      fireEvent.change(within(envDialog).getByRole("textbox", { name: "Variable 1 value" }), {
+        target: { value: ` a;b "c" ` },
+      });
+      fireEvent.click(within(envDialog).getByRole("button", { name: "OK" }));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Environment Variables" })).toBeNull());
+      fireEvent.click(within(dialog).getByRole("button", { name: "Duplicate" }));
+      await waitFor(() =>
+        expect(commands.saveCustom).toHaveBeenCalledWith({
+          id: "claude-work",
+          name: "Claude Work",
+          command: "",
+          base: "claude",
+          env: { NOTE: ` a;b "c" ` },
+        }),
+      );
     });
 
     it("shows why the copy cannot be saved and keeps the dialog open", async () => {

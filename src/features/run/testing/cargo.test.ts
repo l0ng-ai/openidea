@@ -443,3 +443,316 @@ note: test did not panic as expected at src/lib.rs:16:33
     expect(results("test fast ... bench\ntest fast ... bench:\ntest fast ... benchmarked").roots).toEqual([]);
   });
 });
+
+/** `cargo test -- --nocapture --test-threads=1`, cargo 1.100 (backtrace notes left out). */
+const SERIAL = `     Running unittests src/lib.rs (target/debug/deps/demo-f5c2b31a1143b418)
+
+running 12 tests
+test tests::a_prints ... hello
+ok
+bye
+ok
+test tests::b_partial ... no newlineok
+test tests::c_quiet ... ok
+test tests::d_fails ... before
+
+thread 'tests::d_fails' (47625745) panicked at src/lib.rs:6:49:
+assertion \`left == right\` failed: sums
+  left: 1
+ right: 2
+FAILED
+test tests::e_should - should panic ... 
+thread 'tests::e_should' (47625747) panicked at src/lib.rs:7:45:
+expected
+ok
+test tests::f_ignored ... ignored
+test tests::g_reason ... ignored, slow
+test tests::h_blank ... 
+ok
+test tests::i_result ... x
+Error: "bad"
+FAILED
+test tests::j_nopanic - should panic ... y
+FAILED
+test tests::k_wrongpanic - should panic ... 
+thread 'tests::k_wrongpanic' (47625751) panicked at src/lib.rs:13:67:
+other
+FAILED
+test tests::l_partial_fail ... ok
+
+thread 'tests::l_partial_fail' (47625752) panicked at src/lib.rs:14:51:
+boom
+halfFAILED
+
+failures:
+
+---- tests::j_nopanic stdout ----
+note: test did not panic as expected at src/lib.rs:12:32
+---- tests::k_wrongpanic stdout ----
+note: panic did not contain expected string
+      panic message: "other"
+ expected substring: "zzz"
+
+failures:
+    tests::d_fails
+    tests::i_result
+    tests::j_nopanic
+    tests::k_wrongpanic
+    tests::l_partial_fail
+
+test result: FAILED. 5 passed; 5 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass \`-p demo --lib\`
+`;
+
+describe("cargo test --nocapture", () => {
+  const lib = "src/lib.rs (-p demo --lib)";
+  const statusesOf = (r: TestResults, ...root: string[]) =>
+    Object.fromEntries((at(r, ...root, "tests")?.children ?? []).map((n) => [n.name, n.own]));
+
+  it("reads the status after what the test printed", () => {
+    const r = results(SERIAL);
+    expect(r.roots.map((n) => n.name)).toEqual([lib]);
+    expect(statusesOf(r, lib)).toEqual({
+      a_prints: "passed",
+      b_partial: "passed",
+      c_quiet: "passed",
+      d_fails: "failed",
+      e_should: "passed",
+      f_ignored: "skipped",
+      g_reason: "skipped",
+      h_blank: "passed",
+      i_result: "failed",
+      j_nopanic: "failed",
+      k_wrongpanic: "failed",
+      l_partial_fail: "failed",
+    });
+    expect(r.counts()).toMatchObject({ passed: 5, failed: 5, skipped: 2, total: 12 });
+  });
+
+  it("shows what each test printed, without its status", () => {
+    const r = results(SERIAL);
+    expect(at(r, lib, "tests", "a_prints")?.output).toEqual(["hello", "ok", "bye"]);
+    expect(at(r, lib, "tests", "b_partial")?.output).toEqual(["no newline"]);
+    expect(at(r, lib, "tests", "c_quiet")?.output).toEqual([]);
+    expect(at(r, lib, "tests", "i_result")?.output).toEqual(["x", 'Error: "bad"']);
+    expect(at(r, lib, "tests", "d_fails")?.output).toContain("  left: 1");
+  });
+
+  it("links a failed test to its panic, and not one that should panic", () => {
+    const r = results(SERIAL);
+    expect(at(r, lib, "tests", "d_fails")?.location).toMatchObject({ path: "src/lib.rs", line: 6, col: 49 });
+    expect(at(r, lib, "tests", "e_should")?.location).toBeUndefined();
+  });
+
+  it("shows the test that prints as running until the next one", () => {
+    const parser = cargoParser();
+    const r = new TestResults();
+    const feed = (...lines: string[]) => lines.forEach((line) => r.apply(parser.feed(line)));
+    feed("running 2 tests", "test a ... look", "working");
+    expect(at(r, "a")?.own).toBe("running");
+    feed("ok", "test b ... x");
+    expect(at(r, "a")).toMatchObject({ own: "passed", output: ["look", "working"] });
+    expect(at(r, "b")?.own).toBe("running");
+  });
+
+  it("gives no status to a test that ended the process", () => {
+    const crash = (name: string) => `     Running tests/${name}.rs (target/debug/deps/${name}-aa)
+
+running 2 tests
+test aborts ... printed
+ok
+bye
+`;
+    const r = results((crash("one") + crash("two")).trimEnd());
+    r.finish(101);
+    for (const root of ["tests/one.rs (one)", "tests/two.rs (two)"]) {
+      expect(at(r, root, "aborts")?.own).toBe("skipped");
+      expect(at(r, root, "aborts")?.output.slice(0, 3)).toEqual(["printed", "ok", "bye"]);
+    }
+  });
+
+  it("follows the binary's new name while its last test is open", () => {
+    const r = results(`     Running unittests src/lib.rs (target/debug/deps/demo-aa)
+running 1 test
+test a ... x
+error: test failed, to rerun pass \`--lib\`
+     Running unittests src/lib.rs (target/debug/deps/demo-aa)
+FAILED
+`);
+    expect(r.roots.map((n) => n.name)).toEqual(["src/lib.rs (demo)"]);
+    const named = results(`     Running unittests src/lib.rs (target/debug/deps/demo-aa)
+running 1 test
+test a ... x
+error: test failed, to rerun pass \`-p demo --lib\`
+FAILED
+
+failures:
+`);
+    expect(named.roots.map((n) => n.name)).toEqual([lib]);
+    expect(at(named, lib, "a")).toMatchObject({ own: "failed", output: ["x"] });
+  });
+
+  it("finds a result after another test's unfinished line", () => {
+    const r = results(`running 2 tests
+no newlinehalftest tests::a ... ok
+step 1 test tests::b - should panic ... FAILED
+run the test suite ... ok
+latest news ... ok
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+a test tests::late ... ok
+`);
+    expect(at(r, "tests")?.children.map((n) => [n.name, n.own])).toEqual([
+      ["a", "passed"],
+      ["b", "failed"],
+    ]);
+    expect(r.roots.map((n) => n.name)).toEqual(["tests"]);
+  });
+
+  it("reads the measurement of a benchmark that prints", () => {
+    const r = results(`running 2 tests
+test large   ... hello
+bench:         176.28 ns/iter (+/- 7.05)
+test small ... bench:           0.23 ns/iter (+/- 0.01)
+`);
+    expect(at(r, "large")).toMatchObject({
+      own: "passed",
+      output: ["hello", "bench:         176.28 ns/iter (+/- 7.05)"],
+    });
+    expect(at(r, "small")?.own).toBe("passed");
+  });
+
+  it("lists the output of a test as it comes, and drops it on Clear All", () => {
+    const parser = cargoParser();
+    const r = new TestResults();
+    const feed = (...lines: string[]) => lines.forEach((line) => r.apply(parser.feed(line)));
+    feed("running 2 tests", "test a ... health ok", "line");
+    expect(at(r, "a")).toMatchObject({ own: "running", output: ["health ok", "line"] });
+    feed("half ok");
+    r.clearOutput();
+    parser.clearOutput?.();
+    feed("test b ... ok");
+    expect(at(r, "a")).toMatchObject({ own: "passed", output: [] });
+  });
+
+  it("links a failed test to the last panic of its own thread", () => {
+    const r = results(`running 1 test
+test tests::a ... 
+thread 'worker' panicked at src/pool.rs:1:2:
+thread 'tests::a' (7) panicked at src/parser.rs:40:9:
+thread 'tests::a' (7) panicked at src/lib.rs:88:5:
+thread 'worker' panicked at src/pool.rs:3:4:
+FAILED
+
+failures:
+`);
+    expect(at(r, "tests", "a")?.location).toMatchObject({ path: "src/lib.rs", line: 88 });
+  });
+
+  it("closes the last test before libtest's own lists", () => {
+    const r = results(`running 2 tests (shuffle seed: 42)
+test tests::skips_ignored ... x
+ok
+test tests::z ... hi
+ok
+
+successes:
+
+successes:
+    tests::skips_ignored
+    tests::z
+`);
+    expect(statusesOf(r)).toEqual({ skips_ignored: "passed", z: "passed" });
+    expect(at(r, "tests", "z")?.output).toEqual(["hi"]);
+  });
+
+  it("keeps a libtest run printed by a test in its output", () => {
+    const r = results(`running 2 tests
+test tests::runs_cargo ... 
+running 1 test
+test inner ... x
+bye
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+ok
+test tests::next ... hello
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+`);
+    expect(statusesOf(r)).toEqual({ runs_cargo: "passed", next: "passed" });
+    expect(r.roots.map((n) => n.name)).toEqual(["tests"]);
+    expect(r.summary).toMatchObject({ passed: 2 });
+  });
+
+  it("keeps the status of a test when the next result ends another line", () => {
+    const r = results(`running 3 tests
+test tests::a ... hello
+ok
+no newlinetest tests::b ... FAILED
+test tests::c ... ok
+`);
+    expect(statusesOf(r)).toEqual({ a: "passed", b: "failed", c: "passed" });
+  });
+
+  it("puts the failures under their binary when the next one is announced early", () => {
+    const r = results(`     Running unittests src/lib.rs (target/debug/deps/a-11)
+running 1 test
+test tests::it ... ok
+error: test failed, to rerun pass \`-p a --lib\`
+     Running unittests src/lib.rs (target/debug/deps/b-22)
+FAILED
+
+failures:
+
+---- tests::it stdout ----
+note: test did not panic as expected at a/src/lib.rs:1:1
+
+failures:
+    tests::it
+
+running 1 test
+test tests::it ... ok
+`);
+    expect(at(r, "src/lib.rs (-p a --lib)", "tests", "it")?.own).toBe("failed");
+    expect(at(r, "src/lib.rs (b)", "tests", "it")?.own).toBe("passed");
+  });
+
+  it("does not fail a test for a message that ends like a status", () => {
+    const r = results(`running 3 tests
+test tests::a ... hello
+ok
+upload FAILED
+test tests::b ... attempt 1 FAILED, retrying... ok
+test tests::c ... attempt 1 FAILED
+ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+`);
+    expect(statusesOf(r)).toEqual({ a: "passed", b: "passed", c: "passed" });
+  });
+
+  it("reads the end of the run after a test whose status is lost", () => {
+    const r = results(`running 2 tests
+test tests::a ... ok
+test tests::b ... okhello
+
+failures:
+    tests::a
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+`);
+    expect(at(r, "tests", "a")?.own).toBe("failed");
+    expect(r.summary).toMatchObject({ passed: 1, failed: 1, durationMs: 10 });
+  });
+
+  it("does not take the files trybuild checks for tests", () => {
+    expect(results("running 1 test\ntest tests/ui/bad.rs ... mismatch\ntest ui ... FAILED").roots).toHaveLength(1);
+  });
+
+  it("takes only libtest's lines for tests", () => {
+    expect(results("test the parser ... hello\nok\ntest result: maybe").roots).toEqual([]);
+  });
+});

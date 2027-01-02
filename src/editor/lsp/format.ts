@@ -12,7 +12,7 @@ import { diff } from "@codemirror/merge";
 import { isolateHistory } from "@codemirror/commands";
 import { Facet, Transaction, type EditorState, type Text, type TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import type { ExternalFormatter } from "@/bindings";
+import type { ExternalFormatter, FormatOptions } from "@/bindings";
 import { call, commands, IpcError } from "@/platform/ipc";
 import { notifications } from "@/workbench/contributions";
 import { shortcutLabel } from "@/platform/keymap";
@@ -105,14 +105,17 @@ function formattedHint(view: EditorView, lines: number) {
 /**
  * LSP `FormattingOptions`: with spaces the indent width is the indent unit, not the tab size.
  * An explicit Code Style override replaces the editor's indent; the server's formatter
- * profile carries the same override, so both agree.
+ * profile carries the same override, so both agree. An indent chosen in the status bar
+ * says so, to win over that profile.
  */
-export function formatOptionsOf(state: EditorState): { tabSize: number; insertSpaces: boolean } {
+export function formatOptionsOf(state: EditorState): Pick<FormatOptions, "tabSize" | "insertSpaces" | "indentChosen"> {
   const style = state.facet(formatIndentFacet)[0];
   if (style)
-    return style.insertSpaces
-      ? { tabSize: style.indentSize ?? style.tabSize, insertSpaces: true }
-      : { tabSize: style.tabSize, insertSpaces: false };
+    return {
+      tabSize: style.insertSpaces ? (style.indentSize ?? style.tabSize) : style.tabSize,
+      insertSpaces: style.insertSpaces,
+      ...(style.chosen && { indentChosen: true }),
+    };
   const unit = state.facet(indentUnit);
   return unit.includes("\t")
     ? { tabSize: state.tabSize, insertSpaces: false }
@@ -252,7 +255,7 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
             csharpier: { failed: "CSharpier formatting failed", timedOut: "CSharpier formatting timed out" },
           }[e.data.tool]
         : undefined;
-    if (e instanceof IpcError && e.data?.type === "tool" && formatter) {
+    if (e instanceof IpcError && e.data?.type === "tool" && (formatter || e.data.tool === "node-runtime")) {
       const tool = e.data.tool;
       if (e.kind === "notFound" && e.data.missing) {
         await executeAction("tools.promptInstall", {
@@ -262,7 +265,7 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
         });
         // The formatter is not installed: a batch counts the file as having none.
         return { ...NOTHING, noFormatter: true };
-      } else if (e.kind !== "cancelled") {
+      } else if (formatter && e.kind !== "cancelled") {
         notifications().notify({
           group: "tools",
           level: "error",
@@ -290,6 +293,50 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
   return applyFormatChanges(target, state.doc, changes, opts);
 }
 
+/**
+ * Applying tens of thousands of edits to a single long line (e.g. a minified JSON file) triggers
+ * O(E * L) line slicing inside CodeMirror's `ChangeSet.apply`. Above this many changes on one
+ * line, merge that line's changes in a single linear pass before dispatching.
+ */
+const COALESCE_LINE_EDITS_THRESHOLD = 64;
+
+function coalesceLongLineChanges(doc: Text, changes: readonly Change[]): Change[] {
+  if (changes.length <= COALESCE_LINE_EDITS_THRESHOLD) return [...changes];
+  const out: Change[] = [];
+  let i = 0;
+  while (i < changes.length) {
+    const first = changes[i]!;
+    const line = doc.lineAt(first.from);
+    if (first.to > line.to) {
+      out.push(first);
+      i++;
+      continue;
+    }
+    let j = i + 1;
+    while (j < changes.length && changes[j]!.to <= line.to) j++;
+    const count = j - i;
+    if (count <= COALESCE_LINE_EDITS_THRESHOLD) {
+      for (let k = i; k < j; k++) out.push(changes[k]!);
+    } else {
+      const from = first.from;
+      const to = changes[j - 1]!.to;
+      const slice = doc.sliceString(from, to);
+      const parts: string[] = [];
+      let pos = from;
+      for (let k = i; k < j; k++) {
+        const c = changes[k]!;
+        if (c.from > pos) parts.push(slice.slice(pos - from, c.from - from));
+        parts.push(c.insert);
+        pos = c.to;
+      }
+      if (to > pos) parts.push(slice.slice(pos - from, to - from));
+      out.push({ from, to, insert: parts.join("") });
+    }
+    i = j;
+  }
+  return out;
+}
+
 function applyFormatChanges(
   target: EditorView | DocumentAttachment,
   doc: Text,
@@ -304,10 +351,17 @@ function applyFormatChanges(
       );
     return NOTHING;
   }
+  const appliedChanges = coalesceLongLineChanges(doc, changes);
   const annotations = [isolateHistory.of("full")];
-  if ("context" in target) target.edit(changes, "format.reformat", annotations);
-  else dispatchKeepingCaretRow(target, { changes, userEvent: "format.reformat", annotations, scrollIntoView: false });
-  return { applied: true, changes: changes.length, lines: formattedLines(doc, changes) };
+  if ("context" in target) target.edit(appliedChanges, "format.reformat", annotations);
+  else
+    dispatchKeepingCaretRow(target, {
+      changes: appliedChanges,
+      userEvent: "format.reformat",
+      annotations,
+      scrollIntoView: false,
+    });
+  return { applied: true, changes: appliedChanges.length, lines: formattedLines(doc, appliedChanges) };
 }
 
 /**

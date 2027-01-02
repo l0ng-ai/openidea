@@ -28,17 +28,19 @@ import { withNodeTestNamePattern } from "./nodeTest";
 import { doctestRerunArgs } from "./pythonDoctest";
 import { unittestRerunArgs } from "./pythonUnittest";
 import { nodeStatus, type TestNode, type TestResults } from "./results";
+import type { TestStatus } from "./types";
 import { unityTestFilterForPaths } from "./unity";
 
 /** Paths of failed tests: failed leaves, plus failed suites without any failed children reported. */
 export function failedTestPaths(results: Pick<TestResults, "roots">): string[][] {
   const out: string[][] = [];
+  const memo = new Map<TestNode, TestStatus | null>();
   const visit = (n: TestNode) => {
     if (n.children.length === 0) {
       if (n.own === "failed") out.push(n.path);
       return;
     }
-    const failedChildren = n.children.filter((c) => nodeStatus(c) === "failed");
+    const failedChildren = n.children.filter((c) => nodeStatus(c, memo) === "failed");
     if (failedChildren.length === 0) {
       if (n.own === "failed") out.push(n.path);
       return;
@@ -405,8 +407,8 @@ function builtinTestsConfig(config: RunConfig, paths: string[][], name: string):
       args = [...config.args.filter((a) => !a.startsWith("-only-testing:")), ...xcodeOnlyTesting(paths)];
       break;
     case "unity": {
-      const filter = unityTestFilterForPaths(paths);
-      if (!filter) return null;
+      const filter = unityTestFilterForPaths(paths, config.params?.filter);
+      if (filter === null) return null;
       return { ...config, params: { ...config.params, filter }, name, detected: true, env: { ...config.env } };
     }
     default:

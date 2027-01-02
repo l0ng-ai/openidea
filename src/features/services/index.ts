@@ -8,7 +8,7 @@
  * Compose run configuration types; Dockerfiles and Compose files get gutter run
  * icons that start them.
  */
-import { executeAction, registerActions } from "@/platform/actions";
+import { executeAction, registerActions, type Action } from "@/platform/actions";
 import { lazyFunction } from "@/platform/lazyFunction";
 import { activeEditor, registerEditorContribution } from "@/editor/api";
 import {
@@ -61,6 +61,7 @@ import {
   connectConnection,
   connectionState,
   connections,
+  offerRestart,
   disconnectConnection,
   loadSettings,
   pullImage,
@@ -70,7 +71,7 @@ import {
 } from "./store";
 import { SERVICES_TREE_VIEW, indexTree, useServicesTree } from "./tree";
 import { selectedServices, selectionActions } from "./selection";
-import { isRunning } from "./model";
+import { isRunning, parseTreeKey } from "./model";
 import type { PruneTarget } from "@/platform/ipc";
 import { useDialogs } from "./dialogStack";
 
@@ -88,6 +89,7 @@ const DockerLogEditor = lazyComponent(() => import("./logEditor").then((m) => m.
 const ServicesTreeView = lazyComponent(() => import("./ServicesTree").then((m) => m.ServicesTreeView));
 
 const openCreateContainerDialog = lazyFunction(() => import("./createContainer"), "openCreateContainerDialog");
+const openCreateObjectDialog = lazyFunction(() => import("./createObject"), "openCreateObjectDialog");
 
 const PROJECT = "projectOpen";
 
@@ -136,6 +138,7 @@ export function activate(): () => void {
     registerDockerRunTypes(),
     () => provideServicesActionService(undefined),
     registerActions([
+      { id: "docker.offerRestart", title: "Restart to Apply the Container Engine", hidden: true, run: offerRestart },
       {
         id: "docker.setComposeFileOverride",
         title: "Set Docker Compose File Detection",
@@ -288,7 +291,7 @@ export function activate(): () => void {
         id: "docker.jumpToSource",
         title: "Jump to Source",
         category: "Docker",
-        icon: "autoscroll-to-source",
+        icon: "edit-source",
         when: PROJECT,
         sharedKeyWhen: SERVICES_VIEW_FOCUS,
         enabled: () => {
@@ -400,6 +403,31 @@ export function activate(): () => void {
           if (t?.node.kind === "image") openCreateContainerDialog(t.conn, t.node.image);
         },
       },
+      ...(["network", "volume"] as const).map((object): Action => ({
+        id: object === "network" ? "docker.createNetwork" : "docker.createVolume",
+        title: object === "network" ? "Create Network…" : "Create Volume…",
+        category: "Docker",
+        icon: "plus",
+        keywords: [`docker ${object} create`],
+        when: PROJECT,
+        run: async () => {
+          // From an editor, the Services tool window may not have been opened yet.
+          await loadSettings();
+          // The selection's own connection, also when the object selected in it is gone.
+          const key = useServicesTree.getState().selectedKey;
+          const selected = connections().find((c) => key && c.id === parseTreeKey(key)?.conn);
+          const conn = (selected ? [selected] : connections()).find((c) => !connectionState(c.id).disconnected);
+          if (conn) openCreateObjectDialog(conn.id, object);
+          else
+            notifications().notify({
+              group: "run",
+              level: "warning",
+              title:
+                object === "network" ? "Connect to Docker to create a network" : "Connect to Docker to create a volume",
+              key: "docker-op",
+            });
+        },
+      })),
       {
         id: "docker.pullImage",
         title: "Pull Docker Image…",

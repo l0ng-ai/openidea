@@ -13,7 +13,8 @@ import { logError } from "./errorLog";
 export type ContextValue = string | number | boolean | null | undefined;
 export type ContextKeys = Record<string, ContextValue>;
 
-export const useContextKeys = create<ContextKeys>(() => ({}));
+// `aiEnabled` defaults to true until the AI policy probe reports otherwise.
+export const useContextKeys = create<ContextKeys>(() => ({ aiEnabled: true }));
 
 export function setContext(key: string, value: ContextValue) {
   if (useContextKeys.getState()[key] !== value) useContextKeys.setState({ [key]: value });

@@ -4,11 +4,12 @@
  */
 import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { ipcPath, isSameOrInside } from "@/platform/paths";
-import { projectFolder, relativePath, useProject } from "@/platform/project";
+import { relativePath, useProject } from "@/platform/project";
 import { endpointsChanged, registerEndpointProvider, type EndpointEntry } from "@/workbench/contributions";
 import { deletedDrafts, fileChanges, type FileChange } from "../fileChanges";
+import { mayOwnDjangoRoute } from "./django";
 import { MAX_HOPS, missingModules, parsePython, routesOf, type PythonFile, type PythonRoute } from "./routes";
-import { readRouteSources } from "../routeSources";
+import { readRouteSources, routeFolder } from "../routeSources";
 
 export const PYTHON_ENDPOINTS = "http.python";
 
@@ -90,12 +91,18 @@ async function parsedRoutes(root: string): Promise<PythonRoute[]> {
 export async function pythonEndpointsOf(root: string, path: string, text: string): Promise<EndpointEntry[]> {
   // Most files can't declare one: reading the project's sources for them would cost far more than the answer.
   if (!mayDeclareRoutes(text)) return [];
-  const files = new Map(await updated(current(root), root));
   const source = sourceAt(root, ipcPath(path), text);
   if (!source) return [];
-  files.set(source.path, parsePython(source));
+  const draft = parsePython(source);
+  if (!ownsRoutes(draft)) return [];
+  const files = new Map(await updated(current(root), root));
+  files.set(source.path, draft);
   return routesOf([...files.values()], source.path).map((r) => entry({ ...r, path }));
 }
+
+/** Whether the parsed draft can have routes attributed to it (Flask/FastAPI decorators, Django/DRF). */
+const ownsRoutes = (draft: PythonFile) =>
+  draft.decorators.length > 0 || draft.registrations.length > 0 || mayOwnDjangoRoute(draft);
 
 function current(root: string): Index {
   const project = projectOf(root);
@@ -193,7 +200,7 @@ const mayDeclareRoutes = (text: string) => mentionsFramework(text) || ROUTE_ON_I
 function sourceAt(root: string, path: string, text: string) {
   if (path.includes("/site-packages/")) return null;
   const project = projectOf(root);
-  const folder = project ? projectFolder(project, path)?.root : root;
+  const folder = project ? routeFolder(project, path)?.root : root;
   if (!folder) return null;
   const base = ipcPath(folder).replace(/\/$/, "");
   return isSameOrInside(path, base) ? { path, rel: relativePath(base, path), text } : null;

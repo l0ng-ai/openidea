@@ -20,9 +20,9 @@ import {
 import { useRowHeight } from "@/ui/density";
 import type { RunConfig } from "@/platform/ipc";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
-import { useDebugRunSessions } from "@/workbench/contributions";
+import { notifications, useDebugRunSessions } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
-import { commandLine, configIcon, groupConfigs } from "./configs";
+import { commandLine, configIcon, groupConfigs, moduleSuffixes } from "./configs";
 import { configFolder } from "./configRoot";
 import {
   cmakeChooserConfigs,
@@ -175,14 +175,14 @@ function anchorElement(): Element | { x: number; y: number } {
   return document.querySelector("[data-run-chooser]") ?? { x: Math.round(window.innerWidth / 2) - 150, y: 40 };
 }
 
-function chooserWidth(configs: readonly RunConfig[], anchor: ReturnType<typeof anchorElement>): number {
+function chooserWidth(names: readonly string[], anchor: ReturnType<typeof anchorElement>): number {
   const ownerWidth = anchor instanceof Element ? Math.ceil(anchor.getBoundingClientRect().width) : 0;
   const context = document.createElement("canvas").getContext("2d");
   let nameWidth = 0;
   if (context) {
     const { fontSize, fontFamily } = getComputedStyle(document.body);
     context.font = `500 ${fontSize} ${fontFamily}`;
-    nameWidth = configs.reduce((widest, config) => Math.max(widest, context.measureText(config.name).width), 0);
+    nameWidth = names.reduce((widest, name) => Math.max(widest, context.measureText(name).width), 0);
   }
   return Math.min(
     Math.max(MAX_WIDTH, ownerWidth),
@@ -190,7 +190,15 @@ function chooserWidth(configs: readonly RunConfig[], anchor: ReturnType<typeof a
   );
 }
 
-/** Run/Debug configuration chooser popup (⌃⌥R), anchored to the title bar widget. */
+function reportSaveFailure(e: unknown) {
+  notifications().notify({
+    group: "run",
+    level: "error",
+    title: "Cannot save run configurations",
+    body: e instanceof Error ? e.message : String(e),
+  });
+}
+
 /** Deletes a configuration from the chooser once the user confirms, as IDEA's popup asks first. */
 async function askDeleteConfig(config: RunConfig) {
   const ok = await confirm({
@@ -198,9 +206,10 @@ async function askDeleteConfig(config: RunConfig) {
     message: tx`Are you sure you want to delete ${config.name}?`,
     ok: "Delete",
   });
-  if (ok) await deleteConfig(config.id);
+  if (ok) await deleteConfig(config.id).catch(reportSaveFailure);
 }
 
+/** Run/Debug configuration chooser popup (⌃⌥R), anchored to the title bar widget. */
 export function ConfigChooserOverlay() {
   const open = useRun((s) => s.chooserOpen);
   if (!open) return null;
@@ -262,7 +271,15 @@ function ConfigChooser() {
   // The configuration whose actions menu (⋮) is open.
   const [menu, setMenu] = useState<{ name: string; anchor: Element; items: MenuItem[] } | null>(null);
   const [anchor] = useState(anchorElement);
-  const width = useMemo(() => chooserWidth(cmakeChooserConfigs(configs), anchor), [configs, anchor]);
+  const suffix = useMemo(() => moduleSuffixes(configs), [configs]);
+  const width = useMemo(
+    () =>
+      chooserWidth(
+        cmakeChooserConfigs(configs).map((c) => c.name + suffix(c)),
+        anchor,
+      ),
+    [configs, suffix, anchor],
+  );
   const close = () => {
     chooserClosed();
     useRun.setState({ chooserOpen: false });
@@ -302,7 +319,7 @@ function ConfigChooser() {
       return;
     }
     if (row.type === "save") {
-      void saveTemporary(row.config.id);
+      void saveTemporary(row.config.id).catch(reportSaveFailure);
       return;
     }
     if (row.type === "current") {
@@ -522,7 +539,7 @@ function ConfigChooser() {
             }
             if (r.type !== "config") return null;
             const c = r.config;
-            const name = cmakeConfigName(c);
+            const name = cmakeConfigName(c) + suffix(c);
             const target = c.target ? targetName(c, runTargets) : null;
             const folder = configFolder(c, project);
             const running = selectedTarget(c.id, sessions, debugSessions);
@@ -577,7 +594,8 @@ function ConfigChooser() {
                       onClick={(e) => {
                         e.stopPropagation();
                         close();
-                        running.rerun?.();
+                        if (running.debug) void executeAction("run.debugConfig", c);
+                        else void startRun(c);
                       }}
                     />
                     <IconButton

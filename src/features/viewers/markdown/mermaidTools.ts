@@ -15,6 +15,7 @@ import { reid } from "./svgIds";
 import { svgElementSize } from "@/ui/svgSize";
 import { hostDrawing, SIZED_DRAWING_CSS } from "./diagramHost";
 import styles from "./MermaidTools.module.css";
+import { clickedPreviewLink, DIAGRAM_LINK_CLICK } from "./previewLink";
 
 /** Marks the tool strip, so a redrawing block replaces it rather than stacking one. */
 export const TOOLS_ATTR = "data-mermaid-tools";
@@ -104,6 +105,22 @@ function openDiagramPreview(block: HTMLElement, svg: SVGSVGElement, returnTo?: H
   const download = toolButton("download", tx("Download image"), () => void saveDiagram(current));
   tools.append(download, toolButton("close", tx("Close"), close));
   overlay.append(tools);
+
+  // A link click should not start a pan or navigate the app's WebView.
+  canvas.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (clickedPreviewLink(event, canvas)) event.stopPropagation();
+    },
+    true,
+  );
+  canvas.addEventListener("click", (event) => {
+    const link = clickedPreviewLink(event, canvas);
+    if (!link || event.defaultPrevented || event.button !== 0) return;
+    event.preventDefault();
+    const forwarded = new CustomEvent(DIAGRAM_LINK_CLICK, { bubbles: true, cancelable: true, detail: link.href });
+    if (!block.dispatchEvent(forwarded)) close();
+  });
 
   overlay.addEventListener("pointerdown", (e) => {
     if (e.target === overlay) close();

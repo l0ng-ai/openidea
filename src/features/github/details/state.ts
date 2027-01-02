@@ -2,7 +2,8 @@
  * Client state of the details tab: the changes of single commits (REST `commits/{sha}`,
  * cached per commit), the changes tree's grouping (`GithubPullRequestsProjectUISettings
  * .changesGrouping`, kept in local storage) and the Submit Review popup's text, kept per
- * pull request, repository and account until the review is submitted.
+ * pull request, repository and account until the review is submitted, with the request
+ * in flight for it.
  */
 import { useEffect } from "react";
 import { create } from "zustand";
@@ -79,4 +80,45 @@ export function reviewDraftKey(connection: GHConnection | null, number: number):
 
 export function setReviewText(key: string, text: string) {
   useReviewText.setState((s) => ({ text: { ...s.text, [key]: text } }));
+}
+
+interface ReviewRequest {
+  busy: boolean;
+  error: string | null;
+}
+
+/**
+ * The popup's request in flight, or its last failure, by draft key: like the draft, both outlive
+ * the popup. A key without either has no entry.
+ */
+export const useReviewRequest = create<{ requests: Record<string, ReviewRequest> }>(() => ({ requests: {} }));
+
+function setReviewRequest(key: string, request: ReviewRequest | null) {
+  useReviewRequest.setState((s) => {
+    const requests = { ...s.requests };
+    if (request) requests[key] = request;
+    else delete requests[key];
+    return { requests };
+  });
+}
+
+/** Runs `request` unless one for the same draft is still running; its failure is kept for the popup. */
+export async function runReviewRequest(key: string, request: () => Promise<void>): Promise<void> {
+  if (useReviewRequest.getState().requests[key]?.busy) return;
+  setReviewRequest(key, { busy: true, error: null });
+  try {
+    await request();
+    setReviewRequest(key, null);
+  } catch (e) {
+    setReviewRequest(key, { busy: false, error: errorMessage(e) });
+  }
+}
+
+export function clearReviewError(key: string) {
+  if (useReviewRequest.getState().requests[key]?.error) setReviewRequest(key, null);
+}
+
+/** Drops the draft once `sent` was submitted, unless it was edited meanwhile. */
+export function clearSentReviewText(key: string, sent: string) {
+  if (useReviewText.getState().text[key] === sent) setReviewText(key, "");
 }

@@ -36,6 +36,7 @@ import {
   useWorkbenchSlots,
 } from "@/workbench/contributions";
 import { AgentsStatus } from "./AgentsStatus";
+import { aiFeaturesEnabled, useAiPolicy } from "@/platform/aiPolicy";
 import { NewTaskTitleItem } from "./NewTaskTitleItem";
 import { activateSettingsPages } from "./settingsPages";
 import { loadHomeDir } from "./home";
@@ -47,6 +48,7 @@ import {
   HOME_KIND,
   MCP_PAGE,
   OBSERVABILITY_KIND,
+  OBSERVABILITY_PAGE,
   REGISTRY_PAGE,
   SESSION_KIND,
   SWARM_KIND,
@@ -75,6 +77,7 @@ import { activateAgentDiffReview } from "./AgentDiffReview";
 import { registerSelectionButton } from "./selectionButton";
 import { registerReviewActions } from "./review/actions";
 import { reviewExtension } from "./review/editor";
+import { ReviewStatus } from "./review/ReviewStatus";
 import { sendToAgent } from "./terminalAgent";
 import { copyAgentReferenceActions, registerCopyAgentReference } from "./copyReference";
 import { diagnoseTestFailure, isTestFailure } from "./testFailure";
@@ -149,13 +152,16 @@ function isCommitMessageTarget(arg: unknown): arg is CommitMessageTarget {
 }
 
 function trackAgentButtonSetting(): () => void {
-  setContext("commitAgentButton", workflowSettings().vcs.commit.agentButton);
+  const sync = () => setContext("commitAgentButton", workflowSettings().vcs.commit.agentButton && aiFeaturesEnabled());
+  sync();
   const stop = onWorkflowSettingsChange(
     (s) => s.vcs.commit.agentButton,
-    (on) => setContext("commitAgentButton", on),
+    () => sync(),
   );
+  const offPolicy = useAiPolicy.subscribe(sync);
   return () => {
     stop();
+    offPolicy();
     clearContext("commitAgentButton");
   };
 }
@@ -285,6 +291,8 @@ export function activate(): () => void {
       icon: "toolwindow-agents",
       anchor: "right",
       order: 0.5,
+      // The project's `.noai` marker hides the Agents window.
+      visible: () => aiFeaturesEnabled(),
       component: lazyComponent(() => import("./AgentsView").then((m) => m.AgentsView)),
       headerMenu: useAgentsHeaderMenu,
       plainTitle: true,
@@ -344,12 +352,15 @@ export function activate(): () => void {
       kind: SESSION_KIND,
       component: lazyComponent(() => import("./SessionEditor").then((m) => m.SessionEditor)),
       title: (input) => {
-        const data = input.data as { task: string; title?: string };
-        return useAgents.getState().tasks.get(data.task)?.title ?? data.title ?? "Agent Task";
+        const data = input.data as { task: string; subagent?: string; subTitle?: string; title?: string };
+        const task = useAgents.getState().tasks.get(data.task)?.title ?? data.title ?? "Agent Task";
+        // A subagent's own tab says which subagent it is; the parent's title stays the anchor.
+        return data.subagent ? `${task} · ${data.subTitle ?? data.subagent}` : task;
       },
       rename: (input, title) => {
-        const task = (input.data as { task?: string } | undefined)?.task;
-        if (task) return commitSessionTitle(task, title);
+        const data = input.data as { task?: string; subagent?: string } | undefined;
+        // A subagent's page has no title of its own to rename.
+        if (data?.task && !data.subagent) return commitSessionTitle(data.task, title);
       },
       icon: (input) => {
         const task = useAgents.getState().tasks.get((input.data as { task: string }).task);
@@ -362,18 +373,24 @@ export function activate(): () => void {
       listedInRecent: true,
       canNavigate: (input, open) => {
         if (open) return true;
-        const task = (input.data as { task?: string } | undefined)?.task;
-        if (!task) return false;
+        const data = input.data as { task?: string; subagent?: string } | undefined;
+        if (!data?.task) return false;
         const s = useAgents.getState();
-        return !s.loaded || s.tasks.has(task);
+        if (!s.loaded) return true;
+        const task = s.tasks.get(data.task);
+        if (!task) return false;
+        // The subagent may be gone (rolled back or forgotten) while its parent lives on.
+        return !data.subagent || (task.subagents ?? []).some((sub) => sub.id === data.subagent);
       },
       onTabClose: (tabId) => clearAgentTabFontZoom(tabId),
       prepareWindowInput: prepareTaskWindowInput,
       onClose: (input) => {
-        const task = (input.data as { task?: string } | undefined)?.task;
-        if (!task) return;
-        releaseClosedTaskCache(task);
-        taskTabClosed(task);
+        const data = input.data as { task?: string; subagent?: string } | undefined;
+        if (!data?.task) return;
+        // Closing a subagent's page leaves the parent exactly as it was.
+        if (data.subagent) return;
+        releaseClosedTaskCache(data.task);
+        taskTabClosed(data.task);
       },
       ...(auxiliaryWindow()
         ? {}
@@ -387,7 +404,10 @@ export function activate(): () => void {
       order: 10,
       items: (_, { input }) => {
         if (input?.kind !== SESSION_KIND) return [];
-        const task = useAgents.getState().tasks.get((input.data as { task: string }).task);
+        const data = input.data as { task: string; subagent?: string };
+        // A subagent is not a task: its page offers the way back, not the task's menu.
+        if (data.subagent) return [{ label: "Back to Task", icon: "arrow-left", action: "agents.backToTask" }];
+        const task = useAgents.getState().tasks.get(data.task);
         // A submenu: the task and the tab each have their own Pin and Rename….
         return task ? [{ label: "Task", icon: "toolwindow-agents", submenu: taskMenu([task]) }] : [];
       },
@@ -474,7 +494,11 @@ export function activate(): () => void {
         const s = useAgents.getState();
         return !s.loaded || s.tasks.has(task);
       },
-      onClose: (input) => releaseClosedTaskCache((input.data as { task: string }).task),
+      onClose: (input) => {
+        const { task } = input.data as { task: string };
+        void import("./review/answers").then((m) => m.closeAnswers(task));
+        releaseClosedTaskCache(task);
+      },
     }),
     registerEditorKind({
       kind: HOME_KIND,
@@ -508,6 +532,13 @@ export function activate(): () => void {
       component: NewTaskTitleItem,
     }),
     registerStatusItem({ id: "agents.status", align: "right", priority: 3, title: "Agents", component: AgentsStatus }),
+    registerStatusItem({
+      id: "agents.review",
+      align: "right",
+      priority: 4,
+      title: "Agent Changes to Review",
+      component: ReviewStatus,
+    }),
     registerSelectionButton(),
     registerEditorContribution({ id: "agents.review", extensions: reviewExtension }),
     registerReviewActions(),
@@ -517,7 +548,10 @@ export function activate(): () => void {
       order: 80,
       top: true,
       items: (menu, { paths, dirs }) =>
-        paths.length && agentsHere() && (!paths.some(isVirtualUri) || (menu === "editor" && hasSelection()))
+        paths.length &&
+        agentsHere() &&
+        aiFeaturesEnabled() &&
+        (!paths.some(isVirtualUri) || (menu === "editor" && hasSelection()))
           ? [
               {
                 kind: "action",
@@ -555,6 +589,7 @@ export function activate(): () => void {
         title: "Open Swarm",
         category: "Agents",
         icon: "swarm",
+        when: "aiEnabled",
         enabled: ({ arg }) => !!swarmTarget(arg),
         run: async ({ arg }) => {
           const target = swarmTarget(arg);
@@ -600,7 +635,8 @@ export function activate(): () => void {
         category: "Agents",
         when: "agentInputAvailable",
         // In a task view it wins over the editor's Go to Line; elsewhere it yields wherever that applies.
-        keyWhen: "!popupOpen && (agentSessionFocus || !(textEditorActive && (editorFocus || !toolWindowFocus)))",
+        keyWhen:
+          "!popupOpen && (agentSessionFocus || (!diffEditorFocus && !(textEditorActive && (editorFocus || !toolWindowFocus))))",
         run: () => inputSession()?.focusInput?.(),
       },
       {
@@ -657,7 +693,7 @@ export function activate(): () => void {
         description: "Opens the New Task page; a string `arg` pre-fills the task description.",
         category: "Agents",
         icon: "plus",
-        when: "projectOpen",
+        when: "projectOpen && aiEnabled",
         keywords: ["agent", "claude", "codex", "gemini", "ai"],
         run: ({ arg }) => {
           const group = typeof arg === "object" && arg && "group" in arg ? arg.group : undefined;
@@ -729,10 +765,20 @@ export function activate(): () => void {
         run: () => void executeAction("file.settings", MCP_PAGE),
       },
       {
+        id: "agents.openOtlpSettings",
+        title: "OTLP Settings…",
+        description: "Open the Agent Observability settings for OpenTelemetry export.",
+        category: "Agents",
+        icon: "settings",
+        keywords: ["otel", "opentelemetry", "telemetry", "export", "traces", "endpoint"],
+        run: () => void executeAction("file.settings", OBSERVABILITY_PAGE),
+      },
+      {
         id: "agents.automations",
         title: "Agent Automations",
         description: "Open the Agent Automations dashboard to manage recurring local and remote schedules.",
         category: "Agents",
+        when: "aiEnabled",
         icon: "clock",
         keywords: ["automations", "cron", "schedule", "loop", "send later", "background"],
         run: () => openAutomations(),
@@ -742,6 +788,7 @@ export function activate(): () => void {
         title: "New Agent Automation…",
         description: "Create a new scheduled or manual agent automation.",
         category: "Agents",
+        when: "aiEnabled",
         icon: "plus",
         keywords: ["automation", "cron", "schedule", "agent"],
         run: () => openAutomationDialog(),
@@ -809,7 +856,7 @@ export function activate(): () => void {
           "Adds the editor selection (or the file) as an @ reference to the agent message typed last, or types it into an agent running in a terminal; a string[] `arg` sends those paths.",
         category: "Agents",
         icon: "toolwindow-agents",
-        when: "projectOpen",
+        when: "projectOpen && aiEnabled",
         keywords: ["agent", "chat", "context", "reference", "selection"],
         enabled: agentsHere,
         run: ({ arg }) =>
@@ -838,7 +885,7 @@ export function activate(): () => void {
           "Has the coding agent you work with review the changes about to be committed and write the commit message.",
         category: "Agents",
         icon: "toolwindow-agents",
-        when: "projectOpen && vcsAvailable",
+        when: "aiEnabled && projectOpen && vcsAvailable",
         keywords: ["agent", "commit", "message", "ai", "copilot", "generate"],
         indicatesRunning: true,
         run: async ({ arg }) => {
@@ -880,7 +927,7 @@ export function activate(): () => void {
         title: "Agents",
         category: "Agents",
         icon: "toolwindow-agents",
-        when: "projectOpen",
+        when: "projectOpen && aiEnabled",
         keywords: ["agent", "tasks"],
         run: () => toolWindowService().show(TOOL_WINDOW, true),
       },

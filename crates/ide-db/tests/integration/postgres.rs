@@ -2,7 +2,10 @@
 //! `OPENIDEA_TEST_POSTGRES=host:port:user:password` names a throwaway server.
 
 use ide_core::{CancellationToken, IdeResult};
-use ide_db::{ConsoleId, DataSource, DbDriver, DbManager, DbPersistence, DbReferentialAction, QueryResult};
+use ide_db::{
+    ConsoleId, DataSource, DbDriver, DbManager, DbPersistence, DbReferentialAction, DbTableKind, DbTransactionOutcome,
+    QueryResult,
+};
 
 fn server() -> Option<(String, u16, String, String)> {
     endpoint("OPENIDEA_TEST_POSTGRES")
@@ -107,11 +110,12 @@ async fn pooler_rotation(db: &DbManager, c: &CancellationToken) -> IdeResult<()>
 async fn pooler_manual(db: &DbManager, write: &str, c: &CancellationToken) -> IdeResult<()> {
     let mode = "SHOW transaction_read_only";
     db.set_manual_commit("ro", true).await?;
-    for commit in [true, false] {
+    for (commit, expected) in [(true, DbTransactionOutcome::Committed), (false, DbTransactionOutcome::RolledBack)] {
         assert_eq!(db.execute("ro", mode, 1, c).await?.rows, [[Some("on".into())]]);
-        db.finish_transaction("ro", commit).await?;
+        assert_eq!(db.finish_transaction("ro", commit).await?, expected);
     }
     db.execute("ro", write, 1, c).await.unwrap_err();
+    assert_eq!(db.finish_transaction("ro", true).await?, DbTransactionOutcome::NoTransaction);
     assert_eq!(db.execute("ro", mode, 1, c).await?.rows, [[Some("on".into())]]);
     let timestamp = "SELECT transaction_timestamp()";
     for batch in [false, true] {
@@ -249,6 +253,151 @@ async fn tables_name_the_parent_of_a_declarative_partition() -> IdeResult<()> {
     // A plain INHERITS child is not a declarative partition.
     assert_eq!(parent("inherited").as_deref(), None);
     db.execute("p", &format!("DROP SCHEMA {qualified} CASCADE"), 1, &c).await?;
+    Ok(())
+}
+
+/// Foreign tables are listed as their own kind, and their DDL creates the same foreign table again.
+#[tokio::test]
+async fn foreign_tables_have_their_own_kind_and_runnable_ddl() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for sql in [
+        "DROP SCHEMA IF EXISTS oi_foreign CASCADE",
+        "DROP SERVER IF EXISTS oi_foreign CASCADE",
+        "CREATE EXTENSION IF NOT EXISTS postgres_fdw",
+        "CREATE SERVER oi_foreign FOREIGN DATA WRAPPER postgres_fdw",
+        "CREATE SCHEMA oi_foreign",
+        "CREATE TABLE oi_foreign.orders (id integer, note text) PARTITION BY RANGE (id)",
+        "CREATE FOREIGN TABLE oi_foreign.orders_2024 PARTITION OF oi_foreign.orders FOR VALUES FROM (1) TO (9) \
+         SERVER oi_foreign OPTIONS (table_name 'orders')",
+        "ALTER FOREIGN TABLE oi_foreign.orders_2024 ALTER COLUMN note OPTIONS (column_name 'order note')",
+        "CREATE FOREIGN TABLE oi_foreign.customers (id integer OPTIONS (column_name 'customer''s \\ id'), \
+         name varchar(40) DEFAULT 'x', CONSTRAINT positive CHECK (id > 0)) \
+         SERVER oi_foreign OPTIONS (table_name 'customers', schema_name 'public')",
+        "COMMENT ON FOREIGN TABLE oi_foreign.customers IS 'Shared customers'",
+    ] {
+        db.execute("p", sql, 1, &c).await?;
+    }
+    let tables = db.tables("p", "oi_foreign").await?;
+    let listed: Vec<_> = tables.iter().map(|t| (t.name.as_str(), t.kind, t.parent.as_deref())).collect();
+    assert_eq!(
+        listed,
+        [
+            ("customers", DbTableKind::ForeignTable, None),
+            ("orders", DbTableKind::Table, None),
+            ("orders_2024", DbTableKind::ForeignTable, Some("oi_foreign.orders")),
+        ]
+    );
+    let model = db.completion("p").await?;
+    let completed = |name: &str| model.tables.iter().find(|t| t.schema == "oi_foreign" && t.name == name).unwrap().kind;
+    assert_eq!((completed("customers"), completed("orders")), (DbTableKind::ForeignTable, DbTableKind::Table));
+
+    let owner = db.execute("p", "SELECT current_user", 1, &c).await?.rows[0][0].clone().unwrap();
+    // It has an owner and a comment, and none of a table's storage.
+    let details = db.table_details("p", "oi_foreign", "customers").await?;
+    assert!(details.foreign_table);
+    assert!(!db.table_details("p", "oi_foreign", "orders").await?.foreign_table);
+    assert_eq!(
+        (details.owner.as_deref(), details.comment.as_deref()),
+        (Some(owner.as_str()), Some("Shared customers"))
+    );
+    assert_eq!((details.tablespace, details.storage_options, details.persistence), (None, None, None));
+
+    let customers = format!(
+        r#"create foreign table "oi_foreign"."customers"
+(
+    "id" integer options (column_name E'customer''s \\ id'),
+    "name" character varying(40) default 'x'::character varying,
+    constraint "positive" CHECK (id > 0)
+)
+    server "oi_foreign"
+    options (schema_name 'public', table_name 'customers');
+
+comment on foreign table "oi_foreign"."customers" is 'Shared customers';
+
+alter foreign table "oi_foreign"."customers"
+    owner to "{owner}";
+"#
+    );
+    let partition = format!(
+        r#"create foreign table "oi_foreign"."orders_2024" partition of "oi_foreign"."orders"
+    for values from (1) to (9)
+    server "oi_foreign"
+    options (table_name 'orders');
+
+alter foreign table "oi_foreign"."orders_2024"
+    alter column "note" options (column_name 'order note');
+
+alter foreign table "oi_foreign"."orders_2024"
+    owner to "{owner}";
+"#
+    );
+    for (name, expected) in [("customers", customers), ("orders_2024", partition)] {
+        assert_eq!(db.ddl("p", "oi_foreign", name).await?, expected);
+        db.execute("p", &format!("drop foreign table oi_foreign.{name}"), 1, &c).await?;
+        for statement in ide_db::split::split(&expected, DbDriver::Postgres) {
+            db.execute("p", &statement.text, 1, &c).await?;
+        }
+        assert_eq!(db.ddl("p", "oi_foreign", name).await?, expected);
+    }
+    for sql in ["DROP SCHEMA oi_foreign CASCADE", "DROP SERVER oi_foreign"] {
+        db.execute("p", sql, 1, &c).await?;
+    }
+    Ok(())
+}
+
+/// The DDL of an inheriting table keeps its column collation, its parent, the column privilege
+/// and a virtual generated column, so running the script rebuilds the same table.
+#[tokio::test]
+async fn postgres_ddl_keeps_collation_inheritance_column_grants_and_virtual_columns() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let schema = format!("oi_ddl_{}", uuid::Uuid::new_v4().simple());
+    let qualified = format!("\"{schema}\"");
+    let role = format!("oi_ddl_reader_{}", uuid::Uuid::new_v4().simple());
+    let c = CancellationToken::new();
+    let owner = db.execute("p", "SELECT current_user", 1, &c).await?.rows[0][0].clone().unwrap();
+    for sql in [
+        format!("CREATE ROLE {role}"),
+        format!("CREATE SCHEMA {qualified}"),
+        format!("CREATE TABLE {qualified}.base (id integer)"),
+        format!(
+            "CREATE TABLE {qualified}.orders (\
+             code text COLLATE \"C\", price numeric, \
+             total numeric GENERATED ALWAYS AS (price * 2) VIRTUAL) INHERITS ({qualified}.base)"
+        ),
+        format!("GRANT SELECT ON {qualified}.orders TO {role}"),
+        format!("GRANT SELECT (code) ON {qualified}.orders TO {role}"),
+    ] {
+        db.execute("p", &sql, 1, &c).await?;
+    }
+    let expected = format!(
+        r#"create table "{schema}"."orders"
+(
+    "code" text collate "C",
+    "price" numeric,
+    "total" numeric generated always as (price * 2::numeric) virtual
+)
+    inherits ("{schema}"."base");
+
+alter table "{schema}"."orders"
+    owner to "{owner}";
+
+grant select on "{schema}"."orders" to "{role}";
+grant select ("code") on "{schema}"."orders" to "{role}";
+"#
+    );
+    let ddl = db.ddl("p", &schema, "orders").await?;
+    assert_eq!(ddl, expected);
+    db.execute("p", &format!("DROP TABLE {qualified}.orders"), 1, &c).await?;
+    for statement in ide_db::split::split(&expected, DbDriver::Postgres) {
+        db.execute("p", &statement.text, 1, &c).await?;
+    }
+    assert_eq!(db.ddl("p", &schema, "orders").await?, expected);
+    for sql in [format!("DROP SCHEMA {qualified} CASCADE"), format!("DROP ROLE {role}")] {
+        db.execute("p", &sql, 1, &c).await?;
+    }
     Ok(())
 }
 
@@ -1308,5 +1457,226 @@ async fn check_constraints_are_listed_dropped_and_added() -> IdeResult<()> {
     let listed = checks(db.table_details("p", "oi_check", "lines").await?);
     assert_eq!(listed, [("lines_check".to_owned(), "(qty < id)".to_owned()), expected[1].clone()]);
     db.execute("p", "DROP SCHEMA oi_check CASCADE", 10, &c).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn lists_the_elements_of_every_table_of_a_schema() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for stmt in [
+        "DROP SCHEMA IF EXISTS oi_elements CASCADE",
+        "DROP SCHEMA IF EXISTS oi_elements_other CASCADE",
+        "CREATE SCHEMA oi_elements",
+        "CREATE SCHEMA oi_elements_other",
+        "CREATE TABLE oi_elements_other.orders (id int PRIMARY KEY)",
+        "CREATE TABLE oi_elements.customers (id int, email text CONSTRAINT customers_email UNIQUE, \
+         PRIMARY KEY (id) INCLUDE (email))",
+        "CREATE TABLE oi_elements.order_items (line int, order_id int, customer int, \
+         PRIMARY KEY (order_id, line), CONSTRAINT items_line CHECK (line > 0), \
+         CONSTRAINT items_customer FOREIGN KEY (customer) REFERENCES oi_elements.customers ON DELETE CASCADE)",
+        "CREATE INDEX items_by_line ON oi_elements.order_items (line, customer)",
+        "CREATE FUNCTION oi_elements.touch() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$",
+        "CREATE TRIGGER items_touch BEFORE INSERT OR UPDATE ON oi_elements.order_items \
+         FOR EACH ROW EXECUTE FUNCTION oi_elements.touch()",
+    ] {
+        db.execute("p", stmt, 1, &c).await?;
+    }
+    assert_eq!(
+        crate::common::element_lines(&db.table_elements("p", "oi_elements").await?),
+        [
+            "customers key (id)",
+            "customers index customers_email (email) unique true Some(Unique)",
+            // The index has a column that is not in the key.
+            "customers index customers_pkey (id, email) unique true Some(Primary)",
+            "order_items key (order_id, line)",
+            "order_items index items_by_line (line, customer) unique false None",
+            "order_items index order_items_pkey (order_id, line) unique true Some(Primary)",
+            "order_items foreign key items_customer (customer) to customers (id) Some(Cascade)",
+            "order_items check items_line (line > 0)",
+            "order_items trigger items_touch before insert or update",
+        ]
+    );
+    for schema in ["oi_elements", "oi_elements_other"] {
+        db.execute("p", &format!("DROP SCHEMA {schema} CASCADE"), 1, &c).await?;
+    }
+    Ok(())
+}
+
+/// In a database of its own, because `REVOKE` on a catalog and an event trigger concern all of it.
+#[tokio::test]
+async fn lists_server_and_database_objects_the_login_may_read() -> IdeResult<()> {
+    use crate::common::{kinds, objects};
+    use ide_db::DbServerObjectKind as Kind;
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let c = CancellationToken::new();
+    let name = format!("oi_objects_{}", uuid::Uuid::new_v4().simple());
+    let target = format!("p:{name}");
+    db.execute("p", &format!("CREATE DATABASE {name}"), 1, &c).await?;
+    for stmt in [
+        format!("CREATE ROLE {name} LOGIN PASSWORD 'oi'"),
+        "CREATE FOREIGN DATA WRAPPER oi_files".to_owned(),
+        "CREATE SERVER reporting FOREIGN DATA WRAPPER oi_files OPTIONS (password 'hidden')".to_owned(),
+        "CREATE PUBLICATION orders_changes".to_owned(),
+        "CREATE FUNCTION oi_ddl() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$".to_owned(),
+        "CREATE EVENT TRIGGER oi_on_ddl ON ddl_command_end EXECUTE FUNCTION oi_ddl()".to_owned(),
+        "REVOKE SELECT ON pg_publication FROM PUBLIC".to_owned(),
+    ] {
+        db.execute(&target, &stmt, 1, &c).await?;
+    }
+    let all = db.server_objects(&target).await?;
+    assert_eq!(kinds(&all.server), "Role Tablespace");
+    assert!(objects(&all.server, Kind::Role).contains(&name));
+    assert_eq!(objects(&all.server, Kind::Tablespace), ["pg_default", "pg_global"]);
+    assert_eq!(
+        kinds(&all.database),
+        "AccessMethod Cast Extension ForeignDataWrapper ForeignServer Language EventTrigger Publication"
+    );
+    assert!(objects(&all.database, Kind::AccessMethod).contains(&"btree".to_owned()));
+    assert!(objects(&all.database, Kind::Cast).contains(&"bigint as integer".to_owned()));
+    assert_eq!(objects(&all.database, Kind::Extension), ["plpgsql [1.0]"]);
+    assert_eq!(objects(&all.database, Kind::ForeignDataWrapper), ["oi_files"]);
+    assert_eq!(objects(&all.database, Kind::ForeignServer), ["reporting [oi_files]"]);
+    assert_eq!(objects(&all.database, Kind::Language), ["c", "internal", "plpgsql", "sql"]);
+    assert_eq!(objects(&all.database, Kind::EventTrigger), ["oi_on_ddl [ddl_command_end]"]);
+    assert_eq!(objects(&all.database, Kind::Publication), ["orders_changes"]);
+
+    let mut reader = db.source("p")?;
+    (reader.id, reader.name, reader.user, reader.database) = ("r".into(), "reader".into(), name.clone(), name.clone());
+    db.save_sources(vec![db.source("p")?, reader]).await?;
+    db.set_password("r", Some("oi".into()), false).await?;
+    let readable = db.server_objects("r").await?;
+    assert_eq!(
+        kinds(&readable.database),
+        "AccessMethod Cast Extension ForeignDataWrapper ForeignServer Language EventTrigger"
+    );
+    db.disconnect("r").await;
+    db.drop_database("p", &name, &format!("DROP DATABASE {name} WITH (FORCE)")).await?;
+    db.execute("p", &format!("DROP ROLE {name}"), 1, &c).await?;
+    Ok(())
+}
+
+/// `information_schema` lists no constraints of a table the login can only read.
+#[tokio::test]
+async fn a_login_that_can_only_read_sees_the_primary_key() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let c = CancellationToken::new();
+    let name = format!("oi_reader_{}", uuid::Uuid::new_v4().simple());
+    for stmt in [
+        format!("CREATE ROLE {name} LOGIN PASSWORD 'oi'"),
+        format!("CREATE SCHEMA {name}"),
+        format!("CREATE TABLE {name}.orders (gone INT, region INT, note TEXT, id INT, PRIMARY KEY (id, region))"),
+        format!("ALTER TABLE {name}.orders DROP COLUMN gone"),
+        format!("GRANT USAGE ON SCHEMA {name} TO {name}"),
+        format!("GRANT SELECT ON {name}.orders TO {name}"),
+    ] {
+        db.execute("p", &stmt, 1, &c).await?;
+    }
+    let mut reader = db.source("p")?;
+    (reader.id, reader.name, reader.user, reader.database) =
+        ("r".into(), "reader".into(), name.clone(), "postgres".into());
+    db.save_sources(vec![db.source("p")?, reader]).await?;
+    db.set_password("r", Some("oi".into()), false).await?;
+    for id in ["p", "r"] {
+        let columns = db.table_details(id, &name, "orders").await?.columns;
+        let keys: Vec<_> = columns.iter().map(|c| (c.name.as_str(), c.primary_key)).collect();
+        assert_eq!(keys, [("region", true), ("note", false), ("id", true)], "{id}");
+    }
+    db.disconnect("r").await;
+    db.execute("p", &format!("DROP SCHEMA {name} CASCADE"), 1, &c).await?;
+    db.execute("p", &format!("DROP ROLE {name}"), 1, &c).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn tells_computed_and_generated_columns() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for stmt in [
+        "DROP SCHEMA IF EXISTS oi_generated CASCADE",
+        "CREATE SCHEMA oi_generated",
+        // Virtual columns need PostgreSQL 18.
+        "CREATE TABLE oi_generated.orders (id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, \
+         number INT GENERATED BY DEFAULT AS IDENTITY, line SERIAL, price INT, \
+         total INT GENERATED ALWAYS AS (price * 3) STORED, doubled INT GENERATED ALWAYS AS (price * 2) VIRTUAL, \
+         note TEXT DEFAULT 'new')",
+    ] {
+        db.execute("p", stmt, 10, &c).await?;
+    }
+    let orders = db.table_details("p", "oi_generated", "orders").await?;
+    assert_eq!(
+        crate::common::computed_and_generated(&orders),
+        (vec!["total", "doubled"], vec!["id", "number", "line"])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn tells_expressions_and_identity_kinds() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for stmt in [
+        "DROP SCHEMA IF EXISTS oi_expression CASCADE",
+        "CREATE SCHEMA oi_expression",
+        // Virtual columns need PostgreSQL 18.
+        "CREATE TABLE oi_expression.orders (id INT GENERATED ALWAYS AS IDENTITY (START WITH 1000 INCREMENT BY 5), \
+         number INT GENERATED BY DEFAULT AS IDENTITY, line SERIAL, price INT, \
+         total INT GENERATED ALWAYS AS (price*3) STORED, \
+         size TEXT GENERATED ALWAYS AS (CASE WHEN price > 5 THEN 'it''s big' END) VIRTUAL)",
+    ] {
+        db.execute("p", stmt, 10, &c).await?;
+    }
+    let orders = db.table_details("p", "oi_expression", "orders").await?;
+    assert_eq!(
+        crate::common::filled_columns(&orders),
+        [
+            "id Always 1000, 5",
+            "number ByDefault 1, 1",
+            "total Stored price * 3",
+            "size Virtual CASE\n    WHEN price > 5 THEN 'it''s big'::text\n    ELSE NULL::text\nEND"
+        ]
+    );
+    db.execute("p", "DROP SCHEMA oi_expression CASCADE", 1, &c).await?;
+    Ok(())
+}
+
+/// A column's type is what a `CREATE TABLE` takes: one written with the types of another has the same ones.
+#[tokio::test]
+async fn column_types_are_complete() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let c = CancellationToken::new();
+    let schema = format!("oi_types_{}", uuid::Uuid::new_v4().simple());
+    let types = [
+        "character varying(20)",
+        "numeric(8,2)",
+        "text[]",
+        "timestamp(3) without time zone",
+        "character(2)",
+        "bigint",
+        &format!("{schema}.\"Mood\""),
+        &format!("{schema}.amount"),
+    ];
+    for stmt in [
+        format!("CREATE SCHEMA {schema}"),
+        format!("CREATE TYPE {schema}.\"Mood\" AS ENUM ('ok')"),
+        format!("CREATE DOMAIN {schema}.amount AS numeric(6,1)"),
+        format!("CREATE TABLE {schema}.\"Types\" (gone int, {})", {
+            let columns: Vec<_> = types.iter().enumerate().map(|(i, t)| format!("\"C{i}\" {t}")).collect();
+            columns.join(", ")
+        }),
+        // Later columns keep their number.
+        format!("ALTER TABLE {schema}.\"Types\" DROP COLUMN gone"),
+    ] {
+        db.execute("p", &stmt, 1, &c).await?;
+    }
+    let details = db.table_details("p", &schema, "Types").await?;
+    assert_eq!(details.columns.iter().map(|c| c.data_type.as_str()).collect::<Vec<_>>(), types);
+    db.execute("p", &format!("DROP SCHEMA {schema} CASCADE"), 1, &c).await?;
     Ok(())
 }

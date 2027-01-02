@@ -103,7 +103,7 @@ export function phpPropertyIntentions(view: EditorView): ContributedIntention[] 
         run: again(({ cls, property }) => possible() && addAccessors(view, cls, property, accessors)),
       });
   }
-  // The parser does not know `private(set)`: its declaration is left alone.
+  // The parser reads `private(set)` as `private`: its visibility is left alone.
   const { from, to } = at.property.node;
   if (/\(\s*set\s*\)/i.test(state.sliceDoc(from, to))) return intentions;
   if (canWritePrivately(view, at.property))

@@ -36,7 +36,9 @@ export interface SelectOption<V extends string = string> {
   /** Extra text (not shown) that the search should also match. */
   keywords?: string;
   disabled?: boolean;
-  /** A non-selectable group heading, independent of disabled options. */
+  /** A switch among the options: checked by this, not by being the chosen value (see `keepOpen`). */
+  checked?: boolean;
+  /** A non-selectable group heading, independent of disabled options; a separator line when its label is empty. */
   section?: boolean;
   /** Tree row: indented by `depth`; `expanded` (when set) draws a disclosure chevron. */
   tree?: { depth: number; expanded?: boolean };
@@ -54,6 +56,8 @@ export interface SelectProps<V extends string = string> {
   /** `ghost` renders as plain text + chevron (title bar widgets); `chip` as a chip that opens. */
   variant?: "framed" | "ghost" | "chip";
   className?: string;
+  /** Override the popup height for this select while respecting the viewport limit. */
+  listClassName?: string;
   title?: string;
   "aria-label"?: string;
   "aria-description"?: string;
@@ -75,6 +79,7 @@ export interface SelectProps<V extends string = string> {
 }
 
 const TYPE_AHEAD_MS = 800;
+const SEPARATOR_HEIGHT = 9;
 
 /** Substring, else a subsequence, within the name a row shows. */
 function containsOrFuzzy(haystack: string, needle: string): boolean {
@@ -300,8 +305,13 @@ export function SelectListbox<V extends string = string>({
     const searching = searchable && e.target instanceof HTMLInputElement;
     if (e.key === "Enter" || (e.key === " " && !searching)) {
       e.preventDefault();
-      choose(filtered[activeIndex]);
-      return;
+      const option = filtered[activeIndex];
+      // Within a name being typed, a space is its next letter: "skip g" must not flip the switch "skip" found.
+      const typing = e.key === " " && e.timeStamp - typeAhead.current.at < TYPE_AHEAD_MS;
+      if (!typing || option?.checked === undefined) {
+        choose(option);
+        return;
+      }
     }
     if (searching && !["ArrowDown", "ArrowUp"].includes(e.key)) return;
     const next = listNavigate(e.key, {
@@ -325,7 +335,8 @@ export function SelectListbox<V extends string = string>({
       const n = filtered.length;
       for (let s = prefix.length > 1 ? 0 : 1; s <= n; s++) {
         const i = (activeIndex + s) % n;
-        if (!unavailable(filtered[i]!) && labelOf(filtered[i]!).toLowerCase().startsWith(prefix)) {
+        const typed = [labelOf(filtered[i]!), filtered[i]!.keywords ?? ""];
+        if (!unavailable(filtered[i]!) && typed.some((text) => text.toLowerCase().startsWith(prefix))) {
           setActive(i);
           break;
         }
@@ -394,7 +405,14 @@ export function SelectListbox<V extends string = string>({
         items={filtered}
         getKey={(o) => `${o.section ? "section" : "option"}:${o.value}`}
         isSection={isSection}
-        renderSection={(o) => <span className={styles.disabled}>{labelOf(o)}</span>}
+        sectionHeightOf={(o) => (o.label ? undefined : SEPARATOR_HEIGHT)}
+        renderSection={(o) =>
+          o.label ? (
+            <span className={styles.disabled}>{labelOf(o)}</span>
+          ) : (
+            <span role="separator" className={styles.separator} />
+          )
+        }
         activeIndex={activeIndex}
         onActiveChange={(i) => {
           if (!unavailable(filtered[i]!)) setActive(i);
@@ -402,6 +420,7 @@ export function SelectListbox<V extends string = string>({
         onActivate={(o) => choose(o)}
         focusable={false}
         hoverSelects
+        isChecked={(o) => o.checked}
         empty={empty}
         aria-label={given(aria["aria-label"])}
         className={clsx(styles.list, listClassName)}
@@ -416,7 +435,9 @@ export function SelectListbox<V extends string = string>({
               className={clsx(styles.option, o.disabled && styles.disabled)}
               aria-disabled={o.disabled || undefined}
             >
-              <span className={styles.check}>{o.value === value && <Icon name="check" size={12} />}</span>
+              <span className={styles.check}>
+                {(o.checked ?? o.value === value) && <Icon name="check" size={12} />}
+              </span>
               {o.tree && <TreeIndent {...o.tree} />}
               {o.icon && <Icon name={o.icon} size={14} />}
               <span
@@ -473,6 +494,7 @@ export function Select<V extends string = string>({
   autoFocus,
   variant = "framed",
   className,
+  listClassName,
   title,
   renderValue,
   searchable = false,
@@ -557,6 +579,7 @@ export function Select<V extends string = string>({
         className={styles.popup}
       >
         <SelectListbox
+          listClassName={listClassName}
           value={value}
           options={options}
           searchable={searchable}

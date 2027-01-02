@@ -19,7 +19,7 @@ import {
 import clsx from "clsx";
 import { Dialog, Icon, IconButton, Toolbar, showContextMenu, type MenuItem } from "@/ui";
 import { tx } from "@/platform/i18n";
-import { isMacHost } from "@/platform/keymap";
+import { isJumpToSourceKey, isMacHost, shortcutLabel } from "@/platform/keymap";
 import { fontsLoaded } from "@/platform/fonts";
 import { resolveTokenColor, toRgb } from "@/platform/cssColor";
 import type { EditorInput } from "@/workbench/contributions";
@@ -33,8 +33,10 @@ import {
   type View,
 } from "@/features/viewers/imageZoom";
 import { saveDiagram } from "@/features/viewers/markdown/mermaidTools";
-import { closeDialog, revealInTree } from "./store";
-import { diagramKey, diagramModel, type DiagramData, type DiagramNode } from "./erDiagram";
+import { closeDialog, revealInTree, useDatabase } from "./store";
+import { withDiagramKeys } from "./virtualKeys";
+import { columnIcon } from "./nodes";
+import { diagramKey, diagramModel, type DiagramData, type DiagramNode, type DiagramTable } from "./erDiagram";
 import {
   BADGE,
   GAP,
@@ -107,7 +109,15 @@ const bounds = (boxes: readonly Box[]): Box | null => {
 
 export function DiagramView({ data, onJump }: { data: DiagramData; onJump?: () => void }) {
   const key = useMemo(() => diagramKey(data.tables), [data.tables]);
-  const { nodes, edges } = useMemo(() => diagramModel(data.tables), [data.tables]);
+  const sources = useDatabase((s) => s.sources);
+  const databases = useDatabase((s) => s.databases);
+  const { nodes, edges } = useMemo(
+    () => diagramModel(withDiagramKeys(data.tables)),
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- withDiagramKeys reads both from the store
+    [data.tables, sources, databases],
+  );
+  /** The tables `arrangement` was made for: a changed virtual key leaves them where they are. */
+  const arranged = useRef<readonly DiagramTable[] | null>(null);
   const [arrangement, setArrangement] = useState<Arrangement | null>(null);
   const [view, setView] = useState<View>({ z: 1, x: MARGIN, y: MARGIN });
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
@@ -172,6 +182,7 @@ export function DiagramView({ data, onJump }: { data: DiagramData; onJump?: () =
 
   // A saved arrangement when it places every table, else a fresh layout.
   useEffect(() => {
+    if (arranged.current === data.tables) return;
     let live = true;
     const saved = loadLayout(key);
     const known = new Set(nodes.map((n) => n.key));
@@ -179,6 +190,7 @@ export function DiagramView({ data, onJump }: { data: DiagramData; onJump?: () =
     const collapsed = new Set(saved?.collapsed.filter((k) => known.has(k)));
     const ready = (a: Arrangement) => {
       if (!live) return;
+      arranged.current = data.tables;
       setArrangement(a);
       requestAnimationFrame(() => live && fit(a));
     };
@@ -188,7 +200,7 @@ export function DiagramView({ data, onJump }: { data: DiagramData; onJump?: () =
     return () => {
       live = false;
     };
-  }, [key, nodes, relayout, fit]);
+  }, [key, data.tables, nodes, relayout, fit]);
 
   const update = (next: Arrangement) => {
     setArrangement(next);
@@ -347,7 +359,12 @@ export function DiagramView({ data, onJump }: { data: DiagramData; onJump?: () =
       const keys = targets(k);
       const expand = keys.every((t) => arrangement.collapsed.has(t));
       items.push(
-        { label: "Jump to Source", icon: "edit-source", shortcut: "F4", run: () => jump(node) },
+        {
+          label: "Jump to Source",
+          icon: "edit-source",
+          shortcut: shortcutLabel("view.jumpToSource", "F4"),
+          run: () => jump(node),
+        },
         { kind: "separator" },
         { label: expand ? "Expand" : "Collapse", run: () => collapse(keys, !expand) },
         { label: "Hide", icon: "hide", run: () => hide(keys) },
@@ -371,7 +388,7 @@ export function DiagramView({ data, onJump }: { data: DiagramData; onJump?: () =
     // Enter on a toolbar button presses the button.
     if (e.target !== e.currentTarget) return;
     const lead = nodes.find((n) => n.key === [...selected].at(-1));
-    if ((e.key === "Enter" || e.key === "F4") && lead) {
+    if ((e.key === "Enter" || isJumpToSourceKey(e)) && lead) {
       e.preventDefault();
       jump(lead);
     } else if (e.key === "a" && (e.metaKey || e.ctrlKey)) {
@@ -456,7 +473,7 @@ export function DiagramView({ data, onJump }: { data: DiagramData; onJump?: () =
                 return (
                   <path
                     key={`${from.key}:${e.fromColumns.join(",")}→${to.key}:${e.toColumns.join(",")}`}
-                    className={clsx(styles.link, e.optional && styles.optional)}
+                    className={clsx(styles.link, e.optional && styles.optional, e.virtual && styles.virtual)}
                     d={linkPath(a, fromY, b, toY)}
                     markerEnd={`url(#${markerId})`}
                   >
@@ -533,7 +550,7 @@ const TableBox = memo(function TableBox({
             <g key={c.name || i} data-column={c.name} transform={`translate(0 ${top})`}>
               {c.indexes.length > 0 && <title>{c.indexes.join(", ")}</title>}
               <g transform={`translate(${PAD} ${(ROW_HEIGHT - ICON) / 2})`}>
-                <Icon name={c.primaryKey ? "db-column-key" : c.foreignKey ? "db-column-fk" : "db-column"} size={ICON} />
+                <Icon name={columnIcon(c)} size={ICON} />
               </g>
               <text className={styles.name} x={PAD + ICON + GAP} y={ROW_HEIGHT / 2} dominantBaseline="central">
                 {c.name}

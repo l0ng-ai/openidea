@@ -3,7 +3,6 @@
  * (`result = []` with `result.append(expr)`, `set()` with `add`, or `{}` with item assignment)
  * becomes one comprehension assignment.
  */
-import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode, Tree } from "@lezer/common";
@@ -12,6 +11,9 @@ import { tx } from "@/platform/i18n";
 import { docOf } from "../../lsp";
 import { continuesLine } from "./conditional";
 import { hasSyntaxError } from "./invertIf";
+import { loopVariablesClash, readsName } from "./loopVariables";
+import { partialResultSeen } from "./partialResult";
+import { pythonSyntax } from "./syntax";
 
 type Kind = "list" | "set" | "dict";
 type Clause = { kind: "for"; target: string; iterable: string } | { kind: "if"; condition: string };
@@ -24,6 +26,8 @@ interface Init {
 
 interface Header {
   clause: Clause;
+  /** The iterable or the condition. */
+  operand: SyntaxNode;
   body: SyntaxNode;
   targets: string[];
 }
@@ -90,6 +94,17 @@ function usesName(state: EditorState, node: SyntaxNode, name: string): boolean {
   return found;
 }
 
+/** Whether `node` calls `super()`, `locals()`, `vars()` or `dir()`, which work differently in a comprehension before Python 3.12. */
+function readsFrame(state: EditorState, node: SyntaxNode): boolean {
+  let found = false;
+  node.cursor().iterate((n) => {
+    if (n.name === "CallExpression" && /^(?:super|locals|vars|dir)\s*\(\s*\)$/.test(state.sliceDoc(n.from, n.to)))
+      found = true;
+    return !found;
+  });
+  return found;
+}
+
 const singleLine = (state: EditorState, node: SyntaxNode) => !/[\r\n]/.test(state.sliceDoc(node.from, node.to));
 
 function collectTarget(state: EditorState, node: SyntaxNode, out: string[]): boolean {
@@ -103,36 +118,31 @@ function collectTarget(state: EditorState, node: SyntaxNode, out: string[]): boo
 }
 
 function initOf(state: EditorState, statement: SyntaxNode): Init | null {
-  if (statement.name !== "AssignStatement" || hasSyntaxError(statement)) return null;
+  if (statement.name !== "AssignStatement") return null;
   const parts = childrenOf(statement);
   if (parts.length !== 3) return null;
   const [target, assign, value] = parts;
   if (!target || target.name !== "VariableName" || assign?.name !== "AssignOp" || !value) return null;
   const name = state.sliceDoc(target.from, target.to);
   const valueParts = childrenOf(value);
+  let kind: Kind | null = null;
   if (value.name === "ArrayExpression") {
-    if (valueParts.length === 2 && valueParts[0]?.name === "[" && valueParts[1]?.name === "]")
-      return { name, kind: "list" };
-    return null;
-  }
-  if (value.name === "DictionaryExpression") {
-    if (valueParts.length === 2 && valueParts[0]?.name === "{" && valueParts[1]?.name === "}")
-      return { name, kind: "dict" };
-    return null;
-  }
-  if (value.name === "CallExpression") {
+    if (valueParts.length === 2 && valueParts[0]?.name === "[" && valueParts[1]?.name === "]") kind = "list";
+  } else if (value.name === "DictionaryExpression") {
+    if (valueParts.length === 2 && valueParts[0]?.name === "{" && valueParts[1]?.name === "}") kind = "dict";
+  } else if (value.name === "CallExpression") {
     const callee = value.firstChild;
     const args = value.getChild("ArgList");
-    if (!callee || callee.name !== "VariableName" || !args) return null;
-    if (state.sliceDoc(callee.from, callee.to) !== "set") return null;
-    const argParts = childrenOf(args);
-    if (argParts.length === 2 && argParts[0]?.name === "(" && argParts[1]?.name === ")") return { name, kind: "set" };
+    if (callee && callee.name === "VariableName" && args && state.sliceDoc(callee.from, callee.to) === "set") {
+      const argParts = childrenOf(args);
+      if (argParts.length === 2 && argParts[0]?.name === "(" && argParts[1]?.name === ")") kind = "set";
+    }
   }
-  return null;
+  if (!kind || hasSyntaxError(statement)) return null;
+  return { name, kind };
 }
 
 function parseForHeader(state: EditorState, node: SyntaxNode, name: string): Header | null {
-  if (hasSyntaxError(node)) return null;
   const parts = childrenOf(node);
   if (parts[0]?.name !== "for") return null;
   const inIndex = parts.findIndex((part) => part.name === "in");
@@ -156,11 +166,10 @@ function parseForHeader(state: EditorState, node: SyntaxNode, name: string): Hea
   if (!singleLine(state, iterableNode)) return null;
   const iterable = state.sliceDoc(iterableNode.from, iterableNode.to).trim();
   if (!iterable) return null;
-  return { clause: { kind: "for", target, iterable }, body, targets };
+  return { clause: { kind: "for", target, iterable }, operand: iterableNode, body, targets };
 }
 
 function parseIfHeader(state: EditorState, node: SyntaxNode, name: string): Header | null {
-  if (hasSyntaxError(node)) return null;
   const parts = childrenOf(node).filter((part) => !COMMENT.has(part.name));
   if (parts.length !== 3 || parts[0]?.name !== "if" || parts[2]?.name !== "Body") return null;
   const conditionNode = parts[1]!;
@@ -170,7 +179,7 @@ function parseIfHeader(state: EditorState, node: SyntaxNode, name: string): Head
   if (!singleLine(state, conditionNode)) return null;
   const condition = state.sliceDoc(conditionNode.from, conditionNode.to).trim();
   if (!condition) return null;
-  return { clause: { kind: "if", condition }, body, targets: [] };
+  return { clause: { kind: "if", condition }, operand: conditionNode, body, targets: [] };
 }
 
 function onlyStatement(state: EditorState, body: SyntaxNode): SyntaxNode | null {
@@ -218,7 +227,6 @@ function parseDictItem(state: EditorState, node: SyntaxNode, name: string): Item
 }
 
 function parseItem(state: EditorState, node: SyntaxNode, name: string, kind: Kind): Item | null {
-  if (hasSyntaxError(node)) return null;
   if (kind === "dict") return parseDictItem(state, node, name);
   if (node.name !== "ExpressionStatement") return null;
   const parts = childrenOf(node);
@@ -242,31 +250,29 @@ function parseItem(state: EditorState, node: SyntaxNode, name: string, kind: Kin
   return { kind, value };
 }
 
-function parseChain(state: EditorState, node: SyntaxNode, name: string, kind: Kind): ParsedLoop | null {
-  if (node.name === "ForStatement") {
-    const header = parseForHeader(state, node, name);
-    if (!header) return null;
-    const inner = onlyStatement(state, header.body);
-    if (!inner) return null;
-    const rest = parseChain(state, inner, name, kind);
-    if (!rest) return null;
-    return {
-      clauses: [header.clause, ...rest.clauses],
-      item: rest.item,
-      targets: [...header.targets, ...rest.targets],
-    };
+/** `bound` holds the targets of the loops around `node`; it is null for the outermost loop. */
+function parseChain(
+  state: EditorState,
+  node: SyntaxNode,
+  name: string,
+  kind: Kind,
+  bound: string[] | null = null,
+): ParsedLoop | null {
+  if (node.name !== "ForStatement" && node.name !== "IfStatement") {
+    const item = parseItem(state, node, name, kind);
+    return item ? { clauses: [], item, targets: [] } : null;
   }
-  if (node.name === "IfStatement") {
-    const header = parseIfHeader(state, node, name);
-    if (!header) return null;
-    const inner = onlyStatement(state, header.body);
-    if (!inner) return null;
-    const rest = parseChain(state, inner, name, kind);
-    if (!rest) return null;
-    return { clauses: [header.clause, ...rest.clauses], item: rest.item, targets: rest.targets };
-  }
-  const item = parseItem(state, node, name, kind);
-  return item ? { clauses: [], item, targets: [] } : null;
+  const header = (node.name === "ForStatement" ? parseForHeader : parseIfHeader)(state, node, name);
+  if (!header) return null;
+  const inner = onlyStatement(state, header.body);
+  if (!inner) return null;
+  const rest = parseChain(state, inner, name, kind, [...(bound ?? []), ...header.targets]);
+  if (!rest) return null;
+  const targets = [...header.targets, ...rest.targets];
+  // A comprehension cannot read an outer variable that one of its later clauses binds.
+  if (bound && targets.some((target) => !bound.includes(target) && readsName(state, header.operand, target)))
+    return null;
+  return { clauses: [header.clause, ...rest.clauses], item: rest.item, targets };
 }
 
 function inClassScope(node: SyntaxNode): boolean {
@@ -312,7 +318,6 @@ function usedAfter(state: EditorState, from: number, targets: string[]): boolean
 }
 
 function planFor(state: EditorState, tree: Tree, loop: SyntaxNode): Plan | null {
-  if (hasSyntaxError(loop) || blockedInLoop(loop)) return null;
   // The rest of a long file may not be parsed yet.
   if (loop.to >= tree.length && tree.length < state.doc.length) return null;
   const initStmt = loop.prevSibling;
@@ -329,11 +334,17 @@ function planFor(state: EditorState, tree: Tree, loop: SyntaxNode): Plan | null 
   if (state.doc.lineAt(Math.max(initStmt.from, initStmt.to - 1)).number !== initLine.number) return null;
   if (!/^[ \t]*$/.test(state.sliceDoc(initStmt.to, initLine.to))) return null;
   if (inClassScope(loop)) return null;
+  if (hasSyntaxError(loop) || blockedInLoop(loop)) return null;
+  // The first iterable is evaluated outside the comprehension.
+  if (readsFrame(state, loop.getChild("Body")!)) return null;
 
   const parsed = parseChain(state, loop, init.name, init.kind);
   if (!parsed) return null;
   const to = state.doc.line(lastLineNumber(state, loop)).to;
   if (usedAfter(state, to, parsed.targets)) return null;
+  // Code above can read the variables too: in a loop around this one, or in a function called later.
+  if (loopVariablesClash(state, loop, loop, new Set(parsed.targets), tree.length)) return null;
+  if (partialResultSeen(state, initStmt, loop, init.name)) return null;
 
   const clauses = parsed.clauses
     .map((clause) => (clause.kind === "for" ? `for ${clause.target} in ${clause.iterable}` : `if ${clause.condition}`))
@@ -368,7 +379,7 @@ function planAt(view: EditorView): Plan | null {
   const doc = docOf(view);
   const { empty, head } = state.selection.main;
   if (doc?.uiMode !== "Python" || doc.readOnly || state.readOnly || !empty) return null;
-  const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
+  const tree = pythonSyntax(state);
   for (const loop of loopsAt(state, tree, head)) {
     const plan = planFor(state, tree, loop);
     if (plan) return plan;

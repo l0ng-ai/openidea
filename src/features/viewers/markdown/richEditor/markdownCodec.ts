@@ -43,8 +43,14 @@ const FRONT_MATTER_RE = /^(---[ \t]*\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*)(?:\r
 const INLINE_BR_RE = /^<br\s*\/?>$/i;
 
 const FOOTNOTE_RE = /\[\^[^\s\\`[\]]+\](?!\()/;
-/** What the `literal` mark stands for: footnote labels or the first line of a GitHub alert. */
-const LITERAL_RE = /^(?:\[[\^!][^\s\\`[\]]+\])+$/;
+/** A tag, a comment or another piece of HTML inside a paragraph, as CommonMark defines it. */
+const INLINE_HTML =
+  /<\/?[a-z][a-z\d-]*(?:\s+[a-z_:][\w.:-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*\/?>|<!--(?:-?>|[^]*?-->)|<\?[^]*?\?>|<!\[CDATA\[[^]*?\]\]>|<![a-z][^]*?>/i;
+/** What the `literal` mark stands for: footnote labels, the first line of a GitHub alert, HTML, or an escaped `<`. */
+const LITERAL_RE = new RegExp(`\\[[\\^!][^\\s\\\\\`[\\]]+\\]|${INLINE_HTML.source}`, "gi");
+/** Stands for HTML of the source while the text around it is escaped. Half a character: no file has one alone. */
+const HTML_PLACEHOLDER = "\uD800";
+const HTML_PLACEHOLDERS = /\uD800(?![\uDC00-\uDFFF])/g;
 
 /** Reads what marked drops or takes for something else, so that an edit does not lose it. */
 const sourceExtension: MarkedExtension = {
@@ -165,7 +171,10 @@ function convertInlineTokens(tokens: readonly Token[] | undefined, marks: readon
         break;
       }
       case "escape": {
-        const node = makeTextNode((token as Tokens.Escape).text, marks);
+        const { text } = token as Tokens.Escape;
+        // Without its backslash, `\<T>` would be a tag and `\&lt;` a character reference.
+        const escaped: MarkSpec = { type: "literal", attrs: { escaped: true } };
+        const node = makeTextNode(text, /[<&]/.test(text) ? [...marks, escaped] : marks);
         if (node) out.push(node);
         break;
       }
@@ -256,9 +265,9 @@ function convertInlineTokens(tokens: readonly Token[] | undefined, marks: readon
             ...(marks.length ? { marks: marks.map((m) => ({ ...m })) } : {}),
           });
         } else if (INLINE_BR_RE.test(raw.trim())) {
-          out.push({ type: "hardBreak" });
+          out.push({ type: "hardBreak", attrs: { html: raw.trim() } });
         } else {
-          const node = makeTextNode(raw, marks);
+          const node = makeTextNode(raw, [...marks, { type: "literal" }]);
           if (node) out.push(node);
         }
         break;
@@ -680,12 +689,73 @@ function wrapInMark(inner: string, mark: MarkSpec): string {
   return `[${inner}](${formatDestination(String(mark.attrs?.href ?? ""))}${formatTitle(title)})`;
 }
 
+/** Writes `source` as it is. With `html`, puts it there and returns a placeholder. */
+function keepHtml(source: string, html?: string[]): string {
+  if (!html) return source;
+  html.push(source);
+  return HTML_PLACEHOLDER;
+}
+
+/** Writes text with the `literal` mark as it was in the source, but escapes what was typed into it. */
+function serializeLiteral(text: string, bracket: string, inLink: boolean, html?: string[]): string {
+  // What is left of a tag stays open for the rest of it to be typed again.
+  const typed = (part: string) =>
+    part.replace(/<|[^<]+/g, (c) => (c === "<" ? keepHtml(c, html) : escapeMarkdownText(c, bracket, inLink)));
+  let out = "";
+  let at = 0;
+  for (const { 0: source, index } of text.matchAll(LITERAL_RE)) {
+    out += typed(text.slice(at, index));
+    at = index + source.length;
+    if (source.startsWith("<")) out += keepHtml(source, html);
+    else if (text[at] === "(") {
+      // `[^1](` would start a link.
+      out += `${source}&#40;`;
+      at++;
+    } else out += source;
+  }
+  return out + typed(text.slice(at));
+}
+
+/**
+ * Puts `html` back into the lines of a paragraph, except where it would now start an HTML block, which
+ * ends at a blank line or later and has no Markdown in it. In a list, any line can start one.
+ */
+function restoreHtml(text: string, html: readonly string[], inList: boolean): string {
+  let next = 0;
+  let above = "";
+  return text
+    .split("\n")
+    .map((line) => {
+      const first = html[next];
+      const rest = line.replace(HTML_PLACEHOLDERS, () => html[next++]!);
+      const start = rest.length - rest.trimStart().length;
+      let restored = rest;
+      if (
+        line.trimStart().search(HTML_PLACEHOLDERS) === 0 &&
+        lexer.lexer(above + rest).at(above ? 1 : 0)?.type === "html"
+      ) {
+        const after = rest.slice(start + first!.length);
+        restored = INLINE_BR_RE.test(first!)
+          ? `  \n${after}`
+          : `${escapeParagraphBlockStarts(`\\<${escapeMarkdownText(first!.slice(1), "&#91;", false)}`)}${after}`;
+      }
+      above = restored.trim() && !inList ? "x\n" : "";
+      return restored;
+    })
+    .join("\n");
+}
+
 /**
  * Serializes adjacent text nodes, wrapping each stretch that shares a mark once and the longest
  * stretch outermost: a wrapper per node would put delimiters side by side (`****`), which no longer
  * parse as emphasis.
  */
-function serializeTextRun(run: readonly JSONContent[], bracket: string, applied: readonly MarkSpec[] = []): string {
+function serializeTextRun(
+  run: readonly JSONContent[],
+  bracket: string,
+  html?: string[],
+  applied: readonly MarkSpec[] = [],
+): string {
   let out = "";
   for (let i = 0; i < run.length;) {
     const node = run[i]!;
@@ -700,16 +770,23 @@ function serializeTextRun(run: readonly JSONContent[], bracket: string, applied:
       if (!outer || stop > end) [outer, end] = [mark, stop];
     }
     if (outer) {
-      out += wrapInMark(serializeTextRun(run.slice(i, end), bracket, [...applied, outer]), outer);
+      out += wrapInMark(serializeTextRun(run.slice(i, end), bracket, html, [...applied, outer]), outer);
     } else {
       const raw = node.text ?? "";
       const has = (type: MarkSpec["type"]) => marks.some((m) => m.type === type);
       if (has("code")) out += formatInlineCode(raw);
-      else if (has("literal") && LITERAL_RE.test(raw)) out += raw;
+      else if (marks.some((m) => m.type === "literal" && m.attrs?.escaped)) {
+        out += raw.replace(/[<&]|[^<&]+/g, (c) =>
+          /[<&]/.test(c) ? `\\${c}` : escapeMarkdownText(c, bracket, has("link")),
+        );
+      } else if (has("literal")) out += serializeLiteral(raw, bracket, has("link"), html);
       else {
         const text = escapeMarkdownText(raw, bracket, has("link"));
         // `[^1](` would start a link.
-        const afterLabel = (run[i - 1]?.marks as MarkSpec[] | undefined)?.some((m) => m.type === "literal");
+        const previous = run[i - 1];
+        const afterLabel =
+          previous?.text?.endsWith("]") &&
+          (previous.marks as MarkSpec[] | undefined)?.some((m) => m.type === "literal");
         out += afterLabel ? text.replace(/^\(/, "&#40;") : text;
       }
     }
@@ -726,6 +803,9 @@ function movePunctuationOutside(nodes: readonly JSONContent[]): JSONContent[] {
   const out: JSONContent[] = [];
   const marksOf = (node: JSONContent) => (node.marks as MarkSpec[] | undefined) ?? [];
   const isPlain = (node: JSONContent) => node.type === "text" && !marksOf(node).some((m) => m.type === "code");
+  /** A tag moves as a whole. */
+  const isHtml = (node: JSONContent) =>
+    !!node.text?.includes("<") && marksOf(node).some((m) => m.type === "literal" && !m.attrs?.escaped);
   /** `node` without the marks that end between it and `neighbor`. */
   const unmarked = (node: JSONContent, neighbor: JSONContent) =>
     marksOf(node).filter((m) => !(m.type in DELIMITERS) || marksOf(neighbor).some((other) => sameMark(m, other)));
@@ -741,8 +821,16 @@ function movePunctuationOutside(nodes: readonly JSONContent[]): JSONContent[] {
     }
     const before = previous.text ?? "";
     const after = node.text ?? "";
-    const closing = /^[^\s\p{P}\p{S}]/u.test(after) ? /[\p{P}\p{S}]+$/u.exec(before)?.[0] : undefined;
-    const opening = /[^\s\p{P}\p{S}]$/u.test(before) ? /^[\p{P}\p{S}]+/u.exec(after)?.[0] : undefined;
+    const closing = /^[^\s\p{P}\p{S}]/u.test(after)
+      ? isHtml(previous)
+        ? before
+        : /[\p{P}\p{S}]+$/u.exec(before)?.[0]
+      : undefined;
+    const opening = /[^\s\p{P}\p{S}]$/u.test(before)
+      ? isHtml(node)
+        ? after
+        : /^[\p{P}\p{S}]+/u.exec(after)?.[0]
+      : undefined;
     if (closing && unmarked(previous, node).length < marksOf(previous).length) {
       out.pop();
       push(before.slice(0, -closing.length), marksOf(previous));
@@ -756,7 +844,10 @@ function movePunctuationOutside(nodes: readonly JSONContent[]): JSONContent[] {
   return mergeAdjacentText(out);
 }
 
-function serializeInline(content: readonly JSONContent[] | undefined, inTableCell = false): string {
+function serializeInline(
+  content: readonly JSONContent[] | undefined,
+  place: "paragraph" | "listItem" | "heading" | "tableCell" = "paragraph",
+): string {
   if (!content?.length) return "";
   const nodes = movePunctuationOutside(content);
   // Code and math are written as they are, and the alt text of an image needs its `]` escaped.
@@ -764,19 +855,21 @@ function serializeInline(content: readonly JSONContent[] | undefined, inTableCel
     JSON.stringify(nodes).includes("\\\\]") ||
     nodes.some((node) => node.type === "markdownImage" && String(node.attrs?.alt).includes("]"));
   const bracket = closesMath ? "&#91;" : "\\[";
+  const html = place === "heading" || place === "tableCell" ? undefined : ([] as string[]);
   let out = "";
   for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i]!;
     if (node.type === "text") {
       let end = i + 1;
       while (nodes[end]?.type === "text") end++;
-      out += serializeTextRun(nodes.slice(i, end), bracket);
+      out += serializeTextRun(nodes.slice(i, end), bracket, html);
       i = end - 1;
       continue;
     }
     switch (node.type) {
       case "hardBreak": {
-        out += inTableCell ? "<br>" : "  \n";
+        const tag = node.attrs?.html ?? (html ? null : "<br>");
+        out += tag ? keepHtml(tag, html) : "  \n";
         break;
       }
       case "markdownImage": {
@@ -794,7 +887,10 @@ function serializeInline(content: readonly JSONContent[] | undefined, inTableCel
         break;
     }
   }
-  return inTableCell ? escapeTableCellPipes(out.replace(/\r?\n/g, "<br>")) : out;
+  if (place === "tableCell") return escapeTableCellPipes(out.replace(/\r?\n/g, "<br>"));
+  // `Title⏎more⏎===` is one heading, and `# Title` ends with its line.
+  if (place === "heading") return out.replace(/\s*\n\s*/g, " ");
+  return restoreHtml(escapeParagraphBlockStarts(out), html!, place === "listItem");
 }
 
 function serializeCodeBlock(node: JSONContent): string {
@@ -824,7 +920,10 @@ function serializeListItem(item: JSONContent, marker: string, startLine = 0, ite
     const child = blocks[i]!;
     const isNestedList = isListNodeType(child.type);
     const childStart = i === 0 ? line : line + (isNestedList ? 1 : 2);
-    const blockMd = serializeBlock(child, childStart, itemLines);
+    const blockMd =
+      child.type === "paragraph"
+        ? serializeInline(child.content, "listItem")
+        : serializeBlock(child, childStart, itemLines);
     line = childStart + countLines(blockMd);
     if (i === 0) {
       const lines = blockMd.split("\n");
@@ -884,7 +983,7 @@ function serializeTable(node: JSONContent): string {
     const cells = Array.from({ length: colCount }, (_, col) => {
       const cell = row.content?.[col];
       const para = cell?.content?.[0];
-      const text = para ? serializeInline(para.content, true).trim() : "";
+      const text = para ? serializeInline(para.content, "tableCell").trim() : "";
       return ` ${text} `;
     });
     const extraCells = row.attrs?.extraCells;
@@ -907,10 +1006,10 @@ function serializeTable(node: JSONContent): string {
 function serializeBlock(node: JSONContent, startLine = 0, itemLines?: number[]): string {
   switch (node.type) {
     case "paragraph":
-      return escapeParagraphBlockStarts(serializeInline(node.content));
+      return serializeInline(node.content);
     case "heading": {
       const level = Math.max(1, Math.min(6, Number(node.attrs?.level ?? 1)));
-      const text = serializeInline(node.content);
+      const text = serializeInline(node.content, "heading");
       return `${"#".repeat(level)} ${text}`.trimEnd();
     }
     case "blockquote": {

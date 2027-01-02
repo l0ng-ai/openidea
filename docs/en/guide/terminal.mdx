@@ -54,6 +54,10 @@ In bash, zsh and fish with **Shell integration** on, a popup suggests files and 
 
 In fish the popup shows fish's own completions, with subcommands, options and their descriptions. fish's completion scripts run for this while you type; choose **Never** under **Show completion popup automatically** to prevent it.
 
+On Windows it also works in PowerShell 7 and Windows PowerShell 5.1. While you type, the popup suggests files, folders and the parameters of cmdlets. The shortcut shows everything PowerShell itself completes, including cmdlets, parameter values, and the arguments of programs with a registered completer. PowerShell started with your own arguments has no command completion.
+
+In cmd the popup suggests files and folders, and the shortcut also lists programs on the `PATH` and commands you ran earlier in the same terminal. cmd's own commands, such as `dir`, are not listed.
+
 `↑` and `↓` select, `Enter` or `Tab` inserts the selected name without running the command, and `Esc` closes the popup. While it is closed these keys go to the shell. Names are quoted for the shell when they need it.
 
 ## Find
@@ -95,7 +99,7 @@ With **Shell integration** on, zsh, bash and fish report the current directory a
 | **Shell path**                                  | login shell         | A command line, e.g. `/bin/zsh --login`. **Installed Shells** lists what was found.                                                         |
 | **Default Tab name**                            | empty               | Empty names tabs `Local`, or after the remote host in a remote window. A name you type is used as is.                                       |
 | **Keep SSH connection name as tab name**        | off                 | On: tabs opened by **Start SSH Session** ignore the titles the remote host sets.                                                            |
-| **Audible bell**                                | on                  |                                                                                                                                             |
+| **Audible bell**                                | on, 50%             | Adjust the bell volume and click the speaker to preview it. At 0% the bell is silent. Notification sounds keep their own volume.            |
 | **Close session when it ends**                  | on                  |                                                                                                                                             |
 | **Mouse reporting**                             | on                  | Off: programs can't capture the mouse.                                                                                                      |
 | **Copy to clipboard on selection**              | off                 |                                                                                                                                             |

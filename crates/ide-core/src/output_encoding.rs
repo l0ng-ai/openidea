@@ -145,6 +145,35 @@ pub fn console_code_page() -> Option<u32> {
     }
 }
 
+/// The ANSI code page of the user's locale (936 for Chinese) when Windows' "Use Unicode UTF-8"
+/// option hides it from [`console_code_page`]. JVMs before 18 ask the locale rather than the
+/// system, so they go on writing GBK there. `None` without that option, and off Windows.
+pub fn locale_code_page() -> Option<u32> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Globalization::{GetLocaleInfoEx, LOCALE_IDEFAULTANSICODEPAGE, LOCALE_RETURN_NUMBER};
+        if console_code_page().is_some() {
+            return None;
+        }
+        let mut cp = 0u32;
+        // SAFETY: a null name is the user's locale; with LOCALE_RETURN_NUMBER the value is a
+        // DWORD, and the size is counted in UTF-16 units.
+        let written = unsafe {
+            GetLocaleInfoEx(
+                std::ptr::null(),
+                LOCALE_IDEFAULTANSICODEPAGE | LOCALE_RETURN_NUMBER,
+                (&raw mut cp).cast(),
+                (size_of::<u32>() / size_of::<u16>()) as i32,
+            )
+        };
+        (written > 0 && !matches!(cp, 0 | 65001)).then_some(cp)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// Whether every character of code page `cp` is one byte, so text in it can be decoded
 /// piece by piece.
 #[cfg(windows)]
@@ -543,6 +572,19 @@ pub fn java_debug_encoding(
 pub fn java_analyzer_options(vm_args: &str) -> String {
     let own = |property: &str| vm_args.split_whitespace().any(|a| a.starts_with(&format!("-D{property}=")));
     STD_PROPERTIES.iter().filter(|p| !own(p)).map(|p| format!("-D{p}=UTF-8")).collect::<Vec<_>>().join(" ")
+}
+
+/// The `-Dfile.encoding` option a JVM debugged by java-analyzer needs besides those of
+/// [`java_analyzer_options`], as [`fix`] adds it for Run: on Windows the console appenders of
+/// logging frameworks write in the ANSI code page without it on a JDK before 18.
+pub fn java_analyzer_file_encoding(
+    vm_args: &str,
+    vars: &BTreeMap<String, String>,
+    inherited: impl Fn(&str) -> Option<String>,
+    windows: bool,
+) -> Option<String> {
+    let added = fix_kind(Kind::Java, Some(&[vm_args.to_owned()]), vars, inherited, "UTF-8", windows).java_args;
+    added.into_iter().find(|option| sets(option, &[FILE_ENCODING]))
 }
 
 /// `python`, `python3`, `python3.12`, `py`, and the runners that start one.

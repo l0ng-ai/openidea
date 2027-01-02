@@ -376,6 +376,17 @@ describe("Check annotation order", () => {
 });
 
 describe("Sort modifiers", () => {
+  it("separates tokens that become adjacent when an annotation moves", () => {
+    expect(sorted("class A { public@Deprecated void f() {} }")).toBe("class A { @Deprecated public void f() {} }");
+    expect(sorted('class A { public @SuppressWarnings("unused")void f() {} }')).toBe(
+      'class A { @SuppressWarnings("unused") public void f() {} }',
+    );
+  });
+
+  it("preserves an empty gap before a type annotation that stays in place", () => {
+    expect(sorted("class A { static public@Nullable String s; }")).toBe("class A { public static@Nullable String s; }");
+  });
+
   it.each([
     ["multiple spaces", "class A { static   public final int X = 1; }", "class A { public   static final int X = 1; }"],
     ["tabs", "class A {\tstatic\tpublic\tint X = 1; }", "class A {\tpublic\tstatic\tint X = 1; }"],

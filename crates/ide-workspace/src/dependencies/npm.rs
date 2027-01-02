@@ -116,6 +116,43 @@ pub fn dependency_at(text: &str, offset: u32) -> Option<ManifestDependency> {
     None
 }
 
+/// Registries that serve the public npm packages: npmjs.org and its public mirrors. A project that
+/// installs from one of these has nothing private to leak.
+const PUBLIC_REGISTRIES: &[&str] = &[
+    "registry.npmjs.org",
+    "registry.yarnpkg.com",
+    "registry.npmmirror.com",
+    "registry.npm.taobao.org",
+    "mirrors.cloud.tencent.com/npm",
+    "mirrors.huaweicloud.com/repository/npm",
+    "repo.huaweicloud.com/repository/npm",
+];
+
+fn is_public_registry(url: &str) -> bool {
+    let url = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).unwrap_or_default();
+    PUBLIC_REGISTRIES.contains(&url.trim_end_matches('/'))
+}
+
+/// A project npmrc can route a package away from the public registry. Suppress direct public
+/// lookups rather than trying to resolve a registry or interpolate credentials.
+pub fn has_non_public_registry(text: &str, package: &str) -> bool {
+    let scope = package.strip_prefix('@').and_then(|name| name.split_once('/')).map(|(scope, _)| scope);
+    text.lines().any(|line| {
+        let line = line.trim_start_matches('\u{feff}').trim();
+        if line.starts_with(['#', ';']) {
+            return false;
+        }
+        let (key, value) = line.split_once('=').unwrap_or((line, ""));
+        let key = key.trim().trim_matches(['\'', '"']);
+        let applies = key.eq_ignore_ascii_case("registry")
+            || key
+                .strip_prefix('@')
+                .and_then(|key| key.strip_suffix(":registry"))
+                .is_some_and(|key| Some(key) == scope);
+        applies && !is_public_registry(value.trim().trim_matches(['\'', '"']))
+    })
+}
+
 /// Registry URL path of a package (`@scope/name` → `@scope%2fname`).
 pub fn registry_path(package: &str) -> Option<String> {
     package_name(package).then(|| package.replacen('/', "%2f", 1))
@@ -142,6 +179,28 @@ pub fn registry_versions(text: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_registry_routing_without_resolving_credentials() {
+        assert!(has_non_public_registry("@private:registry=https://packages.invalid/", "@private/pkg"));
+        assert!(!has_non_public_registry("@private:registry=https://packages.invalid/", "@public/pkg"));
+        assert!(!has_non_public_registry("@private:registry=https://packages.invalid/", "public"));
+        assert!(has_non_public_registry("registry=${REGISTRY}", "public"));
+        assert!(has_non_public_registry("registry=https://registry.npmjs.org.invalid", "public"));
+        assert!(has_non_public_registry("\u{feff}@private:registry=https://packages.invalid/", "@private/pkg"));
+        assert!(has_non_public_registry("registry=https://registry.npmjs.org/private/", "public"));
+        assert!(!has_non_public_registry("registry=\"https://registry.npmjs.org/\"", "@public/pkg"));
+        for mirror in PUBLIC_REGISTRIES {
+            assert!(!has_non_public_registry(&format!("registry=https://{mirror}/"), "public"), "{mirror}");
+        }
+        assert!(has_non_public_registry("registry=https://mirrors.cloud.tencent.com/private/", "public"));
+        assert!(has_non_public_registry("registry=registry.npmmirror.com.invalid", "public"));
+        assert!(!has_non_public_registry(
+            "; registry=https://packages.invalid/\n# @private:registry=https://packages.invalid/",
+            "@private/pkg"
+        ));
+        assert!(!has_non_public_registry("//packages.invalid/:_authToken=synthetic", "@private/pkg"));
+    }
 
     fn at(text: &str) -> Option<ManifestDependency> {
         let offset = text.split_once('|').unwrap().0.encode_utf16().count() as u32;

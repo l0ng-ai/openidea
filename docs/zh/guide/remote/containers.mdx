@@ -1,6 +1,6 @@
 ---
 title: "容器"
-description: "在开发容器中重新打开本地项目，以及在 Docker 或 Docker Compose 容器中执行运行配置。"
+description: "在开发容器中重新打开本地或 SSH 项目，以及在 Docker 或 Docker Compose 容器中执行运行配置。"
 ---
 
 OpenIDEA 以两种方式使用容器：
@@ -11,13 +11,17 @@ OpenIDEA 以两种方式使用容器：
 
 查看、启动、停止和检查容器、镜像以及 Compose 服务，请用[服务](/zh/guide/services)工具窗口。
 
+只安装 Podman 也能使用开发容器、Docker 运行目标和容器中的解释器。
+两者都已安装时默认使用 Docker。要改用 Podman 或测试可执行文件路径，请打开[设置 › 构建、执行、部署 › Docker](/zh/guide/services)。如果 `OPENIDEA_DOCKER` 指向有效的可执行文件，则优先使用该文件。
+如果 Podman 无法解析镜像短名称，请使用完整名称，例如 `docker.io/library/python:3.12-alpine`。
+
 ## 开发容器
 
 ### 前提条件
 
-- 本机已安装 Docker，且当前 Docker 上下文的守护进程运行在本机。项目文件夹要绑定挂载进容器，所以其他机器上的守护进程不行。
-- Dev Containers CLI（`devcontainer`）。可以在**设置 › 语言和框架 › 语言服务器**中安装 **Dev Containers CLI**（需要 Node.js），
-  也可以自己把 `devcontainer` 放到 `PATH` 中。
+- 项目所在的主机上有可绑定挂载项目文件夹的 Docker 或 Podman 引擎。如果使用 Podman 虚拟机，请先启动它。
+- Dev Containers CLI（`devcontainer`）。对于本地项目，选择**在容器中重新打开**时，IDE 会提示安装缺少的 CLI，必要时还会提示下载仅供 IDE 工具使用的 Node.js。也可以自己把 `devcontainer` 放到 `PATH` 中。
+  在 Linux 或 macOS 上不想安装 Node.js 时，可以在**设置 › 语言和框架 › 语言服务器**中安装 **Dev Containers CLI (Rust)**（[devcontainer-rs](https://github.com/jooh/devcontainer-rs)）。只有官方 CLI 或它需要的 Node.js 缺失时，IDE 才会使用它。
 - 项目文件夹中有 `.devcontainer/devcontainer.json`、`.devcontainer.json` 或 `.devcontainer/<名称>/devcontainer.json`。
 - 项目必须已受信任：构建容器会执行项目自带的命令（`initializeCommand`、Dockerfile 构建）。
 - 容器为 x86_64 或 aarch64 上的 Linux。
@@ -27,15 +31,18 @@ OpenIDEA 以两种方式使用容器：
 - 在欢迎页中选择**远程开发 › 开发容器**，然后选择项目文件夹。如果该文件夹有多个配置，请选择要使用的配置。
   点击**打开**，并在提示时信任该文件夹。
 - 在本地项目中，打开要使用的配置，然后点击编辑器横幅中的**在容器中重新打开**。也可以选择**文件 › 在容器中重新打开**以使用默认配置。
+- 在 Linux 主机上通过 [SSH](/zh/guide/remote/ssh) 打开的项目中，使用同样的操作或横幅。主机用自己的 Docker 和 Dev Containers CLI 构建并运行容器，因此请在主机上安装它们，本机都不需要。若有提示，请信任该项目。容器通过已打开的 SSH 连接访问。
 - 打开含有开发容器配置的受信任本地项目时，IDE 会提示**在容器中重新打开**。选择**不再询问**可隐藏此项目的通知。
 
 OpenIDEA 会运行 `devcontainer up` 来构建或启动容器，然后在其中安装并启动
 [`openidea-server`](/zh/guide/remote/server)。首次构建可能需要一段时间。
 
-项目会以容器的 `remoteUser` 身份、在 `remoteWorkspaceFolder` 中打开。状态栏显示 **Dev Container: `<folder name>`**，
+项目会以容器的 `remoteUser` 身份、在 `remoteWorkspaceFolder` 中打开。状态栏显示 **Dev Container: `<folder name>`**（远程容器显示 SSH 主机），
 该项目也会出现在欢迎页的最近项目列表中。
 
 欢迎页的对话框会直接显示连接错误。在本地项目中，**在容器中重新打开**操作会通过通知报告失败。如果有 CLI 日志，错误消息会附上日志末尾的内容。
+
+下文中的重新构建提示、主机要求检查和资源限制仅适用于本地开发容器。
 
 ### 配置发生更改时
 
@@ -62,11 +69,27 @@ OpenIDEA 安装的语言服务器和调试器会装进容器，位于容器用�
 - **在 IDE 中调整限制**：在 **服务 › Docker › Dev Containers**（面板或右键菜单）或远程窗口状态栏的资源组件中，对运行中的开发容器选择 **Change Limits…**（更改限制…）。OpenIDEA 会先校验 CPU 和内存是否超出 Docker 虚拟机上限或低于当前内存用量，按项目和本机保存覆盖值，再通过 `docker update` 立即应用正数限制（同时保留容器原有的 swap 额度），并在每次启动或重建（**在容器中重新打开**、`devcontainer_up` 或服务中的启动/重启）后自动重新应用。`devcontainer.json` 和 Compose 文件始终保持默认且不会被改写；点击 **Remove Limits** 会恢复为配置文件指定的限制，若配置文件未设置限制，由于 Docker 无法直接清除运行中容器的限制，移除记录会保存并在下次 **Rebuild Container** 时生效。
 - **触发内存限制时**：当容器因 OOM Killer 退出（`OOMKilled`）时，OpenIDEA 会在断连通知和 **服务 › Docker › Dev Containers** 面板中以通俗语言说明（例如 _"The dev container ran out of its 4 GB memory limit."_），并提供打开对应 `devcontainer.json` 或 Compose 配置文件的操作。
 
+### Git 登录信息、姓名和邮箱
+
+在提交窗口和容器终端中，通过 HTTPS 进行提取、拉取和推送时会使用你计算机上的登录信息。此功能适用于本地项目的容器，暂不适用于 SSH 主机上的容器。容器中的程序首次需要登录信息时，OpenIDEA 会询问是否允许该项目的容器使用：
+
+- OpenIDEA 会记住你对该项目的回答。可在 **设置 › 版本控制 › Git** 中更改或清除，更改会立即生效。
+- 容器每次都向你的计算机请求，不保存登录信息。你的计算机先使用自己的 Git 凭据助手，再使用 OpenIDEA 中保存的登录信息。容器的所有窗口都关闭后，容器无法再获取。
+- 窗口打开期间，容器中以同一用户运行的任何程序都可以获取你在任何 Git 服务器上的登录信息。请只对信任的容器选择允许。
+- 如果你选择 **不允许**、两分钟内没有回答或连接断开，Git 会在没有你的登录信息的情况下继续：在终端中，它会自行询问用户名；在其他地方，它会失败并显示通常的消息。
+- 如果容器有可能适用于该服务器的凭据助手，或者容器或项目设置了 `GIT_ASKPASS`，OpenIDEA 不会介入。
+- 如果你的计算机为每个仓库分别保存登录信息（`credential.useHttpPath`），请在容器中也进行此设置。否则容器可能会获取同一服务器上其他仓库的登录信息。
+
+如果容器没有设置姓名或邮箱，打开容器时 OpenIDEA 会将其添加到容器的全局 Git 配置中，对整个容器有效。容器自己的设置优先，即使只针对某些文件夹。如果容器的系统 Git 配置中有针对某些文件夹的设置（`includeIf`），或容器设置了 `GIT_CONFIG_GLOBAL`，则不会添加任何内容。如果两个邮箱不同的项目共用一个容器，提交会使用先打开的项目的邮箱，除非容器或仓库自行设置。
+
+要关闭此功能，请在 **设置 › 版本控制 › Git** 中取消选中 **允许开发容器使用我的 Git 登录信息、姓名和邮箱**。已添加的姓名和邮箱会保留在容器中。SSH 密钥不会共享。
+
 ### 限制
 
 - **文件 › 在容器中重新打开**优先使用 `.devcontainer/devcontainer.json`，其次使用 `.devcontainer.json`。
   如需选择 `.devcontainer/` 子文件夹中的配置，请使用欢迎页或编辑器横幅。
-- **在容器中重新打开**只适用于本地项目，在 SSH 或 WSL 窗口中不可用。
+- **在容器中重新打开**适用于本地项目和 SSH 窗口，在 WSL 窗口中不可用。
+- SSH 项目容器的转发端口通过主机上的 Unix 套接字传输。如果主机的 SSH 服务器禁止这样做（`AllowStreamLocalForwarding no`），则同时只有四个转发连接可用，其余的会等待。
 - 没有附加到任意运行中容器的命令；容器总是来自项目的 `devcontainer.json`。
 
 ## Docker 和 Docker Compose 运行目标

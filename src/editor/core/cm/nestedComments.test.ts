@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { ensureSyntaxTree, type LanguageSupport } from "@codemirror/language";
+import { LanguageDescription, ensureSyntaxTree, type LanguageSupport } from "@codemirror/language";
 import type { EditorSettings } from "@/platform/ipc";
 import { commentBlock, commentLine } from "./comments";
-import { findLanguageDescription, loadSupport } from "./languages";
+import { fencedCodeMode, findLanguageDescription, loadSupport } from "./languages";
 import { baseExtensions, type SetupOptions } from "./setup";
 
 const views: EditorView[] = [];
@@ -20,7 +20,16 @@ const LANGUAGES: Record<string, { language: LanguageSupport; line?: string; bloc
   rust: { language: await load("a.rs"), line: "//", block: SLASH },
   html: { language: await load("a.html"), block: MARKUP },
   xml: { language: await load("a.xml"), block: MARKUP },
+  markdown: { language: await load("a.md"), block: MARKUP },
+  mdx: { language: await load("a.md"), block: ["{/*", "*/}"] },
 };
+// Code blocks are parsed once their mode is loaded.
+await Promise.all(
+  ["js", "html", "yaml", "markdown", "rust"].map(async (info) => {
+    const mode = fencedCodeMode(info)!.language;
+    if (mode instanceof LanguageDescription) await mode.load();
+  }),
+);
 
 /** An editor on `text`, with `|` as a caret or `«…»` as the selection. */
 function editor(id: string, text: string) {
@@ -137,5 +146,75 @@ describe("a block comment around text with a comment in it", () => {
     expect(v.state.doc.toString()).toBe("/* a /* x *//*/ */; /* b */;");
     commentBlock(v);
     expect(v.state.doc.toString()).toBe("a /* x */; b;");
+  });
+});
+
+describe("comments in MDX", () => {
+  it.each([
+    ["mdx", "|Some *text*", "{/* Some *text* */}"],
+    ["mdx", "«# Title\n\nText\n»", "{/* # Title\n\nText */}\n"],
+    ["mdx", "|<Card>text</Card>", "{/* <Card>text</Card> */}"],
+    ["mdx", "<Tabs>\n  |<Tab>a</Tab>\n</Tabs>", "<Tabs>\n  {/* <Tab>a</Tab> */}\n</Tabs>"],
+    ["mdx", "«Text {/* note */}\n\nMore\n»", "{/* Text {/* note *//*/}\n\nMore */}\n"],
+    ["mdx", "«```js\na()\n```\n»", "{/*\n```js\na()\n```\n*/}\n"],
+    ["mdx", "- a\n«  ```js\n  a()\n  ```\n»", "- a\n  {/*\n  ```js\n  a()\n  ```\n  */}\n"],
+    ["mdx", "«{/* a */}\nlive\n{/* b */}»", "{/* {/* a *//*/}\nlive\n{/* b *//*/} */}"],
+    ["mdx", "«<!-- a -->\nlive\n<!-- b -->»", "{/* <!-- a -->\nlive\n<!-- b --> */}"],
+    ["mdx", "- a\n- |b", "- a\n{/* - b */}"],
+    ["markdown", "|Some *text*", "<!-- Some *text* -->"],
+  ])("%s, ⌘/: %j", (id, text, expected) => {
+    expect(toggled(id, text, commentLine)).toBe(expected);
+  });
+
+  it.each([
+    ["mdx", "Some «text» here", "Some {/* text */} here"],
+    ["mdx", "<b>«text»</b>", "<b>{/* text */}</b>"],
+  ])("%s, ⌘⇧/: %j", (id, text, expected) => {
+    expect(toggled(id, text, commentBlock)).toBe(expected);
+  });
+
+  it.each([
+    ["js", "const a = |1;", "//const a = 1;"],
+    ["html", "|<p>a</p>", "<!-- <p>a</p> -->"],
+    ["yaml", "|a: 1", "#a: 1"],
+    ["markdown", "|Some text", "<!-- Some text -->"],
+  ])("keeps those of a %s code block", (info, text, expected) => {
+    const fence = (code: string) => `Text\n\n\`\`\`${info}\n${code}\n\`\`\`\n`;
+    const v = editor("mdx", fence(text));
+    commentLine(v);
+    expect(v.state.doc.toString()).toBe(fence(expected));
+  });
+
+  it("doesn't reopen a comment nested in a Rust code block", () => {
+    const fence = (code: string) => `Text\n\n\`\`\`rust\n${code}\n\`\`\`\n`;
+    expect(toggled("mdx", fence("«a /* x */ + b»"), commentBlock)).toBe(fence("/* a /* x */ + b */"));
+  });
+
+  it.each([
+    ["|<!-- old -->", "old"],
+    ["«{/* a */}\n\n{/* b */}»", "a\n\nb"],
+    ["«<!-- a -->\n<!-- b -->»", "a\nb"],
+    ["«\n{/* a */}\n{/* b */}»", "\na\nb"],
+    ["«{/* a {/* b *//*/} c */}\n{/* d */}»", "a {/* b */} c\nd"],
+    ["«{/* a {/* b *//*/} */}\n{/* d */}»", "a {/* b */}\nd"],
+  ])("takes the comments out of %j", (text, expected) => {
+    const v = editor("mdx", text);
+    commentLine(v);
+    expect(v.state.doc.toString()).toBe(expected);
+  });
+
+  it("takes separate comments out of JSX children in TSX too", () => {
+    const v = editor("typescriptreact", "const a = <p>\n«  {/* <b/> */}\n  {/* <i/> */}\n»</p>;");
+    commentLine(v);
+    expect(v.state.doc.toString()).toBe("const a = <p>\n  <b/>\n  <i/>\n</p>;");
+  });
+
+  it.each([
+    ["title: a", "#title: a"],
+    ["#title: a", "title: a"],
+  ])("comments front matter as YAML: %j", (line, expected) => {
+    const v = editor("mdx", `---\n|${line}\nb: 1\n---\n\nText`);
+    commentLine(v);
+    expect(v.state.doc.toString()).toBe(`---\n${expected}\nb: 1\n---\n\nText`);
   });
 });

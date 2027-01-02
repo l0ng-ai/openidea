@@ -540,6 +540,8 @@ export async function reloadChangedClasses(
       // is not a "nothing to reload" outcome.
       if (updated === "notify")
         notifications().notify({ group: "run", level: "info", key: KEY, title: "Application updated" });
+      // Nothing takes the place of the progress of a build above.
+      else notifications().expire?.(KEY);
       return;
     }
     const affected = obsolete.flatMap((id) => useDebug.getState().sessions[id] ?? []);

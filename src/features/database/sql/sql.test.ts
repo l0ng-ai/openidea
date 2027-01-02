@@ -244,6 +244,24 @@ describe("DuckDB SQL", () => {
     expect(labels(complete(sql.replace("ÄörDER", "ÄÖrDER"), "duckdb"), "column")).toContain("total");
   });
 
+  it("takes SQLite names that differ in the case of a non-ASCII letter for two names", () => {
+    const table = (name: string, ...names: string[]) => ({
+      schema: "main",
+      name,
+      kind: "table" as const,
+      columns: names.map((n) => col(n, "TEXT")),
+    });
+    const catalog = { ...model, tables: [table("one", "Ä"), table("both", "Ä", "ä", "Name")] };
+    const problems = (sql: string, driver: SqlDriver = "sqlite") =>
+      new SqlResolver(sql, driver, catalog).problems().map((p) => p.message);
+    expect(problems("select Ä from one")).toEqual([]);
+    expect(problems("select ä from one")).toEqual(["Unable to resolve column 'ä'"]);
+    expect(problems("select Ä, ä, name, NAME from both")).toEqual([]);
+    expect(problems("select ä from one", "mysql")).toEqual([]);
+    const listed = labels(complete("select | from both", "sqlite", catalog), "column");
+    expect(listed).toEqual(expect.arrayContaining(["Ä", "ä", "Name"]));
+  });
+
   it("inserts three-part DuckDB paths and keeps columns from same-named local tables out of them", () => {
     const database = "Archive.db:1";
     const schema = "Mixed.Schema";
@@ -463,6 +481,39 @@ describe("analysis", () => {
     expect(at("select 'x|'").context.kind).toBe("none");
     expect(at("select a as |").context.kind).toBe("none");
     expect(at("create table |").context.kind).not.toBe("table");
+  });
+
+  it("reads a FROM item's modifier clause as no alias of it", () => {
+    expect(at("select * from users tablesample system (10) where |", "postgres").refs[0]).toMatchObject({
+      name: "users",
+      alias: null,
+    });
+    expect(at("select * from users partition (p0) where |", "postgres").refs[0]).toMatchObject({ alias: null });
+    expect(at("select * from orders final where |", "clickhouse").refs[0]).toMatchObject({ alias: null });
+    expect(at("select * from orders force index (idx) where |", "mysql").refs[0]).toMatchObject({ alias: null });
+    expect(at("select * from orders pivot (sum(total) for status in (1, 2)) where |", "oracle").refs[0]).toMatchObject({
+      alias: null,
+    });
+    expect(at("select * from users as of timestamp sysdate where |", "oracle").refs[0]).toMatchObject({ alias: null });
+    // An alias written before the modifier stays one.
+    expect(at("select * from users u partition (p0) where |", "postgres").refs[0]).toMatchObject({
+      name: "users",
+      alias: "u",
+    });
+  });
+
+  it("expects nothing inside a FROM item's modifier list", () => {
+    expect(at("select * from orders force index (id|x) where id = 1", "mysql").context.kind).toBe("none");
+    expect(at("select * from users partition (p|0) where id > 1", "postgres").context.kind).toBe("none");
+    // A table function's arguments and a pivot's list stay columns.
+    expect(at("select * from users, jsonb_array_elements(email) j where |").context).toEqual({
+      kind: "column",
+      clause: "where",
+    });
+    expect(at("select * from orders pivot (sum(total) for status in (1|, 2))", "oracle").context).toEqual({
+      kind: "column",
+      clause: "from",
+    });
   });
 
   it("does not take a function's FROM for the query's FROM", () => {
@@ -819,6 +870,32 @@ describe("completion candidates", () => {
     expect(c[0]!.kind).toBe("join");
   });
 
+  it("infers both join directions from the table name and its single id key when no FK exists", () => {
+    const noKeys = { ...model, foreignKeys: [] };
+    for (const driver of ["mysql", "postgres", "sqlite"] as const) {
+      const joins = (sql: string) => labels(complete(sql, driver, noKeys), "join");
+      expect(joins("select * from users u join |")).toContain("orders o on u.id = o.user_id");
+      expect(joins("select * from orders o join users u on |")).toContain("o.user_id = u.id");
+      expect(joins("select * from users u join orders o |")).toContain("on u.id = o.user_id");
+      expect(joins("select * from users u join products p on |")).toEqual([]);
+      expect(joins("select * from order_items i join orders o on |")).toContain("i.order_id = o.id");
+    }
+  });
+
+  it("does not offer an inferred shortcut around a declared composite key", () => {
+    const scoped = {
+      ...model,
+      tables: model.tables.map((t) => ({ ...t, columns: [...t.columns, col("tenant_id")] })),
+      foreignKeys: [{ ...model.foreignKeys[0]!, columns: ["tenant_id", "user_id"], refColumns: ["tenant_id", "id"] }],
+    };
+    const c = complete("select * from orders o join users u on |", "mysql", scoped);
+    expect(labels(c, "join")).toEqual(["o.tenant_id = u.tenant_id and o.user_id = u.id"]);
+    const all = labels(complete("select * from orders o join |", "mysql", scoped), "join");
+    expect(all.filter((x) => x.startsWith("users "))).toEqual([
+      "users u on o.tenant_id = u.tenant_id and o.user_id = u.id",
+    ]);
+  });
+
   it("avoids alias clashes", () => {
     expect(aliasFor("users", new Set(["u"]))).toBe("u1");
     expect(aliasFor("order_items", new Set())).toBe("oi");
@@ -1089,6 +1166,12 @@ describe("resolve", () => {
     expect(problems("select id as n from users order by nope;")).toEqual(["nope: Unable to resolve column 'nope'"]);
   });
 
+  it("takes the lists of a FROM item's modifiers for no names of the model", () => {
+    expect(problems("select * from orders force index (idx) where id = 1;", "mysql")).toEqual([]);
+    expect(problems("select * from orders use key (idx), users where users.id = orders.id;", "mysql")).toEqual([]);
+    expect(problems("select * from users partition (p0) where id > 1;", "postgres")).toEqual([]);
+  });
+
   it("keeps the row-lock clause out of the FROM list", () => {
     expect(problems("select id from users where id > 10 for update skip locked;", "postgres")).toEqual([]);
     expect(problems("select id from users order by id for update of email;", "postgres")).toEqual([]);
@@ -1339,6 +1422,21 @@ describe("names", () => {
     expect(kinds("select count(*) as count from users")).toEqual(["users=table"]);
   });
 
+  it("colours a cast's type as a type, not an alias", () => {
+    expect(kinds("select cast(id as int) from users")).toEqual(["id=column", "users=table"]);
+    expect(kinds("select cast(id as bool) from users")).toEqual(["id=column", "users=table"]);
+    expect(kinds("select cast(id as float) from users")).toEqual(["id=column", "users=table"]);
+    expect(kinds("select cast(id as decimal) from users")).toEqual(["id=column", "users=table"]);
+    expect(kinds("select cast(id as int4) from users")).toEqual(["id=column", "users=table"]);
+    expect(kinds("select cast(id as int) from orders", "sqlite")).toEqual(["id=column", "orders=table"]);
+    expect(kinds("select cast(id as int) from orders", "duckdb")).toEqual(["id=column", "orders=table"]);
+    expect(kinds("select cast(id as bool) from orders", "mysql")).toEqual(["id=column", "orders=table"]);
+    expect(kinds("select cast(id as int) from orders", "snowflake")).toEqual(["id=column", "orders=table"]);
+    expect(kinds("select cast(id as int) from orders", "oracle")).toEqual(["id=column", "orders=table"]);
+    // The same words are no alias after AS either, like `integer` already was not.
+    expect(kinds("select id as int from users")).toEqual(["id=column", "users=table"]);
+  });
+
   it("paints a row-lock clause without a phantom table or alias", () => {
     expect(kinds("select id from users where id > 10 for update skip locked")).toEqual([
       "id=column",
@@ -1356,6 +1454,22 @@ describe("names", () => {
       "id=column",
       "id=column",
     ]);
+  });
+
+  it("paints a table modifier clause without a phantom alias", () => {
+    expect(kinds("select * from users tablesample system (10)")).toEqual(["users=table"]);
+    expect(kinds("select * from users partition (p0) where id > 1")).toEqual(["users=table", "id=column"]);
+    expect(kinds("select * from orders final where id = 1", "clickhouse")).toEqual(["orders=table", "id=column"]);
+    expect(kinds("select * from orders force index (idx) where id = 1", "mysql")).toEqual([
+      "orders=table",
+      "id=column",
+    ]);
+    expect(kinds("select * from orders pivot (sum(total) for status in (1, 2))", "oracle")).toEqual([
+      "orders=table",
+      "total=column",
+      "status=column",
+    ]);
+    expect(kinds("select * from users as of timestamp sysdate", "oracle")).toEqual(["users=table"]);
   });
 
   it("sees no alias outside the output list or after a word that needs a name", () => {

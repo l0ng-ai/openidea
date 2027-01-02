@@ -47,16 +47,43 @@ export function toBooleanLiteral(text: string, driver: DbDriver | undefined): st
   return /^(true|t|1)$/i.test(text) ? lit.t : lit.f;
 }
 
-/** A cell as the grid shows it: PostgreSQL sends a boolean as `t` / `f`, which reads `true` / `false` (DataGrip). */
-export function displayedBoolean<T extends Cell>(value: T, type: string, driver?: DbDriver): T | "true" | "false" {
-  if (driver !== "postgres" || (value !== "t" && value !== "f") || !isBooleanType(type, driver)) return value;
-  return value === "t" ? "true" : "false";
+/** PostgreSQL's timestamp types; a query result has only the short name (`TIMESTAMPTZ`). */
+const PG_TIMESTAMP_TYPE = /^timestamp(?:tz)?(?:\(\d\))?(?: with(?:out)? time zone)?$/i;
+/** The digits of a second PostgreSQL keeps. The column's own precision is not shown: its details do not carry it. */
+const PG_FRACTION_DIGITS = 6;
+/** Date and time, fraction, offset, era: as PostgreSQL sends them or as the grid shows them. `infinity` does not match. */
+const PG_TIMESTAMP = /^(\d+-\d\d-\d\d \d\d:\d\d:\d\d)(?:\.(\d+))?(?: ?([+-]\d\d)((?::\d\d)*))?( BC)?$/;
+
+/**
+ * How a column's values read in the grid when that is not how the driver sends them, as in DataGrip; else `null`.
+ * PostgreSQL sends a boolean as `t` / `f`, and a timestamp without the zeros at the end of its fraction and offset.
+ */
+export function cellFormat(type: string, driver?: DbDriver): ((value: string) => string) | null {
+  if (driver !== "postgres") return null;
+  if (isBooleanType(type, driver)) return (v) => (v === "t" ? "true" : v === "f" ? "false" : v);
+  if (!PG_TIMESTAMP_TYPE.test(type.trim())) return null;
+  return (v) => {
+    const m = PG_TIMESTAMP.exec(v);
+    if (!m) return v;
+    const [, time, fraction = "", hours, minutes, era = ""] = m;
+    return `${time}.${fraction.padEnd(PG_FRACTION_DIGITS, "0")}${hours ? ` ${hours}${minutes || ":00"}` : ""}${era}`;
+  };
 }
 
-/** The inverse of `displayedBoolean`: a boolean typed or pasted into such a cell writes the literal the checkbox writes. */
-export function writtenBoolean<T extends Cell>(value: T, type: string, driver?: DbDriver): T | string {
-  if (driver !== "postgres" || value === null || !isBooleanType(type, driver)) return value;
-  return toBooleanLiteral(value, driver);
+/** A cell as the grid shows it. */
+export function displayedCell<T extends Cell>(value: T, type: string, driver?: DbDriver): T | string {
+  return value === null ? value : (cellFormat(type, driver)?.(value) ?? value);
+}
+
+/** The inverse of `displayedCell`: what is typed or pasted into a cell, spelled as the driver sends it. */
+export function writtenCell<T extends Cell>(value: T, type: string, driver?: DbDriver): T | string {
+  if (driver !== "postgres" || value === null) return value;
+  if (isBooleanType(type, driver)) return toBooleanLiteral(value, driver);
+  const m = PG_TIMESTAMP_TYPE.test(type.trim()) && PG_TIMESTAMP.exec(value);
+  if (!m) return value;
+  const [, time, fraction = "", hours = "", minutes = "", era = ""] = m;
+  const digits = fraction.replace(/0+$/, "");
+  return `${time}${digits && `.${digits}`}${hours}${minutes.replace(/(:00)+$/, "")}${era}`;
 }
 
 /**
@@ -113,17 +140,17 @@ export function enumValuesOfType(type: string): readonly string[] | null {
  * `nextval('…')`, `CURRENT_TIMESTAMP`): the grid's pending edits send text or
  * SQL NULL only, so an expression default can't be applied from here.
  */
-export function defaultLiteralOf(defaultExpr: string): string | null {
+export function defaultLiteralOf(defaultExpr: string, driver?: DbDriver): string | null {
   let s = defaultExpr.trim();
   while (s.startsWith("(") && s.endsWith(")")) s = s.slice(1, -1).trim();
   if (/^(true|false)$/i.test(s)) return s.toLowerCase();
-  const quoted = quotedLiteral(s);
+  const quoted = quotedLiteral(s, driver === "mysql");
   if (quoted !== null) return quoted;
   return /^[-+]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(s) ? s : null;
 }
 
 /** The text of one SQL quoted string at the start of `s`, with an optional trailing `::type` cast. */
-function quotedLiteral(s: string): string | null {
+function quotedLiteral(s: string, backslashEscapes: boolean): string | null {
   if (!s.startsWith("'")) return null;
   let value = "";
   let at = 1;
@@ -138,6 +165,11 @@ function quotedLiteral(s: string): string | null {
       }
       at++;
       break;
+    }
+    if (ch === "\\" && backslashEscapes && (s[at + 1] === "\\" || s[at + 1] === "'")) {
+      value += s[at + 1]!;
+      at += 2;
+      continue;
     }
     value += ch;
     at++;

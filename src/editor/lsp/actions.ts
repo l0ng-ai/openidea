@@ -26,7 +26,7 @@ import {
   smartTypeCompletion,
 } from "./completion";
 import { SMART_TYPE_LANGUAGES } from "./smartCompletion";
-import { triggerSignatureHelp } from "./signature";
+import { hasOverloads, SIGNATURE_OVERLOADS, switchOverload, triggerSignatureHelp } from "./signature";
 import { externalDocumentation, quickDefinition, quickDocumentation } from "./hover";
 import { expressionTypeInfo } from "./typeInfo";
 import { showMacroExpansion } from "./macroExpansion";
@@ -36,7 +36,7 @@ import { acceptImportHint } from "./importPopup";
 import { applyKindSilently, applyQuickFix, runKindAction, showIntentions } from "./intentions";
 import { alsoInDiff, docOf, lspRequest, reportLspError } from "./lsp";
 import { languageSemantics } from "./semantic";
-import type { GenerateEntry } from "./semantic/languages";
+import { ensureLanguageSemantics, type GenerateEntry } from "./semantic/languages";
 import { openTypeFromJson } from "./semantic/go/generateFromJson";
 import { caretAnchor, openPopup } from "./popupStore";
 import { workflowSettings, type ActionsOnSaveValid } from "@/platform/workflowSettings";
@@ -65,7 +65,7 @@ import { tx } from "@/platform/i18n";
 export const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus";
 
 /**
- * Languages whose servers (or, for Python, the editor itself) offer Generate (constructors,
+ * Languages whose servers (or, for Python and shell scripts, the editor itself) offer Generate (constructors,
  * accessors, overrides…). Elsewhere the Generate shortcut (⌘N / Alt+Insert) yields to the New popup, as in IDEA.
  */
 const GENERATE_LANGUAGES = [
@@ -88,6 +88,7 @@ const GENERATE_LANGUAGES = [
   "dart",
   "php",
   "python",
+  "shellscript",
 ];
 /** Markdown has a table of contents to generate, but only in the source: a preview has no caret to put it at. */
 export const GENERATE_KEY_WHEN = [
@@ -238,6 +239,7 @@ function runSnapshotImports(view: EditorView, step: "cleanUp" | "organize"): boo
 /** Languages Rearrange Code arranges (backend `doc_rearrange`). */
 export const REARRANGE_LANGUAGES: readonly string[] = [
   "python",
+  "java",
   "typescript",
   "typescriptreact",
   "javascript",
@@ -245,7 +247,7 @@ export const REARRANGE_LANGUAGES: readonly string[] = [
 ];
 
 /**
- * Rearrange Code: class members in arrangement order (Python, TypeScript, JavaScript), as one
+ * Rearrange Code: class members in arrangement order (Python, Java, TypeScript, JavaScript), as one
  * undo step. `quiet` (Reformat File, Actions on Save) leaves out the hints.
  */
 async function rearrange(view: EditorView, quiet = false) {
@@ -335,7 +337,7 @@ const generateItem = (e: GenerateEntry) => ({
 
 /** Code action titles of Implement Methods (⌃I) and Override Methods (⌃O). */
 export const IMPLEMENT_TITLE =
-  /\bimplement\b|\b(add|generate) (missing|unimplemented|all missing)\b|missing (members|methods|trait items)/i;
+  /\bimplement\b|\b(add|generate) (?:(?:all )?missing|unimplemented) (?:(?:default|abstract) )?(?:members?|methods?|trait items?|overrides?)\b|missing (?:members?|methods?|trait items?)\b/i;
 export const OVERRIDE_TITLE = /\boverride\b/i;
 
 const refactorings = () => import("@/editor/refactor");
@@ -456,6 +458,20 @@ const reformatWith = (id: string, title: string, tool: ExternalFormatter, keywor
   return alsoInDiff(editorAction(id, title, "Code", run, { keywords }), formatInDiff(run), fileOrReadOnly(true));
 };
 
+/** Only while parameter info lists several signatures: its keys do something else otherwise. */
+const overloadAction = (id: string, title: string, dir: 1 | -1) => {
+  const run = (v: EditorView) => switchOverload(v, dir);
+  return alsoInDiff(
+    editorAction(id, title, "Code", run, {
+      when: `${EDITOR_WHEN} && ${SIGNATURE_OVERLOADS}`,
+      keyWhen: SIGNATURE_OVERLOADS,
+      keywords: ["parameter info", "signature"],
+    }),
+    run,
+    hasOverloads,
+  );
+};
+
 export function registerLspActions(): () => void {
   return registerActions([
     alsoInDiff(
@@ -483,6 +499,8 @@ export function registerLspActions(): () => void {
       (v) => triggerSignatureHelp(v, true),
       editableDiffDoc,
     ),
+    overloadAction("code.previousMethodOverload", "Previous Method Overload", -1),
+    overloadAction("code.nextMethodOverload", "Next Method Overload", 1),
     editorAction("code.quickDocumentation", "Quick Documentation", "Code", quickDocumentation, {
       keywords: ["javadoc", "docs", "hover"],
     }),
@@ -505,6 +523,7 @@ export function registerLspActions(): () => void {
       "Code",
       (v) => (acceptImportHint(v) ? undefined : showIntentions(v)),
       {
+        icon: "bulb-grey",
         keywords: ["intention", "quick fix", "lightbulb"],
       },
     ),
@@ -513,7 +532,10 @@ export function registerLspActions(): () => void {
     }),
     // Also in a diff or a preview (Find in Files), as are the formatters and fixes below.
     alsoInDiff(
-      editorAction("code.reformat", "Reformat Code", "Code", reformat, { keywords: ["format", "prettier"] }),
+      editorAction("code.reformat", "Reformat Code", "Code", reformat, {
+        icon: "reformat-code",
+        keywords: ["format", "prettier"],
+      }),
       formatInDiff(reformat),
       () => true,
     ),
@@ -673,7 +695,10 @@ export function registerLspActions(): () => void {
           compact: true,
           actionIcon: generateActionIcon,
           fallback: async () => {
-            const entries = languageSemantics(docOf(v)?.language)?.generate?.(v) ?? [];
+            const language = docOf(v)?.language;
+            // Right after the file opens, its language's module can still be loading.
+            await ensureLanguageSemantics(language);
+            const entries = languageSemantics(language)?.generate?.(v) ?? [];
             if (!entries.length) return false;
             openPopup({
               kind: "list",

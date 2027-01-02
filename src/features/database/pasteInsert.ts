@@ -59,7 +59,7 @@ class Cursor {
       while (this.i < this.text.length) {
         const ch = this.text[this.i]!;
         if (ch === close) {
-          if (close !== "]" && this.text[this.i + 1] === close) {
+          if ((close !== "]" || this.driver === "sqlServer") && this.text[this.i + 1] === close) {
             out += close;
             this.i += 2;
             continue;
@@ -132,7 +132,9 @@ class Cursor {
     this.skipSpace();
     if (this.keyword("NULL")) return { value: null };
     const ch = this.text[this.i];
-    if (ch === "'") {
+    const unicode = this.driver === "sqlServer" && ch === "N" && this.text[this.i + 1] === "'";
+    if (ch === "'" || unicode) {
+      if (unicode) this.i++;
       const value = this.string();
       return value === null ? null : { value };
     }

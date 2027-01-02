@@ -15,7 +15,14 @@ vi.mock("@/platform/ipc", async (orig) => {
   return {
     ...real,
     isTauri: () => true,
-    commands: { ...real.commands, fsEntryKind, lspGoto: none, lspDocumentLinks: none, lspHighlights: none },
+    commands: {
+      ...real.commands,
+      fsEntryKind,
+      lspGoto: none,
+      lspGotoDefinition: async () => ({ status: "ok" as const, data: { targets: [], origin: null } }),
+      lspDocumentLinks: none,
+      lspHighlights: none,
+    },
   };
 });
 

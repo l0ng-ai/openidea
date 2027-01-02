@@ -36,7 +36,8 @@ usage:
   openidea-server --attach <project-path>
   openidea-server --scheduler
   openidea-server --mcp-stdio [--project <path>]
-  openidea-server --connect <host> <port>
+  openidea-server --devcontainer <request>
+  openidea-server --connect <host> <port> | <socket>
   openidea-server --version
 
 web mode options:
@@ -194,6 +195,10 @@ fn parse_web_args(args: &[String], default_home: &Path) -> Result<ParsedWebArgs,
 }
 
 fn main() {
+    #[cfg(unix)]
+    if let Some(code) = ide_host::git_logins::run_askpass() {
+        std::process::exit(code);
+    }
     if let Some(code) = ide_core::elevated::run_helper() {
         std::process::exit(code);
     }
@@ -207,7 +212,7 @@ fn main() {
     }
     if let Some(project) = ide_mcp::stdio_request(&raw_args) {
         let base = server_home();
-        std::process::exit(ide_mcp::stdio::run(&ide_mcp::discovery_path(&base.join("data")), project));
+        std::process::exit(ide_mcp::stdio::run(&ide_mcp::discovery_path(&base.join("data")), project, None));
     }
     let args: Vec<String> = raw_args.into_iter().skip(1).collect();
     if args.iter().any(|a| a == "--version") {
@@ -219,6 +224,15 @@ fn main() {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         print_usage();
         return;
+    }
+    #[cfg(target_os = "linux")]
+    if let [mode, socket] = args.as_slice()
+        && mode == "--connect"
+    {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
+        let joined = runtime.block_on(ide_host::forward_socket::join(socket));
+        // Not waiting for a read of stdin that may never return.
+        std::process::exit(i32::from(joined.is_err()));
     }
     if args.first().is_some_and(|a| a == "--connect") {
         // One forwarded connection (see `ide_host::relay`): stdout carries its bytes.
@@ -236,6 +250,13 @@ fn main() {
     }
 
     let base = server_home();
+    if let [mode, request] = args.as_slice()
+        && mode == ide_host::devcontainer_ssh::MODE
+    {
+        init_process_env(&base);
+        ide_host::devcontainer_ssh::run(&base, request);
+        std::process::exit(1);
+    }
     if args.first().is_some_and(|a| a == "--mobile-stdio") {
         let ok = args.len() == 1 && mobile_stdio(&base).is_ok();
         std::process::exit(if ok { 0 } else { 1 });
@@ -383,6 +404,8 @@ fn init_process_env(base: &std::path::Path) {
     ide_tools::extend_process_path(&data_dir);
     ide_dap::adapter::set_tools_root(ide_tools::tools_dir(&data_dir));
     ide_sdk::java::add_jdk_root(&ide_tools::jdk::jdks_dir(&data_dir));
+    #[cfg(unix)]
+    ide_host::git_logins::set_up(base);
 }
 
 fn server_home() -> PathBuf {
@@ -429,6 +452,9 @@ async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
             .with_vcs_provider(ide_host::ops::vcs::p4::provider())
             .shared();
             start_mcp(&host, &base);
+            ide_host::client_secrets::keep_on_desktop(peer.clone());
+            #[cfg(unix)]
+            ide_host::git_logins::serve(&base, host.clone(), peer.clone());
             let plugins = start_plugins(&plugins_data, &host, peer.clone());
             inherit_trust(&host);
             tracing::info!("openidea-server {} ready", env!("CARGO_PKG_VERSION"));
@@ -522,6 +548,9 @@ async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
             .with_vcs_provider(ide_host::ops::vcs::p4::provider())
             .shared();
             start_mcp(&host, &base);
+            ide_host::client_secrets::keep_on_desktop(clients.clone());
+            #[cfg(unix)]
+            ide_host::git_logins::serve(&base, host.clone(), clients.clone());
             let plugins = start_plugins(&plugins_data, &host, clients.clone());
             inherit_trust(&host);
             tracing::info!("openidea-server {} daemon ready at {}", env!("CARGO_PKG_VERSION"), socket.display());
@@ -1013,6 +1042,7 @@ async fn run_devices_cli(base: &std::path::Path, args: &[String]) -> i32 {
 fn start_mcp(host: &Arc<Host>, base: &std::path::Path) {
     host.mcp.set_stdio_link(base.join("bin").join("openidea-server"));
     host.mcp_background.serve_none();
+    host.claude_ide.enable(host);
     host.mcp.apply(host);
 }
 
@@ -1048,6 +1078,13 @@ fn build_dispatcher(plugins: &Option<Arc<RemotePlugins>>, plugin_languages: Arc<
         async move {
             let report = remote.sync(c.arg("languages")?, c.arg::<Option<_>>("servers")?.unwrap_or_default());
             c.host.plugin_languages_changed();
+            // The desktop that keeps the proxy password answers only once its window is open.
+            let host = c.host.clone();
+            ide_host::ops::blocking(move || {
+                host.apply_proxy();
+                Ok(())
+            })
+            .await?;
             Ok(report)
         }
     });

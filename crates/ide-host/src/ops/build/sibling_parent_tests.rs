@@ -274,6 +274,8 @@ async fn a_sync_follows_the_parent_in_another_project() {
 async fn a_sync_finds_an_installed_parent_in_the_configured_repository() {
     let window = Window::new(Shape::Outside, &["base"], &[("base/pom.xml", &parent(21))]);
     write(window.base.join("repo/com/acme/base/1/base-1.pom"), &parent(17));
+    // The load that opening the project started may still run and must not answer for the new file.
+    ide_build::maven::invalidate_loads(&window.base);
     assert_eq!((window.found(), window.app().java_version), (None, Some(17)));
     window.sync().await;
     assert_eq!(window.synced(), (false, 1));
@@ -282,6 +284,8 @@ async fn a_sync_finds_an_installed_parent_in_the_configured_repository() {
 #[test]
 fn a_sync_without_a_configured_repository_uses_the_default_one() {
     let temp = tempfile::tempdir().unwrap();
+    // With a wrapper the settings of this machine's `mvn` don't count.
+    std::fs::write(temp.path().join("mvnw"), "").unwrap();
     let scope = workspace::Scope::alone(temp.path().into(), temp.path().join("cache"), Settings::default());
     // CI names one in `MAVEN_OPTS`.
     let named = ide_sdk::apply::project_maven_repository(temp.path());

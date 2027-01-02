@@ -5,6 +5,69 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use toml_edit::{Document, Item, TableLike};
 
+/// Hosts that serve only public mirrors of crates.io. A project that builds from one of these has
+/// nothing private to leak.
+const PUBLIC_MIRRORS: &[&str] = &[
+    "rsproxy.cn",
+    "mirrors.ustc.edu.cn",
+    "mirrors.tuna.tsinghua.edu.cn",
+    "mirrors.sjtug.sjtu.edu.cn",
+    "mirror.sjtu.edu.cn",
+    "mirrors.bfsu.edu.cn",
+    "mirrors.aliyun.com",
+];
+
+/// Whether an index is crates.io's own or one of its public mirrors.
+pub fn public_registry_index(index: &str) -> bool {
+    if matches!(index, "https://github.com/rust-lang/crates.io-index" | "sparse+https://index.crates.io/") {
+        return true;
+    }
+    let url = index.strip_prefix("sparse+").unwrap_or(index);
+    let Some((_, rest)) = url.split_once("://") else { return false };
+    PUBLIC_MIRRORS.contains(&rest.split('/').next().unwrap_or_default())
+}
+
+/// Never resolve a replaced crates.io source or an unknown index by asking the
+/// public sparse index directly. Explicit alternate dependency registries are
+/// already excluded by dependencies().
+pub fn allows_public_registry(text: &str) -> bool {
+    let Ok(doc) = text.parse::<Document<String>>() else { return false };
+    // Cargo config includes can add sources whose routing we have not inspected.
+    if doc.get("include").is_some() {
+        return false;
+    }
+    let public = |index: &Item| index.as_str().is_some_and(public_registry_index);
+    if let Some(sources) = doc.get("source") {
+        let Some(sources) = sources.as_table_like() else { return false };
+        if let Some(source) = sources.get("crates-io") {
+            let Some(source) = source.as_table_like() else { return false };
+            // A replacement declared next to it, in the same file, is known; any other isn't.
+            let replacement = |name: &Item| {
+                name.as_str()
+                    .and_then(|name| sources.get(name)?.as_table_like())
+                    .is_some_and(|source| source.len() == 1 && source.get("registry").is_some_and(public))
+            };
+            if source.iter().any(|(key, value)| match key {
+                "registry" => !public(value),
+                "replace-with" => !replacement(value),
+                _ => true,
+            }) {
+                return false;
+            }
+        }
+    }
+    if let Some(registries) = doc.get("registries") {
+        let Some(registries) = registries.as_table_like() else { return false };
+        if let Some(registry) = registries.get("crates-io") {
+            let Some(registry) = registry.as_table_like() else { return false };
+            if registry.get("index").is_some_and(|index| !public(index)) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Cargo's sparse-index path, including the special cases for short names.
 pub fn index_path(name: &str) -> Option<String> {
     if name.is_empty()

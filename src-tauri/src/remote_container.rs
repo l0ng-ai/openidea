@@ -8,26 +8,26 @@
 //! A forwarded port is a local listener whose every connection runs
 //! `openidea-server --connect localhost <port>` in the container and pipes through it: the
 //! container's own network is reached the same way on every Docker setup.
+//!
+//! For a project opened over SSH the host does all of this: see [`ide_host::devcontainer_ssh`].
 
 use crate::remote_dev::{Progress, RemoteStage, SERVER_BIN};
-use crate::remote_wsl::{Probe, Tail, install_script, parse_probe, probe_script, upload, version_dir};
+use crate::remote_wsl::{Tail, upload};
 use ide_core::{IdeError, IdeResult};
-use ide_host::devcontainer::AttachedContainer;
+use ide_host::devcontainer::{AttachedContainer, exec_failure, probe, server_args, sh};
+use ide_host::devcontainer_ssh::{MODE, OPEN_TIMEOUT, Opened, Request, Step};
 use ide_jsonrpc::{Handler, Peer};
 use ide_remote::container_tunnel::Exec;
 use ide_remote::devcontainer::{self, Target, UP_TIMEOUT, Up};
+use ide_remote::server_install::{install_script, next_marked, version_dir};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::Command;
 use std::sync::Arc;
-use std::time::Duration;
-
-const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// `devcontainer up` for `folder` (with configuration `config`, relative to it; empty = the
 /// default one). Its log goes to `tail` and the IDE log.
-async fn up(data_dir: PathBuf, cli: &Path, docker: &Path, folder: &Path, config: &str, tail: &Tail) -> IdeResult<Up> {
-    let (cli, docker, target, tail) =
-        (cli.to_owned(), docker.to_owned(), Target::relative(folder, config), tail.clone());
+async fn up(data_dir: PathBuf, cli: Command, docker: &Path, folder: &Path, config: &str, tail: &Tail) -> IdeResult<Up> {
+    let (docker, target, tail) = (docker.to_owned(), Target::relative(folder, config), tail.clone());
     let config = config.to_owned();
     let cancel = ide_core::CancellationToken::new();
     // This future dropped (the command was cancelled): the CLI stops with it. A superseded
@@ -37,7 +37,7 @@ async fn up(data_dir: PathBuf, cli: &Path, docker: &Path, folder: &Path, config:
         let endpoint = ide_docker::DockerEndpoint::Default;
         ide_host::devcontainer_built::remember_built(&data_dir, &endpoint, target.folder(), &config, || {
             devcontainer::up(
-                &cli,
+                cli,
                 &docker,
                 &target,
                 &[],
@@ -52,40 +52,6 @@ async fn up(data_dir: PathBuf, cli: &Path, docker: &Path, folder: &Path, config:
     })
     .await
     .map_err(|e| IdeError::internal(e.to_string()))?
-}
-
-/// `docker exec [-i] -u <user> <container> sh -c <script> sh <args>…`.
-fn sh(docker: &Path, up: &Up, script: &str, args: &[&str], input: bool) -> tokio::process::Command {
-    let mut cmd = tokio::process::Command::new(docker);
-    ide_core::process::prepare(cmd.as_std_mut());
-    cmd.arg("exec");
-    if input {
-        cmd.arg("-i");
-    }
-    cmd.args(["-u", &up.user, &up.container, "sh", "-c", script, "sh"])
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    cmd
-}
-
-fn failure(out: &std::process::Output) -> IdeError {
-    let text = String::from_utf8_lossy(if out.stderr.is_empty() { &out.stdout } else { &out.stderr });
-    let text: String = text.trim().chars().take(400).collect();
-    IdeError::unavailable(format!("cannot run a command in the dev container: {text}"))
-}
-
-async fn probe(docker: &Path, up: &Up, version: &str) -> IdeResult<Probe> {
-    let out = tokio::time::timeout(PROBE_TIMEOUT, sh(docker, up, &probe_script(), &[version], false).output())
-        .await
-        .map_err(|_| IdeError::unavailable("the dev container did not answer in time"))?
-        .map_err(|e| IdeError::unavailable(format!("cannot start docker: {e}")))?;
-    if !out.status.success() {
-        return Err(failure(&out));
-    }
-    parse_probe(&String::from_utf8_lossy(&out.stdout))
 }
 
 /// Makes sure this version of the server is installed in the container; returns its path there.
@@ -130,24 +96,60 @@ async fn install(
     let out = upload(cmd, "docker", &data, progress)
         .await
         .map_err(|_| IdeError::unavailable(format!("installing {SERVER_BIN} in the dev container timed out")))??;
-    if out.status.success() { Ok(format!("{build_dir}/{SERVER_BIN}")) } else { Err(failure(&out)) }
+    if out.status.success() { Ok(format!("{build_dir}/{SERVER_BIN}")) } else { Err(exec_failure(&out)) }
 }
 
-/// The arguments of `docker` that start the server in the container: in the project folder, told
-/// that the folder is trusted and that the CLI already ran the lifecycle commands.
-fn server_args(up: &Up, bin: &str, replace: bool) -> Vec<String> {
-    let mut args: Vec<String> = ["exec", "-i", "-u", &up.user, "-w", &up.folder].map(str::to_owned).into();
-    for var in [
-        format!("{}={}", ide_host::trust::TRUSTED_ROOT_ENV, up.folder),
-        format!("{}=1", ide_host::environment::LIFECYCLE_DONE_ENV),
-    ] {
-        args.extend(["-e".to_owned(), var]);
-    }
-    args.extend([up.container.clone(), bin.to_owned(), "--attach".to_owned(), up.folder.clone()]);
-    if replace {
-        args.push("--replace".to_owned());
-    }
-    args
+/// Opens the dev container of an SSH project. `server` on the host starts it with the host's Docker
+/// and Dev Containers CLI and becomes its backend, all on one channel of the session.
+pub(crate) async fn connect_over_ssh(
+    session: &Arc<ide_ssh::Session>,
+    host: &str,
+    server: &str,
+    request: &Request,
+    handler: Arc<dyn Handler>,
+    tail: &Tail,
+    progress: &Arc<Progress>,
+) -> IdeResult<(Peer, Opened, Exec)> {
+    let args = [MODE.to_owned(), serde_json::to_string(request).map_err(|e| IdeError::internal(e.to_string()))?];
+    let line = ide_ssh::shell::command_line(None, &Default::default(), server, &args);
+    let stream = tokio::time::timeout(crate::remote_dev::OPEN_TIMEOUT, session.exec_stream(&format!("{line} 2>&1")))
+        .await
+        .map_err(crate::remote_dev::open_timeout)?
+        .map_err(|_| connection_lost(host))?;
+    let (reader, writer) = tokio::io::split(stream);
+    let mut reader = tokio::io::BufReader::new(reader);
+    let opened = tokio::time::timeout(OPEN_TIMEOUT, async {
+        let log = |line: &str| tracing::info!(target: "devcontainer", "{host}: {line}");
+        if next_marked(&mut reader, log).await.is_none() {
+            return Err(if session.is_closed() {
+                connection_lost(host)
+            } else {
+                IdeError::unavailable(format!(
+                    "openidea-server on {host} is older and cannot open dev containers. Connect once with this computer online to update it."
+                ))
+            });
+        }
+        let step = next_marked(&mut reader, log).await;
+        match step.and_then(|step| serde_json::from_str(&step).ok()) {
+            Some(Step::Opened(opened)) => Ok(opened),
+            Some(Step::Failed { message }) => Err(IdeError::unavailable(message)),
+            // The host always says why it stops; silence is a connection that ended, or a server killed.
+            None => Err(connection_lost(host)),
+        }
+    })
+    .await
+    .map_err(|_| IdeError::unavailable(format!("The dev container on {host} did not start in time.")))??;
+    // These reach commands on the host again.
+    opened.up.validate()?;
+    progress(RemoteStage::Starting, None);
+    let output = tail.clone();
+    let peer = Peer::connect_with_output(reader, writer, handler, move |line| output.push(line));
+    let exec = Exec::over_ssh(session.clone(), server, opened.up.clone(), opened.socket.clone()).await;
+    Ok((peer, opened, exec))
+}
+
+pub(crate) fn connection_lost(host: &str) -> IdeError {
+    IdeError::unavailable(format!("The connection to {host} was lost while the dev container was opening."))
 }
 
 /// Opens the dev container of local `folder`: starts it with the CLI, installs and starts the
@@ -173,10 +175,9 @@ pub(crate) async fn connect(
     if ide_workspace::devcontainer::find(&local).is_none() && config.trim().is_empty() {
         return Err(IdeError::not_found(format!("{} has no devcontainer.json", local.display())));
     }
-    let docker = ide_docker::docker_executable().ok_or_else(|| IdeError::unavailable("Docker is not installed"))?;
     progress(RemoteStage::Container, None);
     // The folder is bind-mounted: the daemon has to see this machine's files.
-    let is_local = tokio::task::spawn_blocking(|| ide_docker::endpoint_is_local(&ide_docker::DockerEndpoint::Default))
+    let (docker, is_local) = tokio::task::spawn_blocking(ide_docker::devcontainer_cli)
         .await
         .map_err(|e| IdeError::internal(e.to_string()))??;
     if !is_local {
@@ -185,10 +186,11 @@ pub(crate) async fn connect(
         ));
     }
     let data = state.host.local_data_dir.clone();
-    let cli = tokio::task::spawn_blocking(move || ide_host::devcontainer::cli(&data))
+    let downloads = state.host.tool_downloads();
+    let cli = tokio::task::spawn_blocking(move || ide_host::devcontainer::cli(&data, downloads))
         .await
         .map_err(|e| IdeError::internal(e.to_string()))??;
-    let up = up(state.host.local_data_dir.clone(), &cli, &docker, &local, config, tail).await?;
+    let up = up(state.host.local_data_dir.clone(), cli, &docker, &local, config, tail).await?;
     // The MCP tools and a rebuild leave this container alone from here on.
     let attached = state.host.dev_containers_attached.hold(&up.container);
     {
@@ -241,32 +243,54 @@ fn spawn(docker: &Path, up: &Up, bin: &str, replace: bool, handler: Arc<dyn Hand
 mod tests {
     use super::*;
     use ide_remote::container_tunnel::Tunnel;
+    use std::time::Duration;
 
+    #[cfg(unix)]
     const ID: &str = "3f1c2b9a7d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8";
 
-    #[test]
-    fn the_server_starts_in_the_folder_trusted_and_without_the_lifecycle() {
-        let up = Up { container: ID.into(), user: "vscode".into(), folder: "/workspaces/my app".into() };
-        let args = server_args(&up, "/home/vscode/.openidea/server/1/ab/openidea-server", false);
-        assert_eq!(
-            args,
-            [
-                "exec",
-                "-i",
-                "-u",
-                "vscode",
-                "-w",
-                "/workspaces/my app",
-                "-e",
-                "OPENIDEA_TRUSTED_ROOT=/workspaces/my app",
-                "-e",
-                "OPENIDEA_LIFECYCLE_DONE=1",
-                ID,
-                "/home/vscode/.openidea/server/1/ab/openidea-server",
-                "--attach",
-                "/workspaces/my app",
-            ]
-        );
+    /// What opening an SSH project's container comes to when the host runs `script`.
+    #[cfg(unix)]
+    async fn opened_by(script: &'static str) -> Result<String, String> {
+        let tmp = tempfile::tempdir().unwrap();
+        let port = ide_ssh::testing::sshd_with_process(tmp.path().to_owned(), move |_| {
+            let mut command = tokio::process::Command::new("sh");
+            command.args(["-c", script]);
+            Some(command)
+        });
+        let target = ide_ssh::SshTarget {
+            host: "127.0.0.1".into(),
+            port: Some(port.await),
+            user: "dev".into(),
+            auth: ide_core::remote_settings::SshAuth::Password,
+            ..Default::default()
+        };
+        let files = ide_ssh::SshFiles { known_hosts: tmp.path().join("known_hosts"), config: None };
+        let Err(ide_ssh::ConnectError::UnknownHostKey(key)) =
+            ide_ssh::Session::connect(&target, Some("secret"), &files).await
+        else {
+            panic!("the host is known")
+        };
+        key.trust(&files.known_hosts).unwrap();
+        let session = Arc::new(ide_ssh::Session::connect(&target, Some("secret"), &files).await.ok().unwrap());
+        let request = Request { folder: "/srv/app".into(), config: String::new(), replace: false, reattach: None };
+        let progress: Arc<Progress> = Arc::new(|_, _| {});
+        connect_over_ssh(&session, "box", "server", &request, Arc::new(Silent), &Tail::default(), &progress)
+            .await
+            .map(|(_, opened, _)| opened.up.folder)
+            .map_err(|e| e.message)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_a_login_shell_prints_is_not_the_hosts_answer() {
+        let opened = r#"printf 'Disk usage:\nusage:\nReady'; printf '\n__OPENIDEA_PROBE__\n'; echo 'a log line'
+printf '\n__OPENIDEA_PROBE__%s\n' '{"step":"opened","up":{"container":"0123456789ab","user":"dev","folder":"/w"},"ports":[],"socket":"/s"}'
+exec cat"#;
+        assert_eq!(opened_by(opened).await.unwrap(), "/w");
+        let older = opened_by("echo 'Welcome'; echo 'openidea-server, options:' >&2; exit 2").await.unwrap_err();
+        assert!(older.contains("is older"), "{older}");
+        let killed = opened_by("printf '\\n__OPENIDEA_PROBE__\\n'; exit 137").await.unwrap_err();
+        assert!(killed.contains("was lost"), "{killed}");
     }
 
     /// A stand-in for the Dev Containers CLI that checks its arguments and answers like the real one.
@@ -291,7 +315,7 @@ echo '{{"outcome":"success","containerId":"{ID}","remoteUser":"vscode","remoteWo
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
         let tail = Tail::default();
         let config = ".devcontainer/python/devcontainer.json";
-        let up = up(dir.path().join("data"), &cli, Path::new("/usr/bin/docker"), &folder, config, &tail)
+        let up = up(dir.path().join("data"), Command::new(&cli), Path::new("/usr/bin/docker"), &folder, config, &tail)
             .await
             .unwrap_or_else(|e| {
                 panic!("{e:?}; the CLI said: {}", tail.text());
@@ -309,7 +333,9 @@ echo '{{"outcome":"success","containerId":"{ID}","remoteUser":"vscode","remoteWo
         std::fs::write(&cli, "#!/bin/sh\necho 'Error: Dockerfile not found' >&2\nexit 1\n").unwrap();
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
         let err =
-            up(dir.path().join("data"), &cli, Path::new("docker"), dir.path(), "", &Tail::default()).await.unwrap_err();
+            up(dir.path().join("data"), Command::new(&cli), Path::new("docker"), dir.path(), "", &Tail::default())
+                .await
+                .unwrap_err();
         assert!(err.message.contains("Dockerfile not found"), "{}", err.message);
     }
 
@@ -324,7 +350,9 @@ echo '{{"outcome":"success","containerId":"{ID}","remoteUser":"vscode","remoteWo
         std::fs::write(&cli, format!("#!/bin/sh\ncat <<'RESULT'\n{output}\nRESULT\nexit 1\n")).unwrap();
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
         let err =
-            up(dir.path().join("data"), &cli, Path::new("docker"), dir.path(), "", &Tail::default()).await.unwrap_err();
+            up(dir.path().join("data"), Command::new(&cli), Path::new("docker"), dir.path(), "", &Tail::default())
+                .await
+                .unwrap_err();
         assert!(err.message.contains("exited with"), "{}", err.message);
     }
 
@@ -368,7 +396,7 @@ echo '{{"outcome":"success","containerId":"{ID}","remoteUser":"vscode","remoteWo
         let docker = ide_docker::docker_executable().expect("docker");
         let data = tempfile::tempdir().unwrap();
         let tail = Tail::default();
-        let up = up(data.path().to_owned(), Path::new("devcontainer"), &docker, root, "", &tail)
+        let up = up(data.path().to_owned(), Command::new("devcontainer"), &docker, root, "", &tail)
             .await
             .unwrap_or_else(|e| panic!("{e:?}; the CLI said: {}", tail.text()));
         struct RemoveContainer<'a>(&'a Path, &'a str);

@@ -1,5 +1,6 @@
 /** Pure helpers of the database tools: clipboard formats, edits, labels. */
 import type {
+  CsvFormat_Serialize as CsvFormat,
   DbCellValue,
   DbColor,
   DbDriver,
@@ -16,12 +17,31 @@ import { DUCKDB_JDBC_PREFIX, blankSnowflake, vendorOf, vendorOfScheme } from "./
 
 export type Cell = string | null;
 
+const NUMERIC_TYPE = /int|num|dec|real|float|double|money|serial|^bit$|^fixed\b/i;
+const NUMBER = /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i;
+
+/** Numbers are right-aligned (IDEA): by type, else when every sampled value is one. */
+export function isNumericColumn(type: string, sample: readonly Cell[]): boolean {
+  // ENUM contains "num", and wrappers such as Nullable(Enum8(…)) keep it, but even digit-only labels are strings.
+  if (/\benum(?:8|16)?\b/i.test(type)) return false;
+  if (type && !/^(null|unknown)?$/i.test(type)) return NUMERIC_TYPE.test(type) && !/point|interval|\[\]$/i.test(type);
+  const values = sample.filter((v): v is string => v !== null);
+  return values.length > 0 && values.every((v) => NUMBER.test(v));
+}
+
+const quoted = (text: string) => `"${text.replace(/"/g, '""')}"`;
+/** Whether a reader finds the separator before the text ends, as in `a|` followed by `||`. */
+const runsInto = (text: string, separator: string) => (text + separator).indexOf(separator) < text.length;
+/** Unquoted, a reader ends the field at the separator, the record at a CR or LF, and drops a leading U+FEFF. */
+const needsQuotes = (text: string, separator: string, quote = '"') =>
+  runsInto(text, separator) || text.includes(quote) || /^\uFEFF|[\r\n]/.test(text);
+
 /** Tab-separated values (Excel / IDEA "Copy"): NULL is empty, tabs / newlines become spaces. */
 export function toTsv(header: readonly string[] | null, rows: ReadonlyArray<readonly Cell[]>): string {
   const clean = (v: Cell) => {
     const text = (v ?? "").replace(/[\t\r\n]+/g, " ");
-    // Paste treats a quote at the start of a field as the opening delimiter.
-    return text.startsWith('"') ? `"${text.replace(/"/g, '""')}"` : text;
+    // Paste reads a leading quote as a delimiter and a leading U+FEFF as a byte-order mark.
+    return /^["\uFEFF]/.test(text) ? quoted(text) : text;
   };
   // A final empty record would look like a trailing newline to the paste reader.
   const lines = rows.map((r, i) => (i === rows.length - 1 && r.length === 1 && !r[0] ? '""' : r.map(clean).join("\t")));
@@ -42,12 +62,59 @@ export function toOneRow(rows: ReadonlyArray<readonly Cell[]>, literal: (v: Cell
 export function toCsv(header: readonly string[] | null, rows: ReadonlyArray<readonly Cell[]>): string {
   const field = (v: Cell) => {
     const s = v ?? "";
-    return /[",\t\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    return needsQuotes(s, ",") || s.includes("\t") ? quoted(s) : s;
   };
   const record = (row: readonly Cell[]) => (row.length === 1 && !row[0] ? '""' : row.map(field).join(","));
   const lines = rows.map(record);
   if (header) lines.unshift(record(header));
   return lines.join("\r\n");
+}
+
+/** How delimited text is written, but for what stands between two values. */
+export type SeparatedStyle = Omit<CsvFormat, "id" | "name" | "valueSeparator" | "columnHeader" | "rowHeader">;
+
+/** IDEA's Pipe- and Semicolon-separated, and where a new format of the user's own starts. */
+export const SEPARATED_STYLE: SeparatedStyle = {
+  rowSeparator: "\n",
+  nullText: "",
+  rowPrefix: "",
+  rowSuffix: "",
+  quote: '"',
+  quoteEscape: "doubled",
+  quoting: "whenNeeded",
+};
+
+/**
+ * Delimited text in the given style. The row separator ends every record, the last one too. When needed, the
+ * values that would not read back as written are quoted: those that hold a separator, a quote or a line break,
+ * that start with U+FEFF or that equal the text of NULL (an empty text, when NULL is written as nothing), and
+ * an empty text alone in its row, as readers drop a blank line.
+ */
+export function toSeparated(
+  separator: string,
+  header: readonly string[] | null,
+  rows: ReadonlyArray<readonly Cell[]>,
+  style: SeparatedStyle = SEPARATED_STYLE,
+): string {
+  const { quote, quoting } = style;
+  // Where a backslash escapes, readers take one before any character as an escape, so it is escaped too.
+  const backslash = style.quoteEscape === "backslash";
+  const escaped = (v: string) =>
+    backslash ? v.replaceAll("\\", "\\\\").replaceAll(quote, `\\${quote}`) : v.replaceAll(quote, quote + quote);
+  const needed = (v: string, alone: boolean) =>
+    v === style.nullText ||
+    (alone && !v) ||
+    needsQuotes(v, separator, quote) ||
+    runsInto(v, style.rowSeparator) ||
+    (backslash && v.includes("\\"));
+  const field = (v: Cell, _: number, row: readonly Cell[]) => {
+    if (v === null) return style.nullText;
+    const quoted = quoting === "always" || (quoting === "whenNeeded" && needed(v, row.length === 1));
+    return quoted ? quote + escaped(v) + quote : v;
+  };
+  return [...(header ? [header] : []), ...rows]
+    .map((r) => style.rowPrefix + r.map(field).join(separator) + style.rowSuffix + style.rowSeparator)
+    .join("");
 }
 
 /** Rows of RFC 4180 text with separator `sep` (quoted fields, `""`, CR LF); a trailing newline adds no row. */
@@ -98,7 +165,7 @@ function readDelimited(text: string, sep: string, clipboardCsv: boolean, skipBla
   return rows;
 }
 
-/** Infer CSV for a selected rectangle. Tabs outside CSV quotes indicate TSV. */
+/** Only an explicit multi-column target disambiguates CSV from lines of comma-containing prose. */
 export function parseGridPaste(text: string, selectedColumns: number): string[][] {
   if (selectedColumns > 1 && text.includes(",")) {
     const csv = readDelimited(text, ",", true);
@@ -147,7 +214,11 @@ export function importEdits(
   header: boolean,
   emptyAsNull: boolean,
 ): { edits: DbRowEdit[]; mapped: string[] } {
-  const target = (h: string) => columns.find((c) => c.toLowerCase() === h.trim().toLowerCase()) ?? null;
+  // The exact name first: a table can have both `name` and `Name`.
+  const target = (h: string) => {
+    const name = h.trim();
+    return columns.find((c) => c === name) ?? columns.find((c) => c.toLowerCase() === name.toLowerCase()) ?? null;
+  };
   const map: Array<string | null> = header
     ? (rows[0] ?? []).map(target)
     : columns.slice(
@@ -176,6 +247,39 @@ export interface PendingEdits {
 }
 
 export const emptyEdits = (): PendingEdits => ({ updates: new Map(), deletes: new Set(), inserts: [] });
+
+/** One displayed row of a rectangular edit, mapped to its loaded or pending row index. */
+export type GridEditRow = { row: number; values: Cell[] };
+
+/** Stage the whole block together. Missing fields on appended rows keep their database defaults. */
+export function stageGridEdits(
+  edits: PendingEdits,
+  loaded: number,
+  left: number,
+  rows: GridEditRow[],
+  columnName: (col: number) => string | null,
+  original: (row: number, col: number) => Cell,
+): PendingEdits {
+  const updates = new Map(edits.updates);
+  const inserts = [...edits.inserts];
+  for (const { row, values } of rows) {
+    const inserted = row >= loaded;
+    const fields = new Map(inserted ? inserts[row - loaded] : updates.get(row));
+    values.forEach((value, offset) => {
+      const col = left + offset;
+      const name = columnName(col);
+      if (name === null) return; // Computed columns still occupy their clipboard position.
+      if (!inserted && original(row, col) === value) fields.delete(name);
+      else fields.set(name, value);
+    });
+    if (inserted) {
+      if (row - loaded < inserts.length) inserts[row - loaded] = fields;
+      else if (fields.size) inserts.push(fields);
+    } else if (fields.size) updates.set(row, fields);
+    else updates.delete(row);
+  }
+  return { ...edits, updates, inserts };
+}
 
 export function hasEdits(e: PendingEdits): boolean {
   return e.updates.size > 0 || e.deletes.size > 0 || e.inserts.length > 0;
@@ -378,7 +482,7 @@ export function connectRemedy(
   if (/^SSH authentication failed/.test(message))
     // With OpenSSH config + agent there is nothing to type unless a key is encrypted.
     return source?.ssh?.auth === "openSsh" ? null : "sshSecret";
-  if (message.startsWith("SSH ") || source?.auth === "windows") return null;
+  if (message.startsWith("SSH ") || source?.auth === "windows" || source?.auth === "pgpass") return null;
   return "password";
 }
 
@@ -736,4 +840,20 @@ export function schemaTreeRows(
       });
   }
   return out;
+}
+
+const naturalOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+const sortedLists = new WeakMap<object, unknown>();
+
+/**
+ * `list` by name, ignoring case, with `t2` before `t10`. The tree asks on every render and a
+ * schema can have thousands of tables, so each list is sorted once.
+ */
+export function inNaturalOrder<T extends { name: string }>(list: readonly T[]): readonly T[] {
+  let sorted = sortedLists.get(list) as readonly T[] | undefined;
+  if (!sorted) {
+    sorted = [...list].sort((a, b) => naturalOrder.compare(a.name, b.name));
+    sortedLists.set(list, sorted);
+  }
+  return sorted;
 }

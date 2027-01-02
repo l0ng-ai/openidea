@@ -676,6 +676,32 @@ it.each([
   expect(paste.mock.calls).toEqual(expected.map((text) => [text]));
 });
 
+it.each([
+  { name: "a screenshot", png: "AQI=", pasted: [["'/tmp/shot.png'"]], body: null },
+  { name: "nothing", png: null, pasted: [], body: "The clipboard has no text or image." },
+])("menu paste on Linux with $name on the clipboard", async ({ png, pasted, body }) => {
+  usePlatform.setState({ os: "linux" });
+  vi.spyOn(commands, "clipboardText").mockResolvedValue({ status: "ok", data: null });
+  vi.spyOn(commands, "clipboardFileList").mockResolvedValue({ status: "ok", data: [] });
+  vi.spyOn(commands, "clipboardImage").mockResolvedValue({ status: "ok", data: png && `data:image/png;base64,${png}` });
+  vi.spyOn(commands, "termStoreImage").mockResolvedValue({ status: "ok", data: "/tmp/shot.png" });
+  const refused = async () => {
+    throw new DOMException("The request is not allowed by the user agent", "NotAllowedError");
+  };
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { readText: refused, read: refused },
+  });
+  const paste = vi.fn();
+  try {
+    await pasteTerminalClipboard(paste, () => localTarget());
+  } finally {
+    usePlatform.setState({ os: "macos" });
+  }
+  expect(paste.mock.calls).toEqual(pasted);
+  expect(notify.mock.calls.map(([n]) => n.body)).toEqual(body ? [body] : []);
+});
+
 // WebKit on macOS shows a "Paste" callout for execCommand("paste") and navigator.clipboard reads
 // outside a paste event: a menu paste reads text, files and images through the backend.
 it.each([

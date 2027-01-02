@@ -6,7 +6,7 @@
 pub enum Error {
     /// Not granted; names the capability (`editor.write`).
     Denied(String),
-    /// The document changed since the version the edit was made for.
+    /// The document or file changed since the version the edit was made for.
     Stale,
     NotFound(String),
     Invalid(String),
@@ -18,7 +18,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Denied(c) => write!(f, "permission denied: {c} is not granted"),
-            Self::Stale => f.write_str("the document changed in the meantime"),
+            Self::Stale => f.write_str("the document or file changed in the meantime"),
             Self::NotFound(m) => write!(f, "not found: {m}"),
             Self::Invalid(m) => write!(f, "invalid: {m}"),
             Self::Cancelled => f.write_str("cancelled"),
@@ -869,6 +869,30 @@ impl HttpRequest {
 
     pub fn header(mut self, name: &str, value: &str) -> Self {
         self.headers.push((name.into(), value.into()));
+        self
+    }
+}
+
+/// How to send an [`HttpRequest`] (API 1.28), for [`crate::host::fetch_with_options`],
+/// [`crate::host::fetch_stream_with_options`] and [`crate::host::start_fetch_with_options`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HttpOptions {
+    /// On by default: redirects to destinations the grants cover are followed.
+    /// When off, a `3xx` is returned as it is and its `location` is not contacted,
+    /// even on the same origin.
+    pub follow_redirects: bool,
+}
+
+impl Default for HttpOptions {
+    fn default() -> Self {
+        Self { follow_redirects: true }
+    }
+}
+
+impl HttpOptions {
+    pub fn follow_redirects(mut self, follow: bool) -> Self {
+        self.follow_redirects = follow;
         self
     }
 }

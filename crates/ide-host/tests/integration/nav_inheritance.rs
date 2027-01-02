@@ -145,6 +145,162 @@ async fn returns_all_python_classes_and_bases() {
     assert!(of.iter().all(|c| c.path.0 == extra), "only extra.pyi: {of:#?}");
 }
 
+/// An open Python buffer's classes replace the index's view of its file, matched by the
+/// canonical path even when the buffer was opened under another spelling; unopened
+/// indexed files still answer from the index.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn open_python_buffer_replaces_indexed_classes() {
+    let p = open().await;
+    let project = p.host.project(WINDOW).unwrap();
+    // Open through a non-canonical spelling so matching the index's canonical path has to
+    // canonicalize the open path rather than every indexed path.
+    let opened = p.root.join("src").join("..").join("src").join("app.py");
+    let doc = project.documents.open(&opened).unwrap().id;
+    project
+        .documents
+        .replace_all(
+            doc,
+            concat!(
+                "class Base:\n",
+                "    pass\n",
+                "\n",
+                "class Mixin:\n",
+                "    pass\n",
+                "\n",
+                "class Child(Base):\n",
+                "    pass\n",
+                "\n",
+                "class OpenOnly(Mixin):\n",
+                "    pass\n",
+            ),
+        )
+        .unwrap();
+
+    let all = ops::nav::nav_inheritance(&p.host, WINDOW).await.unwrap();
+
+    // The live text wins: `Child` lost the disk file's `Mixin` base, and the classes only
+    // the disk file had are gone.
+    assert_eq!(find(&all, "Child").bases, vec!["Base".to_string()]);
+    assert_eq!(find(&all, "OpenOnly").bases, vec!["Mixin".to_string()]);
+    assert!(all.iter().all(|c| c.name != "Qualified" && c.name != "Generic"), "stale indexed classes: {all:#?}");
+    // The open file's classes appear once, under the index's canonical path.
+    let app = p.root.join("src/app.py");
+    let mut live: Vec<&str> = all.iter().filter(|c| c.path.0 == app).map(|c| c.name.as_str()).collect();
+    live.sort_unstable();
+    assert_eq!(live, ["Base", "Child", "Mixin", "OpenOnly"]);
+    // Unopened indexed files still answer from the index.
+    assert_eq!(find(&all, "Stub").bases, vec!["Base".to_string()]);
+    assert!(find(&all, "DepBase").bases.is_empty());
+}
+
+/// Live classes of an open Python buffer are reused by document version: a same-version
+/// request parses nothing, and an edit re-parses the cached syntax tree incrementally.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn open_python_classes_are_reused_by_version() {
+    let p = open().await;
+    let project = p.host.project(WINDOW).unwrap();
+    let app = p.root.join("src/app.py");
+    let doc = project.documents.open(&app).unwrap().id;
+    let first = "class Base:\n    pass\n\nclass Child(Base):\n    pass\n";
+    project.documents.replace_all(doc, first).unwrap();
+
+    let before = project.syntax.stats();
+    let all = ops::nav::nav_inheritance(&p.host, WINDOW).await.unwrap();
+    assert_eq!(find(&all, "Child").bases, vec!["Base".to_string()]);
+    let parsed = project.syntax.stats();
+    assert_eq!(
+        (parsed.full_parses, parsed.incremental_parses),
+        (before.full_parses + 1, before.incremental_parses),
+        "the first request parses the open buffer from scratch"
+    );
+
+    // The same version answers from the live-class cache without touching the syntax tree.
+    let again = ops::nav::nav_inheritance(&p.host, WINDOW).await.unwrap();
+    assert_eq!(find(&again, "Child").bases, vec!["Base".to_string()]);
+    let reused = project.syntax.stats();
+    assert_eq!(
+        (reused.full_parses, reused.incremental_parses),
+        (parsed.full_parses, parsed.incremental_parses),
+        "the same version reuses the cached classes"
+    );
+
+    // An edit bumps the version and re-parses the cached tree incrementally.
+    let second = "class Base:\n    pass\n\nclass Child(Base, Mixin):\n    pass\n";
+    project.documents.replace_all(doc, second).unwrap();
+    let edited = ops::nav::nav_inheritance(&p.host, WINDOW).await.unwrap();
+    assert_eq!(find(&edited, "Child").bases, vec!["Base".to_string(), "Mixin".to_string()]);
+    let incremental = project.syntax.stats();
+    assert_eq!(
+        (incremental.full_parses, incremental.incremental_parses),
+        (reused.full_parses, reused.incremental_parses + 1),
+        "an edit re-parses the cached tree incrementally"
+    );
+
+    // The incrementally re-parsed classes match a fresh parse of the live text.
+    let fresh = ide_language::Syntax::new().class_bases(&ide_core::LanguageId::new("python"), second);
+    let expected: Vec<_> = fresh.into_iter().map(|c| (c.name, c.line, c.col, c.bases)).collect();
+    let live: Vec<_> =
+        edited.iter().filter(|c| c.path.0 == app).map(|c| (c.name.clone(), c.line, c.col, c.bases.clone())).collect();
+    assert_eq!(live, expected);
+}
+
+/// `nav_python_library_imports` and `nav_python_stubs` read open documents' metadata
+/// without copying their text, for Python and non-Python documents alike.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn python_nav_commands_read_open_document_metadata() {
+    let p = open().await;
+    let project = p.host.project(WINDOW).unwrap();
+
+    // An open Python buffer answers the library-import query (the temp project has no interpreter).
+    let app = p.root.join("src/app.py");
+    let py = project.documents.open(&app).unwrap().id;
+    let imports = ops::nav::nav_python_library_imports(&p.host, WINDOW, py, "Missing".into(), ide_core::RequestId(1))
+        .await
+        .unwrap();
+    assert!(imports.is_empty(), "no interpreter in the temp project: {imports:?}");
+
+    // A non-Python buffer is rejected by its language.
+    let notes = p.root.join("notes.txt");
+    std::fs::write(&notes, "class Fake(Base): pass\n").unwrap();
+    let text = project.documents.open(&notes).unwrap().id;
+    assert_ne!(project.documents.language(text).unwrap().as_str(), "python");
+    let imports = ops::nav::nav_python_library_imports(&p.host, WINDOW, text, "Missing".into(), ide_core::RequestId(2))
+        .await
+        .unwrap();
+    assert!(imports.is_empty());
+
+    // A document that is neither open nor a notebook cell is an error, not a panic.
+    let unknown = ide_core::DocId::next();
+    let missing =
+        ops::nav::nav_python_library_imports(&p.host, WINDOW, unknown, "Missing".into(), ide_core::RequestId(3)).await;
+    assert!(missing.is_err());
+
+    // An open stub counterpart is found by document id and linked to its implementation.
+    let module = p.root.join("src/mod.py");
+    let stub = p.root.join("src/mod.pyi");
+    std::fs::write(&module, "def work() -> int:\n    return 1\n").unwrap();
+    std::fs::write(&stub, "def work() -> int: ...\n").unwrap();
+    let module_doc = project.documents.open(&module).unwrap().id;
+    project.documents.open(&stub).unwrap();
+    let links = ops::nav::nav_python_stubs(&p.host, WINDOW, module_doc).await.unwrap();
+    assert_eq!(links.counterpart.map(|path| path.0), Some(stub.clone()));
+    assert_eq!(links.links.iter().map(|link| link.name.as_str()).collect::<Vec<_>>(), ["work"]);
+
+    // A counterpart only on disk is still found by its file.
+    let disk = p.root.join("src/disk.py");
+    let disk_stub = p.root.join("src/disk.pyi");
+    std::fs::write(&disk, "def other() -> int:\n    return 2\n").unwrap();
+    std::fs::write(&disk_stub, "def other() -> int: ...\n").unwrap();
+    let disk_doc = project.documents.open(&disk).unwrap().id;
+    let links = ops::nav::nav_python_stubs(&p.host, WINDOW, disk_doc).await.unwrap();
+    assert_eq!(links.counterpart.map(|path| path.0), Some(disk_stub));
+    assert_eq!(links.links.iter().map(|link| link.name.as_str()).collect::<Vec<_>>(), ["other"]);
+
+    // A non-Python document has no stub counterpart.
+    let links = ops::nav::nav_python_stubs(&p.host, WINDOW, text).await.unwrap();
+    assert!(links.counterpart.is_none());
+}
+
 /// A class of an installed package is not indexed: its file and the packages beside it answer.
 #[tokio::test(flavor = "multi_thread")]
 async fn classes_of_installed_packages_are_found_on_request() {

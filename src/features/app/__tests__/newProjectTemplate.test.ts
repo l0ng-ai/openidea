@@ -36,6 +36,16 @@ describe("new project field templates", () => {
     expect(render("{{missing|part:0}}", gav)).toBe("");
   });
 
+  it("makes identifiers of keywords and leading digits", () => {
+    const v = { java: "com.new.in._", kotlin: "in.co.switch.object", fine: "com.news.record" };
+    expect(render("{{java|java-package}}", v)).toBe("com.new_.in.__");
+    expect(render("{{kotlin|kotlin-package}}", v)).toBe("in_.co.switch.object_");
+    expect(render("{{fine|java-package|kotlin-package}}", v)).toBe("com.news.record");
+    const all = (template: string, names: string[]) => names.map((name) => render(template, { name }));
+    expect(all("{{name|snake|cname}}", ["3d-engine", "new"])).toEqual(["lib3d_engine", "libnew"]);
+    expect(all("{{name|snake|cname}}", ["engine-3d", "news"])).toEqual(["engine_3d", "news"]);
+  });
+
   it("fills defaults in field order and keeps edited values", () => {
     const fields = [
       text("group", "com.example"),
@@ -76,6 +86,7 @@ describe("new project field templates", () => {
 describe("Android generator", () => {
   const source = readFileSync(resolve(import.meta.dirname, "../../../../generators/android.toml"), "utf8");
   const packageField = text("package", "", /^pattern = '(.+)'$/m.exec(source)?.[1] ?? null);
+  const template = /^default = "(.+)"$/m.exec(source.slice(source.indexOf('id = "package"')))?.[1] ?? "";
   const namePattern = /^name-pattern = '(.+)'$/m.exec(source)?.[1] ?? "";
 
   it.each([
@@ -101,6 +112,11 @@ describe("Android generator", () => {
     expect(fieldError(packageField, value) === null).toBe(valid);
   });
 
+  it("has a valid default for a project named like a keyword", () => {
+    for (const name of ["Switch", "object", "in"])
+      expect(fieldError(packageField, render(template, { name }))).toBeNull();
+  });
+
   it.each([
     ["My Application", true],
     ["2048 game", true],
@@ -113,5 +129,36 @@ describe("Android generator", () => {
     ["amp&", false],
   ])("project name %j valid: %s", (value, valid) => {
     expect(new RegExp(namePattern, "u").test(value)).toBe(valid);
+  });
+});
+
+describe.each([
+  ["java", ["switch", "new", "default", "_"], ["in", "object", "record"]],
+  ["kotlin", ["in", "object", "when", "typeof"], ["switch", "new", "default"]],
+  ["ktor", ["in", "object", "when", "typeof"], ["switch", "new", "default"]],
+])("%s generator package", (id, keywords, allowed) => {
+  const source = readFileSync(resolve(import.meta.dirname, `../../../../generators/${id}.toml`), "utf8");
+  const section = source.slice(source.indexOf('id = "package"'));
+  const field = text("package", "", /^pattern = '(.+)'$/m.exec(section)?.[1] ?? null);
+  const template = /^default = "(.+)"$/m.exec(section)?.[1] ?? "";
+  const valid = (value: string) => fieldError(field, value) === null;
+
+  it("can't have a keyword as a segment", () => {
+    for (const k of keywords) {
+      expect([k, `com.${k}`, `${k}.app`, `com.${k}.app`].filter(valid)).toEqual([]);
+      expect([`com.${k}s`, `com.my${k}`, `com.${k}_`].filter((v) => !valid(v))).toEqual([]);
+    }
+    expect(allowed.filter((k) => !valid(`com.example.${k}`))).toEqual([]);
+    expect(["com..app", "com.example.", "com.1app", "com.my-app"].filter(valid)).toEqual([]);
+  });
+
+  it("has a valid default whatever the group and the name", () => {
+    for (const word of [...keywords, ...allowed, "3d"]) {
+      const artifact = word.toUpperCase();
+      const group = word === "3d" ? "com.acme" : `${word}.acme`;
+      expect(valid(render(template, { group, artifact, name: artifact }))).toBe(true);
+    }
+    for (const word of allowed)
+      expect(render(template, { group: `com.${word}`, artifact: word, name: word })).toBe(`com.${word}.${word}`);
   });
 });

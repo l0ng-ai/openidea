@@ -32,22 +32,18 @@ import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
 import { relativeDir, useProject } from "@/platform/project";
-import {
-  Icon,
-  IconButton,
-  Menu,
-  type MenuItem,
-  SplitGroup,
-  SplitHandle,
-  SplitPanel,
-  T,
-  fileIconName,
-  isPopupOpen,
-} from "@/ui";
+import { IconButton, Menu, type MenuItem, SplitGroup, SplitHandle, SplitPanel, T, isPopupOpen } from "@/ui";
+import { ChangedFileIcon } from "@/ui/ChangedFileIcon";
 import { lockScrollbarCursor } from "@/ui/dragCursor";
 import { scrollNow } from "@/ui/Scrollbar";
 import { editorService, usePaneShown, type EditorInput } from "@/workbench/contributions";
-import { combinedDiffDocumentOwner, setAllInOneDiff, type CombinedDiffData } from "./allInOneDiff";
+import {
+  clearCombinedDiffFile,
+  combinedDiffDocumentOwner,
+  setAllInOneDiff,
+  setCombinedDiffFile,
+  type CombinedDiffData,
+} from "./allInOneDiff";
 import type { DiffKind } from "./cm";
 import {
   ResolvedDiffEditor,
@@ -58,7 +54,7 @@ import {
   type DiffViewState,
 } from "./DiffEditor";
 import { DiffFontZoomIndicator, DiffFontZoomProvider, useDiffFontZoomSurface } from "./diffFontZoom";
-import { diffInput, hasGitlink, openDiff, sideFile, withChain, type DiffData } from "./diffInput";
+import { diffInput, hasGitlink, openDiff, sideFile, takeOpenedCombined, withChain, type DiffData } from "./diffInput";
 import { combinedDiffToolbars } from "./diffViewerProviders";
 import { focusedDiffNavigator, setFocusedDiffNavigator, type DiffNavigator } from "./diffNavigator";
 import { loadDiffOptions, saveDiffOptions } from "./diffOptions";
@@ -440,6 +436,8 @@ function CombinedDiffOverview({
   );
 }
 
+const NONE_FOLDED: ReadonlySet<string> = new Set();
+
 /** Height of a block not measured yet: its header and a short diff. */
 const ESTIMATE = 200;
 /**
@@ -456,9 +454,11 @@ export interface CombinedDiffItem {
   detail?: string;
 }
 
-/** Scrolls the view to the block of an item. */
 export interface CombinedDiffHandle {
+  /** Scrolls the view to the block of an item. */
   reveal(key: string): void;
+  /** The text on the right of an item's diff: `null` when it has none, `undefined` while it isn't shown. */
+  shownText(key: string): string | null | undefined;
 }
 
 // Memoized: selecting a file elsewhere (a file list beside the view) mustn't render every diff again.
@@ -482,6 +482,7 @@ const Block = memo(function Block({
   onStepDifference,
   onStepFile,
   onBlockFocus,
+  fileActions,
 }: {
   entry: CombinedDiffItem;
   diffKey: string;
@@ -513,6 +514,7 @@ const Block = memo(function Block({
   onStepDifference: (dir: 1 | -1) => void;
   onStepFile: (dir: 1 | -1) => void;
   onBlockFocus: (key: string) => void;
+  fileActions?: (key: string) => ReactNode;
 }) {
   const item = entry.data;
   // A block mounted collapsed creates its diff once expanded.
@@ -565,6 +567,7 @@ const Block = memo(function Block({
       onChunksChange(entry.key, diffKey, mode, chunks, ready, opaque),
     [onChunksChange, entry.key, diffKey, mode],
   );
+  const actions = fileActions?.(entry.key);
   return (
     <section
       className={styles.block}
@@ -572,7 +575,7 @@ const Block = memo(function Block({
       data-collapsed={collapsed || undefined}
       aria-label={name}
     >
-      <div className={styles.header} data-combined-header="">
+      <div className={clsx(styles.header, actions && styles.withActions)} data-combined-header="">
         <IconButton
           icon={collapsed ? "chevron-right" : "chevron-down"}
           title={collapsed ? "Expand File" : "Collapse File"}
@@ -597,13 +600,14 @@ const Block = memo(function Block({
         )}
         <span className={styles.sep} aria-hidden="true" />
         <div className={styles.file} title={`${item.path}\n${tx(KIND_LABEL[kind])}`}>
-          <Icon name={fileIconName(name)} size={16} />
+          <ChangedFileIcon path={kind === "deleted" ? null : item.path} name={name} />
           <span className={styles.name} style={{ color: KIND_COLOR[kind] }}>
             {name}
           </span>
           {gitlink && <span className={styles.dir}>{tx("Submodule")}</span>}
           {dir && <span className={styles.dir}>{dir}</span>}
         </div>
+        {actions && <div className={styles.fileActions}>{actions}</div>}
       </div>
       {/* Collapsing hides the diff instead of unmounting it, so expanding it doesn't load it again.
           A block scrolled away does unmount: its unsaved working-tree edits stay open in their
@@ -641,21 +645,41 @@ const Block = memo(function Block({
 export function CombinedDiffTab({ input }: { input: EditorInput }) {
   const data = input.data as CombinedDiffData;
   const close = useCallback(() => void editorService().closeInput?.(input.key), [input.key]);
+  // Publishes the active file, for the tree the diffs were opened from.
+  const activeFile = useRef<string | null>(null);
+  const onActiveFile = useCallback(
+    (diff: string) => {
+      activeFile.current = diff;
+      setCombinedDiffFile(input.key, diff, activeFile);
+    },
+    [input.key],
+  );
+  useEffect(() => {
+    if (activeFile.current) setCombinedDiffFile(input.key, activeFile.current, activeFile);
+    return () => clearCombinedDiffFile(input.key, activeFile);
+  }, [input.key]);
   // A partially staged file is listed twice (staged and unstaged), so blocks go by diff, not path.
   const entries = useMemo(() => data.items.map((item) => ({ key: diffInput(item).key, data: item })), [data.items]);
   // The diff opened (`revealKey`) picks the staged or the unstaged block of a partially staged file.
   const reveal =
     entries.find((e) => e.key === data.revealKey)?.key ??
     (data.reveal ? entries.find((e) => e.data.path === data.reveal)?.key : undefined);
+  // Opening another file of this change (or the same one again) reuses the tab.
+  const view = useRef<CombinedDiffHandle>(null);
+  useEffect(() => {
+    if (takeOpenedCombined(data) && reveal) view.current?.reveal(reveal);
+  }, [data, reveal]);
   const extraToolbars = combinedDiffToolbars();
   return (
     <CombinedDiffView
       items={entries}
       tabKey={input.key}
+      onActiveFile={onActiveFile}
       reveal={reveal}
+      handle={view}
       onClose={close}
       onSeparateTabs={(at) => {
-        // Back to one diff per file, at the file in view.
+        // Back to one diff per file, at the active file.
         setAllInOneDiff(false);
         void openDiff(withChain(data.items, at)).then(close);
       }}
@@ -674,13 +698,14 @@ export function CombinedDiffTab({ input }: { input: EditorInput }) {
 
 /**
  * Every file of `items` in one scrolling view, with its toolbar. `tabKey` owns the working
- * documents its diffs edit; `onSeparateTabs` (given the index in view) offers one tab per file.
+ * documents its diffs edit; `onSeparateTabs` (given the active index) offers one tab per file.
  * A view with a list of its files (`files`, beside the diffs) shares the toolbar: its controls
  * go before (`toolbarStart`) and after (`toolbarEnd`) the diff's.
  */
 export function CombinedDiffView({
   items: entries,
   tabKey,
+  onActiveFile,
   reveal,
   handle,
   empty = NO_CHANGES,
@@ -688,11 +713,15 @@ export function CombinedDiffView({
   onSeparateTabs,
   toolbarStart,
   toolbarEnd,
+  fileActions,
+  folded = NONE_FOLDED,
   phoneActions,
   files,
 }: {
   items: readonly CombinedDiffItem[];
   tabKey: string;
+  /** Called with the key of the item opened, navigated to or focused, not of one scrolled to. Stable. */
+  onActiveFile?: (key: string) => void;
   /** Key of the item to scroll to when the view opens. */
   reveal?: string;
   handle?: Ref<CombinedDiffHandle>;
@@ -703,13 +732,27 @@ export function CombinedDiffView({
   onSeparateTabs?: (index: number) => void;
   toolbarStart?: ReactNode;
   toolbarEnd?: ReactNode;
+  /** What stands at the end of an item's header. Stable while nothing in it changes: a new one renders every block. */
+  fileActions?: (key: string) => ReactNode;
+  /** Items the host folds: one that joins is collapsed, one that leaves is expanded. */
+  folded?: ReadonlySet<string>;
   /** On a phone, merge review actions and viewer options into one overflow menu. */
   phoneActions?: MenuItem[];
   files?: { content: ReactNode; label: string; storageKey: string };
 }) {
   const [actionsAnchor, setActionsAnchor] = useState<HTMLElement | null>(null);
   const items = useMemo(() => entries.map((e) => e.data), [entries]);
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(folded);
+  const [lastFolded, setLastFolded] = useState(folded);
+  if (folded !== lastFolded) {
+    setLastFolded(folded);
+    setCollapsed(
+      new Set([
+        ...[...collapsed].filter((key) => folded.has(key) || !lastFolded.has(key)),
+        ...[...folded].filter((key) => !lastFolded.has(key)),
+      ]),
+    );
+  }
   const [mode, setMode] = useState(() => loadDiffOptions().mode);
   const rootRef = useRef<HTMLDivElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
@@ -746,6 +789,8 @@ export function CombinedDiffView({
   const overviewRedrawRef = useRef<(() => void) | null>(null);
   const pendingJumpRef = useRef<PendingJump | null>(null);
   const activeKeyRef = useRef<string | null>(null);
+  /** The block last jumped to, which keeps its place until the user scrolls, clicks or folds a file. */
+  const anchorKeyRef = useRef<string | null>(null);
   const hasEnteredActiveRef = useRef(false);
   const userScrolledRef = useRef(false);
   const initialRevealDoneRef = useRef(false);
@@ -802,9 +847,22 @@ export function CombinedDiffView({
   });
   // A block's real height is only known once its diff loads, up to thousands of lines past the
   // estimate. The view moves with every block above it that grows, scrolling up too (the library
-  // skips that), or a reveal, Previous File and scrolling up land blocks early.
-  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) =>
-    item.end <= (instance.scrollOffset ?? 0);
+  // skips that), or a reveal, Previous File and scrolling up land blocks early. After a jump it moves
+  // with the blocks in view above its target too: loading, they would push the target out and unmount it.
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
+    const top = instance.scrollOffset ?? 0;
+    if (item.end <= top) return true;
+    const inView = item.start < top + (instance.scrollRect?.height ?? 0);
+    return inView && anchorKeyRef.current !== null && item.index < keysRef.current.indexOf(anchorKeyRef.current);
+  };
+
+  const activate = useCallback(
+    (key: string) => {
+      activeKeyRef.current = key;
+      onActiveFile?.(key);
+    },
+    [onActiveFile],
+  );
 
   /** Index of the block at the top of the view. */
   const current = useCallback(
@@ -812,35 +870,34 @@ export function CombinedDiffView({
     [virtualizer],
   );
 
+  /** Index of the file last focused or navigated to; once the user scrolls away, of the one in view. */
+  const activeIndex = useCallback(() => {
+    const list = keysRef.current;
+    if (!userScrolledRef.current) {
+      const focused = list.findIndex((key) => blockHandles.current.get(key)?.hasFocus());
+      if (focused >= 0) return focused;
+      const active = activeKeyRef.current ? list.indexOf(activeKeyRef.current) : -1;
+      if (active >= 0) return active;
+    }
+    return current();
+  }, [current]);
+
   const stepFile = useCallback(
     (dir: 1 | -1) => {
       const list = keysRef.current;
       if (!list.length) return;
-      let baseIdx = -1;
-      if (!userScrolledRef.current) {
-        for (let i = 0; i < list.length; i++) {
-          if (blockHandles.current.get(list[i]!)?.hasFocus()) {
-            baseIdx = i;
-            break;
-          }
-        }
-        if (baseIdx < 0 && activeKeyRef.current) {
-          const activeIdx = list.indexOf(activeKeyRef.current);
-          if (activeIdx >= 0) baseIdx = activeIdx;
-        }
-      }
-      if (baseIdx < 0) baseIdx = current();
-      const next = baseIdx + dir;
+      const next = activeIndex() + dir;
       if (next < 0 || next >= list.length) return;
       pendingJumpRef.current = null;
-      activeKeyRef.current = list[next]!;
+      activate(list[next]!);
       hasEnteredActiveRef.current = false;
       userScrolledRef.current = false;
       // Release focus from the previous file's editor so `rangeExtractor` unpins it and F7 starts at `next`.
       scrollRef.current?.focus({ preventScroll: true });
+      anchorKeyRef.current = list[next]!;
       virtualizer.scrollToIndex(next, { align: "start" });
     },
-    [current, virtualizer],
+    [activate, activeIndex, virtualizer],
   );
 
   const jumpToBlock = useCallback(
@@ -854,8 +911,9 @@ export function CombinedDiffView({
       if (at < 0) return;
       const focus = !!opts?.focus;
       const expand = opts?.expand ?? true;
+      anchorKeyRef.current = key;
       userScrolledRef.current = false;
-      activeKeyRef.current = key;
+      activate(key);
 
       if (expand && collapsedRef.current.has(key)) {
         pendingJumpRef.current = { key, target, focus, advanceOnEmpty: opts?.advanceOnEmpty };
@@ -898,7 +956,7 @@ export function CombinedDiffView({
       pendingJumpRef.current = { key, target, focus, advanceOnEmpty: opts?.advanceOnEmpty };
       virtualizer.scrollToIndex(at, { align: "start" });
     },
-    [virtualizer],
+    [activate, virtualizer],
   );
 
   const flushPendingJump = useCallback(
@@ -984,7 +1042,7 @@ export function CombinedDiffView({
       const startHandle = blockHandles.current.get(startKey);
       if (!collapsedRef.current.has(startKey) && startHandle?.isReady()) {
         if (startHandle.step(dir, { fromViewport })) {
-          activeKeyRef.current = startKey;
+          activate(startKey);
           hasEnteredActiveRef.current = true;
           userScrolledRef.current = false;
           pendingJumpRef.current = null;
@@ -1000,7 +1058,7 @@ export function CombinedDiffView({
         jumpToBlock(list[nextIdx]!, dir === 1 ? "first" : "last", { focus: true, advanceOnEmpty: dir });
       }
     },
-    [current, jumpToBlock],
+    [activate, current, jumpToBlock],
   );
 
   const revealBlock = useCallback(
@@ -1009,7 +1067,14 @@ export function CombinedDiffView({
     },
     [jumpToBlock],
   );
-  useImperativeHandle(handle, () => ({ reveal: revealBlock }), [revealBlock]);
+  useImperativeHandle(
+    handle,
+    () => ({
+      reveal: revealBlock,
+      shownText: (key) => (collapsedRef.current.has(key) ? undefined : blockHandles.current.get(key)?.text()),
+    }),
+    [revealBlock],
+  );
 
   const onBlockHandle = useCallback((key: string, h: DiffBlockHandle | null) => {
     if (h) blockHandles.current.set(key, h);
@@ -1040,16 +1105,26 @@ export function CombinedDiffView({
     [flushPendingJump],
   );
 
-  const onBlockFocus = useCallback((key: string) => {
-    activeKeyRef.current = key;
-    hasEnteredActiveRef.current = true;
-    userScrolledRef.current = false;
+  /** The user turned to something else: a jump still waiting for its block must not take the view there. */
+  const releaseJump = useCallback(() => {
+    pendingJumpRef.current = null;
+    anchorKeyRef.current = null;
   }, []);
+
+  const onBlockFocus = useCallback(
+    (key: string) => {
+      if (anchorKeyRef.current !== key) releaseJump();
+      activate(key);
+      hasEnteredActiveRef.current = true;
+      userScrolledRef.current = false;
+    },
+    [activate, releaseJump],
+  );
 
   const onUserScroll = useCallback(() => {
     userScrolledRef.current = true;
-    pendingJumpRef.current = null;
-  }, []);
+    releaseJump();
+  }, [releaseJump]);
 
   // Open at the first difference of the requested file (or the first file once async items arrive).
   useLayoutEffect(() => {
@@ -1060,11 +1135,21 @@ export function CombinedDiffView({
       jumpToBlock(targetKey, "first", { focus: false });
     } else {
       pendingJumpRef.current = { key: targetKey, target: "first", focus: false };
-      activeKeyRef.current = targetKey;
+      activate(targetKey);
       flushPendingJump(targetKey);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entries.length]);
+  // The virtualizer gives up a scroll when the browser moves the view meanwhile: it clamps the offset as
+  // the first blocks turn out shorter than estimated. A target left unmounted would never load, so scroll
+  // to it again until the jump is done or the user turns to something else.
+  useLayoutEffect(() => {
+    const key = pendingJumpRef.current?.key;
+    if (key === undefined || key !== anchorKeyRef.current) return;
+    const at = keys.indexOf(key);
+    if (at >= 0 && !virtualizer.getVirtualItems().some(({ index }) => index === at))
+      virtualizer.scrollToIndex(at, { align: "start" });
+  });
 
   const noop = useCallback(() => false, []);
   const combinedNav = useRef<DiffNavigator>({
@@ -1110,14 +1195,16 @@ export function CombinedDiffView({
     saveDiffOptions({ ...loadDiffOptions(), mode: next });
   };
   const toggle = useCallback(
-    (key: string) =>
+    (key: string) => {
+      releaseJump();
       setCollapsed((c) => {
         const s = new Set(c);
         if (s.has(key)) s.delete(key);
         else s.add(key);
         return s;
-      }),
-    [],
+      });
+    },
+    [releaseJump],
   );
   const allCollapsed = items.length > 0 && keys.every((key) => collapsed.has(key));
 
@@ -1150,18 +1237,21 @@ export function CombinedDiffView({
         data-combined-scroll
         onWheel={onUserScroll}
         onTouchStart={onUserScroll}
+        onPointerDown={releaseJump}
         onKeyDown={(e) => {
           if (
-            e.target === scrollRef.current &&
-            (e.key === "PageDown" ||
-              e.key === "PageUp" ||
-              e.key === "Home" ||
-              e.key === "End" ||
-              e.key === "ArrowDown" ||
-              e.key === "ArrowUp" ||
-              e.key === " ")
+            e.key === "PageDown" ||
+            e.key === "PageUp" ||
+            e.key === "Home" ||
+            e.key === "End" ||
+            e.key === "ArrowDown" ||
+            e.key === "ArrowUp" ||
+            e.key === " "
           ) {
-            onUserScroll();
+            // On a header button these keys scroll too, except the space that presses it; in a file they
+            // move the caret.
+            const onHeader = e.target instanceof Element && !!e.target.closest("[data-combined-header]");
+            if (e.target === scrollRef.current || (onHeader && e.key !== " ")) onUserScroll();
           }
         }}
       >
@@ -1197,6 +1287,7 @@ export function CombinedDiffView({
                   onStepDifference={stepDifference}
                   onStepFile={stepFile}
                   onBlockFocus={onBlockFocus}
+                  fileActions={fileActions}
                 />
               </div>
             ))}
@@ -1359,7 +1450,7 @@ export function CombinedDiffView({
                   icon="editor-only"
                   title="Show Files in Separate Diff Tabs"
                   size="small"
-                  onClick={() => onSeparateTabs(Math.max(0, current()))}
+                  onClick={() => onSeparateTabs(Math.max(0, activeIndex()))}
                 />
               )}
             </>

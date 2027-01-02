@@ -288,10 +288,17 @@ describe("Python f-string and t-string conversion", () => {
     [`x = (\n    t"a"¦\n    t"b"\n)\n`],
     [`x = (\n    f"a"  # one\n    f"b"¦\n)\n`],
     [`x = (\n    t"a"  # one\n    t"b"¦\n)\n`],
+    [`x = (\n    f"a"  # )\n    f"b"¦\n)\n`],
+    [`x = (\n    ")"\n    f"a"¦\n)\n`],
     [`x = f"a" \\\n    f"b"¦\n`],
     [`x = t"a" \\\n    t"b"¦\n`],
   ])("refuses implicit concatenation %j", async (marked) => {
     expect(await converted(marked)).toBeNull();
+  });
+
+  it("ignores brackets inside strings and comments in the lookback window", async () => {
+    expect(await converted(`x = (\n    "("\n    f"a"\n)\nf"b"¦\n`)).toBe(`x = (\n    "("\n    f"a"\n)\nt"b"\n`);
+    expect(await converted(`x = (\n    f"a"  # (\n)\nf"b"¦\n`)).toBe(`x = (\n    f"a"  # (\n)\nt"b"\n`);
   });
 
   it.each([

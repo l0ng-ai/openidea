@@ -32,11 +32,12 @@ import {
   resetUsages,
   showUsageResults,
   showUsagesPopup,
+  usagesTreeActions,
   useUsagesPopup,
 } from "./usages";
 import { viewContext, type CaretContext } from "./ipc";
 import { showBytecode } from "./bytecode";
-import { resetHierarchy, showHierarchy } from "./hierarchy";
+import { canExportHierarchy, resetHierarchy, showHierarchy } from "./hierarchy";
 import { installServerEvents, linterCovers } from "./servers";
 import { ServerStatus } from "./ServerStatus";
 import { reportProblems } from "./problemsReport";
@@ -223,6 +224,24 @@ export function activate(): () => void {
         run: rerunActiveUsages,
       },
       {
+        id: "usages.expandAll",
+        title: "Expand All",
+        category: "Find",
+        icon: "expand-all",
+        when: "projectOpen && activeToolWindow == 'usages'",
+        keyWhen: "!embeddedEditorFocus && !findBarFocus",
+        run: () => usagesTreeActions.setAll?.(false),
+      },
+      {
+        id: "usages.collapseAll",
+        title: "Collapse All",
+        category: "Find",
+        icon: "collapse-all",
+        when: "projectOpen && activeToolWindow == 'usages'",
+        keyWhen: "!embeddedEditorFocus && !findBarFocus",
+        run: () => usagesTreeActions.setAll?.(true),
+      },
+      {
         // IDEA's ExportToTextFile in the Find tool window.
         id: "usages.exportToTextFile",
         title: "Export to Text File…",
@@ -262,7 +281,8 @@ export function activate(): () => void {
         id: "navigate.typeHierarchy",
         title: "Type Hierarchy",
         category: "Navigate",
-        when: EDITOR_WHEN,
+        // IDEA: Ctrl+H works on a class selected in the Project tree as well as at the editor caret.
+        when: `${EDITOR_WHEN} || projectViewFocus`,
         run: () => showHierarchy("type"),
       },
       {
@@ -271,6 +291,18 @@ export function activate(): () => void {
         category: "Navigate",
         when: EDITOR_WHEN,
         run: () => showHierarchy("method"),
+      },
+      {
+        // IDEA's ExportToTextFile in the Hierarchy tool window.
+        id: "hierarchy.exportToTextFile",
+        title: "Export to Text File…",
+        description: "Save the hierarchy as a text file",
+        category: "Navigate",
+        icon: "export",
+        when: "projectOpen && activeToolWindow == 'hierarchy'",
+        keywords: ["hierarchy", "callers", "subtypes", "save", "report", "txt"],
+        enabled: () => canExportHierarchy(),
+        run: () => import("./hierarchyExport").then((m) => m.exportHierarchyToTextFile()),
       },
       {
         id: "view.showBytecode",

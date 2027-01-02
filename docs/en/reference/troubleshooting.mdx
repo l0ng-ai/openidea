@@ -70,6 +70,16 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 ./OpenIDEA_<version>_amd64.AppImage
 
 The page is then drawn without the GPU, so dragging large panels can be slower. To keep either setting for launches from the application menu with the deb or rpm package, copy `/usr/share/applications/OpenIDEA.desktop` to `~/.local/share/applications/` and change its `Exec=` line, for example to `Exec=env GDK_BACKEND=x11 openidea`.
 
+## Menus and hovering lag on Linux with an old graphics chip
+
+On some old graphics chips, such as Intel HD Graphics 4600, WebKitGTK draws slower on the GPU than on the CPU, and menus lag behind the pointer. Start OpenIDEA without GPU drawing:
+
+```sh
+WEBKIT_DISABLE_COMPOSITING_MODE=1 ./OpenIDEA_<version>_amd64.AppImage
+```
+
+To keep it for launches from the application menu, change `Exec=` as described above.
+
 ## OpenIDEA exits at startup with a data directory error
 
 `OPENIDEA_LOCAL_DATA_DIR` is set to a relative path or to a folder that can't be written. Fix or remove the variable. See [Move the local data](/en/reference/data-directories#move-the-local-data).

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorState, type Extension } from "@codemirror/state";
 import { languages } from "@codemirror/language-data";
-import { EditorView, GutterMarker, gutter, lineNumbers } from "@codemirror/view";
+import { EditorView, GutterMarker, gutter, lineNumbers, type DecorationSet, type ViewPlugin } from "@codemirror/view";
 import { breakpointGutter, lookOf } from "../editor/breakpointGutter";
 import { executionPoint } from "../editor/execution";
 import { runToCursorInlay } from "../editor/runToCursor";
@@ -758,6 +758,37 @@ describe("execution point", () => {
     useExecutionPoint.setState({ path: null, values: {} });
     await flush();
     expect(view.dom.querySelector(`.${styles.execLine}`)).toBeNull();
+  });
+
+  it("does not rebuild inline values on selection-only transactions", async () => {
+    const parser = await languages.find((l) => l.name === "Python")!.load();
+    const extension = executionPoint(ctx);
+    const view = new EditorView({
+      state: completedSyntaxState(
+        EditorState.create({
+          doc: "x = 1\ny = x + 1\nprint(y)",
+          extensions: [parser, lineNumbers(), breakpointGutter(ctx), extension],
+        }),
+      ),
+      parent: document.body,
+    });
+    views.push(view);
+    useExecutionPoint.setState({ path: ctx.path, line: 1, top: true, values: { x: "1", y: "2" } });
+    await flush();
+    const inline = (extension as readonly Extension[])[2] as ViewPlugin<{ decorations: DecorationSet }>;
+    const plugin = view.plugin(inline)!;
+    const decorations = plugin.decorations;
+    expect(decorations.size).toBeGreaterThan(0);
+
+    // Moving the cursor or dragging a selection must not rebuild the inline values.
+    view.dispatch({ selection: { anchor: 3 } });
+    expect(plugin.decorations).toBe(decorations);
+
+    // Real document edits still rebuild them.
+    view.dispatch({ changes: { from: 0, insert: "z = 0\n" } });
+    expect(plugin.decorations).not.toBe(decorations);
+    useExecutionPoint.setState({ path: null, values: {} });
+    await flush();
   });
 
   it("shows and clears marked object labels on inline values reactively per session", async () => {

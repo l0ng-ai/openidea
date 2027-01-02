@@ -645,11 +645,17 @@ fn fixed_edits(unsaved: &str, formatted: &str) -> IdeResult<Vec<TextEdit>> {
         .collect())
 }
 
+/// Above this many edits (e.g. `vscode-json-language-server` emitting one edit per token on a
+/// minified file), coalesce them through a line diff: applying tens of thousands of edits to one
+/// long line is O(E * L) in CodeMirror and in incremental LSP sync.
+const COALESCE_EDITS_THRESHOLD: usize = 256;
+
 /// Some language servers (Vue's, for one) answer Reformat Code with one edit replacing the
-/// whole file; applied as is, it moves the caret and the view to the top of the file. The same
-/// result as one edit per changed region keeps them where they were.
+/// whole file; applied as is, it moves the caret and the view to the top of the file. Others
+/// (`vscode-json-language-server` on minified JSON) answer with tens of thousands of single-line
+/// edits. Re-diffing both through `ide_text::Document` produces one edit per changed region.
 fn minimal_edits(text: &str, edits: Vec<TextEdit>) -> Vec<TextEdit> {
-    if !edits.iter().any(|e| e.range.end.line > e.range.start.line) {
+    if edits.len() <= COALESCE_EDITS_THRESHOLD && !edits.iter().any(|e| e.range.end.line > e.range.start.line) {
         return edits;
     }
     let original = ide_text::Document::new(text);
@@ -1238,7 +1244,7 @@ async fn provider_edits(
     let mut selected = None;
     if forced_dprint || auto_dprint {
         project.require_file_trust(&snap.path)?;
-        let tools = Tools::new(&host.local_data_dir);
+        let tools = Tools::new(&host.local_data_dir).with_downloads(settings.tool_downloads.clone());
         let custom = ide_sdk::apply::setting_path(&root, &dprint.path);
         let (path, root) = (snap.path.clone(), root.clone());
         let covers =
@@ -1272,7 +1278,10 @@ async fn provider_edits(
     {
         takes_over = project_takes_over(tool, snap.language.as_str(), &snap.path, || {
             let custom = ide_sdk::apply::setting_path(&root, &settings.languages.formatter(tool).path);
-            Tools::new(&host.local_data_dir).formatter_command(tool.name(), &snap.path, custom.as_deref()).is_ok()
+            Tools::new(&host.local_data_dir)
+                .with_downloads(settings.tool_downloads.clone())
+                .formatter_command(tool.name(), &snap.path, custom.as_deref())
+                .is_ok()
         });
         if !takes_over
             && match doc {
@@ -1331,7 +1340,7 @@ async fn provider_edits(
             .await
             .map_err(|e| IdeError::internal(e.to_string()))?;
     }
-    let tools = Tools::new(&host.local_data_dir);
+    let tools = Tools::new(&host.local_data_dir).with_downloads(settings.tool_downloads.clone());
     let unsupported_range = range.is_some() && !formatter::supports_range(tool, &config);
     let project_root = root.clone();
     let configuration_directory = settings.languages.ruff.configuration_directory.clone();
@@ -2445,6 +2454,48 @@ file_put_contents($file, str_replace('  echo', '    echo', file_get_contents($fi
         // Single-line edits are already minimal and pass through.
         let small = vec![TextEdit { range: Range::new(Pos::new(1, 0), Pos::new(1, 2)), new_text: String::new() }];
         assert_eq!(minimal_edits(text, small.clone()), small);
+    }
+
+    #[test]
+    fn many_single_line_edits_coalesce_into_minimal_regions() {
+        // Simulates `vscode-json-language-server` expanding a minified single-line JSON with one
+        // edit per token whitespace gap (#15722).
+        let items: Vec<String> =
+            (0..300).map(|i| format!(r#"{{"id":{i},"name":"item_{i}","tags":["a","b"]}}"#)).collect();
+        let minified = format!(r#"{{"data":[{}]}}"#, items.join(","));
+        let formatted = format!(
+            "{{\n  \"data\": [\n{}\n  ]\n}}",
+            (0..300)
+                .map(|i| format!(
+                    "    {{\n      \"id\": {i},\n      \"name\": \"item_{i}\",\n      \"tags\": [\n        \"a\",\n        \"b\"\n      ]\n    }}"
+                ))
+                .collect::<Vec<_>>()
+                .join(",\n")
+        );
+        let raw_bytes = minified.as_bytes();
+        let fmt_bytes = formatted.as_bytes();
+        let (mut ri, mut fi) = (0usize, 0usize);
+        let mut granular = Vec::new();
+        while ri < raw_bytes.len() && fi < fmt_bytes.len() {
+            if raw_bytes[ri] == fmt_bytes[fi] {
+                ri += 1;
+                fi += 1;
+                continue;
+            }
+            let start = fi;
+            while fi < fmt_bytes.len() && matches!(fmt_bytes[fi], b' ' | b'\n') {
+                fi += 1;
+            }
+            let col = ri as u32;
+            granular.push(TextEdit {
+                range: Range::new(Pos::new(0, col), Pos::new(0, col)),
+                new_text: formatted[start..fi].to_owned(),
+            });
+        }
+        assert!(granular.len() > COALESCE_EDITS_THRESHOLD);
+        let edits = minimal_edits(&minified, granular);
+        assert_eq!(edits.len(), 1);
+        assert_eq!(after(&minified, &edits), formatted);
     }
 
     #[test]

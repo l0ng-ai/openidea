@@ -23,6 +23,7 @@ import {
   type HttpPreScriptResult,
   type HttpScriptResult,
 } from "@/platform/ipc";
+import { openExternalUrl } from "@/platform/openUrl";
 import { hasMachineRoute } from "@/platform/tauriCore";
 import { isWebMode } from "@/platform/webBridge";
 import { editorService, notifications } from "@/workbench/contributions";
@@ -49,7 +50,7 @@ import { formatBinding, hasPrimaryModifier, hostBinding, registerKeyClaim, short
 import { CookiesDialog } from "./CookiesDialog";
 import { COPY_RESPONSE_BODY } from "./copyResponse";
 import { dispositionFilename, SAVE_RESPONSE_BODY, saveResponseBody } from "./saveResponse";
-import { bodyKind, formatMs, formatSize, prettyBody } from "./format";
+import { bodyKind, formatMs, formatResponseSize, prettyBody } from "./format";
 import { previewDocument } from "./htmlPreview";
 import { cancelRunning, clearHistory, refreshHistory, selectEntry, selectRunning, useHttpClient } from "./store";
 import styles from "./HttpClient.module.css";
@@ -249,7 +250,7 @@ function ExchangeView({ ex, streaming = false }: { ex: HttpExchange; streaming?:
             <span className={styles.meta} title={`Headers after ${formatMs(r.ttfbMs)}`}>
               {streaming ? tx("Streaming") : formatMs(r.totalMs)}
             </span>
-            <span className={styles.meta}>{formatSize(r.size)}</span>
+            <span className={styles.meta}>{formatResponseSize(r)}</span>
             {!streaming && r.stopped && <span className={styles.meta}>{tx("Stopped")}</span>}
             {!streaming && ex.entry.error && (
               <span className={styles.metaError} title={ex.entry.error}>
@@ -408,12 +409,14 @@ function ExchangeView({ ex, streaming = false }: { ex: HttpExchange; streaming?:
               }
             >
               {binaryFilename ? `${binaryFilename} · ` : ""}
-              {r.contentType ?? tx("unknown type")}, {formatSize(r.size)}
+              {r.contentType ?? tx("unknown type")}, {formatResponseSize(r)}
             </EmptyState>
           ) : page != null ? (
             <div className={styles.preview}>
               <iframe sandbox="" referrerPolicy="no-referrer" srcDoc={page} title={tx("Response preview")} />
-              {r.truncated && <div className={styles.truncated}>{`… truncated (${formatSize(r.size)} received)`}</div>}
+              {r.truncated && (
+                <div className={styles.truncated}>{`… truncated (${formatResponseSize(r)} received)`}</div>
+              )}
             </div>
           ) : (
             <pre className={styles.pre} aria-label={tx("Response body")}>
@@ -423,10 +426,10 @@ function ExchangeView({ ex, streaming = false }: { ex: HttpExchange; streaming?:
                   ? tokenSpans(body, 0, body.length, tokens)
                   : body}
               {r.truncated && (
-                <span className={styles.truncated}>{`\n… truncated (${formatSize(r.size)} received)`}</span>
+                <span className={styles.truncated}>{`\n… truncated (${formatResponseSize(r)} received)`}</span>
               )}
               {!streaming && r.stopped && (
-                <span className={styles.truncated}>{`\n… stopped (${formatSize(r.size)} received)`}</span>
+                <span className={styles.truncated}>{`\n… stopped (${formatResponseSize(r)} received)`}</span>
               )}
               {!streaming && ex.entry.error && (
                 <span className={clsx(styles.truncated, styles.statusError)}>{`\n… ${ex.entry.error}`}</span>
@@ -565,9 +568,12 @@ function ScriptResult({ script }: { script: HttpScriptResult }) {
         </table>
       )}
       {script.logs.length > 0 && (
-        <pre className={styles.pre} aria-label={tx("Log")}>
-          {script.logs.join("\n")}
-        </pre>
+        <section aria-labelledby="http-response-handler-log">
+          <h3 id="http-response-handler-log" className={styles.scriptSectionTitle}>
+            {tx("Response handler log")}
+          </h3>
+          <pre className={styles.pre}>{script.logs.join("\n")}</pre>
+        </section>
       )}
     </>
   );
@@ -595,6 +601,9 @@ export function HttpClientView() {
   const exchange = useHttpClient((s) => s.exchanges.find((e) => e.entry.id === s.selected));
   const running = useHttpClient((s) => s.running);
   const viewingLive = useHttpClient((s) => s.viewingLive);
+  const pending = running?.signInUrl
+    ? tx("Waiting for sign-in in the browser…")
+    : running && tx`Sending request #${running.index + 1}…`;
   useEffect(() => {
     void refreshHistory();
   }, []);
@@ -607,7 +616,7 @@ export function HttpClientView() {
               type="button"
               className={clsx(styles.entry, viewingLive && styles.entrySelected)}
               onClick={selectRunning}
-              title={running.live?.entry.url ?? running.url ?? tx`Sending request #${running.index + 1}…`}
+              title={running.live?.entry.url ?? running.url ?? pending ?? undefined}
             >
               <Spinner size={12} />
               {running.live?.response ? (
@@ -617,10 +626,10 @@ export function HttpClientView() {
                   </span>
                   <span className={styles.method}>{running.live.entry.method}</span>
                   <span className={styles.url}>{running.live.entry.name ?? running.live.entry.url}</span>
-                  <span className={styles.when}>{formatSize(running.live.response.size)}</span>
+                  <span className={styles.when}>{formatResponseSize(running.live.response)}</span>
                 </>
               ) : (
-                <span className={styles.url}>{tx`Sending request #${running.index + 1}…`}</span>
+                <span className={styles.url}>{pending}</span>
               )}
             </button>
           )}
@@ -643,14 +652,19 @@ export function HttpClientView() {
           ) : (
             <div className={styles.pending} role="status">
               <div className={styles.pendingLine}>
-                <Spinner size={12} /> {tx`Sending request #${running.index + 1}…`}
+                <Spinner size={12} /> {pending}
               </div>
               {running.method && (
                 <div className={styles.pendingRequest}>
                   <span className={styles.pendingMethod}>{running.method}</span> {running.url}
                 </div>
               )}
-              <div>
+              <div className={styles.pendingActions}>
+                {running.signInUrl && (
+                  <Button onClick={() => void openExternalUrl(running.signInUrl!)}>
+                    <T>Open Page Again</T>
+                  </Button>
+                )}
                 <Button onClick={cancelRunning}>
                   <T>Stop Request</T>
                 </Button>

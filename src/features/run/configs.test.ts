@@ -25,7 +25,7 @@ import { registerBuiltinTypes } from "./types";
 // After "./types": tomcat → buildUpdate → store → types is a cycle; importing tomcat first
 // would freeze tomcatType at undefined inside BUILTIN_TYPES.
 import { tomcatType } from "./tomcat";
-import { envFromRows } from "./EnvDialog";
+import { envFromRows } from "@/ui/EnvDialog";
 import { configRemoved, defaultSelection, rerunConfig, useRun, type RunSession } from "./store";
 
 const cfg = (over: Partial<RunConfig> & { id: string }): RunConfig => ({
@@ -496,7 +496,7 @@ describe("context configuration", () => {
 
   it("takes the interpreter from a Django runserver config without its arguments", () => {
     const runserver = (command: string, args: string[]) =>
-      cfg({ id: "django:runserver", kind: "python", command, args: [...args, "manage.py", "runserver"] });
+      cfg({ id: "django:runserver", kind: "django", command, args: [...args, "manage.py", "runserver"] });
     expect(contextConfig("tools/seed.py", [runserver(".venv/bin/python", [])])).toMatchObject({
       command: "../.venv/bin/python",
       cwd: "tools",

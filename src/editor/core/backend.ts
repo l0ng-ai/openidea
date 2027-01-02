@@ -215,6 +215,7 @@ const EXT_LANG: Record<string, string> = {
   bat: "bat",
   cmd: "bat",
   sql: "sql",
+  properties: "properties",
   xml: "xml",
   svg: "xml",
   vue: "vue",

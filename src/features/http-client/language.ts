@@ -4,11 +4,9 @@
  * request lines, headers, `{{variables}}`, `< file` includes and `< {% %}` /
  * `> {% %}` script blocks.
  */
-import { LanguageDescription, LanguageSupport, StreamLanguage, type StreamParser } from "@codemirror/language";
+import { LanguageSupport, StreamLanguage, type StreamParser } from "@codemirror/language";
 import { javascript } from "@codemirror/legacy-modes/mode/javascript";
-import { INLINE_SCRIPT, METHODS, REQUEST_KINDS, scriptEnd } from "./scriptScan";
-
-export { METHODS };
+import { INLINE_SCRIPT, REQUEST_KINDS, scriptEnd } from "./scriptScan";
 
 const scripts = javascript as StreamParser<ScriptState>;
 type ScriptState = Record<string, unknown>;
@@ -191,7 +189,7 @@ export const httpParser: StreamParser<State> = {
     if (state.part === "start") {
       state.part = "rest";
 
-      if (stream.match(/^\s*(<>|>>!?|>|<)\s/)) {
+      if (stream.match(/^\s*(<>|>>!?|>|<@?)\s/)) {
         stream.skipToEnd();
         return "meta";
       }
@@ -233,8 +231,4 @@ export const httpParser: StreamParser<State> = {
 
 export const httpLanguage = StreamLanguage.define(httpParser);
 
-export const httpLanguageDescription = LanguageDescription.of({
-  name: "HTTP",
-  extensions: ["http", "rest"],
-  support: new LanguageSupport(httpLanguage),
-});
+export const httpSupport = new LanguageSupport(httpLanguage);
