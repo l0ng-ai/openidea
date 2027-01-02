@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ClassInheritance, HierarchyItem, OutlineItem } from "@/bindings";
+import type { LazyComponent } from "@/ui/lazy";
 import type { MemoryBackend } from "@/editor/core/backend";
 import { whenSynced } from "@/editor/api";
 import { forgetInheritanceGraph } from "@/editor/navigation/inheritanceGraph";
@@ -340,10 +341,18 @@ it("lists a Python class's subtypes with edits not saved yet, also made while th
   expect(shown()).toEqual([["Direct", 2]]);
 });
 
-it("closes the hierarchy of a local project when a host's at the same path is opened", () => {
+/** What opening the tool window does first. */
+const preloadHierarchy = async () => {
+  const { useContributions } = await import("@/workbench/contributions");
+  const window = useContributions.getState().toolWindows.get("hierarchy")!;
+  await (window.component as LazyComponent<{ id: string }>).preload();
+};
+
+it("closes the hierarchy of a local project when a host's at the same path is opened", async () => {
   const project = () => ({ root: "/p", name: "p" }) as never;
   useProject.setState({ project: project() });
   const dispose = activate();
+  await preloadHierarchy();
   useProject.setState({ project: project() });
   expect(useHierarchy.getState().root).not.toBeNull();
   useRemote.setState({
