@@ -14,6 +14,23 @@ Project layout, coding rules, commands, checks and the evidence a PR needs are i
   on a maintainer, `planned` is accepted, `needs-acceptance` has a fix waiting to be
   checked.
 
+## Keeping a fork up to date
+
+Keep your changes on topic branches. If your fork predates the **Sync fork** workflow,
+sync `main` once from `l0ng-ai/openidea` to get it. Enable GitHub Actions in your fork.
+
+- For one update, choose **Actions → Sync fork → Run workflow** on `main`. An authorized
+  integration can also dispatch it with `gh workflow run sync-fork.yml -R OWNER/REPO --ref main`.
+- For checks every five minutes, set the repository variable `OPENIDEA_SYNC_FORK` to `true`
+  under **Settings → Secrets and variables → Actions → Variables**. Remove it to stop
+  automatic checks. GitHub may delay runs or disable the schedule after 60 days of inactivity.
+
+Sync only fast-forwards `main`. If your fork has its own commits, the workflow leaves them
+alone. The built-in token skips push-triggered CI and may be unable to update workflow
+files. In that case, use GitHub's **Sync fork** button or set the Actions secret
+`OPENIDEA_SYNC_TOKEN` to a fine-grained token restricted to your fork with **Contents** and
+**Workflows** write access. Updates with this token can trigger CI in your fork.
+
 ## Pull requests
 
 - One problem per PR. If it resolves an issue, link it with `Closes #123`.
