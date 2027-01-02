@@ -373,7 +373,7 @@ export function TestTreeView({
       items.push({
         label: "Jump to Source",
         icon: "edit-source",
-        shortcut: "F4",
+        shortcut: shortcutLabel("view.jumpToSource", "F4"),
         disabled: !located,
         run: () => jumpToSource(node),
       });

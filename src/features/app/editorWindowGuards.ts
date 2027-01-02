@@ -50,6 +50,7 @@ export function installHibernationGuard(): () => void {
   const watched = [
     "databaseSessionState",
     "pullRequestDraft",
+    "unsavedMergeResult",
     "unsavedAutomationPrompt",
     "unsentAgentImages",
     "unsentAgentComments",

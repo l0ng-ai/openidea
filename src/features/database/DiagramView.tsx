@@ -19,7 +19,7 @@ import {
 import clsx from "clsx";
 import { Dialog, Icon, IconButton, Toolbar, showContextMenu, type MenuItem } from "@/ui";
 import { tx } from "@/platform/i18n";
-import { isMacHost } from "@/platform/keymap";
+import { isJumpToSourceKey, isMacHost, shortcutLabel } from "@/platform/keymap";
 import { fontsLoaded } from "@/platform/fonts";
 import { resolveTokenColor, toRgb } from "@/platform/cssColor";
 import type { EditorInput } from "@/workbench/contributions";
@@ -359,7 +359,12 @@ export function DiagramView({ data, onJump }: { data: DiagramData; onJump?: () =
       const keys = targets(k);
       const expand = keys.every((t) => arrangement.collapsed.has(t));
       items.push(
-        { label: "Jump to Source", icon: "edit-source", shortcut: "F4", run: () => jump(node) },
+        {
+          label: "Jump to Source",
+          icon: "edit-source",
+          shortcut: shortcutLabel("view.jumpToSource", "F4"),
+          run: () => jump(node),
+        },
         { kind: "separator" },
         { label: expand ? "Expand" : "Collapse", run: () => collapse(keys, !expand) },
         { label: "Hide", icon: "hide", run: () => hide(keys) },
@@ -383,7 +388,7 @@ export function DiagramView({ data, onJump }: { data: DiagramData; onJump?: () =
     // Enter on a toolbar button presses the button.
     if (e.target !== e.currentTarget) return;
     const lead = nodes.find((n) => n.key === [...selected].at(-1));
-    if ((e.key === "Enter" || e.key === "F4") && lead) {
+    if ((e.key === "Enter" || isJumpToSourceKey(e)) && lead) {
       e.preventDefault();
       jump(lead);
     } else if (e.key === "a" && (e.metaKey || e.ctrlKey)) {

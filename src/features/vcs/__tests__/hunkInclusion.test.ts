@@ -20,6 +20,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 
 import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { useCommit } from "../commitStore";
 import { inclusionBaseChanged, inclusionGutter } from "../hunkInclusion";
 import { useVcs } from "../store";
 
@@ -65,6 +66,26 @@ async function open(unified = false) {
 const boxes = (view: EditorView) => view.dom.querySelectorAll(".cm-include-hunk").length;
 const places = (view: EditorView) => view.dom.querySelectorAll(".cm-include-control").length;
 const edit = (view: EditorView) => view.dispatch({ changes: { from: view.state.doc.line(3).to, insert: "x" } });
+
+it("keeps an edited addition unchecked and lets the user include it again", async () => {
+  hunks.current = [{ ...added, kind: "modified", start: 0, oldStart: 0, oldLines: 1, oldText: "old\n" }, added];
+  const view = await open();
+  const checkbox = () => view.dom.querySelectorAll<HTMLInputElement>(".cm-include-hunk")[1]!;
+  try {
+    checkbox().click();
+    await vi.runAllTimersAsync();
+    expect(checkbox().checked).toBe(false);
+    edit(view);
+    await vi.runAllTimersAsync();
+    expect(checkbox().checked).toBe(false);
+    checkbox().click();
+    await vi.runAllTimersAsync();
+    expect(useCommit.getState().checks.get(path)).toBe("all");
+  } finally {
+    view.destroy();
+    useCommit.setState({ checks: new Map(), excludedHunks: new Map() });
+  }
+});
 
 // #9508: the column emptied on every edit until the blocks were rechecked, shifting the text under the caret.
 it("holds the checkboxes' places, without their state, while an edit is rechecked", async () => {

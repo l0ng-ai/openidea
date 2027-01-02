@@ -257,6 +257,25 @@ describe("Tree keyboard navigation", () => {
     }
   });
 
+  it("jumps to the selected row's source with the shortcut set for it, without moving the selection", () => {
+    const initial = useKeymap.getState();
+    try {
+      const { key, lead, onActivate } = setup();
+      key("End");
+      const row = lead();
+      useKeymap.setState({ overrides: { "view.jumpToSource": ["Ctrl+Down"] } });
+      key("ArrowDown", { code: "ArrowDown", ctrlKey: true });
+      expect(onActivate).toHaveBeenCalledOnce();
+      expect(lead()).toBe(row);
+      key("F4");
+      expect(onActivate).toHaveBeenCalledOnce();
+      key("ArrowUp");
+      expect(lead()).not.toBe(row);
+    } finally {
+      useKeymap.setState(initial);
+    }
+  });
+
   it("F4 and ⌘↓ go to onJumpToSource instead of activating when the tree has one", () => {
     const onJumpToSource = vi.fn();
     const { key, onActivate } = setup({ onJumpToSource });

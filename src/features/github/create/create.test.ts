@@ -25,11 +25,13 @@ import {
 import { canCreate, createFromForm, selectableReviewers, useCreatePr } from "./store";
 
 const mocks = vi.hoisted(() => ({
+  remoteBranchNameDialog: vi.fn(),
   runRemote: vi.fn(),
   createPullRequest: vi.fn(),
   openPullRequest: vi.fn(),
   refreshCurrentBranchPullRequest: vi.fn(),
 }));
+vi.mock("./RemoteBranchDialog", () => ({ remoteBranchNameDialog: mocks.remoteBranchNameDialog }));
 vi.mock("@/features/vcs/ops", async (original) => ({
   ...(await original<typeof import("@/features/vcs/ops")>()),
   runRemote: mocks.runRemote,
@@ -189,14 +191,14 @@ describe("branches check", () => {
   });
 });
 
-describe("closing the form while it creates a pull request", () => {
+describe("creating a pull request with a local head", () => {
   afterEach(() => {
     resetTabs();
     useGhRepository.setState({ connection: null });
     vi.resetAllMocks();
   });
 
-  const create = () => {
+  const create = (upstream = "origin/feature") => {
     const connection: Partial<GHConnection> = { coordinates: origin, root: "/p", remotes: [origin] };
     useGhRepository.setState({ connection: connection as GHConnection });
     openCreateTab();
@@ -209,10 +211,18 @@ describe("closing the form while it creates a pull request", () => {
         headRepo: origin,
         headBranch: { kind: "local", name: "feature" },
       },
-      branches: [branch("feature", { upstream: "origin/feature", commit: "a1" })],
+      branches: [branch("feature", { upstream, commit: "a1" })],
     });
     return createFromForm(false);
   };
+
+  it("asks for a branch name before pushing when feature tracks origin/develop", async () => {
+    mocks.remoteBranchNameDialog.mockResolvedValue(null);
+    await create("origin/develop");
+    expect(mocks.runRemote).not.toHaveBeenCalled();
+    expect(mocks.remoteBranchNameDialog).toHaveBeenCalledWith("feature");
+    expect(mocks.createPullRequest).not.toHaveBeenCalled();
+  });
 
   // Choosing another repository closes the form too: the request would go to that repository.
   it("creates nothing when it closed during the push", async () => {

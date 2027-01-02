@@ -1,6 +1,6 @@
 import type { EditorView } from "@codemirror/view";
 import type { Locator, Page } from "@playwright/test";
-import { expect, test } from "./fixtures";
+import { expect, openFromTree, test } from "./fixtures";
 
 const lines = (...l: string[]) => l.map((x) => `${x}\n`).join("");
 const pad = (a: string[], b: string[]) => [...a, "p1", "p2", ...b];
@@ -65,6 +65,51 @@ async function mountMerge(
 const result = (page: Page) => page.getByRole("region", { name: "Result" });
 const text = async (pane: Locator) => (await pane.locator(".cm-content").innerText()).replace(/​/g, "");
 const status = (page: Page) => page.locator("#merge-host [class*=status]").first();
+
+test("switching tabs keeps the merge result and closing asks before discarding it", async ({ workbench: page }) => {
+  await openFromTree(page, "README.md");
+  await page.evaluate(
+    async ({ base, ours, theirs }) => {
+      const ipcPath = "/src/platform/ipc.ts";
+      const kindPath = "/src/features/vcs/mergeKind.ts";
+      const contributionsPath = "/src/workbench/contributions.ts";
+      const { commands } = await import(ipcPath);
+      const { mergeInput } = await import(kindPath);
+      const { editorService } = await import(contributionsPath);
+      commands.vcsConflictVersions = async () => ({
+        status: "ok",
+        data: {
+          binary: false,
+          base,
+          ours,
+          theirs,
+          merged: null,
+          sides: { operation: "merge", reversed: false, branch: "main", otherBranch: "feature", commit: null },
+        },
+      });
+      await editorService().openInput(mergeInput("/dev/acme-api/demo.ts"), { focus: true });
+    },
+    { base: BASE, ours: OURS, theirs: THEIRS },
+  );
+  const tabs = page.getByRole("tablist", { name: "Editor tabs" });
+  const merge = tabs.getByRole("tab", { name: "Merge: demo.ts" });
+  await page.getByRole("region", { name: "Your version" }).locator(".cm-merge-accept").nth(1).click();
+  await expect.poll(() => text(result(page))).toContain("mine");
+  await result(page).locator(".cm-content").click();
+  await page.keyboard.type("manual");
+  const edited = await text(result(page));
+  expect(edited).toContain("manual");
+  await tabs.getByRole("tab", { name: "README.md", exact: true }).click();
+  await merge.click();
+  await expect.poll(() => text(result(page))).toBe(edited);
+  await merge.click({ button: "middle" });
+  await expect(page.getByText("Exit without applying the changes made in the result?")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect.poll(() => text(result(page))).toBe(edited);
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.getByRole("button", { name: "Exit", exact: true }).click();
+  await expect(merge).toHaveCount(0);
+});
 
 test("merge controls and pane titles fit while resizing the result", async ({ page }) => {
   await page.setViewportSize({ width: 400, height: 600 });

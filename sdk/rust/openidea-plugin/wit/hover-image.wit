@@ -1,0 +1,46 @@
+package openidea:plugin@1.28.0;
+
+/// Optional export (API 1.28, world `plugin-hover-image`): a hover that can
+/// show a picture from the project. A plugin exporting it is called instead of
+/// `hover-provider` for its `hover` provider kind; existing plugins that only
+/// export `hover-provider` keep working.
+interface hover-image-provider {
+    use types.{position, range};
+
+    /// The document hovered (the editor's text while it is open).
+    record document {
+        /// Absolute path.
+        path: string,
+        language: string,
+        version: u64,
+        text: string,
+    }
+
+    /// What the plugin adds to the hover.
+    record hover-content {
+        /// At most 64 KiB. Required: it is all that shows when the picture can't.
+        markdown: string,
+        /// The text the hover describes; used when the server names none.
+        range: option<range>,
+        /// A PNG, JPEG, GIF or WebP file of the project, shown as a thumbnail
+        /// below the Markdown: an absolute path, or one relative to the project
+        /// root. The IDE reads the file; URLs are not fetched. Left out without
+        /// the `project.read` grant, in Restricted Mode, and when the file is
+        /// outside the project, missing, or over 10 MiB or 32 megapixels.
+        image: option<string>,
+    }
+
+    /// The hover at `at`, or `none` to add nothing.
+    hover: func(doc: document, at: position) -> option<hover-content>;
+}
+
+/// The optional export-only world the SDK merges with `plugin`.
+world hover-image-exports {
+    export hover-image-provider;
+}
+
+/// The host-side world used to instantiate a component that exports it.
+world plugin-hover-image {
+    include plugin;
+    export hover-image-provider;
+}

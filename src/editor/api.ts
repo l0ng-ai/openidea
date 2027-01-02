@@ -466,6 +466,26 @@ export const remoteChange = Annotation.define<boolean>();
 export const mirroredChange = Annotation.define<boolean>();
 
 /**
+ * Set to true on remote and mirrored transactions that put text back rather than edit it:
+ * a reload from disk (a file rollback, a checkout), or another view's rollback or undo.
+ * For this view's own transactions see {@link restoresVcsText}.
+ */
+export const restoredChange = Annotation.define<boolean>();
+
+/**
+ * User events of edits that put back text as it was: a diff's revert arrow, a gutter rollback,
+ * or undo (which also takes back a save cleanup applied to that text).
+ */
+const RESTORE_EVENTS = ["revert", "input.rollback", "undo"];
+
+/** Whether `tr` (or an edit with user event `event`) puts back text as it was (a rollback or undo). */
+export function restoresVcsText(tr: Transaction | string): boolean {
+  return typeof tr === "string"
+    ? RESTORE_EVENTS.some((e) => tr === e || tr.startsWith(`${e}.`))
+    : RESTORE_EVENTS.some((e) => tr.isUserEvent(e));
+}
+
+/**
  * A temporary change that must not reach the document model or the backend
  * (an IME composition's preedit, which the feature removes again when the
  * composition ends).

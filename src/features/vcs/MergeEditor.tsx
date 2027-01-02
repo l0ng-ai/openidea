@@ -13,7 +13,7 @@ import {
   type TransactionSpec,
 } from "@codemirror/state";
 import { EditorView, ViewPlugin, keymap, type ViewUpdate } from "@codemirror/view";
-import { history, historyKeymap, undoDepth } from "@codemirror/commands";
+import { history, historyField, historyKeymap, undoDepth } from "@codemirror/commands";
 import type { Diagnostic, MergeSides, MergeVersions } from "@/bindings";
 import { embeddedEditorExtensions, scrollbarMarks, type ScrollbarMark } from "@/editor/api";
 import { usePaneFind } from "@/editor/core/view/paneFind";
@@ -31,6 +31,7 @@ import { hasInvokeRoute } from "@/platform/tauriCore";
 import { copyText } from "@/ui/selectableText";
 import { Button, Spinner, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
 import { editorService, type EditorInput } from "@/workbench/contributions";
+import { confirmDiscardMergeResult } from "@/workbench/mergeResult";
 import { blameSlot, toggleAnnotations } from "./blame";
 import { diffAppearance, diffBreadcrumbs, documentTooltips, firstLineOf, languageFor, viewerBase } from "./cm";
 import {
@@ -96,7 +97,13 @@ import {
   type MergeSummary,
 } from "./mergeModel";
 import { MergeFooter, MergeToolbar } from "./MergeToolbar";
-import { conflictStateInVcs, trackMountedMergeEditor } from "./mergeSync";
+import {
+  conflictStateInVcs,
+  mergeDraft,
+  setMergeDraft,
+  trackMountedMergeEditor,
+  type LoadedMergeState,
+} from "./mergeSync";
 import { baseName } from "./model";
 import { errorMessage, runOp, writeFileText } from "./ops";
 import { markConflictsResolved, repoOf, useVcs, vcsKindOf, type VcsState } from "./store";
@@ -156,12 +163,6 @@ const NO_LANGUAGE: Extension = [];
 
 type MergePane = MergeSide | "result";
 type ExternalResolution = "closed" | "dirty" | "changed" | null;
-type LoadedMergeState = {
-  ours: string;
-  theirs: string;
-  base: string | null;
-  sides: MergeSides;
-};
 
 function isBinaryConflict(v: MergeVersions): boolean {
   return !!v.binary || [v.base, v.ours, v.theirs].some((text) => text?.includes("\0"));
@@ -301,20 +302,23 @@ export function mergeResultDiagnostics(path: string, isJava: boolean, delay = RE
 
 export function MergeEditor({ input }: { input: EditorInput }) {
   const { path } = input.data as MergeData;
-  const [state, setState] = useState<LoadedMergeState | null>(null);
-  const stateRef = useRef<LoadedMergeState | null>(null);
+  const [draft] = useState(() => mergeDraft(input.key));
+  const [state, setState] = useState<LoadedMergeState | null>(draft?.versions ?? null);
+  const stateRef = useRef<LoadedMergeState | null>(state);
   const [binary, setBinary] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lang, setLang] = useState<Extension | null>(null);
   const [summary, setSummary] = useState<MergeSummary>(NOTHING_LEFT);
-  const [options, setOptions] = useState(loadMergeOptions);
+  const [options, setOptions] = useState(() =>
+    draft ? { ...loadMergeOptions(), ignore: draft.ignore } : loadMergeOptions(),
+  );
   const [appearanceSlot] = useState(() => new Compartment());
   const [foldSlot] = useState(() => new Compartment());
   const [autoApply, setAutoApply] = useState(readAutoApply);
-  const [resolveImports, setResolveImports] = useState(readResolveImports);
+  const [resolveImports, setResolveImports] = useState(() => draft?.resolveImports ?? readResolveImports());
   const [resolved, setResolved] = useState(false);
-  const [externalResolution, setExternalResolution] = useState<ExternalResolution>(null);
-  const externalResolutionRef = useRef<ExternalResolution>(null);
+  const [externalResolution, setExternalResolution] = useState<ExternalResolution>(draft ? "changed" : null);
+  const externalResolutionRef = useRef<ExternalResolution>(externalResolution);
   const setLoadedState = useCallback((next: LoadedMergeState | null) => {
     stateRef.current = next;
     setState(next);
@@ -396,8 +400,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
         const binaryContent = isBinaryConflict(v);
         if (hasNoConflictStages(v, binaryContent)) {
           setError(null);
-          const view = resultView.current;
-          if (view && undoDepth(view.state) > 0) {
+          if (mergeDraft(input.key)) {
             setExternalState("dirty");
           } else {
             setBinary(false);
@@ -407,6 +410,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
           }
           return;
         }
+        setMergeDraft(input.key, null);
         setExternalState(null);
         setBinary(binaryContent);
         setError(null);
@@ -432,14 +436,6 @@ export function MergeEditor({ input }: { input: EditorInput }) {
   useEffect(() => trackMountedMergeEditor(input.key), [input.key]);
 
   useEffect(() => {
-    let cancelled = false;
-    void Promise.resolve().then(() => load(() => cancelled));
-    return () => {
-      cancelled = true;
-    };
-  }, [load]);
-
-  useEffect(() => {
     let alive = true;
     const recheck = async () => {
       const seq = ++loadSeq.current;
@@ -448,8 +444,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
         if (!alive || seq !== loadSeq.current) return;
         const binaryContent = isBinaryConflict(v);
         if (hasNoConflictStages(v, binaryContent)) {
-          const view = resultView.current;
-          if (view && undoDepth(view.state) > 0) {
+          if (mergeDraft(input.key)) {
             setExternalState("dirty");
           } else {
             setBinary(false);
@@ -463,8 +458,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
           setExternalState(null);
           return;
         }
-        const view = resultView.current;
-        if (view && undoDepth(view.state) > 0) {
+        if (mergeDraft(input.key)) {
           setExternalState("changed");
         } else {
           setExternalState(null);
@@ -496,8 +490,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       }
       if (resolvedRef.current || resolving.current || accepting.current) return;
       loadSeq.current++;
-      const view = resultView.current;
-      if (view && undoDepth(view.state) > 0) {
+      if (mergeDraft(input.key)) {
         setExternalState("dirty");
       } else {
         setExternalState("closed");
@@ -514,6 +507,10 @@ export function MergeEditor({ input }: { input: EditorInput }) {
         sync(next);
       }
     });
+    // A remounted draft can only be applied if the same versions are still conflicted.
+    void Promise.resolve().then(() => {
+      if (alive) return draft ? recheck() : load(() => !alive);
+    });
     if (conflictStateInVcs(useVcs.getState(), path) === "resolved") {
       void Promise.resolve().then(() => sync(useVcs.getState()));
     }
@@ -521,7 +518,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       alive = false;
       off();
     };
-  }, [input.key, path, setExternalState, setLoadedState]);
+  }, [input.key, path, setExternalState, setLoadedState, draft, load]);
   // From a side's first line (hashbang-only scripts): the file on disk may start with a conflict marker.
   const firstLine = state ? firstLineOf(state.ours || state.theirs) : undefined;
   useEffect(() => {
@@ -575,8 +572,11 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     ];
     const ours = new EditorView({ doc: state.ours, parent: oursRef.current, extensions: side("left") });
     const theirs = new EditorView({ doc: state.theirs, parent: theirsRef.current, extensions: side("right") });
+    const saved = mergeDraft(input.key);
+    const previous = saved?.versions === state ? saved.result : null;
     const result: EditorView = new EditorView({
-      doc: start.text,
+      doc: previous?.doc ?? start.text,
+      selection: previous?.selection,
       parent: resultRef.current,
       extensions: [
         viewerBase({ readOnly: false, path, fontZoom: currentDiffSurfaceFontZoom(fontZoomKey), findBar: true }),
@@ -584,7 +584,8 @@ export function MergeEditor({ input }: { input: EditorInput }) {
         wrap(),
         history(),
         keymap.of(historyKeymap),
-        mergeField.init(() => start.changes),
+        previous ? historyField.init(() => previous.field(historyField)) : [],
+        mergeField.init(() => previous?.field(mergeField) ?? start.changes),
         mergeHistory,
         embeddedEditorExtensions(path),
         formatAsFile.of(path),
@@ -600,6 +601,10 @@ export function MergeEditor({ input }: { input: EditorInput }) {
         EditorView.updateListener.of((u) => {
           if (u.selectionSet || mergeChanged(u)) refreshMergeActions(actionHost);
           if (!mergeChanged(u)) return;
+          setMergeDraft(
+            input.key,
+            undoDepth(u.state) ? { versions: state, ignore: options.ignore, resolveImports, result: u.state } : null,
+          );
           const changes = u.state.field(mergeField);
           ours.dispatch({ effects: syncSide.of(changes) });
           theirs.dispatch({ effects: syncSide.of(changes) });
@@ -610,15 +615,15 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     resultView.current = result;
     oursView.current = ours;
     theirsView.current = theirs;
-    ours.dispatch({ effects: syncSide.of(start.changes) });
-    theirs.dispatch({ effects: syncSide.of(start.changes) });
+    ours.dispatch({ effects: syncSide.of(result.state.field(mergeField)) });
+    theirs.dispatch({ effects: syncSide.of(result.state.field(mergeField)) });
     setSummary(summarize(result.state));
-    if (autoApplyRef.current) {
+    if (!previous && autoApplyRef.current) {
       const spec = applyNonConflicting(result.state, "base");
       // The starting point, not a step to undo.
       if (spec) result.dispatch({ ...spec, annotations: Transaction.addToHistory.of(false) });
     }
-    if (supportsImportResolve && resolveImports) {
+    if (!previous && supportsImportResolve && resolveImports) {
       const spec = resolveImportConflicts(result.state, state.ours, state.theirs, kotlin);
       if (spec) result.dispatch({ ...spec, annotations: Transaction.addToHistory.of(false) });
     }
@@ -632,6 +637,12 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       navigation.interrupt();
       stopWheel.forEach((stop) => stop?.());
       stopDividers();
+      const current = mergeDraft(input.key);
+      if (current?.versions === state) {
+        // Keep undo history and the conflict decisions without retaining the old views.
+        const snapshot = result.state.update({ effects: StateEffect.reconfigure.of([mergeField, historyField]) }).state;
+        setMergeDraft(input.key, { ...current, result: snapshot });
+      }
       ours.destroy();
       theirs.destroy();
       result.destroy();
@@ -642,6 +653,8 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       theirsView.current = null;
     };
   }, [
+    input.key,
+    options.ignore,
     state,
     lang,
     path,
@@ -770,6 +783,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
   };
 
   const closeResolved = async () => {
+    setMergeDraft(input.key, null);
     resolvedRef.current = true;
     setResolved(true);
     await editorService().closeInput?.(input.key);
@@ -844,18 +858,12 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     }
   };
 
-  const cancel = async () => {
-    if (
-      modified() &&
-      !(await confirmDialog({
-        title: "Cancel Merge",
-        message: "Exit without applying the changes made in the result?",
-        okLabel: "Exit",
-        danger: true,
-      }))
-    )
-      return;
-    await editorService().closeInput?.(input.key);
+  const cancel = async (discard = false) => {
+    if (!discard && modified() && !(await confirmDiscardMergeResult())) return;
+    // The user has already confirmed, so the tab close guard need not ask again.
+    const pending = mergeDraft(input.key);
+    setMergeDraft(input.key, null);
+    if (!(await editorService().closeInput?.(input.key)) && pending) setMergeDraft(input.key, pending);
   };
 
   // Next / Previous Difference (F7 / Shift+F7 by default) jump between changes through
@@ -912,7 +920,10 @@ export function MergeEditor({ input }: { input: EditorInput }) {
 
   const updateOptions = async (patch: Partial<MergeOptions>) => {
     const next = { ...options, ...patch };
-    if (next.ignore !== options.ignore && !(await confirmRestart())) return;
+    if (next.ignore !== options.ignore) {
+      if (!(await confirmRestart())) return;
+      setMergeDraft(input.key, null);
+    }
     setOptions(next);
     saveMergeOptions(next);
   };
@@ -1050,6 +1061,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
         return setAutoApplyNonConflicting(!autoApply);
       case "resolveImportConflicts":
         if (supportsImportResolve && (await confirmRestart())) {
+          setMergeDraft(input.key, null);
           setResolveImports(!resolveImports);
           writeResolveImports(!resolveImports);
         }
@@ -1287,11 +1299,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
             >
               <T>Open File</T>
             </button>
-            <button
-              type="button"
-              className={styles.processedLink}
-              onClick={() => void editorService().closeInput?.(input.key)}
-            >
+            <button type="button" className={styles.processedLink} onClick={() => void cancel(true)}>
               <T>Discard and Close</T>
             </button>
           </div>

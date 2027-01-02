@@ -302,7 +302,7 @@ pub fn hover(conv: &Conv, path: &Path, h: lsp::Hover) -> Option<Hover> {
     if contents.value.trim().is_empty() {
         return None;
     }
-    Some(Hover { contents, range: h.range.map(|r| conv.range(path, r)) })
+    Some(Hover { contents, range: h.range.map(|r| conv.range(path, r)), image: None })
 }
 
 // ---------------------------------------------------------------- completion

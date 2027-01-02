@@ -66,7 +66,8 @@ import { DIRECTORY_COMPARE_KIND, directoryCompareTitle, type DirectoryCompareDat
 import { SELECTION_HISTORY_KIND, type SelectionHistoryData } from "./selectionHistoryKind";
 import { registerLocalHistoryActions } from "./localHistoryActions";
 import { MERGE_KIND, type MergeData } from "./mergeKind";
-import { installMergeTabSync } from "./mergeSync";
+import { confirmDiscardMergeResult } from "@/workbench/mergeResult";
+import { installMergeTabSync, mergeDraft, setMergeDraft } from "./mergeSync";
 import { registerMergeActions } from "./mergeActions";
 import { baseName, stripSlash } from "./model";
 import { installCommitChecks } from "./commitChecks";
@@ -83,7 +84,7 @@ import { installFileConfirmations } from "./confirmations";
 import { installIgnoredAdditions } from "./ignoredAdditions";
 import { installIncomingCheck } from "./incoming";
 import { closeLogTab, installGitLog, selectGitTab, useGitLog } from "./logStore";
-import { installSvnToolWindow } from "./svnDetection";
+import { installSvnOnFirstUse } from "./svnOnFirstUse";
 import {
   currentRepoRoot,
   annotateLabel,
@@ -436,7 +437,7 @@ export function activate(): () => void {
     installMergeTabSync(),
     installRootSync(),
     installGitLog(),
-    installSvnToolWindow(),
+    installSvnOnFirstUse(),
     installDiagnosticsTracking(),
     installCommitChecks(),
     useTodoSettings.subscribe(() => {
@@ -524,6 +525,11 @@ export function activate(): () => void {
     activateRevisionAnnotations(),
     registerEditorKind({
       kind: MERGE_KIND,
+      keepAlive: true,
+      singleton: true,
+      isBusy: (input) => !!mergeDraft(input.key),
+      confirmBusyClose: confirmDiscardMergeResult,
+      onClose: (input) => setMergeDraft(input.key, null),
       component: lazyComponent(() => import("./MergeEditor").then((m) => m.MergeEditor)),
       title: (input) => `Merge: ${baseName((input.data as MergeData).path)}`,
       icon: () => "branch",
