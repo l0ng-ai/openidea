@@ -878,6 +878,43 @@ describe("caret blink", () => {
     v.dispatch({ effects: slot.reconfigure([]) });
     expect(scrolling(v)).toBe(false);
   });
+
+  it("applies VS Code blink styles (smooth, phase, expand) and period only while blinking is on", () => {
+    for (const style of ["smooth", "phase", "expand"] as const) {
+      const v = make(
+        "ab|c",
+        caret({ caretBlinking: true, caretBlinkPeriod: 420, smoothCaretBlinking: true, caretBlinkStyle: style }),
+      );
+      expect(v.dom.classList.contains("cm-openidea-smoothCaretBlink")).toBe(true);
+      expect(v.dom.classList.contains(`cm-openidea-caretBlink-${style}`)).toBe(true);
+      expect(v.dom.style.getPropertyValue("--openidea-caret-blink-period")).toBe("420ms");
+    }
+    // Unknown values fall back to smooth; disabling caretBlinking removes the blink animation class.
+    const fallback = make("ab|c", caret({ caretBlinking: true, smoothCaretBlinking: true, caretBlinkStyle: "other" }));
+    expect(fallback.dom.classList.contains("cm-openidea-caretBlink-smooth")).toBe(true);
+
+    const solid = make("ab|c", caret({ caretBlinking: false, smoothCaretBlinking: true, caretBlinkStyle: "expand" }));
+    expect(solid.dom.classList.contains("cm-openidea-smoothCaretBlink")).toBe(true);
+    expect(solid.dom.className).not.toMatch(/cm-openidea-caretBlink-/);
+  });
+
+  it("restarts smooth caret blink on selection changes and cleans up on reconfigure", () => {
+    const slot = new Compartment();
+    const v = make(
+      "ab|c",
+      slot.of(caret({ caretBlinking: true, smoothCaretBlinking: true, caretBlinkStyle: "phase" })),
+    );
+    const layer = v.scrollDOM.querySelector(".cm-cursorLayer")!;
+    expect(layer.classList.contains("cm-openidea-blinkAlt")).toBe(false);
+    v.dispatch({ selection: { anchor: 1 } });
+    expect(layer.classList.contains("cm-openidea-blinkAlt")).toBe(true);
+    v.dispatch({ selection: { anchor: 0 } });
+    expect(layer.classList.contains("cm-openidea-blinkAlt")).toBe(false);
+    v.dispatch({ selection: { anchor: 1 } });
+    expect(layer.classList.contains("cm-openidea-blinkAlt")).toBe(true);
+    v.dispatch({ effects: slot.reconfigure([]) });
+    expect(layer.classList.contains("cm-openidea-blinkAlt")).toBe(false);
+  });
 });
 
 describe("smooth caret", () => {
