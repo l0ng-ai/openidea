@@ -9,6 +9,11 @@ use std::collections::{BTreeMap, HashSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 const STORE: &str = "model-services/v1";
+
+/// The `AiCatalog.bindings` key for the model used by AI inline prompting.
+/// Unlike `agent/<id>` bindings it takes any enabled model of any protocol:
+/// inline prompting asks the model directly, without an agent.
+pub const INLINE_PROMPT_CONSUMER: &str = "inlinePrompt";
 static EDIT: Mutex<()> = Mutex::new(());
 
 pub trait SecretStore: Send + Sync {

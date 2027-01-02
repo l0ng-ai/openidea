@@ -2057,6 +2057,7 @@ pub struct EditorSettings {
     pub code_editing: CodeEditingSettings,
     pub inlay: InlayHintsSettings,
     pub inline_completion: InlineCompletionSettings,
+    pub inline_prompt: InlinePromptSettings,
     /// Gutter icon groups turned off (`run`, `breakpoints`, `bookmarks`, `vcs`, `blame`).
     pub gutter_icons_disabled: Vec<String>,
     /// Opt-in gutter icon groups (off by default, `lambda`) turned on.
@@ -2119,6 +2120,7 @@ impl Default for EditorSettings {
             code_editing: CodeEditingSettings::default(),
             inlay: InlayHintsSettings::default(),
             inline_completion: InlineCompletionSettings::default(),
+            inline_prompt: InlinePromptSettings::default(),
             gutter_icons_disabled: Vec::new(),
             gutter_icons_enabled: Vec::new(),
             show_gutter_icons: true,

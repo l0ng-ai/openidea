@@ -13476,6 +13476,7 @@ export type EditorSettings_Deserialize = {
 	codeEditing?: CodeEditingSettings,
 	inlay?: InlayHintsSettings,
 	inlineCompletion?: InlineCompletionSettings,
+	inlinePrompt?: InlinePromptSettings,
 	/**  Gutter icon groups turned off (`run`, `breakpoints`, `bookmarks`, `vcs`, `blame`). */
 	gutterIconsDisabled?: string[],
 	/**  Opt-in gutter icon groups (off by default, `lambda`) turned on. */
@@ -13559,6 +13560,7 @@ export type EditorSettings_Serialize = {
 	codeEditing: CodeEditingSettings,
 	inlay: InlayHintsSettings,
 	inlineCompletion: InlineCompletionSettings,
+	inlinePrompt: InlinePromptSettings,
 	/**  Gutter icon groups turned off (`run`, `breakpoints`, `bookmarks`, `vcs`, `blame`). */
 	gutterIconsDisabled: string[],
 	/**  Opt-in gutter icon groups (off by default, `lambda`) turned on. */
@@ -16545,6 +16547,15 @@ export type InlineCompletionSettings = {
 	/**  Ask only once typing has paused for `pause_ms`, instead of right after each change. */
 	onlyOnPause?: boolean,
 	pauseMs?: number,
+	disabledLanguages?: string[],
+};
+
+/**
+ *  Editor › General › Inline Prompting: a model writes or rewrites code at the
+ *  caret from a natural-language prompt, as in IntelliJ's inline prompting.
+ */
+export type InlinePromptSettings = {
+	enabled?: boolean,
 	disabledLanguages?: string[],
 };
 

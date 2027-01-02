@@ -35,6 +35,7 @@ import { navigationExtension, workingCopyNavigation } from "./navigation";
 import { intentionsExtension, registerClientCommand } from "./intentions";
 import { inlayExtension } from "./inlay";
 import { inlineCompletionExtension, registerInlineCompletionActions } from "./inlineCompletion";
+import { inlinePromptExtension, registerInlinePromptActions } from "./inlinePrompt";
 import { semanticExtension } from "./semantic";
 import { usagesLensExtension } from "./codeLens";
 import { implementationsLens } from "./implementationLens";
@@ -156,6 +157,7 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
     intentionsExtension(),
     inlayExtension(),
     inlineCompletionExtension(),
+    inlinePromptExtension(),
     semanticExtension(ctx),
     usagesLensExtension(),
     implementationsLens(),
@@ -329,6 +331,7 @@ export function activate(): () => void {
     registerKeyClaim(lookupTabClaim),
     registerImportsOnPasteActions(),
     registerInlineCompletionActions(),
+    registerInlinePromptActions(),
     registerNavigationActions(),
     registerFormatOnSave(),
     registerActionsOnSave(),
