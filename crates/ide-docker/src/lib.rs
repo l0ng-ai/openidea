@@ -8,6 +8,7 @@ mod chosen;
 mod connection;
 mod engine;
 mod machine;
+pub mod managed_volumes;
 mod model;
 mod podman;
 mod process;

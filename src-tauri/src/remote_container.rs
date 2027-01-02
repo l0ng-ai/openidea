@@ -36,18 +36,20 @@ async fn up(data_dir: PathBuf, cli: Command, docker: &Path, folder: &Path, confi
     tokio::task::spawn_blocking(move || {
         let endpoint = ide_docker::DockerEndpoint::Default;
         ide_host::devcontainer_built::remember_built(&data_dir, &endpoint, target.folder(), &config, || {
-            devcontainer::up(
-                cli,
-                &docker,
-                &target,
-                &[],
-                UP_TIMEOUT,
-                &mut |line| {
-                    tracing::info!(target: "devcontainer", "{line}");
-                    tail.push(line.to_owned());
-                },
-                &cancel,
-            )
+            ide_host::ops::devcontainer::with_storage(&data_dir, target.folder(), &config, |mounts| {
+                devcontainer::up(
+                    cli,
+                    &docker,
+                    &target,
+                    &mounts.iter().map(String::as_str).collect::<Vec<_>>(),
+                    UP_TIMEOUT,
+                    &mut |line| {
+                        tracing::info!(target: "devcontainer", "{line}");
+                        tail.push(line.to_owned());
+                    },
+                    &cancel,
+                )
+            })
         })
     })
     .await

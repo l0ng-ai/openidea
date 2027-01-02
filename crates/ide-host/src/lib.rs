@@ -18,6 +18,7 @@ pub mod data_dirs;
 pub mod devcontainer;
 pub mod devcontainer_built;
 pub mod devcontainer_ssh;
+pub mod devcontainer_storage;
 pub mod diagnostics_store;
 mod direnv;
 pub mod environment;

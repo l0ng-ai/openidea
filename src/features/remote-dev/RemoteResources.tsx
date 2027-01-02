@@ -267,6 +267,91 @@ interface EndTarget {
   processes: number;
 }
 
+function DevContainerStorage() {
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [confirmRemoval, setConfirmRemoval] = useState(false);
+  const [error, setError] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void call(commands.remoteDevcontainerStorage(null, false)).then(
+      (value) => {
+        if (active) setEnabled(value);
+      },
+      () => {
+        if (active) setError(true);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function update(next: boolean | null) {
+    setBusy(true);
+    setError(false);
+    setConfirmRemoval(false);
+    try {
+      const value = await call(commands.remoteDevcontainerStorage(next, next === null));
+      setEnabled(value);
+      if (next === false && !value) setConfirmRemoval(true);
+    } catch {
+      setError(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className={styles.limitsBar} role="group" aria-label={tx("Dev Container Storage")}>
+      <div className={styles.limitsMeta}>
+        <span className={styles.limitsTitle}>
+          <T>Dev Container Storage</T>
+        </span>
+        <span>
+          <T>
+            Keep IDE data and sign-ins for Claude Code and Codex across rebuilds in Docker volumes on this machine.
+            Changes apply to this configuration on the next rebuild.
+          </T>
+        </span>
+        {error && (
+          <span role="alert">
+            <T>Could not access storage. Rebuild with storage off before removing volumes in use.</T>
+          </span>
+        )}
+      </div>
+      <div className={styles.limitsActions}>
+        <Button size="small" disabled={busy || enabled === null} onClick={() => void update(!enabled)}>
+          {enabled ? tx("Turn Off Storage") : tx("Turn On Storage")}
+        </Button>
+        {enabled === false && (
+          <Button size="small" disabled={busy} onClick={() => setConfirmRemoval(true)}>
+            <T>Remove Volumes…</T>
+          </Button>
+        )}
+      </div>
+      <Dialog
+        open={confirmRemoval}
+        blockWorkbenchShortcuts
+        icon="warning"
+        title={tx("Remove Dev Container Volumes?")}
+        width={460}
+        onClose={() => setConfirmRemoval(false)}
+        buttons={[
+          { label: tx("Remove Volumes"), onClick: () => void update(null) },
+          { label: tx("Keep Volumes"), role: "cancel", autoFocus: true },
+        ]}
+      >
+        <T>
+          This permanently deletes saved IDE data and agent state for this configuration. If the volumes are in use,
+          rebuild with storage off first.
+        </T>
+      </Dialog>
+    </div>
+  );
+}
+
 function ChildProcessRow({
   child,
   trusted,
@@ -631,6 +716,8 @@ export function RemoteResourcesDashboard({
           )}
         </div>
       </div>
+
+      {trusted && localFolder && <DevContainerStorage key={localFolder} />}
 
       {devContainerResources?.oom?.oomKilled && (
         <div className={styles.oomAlert} role="alert">

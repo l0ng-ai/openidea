@@ -318,6 +318,39 @@ pub fn project_override_key(folder: &Path, config: &str) -> String {
     ide_core::ipc_path::to_ipc(&canonical)
 }
 
+/// Runs `up` with the arguments that mount the storage of `folder`'s configuration, none when it
+/// is off, and makes the mounts writable for the container's user.
+pub fn with_storage(
+    local_data_dir: &Path,
+    folder: &Path,
+    config: &str,
+    up: impl FnOnce(&[String]) -> IdeResult<ide_remote::devcontainer::Up>,
+) -> IdeResult<ide_remote::devcontainer::Up> {
+    use crate::devcontainer_storage::{mount_args, names, saved_home, verified_owner};
+    let key = project_override_key(folder, config);
+    let Some(home) = saved_home(local_data_dir, &key).map_err(|e| IdeError::internal(e.to_string()))? else {
+        return up(&[]);
+    };
+    let endpoint = DockerEndpoint::Default;
+    let mounts = mount_args(&key, &home)
+        .ok_or_else(|| IdeError::invalid("Invalid dev container home or configuration".to_owned()))?;
+    ide_docker::managed_volumes::reconcile(&endpoint, &names(&key), true)?;
+    let up = up(&mounts)?;
+    ide_docker::managed_volumes::ensure_writable(&endpoint, &up.container, Some(&up.user), |identity, mounts| {
+        verified_owner(&key, identity, mounts)
+    })?;
+    Ok(up)
+}
+
+/// Explicit removal only; switching persistence off alone does not discard data.
+/// Reuse the exact key checked for opt-out, even if config discovery changes.
+pub fn remove_storage(key: &str, endpoint: &DockerEndpoint) -> IdeResult<()> {
+    if key.is_empty() {
+        return Err(IdeError::invalid("Missing dev container configuration".to_owned()));
+    }
+    ide_docker::managed_volumes::reconcile(endpoint, &crate::devcontainer_storage::names(key), false)
+}
+
 fn overrides_path(local_data_dir: &Path) -> PathBuf {
     local_data_dir.join(OVERRIDES_FILE)
 }
