@@ -24,4 +24,11 @@ describe("settings search spotlight", () => {
     expect(match).toMatch(/z-index:\s*2/);
     expect(match).toMatch(/outline:\s*1px solid var\(--accent\)/);
   });
+
+  it("starts the page header at the same 7px offset as the sidebar search field", () => {
+    const search = css.match(/(?:^|\n)\.search\s*\{([^}]*)\}/)?.[1];
+    expect(search).toMatch(/margin:\s*7px 8px 9px/);
+    const header = css.match(/(?:^|\n)\.pageHeader\s*\{([^}]*)\}/)?.[1];
+    expect(header).toMatch(/padding:\s*7px 12px 0 16px/);
+  });
 });

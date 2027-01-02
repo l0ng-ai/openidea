@@ -484,6 +484,11 @@ pub trait HostApi: Send + Sync {
     fn reply_content_tab(&self, client: &str, request: &str, reply: crate::ContentTabReply) -> Result<(), HostError>;
     /// The invoking window's editors.
     fn open_editors(&self, client: &str) -> Result<Vec<crate::OpenEditor>, HostError>;
+    /// The language id the IDE assigns to `path` by file name and extension only (API 1.28),
+    /// or `None` for plain text and unknown paths.
+    fn language_for_path(&self, _invocation: &Invocation, _path: &str) -> Option<String> {
+        None
+    }
     /// Opens a validated file and optionally selects a range; `as_text` skips custom editors.
     fn editor_open(
         &self,
@@ -1837,6 +1842,45 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
     }
 }
 
+/// Keep unknown debugger extension kinds compatible with older plugins.
+fn decode_debugger_extension(kind: &str, data: &str) -> Option<crate::PluginDebugger> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LaunchBuilt {
+        build: crate::DebugBuildCommand,
+        program: String,
+        args: Vec<String>,
+        debugger: String,
+    }
+    if kind != "launch-built" || data.len() > 1 << 20 {
+        return None;
+    }
+    let launch: LaunchBuilt = serde_json::from_str(data).ok()?;
+    if launch.debugger != "native" {
+        return None;
+    }
+    Some(crate::PluginDebugger::LaunchBuilt { build: launch.build, program: launch.program, args: launch.args })
+}
+
+#[cfg(test)]
+#[test]
+fn launch_built_extension_decodes_without_changing_wit() {
+    let data =
+        r#"{"build":{"program":"c3c","args":["build","app"]},"program":"build/app","args":[],"debugger":"native"}"#;
+    let parsed = decode_debugger_extension("launch-built", data).unwrap();
+    assert_eq!(
+        parsed,
+        crate::PluginDebugger::LaunchBuilt {
+            build: crate::DebugBuildCommand { program: "c3c".into(), args: vec!["build".into(), "app".into()] },
+            program: "build/app".into(),
+            args: vec![],
+        }
+    );
+    assert!(decode_debugger_extension("future-kind", data).is_none());
+    assert!(decode_debugger_extension("launch-built", "{}").is_none());
+    assert!(decode_debugger_extension("launch-built", &data.replace("native", "python")).is_none());
+}
+
 impl Runtime {
     pub fn instantiate(engine: &PluginEngine, component: &Component, setup: RuntimeSetup) -> Result<Self, String> {
         let stderr = PluginStderr::new();
@@ -2259,7 +2303,8 @@ impl Runtime {
                             kind: a.kind,
                             command_contains: a.command_contains,
                         }),
-                        Some(wit_exec_launch::Debugger::Other(_)) | None => None,
+                        Some(wit_exec_launch::Debugger::Other(e)) => decode_debugger_extension(&e.kind, &e.data),
+                        None => None,
                     },
                     output_mode: match c.output_mode {
                         wit_run::OutputMode::Pipes => crate::PluginOutputMode::Pipes,
@@ -2293,7 +2338,8 @@ impl Runtime {
                             kind: a.kind,
                             command_contains: a.command_contains,
                         }),
-                        Some(wit_launch::Debugger::Other(_)) | None => None,
+                        Some(wit_launch::Debugger::Other(e)) => decode_debugger_extension(&e.kind, &e.data),
+                        None => None,
                     },
                     output_mode: crate::PluginOutputMode::Pipes,
                 })

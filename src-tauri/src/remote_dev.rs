@@ -8,6 +8,9 @@ use crate::state::AppState;
 use ide_command::desktop_command;
 use ide_core::{EventSink, IdeError, IdeResult};
 use ide_host::catalogue::TrustClass;
+use ide_host::git_logins::{
+    GIT_IDENTITY, GIT_LOGIN_DROPPED, GIT_LOGIN_REQUEST, LoginReply, LoginRequest, Logins, Turns,
+};
 use ide_host::rpc::{ChannelMessage, EventMessage, Invoke, RemoteIdlePolicy, ServerInfo};
 use ide_jsonrpc::{Handler, Peer};
 pub(crate) use ide_remote::server_install::{PROBE_MARK, SERVER_BIN, SERVER_DIR, platform};
@@ -845,9 +848,37 @@ struct ClientHandler {
     channels: Channels,
     connection: Arc<std::sync::OnceLock<std::sync::Weak<Connection>>>,
     taken_over: Arc<AtomicBool>,
+    git_logins: Logins,
 }
 
 impl ClientHandler {
+    /// A Git login for the dev container this window opened, and for no other remote project.
+    fn git_login(&self, request: &LoginRequest) -> LoginReply {
+        let connection = self.connection.get().and_then(std::sync::Weak::upgrade);
+        let Some(RemoteTarget::DevContainer { folder, .. }) = connection.map(|c| c.target.clone()) else {
+            return Err(String::new());
+        };
+        let state = self.app.state::<AppState>();
+        let mut shown = None;
+        let ask = async |question: String| {
+            let Some(askpass) = state.askpass.as_ref() else { return Ok(()) };
+            let (id, answer) = askpass.ask(question.clone());
+            shown = Some(id);
+            // In the container's own window: the focused one may be another project's, or closing.
+            let window = TauriSink { app: self.app.clone(), window: Some(self.window.clone()) };
+            let kind = ide_core::event::AskpassKind::Allow;
+            window.emit(ide_core::IdeEvent::Askpass { id, prompt: question, kind, remember: false });
+            let Ok((Some(answer), _)) = answer.await else { return Ok(()) };
+            crate::commands::ssh::git_login_set(self.app.state(), folder.clone(), Some(answer == "yes"))
+        };
+        let reply = self.git_logins.answer(request, &folder, &state.global_settings, &state.data_dir, ask);
+        let reply = tauri::async_runtime::block_on(reply);
+        if let Some(id) = shown {
+            crate::commands::ssh::ssh_askpass_answer(self.app.state(), id, None, false);
+        }
+        reply
+    }
+
     /// The server's windows are this window, and the phones' windows on its project, which it
     /// knows by their own labels.
     fn deliver(&self, m: EventMessage) {
@@ -916,6 +947,10 @@ impl Handler for ClientHandler {
         false
     }
 
+    fn on_closed(&self) {
+        self.git_logins.closed.cancel();
+    }
+
     fn on_notification(&self, method: &str, params: Value) {
         match method {
             "event" => match serde_json::from_value::<EventMessage>(params) {
@@ -950,6 +985,7 @@ impl Handler for ClientHandler {
                     Err(e) => tracing::warn!("remote plugin event: {e}"),
                 }
             }
+            GIT_LOGIN_DROPPED => params.as_u64().into_iter().for_each(|id| self.git_logins.dropped(id)),
             _ => on_channel_notification(&self.channels, method, params),
         }
     }
@@ -966,6 +1002,7 @@ impl Handler for ClientHandler {
             }
             // A remote plugin's request header needs a secret from this machine's keychain.
             SECRET_REQUEST | SECRET_WRITE | AUTH_REQUEST | HOST_SECRET_REQUEST | HOST_SECRET_WRITE
+            | GIT_LOGIN_REQUEST
                 if !self.trusted() =>
             {
                 Err((ide_jsonrpc::codes::INVALID_REQUEST, "Project is in Restricted Mode".into()))
@@ -997,6 +1034,11 @@ impl Handler for ClientHandler {
                     serde_json::from_value(params).map_err(|e| (ide_jsonrpc::codes::INVALID_PARAMS, e.to_string()))?;
                 let written = self.app.state::<AppState>().host_secrets.write(&self.secrets_host()?, &write);
                 Ok(serde_json::to_value(written).unwrap_or(Value::Null))
+            }
+            GIT_LOGIN_REQUEST => {
+                let request =
+                    serde_json::from_value(params).map_err(|e| (ide_jsonrpc::codes::INVALID_PARAMS, e.to_string()))?;
+                Ok(serde_json::to_value(self.git_login(&request)).unwrap_or(Value::Null))
             }
             AUTH_REQUEST => {
                 let request: AuthRequest =
@@ -1516,6 +1558,7 @@ async fn connect(
         channels: channels.clone(),
         connection: connection_slot.clone(),
         taken_over: taken_over.clone(),
+        git_logins: Logins::new(GIT_TURNS.clone()),
     });
     let tail = crate::remote_wsl::Tail::default();
     let mut ports = Vec::new();
@@ -1694,6 +1737,14 @@ async fn connect(
     });
     let _ = connection_slot.set(Arc::downgrade(&connection));
     forward_configured_ports(&connection, ports).await;
+    if let RemoteTarget::DevContainer { folder, .. } = &target
+        && state.global_settings.read_effective(|s| s.vcs.git.share_with_containers)
+    {
+        let lent = tokio::time::timeout(Duration::from_secs(5), lend_git_identity(&connection.peer, folder)).await;
+        if !matches!(lent, Ok(Ok(()))) {
+            tracing::warn!("Git name and email for the dev container: {lent:?}");
+        }
+    }
     if !state.remote_dev.publish(&label, attempt, connection.clone()) {
         tracing::debug!("{label}: remote connection superseded");
         connection.peer.kill();
@@ -2382,6 +2433,18 @@ async fn forward_web_url(c: &Connection, url: &str) -> IdeResult<String> {
         }
     };
     Ok(format!("http://127.0.0.1:{local}/{path}"))
+}
+
+/// Whose turn it is in each project, whichever window asks.
+static GIT_TURNS: std::sync::LazyLock<Turns> = std::sync::LazyLock::new(Default::default);
+
+/// Gives the container this computer's Git name and email, for what it doesn't say itself.
+async fn lend_git_identity(peer: &Peer, folder: &str) -> Result<(), String> {
+    let (folder, stop) = (std::path::PathBuf::from(folder), ide_core::CancellationToken::new());
+    let _stop = stop.clone().drop_guard();
+    let identity = tokio::task::spawn_blocking(move || ide_vcs::user_identity(&folder, &stop)).await;
+    let identity = identity.map_err(|e| e.to_string())?.map_err(|e| e.message)?;
+    peer.request::<_, Value>(GIT_IDENTITY, identity, None).await.map(drop).map_err(|e| e.to_string())
 }
 
 /// Forwards the `forwardPorts` of the dev container's configuration.

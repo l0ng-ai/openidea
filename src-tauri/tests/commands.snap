@@ -225,6 +225,7 @@ build_dotnet_t4                              trusted            project_host bin
 build_model                                  trusted            project_host bindings async
 build_run                                    trusted            project_host bindings async
 build_sync                                   trusted            project_host bindings async
+build_unreal_clean                           trusted            project_host bindings async
 caches_local_data_info                       always             desktop      bindings sync
 caches_schedule_invalidation                 always             desktop      bindings sync
 caches_set_local_data_dir                    outside_restricted desktop      bindings sync
@@ -532,6 +533,7 @@ gh_project_account_status                    outside_restricted project_host bin
 gh_set_project_account                       outside_restricted project_host bindings async
 git_credential_forget                        always             desktop      bindings sync
 git_credentials                              always             desktop      bindings sync
+git_login_set                                always             desktop      bindings sync
 go_fix_text                                  trusted            project_host bindings async
 go_playground_share                          always             project_host bindings async
 go_route_sources                             trusted            project_host bindings async

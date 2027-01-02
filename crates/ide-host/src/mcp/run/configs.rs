@@ -755,6 +755,13 @@ pub(crate) async fn resolve_jvm_application(
     Ok(Ok(RunConfig { command, args, ..config }))
 }
 
+const UNREAL_BUILD: &str = "unrealBuild";
+
+/// The `.uproject` that an Unreal Engine configuration opens.
+fn unreal_project(config: &RunConfig) -> Option<std::path::PathBuf> {
+    config.args.iter().map(std::path::PathBuf::from).find(|arg| ide_workspace::unreal::is_project_file(arg))
+}
+
 /// The configuration's before-launch tasks, as the Run tool window runs them; returns why
 /// the launch is aborted, if it is. Tool windows are not activated.
 pub(crate) async fn before_launch(
@@ -768,10 +775,14 @@ pub(crate) async fn before_launch(
     for task in &config.extras.before_launch {
         let target = task.target.as_str();
         let (label, failure) = match task.kind.as_str() {
-            "build" => {
+            "build" | UNREAL_BUILD => {
                 let console = Arc::new(Mutex::new(String::new()));
                 let deadline = Instant::now() + BEFORE_LAUNCH_BUILD_TIMEOUT;
-                let target = super::build::whole_project(call);
+                let (label, target) = if task.kind == UNREAL_BUILD {
+                    ("Build Unreal project", unreal_project(config))
+                } else {
+                    ("Build Project", super::build::whole_project(call))
+                };
                 let failure = match build_once(call, BuildKind::Build, target, deadline, &console).await {
                     Ok(Some(r)) => {
                         for m in r.messages.iter().filter(|m| m.severity == Severity::Error) {
@@ -785,7 +796,7 @@ pub(crate) async fn before_launch(
                     Ok(None) => Some("The build timed out".to_owned()),
                     Err(e) => Some(e.message),
                 };
-                ("Build Project".to_owned(), failure)
+                (label.to_owned(), failure)
             }
             "run" => {
                 let other = configs.iter().find(|c| c.id == target);
@@ -859,6 +870,7 @@ fn describe_before_launch(
         let target = task.target.as_str();
         match task.kind.as_str() {
             "build" => out.push_str(&format!("\n{indent}Build Project")),
+            UNREAL_BUILD => out.push_str(&format!("\n{indent}Build Unreal project")),
             "command" => out.push_str(&format!("\n{indent}Run command: {target}")),
             "run" => match configs.iter().find(|c| c.id == target) {
                 Some(other) => {

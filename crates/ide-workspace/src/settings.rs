@@ -88,6 +88,9 @@ const USER_ONLY: &[&[&str]] = &[
     &["debugger", "allowExternalLinks"],
     &["debugger", "builtInServerEnabled"],
     &["general", "blockBackgroundRequests"],
+    // Which dev containers may use this computer's Git logins.
+    &["vcs", "git", "shareWithContainers"],
+    &["vcs", "git", "containerLogins"],
     &["agentSecurity", "allowedCommands"],
     &["agents", "defaults"],
     &["agents", "customModels"],
@@ -108,6 +111,8 @@ const USER_ONLY: &[&[&str]] = &[
     &["notifications", "flashTaskbarOnAgentRequest"],
     &["notifications", "showAgentTasksOnAppIcon"],
     &["notifications", "agentSounds"],
+    // The notification volume is the user's, like the terminal bell's.
+    &["notifications", "volume"],
     &["database", "globalSqlDialect"],
     // Web server auth and listener: a downloaded project must not set a known
     // password/token or widen the bind host of the machine's server.
@@ -3399,6 +3404,25 @@ servers = [{ id = "dev", name = "Preview", sshConfig = "ci" }]
         settings.set(SettingsScope::Global, KEY, json!("rising")).unwrap();
         let sounds = SettingsStore::load(&config, Some(&project)).effective().notifications.agent_sounds;
         assert_eq!((sounds.finished.as_str(), sounds.input.as_str()), ("rising", "none"));
+    }
+
+    #[test]
+    fn notification_volume_is_a_user_setting() {
+        const KEY: &str = "notifications.volume";
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        // As written by the previous version: no volume yet, so it keeps the original loudness.
+        std::fs::write(config.join("settings.toml"), "[notifications]\nsound = true\n").unwrap();
+        std::fs::write(project.join(".openidea/settings.toml"), "[notifications]\nvolume = 10\n").unwrap();
+        let settings = SettingsStore::load(&config, Some(&project));
+        assert_eq!(settings.effective().notifications.volume, 50);
+        assert!(settings.set(SettingsScope::Project, KEY, json!(10)).is_err());
+        settings.set(SettingsScope::Global, KEY, json!(75)).unwrap();
+        let restarted = SettingsStore::load(&config, Some(&project));
+        assert_eq!(restarted.effective().notifications.volume, 75);
     }
 
     #[test]

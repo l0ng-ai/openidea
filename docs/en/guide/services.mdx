@@ -172,7 +172,10 @@ The **Options** page under Deployment has:
 | **Exclude items by name**                                    | `.git;.svn;.hg;.idea;.openidea;.DS_Store;*.pyc;__pycache__` |
 | **Upload changed files automatically to the default server** | **Never** (or **On explicit save action**, **Always**)      |
 | **Delete remote files when local are deleted**               | off                                                         |
+| **Overwrite up-to-date files**                               | off                                                         |
 | **Preserve files timestamps**                                | on                                                          |
+
+An upload skips files that have the same size and modification time on the server, and its report lists them. Every file is sent over FTP, while **Warn before overwriting a modified remote file** is on, and without **Preserve files timestamps**; **Deploy Commit to…** also sends every file. A change that keeps both the size and the time isn't noticed. To send every file, turn on **Overwrite up-to-date files**.
 
 To leave out files by path, add `.openidea/deployignore` to the project. It uses the syntax of `.gitignore`, with paths relative to the project root, and can be shared in version control:
 

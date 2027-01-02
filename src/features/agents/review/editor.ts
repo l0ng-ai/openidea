@@ -42,7 +42,8 @@ class ReviewFetcher implements PluginValue {
     private readonly view: EditorView,
     private readonly path: string,
   ) {
-    if (queuedFile(path)) this.schedule(30);
+    // The state may have outlived another view, and its hunks may have left the queue since.
+    this.schedule(30);
     void call(commands.fsCanonicalize(path)).then(
       (real) => {
         if (this.destroyed || real === path) return;

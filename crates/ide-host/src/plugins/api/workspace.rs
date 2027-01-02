@@ -73,9 +73,58 @@ impl HostWorkspace {
     }
 }
 
+fn plugin_path_file_name(path: &str) -> Option<&str> {
+    if path.is_empty() || path.contains('\0') {
+        return None;
+    }
+    let name = path.rsplit(['/', '\\']).next()?;
+    (!name.is_empty() && name != "." && name != "..").then_some(name)
+}
+
+fn detect_plugin_language(registry: &ide_language::LanguageRegistry, file_name: &str) -> Option<String> {
+    let classifier = registry.name_classifier();
+    let language = classifier.detect_name(file_name)?;
+    (language != &ide_core::LanguageId::plain_text()).then(|| language.to_string())
+}
+
 impl PluginWorkspace for HostWorkspace {
     fn database_host(&self) -> Option<Arc<crate::Host>> {
         self.0.upgrade()
+    }
+    fn language_for_path(&self, client: Option<&str>, root: Option<&Path>, path: &str) -> Option<String> {
+        let host = self.0.upgrade()?;
+        let file_name = plugin_path_file_name(path)?;
+        let project = match root {
+            // Only the open projects in memory: unlike `project_for`, this never reads
+            // workspace metadata from disk for an arbitrary path.
+            Some(root) => client
+                .and_then(|client| host.project(client).ok())
+                .filter(|project| project.root == root)
+                .or_else(|| host.windows_for_root(root).first().and_then(|window| host.project(window).ok()))
+                .or_else(|| {
+                    host.projects()
+                        .into_iter()
+                        .filter(|project| {
+                            project.root == root
+                                || root.starts_with(&project.root)
+                                || project.attached_roots().iter().any(|member| member == root)
+                        })
+                        .max_by_key(|project| project.root.components().count())
+                }),
+            None => client.and_then(|client| host.project(client).ok()),
+        };
+        if let Some(project) = project {
+            return detect_plugin_language(&project.languages, file_name);
+        }
+        let files = host.global_settings.read_effective(|settings| settings.files.clone());
+        let types = ide_language::FileTypes::from_settings(&files, None);
+        // Per-file overrides are path-based and never affect filename-only detection.
+        if types.associations.is_empty() && types.custom.is_empty() {
+            return detect_plugin_language(&host.languages, file_name);
+        }
+        let registry = host.languages.fork();
+        registry.set_file_types(types);
+        detect_plugin_language(&registry, file_name)
     }
     fn run_configuration(&self, client: &str, plugin: &str, config: &str) -> Result<ide_run::RunConfig, HostError> {
         let host = self.0.upgrade().ok_or(HostError::Cancelled)?;

@@ -62,6 +62,7 @@ The capability table and limits are documented for plugin authors in [Capabiliti
 - `openidea-server` is started over SSH, `wsl.exe --exec` or `docker exec`. The WSL and dev container transports pass every variable value (paths, versions, ids) as separate arguments; only fixed scripts reach `sh -c`. Keep it that way: never splice values into a shell string.
 - Secrets used by remote plugins stay in the desktop's keychain; the server asks for one when a request needs it.
 - Passwords saved in a remote window whose host has no credential store stay in the desktop's, and the server asks for one when it is first used. The desktop looks only among those of the host it connected to, and refuses in Restricted Mode and for dev containers, whose passwords then last for the session; never write them to the host's disk.
+- A dev container gets Git logins only after the user allows its project (`Logins::answer` in `crates/ide-host/src/git_logins.rs`). Git is asked from a folder outside the project, so only this computer's own settings count. A container with a credential helper that may apply to the server gets nothing, since Git gives a login that worked to every helper to keep. Never put a login in a file, a log, an argument or a variable of the container.
 
 ### Dependencies
 
