@@ -538,6 +538,7 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::AutomationsChanged
         | IdeEvent::PlotAdded { .. }
         | IdeEvent::ProjectTrustChanged { .. }
+        | IdeEvent::McpSignInExpired { .. }
         | IdeEvent::FileTrustChanged
         | IdeEvent::AndroidSdkChanged { .. }
         | IdeEvent::AndroidPreviewAnimation { .. }
@@ -1043,6 +1044,7 @@ mod tests {
             IdeEvent::VcsLogFilterChanged { root: "/srv/app".into(), branches: Some(vec!["main".into()]), paths: None },
             IdeEvent::Notify { level: NotifyLevel::Info, title: "Build".into(), body: None },
             IdeEvent::ProjectTrustChanged { root: "/srv/app".into(), trusted: true },
+            IdeEvent::McpSignInExpired { id: "user::tracker".into(), name: "tracker".into() },
         ] {
             assert!(client_accepts(&event, false), "{event:?}");
             assert!(client_accepts(&event, true), "{event:?}");

@@ -16,7 +16,7 @@ use reqwest::Url;
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, WWW_AUTHENTICATE};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -130,6 +130,8 @@ pub struct McpSignIns {
     access: Mutex<HashMap<String, Access>>,
     /// Held while a server's tokens are refreshed: a refresh token used twice can end the sign-in.
     refreshing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// The expired sign-ins the user was told about ([`McpSignIns::newly_expired`]).
+    told: Mutex<HashSet<String>>,
 }
 
 /// Where the sign-in to the server `name` is kept. A project's servers are its own.
@@ -158,7 +160,13 @@ fn takes_sign_in(server: &McpServer) -> Option<&str> {
 
 impl McpSignIns {
     pub fn new(secrets: Arc<AgentSecrets>) -> Self {
-        Self { secrets, pending: Mutex::default(), access: Mutex::default(), refreshing: Mutex::default() }
+        Self {
+            secrets,
+            pending: Mutex::default(),
+            access: Mutex::default(),
+            refreshing: Mutex::default(),
+            told: Mutex::default(),
+        }
     }
 
     fn saved(&self, key: &str) -> Option<Saved> {
@@ -184,6 +192,18 @@ impl McpSignIns {
             })
         };
         servers.iter().filter_map(signed_in).collect()
+    }
+
+    /// The enabled ones of `servers` that sessions now go without because the sign-in expired. Each
+    /// is given once, until the user signs in again.
+    pub fn newly_expired<'a>(&self, servers: &'a [McpServer], root: Option<&Path>) -> Vec<&'a McpServer> {
+        let expired: HashSet<String> =
+            self.list(servers, root).into_iter().filter(|sign_in| sign_in.expired).map(|sign_in| sign_in.id).collect();
+        let mut told = self.told.lock();
+        let news = |server: &&McpServer| {
+            server.enabled && expired.contains(&server.id) && told.insert(key(server.scope, root, &server.name))
+        };
+        servers.iter().filter(news).collect()
     }
 
     /// Gives `servers` the access tokens at hand. Never waits: [`Self::prepare`] refreshes them.
@@ -374,6 +394,7 @@ impl McpSignIns {
             expired: false,
         };
         let kept = self.save(key, &saved)?;
+        self.told.lock().remove(key);
         self.access.lock().insert(key.to_owned(), access);
         Ok(kept)
     }

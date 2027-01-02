@@ -2030,12 +2030,16 @@ impl Host {
             Arc::new(move || crate::ops::agent::session_mcp_servers(&settings, &approvals, &secrets, &root))
         };
         {
-            let (servers, sign_ins, root) = (servers.clone(), sign_ins.clone(), root.clone());
+            let (servers, sign_ins, root, sink) = (servers.clone(), sign_ins.clone(), root.clone(), sink.clone());
             agents.set_mcp_prepare_hook(Box::new(move || {
-                let (servers, sign_ins, root) = (servers.clone(), sign_ins.clone(), root.clone());
+                let (servers, sign_ins, root, sink) = (servers.clone(), sign_ins.clone(), root.clone(), sink.clone());
                 Box::pin(async move {
                     if let Ok(servers) = crate::ops::blocking(move || Ok(servers())).await {
                         sign_ins.prepare(&servers, Some(&root)).await;
+                        for server in sign_ins.newly_expired(&servers, Some(&root)) {
+                            let (id, name) = (server.id.clone(), server.name.clone());
+                            sink.emit(IdeEvent::McpSignInExpired { id, name });
+                        }
                     }
                 })
             }));

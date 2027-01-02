@@ -12242,6 +12242,8 @@
   "Sign-In": "登录",
   "Sign-in required": "需要登录",
   "Sign-in expired": "登录已过期",
+  "Sign-in to {name} expired": "{name} 的登录已过期",
+  "Agents work without the tools of this MCP server until you sign in again.": "在重新登录之前，智能体无法使用此 MCP 服务器的工具。",
   "Signed in at {host}": "已在 {host} 登录",
   "Waiting for sign-in in the browser…": "正在等待在浏览器中登录…",
   "MCP server `{name}` not found": "找不到 MCP 服务器 `{name}`",

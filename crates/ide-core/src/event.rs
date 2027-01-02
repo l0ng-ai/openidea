@@ -144,6 +144,12 @@ pub enum IdeEvent {
     McpRequestClosed {
         id: u32,
     },
+    /// Agents go without an external MCP server until the user signs in to it again.
+    McpSignInExpired {
+        /// The id of the server in Settings.
+        id: String,
+        name: String,
+    },
     /// Project window membership or selection changed.
     WindowGroupsChanged,
     /// A project was loaded or unloaded for the MCP server without a window of its own.

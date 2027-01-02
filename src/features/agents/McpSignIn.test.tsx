@@ -4,6 +4,7 @@ import type { McpProbeResult, McpServer, McpSignIn } from "@/bindings";
 import { _resetI18nForTests, setLocale } from "@/platform/i18n";
 import * as openUrl from "@/platform/openUrl";
 import * as webBridge from "@/platform/webBridge";
+import { SettingsPageFocusContext, type SettingsPageFocus } from "@/workbench/contributions";
 import type { McpBackend } from "./mcpModel";
 import { McpServersPage } from "./McpServersPage";
 
@@ -128,6 +129,22 @@ describe("sign-in to a remote MCP server", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Test Connection" }));
     await waitFor(async () => expect(await section()).toHaveTextContent("Sign-in expired"));
     expect(await button("Sign In…")).toBeInTheDocument();
+  });
+
+  it("opens at the server a notification is about", async () => {
+    const servers = [server({ id: "user::first", name: "first" }), server({})];
+    const { backend } = backendWith(servers, [{ ...SIGNED_IN, expired: true }]);
+    const consume = vi.fn();
+    const at = (target: SettingsPageFocus) => (
+      <SettingsPageFocusContext.Provider value={target}>
+        <McpServersPage backend={backend} />
+      </SettingsPageFocusContext.Provider>
+    );
+    const { rerender } = render(at({ focus: null, consume }));
+    fireEvent.change(await screen.findByPlaceholderText("Search MCP servers..."), { target: { value: "first" } });
+    rerender(at({ focus: "user::linear", consume }));
+    await waitFor(async () => expect(await section()).toHaveTextContent("Sign-in expired"));
+    expect(consume).toHaveBeenCalled();
   });
 
   it.each([

@@ -6137,6 +6137,8 @@
   "Sign-In": "Вход",
   "Sign-in required": "Требуется вход",
   "Sign-in expired": "Срок входа истёк",
+  "Sign-in to {name} expired": "Срок входа на сервер {name} истёк",
+  "Agents work without the tools of this MCP server until you sign in again.": "Пока вы не войдёте снова, агенты работают без инструментов этого MCP-сервера.",
   "Signed in at {host}": "Вход выполнен на {host}",
   "Waiting for sign-in in the browser…": "Ожидание входа в браузере…",
   "MCP server `{name}` not found": "MCP-сервер `{name}` не найден",
