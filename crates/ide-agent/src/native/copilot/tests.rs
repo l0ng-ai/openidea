@@ -2173,6 +2173,39 @@ fn copilot_background_task_stays_running_until_subagent_completes() {
 }
 
 #[test]
+fn copilot_background_task_that_fails_to_launch_or_runs_again_still_ends() {
+    use crate::conversation::Conversation;
+    use crate::model::{AgentEntry, AgentSubagentStatus};
+    let mut tr = EventTranslator::default();
+    let mut conversation = Conversation::default();
+    let mut at = 0.0;
+    let mut after = |event: Value| {
+        at += 1.0;
+        apply_copilot_event(&mut tr, &mut conversation, event, at);
+        let mut statuses = conversation.main.entries.iter().filter_map(|e| match e {
+            AgentEntry::Subagent { status, .. } => Some(*status),
+            _ => None,
+        });
+        statuses.next_back()
+    };
+    let launch = |id: &str| {
+        json!({ "type": "tool.execution_start", "data": { "toolName": "task", "toolCallId": id,
+            "arguments": { "name": "explore", "prompt": "Look for it", "mode": "background" } } })
+    };
+    after(launch("c1"));
+    let failed = json!({ "type": "tool.execution_complete", "data": { "toolCallId": "c1", "success": false,
+        "error": { "message": "Too many agents" } } });
+    assert_eq!(after(failed), Some(AgentSubagentStatus::Failed));
+
+    after(launch("c2"));
+    let completed = json!({ "type": "subagent.completed", "data": { "toolCallId": "c2" } });
+    assert_eq!(after(completed.clone()), Some(AgentSubagentStatus::Done));
+    let started = json!({ "type": "subagent.started", "data": { "toolCallId": "c2" } });
+    assert_eq!(after(started), Some(AgentSubagentStatus::Running));
+    assert_eq!(after(completed), Some(AgentSubagentStatus::Done));
+}
+
+#[test]
 fn copilot_coordination_tools_are_subagent_steps() {
     let mut tr = EventTranslator::default();
     let mut start = |id: &str, name: &str, args: Value| {

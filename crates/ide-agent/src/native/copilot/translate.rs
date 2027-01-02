@@ -376,7 +376,7 @@ impl EventTranslator {
                 }
                 let result_text = extract_tool_result_text(data);
                 if let Some(sub_id) = self.subagents.get(call_id).cloned() {
-                    if self.background_subagents.contains(call_id) {
+                    if success && self.background_subagents.contains(call_id) {
                         // The launch returned; the subagent keeps working until it reports completion.
                         if let Some(agent) = extract_subagent_agent(data) {
                             self.link_subagent_agent(main_session, call_id, &agent, &mut out);
@@ -419,6 +419,8 @@ impl EventTranslator {
                         .entry(call_id.to_owned())
                         .or_insert_with(|| format!("{main_session}:task:{call_id}"))
                         .clone();
+                    // A message can start a finished subagent again; its next end counts.
+                    self.finished_subagents.remove(&sub_id);
                     let linked = agent_id
                         .filter(|s| !s.is_empty())
                         .or_else(|| str_of(data, "agentId").filter(|s| !s.is_empty()))
