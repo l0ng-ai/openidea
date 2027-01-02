@@ -25,6 +25,7 @@
       "nsis": {
         "installMode": "both",
         "template": "windows/installer.nsi",
+        "installerHooks": "windows/file-types.nsh",
         "installerIcon": "icons/icon.ico",
         "uninstallerIcon": "icons/icon.ico"
       }

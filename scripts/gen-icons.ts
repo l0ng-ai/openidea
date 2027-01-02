@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -116,6 +116,33 @@ function writeBadges() {
   }
 }
 
+/** The icon Explorer shows for each file type in `file-types.nsh`: the app's own, or the generic document. */
+function writeFileTypeIcons() {
+  const windows = join(root, "src-tauri/windows");
+  const output = join(windows, "file-icons");
+  const types = readFileSync(join(windows, "file-types.nsh"), "utf8").matchAll(/\$\{Do\} "[^"]+" "([^"]+)"/g);
+  rmSync(output, { recursive: true, force: true });
+  mkdirSync(output);
+  for (const name of new Set(Array.from(types, ([, icon]) => icon!))) {
+    const input = [
+      join(source, `${name}.svg`),
+      ...["openidea", "expui"].map((set) => join(root, `src/ui/${set}/fileTypes/${name}.svg`)),
+    ].find((file) => existsSync(file));
+    if (!input) throw new Error(`No file type icon is named ${name}`);
+    const files = mkdtempSync(join(tmpdir(), "openidea-file-icons-"));
+    try {
+      execFileSync(process.execPath, [cli, "icon", input, "--output", files], { stdio: "inherit" });
+      copyFileSync(join(files, "icon.ico"), join(output, `${name}.ico`));
+    } finally {
+      rmSync(files, { recursive: true, force: true });
+    }
+  }
+}
+
+if (process.argv.includes("--file-types")) {
+  writeFileTypeIcons();
+  process.exit();
+}
 writeBadges();
 if (process.argv.includes("--badges")) process.exit();
 if (!process.argv.includes("--windows")) {
