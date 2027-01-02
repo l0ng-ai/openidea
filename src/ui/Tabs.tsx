@@ -27,6 +27,7 @@ import { tooltipAttrs } from "./Tooltip";
 import { isOutsideWindow, registerDropTarget, startPointerDrag, type DragData } from "./pointerDrag";
 import { Given } from "./T";
 import styles from "./Tabs.module.css";
+import { usePlatform } from "@/platform/platformInfo";
 import { tx, useGivenTx } from "@/platform/i18n";
 
 export interface TabItem {
@@ -345,6 +346,24 @@ export function Tabs({
     };
   }, [tabIds]);
 
+  const mac = usePlatform((state) => state.os === "macos");
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el || vertical || !mac || layout === "wrap") return;
+    // Like Tree, keep WebKit from mixing compositor scrolling with scripted reveals.
+    // React wheel listeners are passive. Cancel even at either end of the strip.
+    const onWheel = (event: WheelEvent) => {
+      if (!event.cancelable || event.defaultPrevented || event.ctrlKey || event.metaKey) return;
+      const { deltaX, deltaY } = event;
+      const delta = Math.abs(deltaY) > Math.abs(deltaX) ? deltaY : deltaX;
+      if (!delta || el.scrollWidth <= el.clientWidth) return;
+      event.preventDefault();
+      el.scrollLeft += delta;
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [mac, vertical, layout]);
+
   const observedTabs = layout === "fit" ? tabIds : null;
   useLayoutEffect(() => {
     const el = scrollRef.current;
@@ -467,7 +486,7 @@ export function Tabs({
         className={styles.scroller}
         onWheel={(e) => {
           const el = scrollRef.current;
-          if (el && !vertical && Math.abs(e.deltaY) > Math.abs(e.deltaX)) el.scrollLeft += e.deltaY;
+          if (el && !mac && !vertical && Math.abs(e.deltaY) > Math.abs(e.deltaX)) el.scrollLeft += e.deltaY;
         }}
       >
         {items.map((item, index) => {
