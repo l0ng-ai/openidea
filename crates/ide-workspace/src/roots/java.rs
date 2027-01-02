@@ -36,8 +36,13 @@ pub fn unmanaged_java_source_paths(
             .filter(|p| server_root.join(p).is_dir())
             .map(str::to_owned)
             .collect();
+        // `src` with a `test` folder beside it (IDEA's layout for a project without a build tool).
         if paths.is_empty() && server_root.join("src").is_dir() {
-            paths.push("src".into());
+            paths = ["src", "test", "tests"]
+                .into_iter()
+                .filter(|p| server_root.join(p).is_dir())
+                .map(str::to_owned)
+                .collect();
         }
     }
     (!paths.is_empty()).then_some(paths)
@@ -73,6 +78,9 @@ mod tests {
         assert_eq!(unmanaged_java_source_paths(root, root, &settings), None);
         std::fs::create_dir_all(root.join("src")).unwrap();
         assert_eq!(unmanaged_java_source_paths(root, root, &settings), Some(vec!["src".into()]));
+        std::fs::create_dir_all(root.join("test")).unwrap();
+        std::fs::write(root.join("tests"), "a file, not a folder").unwrap();
+        assert_eq!(unmanaged_java_source_paths(root, root, &settings), Some(vec!["src".into(), "test".into()]));
         std::fs::create_dir_all(root.join("src/main/java")).unwrap();
         std::fs::create_dir_all(root.join("src/test/java")).unwrap();
         assert_eq!(

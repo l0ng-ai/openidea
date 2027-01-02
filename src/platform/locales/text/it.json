@@ -10838,7 +10838,7 @@
   "Run History": "Cronologia delle esecuzioni",
   "Run Introspection Query on an endpoint to generate it.": "Esegui Query di introspezione su un endpoint per generarlo.",
   "Run JSX": "Esegui JSX",
-  "Run JUnit tests through the module's Maven or Gradle build": "Esegui i test JUnit tramite la build Maven o Gradle del modulo",
+  "Run JUnit tests of a module": "Esegui i test JUnit di un modulo",
   "Run Judge": "Esegui giudice",
   "Run Lines in Terminal": "Esegui righe nel terminale",
   "Run Maven Build": "Esegui build Maven",
