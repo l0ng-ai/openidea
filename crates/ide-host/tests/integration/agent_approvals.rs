@@ -14,6 +14,7 @@ fn remember_codex_modes(data: &Path, root: &Path) {
         "id": "mode", "name": "Mode", "description": null, "category": "mode", "current": "ask",
         "values": [ { "value": "read-only", "name": "Read Only", "description": null },
                     { "value": "ask", "name": "Ask", "description": null },
+                    { "value": "auto-review", "name": "Auto review", "description": null },
                     { "value": "full-access", "name": "Full Access", "description": null } ],
         "via": "option" } ]);
     let mut catalogs = serde_json::Map::new();
@@ -47,6 +48,10 @@ async fn new_tasks_start_asking_for_approval_when_the_user_chose_so() {
     host.trust.decide(&root, true, false).unwrap();
     host.open_project("main", &root).unwrap();
     assert_eq!(codex_mode(&host).await.as_deref(), Some("ask"));
+
+    std::fs::write(config.join("settings.toml"), "[agents]\nnewTaskApprovals = \"auto\"\n").unwrap();
+    host.project("main").unwrap().settings.reload();
+    assert_eq!(codex_mode(&host).await.as_deref(), Some("auto-review"));
 
     // The default keeps starting new tasks without approvals.
     std::fs::remove_file(config.join("settings.toml")).unwrap();
