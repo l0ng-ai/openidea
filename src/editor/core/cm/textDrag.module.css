@@ -1,0 +1,11 @@
+/* Cursor while dragging selected text: the plain arrow while the text moves,
+   `copy` (the plus) while the drop copies (Ctrl held, ⌥ on macOS). */
+.dragging,
+.dragging * {
+  cursor: default !important;
+}
+
+.dragging.copy,
+.dragging.copy * {
+  cursor: copy !important;
+}

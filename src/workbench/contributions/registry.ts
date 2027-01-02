@@ -2,6 +2,7 @@ import type { ComponentType, ReactNode, RefObject } from "react";
 import type { MenuItem } from "@/ui/Menu";
 import type { DragData } from "@/ui/pointerDrag";
 import { create } from "zustand";
+import { registryStore } from "@/platform/registryStore";
 import type { EditorKindContribution } from "./editor";
 import type { ServiceViewContribution } from "./services";
 
@@ -51,6 +52,8 @@ export interface ToolWindowContribution {
   useBadge?: () => number | string | null;
   /** Only shown when a project is open (default true). */
   requiresProject?: boolean;
+  /** Shown only while it returns true (default true); e.g. the Agents window hides in a `.noai` project. */
+  visible?: () => boolean;
   /**
    * Whether the stripe has a button before the user decides (IDEA): "shown",
    * or "onUse" — listed under the stripe's "…" until first opened (Find, Run…).
@@ -103,6 +106,10 @@ export interface TitleItemContribution {
   title?: string;
   /** Icon beside the name in Customize Main Toolbar. */
   icon?: string;
+  /** `false`: not in the default toolbar; the Customize Main Toolbar dialog lists it to add. */
+  defaultVisible?: boolean;
+  /** The action the widget runs: the dialog lists the widget in its place. */
+  action?: string;
 }
 
 /** Popups / dialogs rendered above the workbench (Search Everywhere, Settings…). */
@@ -112,18 +119,47 @@ export interface OverlayContribution {
 }
 
 /**
- * The newer version of each installed language server or debugger that has one, by tool name:
- * published by features/tools, shown where servers are listed (the status bar's Language Servers).
+ * The newer version of each installed language server or debugger that has one, and whether
+ * each known tool can be installed automatically, by tool name: published by features/tools,
+ * shown where servers are listed (the status bar's Language Servers).
  */
-export const useToolUpdates = create<{ latest: Readonly<Record<string, string>> }>(() => ({ latest: {} }));
+export const useToolUpdates = create<{
+  latest: Readonly<Record<string, string>>;
+  canInstall: Readonly<Record<string, boolean>>;
+}>(() => ({ latest: {}, canInstall: {} }));
+
+export interface ToolInstallProgress {
+  /** 0..1, or null while the installer reports no fraction. */
+  fraction: number | null;
+  /** The installer's last line, e.g. "Downloading marksman-linux-x64". */
+  message: string | null;
+}
+
+/**
+ * Language servers and debuggers being installed, by tool name: published by features/tools,
+ * shown where servers are listed, so a row reads "Installing…" instead of "Not installed".
+ */
+export const useToolInstalls = create<{ installing: Readonly<Record<string, ToolInstallProgress>> }>(() => ({
+  installing: {},
+}));
 
 export interface WorkbenchBannerContribution {
   id: string;
   component: ComponentType;
 }
 
+/**
+ * Drawn left of the progress while a project opens (a remote project's cached tree); renders
+ * nothing when it has nothing to show for `location`.
+ */
+export interface OpeningPreviewContribution {
+  id: string;
+  component: ComponentType<{ location: string }>;
+}
+
 interface Contributions {
   workbenchBanners: Map<string, WorkbenchBannerContribution>;
+  openingPreviews: Map<string, OpeningPreviewContribution>;
   toolWindows: Map<string, ToolWindowContribution>;
   statusItems: Map<string, StatusItemContribution>;
   overlays: Map<string, OverlayContribution>;
@@ -132,15 +168,18 @@ interface Contributions {
   serviceViews: Map<string, ServiceViewContribution>;
 }
 
-export const useContributions = create<Contributions>(() => ({
-  workbenchBanners: new Map(),
-  toolWindows: new Map(),
-  statusItems: new Map(),
-  overlays: new Map(),
-  editorKinds: new Map(),
-  titleItems: new Map(),
-  serviceViews: new Map(),
-}));
+export const useContributions = create<Contributions>(
+  registryStore<Contributions>(() => ({
+    workbenchBanners: new Map(),
+    openingPreviews: new Map(),
+    toolWindows: new Map(),
+    statusItems: new Map(),
+    overlays: new Map(),
+    editorKinds: new Map(),
+    titleItems: new Map(),
+    serviceViews: new Map(),
+  })),
+);
 
 function register<K extends keyof Contributions>(
   key: K,
@@ -162,6 +201,7 @@ function register<K extends keyof Contributions>(
 }
 
 export const registerWorkbenchBanner = (c: WorkbenchBannerContribution) => register("workbenchBanners", c.id, c);
+export const registerOpeningPreview = (c: OpeningPreviewContribution) => register("openingPreviews", c.id, c);
 export const registerToolWindow = (c: ToolWindowContribution) => register("toolWindows", c.id, c);
 export const registerStatusItem = (c: StatusItemContribution) => register("statusItems", c.id, c);
 export const registerOverlay = (c: OverlayContribution) => register("overlays", c.id, c);
@@ -182,6 +222,8 @@ interface WorkbenchSlots {
   welcome?: ComponentType;
   /** The title bar project widget's popup (open / recent projects). */
   projectPopup?: ComponentType<ProjectPopupProps>;
+  /** The title bar project widget's context menu. */
+  projectMenu?: (project: { path: string; name: string }) => MenuItem[];
 }
 
 export interface MarkdownDraftEditorProps {
@@ -211,6 +253,8 @@ export const provideMarkdownDraftEditor = (component: ComponentType<MarkdownDraf
 export const provideWelcomeView = (component: ComponentType) => provideSlot("welcome", component);
 export const provideProjectPopup = (component: ComponentType<ProjectPopupProps>) =>
   provideSlot("projectPopup", component);
+export const provideProjectMenu = (menu: NonNullable<WorkbenchSlots["projectMenu"]>) =>
+  provideSlot("projectMenu", menu);
 
 // ---------------------------------------------------------------------------
 // Status bar info text (IDEA's status bar message, e.g. "3 of 12" after Next
@@ -220,11 +264,28 @@ export const useStatusInfo = create<{ text: string | null; seq: number }>(() => 
 
 let statusInfoTimer: ReturnType<typeof setTimeout> | undefined;
 
-export function showStatusInfo(text: string, ms = 8000) {
+function showStatusInfoUntil(text: string, ms: number | null): () => void {
   clearTimeout(statusInfoTimer);
   const seq = useStatusInfo.getState().seq + 1;
   useStatusInfo.setState({ text, seq });
-  statusInfoTimer = setTimeout(() => {
-    if (useStatusInfo.getState().seq === seq) useStatusInfo.setState({ text: null });
-  }, ms);
+  statusInfoTimer =
+    ms === null
+      ? undefined
+      : setTimeout(() => {
+          if (useStatusInfo.getState().seq === seq) useStatusInfo.setState({ text: null });
+        }, ms);
+  return () => {
+    if (useStatusInfo.getState().seq !== seq) return;
+    clearTimeout(statusInfoTimer);
+    useStatusInfo.setState({ text: null, seq: seq + 1 });
+  };
+}
+
+export function showStatusInfo(text: string, ms = 8000): void {
+  showStatusInfoUntil(text, ms);
+}
+
+/** Shows a status message until its dismiss function runs or a newer message replaces it. */
+export function holdStatusInfo(text: string): () => void {
+  return showStatusInfoUntil(text, null);
 }

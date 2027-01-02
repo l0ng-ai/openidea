@@ -1,25 +1,36 @@
+import { useEffect, useRef } from "react";
 import clsx from "clsx";
 import styles from "./Spinner.module.css";
+import { spinSpokes } from "./spokesTicker";
 
 export function Spinner({
   size = 14,
   className,
   label = "Loading",
   variant = "ring",
+  decorative = false,
 }: {
   size?: number;
   className?: string;
   label?: string;
   variant?: "ring" | "spokes";
+  decorative?: boolean;
 }) {
+  const ref = useRef<SVGSVGElement>(null);
+  useEffect(() => {
+    if (variant !== "spokes" || !ref.current) return;
+    return spinSpokes(ref.current);
+  }, [variant]);
   return (
     <svg
+      ref={ref}
       className={clsx(styles.spinner, variant === "spokes" && styles.spokes, className)}
       width={size}
       height={size}
       viewBox={variant === "spokes" ? "0 0 16 16" : "0 0 24 24"}
-      role="status"
-      aria-label={label}
+      role={decorative ? undefined : "status"}
+      aria-hidden={decorative || undefined}
+      aria-label={decorative ? undefined : label}
     >
       {variant === "spokes" ? (
         Array.from({ length: 8 }, (_, index) => (

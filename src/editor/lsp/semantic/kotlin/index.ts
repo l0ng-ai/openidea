@@ -63,6 +63,7 @@ const kotlinSemantics: LanguageSemantics = {
       classes.push("cm-sem-mutable");
     if (type === "label") classes.push("cm-sem-constant");
     if (type === "enumMember") classes.push("cm-sem-kotlin-enum-entry");
+    if (type === "typeParameter") classes.push("cm-sem-kotlin-type-parameter");
     // JetBrains Kotlin LSP marks top-level functions static (members are methods): called on a receiver,
     // one is an extension. ponytail: an implicit receiver (`with(x) { ext() }`) reads as package-level.
     if (type === "function" && modifiers.includes("static") && !modifiers.includes("declaration"))

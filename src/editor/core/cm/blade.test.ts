@@ -44,6 +44,42 @@ describe("Blade mode", () => {
     expect(out.some((t) => t.text.includes("@b") || t.text === "@click")).toBe(false);
   });
 
+  it.each([
+    "bool",
+    "context",
+    "elsePush",
+    "elsePushIf",
+    "fonts",
+    "hasStack",
+    "includeIsolated",
+    "unset",
+    // Laravel looks directives up without regard to case.
+    "endPushIf",
+    "endForeach",
+    "extendsFirst",
+    "IF",
+  ])("highlights @%s and its arguments", async (name) => {
+    const out = await tokens(`<p>@${name}($a, 'b')</p>`);
+    expect(styleOf(out, `@${name}`)).toBe("tok-keyword");
+    expect(styleOf(out, "$a")).toContain("tok-variableName");
+    expect(styleOf(out, "'b'")).toBe("tok-string");
+    expect(out.filter((t) => t.text === "p")).toHaveLength(2);
+  });
+
+  it.each(["endcontext", "endlang", "endComponentFirst"])("highlights @%s", async (name) => {
+    expect(styleOf(await tokens(`<p>x</p>\n@${name}`), `@${name}`)).toBe("tok-keyword");
+  });
+
+  it("leaves other @words to the HTML", async () => {
+    const source =
+      '<script type="application/ld+json">{"@context": "https://schema.org"}</script>\n' +
+      "@string($a) @comments($a) @boolean($a) @elseenv($a) @@bool($a) x@bool($a) @Verbatim @LivewireStyles\n<b>{{ $c }}</b>";
+    const out = await tokens(source);
+    expect(out.filter((t) => t.style === "tok-keyword")).toEqual([]);
+    expect(styleOf(out, "$a")).toBeUndefined();
+    expect(styleOf(out, "$c")).toContain("tok-variableName");
+  });
+
   it("keeps state across lines", async () => {
     const out = await tokens("@include('a', [\n  'b' => $c,\n]) <p>\n{{-- x\n<p> --}}");
     expect(styleOf(out, "$c")).toContain("tok-variableName");

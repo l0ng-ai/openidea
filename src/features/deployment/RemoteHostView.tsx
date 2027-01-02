@@ -1,16 +1,19 @@
-/** Remote Host tool window: files of a deployment server or SSH configuration, lazily listed over SFTP/FTP. */
+/** Remote Host tool window: files of a deployment server, SSH configuration, or paired P2P host. */
 import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
+import { formatDateTime } from "@/platform/dateFormat";
 import { canDragOutRemote, dragOutRemote } from "@/platform/dragOut";
 import type { RemoteEntry } from "@/platform/ipc";
 import { useTx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
-import { isRemoteWindow } from "@/platform/remote";
+import { isRemoteWindow, useRemote } from "@/platform/remote";
+import { isWebMode } from "@/platform/webBridge";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import {
   Button,
   EmptyState,
+  Icon,
   IconButton,
   Input,
   Select,
@@ -24,6 +27,7 @@ import {
 } from "@/ui";
 import {
   localPathForRemote,
+  remoteHostOptions,
   remoteHostTargets,
   remoteName,
   remoteParent,
@@ -46,7 +50,7 @@ import {
   refreshAll,
   renameEntry,
 } from "./remoteHost";
-import { EMPTY_TREE, patchTree, useDeployment } from "./store";
+import { EMPTY_TREE, patchTree, refreshIrohHosts, useDeployment } from "./store";
 import styles from "./Deployment.module.css";
 
 const ROOT_ENTRY: RemoteEntry = {
@@ -62,23 +66,37 @@ const ROOT_ENTRY: RemoteEntry = {
 function useCurrentTarget() {
   const deployment = useWorkflowSettings((s) => s.deployment);
   const sshConfigs = useWorkflowSettings((s) => s.ssh.configs);
+  const remoteWindow = useRemote((s) => s.session !== null);
+  const storedIrohHosts = useDeployment((s) => s.irohHosts);
   const chosen = useDeployment((s) => s.remoteServer);
-  const targets = useMemo(() => remoteHostTargets(deployment, sshConfigs), [deployment, sshConfigs]);
-  const target = useMemo(
-    () => targets.find((t) => t.id === chosen) ?? resolveRemoteHostTarget(deployment, sshConfigs, null),
-    [targets, chosen, deployment, sshConfigs],
+  const canUseP2p = !remoteWindow && !isWebMode();
+  const p2pHosts = useMemo(() => (canUseP2p ? storedIrohHosts : []), [canUseP2p, storedIrohHosts]);
+  const targets = useMemo(
+    () => remoteHostTargets(deployment, sshConfigs, p2pHosts),
+    [deployment, sshConfigs, p2pHosts],
   );
-  return { targets, target };
+  const target = useMemo(
+    () => targets.find((t) => t.id === chosen) ?? resolveRemoteHostTarget(deployment, sshConfigs, null, p2pHosts),
+    [targets, chosen, deployment, sshConfigs, p2pHosts],
+  );
+  const rows = useMemo(() => remoteHostOptions(deployment, targets), [deployment, targets]);
+  return { targets, rows, target, sshConfigs, canUseP2p };
 }
 
 export function RemoteHostView() {
   const tx = useTx();
   const hasProject = useProject((s) => Boolean(s.project?.root));
-  const { targets, target } = useCurrentTarget();
+  const { targets, rows, target, sshConfigs, canUseP2p } = useCurrentTarget();
+  // A server listed under several groups has one row per group; the picked one keeps the checkmark.
+  const [pickedRow, setPickedRow] = useState<string | null>(null);
   const tree = useDeployment((s) => (target ? s.trees[target.id] : undefined)) ?? EMPTY_TREE;
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [pathDraft, setPathDraft] = useState<{ key: string; value: string } | null>(null);
   const view = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    void refreshIrohHosts(canUseP2p);
+  }, [canUseP2p]);
 
   useEffect(() => {
     if (target) void ensureRoot(target);
@@ -92,16 +110,28 @@ export function RemoteHostView() {
     for (const list of Object.values(tree.listings)) for (const e of list) map.set(e.path, e);
     return map;
   }, [tree.listings]);
-  const uploadFolder = useRemoteUploadDrop(view, target ?? null, tree.error ? null : tree.root, byPath);
+  // A cached tree takes no uploads until the server answers.
+  const uploadFolder = useRemoteUploadDrop(view, target ?? null, tree.error || tree.cached ? null : tree.root, byPath);
 
-  if (!targets.length || !target)
+  if (!targets.length)
     return (
       <div className={styles.view}>
-        <EmptyState title="No deployment servers or SSH configurations">
+        <EmptyState
+          title={
+            canUseP2p
+              ? "No deployment servers, SSH configurations, or P2P hosts"
+              : "No deployment servers or SSH configurations"
+          }
+        >
           <div className={styles.emptyActions}>
             <Button variant="ghost" onClick={() => void executeAction("ssh.configurations")}>
               <T>SSH Configurations…</T>
             </Button>
+            {canUseP2p && (
+              <Button variant="ghost" onClick={() => void executeAction("remote.connect")}>
+                <T>Remote Development…</T>
+              </Button>
+            )}
             <Button variant="ghost" onClick={() => void executeAction("deployment.configure")}>
               <T>Configure…</T>
             </Button>
@@ -111,9 +141,26 @@ export function RemoteHostView() {
     );
 
   const roots = tree.root ? tree.listings[tree.root] : undefined;
-  const sshConfigId = targetSshConfig(target);
+  const duplicateP2pLabels = new Set(
+    targets
+      .filter((t) => t.kind === "p2p")
+      .map((t) => t.label)
+      .filter((label, index, all) => all.indexOf(label) !== index),
+  );
   const allowDragOut = canDragOutRemote("connection") && !isRemoteWindow();
-  const canSyncWithLocal = target.kind === "deployment" && hasProject;
+  const canSyncWithLocal = target?.kind === "deployment" && hasProject;
+  const live = !tree.cached;
+  const savedAtMs = tree.cached?.savedAtMs ?? null;
+  const time = savedAtMs !== null && savedAtMs > 0 ? formatDateTime(new Date(savedAtMs)) : null;
+  // A cache that does not say when it was saved shows no time (not 1970).
+  const cachedText =
+    time === null
+      ? tree.error
+        ? tx("Cached · Not connected")
+        : tx("Cached · Connecting…")
+      : tree.error
+        ? tx`Cached from ${time} · Not connected`
+        : tx`Cached from ${time} · Connecting…`;
   const syncWithLocal = (path: string) =>
     canSyncWithLocal && void executeAction("deployment.syncWithLocal", { server: target.id, path });
   // The toolbar's Sync with Local… works on the one selected entry, else on the root.
@@ -124,7 +171,94 @@ export function RemoteHostView() {
         ? null
         : tree.root
     : null;
-  const toolbarSyncMapped = !!toolbarSyncPath && !!localPathForRemote(toolbarSyncPath, tree.mappings);
+  const toolbarSyncMapped = live && !!toolbarSyncPath && !!localPathForRemote(toolbarSyncPath, tree.mappings);
+
+  const toolbar = (
+    <div className={styles.toolbar} role="toolbar" aria-label={tx("Remote host actions")}>
+      <Select
+        className={styles.serverSelect}
+        aria-label="Deployment server"
+        value={
+          target
+            ? (rows.find((r) => r.value === pickedRow && r.targetId === target.id)?.value ??
+              rows.find((r) => r.targetId === target.id)?.value ??
+              null)
+            : null
+        }
+        placeholder="Choose a server…"
+        searchable
+        options={rows.map((r) => {
+          const t = r.targetId ? targets.find((x) => x.id === r.targetId) : undefined;
+          return {
+            value: r.value,
+            label: r.label,
+            verbatim: r.verbatim ?? !r.section,
+            ...(r.section ? { section: true } : {}),
+            ...(r.tree ? { tree: r.tree } : {}),
+            ...(t?.kind === "p2p" && duplicateP2pLabels.has(t.label)
+              ? { detail: `${t.host.id.slice(0, 12)}…`, verbatimDetail: true }
+              : {}),
+          };
+        })}
+        onChange={(value) => {
+          setPickedRow(value);
+          useDeployment.setState({ remoteServer: rows.find((r) => r.value === value)?.targetId ?? value });
+        }}
+      />
+      <IconButton
+        icon="refresh"
+        size="small"
+        title="Refresh"
+        disabled={!target}
+        onClick={() => target && void refreshAll(target)}
+      />
+      <IconButton
+        icon="diff"
+        size="small"
+        title="Sync with Local…"
+        disabled={!toolbarSyncMapped}
+        onClick={() => toolbarSyncPath && syncWithLocal(toolbarSyncPath)}
+      />
+      <IconButton
+        icon="collapse-all"
+        size="small"
+        title="Collapse All"
+        disabled={!target}
+        onClick={() => target && patchTree(target.id, { expanded: new Set() })}
+      />
+      <IconButton
+        icon="settings"
+        size="small"
+        title={
+          target?.kind === "ssh"
+            ? "SSH Configurations…"
+            : target?.kind === "p2p"
+              ? "Remote Development…"
+              : "Deployment Configuration…"
+        }
+        onClick={() =>
+          void executeAction(
+            target?.kind === "ssh"
+              ? "ssh.configurations"
+              : target?.kind === "p2p"
+                ? "remote.connect"
+                : "deployment.configure",
+          )
+        }
+      />
+    </div>
+  );
+
+  if (!target)
+    return (
+      <div ref={view} className={styles.view}>
+        {toolbar}
+        <EmptyState title="Choose a server to browse its files" />
+      </div>
+    );
+
+  const sshConfigId = targetSshConfig(target, sshConfigs);
+  const isDirectTarget = target.kind === "ssh" || target.kind === "p2p";
 
   const menuFor = (node: RemoteEntry | null, selection: Set<string>): MenuItem[] => {
     const picked = [...selection].map((p) => byPath.get(p)).filter((e): e is RemoteEntry => !!e);
@@ -141,14 +275,14 @@ export function RemoteHostView() {
         id: "upload",
         label: "Upload Files…",
         icon: "export",
-        disabled: !dest,
+        disabled: !live || !dest,
         run: () => dest && void executeAction("deployment.uploadFiles", { server: target.id, target: dest }),
       },
       {
         id: "uploadFolder",
         label: "Upload Folder…",
         icon: "folder",
-        disabled: !dest,
+        disabled: !live || !dest,
         run: () => dest && void executeAction("deployment.uploadFolder", { server: target.id, target: dest }),
       },
       {
@@ -180,8 +314,16 @@ export function RemoteHostView() {
               id: "syncWithLocal",
               label: "Sync with Local…",
               icon: "diff" as const,
-              disabled: !syncPath || !localPathForRemote(syncPath, tree.mappings),
+              disabled: !live || !syncPath || !localPathForRemote(syncPath, tree.mappings),
               run: () => syncPath && syncWithLocal(syncPath),
+            },
+            {
+              id: "compareWithLocal",
+              label: "Compare with Local Version",
+              icon: "diff" as const,
+              disabled: !single || single.isDir || !localPathForRemote(single.path, tree.mappings),
+              run: () =>
+                single && void executeAction("deployment.compareWithLocal", { server: target.id, path: single.path }),
             },
           ]
         : []),
@@ -202,16 +344,21 @@ export function RemoteHostView() {
         id: "newFolder",
         label: "New Folder…",
         icon: "folder",
-        disabled: !folder,
+        disabled: !live || !folder,
         run: () => folder && void newFolder(target, folder),
       },
-      { id: "rename", label: "Rename…", disabled: !single, run: () => single && void renameEntry(target, single) },
+      {
+        id: "rename",
+        label: "Rename…",
+        disabled: !live || !single,
+        run: () => single && void renameEntry(target, single),
+      },
       {
         id: "delete",
         label: "Delete…",
         icon: "trash",
         danger: true,
-        disabled: !entries.length,
+        disabled: !live || !entries.length,
         run: () => void deleteEntries(target, entries),
       },
       { kind: "separator" },
@@ -233,36 +380,8 @@ export function RemoteHostView() {
 
   return (
     <div ref={view} className={styles.view} {...OWNS_FILE_DROP}>
-      <div className={styles.toolbar} role="toolbar" aria-label={tx("Remote host actions")}>
-        <Select
-          className={styles.serverSelect}
-          aria-label="Deployment server"
-          value={target.id}
-          options={targets.map((t) => ({ value: t.id, verbatim: true, label: t.label }))}
-          onChange={(id) => useDeployment.setState({ remoteServer: id })}
-        />
-        <IconButton icon="refresh" size="small" title="Refresh" onClick={() => void refreshAll(target)} />
-        <IconButton
-          icon="diff"
-          size="small"
-          title="Sync with Local…"
-          disabled={!toolbarSyncMapped}
-          onClick={() => toolbarSyncPath && syncWithLocal(toolbarSyncPath)}
-        />
-        <IconButton
-          icon="collapse-all"
-          size="small"
-          title="Collapse All"
-          onClick={() => patchTree(target.id, { expanded: new Set() })}
-        />
-        <IconButton
-          icon="settings"
-          size="small"
-          title={target.kind === "ssh" ? "SSH Configurations…" : "Deployment Configuration…"}
-          onClick={() => void executeAction(target.kind === "ssh" ? "ssh.configurations" : "deployment.configure")}
-        />
-      </div>
-      {target.kind === "ssh" ? (
+      {toolbar}
+      {isDirectTarget ? (
         <form
           className={clsx(styles.pathBar, uploadFolder === tree.root && styles.dropTarget)}
           onSubmit={(e) => {
@@ -310,7 +429,19 @@ export function RemoteHostView() {
           </div>
         )
       )}
-      {tree.error ? (
+      {tree.cached && roots && (
+        <div className={styles.cachedStatus} role="status" data-remote-cached>
+          <span className={styles.cachedText} title={cachedText}>
+            {cachedText}
+          </span>
+          {tree.error && (
+            <Button size="small" title={tree.error} onClick={() => void ensureRoot(target, true)}>
+              <T>Retry</T>
+            </Button>
+          )}
+        </div>
+      )}
+      {tree.error && !(tree.cached && roots) ? (
         <div className={styles.viewError}>
           <span className={styles.error}>{tree.error}</span>
           <Button size="small" onClick={() => void ensureRoot(target, true)}>
@@ -332,6 +463,14 @@ export function RemoteHostView() {
             isExpandable={(e) => e.isDir}
             loadChildren={(e) => loadFolder(target, e.path)}
             getIcon={(e) => (e.isDir ? "folder" : fileIconName(e.name))}
+            renderIcon={(e) =>
+              e.isSymlink ? (
+                <span className={styles.linkIcon}>
+                  <Icon name={e.isDir ? "folder" : fileIconName(e.name)} size={16} />
+                  <Icon name="symlink-mark" size={16} className={styles.linkMark} label={tx("Symbolic link")} />
+                </span>
+              ) : undefined
+            }
             getDetail={(e) => tree.folderErrors[e.path]}
             expanded={tree.expanded}
             onExpandedChange={(expanded) => patchTree(target.id, { expanded })}

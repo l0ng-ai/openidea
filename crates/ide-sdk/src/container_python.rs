@@ -241,6 +241,8 @@ pub fn library_group(target_name: &str, dir: &Path, snapshot: &Snapshot) -> Opti
         name: format!("Python {short} ({target_name})"),
         kind: "python".into(),
         roots,
+        detail: None,
+        note: None,
     })
 }
 

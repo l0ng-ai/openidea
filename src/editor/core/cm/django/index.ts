@@ -4,7 +4,8 @@
  * document, an overlay as in JSP, so markup split by a tag still nests and
  * `href="{% url 'home' %}"` is an attribute with a hole. Block tags fold,
  * indent their content and match their end tags; typing `{%`, `{{` or `{#`
- * closes the pair, and finishing a block tag adds its end tag.
+ * closes the pair, finishing a block tag adds its end tag, and Enter between
+ * a block tag and its end tag opens an indented line.
  */
 import {
   LRLanguage,
@@ -16,7 +17,7 @@ import {
   type TreeIndentContext,
 } from "@codemirror/language";
 import { html } from "@codemirror/lang-html";
-import { HTML_SCRIPT_TYPES } from "../htmlScripts";
+import { HTML_SCRIPT_TYPES, HTML_STYLE_ATTRIBUTE } from "../htmlScripts";
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { EditorSelection, Prec, type EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
@@ -24,10 +25,15 @@ import { styleTags, tags as t } from "@lezer/highlight";
 import { NodeProp, parseMixed, type SyntaxNode, type SyntaxNodeRef } from "@lezer/common";
 import { parser } from "./parser";
 import { BLOCK_TAGS } from "./tokens";
+import { djangoEnterBetweenTags } from "./enterBetweenTags";
 
 export { BLOCK_TAGS };
 
-const baseHTML = html({ selfClosingTags: true, nestedLanguages: HTML_SCRIPT_TYPES });
+const baseHTML = html({
+  selfClosingTags: true,
+  nestedLanguages: HTML_SCRIPT_TYPES,
+  nestedAttributes: HTML_STYLE_ATTRIBUTE,
+});
 
 /** `{# #}` can't span lines: a multi-line block comment is a `comment` tag. */
 const DJANGO_COMMENT = { block: { open: "{#", close: "#}" } };
@@ -220,5 +226,6 @@ export function django(): LanguageSupport {
       baseHTML.language.data.of({ commentTokens: { block: COMMENT_TAG } }),
     ]),
     Prec.high([closePair, closeBlock]),
+    djangoEnterBetweenTags,
   ]);
 }

@@ -45,11 +45,12 @@
   max-width: 100%;
   gap: var(--space-1) var(--space-4);
 }
-.inlineLabel::after {
-  content: ":";
-}
 .inlineNumber {
   width: 64px;
+}
+.lineUnit {
+  width: 108px;
+  min-width: 0;
 }
 .inlineText {
   width: 180px;
@@ -299,6 +300,14 @@
   gap: var(--space-2);
   margin-bottom: 10px;
 }
+.schemeField {
+  flex: 1;
+  min-width: 0;
+}
+/* Keep the gear beside the scheme list; a long name truncates the list instead. */
+.schemeField > div {
+  flex-wrap: nowrap;
+}
 /* Landing links of the Color Scheme root page (JetBrains-style sub-page list). */
 .schemeLinks {
   display: flex;
@@ -433,8 +442,8 @@
   color: var(--fg-editor, var(--fg));
   font-family: var(--openidea-editor-font, var(--font-mono));
   font-weight: var(--fw-code);
-  font-size: var(--fs-code);
-  line-height: var(--lh-code);
+  font-size: var(--openidea-editor-font-size, var(--fs-code));
+  line-height: var(--openidea-editor-line-height, var(--lh-code));
   overflow: auto;
 }
 .previewLine {
@@ -456,7 +465,7 @@
 .previewCaretLine .previewGutter {
   color: var(--fg-line-number-current, var(--fg-muted));
 }
-.clickable:hover {
+.clickable:hover .tokenCore {
   outline: 1px dashed var(--fg-subtle);
   outline-offset: 1px;
 }
@@ -488,8 +497,8 @@
   color: var(--fg-editor, var(--fg));
   font-family: var(--openidea-editor-font, var(--font-mono));
   font-weight: var(--fw-code);
-  font-size: var(--fs-code);
-  line-height: var(--lh-code);
+  font-size: var(--openidea-editor-font-size, var(--fs-code));
+  line-height: var(--openidea-editor-line-height, var(--lh-code));
 }
 .gitBlame {
   display: inline-block;

@@ -3,6 +3,7 @@ import { Fragment, type CSSProperties, type ReactNode } from "react";
 import clsx from "clsx";
 import { formatCount } from "../memory/rows";
 import { formatJvmValue } from "../memory/values";
+import { markForObjectId } from "../objectMarks";
 import type { Column, Edge } from "./layout";
 import styles from "./StreamTraceEditor.module.css";
 
@@ -23,12 +24,14 @@ export function TraceColumns({
   slots,
   edgesInto,
   selection,
+  marks,
   trailing,
 }: {
   columns: Column[];
   slots: Int32Array;
   edgesInto: ReadonlyMap<number, Edge[]>;
   selection: TraceSelection;
+  marks?: Readonly<Record<string, string>>;
   trailing?: ReactNode;
 }) {
   return (
@@ -43,7 +46,7 @@ export function TraceColumns({
               related={selection.related}
             />
           )}
-          <TraceColumn column={c} selection={selection} />
+          <TraceColumn column={c} selection={selection} marks={marks} />
         </Fragment>
       ))}
       {trailing}
@@ -53,25 +56,41 @@ export function TraceColumns({
 
 const shown = (c: Column) => Math.min(c.items.length, CELL_LIMIT);
 
-function TraceColumn({ column, selection }: { column: Column; selection: TraceSelection }) {
+function TraceColumn({
+  column,
+  selection,
+  marks,
+}: {
+  column: Column;
+  selection: TraceSelection;
+  marks?: Readonly<Record<string, string>>;
+}) {
   const { selected, related, onSelect } = selection;
   return (
     <section className={styles.column} data-testid="stream-trace-column" data-step={column.step}>
       <ColumnHead title={column.title} count={column.items.length} />
       <ul className={styles.cells} aria-label={column.title}>
-        {column.items.slice(0, CELL_LIMIT).map(({ index, value }) => (
-          <li key={index} className={styles.cellRow}>
-            <button
-              type="button"
-              className={clsx(styles.cell, related.has(index) && styles.related)}
-              data-related={related.has(index) || undefined}
-              aria-pressed={selected === index}
-              onClick={() => onSelect(index)}
-            >
-              {formatJvmValue(value)}
-            </button>
-          </li>
-        ))}
+        {column.items.slice(0, CELL_LIMIT).map(({ index, value }) => {
+          const mark = value.kind !== "null" && value.kind !== "primitive" ? markForObjectId(marks, value.id) : null;
+          return (
+            <li key={index} className={styles.cellRow}>
+              <button
+                type="button"
+                className={clsx(styles.cell, related.has(index) && styles.related)}
+                data-related={related.has(index) || undefined}
+                aria-pressed={selected === index}
+                onClick={() => onSelect(index)}
+              >
+                {formatJvmValue(value)}
+                {mark && (
+                  <span className={styles.mark} title={mark}>
+                    [{mark}]
+                  </span>
+                )}
+              </button>
+            </li>
+          );
+        })}
       </ul>
     </section>
   );

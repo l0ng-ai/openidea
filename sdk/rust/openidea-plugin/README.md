@@ -18,8 +18,52 @@ The outgoing and incoming
 queues are bounded (256 frames, 8 MiB total, 1 MiB per frame). A full queue
 rejects the new frame explicitly instead of reporting it as sent.
 
+`send` sends a binary frame and `send_text` (API 1.26) a text frame, for servers
+that only accept text; both go through the same queue, in order.
+
 Declare `activation = ["on-event:websocket-ready"]` and handle that event to
 call `drain` without polling. Inbound frames are plugin protocol data.
+
+## Light or dark (API 1.26)
+
+`host::appearance()` returns `Appearance::Light` or `Appearance::Dark`: the
+active theme's appearance, the same value HTML views get in `data-theme`
+(High Contrast is dark). It needs no capability and follows theme and OS
+changes, so read it when choosing colours. `MockHost::set_appearance` sets it
+in tests.
+
+## Merge editors (API 1.26)
+
+A plugin that declares `[[contributes.mergeEditor]]` and is chosen in Settings ›
+Version Control gets each conflicted file's absolute path as its command's
+argument and `Invocation::selected_paths()`. `Project::vcs_mark_resolved(path)`
+(`vcs.write`, trusted projects) then marks the file resolved as the built-in
+merge editor's Apply does; it fails with `Error::Invalid` for a file outside
+the project or not in conflict. `MockHost::set_conflicts` and
+`MockHost::resolved_conflicts` cover it in tests.
+
+## Incremental problems (API 1.26)
+
+With `events`, subscribe to `EventKind::ProblemsChangedPaths` (or declare
+`on-event:problems-changed-paths`) to receive `Event::ProblemsChangedPaths(ProblemsChangedPaths { paths, full })`.
+`paths` lists up to 256 deduplicated absolute files whose problems changed, so
+call `host::problems(Some(path))` only for those files. When `full` is true,
+call `host::problems(None)`; this also covers bursts above the bound, paths
+outside the project, posts without a window, and legacy frontend events. The
+payload-less `EventKind::ProblemsChanged` remains available; the host turns
+either kind into the other for subscribers that want only one. Requires
+
+## Typography overrides (API 1.26)
+
+`host::set_font_decorations(path, set, &[FontDecoration])` and
+`host::set_font_labels(path, set, &[FontInlineLabel])` publish editor
+decorations and inline labels with a `DecorationFont { family, size_percent,
+weight, style }`. `family` is `Editor`, `Monospace` or `Ui`; `size_percent` is
+50–200; `weight` is `Normal`, `Medium`, `Semibold` or `Bold`; `style` is
+`Normal` or `Italic`. Unset dimensions keep normal styling, empty overrides are
+dropped, and a size outside 50–200 fails the call. Set ids and limits are
+shared with the other decoration functions. Requires `project.read` and
+`engines.openidea = "^1.26"`.
 
 ## Background document edits
 

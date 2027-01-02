@@ -27,15 +27,22 @@ fn repo() -> PathBuf {
 fn components() -> Vec<PathBuf> {
     let mut out = vec![
         repo().join("crates/ide-plugin/tests/fixtures/hello/dist/plugin.wasm"),
+        repo().join("crates/ide-plugin/tests/fixtures/mcp-visibility/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/indexer/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/semantic-tokens/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/hover/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/hover-append/dist/plugin.wasm"),
+        repo().join("crates/ide-plugin/tests/fixtures/rendered-doc/dist/plugin.wasm"),
+        repo().join("crates/ide-plugin/tests/fixtures/editor-tab-title/dist/plugin.wasm"),
+        repo().join("crates/ide-plugin/tests/fixtures/rename/dist/plugin.wasm"),
+        repo().join("crates/ide-plugin/tests/fixtures/rename-policy/dist/plugin.wasm"),
+        repo().join("crates/ide-plugin/tests/fixtures/plugin-apis/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/diagnostics/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/inlay-hints/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/language-features/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/hover-actions/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/completion-list/dist/plugin.wasm"),
+        repo().join("crates/ide-plugin/tests/fixtures/definition-origin/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/symbols/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/api14/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/execution/dist/plugin.wasm"),
@@ -156,15 +163,19 @@ fn the_version_check_runs_compatible_components_and_explains_the_rest() {
         "1.22.0",
         "1.23.0",
         "1.24.0",
+        "1.25.0",
+        "1.26.0",
+        "1.27.0",
+        "1.28.0",
         "1.0.0-rc.1",
     ] {
         assert_eq!(check_api(&v(ok), &host), Ok(()), "{ok}");
     }
-    let newer = check_api(&v("1.25.0"), &host).unwrap_err();
-    assert!(newer.contains("1.25") && newer.contains("update OpenIDEA"), "{newer}");
+    let newer = check_api(&v("1.29.0"), &host).unwrap_err();
+    assert!(newer.contains("1.29") && newer.contains("update OpenIDEA"), "{newer}");
     assert!(check_api(&v("2.0.0"), &host).unwrap_err().contains("update OpenIDEA"));
     let older = check_api(&v("0.2.0"), &host).unwrap_err();
-    assert!(older.contains("rebuild it with the 1.24 SDK"), "{older}");
+    assert!(older.contains("rebuild it with the 1.28 SDK"), "{older}");
     // 0.x: every minor is its own API.
     assert_eq!(check_api(&v("0.2.0"), &v("0.2.5")), Ok(()));
     assert!(check_api(&v("0.1.0"), &v("0.2.0")).is_err());
@@ -224,6 +235,50 @@ fn the_completion_list_component_exports_the_optional_completion_list_world() {
     // A plugin that does not export the optional world stays valid.
     let old = exports_of("crates/ide-plugin/tests/fixtures/checkstyle/dist/plugin.wasm");
     assert!(!old.iter().any(|name| name.starts_with("openidea:plugin/completion-list-provider")));
+}
+
+#[test]
+fn the_definition_origin_component_exports_the_optional_definition_origin_world() {
+    let engine = PluginEngine::new().unwrap();
+    let exports_of = |path: &str| -> Vec<String> {
+        let component = engine.compile(&repo().join(path)).unwrap();
+        component.component_type().exports(engine.engine()).map(|(name, _)| name.to_owned()).collect()
+    };
+    let exports = exports_of("crates/ide-plugin/tests/fixtures/definition-origin/dist/plugin.wasm");
+    let origin = format!("openidea:plugin/definition-origin-provider@{API_VERSION}.0");
+    assert!(exports.iter().any(|name| name.starts_with(&origin)), "{exports:?}");
+    assert!(exports.iter().any(|name| name.starts_with("openidea:plugin/providers@")), "{exports:?}");
+    let old = exports_of("crates/ide-plugin/tests/fixtures/symbols/dist/plugin.wasm");
+    assert!(!old.iter().any(|name| name.starts_with("openidea:plugin/definition-origin-provider")));
+}
+
+#[test]
+fn the_hover_image_component_exports_the_optional_hover_image_world() {
+    let engine = PluginEngine::new().unwrap();
+    let exports_of = |path: &str| -> Vec<String> {
+        let component = engine.compile(&repo().join(path)).unwrap();
+        component.component_type().exports(engine.engine()).map(|(name, _)| name.to_owned()).collect()
+    };
+    let exports = exports_of("crates/ide-plugin/tests/fixtures/hover-image/dist/plugin.wasm");
+    let image = format!("openidea:plugin/hover-image-provider@{API_VERSION}.0");
+    assert!(exports.iter().any(|name| name.starts_with(&image)), "{exports:?}");
+    let old = exports_of("crates/ide-plugin/tests/fixtures/hover/dist/plugin.wasm");
+    assert!(!old.iter().any(|name| name.starts_with("openidea:plugin/hover-image-provider")));
+}
+
+#[test]
+fn the_ai_completion_component_exports_the_optional_inline_suggestions_world() {
+    let engine = PluginEngine::new().unwrap();
+    let exports_of = |path: &str| -> Vec<String> {
+        let component = engine.compile(&repo().join(path)).unwrap();
+        component.component_type().exports(engine.engine()).map(|(name, _)| name.to_owned()).collect()
+    };
+    let exports = exports_of("crates/ide-plugin/tests/fixtures/ai-completion/dist/plugin.wasm");
+    let list = format!("openidea:plugin/inline-suggestions-provider@{API_VERSION}.0");
+    assert!(exports.iter().any(|name| name.starts_with(&list)), "{exports:?}");
+    assert!(exports.iter().any(|name| name.starts_with("openidea:plugin/providers@")), "{exports:?}");
+    let old = exports_of("crates/ide-plugin/tests/fixtures/checkstyle/dist/plugin.wasm");
+    assert!(!old.iter().any(|name| name.starts_with("openidea:plugin/inline-suggestions-provider")));
 }
 
 #[test]

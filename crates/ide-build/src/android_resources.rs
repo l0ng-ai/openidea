@@ -5,6 +5,7 @@
 //! whose modification time or size changed since the last one, so a project without Android
 //! modules never reads a file.
 
+use crate::android_attrs::{self, Attrs, Context};
 use crate::gradle::ReportedProject;
 use ide_core::{CancellationToken, IdeError, IdeResult, Pos, Range};
 use std::collections::{HashMap, HashSet};
@@ -43,6 +44,8 @@ fn known_type(kind: &str) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ResourceModule {
     pub dir: PathBuf,
+    /// The compile platform's folder name (`android-36`).
+    pub platform: Option<String>,
     /// `main` first.
     pub res: Vec<PathBuf>,
     pub manifests: Vec<PathBuf>,
@@ -58,7 +61,11 @@ pub fn modules(projects: &[ReportedProject]) -> Vec<ResourceModule> {
             let android = p.android.as_ref()?;
             let mut sets: Vec<_> = android.source_sets.iter().collect();
             sets.sort_by_key(|s| s.name != "main");
-            let mut module = ResourceModule { dir: PathBuf::from(&p.dir), ..Default::default() };
+            let mut module = ResourceModule {
+                dir: PathBuf::from(&p.dir),
+                platform: android.compile_sdk.as_deref().map(crate::android::platform_dir),
+                ..Default::default()
+            };
             let push = |list: &mut Vec<PathBuf>, path: &str| {
                 let path = PathBuf::from(path);
                 if !list.contains(&path) {
@@ -122,6 +129,8 @@ pub struct Item {
     pub range: Range,
     /// Where the caret counts as on it (`R.string.` included).
     pub span: Range,
+    /// What a `values/` file declares a string or color to be.
+    pub value: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -175,6 +184,7 @@ pub fn parse(path: &Path, kind: FileKind, text: &str) -> FileItems {
                 name: name.to_owned(),
                 range: Range::default(),
                 span: Range::default(),
+                value: None,
             });
         }
     }
@@ -224,7 +234,8 @@ fn take_while(bytes: &[u8], mut at: usize, keep: impl Fn(u8) -> bool) -> usize {
 }
 
 /// A scanner rather than an XML parser: a file being typed is rarely well formed.
-fn parse_xml(text: &str, values: bool, items: &mut FileItems) {
+fn parse_xml(original: &str, values: bool, items: &mut FileItems) {
+    let text = original;
     let text = without_xml_comments(text);
     let lines = Lines::new(&text);
     let bytes = text.as_bytes();
@@ -254,7 +265,7 @@ fn parse_xml(text: &str, values: bool, items: &mut FileItems) {
             continue;
         }
         let range = lines.range(at, end);
-        let item = Item { kind: kind.to_owned(), name: normalize(name), range, span: range };
+        let item = Item { kind: kind.to_owned(), name: normalize(name), range, span: range, value: None };
         if declares { items.defs.push(item) } else { items.refs.push(item) }
     }
 
@@ -295,7 +306,7 @@ fn parse_xml(text: &str, values: bool, items: &mut FileItems) {
             && !parent.contains(':')
         {
             let range = lines.range(start, start + parent.len());
-            items.refs.push(Item { kind: "style".into(), name: normalize(parent), range, span: range });
+            items.refs.push(Item { kind: "style".into(), name: normalize(parent), range, span: range, value: None });
         }
         let kind = match tag {
             "string" | "color" | "dimen" | "bool" | "integer" | "style" | "plurals" | "drawable" | "fraction"
@@ -314,8 +325,49 @@ fn parse_xml(text: &str, values: bool, items: &mut FileItems) {
             continue;
         }
         let range = lines.range(start, start + name.len());
-        items.defs.push(Item { kind: kind.to_owned(), name: normalize(name), range, span: range });
+        let value = matches!(kind, "string" | "color").then(|| element_text(original, &text, i, tag)).flatten();
+        items.defs.push(Item { kind: kind.to_owned(), name: normalize(name), range, span: range, value });
     }
+}
+
+/// The text of the element `tag` whose attributes end at `from`, as Android reads it. `blanked` has
+/// comments and CDATA blanked out, so the closing tag is found outside them.
+fn element_text(original: &str, blanked: &str, from: usize, tag: &str) -> Option<String> {
+    let open = from + blanked[from..].find('>')?;
+    if blanked[..open].ends_with('/') {
+        return None;
+    }
+    let close = open + blanked[open..].find(&format!("</{tag}"))?;
+    let mut raw = original[open + 1..close].to_owned();
+    while let Some(start) = raw.find("<!--") {
+        let end = raw[start..].find("-->").map_or(raw.len(), |i| start + i + 3);
+        raw.replace_range(start..end, "");
+    }
+    let raw = raw.replace("<![CDATA[", "").replace("]]>", "");
+    // Markup (`<b>`, `<xliff:g>`) is not part of the text.
+    let mut plain = String::new();
+    let mut in_tag = false;
+    for c in raw.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            c if !in_tag => plain.push(c),
+            _ => {}
+        }
+    }
+    let plain = [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&apos;", "'"), ("&amp;", "&")]
+        .iter()
+        .fold(plain, |s, (from, to)| s.replace(from, to))
+        .replace("\\n", " ");
+    let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    let plain = plain.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(&plain);
+    // `\'`, `\"`, `\@`: the escaped character.
+    let mut out = String::new();
+    let mut chars = plain.chars();
+    while let Some(c) = chars.next() {
+        out.extend(if c == '\\' { chars.next() } else { Some(c) });
+    }
+    Some(out)
 }
 
 /// Blanks comments and literal text of Kotlin / Java, keeping `${…}` of Kotlin templates.
@@ -470,6 +522,7 @@ fn parse_code(text: &str, kotlin: bool, items: &mut FileItems) {
             name: code[name_start..name_end].to_owned(),
             range: lines.range(name_start, name_end),
             span: lines.range(start, name_end),
+            value: None,
         });
     }
 }
@@ -509,6 +562,8 @@ pub struct ResourceIndex {
     files: HashMap<PathBuf, Cached>,
     /// Files parsed so far (tests check that unchanged files are not parsed again).
     pub parsed: usize,
+    /// The platforms' `attrs.xml`, by the file read.
+    attrs: HashMap<PathBuf, Arc<Attrs>>,
 }
 
 /// A file of module `module` and what it holds.
@@ -538,6 +593,21 @@ fn walk(dir: &Path, cancel: &CancellationToken, files: &mut Vec<PathBuf>) -> Ide
 }
 
 impl ResourceIndex {
+    /// The attributes of the platform installed at `platform` (`<sdk>/platforms/android-36`),
+    /// those of manifests when `manifest`; `None` when the platform is not installed.
+    pub fn attrs(&mut self, platform: &Path, manifest: bool) -> Option<Arc<Attrs>> {
+        let file = if manifest { "attrs_manifest.xml" } else { "attrs.xml" };
+        let path = platform.join("data/res/values").join(file);
+        if let Some(cached) = self.attrs.get(&path) {
+            return Some(cached.clone());
+        }
+        let mut attrs = Attrs::default();
+        attrs.read(&std::fs::read_to_string(&path).ok()?);
+        let attrs = Arc::new(attrs);
+        self.attrs.insert(path, attrs.clone());
+        Some(attrs)
+    }
+
     /// Every resource file and source file of `modules`, `code` leaving the sources out when unset.
     /// `open` gives the text of a file the editor holds, which wins over the disk.
     pub fn scan(
@@ -607,7 +677,7 @@ impl ResourceIndex {
 }
 
 /// The module `path` is in: the innermost one.
-fn module_of(modules: &[ResourceModule], path: &Path) -> Option<usize> {
+pub fn module_of(modules: &[ResourceModule], path: &Path) -> Option<usize> {
     modules
         .iter()
         .enumerate()
@@ -621,17 +691,252 @@ type Found = Vec<(PathBuf, Range)>;
 /// Where `target`, used in `from`, is declared: in the module of `from`, else in any module
 /// (a library's resource). Unqualified `values/` and `main` come first.
 pub fn definitions(modules: &[ResourceModule], files: &[IndexedFile], from: &Path, target: &Target) -> Found {
-    let matches = |i: &&Item| i.kind == target.kind && i.name == target.name;
-    let all: Vec<(usize, &IndexedFile, &Item)> =
-        files.iter().flat_map(|f| f.items.defs.iter().filter(matches).map(move |d| (f.module, f, d))).collect();
+    declarations(modules, files, from, &target.kind, &target.name)
+        .into_iter()
+        .map(|(f, d)| (f.path.clone(), d.range))
+        .collect()
+}
+
+fn declarations<'a>(
+    modules: &[ResourceModule],
+    files: &'a [IndexedFile],
+    from: &Path,
+    kind: &str,
+    name: &str,
+) -> Vec<(&'a IndexedFile, &'a Item)> {
+    let matches = |i: &&Item| i.kind == kind && i.name == name;
+    let all: Vec<(&IndexedFile, &Item)> =
+        files.iter().flat_map(|f| f.items.defs.iter().filter(matches).map(move |d| (f, d))).collect();
     let own = module_of(modules, from);
-    let in_own = all.iter().any(|(m, ..)| Some(*m) == own);
-    let mut found: Vec<_> = all.into_iter().filter(|(m, ..)| !in_own || Some(*m) == own).collect();
+    let in_own = all.iter().any(|(f, _)| Some(f.module) == own);
+    let mut found: Vec<_> = all.into_iter().filter(|(f, _)| !in_own || Some(f.module) == own).collect();
     // Stable: `scan` already lists `main` before the other source sets.
-    found.sort_by_key(|(_, f, _)| {
+    found.sort_by_key(|(f, _)| {
         f.path.parent().and_then(|p| p.file_name()).is_some_and(|n| n.to_string_lossy().contains('-'))
     });
-    found.into_iter().map(|(_, f, d)| (f.path.clone(), d.range)).collect()
+    found
+}
+
+/// The value `@kind/name` stands for in `from`, following aliases.
+fn value_of(modules: &[ResourceModule], files: &[IndexedFile], from: &Path, kind: &str, name: &str) -> Option<String> {
+    let mut name = name.to_owned();
+    let alias = format!("@{kind}/");
+    // A few hops: aliases may loop.
+    for _ in 0..5 {
+        let value = declarations(modules, files, from, kind, &name).into_iter().find_map(|(_, d)| d.value.clone())?;
+        match value.strip_prefix(&alias) {
+            Some(next) => name = normalize(next),
+            None => return Some(value),
+        }
+    }
+    None
+}
+
+/// `#RGB`, `#ARGB`, `#RRGGBB` or `#AARRGGBB` as red, green, blue, alpha.
+pub fn parse_color(value: &str) -> Option<[f32; 4]> {
+    let hex = value.strip_prefix('#')?;
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let digits: Vec<u8> = match hex.len() {
+        3 | 4 => hex.chars().filter_map(|c| c.to_digit(16)).map(|d| d as u8 * 17).collect(),
+        6 | 8 => (0..hex.len()).step_by(2).filter_map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok()).collect(),
+        _ => return None,
+    };
+    let channel = |i: usize| f32::from(digits[i]) / 255.0;
+    let (alpha, rgb) = if digits.len() == 4 { (channel(0), 1) } else { (1.0, 0) };
+    Some([channel(rgb), channel(rgb + 1), channel(rgb + 2), alpha])
+}
+
+/// Whether `items` has a use or a value of a resource of `kind`, worth scanning the project for.
+pub fn mentions(items: &FileItems, kind: &str) -> bool {
+    items.refs.iter().any(|r| r.kind == kind) || items.defs.iter().any(|d| d.kind == kind && d.value.is_some())
+}
+
+/// The colors of a file's uses and declarations of color resources.
+pub fn colors(
+    modules: &[ResourceModule],
+    files: &[IndexedFile],
+    from: &Path,
+    items: &FileItems,
+) -> Vec<(Range, [f32; 4])> {
+    let uses = items
+        .refs
+        .iter()
+        .filter(|r| r.kind == "color")
+        .filter_map(|r| Some((r.range, value_of(modules, files, from, "color", &r.name)?)));
+    // An alias (`>@color/x<`) is a use already: only literals are read off a declaration.
+    let declared = items.defs.iter().filter(|d| d.kind == "color").filter_map(|d| Some((d.range, d.value.clone()?)));
+    let mut found: Vec<_> =
+        uses.chain(declared).filter_map(|(range, value)| Some((range, parse_color(&value)?))).collect();
+    // The editor's gutter takes its markers in document order.
+    found.sort_by_key(|(range, _)| (range.start.line, range.start.col));
+    found
+}
+
+/// The text of every string resource used within the lines of `range`, at the use's end.
+pub fn string_hints(
+    modules: &[ResourceModule],
+    files: &[IndexedFile],
+    from: &Path,
+    items: &FileItems,
+    range: Range,
+) -> Vec<(Pos, String)> {
+    items
+        .refs
+        .iter()
+        .filter(|r| r.kind == "string" && (range.start.line..=range.end.line).contains(&r.span.end.line))
+        .filter_map(|r| Some((r.span.end, value_of(modules, files, from, "string", &r.name)?)))
+        .collect()
+}
+
+/// What a ViewBinding reference under the caret names: the binding classes it may be of, and the
+/// view's field when it is one rather than the class.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Binding {
+    pub classes: Vec<String>,
+    pub member: Option<String>,
+}
+
+/// `ActivityMainBinding`, or `binding.titleText` with `binding` declared as one in this file.
+pub fn binding_at(text: &str, kotlin: bool, pos: Pos) -> Option<Binding> {
+    // No binding class in the file: not worth reading further.
+    if !text.contains("Binding") {
+        return None;
+    }
+    let code = String::from_utf8_lossy(&code_only(text, kotlin)).into_owned();
+    let line = code.split('\n').nth(pos.line as usize)?;
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut units = 0;
+    let col = line
+        .char_indices()
+        .find(|(_, c)| {
+            units += c.len_utf16() as u32;
+            units > pos.col
+        })
+        .map_or(line.len(), |(i, _)| i);
+    let start = line[..col].rfind(|c| !ident(c)).map_or(0, |i| i + line[i..].chars().next().map_or(1, char::len_utf8));
+    let end = line[col..].find(|c| !ident(c)).map_or(line.len(), |i| col + i);
+    let word = &line[start..end];
+    let is_class = |w: &str| w.len() > "Binding".len() && w.ends_with("Binding") && w.starts_with(char::is_uppercase);
+    if is_class(word) {
+        return Some(Binding { classes: vec![word.to_owned()], member: None });
+    }
+    let before = line[..start].trim_end().strip_suffix('.')?.trim_end_matches(['?', '!']).trim_end();
+    let receiver = &before[before.rfind(|c| !ident(c)).map_or(0, |i| i + 1)..];
+    if word.is_empty() || receiver.is_empty() {
+        return None;
+    }
+    let words: Vec<&str> = code.split(|c| !ident(c)).filter(|w| !w.is_empty()).collect();
+    // `binding: XBinding`, `binding = XBinding.inflate(…)`, `by lazy { XBinding… }`, `XBinding binding`.
+    let mut classes: Vec<String> = Vec::new();
+    for (i, _) in words.iter().enumerate().filter(|(_, w)| **w == receiver) {
+        let next = words[i + 1..].iter().take(4).find(|w| is_class(w) || matches!(**w, "val" | "var" | "fun"));
+        let previous = i.checked_sub(1).map(|p| words[p]);
+        for class in next.copied().into_iter().chain(previous).filter(|w| is_class(w)) {
+            if !classes.iter().any(|c| c == class) {
+                classes.push(class.to_owned());
+            }
+        }
+    }
+    // A receiver declared elsewhere (a base class): every binding the file names.
+    if classes.is_empty() && receiver.to_ascii_lowercase().ends_with("binding") {
+        classes = words.iter().filter(|w| is_class(w)).map(|w| (*w).to_owned()).collect();
+        classes.sort();
+        classes.dedup();
+    }
+    (!classes.is_empty()).then(|| Binding { classes, member: Some(word.to_owned()) })
+}
+
+/// `activity_main` → `ActivityMain`, as ViewBinding names classes and fields.
+fn pascal(name: &str) -> String {
+    name.split('_')
+        .map(|w| {
+            let mut c = w.chars();
+            c.next().map(|f| f.to_ascii_uppercase()).into_iter().chain(c).collect::<String>()
+        })
+        .collect()
+}
+
+/// The layouts behind a binding, or the ids in them behind one of its fields (`root`: the layouts).
+pub fn binding_definitions(modules: &[ResourceModule], files: &[IndexedFile], from: &Path, binding: &Binding) -> Found {
+    let mut names: Vec<&str> = files
+        .iter()
+        .flat_map(|f| f.items.defs.iter())
+        .filter(|d| d.kind == "layout" && binding.classes.contains(&format!("{}Binding", pascal(&d.name))))
+        .map(|d| d.name.as_str())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    let layouts: Vec<_> = names.iter().flat_map(|n| declarations(modules, files, from, "layout", n)).collect();
+    match binding.member.as_deref() {
+        None | Some("root") => layouts.iter().map(|(f, d)| (f.path.clone(), d.range)).collect(),
+        Some(member) => layouts
+            .iter()
+            .flat_map(|(f, _)| {
+                f.items
+                    .defs
+                    .iter()
+                    .filter(|d| {
+                        let field = pascal(&d.name);
+                        let mut c = field.chars();
+                        d.kind == "id"
+                            && c.next().map(|h| h.to_ascii_lowercase()).into_iter().chain(c).eq(member.chars())
+                    })
+                    .map(|d| (f.path.clone(), d.range))
+            })
+            .collect(),
+    }
+}
+
+/// One `android:` completion: what is listed, the snippet inserted, and whether it suits the tag.
+#[derive(Debug, PartialEq, Eq)]
+pub struct AttrCompletion {
+    pub label: String,
+    pub insert: String,
+    pub preferred: bool,
+}
+
+/// The column (UTF-16) on the caret's line where the replacement starts, and the completions of an
+/// attribute name or value of `android:` there. `before` is the text up to the caret.
+pub fn attr_completions(attrs: &Attrs, manifest: bool, before: &str) -> Option<(u32, Vec<AttrCompletion>)> {
+    let column = |typed: &str| {
+        let line = &before[before.rfind('\n').map_or(0, |i| i + 1)..];
+        line[..line.len() - typed.len()].encode_utf16().count() as u32
+    };
+    match android_attrs::context(before)? {
+        Context::Name { tag, parent, typed, present } => {
+            // `app:` and `tools:` attributes are not the platform's.
+            if !"android:".starts_with(typed) && !typed.starts_with("android:") {
+                return None;
+            }
+            let found = attrs
+                .attrs
+                .keys()
+                .map(|name| (format!("android:{name}"), name))
+                .filter(|(label, _)| !present.contains(label.as_str()))
+                .map(|(label, name)| AttrCompletion {
+                    insert: format!("{label}=\"$0\""),
+                    preferred: android_attrs::fits(attrs, tag, parent, manifest, name),
+                    label,
+                })
+                .collect();
+            Some((column(typed), found))
+        }
+        Context::Value { attr, typed } => {
+            let attr = attrs.attrs.get(attr)?;
+            let boolean = attr.boolean.then_some(["true", "false"]).into_iter().flatten();
+            let found: Vec<_> = attr
+                .values
+                .iter()
+                .map(String::as_str)
+                .chain(boolean)
+                .map(|v| AttrCompletion { label: v.to_owned(), insert: v.to_owned(), preferred: true })
+                .collect();
+            // `@…` and `?…` are references, completed from the project's resources.
+            (!found.is_empty() && !typed.starts_with(['@', '?'])).then(|| (column(typed), found))
+        }
+    }
 }
 
 /// Uses of `target` in the module of `from` and in the modules that do not declare a resource of

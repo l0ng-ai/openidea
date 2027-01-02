@@ -312,7 +312,7 @@ fn bump(project: &ide_host::Project, doc: ide_core::DocId) -> u32 {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_code_insight_limit_gates_the_provider_without_a_fixed_character_ceiling() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     let file = root.join("a.js");
     std::fs::write(&file, "const value = 1;\n").unwrap();
     // The edit-path budget of the other tests: the first call compiles the plugin, which can take

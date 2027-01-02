@@ -1,8 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeDesktopBase64 } from "@/platform/desktopFiles";
 import { commands } from "@/platform/ipc";
 import { provideNotificationService } from "@/workbench/contributions";
-import { MAX_PLOTS, addPlot, clearPlots, removePlot, savePlot, usePlots } from "./store";
+import { MAX_PLOTS, addPlot, clearPlots, copyPlot, removePlot, savePlot, usePlots } from "./store";
 
 vi.mock("@/platform/dialog", () => ({ save: async () => "/out/plot.png" }));
 vi.mock("@/platform/desktopFiles", () => ({ writeDesktopBase64: vi.fn(async () => {}) }));
@@ -14,6 +14,7 @@ describe("plots", () => {
     clearPlots();
     deleted.mockClear();
   });
+  afterEach(() => vi.unstubAllGlobals());
 
   it("lists each figure once and selects the newest", () => {
     expect([addPlot("/p/a.png"), addPlot("/p/b.png"), addPlot("/p/a.png")]).toEqual([true, true, false]);
@@ -55,5 +56,29 @@ describe("plots", () => {
     read.mockResolvedValueOnce({ status: "error", error: { kind: "internal", message: "gone", data: null } });
     await savePlot("/p/a.png");
     expect(notes).toEqual(["error: Cannot save the plot"]);
+  });
+
+  it("copies the figure's PNG bytes without fetching its data URL", async () => {
+    // The app's CSP (connect-src) refuses fetch() of a data: URL.
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))),
+    );
+    const notes: string[] = [];
+    provideNotificationService({ notify: (n) => void notes.push(`${n.level}: ${n.title}`) });
+    const read = vi
+      .spyOn(commands, "fsReadImage")
+      .mockResolvedValue({ status: "ok", data: "data:image/png;base64,iVBORw==" });
+    const write = vi.spyOn(commands, "clipboardWriteImage").mockResolvedValue({ status: "ok", data: null });
+    copyPlot("/p/a.png");
+    await vi.waitFor(() => expect(write).toHaveBeenCalledExactlyOnceWith("iVBORw=="));
+    expect(fetch).not.toHaveBeenCalled();
+    expect(notes).toEqual([]);
+
+    read.mockResolvedValueOnce({ status: "error", error: { kind: "internal", message: "gone", data: null } });
+    copyPlot("/p/a.png");
+    await vi.waitFor(() => expect(notes).toEqual(["error: Cannot copy the plot"]));
+    expect(write).toHaveBeenCalledOnce();
   });
 });

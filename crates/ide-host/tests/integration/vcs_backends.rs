@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A working copy whose root holds a `.fake-vcs` file. Its changes are whatever the test
 /// says; it remembers what it was asked to stage and open for edit.
@@ -28,6 +28,9 @@ struct Fake {
     unreachable: AtomicBool,
     staged: Mutex<Vec<PathBuf>>,
     opened: Mutex<Vec<PathBuf>>,
+    added: Mutex<Vec<PathBuf>>,
+    release: AtomicBool,
+    released_in_time: AtomicBool,
     /// The line of development checked out (`trunk` until switched).
     head: Mutex<String>,
     /// Its own changelists, named lists like Subversion's.
@@ -124,6 +127,7 @@ impl Backend for Fake {
                 unstaged: Some(ChangeKind::Modified),
                 renamed_from: None,
                 dir: p.is_dir(),
+                staged_version: None,
             })
             .collect())
     }
@@ -221,11 +225,29 @@ impl Backend for Fake {
         _: usize,
         _: &dyn Fn(&Path) -> IdeResult<TextEncoding>,
     ) -> IdeResult<Vec<PendingChange>> {
-        Ok(Vec::new())
+        Ok(vec![PendingChange {
+            path: self.root.join("a.txt"),
+            old_path: None,
+            status: "modified",
+            diff: Some("pending\n".into()),
+            truncated: false,
+        }])
     }
     fn open_for_edit(&self, paths: &[PathBuf]) -> IdeResult<bool> {
         self.opened.lock().extend_from_slice(paths);
         Ok(true)
+    }
+    fn files_added(&self, paths: &[PathBuf]) -> IdeResult<()> {
+        self.added.lock().extend_from_slice(paths);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if self.release.load(Ordering::Acquire) {
+                self.released_in_time.store(true, Ordering::Release);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
     }
 }
 
@@ -269,6 +291,9 @@ impl BackendProvider for Provider {
                     unreachable: AtomicBool::new(false),
                     staged: Mutex::default(),
                     opened: Mutex::default(),
+                    added: Mutex::default(),
+                    release: AtomicBool::new(false),
+                    released_in_time: AtomicBool::new(false),
                     head: Mutex::new("trunk".into()),
                     lists: Mutex::default(),
                     committed: Mutex::default(),
@@ -316,10 +341,40 @@ fn paths(status: &[FileStatus]) -> BTreeSet<PathBuf> {
     status.iter().map(|f| f.path.0.clone()).collect()
 }
 
+/// A synchronous command blocks Tauri's main thread while the VCS answers, so a task
+/// on that same thread cannot release the backend.
+#[tokio::test(flavor = "current_thread")]
+async fn creating_a_file_keeps_the_calling_thread_free_while_the_vcs_answers() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join(".fake-vcs"), "").unwrap();
+    let provider = Arc::new(Provider::default());
+    let host = host(&base, &provider);
+    host.trust.decide(&root, true, false).unwrap();
+    let project = host.open_project("main", &root).unwrap();
+    until("the working copy", || !project.backends().is_empty()).await;
+    let fake = provider.fake();
+    let path = root.join("new.txt");
+
+    let backend = fake.clone();
+    tokio::spawn(async move {
+        until("files_added", || !backend.added.lock().is_empty()).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        backend.release.store(true, Ordering::Release);
+    });
+    fs::fs_create_file(&host, "main", path.clone()).await.unwrap();
+
+    assert!(path.is_file());
+    assert_eq!(*fake.added.lock(), [path]);
+    assert!(fake.released_in_time.load(Ordering::Acquire));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_working_copy_answers_the_shared_vcs_commands() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join(".fake-vcs"), "").unwrap();
@@ -347,19 +402,23 @@ async fn a_working_copy_answers_the_shared_vcs_commands() {
     assert!(vcs::vcs_log_refs(&host, "main", Some(root.clone())).await.unwrap().is_empty());
     assert!(vcs::vcs_stashes(&host, "main", None).await.unwrap().is_empty());
 
+    // The commit message's changes come from the working copy too, not from Git.
+    let patch = vcs::vcs_pending_patch(&host, "main", Some(root.clone()), CommitOptions::default()).await.unwrap();
+    assert_eq!(patch, "pending\n");
+
     vcs::vcs_stage(&host, "main", vec![file.clone()]).await.unwrap();
     assert_eq!(*fake.staged.lock(), std::slice::from_ref(&file));
     fs::fs_set_writable(&host, "main", file.clone(), true).await.unwrap();
     assert_eq!(*fake.opened.lock(), std::slice::from_ref(&file));
 
-    // Rollback rewrites the file: Local History keeps the text from before, between labels.
+    // Rollback rewrites the file: Local History keeps the text from before, and both labels.
     vcs::vcs_discard(&host, "main", vec![file.clone()]).await.unwrap();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "depot\n");
     let history = project.history.list(&file).unwrap();
     let labels: Vec<&str> = history.iter().map(|e| e.label.as_str()).collect();
     assert!(labels.contains(&"After Rollback") && labels.contains(&"Before Rollback"), "{labels:?}");
-    let snapshot = history.iter().find(|e| !e.id.is_empty() && e.label == "Before Rollback").expect("a snapshot");
-    assert_eq!(project.history.content(&snapshot.id).unwrap(), "edited\n");
+    // Kept once: under "External change" when the file watcher recorded that text first.
+    assert!(history.iter().any(|e| project.history.content(&e.id).is_ok_and(|s| s == "edited\n")), "{labels:?}");
 
     // Update Project and the branch widget use the shared commands too.
     let output = Arc::new(Mutex::new(Vec::new()));
@@ -386,7 +445,7 @@ async fn a_working_copy_answers_the_shared_vcs_commands() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn git_inside_a_working_copy_keeps_its_files_and_its_changes() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     let lib = root.join("lib");
     std::fs::create_dir_all(&lib).unwrap();
@@ -460,7 +519,7 @@ async fn git_inside_a_working_copy_keeps_its_files_and_its_changes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_working_copy_at_a_git_root_is_left_to_git() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join(".fake-vcs"), "").unwrap();
@@ -487,7 +546,7 @@ async fn a_working_copy_at_a_git_root_is_left_to_git() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restricted_mode_asks_no_provider_until_the_project_is_trusted() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join(".fake-vcs"), "").unwrap();
@@ -515,7 +574,7 @@ async fn restricted_mode_asks_no_provider_until_the_project_is_trusted() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_slow_scan_started_before_restricting_does_not_bring_the_working_copy_back() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join(".fake-vcs"), "").unwrap();
@@ -548,7 +607,7 @@ fn marked(dir: &Path) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn working_copies_nested_in_a_working_copy_are_found_like_nested_git_repositories() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     // A separate checkout inside the working copy, a directory external two levels down, and
     // one in a dependency folder that is never searched.
@@ -584,7 +643,7 @@ async fn working_copies_nested_in_a_working_copy_are_found_like_nested_git_repos
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_working_copy_inside_a_git_project_is_found() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     let wc = root.join("vendor-src/wc");
     std::fs::create_dir_all(&root).unwrap();
@@ -606,7 +665,7 @@ async fn a_working_copy_inside_a_git_project_is_found() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_working_copy_checked_out_in_the_open_project_shows_up_and_goes() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(root.join("src/main.txt"), "x\n").unwrap();
@@ -632,7 +691,7 @@ async fn a_working_copy_checked_out_in_the_open_project_shows_up_and_goes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_folder_that_is_no_working_copy_is_not_asked_about_on_every_save() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     std::fs::create_dir_all(&root).unwrap();
     let provider = Arc::new(Provider::default());
@@ -665,7 +724,7 @@ async fn a_folder_that_is_no_working_copy_is_not_asked_about_on_every_save() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_revision_document_of_a_working_copy_follows_what_its_revision_names() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join(".fake-vcs"), "").unwrap();
@@ -693,7 +752,7 @@ async fn a_revision_document_of_a_working_copy_follows_what_its_revision_names()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_change_published_while_a_revision_document_opens_reaches_it() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join(".fake-vcs"), "").unwrap();

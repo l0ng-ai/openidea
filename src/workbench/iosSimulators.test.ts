@@ -3,18 +3,26 @@ import type { IosSimulator, RunConfig } from "@/platform/ipc";
 import {
   currentIosSimulator,
   iosSimulatorFor,
+  rebootIosSimulator,
   refreshIosSimulators,
   togglePinnedIosSimulator,
   useIosSimulators,
   watchIosSimulators,
 } from "./iosSimulators";
 
-vi.mock("./contributions", () => ({ notifications: () => ({ notify: vi.fn() }) }));
+const notify = vi.fn();
+vi.mock("./contributions", () => ({ notifications: () => ({ notify }) }));
 
 const iosSimulators = vi.fn();
+const iosSimulatorShutdown = vi.fn();
+const iosSimulatorBoot = vi.fn();
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
-  commands: { iosSimulators: () => iosSimulators() },
+  commands: {
+    iosSimulators: () => iosSimulators(),
+    iosSimulatorShutdown: (udid: string) => iosSimulatorShutdown(udid),
+    iosSimulatorBoot: (udid: string) => iosSimulatorBoot(udid),
+  },
 }));
 
 const sim = (udid: string, state = "Shutdown"): IosSimulator => ({
@@ -131,5 +139,33 @@ describe("togglePinnedIosSimulator", () => {
     const stop = watchIosSimulators("/c");
     expect(useIosSimulators.getState().pinned).toEqual([{ udid: "X", name: "X", runtime: "r" }]);
     stop();
+  });
+});
+
+describe("rebootIosSimulator", () => {
+  const ok = { status: "ok", data: null };
+
+  it("shuts the simulator down, boots it again and lists the simulators", async () => {
+    const order: string[] = [];
+    iosSimulatorShutdown.mockImplementation(async () => (order.push("shutdown"), ok));
+    iosSimulatorBoot.mockImplementation(async () => (order.push("boot"), ok));
+    iosSimulators.mockImplementation(async () => (order.push("list"), { status: "ok", data: [sim("A", "Booted")] }));
+    useIosSimulators.setState({ root: "/p", list: null, busy: null });
+    await rebootIosSimulator(sim("A", "Booted"));
+    expect(order).toEqual(["shutdown", "boot", "list"]);
+    expect(iosSimulatorBoot).toHaveBeenCalledWith("A");
+    expect(useIosSimulators.getState().busy).toBeNull();
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("doesn't boot after a failed shutdown, and says so", async () => {
+    iosSimulatorShutdown.mockReset();
+    iosSimulatorBoot.mockReset();
+    iosSimulatorShutdown.mockResolvedValue({ status: "error", error: { kind: "unavailable", message: "busy" } });
+    iosSimulators.mockResolvedValue({ status: "ok", data: [] });
+    await rebootIosSimulator(sim("A", "Booted"));
+    expect(iosSimulatorBoot).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Could not reboot A", body: "busy" }));
+    expect(useIosSimulators.getState().busy).toBeNull();
   });
 });

@@ -1,15 +1,19 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EditorState } from "@codemirror/state";
+import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import {
   blockMouseSelection,
+  blockSelection,
   columnModeExtension,
+  columnModeField,
   extendBlock,
   isColumnMode,
   rectangleRanges,
   toggleColumnMode,
 } from "./columnMode";
+import { multiCaretMouse } from "./multiCaret";
+import { cloneCaretAbove, cloneCaretBelow, visibleGoalColumns } from "./verticalMotion";
 
 let view: EditorView | null = null;
 afterEach(() => {
@@ -266,5 +270,435 @@ describe("Shift+Click in Column Selection Mode", () => {
 
     dragBetween(view, linePos(3, 5), linePos(5, 8), { altKey: true, shiftKey: true });
     expect(ranges(view)).toEqual([3, 4, 5].map((n) => [linePos(n, 5), linePos(n, 8)]));
+  });
+
+  it("keeps extending with ⇧+arrows after a plain drag in Column Selection Mode", () => {
+    const v = make(lines, linePos(1, 0));
+    setupMouse(v);
+    toggleColumnMode(v);
+
+    dragBetween(v, linePos(3, 5), linePos(6, 8));
+    expect(ranges(v)).toEqual([3, 4, 5, 6].map((n) => [linePos(n, 5), linePos(n, 8)]));
+    expect(v.state.selection.mainIndex).toBe(3);
+
+    extendBlock(v, 1, 0);
+    expect(ranges(v)).toEqual([3, 4, 5, 6, 7].map((n) => [linePos(n, 5), linePos(n, 8)]));
+
+    extendBlock(v, 0, 1);
+    expect(ranges(v)).toEqual([3, 4, 5, 6, 7].map((n) => [linePos(n, 5), linePos(n, 9)]));
+
+    extendBlock(v, -1, 0);
+    expect(ranges(v)).toEqual([3, 4, 5, 6].map((n) => [linePos(n, 5), linePos(n, 9)]));
+  });
+
+  it("preserves anchor and direction across upward / right-to-left drags for ⇧+arrows and Shift+Click", () => {
+    const v = make(lines, linePos(1, 0));
+    setupMouse(v);
+    toggleColumnMode(v);
+
+    dragBetween(v, linePos(6, 8), linePos(3, 5));
+    expect(ranges(v)).toEqual([3, 4, 5, 6].map((n) => [linePos(n, 8), linePos(n, 5)]));
+    expect(v.state.selection.mainIndex).toBe(0);
+
+    extendBlock(v, -1, 0);
+    expect(ranges(v)).toEqual([2, 3, 4, 5, 6].map((n) => [linePos(n, 8), linePos(n, 5)]));
+
+    extendBlock(v, 0, -1);
+    expect(ranges(v)).toEqual([2, 3, 4, 5, 6].map((n) => [linePos(n, 8), linePos(n, 4)]));
+
+    // Shift+Click keeps the original drag anchor at line 6, col 8.
+    clickAt(v, linePos(8, 10), { shiftKey: true });
+    expect(ranges(v)).toEqual([6, 7, 8].map((n) => [linePos(n, 8), linePos(n, 10)]));
+  });
+
+  it("preserves a virtual anchor column past a short line after a plain drag", () => {
+    const doc = "ab\ncd\n0123456789abcdef\n0123456789abcdef";
+    const v = make(doc, 0);
+    vi.spyOn(v, "defaultCharacterWidth", "get").mockReturnValue(10);
+    vi.spyOn(v, "posAtCoords").mockImplementation(({ x, y }) => {
+      const line = v.state.doc.line(y);
+      return Math.min(line.to, line.from + Math.round(x / 10));
+    });
+    vi.spyOn(v, "posAndSideAtCoords").mockImplementation(({ x, y }) => {
+      const line = v.state.doc.line(y);
+      return { pos: Math.min(line.to, line.from + Math.round(x / 10)), assoc: 1 };
+    });
+    vi.spyOn(v, "coordsAtPos").mockImplementation((pos) => {
+      const line = v.state.doc.lineAt(pos);
+      const left = (pos - line.from) * 10;
+      return { left, right: left, top: line.number, bottom: line.number + 1 };
+    });
+    toggleColumnMode(v);
+
+    // Multi-step drag across two short lines past their ends: horizontal movement on line 2 keeps the clamped
+    // selection identical, yet stored block state still tracks the updated head column (10 → 12).
+    const rAF = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      cb(0);
+      return 0;
+    });
+    try {
+      v.focus();
+      v.contentDOM.dispatchEvent(
+        new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, detail: 1, clientX: 100, clientY: 1 }),
+      );
+      document.dispatchEvent(
+        new MouseEvent("mousemove", { bubbles: true, button: 0, buttons: 1, detail: 1, clientX: 100, clientY: 2 }),
+      );
+      document.dispatchEvent(
+        new MouseEvent("mousemove", { bubbles: true, button: 0, buttons: 1, detail: 1, clientX: 120, clientY: 2 }),
+      );
+      document.dispatchEvent(
+        new MouseEvent("mouseup", { bubbles: true, button: 0, buttons: 0, detail: 1, clientX: 120, clientY: 2 }),
+      );
+    } finally {
+      rAF.mockRestore();
+    }
+
+    const l1 = v.state.doc.line(1);
+    const l2 = v.state.doc.line(2);
+    const l3 = v.state.doc.line(3);
+    expect(ranges(v)).toEqual([
+      [l1.to, l1.to],
+      [l2.to, l2.to],
+    ]);
+
+    extendBlock(v, 1, 0);
+    expect(ranges(v)).toEqual([
+      [l1.to, l1.to],
+      [l2.to, l2.to],
+      [l3.from + 10, l3.from + 12],
+    ]);
+
+    // Shrinking back to a single short line leaves a virtual block; a plain click at line 1's end still clears it
+    // even though the clamped selection [[2, 2]] does not change.
+    extendBlock(v, -1, 0);
+    extendBlock(v, -1, 0);
+    expect(ranges(v)).toEqual([[l1.to, l1.to]]);
+    v.contentDOM.dispatchEvent(
+      new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, detail: 1, clientX: 20, clientY: 1 }),
+    );
+    document.dispatchEvent(
+      new MouseEvent("mouseup", { bubbles: true, button: 0, buttons: 0, detail: 1, clientX: 20, clientY: 1 }),
+    );
+    expect(v.state.field(columnModeField).block).toBeNull();
+    extendBlock(v, 1, 0);
+    extendBlock(v, 1, 0);
+    expect(ranges(v)).toEqual([
+      [l1.to, l1.to],
+      [l2.to, l2.to],
+      [l3.from + 2, l3.from + 2],
+    ]);
+
+    // A plain click past a short line's end does not store virtual col 10.
+    v.contentDOM.dispatchEvent(
+      new MouseEvent("mousedown", { bubbles: true, button: 0, buttons: 1, detail: 1, clientX: 100, clientY: 1 }),
+    );
+    document.dispatchEvent(
+      new MouseEvent("mouseup", { bubbles: true, button: 0, buttons: 0, detail: 1, clientX: 100, clientY: 1 }),
+    );
+    extendBlock(v, 1, 0);
+    extendBlock(v, 1, 0);
+    expect(ranges(v)).toEqual([
+      [l1.to, l1.to],
+      [l2.to, l2.to],
+      [l3.from + 2, l3.from + 2],
+    ]);
+  });
+
+  it("continues extending a rectangle created by Alt+drag before or during Column Mode", () => {
+    view = new EditorView({
+      state: EditorState.create({
+        doc: lines,
+        selection: { anchor: 0 },
+        extensions: [columnModeExtension, multiCaretMouse, EditorState.allowMultipleSelections.of(true)],
+      }),
+      parent: document.body,
+    });
+    setupMouse(view);
+
+    dragBetween(view, linePos(3, 5), linePos(6, 8), { altKey: true });
+    expect(ranges(view)).toEqual([3, 4, 5, 6].map((n) => [linePos(n, 5), linePos(n, 8)]));
+
+    toggleColumnMode(view);
+    extendBlock(view, 1, 0);
+    expect(ranges(view)).toEqual([3, 4, 5, 6, 7].map((n) => [linePos(n, 5), linePos(n, 8)]));
+
+    clickAt(view, linePos(8, 10), { shiftKey: true });
+    expect(ranges(view)).toEqual([3, 4, 5, 6, 7, 8].map((n) => [linePos(n, 5), linePos(n, 10)]));
+
+    // Alt+drag while Column Mode is already on also records its anchor and head.
+    dragBetween(view, linePos(6, 8), linePos(3, 5), { altKey: true });
+    expect(ranges(view)).toEqual([3, 4, 5, 6].map((n) => [linePos(n, 8), linePos(n, 5)]));
+    extendBlock(view, -1, 0);
+    expect(ranges(view)).toEqual([2, 3, 4, 5, 6].map((n) => [linePos(n, 8), linePos(n, 5)]));
+  });
+
+  it("extends cloned carets with ⇧+arrows and Shift+Click in Column Mode, including across short lines", () => {
+    const doc = "abcdefgh\nab\nabcdefgh\nabcdefgh";
+    view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: { anchor: 5 },
+        extensions: [columnModeExtension, visibleGoalColumns, EditorState.allowMultipleSelections.of(true)],
+      }),
+      parent: document.body,
+    });
+    const v = view;
+    setupMouse(v);
+    toggleColumnMode(v);
+
+    cloneCaretBelow(v);
+    cloneCaretBelow(v);
+    const l1 = v.state.doc.line(1);
+    const l2 = v.state.doc.line(2);
+    const l3 = v.state.doc.line(3);
+    const l4 = v.state.doc.line(4);
+    expect(ranges(v)).toEqual([
+      [l1.from + 5, l1.from + 5],
+      [l2.to, l2.to],
+      [l3.from + 5, l3.from + 5],
+    ]);
+
+    extendBlock(v, 0, 1);
+    expect(ranges(v)).toEqual([
+      [l1.from + 5, l1.from + 6],
+      [l2.to, l2.to],
+      [l3.from + 5, l3.from + 6],
+    ]);
+
+    // Cloned carets going upward keep the original starting line as anchor.
+    v.dispatch({ selection: EditorSelection.single(l4.from + 5) });
+    cloneCaretAbove(v);
+    cloneCaretAbove(v);
+    extendBlock(v, 0, 1);
+    expect(ranges(v)).toEqual([
+      [l2.to, l2.to],
+      [l3.from + 5, l3.from + 6],
+      [l4.from + 5, l4.from + 6],
+    ]);
+    clickAt(v, l1.from + 7, { shiftKey: true });
+    expect(ranges(v)).toEqual([
+      [l1.from + 5, l1.from + 7],
+      [l2.to, l2.to],
+      [l3.from + 5, l3.from + 7],
+      [l4.from + 5, l4.from + 7],
+    ]);
+
+    // When the active caret sits on a short last line, inferring the block keeps the non-clamped column.
+    v.dispatch({ selection: EditorSelection.single(l1.from + 5) });
+    cloneCaretBelow(v);
+    expect(ranges(v)).toEqual([
+      [l1.from + 5, l1.from + 5],
+      [l2.to, l2.to],
+    ]);
+    extendBlock(v, 0, 1);
+    expect(ranges(v)).toEqual([
+      [l1.from + 5, l1.from + 6],
+      [l2.to, l2.to],
+    ]);
+
+    // When main sits clamped on an empty line below a wide character, pick keeps the anchor line's column (2, not 1).
+    v.destroy();
+    view = new EditorView({
+      state: EditorState.create({
+        doc: "张三\n\nabcdef",
+        selection: { anchor: 1 },
+        extensions: [columnModeExtension, visibleGoalColumns, EditorState.allowMultipleSelections.of(true)],
+      }),
+      parent: document.body,
+    });
+    toggleColumnMode(view);
+    cloneCaretBelow(view);
+    expect(ranges(view)).toEqual([
+      [1, 1],
+      [3, 3],
+    ]);
+    extendBlock(view, 1, 0);
+    const l3Wide = view.state.doc.line(3);
+    expect(ranges(view)).toEqual([
+      [1, 1],
+      [3, 3],
+      [l3Wide.from + 2, l3Wide.from + 2],
+    ]);
+  });
+
+  it("infers a block across mixed CJK and ASCII lines after Alt+drag before Column Mode", () => {
+    const doc = "张三四\nabcdef\n";
+    view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: { anchor: 0 },
+        extensions: [columnModeExtension, multiCaretMouse, EditorState.allowMultipleSelections.of(true)],
+      }),
+      parent: document.body,
+    });
+    const v = view;
+    setupMouse(v);
+    const l2 = v.state.doc.line(2);
+    // Drag upward from line 2 col 1 to line 1 col 0: line 1 snaps col 1 after "张" (col 2), line 2 stays col 1.
+    dragBetween(v, l2.from + 1, 0, { altKey: true });
+    expect(ranges(v)).toEqual([
+      [1, 0],
+      [l2.from + 1, l2.from],
+    ]);
+    toggleColumnMode(v);
+    extendBlock(v, 1, 0);
+    expect(ranges(v)).toEqual([[l2.from + 1, l2.from]]);
+  });
+
+  it("infers a block when tabs snap an intermediate column in opposite directions across lines", () => {
+    const doc = "abcdef\na\tx\n\tx\nabcdef";
+    view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: { anchor: 2 },
+        extensions: [
+          columnModeExtension,
+          visibleGoalColumns,
+          EditorState.tabSize.of(4),
+          EditorState.allowMultipleSelections.of(true),
+        ],
+      }),
+      parent: document.body,
+    });
+    const v = view;
+    toggleColumnMode(v);
+
+    // Column 2: "abcdef" stays at col 2, "a\tx" snaps before tab (col 1), "\tx" snaps after tab (col 4).
+    cloneCaretBelow(v);
+    cloneCaretBelow(v);
+    const l1 = v.state.doc.line(1);
+    const l2 = v.state.doc.line(2);
+    const l3 = v.state.doc.line(3);
+    const l4 = v.state.doc.line(4);
+    expect(ranges(v)).toEqual([
+      [l1.from + 2, l1.from + 2],
+      [l2.from + 1, l2.from + 1],
+      [l3.from + 1, l3.from + 1],
+    ]);
+    extendBlock(v, 0, 1);
+    // Head column steps from col 2 inside "\tx"'s tab [0, 4) to col 4 (tab end), then a second step reaches col 5.
+    expect(ranges(v)).toEqual([
+      [l1.from + 2, l1.from + 4],
+      [l2.from + 1, l2.from + 2],
+      [l3.from + 1, l3.from + 1],
+    ]);
+    extendBlock(v, 0, 1);
+    expect(ranges(v)).toEqual([
+      [l1.from + 2, l1.from + 5],
+      [l2.from + 1, l2.from + 3],
+      [l3.from + 1, l3.from + 2],
+    ]);
+
+    // Non-empty rectangle from col 2..5 created before toggling Column Mode on extends down to line 4.
+    toggleColumnMode(v);
+    v.dispatch({ selection: blockSelection(v.state, { anchorLine: 1, anchorCol: 2, headLine: 3, headCol: 5 }) });
+    toggleColumnMode(v);
+    extendBlock(v, 1, 0);
+    expect(ranges(v)).toEqual([
+      [l1.from + 2, l1.from + 5],
+      [l2.from + 1, l2.from + 3],
+      [l3.from + 1, l3.from + 2],
+      [l4.from + 2, l4.from + 5],
+    ]);
+
+    // No line even sits open at col 2 on "\tx\na\tx\nab", yet col 2 is the unique intersection.
+    v.destroy();
+    view = new EditorView({
+      state: EditorState.create({
+        doc: "\tx\na\tx\nab",
+        selection: { anchor: 9 },
+        extensions: [
+          columnModeExtension,
+          visibleGoalColumns,
+          EditorState.tabSize.of(4),
+          EditorState.allowMultipleSelections.of(true),
+        ],
+      }),
+      parent: document.body,
+    });
+    toggleColumnMode(view);
+    cloneCaretAbove(view);
+    cloneCaretAbove(view);
+    expect(ranges(view)).toEqual([
+      [1, 1],
+      [4, 4],
+      [9, 9],
+    ]);
+    extendBlock(view, 0, 1);
+    expect(ranges(view)).toEqual([
+      [1, 1],
+      [4, 5],
+      [9, 9],
+    ]);
+    extendBlock(view, 0, 1);
+    expect(ranges(view)).toEqual([
+      [1, 2],
+      [4, 6],
+      [9, 9],
+    ]);
+  });
+
+  it("does not leak a pending block onto a subsequent unrelated pointer selection", () => {
+    const doc = "ab\n0123456789\n0123456789";
+    view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.create([EditorSelection.cursor(2, 1), EditorSelection.range(6, 9)], 1),
+        extensions: [columnModeExtension, multiCaretMouse, EditorState.allowMultipleSelections.of(true)],
+      }),
+      parent: document.body,
+    });
+    const v = view;
+    setupMouse(v);
+    v.focus();
+    toggleColumnMode(v);
+
+    // Clear DOM selection ranges so CodeMirror treats the press inside non-empty `main` as `dragging = null`
+    // (comparing selections with `includeAssoc = false`) and skips dispatching on the Shift+Click.
+    document.getSelection()?.removeAllRanges();
+    const stateBefore = v.state;
+    clickAt(v, 9, { shiftKey: true });
+    expect(v.state).toBe(stateBefore);
+
+    // Synchronous Alt+Shift+Click adds a caret and must not inherit a stale pendingBlock.
+    clickAt(v, 14, { altKey: true, shiftKey: true });
+    expect(v.state.field(columnModeField).block).toBeNull();
+    expect(ranges(v)).toEqual([
+      [2, 2],
+      [6, 9],
+      [14, 14],
+    ]);
+  });
+
+  it("does not invent a block from non-rectangular multi-cursor selections", () => {
+    const v = make(lines, 0);
+    toggleColumnMode(v);
+
+    // Consecutive lines with mismatched columns: not a block.
+    v.dispatch({
+      selection: EditorSelection.create(
+        [EditorSelection.range(linePos(2, 1), linePos(2, 4)), EditorSelection.range(linePos(3, 6), linePos(3, 9))],
+        1,
+      ),
+    });
+    extendBlock(v, 1, 0);
+    expect(ranges(v)).toEqual([
+      [linePos(3, 6), linePos(3, 9)],
+      [linePos(4, 6), linePos(4, 9)],
+    ]);
+
+    // Non-consecutive lines: not a block.
+    v.dispatch({
+      selection: EditorSelection.create(
+        [EditorSelection.range(linePos(1, 2), linePos(1, 5)), EditorSelection.range(linePos(4, 2), linePos(4, 5))],
+        1,
+      ),
+    });
+    extendBlock(v, 1, 0);
+    expect(ranges(v)).toEqual([
+      [linePos(4, 2), linePos(4, 5)],
+      [linePos(5, 2), linePos(5, 5)],
+    ]);
   });
 });

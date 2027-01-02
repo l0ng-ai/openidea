@@ -1,5 +1,6 @@
-import type { AgentEntry, AgentImage, AgentTask } from "@/bindings";
+import type { AgentEntry, AgentImage, AgentTask, ConversationWidth } from "@/bindings";
 import { executeAction } from "@/platform/actions";
+import { useFormFactor } from "@/platform/formFactor";
 import { canRevealInFileManager, revealInFileManager, revealInFileManagerLabel } from "@/platform/fileManager";
 import { formatMessage, tx, useTx } from "@/platform/i18n";
 import {
@@ -11,12 +12,14 @@ import {
   selectableText,
   showContextMenu,
   Spinner,
+  tooltipAttrs,
   useSelectionBoundary,
   useSelectionVisibility,
 } from "@/ui";
 import { usePaneShown } from "@/workbench/contributions";
 import clsx from "clsx";
 import {
+  memo,
   startTransition,
   useCallback,
   useEffect,
@@ -24,26 +27,38 @@ import {
   useMemo,
   useRef,
   useState,
-  type ReactNode,
   type RefObject,
 } from "react";
 import { useAgentSettings } from "@/platform/agentSettings";
 import { clampSelectionToRow } from "./clampSelection";
 import { ImageStrip } from "../ImageStrip";
-import { entriesKey, isBusy, replyTimes, replyTurns, subagentWorking, turnNumbers, type SubagentEntry } from "../model";
+import {
+  entriesKey,
+  isBusy,
+  replyTimes,
+  replyTurns,
+  subagentWorking,
+  turnNumbers,
+  type ReplyTimes,
+  type ReplyTurn,
+  type SubagentEntry,
+} from "../model";
+import { isHiddenPermission } from "../permission";
 import { selectionIn } from "../selection";
 import styles from "../Session.module.css";
+import { clearConversationJump } from "../historySearch";
 import { useObservabilityUi } from "../observabilityModel";
 import { agentIcon, loadEarlierEntries, useAgents } from "../store";
 import { loadBoard, swarmBriefReply, useBoard, useSwarm } from "../swarm";
-import { thoughtDurations } from "../timeline";
+import { formatClockTooltip, formatTimeDivider } from "../conversation";
+import { computeTimeDividers, thoughtDurations, type TimeDivider } from "../timeline";
 import {
   conversationRows,
   isProcessEntry,
   rowEntries,
+  sameRow,
   streamedRow,
   type ConversationRow,
-  type EntryRow,
 } from "./conversationRows";
 import { firstEntry, firstTurn } from "../historyPage";
 import { FindBar } from "./FindBar";
@@ -51,7 +66,7 @@ import { KeepFoldHeader, OpenFolds } from "./Folds";
 import { Entry, UserMessage } from "./messages";
 import { ProcessRun } from "./ProcessRows";
 import { type QuestionAnswer } from "./QuestionForm";
-import { useRowTask } from "./shared";
+import { samePropsExcept, useRowTask, type RowTask } from "./shared";
 import { createStreamFollow } from "./streamFollow";
 import { buildUserTurns, isVisibleUserMessage, PRELOAD_TURNS, TurnRail } from "./TurnRail";
 import { EditCards } from "./toolEntries";
@@ -93,16 +108,30 @@ function markUnmeasuredRows(el: HTMLElement) {
   }
 }
 
+/**
+ * Effective inline width that conversation rows lay out to. In capped mode (Normal or Wide),
+ * resizing a wide pane only shifts horizontal margins while every row stays at the same capped
+ * width; comparing the row width avoids unmarking and synchronously re-laying out the whole
+ * history on every resize settle.
+ */
+function effectiveRowWidth(el: HTMLElement): number {
+  const row =
+    el.querySelector<HTMLElement>(`:scope > .${styles.conversationRow}[data-near]`) ??
+    el.querySelector<HTMLElement>(`:scope > .${styles.conversationRow}`);
+  const rowWidth = row ? Math.round(row.getBoundingClientRect().width) : 0;
+  return rowWidth > 0 ? rowWidth : el.clientWidth;
+}
+
 function useOffscreenRows(
   ref: RefObject<HTMLElement | null>,
   visible: boolean,
   enabled: boolean,
-  fitWindowWidth: boolean,
+  conversationWidth: ConversationWidth,
   fontZoom: number,
   onRemeasure?: () => void,
 ) {
-  // The container width, column mode and font zoom the marked rows were laid out at.
-  const measured = useRef<{ width: number; fitWindowWidth: boolean; fontZoom: number } | null>(null);
+  // The row layout width, column mode and font zoom the marked rows were laid out at.
+  const measured = useRef<{ width: number; conversationWidth: ConversationWidth; fontZoom: number } | null>(null);
   const onRemeasureRef = useRef(onRemeasure);
   useLayoutEffect(() => {
     onRemeasureRef.current = onRemeasure;
@@ -116,15 +145,16 @@ function useOffscreenRows(
       return;
     }
     if (!visible) return;
+    const width = effectiveRowWidth(el);
     if (
-      measured.current?.width === el.clientWidth &&
-      measured.current.fitWindowWidth === fitWindowWidth &&
+      measured.current?.width === width &&
+      measured.current.conversationWidth === conversationWidth &&
       measured.current.fontZoom === fontZoom
     )
       return;
-    measured.current = { width: el.clientWidth, fitWindowWidth, fontZoom };
+    measured.current = { width, conversationWidth, fontZoom };
     unmarkMeasuredRows(el);
-  }, [ref, visible, enabled, fitWindowWidth, fontZoom]);
+  }, [ref, visible, enabled, conversationWidth, fontZoom]);
   const visibleRef = useRef(visible);
   useLayoutEffect(() => {
     visibleRef.current = visible;
@@ -148,13 +178,14 @@ function useOffscreenRows(
     };
     const remeasure = () => {
       if (!visibleRef.current || el.ownerDocument.visibilityState === "hidden") return false;
+      const width = effectiveRowWidth(el);
       if (
-        measured.current?.width === el.clientWidth &&
-        measured.current.fitWindowWidth === fitWindowWidth &&
+        measured.current?.width === width &&
+        measured.current.conversationWidth === conversationWidth &&
         measured.current.fontZoom === fontZoom
       )
         return false;
-      measured.current = { width: el.clientWidth, fitWindowWidth, fontZoom };
+      measured.current = { width, conversationWidth, fontZoom };
       unmarkMeasuredRows(el);
       return true;
     };
@@ -234,7 +265,7 @@ function useOffscreenRows(
       authors.disconnect();
       resize.disconnect();
     };
-  }, [ref, enabled, fitWindowWidth, fontZoom]);
+  }, [ref, enabled, conversationWidth, fontZoom]);
   useEffect(() => {
     const el = ref.current;
     if (!el || !enabled || !visible) return;
@@ -312,6 +343,8 @@ interface StreamProps {
   rootCardIndex?: number;
   onOpenSubagent: (id: string) => void;
   traceEntry?: number;
+  searchJump?: { entryIndex: number; seq: number } | null;
+  initialFindQuery?: string;
   finding: boolean;
   /** Bumped by Find in Conversation: focus the find field again. */
   findFocus: number;
@@ -325,6 +358,7 @@ interface StreamProps {
 
 /** Entries rendered at a time when a conversation opens at its end. */
 const ENTRY_BATCH = 40;
+const PHONE_INITIAL_ENTRIES = 12;
 /**
  * Ceiling on background history preloading while following the end. Larger multi-thousand-entry
  * conversations stop once this tail budget is mounted (provided the viewport is already filled)
@@ -376,11 +410,16 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
   );
 }
 
+const isProcessOrHidden = (entry: AgentEntry) => isProcessEntry(entry) || isHiddenPermission(entry);
+
+/** Tail slice painted when a scrolled-up stream unmounted, keyed by the store's `scrollPositions` map. */
+const savedWindow = new WeakMap<object, Map<string, { from: number; tail: number }>>();
+
 /** First entry index painted for a `shown` tail cap, keeping a leading process run intact. */
 function historyStart(entries: readonly AgentEntry[], shown: number): number {
   let start = Math.max(0, entries.length - shown);
   // Keep a process run intact so prepending never replaces the anchored row.
-  while (start > 0 && isProcessEntry(entries[start]!) && isProcessEntry(entries[start - 1]!)) start--;
+  while (start > 0 && isProcessOrHidden(entries[start]!) && isProcessOrHidden(entries[start - 1]!)) start--;
   return start;
 }
 
@@ -391,7 +430,8 @@ function historyStart(entries: readonly AgentEntry[], shown: number): number {
  */
 function nextShownBatch(entries: readonly AgentEntry[] | null, shown: number): number {
   if (!entries) return shown + ENTRY_BATCH;
-  return Math.max(shown, entries.length - historyStart(entries, shown)) + ENTRY_BATCH;
+  const painted = Math.max(shown, entries.length - historyStart(entries, shown));
+  return painted < ENTRY_BATCH ? ENTRY_BATCH : painted + ENTRY_BATCH;
 }
 
 export function Stream({
@@ -403,6 +443,8 @@ export function Stream({
   rootCardIndex,
   onOpenSubagent,
   traceEntry,
+  searchJump,
+  initialFindQuery,
   finding: findOpen,
   findFocus,
   turnsRequest,
@@ -413,6 +455,8 @@ export function Stream({
   const ref = useRef<HTMLDivElement>(null);
   // Hidden behind another tab, it has no layout to scroll; shown again, it follows the end again.
   const visible = usePaneShown();
+  const phone = useFormFactor((s) => s.formFactor === "phone");
+  const initialBatch = phone ? PHONE_INITIAL_ENTRIES : ENTRY_BATCH;
   const finding = findOpen && visible;
   useSelectionBoundary(ref);
   const [openFolds] = useState(() => new Map<string, boolean>());
@@ -430,10 +474,23 @@ export function Stream({
   const previousLength = useRef(offset + (entries?.length ?? 0));
   /** Scrolled away from the end: offer one click back to the latest message. */
   const [away, setAway] = useState(false);
+  const awayRef = useRef(false);
+  const setAwayIfChanged = useCallback((next: boolean) => {
+    if (awayRef.current === next) return;
+    awayRef.current = next;
+    setAway(next);
+  }, []);
   const [activeTurnRow, setActiveTurnRow] = useState<number | null>(null);
   // Opened at the end, the last entries come first and the earlier ones follow in batches:
-  // reopening a long conversation paints at once. A kept offset needs them all.
-  const [shown, setShown] = useState(() => (positions.get(key)?.stick === false ? Infinity : ENTRY_BATCH));
+  // reopening a long conversation paints at once. A kept offset restores only the tail slice
+  // that was painted before unmount (bounded by the background cap when no slice was recorded),
+  // avoiding a full-history mount and keeping `scrollTop` relative to the same starting row.
+  const [shown, setShown] = useState(() => {
+    if (positions.get(key)?.stick !== false) return initialBatch;
+    const saved = savedWindow.get(positions)?.get(key);
+    if (!saved) return BACKGROUND_LOAD_MAX_ENTRIES;
+    return entries ? Math.max(initialBatch, offset + entries.length - saved.from) : saved.tail;
+  });
   const start = finding || !entries ? 0 : historyStart(entries, shown);
   const latest = useRef({ entries, start, visible, finding });
   const paintedRowCount = useRef(0);
@@ -447,20 +504,22 @@ export function Stream({
     const { entries: list, start: currentStart } = latest.current;
     if (!list || currentStart <= 0) return false;
     if (el && el.clientHeight > 0 && el.scrollHeight > 0 && el.scrollHeight <= el.clientHeight) return true;
+    // Paint the latest replies first on a phone, then fill one batch. Older rows wait for scroll, jump or find.
+    if (phone) return list.length - currentStart < ENTRY_BATCH;
     return (
       currentStart > preloadStart.current &&
       list.length - currentStart < BACKGROUND_LOAD_MAX_ENTRIES &&
       paintedRowCount.current < BACKGROUND_LOAD_MAX_ROWS
     );
-  }, []);
+  }, [phone]);
   const dragging = useRef(false);
   /** True only when the pointer went down on the scroll container itself (e.g. its scrollbar), not message text. */
   const scrollbarDragging = useRef(false);
   const touchY = useRef<number | null>(null);
   const stopFollowing = useCallback(
-    (target: EventTarget | null) => {
+    (target: EventTarget | null, rootOnly = false) => {
       const el = ref.current;
-      if (!el || el.scrollHeight <= el.clientHeight || scrollsUpInside(target, el)) return;
+      if (!el || el.scrollHeight <= el.clientHeight || (!rootOnly && scrollsUpInside(target, el))) return;
       follow.release(el.scrollTop);
     },
     [follow],
@@ -479,17 +538,23 @@ export function Stream({
    * take it back without moving anything.
    */
   const slack = useRef(0);
+  // The paddings are fixed by the design tokens; reading them through getComputedStyle on
+  // every scroll event forced style recalc, so remember them for this stream element.
+  const paddingBottom = useRef<number | null>(null);
+  const paddingTop = useRef<number | null>(null);
   const updateJumpVisibility = useCallback(
     (el: HTMLElement) => {
       // An upward gesture releases following before anything moves. Only offer a jump
       // when there is actual content below the viewport, excluding the fold spacer.
-      setAway(
+      const next =
         !follow.position.stick &&
-          el.scrollHeight - el.clientHeight - el.scrollTop >
-            (parseFloat(getComputedStyle(el).paddingBottom) || 0) + slack.current + 1,
-      );
+        el.scrollHeight - el.clientHeight - el.scrollTop >
+          (paddingBottom.current ?? (paddingBottom.current = parseFloat(getComputedStyle(el).paddingBottom) || 0)) +
+            slack.current +
+            1;
+      setAwayIfChanged(next);
     },
-    [follow],
+    [follow, setAwayIfChanged],
   );
   // Earlier entries are prepended above the view: remember where the first painted row is
   // so the content stays put and the scrollbar doesn't jump under the pointer.
@@ -585,11 +650,12 @@ export function Stream({
   useEffect(() => {
     // A conversation read to its end gives back the history painted above its recent entries
     // once it stays behind other tabs: a few kept-alive tabs would otherwise hold every turn
-    // as DOM. One scrolled away keeps them, its offset needs the rows above.
+    // as DOM. One scrolled away keeps its reading window, trimming only unviewed history
+    // expanded far above the viewport (e.g. after jumping earlier and scrolling back down).
     if (visible) return;
     const timer = window.setTimeout(() => {
       const stream = ref.current;
-      if (!stream || !follow.position.stick) return;
+      if (!stream) return;
       // A row can still hold an unsent edit or a selection after scrolling to the end.
       if (
         stream.querySelector(`.${styles.editCard}`) ||
@@ -597,11 +663,24 @@ export function Stream({
         selectionIn(stream)
       )
         return;
-      setShown(ENTRY_BATCH);
+      if (follow.position.stick) {
+        setShown(ENTRY_BATCH);
+        return;
+      }
+      const list = latest.current.entries;
+      if (!list) return;
+      const painted = list.length - latest.current.start;
+      if (painted <= BACKGROUND_LOAD_MAX_ENTRIES) return;
+      const entryAttr = shownRow.current?.row.getAttribute("data-entry-index");
+      if (!entryAttr) return;
+      const visibleLocal = Number(entryAttr) - firstEntry(list);
+      if (!Number.isFinite(visibleLocal) || visibleLocal < 0) return;
+      const needed = Math.max(BACKGROUND_LOAD_MAX_ENTRIES, list.length - visibleLocal + ENTRY_BATCH);
+      if (needed < painted) setShown(needed);
     }, HIDDEN_TRIM_MS);
     return () => window.clearTimeout(timer);
   }, [visible, follow]);
-  const { toolCalls, fitWindowWidth } = useAgentSettings();
+  const { toolCalls, conversationWidth } = useAgentSettings();
   const setSlack = useCallback((px: number) => {
     slack.current = px;
     if (px) ref.current?.style.setProperty("--stream-slack", `${px}px`);
@@ -649,7 +728,7 @@ export function Stream({
           el.scrollTop >= preTrimMaxScroll - 1;
         if (force || el.scrollTop === held.scrollTop || clamped) {
           const box = held.row.getBoundingClientRect();
-          const padTop = parseFloat(getComputedStyle(el).paddingTop) || 0;
+          const padTop = paddingTop.current ?? (paddingTop.current = parseFloat(getComputedStyle(el).paddingTop) || 0);
           const collapsedPastTop = held.top < 0 && box.height < held.height - 0.5 && held.top + box.height <= padTop;
           const desiredTop = collapsedPastTop ? padTop : held.top;
           const moved = box.top - el.getBoundingClientRect().top - desiredTop;
@@ -692,7 +771,7 @@ export function Stream({
     },
     [follow, holdShownRow, pinEnd, updateJumpVisibility],
   );
-  useOffscreenRows(ref, visible, !finding, fitWindowWidth, fontZoom, restoreOnReveal);
+  useOffscreenRows(ref, visible, !finding, conversationWidth, fontZoom, restoreOnReveal);
   /** Take the row at the top of the view again, after a scroll that is meant. */
   const takeShownRow = useCallback(() => {
     shownRow.current = null;
@@ -744,7 +823,7 @@ export function Stream({
     if (sent) {
       if (slack.current !== 0) setSlack(0);
       follow.resume(el, latest.current.finding ? null : "send");
-      setAway(false);
+      setAwayIfChanged(false);
       setActiveTurnRow(null);
       return;
     }
@@ -754,9 +833,9 @@ export function Stream({
     if ((truncated || entries.length === 0) && el.scrollHeight - el.scrollTop - el.clientHeight < 40) {
       if (slack.current !== 0) setSlack(0);
       follow.resume(el);
-      setAway(false);
+      setAwayIfChanged(false);
     }
-  }, [follow, entries, revision, pending, visible, setSlack, offset]);
+  }, [follow, entries, revision, pending, visible, setSlack, offset, setAwayIfChanged]);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el || entries === null || !visible) return;
@@ -765,7 +844,9 @@ export function Stream({
         const content = el.scrollHeight - slack.current;
         if (slack.current === 0 || content - el.clientHeight > el.scrollTop) {
           if (slack.current !== 0) setSlack(0);
-          pinEnd(el);
+          // Already at the end: skip the write, which costs a layout on every streamed chunk.
+          if (Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) > 1) pinEnd(el);
+          else follow.save(el.scrollTop, true);
         } else {
           trimSlack();
         }
@@ -880,10 +961,24 @@ export function Stream({
       if (restored.current) {
         const top =
           latest.current.visible && el.ownerDocument.visibilityState !== "hidden" ? el.scrollTop : follow.position.top;
-        follow.save(top);
+        // Read back the same suffix if the conversation is loaded again, not this offset in a newer tail.
+        follow.save(top, follow.position.stick, firstEntry(latest.current.entries) + latest.current.start);
+        if (follow.position.stick) {
+          savedWindow.get(positions)?.delete(key);
+        } else if (latest.current.entries) {
+          let byKey = savedWindow.get(positions);
+          if (!byKey) {
+            byKey = new Map();
+            savedWindow.set(positions, byKey);
+          }
+          byKey.set(key, {
+            from: firstEntry(latest.current.entries) + latest.current.start,
+            tail: Math.max(initialBatch, latest.current.entries.length - latest.current.start),
+          });
+        }
       }
     };
-  }, [follow, loadWhenStill, pinEnd, trimSlack, updateJumpVisibility]);
+  }, [follow, initialBatch, key, loadWhenStill, pinEnd, positions, trimSlack, updateJumpVisibility]);
   /**
    * The wheel scrolls the innermost container under the pointer, and only that one: a run of
    * calls from its headers, a tool output from its text, the conversation elsewhere. A container
@@ -911,7 +1006,13 @@ export function Stream({
         }
         return;
       }
-      if (e.deltaY < 0) stopFollowing(owner);
+      wheelScrolling.current = true;
+      if (wheelIdleTimer.current !== null) window.clearTimeout(wheelIdleTimer.current);
+      wheelIdleTimer.current = window.setTimeout(() => {
+        wheelIdleTimer.current = null;
+        wheelScrolling.current = false;
+      }, 150);
+      if (e.deltaY < 0) stopFollowing(owner, owner === el);
       else if (e.deltaY > 0) scrollTowardEnd(owner, e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? e.deltaY : 0);
       else follow.resetInput(true);
     };
@@ -969,10 +1070,10 @@ export function Stream({
       });
     } else if (typeof el.scrollTo === "function") el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     else pinEnd(el);
-    setAway(false);
+    setAwayIfChanged(false);
     setActiveTurnRow(null);
     el.focus({ preventScroll: true });
-  }, [follow, pinEnd, setSlack]);
+  }, [follow, pinEnd, setSlack, setAwayIfChanged]);
   // Forks and undo apply to the task's own turns, not a subagent's conversation.
   // Streaming appends only change agent text, thoughts and tool output.
   const turns = useMemo(() => (entries && !subagent ? turnNumbers(entries) : null), [entries, subagent]);
@@ -1000,6 +1101,10 @@ export function Stream({
     if (!entries) return [];
     return conversationRows(entries, start, toolCalls === "grouped");
   }, [entries, start, toolCalls]);
+  const timeDividers = useMemo(() => {
+    if (!entries) return null;
+    return computeTimeDividers(entries, rows, toolCalls === "grouped", subagent?.startedMs ?? null);
+  }, [entries, rows, toolCalls, subagent?.startedMs]);
   paintedRowCount.current = rows.length;
   const authorHeaders = useMemo(() => {
     const headers = new Set<number>();
@@ -1015,43 +1120,6 @@ export function Stream({
     return headers;
   }, [rows]);
   const providers = useAgents((s) => s.providers);
-  const renderRow = useCallback(
-    (row: EntryRow, author: string) => (
-      <Entry
-        key={offset + row.index}
-        index={row.index}
-        authorBase={row.entry.type === "error" ? (providers.find((p) => p.id === author)?.base ?? author) : undefined}
-        task={rowTask}
-        sessionKey={key}
-        entry={row.entry}
-        turn={turns?.get(row.index) ?? null}
-        turnCount={turnCount}
-        reply={replies?.get(row.index)}
-        time={times?.get(row.index) ?? null}
-        thoughtMs={thinking?.get(row.index) ?? null}
-        working={row.index === lastIndex && busy}
-        drafts={drafts}
-        onOpenSubagent={onOpenSubagent}
-        onDiagramDrawn={onDiagramDrawn}
-      />
-    ),
-    [
-      providers,
-      rowTask,
-      key,
-      turns,
-      replies,
-      times,
-      thinking,
-      lastIndex,
-      busy,
-      drafts,
-      onOpenSubagent,
-      onDiagramDrawn,
-      turnCount,
-      offset,
-    ],
-  );
   // Latest plan progress and 1-based turn index for each process row.
   const { runPlans, runTurns } = useMemo(() => {
     const plans = new Map<number, { done: number; total: number }>();
@@ -1100,26 +1168,6 @@ export function Stream({
     flushTurn();
     return { runPlans: plans, runTurns: turnMap };
   }, [entries, rows, turns]);
-  const renderConversationRow = useCallback(
-    (row: ConversationRow, author: string): ReactNode =>
-      row.kind === "process" ? (
-        <ProcessRun
-          row={row}
-          task={rowTask}
-          sessionKey={key}
-          lastIndex={lastIndex}
-          busy={busy}
-          thinking={thinking}
-          planSteps={runPlans.get(row.index) ?? null}
-          turnIndex={subagent ? undefined : runTurns.get(row.index)}
-          offset={offset}
-          onDiagramDrawn={onDiagramDrawn}
-        />
-      ) : (
-        renderRow(row, author)
-      ),
-    [rowTask, key, lastIndex, busy, thinking, runPlans, runTurns, subagent, offset, onDiagramDrawn, renderRow],
-  );
   // Build markers from all entries so the turn rail still represents the whole conversation
   // when background preloading stops before entry 0.
   const userTurns = useMemo(() => buildUserTurns(entries, offset), [entries, offset]);
@@ -1130,6 +1178,16 @@ export function Stream({
       userTurns.length * 2 > BACKGROUND_LOAD_MAX_ROWS ? (userTurns.at(-PRELOAD_TURNS)?.rowIndex ?? 0) - offset : 0;
   }, [userTurns, offset]);
   const pendingTurnJump = useRef<number | null>(null);
+  const wheelScrolling = useRef(false);
+  const wheelIdleTimer = useRef<number | null>(null);
+  const turnSyncTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (wheelIdleTimer.current !== null) window.clearTimeout(wheelIdleTimer.current);
+      if (turnSyncTimer.current !== null) window.clearTimeout(turnSyncTimer.current);
+    },
+    [],
+  );
   const effectiveActiveTurn =
     activeTurnRow !== null && userTurns.some((t) => t.rowIndex === activeTurnRow)
       ? activeTurnRow
@@ -1210,25 +1268,29 @@ export function Stream({
       jumpToTurn(target);
     }
   }, [jumpToTurn, start, offset]);
-  // A trace can target a folded tool in a page that hasn't been mounted yet.
+  // A trace or history-search hit can target a folded entry in a page that hasn't been mounted yet.
+  const jumpEntry = searchJump ? searchJump.entryIndex : traceEntry;
+  const jumpSeq = searchJump?.seq;
   useEffect(() => {
     const el = ref.current;
-    if (!el || !entries || traceEntry == null) return;
-    if (traceEntry < offset) {
-      void loadEarlierEntries(task.id, null, traceEntry);
+    if (!el || !entries || jumpEntry == null) return;
+    if (jumpEntry < offset) {
+      void loadEarlierEntries(task.id, child, jumpEntry);
       return;
     }
-    const index = traceEntry - offset;
+    const index = jumpEntry - offset;
     if (index < start) {
       setShown((n) => Math.max(n, entries.length - index + ENTRY_BATCH));
       return;
     }
+    let clearHitTimer: ReturnType<typeof setTimeout> | null = null;
     const frame = requestAnimationFrame(() => {
-      useObservabilityUi.setState({ jump: undefined });
+      if (jumpSeq !== undefined) clearConversationJump(jumpSeq);
+      else useObservabilityUi.setState({ jump: undefined });
       const group = [...el.querySelectorAll<HTMLElement>(":scope > [data-entry-index]")].find(
         (row) =>
-          Number(row.dataset.entryIndex) <= traceEntry &&
-          Number(row.dataset.entryEnd ?? row.dataset.entryIndex) >= traceEntry,
+          Number(row.dataset.entryIndex) <= jumpEntry &&
+          Number(row.dataset.entryEnd ?? row.dataset.entryIndex) >= jumpEntry,
       );
       if (!group) return;
       follow.release(el.scrollTop);
@@ -1236,66 +1298,93 @@ export function Stream({
       const fold = group.querySelector<HTMLDetailsElement>("details");
       if (fold && !fold.open) fold.querySelector<HTMLElement>(":scope > summary")?.click();
       const target = group.querySelector<HTMLElement>(`[data-entry-index="${index}"]`) ?? group;
+      for (let node = target.parentElement; node && node !== el; node = node.parentElement) {
+        if (node instanceof HTMLDetailsElement && !node.open) node.open = true;
+      }
+      if (target instanceof HTMLDetailsElement && !target.open) target.open = true;
       target.scrollIntoView({ block: "center" });
+      if (jumpSeq !== undefined) {
+        target.removeAttribute("data-search-hit");
+        void target.offsetWidth;
+        target.setAttribute("data-search-hit", "");
+        clearHitTimer = setTimeout(() => target.removeAttribute("data-search-hit"), 1800);
+      }
       follow.release(el.scrollTop);
       updateJumpVisibility(el);
     });
-    return () => cancelAnimationFrame(frame);
-  }, [traceEntry, task.id, entries, offset, start, follow, updateJumpVisibility]);
+    return () => {
+      cancelAnimationFrame(frame);
+      if (clearHitTimer !== null) clearTimeout(clearHitTimer);
+    };
+  }, [jumpEntry, jumpSeq, task.id, child, entries, offset, start, follow, updateJumpVisibility]);
   const paintRow = useCallback(
     (row: ConversationRow) => {
       const index = subagent ? (rootCardIndex ?? -1) : offset + row.index;
       const author =
         (index >= 0 && task.previousAgents?.find((segment) => index < segment.endEntry)?.provider) || task.provider;
-      const images = toolImages(row);
-      const isUserTurn = row.kind === "entry" && isVisibleUserMessage(row.entry);
-      const entryEnd =
-        row.kind === "process" ? offset + (row.entries[row.entries.length - 1]?.index ?? row.index) : undefined;
+      const provider = providers.find((p) => p.id === author);
+      const rowWorking =
+        busy &&
+        (row.kind === "process" ? row.entries.some((item) => item.index === lastIndex) : row.index === lastIndex);
       return (
-        <div
+        <StreamRow
           key={offset + row.index}
-          className={styles.conversationRow}
-          data-entry-index={offset + row.index}
-          data-entry-end={entryEnd}
-          data-turn-row={isUserTurn ? offset + row.index : undefined}
-          data-message={
-            (row.kind === "entry" && (row.entry.type === "user" || row.entry.type === "agent")) || undefined
-          }
-          data-process={row.kind !== "entry" || row.entry.type !== "user" || undefined}
-          data-author={authorHeaders.has(row.index) || undefined}
-        >
-          {authorHeaders.has(row.index) && (
-            <div className={styles.agentAuthor}>
-              <div className={styles.role}>
-                <Icon name={agentIcon(author, providers)} size={13} />
-                <span>{providers.find((p) => p.id === author)?.name ?? author}</span>
-              </div>
-            </div>
-          )}
-          {renderConversationRow(row, author)}
-          {row.previews && <EditCards task={rowTask} diffs={row.previews} entryIndex={entryEnd ?? index} />}
-          {swarmId && row.index === briefReply && <SwarmReplyLink swarmId={swarmId} members={members} />}
-          {images.length > 0 && (
-            <div className={styles.toolImages}>
-              <ImageStrip images={images} />
-            </div>
-          )}
-        </div>
+          row={row}
+          offset={offset}
+          task={rowTask}
+          sessionKey={key}
+          authorName={provider?.name ?? author}
+          authorIcon={agentIcon(author, providers)}
+          authorBase={row.kind === "entry" && row.entry.type === "error" ? (provider?.base ?? author) : undefined}
+          showAuthor={authorHeaders.has(row.index)}
+          timeDivider={timeDividers?.get(row.index) ?? null}
+          turn={row.kind === "entry" ? (turns?.get(row.index) ?? null) : null}
+          turnCount={turnCount}
+          reply={row.kind === "entry" ? replies?.get(row.index) : undefined}
+          time={row.kind === "entry" ? (times?.get(row.index) ?? null) : null}
+          thoughtMs={row.kind === "entry" ? (thinking?.get(row.index) ?? null) : null}
+          thinking={row.kind === "process" ? thinking : null}
+          planSteps={row.kind === "process" ? (runPlans.get(row.index) ?? null) : null}
+          turnIndex={row.kind === "process" && !subagent ? runTurns.get(row.index) : undefined}
+          lastIndex={lastIndex}
+          busy={busy}
+          working={rowWorking}
+          editCardIndex={index}
+          swarmId={swarmId}
+          showSwarmLink={!!swarmId && row.index === briefReply}
+          members={members}
+          drafts={drafts}
+          onOpenSubagent={onOpenSubagent}
+          onDiagramDrawn={onDiagramDrawn}
+        />
       );
     },
     [
       authorHeaders,
+      timeDividers,
       rowTask,
+      key,
       subagent,
       rootCardIndex,
       offset,
       task.previousAgents,
       task.provider,
       providers,
-      renderConversationRow,
+      turns,
+      turnCount,
+      replies,
+      times,
+      thinking,
+      runPlans,
+      runTurns,
+      lastIndex,
+      busy,
       swarmId,
       briefReply,
       members,
+      drafts,
+      onOpenSubagent,
+      onDiagramDrawn,
     ],
   );
   // Keep the JSX for unchanged history. Multiple entries may have streamed since the
@@ -1313,11 +1402,14 @@ export function Stream({
     <OpenFolds.Provider value={openFolds}>
       <KeepFoldHeader.Provider value={keepFoldHeader}>
         <div className={styles.streamArea}>
-          {findOpen && <FindBar streamRef={ref} focus={findFocus} onClose={onCloseFind} />}
+          {findOpen && (
+            <FindBar streamRef={ref} focus={findFocus} initialQuery={initialFindQuery} onClose={onCloseFind} />
+          )}
           <div
             ref={ref}
             // The conversation is read and copied like a document; focusable so ⌘F reaches it.
             className={clsx(styles.stream, selectableText)}
+            data-native-selection=""
             tabIndex={-1}
             onFocusCapture={() => {
               follow.resetInput();
@@ -1377,7 +1469,19 @@ export function Stream({
                 pinEnd(el);
               else follow.save(el.scrollTop, stick);
               updateJumpVisibility(el);
-              syncActiveTurn(el);
+              if (wheelScrolling.current) {
+                if (turnSyncTimer.current !== null) window.clearTimeout(turnSyncTimer.current);
+                turnSyncTimer.current = window.setTimeout(() => {
+                  turnSyncTimer.current = null;
+                  if (ref.current) syncActiveTurn(ref.current);
+                }, 100);
+              } else {
+                if (turnSyncTimer.current !== null) {
+                  window.clearTimeout(turnSyncTimer.current);
+                  turnSyncTimer.current = null;
+                }
+                syncActiveTurn(el);
+              }
               // Reached the top of what is painted: fetch the earlier entries, but only
               // once the drag has settled.
               if (loadTimer.current !== null) window.clearTimeout(loadTimer.current);
@@ -1445,7 +1549,7 @@ export function Stream({
                 <UserMessage task={rowTask} entry={pending} turn={null} turnCount={0} pending />
               </div>
             )}
-            <WorkingRow task={task} entries={entries} subagent={subagent} />
+            <WorkingRow task={task} entries={entries} subagent={subagent} revision={revision} />
           </div>
           {userTurns.length > 0 && (
             <TurnRail
@@ -1491,3 +1595,174 @@ function SwarmReplyLink({ swarmId, members }: { swarmId: string; members: number
     </Button>
   );
 }
+
+interface StreamRowProps {
+  row: ConversationRow;
+  offset: number;
+  task: RowTask;
+  sessionKey: string;
+  authorName: string;
+  authorIcon: string;
+  authorBase?: string;
+  showAuthor: boolean;
+  timeDivider: TimeDivider | null;
+  turn: number | null;
+  turnCount: number;
+  reply?: ReplyTurn;
+  time: ReplyTimes | null;
+  thoughtMs: number | null;
+  thinking: ReadonlyMap<number, number> | null;
+  planSteps: { done: number; total: number } | null;
+  turnIndex?: number;
+  lastIndex: number;
+  busy: boolean;
+  working: boolean;
+  editCardIndex: number;
+  swarmId?: string;
+  showSwarmLink: boolean;
+  members: number;
+  drafts: RefObject<Map<string, QuestionAnswer[]>>;
+  onOpenSubagent: (id: string) => void;
+  onDiagramDrawn: () => void;
+}
+
+const sameStreamRow = samePropsExcept<StreamRowProps>({
+  row: (a, b) => sameRow(a.row, b.row),
+  busy: (a, b) => a.working === b.working && (!a.working || a.busy === b.busy),
+  lastIndex: (a, b) => a.working === b.working && (!a.working || a.lastIndex === b.lastIndex),
+  reply: (a, b) =>
+    a.reply === b.reply ||
+    (!!a.reply &&
+      !!b.reply &&
+      a.reply.turn === b.reply.turn &&
+      a.reply.steered === b.reply.steered &&
+      a.reply.prompt === b.reply.prompt),
+  time: (a, b) =>
+    a.time === b.time || (!!a.time && !!b.time && a.time.sentMs === b.time.sentMs && a.time.doneMs === b.time.doneMs),
+  timeDivider: (a, b) =>
+    a.timeDivider === b.timeDivider ||
+    (!!a.timeDivider &&
+      !!b.timeDivider &&
+      a.timeDivider.atMs === b.timeDivider.atMs &&
+      a.timeDivider.prevMs === b.timeDivider.prevMs),
+  planSteps: (a, b) => a.planSteps?.done === b.planSteps?.done && a.planSteps?.total === b.planSteps?.total,
+  thinking: (a, b) =>
+    a.row.kind !== "process" ||
+    a.row.entries.every(
+      ({ index, entry }) => entry.type !== "thought" || a.thinking?.get(index) === b.thinking?.get(index),
+    ),
+});
+
+/**
+ * One row of the conversation, memoized so appending a new tool call or thought does not
+ * rebuild or reconcile earlier rows.
+ */
+const StreamRow = memo(function StreamRow({
+  row,
+  offset,
+  task,
+  sessionKey,
+  authorName,
+  authorIcon,
+  authorBase,
+  showAuthor,
+  timeDivider,
+  turn,
+  turnCount,
+  reply,
+  time,
+  thoughtMs,
+  thinking,
+  planSteps,
+  turnIndex,
+  lastIndex,
+  busy,
+  working,
+  editCardIndex,
+  swarmId,
+  showSwarmLink,
+  members,
+  drafts,
+  onOpenSubagent,
+  onDiagramDrawn,
+}: StreamRowProps) {
+  const images = toolImages(row);
+  const isUserTurn = row.kind === "entry" && isVisibleUserMessage(row.entry);
+  const entryEnd =
+    row.kind === "process" ? offset + (row.entries[row.entries.length - 1]?.index ?? row.index) : undefined;
+  return (
+    <div
+      className={styles.conversationRow}
+      data-entry-index={offset + row.index}
+      data-entry-end={entryEnd}
+      data-turn-row={isUserTurn ? offset + row.index : undefined}
+      data-message={(row.kind === "entry" && (row.entry.type === "user" || row.entry.type === "agent")) || undefined}
+      data-process={row.kind !== "entry" || row.entry.type !== "user" || undefined}
+      data-author={showAuthor || undefined}
+    >
+      {timeDivider && (
+        <div
+          className={styles.timeDivider}
+          role="separator"
+          aria-label={formatTimeDivider(timeDivider.atMs, timeDivider.prevMs)}
+        >
+          <span className={styles.timeDividerRule} aria-hidden="true" />
+          <time
+            className={styles.timeDividerLabel}
+            dateTime={new Date(timeDivider.atMs).toISOString()}
+            {...tooltipAttrs(formatClockTooltip(timeDivider.atMs), undefined, true)}
+          >
+            {formatTimeDivider(timeDivider.atMs, timeDivider.prevMs)}
+          </time>
+          <span className={styles.timeDividerRule} aria-hidden="true" />
+        </div>
+      )}
+      {showAuthor && (
+        <div className={styles.agentAuthor}>
+          <div className={styles.role}>
+            <Icon name={authorIcon} size={13} />
+            <span>{authorName}</span>
+          </div>
+        </div>
+      )}
+      {row.kind === "process" ? (
+        <ProcessRun
+          row={row}
+          task={task}
+          sessionKey={sessionKey}
+          lastIndex={lastIndex}
+          busy={busy}
+          thinking={thinking}
+          planSteps={planSteps}
+          turnIndex={turnIndex}
+          offset={offset}
+          onDiagramDrawn={onDiagramDrawn}
+        />
+      ) : (
+        <Entry
+          index={row.index}
+          authorBase={authorBase}
+          task={task}
+          sessionKey={sessionKey}
+          entry={row.entry}
+          turn={turn}
+          turnCount={turnCount}
+          reply={reply}
+          time={time}
+          thoughtMs={thoughtMs}
+          working={working}
+          drafts={drafts}
+          onOpenSubagent={onOpenSubagent}
+          onDiagramDrawn={onDiagramDrawn}
+        />
+      )}
+      {row.previews && <EditCards task={task} diffs={row.previews} entryIndex={entryEnd ?? editCardIndex} />}
+      {showSwarmLink && swarmId && <SwarmReplyLink swarmId={swarmId} members={members} />}
+      {images.length > 0 && (
+        <div className={styles.toolImages}>
+          <ImageStrip images={images} />
+        </div>
+      )}
+    </div>
+  );
+}, sameStreamRow);

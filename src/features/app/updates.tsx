@@ -22,6 +22,14 @@ import {
 } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { recordInstalledUpdate } from "@/platform/releaseNotes";
+import {
+  formatUpdateProgress,
+  isActiveInstall,
+  onUpdateInstall,
+  snapshotToProgress,
+  updateInstallEventsReady,
+  type UpdateInstallSnapshot,
+} from "@/platform/updateInstall";
 import { updateSource } from "@/platform/updateSource";
 import { notifications } from "@/workbench/contributions";
 import { upsertTask } from "@/workbench/tasks";
@@ -62,6 +70,104 @@ function otherSourceAction(version: string, source: UpdateSource, notes: string 
 
 let checking: Promise<void> | null = null;
 let installing: Promise<void> | null = null;
+let activeInstall: UpdateInstallSnapshot | null = null;
+let observedInstallId: number | null = null;
+let observedInstallingShownId: number | null = null;
+let observedTerminalId: number | null = null;
+
+function isInstallRunning(): boolean {
+  return installing !== null || isActiveInstall(activeInstall);
+}
+
+function installTitle(version: string | null): string {
+  return version ? t("app.update.downloading", { version }) : t("app.update.installingMessage");
+}
+
+function showInstallBalloon(title: string, actions?: Array<{ label: string; run: () => void }>) {
+  notifications().notify({
+    level: "info",
+    title,
+    body: <UpdateBalloonBody task={INSTALL_TASK_ID} />,
+    sticky: true,
+    key: UPDATE_KEY,
+    actions,
+    userInitiated: true,
+  });
+}
+
+function handleRemoteInstallSnapshot(snapshot: UpdateInstallSnapshot) {
+  activeInstall = isActiveInstall(snapshot) ? snapshot : null;
+  if (installing !== null) return;
+  const title = installTitle(snapshot.version);
+  const progress = snapshotToProgress(snapshot);
+  if (progress) {
+    const { message, fraction } = progressText(progress);
+    const cancel = () => void commands.cancelRequest(snapshot.requestId).catch(() => {});
+    if (snapshot.phase === "downloading") {
+      upsertTask({ id: INSTALL_TASK_ID, title, message, fraction, done: false, cancel });
+      if (observedInstallId !== snapshot.id) {
+        observedInstallId = snapshot.id;
+        observedInstallingShownId = null;
+        showInstallBalloon(title, [{ label: t("app.update.cancel"), run: cancel }]);
+      }
+    } else {
+      upsertTask({
+        id: INSTALL_TASK_ID,
+        title,
+        message,
+        fraction,
+        done: false,
+        cancel: undefined,
+        uncancellable: t("app.update.installUncancellable"),
+      });
+      if (observedInstallingShownId !== snapshot.id) {
+        observedInstallId = snapshot.id;
+        observedInstallingShownId = snapshot.id;
+        showInstallBalloon(title);
+      }
+    }
+    return;
+  }
+
+  upsertTask({ id: INSTALL_TASK_ID, title, message: null, fraction: 1, done: true });
+  if (observedTerminalId === snapshot.id) return;
+  observedTerminalId = snapshot.id;
+  if (snapshot.phase === "installed") {
+    const restart = () => void commands.appRestart();
+    notifications().notify({
+      level: "info",
+      title: t("app.update.installed", { version: snapshot.version ?? "" }),
+      body: t("app.update.installedBody"),
+      sticky: true,
+      key: UPDATE_KEY,
+      actions: [{ label: t("app.update.restart"), run: restart }],
+      userInitiated: true,
+    });
+  } else if (snapshot.phase === "cancelled") {
+    notifications().notify({
+      level: "info",
+      title: t("app.update.cancelled"),
+      key: UPDATE_KEY,
+      actions: snapshot.version ? [otherSourceAction(snapshot.version, snapshot.source, null)] : undefined,
+      userInitiated: true,
+    });
+  } else if (snapshot.phase === "failed") {
+    const version = snapshot.version;
+    notifications().notify({
+      level: "error",
+      title: t("app.update.installFailed"),
+      body: snapshot.message,
+      key: UPDATE_KEY,
+      actions: version
+        ? [
+            { label: t("app.update.retry"), run: () => void installUpdate(version, snapshot.source, null) },
+            otherSourceAction(version, snapshot.source, null),
+          ]
+        : undefined,
+      userInitiated: true,
+    });
+  }
+}
 
 /** Manual update check. Does nothing over the network unless an endpoint is configured. */
 export function checkForUpdates(): Promise<void> {
@@ -78,7 +184,7 @@ async function runCheck() {
   upsertTask({ id: CHECK_TASK_ID, title, message: null, fraction: null, done: false, cancel: () => abandon() });
   // No status bar (the welcome screen): the balloon is the only place the check can show.
   const { project, lightEdit } = useProject.getState();
-  if (!installing && !project && !lightEdit)
+  if (!isInstallRunning() && !project && !lightEdit)
     notifications().notify({
       level: "info",
       title,
@@ -105,7 +211,7 @@ async function runCheck() {
         key: UPDATE_KEY,
         userInitiated: true,
       });
-    } else if (!installing) {
+    } else if (!isInstallRunning()) {
       await notifyUpdate(r.update, true);
     }
   } catch (e) {
@@ -124,10 +230,11 @@ async function runCheck() {
 /** Start one backend schedule after this window can receive its notifications. */
 export function installUpdateChecks(): () => void {
   let disposed = false;
-  const off = onIdeEvent("updateAvailable", ({ update }) => {
-    if (!installing) void notifyUpdate(update);
+  const offAvailable = onIdeEvent("updateAvailable", ({ update }) => {
+    if (!isInstallRunning()) void notifyUpdate(update);
   });
-  void ideEventsReady().then(() => {
+  const offInstall = onUpdateInstall(handleRemoteInstallSnapshot);
+  void Promise.all([ideEventsReady(), updateInstallEventsReady()]).then(() => {
     if (!disposed && isTauri())
       void call(commands.appUpdateWindowReady(true, navigator.language)).catch((e) =>
         console.warn("cannot start update checks", e),
@@ -135,7 +242,12 @@ export function installUpdateChecks(): () => void {
   });
   return () => {
     disposed = true;
-    off();
+    offAvailable();
+    offInstall();
+    activeInstall = null;
+    observedInstallId = null;
+    observedInstallingShownId = null;
+    observedTerminalId = null;
     if (isTauri()) void call(commands.appUpdateWindowReady(false, navigator.language)).catch(() => {});
   };
 }
@@ -169,22 +281,8 @@ export async function notifyUpdate(update: UpdateInfo, userInitiated = false): P
   });
 }
 
-function megabytes(bytes: number) {
-  return (bytes / (1024 * 1024)).toFixed(1);
-}
-
 /** Download progress as the task's message and fraction. */
-export function progressText(p: UpdateProgress): { message: string; fraction: number | null } {
-  if (p.type === "installing") return { message: t("app.update.installingMessage"), fraction: null };
-  const done = p.downloaded ?? 0;
-  if (p.total) {
-    return {
-      message: t("app.update.progress", { done: megabytes(done), total: megabytes(p.total) }),
-      fraction: Math.min(1, done / p.total),
-    };
-  }
-  return { message: t("app.update.progressUnknown", { done: megabytes(done) }), fraction: null };
-}
+export const progressText: (p: UpdateProgress) => { message: string; fraction: number | null } = formatUpdateProgress;
 
 /** Downloads and installs `version`, then restarts. A second call while one runs joins it. */
 export function installUpdate(version: string, source = updateSource(), notes: string | null = null): Promise<void> {
@@ -196,18 +294,9 @@ export function installUpdate(version: string, source = updateSource(), notes: s
 async function runInstall(version: string, source: UpdateSource, notes: string | null) {
   const title = t("app.update.downloading", { version });
   const request = nextRequestId();
-  const cancel = () => void commands.cancelRequest(request).catch(() => {});
+  const cancel = () => void commands.cancelRequest(activeInstall?.requestId ?? request).catch(() => {});
   const channel = new Channel<UpdateProgress>();
-  const balloon = (actions?: Array<{ label: string; run: () => void }>) =>
-    notifications().notify({
-      level: "info",
-      title,
-      body: <UpdateBalloonBody task={INSTALL_TASK_ID} />,
-      sticky: true,
-      key: UPDATE_KEY,
-      actions,
-      userInitiated: true,
-    });
+  const balloon = (actions?: Array<{ label: string; run: () => void }>) => showInstallBalloon(title, actions);
   let installingShown = false;
   channel.onmessage = (p) => {
     const { message, fraction } = progressText(p);

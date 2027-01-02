@@ -12,7 +12,7 @@ const WINDOW: &str = "main";
 #[ignore = "requires a Docker daemon"]
 async fn reads_the_php_of_docker_and_compose_targets() {
     let project = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(project.path()).unwrap();
+    let root = ide_core::canonicalize(project.path()).unwrap();
     std::fs::write(root.join("compose.yaml"), "services:\n  app:\n    image: php:8.3-cli\n").unwrap();
     let state = tempfile::tempdir().unwrap();
     let host = Arc::new(Host::new(common::host_config(state.path())));

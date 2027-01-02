@@ -1,6 +1,6 @@
 /** Settings › Version Control › Issue Navigation: issue ids in commit messages become links. */
 import type { ReactNode } from "react";
-import { isTauri } from "@/platform/ipc";
+import { isOpenable, openExternalUrl } from "@/platform/openUrl";
 import { useWorkflowSettings, type IssueLinkValid } from "@/platform/workflowSettings";
 import styles from "./GitLog.module.css";
 
@@ -25,6 +25,7 @@ export function linkifyIssues(text: string, links: readonly IssueLinkValid[]): I
     for (const m of text.matchAll(re)) {
       if (!m[0]) continue;
       const url = link.replace(/\$(\d)/g, (_, n: string) => m[Number(n)] ?? "");
+      if (!isOpenable(url)) continue;
       matches.push({ start: m.index!, end: m.index! + m[0].length, url });
     }
   }
@@ -42,10 +43,24 @@ export function linkifyIssues(text: string, links: readonly IssueLinkValid[]): I
 }
 
 export async function openUrl(url: string) {
-  if (isTauri()) {
-    const { openUrl: open } = await import("@tauri-apps/plugin-opener");
-    await open(url);
-  } else window.open(url, "_blank", "noopener");
+  await openExternalUrl(url);
+}
+
+/** Open VCS links in the system browser without navigating the workbench. */
+export function VcsLink({ url, text }: { url: string; text: string }) {
+  return (
+    <a
+      href={url}
+      className={styles.issueLink}
+      title={url}
+      onClick={(e) => {
+        e.preventDefault();
+        void openUrl(url).catch(() => undefined);
+      }}
+    >
+      {text}
+    </a>
+  );
 }
 
 /** Commit message text with issue links. */
@@ -56,19 +71,8 @@ export function IssueText({ text }: { text: string }): ReactNode {
     typeof seg === "string" ? (
       seg
     ) : (
-      <a
-        // oxlint-disable-next-line react/no-array-index-key -- issue links can repeat; position is the identity
-        key={i}
-        href={seg.url}
-        className={styles.issueLink}
-        title={seg.url}
-        onClick={(e) => {
-          e.preventDefault();
-          void openUrl(seg.url).catch(() => undefined);
-        }}
-      >
-        {seg.text}
-      </a>
+      // oxlint-disable-next-line react/no-array-index-key -- issue links can repeat; position is the identity
+      <VcsLink key={i} {...seg} />
     ),
   );
 }

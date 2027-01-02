@@ -2,11 +2,13 @@
  * Gradle version catalogs (`gradle/libs.versions.toml`, catalogs declared in settings): in a build
  * script, Go to Declaration on `libs.spring.boot.starter` opens that alias in the TOML file and hover
  * shows its coordinates, version and declaration; in a catalog, `version.ref = "x"` and bundle members
- * go to their entries. Read from the files themselves (no Gradle run) once a build script is open, and
- * re-read when a catalog or settings file changes on disk or in an editor.
+ * go to their entries. Lookups by name in convention plugins (`libs.findLibrary("x")`) work like
+ * accessors. Read from the files themselves (no Gradle run) once a build script is open, and re-read
+ * when a catalog or settings file changes on disk or in an editor.
  */
 import { EditorState, type Extension, type Text } from "@codemirror/state";
-import type { EditorView } from "@codemirror/view";
+import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
+import { ViewPlugin, type EditorView } from "@codemirror/view";
 import {
   CONTRIBUTED_DEFINITION,
   CONTRIBUTED_HOVER,
@@ -16,9 +18,21 @@ import {
   type EditorDocContext,
 } from "@/editor/api";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
-import { ipcPath, isAbsolutePath, isSameOrInside, onOtherShare } from "@/platform/paths";
-import { basename, dirname, useProject } from "@/platform/project";
+import {
+  catalogDeclarationsForBuild,
+  enclosingBuild,
+  includesBuild,
+  join,
+  readText,
+  type GradleBuild,
+} from "@/platform/gradleCatalogs";
+import { isGradleVersionCatalog } from "@/platform/buildFiles";
+import { isSameOrInside, onOtherShare } from "@/platform/paths";
+import { useProject } from "@/platform/project";
 import { editorService } from "@/workbench/contributions";
+import { catalogLookupAt, hasCatalogLookups, type CatalogLookup } from "./catalogLookup";
+
+export { declaredCatalogs, defaultCatalogName } from "@/platform/gradleCatalogs";
 
 type Section = "versions" | "libraries" | "bundles" | "plugins";
 
@@ -41,7 +55,7 @@ export interface CatalogEntry {
 }
 
 /** A name in the catalog that stands for another entry; offsets include the quotes. */
-interface CatalogReference {
+export interface CatalogReference {
   section: Section;
   name: string;
   from: number;
@@ -55,6 +69,8 @@ export interface Catalog {
   entries: CatalogEntry[];
   references: CatalogReference[];
   byAlias: Map<string, CatalogEntry>;
+  /** False when a statement could not be read as an entry, so an alias may be missing. */
+  complete: boolean;
 }
 
 const SECTIONS: ReadonlySet<string> = new Set(["versions", "libraries", "bundles", "plugins"]);
@@ -196,6 +212,7 @@ export function parseCatalog(name: string, path: string, text: string): Catalog 
   };
 
   let table: KeyPart[] = [];
+  let complete = true;
   for (;;) {
     blank(true);
     if (pos >= text.length) break;
@@ -206,6 +223,7 @@ export function parseCatalog(name: string, path: string, text: string): Catalog 
       ok = !!key && eat("]");
       // Keys after a header that can't be read belong to no known table.
       table = ok ? key! : [];
+      complete &&= ok;
       if (ok) declare(table, undefined, text.slice(from, pos));
     } else {
       const key = readKey();
@@ -213,12 +231,14 @@ export function parseCatalog(name: string, path: string, text: string): Catalog 
         const value = readValue(0);
         ok = value !== null;
         const end = ok ? pos : lineEnd(text, from);
+        // `versions = { … }`: a whole table as a value, which `declare` doesn't read.
+        if (!table.length && key.length === 1 && SECTIONS.has(key[0]!.text)) complete = false;
         declare([...table, ...key], value, text.slice(from, end).trimEnd());
-      }
+      } else complete = false;
     }
     pos = lineEnd(text, ok ? pos : from);
   }
-  return { name, path, entries, byAlias, references: references(entries) };
+  return { name, path, entries, byAlias, references: references(entries), complete };
 }
 
 function lineEnd(text: string, pos: number): number {
@@ -278,6 +298,11 @@ function aliasKey(section: string, alias: string): string {
   return section + "." + alias.replace(/[-_]/g, ".");
 }
 
+/** The references of `catalog` no entry of it answers to. */
+export function unresolvedReferences({ references, byAlias, complete }: Catalog): CatalogReference[] {
+  return complete ? references.filter((r) => r.name && !byAlias.has(aliasKey(r.section, r.name))) : [];
+}
+
 /** What may follow an alias in a chain: members of the `Provider` an accessor returns. */
 const PROVIDER_MEMBERS: ReadonlySet<string> = new Set([
   "asProvider",
@@ -322,181 +347,22 @@ export function chainAt(line: string, pos: number): { from: number; to: number; 
   return segments.length > 1 ? { from, to, segments } : null;
 }
 
-export type DeclaredCatalog = { name: string; file: string } | { name: string; artifact: string };
-
-// Keep strings out of the block and declaration scanners. A quoted index refers to
-// the literal's contents, even when the contents include braces or comment markers.
-function scanSettings(settings: string) {
-  const literals: string[] = [];
-  const tokens =
-    /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"""[\s\S]*?(?:"""|$)|'''[\s\S]*?(?:'''|$)|"(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?/g;
-  const code = settings.replace(tokens, (token) => {
-    if (token[0] === "/") return " ";
-    const width = token.startsWith('"""') || token.startsWith("'''") ? 3 : 1;
-    if (token.length < 2 * width || !token.endsWith(token.slice(0, width))) return " ";
-    const value = token.slice(width, -width);
-    literals.push(width === 3 ? value : value.replace(/\\(["'\\])/g, "$1"));
-    return '"' + (literals.length - 1) + '"';
-  });
-  return { code, literals };
+interface BuildCatalogs {
+  catalogs: Catalog[];
+  /** False while a published catalog isn't downloaded yet. */
+  complete: boolean;
+  sources: Set<string>;
 }
 
-type Settings = ReturnType<typeof scanSettings>;
-
-/** The text between the brace at `open` and the one closing it (or the end). */
-function block(text: string, open: number): string {
-  let depth = 0;
-  for (let i = open; i < text.length; i++) {
-    if (text[i] === "{") depth++;
-    else if (text[i] === "}" && --depth === 0) return text.slice(open + 1, i);
-  }
-  return text.slice(open + 1);
-}
-
-/** Ways to say "a file below the settings folder" around a literal path. */
-const SETTINGS_PATH: ReadonlySet<string> = new Set([
-  "file",
-  "files",
-  "File",
-  "new",
-  "layout",
-  "rootDirectory",
-  "settingsDirectory",
-  "rootDir",
-  "settingsDir",
-  "rootProject",
-  "projectDir",
-  "resolve",
-]);
-
-function literalPath(head: string, literal: string): string | null {
-  if (!(head.match(/\w+/g) ?? []).every((w) => SETTINGS_PATH.has(w))) return null;
-  const file = literal.replace(
-    /^\$(?:\{(rootDir|settingsDir|rootProject\.projectDir)\}|rootDir|settingsDir|rootProject\.projectDir)\//,
-    "",
-  );
-  return file && !file.includes("$") ? file : null;
-}
-
-/** Keep computed imports separate so only an explicit declaration can use the filename convention. */
-function catalogDeclarations({ code, literals }: Settings) {
-  const declared: DeclaredCatalog[] = [];
-  const computed = new Set<string>();
-  const add = (name: string | undefined, body: string) => {
-    if (!name || !/^\w+$/.test(name) || !/\bfrom\b/.test(body)) return;
-    const source = /\bfrom\b([^"{};]*)"(\d+)"(?!\s*[+,])/.exec(body);
-    if (source) {
-      const head = source[1]!.trim().replace(/^\(\s*/, "");
-      const literal = literals[Number(source[2])]!;
-      if (!head && /^[^:$]+:[^:$]+:[^:$]+$/.test(literal)) {
-        declared.push({ name, artifact: literal });
-        return;
-      }
-      const file = head && literalPath(head, literal);
-      if (file) {
-        declared.push({ name, file });
-        return;
-      }
-    }
-    computed.add(name);
-  };
-
-  const container = /\bversionCatalogs\s*(?:\.\s*create\s*\(\s*"(\d+)"\s*\)\s*)?\{/g;
-  for (const outer of code.matchAll(container)) {
-    const catalogs = block(code, outer.index + outer[0].length - 1);
-    if (outer[1] !== undefined) {
-      add(literals[Number(outer[1])], catalogs);
-      continue;
-    }
-    const child = /(?:\b(?:create|register|maybeCreate|named|getByName)\s*\(\s*"(\d+)"\s*\)|\b(\w+))\s*\{/g;
-    for (let m = child.exec(catalogs); m; m = child.exec(catalogs)) {
-      const body = block(catalogs, child.lastIndex - 1);
-      child.lastIndex += body.length;
-      add(m[2] ?? literals[Number(m[1])], body);
-    }
-  }
-  const rename = /\bdefaultLibrariesExtensionName\s*(?:=|\.set\s*\()\s*"(\d+)"/.exec(code);
-  const defaultName = rename && literals[Number(rename[1])];
-  return { declared, computed, defaultName: defaultName && /^\w+$/.test(defaultName) ? defaultName : "libs" };
-}
-
-export function declaredCatalogs(settings: string): DeclaredCatalog[] {
-  return catalogDeclarations(scanSettings(settings)).declared;
-}
-
-export function defaultCatalogName(settings: string): string {
-  return catalogDeclarations(scanSettings(settings)).defaultName;
-}
-
-const CATALOG_SUFFIX = ".versions.toml";
-const readText = (path: string) => call(commands.fsReadText(path)).catch(() => null);
-
-/** `rel` from `dir`, without `.` and `..` segments: the path an open document is known by. */
-function join(dir: string, rel: string): string {
-  if (isAbsolutePath(rel)) return ipcPath(rel);
-  let at = dir;
-  for (const part of rel.split("/")) {
-    if (part === "..") at = dirname(at);
-    else if (part && part !== ".") at = at.endsWith("/") ? `${at}${part}` : `${at}/${part}`;
-  }
-  return at;
-}
-
-const readSettings = async (dir: string) =>
-  (await readText(join(dir, "settings.gradle.kts"))) ?? readText(join(dir, "settings.gradle"));
-
-/** Static external project directories belong to this build, unlike included builds. */
-function mapsSubproject({ code, literals }: Settings, root: string, script: string): boolean {
-  for (const flat of code.matchAll(/\bincludeFlat\b\s*(?:\(\s*)?("\d+"(?:\s*,\s*"\d+")*)/g)) {
-    for (const arg of flat[1]!.matchAll(/"(\d+)"/g)) {
-      const name = literals[Number(arg[1])]!;
-      if (/^[\w.-]+$/.test(name) && isSameOrInside(script, join(dirname(root), name))) return true;
-    }
-  }
-  for (const m of code.matchAll(/\bproject\s*\(\s*"\d+"\s*\)\s*\.\s*projectDir\s*=\s*([^"{};]+)"(\d+)"(?!\s*\+)/g)) {
-    const dir = literalPath(m[1]!, literals[Number(m[2])]!);
-    if (dir && isSameOrInside(script, join(root, dir))) return true;
-  }
-  return false;
-}
-
-async function enclosingBuild(script: string, root: string): Promise<{ dir: string; settings: Settings }> {
-  let dir = dirname(script);
-  for (;;) {
-    // oxlint-disable-next-line no-await-in-loop -- search nearest settings first
-    const settings = await readSettings(dir);
-    if (settings !== null) return { dir, settings: scanSettings(settings) };
-    if (dir === root || basename(dir) === "buildSrc") return { dir, settings: scanSettings("") };
-    const parent = dirname(dir);
-    if (parent.length >= dir.length) break;
-    dir = parent;
-  }
-  const settings = scanSettings((await readSettings(root)) ?? "");
-  return mapsSubproject(settings, root, script)
-    ? { dir: root, settings }
-    : { dir: dirname(script), settings: scanSettings("") };
-}
-
-/**
- * The catalogs a build script sees: those of the nearest enclosing build (its settings file).
- * `complete` is false while a published catalog isn't downloaded yet.
- */
-export async function readCatalogs(
-  script: string,
-  root: string,
-): Promise<{ catalogs: Catalog[]; complete: boolean; sources: Set<string> }> {
-  const { dir, settings } = await enclosingBuild(script, root);
-  const { declared, computed, defaultName } = catalogDeclarations(settings);
-  const add = (name: string, file: string) => {
-    if (!declared.some((d) => d.name === name)) declared.push({ name, file });
-  };
-  add(defaultName, "gradle/libs.versions.toml");
-  for (const name of computed) add(name, "gradle/" + name + CATALOG_SUFFIX);
+async function buildCatalogs({ dir, settings }: GradleBuild): Promise<BuildCatalogs> {
+  const declared = catalogDeclarationsForBuild(settings);
   const sources = new Set<string>();
   const catalogs = await Promise.all(
     declared.map(async (d) => {
       const path =
-        "file" in d ? join(dir, d.file) : await call(commands.gradlePublishedCatalog(d.artifact)).catch(() => null);
+        "file" in d
+          ? join(dir, d.file)
+          : await call(commands.gradlePublishedCatalog(d.artifact, dir)).catch(() => null);
       if (!path || onOtherShare(path, dir)) return null;
       sources.add(path);
       const text = await readText(path);
@@ -507,7 +373,32 @@ export async function readCatalogs(
   return { catalogs: catalogs.filter((c): c is Catalog => c !== null), complete, sources };
 }
 
-const loaded = new Map<string, Awaited<ReturnType<typeof readCatalogs>>>();
+/** The catalogs a build script sees: those of the nearest enclosing build (its settings file). */
+export async function readCatalogs(script: string, root: string): Promise<BuildCatalogs> {
+  return buildCatalogs(await enclosingBuild(script, root));
+}
+
+/**
+ * Adds the catalogs lookups by name are made in. A plugin's code sees those of the build it is applied
+ * to: for sources, the build including theirs (`buildSrc`, `includeBuild`) if it has catalogs.
+ */
+async function readBuild(script: string, root: string): Promise<BuildCatalogs & { lookup: Catalog[] }> {
+  const own = await enclosingBuild(script, root);
+  const builds = [own];
+  if (own.dir !== root && isSameOrInside(own.dir, root) && script.slice(own.dir.length).includes("/src/")) {
+    const outer = await enclosingBuild(own.dir, root);
+    if (includesBuild(outer, own.dir)) builds.unshift(outer);
+  }
+  const read = await Promise.all(builds.map(buildCatalogs));
+  return {
+    catalogs: read.at(-1)!.catalogs,
+    complete: read.every((b) => b.complete),
+    sources: new Set(read.flatMap((b) => [...b.sources])),
+    lookup: read.find((b) => b.catalogs.length)?.catalogs ?? [],
+  };
+}
+
+const loaded = new Map<string, Awaited<ReturnType<typeof readBuild>>>();
 const pending = new Map<string, Promise<void>>();
 let watching = false;
 let reload: ReturnType<typeof setTimeout> | undefined;
@@ -535,6 +426,11 @@ function watch(): void {
   onIdeEvent("fsChanged", (e) => {
     if ([...e.created, ...e.modified, ...e.removed].some(isSource)) refresh();
   });
+  // A published catalog is looked up with the settings of the project holding the build.
+  onIdeEvent("projectRootsChanged", refresh);
+  onIdeEvent("settingsChanged", (e) => {
+    if (e.key === "languages" || e.key.startsWith("languages.java.")) refresh();
+  });
   onEditorEvent((e) => {
     if (e.type !== "docChanged" && e.type !== "docClosed") return;
     if (isSource(e.path)) refresh();
@@ -549,7 +445,7 @@ function load(script: string): void {
   const root = useProject.getState().project?.root;
   if (!root || pending.has(script)) return;
   watch();
-  const p = readCatalogs(script, root).then((build) => {
+  const p = readBuild(script, root).then((build) => {
     if (pending.get(script) !== p) return;
     loaded.set(script, build);
     // Read again when the script is next opened, once a build has downloaded the catalog.
@@ -621,10 +517,94 @@ export function hoverText(catalog: Catalog, entry: CatalogEntry): string {
     .join("\n\n");
 }
 
-/** Build scripts: catalog accessors navigate to and describe their TOML entries. */
+interface EntryAt {
+  catalog: Catalog;
+  entry: CatalogEntry;
+  from: number;
+  to: number;
+}
+
+/** The catalogs a lookup by name can mean: the one it names, else any with such an entry. */
+function lookupCatalogs(script: string, { catalog, receiver }: CatalogLookup): Catalog[] {
+  const all = loaded.get(script)?.lookup ?? [];
+  if (catalog !== null) return all.filter((c) => c.name === catalog);
+  const named = all.filter((c) => c.name === receiver);
+  return named.length ? named : all;
+}
+
+function lookupEntry(script: string, state: EditorState, pos: number): EntryAt | null {
+  const lookup = catalogLookupAt(state, pos);
+  if (!lookup) return null;
+  const key = aliasKey(lookup.section, lookup.alias);
+  const catalog = lookupCatalogs(script, lookup).find((c) => c.byAlias.has(key));
+  return catalog ? { catalog, entry: catalog.byAlias.get(key)!, from: lookup.from, to: lookup.to } : null;
+}
+
+function lookupCompletion(script: string, { state, pos }: CompletionContext): CompletionResult | null {
+  const lookup = catalogLookupAt(state, pos);
+  if (!lookup) return null;
+  const seen = new Set<string>();
+  const options = lookupCatalogs(script, lookup).flatMap((catalog) =>
+    catalog.entries.flatMap((entry) => {
+      const key = aliasKey(entry.section, entry.alias);
+      if (entry.section !== lookup.section || seen.has(key)) return [];
+      seen.add(key);
+      return [aliasOption(catalog, entry)];
+    }),
+  );
+  return options.length ? { from: lookup.from, to: lookup.to, options } : null;
+}
+
+function aliasOption(catalog: Catalog, entry: CatalogEntry) {
+  const { id, version } = describeEntry(catalog, entry);
+  return { label: entry.alias, detail: [id, version].filter(Boolean).join(" ") || undefined, type: "variable" };
+}
+
+const openEntry =
+  (at: (state: EditorState, pos: number) => EntryAt | null): ContributedDefinition =>
+  (view, pos) => {
+    const hit = at(view.state, pos);
+    if (!hit) return false;
+    open(hit.entry, hit.catalog.path);
+    return true;
+  };
+
+const describe =
+  (at: (state: EditorState, pos: number) => EntryAt | null): ContributedHover =>
+  (state, pos) => {
+    const hit = at(state, pos);
+    return hit && { from: hit.from, to: hit.to, markdown: hoverText(hit.catalog, hit.entry) };
+  };
+
+/** Convention plugins written as Kotlin, Java or Groovy sources: catalog lookups by name. */
+function sourceSupport(ctx: EditorDocContext): Extension {
+  const ready = (state: EditorState, pos: number) => {
+    if (!catalogLookupAt(state, pos)) return false;
+    // Lookups typed since the file was opened.
+    if (!loaded.has(ctx.path) && hasCatalogLookups(state.doc.toString())) load(ctx.path);
+    return loaded.has(ctx.path);
+  };
+  const at = (state: EditorState, pos: number) => (ready(state, pos) ? lookupEntry(ctx.path, state, pos) : null);
+  const provider = { [CONTRIBUTED_DEFINITION]: openEntry(at), [CONTRIBUTED_HOVER]: describe(at) };
+  const completion = (context: CompletionContext) =>
+    ready(context.state, context.pos) ? lookupCompletion(ctx.path, context) : null;
+  return [
+    // Read up front, so that the first hover or click has the catalogs.
+    ViewPlugin.define((view) => {
+      if (hasCatalogLookups(view.state.doc.toString())) load(ctx.path);
+      return {};
+    }),
+    EditorState.languageData.of((state, pos) => (at(state, pos) ? [provider] : [])),
+    EditorState.languageData.of(() => [{ openideaCompletion: completion }]),
+  ];
+}
+
+/** Build scripts: catalog accessors and lookups navigate to and describe their TOML entries. */
 function scriptSupport(ctx: EditorDocContext): Extension {
   load(ctx.path);
-  const at = (state: EditorState, pos: number) => {
+  const at = (state: EditorState, pos: number): EntryAt | null => {
+    const lookup = lookupEntry(ctx.path, state, pos);
+    if (lookup) return lookup;
     const line = state.doc.lineAt(pos);
     const chain = chainAt(line.text, pos - line.from);
     if (!chain) return null;
@@ -636,26 +616,53 @@ function scriptSupport(ctx: EditorDocContext): Extension {
     // `.get` after the alias is the server's to answer.
     return pos <= to ? { catalog, entry: hit.entry, from, to } : null;
   };
-  const definition: ContributedDefinition = (view, pos) => {
-    const hit = at(view.state, pos);
-    if (!hit) return false;
-    open(hit.entry, hit.catalog.path);
-    return true;
+  const definition = openEntry(at);
+  const hover = describe(at);
+  const completion = (completion: CompletionContext): CompletionResult | null => {
+    const build = loaded.get(ctx.path);
+    if (!build) return null;
+    const lookup = lookupCompletion(ctx.path, completion);
+    if (lookup) return lookup;
+    const line = completion.state.doc.lineAt(completion.pos);
+    const before = line.text.slice(0, completion.pos - line.from);
+    const match = /([A-Za-z_][\w]*(?:\.[\w]*)*)$/.exec(before);
+    if (!match) return null;
+    const typed = match[1]!;
+    if (!typed.includes(".")) return null;
+    const prefix = before.slice(0, before.length - typed.length);
+    if (/\/\/\s*$/.test(prefix)) return null;
+    const name = typed.split(".")[0]!;
+    const catalog = build.catalogs.find((c) => c.name === name);
+    if (!catalog) return null;
+    const options = catalog.entries.map((entry) => {
+      const section = entry.section === "libraries" ? [] : [entry.section];
+      const label = [catalog.name, ...section, ...accessorSegments(entry.alias)].join(".");
+      const { id, version } = describeEntry(catalog, entry);
+      return { label, detail: [id, version].filter(Boolean).join(" ") || undefined, type: "variable" };
+    });
+    return options.length ? { from: completion.pos - typed.length, to: completion.pos, options } : null;
   };
-  const hover: ContributedHover = (state, pos) => {
-    const hit = at(state, pos);
-    return hit && { from: hit.from, to: hit.to, markdown: hoverText(hit.catalog, hit.entry) };
-  };
-  return EditorState.languageData.of((state, pos) =>
-    at(state, pos) ? [{ [CONTRIBUTED_DEFINITION]: definition, [CONTRIBUTED_HOVER]: hover }] : [],
-  );
+  return [
+    EditorState.languageData.of((state, pos) =>
+      at(state, pos) ? [{ [CONTRIBUTED_DEFINITION]: definition, [CONTRIBUTED_HOVER]: hover }] : [],
+    ),
+    EditorState.languageData.of(() => [{ openideaCompletion: completion }]),
+  ];
 }
 
 /** Catalog files: `version.ref = "x"` goes to `[versions] x`, a bundle member to its library. */
 function catalogSupport(ctx: EditorDocContext): Extension {
   let parsed: { doc: Text; catalog: Catalog } | null = null;
+  const ensureLoaded = () => {
+    if (isGradleVersionCatalog(ctx.path) || importedSource(ctx.path)) return;
+    if (ctx.path.toLowerCase().endsWith(".toml") && !/(?:^|\/)(?:Cargo|pyproject)\.toml$/i.test(ctx.path))
+      load(ctx.path);
+  };
   const at = (state: EditorState, pos: number) => {
-    if (!ctx.path.endsWith(CATALOG_SUFFIX) && !importedSource(ctx.path)) return null;
+    if (!isGradleVersionCatalog(ctx.path) && !importedSource(ctx.path)) {
+      ensureLoaded();
+      return null;
+    }
     if (parsed?.doc !== state.doc)
       parsed = { doc: state.doc, catalog: parseCatalog("", ctx.path, state.doc.toString()) };
     const { catalog } = parsed;
@@ -677,9 +684,30 @@ function catalogSupport(ctx: EditorDocContext): Extension {
     const hit = at(state, pos);
     return hit && { from: hit.from, to: hit.to, markdown: hoverText(hit.catalog, hit.entry) };
   };
-  return EditorState.languageData.of((state, pos) =>
-    at(state, pos) ? [{ [CONTRIBUTED_DEFINITION]: definition, [CONTRIBUTED_HOVER]: hover }] : [],
-  );
+  const completion = (completion: CompletionContext): CompletionResult | null => {
+    if (!isGradleVersionCatalog(ctx.path) && !importedSource(ctx.path)) {
+      ensureLoaded();
+      return null;
+    }
+    const doc = completion.state.doc;
+    if (parsed?.doc !== doc) parsed = { doc, catalog: parseCatalog("", ctx.path, doc.toString()) };
+    const { catalog } = parsed;
+    const ref = catalog.references.find((r) => r.from < completion.pos && completion.pos < r.to);
+    if (!ref) return null;
+    const quote = (ch: string) => ch === '"' || ch === "'";
+    const from = quote(completion.state.sliceDoc(ref.from, ref.from + 1)) ? ref.from + 1 : ref.from;
+    const to = quote(completion.state.sliceDoc(ref.to - 1, ref.to)) ? ref.to - 1 : ref.to;
+    const options = catalog.entries
+      .filter((entry) => entry.section === ref.section)
+      .map((entry) => aliasOption(catalog, entry));
+    return options.length ? { from, to, options } : null;
+  };
+  return [
+    EditorState.languageData.of((state, pos) =>
+      at(state, pos) ? [{ [CONTRIBUTED_DEFINITION]: definition, [CONTRIBUTED_HOVER]: hover }] : [],
+    ),
+    EditorState.languageData.of(() => [{ openideaCompletion: completion }]),
+  ];
 }
 
 export function versionCatalogExtension(ctx: EditorDocContext): Extension {
@@ -687,5 +715,6 @@ export function versionCatalogExtension(ctx: EditorDocContext): Extension {
   if (/\.gradle(\.kts)?$/.test(ctx.path)) return scriptSupport(ctx);
   // A settings import can identify a TOML document that is already open.
   if (ctx.path.endsWith(".toml")) return catalogSupport(ctx);
+  if (/\.(?:kt|java|groovy)$/.test(ctx.path)) return sourceSupport(ctx);
   return [];
 }

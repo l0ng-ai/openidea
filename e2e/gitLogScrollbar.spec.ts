@@ -146,6 +146,27 @@ test("fits a wide graph and saved columns without horizontal scrolling", async (
   expect(await list.evaluate((element) => element.scrollLeft)).toBe(0);
 });
 
+test("keeps the column header opaque while hovered over scrolled commits", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const module = "/src/features/vcs/logOptions.ts";
+    const { useLogOptions } = await import(/* @vite-ignore */ module);
+    useLogOptions.setState({ showColumnHeaders: true });
+  });
+  const list = page.getByRole("listbox", { name: "Commits" });
+  const cell = list.locator('[data-log-column="author"]');
+  const header = cell.locator("..");
+  const background = () => header.evaluate((element) => getComputedStyle(element).backgroundColor);
+  const resting = await background();
+  expect(resting).toMatch(/^rgb\(/);
+  await list.evaluate((element) => {
+    element.scrollTop = 45;
+  });
+  await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBe(45);
+  await cell.hover();
+  await expect.poll(() => header.evaluate((element) => element.matches(":hover"))).toBe(true);
+  expect(await background()).toBe(resting);
+});
+
 test("keeps expanded ref names visible when a long commit subject competes for space", async ({ workbench: page }) => {
   const branch = "origin/feature/workspace-settings";
   const tag = "v2.1";
@@ -299,6 +320,23 @@ test("keeps recycled commit tooltips closed until the pointer moves after fast s
   const index = await list.evaluate((element) => Math.ceil(element.scrollTop / 26) + 2);
   await list.getByText(`Commit ${index}`, { exact: true }).hover();
   await expect(page.getByRole("tooltip")).toContainText(`Commit ${index}`);
+});
+
+test("closes a commit card when the pointer leaves the subject sideways without selecting it", async ({
+  workbench: page,
+}) => {
+  const list = page.getByRole("listbox", { name: "Commits" });
+  const row = list.getByRole("option").filter({ hasText: "Commit 2" });
+  const subject = row.getByText("Commit 2", { exact: true });
+  const card = page.getByRole("tooltip");
+  await subject.hover();
+  await expect(card).toContainText("Line 80");
+  const box = (await subject.boundingBox())!;
+  await page.mouse.move(box.x + box.width + 20, box.y + box.height / 2);
+  await expect(card).toHaveCount(0);
+  await expect(row).toHaveAttribute("aria-selected", "false");
+  await subject.click();
+  await expect(row).toHaveAttribute("aria-selected", "true");
 });
 
 test("keeps a commit tooltip open while its long message scrolls, and closes it when the log scrolls", async ({

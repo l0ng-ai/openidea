@@ -123,12 +123,21 @@ impl PluginHost {
         }
         let invocation =
             Invocation { client: Some(window.client), workspace_root: Some(root), ..Invocation::default() };
-        if !self
-            .ui
-            .items(super::ui_points::VIEWS, Some(id))
-            .iter()
-            .any(|item| item.key == view && item.decl["review"] == true)
-        {
+        // A web tab supplies only a revision. The workbench binds its own tab id
+        // and key to the mount. Keys can themselves contain colons.
+        let (point, declaration) = if let Some(target) = view.strip_prefix("tab:") {
+            let mut parts = target.splitn(3, ':');
+            let tab = parts.next().unwrap_or_default();
+            let revision = parts.next().unwrap_or_default();
+            let key = parts.next().unwrap_or_default();
+            if revision.parse::<u32>().is_err() || ide_plugin::validate_web_tab_key(key).is_err() {
+                return Err(IdeError::invalid("invalid web tab review"));
+            }
+            (super::ui_points::WEB_TABS, tab)
+        } else {
+            (super::ui_points::VIEWS, view)
+        };
+        if !self.ui.items(point, Some(id)).iter().any(|item| item.key == declaration && item.decl["review"] == true) {
             return Err(IdeError::not_found("unknown review view"));
         }
         let view = view.to_owned();

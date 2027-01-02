@@ -4,13 +4,14 @@
  * changelists and sends edits to it, and a commit submits. Runs against a throwaway
  * server (`p4d` through `rsh:`); skipped without `p4` and `p4d` (`$P4D`, else on PATH).
  */
+import { Channel } from "@tauri-apps/api/core";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { commands } from "@/bindings";
-import { call } from "@/platform/ipc";
+import { call, nextRequestId } from "@/platform/ipc";
 import { openProject, useProject } from "@/platform/project";
 import {
   addList,
@@ -132,15 +133,21 @@ test.skipIf(!available)("changelists and submit in a Perforce workspace", async 
 
   // Commit of the list's only file submits that changelist under the commit message.
   const submitted = await call(
-    commands.vcsCommit(root, "add a", {
-      amend: false,
-      signOff: false,
-      author: null,
-      runHooks: true,
-      partial: [],
-      stage: [a],
-      exclude: [],
-    }),
+    commands.vcsCommit(
+      root,
+      "add a",
+      {
+        amend: false,
+        signOff: false,
+        author: null,
+        runHooks: true,
+        partial: [],
+        stage: [a],
+        exclude: [],
+      },
+      nextRequestId(),
+      new Channel<string>(),
+    ),
   );
   await refreshNow();
   await until("the submitted changelist to leave", () => lists().lists.length === 1);

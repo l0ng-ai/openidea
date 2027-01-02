@@ -4,7 +4,9 @@ import { automatedTaskVisible, latestAutomatedTaskIds, useAutomations } from "./
 import { groupMembers, pinnedMembers, statusGroups } from "./organize";
 import { useAgents, useListedTasks } from "./storeState";
 import { swarmListTasks, useSwarms } from "./swarm";
+import { useTaskListOptions } from "./taskListOptions";
 import { matchTask } from "./taskSearch";
+import { isWorktreeSession } from "./worktreePath";
 
 /** Swarm members by their coordinator's task, and the ids that list under one. */
 function membersByCoordinator(tasks: Iterable<AgentTask>) {
@@ -24,23 +26,35 @@ function membersByCoordinator(tasks: Iterable<AgentTask>) {
 }
 
 /** Common task sections for the desktop tree and the phone list. */
-export function useTaskList(query: string) {
+export function useTaskList(query: string, phoneBranch?: string | null, phoneRoot?: string | null) {
   const taskRecords = useListedTasks();
+  const providers = useAgents((s) => (phoneBranch === undefined ? undefined : s.providers));
   const swarms = useSwarms((s) => s.swarms);
   const tasks = useMemo(() => swarmListTasks(taskRecords, swarms), [taskRecords, swarms]);
   const unread = useAgents((s) => s.unread);
   const organize = useAgents((s) => s.organize);
+  const sortBy = useTaskListOptions((s) => s.sortBy);
   const automatedRunFilter = useAutomations((s) => s.automatedRunFilter);
   // While searching: the matching tasks of every section, collapsed ones included; empty sections go.
   const matches = useMemo(() => {
     if (!query.trim()) return null;
     const found = new Map<string, number[]>();
     for (const task of tasks.values()) {
-      const hit = matchTask(task, query);
+      const hit = matchTask(
+        task,
+        query,
+        providers
+          ? [
+              task.provider,
+              providers.find((p) => p.id === task.provider)?.name ?? null,
+              !isWorktreeSession(task, phoneRoot) && !task.remote ? (phoneBranch ?? null) : null,
+            ]
+          : undefined,
+      );
       if (hit) found.set(task.id, hit);
     }
     return found;
-  }, [tasks, query]);
+  }, [tasks, query, providers, phoneBranch, phoneRoot]);
   const latestAutomated = useMemo(() => latestAutomatedTaskIds(tasks.values()), [tasks]);
   // Swarm members list under their coordinator, not on their own.
   const swarmMembers = useMemo(() => membersByCoordinator(tasks.values()), [tasks]);
@@ -53,10 +67,10 @@ export function useTaskList(query: string) {
     return {
       pinned: pinnedMembers(all, organize),
       custom: organize.groups
-        .map((group) => ({ group, tasks: groupMembers(all, organize, group.id) }))
+        .map((group) => ({ group, tasks: groupMembers(all, organize, group.id, sortBy) }))
         .filter((section) => !matches || section.tasks.length),
-      groups: statusGroups(all, organize),
+      groups: statusGroups(all, organize, sortBy),
     };
-  }, [tasks, organize, matches, unread, automatedRunFilter, latestAutomated, swarmMembers]);
+  }, [tasks, organize, sortBy, matches, unread, automatedRunFilter, latestAutomated, swarmMembers]);
   return { tasks, unread, organize, matches, swarmMembers, ...sections };
 }

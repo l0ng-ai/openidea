@@ -10,6 +10,7 @@ import {
   closeUnmodified,
   cycleTab,
   findTab,
+  groupTabs,
   initialTabsState,
   moveTab,
   openTab,
@@ -21,8 +22,10 @@ import {
   tabOptions,
   togglePin,
   unsplitAll,
+  type Tab,
   type TabsState,
 } from "./tabs";
+import { movedPath } from "@/platform/fileOps";
 import { NavigationHistory } from "./navHistory";
 import { emptyStack, extendSelection, shrinkSelection } from "./selectionStack";
 import { humpLeft, humpRight, wordEndRight, wordStartLeft } from "./camelHumps";
@@ -178,6 +181,21 @@ describe("tab model", () => {
     expect(s.layout).toEqual({ kind: "pane", paneId: split.paneId });
   });
 
+  it("promotes a moved preview when the destination already has a preview", () => {
+    const initial = open(initialTabsState(), "a");
+    const left = initial.activePane;
+    const right = splitPane(initial, left, "row");
+    const { state, tabId } = openTab(right.state, left, file("p1"), { preview: true });
+    expect(labels(moveTab(state, left, tabId, right.paneId, 1))).toEqual(["a", "p1*"]);
+    expect(labels(moveTab(state, left, tabId, right.paneId, 1, true))).toEqual(["p1^", "a"]);
+
+    const withPreview = openTab(state, right.paneId, file("p2"), { preview: true }).state;
+    const moved = moveTab(withPreview, left, tabId, right.paneId, 2);
+    expect(labels(moved)).toEqual(["a", "p2*", "p1"]);
+    expect(active(moved)).toBe("p1");
+    expect(labels(open(moved, "p3", { preview: true }))).toEqual(["a", "p3*", "p1"]);
+  });
+
   it("flips the orientation of a split and unsplits everything", () => {
     let s = open(initialTabsState(), "a");
     const first = s.activePane;
@@ -223,6 +241,16 @@ describe("tab model", () => {
     s = sortTabs(s, s.activePane, (t) => t.input.path!);
     expect(labels(s)).toEqual(["d^", "a", "B", "c"]);
     expect(sortTabs(s, s.activePane, (t) => t.input.path!)).toBe(s);
+  });
+
+  it("groups tabs by module after the pinned ones, the last group at the end", () => {
+    let s = initialTabsState();
+    for (const p of ["app/a", "x", "lib/b", "app/c", "pin", "lib/d"]) s = open(s, p, { index: Infinity });
+    s = togglePin(s, s.activePane, s.panes[s.activePane]!.tabs.find((t) => t.input.path === "pin")!.id);
+    const group = (t: Tab) => (t.input.path!.includes("/") ? t.input.path!.split("/")[0]! : "other");
+    s = groupTabs(s, s.activePane, group, "other");
+    expect(labels(s)).toEqual(["pin^", "app/a", "app/c", "lib/b", "lib/d", "x"]);
+    expect(groupTabs(s, s.activePane, group, "other")).toBe(s);
   });
 });
 
@@ -323,6 +351,21 @@ describe("navigation history", () => {
     expect(h.entries).toHaveLength(1);
     expect(h.current).toMatchObject({ input: agent, paneId: "p1" });
   });
+
+  it("movePaths keeps text places at the new path and leaves tab inputs alone", () => {
+    const h = new NavigationHistory();
+    const diff = { kind: "diff", key: "diff:/p/d/a.ts", path: "/p/d/a.ts" };
+    h.update({ path: "/p/d/a.ts", line: 4, col: 1 }, true);
+    h.update({ path: "/p/dx/b.ts", line: 0, col: 0 }, true);
+    h.update({ path: "/p/d/a.ts", line: 0, col: 0, input: diff }, true);
+    h.movePaths((path) => movedPath(path, [{ from: "/p/d", to: "/p/e" }]));
+    expect(h.entries.map((e) => [e.path, e.line, e.input?.key])).toEqual([
+      ["/p/e/a.ts", 4, undefined],
+      ["/p/dx/b.ts", 0, undefined],
+      ["/p/d/a.ts", 0, "diff:/p/d/a.ts"],
+    ]);
+    expect(h.index).toBe(2);
+  });
 });
 
 describe("selection stack", () => {
@@ -390,6 +433,27 @@ describe("camel humps", () => {
     expect(wordEndRight("foo 𠮷野", 4)).toBe(7);
     expect(wordStartLeft("a.😀", 4)).toBe(1);
     expect(wordStartLeft("foo 吉野", 6)).toBe(4);
+  });
+
+  it("keeps combining marks with the letter before them", () => {
+    // Decomposed é and É, and Hindi vowel signs (हिन्दी).
+    expect(stops("cafe\u0301Name", "right")).toEqual([5, 9]);
+    expect(stops("cafe\u0301Name", "left")).toEqual([5, 0]);
+    expect(stops("myE\u0301cole", "right")).toEqual([2, 8]);
+    expect(stops("myE\u0301cole", "left")).toEqual([2, 0]);
+    expect(stops("HTTPE\u0301cole", "right")).toEqual([4, 10]);
+    expect(stops("HTTE\u0301Page", "right")).toEqual([5, 9]);
+    expect(stops("\u0939\u093f\u0928\u094d\u0926\u0940 a", "right")).toEqual([6, 8]);
+    // A mark outside the BMP (Chakma vowel sign) and a letter of its own plane.
+    expect(stops("\u{11107}\u{11127}\u{11107}", "left")).toEqual([0]);
+    // An emoji's variation selector stays punctuation.
+    expect(stops("a\u2764\ufe0fb", "right")).toEqual([1, 3, 4]);
+    // A mark on a space is a stop of its own.
+    expect(stops("foo \u0301bar", "right")).toEqual([3, 5, 8]);
+    expect(stops("foo \u0301", "left")).toEqual([4, 0]);
+    expect(wordStartLeft("foo \u0301", 5)).toBe(4);
+    expect(wordStartLeft("un cafe\u0301s", 9)).toBe(3);
+    expect(wordEndRight("cafe\u0301s un", 0)).toBe(6);
   });
 });
 

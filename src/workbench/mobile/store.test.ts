@@ -14,7 +14,7 @@ afterEach(() => useMobileShell.setState(useMobileShell.getInitialState(), true))
 
 /** An editor service whose tabs the test opens. */
 function fakeEditor() {
-  let listener: ((input: EditorInput | null) => void) | null = null;
+  let listener: ((input: EditorInput | null, source?: "restore") => void) | null = null;
   const tabs: EditorInput[] = [];
   const closeInput = vi.fn(async (key: string) => {
     tabs.splice(
@@ -27,7 +27,7 @@ function fakeEditor() {
   });
   const service = {
     openTabs: () => tabs.map((input) => ({ input })),
-    onActiveInputChange: (fn: (input: EditorInput | null) => void) => {
+    onActiveInputChange: (fn: (input: EditorInput | null, source?: "restore") => void) => {
       listener = fn;
       return () => (listener = null);
     },
@@ -36,10 +36,10 @@ function fakeEditor() {
   provideEditorService(service);
   return {
     closeInput,
-    open(key: string) {
+    open(key: string, source?: "restore") {
       const input = { kind: "diff", key, data: {} } as EditorInput;
       if (!tabs.some((t) => t.key === key)) tabs.push(input);
-      listener?.(input);
+      listener?.(input, source);
     },
   };
 }
@@ -88,6 +88,22 @@ describe("phone shell pages", () => {
       expect(editor.closeInput).toHaveBeenCalledWith("diff:a");
       // `file:a` becoming active again does not bring the editor back over Git.
       expect(useMobileShell.getState().page).toBe("git");
+    } finally {
+      off();
+    }
+  });
+
+  it("keeps the restored terminal in front until the user opens the restored file", () => {
+    const editor = fakeEditor();
+    const off = installMobileShellFollow();
+    try {
+      setMobilePage("tool:terminal");
+      editor.open("file:a", "restore");
+      expect(useMobileShell.getState().page).toBe("tool:terminal");
+      editor.open("file:a");
+      expect(useMobileShell.getState()).toMatchObject({ page: "editor", returnTo: "tool:terminal", pushed: null });
+      popEditor();
+      expect(editor.closeInput).not.toHaveBeenCalled();
     } finally {
       off();
     }

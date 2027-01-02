@@ -10,6 +10,10 @@ const TRIM_SLACK: usize = 128 * 1024;
 const MAX_OSC_TAIL: usize = 2048;
 /// PowerShell / OpenIDEA clear-scrollback OSC marker.
 const CLEAR_MARKER: &str = "\x1b]133;OpenIDEA;ClearScrollback\x07";
+/// PowerShell's reply to a completion key: only the terminal that asked needs it.
+const COMPLETION_REPLY: &str = "\x1b]133;OpenIDEA;Completion;";
+/// How far back a reply that arrives in several chunks may start.
+const MAX_COMPLETION_REPLY: usize = 64 * 1024;
 const CLEAR_CSI: &str = "\x1b[3J";
 
 const ALT_ON: [&str; 3] = ["\x1b[?1049h", "\x1b[?1047h", "\x1b[?47h"];
@@ -87,6 +91,16 @@ impl Scrollback {
         }
 
         self.buf.push_str(slice);
+        if slice.contains('\x07') {
+            let before = self.buf.len() - slice.len();
+            let mut at = floor_char_boundary(&self.buf, before.saturating_sub(MAX_COMPLETION_REPLY));
+            while let Some(start) = self.buf[at..].find(COMPLETION_REPLY).map(|found| at + found)
+                && let Some(length) = self.buf[start..].find('\x07')
+            {
+                self.buf.drain(start..=start + length);
+                at = start;
+            }
+        }
         // Trimmed by `TRIM_SLACK` at a time: one move per that much output, not per chunk.
         if self.buf.len() > MAX_SCROLLBACK_BYTES + TRIM_SLACK {
             let mut cut = self.buf.len() - MAX_SCROLLBACK_BYTES;
@@ -381,6 +395,15 @@ mod tests {
             sb.push(rest);
             assert!(!sb.is_alt_screen(), "split at {split}");
         }
+    }
+
+    #[test]
+    fn completion_replies_are_not_kept() {
+        let mut sb = Scrollback::new("/tmp".into());
+        sb.push("ls \x1b]133;OpenIDEA;Compl");
+        sb.push("etion;bHMK");
+        sb.push("bHMK\x07x\x1b]133;OpenIDEA;Completion;YQ==\x07y\x1b]133;C\x07");
+        assert_eq!(sb.snapshot(), "ls xy\x1b]133;C\x07");
     }
 
     #[test]

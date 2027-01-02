@@ -5,9 +5,11 @@
  * just the suggestion's lines of that file (a partial commit of its hunks). The thread is
  * resolved afterwards when the viewer may. Progress shows in the tool window's banner.
  */
+import { Channel } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
+import { logConsole } from "@/features/vcs/ops";
 import { useVcs } from "@/features/vcs/store";
-import { call, commands } from "@/platform/ipc";
+import { call, commands, nextRequestId } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import type { GHPullRequest, GHPullRequestReviewThread } from "../../api/types";
 import { withBusy } from "../../data/local";
@@ -39,7 +41,7 @@ export async function applySuggestion(
     const abs = `${root}/${target.path}`;
     const text = await call(commands.fsReadText(abs));
     const { patch, start, lines } = buildSuggestionPatch(text, target, suggestion);
-    const outcome = await call(commands.vcsApplyPatch(connectedRoot(), patch, null));
+    const outcome = await call(commands.vcsApplyPatch(connectedRoot(), patch, null, false));
     const files = outcome.conflicts.join(", ");
     if (files) throw new Error(tx`Conflicts in ${files}`);
     if (commitMessage) {
@@ -51,13 +53,19 @@ export async function applySuggestion(
         .map(({ start, lines, oldStart, oldLines }) => ({ start, lines, oldStart, oldLines }));
       if (!hunks.length) throw new Error(tx`${target.path}: nothing to commit`);
       await call(
-        commands.vcsCommit(connectedRoot(), commitMessage, {
-          amend: false,
-          signOff: false,
-          author: null,
-          runHooks: true,
-          partial: [{ path: abs, hunks }],
-        }),
+        commands.vcsCommit(
+          connectedRoot(),
+          commitMessage,
+          {
+            amend: false,
+            signOff: false,
+            author: null,
+            runHooks: true,
+            partial: [{ path: abs, hunks }],
+          },
+          nextRequestId(),
+          new Channel<string>((text) => logConsole("out", text)),
+        ),
       );
     }
     return true;

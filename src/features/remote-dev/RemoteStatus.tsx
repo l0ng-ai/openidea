@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent } from "react";
+import type { MouseEvent } from "react";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { commands, type IrohHostInfo, type IrohLinkInfo, type RemoteSession } from "@/platform/ipc";
@@ -6,12 +6,14 @@ import { localGlobalSettings, useRemote } from "@/platform/remote";
 import { sshLabel, type SshConfigValid, validateRemote } from "@/platform/remoteSettings";
 import { BarButton, Icon, showContextMenu, Spinner, type MenuItem } from "@/ui";
 import { canMonitorRemoteHost } from "./resources";
+import { serverMismatchText } from "./ServerMismatchBanner";
 import styles from "./RemoteDev.module.css";
 
 const BADGE: Record<RemoteSession["target"]["kind"], string> = {
   ssh: "SSH",
   wsl: "WSL",
   devContainer: "Dev Container",
+  sshDevContainer: "Dev Container",
   iroh: "P2P",
 };
 
@@ -31,30 +33,8 @@ export function RemoteStatus() {
   const lost = useRemote((s) => s.lost !== null);
   const takenOver = useRemote((s) => s.takenOver);
   const reconnecting = useRemote((s) => s.reconnecting);
-  const [irohLink, setIrohLink] = useState<IrohLinkInfo | null>(null);
+  const irohLink = useRemote((s) => s.irohLink);
   const isIroh = session?.target.kind === "iroh" && !lost;
-
-  useEffect(() => {
-    if (!isIroh) return;
-    let live = true;
-    const poll = () => {
-      void commands
-        .irohLinkStatus()
-        .then((info) => {
-          if (live) setIrohLink(info);
-        })
-        .catch(() => {});
-    };
-    poll();
-    // Poll quickly right after connect to catch asynchronous UDP hole-punching upgrades (Relay -> Direct).
-    const earlyTimers = [1_000, 3_000, 6_000].map((ms) => setTimeout(poll, ms));
-    const timer = setInterval(poll, 15_000);
-    return () => {
-      live = false;
-      for (const t of earlyTimers) clearTimeout(t);
-      clearInterval(timer);
-    };
-  }, [isIroh, session?.host]);
 
   if (!session) return null;
   const activeIrohLink =
@@ -107,6 +87,15 @@ export function RemoteStatus() {
           : null;
         if (linkedSsh) {
           const sshName = linkedSsh.name.trim() || sshLabel(linkedSsh);
+          if (session.serverMismatch) {
+            transportItems.push({
+              kind: "action",
+              action: "remote.reconnectViaSsh",
+              arg: linkedSsh.id,
+              label: tx`Reconnect via SSH to Update Server (${sshName})`,
+              disabled: reconnecting,
+            });
+          }
           transportItems.push({
             kind: "action",
             action: "remote.switchToSsh",
@@ -143,6 +132,9 @@ export function RemoteStatus() {
                 label: tx`Pair Mobile Device with ${session.host}…`,
               },
             ]
+          : []),
+        ...(session.target.kind === "iroh" && session.serverMismatch
+          ? [{ kind: "action" as const, action: "remote.upgradeServer", disabled: reconnecting }]
           : []),
         ...(canMonitorRemoteHost(session) ? [{ kind: "action" as const, action: "remote.showResources" }] : []),
         { kind: "action", action: "remote.reloadEnvironment" },
@@ -188,16 +180,19 @@ export function RemoteStatus() {
           ? tx`Project runs on ${label} (Public iroh relay, ${activeIrohLink.rttMs} ms — bandwidth may be throttled; click to switch to SSH)`
           : tx`Project runs on ${label} (Public iroh relay — bandwidth may be throttled; click to switch to SSH)`
     : tx`Project runs on ${label}`;
+  const mismatch = session.target.kind === "iroh" ? session.serverMismatch : null;
+  const tooltip = mismatch ? `${linkTooltip}\n${serverMismatchText(session.host, mismatch)}` : linkTooltip;
+  const warn = relayed || Boolean(mismatch);
   return (
     <BarButton
       data-no-tooltip=""
-      tooltip={linkTooltip}
+      tooltip={tooltip}
       aria-label={label}
       disabled={reconnecting}
       onClick={openRemoteMenu}
       onContextMenu={openRemoteMenu}
     >
-      <span className={relayed ? styles.relayed : styles.statusContent}>
+      <span className={warn ? styles.relayed : styles.statusContent}>
         {reconnecting ? (
           <Spinner size={10} />
         ) : (

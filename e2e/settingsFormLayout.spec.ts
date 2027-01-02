@@ -38,7 +38,7 @@ test("Git settings expose fetch tag modes and the check-only mode", async ({ wor
   await expect(dialog.getByRole("button", { name: "Apply", exact: true })).toBeEnabled();
 });
 
-test("indented rows lay out their own columns and font metrics stay on one row", async ({ workbench: page }) => {
+test("indented rows lay out their own columns and font fields share one", async ({ workbench: page }) => {
   await page.keyboard.press("Meta+,");
   const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
   await expect(dialog).toBeVisible();
@@ -69,8 +69,8 @@ test("indented rows lay out their own columns and font metrics stay on one row",
   await expect(line).toBeVisible();
   const [fontBox, sizeBox, lineBox] = await Promise.all([font.boundingBox(), size.boundingBox(), line.boundingBox()]);
   expect(fontBox!.x).toBeCloseTo(sizeBox!.x, 0);
-  expect(lineBox!.y).toBeCloseTo(sizeBox!.y, 0);
-  expect(lineBox!.x).toBeGreaterThan(sizeBox!.x + sizeBox!.width);
+  expect(lineBox!.x).toBeCloseTo(sizeBox!.x, 0);
+  expect(lineBox!.y).toBeGreaterThan(sizeBox!.y + sizeBox!.height);
   const weights = await Promise.all(
     ["Main font weight", "Bold font weight"].map((name) =>
       dialog.getByRole("button", { name, exact: true }).boundingBox(),
@@ -96,8 +96,8 @@ test("toolchain, encoding and Subversion settings align field frames across sect
     ["languages.java", "Java", 4],
     ["languages.rust", "Rust", 4],
     ["languages.node", "JavaScript Runtime", 4],
-    ["languages.php", "PHP", 6],
-    ["build.maven", "Maven", 8],
+    ["languages.php", "PHP", 7],
+    ["build.maven", "Maven", 9],
     ["editor.fileEncodings", "File Encodings", 4],
     ["vcs.svn", "Subversion", 2],
   ] as const) {
@@ -137,7 +137,15 @@ for (const locale of ["en", "zh"]) {
       const path = "/src/platform/i18n.ts";
       await (await import(/* @vite-ignore */ path)).setLocale(locale);
     }, locale);
-    for (const id of ["appearance", "editor.font", "general", "general.httpProxy", "vcs.log"]) {
+    for (const id of [
+      "appearance",
+      "editor.font",
+      "general",
+      "general.httpProxy",
+      "build.compiler",
+      "vcs.log",
+      "agents.chat",
+    ]) {
       await selectPage(page, id);
       const body = page.locator("[class*='pageBody']");
       for (const width of [1000, 784, 640, 520]) {
@@ -179,7 +187,8 @@ test("Git Log settings group display and column options with aligned checkboxes"
   const tagNames = view.getByRole("checkbox", { name: "Show tag names" });
   const hash = columns.getByRole("checkbox", { name: "Hash" });
   await expect(view.getByRole("checkbox")).toHaveCount(4);
-  await expect(columns.getByRole("checkbox")).toHaveCount(4);
+  // Author, Hash, Revision (Subversion), Date and GitHub Commit Checks.
+  await expect(columns.getByRole("checkbox")).toHaveCount(5);
 
   for (const width of [1000, 520]) {
     await page.setViewportSize({ width, height: 760 });

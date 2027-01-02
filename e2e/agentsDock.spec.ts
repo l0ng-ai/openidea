@@ -1,4 +1,4 @@
-/** Docking agent conversations between the editor and the Agents tool window by drag & drop. */
+/** Agent conversation tabs in the Agents tool window and drag & drop between it and the editor. */
 import { expect, test, type Page } from "@playwright/test";
 
 const TASK = {
@@ -21,9 +21,9 @@ const TASK = {
   queue: [],
 };
 
-/** Seeds one task in the agents store (no backend in plain-browser mode) and docks it. */
-async function seedAndDock(page: Page) {
-  await page.evaluate(async (task) => {
+/** Seeds tasks in the agents store (no backend in plain-browser mode) and docks the first. */
+async function seedAndDock(page: Page, tasks = [TASK]) {
+  await page.evaluate(async (seed) => {
     // Paths go through variables: knip can't resolve these browser-absolute URLs.
     const storePath = "/src/features/agents/store.ts";
     const store = await import(storePath);
@@ -31,14 +31,73 @@ async function seedAndDock(page: Page) {
       loaded: true,
       error: null,
       providers: [],
-      tasks: new Map([[task.id, task]]),
+      tasks: new Map(seed.map((task) => [task.id, task])),
       unread: new Set(),
       docked: null,
     });
-    store.dockTask(task.id);
-  }, TASK);
+    store.dockTask(seed[0]!.id);
+  }, tasks);
   await page.locator("span[title='Repro task']").first().waitFor();
 }
+
+test("switches docked chats and reopens a closed tab from history without opening editor tabs", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("tree", { name: "Project" }).waitFor();
+  await page.getByRole("treeitem", { name: "README.md", exact: true }).dblclick();
+  const editor = page.getByRole("tablist", { name: "Editor tabs" });
+  await expect(editor.getByRole("tab", { name: "README.md" })).toBeVisible();
+  const second = { ...TASK, id: "t2", title: "Review tests" };
+  await seedAndDock(page, [TASK, second]);
+
+  const tabs = page.getByRole("tablist", { name: "Agent sessions" });
+  const firstTab = tabs.getByRole("tab", { name: TASK.title });
+  const secondTab = tabs.getByRole("tab", { name: second.title });
+  const message = page.getByRole("textbox", { name: "Message", exact: true });
+  const history = page.getByRole("button", { name: "Agent sessions", exact: true });
+  const tasks = page.getByRole("tree", { name: "Agent tasks" });
+  await message.fill("Draft for the first task");
+  await history.click();
+  await tasks.getByText(second.title, { exact: true }).click();
+  await expect(secondTab).toHaveAttribute("aria-selected", "true");
+  await message.fill("Draft for the second task");
+  await firstTab.click();
+  await expect(message).toHaveText("Draft for the first task");
+  await firstTab.press("ArrowRight");
+  await expect(secondTab).toBeFocused();
+  await expect(message).toHaveText("Draft for the second task");
+
+  await tabs.getByRole("button", { name: "Close Tab" }).last().click();
+  await expect(secondTab).toHaveCount(0);
+  await expect(firstTab).toHaveAttribute("aria-selected", "true");
+  await history.press("Enter");
+  const search = page.getByRole("textbox", { name: "Search tasks" });
+  await expect(search).toBeFocused();
+  await search.press("ArrowDown");
+  await search.press("Enter");
+  await expect(message).toHaveText("Draft for the second task");
+  await history.click();
+  await tasks.getByText(TASK.title, { exact: true }).click();
+  await expect(firstTab).toHaveAttribute("aria-selected", "true");
+  await expect(tabs.getByRole("tab")).toHaveCount(2);
+
+  await page.getByRole("button", { name: "New Agent Task", exact: true }).click();
+  const newTask = tabs.getByRole("tab", { name: "New Agent Task" });
+  await expect(newTask).toHaveAttribute("aria-selected", "true");
+  await firstTab.click();
+  await firstTab.press("ArrowLeft");
+  await expect(newTask).toHaveAttribute("aria-selected", "true");
+  await expect(newTask).toBeFocused();
+  await page.keyboard.press("Delete");
+  await expect(newTask).toHaveCount(0);
+  await expect(secondTab).toBeFocused();
+  await page.keyboard.press("Meta+w");
+  await expect(secondTab).toHaveCount(0);
+  await expect(firstTab).toBeFocused();
+  await page.keyboard.press("Meta+w");
+  await expect(tasks).toBeVisible();
+  await expect(editor.getByRole("tab")).toHaveCount(1);
+  await expect(editor.getByRole("tab", { name: "README.md" })).toHaveAttribute("aria-selected", "true");
+});
 
 test("drags the docked conversation back onto the editor", async ({ page }) => {
   await page.goto("/");
@@ -58,7 +117,9 @@ test("drags the docked conversation back onto the editor", async ({ page }) => {
   });
   await page.mouse.up();
 
-  await expect(page.getByRole("tab", { name: "Repro task" })).toBeVisible();
+  await expect(
+    page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab", { name: "Repro task" }),
+  ).toBeVisible();
   await expect(page.getByRole("tree", { name: "Agent tasks" })).toBeVisible();
 });
 
@@ -80,7 +141,9 @@ test("drags the docked conversation back onto the empty editor", async ({ page }
   });
   await page.mouse.up();
 
-  await expect(page.getByRole("tab", { name: "Repro task" })).toBeVisible();
+  await expect(
+    page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab", { name: "Repro task" }),
+  ).toBeVisible();
 });
 
 test("docks a session tab dropped on the tool window", async ({ page }) => {
@@ -106,9 +169,8 @@ test("docks a session tab dropped on the tool window", async ({ page }) => {
     toolWindowService().show(TOOL_WINDOW, true);
     store.openTask(task.id);
   }, TASK);
-  await page.getByRole("tab", { name: "Repro task" }).waitFor();
-
-  const tab = page.getByRole("tab", { name: "Repro task" });
+  const tab = page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab", { name: "Repro task" });
+  await tab.waitFor();
   const to = await page.getByRole("tree", { name: "Agent tasks" }).boundingBox();
   const from = await tab.boundingBox();
   await page.mouse.move(from!.x + from!.width / 2, from!.y + from!.height / 2);
@@ -119,7 +181,7 @@ test("docks a session tab dropped on the tool window", async ({ page }) => {
   await page.mouse.up();
 
   // Docked: the tab closes and the tool window gives itself to the conversation.
-  await expect(page.getByRole("tab", { name: "Repro task" })).toHaveCount(0);
+  await expect(tab).toHaveCount(0);
   await expect(page.getByRole("tree", { name: "Agent tasks" })).toHaveCount(0);
   await expect(page.locator("span[title='Repro task']").first()).toBeVisible();
 });

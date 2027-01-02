@@ -39,20 +39,20 @@ export function activeList(state: ChangelistState): Changelist {
 
 /**
  * Pins files that just became changed to the active list and forgets files that
- * are no longer changed, unless `keepGone`: while a merge, rebase or update has the
- * local changes put aside, their files keep their lists for when they come back.
+ * are no longer changed, except the ones `keepGone` names: their changes are only out of
+ * sight and keep their lists for when they come back.
  * Returns null when nothing changed.
  */
 export function syncAssignments(
   state: ChangelistState,
   changed: readonly string[],
-  keepGone = false,
+  keepGone: (rel: string) => boolean = () => false,
 ): ChangelistState | null {
   const live = new Set(changed);
   const files: Record<string, string> = {};
   let dirty = false;
   for (const [rel, id] of Object.entries(state.files ?? {})) {
-    if ((keepGone || live.has(rel)) && state.lists.some((l) => l.id === id)) files[rel] = id;
+    if ((live.has(rel) || keepGone(rel)) && state.lists.some((l) => l.id === id)) files[rel] = id;
     else dirty = true;
   }
   for (const rel of changed) {
@@ -113,6 +113,14 @@ export function moveFiles(state: ChangelistState, rels: readonly string[], id: s
   const files = { ...state.files };
   for (const rel of rels) files[rel] = id;
   return { ...state, files };
+}
+
+/** Moves `rels` to the list named `name` (any case), adding that list when there is none. */
+export function moveFilesToNamedList(state: ChangelistState, rels: readonly string[], name: string): ChangelistState {
+  const existing = state.lists.find((list) => list.name.toLowerCase() === name.trim().toLowerCase());
+  if (existing) return moveFiles(state, rels, existing.id);
+  const created = addList(state, name);
+  return moveFiles(created.state, rels, created.id);
 }
 
 export function appliedCommitList(state: ChangelistState, source: CommitApplySource): Changelist | undefined {
@@ -187,6 +195,19 @@ export function dialogListChecks(
   const out = new Map(checks);
   for (const f of status) if (!inDialogList(f, root, state, id)) out.set(f.path, "none");
   return out;
+}
+
+/** The inclusion with `dialogList` chosen in the Commit Changes dialog, or without the dialog (null). */
+export function effectiveListChecks(
+  status: readonly FileStatus[],
+  root: string,
+  state: ChangelistState,
+  checks: ReadonlyMap<string, CheckState>,
+  dialogList: string | null,
+): Map<string, CheckState> {
+  return dialogList
+    ? dialogListChecks(status, root, state, checks, dialogList)
+    : withListDefaults(status, root, state, checks);
 }
 
 /** Checkbox states that include exactly the changes of list `id`. */
@@ -425,7 +446,8 @@ export function installChangelists(): () => void {
   let loadedFor: string | null = null;
   let loadRequest = 0;
   const sync = () => {
-    const { status, root, available, statusLoaded, operations, heads } = useVcs.getState();
+    const { status, root, available, statusLoaded, rootsSettled, unavailableRoots, operations, heads } =
+      useVcs.getState();
     if (!available || !root || !statusLoaded) return;
     const backend = perforceRoot();
     if (backend) {
@@ -434,7 +456,10 @@ export function installChangelists(): () => void {
     }
     if (!useChangelists.getState().loaded) return;
     const { state } = useChangelists.getState();
-    const keepGone = localChangesMayBeAside();
+    // Local changes put aside by a merge, rebase or update; and those of a repository that is not
+    // found yet after the project opened, or is away.
+    const keepAll = !rootsSettled || localChangesMayBeAside();
+    const keepGone = (rel: string) => keepAll || unavailableRoots.some((r) => `${root}/${rel}`.startsWith(`${r}/`));
     const next = syncAssignments(state, changedRels(status, root), keepGone) ?? state;
     const used = new Set(Object.values(next.files ?? {}));
     const lists = next.lists.filter(

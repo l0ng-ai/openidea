@@ -46,9 +46,13 @@ fn npm_scripts_with_lockfile_package_manager() {
     let dev = find(&c, "npm:dev");
     assert_eq!(cmdline(dev), "pnpm run dev");
     assert!(dev.detected && !dev.is_test);
+    assert!(dev.extras.emulate_terminal);
+    assert!(find(&c, "npm:build").extras.emulate_terminal);
     assert_eq!(dev.kind, "npm");
     assert!(find(&c, "npm:test").is_test);
+    assert!(!find(&c, "npm:test").extras.emulate_terminal);
     assert!(find(&c, "npm:test:e2e").is_test);
+    assert!(!find(&c, "npm:test:e2e").extras.emulate_terminal);
 }
 
 #[test]
@@ -340,6 +344,28 @@ fn builds_nested_in_a_folder_of_repositories() {
     assert_eq!(c.iter().filter(|c| c.kind == "spring-boot").count(), 1);
 }
 
+/// A root `package.json` with scripts only, and the projects in `src/api` and `src/web`.
+#[test]
+fn projects_grouped_in_src_below_a_root_package_json() {
+    let dir = project(&[
+        ("package.json", r#"{"scripts":{"dev":"node dev.mjs"}}"#),
+        ("src/api/settings.gradle.kts", "rootProject.name = \"api\"\n"),
+        (
+            "src/api/build.gradle.kts",
+            "plugins {\n    java\n    id(\"org.springframework.boot\") version \"4.0.0\"\n}\n",
+        ),
+        ("src/api/src/main/java/org/dromara/DromaraApplication.java", BOOT_MAIN),
+        ("src/web/angular.json", "{}"),
+        ("src/web/package.json", r#"{"scripts":{"start":"ng serve"}}"#),
+    ]);
+    let c = detect(dir.path());
+    assert!(ids(&c).contains(&"npm:dev"));
+    let app = find(&c, "application:src/api:org.dromara.DromaraApplication");
+    assert_eq!((app.kind.as_str(), app.extras.module.as_deref()), ("spring-boot", Some("src/api")));
+    assert_eq!(find(&c, "gradle:bootRun:src/api").cwd.as_deref(), Some(Path::new("src/api")));
+    assert_eq!(find(&c, "npm:src/web:start").cwd.as_deref(), Some(Path::new("src/web")));
+}
+
 /// RuoYi-AI opened from the folder above it (`ites-agent/ruoyi-ai`), or two folders above:
 /// its application class builds the `SpringApplication` itself.
 #[test]
@@ -471,6 +497,23 @@ fn a_root_build_disables_the_nested_scan() {
     assert!(!ids(&c).iter().any(|id| id.contains("tools")));
     let app = find(&c, "application:demo.App");
     assert_eq!(app.cwd, None);
+}
+
+#[test]
+fn spring_boot_uses_kotlin_file_facade_names() {
+    for (file, annotation, facade) in [
+        ("order-service.kt", "", "Order_serviceKt"),
+        ("9lives.kt", "", "_9livesKt"),
+        ("écho.v2.kt", "", "Écho_v2Kt"),
+        ("app-main.kt", "@file:JvmName(\"Launcher\")", "Launcher"),
+    ] {
+        let source = format!("{annotation}\npackage demo\n@SpringBootApplication\nclass App\nfun main() {{}}\n");
+        let dir = project(&[("pom.xml", BOOT_POM), (&format!("src/main/kotlin/demo/{file}"), &source)]);
+        let configs = detect(dir.path());
+        let app = find(&configs, &format!("application:demo.{facade}"));
+        assert_eq!(app.kind, "spring-boot");
+        assert_eq!(cmdline(app), format!("java -cp ${{classpath}} demo.{facade}"));
+    }
 }
 
 #[test]
@@ -633,6 +676,70 @@ fn nested_go_modules_keep_their_working_directories() {
     assert_eq!(test.cwd.as_deref(), Some(Path::new("services/backend/api")));
 }
 
+#[test]
+fn go_modules_below_source_trees_and_nested_services_keep_their_own_configs() {
+    let dir = project(&[
+        ("shared/go.mod", "module example.com/shared\n"),
+        ("services/team/notes/api/go.mod", "module example.com/api\n"),
+        ("services/team/notes/api/cmd/server/main.go", "package main\nfunc main() {}\n"),
+        ("services/team/notes/api/src/plugins/a/b/c/go.mod", "module example.com/nested\n"),
+        ("src/example.com/org/services/mail/go.mod", "module example.com/mail\n"),
+        ("src/example.com/org/services/mail/main.go", "package main\nfunc main() {}\n"),
+        ("src/example.com/org/excluded/a/go.mod", "module example.com/excluded\n"),
+        ("services/team/notes/api/vendor/ignored/go.mod", "module ignored\n"),
+        ("services/team/notes/api/.hidden/go.mod", "module ignored\n"),
+    ]);
+    let configs = ide_run::detect_with_cmake_skipping(
+        dir.path(),
+        None,
+        &Default::default(),
+        &[],
+        &|path| path.ends_with("excluded"),
+        &[],
+    );
+    assert_eq!(
+        ids(&configs),
+        [
+            "go:run:server:services/team/notes/api",
+            "go:test:services/team/notes/api",
+            "go:test:services/team/notes/api/src/plugins/a/b/c",
+            "go:test:shared",
+            "go:run:src/example.com/org/services/mail",
+            "go:test:src/example.com/org/services/mail",
+        ]
+    );
+    let run = find(&configs, "go:run:server:services/team/notes/api");
+    assert_eq!(cmdline(run), "go run ./cmd/server");
+    assert_eq!(run.cwd.as_deref(), Some(Path::new("services/team/notes/api")));
+    assert_eq!(run.debug_adapter.as_deref(), Some("delve"));
+}
+
+#[test]
+fn go_discovery_finds_a_deep_module_without_any_shallow_go_files() {
+    let dir = project(&[("org/app/backend/api/v2/go.mod", "module example.com/api/v2\n")]);
+    assert_eq!(ids(&detect(dir.path())), ["go:test:org/app/backend/api/v2"]);
+}
+
+#[test]
+fn go_commands_belong_to_the_nearest_module_and_respect_exclusions() {
+    let dir = project(&[
+        ("go.mod", "module example.com/root\n"),
+        ("cmd/worker/go.mod", "module example.com/worker\n"),
+        ("cmd/worker/main.go", "package main\nfunc main() {}\n"),
+        ("cmd/excluded/main.go", "package main\nfunc main() {}\n"),
+    ]);
+    let configs = ide_run::detect_with_cmake_skipping(
+        dir.path(),
+        None,
+        &Default::default(),
+        &[],
+        &|path| path.ends_with("excluded"),
+        &[],
+    );
+    assert_eq!(ids(&configs), ["go:test", "go:run:cmd/worker", "go:test:cmd/worker"]);
+    assert_eq!(cmdline(find(&configs, "go:run:cmd/worker")), "go run .");
+}
+
 #[cfg(unix)]
 #[test]
 fn nested_go_discovery_does_not_follow_symlinks() {
@@ -659,6 +766,7 @@ fn python_projects() {
     assert_eq!(pytest.debug_adapter.as_deref(), Some("debugpy"));
     assert_eq!(cmdline(find(&c, "python:module:mypkg")), "uv run python -m mypkg");
     assert_eq!(cmdline(find(&c, "django:runserver")), "uv run python manage.py runserver");
+    assert_eq!(find(&c, "django:runserver").kind, "django");
     let django = find(&c, "django:test");
     assert_eq!(cmdline(django), "uv run python manage.py test");
     assert_eq!(django.kind, "django-test");
@@ -710,13 +818,108 @@ fn flask_and_fastapi_apps() {
     assert_eq!(cmdline(api), "uv run python -m uvicorn app.main:api --reload");
     assert_eq!(api.kind, "fastapi");
 
-    // An app made inside a factory, or a module that only imports Flask, is left to the user.
+    // An app made inside a factory is detected through `module:factory()`, or a module that only imports Flask.
     let dir = project(&[
         ("requirements.txt", ""),
         ("app.py", "from flask import Flask\n\ndef create_app():\n    app = Flask(__name__)\n    return app\n"),
         ("main.py", "import flask\nFlaskApp = 1\n"),
     ]);
+    let c = detect(dir.path());
+    assert_eq!(ids(&c), ["flask:app:create_app()"]);
+    let flask = find(&c, "flask:app:create_app()");
+    assert_eq!(cmdline(flask), format!("{python} -m flask run"));
+    assert_eq!(flask.env.get("FLASK_APP").map(String::as_str), Some("app:create_app()"));
+    assert_eq!(flask.env.get("FLASK_DEBUG").map(String::as_str), Some("1"));
+    assert_eq!(flask.kind, "flask");
+    assert_eq!(flask.debug_adapter.as_deref(), Some("debugpy"));
+}
+
+#[test]
+fn flask_and_fastapi_factories() {
+    let python = if cfg!(windows) { "python" } else { "python3" };
+
+    // Flask factories: `create_app` in app.py and `make_app` returning `application` under src/.
+    let dir = project(&[
+        ("requirements.txt", "flask\n"),
+        (
+            "src/main.py",
+            concat!(
+                "from flask import Flask\n\n\n",
+                "def make_app():\n",
+                "    application = Flask(__name__)\n",
+                "    return application\n",
+            ),
+        ),
+    ]);
+    let c = detect(dir.path());
+    let flask = find(&c, "flask:src/main.py:make_app()");
+    assert_eq!(cmdline(flask), format!("{python} -m flask run"));
+    assert_eq!(flask.env.get("FLASK_APP").map(String::as_str), Some("src/main.py:make_app()"));
+    assert_eq!(flask.env.get("FLASK_DEBUG").map(String::as_str), Some("1"));
+
+    // FastAPI factory returning the instance directly: uvicorn needs `--factory`.
+    let dir = project(&[
+        ("pyproject.toml", "[project]\nname = 'api'\n"),
+        ("uv.lock", ""),
+        ("main.py", "from fastapi import FastAPI\n\n\ndef create_app():\n    return FastAPI()\n"),
+    ]);
+    let c = detect(dir.path());
+    let api = find(&c, "fastapi:main:create_app");
+    assert_eq!(cmdline(api), "uv run python -m uvicorn main:create_app --factory --reload");
+    assert_eq!(api.name, "uvicorn main:create_app");
+    assert_eq!(api.kind, "fastapi");
+    assert_eq!(api.debug_adapter.as_deref(), Some("debugpy"));
+
+    let dir = project(&[
+        ("requirements.txt", ""),
+        ("src/app/main.py", "import fastapi\n\n\ndef create_app():\n    app = fastapi.FastAPI()\n    return app\n"),
+    ]);
+    let c = detect(dir.path());
+    let api = find(&c, "fastapi:src/app.main:create_app");
+    assert_eq!(cmdline(api), format!("{python} -m uvicorn app.main:create_app --factory --reload --app-dir src"));
+
+    // A factory that also returns something else is not detected.
+    let dir = project(&[
+        ("requirements.txt", ""),
+        (
+            "app.py",
+            concat!(
+                "from flask import Flask\n\n\n",
+                "def create_app(debug=False):\n",
+                "    app = Flask(__name__)\n",
+                "    if debug:\n",
+                "        return None\n",
+                "    return app\n",
+            ),
+        ),
+    ]);
     assert!(detect(dir.path()).iter().all(|c| c.kind != "flask"));
+
+    // An explicit module-level assignment wins over a factory in the same or an earlier file.
+    let dir = project(&[
+        ("requirements.txt", ""),
+        ("app.py", "from flask import Flask\n\n\ndef create_app():\n    app = Flask(__name__)\n    return app\n"),
+        ("main.py", "from flask import Flask\n\napp = Flask(__name__)\n"),
+    ]);
+    let c = detect(dir.path());
+    assert_eq!(ids(&c), ["flask:main"]);
+    assert_eq!(find(&c, "flask:main").env.get("FLASK_APP").map(String::as_str), Some("main"));
+
+    let dir = project(&[
+        ("requirements.txt", ""),
+        (
+            "app.py",
+            concat!(
+                "from flask import Flask\n\n",
+                "app = Flask(__name__)\n\n\n",
+                "def create_app():\n",
+                "    app = Flask(__name__)\n",
+                "    return app\n",
+            ),
+        ),
+    ]);
+    let c = detect(dir.path());
+    assert_eq!(ids(&c), ["flask:app"]);
 }
 
 #[test]
@@ -1144,7 +1347,7 @@ fn go_work_external_member_has_a_plain_absolute_working_directory() {
     let configs = detect(&dir.path().join("workspace"));
     let run = configs.iter().find(|c| c.kind == "go" && !c.is_test).unwrap();
     let cwd = run.cwd.as_deref().unwrap();
-    assert_eq!(cwd, dunce::canonicalize(dir.path().join("external")).unwrap());
+    assert_eq!(cwd, ide_core::canonicalize(dir.path().join("external")).unwrap());
     assert!(cwd.is_absolute());
     assert!(!cwd.to_string_lossy().starts_with(r"\\?\"));
 }
@@ -1443,6 +1646,7 @@ fn all_builtin_families_find_independent_nested_projects_and_keep_owners() {
         ("Makefile", "test:\n\techo ok", "make"),
         ("justfile", "test:\n    echo ok", "just"),
         ("project.godot", "[application]\nrun/main_scene=\"res://main.tscn\"", "godot"),
+        ("gleam.toml", "name = \"demo\"", "gleam"),
     ];
     for (marker, text, kind) in cases {
         let dir = project(&[
@@ -1537,6 +1741,60 @@ fn mix_projects() {
 
     let dir = project(&[("mix.exs", "defp deps do\n  [{:phoenix, \"~> 1.7\"}]\nend\n")]);
     assert_eq!(cmdline(&detect(dir.path())[0]), "iex -S mix phx.server");
+}
+
+#[test]
+fn gleam_projects_run_the_main_module_and_the_tests() {
+    let main = "import gleam/io\n\npub fn main() {\n  io.println(\"hi\")\n}\n";
+    let dir = project(&[("gleam.toml", "name = \"app\"\nversion = \"1.0.0\"\n"), ("src/app.gleam", main)]);
+    let c = detect(dir.path());
+    assert_eq!(ids(&c), ["gleam:run", "gleam:test"]);
+    assert_eq!((c[0].name.as_str(), c[0].kind.as_str(), cmdline(&c[0]).as_str()), ("gleam run", "gleam", "gleam run"));
+    assert_eq!(c[0].extras.params.get("source").map(String::as_str), Some("src/app.gleam"));
+    assert!(!c[0].is_test);
+    assert_eq!((c[1].name.as_str(), cmdline(&c[1]).as_str()), ("gleam test", "gleam test"));
+    assert!(c[1].is_test);
+
+    let library = "pub fn add(a: Int, b: Int) -> Int {\n  a + b\n}\n";
+    let commented = "// pub fn main() {\n//   todo\n// }\n";
+    for files in [
+        &[("gleam.toml", "name = \"app\"\n"), ("src/app.gleam", library)][..],
+        &[("gleam.toml", "name = \"app\"\n"), ("src/app.gleam", commented)],
+        &[("gleam.toml", "name = \"app\"\n"), ("src/app.gleam", library), ("src/other.gleam", main)],
+        &[("gleam.toml", "version = \"1.0.0\"\n"), ("src/app.gleam", main)],
+        &[("gleam.toml", "name = \"app\n"), ("src/app.gleam", main)],
+    ] {
+        assert_eq!(ids(&detect(project(files).path())), ["gleam:test"], "{files:?}");
+    }
+}
+
+#[test]
+fn nested_gleam_projects_are_named_by_folder() {
+    let dir = project(&[
+        ("mise.toml", "[tools]\nerlang = \"27.3.2\"\n"),
+        ("lasagna/gleam.toml", "name = \"lasagna\"\n"),
+        ("lasagna/src/lasagna.gleam", "pub fn alarm() -> String {\n  \"Ding!\"\n}\n"),
+        ("lasagna/build/packages/gleeunit/gleam.toml", "name = \"gleeunit\"\n"),
+        ("accumulate/gleam.toml", "name = \"accumulate\"\n"),
+        ("rna-transcription/gleam.toml", "name = \"rna_transcription\"\n"),
+        ("rna-transcription/src/rna_transcription.gleam", "pub fn main() {\n  Nil\n}\n"),
+    ]);
+    let c = detect(dir.path());
+    let names: Vec<_> = c.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "accumulate: gleam test",
+            "lasagna: gleam test",
+            "rna-transcription: gleam run",
+            "rna-transcription: gleam test"
+        ]
+    );
+    assert_eq!(find(&c, "gleam:test:lasagna").cwd.as_deref(), Some(Path::new("lasagna")));
+    assert_eq!(find(&c, "gleam:test:accumulate").cwd.as_deref(), Some(Path::new("accumulate")));
+    let run = find(&c, "gleam:run:rna-transcription");
+    assert_eq!(run.cwd.as_deref(), Some(Path::new("rna-transcription")));
+    assert_eq!(run.extras.params.get("source").map(String::as_str), Some("src/rna_transcription.gleam"));
 }
 
 #[test]

@@ -132,6 +132,8 @@ struct FileConfig {
     focus_tool_window: bool,
     #[serde(default, alias = "emulateTerminal")]
     emulate_terminal: bool,
+    #[serde(default)]
+    elevated: bool,
     #[serde(alias = "stopCommand")]
     stop_command: Option<String>,
     target: Option<String>,
@@ -160,7 +162,14 @@ fn read_doc(path: &Path) -> IdeResult<Option<FileDoc>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    toml::from_str(&text).map(Some).map_err(|e| IdeError::invalid(format!("{}: {}", path.display(), e.message())))
+    parse_doc(path, &text).map(Some)
+}
+
+fn parse_doc(path: &Path, text: &str) -> IdeResult<FileDoc> {
+    toml::from_str(text).map_err(|e| {
+        let line = e.span().map_or(1, |span| text.as_bytes()[..span.start].iter().filter(|&&b| b == b'\n').count() + 1);
+        IdeError::invalid(format!("{}:{line}: {}", path.display(), e.message()))
+    })
 }
 
 fn non_empty(s: Option<String>) -> Option<String> {
@@ -208,6 +217,7 @@ fn convert(configs: Vec<FileConfig>, local: bool) -> Vec<RunConfig> {
                 open_tool_window: c.open_tool_window,
                 focus_tool_window: c.focus_tool_window,
                 emulate_terminal: c.emulate_terminal,
+                elevated: c.elevated,
                 stop_command: non_empty(c.stop_command),
                 // Only the exact empty string explicitly selects Local machine.
                 target: c.target.filter(|s| s.is_empty() || !s.trim().is_empty()),
@@ -322,6 +332,7 @@ fn to_table(c: &RunConfig) -> Table {
         ("show-on-stderr", x.show_on_stderr),
         ("focus-tool-window", x.focus_tool_window),
         ("emulate-terminal", x.emulate_terminal),
+        ("elevated", x.elevated),
         ("watch", x.watch),
     ] {
         if on {
@@ -359,8 +370,15 @@ fn write_array(path: &Path, key: &str, configs: &[&RunConfig], suppressed: Optio
     if existing.is_none() && configs.is_empty() && suppressed.is_none_or(|ids| ids.is_empty()) {
         return Ok(());
     }
-    // A file we cannot parse is replaced.
-    let mut doc = existing.as_deref().and_then(|t| t.parse::<DocumentMut>().ok()).unwrap_or_default();
+    let mut doc = match &existing {
+        Some(text) => {
+            // Valid TOML can still have field types that prevented loading the configurations.
+            parse_doc(path, text)?;
+            text.parse::<DocumentMut>()
+                .map_err(|e| IdeError::invalid(format!("{}: {}", path.display(), e.message())))?
+        }
+        None => DocumentMut::new(),
+    };
     if configs.is_empty() {
         doc.remove(key);
     } else {
@@ -385,11 +403,8 @@ fn write_array(path: &Path, key: &str, configs: &[&RunConfig], suppressed: Optio
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("toml.tmp");
-    fs::write(&tmp, text)?;
-    fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = fs::remove_file(&tmp);
-    })?;
+    // The project watcher skips this writer's temporary file, which Git doesn't ignore.
+    ide_vfs::write_atomic(path, text.as_bytes())?;
     Ok(())
 }
 

@@ -24,6 +24,7 @@ import { executeAction } from "@/platform/actions";
 import { formatMessage, useTx } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
 import { useProject } from "@/platform/project";
+import { canSignInInBrowser } from "@/platform/browserSignIn";
 import {
   Button,
   Dialog,
@@ -50,10 +51,14 @@ import {
   masterStyles,
   useSettingsMcpScope,
 } from "./AgentMasterDetail";
+import { formatArgs, parseArgs } from "./agentArgs";
+import { formatEnvLines, parseEnvLines } from "./agentEnv";
+import { useAgentErrorText } from "./agentErrorText";
 import { defaultMcpBackend, useMcpCatalog, type McpBackend } from "./mcpModel";
 import { McpRegistryBrowse } from "./McpRegistryBrowse";
+import { McpSignInSection, takesSignIn, useMcpSignIns } from "./McpSignIn";
 import { AGENT_PLUGINS_PAGE, providerIcon } from "./model";
-import { useAgents } from "./store";
+import { agentIcon, useAgents } from "./store";
 import page from "./SettingsPage.module.css";
 import styles from "./McpServers.module.css";
 
@@ -96,32 +101,6 @@ function parseKeyValues(text: string): McpKeyValue[] {
       };
     })
     .filter((kv) => kv.name.length > 0);
-}
-
-function parseArgs(text: string): string[] {
-  const trimmed = text.trim();
-  if (!trimmed) return [];
-  const out: string[] = [];
-  let current = "";
-  let quote: '"' | "'" | null = null;
-  for (let i = 0; i < trimmed.length; i++) {
-    const ch = trimmed[i]!;
-    if (quote) {
-      if (ch === quote) quote = null;
-      else current += ch;
-    } else if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (/\s/.test(ch)) {
-      if (current) {
-        out.push(current);
-        current = "";
-      }
-    } else {
-      current += ch;
-    }
-  }
-  if (current) out.push(current);
-  return out;
 }
 
 function parseAgents(text: string): string[] {
@@ -188,6 +167,7 @@ function ToolsPanel({
   tools?: readonly McpToolSummary[];
 }) {
   const tx = useTx();
+  const errorText = useAgentErrorText();
   const visibleTools = tools ?? probe?.tools ?? [];
   return (
     <div className={styles.toolsPanel}>
@@ -231,7 +211,7 @@ function ToolsPanel({
         ) : (
           <div className={page.error} role="alert">
             <Icon name="error" size={14} />
-            <span>{probe.error ?? tx("Connection failed")}</span>
+            <span>{probe.error ? errorText(probe.error) : tx("Connection failed")}</span>
           </div>
         )
       ) : (
@@ -371,6 +351,7 @@ export function IdeMcpServerPage({ backend = defaultMcpBackend }: { backend?: Mc
 
 export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpBackend }) {
   const tx = useTx();
+  const errorText = useAgentErrorText();
   const hasProject = useProject((s) => !!s.project?.root);
   const providers = useAgents((s) => s.providers);
   const settingsScope = useSettingsMcpScope();
@@ -472,6 +453,16 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
     [backend],
   );
 
+  const forgetProbe = useCallback((server: McpServer) => {
+    setProbes((prev) => {
+      const copy = { ...prev };
+      delete copy[server.id];
+      return copy;
+    });
+  }, []);
+
+  const signIn = useMcpSignIns(backend, servers, probes, { onSignedIn: probeServer, onSignedOut: forgetProbe });
+
   const toggleServer = async (server: McpServer, enabled: boolean) => {
     setBusyId(server.id);
     setError(null);
@@ -490,11 +481,7 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
     try {
       const next = await backend.remove(server.id);
       syncCatalog(next);
-      setProbes((prev) => {
-        const copy = { ...prev };
-        delete copy[server.id];
-        return copy;
-      });
+      forgetProbe(server);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -735,7 +722,7 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
       <AgentMasterDetailShell
         id="agent-mcp-external"
         headerControls={headerControls}
-        error={error}
+        error={error && errorText(error)}
         topStrip={
           notice ? (
             <div className={styles.noticeStrip} role="status">
@@ -965,6 +952,20 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
                 );
               }}
               onDelete={() => void removeServer(resolvedSelected.server)}
+              signIn={
+                signIn.signIns &&
+                takesSignIn(resolvedSelected.server) && (
+                  <McpSignInSection
+                    server={resolvedSelected.server}
+                    signIns={signIn.signIns}
+                    attempt={signIn.attempts[resolvedSelected.server.id]}
+                    probe={probes[resolvedSelected.server.id]}
+                    canOpenBrowser={canSignInInBrowser()}
+                    onSignIn={() => void signIn.signIn(resolvedSelected.server)}
+                    onSignOut={() => void signIn.signOut(resolvedSelected.server)}
+                  />
+                )
+              }
             />
           ) : resolvedSelected?.kind === "detected" ? (
             <DetectedServerDetail
@@ -1040,6 +1041,7 @@ function ConfiguredServerDetail({
   onEditJson,
   onCopyJson,
   onDelete,
+  signIn,
 }: {
   server: McpServer;
   probe?: McpProbeResult;
@@ -1053,6 +1055,7 @@ function ConfiguredServerDetail({
   onEditJson: () => void;
   onCopyJson: () => void;
   onDelete: () => void;
+  signIn?: ReactNode;
 }) {
   const tx = useTx();
   return (
@@ -1132,6 +1135,8 @@ function ConfiguredServerDetail({
           </Button>
         )}
       </div>
+
+      {signIn}
 
       <div className={masterStyles.detailSection}>
         <h4 className={masterStyles.detailSectionTitle}>
@@ -1327,14 +1332,15 @@ function McpServerModal({
   onSaved: (servers: McpServer[]) => void;
 }) {
   const tx = useTx();
+  const errorText = useAgentErrorText();
   const id = useId();
   const [editorTab, setEditorTab] = useState<"form" | "json">(backend.saveJson ? initialEditorTab : "form");
   const [name, setName] = useState(server?.name ?? "");
   const [scope, setScope] = useState<McpScope>(initialScope);
   const [transport, setTransport] = useState<McpTransport>(server?.transport ?? "stdio");
   const [command, setCommand] = useState(server?.command ?? "");
-  const [argsText, setArgsText] = useState((server?.args ?? []).join(" "));
-  const [envText, setEnvText] = useState(formatKeyValues(server?.env ?? []));
+  const [argsText, setArgsText] = useState(formatArgs(server?.args ?? []));
+  const [envText, setEnvText] = useState(formatEnvLines(server?.env ?? []));
   const [url, setUrl] = useState(server?.url ?? "");
   const [headersText, setHeadersText] = useState(formatKeyValues(server?.headers ?? []));
   const [agentsText, setAgentsText] = useState((server?.agents ?? []).join(", "));
@@ -1376,7 +1382,7 @@ function McpServerModal({
         command: transport === "stdio" ? command.trim() : null,
         args: transport === "stdio" ? parseArgs(argsText) : [],
         url: transport === "stdio" ? null : url.trim(),
-        env: transport === "stdio" ? parseKeyValues(envText) : [],
+        env: transport === "stdio" ? parseEnvLines(envText) : [],
         headers: transport === "stdio" ? [] : parseKeyValues(headersText),
         agents: selectedAgents,
       };
@@ -1431,7 +1437,7 @@ function McpServerModal({
         {error && (
           <div className={`${page.error} ${styles.formWide}`} role="alert">
             <Icon name="error" size={14} />
-            <span>{error}</span>
+            <span>{errorText(error)}</span>
           </div>
         )}
 
@@ -1574,7 +1580,7 @@ function McpServerModal({
                   className={clsx(styles.agentChip, active && styles.agentChipSelected)}
                   onClick={() => toggleAgentChip(agent.id)}
                 >
-                  <Icon name={providerIcon(agent.id)} size={12} />
+                  <Icon name={agentIcon(agent.id)} size={12} />
                   <span>{agent.name}</span>
                 </button>
               );

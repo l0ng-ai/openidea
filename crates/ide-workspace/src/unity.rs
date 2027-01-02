@@ -1,17 +1,17 @@
 //! Unity project identity. Generated C# solutions are optional, not root markers.
 
 pub(crate) mod assets;
+pub mod console;
 pub mod editor;
-pub mod model;
+pub use ide_unity::model;
 pub mod package;
 pub mod pipeline;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::io::Read;
 use std::path::Path;
 
-pub const VERSION_FILE: &str = "ProjectSettings/ProjectVersion.txt";
+pub use ide_unity::{VERSION_FILE, is_project};
 /// Root-relative caches and build outputs, including folders not created yet.
 pub const GENERATED_DIRS: &[&str] = &["Library", "Temp", "Obj", "obj", "Logs", "Build", "Builds", "UserSettings"];
 
@@ -45,23 +45,7 @@ pub struct UnityProjectInfo {
     pub package: package::UnityPackage,
 }
 
-pub fn is_project(root: &Path) -> bool {
-    root.join("Assets").is_dir() && root.join(VERSION_FILE).is_file()
-}
-
-pub(crate) fn editor_version(text: &str) -> Option<String> {
-    text.lines().find_map(|line| {
-        let (key, value) = line.trim_start_matches('\u{feff}').split_once(':')?;
-        let value = value.trim();
-        (key.trim() == "m_EditorVersion" && !value.is_empty() && value.len() <= 128).then(|| value.to_owned())
-    })
-}
-
-pub(crate) fn read_editor_version(root: &Path) -> Option<String> {
-    let mut text = String::new();
-    let _ = std::fs::File::open(root.join(VERSION_FILE)).and_then(|f| f.take(64 * 1024).read_to_string(&mut text));
-    editor_version(&text)
-}
+pub(crate) use ide_unity::read_editor_version;
 
 pub fn detect(root: &Path) -> Option<UnityProjectInfo> {
     if !is_project(root) {

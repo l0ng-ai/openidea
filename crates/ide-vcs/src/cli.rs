@@ -15,7 +15,6 @@ use std::time::{Duration, Instant};
 const KILL_GRACE: Duration = Duration::from_millis(20);
 /// Longest the wait for a captured child sleeps before it looks at cancellation again.
 const POLL: Duration = Duration::from_millis(20);
-
 /// A throwaway index file in the repository's Git directory.
 pub(crate) struct TempIndex(PathBuf);
 
@@ -119,17 +118,68 @@ fn detected_git() -> Option<&'static Path> {
         if let Some(explicit) = std::env::var_os("OPENIDEA_GIT").map(PathBuf::from).filter(|p| p.is_file()) {
             return Some(explicit);
         }
+        #[cfg(windows)]
+        let prefer_real = |found: PathBuf| prefer_real_git(found, Path::is_file);
+        #[cfg(not(windows))]
+        let prefer_real = |found: PathBuf| found;
         if let Ok(found) = which::which("git") {
-            return Some(found);
+            return Some(prefer_real(found));
         }
         let candidates: &[&str] = if cfg!(windows) {
             &[r"C:\Program Files\Git\cmd\git.exe", r"C:\Program Files (x86)\Git\cmd\git.exe"]
         } else {
             &["/opt/homebrew/bin/git", "/usr/local/bin/git", "/usr/bin/git", "/bin/git"]
         };
-        candidates.iter().map(PathBuf::from).find(|p| p.is_file())
+        candidates.iter().map(PathBuf::from).find(|p| p.is_file()).map(prefer_real)
     })
     .as_deref()
+}
+
+/// Git for Windows' `cmd\git.exe` is a launcher that sets up PATH and MSYSTEM and then starts the
+/// real `mingw64\bin\git.exe`, so every git call pays a second process creation (a large share
+/// of a short read on Windows). Prefer the real binary beside the launcher when it exists.
+#[cfg(any(windows, test))]
+fn prefer_real_git(found: PathBuf, is_file: impl Fn(&Path) -> bool) -> PathBuf {
+    let Some(root) = found
+        .parent()
+        .filter(|dir| dir.file_name().is_some_and(|name| name.eq_ignore_ascii_case("cmd")))
+        .and_then(Path::parent)
+        .filter(|_| found.file_name().is_some_and(|name| name.eq_ignore_ascii_case("git.exe")))
+    else {
+        return found;
+    };
+    ["mingw64/bin/git.exe", "clangarm64/bin/git.exe", "mingw32/bin/git.exe"]
+        .into_iter()
+        .map(|rel| root.join(rel))
+        .find(|candidate| is_file(candidate))
+        .unwrap_or(found)
+}
+
+/// Directories Git for Windows' launcher puts on the git child's PATH so hooks (`sh`), remotes
+/// (`ssh`) and filters (`git-lfs`) resolve; added when git runs from an installation's real
+/// binary directory instead of the launcher.
+#[cfg(any(windows, test))]
+fn git_install_dirs(binary: &Path) -> Option<Vec<PathBuf>> {
+    let bin = binary.parent()?;
+    if !bin.file_name()?.eq_ignore_ascii_case("bin") {
+        return None;
+    }
+    let arch = bin.parent()?;
+    if !arch
+        .file_name()
+        .is_some_and(|name| ["mingw64", "mingw32", "clangarm64"].iter().any(|a| name.eq_ignore_ascii_case(a)))
+    {
+        return None;
+    }
+    let root = arch.parent()?;
+    Some(vec![bin.to_path_buf(), root.join("usr/bin"), root.join("bin"), root.join("cmd")])
+}
+
+/// The `MSYSTEM` the launcher sets for an installation's real binary: `MINGW64` for `mingw64\bin`.
+#[cfg(any(windows, test))]
+fn git_msystem(binary: &Path) -> Option<String> {
+    git_install_dirs(binary)?;
+    Some(binary.parent()?.parent()?.file_name()?.to_string_lossy().to_ascii_uppercase())
 }
 
 /// The auto-detected git executable, if any.
@@ -249,7 +299,6 @@ pub(crate) fn run_paths(root: &Path, args: &[&str], paths: &[String]) -> IdeResu
 
 const RESTRICTED_CONFIG: [&str; 8] = [
     "core.fsmonitor=false",
-    "core.hooksPath=",
     // `git diff` writes the index back after refreshing it, and that write runs the hooks a
     // config names for `post-index-change`, which `core.hooksPath` does not reach.
     "diff.autoRefreshIndex=false",
@@ -258,6 +307,7 @@ const RESTRICTED_CONFIG: [&str; 8] = [
     "core.attributesFile=",
     "submodule.recurse=false",
     "log.showSignature=false",
+    "safe.bareRepository=explicit",
 ];
 
 /// The keys that name a signature verifier; `gpg.openpgp.program` is an alias of `gpg.program`.
@@ -269,8 +319,22 @@ fn no_program() -> &'static std::ffi::OsStr {
     static PATH: OnceLock<std::ffi::OsString> = OnceLock::new();
     PATH.get_or_init(|| match std::env::current_exe() {
         Ok(exe) if exe.is_absolute() => exe.join("no-program").into_os_string(),
-        _ => Default::default(),
+        _ => if cfg!(windows) { r"\\.\NUL\no-program" } else { NO_PROGRAM_UNIX }.into(),
     })
+}
+
+const NO_PROGRAM_UNIX: &str = "/dev/null/no-program";
+
+/// The setting that keeps this machine's git from running hooks. An empty `core.hooksPath` is not
+/// enough: git then looks for them in the root of the file system.
+pub(crate) fn no_hooks() -> String {
+    format!("core.hooksPath={}", no_program().to_string_lossy())
+}
+
+/// [`no_hooks`] for the git of a WSL distro.
+#[cfg(windows)]
+pub(crate) fn no_hooks_wsl() -> String {
+    format!("core.hooksPath={NO_PROGRAM_UNIX}")
 }
 
 /// Keeps `cmd`, a git that reads a repository, from running what that repository's config names
@@ -288,12 +352,13 @@ fn restrict_repository_programs(cmd: &mut Command) {
     for setting in RESTRICTED_CONFIG {
         cmd.arg("-c").arg(setting);
     }
+    cmd.arg("-c").arg(no_hooks());
     for key in VERIFIER_KEYS {
         let mut setting = std::ffi::OsString::from(format!("{key}="));
         setting.push(no_program());
         cmd.arg("-c").arg(setting);
     }
-    cmd.env_remove("GIT_EXTERNAL_DIFF").env("GIT_NO_LAZY_FETCH", "1");
+    cmd.env_remove("GIT_EXTERNAL_DIFF").env("GIT_NO_LAZY_FETCH", "1").env("GIT_OPTIONAL_LOCKS", "0");
 }
 
 /// Leading options for a git whose printed commit messages or names the IDE reads: each commit is
@@ -301,6 +366,10 @@ fn restrict_repository_programs(cmd: &mut Command) {
 /// `i18n.logOutputEncoding`, which defaults to `i18n.commitEncoding`. Not for every git: `git stash`
 /// writes HEAD's subject into its own message in that encoding.
 pub(crate) const UTF8_LOG_OUTPUT: [&str; 2] = ["-c", "i18n.logOutputEncoding=UTF-8"];
+
+/// Paths relative to the repository root whatever the user's `diff.relative` is. `--no-relative`
+/// says the same but needs Git 2.28; an older Git rejects it and prints `git diff`'s usage.
+pub(crate) const NO_RELATIVE_DIFF: [&str; 2] = ["-c", "diff.relative=false"];
 
 /// Adds git arguments. On Windows an MSYS2 or Cygwin `git.exe` (`msys64\usr\bin\git.exe`) expands
 /// unquoted wildcards, braces and quotes itself, turning `main^{commit}` into `main^commit`,
@@ -367,7 +436,7 @@ fn command_with_transport(root: &Path, settings_transport: bool) -> IdeResult<Co
     } else {
         git_binary()?
     };
-    let mut cmd = Command::new(binary);
+    let mut cmd = Command::new(&binary);
     if restricted && settings_transport {
         restrict_repository_programs(&mut cmd);
     } else if restricted {
@@ -396,7 +465,39 @@ fn command_with_transport(root: &Path, settings_transport: bool) -> IdeResult<Co
     } else {
         ide_core::process::prepare_tool(&mut cmd, None);
     }
+    #[cfg(windows)]
+    prepend_git_install_path(&mut cmd, &binary);
     Ok(cmd)
+}
+
+/// Puts Git for Windows' own directories before the inherited PATH when git runs from its real
+/// binary, as the `cmd\git.exe` launcher does for the processes it starts.
+#[cfg(windows)]
+fn prepend_git_install_path(cmd: &mut Command, binary: &Path) {
+    let Some(dirs) = git_install_dirs(binary) else { return };
+    let current = cmd
+        .get_envs()
+        .find(|(key, _)| key.to_string_lossy().eq_ignore_ascii_case("PATH"))
+        .and_then(|(_, value)| value.map(std::ffi::OsStr::to_owned))
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default();
+    let existing: Vec<PathBuf> = std::env::split_paths(&current).collect();
+    let mut paths = dirs;
+    paths.retain(|dir| {
+        let dir = dir.to_string_lossy();
+        !existing.iter().any(|have| have.to_string_lossy().eq_ignore_ascii_case(&dir))
+    });
+    paths.extend(existing);
+    if let Ok(joined) = std::env::join_paths(paths) {
+        cmd.env("PATH", joined);
+    }
+    let msystem_set = cmd.get_envs().any(|(key, value)| key.eq_ignore_ascii_case("MSYSTEM") && value.is_some());
+    if !msystem_set
+        && std::env::var_os("MSYSTEM").is_none()
+        && let Some(msystem) = git_msystem(binary)
+    {
+        cmd.env("MSYSTEM", msystem);
+    }
 }
 
 pub(crate) struct Output {
@@ -423,12 +524,26 @@ pub(crate) fn run_raw_env(
     stdin: Option<&[u8]>,
     env: &[(&str, &std::ffi::OsStr)],
 ) -> IdeResult<Output> {
-    let first = run_raw_env_once(root, args, stdin, env)?;
+    run_raw_env_cancellable(root, args, stdin, env, &CancellationToken::new())
+}
+
+/// [`run_raw_env`] that stops git and its process tree when `cancel` is cancelled.
+pub(crate) fn run_raw_env_cancellable(
+    root: &Path,
+    args: &[&str],
+    stdin: Option<&[u8]>,
+    env: &[(&str, &std::ffi::OsStr)],
+    cancel: &CancellationToken,
+) -> IdeResult<Output> {
+    let first = run_raw_env_once(root, args, stdin, env, cancel)?;
     if !retryable_index_conflict(args, &first) {
         return Ok(first);
     }
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Ok(first);
@@ -437,7 +552,7 @@ pub(crate) fn run_raw_env(
         if Instant::now() >= deadline {
             return Ok(first);
         }
-        let out = run_raw_env_once(root, args, stdin, env)?;
+        let out = run_raw_env_once(root, args, stdin, env, cancel)?;
         if !retryable_index_conflict(args, &out) {
             return Ok(out);
         }
@@ -492,36 +607,21 @@ fn run_raw_env_once(
     args: &[&str],
     stdin: Option<&[u8]>,
     env: &[(&str, &std::ffi::OsStr)],
+    cancel: &CancellationToken,
 ) -> IdeResult<Output> {
     let mut cmd = command(root)?;
     for (k, v) in env {
         cmd.env(k, v);
     }
-    add_args(&mut cmd, args)
-        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    add_args(&mut cmd, args);
     tracing::debug!(?args, "git");
     let refresh = IndexRefresh::before(root, args, env);
     let mut session = CommandSession::start(&mut cmd);
-    let mut child = cmd.spawn().map_err(spawn_error)?;
-    let writer = match (stdin, child.stdin.take()) {
-        (Some(data), Some(mut pipe)) => {
-            let data = data.to_vec();
-            Some(std::thread::spawn(move || {
-                // A broken pipe just means git stopped reading early; its exit status tells the story.
-                let _ = pipe.write_all(&data);
-            }))
-        }
-        _ => None,
-    };
-    let out = child.wait_with_output()?;
-    if let Some(w) = writer {
-        let _ = w.join();
-    }
-    session.finish(out.status.success(), &String::from_utf8_lossy(&out.stderr));
+    // Uncapped, as before: a mutating command's output is its result.
+    let mut out =
+        capture_with_stdout(cmd, stdin, cancel, StdoutSink::Buffer { max: usize::MAX }, usize::MAX, true, "git")?;
+    session.finish(out.code == Some(0), &String::from_utf8_lossy(&out.stderr));
     refresh.after();
-    let mut out = Output { stdout: out.stdout, stderr: out.stderr, code: out.status.code() };
     if diffs_outside_a_repository(args, &out)
         && let Some(reason) = untrusted(root, env)
     {
@@ -701,16 +801,21 @@ pub(crate) fn run_with_saved_credentials_raw(
     run_capture(root, args, None, cancel, 1 << 20, Credentials::Saved, &[])
 }
 
+/// The askpass program of a dev container, which asks the desktop.
+pub const LOGIN_PROGRAM: &str = "openidea-git-askpass";
+
 fn suppress_credential_prompts(cmd: &mut Command) {
     cmd.env("GCM_INTERACTIVE", "never");
     let ide_askpass = cmd.get_envs().any(|(key, value)| key == ide_core::process::ASKPASS_PORT_ENV && value.is_some());
-    if ide_askpass {
+    let program = cmd.get_envs().find(|(key, _)| *key == "GIT_ASKPASS");
+    let program = program.map_or_else(|| std::env::var_os("GIT_ASKPASS"), |(_, value)| value.map(Into::into));
+    if ide_askpass || program.is_some_and(|program| Path::new(&program).ends_with(LOGIN_PROGRAM)) {
         cmd.env(ide_core::process::ASKPASS_SILENT_ENV, "1");
     } else {
-        cmd.args(["-c", "credential.interactive=false"])
-            .env("GIT_ASKPASS", no_program())
-            .env("SSH_ASKPASS", no_program())
-            .env("SSH_ASKPASS_REQUIRE", "never");
+        cmd.args(["-c", "credential.interactive=false"]).env("GIT_ASKPASS", no_program());
+    }
+    if !ide_askpass {
+        cmd.env("SSH_ASKPASS", no_program()).env("SSH_ASKPASS_REQUIRE", "never");
     }
 }
 
@@ -724,13 +829,13 @@ pub(crate) fn settings_transport(
     run_capture(root, args, None, cancel, max, Credentials::SettingsSync { prompts }, &[])
 }
 
-enum Credentials {
+pub(crate) enum Credentials {
     SettingsSync { prompts: bool },
     Interactive,
     Saved,
 }
 
-fn run_capture(
+pub(crate) fn run_capture(
     root: &Path,
     args: &[&str],
     stdin: Option<&[u8]>,
@@ -959,7 +1064,18 @@ pub(crate) fn run_env(
     stdin: Option<&[u8]>,
     env: &[(&str, &std::ffi::OsStr)],
 ) -> IdeResult<Output> {
-    let out = run_raw_env(root, args, stdin, env)?;
+    run_env_cancellable(root, args, stdin, env, &CancellationToken::new())
+}
+
+/// [`run_env`] that stops git and its process tree when `cancel` is cancelled.
+pub(crate) fn run_env_cancellable(
+    root: &Path,
+    args: &[&str],
+    stdin: Option<&[u8]>,
+    env: &[(&str, &std::ffi::OsStr)],
+    cancel: &CancellationToken,
+) -> IdeResult<Output> {
+    let out = run_raw_env_cancellable(root, args, stdin, env, cancel)?;
     if out.code == Some(0) { Ok(out) } else { Err(failure(args, &out.stderr, &out.stdout, out.code)) }
 }
 
@@ -1101,7 +1217,55 @@ fn run_streaming_command(
     if silent {
         suppress_credential_prompts(&mut cmd);
     }
-    add_args(&mut cmd, args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    add_args(&mut cmd, args);
+    stream_command(cmd, args, should_cancel, on_output, (capture_stream, capture))
+}
+
+/// The distro's own git through `wsl.exe`, started in `cwd` (a Linux path): a folder inside a WSL
+/// distro gets that machine's git, SSH keys and configuration, not the Windows ones.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn wsl_git_command(distro: &str, cwd: &str) -> Command {
+    let mut cmd = Command::new(ide_core::wsl::EXE);
+    cmd.args(["-d", distro, "--cd", cwd, "--exec", "git", "-c", "core.quotepath=off", "-c", "color.ui=false"]);
+    // `WSL_UTF8`: wsl.exe's own messages (an unknown distro) in UTF-8 rather than UTF-16.
+    cmd.env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C").env("LANG", "C").env("WSL_UTF8", "1");
+    // Windows variables reach the Linux process only when WSLENV names them.
+    let mut shared = std::env::var("WSLENV").unwrap_or_default();
+    for name in ["GIT_TERMINAL_PROMPT", "LC_ALL", "LANG"] {
+        if !shared.split(':').any(|entry| entry.split('/').next() == Some(name)) {
+            if !shared.is_empty() {
+                shared.push(':');
+            }
+            shared.push_str(name);
+        }
+    }
+    cmd.env("WSLENV", shared);
+    ide_core::process::prepare(&mut cmd);
+    cmd
+}
+
+/// Streams a prepared git command (`args` are its git arguments, already added) like [`run_streaming`].
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn run_streaming_prepared(
+    cmd: Command,
+    args: &[&str],
+    cancel: &CancellationToken,
+    on_output: &dyn Fn(String),
+) -> IdeResult<()> {
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    stream_command(cmd, args, &|| cancel.is_cancelled(), on_output, (Stream::Stdout, &mut |_| {}))
+}
+
+fn stream_command(
+    mut cmd: Command,
+    args: &[&str],
+    should_cancel: &dyn Fn() -> bool,
+    on_output: &dyn Fn(String),
+    (capture_stream, capture): (Stream, &mut dyn FnMut(&str)),
+) -> IdeResult<()> {
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     own_group(&mut cmd);
     tracing::debug!(?args, "git (streaming)");
     let mut session = CommandSession::start(&mut cmd);
@@ -1242,6 +1406,44 @@ fn spawn_reader(
 }
 
 #[cfg(test)]
+mod git_install_tests {
+    use super::*;
+
+    fn normalized(path: &Path) -> String {
+        path.to_string_lossy().replace('\\', "/")
+    }
+
+    #[test]
+    fn prefers_the_real_binary_next_to_the_git_for_windows_launcher() {
+        let launcher = PathBuf::from("/Git/cmd/git.exe");
+        let real = PathBuf::from("/Git/mingw64/bin/git.exe");
+        assert_eq!(normalized(&prefer_real_git(launcher.clone(), |p| p == real)), normalized(&real));
+        // Without the real binary the launcher stays.
+        assert_eq!(prefer_real_git(launcher.clone(), |_| false), launcher);
+        // Any other git path is left alone.
+        let other = PathBuf::from("/usr/bin/git");
+        assert_eq!(prefer_real_git(other.clone(), |_| true), other);
+        // ARM64 Git for Windows installs its real binary under clangarm64.
+        let arm = PathBuf::from("/Git/clangarm64/bin/git.exe");
+        assert_eq!(normalized(&prefer_real_git(launcher, |p| p == arm)), normalized(&arm));
+    }
+
+    #[test]
+    fn git_for_windows_binary_gets_its_own_directories_on_path() {
+        let dirs = git_install_dirs(Path::new("/Git/mingw64/bin/git.exe")).unwrap();
+        assert_eq!(
+            dirs.iter().map(|d| normalized(d)).collect::<Vec<_>>(),
+            ["/Git/mingw64/bin", "/Git/usr/bin", "/Git/bin", "/Git/cmd"]
+        );
+        assert!(git_install_dirs(Path::new("/usr/bin/git")).is_none());
+        assert!(git_install_dirs(Path::new("/opt/git/git")).is_none());
+        assert_eq!(git_msystem(Path::new("/Git/mingw64/bin/git.exe")).as_deref(), Some("MINGW64"));
+        assert_eq!(git_msystem(Path::new("/Git/clangarm64/bin/git.exe")).as_deref(), Some("CLANGARM64"));
+        assert_eq!(git_msystem(Path::new("/usr/bin/git")), None);
+    }
+}
+
+#[cfg(test)]
 mod glob_quoting_tests {
     use super::quoted_against_globbing as quoted;
 
@@ -1321,6 +1523,14 @@ mod command_session_tests {
 #[cfg(test)]
 mod restrict_tests {
     use super::*;
+
+    #[test]
+    fn hooks_are_looked_up_where_nothing_can_be() {
+        let setting = no_hooks();
+        let folder = Path::new(setting.strip_prefix("core.hooksPath=").unwrap());
+        assert!(folder.is_absolute() && !folder.exists());
+        assert!(!folder.parent().unwrap().is_dir(), "{} could be created", folder.display());
+    }
 
     #[test]
     fn restrict_names_a_verifier_git_opens_directly_and_cannot_find() {
@@ -1445,7 +1655,7 @@ mod index_lock_tests {
         let lock = dir.path().join(".git/index.lock");
         std::fs::write(&lock, "held by someone else").unwrap();
         let args = ["switch", "other"];
-        let original = run_raw_env_once(dir.path(), &args, None, &[]).unwrap();
+        let original = run_raw_env_once(dir.path(), &args, None, &[], &CancellationToken::new()).unwrap();
         let start = Instant::now();
         let error = run(dir.path(), &args, None).err().unwrap();
         assert!(start.elapsed() >= Duration::from_secs(2));
@@ -1622,6 +1832,109 @@ mod capture_tests {
     }
 }
 
+#[cfg(all(test, unix))]
+mod mutation_cancel_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn pid_alive(pid: i32) -> bool {
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    fn read_pid(path: &Path) -> Option<i32> {
+        std::fs::read_to_string(path).ok()?.trim().parse().ok()
+    }
+
+    fn kill_pid(pid: i32) {
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+    }
+
+    /// A mutating `git commit` whose `pre-commit` hook never returns must stop, and the hook
+    /// (and a child it started) must not be left running. The wait is bounded so cargo cannot hang.
+    #[test]
+    fn a_hung_commit_is_stopped_and_does_not_leave_the_child_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        run(root, &["init", "-q", "-b", "main"], None).unwrap();
+        std::fs::write(root.join("file"), "one\n").unwrap();
+        run(root, &["add", "file"], None).unwrap();
+        let identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"];
+        run(root, &[&identity[..], &["commit", "-qm", "initial"]].concat(), None).unwrap();
+        std::fs::write(root.join("file"), "two\n").unwrap();
+        run(root, &["add", "file"], None).unwrap();
+
+        let hook_pid = root.join("hook.pid");
+        let sleep_pid = root.join("sleep.pid");
+        let hook = root.join(".git/hooks/pre-commit");
+        std::fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\necho $$ > '{}'\nsleep 120 &\necho $! > '{}'\nwait\n",
+                hook_pid.display(),
+                sleep_pid.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let cancel = CancellationToken::new();
+        let (tx, rx) = mpsc::channel();
+        let commit_root = root.to_path_buf();
+        let commit_cancel = cancel.clone();
+        std::thread::spawn(move || {
+            let _scope = crate::ExecutionScope::enter(true);
+            let result = run_env_cancellable(
+                &commit_root,
+                &[
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.com",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "-qm",
+                    "hang",
+                ],
+                None,
+                &[],
+                &commit_cancel,
+            );
+            let _ = tx.send(result);
+        });
+
+        let started = Instant::now();
+        while !hook_pid.exists() || !sleep_pid.exists() {
+            assert!(started.elapsed() < Duration::from_secs(5), "the pre-commit hook never started");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let hook = read_pid(&hook_pid).expect("hook pid");
+        let sleeper = read_pid(&sleep_pid).expect("sleep pid");
+
+        std::thread::sleep(Duration::from_secs(2));
+        cancel.cancel();
+
+        let outcome = rx.recv_timeout(Duration::from_secs(8));
+        let elapsed = started.elapsed();
+        if outcome.is_err() {
+            kill_pid(hook);
+            kill_pid(sleeper);
+        }
+        let result = outcome.unwrap_or_else(|_| panic!("hung commit still running after {elapsed:?}"));
+        assert!(result.is_err(), "a hung commit must not succeed");
+        assert!(elapsed < Duration::from_secs(8), "commit took {elapsed:?}");
+
+        let gone_deadline = Instant::now() + Duration::from_secs(2);
+        while (pid_alive(hook) || pid_alive(sleeper)) && Instant::now() < gone_deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!pid_alive(hook), "pre-commit hook {hook} still running");
+        assert!(!pid_alive(sleeper), "hook child {sleeper} still running");
+    }
+}
+
 // Git for Windows ignores GIT_TEST_ASSUME_DIFFERENT_OWNER.
 #[cfg(all(test, not(windows)))]
 mod untrusted_tests {
@@ -1660,5 +1973,25 @@ mod untrusted_tests {
         let out =
             run_raw_env(root, &["diff", "--no-ext-diff", "--no-index", "--", "f", "g"], None, &other_owner).unwrap();
         assert_eq!(out.code, Some(1), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+#[cfg(test)]
+mod wsl_git_tests {
+    #[test]
+    fn wsl_git_runs_the_distros_git_with_the_prompt_and_locale_shared() {
+        let cmd = super::wsl_git_command("Ubuntu", "/home/me");
+        assert_eq!(cmd.get_program(), ide_core::wsl::EXE);
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(&args[..7], ["-d", "Ubuntu", "--cd", "/home/me", "--exec", "git", "-c"]);
+        let wslenv = cmd
+            .get_envs()
+            .find(|(k, _)| *k == "WSLENV")
+            .and_then(|(_, v)| v)
+            .map(|v| v.to_string_lossy().into_owned())
+            .unwrap();
+        for name in ["GIT_TERMINAL_PROMPT", "LC_ALL", "LANG"] {
+            assert!(wslenv.split(':').any(|e| e == name), "{wslenv}");
+        }
     }
 }

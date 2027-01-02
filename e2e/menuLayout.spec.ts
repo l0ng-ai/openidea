@@ -111,3 +111,67 @@ test("a context menu moves up to fit, and one taller than the window scrolls wit
   expect(await popup.evaluate((el) => el.scrollHeight)).toBeGreaterThan(await popup.evaluate((el) => el.clientHeight));
   expect(await cut()).toBe(false);
 });
+
+test("menu rows sit 26px apart around their 24px selection box, 24px in compact mode, unchanged on phone", async ({
+  workbench: page,
+}) => {
+  const menu = page.getByRole("menu", { name: "Context menu" });
+  const rows = menu.getByRole("menuitem");
+  const show = (count: number) =>
+    page.evaluate(async (count) => {
+      const path = "/src/ui/Menu.tsx";
+      const { showContextMenu } = await import(/* @vite-ignore */ path);
+      showContextMenu(
+        { x: 80, y: 80 },
+        Array.from({ length: count }, (_, i) => ({ label: `Menu Row ${i}` })),
+      );
+    }, count);
+  const open = async (count: number) => {
+    await show(count);
+    await expect(rows).toHaveCount(count);
+  };
+  const geometry = () =>
+    rows.evaluateAll((els) =>
+      els.map((el) => {
+        const r = el.getBoundingClientRect();
+        const cs = getComputedStyle(el);
+        return {
+          top: Math.round(r.top),
+          height: Math.round(r.height),
+          marginTop: parseFloat(cs.marginTop),
+          marginBottom: parseFloat(cs.marginBottom),
+        };
+      }),
+    );
+  const pitch = (rows: { top: number }[]) => rows.slice(1).map((row, i) => row.top - rows[i]!.top);
+
+  // The 24px selection box keeps its height; 1px above and below it give IDEA's 26px row pitch.
+  await open(3);
+  const normal = await geometry();
+  expect(normal.map((r) => r.height)).toEqual([24, 24, 24]);
+  expect(pitch(normal)).toEqual([26, 26]);
+  expect(normal.map((r) => r.marginTop)).toEqual([1, 1, 1]);
+  expect(normal.map((r) => r.marginBottom)).toEqual([1, 1, 1]);
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+
+  // Compact mode: 22px rows plus the same 2px, so 24px pitch.
+  await page.locator("html").evaluate((root) => root.setAttribute("data-compact", ""));
+  await open(3);
+  const compact = await geometry();
+  expect(compact.map((r) => r.height)).toEqual([22, 22, 22]);
+  expect(pitch(compact)).toEqual([24, 24]);
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await page.locator("html").evaluate((root) => root.removeAttribute("data-compact"));
+
+  // Phone rows stay full-width touch targets with no desktop insets.
+  await page.locator("html").evaluate((root) => root.setAttribute("data-form-factor", "phone"));
+  await open(3);
+  const phone = await geometry();
+  expect(phone.map((r) => r.marginTop)).toEqual([0, 0, 0]);
+  expect(phone.map((r) => r.marginBottom)).toEqual([0, 0, 0]);
+  expect(pitch(phone)).toEqual(phone.slice(1).map((r) => r.height));
+  await page.keyboard.press("Escape");
+  await page.locator("html").evaluate((root) => root.removeAttribute("data-form-factor"));
+});

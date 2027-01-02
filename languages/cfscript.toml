@@ -1,0 +1,13 @@
+id = "cfscript"
+name = "CFScript"
+extensions = ["cfs"]
+line-comment = "//"
+block-comment = ["/*", "*/"]
+indent = { tab-size = 4, insert-spaces = true }
+tree-sitter = "cfscript"
+
+[[language-servers]]
+name = "clif"
+command = "clif"
+root-markers = [".cfmleditor.json", "box.json", "Application.cfc", "Application.cfm"]
+install-hint = "Install Clif in Settings › Languages & Frameworks › Language Servers"

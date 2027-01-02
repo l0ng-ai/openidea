@@ -66,11 +66,9 @@ impl DocText {
             }
         };
         let bytes = self.text.as_bytes();
-        let mut i = start;
-        while let Some(off) = memchr(b'\n', &bytes[i..]) {
-            i += off + 1;
-            self.lines.push(i);
-        }
+        // Whole suffix. `apply` does not use this; it scans only the inserted span.
+        note_scanned(bytes.len() - start);
+        self.lines.extend(memchr::memchr_iter(b'\n', &bytes[start..]).map(|i| start + i + 1));
     }
 
     /// Text of `line` without its terminator; empty for out-of-range lines.
@@ -98,9 +96,27 @@ impl DocText {
         }
         let start = self.byte_offset(range.start);
         let end = self.byte_offset(range.end).max(start);
+        let removed = end - start;
         self.text.replace_range(start..end, text);
-        self.reindex_from(range.start.line as usize + 1);
+        self.reindex_edit(start, removed, text.len());
         Ok(())
+    }
+
+    /// Line starts after replacing `removed` bytes at `start` with `inserted_len` bytes.
+    /// Newlines are scanned only in that inserted span; later line starts shift by the byte delta.
+    fn reindex_edit(&mut self, start: usize, removed: usize, inserted_len: usize) {
+        let end = start + removed;
+        let keep = self.lines.partition_point(|&off| off <= start);
+        let shift_from = self.lines.partition_point(|&off| off <= end);
+        let span = start..start + inserted_len;
+        note_scanned(span.len());
+        let added: Vec<usize> =
+            memchr::memchr_iter(b'\n', &self.text.as_bytes()[span]).map(|i| start + i + 1).collect();
+        let mut lines = Vec::with_capacity(keep + added.len() + self.lines.len() - shift_from);
+        lines.extend_from_slice(&self.lines[..keep]);
+        lines.extend_from_slice(&added);
+        lines.extend(self.lines[shift_from..].iter().map(|&off| off - removed + inserted_len));
+        self.lines = lines;
     }
 
     pub fn set(&mut self, text: &str) {
@@ -182,8 +198,17 @@ pub fn convert_offsets(s: &str, start: usize, end: usize, enc: Encoding) -> (u32
     (units(&s[..b0], Encoding::Utf16) as u32, units(&s[..b1], Encoding::Utf16) as u32)
 }
 
-fn memchr(needle: u8, hay: &[u8]) -> Option<usize> {
-    hay.iter().position(|&b| b == needle)
+// Bytes walked by newline scans. Tests use this to prove `apply` does not rescan the tail.
+#[cfg(test)]
+thread_local! {
+    static BYTES_SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn note_scanned(bytes: usize) {
+    #[cfg(test)]
+    BYTES_SCANNED.with(|n| n.set(n.get() + bytes));
+    #[cfg(not(test))]
+    let _ = bytes;
 }
 
 #[cfg(test)]
@@ -243,5 +268,111 @@ mod tests {
         assert_eq!(d.word_range_at(Pos::new(0, 6)), Some(r(0, 4, 0, 11)));
         assert_eq!(d.word_range_at(Pos::new(0, 11)), Some(r(0, 4, 0, 11)));
         assert_eq!(d.word_range_at(Pos::new(0, 12)), None);
+    }
+
+    /// Line starts a full tail rescan would produce for `text`.
+    fn line_starts(text: &str) -> Vec<usize> {
+        let mut lines = vec![0];
+        let bytes = text.as_bytes();
+        let mut i = 0;
+        while let Some(off) = bytes[i..].iter().position(|&b| b == b'\n') {
+            i += off + 1;
+            lines.push(i);
+        }
+        lines
+    }
+
+    fn assert_full_index(doc: &DocText) {
+        assert_eq!(doc.lines, line_starts(doc.as_str()));
+    }
+
+    #[test]
+    fn apply_line_index_matches_full_rescan() {
+        let mut doc = DocText::new("alpha\nbeta\ngamma");
+        doc.apply(r(0, 2, 0, 2), "ZZ").unwrap();
+        assert_eq!(doc.as_str(), "alZZpha\nbeta\ngamma");
+        assert_full_index(&doc);
+        doc.apply(r(1, 2, 1, 2), "\nX").unwrap();
+        assert_eq!(doc.as_str(), "alZZpha\nbe\nXta\ngamma");
+        assert_full_index(&doc);
+
+        doc.apply(r(0, 1, 0, 4), "").unwrap();
+        assert_eq!(doc.as_str(), "apha\nbe\nXta\ngamma");
+        assert_full_index(&doc);
+        doc.apply(r(0, 1, 2, 1), "").unwrap();
+        assert_eq!(doc.as_str(), "ata\ngamma");
+        assert_full_index(&doc);
+
+        let mut doc = DocText::new("ab\r\ncd\r\nef");
+        doc.apply(r(0, 1, 0, 1), "\r\n").unwrap();
+        assert_eq!(doc.as_str(), "a\r\nb\r\ncd\r\nef");
+        assert_eq!(doc.line(0), "a");
+        assert_eq!(doc.line(1), "b");
+        assert_eq!(doc.line(2), "cd");
+        assert_eq!(doc.line(3), "ef");
+        assert_full_index(&doc);
+        doc.apply(r(1, 0, 2, 1), "").unwrap();
+        assert_eq!(doc.as_str(), "a\r\nd\r\nef");
+        assert_eq!(doc.line(0), "a");
+        assert_eq!(doc.line(1), "d");
+        assert_eq!(doc.line(2), "ef");
+        assert_full_index(&doc);
+
+        let mut doc = DocText::new("one\r\ntwo\nthree\n");
+        doc.apply(r(0, 1, 2, 2), "X\nY\nZ").unwrap();
+        assert_eq!(doc.as_str(), "oX\nY\nZree\n");
+        assert_eq!(doc.line(0), "oX");
+        assert_eq!(doc.line(1), "Y");
+        assert_eq!(doc.line(2), "Zree");
+        assert_eq!(doc.line(3), "");
+        assert_full_index(&doc);
+
+        // 😀 and 🌟 are outside the BMP: two UTF-16 units, four UTF-8 bytes.
+        let mut doc = DocText::new("é😀x\nnext\n");
+        doc.apply(r(0, 1, 0, 3), "🌟").unwrap();
+        assert_eq!(doc.as_str(), "é🌟x\nnext\n");
+        assert_eq!(doc.byte_offset(Pos::new(1, 2)), "é🌟x\nne".len());
+        assert_full_index(&doc);
+        doc.apply(r(0, 1, 1, 2), "A\nB").unwrap();
+        assert_eq!(doc.as_str(), "éA\nBxt\n");
+        assert_eq!(doc.line(0), "éA");
+        assert_eq!(doc.line(1), "Bxt");
+        assert_full_index(&doc);
+    }
+
+    #[test]
+    fn apply_small_insert_does_not_scan_the_tail() {
+        let tail = "x".repeat(50_000);
+        let original = format!("hello\n{tail}\n");
+        let mut doc = DocText::new(&original);
+        assert_eq!(BYTES_SCANNED.with(std::cell::Cell::get), original.len(), "indexing a new document scans it once");
+        BYTES_SCANNED.with(|n| n.set(0));
+        let edit_at = doc.byte_offset(Pos::new(0, 1));
+        let tail_bytes = original.len() - edit_at;
+        doc.apply(r(0, 1, 0, 1), "Z").unwrap();
+        let scanned = BYTES_SCANNED.with(std::cell::Cell::get);
+        assert_eq!(
+            scanned, 1,
+            "inserted one byte at column 1 but scanned {scanned}; tail after the edit is {tail_bytes} bytes"
+        );
+        assert!(scanned < tail_bytes);
+        assert_eq!(doc.as_str(), format!("hZello\n{tail}\n"));
+        assert_eq!(doc.line(1), tail);
+        assert_full_index(&doc);
+
+        BYTES_SCANNED.with(|n| n.set(0));
+        doc.apply(r(0, 0, 0, 1), "").unwrap();
+        let deleted = BYTES_SCANNED.with(std::cell::Cell::get);
+        assert_eq!(deleted, 0, "deleting one byte scanned {deleted}; the tail was not inserted");
+        assert!(deleted < tail_bytes);
+        assert_full_index(&doc);
+
+        let replacement = "A\nB";
+        BYTES_SCANNED.with(|n| n.set(0));
+        doc.apply(r(0, 0, 1, 0), replacement).unwrap();
+        let replaced = BYTES_SCANNED.with(std::cell::Cell::get);
+        assert_eq!(replaced, replacement.len(), "multiline replacement scanned {replaced}; tail is {tail_bytes}");
+        assert!(replaced < tail_bytes);
+        assert_full_index(&doc);
     }
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { survivingRowShift } from "../logScrollAnchor";
+import { anchoredScrollTop, survivingRowShift } from "../logScrollAnchor";
 import { commitKey, type RepoCommit } from "../multiRoot";
 
 let reads = 0;
@@ -74,5 +74,43 @@ describe("survivingRowShift", () => {
       const top = random(previous.length + 3);
       expect(survivingRowShift(previous, commits, top)).toBe(searchPerRow(previous, commits, top));
     }
+  });
+});
+
+describe("anchoredScrollTop", () => {
+  it("keeps the anchored position when the list is scrolled below the top", () => {
+    const previous = rows("c", 10);
+    const commits = [row("new"), ...previous];
+    expect(anchoredScrollTop(previous, commits, 2, 24, 123)).toBe(123 + 24);
+  });
+
+  it("anchors from just one row below the top, too", () => {
+    const previous = rows("c", 10);
+    const commits = [row("new"), ...previous];
+    expect(anchoredScrollTop(previous, commits, 1, 24, 48)).toBe(48 + 24);
+  });
+
+  // A commit prepended while the log sits at the top must stay the first visible row,
+  // like IntelliJ: the anchors above the viewport are clamped anyway, so pinning the
+  // first surviving row there would only scroll the new commit out of view (#11001).
+  it("stays at the top when a commit is prepended there", () => {
+    const previous = rows("c", 10);
+    const commits = [row("new"), ...previous];
+    expect(anchoredScrollTop(previous, commits, 0, 24, 0)).toBe(0);
+  });
+
+  it("stays at the top when rows above are dropped there", () => {
+    const previous = [...rows("gone", 3), ...rows("kept", 7)];
+    expect(anchoredScrollTop(previous, previous.slice(3), 0, 24, 0)).toBe(0);
+  });
+
+  it("still anchors a rewrite below the top", () => {
+    const previous = rows("c", 10);
+    expect(anchoredScrollTop(previous, rows("new", 10), 2, 24, 123)).toBe(123);
+  });
+
+  it("is the scrollTop itself when nothing survives to anchor to", () => {
+    expect(anchoredScrollTop(rows("old", 5), rows("new", 5), 2, 24, 123)).toBe(123);
+    expect(anchoredScrollTop(rows("c", 2), rows("c", 2), 2, 24, 123)).toBe(123);
   });
 });

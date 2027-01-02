@@ -25,7 +25,12 @@ vi.mock("@/platform/project", async (orig) => {
   const real = await orig<typeof import("@/platform/project")>();
   return { ...real, openProject: (p: string) => openProject(p) };
 });
-vi.mock("@/workbench/projectWindow", () => ({
+vi.mock("@/platform/auxWindow", async (orig) => ({
+  ...(await orig<typeof import("@/platform/auxWindow")>()),
+  windowLabel: () => "project-2",
+}));
+vi.mock("@/workbench/projectWindow", async (orig) => ({
+  ...(await orig<typeof import("@/workbench/projectWindow")>()),
   openRemoteProject: (...a: unknown[]) => openRemoteProject(...a),
 }));
 const executeAction = vi.fn(async (_id: string, _arg?: unknown) => true);
@@ -70,17 +75,17 @@ describe("openRecent", () => {
     }
   });
 
-  it("opens a saved SSH host directly even when the same recent was opened through the desktop", async () => {
-    const { registerPhoneHostOpener } = await import("@/phone/project");
+  it("keeps the desktop route intact until the phone verifies the destination", async () => {
+    const { registerPhoneOpener } = await import("@/phone/project");
     vi.stubEnv("VITE_OPENIDEA_PHONE", "1");
     const open = vi.fn(async () => true);
-    const unregister = registerPhoneHostOpener(["box"], open);
+    const unregister = registerPhoneOpener(open);
     const path = "ssh://box/srv/app";
     sessionStorage.setItem("openidea.phone.project", path);
     openPaired.mockClear();
     try {
       expect(await openRecent({ path, name: "app" })).toBe(true);
-      expect(open).toHaveBeenCalledWith("box", "/srv/app");
+      expect(open).toHaveBeenCalledWith(path);
       expect(openPaired).not.toHaveBeenCalled();
     } finally {
       unregister();
@@ -103,6 +108,13 @@ describe("openRecent", () => {
     await openRecent({ path: "/p/local", name: "local" });
     expect(openProject).toHaveBeenCalledWith("/p/local");
     expect(openRemoteProject).not.toHaveBeenCalled();
+  });
+
+  it("opens a project here when only the backend still has it in this window", async () => {
+    // The page was loaded again after its process crashed and shows the Welcome screen.
+    openWindow.mockResolvedValue({ status: "ok", data: { kind: "focused", label: "project-2" } });
+    expect(await openRecent({ path: "/p/local", name: "local" })).toBe(true);
+    expect(openProject).toHaveBeenCalledWith("/p/local");
   });
 
   it("focuses an already-open local recent from LightEdit", async () => {

@@ -60,6 +60,23 @@ describe("run executors", () => {
     expect(runExecutors().some((e) => e.id === "fake")).toBe(false);
   });
 
+  it("keeps the configuration a narrowed launch came from, so the tab reruns from it", async () => {
+    const dispose = registerRunExecutor({
+      id: "base",
+      label: (n) => n,
+      icon: "run",
+      action: "base.run",
+      supports: () => true,
+      prepare: async (c) => ({ launch: c, finished: () => {} }),
+    });
+    const narrowed = { ...config, id: "context:tests:cargo:test", args: ["test", "only_this"] };
+    await runWithExecutor(narrowed, "base", config);
+    const session = useRun.getState().sessions.at(-1)!;
+    expect(session.config).toEqual(narrowed);
+    expect(session.baseConfig).toEqual(config);
+    dispose();
+  });
+
   it("does nothing when the executor declines", async () => {
     ipc.runStart.mockClear();
     const dispose = registerRunExecutor({

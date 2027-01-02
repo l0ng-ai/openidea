@@ -119,7 +119,7 @@ impl CommitMessageWatch {
         for path in self.base_files.iter().chain(&paths) {
             // Track both a symlink's name and the file it resolves to. Watching the nearest
             // existing directory also catches a missing template or config appearing later.
-            for file in [watch_path(path), dunce::canonicalize(path).ok()].into_iter().flatten() {
+            for file in [watch_path(path), ide_core::canonicalize(path).ok()].into_iter().flatten() {
                 if let Some(dir) = file.ancestors().skip(1).find(|dir| dir.is_dir()) {
                     dirs.insert(dir.to_path_buf());
                     files.insert(file);
@@ -152,7 +152,7 @@ impl CommitMessageWatch {
 
 fn watch_path(path: &Path) -> Option<PathBuf> {
     let parent = path.parent()?.ancestors().find(|p| p.is_dir())?;
-    Some(dunce::canonicalize(parent).ok()?.join(path.strip_prefix(parent).ok()?))
+    Some(ide_core::canonicalize(parent).ok()?.join(path.strip_prefix(parent).ok()?))
 }
 
 #[derive(Default)]
@@ -160,6 +160,7 @@ struct MessageConfig {
     configured: bool,
     encoding: Option<String>,
     comment: Option<String>,
+    cleanup: Option<String>,
     files: BTreeSet<PathBuf>,
 }
 
@@ -174,6 +175,7 @@ impl MessageConfig {
             let (key, value) = entry.split_once('\n').unwrap_or((&entry, ""));
             match key {
                 "commit.template" => config.configured = !value.is_empty(),
+                "commit.cleanup" => config.cleanup = Some(value.to_owned()),
                 "i18n.commitencoding" => config.encoding = Some(value.to_owned()),
                 "core.commentchar" | "core.commentstring" => config.comment = Some(value.to_owned()),
                 key if key == "include.path" || (key.starts_with("includeif.") && key.ends_with(".path")) => {
@@ -255,7 +257,11 @@ impl Repo {
         let (author, author_date) = self.apply_author(kind, &commit, cancel);
         let index = cli::run_bounded(
             self.root(),
-            &["diff", "--cached", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-relative", &base, "--"],
+            &[
+                &cli::NO_RELATIVE_DIFF[..],
+                &["diff", "--cached", "--name-only", "-z", "--no-renames", "--no-ext-diff", &base, "--"],
+            ]
+            .concat(),
             cancel,
             4 << 20,
         )
@@ -312,18 +318,21 @@ impl Repo {
         let raw = cli::run_bounded_env(
             self.root(),
             &[
-                "diff",
-                "--cached",
-                "--raw",
-                "-z",
-                "--no-abbrev",
-                "--no-renames",
-                "--no-ext-diff",
-                "--no-relative",
-                "--ignore-submodules=none",
-                &head,
-                "--",
-            ],
+                &cli::NO_RELATIVE_DIFF[..],
+                &[
+                    "diff",
+                    "--cached",
+                    "--raw",
+                    "-z",
+                    "--no-abbrev",
+                    "--no-renames",
+                    "--no-ext-diff",
+                    "--ignore-submodules=none",
+                    &head,
+                    "--",
+                ],
+            ]
+            .concat(),
             cancel,
             16 << 20,
             env,
@@ -476,10 +485,30 @@ fn read_message(path: &Path, config: &MessageConfig, prepared: bool) -> Option<S
         .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()))
         .unwrap_or(encoding_rs::UTF_8);
     let (text, _, _) = encoding.decode(&bytes);
-    let comment = config.comment.as_deref().filter(|prefix| !prefix.is_empty() && *prefix != "auto").unwrap_or("#");
+    let comment = match config.comment.as_deref() {
+        // Git chooses a prefix unused in the template. Prepared conflict messages already contain comments.
+        Some(prefix) if prefix.eq_ignore_ascii_case("auto") => prepared.then_some("#"),
+        None | Some("") => Some("#"),
+        other => other,
+    };
+    // A prepared message also contains Git's own conflict notes. Only a user template
+    // can opt into keeping lines that start with the comment prefix.
+    let cleanup = if prepared { None } else { config.cleanup.as_deref() };
+    if cleanup == Some("verbatim") {
+        return (!text.trim().is_empty()).then(|| text.into_owned());
+    }
+    let scissors = match (cleanup, comment) {
+        (Some("scissors"), Some(prefix)) => Some(format!("{prefix} {}", crate::rebase_editor::SCISSORS)),
+        _ => None,
+    };
+    let strip_comments = !matches!(cleanup, Some("whitespace" | "scissors"));
     let message = text
         .lines()
-        .filter(|line| !(line.starts_with(comment) || prepared && line.starts_with('\u{1}')))
+        .take_while(|line| Some(*line) != scissors.as_deref())
+        .filter(|line| {
+            !(strip_comments && comment.is_some_and(|prefix| line.starts_with(prefix))
+                || prepared && line.starts_with('\u{1}'))
+        })
         .collect::<Vec<_>>()
         .join("\n");
     let message = message.trim();
@@ -503,6 +532,65 @@ mod tests {
         let output = Command::new("git").current_dir(root).args(args).output().unwrap();
         assert_eq!(output.status.code(), Some(1), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
         assert!(String::from_utf8_lossy(&output.stdout).contains("CONFLICT"), "{args:?} did not conflict");
+    }
+
+    #[test]
+    fn verbatim_template_keeps_indentation_and_blank_lines() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("template");
+        let text = "\n  Subject\n\n# details\n\n";
+        fs::write(&path, text).unwrap();
+        let config = MessageConfig { cleanup: Some("verbatim".into()), ..Default::default() };
+        assert_eq!(read_message(&path, &config, false).as_deref(), Some(text));
+        assert_eq!(read_message(&path, &config, true).as_deref(), Some("Subject"));
+        fs::write(&path, "\n  \n").unwrap();
+        assert_eq!(read_message(&path, &config, false), None);
+    }
+
+    #[test]
+    fn template_comments_follow_commit_cleanup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("template");
+        let text = "#123 Fix display\n\n# details";
+        fs::write(&path, text).unwrap();
+        for mode in ["whitespace", "verbatim", "scissors", "strip", "default"] {
+            let config = MessageConfig::parse(tmp.path(), format!("file:config\0commit.cleanup\n{mode}\0").as_bytes());
+            let expected = (!matches!(mode, "strip" | "default")).then_some(text);
+            assert_eq!(read_message(&path, &config, false).as_deref(), expected, "{mode}");
+            assert_eq!(read_message(&path, &config, true), None, "{mode}");
+        }
+    }
+
+    #[test]
+    fn template_scissors_use_the_configured_comment_prefix() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("template");
+        let text = ";123 Fix display\n# ------------------------ >8 ------------------------\nBody";
+        fs::write(&path, format!("{text}\n; ------------------------ >8 ------------------------\nInstructions"))
+            .unwrap();
+        let config = MessageConfig::parse(
+            tmp.path(),
+            b"file:config\0core.commentchar\n;\0file:config\0commit.cleanup\nscissors\0",
+        );
+        assert_eq!(read_message(&path, &config, false).as_deref(), Some(text));
+    }
+
+    #[test]
+    fn automatic_comment_selection_preserves_hash_prefixed_template_lines() {
+        let tmp = tempfile::tempdir().unwrap();
+        let template = tmp.path().join("template");
+        let text = "#123 Fix display\n\n; details\n# more";
+        fs::write(&template, text).unwrap();
+        for setting in ["auto", "AUTO"] {
+            let config = MessageConfig { comment: Some(setting.into()), ..Default::default() };
+            assert_eq!(read_message(&template, &config, false).as_deref(), Some(text));
+        }
+        assert_eq!(read_message(&template, &MessageConfig::default(), false).as_deref(), Some("; details"));
+
+        let config = MessageConfig { comment: Some("auto".into()), ..Default::default() };
+        let prepared = tmp.path().join("MERGE_MSG");
+        fs::write(&prepared, "Merge topic\n\n# Conflicts:\n#\tfile\n").unwrap();
+        assert_eq!(read_message(&prepared, &config, true).as_deref(), Some("Merge topic"));
     }
 
     #[test]

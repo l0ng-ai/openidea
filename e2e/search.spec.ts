@@ -360,3 +360,45 @@ test("the Find tool window keeps the selected preview and replacement actions wh
   await confirmation.getByRole("button", { name: "Cancel" }).click();
   await expect(confirmation).toBeHidden();
 });
+
+test("Files with All Places lists a dependency jar's entries with the jar's name and opens them", async ({
+  workbench: page,
+}) => {
+  await stubDesktop(page);
+  await page.evaluate(async (root) => {
+    const jar = "/m2/org/demo/demo-core/1.0/demo-core-1.0.jar";
+    const hit = (path: string, relPath: string, score: number) => ({ path, relPath, score, indices: [] });
+    window.__ipc.handlers.find_files = () => [
+      hit(`${root}/src/main/resources/demo.yml`, "src/main/resources/demo.yml", 90),
+    ];
+    window.__ipc.handlers.find_library_files = ({ roots }) =>
+      (roots as string[]).includes(`${jar}!`)
+        ? [hit(`${jar}!/META-INF/demo.properties`, "META-INF/demo.properties", 80)]
+        : [];
+  }, ROOT);
+  await doubleShift(page);
+  const dialog = page.getByRole("dialog", { name: "Search Everywhere" });
+  await dialog.getByRole("tab", { name: "Files", exact: true }).click();
+  const input = dialog.getByRole("combobox", { name: "Search query" });
+  await input.fill("demo");
+  const rows = dialog.getByRole("option");
+  await expect(rows.filter({ hasText: "demo.yml" })).toBeVisible();
+  await expect(rows.filter({ hasText: "demo.properties" })).toHaveCount(0);
+
+  await dialog.getByRole("button", { name: "Search scope" }).click();
+  await page.getByRole("option", { name: "All Places" }).click();
+  const entry = rows.filter({ hasText: "demo.properties" });
+  await expect(rows.filter({ hasText: "demo.yml" })).toBeVisible();
+  await expect(entry).toHaveCount(0);
+  // External Libraries list the jar after the search ran: the results follow.
+  await page.evaluate(async () => {
+    const apiPath = "/src/editor/api.ts";
+    (await import(/* @vite-ignore */ apiPath)).setLibraryRoots("externalLibraries", [
+      "/m2/org/demo/demo-core/1.0/demo-core-1.0.jar!",
+    ]);
+  });
+  await expect(entry).toContainText("demo-core-1.0.jar");
+  await expect(rows.nth(1)).toContainText("demo.properties");
+  await entry.click();
+  await expect(page.getByRole("tab", { name: "demo.properties" })).toHaveAttribute("aria-selected", "true");
+});

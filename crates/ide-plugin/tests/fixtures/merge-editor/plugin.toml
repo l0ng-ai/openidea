@@ -1,0 +1,18 @@
+id = "test.merge-editor"
+name = "Merge Editor Fixture"
+version = "0.1.0"
+description = "Test fixture for [[contributes.mergeEditor]] and vcs.mark-resolved."
+engines.openidea = "^1.26"
+wasm = "dist/plugin.wasm"
+activation = ["on-command:*"]
+
+# Optional so the tests can install it without the grant and see the call denied.
+[capabilities]
+optional = ["vcs.write"]
+
+[[contributes.commands]]
+id = "open"
+title = "Merge Editor Fixture: Open"
+
+[[contributes.mergeEditor]]
+command = "open"

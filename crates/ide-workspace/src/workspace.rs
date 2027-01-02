@@ -132,7 +132,7 @@ fn destination(path: &Path) -> IdeResult<PathBuf> {
         return Err(IdeError::invalid("Choose an absolute workspace location"));
     }
     if path.exists() {
-        return Ok(dunce::canonicalize(path)?);
+        return Ok(ide_core::canonicalize(path)?);
     }
     let parent = path.parent().ok_or_else(|| IdeError::invalid("Invalid workspace location"))?;
     let name = path.file_name().ok_or_else(|| IdeError::invalid("Invalid workspace location"))?;
@@ -165,7 +165,7 @@ fn normalize_projects(root: &Path, projects: Vec<PathBuf>) -> IdeResult<Vec<Path
     for path in projects {
         let path = if path.is_absolute() { path } else { root.join(path) };
         reachable(&path, root)?;
-        let path = match dunce::canonicalize(&path) {
+        let path = match ide_core::canonicalize(&path) {
             Ok(path) if path.is_dir() => path,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => path,
             _ => return Err(IdeError::invalid(format!("Project folder does not exist: {}", path.display()))),
@@ -177,7 +177,7 @@ fn normalize_projects(root: &Path, projects: Vec<PathBuf>) -> IdeResult<Vec<Path
             if let Some(primary) = &primary {
                 reachable(primary, &path)?;
             }
-            if let Some(primary) = primary.and_then(|p| dunce::canonicalize(p).ok()) {
+            if let Some(primary) = primary.and_then(|p| ide_core::canonicalize(p).ok()) {
                 nested.projects[0] = primary;
             }
             if nested.is_container(&path) {
@@ -201,7 +201,7 @@ mod tests {
     #[test]
     fn update_cannot_turn_a_container_into_an_attachment() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         Workspace::save(&root, "Container", vec![], true).unwrap();
         let before = std::fs::read(root.join(FILE)).unwrap();
         assert!(Workspace::save(&root, "Attached", vec![root.clone()], false).is_err());
@@ -211,7 +211,7 @@ mod tests {
     #[test]
     fn create_workspace_refuses_a_location_equal_to_any_member() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let other = root.join("other");
         std::fs::create_dir(&other).unwrap();
         for projects in [vec![root.clone(), other.clone()], vec![other, root.clone()]] {
@@ -224,7 +224,7 @@ mod tests {
     #[test]
     fn attachments_keep_the_primary_and_allow_attached_folders() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         let a = root.join("a");
         let b = root.join("b");
         let c = root.join("c");
@@ -250,7 +250,7 @@ mod tests {
     #[test]
     fn open_tolerates_a_workspace_file_stored_inside_its_linked_projects() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let project = base.join("openidea");
         let sibling = base.join("sibling");
         std::fs::create_dir_all(project.join(".openidea")).unwrap();
@@ -304,7 +304,7 @@ mod tests {
     fn folders_on_a_share_the_workspace_is_not_on_are_not_looked_up() {
         const REFUSED: &str = "Project folder is not on a local drive or the workspace's share";
         let tmp = tempfile::tempdir().unwrap();
-        let local = dunce::canonicalize(tmp.path()).unwrap();
+        let local = ide_core::canonicalize(tmp.path()).unwrap();
         for dir in ["root/.openidea", "root/sub/.openidea", "member"] {
             std::fs::create_dir_all(local.join(dir)).unwrap();
         }
@@ -337,16 +337,16 @@ mod tests {
 
         // A workspace that is on the share links that share's folders.
         std::fs::remove_file(root.join("sub").join(FILE)).unwrap();
-        let root = dunce::canonicalize(share.join("root")).unwrap();
+        let root = ide_core::canonicalize(share.join("root")).unwrap();
         write(&root, &[&root, &share.join("member")]);
         let projects = Workspace::load(&root).unwrap().unwrap().projects;
-        assert_eq!(projects, [root, dunce::canonicalize(share.join("member")).unwrap()]);
+        assert_eq!(projects, [root, ide_core::canonicalize(share.join("member")).unwrap()]);
     }
 
     #[test]
     fn invalid_location_does_not_create_a_folder_inside_a_project() {
         let tmp = tempfile::tempdir().unwrap();
-        let project = dunce::canonicalize(tmp.path()).unwrap();
+        let project = ide_core::canonicalize(tmp.path()).unwrap();
         let root = project.join("workspace");
         assert!(Workspace::save(&root, "Invalid", vec![project], true).is_err());
         assert!(!root.exists());

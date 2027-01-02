@@ -13,6 +13,7 @@ import { tx } from "@/platform/i18n";
 
 const ObjectDialogs = lazyComponent(() => import("./ObjectDialogs").then((m) => m.ObjectDialogs));
 const ExportDialog = lazyComponent(() => import("./ExportDialog").then((m) => m.ExportDialog));
+const CsvFormatsDialog = lazyComponent(() => import("./CsvFormatsDialog").then((m) => m.CsvFormatsDialog));
 const HistoryDialog = lazyComponent(() => import("./DataDialogs").then((m) => m.HistoryDialog));
 const ImportDialog = lazyComponent(() => import("./DataDialogs").then((m) => m.ImportDialog));
 const SchemaCompareDialog = lazyComponent(() => import("./SchemaCompareDialog").then((m) => m.SchemaCompareDialog));
@@ -63,6 +64,14 @@ function PasswordDialog({ source, resolve }: { source: DataSource; resolve: (ok:
         />
         <span />
         <Checkbox checked={save} onChange={setSave} label="Save password" />
+        {source.driver === "postgres" && (
+          <>
+            <span />
+            <span className={styles.formHint}>
+              <T>To use a password file, choose PostgreSQL password file in the data source.</T>
+            </span>
+          </>
+        )}
       </div>
     </Dialog>
   );
@@ -184,6 +193,24 @@ function ParamsDialog({
   );
 }
 
+/** SQL to read and copy. */
+function SqlTextDialog({ title, text, width }: { title: string; text: string; width?: number }) {
+  return (
+    <Dialog
+      open
+      title={title}
+      width={width}
+      onClose={closeDialog}
+      buttons={[
+        { label: "Close", role: "cancel" },
+        { label: "Copy to Clipboard", onClick: () => void writeClipboardText(text) },
+      ]}
+    >
+      <CodePreview sql text={text} className={styles.exportPreviewText} />
+    </Dialog>
+  );
+}
+
 /** Overlay host: whichever dialog the store asks for. */
 export function DatabaseDialogs() {
   const dialog = useDatabase((s) => s.dialog);
@@ -198,23 +225,19 @@ export function DatabaseDialogs() {
       />
     );
   if (dialog.kind === "params") return <ParamsDialog names={dialog.names} resolve={dialog.resolve} />;
-  if (dialog.kind === "ddlPreview")
+  if (dialog.kind === "ddlPreview") return <SqlTextDialog title="DDL" text={dialog.text} />;
+  if (dialog.kind === "pendingChanges")
     return (
-      <Dialog
-        open
-        title="DDL"
-        onClose={closeDialog}
-        buttons={[
-          { label: "Close", role: "cancel" },
-          { label: "Copy to Clipboard", onClick: () => void writeClipboardText(dialog.text) },
-        ]}
-      >
-        <CodePreview sql text={dialog.text} className={styles.exportPreviewText} />
-      </Dialog>
+      <SqlTextDialog
+        width={720}
+        title="Preview Pending Changes"
+        text={dialog.statements.map((s) => `${s};`).join("\n")}
+      />
     );
   if (dialog.kind === "export")
     return <ExportDialog data={dialog.data} source={dialog.source} initialFormat={dialog.format} />;
-  if (dialog.kind === "compareSchemas") return <SchemaCompareDialog initial={dialog.source} />;
+  if (dialog.kind === "csvFormats") return <CsvFormatsDialog />;
+  if (dialog.kind === "compareSchemas") return <SchemaCompareDialog initial={dialog} />;
   if (dialog.kind === "history") return <HistoryDialog key={dialog.id} id={dialog.id} path={dialog.path} />;
   if (dialog.kind === "import")
     return (

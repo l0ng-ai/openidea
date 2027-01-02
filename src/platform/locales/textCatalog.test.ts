@@ -82,7 +82,20 @@ const UNCHECKED_FILES = new Set([
 ]);
 
 /** Entries for text the code assembles from parts, which no literal spells out. */
-const BUILT_AT_RUNTIME = new Set<string>([]);
+const BUILT_AT_RUNTIME = new Set<string>([
+  // crates/ide-tools/src/vue.rs, with the release of Vue 2 projects filled in.
+  "This project needs Vue Language Server 3.0.x. Install it from the project's Settings › Languages & Frameworks › Language Servers.",
+  // crates/ide-agent/src/skill_installer.rs and plugins/mod.rs, with "skill" or "plugin" filled in.
+  "Preview the skill again before installing it",
+  "{repository}: GitHub returned a truncated file listing; the skill cannot be verified",
+  "{repository}: GitHub returned a truncated file listing; the plugin cannot be verified",
+  "{path} is a symlink or file, not a skill folder",
+  "{path} is a symlink or file, not a plugin folder",
+  "Invalid plugin name `{name}`",
+  "Invalid marketplace name `{name}`",
+  "Invalid GitHub owner {name}",
+  "Invalid GitHub repository {name}",
+]);
 
 /** Text that stays as written in every locale: names, code, formats, shortcuts. */
 const UNTRANSLATED = new Set<string>([
@@ -94,6 +107,7 @@ const UNTRANSLATED = new Set<string>([
   "Cargo",
   "CMake",
   "Flutter",
+  "Go Playground",
   "Prettier",
   "oxfmt",
   "Biome",
@@ -102,11 +116,13 @@ const UNTRANSLATED = new Set<string>([
   "Cypress",
   "IntelliJ IDEA",
   "GitHub",
+  "Composer",
   "PHPStan",
   "PHP-CS-Fixer",
   "Laravel Pint",
   "Xdebug",
   "Zig",
+  "YAML",
   // Resource kinds of a browser's network panel
   "Fetch/XHR",
   "JS",
@@ -122,6 +138,7 @@ const UNTRANSLATED = new Set<string>([
   "python:3.12",
   // The Laravel Pint configuration file placeholder.
   "pint.json",
+  "composer.json",
   // Go environment variables and placeholder values
   "CGO",
   "GOPROXY",
@@ -141,6 +158,7 @@ const UNTRANSLATED = new Set<string>([
   "SSH",
   "WSL",
   "example.com",
+  "proxy.example.com",
   // The WebDAV settings username placeholder.
   "user@example.com",
   "java",
@@ -246,6 +264,7 @@ const UNTRANSLATED = new Set<string>([
   "IDE",
   "localhost",
   "mod tests",
+  "MongoDB",
   "Windows (\\r\\n)",
   // Terms, keywords and acronyms kept in English
   "DDL",
@@ -253,6 +272,7 @@ const UNTRANSLATED = new Set<string>([
   "GOROOT",
   "HEAD",
   "HTTP",
+  "SOCKS5",
   "JAR",
   "JDK",
   "JDK 1.4.x",
@@ -766,4 +786,20 @@ describe.each(Object.keys(catalogs))("source-text catalog %s", (locale) => {
     const stale = Object.keys(catalog).filter((key) => !scan.literals.has(shape(key)) && !BUILT_AT_RUNTIME.has(key));
     expect(stale).toEqual([]);
   });
+});
+
+it("translates the Invert Boolean menu and hint text in Chinese", () => {
+  const zh = catalogs.zh as Record<string, string>;
+  expect(zh["Invert Boolean…"]).toBe("反转布尔值…");
+  expect(zh["Invert Boolean is not supported for {name}"]).toBe("{name} 不支持反转布尔值");
+  expect(zh["Caret should be on a boolean variable, parameter, attribute or method"]).toBe(
+    "光标应位于布尔变量、参数、属性或方法上",
+  );
+  expect(zh["Selected code should contain a boolean variable, parameter, attribute or method"]).toBe(
+    "所选代码应包含布尔变量、参数、属性或方法",
+  );
+  expect(zh["A use through an unresolved receiver may refer to this boolean"]).toBe(
+    "通过未解析接收者的用法可能指向此布尔值",
+  );
+  expect(zh["A decorator target may refer to this boolean"]).toBe("装饰器目标可能指向此布尔值");
 });

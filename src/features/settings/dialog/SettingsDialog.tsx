@@ -7,10 +7,14 @@
  * fallback for the browser build and tests.
  */
 import { PhoneStack } from "@/ui/PhoneStack";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { reducedMotion } from "@/platform/motion";
+import { isThemeChoiceId } from "@/platform/themes";
+import { applyPhoneZoom, isPhoneZoomClient, loadPhoneZoom } from "@/platform/zoom";
+import { previewTheme } from "@/workbench/theme";
 import { useFormFactor } from "@/platform/formFactor";
 import {
   SettingsFormContext,
@@ -54,6 +58,7 @@ import {
 import {
   applySettings,
   closeSettings,
+  externalKey,
   pendingChanges,
   resetPage,
   selectNextPage,
@@ -135,7 +140,7 @@ function ScopeSwitch({ pageId, scope }: { pageId: string; scope: Scope }) {
           className={clsx(styles.scopeButton, scope === value && styles.scopeOn)}
           onClick={() => setPageScope(pageId, value)}
         >
-          {label}
+          {tx(label)}
         </button>
       ))}
     </div>
@@ -157,9 +162,17 @@ function PageHost({
   onReset: () => void;
 }) {
   const pageId = node?.key ?? "";
+  const query = useSettingsDialog((s) => s.query);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const hasProject = useProject((s) => !!s.project);
   const newProjects = useSettingsDialog((s) => s.newProjects);
   const history = useSettingsDialog((s) => s.history);
+  // Scroll the first matching option into view when the page or search text changes, not on edits.
+  useEffect(() => {
+    if (!query) return;
+    const first = bodyRef.current?.querySelector<HTMLElement>("[data-search-match]");
+    first?.scrollIntoView?.({ block: "center", inline: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
+  }, [pageId, query]);
   const spec = page ? builtinSpec(page.id) : undefined;
   const projectScope = !!(spec?.projectScope ?? page?.projectScope) && hasProject && !newProjects;
   const scopeKey = spec?.scopeGroup ?? pageId;
@@ -235,17 +248,31 @@ function PageHost({
             {scope === "project" && (
               <div className={styles.scopeNote}>
                 <Icon name="info" size={14} />
-                <T>Saved to .openidea/settings.toml in this project; overrides the global value.</T>
+                {pageId === "build.deployment" ? (
+                  <T>
+                    New servers, groups and the default are saved for this project. Changes to a global server apply to
+                    all projects.
+                  </T>
+                ) : (
+                  <T>Saved to .openidea/settings.toml in this project; overrides the global value.</T>
+                )}
               </div>
             )}
             {globalNote && (
               <div className={styles.scopeNote}>
                 <Icon name="info" size={14} />
-                <T>Saved to the global settings: used by new projects and by projects without their own value.</T>
+                {pageId === "build.deployment" ? (
+                  <T>Global servers are available in every project unless a project server has the same name.</T>
+                ) : (
+                  <T>Saved to the global settings: used by new projects and by projects without their own value.</T>
+                )}
               </div>
             )}
-            <div className={clsx(styles.pageBody, page?.bleed && styles.pageBodyBleed)}>
-              <PageErrorBoundary pageId={pageId}>{Body ? <Body /> : <GroupPage node={node} />}</PageErrorBoundary>
+            <div className={clsx(styles.pageViewport, query && styles.searching)}>
+              {query && <div className={styles.searchScrim} data-search-scrim aria-hidden="true" />}
+              <div ref={bodyRef} className={clsx(styles.pageBody, page?.bleed && styles.pageBodyBleed)}>
+                <PageErrorBoundary pageId={pageId}>{Body ? <Body /> : <GroupPage node={node} />}</PageErrorBoundary>
+              </div>
             </div>
           </SettingsHeaderSlotContext.Provider>
         </SettingsPageFocusContext.Provider>
@@ -287,6 +314,26 @@ export function SettingsLayout() {
   const treeRef = useRef<TreeHandle>(null);
   const phone = useFormFactor((s) => s.formFactor === "phone");
   const [showPage, setShowPage] = useState(false);
+
+  // The phone stack unmounts Appearance on Back. Its preview belongs to the draft.
+  const draftTheme = staged["global|appearance.theme"]?.value;
+  useEffect(() => {
+    if (!phone || !isThemeChoiceId(draftTheme)) return;
+    previewTheme(draftTheme);
+    return () => previewTheme(null);
+  }, [phone, draftTheme]);
+
+  const draftPhoneZoom = stagedExternal[externalKey("appearance", "phone.zoom")]?.value;
+  useEffect(() => {
+    if (!isPhoneZoomClient()) return;
+    applyPhoneZoom(typeof draftPhoneZoom === "number" ? draftPhoneZoom : loadPhoneZoom());
+  }, [draftPhoneZoom]);
+  useEffect(
+    () => () => {
+      if (isPhoneZoomClient()) applyPhoneZoom(loadPhoneZoom());
+    },
+    [],
+  );
 
   const tree = useMemo(() => buildPageTree(pages.values()), [pages]);
   const filtered = useMemo(() => filterPageTree(tree, query, pageLabels), [tree, query]);
@@ -452,8 +499,11 @@ export function SettingsLayout() {
 
 /** OK / Cancel / Apply, ordered per platform by the dialog primitive. */
 function useSettingsButtons(): DialogButton[] {
-  const { staged, stagedSecrets, stagedExternal, base, globalBase, saving } = useSettingsDialog();
-  const pending = useMemo(() => pendingChanges({ base, globalBase, staged }).length > 0, [base, globalBase, staged]);
+  const { staged, stagedSecrets, stagedExternal, base, globalBase, desktopBase, saving } = useSettingsDialog();
+  const pending = useMemo(
+    () => pendingChanges({ base, globalBase, desktopBase, staged }).length > 0,
+    [base, globalBase, desktopBase, staged],
+  );
   const ok = async () => {
     if (await applySettings()) closeSettings();
   };

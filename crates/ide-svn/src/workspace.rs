@@ -8,7 +8,7 @@ use ide_core::error::ErrorKind;
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use ide_vcs::TextEncoding;
 use parking_lot::RwLock;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -176,7 +176,7 @@ impl WorkingCopy {
     /// Runs `svn info` and nothing that changes the working copy.
     pub fn discover(path: &Path, ctx: Arc<SvnContext>) -> IdeResult<Option<Self>> {
         let start = if path.is_file() { path.parent().unwrap_or(path) } else { path };
-        let start = dunce::canonicalize(start).unwrap_or_else(|_| start.to_path_buf());
+        let start = ide_core::canonicalize(start).unwrap_or_else(|_| start.to_path_buf());
         let Some(top) = start.ancestors().find(|d| d.join(".svn").is_dir()) else { return Ok(None) };
         let svn = Svn::new(ctx, top)?;
         // An unversioned folder inside the checkout belongs to the versioned one above it.
@@ -188,7 +188,7 @@ impl WorkingCopy {
             };
             let Some(info) = info.into_iter().next() else { continue };
             let wc_root = info.wc_root.as_deref().map(PathBuf::from).unwrap_or_else(|| top.to_path_buf());
-            let wc_root = dunce::canonicalize(&wc_root).unwrap_or(wc_root);
+            let wc_root = ide_core::canonicalize(&wc_root).unwrap_or(wc_root);
             let svn = Svn { cwd: root.to_path_buf(), ..svn };
             return Ok(Some(Self {
                 root: root.to_path_buf(),
@@ -484,20 +484,25 @@ impl WorkingCopy {
             own.extend(listed.into_iter().filter(|e| links.iter().any(|l| l.as_path() == Path::new(&e.path))));
         }
         // A file in an unversioned folder is not in `svn status` (its folder is): it is unversioned too.
+        let listed: HashMap<&Path, &str> = own.iter().map(|e| (Path::new(&e.path), e.item.as_str())).collect();
+        let mut added = HashSet::new();
         for path in &inside {
-            let listed = own.iter().any(|e| Path::new(&e.path) == path.as_path());
-            if !listed && path.symlink_metadata().is_ok() && self.unversioned_top(path, &mut versioned)?.is_some() {
-                own.push(StatusEntry::unversioned(path.to_string_lossy().into_owned()));
+            if !listed.contains_key(path.as_path())
+                && path.symlink_metadata().is_ok()
+                && self.unversioned_top(path, &mut versioned)?.is_some()
+            {
+                added.insert(path.as_path());
             }
         }
         let whole: Vec<PathBuf> = plain
             .iter()
-            .filter(|path| match own.iter().find(|e| Path::new(&e.path) == path.as_path()) {
-                Some(e) => matches!(e.item.as_str(), "unversioned" | "added" | "deleted" | "missing" | "replaced"),
-                None => path.is_dir(),
+            .filter(|path| match listed.get(path.as_path()) {
+                Some(item) => matches!(*item, "unversioned" | "added" | "deleted" | "missing" | "replaced"),
+                None => added.contains(path.as_path()) || path.is_dir(),
             })
             .cloned()
             .collect();
+        own.extend(added.iter().map(|path| StatusEntry::unversioned(path.to_string_lossy().into_owned())));
         let mut entries = own;
         if !whole.is_empty() {
             entries.extend(self.entries(&whole)?);
@@ -860,7 +865,7 @@ mod tests {
     #[test]
     fn a_folder_that_is_a_link_is_found_above_a_path() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir_all(root.join("real")).unwrap();
         // Joined part by part: `mklink` reads a `/` in a Windows path as a switch.
         let link = root.join("new").join("link");

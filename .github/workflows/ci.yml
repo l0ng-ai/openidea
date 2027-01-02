@@ -12,6 +12,7 @@ permissions:
   contents: read
 
 concurrency:
+  # cancel-ci-on-close.yml joins a pull request's group by this name.
   group: ci-${{ github.ref }}
   # A newer push supersedes a pull request's run in progress. Runs on main and in the merge
   # queue finish, so a broken main shows up and the queue's required checks report.
@@ -61,7 +62,7 @@ jobs:
           ci='^\.github/(workflows/ci\.yml|actions/)'
           docs='^(docs/|\.agents/|\.claude/|\.idea/|\.github/ISSUE_TEMPLATE/|\.github/pull_request_template\.md$|[^/]+\.md$|LICENSE$|NOTICE$)'
           # Frontend-only paths. The Rust code embeds a few files under src/; those stay out.
-          web='^(src/|e2e/|perf/|public/|scripts/|smoke/|evals/|index\.html$|vite\.config\.ts$|tsconfig[^/]*\.json$|knip\.ts$|playwright\.config\.ts$|\.oxlintrc\.json$|\.oxfmtrc\.json$)'
+          web='^(src/|e2e/|perf/|public/|scripts/|smoke/|index\.html$|vite\.config\.ts$|tsconfig[^/]*\.json$|knip\.ts$|playwright\.config\.ts$|\.oxlintrc\.json$|\.oxfmtrc\.json$)'
           embedded='^src/(bindings\.ts|styles/tokens\.css|features/plugins/views/frame-bridge\.js|platform/keymaps/)'
           # Paths the frontend checks never read...
           backend='^(crates/|src-tauri/|sdk/|wit/|java/|fixtures/|Cargo\.(toml|lock)$|deny\.toml$|rustfmt\.toml$|rust-toolchain(\.toml)?$|\.cargo/)'
@@ -105,8 +106,10 @@ jobs:
     permissions:
       contents: read
     # A Windows build that misses the Rust cache spends ~50 minutes compiling before the tests run;
-    # on macOS clippy plus the test build alone take ~45 minutes.
-    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 60 || 75 }}
+    # on a slow macOS runner clippy and the test build take up to ~75 minutes, the tests ~30 more.
+    # Linux without a cache takes ~30 minutes to compile, then more than 27 for the tests; a job
+    # that is cancelled at the limit saves no cache either.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -392,7 +395,8 @@ jobs:
     name: Frontend
     needs: changes
     if: needs.changes.outputs.frontend == 'true'
-    timeout-minutes: 30
+    # The unit suite alone takes about 30 minutes on a hosted ubuntu-latest runner, over 44 on a slow one.
+    timeout-minutes: 60
     runs-on: ${{ vars.SELFHOSTED_RUNNERS == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "openidea-selfhosted"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -419,6 +423,7 @@ jobs:
       - run: pnpm knip
       - run: pnpm test
       - run: pnpm build
+      - run: pnpm check:bundle
 
   # A backend-only change can still drop a string the text catalog uses: run that one test.
   catalog:
@@ -443,7 +448,7 @@ jobs:
     name: E2E (${{ matrix.shard }}/4)
     needs: changes
     if: needs.changes.outputs.e2e == 'true'
-    timeout-minutes: 45
+    timeout-minutes: 60
     # ubuntu-latest now resolves to 26.04, where Playwright's --with-deps apt list no longer
     # resolves (25 'Unable to locate package' errors); pin the E2E shards to 24.04 until
     # Playwright supports 26.04.

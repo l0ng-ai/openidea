@@ -1,10 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { registerAction } from "@/platform/actions";
+import { useProject } from "@/platform/project";
 import { formatPattern, formatTimestamp } from "@/platform/dateFormat";
 import { usePlatform } from "@/platform/platformInfo";
 import { resolveThemeId } from "@/workbench/theme";
 import { useCompactMode } from "@/ui/density";
 import { useTreeStickyScroll } from "@/ui/treeStickyScroll";
-import { applyAppearanceOptions, nextZoom, SMALL_TREE_INDENT } from "../appearanceRuntime";
+import { applyAppearanceOptions, installIdleSave, nextZoom, SMALL_TREE_INDENT } from "../appearanceRuntime";
 import { smoothScrollingHint } from "../pages/behavior";
 import { validateSettings } from "../model/schema";
 import { validateGeneralExtras, validateAppearanceExtras, validateNotifications } from "../model/behaviorSchema";
@@ -223,6 +225,14 @@ describe("appearance & behavior settings", () => {
     expect(validateAppearanceExtras({ smoothScrolling: "off" }).smoothScrolling).toBe(true);
   });
 
+  it("keeps the mouse wheel speed at 100% by default and within 10–400%", () => {
+    expect(validateAppearanceExtras({}).mouseWheelSpeed).toBe(100);
+    expect(validateAppearanceExtras({ mouseWheelSpeed: 50 }).mouseWheelSpeed).toBe(50);
+    expect(validateAppearanceExtras({ mouseWheelSpeed: 0 }).mouseWheelSpeed).toBe(10);
+    expect(validateAppearanceExtras({ mouseWheelSpeed: 900 }).mouseWheelSpeed).toBe(400);
+    expect(validateAppearanceExtras({ mouseWheelSpeed: "fast" }).mouseWheelSpeed).toBe(100);
+  });
+
   it("opens Settings in a separate window unless turned off", () => {
     expect(validateAppearanceExtras({}).settingsInSeparateWindow).toBe(true);
     expect(validateAppearanceExtras({ settingsInSeparateWindow: false }).settingsInSeparateWindow).toBe(false);
@@ -284,15 +294,29 @@ describe("appearance & behavior settings", () => {
       validateNotifications({
         groups: { vcs: { display: "weird", log: false } },
         sound: 1,
+        agentSounds: { finished: "rising", input: "siren" },
       }),
     ).toEqual({
       balloons: true,
       sound: false,
+      volume: 50,
+      agentSounds: { finished: "rising", input: "none", failed: "none" },
       systemNotifications: true,
+      flashTaskbarOnAgentRequest: true,
+      showAgentTasksOnAppIcon: true,
       terminalCompletion: "longRunning",
       terminalThresholdSeconds: 10,
       groups: { vcs: { display: "balloon", log: false } },
+      muted: [],
     });
+    expect(
+      validateNotifications({
+        muted: [{ id: "k1", title: "Shown" }, { id: "" }, { id: "  " }, 42, "k2", { id: "k3", verbatim: true }],
+      }).muted,
+    ).toEqual([
+      { id: "k1", title: "Shown", verbatim: false },
+      { id: "k3", title: "k3", verbatim: true },
+    ]);
     expect(validateNotifications({ systemNotifications: false }).systemNotifications).toBe(false);
     expect(
       validateNotifications({
@@ -305,6 +329,9 @@ describe("appearance & behavior settings", () => {
     });
     // Out-of-range numbers clamp, as every numeric setting does.
     expect(validateNotifications({ terminalThresholdSeconds: 0 }).terminalThresholdSeconds).toBe(1);
+    expect(validateNotifications({ volume: -5 }).volume).toBe(0);
+    expect(validateNotifications({ volume: 101 }).volume).toBe(100);
+    expect(validateNotifications({ volume: 33.4 }).volume).toBe(33);
     expect(
       validateNotifications({
         terminalCompletion: "all",
@@ -320,6 +347,25 @@ describe("appearance & behavior settings", () => {
 it("loads an old attach setting as ask", () => {
   expect(validateGeneralExtras({ openProjectIn: "attach" }).openProjectIn).toBe("ask");
   expect(validateGeneralExtras({ openProjectIn: "tab" }).openProjectIn).toBe("tab");
+});
+
+it("keeps idle tab hibernation off by default and clamps its idle time to 1–1440 minutes", () => {
+  expect(validateSettings({}).general.hibernateInactiveTabs).toBe(false);
+  expect(validateSettings({ general: { hibernateInactiveTabs: true } }).general.hibernateInactiveTabs).toBe(true);
+  expect(validateSettings({ general: { hibernateInactiveTabs: "on" } }).general.hibernateInactiveTabs).toBe(false);
+
+  expect(validateSettings({}).general).toMatchObject({
+    stopIdleLanguageServers: true,
+    stopIdleLanguageServersMinutes: 30,
+  });
+
+  const minutes = (hibernateInactiveTabsMinutes: unknown) =>
+    validateGeneralExtras({ hibernateInactiveTabsMinutes }).hibernateInactiveTabsMinutes;
+  expect(minutes(undefined)).toBe(30);
+  expect(minutes(0)).toBe(1);
+  expect(minutes(9999)).toBe(1440);
+  expect(minutes(45)).toBe(45);
+  expect(minutes("soon")).toBe(30);
 });
 
 it("clamps projectColorStrength to 10–70% and scales the header wash only when it leaves the 22% default", () => {
@@ -419,5 +465,25 @@ describe("update channel", () => {
       for (const key of ["Update channel", "Stable", "Nightly", hint])
         expect(text[key], `${langs[i]}: ${key}`).toBeTruthy();
     });
+  });
+});
+
+describe("save files if the IDE is idle", () => {
+  it("saves all but untitled buffers once input stops (#11305)", async () => {
+    vi.useFakeTimers();
+    const runs: unknown[] = [];
+    const unregister = registerAction({ id: "file.save", title: "Save All", run: ({ arg }) => void runs.push(arg) });
+    useProject.setState({ project: { root: "/p" } as never });
+    const stop = installIdleSave(() => ({ enabled: true, seconds: 15 }));
+    try {
+      window.dispatchEvent(new KeyboardEvent("keydown"));
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(runs).toEqual([{ skipUntitled: true }]);
+    } finally {
+      stop();
+      unregister();
+      useProject.setState({ project: null } as never);
+      vi.useRealTimers();
+    }
   });
 });

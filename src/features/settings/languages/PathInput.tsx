@@ -35,7 +35,12 @@ export function PathField({ k, placeholder, title, id, file, ...aria }: PathFiel
         size="small"
         title="Browse…"
         onClick={async () => {
-          const p = await choosePath({ directory: !file, title: tx(title), defaultPath: value || undefined });
+          const p = await choosePath({
+            directory: !file,
+            title: tx(title),
+            defaultPath: value || undefined,
+            keepLinks: true,
+          });
           if (p) set(p);
         }}
       />

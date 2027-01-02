@@ -32,6 +32,7 @@ class SystemBarsPlugin(private val activity: Activity) : Plugin(activity) {
       val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
       controller.isAppearanceLightStatusBars = light
       controller.isAppearanceLightNavigationBars = light
+      (activity as? MainActivity)?.applyTopInset()
       invoke.resolve()
     }
   }

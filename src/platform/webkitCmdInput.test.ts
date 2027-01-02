@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CMD_BEFOREINPUT_WINDOW_MS, installMacCmdInputGuard } from "./webkitCmdInput";
+import { CMD_BEFOREINPUT_WINDOW_MS, insertPastCmdGuard, installMacCmdInputGuard } from "./webkitCmdInput";
 
 describe("installMacCmdInputGuard", () => {
   let now = 1000;
@@ -32,6 +32,12 @@ describe("installMacCmdInputGuard", () => {
   afterEach(() => {
     uninstall();
     document.body.innerHTML = "";
+  });
+
+  it("lets the IDE's own text insertion through after a Cmd key (Toggle Case in a text field)", () => {
+    fireKeyDown(input, { key: "U", code: "KeyU", metaKey: true, shiftKey: true });
+    expect(insertPastCmdGuard(() => fireBeforeInput(input, "insertText", "abc").defaultPrevented)).toBe(false);
+    expect(fireBeforeInput(input, "insertText", "u").defaultPrevented).toBe(true);
   });
 
   it("drops stray ABC and Pinyin beforeinput text after Cmd+/ in the editor", () => {

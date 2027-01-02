@@ -31,6 +31,7 @@ import {
 } from "@floating-ui/react-dom";
 import { screenInsets } from "./screenInsets";
 import { lockDragCursor } from "./dragCursor";
+import { useExitFade } from "./exitFade";
 import { FOCUSABLE, onWindowDeactivate, openLayer, trapTab } from "./popupState";
 import { tx } from "@/platform/i18n";
 import styles from "./Popup.module.css";
@@ -45,6 +46,7 @@ export type PopupAnchor =
   | RefObject<Element | null>
   | { x: number; y: number }
   | "center"
+  | "top-center"
   | null;
 
 export interface PopupProps {
@@ -100,21 +102,62 @@ const TEXT_FIELD =
   "input:not([type=checkbox]):not([type=radio]):not([type=button]), textarea, [contenteditable]:not([contenteditable='false'])";
 const isTouchScreen = () => document.documentElement.hasAttribute("data-touch");
 
+// A touch can synthesize a click after dismissal has unmounted the popup. Keep native
+// scrolling and let a new gesture (or keyboard activation) through immediately.
+function consumeOutsideTap(event: PointerEvent, doc: Document) {
+  event.stopPropagation();
+  event.preventDefault();
+  const controller = new AbortController();
+  const options = { capture: true, signal: controller.signal };
+  const clear = () => controller.abort();
+  doc.addEventListener("pointerdown", clear, options);
+  doc.addEventListener("pointercancel", clear, options);
+  // WebKit also sends compatibility mouse events unless the touch itself is cancelled.
+  doc.addEventListener(
+    "touchend",
+    (end) => {
+      end.preventDefault();
+      end.stopPropagation();
+      clear();
+    },
+    { ...options, passive: false },
+  );
+  doc.addEventListener(
+    "click",
+    (click) => {
+      clear();
+      if (!click.detail) return;
+      click.preventDefault();
+      click.stopImmediatePropagation();
+    },
+    options,
+  );
+}
+
 /** Space kept from the window's edges: 6px past the status bar, notch and keyboard of a phone. */
 const edgePadding = () => {
   const i = screenInsets();
   return { top: i.top + 6, right: i.right + 6, bottom: i.bottom + 6, left: i.left + 6 };
 };
 
+type Scrolled = { element: Element; top: number }[];
+
+/** `popup` and the lists in it that are scrolled: at their natural height they go back to the top. */
+const scrolledIn = (popup: HTMLElement): Scrolled =>
+  [popup, ...popup.querySelectorAll("*")]
+    .filter((element) => element.scrollTop > 0)
+    .map((element) => ({ element, top: element.scrollTop }));
+
 const measureNaturalHeight: Middleware = {
   name: "measureNaturalHeight",
   fn({ elements, middlewareData }) {
     // Keep the new cap through internal flip/size restarts, not through the next update.
     if (middlewareData.measureNaturalHeight) return {};
-    const scrollTop = elements.floating.scrollTop;
+    const limited = !!elements.floating.style.maxHeight;
+    const scrolled = limited ? scrolledIn(elements.floating) : [];
     elements.floating.style.removeProperty("overflow-y");
     const previousLimit = elements.floating.style.removeProperty("max-height");
-    return { data: { scrollTop }, reset: previousLimit ? { rects: true } : undefined };
+    return { data: { scrolled }, reset: previousLimit ? { rects: true } : undefined };
   },
 };
 
@@ -142,7 +185,7 @@ function watchPopupSize(reference: Element | VirtualElement, floating: HTMLEleme
 }
 
 function toReference(anchor: PopupAnchor): Element | VirtualElement | null {
-  if (!anchor || anchor === "center") return null;
+  if (!anchor || typeof anchor === "string") return null;
   if ("current" in anchor) return anchor.current;
   if ("getBoundingClientRect" in anchor) return anchor;
   const { x, y } = anchor;
@@ -187,7 +230,8 @@ function PopupInner({
   const window = document.defaultView!;
   const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
   const moved = position !== null;
-  const centered = anchor === "center" && !moved;
+  const centered = typeof anchor === "string" && !moved;
+  const topCentered = centered && anchor === "top-center";
   const reference = toReference(position ?? anchor);
   const hasInlineMaxHeight = style?.maxHeight != null && style.maxHeight !== "";
   const atPoint = !!anchor && typeof anchor === "object" && "x" in anchor && !("getBoundingClientRect" in anchor);
@@ -230,8 +274,8 @@ function PopupInner({
             // A popup as wide as its content: a scrollbar that only appears on overflow takes its
             // width from the content (menu labels get cut). Always shown, it widens the popup instead.
             if (rects.floating.height > maxHeight && !(fitToScreen && resizable)) floatingStyle.overflowY = "scroll";
-            const scrollTop = middlewareData.measureNaturalHeight?.scrollTop;
-            if (scrollTop) elements.floating.scrollTop = scrollTop;
+            const scrolled = (middlewareData.measureNaturalHeight?.scrolled ?? []) as Scrolled;
+            for (const { element, top } of scrolled) element.scrollTop = top;
           }
           const anchorLimit = maxWidthOverAnchor === undefined ? Infinity : rects.reference.width + maxWidthOverAnchor;
           const width = Math.max(0, Math.min(availableWidth, anchorLimit));
@@ -267,6 +311,7 @@ function PopupInner({
     whileElementsMounted: resizable || maxWidthOverAnchor !== undefined ? watchPopupSize : autoUpdate,
   });
   const elRef = useRef<HTMLDivElement | null>(null);
+  useExitFade(elRef);
   const onCloseRef = useRef(onClose);
   useLayoutEffect(() => {
     onCloseRef.current = onClose;
@@ -313,6 +358,9 @@ function PopupInner({
       if (layer.containsFromHere(target)) return;
       const ref = toReference(anchor);
       if (ref instanceof Element && ref.contains(target)) return;
+      if (e.pointerType === "touch" && document.documentElement.dataset.formFactor === "phone") {
+        consumeOutsideTap(e, document);
+      }
       onCloseRef.current("outside");
     };
     document.addEventListener("keydown", onKey);
@@ -434,11 +482,12 @@ function PopupInner({
           },
         }));
       }
+      // A top-centered popup grows equally on both sides as its right edge follows the pointer.
+      const maxWidth = topCentered
+        ? window.innerWidth - 12
+        : (x === "left" ? rect.right : window.innerWidth - rect.left) - 6;
       last = {
-        w: Math.min(
-          Math.max(rect.width + dx, minWidth),
-          (x === "left" ? rect.right : window.innerWidth - rect.left) - 6,
-        ),
+        w: Math.min(Math.max(rect.width + (topCentered ? 2 * dx : dx), minWidth), maxWidth),
         h: Math.min(
           Math.max(rect.height + dy, minHeight),
           (y === "top" ? rect.bottom : window.innerHeight - rect.top) - 6,
@@ -477,7 +526,13 @@ function PopupInner({
       aria-describedby={aria["aria-describedby"]}
       tabIndex={-1}
       onPointerDown={draggable ? drag : undefined}
-      className={clsx(styles.popup, centered && styles.centered, !unstyled && styles.surface, className)}
+      className={clsx(
+        styles.popup,
+        centered && styles.centered,
+        topCentered && styles.topCentered,
+        !unstyled && styles.surface,
+        className,
+      )}
       data-positioned={centered || isPositioned || undefined}
       data-resized={size ? "" : undefined}
       style={{

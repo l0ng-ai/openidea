@@ -3,6 +3,7 @@
  * Application, Spring Boot, Compound) and the helpers that turn a type's params into the launched
  * command line. Other features contribute types with `registerRunConfigType`.
  */
+import { isUProject } from "./unreal";
 import { isJvmApplication, parseJavaArgs } from "@/platform/javaLaunch";
 import type { RunConfig } from "@/platform/ipc";
 import { registerRunConfigType, useRunConfigTypes, type RunConfigTypeContribution } from "@/workbench/contributions";
@@ -27,16 +28,19 @@ import { xcodeType } from "./xcodeType";
 import { androidType } from "./androidType";
 import { tomcatType } from "./tomcat";
 import { goBuildType, goTestType } from "./goTypes";
+import { cargoType, isCargoTest } from "./cargoType";
 
 import { dotnetProjectType, dotnetTestType } from "./dotnetTypes";
 import { rakeType, rspecType, rubyScriptType } from "./rubyTypes";
 import { celeryType } from "./celeryTypes";
+import { djangoServerType } from "./djangoServerType";
 import { djangoTestType } from "./djangoTypes";
 import { fastapiType, flaskType } from "./pythonWebTypes";
+import { sphinxType } from "./sphinxType";
 import { doctestType, pythonType, unittestType } from "./pythonTypes";
 import { phpunitType } from "./phpunitTypes";
 import { cypressType } from "./cypressType";
-import { UNITY_CONFIG_KIND } from "./unity";
+import { UNITY_CONFIG_KIND, unityConsoleType, unityTestType } from "./unity";
 
 export const COMPOUND = "compound";
 
@@ -210,8 +214,6 @@ const godot: RunConfigTypeContribution = {
     };
   },
 };
-
-const isUProject = (a: string) => !a.startsWith("-") && /\.uproject$/i.test(a);
 
 /**
  * Unreal Engine: `<editor> <project>.uproject [-game|-server]`. The editor comes from the
@@ -613,6 +615,8 @@ export const BUILTIN_TYPES: readonly RunConfigTypeContribution[] = [
     fields: [],
     commandLine: () => null,
   },
+  unityConsoleType,
+  unityTestType,
   shell,
   program,
   npm,
@@ -634,14 +638,17 @@ export const BUILTIN_TYPES: readonly RunConfigTypeContribution[] = [
   rakeType,
   rspecType,
   djangoTestType,
+  djangoServerType,
   flaskType,
   fastapiType,
   celeryType,
+  sphinxType,
   phpunitType,
   dotnetProjectType,
   dotnetTestType,
   goBuildType,
   goTestType,
+  cargoType,
   applicationType,
   jarApplicationType,
   springBootType,
@@ -687,7 +694,7 @@ export function formParams(config: RunConfig, type = typeForConfig(config)): Rec
     return { ...config.params };
   if (type.id === COMPOUND) return {};
   // No command line to fall back to: the form stays, and an emptied field shows as required.
-  if (type.debugOnly) return { ...config.params };
+  if (type.debugOnly || type.noProcess) return { ...config.params };
   const derived = type.paramsFrom?.(config);
   if (!derived) return null;
   // Only when the form reproduces exactly what runs today.
@@ -704,16 +711,18 @@ export function formParams(config: RunConfig, type = typeForConfig(config)): Rec
 export function withParams(config: RunConfig, params: Record<string, string>, type = typeFor(config.kind)): RunConfig {
   const line = type?.commandLine(params);
   const { stopCommand: _previous, ...rest } = config;
+  const testFields = type?.isTest ? { isTest: true } : {};
   if (!line) {
-    if (type?.customForm) return { ...rest, params };
-    return { ...rest, params, command: "", args: [] };
+    if (type?.customForm) return { ...rest, ...testFields, params };
+    return { ...rest, ...testFields, params, command: "", args: [] };
   }
   return {
     ...rest,
     ...(config.kind === "dotnet" && config.beforeLaunch === undefined
       ? { beforeLaunch: [{ kind: "dotnetBuild", target: "" }] }
       : {}),
-    ...(config.kind === "cypress" ||
+    ...(type?.isTest ||
+    config.kind === "cypress" ||
     config.kind === "dotnet-test" ||
     config.kind === "django-test" ||
     config.kind === "unittest" ||
@@ -726,6 +735,9 @@ export function withParams(config: RunConfig, params: Record<string, string>, ty
     params: params.goKind ? { ...params, programArgv: JSON.stringify(parseArgs(params.programArgs ?? "")) } : params,
     ...(config.kind === "go-test" && !config.id.startsWith("template:") ? { kind: "go" } : {}),
     ...(params.goKind ? { isTest: params.goKind === "test" } : {}),
+    ...(type?.id === "cargo" && isCargoTest(config.args) !== isCargoTest(line.args)
+      ? { isTest: isCargoTest(line.args) }
+      : {}),
     command: line.command,
     args: line.args,
     // "Use classpath of module": the chosen module; else it is found again for another main class.
@@ -788,6 +800,7 @@ const TEMPLATE_KEYS = [
   "openToolWindow",
   "focusToolWindow",
   "emulateTerminal",
+  "elevated",
   "target",
   "composeOverride",
 ] as const satisfies ReadonlyArray<keyof RunConfig>;
@@ -843,8 +856,8 @@ export function newConfigOfType(
     local: true,
     ...(folder ? { folder } : {}),
   };
-  // A new Shell Script runs in a terminal, as IDEA's "Execute in the terminal" does by default.
-  if (type.id === "shell") base.emulateTerminal = true;
+  // New Shell Script and npm configurations run in a terminal by default so interactive prompts work.
+  if (type.id === "shell" || type.id === "npm") base.emulateTerminal = true;
   const copied: Partial<RunConfig> = {};
   if (template) {
     for (const key of TEMPLATE_KEYS) {

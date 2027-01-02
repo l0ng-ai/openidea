@@ -11,11 +11,13 @@ import { executeAction, type Action } from "@/platform/actions";
 import { t, tx } from "@/platform/i18n";
 import { call, commands, isCancelled, isTauri } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
-import { isWebMode } from "@/platform/webBridge";
+import { isWebMode, webTab } from "@/platform/webBridge";
 import {
   basename,
+  closeProject,
   confirmLeaveProject,
   dirname,
+  markStartupLaunchedProject,
   openLightEdit,
   openLightEditUntitled,
   openProject,
@@ -26,12 +28,19 @@ import { confirmProjectTrust } from "@/platform/projectTrust";
 import { ask, confirm } from "@/workbench/messages";
 import { connectRemote, isRemoteWindow, parseRemoteLocation } from "@/platform/remote";
 import { holdSplash } from "@/platform/splash";
+import { featuresReady } from "@/platform/startupReadiness";
+import { releaseStartupSplash, startupLaunchHandlingInstalled } from "@/platform/startupSplash";
 import { editorService, maybeEditorService, notifications } from "@/workbench/contributions";
-import { chooseProjectWindow, openRemoteProject, type ProjectWindowOverride } from "@/workbench/projectWindow";
+import {
+  chooseProjectWindow,
+  openRemoteProject,
+  requestProjectWindow,
+  type ProjectWindowOverride,
+} from "@/workbench/projectWindow";
 import { openTabColorPicker } from "@/workbench/TabColorPicker";
 import { cycleWindowTab, useWindowGroup } from "@/platform/windowGroups";
-import { editorSwitching } from "@/editor/api";
-import { showWorkspaceDialog } from "./WorkspaceDialog";
+import { hasUnsavedChanges } from "./closeGuard";
+import { showWorkspaceDialog } from "./workspaceDialogState";
 import { sharedWindowActions } from "./sharedWindowActions";
 
 export const LAUNCH_EVENT = "openidea://launch";
@@ -153,16 +162,42 @@ export async function openPaths(
  * show its Welcome screen under the question. A WSL folder opens as a remote project, whose
  * window asks about the distribution's folder itself.
  */
+async function confirmNewWindow(path: string) {
+  if (!(await commands.wslResolve(path).catch(() => null))) await confirmProjectTrust(path, "local");
+}
+
 async function openProjectWindow(path: string, newWindow: boolean, files: readonly string[] = [], inTab = false) {
-  if (newWindow && !(await commands.wslResolve(path).catch(() => null))) await confirmProjectTrust(path, "local");
-  return call(commands.windowOpenProject(path, newWindow, [...files], inTab));
+  if (newWindow) await confirmNewWindow(path);
+  return requestProjectWindow(path, newWindow, files, inTab);
+}
+
+/** Finish the trust prompts in this window before a new window can cover them. */
+async function openProjectFolders(paths: readonly string[]) {
+  const accepted: string[] = [];
+  for (const path of paths) {
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- only one trust prompt can be open
+      await confirmNewWindow(path);
+      accepted.push(path);
+    } catch (error) {
+      openFailed(path, error);
+    }
+  }
+  for (const path of accepted)
+    // oxlint-disable-next-line no-await-in-loop -- create windows in selection order
+    await requestProjectWindow(path, true).catch((error) => openFailed(path, error));
 }
 
 /** The phone has one window: a project opens in it, as a recent project does there. */
 async function openOnPhone(path: string, files: readonly string[]): Promise<void> {
   if (useProject.getState().project?.root === path) return openInEditor(files);
+  const { openPhoneProject, switchPhoneProject } = await import("@/phone/project");
+  const switching = switchPhoneProject(path);
+  if (switching) {
+    if (await switching) await openInEditor(files);
+    return;
+  }
   if (!(await confirmLeaveProject(false))) return;
-  const { openPhoneProject } = await import("@/phone/project");
   try {
     const next = await openPhoneProject(path);
     useProject.setState({ project: next, settings: next.settings, lightEdit: false });
@@ -190,11 +225,12 @@ export async function openProjectInWindow(
   const s = useProject.getState();
   const inNew = newWindow || s.project !== null || s.lightEdit;
   if (inNew && isWebMode()) {
-    const url = new URL(window.location.href);
+    const url = webTab() ? new URL("./", document.baseURI) : new URL(window.location.href);
     url.searchParams.set("project", path);
     url.searchParams.set("newWindow", "1");
     const opened = window.open(url.toString(), "_blank", "noopener");
-    if (opened) return;
+    // With noopener a successful browser open can also return null. Keep this tab intact.
+    if (opened || webTab()) return;
   }
   try {
     const outcome = await openProjectWindow(path, inNew, files);
@@ -237,7 +273,7 @@ export async function openProjectWithPolicy(
   }
   try {
     // A window that already has the project is focused instead.
-    const outcome = await call(commands.windowOpenProject(path, false, [...files], false));
+    const outcome = await requestProjectWindow(path, false, files);
     if (outcome.kind === "current" && (await openHere(path, failed))) await openInEditor(files);
   } catch {
     if (await openHere(path, failed)) await openInEditor(files);
@@ -324,10 +360,13 @@ async function openProjectTab(path: string, files: readonly string[], failed = o
   }
 }
 
-/** LightEdit: opens the current file's folder as a project ("Open project in" applies) and the file there. */
-export async function openLightEditFileAsProject(): Promise<void> {
+/**
+ * LightEdit: opens the folder of `file` (default: the current one) as a project ("Open project in"
+ * applies) and the file there.
+ */
+export async function openLightEditFileAsProject(file?: unknown): Promise<void> {
   if (!useProject.getState().lightEdit) return;
-  const path = maybeEditorService()?.activePath();
+  const path = typeof file === "string" ? file : maybeEditorService()?.activePath();
   if (path) await openProjectWithPolicy(dirname(path), [path]);
 }
 
@@ -359,6 +398,8 @@ export function consumeLaunch(): Promise<void> {
 
 async function consumePendingLaunch(): Promise<void> {
   if (!isTauri()) return;
+  // Editor kinds and tool windows register with the deferred features; open the launch once they are in.
+  await featuresReady();
   const launch = await commands.windowTakeLaunch().catch(() => null);
   if (!launch) return;
   try {
@@ -373,7 +414,8 @@ async function consumePendingLaunch(): Promise<void> {
         });
       });
     }
-    const files = launch.files ?? [];
+    const pendingFiles = webTab()?.files.splice(0);
+    const files = pendingFiles?.length ? pendingFiles : (launch.files ?? []);
     const positions = launch.positions ?? [];
     if (launch.project && !(await openHere(launch.project))) return;
     if (launch.diff && launch.diffBeforeFiles) {
@@ -381,6 +423,9 @@ async function consumePendingLaunch(): Promise<void> {
       await openCliDiff(diff).catch((e) => openFailed(diff.right, e));
     }
     if (launch.project) {
+      // The launch opened this window's project: an explicit launch wins over the last
+      // session's windows (startupLaunchedProject, read by the window-group restore).
+      markStartupLaunchedProject();
       await openInEditor(files, positions);
     } else if (files.length) await openFilesHere(files, positions);
     else if (launch.remote) {
@@ -395,11 +440,23 @@ async function consumePendingLaunch(): Promise<void> {
 
 /**
  * `openidea diff a.txt b.txt [base.txt]`: the two files side by side in the diff viewer (both
- * editable); with a base, the three panes left | base | right.
+ * editable); with a base, the three panes left | base | right. Two folders (or archives) open
+ * Compare Directories, as `idea diff dir1 dir2` does.
  * Without a project or LightEdit session the right file opens one first, like a launched file does.
  */
 async function openCliDiff(diff: { left: string; right: string; base?: string | null }): Promise<void> {
   const s = useProject.getState();
+  const { isArchiveComparisonPath, showDirectoryComparison } = await import("@/features/vcs/directoryCompareKind");
+  const folder = async (path: string) => {
+    const archive = isArchiveComparisonPath(path);
+    const kind = await call(commands.fsEntryKind(archive ? path.split("!")[0]! : path)).catch(() => null);
+    return kind === (archive ? "file" : "dir");
+  };
+  if (!diff.base && (await folder(diff.left)) && (await folder(diff.right))) {
+    if (!s.project && !s.lightEdit) await openLightEditUntitled().catch(() => {});
+    showDirectoryComparison(diff.left, diff.right);
+    return;
+  }
   if (!s.project && !s.lightEdit) await openLightEdit(diff.right).catch(() => {});
   const [{ openVcsDiff }, { compareFilesData }] = await Promise.all([
     import("@/features/vcs/diffInput"),
@@ -535,6 +592,7 @@ export function windowActions(): Action[] {
     },
     {
       id: "window.detachTab",
+      hidden: !!webTab(),
       title: "Move Tab to New Window",
       category: t("app.category.window"),
       when: "windowGrouped",
@@ -584,6 +642,26 @@ export function windowActions(): Action[] {
       whileProjectOpens: true,
       run: async ({ arg }) => {
         if (typeof arg === "string") await call(commands.windowGroupClose(arg));
+      },
+    },
+    {
+      id: "window.hibernateTab",
+      title: "Hibernate Project Tab",
+      hidden: true,
+      when: "windowGrouped",
+      whileProjectOpens: true,
+      run: async ({ arg }) => {
+        if (typeof arg !== "string") return;
+        try {
+          await call(commands.windowGroupHibernate(arg));
+        } catch (e) {
+          notifications().notify({
+            level: "error",
+            title: tx("Cannot hibernate tab"),
+            body: errorText(e),
+            userInitiated: true,
+          });
+        }
       },
     },
     {
@@ -690,7 +768,7 @@ export function windowActions(): Action[] {
       icon: "folder-open",
       keywords: ["light edit", "project", "folder"],
       when: "lightEdit",
-      run: openLightEditFileAsProject,
+      run: ({ arg }) => openLightEditFileAsProject(arg),
     },
     {
       // The recent lists pass `{ path, window }` when a modifier key picks the window.
@@ -719,6 +797,7 @@ export function windowActions(): Action[] {
       hidden: true,
       run: async (c) => {
         if (typeof c.arg === "string") return openProjectWithPolicy(c.arg);
+        if (Array.isArray(c.arg) && c.arg.every((p) => typeof p === "string")) return openProjectFolders(c.arg);
         const arg = c.arg as { path?: unknown; newWindow?: unknown; onFailed?: (error: unknown) => void } | null;
         if (!arg || typeof arg.path !== "string") return;
         // A caller that reports a failure in its own words ("Cloned, but…") instead of this one's.
@@ -749,30 +828,38 @@ export function windowActions(): Action[] {
   ];
 }
 
-async function closeThisWindow(): Promise<void> {
-  if (!isTauri()) return;
-  const { getCurrentWindow } = await import("@tauri-apps/api/window");
-  await getCurrentWindow().close();
-}
-
-/**
- * LightEdit: closing its last editor tab closes the window, through the close guard.
- * On macOS the last window returns to Welcome unless "Close the window instead of showing the
- * Welcome screen" is on.
- */
-export function installLightEditAutoClose(closeWindow: () => Promise<void> = closeThisWindow): () => void {
-  const editor = maybeEditorService();
-  const off = editor?.onActiveInputChange?.((input) => {
-    // A mode switch clears and re-fills the tabs in place: while it runs, the
-    // momentarily empty editor must not read as "the user closed everything".
-    if (input || !useProject.getState().lightEdit || editor?.openTabs?.().length || editorSwitching()) return;
-    void closeWindow().catch((e) => console.warn("could not close the window", e));
-  });
-  return () => off?.();
-}
-
 export function installLaunchHandling(): () => void {
   if (!isTauri()) return () => {};
+  startupLaunchHandlingInstalled();
+  const tab = webTab();
+  if (tab) {
+    tab.dirty = hasUnsavedChanges;
+    tab.openFiles = openInEditor;
+    tab.close = async () => {
+      const session = useProject.getState();
+      if (session.opening) return false;
+      if (!session.project && !session.lightEdit) return true;
+      if (!(await confirmLeaveProject(false))) return false;
+      const now = useProject.getState();
+      if (now.opening || session.project?.root !== now.project?.root || session.lightEdit !== now.lightEdit) {
+        maybeEditorService()?.cancelClose?.();
+        return false;
+      }
+      try {
+        await closeProject();
+        return true;
+      } catch (error) {
+        maybeEditorService()?.cancelClose?.();
+        throw error;
+      }
+    };
+  }
+  const offTab =
+    tab &&
+    useProject.subscribe(({ project }, prev) => {
+      if (project !== prev.project)
+        tab.projectChanged(project?.root ?? null, project?.displayName || project?.name || "OpenIDEA");
+    });
   let disposed = false;
   let unlisten: (() => void) | undefined;
   const launch = import("@tauri-apps/api/webviewWindow").then(async ({ getCurrentWebviewWindow }) => {
@@ -792,6 +879,7 @@ export function installLaunchHandling(): () => void {
   const shown = new Promise<void>((resolve) => {
     const done = () => {
       off();
+      releaseStartupSplash();
       resolve();
     };
     const off = useProject.subscribe((s) => {
@@ -803,6 +891,8 @@ export function installLaunchHandling(): () => void {
   holdSplash(shown);
   return () => {
     disposed = true;
+    offTab?.();
+    releaseStartupSplash();
     unlisten?.();
   };
 }

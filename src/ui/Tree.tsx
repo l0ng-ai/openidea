@@ -3,7 +3,9 @@
  * (↑↓←→, Enter / F4 / ⌘↓, Home/End, PageUp/PageDown, Shift-extend) and speed
  * search: typing while the tree is focused highlights matches and jumps to them
  * (↑/↓ cycle matches, Home/End first / last match, Esc clears; ←/→, Enter and
- * PageUp/PageDown close it and act as usual); `speedSearchMode="filter"` hides
+ * PageUp/PageDown close it and act as usual, except while the field's Show Only
+ * Matches filter is on: that filter stays until Escape or the query is cleared);
+ * `speedSearchMode="filter"` hides
  * rows that neither match nor contain a match.
  */
 import { useFormFactor } from "@/platform/formFactor";
@@ -24,19 +26,22 @@ import {
   type Ref,
   type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 import clsx from "clsx";
 import { observeElementOffset, observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
-import { Icon, type IconName } from "./icons";
+import type { IconName } from "./icons";
 import { Spinner } from "./Feedback";
 import { Scrollbar, hideNativeHorizontalScrollbar, hideNativeScrollbar, scrollNow } from "./Scrollbar";
 import { IconButton } from "./Button";
 import { fuzzyMatch } from "./match";
 import { acquirePopup } from "./popupState";
+import { smoothWheel } from "./smoothWheel";
+import { SpeedSearchQuery } from "./SpeedSearchQuery";
 import styles from "./Tree.module.css";
 import { T } from "./T";
 import { setContext } from "@/platform/context";
-import { hasShortcutOverride, isMacHost, registerKeyClaim } from "@/platform/keymap";
-import { tx, useGivenTx } from "@/platform/i18n";
+import { hasShortcutOverride, isJumpToSourceKey, isMacHost, registerKeyClaim } from "@/platform/keymap";
+import { useGivenTx } from "@/platform/i18n";
 import { useTreeReorder, type TreeReorder } from "./treeReorder";
 import { startPointerDrag, type DragData } from "./pointerDrag";
 import { useTreeDirectoryContext } from "./treeDirectoryContext";
@@ -151,15 +156,14 @@ export interface TreeProps<T> {
   activateExpandable?: boolean | ((node: T) => boolean);
   /**
    * Jump to Source (F4 / ⌘↓) on the lead row. Without it the key activates like Enter; trees
-   * whose activation opens a diff pass this to open the file itself.
+   * whose activation opens a diff pass this to open the file itself. Returning `false` leaves
+   * the row to that Enter fallback.
    */
-  onJumpToSource?: (node: T, selection: ReadonlySet<string>) => void;
+  onJumpToSource?: (node: T, selection: ReadonlySet<string>) => boolean | void | Promise<void>;
   /** A customized keymap action replaces the local F4 / ⌘↓ fallback. */
   jumpToSourceAction?: string;
   /** Nodes Next / Previous Occurrence stops at (`TreeHandle.selectOccurrence`); default: leaves. */
   isOccurrence?: (node: T) => boolean;
-  /** Rows with a visible alternative to long press on phones. */
-  showPhoneMenu?: (node: T) => boolean;
   onContextMenu?: (node: T | null, selection: Set<string>, e: MouseEvent) => void;
 
   speedSearch?: boolean;
@@ -188,6 +192,22 @@ export interface TreeProps<T> {
   empty?: ReactNode;
   /** Rows wider than the pane scroll horizontally instead of clipping. */
   horizontalScroll?: boolean;
+  /**
+   * Rows keep their inset rounded left edge and run to the pane's right border, as IDEA's
+   * Commit view rows do, clipping overflowing rows at the same 2px gap.
+   */
+  flushRows?: boolean;
+  /**
+   * With `horizontalScroll`, a row cut off by the pane's right edge breaks out past the pane
+   * while hovered, showing its full content; the row stays interactive while out.
+   */
+  expandOnHover?: boolean;
+  /**
+   * With `expandOnHover`, selects a row's trailing action. While hovered over the action's
+   * place the row stays at the pane edge so the action can be shown and pressed, and the
+   * action is hidden while the row is broken out.
+   */
+  rowActionSelector?: string;
   /** Use a fading horizontal overlay and follow the dominant wheel axis. */
   overlayHorizontalScrollbar?: boolean;
   /** Optional display reordering between siblings; the caller owns the order. */
@@ -195,6 +215,8 @@ export interface TreeProps<T> {
   /** Rows can be dragged to other components: what dragging `nodes` (the pressed row, or the
    *  selection containing it) carries, or null when they can't be dragged. */
   getDragData?: (nodes: T[]) => DragData | null;
+  /** Custom ghost node for the drag (e.g. a compact list of names); `null` keeps the row clone. */
+  getDragGhost?: (data: DragData) => HTMLElement | null;
   /** Optional OS drag handoff when a row drag leaves the window viewport; returns true when started. */
   onDragOut?: (nodes: T[]) => boolean;
   /**
@@ -203,6 +225,9 @@ export interface TreeProps<T> {
    */
   stickyScroll?: boolean;
 }
+
+/** How long a pane keeps its size before its rows are measured again. */
+const PANE_SETTLE_MS = 100;
 
 /** Remember intrinsic widths by identity, including rows outside the virtual window. */
 function useContentWidth<T>(
@@ -227,6 +252,10 @@ function useContentWidth<T>(
     let remeasure = true;
     let maximum = 0;
     let frame = 0;
+    /** Whether the pane had a layout when its size was last reported. */
+    let shown = false;
+    /** Running while the pane is being resized. */
+    let settled: ReturnType<typeof setTimeout> | undefined;
     const measure = () => {
       frame = 0;
       // Hidden tool windows have no layout. Keep their estimates until shown;
@@ -234,7 +263,9 @@ function useContentWidth<T>(
       if (element.clientWidth === 0) return;
       const rows = latestRows.current;
       // Sticky rows copy real rows; their real rows are measured.
-      const mounted = [...element.querySelectorAll<HTMLElement>("[data-row]:not([data-sticky])")];
+      const mounted = [
+        ...element.querySelectorAll<HTMLElement>("[data-row]:not([data-sticky]):not([data-tree-popout])"),
+      ];
       const measuring = remeasure ? mounted : mounted.filter((row) => !observed.has(row) || resized.has(row));
       remeasure = false;
       resized.clear();
@@ -284,6 +315,18 @@ function useContentWidth<T>(
       frame ||= requestAnimationFrame(measure);
     };
     const observer = new ResizeObserver((entries) => {
+      // The rows fill the pane, so all of them follow a divider being dragged while their contents
+      // keep their width: measuring them on each frame of the drag would lay the tree out twice more.
+      const wasShown = shown;
+      shown = element.clientWidth > 0;
+      if (measuredRows && wasShown && shown && entries.some(({ target }) => target === element)) {
+        clearTimeout(settled);
+        settled = setTimeout(() => {
+          settled = undefined;
+          request(true);
+        }, PANE_SETTLE_MS);
+      }
+      if (settled !== undefined) return;
       for (const { target } of entries) {
         if (target === element) remeasure = true;
         else resized.add(target);
@@ -295,6 +338,7 @@ function useContentWidth<T>(
     request();
     return () => {
       schedule.current = null;
+      clearTimeout(settled);
       cancelAnimationFrame(frame);
       observer.disconnect();
     };
@@ -311,6 +355,25 @@ function useContentWidth<T>(
   // Offscreen widths are estimates after label/font/indent changes; mounting
   // measures them afresh, including decreases for the same key.
   return width;
+}
+
+// Glass panels establish a containing block for fixed descendants and clip them at the panel edge.
+// The top layer keeps the same interactive row in viewport coordinates without moving it out of the tree.
+function showPoppedRow(el: HTMLDivElement | null) {
+  if (!el || !el.ownerDocument.documentElement.hasAttribute("data-glass")) return;
+  if (typeof el.showPopover === "function") {
+    el.popover = "manual";
+    el.showPopover();
+    return () => el.removeAttribute("popover");
+  }
+  // Older WebKit cannot escape the clip. Compensate for the panel origin so the row stays under the pointer.
+  const rect = el.getBoundingClientRect();
+  const dx = parseFloat(el.style.left) - rect.left;
+  const dy = parseFloat(el.style.top) - rect.top;
+  el.style.translate = `${dx}px ${dy}px`;
+  return () => {
+    el.style.removeProperty("translate");
+  };
 }
 
 interface Row<T> {
@@ -372,8 +435,22 @@ export function Tree<T>(props: TreeProps<T>) {
   };
   const [onlyMatches, setOnlyMatches] = useState(false);
   const filterMatches = speedSearchMode === "filter" || (speedSearchField && onlyMatches);
+  // Rows expanded while a filter shows only matches: their contents show in full.
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
+  if (!query && opened.size) setOpened(new Set());
   const scrollRef = useRef<HTMLDivElement>(null);
   const localHandleRef = useRef<TreeHandle | null>(null);
+  // The row currently broken out past the pane's edge while hovered.
+  const [popout, setPopout] = useState<{
+    key: string;
+    left: number;
+    top: number;
+    height: number;
+    maxWidth: number;
+    clipLeft: number;
+    /** Where the row's trailing action stays while the row is in place, in viewport coordinates. */
+    action: { left: number; right: number; top: number; bottom: number } | null;
+  } | null>(null);
   const baseId = useId();
 
   const allRows = useMemo(() => {
@@ -424,8 +501,17 @@ export function Tree<T>(props: TreeProps<T>) {
       if (!matchMap.has(r.key)) return;
       for (let j = i; j >= 0 && !keep.has(j); j = allRows[j]!.parent) keep.add(j);
     });
+    if (opened.size) {
+      // Parents precede their children, so one pass reaches every row below an opened one.
+      const whole = new Set<number>();
+      allRows.forEach((r, i) => {
+        const inside = r.parent >= 0 && whole.has(r.parent);
+        if (inside) keep.add(i);
+        if (keep.has(i) && (inside || opened.has(r.key))) whole.add(i);
+      });
+    }
     return allRows.filter((_, i) => keep.has(i));
-  }, [allRows, matchMap, query, filterMatches]);
+  }, [allRows, matchMap, query, filterMatches, opened]);
 
   const byKey = useMemo(() => new Map(allRows.map((r) => [r.key, r])), [allRows]);
   const emptyState = !rows.length && !!empty && !query;
@@ -467,6 +553,7 @@ export function Tree<T>(props: TreeProps<T>) {
     if (!tree || !wrap) return;
 
     let recentWheel: { time: number; x: number; y: number }[] = [];
+    const smooth = smoothWheel(tree);
 
     // A compositor wheel scroll can paint beyond the mounted rows before the scroll event.
     const onWheel = (event: WheelEvent) => {
@@ -478,6 +565,14 @@ export function Tree<T>(props: TreeProps<T>) {
       const dx =
         event.deltaX *
         (mode === WheelEvent.DOM_DELTA_PAGE ? tree.clientWidth : mode === WheelEvent.DOM_DELTA_LINE ? rowHeight : 1);
+      // macOS WebKit scrolls wheel input on a compositor thread. Mixing that with scripted offsets leaves paint and
+      // hit-testing on different scroll positions, so cancel handled wheels from the first event, even at the edges.
+      // A tree with nothing to scroll leaves the wheel to the page around it.
+      const scrolls =
+        (dy && tree.scrollHeight - tree.clientHeight > 1) ||
+        (horizontalOverlay && tree.scrollWidth - tree.clientWidth > 1);
+      if (scrolls && isMacHost()) event.preventDefault();
+      if (smooth.scroll(event, dy)) return event.preventDefault();
       const { scrollTop, scrollLeft } = tree;
       if (horizontalOverlay && tree.scrollWidth - tree.clientWidth > 1) {
         // Match the dominant axis over the recent gesture, including its momentum events.
@@ -493,7 +588,10 @@ export function Tree<T>(props: TreeProps<T>) {
       if (scrollNow(tree, scrollTop + dy, scrollLeft + dx)) event.preventDefault();
     };
     wrap.addEventListener("wheel", onWheel, { passive: false });
-    return () => wrap.removeEventListener("wheel", onWheel);
+    return () => {
+      wrap.removeEventListener("wheel", onWheel);
+      smooth.stop();
+    };
   }, [emptyState, horizontalOverlay, rowHeight]);
 
   /**
@@ -603,6 +701,12 @@ export function Tree<T>(props: TreeProps<T>) {
       }
     }
     if (!expandedControlled) setExpandedInner(next);
+    if (query && filterMatches && opened.has(row.key) !== open) {
+      const shown = new Set(opened);
+      if (open) shown.add(row.key);
+      else shown.delete(row.key);
+      setOpened(shown);
+    }
     props.onExpandedChange?.(next, row.node, open);
     if (open && getChildren(row.node) === undefined) void loadChildren?.(row.node);
   };
@@ -742,7 +846,7 @@ export function Tree<T>(props: TreeProps<T>) {
     return -1;
   };
 
-  const { touch, formFactor } = useFormFactor();
+  const { touch } = useFormFactor();
   const activate = (row: Row<T>, e: KeyboardEvent | MouseEvent) => {
     if (row.loading) return;
     const activates = typeof activateExpandable === "function" ? activateExpandable(row.node) : activateExpandable;
@@ -800,13 +904,14 @@ export function Tree<T>(props: TreeProps<T>) {
       return;
     }
     const range = e.shiftKey && multiSelect;
-    // Jump to Source (F4 / ⌘↓): the tree's own handler, else it activates like Enter.
-    if (e.key === "F4" || (e.key === "ArrowDown" && e.metaKey && !e.shiftKey && !e.altKey)) {
+    // With Show Only Matches on, the filter stays while the tree is navigated or expanded (as for a click).
+    const keepFilter = speedSearchField && onlyMatches;
+    // Jump to Source: the tree's own handler, else it activates like Enter. With shortcuts of the
+    // user's own, a tree that names its action leaves the key to it.
+    if (isJumpToSourceKey(e, props.jumpToSourceAction)) {
       if (!row || (props.jumpToSourceAction && hasShortcutOverride(props.jumpToSourceAction))) return;
-      endSearch();
-      if (onJumpToSource) {
-        if (!row.loading) onJumpToSource(row.node, selected);
-      } else activate(row, e);
+      if (!keepFilter) endSearch();
+      if (!onJumpToSource || (!row.loading && onJumpToSource(row.node, selected) === false)) activate(row, e);
       e.preventDefault();
       e.stopPropagation();
       return;
@@ -835,14 +940,14 @@ export function Tree<T>(props: TreeProps<T>) {
         break;
       }
       case "ArrowRight":
-        endSearch();
+        if (!keepFilter) endSearch();
         if (!row) return;
         if (row.expandable && !row.expanded) setExpanded(row, true);
         else if (row.expanded && rows[leadIndex + 1]?.parentKey === row.key && !rows[leadIndex + 1]!.loading)
           selectIndex(leadIndex + 1);
         break;
       case "ArrowLeft":
-        endSearch();
+        if (!keepFilter) endSearch();
         if (!row) return;
         if (row.expanded) setExpanded(row, false);
         else if (row.parentKey != null) {
@@ -860,16 +965,16 @@ export function Tree<T>(props: TreeProps<T>) {
         break;
       }
       case "PageDown":
-        endSearch();
+        if (!keepFilter) endSearch();
         selectIndex(Math.min(rows.length - 1, Math.max(0, leadIndex) + pageSize), range ? "range" : "single");
         break;
       case "PageUp":
-        endSearch();
+        if (!keepFilter) endSearch();
         selectIndex(Math.max(0, leadIndex - pageSize), range ? "range" : "single");
         break;
       case "Enter":
         if (!row) return;
-        endSearch();
+        if (!keepFilter) endSearch();
         activate(row, e);
         break;
       case "a":
@@ -916,6 +1021,80 @@ export function Tree<T>(props: TreeProps<T>) {
       window.addEventListener("mouseup", up, true);
     } else selectIndex(i);
   };
+
+  // A row cut off by the pane's right edge breaks out past its edge while hovered so its content reads.
+  // Hovering its trailing action's place keeps the row in place instead, revealing the action.
+  // Pointer-event updates flush before paint: a deferred popout paints the :hover-revealed action for a frame.
+  const popoutFor = (el: HTMLElement, row: Row<T>, e: React.PointerEvent) => {
+    if (!props.expandOnHover || !props.horizontalScroll) return;
+    const tree = scrollRef.current;
+    if (!tree) return;
+    if (popout?.key === row.key) {
+      const { action } = popout;
+      if (
+        action &&
+        e.clientX >= action.left &&
+        e.clientX <= action.right &&
+        e.clientY >= action.top &&
+        e.clientY <= action.bottom
+      ) {
+        flushSync(() => setPopout(null));
+      }
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    const box = tree.getBoundingClientRect();
+    const visibleRight = box.right - (tree.hasAttribute("data-scrollbar-shown") ? 8 : 2);
+    const actionEl = props.rowActionSelector ? el.querySelector<HTMLElement>(props.rowActionSelector) : null;
+    const actionRect = actionEl?.getBoundingClientRect();
+    const actionLeft = actionRect ? Math.max(box.left, actionRect.left) : null;
+    // The action keeps its place at the pane's right edge: hovering that band shows the action
+    // instead of breaking the row out, so the action never jumps with the row.
+    const overAction =
+      actionLeft !== null &&
+      e.clientX >= actionLeft &&
+      e.clientX <= visibleRight &&
+      e.clientY >= rect.top &&
+      e.clientY <= rect.bottom;
+    if (overAction) {
+      if (popout) flushSync(() => setPopout(null));
+      return;
+    }
+    // A row narrower than the pane still spans to the border; only overflowing content counts.
+    const paddingRight = parseFloat(getComputedStyle(el).paddingRight) || 0;
+    if (rect.right - paddingRight <= visibleRight + 0.5) return;
+    const paddingLeft = parseFloat(getComputedStyle(tree).paddingLeft) || 0;
+    // Keep the popout anchored to the row's scrolled viewport position and clip only the
+    // portion already scrolled past the tree's left edge.
+    const left = Math.max(rect.left, box.left + paddingLeft - tree.scrollLeft);
+    const clipLeft = Math.max(0, box.left - left);
+    const view = el.ownerDocument.defaultView ?? window;
+    flushSync(() =>
+      setPopout({
+        key: row.key,
+        left,
+        top: rect.top,
+        height: rect.height,
+        maxWidth: Math.max(0, view.innerWidth - left - 8),
+        clipLeft,
+        action:
+          actionLeft !== null ? { left: actionLeft, right: visibleRight, top: rect.top, bottom: rect.bottom } : null,
+      }),
+    );
+  };
+  const clearPopout = (key: string) => flushSync(() => setPopout((current) => (current?.key === key ? null : current)));
+  useEffect(() => {
+    if (!popout) return;
+    const clear = () => setPopout(null);
+    const view = scrollRef.current?.ownerDocument.defaultView ?? window;
+    view.addEventListener("resize", clear);
+    return () => view.removeEventListener("resize", clear);
+  }, [popout]);
+  // A row removed by a refresh must not leave the tree raised and unclipped.
+  useEffect(() => {
+    if (popout && !indexOfKey.has(popout.key)) setPopout(null);
+  }, [popout, indexOfKey]);
+  const activePopout = popout && indexOfKey.has(popout.key) ? popout : null;
 
   const leadRow = leadIndex >= 0 ? rows[leadIndex] : undefined;
   useTreeDirectoryContext(
@@ -1071,7 +1250,11 @@ export function Tree<T>(props: TreeProps<T>) {
   if (emptyState) return <div className={clsx(styles.tree, styles.emptyWrap, className)}>{empty}</div>;
 
   return (
-    <div className={clsx(styles.wrap, className)}>
+    <div
+      className={clsx(styles.wrap, className)}
+      data-row-flush={props.flushRows ? "" : undefined}
+      data-row-popout={activePopout ? "" : undefined}
+    >
       <div
         ref={scrollRef}
         role="tree"
@@ -1085,6 +1268,8 @@ export function Tree<T>(props: TreeProps<T>) {
         }
         tabIndex={0}
         className={clsx(styles.tree, hideNativeScrollbar, horizontalOverlay && hideNativeHorizontalScrollbar)}
+        data-row-popout={activePopout ? "" : undefined}
+        onScroll={activePopout ? () => setPopout(null) : undefined}
         onKeyDown={onKeyDown}
         onMouseDownCapture={onTreeMouseDownCapture}
         onPaste={onPaste}
@@ -1096,6 +1281,7 @@ export function Tree<T>(props: TreeProps<T>) {
           onContextMenu
             ? (e) => {
                 e.preventDefault();
+                if (activePopout) setPopout(null);
                 const rowEl = (e.target as HTMLElement).closest<HTMLElement>("[data-row]");
                 const i = rowEl ? Number(rowEl.dataset.row) : -1;
                 const row = rows[i];
@@ -1133,7 +1319,7 @@ export function Tree<T>(props: TreeProps<T>) {
           {virtualizer.getVirtualItems().map((v) => {
             const row = rows[v.index]!;
             const pad = (extra = 0) => treeRowInset(row.depth, indent, props.maxRowInset, extra);
-            const style = { transform: `translateY(${v.start}px)`, height: v.size, paddingLeft: pad() };
+            const style = { top: v.start, height: v.size, paddingLeft: pad() };
             if (row.loading) {
               return (
                 <div
@@ -1162,16 +1348,29 @@ export function Tree<T>(props: TreeProps<T>) {
               matches,
               sticky: false,
             };
-            const menu = formFactor === "phone" && onContextMenu && props.showPhoneMenu?.(row.node);
             const tint = rowTint?.(row.node);
+            const popped = activePopout?.key === row.key;
+            const rowStyle: CSSProperties = popped
+              ? {
+                  ...style,
+                  top: activePopout.top,
+                  left: activePopout.left,
+                  height: activePopout.height,
+                  maxWidth: activePopout.maxWidth,
+                  clipPath:
+                    activePopout.clipLeft > 0 ? `inset(-16px -16px -16px ${activePopout.clipLeft}px)` : undefined,
+                }
+              : style;
             return (
               <div
                 key={v.key}
                 id={`${baseId}-${v.index}`}
                 data-row={v.index}
                 data-tree-key={row.key}
+                ref={popped ? showPoppedRow : undefined}
+                data-tree-popout={popped ? "" : undefined}
                 role="treeitem"
-                aria-label={props.getAriaLabel?.(row.node) ?? (menu ? getLabel(row.node) : undefined)}
+                aria-label={props.getAriaLabel?.(row.node)}
                 aria-level={row.depth + 1}
                 aria-posinset={positions[v.index]![0]}
                 aria-setsize={positions[v.index]![1]}
@@ -1181,6 +1380,7 @@ export function Tree<T>(props: TreeProps<T>) {
                 className={clsx(
                   styles.row,
                   props.horizontalScroll && styles.wideRow,
+                  popped && styles.popout,
                   rowClassName?.(row.node),
                   tint && styles.tinted,
                   isSelected && styles.selected,
@@ -1189,7 +1389,10 @@ export function Tree<T>(props: TreeProps<T>) {
                   isLead && styles.lead,
                   reordering.drop?.key === row.key && styles[reordering.drop.position],
                 )}
-                style={tint ? ({ ...style, "--row-tint": tint } as CSSProperties) : style}
+                style={tint ? ({ ...rowStyle, "--row-tint": tint } as CSSProperties) : rowStyle}
+                onPointerEnter={(e) => popoutFor(e.currentTarget, row, e)}
+                onPointerMove={(e) => popoutFor(e.currentTarget, row, e)}
+                onPointerLeave={() => clearPopout(row.key)}
                 onPointerDown={
                   props.reorder
                     ? (e) => reordering.start(e, row)
@@ -1202,6 +1405,7 @@ export function Tree<T>(props: TreeProps<T>) {
                           if (data)
                             startPointerDrag(e, e.currentTarget, data, {
                               always: true,
+                              ghost: props.getDragGhost ? () => props.getDragGhost!(data) : undefined,
                               onLeaveWindow: props.onDragOut ? () => props.onDragOut!(nodes) : undefined,
                             });
                         }
@@ -1229,24 +1433,6 @@ export function Tree<T>(props: TreeProps<T>) {
                   }}
                 />
                 <TreeRowContent node={row.node} state={state} display={props} />
-                {menu && (
-                  <IconButton
-                    className={styles.rowMenu}
-                    title={tx`Actions for ${getLabel(row.node)}`}
-                    aria-haspopup="menu"
-                    icon="more-horizontal"
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onMouseDown={(e) => e.stopPropagation()}
-                    onDoubleClick={(e) => e.stopPropagation()}
-                    onKeyDown={(e) => e.stopPropagation()}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      scrollRef.current?.focus({ preventScroll: true });
-                      if (!isSelected) selectIndex(v.index, "single", "contextMenu");
-                      onContextMenu(row.node, isSelected ? new Set(selected) : new Set([row.key]), e);
-                    }}
-                  />
-                )}
               </div>
             );
           })}
@@ -1257,15 +1443,8 @@ export function Tree<T>(props: TreeProps<T>) {
       {searching &&
         (speedSearchField ? (
           // Typing stays in the tree: a press here must not take its focus, which would end the search.
-          <div
-            className={clsx(styles.speedSearch, styles.speedField, noMatch && styles.noMatch)}
-            onMouseDown={(e) => e.preventDefault()}
-          >
-            <Icon name="search" size={14} />
-            <span className={styles.speedQuery} role="status" aria-live="polite">
-              {query}
-            </span>
-            <span className={styles.caret} aria-hidden="true" />
+          <div className={clsx(styles.speedSearch, styles.speedField)} onMouseDown={(e) => e.preventDefault()}>
+            <SpeedSearchQuery caret noMatch={noMatch} query={query} iconSize={14} queryClassName={styles.fieldQuery} />
             <IconButton
               icon="filter"
               size="small"
@@ -1276,14 +1455,14 @@ export function Tree<T>(props: TreeProps<T>) {
             />
           </div>
         ) : (
-          <div
-            className={clsx(styles.speedSearch, speedSearchAbove && styles.speedAbove, noMatch && styles.noMatch)}
-            role="status"
-            aria-live="polite"
-          >
-            <Icon name="search" size={speedSearchAbove ? 16 : 12} />
-            <span className={styles.speedQuery}>{query}</span>
-            {speedSearchAbove && <span className={styles.caret} aria-hidden="true" />}
+          <div className={clsx(styles.speedSearch, speedSearchAbove && styles.speedAbove)}>
+            <SpeedSearchQuery
+              caret={speedSearchAbove}
+              noMatch={noMatch}
+              query={query}
+              iconSize={speedSearchAbove ? 16 : 12}
+              caretClassName={styles.aboveCaret}
+            />
           </div>
         ))}
     </div>

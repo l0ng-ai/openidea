@@ -460,7 +460,7 @@ async fn a_catalog_refresh_does_not_adopt_the_probed_model_as_default() {
     let catalogs = Arc::new(AgentCatalogs::default());
     advance(&catalogs, 31);
     let manager = make_manager(tmp.path(), catalogs.clone(), &harness);
-    let cwd = dunce::canonicalize(tmp.path()).unwrap();
+    let cwd = ide_core::canonicalize(tmp.path()).unwrap();
     let spec = manager.shared.paths.provider_specs().into_iter().find(|spec| spec.id == PROVIDER).unwrap();
     let fingerprint = AgentCatalogs::launch_fingerprint(&spec, &cwd);
     assert!(AgentCatalogs::is_reserved_session(&manager.shared, PROVIDER, "discovery-only"));
@@ -530,6 +530,8 @@ async fn an_aged_catalog_reuses_its_discovery_session_for_refresh_and_one_new_ta
         created_ms: None,
         in_use: false,
         forkable: false,
+        parent_session_id: None,
+        worktree: None,
     });
     let import = manager.import_session(PROVIDER, "discovery-only");
     assert!(import.unwrap_err().message.contains("unknown"));
@@ -691,6 +693,62 @@ async fn a_task_replaces_a_discovery_session_reported_missing_in_error_details()
             "code": -32603,
             "message": "Internal error",
             "data": { "details": "ACP session not found: discovery-only" }
+        })))
+        .unwrap();
+    let new = tokio::select! {
+        request = harness.next() => request,
+        _ = wait_for_chat(&manager, &task.id, AgentStatus::Failed) => {
+            panic!("expected session/new, got {:?}", manager.task(&task.id).unwrap().state.lock().task.error)
+        }
+    };
+    assert_eq!(new.method, "session/new");
+    let mut fresh = response(&["a"], &["low"]);
+    fresh["sessionId"] = json!("fresh");
+    new.reply.send(Ok(fresh)).unwrap();
+    let prompt = harness.next().await;
+    assert_eq!(prompt.method, "session/prompt");
+    assert_eq!(prompt.params["sessionId"], "fresh");
+    prompt.reply.send(Ok(json!({ "stopReason": "end_turn" }))).unwrap();
+    wait_for_chat(&manager, &task.id, AgentStatus::Ready).await;
+    assert!(!AgentCatalogs::is_reserved_session(&manager.shared, PROVIDER, "discovery-only"));
+    manager.shutdown();
+}
+
+#[tokio::test]
+async fn a_task_replaces_a_discovery_session_reported_resource_not_found_by_qwen() {
+    use crate::{AgentPrompt, AgentStatus, NewAgentTask};
+
+    let tmp = tempfile::tempdir().unwrap();
+    configure(tmp.path(), "one");
+    let mut harness = Harness::with_initialize(json!({
+        "protocolVersion": 1,
+        "agentCapabilities": { "sessionCapabilities": { "resume": {} } },
+    }));
+    let manager = make_manager(tmp.path(), Arc::default(), &harness);
+    let mut updates = events(&manager);
+    manager.refresh_models(PROVIDER, true, None).unwrap();
+    let discovery = harness.next().await;
+    assert_eq!(discovery.method, "session/new");
+    discovery.reply.send(Ok(response(&["a"], &["low"]))).unwrap();
+    completed(&mut updates).await;
+    stopped(&harness).await;
+
+    let task = manager
+        .create(NewAgentTask {
+            prompt: AgentPrompt { text: "Test".into(), ..Default::default() },
+            provider: PROVIDER.into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let resume = harness.next().await;
+    assert_eq!(resume.method, "session/resume");
+    assert_eq!(resume.params["sessionId"], "discovery-only");
+    resume
+        .reply
+        .send(Err(json!({
+            "code": -32002,
+            "message": "Resource not found: session:discovery-only"
         })))
         .unwrap();
     let new = tokio::select! {

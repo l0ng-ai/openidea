@@ -1,6 +1,13 @@
 /** The Services tree (Docker → Containers / Images / Volumes / Networks), built from a snapshot. */
 import { tx } from "@/platform/i18n";
-import type { DockerContainer, DockerImage, DockerNetwork, DockerSnapshot, DockerVolume } from "@/platform/ipc";
+import type {
+  ComposeService,
+  DockerContainer,
+  DockerImage,
+  DockerNetwork,
+  DockerSnapshot,
+  DockerVolume,
+} from "@/platform/ipc";
 
 export type GroupKind = "devContainers" | "containers" | "images" | "networks" | "volumes";
 
@@ -48,6 +55,16 @@ export function isDevContainer(c: DockerContainer): boolean {
 
 export function isUntaggedImage(i: DockerImage): boolean {
   return (!i.repository || i.repository === "<none>") && (!i.tag || i.tag === "<none>");
+}
+
+/**
+ * What a delete sends for an image row: its `repository:tag`, so that only this tag goes
+ * (the image goes with its last tag), as IDEA and `docker rmi app:1.0` do; the id when it
+ * has no tag. Deleting by id refuses an image with several tags, and forced removes them all.
+ */
+export function imageRemovalRef(i: DockerImage): string {
+  const tagged = !!i.repository && i.repository !== "<none>" && !!i.tag && i.tag !== "<none>";
+  return tagged ? `${i.repository}:${i.tag}` : i.id;
 }
 
 export function imageRef(i: DockerImage): string {
@@ -310,6 +327,29 @@ export function nodeIcon(n: ServiceNode): string {
 /** The containers a node stands for (a compose project's, or one). */
 export function nodeContainers(n: ServiceNode): DockerContainer[] {
   return n.kind === "container" ? [n.container] : n.kind === "compose" ? n.containers : [];
+}
+
+const composeLabel = (c: DockerContainer, name: string) => c.labels?.[`com.docker.compose.${name}`] ?? "";
+
+/**
+ * The Compose service `c` is a replica of. Null for `docker compose run` containers, and for dev
+ * containers: a second one would carry the same labels without having been set up.
+ */
+export function composeServiceOf(c: DockerContainer): ComposeService | null {
+  if (!c.composeProject || !c.composeService || composeLabel(c, "oneoff") === "True" || isDevContainer(c)) return null;
+  return {
+    project: c.composeProject,
+    service: c.composeService,
+    files: c.composeFiles,
+    envFiles: composeLabel(c, "project.environment_file").split(",").filter(Boolean),
+    workingDir: c.composeWorkingDir,
+  };
+}
+
+/** How many containers `service` has in `snap`, stopped ones included. */
+export function serviceReplicas(snap: DockerSnapshot | null, { project, service }: ComposeService): number {
+  const all = (snap?.containers ?? []).map(composeServiceOf);
+  return all.filter((s) => s?.project === project && s.service === service).length;
 }
 
 /** Finds the node with `key` in a fresh snapshot (selection survives refreshes). */

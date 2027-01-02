@@ -18,6 +18,7 @@ import { toolWindowTitle } from "@/workbench/toolwindows/title";
 import { runConfigurationToCompletion } from "./configurationChecks";
 import { startRun, useRun } from "./store";
 import { buildTomcatArtifact, TOMCAT_BUILD_TASK } from "./tomcat";
+import { isUProject } from "./unreal";
 
 export const BUILD_ACTION = "build.buildProject";
 
@@ -49,7 +50,8 @@ export type BeforeLaunchKind =
   | "tool"
   | "command"
   | "toolWindow"
-  | "dotnetBuild";
+  | "dotnetBuild"
+  | "unrealBuild";
 
 export const TASK_LABELS: Record<BeforeLaunchKind, string> = {
   run: "Run Another Configuration",
@@ -60,6 +62,7 @@ export const TASK_LABELS: Record<BeforeLaunchKind, string> = {
   maven: "Run Maven Goal",
   gradle: "Run Gradle Task",
   dotnetBuild: "Build .NET project",
+  unrealBuild: "Build Unreal project",
   tool: "Run External Tool",
   command: "Run Shell Command",
   toolWindow: "Activate Tool Window",
@@ -84,6 +87,8 @@ export function taskLabel(task: BeforeLaunchTask, configs: readonly RunConfig[] 
       return target ? `${tx(TASK_LABELS[task.kind])}: ${target}` : tx(TASK_LABELS[task.kind]);
     case "dotnetBuild":
       return "Build .NET project";
+    case "unrealBuild":
+      return "Build Unreal project";
     case "tool":
       return `External tool '${workflowSettings().externalTools.find((t) => t.id === target)?.name ?? target}'`;
     case "command":
@@ -133,6 +138,11 @@ async function runTask(
       // In the Build tool window, like Build Project: its messages link to the sources.
       const project = dotnetProjectFile(config);
       if (!project) return "Select a .NET project";
+      return buildTask("build.buildModule", { target: project, activate: false, wait: true });
+    }
+    case "unrealBuild": {
+      const project = config.args.find(isUProject);
+      if (!project) return "Select an Unreal Engine project";
       return buildTask("build.buildModule", { target: project, activate: false, wait: true });
     }
     case "build": {

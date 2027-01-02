@@ -19,7 +19,6 @@ import { inContainer } from "@/platform/remoteSettings";
 import { IconButton, Input, type SelectOption, T } from "@/ui";
 import { JAVA_LANGUAGE_LEVELS, PHP_LANGUAGE_LEVELS } from "@/platform/languageSettings";
 import { FormGroup, GlobListEditor, Row, Section, Select, Toggle, type RowProps } from "../components/Form";
-import { choosePath } from "@/platform/choosePath";
 import { usePageContext, useSetting } from "../components/context";
 import { PageLink } from "../pages/workflowControls";
 import { SdkField, tildify, useDetected, useJdtlsJdk } from "./components";
@@ -281,6 +280,16 @@ export function PhpPage() {
             aria-label="Additional stubs"
           />
         </Row>
+      </Section>
+      <Section title="Composer" stackFields>
+        <PathInput
+          k="languages.php.composerJson"
+          label="composer.json"
+          placeholder="composer.json"
+          hint="The composer.json used for the Composer install banner, Auto PHP language level, and Intelephense ext-* stubs. Empty finds composer.json automatically. Absolute, or relative to the project."
+          title="Select composer.json"
+          file
+        />
       </Section>
       <Section title="PHPStan" stackFields>
         <PathInput
@@ -679,6 +688,7 @@ export function MavenPage() {
   const [autoDiscover, setAutoDiscover] = useSetting<boolean>("languages.java.maven.autoDiscover");
   const [delegateBuild, setDelegateBuild] = useSetting<boolean>("languages.java.maven.delegateBuild");
   const [runTestsUsing, setRunTestsUsing] = useSetting<string>("languages.java.maven.runTestsUsing");
+  const [vmOptions, setVmOptions] = useSetting<string>("languages.java.maven.vmOptions");
   const [daemon, setDaemon] = useSetting<boolean>("languages.java.maven.daemon");
   const [downloadSources, setDownloadSources] = useSetting<boolean>("languages.java.maven.downloadSources");
   const [updateSnapshots, setUpdateSnapshots] = useSetting<boolean>("languages.java.maven.updateSnapshots");
@@ -782,6 +792,21 @@ export function MavenPage() {
           hint="JDK used for Maven sync, builds, goals and tests. An explicit JAVA_HOME in a run configuration takes precedence."
         />
         <FieldRow
+          label="VM Options"
+          htmlFor={`${id}-vm`}
+          hint="JVM options for Maven itself, passed as MAVEN_OPTS (as MVND_OPTS when the Maven Daemon runs builds): heap limits like -Xmx2g, -D properties. Leave empty to keep the environment's MAVEN_OPTS."
+        >
+          <Input
+            id={`${id}-vm`}
+            mono
+            className={styles.pathInput}
+            value={vmOptions}
+            placeholder="-Xmx2g -Dfile.encoding=UTF-8"
+            onChange={(e) => setVmOptions(e.target.value)}
+            aria-label="VM Options"
+          />
+        </FieldRow>
+        <FieldRow
           label="Active profiles"
           htmlFor={`${id}-profiles`}
           hint="Comma-separated profiles (-P), combined with Maven tool window choices; !id excludes a profile. A run configuration’s own -P replaces these profiles."
@@ -835,6 +860,13 @@ export function TypeScriptPage() {
   const workspace = list.find((s) => s.source === "workspace");
   const options = useMemo<SelectOption[]>(() => {
     const out: SelectOption[] = [
+      {
+        value: "auto",
+        label: "Auto",
+        detail: workspace
+          ? tx`uses ${workspace.name} in trusted projects, else bundled`
+          : "uses node_modules/typescript in trusted projects, else bundled",
+      },
       { value: "bundled", label: "Bundled", detail: "the language server's own TypeScript" },
       {
         value: "workspace",
@@ -842,10 +874,8 @@ export function TypeScriptPage() {
         detail: workspace ? tildify(workspace.path) : "not installed in this project",
       },
     ];
-    if (version && version !== "bundled" && version !== "workspace")
-      out.push({ value: version, label: tildify(version), detail: "custom" });
     return out;
-  }, [workspace, version]);
+  }, [workspace]);
   const memoryOptions = useMemo<SelectOption[]>(
     () => [
       { value: "0", label: "Auto", detail: "8192 MB in Vue hybrid mode, else the server default" },
@@ -864,18 +894,16 @@ export function TypeScriptPage() {
           label="TypeScript"
           hint="Version used by vtsls / typescript-language-server (typescript.tsdk, tsserver.path)."
         >
-          <span className={styles.pathRow}>
-            <Select value={version} options={options} onChange={setVersion} aria-label="TypeScript version" />
-            <IconButton
-              icon="folder-open"
-              size="small"
-              title="Browse…"
-              onClick={async () => {
-                const p = await choosePath({ directory: true, title: "Select TypeScript lib Directory" });
-                if (p) setVersion(p);
-              }}
-            />
-          </span>
+          <SdkField
+            kind="typeScript"
+            value={version || "auto"}
+            onChange={setVersion}
+            extra={options}
+            exclude={workspace ? [workspace.path] : []}
+            directory
+            browseTitle="Select TypeScript lib Directory"
+            aria-label="TypeScript version"
+          />
         </Row>
         <Row
           label="tsserver memory limit"

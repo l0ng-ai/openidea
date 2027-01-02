@@ -4,6 +4,7 @@ import { useProject } from "@/platform/project";
 import { useTabs } from "../controller";
 import type { Tab } from "../model/tabs";
 import { EditorAreaView } from "./EditorArea";
+import styles from "./EditorArea.module.css";
 
 const { closeTab } = vi.hoisted(() => ({ closeTab: vi.fn() }));
 vi.mock("../controller", async (original) => ({
@@ -94,5 +95,22 @@ describe("pinned tabs in a separate row", () => {
     fireEvent.mouseDown(tab, { button: 1 });
     fireEvent.mouseUp(tab, { button: 1 });
     expect(closeTab).toHaveBeenCalledWith("p1", "t2");
+  });
+});
+
+describe("Use small font for labels", () => {
+  const small = () =>
+    screen.getAllByRole("tablist", { name: "Editor tabs" }).map((l) => !!l.closest(`.${styles.smallLabels}`));
+
+  it.each([
+    [{ placement: "top", smallLabels: true }, [true]],
+    [{ placement: "left", smallLabels: true }, [true]],
+    [{ placement: "top", multipleRows: true, pinnedSeparateRow: true, smallLabels: true }, [true, true]],
+    [{ placement: "top", smallLabels: false }, [false]],
+    [{ placement: "top" }, [false]],
+  ])("%o → small labels %o", (tabs, expected) => {
+    seed([true, false, false], tabs);
+    render(<EditorAreaView />);
+    expect(small()).toEqual(expected);
   });
 });

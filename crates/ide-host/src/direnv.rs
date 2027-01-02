@@ -10,7 +10,7 @@
 use ide_core::event::DirenvStatus;
 use ide_core::{CancellationToken, IdeEvent, SharedSink, TaskId};
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -138,14 +138,28 @@ pub(crate) fn export(
 }
 
 /// `direnv export json`'s output: the variables to set, `null` for those to unset; nothing
-/// when there is nothing to change.
+/// when there is nothing to change. Cygwin's direnv exports the Windows names it normalized
+/// to uppercase while its baseline keeps the original casing, so one variable can come
+/// twice with mismatched case (`SYSTEMROOT` set, then `SystemRoot` null) — and once the
+/// changes are applied to case-insensitive Windows names, the trailing `null` removes what
+/// the first entry set (#11736). Such pairs fold here, the first entry winning.
 fn parse(stdout: &[u8]) -> Result<Changes, String> {
     if stdout.iter().all(u8::is_ascii_whitespace) {
         return Ok(Changes::new());
     }
     let vars: BTreeMap<String, Option<String>> =
         serde_json::from_slice(stdout).map_err(|e| format!("unexpected output from direnv: {e}"))?;
-    Ok(vars.into_iter().map(|(k, v)| (k.into(), v.map(Into::into))).collect())
+    let mut changes: Changes = Vec::with_capacity(vars.len());
+    for (key, value) in vars {
+        let key = key.as_ref() as &OsStr;
+        let at = changes.iter().position(|(k, _)| k.eq_ignore_ascii_case(key));
+        match (at, value) {
+            (Some(at), Some(value)) => changes[at].1 = Some(value.into()),
+            (Some(_), None) => {}
+            (None, value) => changes.push((key.into(), value.map(Into::into))),
+        }
+    }
+    Ok(changes)
 }
 
 /// Loads `root`'s environment with `program` (`None`: direnv isn't installed) into
@@ -239,7 +253,7 @@ exit "$(cat code 2>/dev/null || echo 0)"
 
     fn project() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join(ENVRC), "use flake\n").unwrap();
         let program = fake_direnv(tmp.path());
@@ -422,5 +436,22 @@ exit "$(cat code 2>/dev/null || echo 0)"
         std::fs::remove_file(root.join(ENVRC)).unwrap();
         assert_eq!(reload_offer(&root, &paths(&["flake.nix"])), None, "no .envrc: nothing loads the flake");
         assert_eq!(reload_offer(&root, &paths(&[".envrc"])), Some(".envrc".into()), "removed: reload unloads");
+    }
+
+    /// Cygwin direnv normalizes the Windows variable names it exports to uppercase while its
+    /// baseline keeps the original casing: the diff carries one Windows variable twice with
+    /// mismatched case (`SYSTEMROOT` set, then `SystemRoot` null). Windows treats both as the
+    /// same variable when the changes are applied (`ide_core::process::same_key`), so both
+    /// entries reached the children and the `null` removed what the first entry set (#11736)
+    /// — `ssh.exe` without `SystemRoot` cannot resolve host names. Parse folds such pairs.
+    #[test]
+    fn a_case_mismatched_unset_does_not_remove_the_value_it_pairs_with() {
+        let changes =
+            parse(br#"{"PATH":"/nix/store/abc-devshell/bin:/usr/bin","SYSTEMROOT":"C:\\WINDOWS","SystemRoot":null}"#)
+                .unwrap();
+        assert_eq!(
+            changes,
+            [change("PATH", Some("/nix/store/abc-devshell/bin:/usr/bin")), change("SYSTEMROOT", Some("C:\\WINDOWS")),]
+        );
     }
 }

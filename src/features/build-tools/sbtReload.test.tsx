@@ -4,6 +4,7 @@ import { allActions, executeAction, isActionEnabled } from "@/platform/actions";
 import { getContext, setContext } from "@/platform/context";
 import type { BuildModel, ProjectInfo, SbtBuild } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { provideEditorService, type EditorService } from "@/workbench/contributions";
 import { activate } from "./index";
 import { useBuild } from "./store";
 import { resetSyncLogs, useSyncLog } from "./syncLog";
@@ -132,5 +133,26 @@ describe("sbt reload", () => {
       await executeAction("sbt.reload");
     });
     expect(mocks.sbtSync).not.toHaveBeenCalled();
+  });
+
+  it("saves dirty files before a manual sbt reload", async () => {
+    const order: string[] = [];
+    const saveAll = vi.fn(async () => {
+      order.push("saveAll");
+    });
+    mocks.sbtSync.mockImplementationOnce(async () => {
+      order.push("sbtSync");
+      return synced;
+    });
+    provideEditorService({ saveAll } as unknown as EditorService);
+    try {
+      await act(async () => {
+        await executeAction("sbt.reload");
+      });
+      expect(saveAll).toHaveBeenCalledWith({ skipUntitled: true });
+      expect(order).toEqual(["saveAll", "sbtSync"]);
+    } finally {
+      provideEditorService(undefined);
+    }
   });
 });

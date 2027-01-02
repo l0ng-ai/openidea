@@ -6,6 +6,7 @@ import { call, commands, type DebugSessionId, type JvmObjectRef, type JvmValue }
 import type { NodeEntry } from "../memory/instancesState";
 import { childrenOf, instanceNodes, labelOf, type PaneNode } from "../memory/instancesTree";
 import { refKey } from "../memory/values";
+import { markForObjectId } from "../objectMarks";
 import styles from "./StreamTraceEditor.module.css";
 
 const NOTHING_LOADED: NodeEntry = {
@@ -46,12 +47,14 @@ export function TraceValuePane({
   generation,
   outdated,
   fields,
+  marks,
 }: {
   value: JvmValue;
   generation: number;
   /** The program ran on: what was read stays open, nothing more is read. */
   outdated: boolean;
   fields: ReturnType<typeof useTraceFields>;
+  marks?: Readonly<Record<string, string>>;
 }) {
   const tx = useTx();
   const { nodes, ensure } = fields;
@@ -78,7 +81,13 @@ export function TraceValuePane({
           setExpanded(next);
           if (open && !outdated && n.kind === "value" && n.ref) ensure(n.ref);
         }}
-        renderNode={(n) => <ValueRow node={n} label={getLabel(n)} />}
+        renderNode={(n) => (
+          <ValueRow
+            node={n}
+            label={getLabel(n)}
+            mark={n.kind === "value" && n.ref ? markForObjectId(marks, n.ref.id) : null}
+          />
+        )}
         empty={
           <span className={styles.note}>
             <T>Nothing to show</T>
@@ -89,7 +98,7 @@ export function TraceValuePane({
   );
 }
 
-function ValueRow({ node, label }: { node: PaneNode; label: string }) {
+function ValueRow({ node, label, mark }: { node: PaneNode; label: string; mark: string | null }) {
   if (node.kind !== "value") return <span className={styles.message}>{label}</span>;
   return (
     <span className={styles.node}>
@@ -100,6 +109,11 @@ function ValueRow({ node, label }: { node: PaneNode; label: string }) {
         </>
       )}
       <span className={styles.value}>{label}</span>
+      {mark && (
+        <span className={styles.mark} title={mark}>
+          [{mark}]
+        </span>
+      )}
     </span>
   );
 }

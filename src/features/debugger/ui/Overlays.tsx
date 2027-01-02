@@ -7,18 +7,21 @@ import {
   useMemo,
   useRef,
   useCallback,
+  useEffectEvent,
   useState,
   type CSSProperties,
   type KeyboardEvent,
   type MutableRefObject,
   type ReactNode,
 } from "react";
+import clsx from "clsx";
 import { basename, relativePath, useProject } from "@/platform/project";
 import { executeAction, getAction } from "@/platform/actions";
 import { editorPrefs } from "@/platform/editorSettings";
 import { monoFontFamily } from "@/platform/fonts";
 import type { AttachableProcess, ExceptionFilter, RunConfig, Variable } from "@/platform/ipc";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
+import { promptInput } from "@/workbench/inputDialogs";
 import {
   Button,
   Checkbox,
@@ -30,22 +33,32 @@ import {
   List,
   MenuList,
   Popup,
+  RadioGroup,
+  Select,
   SplitGroup,
   SplitHandle,
   SplitPanel,
   Toggle,
   T,
+  showContextMenu,
+  type MenuItem,
 } from "@/ui";
 import { useRowHeight } from "@/ui/density";
-import { isConditional, suspends, type BreakpointEntry } from "../breakpoints/model";
+import { Transaction } from "@codemirror/state";
+import { useFormFactor } from "@/platform/formFactor";
+import { isConditional, sortByLine, suspends, type BreakpointEntry } from "../breakpoints/model";
+import { suspendsThreadAlone } from "../java";
 import {
+  findBreakpoint,
+  isWaiting,
   removeAllBreakpoints,
   removeBreakpoint,
   setMuted,
   updateBreakpoint,
   useBreakpoints,
 } from "../breakpoints/store";
-import { activeSession, addWatch, evaluate, isLive, startSession, useDebug } from "../state";
+import { activeSession, addWatch, evaluate, isLive, selectedFrame, startSession, useDebug } from "../state";
+import { markObject } from "../objectMarks";
 import { cancelSmartStep, chooseStepTarget, smartStepAnchor } from "../editor/smartStep";
 import { AmbiguousClassError, rememberImport } from "../classImports";
 import {
@@ -82,11 +95,15 @@ import { AnyExceptionDetail, ExceptionClassDetail } from "./ExceptionClassDetail
 import { EventBreakpointsSection } from "../js/EventBreakpointsSection";
 import { StreamChainChooser } from "../streams/StreamChainChooser";
 import { StreamAbortDialog } from "../streams/StreamAbortDialog";
-import { closeBreakpointPopover, useOverlays } from "./popoverStore";
+import { closeBreakpointPopover, closeMarkObjectDialog, useOverlays } from "./popoverStore";
+import { CoreDumpDialog } from "./CoreDumpDialog";
 import { TableViewDialog } from "./TableViewDialog";
 import { VariablesView, type VarRoot } from "./VariablesView";
 import { breakpointCompletionSource } from "../conditionCompletion";
 import { useExpressionCompletion } from "./ExpressionCompletion";
+import { TextField, type TextFieldHandle } from "@/editor/TextField";
+import type { EditorView } from "@codemirror/view";
+import { insertNewline } from "@codemirror/commands";
 import { pushHistory, readHistory } from "./expressionHistory";
 import styles from "./Overlays.module.css";
 import { isImeKey } from "@/platform/ime";
@@ -98,8 +115,10 @@ export function DebuggerOverlays() {
       <BreakpointPopover />
       <BreakpointsDialog />
       <EvaluateDialog />
+      <MarkObjectDialog />
       <ConfigChooser />
       <AttachPopup />
+      <CoreDumpDialog />
       <SmartStepChooser />
       <StreamChainChooser />
       <StreamAbortDialog />
@@ -134,7 +153,11 @@ function errorText(e: unknown) {
 
 function BreakpointPopover() {
   const popover = useOverlays((s) => s.popover);
-  const bp = useBreakpoints((s) => (popover ? s.byFile[popover.path]?.find((b) => b.id === popover.id) : undefined));
+  const bp = useBreakpoints((s) =>
+    popover
+      ? [...(s.byFile[popover.path] ?? []), ...(s.lost[popover.path] ?? [])].find((b) => b.id === popover.id)
+      : undefined,
+  );
   const special = useSpecialBreakpoints((s) =>
     popover ? [...s.methods, ...s.fields].find((b) => b.id === popover.id) : undefined,
   );
@@ -239,6 +262,24 @@ function BreakpointEditor({
   );
 }
 
+const SUSPEND_POLICIES = [
+  { value: "all", label: "All" },
+  { value: "thread", label: "Thread" },
+] as const;
+
+/** IDEA's "Suspend: All / Thread" choice, offered where the debugger honours it per breakpoint. */
+function useThreadSuspend(path: string): boolean {
+  const [supported, setSupported] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void suspendsThreadAlone(path).then((ok) => live && setSupported(ok));
+    return () => {
+      live = false;
+    };
+  }, [path]);
+  return supported;
+}
+
 /**
  * Line breakpoint properties shared by the gutter popover and the Breakpoints dialog,
  * like IDEA's: Suspend and the two logging options are independent. Text fields
@@ -261,9 +302,12 @@ function BreakpointFields({
 }) {
   const [condition, setCondition] = useState(bp.condition ?? "");
   const [hitCondition, setHitCondition] = useState(bp.hitCondition ?? "");
-  const [logEval, setLogEval] = useState(!!bp.logMessage?.trim());
-  const [logMessage, setLogMessage] = useState(bp.logMessage ?? "");
+  // A template from an older version shows here until edited; then it is saved as an expression.
+  const savedLog = bp.logExpression ?? bp.logMessage ?? "";
+  const [logEval, setLogEval] = useState(!!savedLog.trim());
+  const [logMessage, setLogMessage] = useState(savedLog);
   const conditionHistory = useMemo(() => readHistory("condition"), []);
+  const threadSuspend = useThreadSuspend(path);
   const historyId = useId();
   const draft = useRef({ condition, hitCondition, logEval, logMessage });
   useEffect(() => {
@@ -272,15 +316,18 @@ function BreakpointFields({
   const commitText = () => {
     const d = draft.current;
     const cond = d.condition.trim() || null;
+    const log = d.logEval ? d.logMessage.trim() || null : null;
+    const logUnchanged = log === (savedLog.trim() || null);
     const changes = {
       condition: cond,
       hitCondition: d.hitCondition.trim() || null,
-      logMessage: d.logEval ? d.logMessage.trim() || null : null,
+      logMessage: logUnchanged ? (bp.logMessage ?? null) : null,
+      logExpression: logUnchanged ? (bp.logExpression ?? null) : log,
     };
     if (
       changes.condition === (bp.condition ?? null) &&
       changes.hitCondition === (bp.hitCondition ?? null) &&
-      changes.logMessage === (bp.logMessage ?? null)
+      logUnchanged
     )
       return;
     if (cond) pushHistory("condition", cond);
@@ -295,13 +342,12 @@ function BreakpointFields({
   });
   const conditionField = useRef<HTMLInputElement>(null);
   const logField = useRef<HTMLInputElement>(null);
-  const source = useMemo(() => breakpointCompletionSource(path, bp.line), [path, bp.line]);
+  const source = useMemo(
+    () => (bp.lost ? undefined : breakpointCompletionSource(path, bp.line)),
+    [path, bp.line, bp.lost],
+  );
   const conditionCompletion = useExpressionCompletion(conditionField, condition, setCondition, null, source);
-  const logCompletion = useExpressionCompletion(logField, logMessage, setLogMessage, null, (before) => {
-    // Only inside a `{expression}` of the message.
-    const open = before.lastIndexOf("{");
-    return open < 0 || before.lastIndexOf("}") > open ? Promise.resolve([]) : source(before.slice(open + 1));
-  });
+  const logCompletion = useExpressionCompletion(logField, logMessage, setLogMessage, null, source);
   const onKey = (e: KeyboardEvent) => {
     if (onEnter && e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -315,11 +361,25 @@ function BreakpointFields({
         onChange={(enabled) => updateBreakpoint(path, bp.id, { enabled })}
         label="Enabled"
       />
-      <Checkbox
-        checked={suspends(bp)}
-        onChange={(on) => updateBreakpoint(path, bp.id, { suspend: on ? undefined : false })}
-        label="Suspend"
-      />
+      <div className={styles.suspendRow}>
+        <Checkbox
+          checked={suspends(bp)}
+          onChange={(on) => updateBreakpoint(path, bp.id, { suspend: on ? undefined : false })}
+          label="Suspend"
+        />
+        {threadSuspend && (
+          <RadioGroup
+            inline
+            aria-label="Suspend policy"
+            value={bp.suspendPolicy ?? "all"}
+            options={SUSPEND_POLICIES}
+            disabled={!suspends(bp)}
+            onChange={(policy) =>
+              updateBreakpoint(path, bp.id, { suspendPolicy: policy === "thread" ? "thread" : undefined })
+            }
+          />
+        )}
+      </div>
       <label className={styles.field}>
         <span className={styles.label}>
           <T>Condition</T>
@@ -397,7 +457,7 @@ function BreakpointFields({
               commitText();
             }}
             onKeyDown={(e) => logCompletion.onKeyDown(e) || onKey(e)}
-            placeholder="Value: {expression}"
+            placeholder="Expression"
             data-autofocus={focus === "log" ? "" : undefined}
             aria-label="Evaluate and log"
           />
@@ -412,6 +472,79 @@ function BreakpointFields({
         )}
       </fieldset>
     </>
+  );
+}
+
+const AFTER_HIT = [
+  { value: "disable", label: "Disable again" },
+  { value: "leave", label: "Leave enabled" },
+] as const;
+
+/** IDEA's "Disable until hitting the following breakpoint" and what happens after the hit. */
+function DependencyFields({ path, bp }: { path: string; bp: BreakpointEntry }) {
+  const byFile = useBreakpoints((s) => s.byFile);
+  const lost = useBreakpoints((s) => s.lost);
+  const root = useProject((s) => s.project?.root ?? "");
+  const master = bp.dependsOn ? findBreakpoint(bp.dependsOn, { byFile, lost }) : null;
+  // Only a stop tells that a breakpoint was hit.
+  const reported = (b: BreakpointEntry) => suspends(b) && !b.lost;
+  const dependsOnThis = (b: BreakpointEntry) => {
+    const seen = new Set<string>();
+    for (let at: BreakpointEntry | undefined = b; at && !seen.has(at.id);) {
+      if (at.id === bp.id) return true;
+      seen.add(at.id);
+      at = at.dependsOn ? findBreakpoint(at.dependsOn, { byFile, lost })?.bp : undefined;
+    }
+    return false;
+  };
+  const options = Object.entries(byFile)
+    .flatMap(([file, list]) => sortByLine(list).map((b) => ({ path: file, bp: b })))
+    .filter((c) => reported(c.bp) && !dependsOnThis(c.bp))
+    // Those of this file first.
+    .sort((a, b) => Number(b.path === path) - Number(a.path === path) || a.path.localeCompare(b.path));
+  if (master && !options.some((c) => c.bp.id === master.bp.id)) options.unshift(master);
+  return (
+    <div className={styles.field}>
+      <span className={styles.label}>
+        <T>Disable until hitting the following breakpoint:</T>
+      </span>
+      <Select
+        value={master?.bp.id ?? ""}
+        options={[
+          { value: "", label: "None" },
+          ...options.map((c) => ({
+            value: c.bp.id,
+            label: `${basename(c.path)}:${c.bp.line + 1}`,
+            verbatim: true,
+            detail: c.bp.description ?? relativePath(root, c.path),
+            verbatimDetail: true,
+          })),
+        ]}
+        onChange={(id) => updateBreakpoint(path, bp.id, { dependsOn: id || undefined })}
+        aria-label="Disable until hitting the following breakpoint:"
+      />
+      {master && !reported(master.bp) && (
+        <div className={styles.statusLine}>
+          <T>The debugger doesn't report hits of a breakpoint that doesn't suspend or has lost its line.</T>
+        </div>
+      )}
+      {master && (
+        <div className={styles.suspendRow}>
+          <span className={styles.label}>
+            <T>After hit:</T>
+          </span>
+          <RadioGroup
+            inline
+            aria-label="After hit:"
+            value={bp.leaveEnabled || !suspends(bp) ? "leave" : "disable"}
+            options={AFTER_HIT}
+            // Its own hits aren't reported then.
+            disabled={!suspends(bp)}
+            onChange={(value) => updateBreakpoint(path, bp.id, { leaveEnabled: value === "leave" || undefined })}
+          />
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -480,6 +613,7 @@ interface BpRow {
 
 type DialogRow =
   | { type: "section"; key: string; label: string }
+  | { type: "group"; key: string; name: string; members: DescribedRow[] }
   | ({ type: "line"; key: string } & BpRow)
   | { type: "special"; key: string; bp: SpecialBreakpoint }
   | { type: "anyException"; key: string }
@@ -487,11 +621,73 @@ type DialogRow =
 
 const ANY_EXCEPTION_KEY = "any-exception";
 
-function BreakpointLocation({ path, line }: { path: string; line: number }) {
+type DescribedRow = Extract<DialogRow, { type: "line" | "special" | "exceptionClass" }>;
+
+function hasDescription(r: DialogRow | undefined): r is DescribedRow {
+  return r?.type === "line" || r?.type === "special" || r?.type === "exceptionClass";
+}
+
+async function editDescription(r: DescribedRow) {
+  const text = await promptInput({
+    title: tx("Edit Description"),
+    label: tx("Description:"),
+    initial: r.bp.description,
+    // An empty description removes it.
+    validate: () => null,
+  });
+  if (text === null) return;
+  updateRow(r, { description: text || undefined });
+}
+
+function updateRow(r: DescribedRow, patch: Partial<Pick<BreakpointEntry, "enabled" | "description" | "group">>) {
+  if (r.type === "line") updateBreakpoint(r.path, r.bp.id, patch);
+  else if (r.type === "special") updateSpecial(r.bp.id, patch);
+  else updateExceptionClass(r.bp.id, patch);
+}
+
+const groupKey = (name: string) => `group:${name}`;
+
+/** Move to Group: the other groups, out of the current one, or a new one. */
+function moveToGroupMenu(
+  current: string | undefined,
+  names: readonly string[],
+  move: (group: string | undefined) => void,
+): MenuItem {
+  const others = names.filter((name) => name !== current);
+  const submenu: MenuItem[] = others.map((name) => ({ label: name, verbatim: true, run: () => move(name) }));
+  if (current !== undefined) submenu.push({ label: "No Group", run: () => move(undefined) });
+  if (submenu.length) submenu.push({ kind: "separator" });
+  submenu.push({
+    label: "New Group…",
+    run: () =>
+      void promptInput({ title: tx("New Group"), label: tx("Group name:") }).then((name) => {
+        if (name) move(name);
+      }),
+  });
+  return { label: "Move to Group", submenu };
+}
+
+/** The end of a row: the breakpoint's description, or where it is when it has none. */
+function RowNote({ description, location }: { description?: string; location?: string }) {
+  if (description)
+    return (
+      <span
+        className={`${styles.bpDir} ${styles.bpDescription}`}
+        title={location ? `${description}\n${location}` : description}
+      >
+        {description}
+      </span>
+    );
+  return location ? <span className={styles.bpDir}>{location}</span> : null;
+}
+
+function BreakpointLocation({ path, line, lost }: { path: string; line: number; lost?: boolean }) {
+  const title = `${path}:${line + 1}`;
   return (
-    <span className={styles.bpLocation} title={`${path}:${line + 1}`}>
+    <span className={styles.bpLocation} title={lost ? `${title} · ${tx("unavailable")}` : title}>
       <span className={styles.bpName}>{basename(path)}</span>
       <span className={styles.bpLine}>:{line + 1}</span>
+      {lost && <span className={styles.srOnly}>{tx("unavailable")}</span>}
     </span>
   );
 }
@@ -499,8 +695,10 @@ function BreakpointLocation({ path, line }: { path: string; line: number }) {
 function BreakpointsDialog() {
   const state = useOverlays((s) => s.breakpoints);
   const byFile = useBreakpoints((s) => s.byFile);
+  const lost = useBreakpoints((s) => s.lost);
   const status = useBreakpoints((s) => s.status);
   const muted = useBreakpoints((s) => s.muted);
+  const reached = useBreakpoints((s) => s.reached);
   const methods = useSpecialBreakpoints((s) => s.methods);
   const fields = useSpecialBreakpoints((s) => s.fields);
   const specialStatus = useSpecialBreakpoints((s) => s.status);
@@ -510,28 +708,35 @@ function BreakpointsDialog() {
   const any = anyException(knownFilters, filterChoices);
   const root = useProject((s) => s.project?.root ?? "");
   const rows = useMemo<DialogRow[]>(() => {
-    const lines: DialogRow[] = Object.keys(byFile)
+    const lines: DescribedRow[] = Object.keys({ ...byFile, ...lost })
       .sort()
-      .flatMap((path) => byFile[path]!.map((bp) => ({ type: "line" as const, key: bp.id, path, bp })));
+      .flatMap((path) =>
+        sortByLine([...(byFile[path] ?? []), ...(lost[path] ?? [])]).map((bp) => ({
+          type: "line" as const,
+          key: bp.id,
+          path,
+          bp,
+        })),
+      );
     const out: DialogRow[] = [];
-    const section = (label: string, list: DialogRow[]) => {
+    const special = (bp: SpecialBreakpoint) => ({ type: "special" as const, key: bp.id, bp });
+    const classes = exceptionClasses.map((bp) => ({ type: "exceptionClass" as const, key: bp.id, bp }));
+    const groups = new Map<string, DescribedRow[]>();
+    for (const r of [...lines, ...methods.map(special), ...fields.map(special), ...classes]) {
+      if (r.bp.group) groups.set(r.bp.group, [...(groups.get(r.bp.group) ?? []), r]);
+    }
+    for (const [name, members] of [...groups].sort(([a], [b]) => a.localeCompare(b)))
+      out.push({ type: "group", key: groupKey(name), name, members }, ...members);
+    const section = (label: string, all: DialogRow[]) => {
+      const list = all.filter((r) => !hasDescription(r) || !r.bp.group);
       if (list.length) out.push({ type: "section", key: `section:${label}`, label }, ...list);
     };
     section("Line Breakpoints", lines);
-    section(
-      "Method Breakpoints",
-      methods.map((bp) => ({ type: "special" as const, key: bp.id, bp })),
-    );
-    section(
-      "Field Watchpoints",
-      fields.map((bp) => ({ type: "special" as const, key: bp.id, bp })),
-    );
-    section("Java Exception Breakpoints", [
-      { type: "anyException", key: ANY_EXCEPTION_KEY },
-      ...exceptionClasses.map((bp) => ({ type: "exceptionClass" as const, key: bp.id, bp })),
-    ]);
+    section("Method Breakpoints", methods.map(special));
+    section("Field Watchpoints", fields.map(special));
+    section("Java Exception Breakpoints", [{ type: "anyException", key: ANY_EXCEPTION_KEY }, ...classes]);
     return out;
-  }, [byFile, methods, fields, exceptionClasses]);
+  }, [byFile, lost, methods, fields, exceptionClasses]);
   const items = rows.filter((r) => r.type !== "section");
   const [selected, setSelected] = useState<string | null>(null);
   // The shown breakpoint's typed fields, saved before it is closed or another one is shown:
@@ -550,7 +755,12 @@ function BreakpointsDialog() {
     observer.observe(el);
     return () => observer.disconnect();
   }, [open]);
-  const current = items.find((r) => r.key === (selected ?? state?.id)) ?? items[0];
+  const current = items.find((r) => r.key === (selected ?? state?.id)) ?? items.find((r) => r.type !== "group");
+  const groupNames = rows.flatMap((r) => (r.type === "group" ? [r.name] : []));
+  const select = (key: string | null) => {
+    commitRef.current?.();
+    setSelected(key);
+  };
   const close = () => {
     commitRef.current?.();
     setSelected(null);
@@ -558,10 +768,11 @@ function BreakpointsDialog() {
   };
   const goTo = (r: DialogRow) => {
     const path = r.type === "line" ? r.path : r.type === "special" ? r.bp.path : null;
-    const line = r.type === "line" ? r.bp.line : r.type === "special" ? r.bp.line : null;
-    if (!path || line == null) return;
+    if (!path) return;
+    // Without its line, the file still opens: that is what brings the breakpoint back once the line is.
+    const line = r.type === "line" ? (r.bp.lost ? null : r.bp.line) : r.type === "special" ? r.bp.line : null;
     close();
-    void maybeEditorService()?.openFile(path, { selection: { line, col: 0 } });
+    void maybeEditorService()?.openFile(path, line === null ? {} : { selection: { line, col: 0 } });
   };
   const removeAll = () => {
     removeAllBreakpoints();
@@ -588,9 +799,21 @@ function BreakpointsDialog() {
         storageKey={stacked ? "openidea.debug.breakpoints.stacked" : "openidea.debug.breakpoints.split"}
         className={styles.bpDialog}
       >
-        <SplitPanel id="breakpoint-list" defaultSize={stacked ? "42%" : "35%"} minSize={stacked ? "34%" : "216px"}>
+        <SplitPanel
+          id="breakpoint-list"
+          defaultSize={stacked ? "42%" : "35%"}
+          minSize={stacked ? "34%" : "216px"}
+          onKeyDown={(e) => {
+            if (e.key !== "F2" || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || !hasDescription(current)) return;
+            // The exception fields below the list keep their keys.
+            if (!(e.target as Element).closest('[role="listbox"]')) return;
+            e.preventDefault();
+            e.stopPropagation();
+            void editDescription(current);
+          }}
+        >
           <div className={styles.bpListHeader}>
-            <Toggle checked={muted} onChange={setMuted} label="Mute breakpoints" />
+            <Toggle checked={muted} onChange={setMuted} label={tx("Mute breakpoints")} />
             <div className={styles.bpListActions}>
               <IconButton
                 icon="plus"
@@ -621,15 +844,29 @@ function BreakpointsDialog() {
               <div className={styles.exceptionAdapter}>{r.type === "section" ? tx(r.label) : ""}</div>
             )}
             activeIndex={current ? rows.indexOf(current) : -1}
-            onActiveChange={(i) => {
-              commitRef.current?.();
-              setSelected(rows[i]?.key ?? null);
+            onActiveChange={(i) => select(rows[i]?.key ?? null)}
+            onContextMenu={(r, _i, e) => {
+              if (r.type === "group") {
+                select(r.key);
+                const move = (group: string | undefined) => {
+                  for (const member of r.members) updateRow(member, { group });
+                  setSelected(group ? groupKey(group) : r.members[0]!.key);
+                };
+                showContextMenu(e, [moveToGroupMenu(r.name, groupNames, move)]);
+                return;
+              }
+              if (!hasDescription(r)) return;
+              select(r.key);
+              showContextMenu(e, [
+                { label: "Edit Description…", icon: "edit", shortcut: "F2", run: () => void editDescription(r) },
+                moveToGroupMenu(r.bp.group, groupNames, (group) => updateRow(r, { group })),
+              ]);
             }}
             // A click selects; double-click or Enter goes to the source.
             onActivate={(r, _i, e) => {
               if (e.type === "keydown" || e.detail > 1) goTo(r);
             }}
-            aria-label="All breakpoints"
+            aria-label={tx("All breakpoints")}
             className={styles.bpList}
             empty={
               <div className={styles.empty}>
@@ -638,6 +875,26 @@ function BreakpointsDialog() {
             }
             renderItem={(r) => {
               if (r.type === "section") return null;
+              if (r.type === "group") {
+                const on = r.members.filter((member) => member.bp.enabled).length;
+                return (
+                  <div className={styles.bpRow}>
+                    <Checkbox
+                      checked={on === r.members.length}
+                      indeterminate={on > 0 && on < r.members.length}
+                      onChange={(enabled) => {
+                        // Sent again, one that is already so could restart its hit count.
+                        for (const member of r.members)
+                          if (member.bp.enabled !== enabled) updateRow(member, { enabled });
+                      }}
+                      aria-label={tx`Enable group ${r.name}`}
+                    />
+                    <span className={styles.bpName} title={r.name}>
+                      {r.name}
+                    </span>
+                  </div>
+                );
+              }
               if (r.type === "anyException") {
                 return (
                   <div className={styles.bpRow}>
@@ -659,7 +916,7 @@ function BreakpointsDialog() {
               if (r.type === "exceptionClass") {
                 const name = r.bp.className || tx("No class chosen");
                 return (
-                  <div className={styles.bpRow}>
+                  <div className={clsx(styles.bpRow, r.bp.group && styles.bpGrouped)}>
                     <Checkbox
                       checked={r.bp.enabled}
                       onChange={(enabled) => updateExceptionClass(r.bp.id, { enabled })}
@@ -669,13 +926,14 @@ function BreakpointsDialog() {
                     <span className={styles.bpName} title={name}>
                       {name}
                     </span>
+                    <RowNote description={r.bp.description} />
                   </div>
                 );
               }
               if (r.type === "special") {
                 const st = specialStatus[r.bp.id];
                 return (
-                  <div className={styles.bpRow}>
+                  <div className={clsx(styles.bpRow, r.bp.group && styles.bpGrouped)}>
                     <Checkbox
                       checked={r.bp.enabled}
                       onChange={(enabled) => updateSpecial(r.bp.id, { enabled })}
@@ -685,12 +943,12 @@ function BreakpointsDialog() {
                     <span className={styles.bpName} title={specialTitle(r.bp)}>
                       {specialTitle(r.bp)}
                     </span>
-                    {r.bp.path && (
-                      <span className={styles.bpDir}>
-                        {basename(r.bp.path)}
-                        {r.bp.line != null ? `:${r.bp.line + 1}` : ""}
-                      </span>
-                    )}
+                    <RowNote
+                      description={r.bp.description}
+                      location={
+                        r.bp.path ? `${basename(r.bp.path)}${r.bp.line != null ? `:${r.bp.line + 1}` : ""}` : undefined
+                      }
+                    />
                     {st && !st.verified && isLive(activeSession()) && (
                       <span className={styles.bpCond}>
                         <T>unverified</T>
@@ -699,9 +957,10 @@ function BreakpointsDialog() {
                   </div>
                 );
               }
-              const st = status[r.bp.id];
+              const st = r.bp.lost ? undefined : status[r.bp.id];
+              const waiting = isWaiting(r.bp, { byFile, lost, reached });
               return (
-                <div className={styles.bpRow}>
+                <div className={clsx(styles.bpRow, r.bp.group && styles.bpGrouped, r.bp.lost && styles.bpMissing)}>
                   <Checkbox
                     checked={r.bp.enabled}
                     onChange={(enabled) => updateBreakpoint(r.path, r.bp.id, { enabled })}
@@ -712,15 +971,22 @@ function BreakpointsDialog() {
                     data-look={
                       !r.bp.enabled || muted
                         ? "off"
-                        : st && !st.verified && isLive(activeSession())
-                          ? "unverified"
-                          : "on"
+                        : waiting
+                          ? "waiting"
+                          : st && !st.verified && isLive(activeSession())
+                            ? "unverified"
+                            : "on"
                     }
                     aria-hidden
                   />
-                  <BreakpointLocation path={r.path} line={r.bp.line} />
-                  <span className={styles.bpDir}>{relativePath(root, r.path)}</span>
+                  <BreakpointLocation path={r.path} line={r.bp.line} lost={r.bp.lost} />
+                  <RowNote description={r.bp.description} location={relativePath(root, r.path)} />
                   {isConditional(r.bp) && <span className={styles.bpCond}>{suspends(r.bp) ? "if" : "log"}</span>}
+                  {waiting && (
+                    <span className={styles.bpCond}>
+                      <T>waits</T>
+                    </span>
+                  )}
                   {r.bp.temporary && (
                     <span className={styles.bpCond}>
                       <T>temp</T>
@@ -738,6 +1004,9 @@ function BreakpointsDialog() {
         <SplitHandle />
         <SplitPanel id="breakpoint-detail" minSize={stacked ? "42%" : "284px"}>
           <div className={styles.bpDetail}>
+            {hasDescription(current) && current.bp.description && (
+              <div className={`${styles.statusLine} ${styles.bpDescribed}`}>{current.bp.description}</div>
+            )}
             {current?.type === "line" ? (
               <BreakpointDetail key={current.key} row={current} onGo={() => goTo(current)} commitRef={commitRef} />
             ) : current?.type === "special" ? (
@@ -831,7 +1100,7 @@ function ExceptionCondition({ adapter, filter }: { adapter: string; filter: Exce
         value={draft}
         disabled={!filter.enabled}
         placeholder={field.placeholder}
-        aria-label={`${tx(field.label)}: ${filter.label}`}
+        aria-label={`${tx(field.label)}: ${tx(filter.label)}`}
         title={tx(
           "Full names of exception types, separated by commas or spaces. A leading ! stops at every type except these.",
         )}
@@ -855,11 +1124,11 @@ function BreakpointDetail({
   commitRef: MutableRefObject<(() => void) | null>;
 }) {
   const { path, bp } = row;
-  const st = useBreakpoints((s) => s.status[bp.id]);
+  const st = useBreakpoints((s) => (isWaiting(bp, s) ? undefined : s.status[bp.id]));
   return (
     <div className={styles.detail}>
       <div className={styles.bpTitle}>
-        <BreakpointLocation path={path} line={bp.line} />
+        <BreakpointLocation path={path} line={bp.line} lost={bp.lost} />
         <Button size="small" variant="ghost" onClick={onGo}>
           <T>Go to Source</T>
         </Button>
@@ -867,8 +1136,11 @@ function BreakpointDetail({
           <T>Remove</T>
         </Button>
       </div>
-      {st && <div className={styles.statusLine}>{st.verified ? tx("Verified") : tx(st.message ?? "Not verified")}</div>}
+      {st && !bp.lost && (
+        <div className={styles.statusLine}>{st.verified ? tx("Verified") : tx(st.message ?? "Not verified")}</div>
+      )}
       <BreakpointFields path={path} bp={bp} commitRef={commitRef} showRemoveOnceHit />
+      <DependencyFields path={path} bp={bp} />
     </div>
   );
 }
@@ -991,24 +1263,99 @@ function SpecialDetail({
 function EvaluateDialog() {
   const state = useOverlays((s) => s.evaluate);
   if (!state) return null;
-  return <EvaluateDialogInner initial={state.expression} />;
+  return <EvaluateDialogInner request={state} />;
+}
+
+function MarkObjectDialog() {
+  const state = useOverlays((s) => s.markObject);
+  const live = useDebug((s) => state != null && isLive(s.sessions[state.session]));
+  useEffect(() => {
+    if (state && !live) closeMarkObjectDialog();
+  }, [state, live]);
+  if (!state || !live) return null;
+  return <MarkObjectDialogInner key={`${state.session}:${state.objectId}`} target={state} />;
+}
+
+function MarkObjectDialogInner({ target }: { target: { session: number; objectId: string; display: string } }) {
+  const fieldId = useId();
+  const [label, setLabel] = useState("");
+  const trimmed = label.trim();
+  const save = () => {
+    if (!trimmed) return;
+    markObject(target.session, target.objectId, trimmed);
+    closeMarkObjectDialog();
+  };
+  return (
+    <Dialog
+      open
+      onClose={closeMarkObjectDialog}
+      title="Mark Object"
+      width={380}
+      aria-label="Mark Object"
+      buttons={[
+        { label: "Cancel", role: "cancel" },
+        { label: "OK", role: "default", disabled: !trimmed, onClick: save },
+      ]}
+    >
+      <form
+        className={styles.field}
+        onSubmit={(e) => {
+          e.preventDefault();
+          save();
+        }}
+      >
+        <label className={styles.label} htmlFor={fieldId}>
+          {tx`Label for ${target.display}`}
+        </label>
+        <Input
+          id={fieldId}
+          value={label}
+          onChange={(e) => setLabel(e.target.value)}
+          onKeyDown={(e) => {
+            if (!isImeKey(e.nativeEvent) && e.key === "Enter") {
+              e.preventDefault();
+              save();
+            }
+          }}
+          placeholder="e.g. order"
+          data-autofocus=""
+          aria-label="Object label"
+        />
+      </form>
+    </Dialog>
+  );
+}
+
+/** Tab or ⇧Tab changed the text: whole lines, or whitespace put in at the caret (`insertTab`). */
+function isIndent(tr: Transaction): boolean {
+  if (tr.isUserEvent("input.indent") || tr.isUserEvent("delete.dedent")) return true;
+  if (tr.annotation(Transaction.userEvent) !== "input") return false;
+  let blank = true;
+  tr.changes.iterChanges((_fromA, _toA, _fromB, _toB, inserted) => {
+    blank &&= /^[ \t]+$/.test(inserted.toString());
+  });
+  return blank;
 }
 
 /**
  * IDEA's Evaluate dialog: Enter evaluates, ⇧Enter adds a line (the field grows),
  * ⇧⌘Enter / Ctrl+Shift+Enter adds a watch; ↑ on the first line / ↓ on the last walk
- * the per-project history, which the history button also lists.
+ * the per-project history, which the history button also lists. It leaves the IDE usable,
+ * evaluates in the session and frame selected at that moment and closes with the last session. IDEA
+ * opens one more dialog each time; here the open one takes the new expression.
  */
-function EvaluateDialogInner({ initial }: { initial: string }) {
-  const [expression, setExpression] = useState(initial);
-  const [result, setResult] = useState<VarRoot | null>(null);
+function EvaluateDialogInner({ request }: { request: { expression: string } }) {
+  const [expression, setExpression] = useState(request.expression);
+  const [result, setResult] = useState<{ root: VarRoot & { kind: "eval" }; at: string } | null>(null);
+  /** The latest evaluation: an earlier one that answers after it is dropped. */
+  const evaluation = useRef(0);
   const [ambiguous, setAmbiguous] = useState<AmbiguousClassError | null>(null);
   const [history, setHistory] = useState(() => readHistory("evaluate"));
   const [historyMenu, setHistoryMenu] = useState(false);
   const historyPos = useRef(-1);
+  const inPanel = useRef(false);
   const expressionRow = useRef<HTMLDivElement>(null);
-  const field = useRef<HTMLTextAreaElement>(null);
-  const expressionId = useId();
+  const field = useRef<TextFieldHandle>(null);
   const resultTitleId = useId();
   const settings = useProject((s) => s.settings);
   const editor = settings?.editor;
@@ -1018,62 +1365,125 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
     "--evaluate-line-height": editor?.lineHeight ? `${editor.lineHeight}px` : undefined,
   } as CSSProperties;
   const session = useDebug((s) => (s.active != null ? s.sessions[s.active] : undefined));
-  const paused = session?.status === "paused";
+  // Right after a stop the frame is unknown until the stack trace arrives, or fails to.
+  const paused = session?.status === "paused" && (session.selectedFrame != null || !!session.framesError);
+  // A step leaves the session without frames until it stops: the last frame's language stays meanwhile.
+  const live = session && isLive(session) ? session : null;
+  const frame = live && selectedFrame(live);
+  const [last, setLast] = useState<{ session?: number; path?: string | null }>({});
+  const languagePath = frame || last.session !== live?.id ? frame?.path : last.path;
+  if (last.session !== live?.id || last.path !== languagePath) setLast({ session: live?.id, path: languagePath });
+  // A phone shows the dialog as a full page: there is nothing beside it to use.
+  const phone = useFormFactor((s) => s.formFactor === "phone");
   const close = () => useOverlays.setState({ evaluate: null });
-  const lines = Math.min(10, expression.split("\n").length);
   const completion = useExpressionCompletion(field, expression, setExpression, session);
+  const ended = useDebug((s) => !Object.values(s.sessions).some(isLive));
+  const onEnded = useEffectEvent(() => {
+    pushHistory("evaluate", expression);
+    close();
+  });
+  useEffect(() => {
+    if (ended) onEnded();
+  }, [ended]);
+  const shownRequest = useRef(request);
+  const onRequest = useEffectEvent(() => {
+    // Pressed in the field itself, the shortcut brings the editor's expression: the typed one stays.
+    const next = field.current?.view()?.hasFocus ? "" : request.expression;
+    if (next) {
+      evaluation.current++;
+      setResult(null);
+      setAmbiguous(null);
+      setExpression(next);
+      historyPos.current = -1;
+    }
+    // After the menu the action was chosen from has given the focus back.
+    requestAnimationFrame(() => field.current?.focus());
+  });
+  useEffect(() => {
+    if (request === shownRequest.current) return;
+    shownRequest.current = request;
+    onRequest();
+  }, [request]);
+  /** Where an expression is evaluated now (see `outdated`). */
+  const place = `${session?.id}:${session?.stops}:${session?.selectedFrame}`;
   const run = async () => {
     const e = expression.trim();
     if (!e) return;
+    const mine = ++evaluation.current;
+    const at = place;
     pushHistory("evaluate", e);
     setHistory(readHistory("evaluate"));
     historyPos.current = -1;
     setAmbiguous(null);
     try {
       const v: Variable = await evaluate(e, session?.adapter === "gdb" ? "watch" : "repl", session ?? null);
-      setResult({ key: `eval:${e}:${Date.now()}`, kind: "eval", name: e, variable: v, error: null });
+      if (mine !== evaluation.current) return;
+      setResult({ at, root: { key: `eval:${e}:${Date.now()}`, kind: "eval", name: e, variable: v, error: null } });
     } catch (err) {
-      setResult({ key: `eval:${e}:${Date.now()}`, kind: "eval", name: e, variable: null, error: errorText(err) });
+      if (mine !== evaluation.current) return;
+      const error = errorText(err);
+      setResult({ at, root: { key: `eval:${e}:${Date.now()}`, kind: "eval", name: e, variable: null, error } });
       if (err instanceof AmbiguousClassError) setAmbiguous(err);
     }
+  };
+  // From an earlier stop, or another frame or session: what was loaded stays readable, and nothing
+  // more is read. The adapter forgets a stop's objects and may give their ids to others.
+  const outdated = !!result && (session?.status !== "paused" || result.at !== place);
+  const shown = useMemo<VarRoot[]>(() => (result ? [result.root] : []), [result]);
+  // A value set at the same stop, here or in the Variables view, reads the opened objects again.
+  const changes = useDebug((s) => s.stopSeq + s.variablesEpoch);
+  const [generation, setGeneration] = useState(changes);
+  if (!outdated && generation !== changes) setGeneration(changes);
+  /** The Variables view's own field adds to the same history while the dialog is open. */
+  const refreshHistory = () => {
+    const next = readHistory("evaluate");
+    if (next[0] !== history[0]) historyPos.current = -1;
+    setHistory(next);
   };
   const className = ambiguous?.className ?? "";
   const recall = (text: string) => {
     setExpression(text);
     setAmbiguous(null);
     requestAnimationFrame(() => {
-      const el = field.current;
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(text.length, text.length);
+      const view = field.current?.view();
+      if (!view) return;
+      view.focus();
+      view.dispatch({ selection: { anchor: view.state.doc.length }, scrollIntoView: true });
     });
   };
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (isImeKey(e.nativeEvent) || completion.onKeyDown(e)) return;
-    const el = e.currentTarget;
+  // Before Vim, as the textarea's keys were: Enter evaluates and ↑/↓ walk the history in any mode.
+  const evaluateKeys = (e: globalThis.KeyboardEvent, view: EditorView): boolean => {
+    if (isImeKey(e)) return false;
     if (e.key === "Enter" && e.shiftKey && (e.metaKey || e.ctrlKey)) {
-      e.preventDefault();
       addWatch(expression);
-    } else if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
-      e.preventDefault();
+      return true;
+    }
+    if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
       if (paused) void run();
-    } else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !e.altKey && !e.metaKey) {
-      const before = el.value.slice(0, el.selectionStart);
-      const after = el.value.slice(el.selectionEnd);
+      return true;
+    }
+    if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !e.altKey && !e.metaKey) {
+      const { state } = view;
       const up = e.key === "ArrowUp";
-      if (up ? before.includes("\n") : after.includes("\n")) return;
+      const line = state.doc.lineAt(up ? state.selection.main.from : state.selection.main.to).number;
+      if (up ? line > 1 : line < state.doc.lines) return false;
       const next = historyPos.current + (up ? 1 : -1);
-      if (next < -1 || next >= history.length) return;
-      e.preventDefault();
+      if (next < -1 || next >= history.length) return false;
       historyPos.current = next;
       recall(next < 0 ? "" : history[next]!);
+      return true;
     }
+    return false;
   };
+  // After Vim (Insert mode, or no Vim): a new line starts flush left, as in the textarea.
+  const onKeyDown = (e: globalThis.KeyboardEvent, view: EditorView): boolean =>
+    e.key === "Enter" && e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !isImeKey(e) && insertNewline(view);
   return (
     <Dialog
       open
       onClose={close}
       title="Evaluate"
+      modeless={phone ? false : "window"}
       width={620}
       minWidth={340}
       minHeight={240}
@@ -1099,31 +1509,51 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
     >
       <div className={styles.evalBody}>
         <div className={styles.evalExpression}>
-          <label className={styles.label} htmlFor={expressionId}>
+          {/* Like the textarea's <label>: a click focuses the field. */}
+          <span className={styles.label} onClick={() => field.current?.focus()}>
             <T>Expression</T>
-          </label>
+          </span>
           <div ref={expressionRow} className={styles.evalInputRow} style={font}>
-            <textarea
+            <TextField
               ref={field}
-              id={expressionId}
+              path="openidea://debug-evaluate"
+              // The selected frame evaluates the expression, so its language colours it.
+              languagePath={languagePath}
+              textKeys
+              // One line is a plain field: Tab moves the focus and Escape closes the dialog.
+              indents={expression.includes("\n")}
               className={styles.evalInput}
-              rows={lines}
               value={expression}
-              onChange={(e) => {
-                setExpression(e.target.value);
+              onChange={(text, _view, update) => {
+                setExpression(text);
                 setAmbiguous(null);
                 historyPos.current = -1;
-                completion.onInput();
+                // An indent isn't typed text: a list opened by it would take the next Tab.
+                if (update.transactions.some(isIndent)) completion.close();
+                else completion.onInput();
               }}
+              onKeyDownFirst={(e, view) => completion.onKeyDown(e) || evaluateKeys(e, view)}
+              onSelectionChange={completion.close}
               onKeyDown={onKeyDown}
-              onBlur={completion.close}
-              onFocus={(e) => {
-                setHistoryMenu(false);
-                e.currentTarget.select();
+              onBlur={(e) => {
+                completion.close();
+                const target = e.relatedTarget;
+                inPanel.current = target instanceof Node && !!field.current?.view()?.dom.contains(target);
               }}
-              spellCheck={false}
-              autoComplete="off"
-              data-autofocus=""
+              onFocus={() => {
+                setHistoryMenu(false);
+                refreshHistory();
+                // Selects all on focus, as the textarea did; not when it returns from the field's own Vim panel,
+                // nor in Vim's Normal mode, where a selection would switch to Visual and `i` wouldn't type.
+                const view = field.current?.view();
+                if (!view || inPanel.current) return void (inPanel.current = false);
+                // Vim's own check (`vimModeOf`): the mode attribute outlives Vim being turned off.
+                const vimMode = view.dom.closest("[data-openidea-vim]")?.getAttribute("data-vim-mode");
+                if (vimMode && vimMode !== "insert") return;
+                view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+              }}
+              ariaLabel={tx("Expression")}
+              autoFocus
               placeholder={tx(
                 paused ? "Expression to evaluate in the selected frame" : "Pause the program to evaluate",
               )}
@@ -1136,8 +1566,10 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
               size="small"
               aria-haspopup="menu"
               aria-expanded={historyMenu}
-              disabled={!history.length}
-              onClick={() => setHistoryMenu((open) => !open)}
+              onClick={() => {
+                refreshHistory();
+                setHistoryMenu((open) => !open);
+              }}
             />
           </div>
           <Popup
@@ -1155,9 +1587,13 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
               aria-label={tx("Expression history")}
               iconColumn={false}
               onDone={() => setHistoryMenu(false)}
-              items={history
-                .slice(0, 20)
-                .map((h) => ({ label: h.replace(/\s+/g, " "), verbatim: true, run: () => recall(h) }))}
+              items={
+                history.length
+                  ? history
+                      .slice(0, 20)
+                      .map((h) => ({ label: h.replace(/\s+/g, " "), verbatim: true, run: () => recall(h) }))
+                  : [{ label: "No history", disabled: true }]
+              }
             />
           </Popup>
         </div>
@@ -1166,7 +1602,13 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
             <T>Result</T>
           </span>
           <div className={styles.evalResultContent}>
-            {ambiguous && (
+            {outdated && (
+              <div className={styles.evalHint} role="status">
+                <T>This result is from an earlier stop, another frame or another session.</T>{" "}
+                {paused ? tx("Press Enter to evaluate") : tx("Evaluation is available while the program is suspended")}
+              </div>
+            )}
+            {ambiguous && !outdated && (
               <div className={styles.evalImport} role="group" aria-label={tx("Class to import")}>
                 <span className={styles.label}>{tx`Choose the class to import for ${className}:`}</span>
                 {ambiguous.candidates.map((c) => (
@@ -1185,7 +1627,12 @@ function EvaluateDialogInner({ initial }: { initial: string }) {
               </div>
             )}
             {result ? (
-              <VariablesView roots={[result]} session={session?.id ?? null} aria-label="Evaluation result" />
+              <VariablesView
+                roots={shown}
+                generation={generation}
+                session={outdated ? null : (session?.id ?? null)}
+                aria-label="Evaluation result"
+              />
             ) : (
               <div className={styles.evalHint}>
                 {paused ? tx("Press Enter to evaluate") : tx("Evaluation is available while the program is suspended")}

@@ -34,6 +34,58 @@ fn settings(target: &Path) -> Settings {
 }
 
 #[tokio::test]
+async fn changed_remote_needs_explicit_approval_of_that_version_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("project");
+    let target = tmp.path().join("mounted");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&target).unwrap();
+    let local = root.join("a.txt");
+    let remote = target.join("app/a.txt");
+    let mut settings = settings(&target);
+    assert!(!settings.deployment.warn_on_overwrite);
+    settings.deployment.warn_on_overwrite = true;
+    let paths = std::slice::from_ref(&local);
+    let cancel = CancellationToken::new();
+    let mut progress = |_: &str, _: usize, _: usize| {};
+    std::fs::write(&local, "v1").unwrap();
+    let first = service(tmp.path()).on_saved(&settings, &root, &local).await.unwrap().unwrap();
+    assert_eq!(first.files, 1, "{first:?}");
+    let svc = service(tmp.path());
+    // Same size and timestamp, as with a deployment server that preserves timestamps.
+    let stamp = std::fs::metadata(&remote).unwrap().modified().unwrap();
+    std::fs::write(&remote, "v2").unwrap();
+    std::fs::File::options().write(true).open(&remote).unwrap().set_modified(stamp).unwrap();
+    std::fs::write(&local, "local").unwrap();
+    let auto = svc.on_saved(&settings, &root, &local).await.unwrap().unwrap();
+    assert_eq!(auto.files, 0);
+    assert_eq!(auto.conflicts.len(), 1);
+    let manual = svc.upload(&settings, &root, None, paths, cancel.clone(), &mut progress).await.unwrap();
+    assert_eq!(manual.conflicts, auto.conflicts);
+    assert_eq!(std::fs::read_to_string(&remote).unwrap(), "v2");
+    std::fs::write(&remote, "v3").unwrap();
+    let stale = svc.overwrite(&settings, &root, &auto.conflicts[0], &local, cancel.clone()).await.unwrap();
+    assert_eq!(stale.conflicts.len(), 1);
+    assert_eq!(std::fs::read_to_string(&remote).unwrap(), "v3");
+    std::fs::write(&local, "new save").unwrap();
+    let changed = svc.overwrite(&settings, &root, &stale.conflicts[0], &local, cancel.clone()).await.unwrap();
+    assert_eq!(changed.conflicts.len(), 1);
+    assert_eq!(std::fs::read_to_string(&remote).unwrap(), "v3");
+    let confirmed = svc.overwrite(&settings, &root, &changed.conflicts[0], &local, cancel.clone()).await.unwrap();
+    assert_eq!(confirmed.files, 1, "{confirmed:?}");
+    assert_eq!(std::fs::read_to_string(&remote).unwrap(), "new save");
+    std::fs::write(&local, "next").unwrap();
+    assert_eq!(svc.on_saved(&settings, &root, &local).await.unwrap().unwrap().files, 1);
+    std::fs::write(&remote, "download").unwrap();
+    assert_eq!(svc.download(&settings, &root, None, paths, cancel.clone(), &mut progress).await.unwrap().files, 1);
+    std::fs::write(&local, "after download").unwrap();
+    assert_eq!(svc.on_saved(&settings, &root, &local).await.unwrap().unwrap().files, 1);
+    std::fs::write(&remote, "external").unwrap();
+    settings.deployment.warn_on_overwrite = false;
+    assert_eq!(svc.on_saved(&settings, &root, &local).await.unwrap().unwrap().files, 1);
+}
+
+#[tokio::test]
 async fn local_deployment_and_browser_share_all_paths() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("project");
@@ -154,7 +206,8 @@ async fn self_upload_download_and_aliases_never_destroy_content() {
     settings.deployment.servers[0].mappings[0].deployment.clear();
     let file = root.join("file");
     std::fs::write(&file, "keep me").unwrap();
-    for download in [false, true] {
+    for (warn, download) in [(false, false), (true, false), (false, true), (true, true)] {
+        settings.deployment.warn_on_overwrite = warn;
         let report = if download {
             service
                 .download(
@@ -443,6 +496,7 @@ async fn automatic_upload_to_a_default_group_reaches_each_of_its_servers() {
         servers: vec!["local".into(), "live".into(), "gone".into()],
     });
     settings.deployment.default_server = "all".into();
+    settings.deployment.warn_on_overwrite = true;
     assert_eq!(ide_remote::default_targets(&settings), ["local", "live"]);
 
     let service = service(tmp.path());
@@ -451,8 +505,138 @@ async fn automatic_upload_to_a_default_group_reaches_each_of_its_servers() {
     for target in [&staging, &live] {
         assert_eq!(std::fs::read_to_string(target.join("app/src/a.txt")).unwrap(), "v1");
     }
+    std::fs::write(live.join("app/src/a.txt"), "changed live").unwrap();
+    std::fs::write(root.join("src/a.txt"), "v2").unwrap();
+    let saved = service.on_saved(&settings, &root, &root.join("src/a.txt")).await.unwrap().unwrap();
+    assert_eq!((saved.files, saved.skipped, saved.conflicts.len()), (1, 1, 1), "{saved:?}");
+    assert_eq!(saved.conflicts[0].server, "live");
+    assert_eq!(std::fs::read_to_string(staging.join("app/src/a.txt")).unwrap(), "v2");
+    assert_eq!(std::fs::read_to_string(live.join("app/src/a.txt")).unwrap(), "changed live");
     std::fs::remove_file(root.join("src/a.txt")).unwrap();
     let deleted = service.on_deleted(&settings, &root, &[root.join("src/a.txt")]).await.unwrap().unwrap();
     assert!(deleted.errors.is_empty(), "{deleted:?}");
     assert!(!staging.join("app/src/a.txt").exists() && !live.join("app/src/a.txt").exists());
+}
+
+/// No default, one that was deleted and an empty group: a save or a delete transfers nothing and reports nothing.
+#[tokio::test]
+async fn automatic_upload_does_nothing_without_a_default_server() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("project");
+    let target = tmp.path().join("mounted");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir(&target).unwrap();
+    let file = root.join("a.txt");
+    std::fs::write(&file, "v1").unwrap();
+    let mut settings = settings(&target);
+    settings.deployment.groups.push(DeploymentGroup { id: "empty".into(), name: "Empty".into(), servers: vec![] });
+    let service = service(tmp.path());
+    for default in ["", "gone", "empty"] {
+        settings.deployment.default_server = default.into();
+        assert!(service.on_saved(&settings, &root, &file).await.is_none(), "{default:?}");
+        assert!(service.on_deleted(&settings, &root, std::slice::from_ref(&file)).await.is_none(), "{default:?}");
+    }
+    assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
+}
+
+/// Always uploads what other programs change, but neither the IDE's own saves nor what it downloaded.
+#[tokio::test]
+async fn external_changes_are_uploaded_only_with_always() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("project");
+    let target = tmp.path().join("mounted");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("private")).unwrap();
+    std::fs::create_dir(&target).unwrap();
+    let mut settings = settings(&target);
+    let service = service(tmp.path());
+    let file = root.join("src/a.txt");
+    let secret = root.join("private/key");
+    let remote = target.join("app/src/a.txt");
+    std::fs::write(&file, "v1").unwrap();
+    std::fs::write(&secret, "s").unwrap();
+    let batch = [file.clone(), secret, root.join("src"), root.join("gone.txt"), tmp.path().join("outside.txt")];
+
+    for mode in [AutoUpload::Never, AutoUpload::OnExplicitSave] {
+        settings.deployment.auto_upload = mode;
+        assert!(service.on_external(&settings, &root, &batch).await.is_none(), "{mode:?}");
+    }
+    settings.deployment.auto_upload = AutoUpload::Always;
+    let report = service.on_external(&settings, &root, &batch).await.unwrap().unwrap();
+    assert_eq!((report.files, report.errors.len()), (1, 0), "{report:?}");
+    assert_eq!(std::fs::read_to_string(&remote).unwrap(), "v1");
+    assert!(!target.join("app/private").exists());
+
+    // The watcher reports the IDE's own save, possibly more than once.
+    std::fs::write(&file, "saved").unwrap();
+    service.note_saved(&file);
+    for _ in 0..2 {
+        assert!(service.on_external(&settings, &root, std::slice::from_ref(&file)).await.is_none());
+    }
+    std::fs::write(&file, "changed by a tool").unwrap();
+    assert!(service.on_external(&settings, &root, std::slice::from_ref(&file)).await.is_some());
+    assert_eq!(std::fs::read_to_string(&remote).unwrap(), "changed by a tool");
+
+    std::fs::write(&remote, "from the server").unwrap();
+    let paths = [file.clone()];
+    service.download(&settings, &root, None, &paths, CancellationToken::new(), &mut |_, _, _| {}).await.unwrap();
+    assert!(service.on_external(&settings, &root, &paths).await.is_none(), "a download is not sent back");
+    let partial = root.join("src/.openidea-download-x1");
+    std::fs::write(&partial, "half").unwrap();
+    assert!(service.on_external(&settings, &root, &[partial]).await.is_none());
+}
+
+/// A deployment folder inside the project would otherwise receive its own uploads again and again.
+#[tokio::test]
+async fn external_changes_in_a_deployment_folder_inside_the_project_are_left_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("project");
+    let target = root.join("out");
+    std::fs::create_dir_all(&target).unwrap();
+    let settings = settings(&target);
+    let service = service(tmp.path());
+    std::fs::write(root.join("a.txt"), "v1").unwrap();
+    assert!(service.on_external(&settings, &root, &[root.join("a.txt")]).await.is_some());
+    let uploaded = target.join("app/a.txt");
+    assert!(uploaded.is_file());
+    assert!(service.on_external(&settings, &root, &[uploaded]).await.is_none());
+}
+
+#[tokio::test]
+async fn deployment_ignore_protects_remote_only_directories_and_their_parents() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("project");
+    let target = tmp.path().join("mounted");
+    let cached = target.join("app/src/cache/data");
+    std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
+    std::fs::write(&cached, "keep").unwrap();
+    std::fs::create_dir_all(root.join(".openidea")).unwrap();
+    std::fs::write(root.join(".openidea/deployignore"), "cache/\n").unwrap();
+    let settings = settings(&target);
+    let service = service(tmp.path());
+    let paths = [root.join("src/cache"), root.join("src")];
+    let report = service.delete_remote(&settings, &root, Some("local"), &paths).await.unwrap();
+    assert_eq!(report.skipped, 2);
+    assert_eq!(std::fs::read_to_string(cached).unwrap(), "keep");
+}
+
+#[tokio::test]
+async fn deployment_ignore_paths_start_at_the_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("project");
+    let target = tmp.path().join("mounted");
+    let mut settings = settings(&target);
+    settings.deployment.servers[0].mappings[0].local = "src".into();
+    let service = service(tmp.path());
+    for file in ["src/app.txt", "src/logs/today.txt", "src/deep/logs/kept.txt", ".openidea/deployignore"] {
+        std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+        std::fs::write(root.join(file), "x").unwrap();
+    }
+    // The mapping starts at `src`, the rules don't.
+    std::fs::write(root.join(".openidea/deployignore"), "\u{feff}/src/logs/\n/deep/\n").unwrap();
+    let mut progress = |_: &str, _: usize, _: usize| {};
+    let paths = [root.join("src")];
+    service.upload(&settings, &root, Some("local"), &paths, CancellationToken::new(), &mut progress).await.unwrap();
+    assert!(target.join("app/app.txt").exists() && target.join("app/deep/logs/kept.txt").exists());
+    assert!(!target.join("app/logs").exists());
 }

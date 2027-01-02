@@ -1,6 +1,7 @@
 //! `openidea-server`: the headless IDE backend.
 //!
 //! * `--stdio`: JSON-RPC over stdin/stdout for SSH / remote development clients.
+//! * `--mobile-stdio`: phone-only SSH bridge to the local daemon, never a desktop client.
 //! * `--attach <project>`: the host's persistent remote development daemon, serving `<project>`.
 //! * `--web`: HTTP + WebSocket server exposing the full OpenIDEA web interface on a configurable port.
 //! * `--mcp-stdio`: MCP stdio bridge.
@@ -19,7 +20,6 @@ use std::sync::{Arc, OnceLock};
 enum Mode {
     Stdio,
     Scheduler,
-    #[cfg(unix)]
     Daemon(PathBuf, ide_host::daemon::BuildId, bool),
 }
 
@@ -32,10 +32,12 @@ usage:
   openidea-server devices [list | revoke <device-id>]
   openidea-server --web [options] [<project>]
   openidea-server --stdio
+  openidea-server --mobile-stdio
   openidea-server --attach <project-path>
   openidea-server --scheduler
   openidea-server --mcp-stdio [--project <path>]
-  openidea-server --connect <host> <port>
+  openidea-server --devcontainer <request>
+  openidea-server --connect <host> <port> | <socket>
   openidea-server --version
 
 web mode options:
@@ -47,6 +49,8 @@ web mode options:
   --home <dir>            Persistent config/data directory (default: $OPENIDEA_SERVER_HOME or ~/.openidea)
   --token <secret|auto>   Access token ($OPENIDEA_WEB_TOKEN; default: auto-generated random token)
   --no-auth               Disable token auth ($OPENIDEA_WEB_NO_AUTH=1; use only behind an authenticating proxy)
+  --allowed-host <name>   With --no-auth, host name to accept besides localhost and IP addresses; repeatable
+                          or comma-separated ($OPENIDEA_WEB_ALLOWED_HOSTS)
   --no-trust-project      Prompt before trusting --project instead of trusting it automatically"
     );
 }
@@ -82,6 +86,10 @@ fn parse_web_args(args: &[String], default_home: &Path) -> Result<ParsedWebArgs,
     let mut auth_token =
         if no_auth { None } else { std::env::var("OPENIDEA_WEB_TOKEN").ok().filter(|s| !s.trim().is_empty()) };
     let mut home_override: Option<PathBuf> = None;
+    let mut allowed_hosts = match std::env::var("OPENIDEA_WEB_ALLOWED_HOSTS") {
+        Ok(raw) if !raw.trim().is_empty() => web_server::parse_allowed_hosts(&raw)?,
+        _ => Vec::new(),
+    };
 
     let mut i = 0;
     while i < args.len() {
@@ -119,14 +127,25 @@ fn parse_web_args(args: &[String], default_home: &Path) -> Result<ParsedWebArgs,
         } else if let Some(v) = arg.strip_prefix("--home=") {
             home_override = Some(PathBuf::from(v));
         } else if arg == "--token" {
-            auth_token = Some(next_val(&mut i, "--token")?);
+            let token = next_val(&mut i, "--token")?;
+            if token.trim().is_empty() {
+                return Err("--token cannot be empty; use --no-auth to disable authentication".to_owned());
+            }
+            auth_token = Some(token);
             no_auth = false;
         } else if let Some(v) = arg.strip_prefix("--token=") {
+            if v.trim().is_empty() {
+                return Err("--token cannot be empty; use --no-auth to disable authentication".to_owned());
+            }
             auth_token = Some(v.to_owned());
             no_auth = false;
         } else if arg == "--no-auth" {
             auth_token = None;
             no_auth = true;
+        } else if arg == "--allowed-host" {
+            allowed_hosts.extend(web_server::parse_allowed_hosts(&next_val(&mut i, "--allowed-host")?)?);
+        } else if let Some(v) = arg.strip_prefix("--allowed-host=") {
+            allowed_hosts.extend(web_server::parse_allowed_hosts(v)?);
         } else if arg == "--no-trust-project" {
             trust_project = false;
         } else if arg.starts_with('-') {
@@ -160,12 +179,29 @@ fn parse_web_args(args: &[String], default_home: &Path) -> Result<ParsedWebArgs,
         web_settings.credentials().map(|(username, password)| web_server::WebCredentials { username, password });
 
     Ok(ParsedWebArgs {
-        config: WebServerConfig { host, port, base_path, web_dir, project, trust_project, auth_token, credentials },
+        config: WebServerConfig {
+            host,
+            port,
+            base_path,
+            web_dir,
+            project,
+            trust_project,
+            auth_token,
+            credentials,
+            allowed_hosts,
+        },
         home_override,
     })
 }
 
 fn main() {
+    #[cfg(unix)]
+    if let Some(code) = ide_host::git_logins::run_askpass() {
+        std::process::exit(code);
+    }
+    if let Some(code) = ide_core::elevated::run_helper() {
+        std::process::exit(code);
+    }
     #[cfg(windows)]
     if let Some(code) = ide_run::run_interrupt_helper() {
         std::process::exit(code);
@@ -176,16 +212,27 @@ fn main() {
     }
     if let Some(project) = ide_mcp::stdio_request(&raw_args) {
         let base = server_home();
-        std::process::exit(ide_mcp::stdio::run(&ide_mcp::discovery_path(&base.join("data")), project));
+        std::process::exit(ide_mcp::stdio::run(&ide_mcp::discovery_path(&base.join("data")), project, None));
     }
     let args: Vec<String> = raw_args.into_iter().skip(1).collect();
     if args.iter().any(|a| a == "--version") {
         println!("openidea-server {} (protocol {})", env!("CARGO_PKG_VERSION"), rpc::PROTOCOL_VERSION);
+        // The build id line `openidea --cli --version` prints, so both report the same build.
+        println!("Build #{}", option_env!("OPENIDEA_BUILD").unwrap_or("dev"));
         return;
     }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         print_usage();
         return;
+    }
+    #[cfg(target_os = "linux")]
+    if let [mode, socket] = args.as_slice()
+        && mode == "--connect"
+    {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
+        let joined = runtime.block_on(ide_host::forward_socket::join(socket));
+        // Not waiting for a read of stdin that may never return.
+        std::process::exit(i32::from(joined.is_err()));
     }
     if args.first().is_some_and(|a| a == "--connect") {
         // One forwarded connection (see `ide_host::relay`): stdout carries its bytes.
@@ -203,20 +250,29 @@ fn main() {
     }
 
     let base = server_home();
-    #[cfg(unix)]
+    if let [mode, request] = args.as_slice()
+        && mode == ide_host::devcontainer_ssh::MODE
+    {
+        init_process_env(&base);
+        ide_host::devcontainer_ssh::run(&base, request);
+        std::process::exit(1);
+    }
+    if args.first().is_some_and(|a| a == "--mobile-stdio") {
+        let ok = args.len() == 1 && mobile_stdio(&base).is_ok();
+        std::process::exit(if ok { 0 } else { 1 });
+    }
     if args.first().is_some_and(|a| a == "pair" || a == "--pair") {
         let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
         let code = runtime.block_on(run_pair_cli(&base, &args[1..]));
         std::process::exit(code);
     }
-    #[cfg(unix)]
     if args.first().is_some_and(|a| a == "devices") {
         let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
         let code = runtime.block_on(run_devices_cli(&base, &args[1..]));
         std::process::exit(code);
     }
-    #[cfg(unix)]
     if args.first().is_some_and(|a| a == "--attach") {
+        ide_host::daemon::merge_stderr();
         let Some(project_path) = args.get(1).filter(|p| !p.is_empty()) else {
             eprintln!("usage: openidea-server --attach <project-path> [--replace]");
             std::process::exit(2);
@@ -259,15 +315,14 @@ fn main() {
     }
 
     let mode = match args.as_slice() {
-        #[cfg(unix)]
         [flag, sock, build] if flag == "--daemon" => {
             let Ok(build) = build.as_bytes().try_into() else {
                 eprintln!("invalid daemon build identifier");
                 std::process::exit(2);
             };
+            ide_host::daemon::redirect_log();
             Mode::Daemon(PathBuf::from(sock), build, false)
         }
-        #[cfg(unix)]
         _ if args.first().is_some_and(|a| a == "--serve") => {
             let replace = args.iter().any(|a| a == "--replace");
             match ide_host::daemon::prepare_foreground_socket(&base, replace) {
@@ -278,8 +333,6 @@ fn main() {
                 }
             }
         }
-        #[cfg(not(unix))]
-        [flag, _] if flag == "--attach" => Mode::Stdio,
         _ if args.iter().any(|a| a == "--scheduler") => Mode::Scheduler,
         _ if args.iter().any(|a| a == "--stdio") => Mode::Stdio,
         _ => {
@@ -290,8 +343,48 @@ fn main() {
     init_tracing();
     init_process_env(&base);
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
-    let code = runtime.block_on(run(base, mode));
-    std::process::exit(code);
+    let outcome = runtime.block_on(run(base, mode));
+    if let Some(upgrade) = outcome.upgrade {
+        // Bounded: a blocking task that never returns must not keep the old server alive.
+        runtime.shutdown_timeout(std::time::Duration::from_secs(2));
+        ide_host::upgrade::exec_replacement(&upgrade);
+    }
+    std::process::exit(outcome.code);
+}
+
+struct RunOutcome {
+    code: i32,
+    upgrade: Option<ide_host::upgrade::UpgradeExec>,
+}
+
+impl RunOutcome {
+    fn exit(code: i32) -> Self {
+        Self { code, upgrade: None }
+    }
+}
+
+/// A single-byte request follows version negotiation. Neither the normal attach path nor
+/// an old client can accidentally request startup, an upgrade, or another client's windows.
+fn mobile_stdio(base: &std::path::Path) -> std::io::Result<()> {
+    use ide_pair::ssh;
+    use std::io::{self, Read, Write};
+    let (mut input, mut output) = (io::stdin(), io::stdout());
+    output.write_all(ssh::server_banner(rpc::PROTOCOL_VERSION).as_bytes())?;
+    output.flush()?;
+    let mut action = [0];
+    input.read_exact(&mut action)?;
+    let start = match action[0] {
+        ssh::ATTACH => false,
+        ssh::START => true,
+        _ => return Err(io::ErrorKind::InvalidInput.into()),
+    };
+    let status = match ide_host::daemon::connect_mobile_host(base, start) {
+        Ok(Some(stream)) => return ide_host::daemon::bridge(stream, input, output),
+        Ok(None) => ssh::STOPPED,
+        Err(_) => ssh::INCOMPATIBLE,
+    };
+    output.write_all(&[status])?;
+    output.flush()
 }
 
 fn init_tracing() {
@@ -311,6 +404,8 @@ fn init_process_env(base: &std::path::Path) {
     ide_tools::extend_process_path(&data_dir);
     ide_dap::adapter::set_tools_root(ide_tools::tools_dir(&data_dir));
     ide_sdk::java::add_jdk_root(&ide_tools::jdk::jdks_dir(&data_dir));
+    #[cfg(unix)]
+    ide_host::git_logins::set_up(base);
 }
 
 fn server_home() -> PathBuf {
@@ -318,19 +413,19 @@ fn server_home() -> PathBuf {
     std::env::var_os("OPENIDEA_SERVER_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".openidea"))
 }
 
-async fn run(base: PathBuf, mode: Mode) -> i32 {
+async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
     let (config_dir, data_dir) = (base.join("config"), base.join("data"));
     for dir in [&config_dir, &data_dir] {
         if let Err(e) = std::fs::create_dir_all(dir) {
             eprintln!("cannot create {}: {e}", dir.display());
-            return 1;
+            return RunOutcome::exit(1);
         }
     }
     let languages = match LanguageRegistry::load(Some(&config_dir.join("languages"))) {
         Ok(l) => Arc::new(l),
         Err(e) => {
             eprintln!("language definitions: {e}");
-            return 1;
+            return RunOutcome::exit(1);
         }
     };
     // The desktop's plugin languages (`plugin_sync_languages`); programs pinned on this machine.
@@ -339,35 +434,37 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
     match mode {
         Mode::Stdio => {
             let peer = Arc::new(OnceLock::new());
-            let sink_peer = peer.clone();
+            let sinks = rpc::window_sinks(peer.clone(), tokio::runtime::Handle::current());
             let plugins_data = data_dir.clone();
-            let host = Arc::new(
-                Host::new(HostConfig {
-                    config_dir,
-                    local_data_dir: data_dir.clone(),
-                    data_dir,
-                    languages,
-                    syntax: Arc::default(),
-                    sink_for: Box::new(move |window| rpc::event_sink(sink_peer.clone(), Some(window.to_owned()))),
-                    owner: |w| w,
-                    runtime: tokio::runtime::Handle::current(),
-                    project_environment: true,
-                })
-                // The client answers no svn prompts here: svn runs non-interactively.
-                .with_subversion(false)
-                .with_vcs_provider(ide_host::ops::vcs::p4::provider()),
-            );
+            let host = Host::new(HostConfig {
+                config_dir,
+                local_data_dir: data_dir.clone(),
+                data_dir,
+                languages,
+                syntax: Arc::default(),
+                sink_for: Box::new(move |window| sinks.sink(window)),
+                owner: |w| w,
+                runtime: tokio::runtime::Handle::current(),
+                project_environment: true,
+            })
+            // The client answers no svn prompts here: svn runs non-interactively.
+            .with_subversion(false)
+            .with_vcs_provider(ide_host::ops::vcs::p4::provider())
+            .shared();
             start_mcp(&host, &base);
+            ide_host::client_secrets::keep_on_desktop(peer.clone());
+            #[cfg(unix)]
+            ide_host::git_logins::serve(&base, host.clone(), peer.clone());
             let plugins = start_plugins(&plugins_data, &host, peer.clone());
             inherit_trust(&host);
             tracing::info!("openidea-server {} ready", env!("CARGO_PKG_VERSION"));
             let dispatcher = build_dispatcher(&plugins, plugin_languages);
             rpc::serve(host.clone(), dispatcher, peer, tokio::io::stdin(), tokio::io::stdout()).await;
             shutdown_all(&host, plugins.as_ref()).await;
-            0
+            RunOutcome::exit(0)
         }
         Mode::Scheduler => {
-            let host = Arc::new(Host::new(HostConfig {
+            let host = Host::new(HostConfig {
                 config_dir,
                 local_data_dir: data_dir.clone(),
                 data_dir,
@@ -377,7 +474,8 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
                 owner: |w| w,
                 runtime: tokio::runtime::Handle::current(),
                 project_environment: true,
-            }));
+            })
+            .shared();
             start_mcp(&host, &base);
             inherit_trust(&host);
             host.automations.set_headless_worker_mode(true);
@@ -422,73 +520,84 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
                 }
             }
             shutdown_all(&host, None).await;
-            0
+            RunOutcome::exit(0)
         }
-        #[cfg(unix)]
         Mode::Daemon(socket, build, serve_mode) => {
             let clients = Arc::new(ide_host::clients::Clients::default());
-            let sink_clients = clients.clone();
+            let sinks = ide_host::clients::Clients::window_sinks(&clients, tokio::runtime::Handle::current());
             let plugins_data = data_dir.clone();
+            let upgrade_data = data_dir.clone();
             let phones = ide_host::phones::HostPhones::new(&config_dir, &data_dir);
             if serve_mode {
                 phones.enable_serve_mode();
             }
             let recent = Arc::new(ide_workspace::RecentProjects::load(&config_dir));
-            let host = Arc::new(
-                Host::new(HostConfig {
-                    config_dir,
-                    local_data_dir: data_dir.clone(),
-                    data_dir,
-                    languages,
-                    syntax: Arc::default(),
-                    sink_for: Box::new(move |window| sink_clients.sink(window.to_owned())),
-                    owner: |w| w,
-                    runtime: tokio::runtime::Handle::current(),
-                    project_environment: true,
-                })
-                // The client answers no svn prompts here: svn runs non-interactively.
-                .with_subversion(false)
-                .with_vcs_provider(ide_host::ops::vcs::p4::provider()),
-            );
+            let host = Host::new(HostConfig {
+                config_dir,
+                local_data_dir: data_dir.clone(),
+                data_dir,
+                languages,
+                syntax: Arc::default(),
+                sink_for: Box::new(move |window| sinks.sink(window)),
+                owner: |w| w,
+                runtime: tokio::runtime::Handle::current(),
+                project_environment: true,
+            })
+            // The client answers no svn prompts here: svn runs non-interactively.
+            .with_subversion(false)
+            .with_vcs_provider(ide_host::ops::vcs::p4::provider())
+            .shared();
             start_mcp(&host, &base);
+            ide_host::client_secrets::keep_on_desktop(clients.clone());
+            #[cfg(unix)]
+            ide_host::git_logins::serve(&base, host.clone(), clients.clone());
             let plugins = start_plugins(&plugins_data, &host, clients.clone());
             inherit_trust(&host);
             tracing::info!("openidea-server {} daemon ready at {}", env!("CARGO_PKG_VERSION"), socket.display());
-            let mut dispatcher = build_dispatcher(&plugins, plugin_languages);
-            add_daemon_commands(&mut dispatcher, &phones, &recent);
             let shutdown = ide_core::CancellationToken::new();
+            let upgrade = ide_host::upgrade::HostUpgrade::new(
+                &base,
+                &upgrade_data,
+                &socket,
+                serve_mode,
+                shutdown.clone(),
+                Arc::downgrade(&host),
+            );
+            let mut dispatcher = build_dispatcher(&plugins, plugin_languages);
+            add_daemon_commands(&mut dispatcher, &phones, &recent, &upgrade);
             if serve_mode {
                 let stop = shutdown.clone();
                 tokio::spawn(async move {
-                    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+                    let terminated = async {
+                        #[cfg(unix)]
+                        if let Ok(mut signal) =
+                            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                        {
+                            signal.recv().await;
+                            return;
+                        }
+                        std::future::pending::<()>().await;
+                    };
                     tokio::select! {
                         _ = tokio::signal::ctrl_c() => {}
-                        _ = async {
-                            match &mut sigterm {
-                                Some(s) => { s.recv().await; }
-                                None => std::future::pending::<()>().await,
-                            }
-                        } => {}
+                        _ = terminated => {}
                     }
                     stop.cancel();
                 });
             }
             phones.serve(&host, dispatcher.clone(), clients.clone(), shutdown.clone(), ide_host::daemon::idle_policy());
-            let result = ide_host::daemon::serve(
-                &socket,
-                build,
-                host.clone(),
-                dispatcher,
-                clients,
-                shutdown,
-                shutdown_all(&host, plugins.as_ref()),
-            )
+            let cleanup_phones = phones.clone();
+            let result = ide_host::daemon::serve(&socket, build, host.clone(), dispatcher, clients, shutdown, async {
+                shutdown_all(&host, plugins.as_ref()).await;
+                cleanup_phones.close().await;
+            })
             .await;
+            let pending_upgrade = upgrade.take_pending_exec();
             match result {
-                Ok(()) => 0,
+                Ok(()) => RunOutcome { code: 0, upgrade: pending_upgrade },
                 Err(e) => {
                     eprintln!("daemon error: {e}");
-                    1
+                    RunOutcome { code: 1, upgrade: None }
                 }
             }
         }
@@ -497,11 +606,11 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
 
 /// What a daemon answers besides the project commands: the projects opened on this host,
 /// remote directory browsing, and iroh P2P peer pairing / device management.
-#[cfg(unix)]
 fn add_daemon_commands(
     dispatcher: &mut Dispatcher,
     phones: &Arc<ide_host::phones::HostPhones>,
     recent: &Arc<ide_workspace::RecentProjects>,
+    upgrade: &Arc<ide_host::upgrade::HostUpgrade>,
 ) {
     use ide_core::IdeError;
     let denied = || IdeError::new(ide_core::error::ErrorKind::PermissionDenied, "a phone cannot do this");
@@ -614,12 +723,78 @@ fn add_daemon_commands(
         let instance = instance.clone();
         async move { Ok(instance) }
     });
+    let up = upgrade.clone();
+    dispatcher.add("host_upgrade_release", TrustClass::Always, move |c| {
+        let upgrade = up.clone();
+        async move {
+            if ide_pair::scope_of(&c.window).is_some() {
+                return Err(denied());
+            }
+            let version: String = c.arg("version")?;
+            let prefer_mirror = c.args.get("preferMirror").and_then(|v| v.as_bool()).unwrap_or(false);
+            let updater_pubkey = c.args.get("updaterPubkey").and_then(|v| v.as_str()).map(str::to_owned);
+            upgrade.upgrade_release(version, prefer_mirror, updater_pubkey).await
+        }
+    });
+    let up = upgrade.clone();
+    dispatcher.add("host_upgrade_begin", TrustClass::Always, move |c| {
+        let upgrade = up.clone();
+        async move {
+            if ide_pair::scope_of(&c.window).is_some() {
+                return Err(denied());
+            }
+            let version: String = c.arg("version")?;
+            let expected_build: String = c.arg("expectedBuild")?;
+            let compressed = c.args.get("compressed").and_then(|v| v.as_bool()).unwrap_or(true);
+            upgrade.upload_begin(version, expected_build, compressed)
+        }
+    });
+    let up = upgrade.clone();
+    dispatcher.add("host_upgrade_chunk", TrustClass::Always, move |c| {
+        let upgrade = up.clone();
+        async move {
+            if ide_pair::scope_of(&c.window).is_some() {
+                return Err(denied());
+            }
+            let upload_id: u64 = c.arg("uploadId")?;
+            let data: String = c.arg("data")?;
+            upgrade.upload_chunk(upload_id, data).await
+        }
+    });
+    let up = upgrade.clone();
+    dispatcher.add("host_upgrade_apply", TrustClass::Always, move |c| {
+        let upgrade = up.clone();
+        async move {
+            if ide_pair::scope_of(&c.window).is_some() {
+                return Err(denied());
+            }
+            let upload_id: u64 = c.arg("uploadId")?;
+            upgrade.upload_apply(upload_id).await
+        }
+    });
+    let up = upgrade.clone();
+    dispatcher.add("host_upgrade_cancel", TrustClass::Always, move |c| {
+        let upgrade = up.clone();
+        async move {
+            if ide_pair::scope_of(&c.window).is_some() {
+                return Err(denied());
+            }
+            let upload_id: u64 = c.arg("uploadId")?;
+            upgrade.upload_cancel(upload_id);
+            Ok(())
+        }
+    });
     let listing = recent.clone();
     dispatcher.add("recent_projects", TrustClass::Always, move |_| {
         let recent = listing.clone();
         async move {
             tokio::task::spawn_blocking(move || recent.list_live()).await.map_err(|e| IdeError::internal(e.to_string()))
         }
+    });
+    let menu = recent.clone();
+    dispatcher.add("menu_model", TrustClass::Always, move |_| {
+        let recent = menu.clone();
+        async move { Ok(ide_host::menu::served_model(&recent.list(), &[])) }
     });
     let recording = recent.clone();
     dispatcher.after("open_project", move |host, window| {
@@ -637,10 +812,8 @@ fn add_daemon_commands(
     }
 }
 
-#[cfg(unix)]
 struct CliPeerHandler;
 
-#[cfg(unix)]
 impl ide_jsonrpc::Handler for CliPeerHandler {
     fn on_notification(&self, _: &str, _: serde_json::Value) {}
     fn on_request(&self, method: &str, _: serde_json::Value) -> Result<serde_json::Value, (i64, String)> {
@@ -648,11 +821,10 @@ impl ide_jsonrpc::Handler for CliPeerHandler {
     }
 }
 
-#[cfg(unix)]
-async fn connect_daemon_rpc(stream: std::os::unix::net::UnixStream, client: &str) -> Result<ide_jsonrpc::Peer, String> {
+async fn connect_daemon_rpc(stream: ide_host::daemon::Stream, client: &str) -> Result<ide_jsonrpc::Peer, String> {
     stream.set_nonblocking(true).map_err(|e| e.to_string())?;
-    let unix = tokio::net::UnixStream::from_std(stream).map_err(|e| e.to_string())?;
-    let (r, w) = unix.into_split();
+    let stream = ide_host::daemon::AsyncStream::from_std(stream).map_err(|e| e.to_string())?;
+    let (r, w) = stream.into_split();
     let peer = ide_jsonrpc::Peer::connect(r, w, Arc::new(CliPeerHandler));
     let _: serde_json::Value = peer
         .request(
@@ -665,7 +837,6 @@ async fn connect_daemon_rpc(stream: std::os::unix::net::UnixStream, client: &str
     Ok(peer)
 }
 
-#[cfg(unix)]
 async fn run_pair_cli(base: &std::path::Path, args: &[String]) -> i32 {
     let mut timeout_secs: u64 = 300;
     let mut show_qr = true;
@@ -769,7 +940,6 @@ async fn run_pair_cli(base: &std::path::Path, args: &[String]) -> i32 {
     }
 }
 
-#[cfg(unix)]
 async fn run_devices_cli(base: &std::path::Path, args: &[String]) -> i32 {
     let sub = args.first().map(String::as_str).unwrap_or("list");
     let devices_file = base.join("config").join("mobile-devices.json");
@@ -872,6 +1042,7 @@ async fn run_devices_cli(base: &std::path::Path, args: &[String]) -> i32 {
 fn start_mcp(host: &Arc<Host>, base: &std::path::Path) {
     host.mcp.set_stdio_link(base.join("bin").join("openidea-server"));
     host.mcp_background.serve_none();
+    host.claude_ide.enable(host);
     host.mcp.apply(host);
 }
 
@@ -905,8 +1076,15 @@ fn build_dispatcher(plugins: &Option<Arc<RemotePlugins>>, plugin_languages: Arc<
     dispatcher.add(SYNC_COMMAND, TrustClass::Trusted, move |c| {
         let remote = plugin_languages.clone();
         async move {
-            let report = remote.sync(c.arg("languages")?);
+            let report = remote.sync(c.arg("languages")?, c.arg::<Option<_>>("servers")?.unwrap_or_default());
             c.host.plugin_languages_changed();
+            // The desktop that keeps the proxy password answers only once its window is open.
+            let host = c.host.clone();
+            ide_host::ops::blocking(move || {
+                host.apply_proxy();
+                Ok(())
+            })
+            .await?;
             Ok(report)
         }
     });
@@ -953,6 +1131,18 @@ mod tests {
         // The CLI flag beats settings.
         let parsed = parse_web_args(&args(&["--web", "--port", "9099"]), &default_home).unwrap();
         assert_eq!(parsed.config.port, 9099);
+    }
+
+    #[test]
+    fn web_allowed_hosts_can_be_repeated_or_listed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parse = |list: &[&str]| parse_web_args(&args(list), tmp.path());
+        let parsed =
+            parse(&["--web", "--no-auth", "--allowed-host", "ide.example.com,box", "--allowed-host=Proxy:443"])
+                .unwrap();
+        assert_eq!(parsed.config.allowed_hosts, ["ide.example.com", "box", "proxy"]);
+        assert!(parse(&["--web", "--allowed-host", "https://ide.example.com"]).is_err());
+        assert!(parse(&["--web", "--allowed-host"]).is_err());
     }
 
     #[test]

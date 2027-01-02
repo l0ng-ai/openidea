@@ -1,6 +1,11 @@
 import type { Branch, Commit } from "@/bindings";
 import { getAction } from "@/platform/actions";
-import { maybeEditorService, provideEditorService } from "@/workbench/contributions";
+import {
+  maybeEditorService,
+  provideEditorService,
+  provideToolWindowService,
+  type ToolWindowService,
+} from "@/workbench/contributions";
 import { createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -54,10 +59,11 @@ import {
   openChangeSource,
   toLogChanges,
   useLogChanges,
+  type LogChange,
 } from "../logChanges";
 import { DEFAULT_LOG_OPTIONS, useLogOptions } from "../logOptions";
 import { canUpdateBranch, registerLogPaneActions, useBranchesPane } from "../logPaneActions";
-import { emptyFilters, useGitLog } from "../logStore";
+import { closeLogTab, emptyFilters, useGitLog } from "../logStore";
 import { renameFrom } from "../model";
 import { useVcs } from "../store";
 
@@ -304,6 +310,60 @@ describe("changed files model", () => {
     }
   });
 
+  it("shows a file's history up to the commit whose files are listed", async () => {
+    const id = "vcs.log.changes.showHistoryUpToHere";
+    const previous = useVcs.getState();
+    useVcs.setState({
+      root: "/repo",
+      repo: "/repo",
+      roots: ["/repo", "/repo/lib", "/svn"],
+      kinds: { "/svn": "subversion" },
+    });
+    const show = vi.fn();
+    provideToolWindowService({ show } as unknown as ToolWindowService);
+    const files = toLogChanges(
+      [
+        { path: "src/a.ts", kind: "modified", oldPath: null },
+        { path: "gone.ts", kind: "deleted", oldPath: null },
+        { path: "lib", kind: "modified", oldPath: null },
+      ],
+      commit,
+      "/repo",
+    );
+    const [modified, deleted, submodule] = files;
+    // Several commits selected: their combined changes carry their own revisions.
+    const combined = (before: string | null, after: string | null) =>
+      toLogChanges([{ path: "b.ts", oldPath: null, kind: "modified", before, after }], null, "/repo")[0]!;
+    const offered = (changes: LogChange[]) => {
+      const item = changesMenu(changes).find((entry) => "action" in entry && entry.action === id);
+      return !!item && "disabled" in item && !item.disabled && getAction(id)!.enabled!({ ctx: {}, arg: changes });
+    };
+    const dispose = registerLogPaneActions();
+    try {
+      const target = async (change: LogChange) => {
+        expect(offered([change])).toBe(true);
+        await getAction(id)!.run({ ctx: {}, arg: [change] });
+        const { filters, shownLog, logTabs } = useGitLog.getState();
+        return [logTabs.find((tab) => tab.id === shownLog)?.kind, filters.path, filters.branches];
+      };
+      expect(await target(modified!)).toEqual(["history", "/repo/src/a.ts", [commit.id]]);
+      expect(show).toHaveBeenCalledWith("git", true);
+      expect(await target(deleted!)).toEqual(["history", "/repo/gone.ts", [commit.id]]);
+      expect(await target(combined("c1", "c2"))).toEqual(["history", "/repo/b.ts", ["c2"]]);
+
+      expect(offered([combined("c1", null)])).toBe(false);
+      expect(offered([])).toBe(false);
+      expect(offered([modified!, deleted!])).toBe(false);
+      expect(offered([submodule!])).toBe(false);
+      expect(offered([{ ...modified!, repo: "/svn" }])).toBe(false);
+    } finally {
+      dispose();
+      for (const tab of useGitLog.getState().logTabs) closeLogTab(tab.id);
+      provideToolWindowService(undefined as unknown as ToolWindowService);
+      useVcs.setState(previous);
+    }
+  });
+
   it("opens every valid after revision under selected directories and skips missing revisions", async () => {
     const before = "1".repeat(40);
     const firstAfter = "a".repeat(40);
@@ -463,11 +523,11 @@ describe("changed files pane", () => {
     useGitLog.setState({ commits: [commit], selected: commit.id, selection: [commit.id] });
     render(<CommitDetails commits={[commit]} />);
     expect(await screen.findByLabelText("2 lines added")).toBeInTheDocument();
-    // The file, its directory and the toolbar each report the deleted line.
-    expect(screen.getAllByLabelText("1 line deleted")).toHaveLength(3);
-    expect(screen.getAllByLabelText("6 lines added")).toHaveLength(2);
+    // The file, its directory, the changes root and the toolbar each report the deleted line.
+    expect(screen.getAllByLabelText("1 line deleted")).toHaveLength(4);
+    // The directory, the changes root and the toolbar each aggregate the files' added lines.
+    expect(screen.getAllByLabelText("6 lines added")).toHaveLength(3);
     expect(vcsDiffNumstat.mock.calls[0]!.slice(1)).toEqual([commit.parents[0], commit.id, ["src/a.ts", "src/b.ts"]]);
-
     useLogOptions.setState({ showLineStats: false });
     await waitFor(() => expect(screen.queryByLabelText("2 lines added")).not.toBeInTheDocument());
   });

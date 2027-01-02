@@ -58,6 +58,7 @@ function PhpStatus() {
   const root = useProject((s) => s.project?.root);
   const linked = useProject((s) => s.project?.workspace?.projects);
   const configured = useProject((s) => s.settings?.languages?.php?.languageLevel ?? "");
+  const composerJson = useProject((s) => s.settings?.languages?.php?.composerJson ?? "");
   const path = useContextKeys((s) =>
     isPhpFile(s.editorLangId) && typeof s.editorPath === "string" ? s.editorPath : null,
   );
@@ -94,7 +95,7 @@ function PhpStatus() {
       clearTimeout(timer);
       off();
     };
-  }, [root, linked, path, configured]);
+  }, [root, linked, path, configured, composerJson]);
   // The widget only renders once its project's level is in the store, so the popup action
   // sees the same state as the button without waiting for an effect to publish a flag.
   if (!path || !popupShown() || !status) return null;

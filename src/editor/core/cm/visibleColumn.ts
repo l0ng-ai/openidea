@@ -115,6 +115,28 @@ export function offsetAtVisibleColumn(
   return strict ? -1 : text.length;
 }
 
+/**
+ * Closed interval `[lo, hi]` of visible columns that `offsetAtVisibleColumn(text, col, tabSize)`
+ * maps to `offset` (`hi` is `Infinity` at `text.length`), or `null` if no column maps to `offset`.
+ */
+export function visibleColumnRange(text: string, offset: number, tabSize: number): [lo: number, hi: number] | null {
+  let n = 0;
+  let lo = 0;
+  for (let i = 0; ;) {
+    if (i === offset) {
+      if (i >= text.length) return [lo, Infinity];
+      const [w] = step(text, i, n, tabSize);
+      const hi = w > 1 ? n + ((w - 1) >> 1) : n;
+      return lo <= hi ? [lo, hi] : null;
+    }
+    if (i > offset || i >= text.length) return null;
+    const [w, next] = step(text, i, n, tabSize);
+    lo = w === 0 ? n + 1 : n + ((w + 1) >> 1);
+    n += w;
+    i = next;
+  }
+}
+
 /** The visible column one cluster left / right of `col` in `text`; past the line end, one column. */
 export function stepVisibleColumn(text: string, col: number, d: number, tabSize: number): number {
   if (!d) return col;

@@ -96,6 +96,18 @@ it("types at the debug prompt and keeps focus there for the next line", () => {
   send.mockRestore();
 });
 
+it("leaves focus in the output when an earlier line is clicked, so it doesn't jump to the prompt (#10666)", () => {
+  const session = adoptSession(1, { programInput: true });
+  appendConsole(1, "stdout", "first line\nsecond line\n> ");
+  render(<DebugConsole session={session} />);
+  const log = screen.getByRole("log");
+  const field = within(log).getByRole("textbox");
+  fireEvent.click(within(log).getByText("first line"));
+  expect(field).not.toHaveFocus();
+  fireEvent.click(within(log).getByText(">"));
+  expect(field).toHaveFocus();
+});
+
 it("shares the pending line with the bottom field and keeps it out of expression evaluation", () => {
   const session = adoptSession(1, { programInput: true });
   const view = render(<DebugConsole session={session} />);

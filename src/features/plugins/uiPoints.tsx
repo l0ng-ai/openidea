@@ -18,39 +18,55 @@
  * - `fileTemplates`: entries of the New menu;
  * - `commitChecks`: before-commit checks listed in Commit Options, run by the plugin's code.
  */
+import { useProject } from "@/platform/project";
 import type { PluginInfo } from "@/bindings";
 import { registerEditorContribution } from "@/editor/api";
 import { executeAction, getAction } from "@/platform/actions";
 import { evaluateWhen, getContext, useContextKeys } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { isMacHost, registerExtensionBindings } from "@/platform/keymap";
-import { addFileIconProvider, bumpFileIconRevision, fileIconName, registerExternalIcons, type MenuItem } from "@/ui";
+import { addFileIconProvider, bumpFileIconRevision, lazyComponent, registerExternalIcons, type MenuItem } from "@/ui";
 import {
-  addContributedFileTemplate,
+  buildNodesArg,
+  MARKDOWN_CODE_BLOCK_SLOT,
+  buildNodeWhenContext,
+  registerBuildNodeMenuProvider,
   registerDatabaseColumnMenuProvider,
+  type BuildNodeContext,
   registerDatabaseSchemaMenuProvider,
   registerDatabaseSourceMenuProvider,
   registerDatabaseTableMenuProvider,
+  databaseColumnWhen,
+  databaseSchemaWhen,
+  databaseSourceWhen,
+  databaseTableWhen,
   type DatabaseColumnContext,
   type DatabaseSchemaContext,
   type DatabaseSourceContext,
   type DatabaseTableContext,
-} from "@/workbench/contributions";
-import {
-  addContributedSnippets,
+  defaultTextEditorWrapperFor,
+  firstMatchedFileEditorCandidate,
+  maybeEditorService,
   registerEditorKind,
   registerExternalOpenSuppression,
   firstFileEditorCandidate,
   registerFileEditorProvider,
+  documentLabel,
+  useDocumentLabels,
+  registerDocumentLabel,
   registerCommitCheckProvider,
   registerMenuGroup,
   registerMenuSlotItem,
   registerServiceProvider,
   registerServiceSelectionItems,
   registerTextEditorWrapper,
+  setTextEditorWrapperOverride,
+  textEditorWrapperFor,
+  useTextEditorWrappers,
   type ContextMenuId,
   type ContributedCommitProblem,
   type ProjectViewMenuContext,
+  type RenderedDocMenuContext,
   type ServiceContext,
   type ServiceItemAction,
   type ToolWindowAnchor,
@@ -58,13 +74,16 @@ import {
 import { projectViewPaneId, registerProjectViewPane } from "@/workbench/projectViewPanes";
 import { registerGitBranchAction } from "@/workbench/gitActions";
 import { pluginsBackend } from "./backend";
+import { matchesPattern } from "./fileMatch";
 import { pluginIconName } from "./pluginIcon";
+import { resourceWhenContext } from "./resourceContext";
 import { projectMarkerIcon, type MarkerIconDecl } from "./markerIcons";
-import { usePlugins } from "./store";
+import { isGranted, usePlugins } from "./store";
 import { pluginActionId } from "./points";
 import { defineUiPoint } from "./projection";
 import { declareStatusItem } from "./runtimeUi";
 import { addEscapeBinding, escapeBindings } from "./escapeBindings";
+import { defineTemplateUiPoints } from "./templatePoints";
 import { registerWindowView } from "./views/viewWindows";
 import {
   CUSTOM_EDITOR_KIND,
@@ -72,25 +91,29 @@ import {
   basename,
   customEditorDocument,
   customEditorInput,
-  matchesPattern,
   type CustomEditorDecl,
 } from "./views/customEditor";
-import { customEditorToolbarSlot, layoutActions, layoutWrapper, registerTabsCustomEditor } from "./views/editorLayout";
+import {
+  TABS_WRAPPER_ID,
+  customEditorToolbarSlot,
+  layoutActions,
+  layoutWrapper,
+  openTabStateForPath,
+  registerTabsCustomEditor,
+  revealCustomEditorTab,
+} from "./views/editorLayout";
 import { editorPanelUpdates, projectEditorPanel, type EditorPanelDecl } from "./views/editorPanel";
 import { projectOverlay, type OverlayDecl } from "./views/overlay";
+import { defineCaretEffectUiPoint } from "./views/caretEffect";
 import { defineProgressBarUiPoint } from "./views/progressBar";
 import { projectDialog, type DialogDecl } from "./views/dialog";
 import { projectRunConfigType, type RunConfigTypeDecl } from "./views/runConfigForm";
 import { projectRunAnything, type RunAnythingDecl } from "./runAnything";
+import { projectUrlHandler, type UrlHandlerDecl } from "./urlHandlers";
 import { registerContentActions } from "./views/contentActions";
-import {
-  PluginContentEditor,
-  pluginContentEditorDocument,
-  pluginContentEditorIcon,
-  pluginContentEditorTitle,
-} from "./views/contentEditor";
-import { PLUGIN_CONTENT_EDITOR_KIND } from "./views/contentTab";
-import { PLUGIN_LOG_EDITOR_KIND, PluginLogEditor, pluginLogEditorTitle } from "./views/logEditor";
+import { pluginContentEditorDocument, pluginContentEditorIcon, pluginContentEditorTitle } from "./views/contentSession";
+import { type DocumentSessionDecl, PLUGIN_CONTENT_EDITOR_KIND } from "./views/contentTab";
+import { PLUGIN_LOG_EDITOR_KIND, pluginLogEditorTitle } from "./views/logEditorKind";
 import {
   PLUGIN_WEB_TAB_EDITOR_KIND,
   clearWebTabs,
@@ -128,20 +151,31 @@ interface MenuDecl {
     | "viewItem.context"
     | "tools"
     | "commit.message"
+    | "changes.context"
+    | "git.log.changes.context"
     | "services.context"
     | "services.toolbar"
     | "database.table.context"
     | "git.branches.popup"
     | "git.branch.context"
+    | "git.log.context"
     | "database.source.context"
     | "database.schema.context"
     | "database.column.context"
+    | "database.toolbar"
     | "openIn"
     | "runConsole.toolbar"
-    | "customEditor.toolbar";
+    | "customEditor.toolbar"
+    | "renderedDoc.context"
+    | "maven.context"
+    | "maven.toolbar"
+    | "gradle.context"
+    | "gradle.toolbar"
+    | "markdown.codeBlock";
   view?: string | null;
   command: string;
   projectViewContext?: boolean;
+  primary?: boolean;
   when?: string | null;
   /** Groups the plugin's entries of one context menu under this label. */
   submenu?: string | null;
@@ -155,8 +189,21 @@ const CONTEXT_MENUS: Record<string, ContextMenuId> = {
   "searchResults.context": "searchResults",
   "projectView.context": "projectView",
   "editorTab.context": "editorTab",
+  "changes.context": "changes",
+  "git.log.changes.context": "gitLogChanges",
   openIn: "openIn",
+  "renderedDoc.context": "renderedDoc",
 };
+
+/** Menus whose entry is tied to a file, so their `when` can test the resource keys. */
+const RESOURCE_MENUS: ReadonlySet<ContextMenuId> = new Set([
+  "projectView",
+  "editorTab",
+  "openIn",
+  "editor",
+  "changes",
+  "gitLogChanges",
+]);
 
 const contextItems = new Map<string, { pluginId: string; decl: MenuDecl }>();
 let menuSeq = 0;
@@ -193,28 +240,6 @@ function flattenSingleGroups(items: MenuItem[]): MenuItem[] {
   );
 }
 
-function resourceWhenContext(
-  paths: readonly string[],
-  dirs?: readonly boolean[],
-): Record<string, string | boolean | number> | undefined {
-  const path = paths[0];
-  if (!path) return undefined;
-  const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-  const resourceFilename = slash >= 0 ? path.slice(slash + 1) : path;
-  const resourceDir = slash > 0 ? path.slice(0, slash) : slash === 0 ? path.slice(0, 1) : "";
-  const resourceIsDir = Boolean(dirs?.[0]);
-  const dot = resourceIsDir ? -1 : resourceFilename.lastIndexOf(".");
-  const resourceExtname = dot > 0 ? resourceFilename.slice(dot) : "";
-  return {
-    resourcePath: path,
-    resourceFilename,
-    resourceExtname,
-    resourceDir,
-    resourceIsDir,
-    resourceSelectionCount: paths.length,
-  };
-}
-
 /** Plugin items of a context menu: their command's action with the menu's file as argument. */
 export function pluginMenuItems(
   menu: ContextMenuId,
@@ -222,16 +247,21 @@ export function pluginMenuItems(
   position?: { line: number; column: number },
   dirs?: readonly boolean[],
   projectView?: ProjectViewMenuContext,
+  renderedDoc?: RenderedDocMenuContext,
 ): MenuItem[] {
+  if ((menu === "changes" || menu === "gitLogChanges") && !paths.length) return [];
   const out: MenuItem[] = [];
   const groups = new Map<string, MenuItem[]>();
-  const resource =
-    menu === "projectView" || menu === "editorTab" || menu === "openIn" ? resourceWhenContext(paths, dirs) : undefined;
+  const resource = RESOURCE_MENUS.has(menu) ? resourceWhenContext(paths, dirs) : undefined;
   const evalCtx =
-    resource || projectView
+    resource || projectView || renderedDoc
       ? {
           ...getContext(),
           ...resource,
+          ...(renderedDoc && {
+            editorRenderedDoc: true,
+            editorRenderedDocTranslated: renderedDoc.translated,
+          }),
           ...(projectView && {
             projectViewId: projectView.viewId,
             projectViewNodeKind: projectView.nodes[0]?.kind,
@@ -243,11 +273,14 @@ export function pluginMenuItems(
     if (projectView && !paths.length && !decl.projectViewContext) continue;
     const action = pluginActionId(pluginId, decl.command);
     if (!getAction(action)) continue;
-    // The editor menu runs with the focused editor; the others name their file.
+    // The editor menu runs with the focused editor; rendered documentation and the
+    // others get the menu's context as their command argument.
     const arg =
-      decl.projectViewContext && projectView
-        ? { projectView, paths: [...paths] }
-        : { path: paths[0], paths: [...paths], ...(position ?? {}) };
+      menu === "renderedDoc" && renderedDoc
+        ? JSON.stringify(renderedDoc)
+        : decl.projectViewContext && projectView
+          ? { projectView, paths: [...paths] }
+          : { path: paths[0], paths: [...paths], ...(position ?? {}) };
     addGrouped(out, groups, pluginId, decl.submenu, {
       kind: "action",
       action,
@@ -294,11 +327,7 @@ export function pluginDatabaseTableMenuItems(tables: readonly DatabaseTableConte
       !tables.every((table) =>
         evaluateWhen(decl.when ?? undefined, {
           ...getContext(),
-          databaseDriver: table.driver,
-          databaseObjectKind: table.kind,
-          databaseSchema: table.schema,
-          databaseTable: table.table,
-          databaseSelectionCount: tables.length,
+          ...databaseTableWhen(table, tables.length),
         }),
       )
     )
@@ -325,11 +354,7 @@ export function pluginDatabaseSourceMenuItems(sources: readonly DatabaseSourceCo
       !sources.every((source) =>
         evaluateWhen(decl.when ?? undefined, {
           ...getContext(),
-          databaseDriver: source.driver,
-          databaseObjectKind: "source",
-          databaseSourceId: source.sourceId,
-          databaseReadOnly: source.readOnly,
-          databaseSelectionCount: sources.length,
+          ...databaseSourceWhen(source, sources.length),
         }),
       )
     )
@@ -362,10 +387,7 @@ export function pluginDatabaseSchemaMenuItems(schemas: readonly DatabaseSchemaCo
       !schemas.every((entry) =>
         evaluateWhen(decl.when ?? undefined, {
           ...getContext(),
-          databaseDriver: entry.driver,
-          databaseObjectKind: entry.kind,
-          databaseSchema: entry.schema,
-          databaseSelectionCount: schemas.length,
+          ...databaseSchemaWhen(entry, schemas.length),
         }),
       )
     )
@@ -405,13 +427,7 @@ export function pluginDatabaseColumnMenuItems(columns: readonly DatabaseColumnCo
       !columns.every((col) =>
         evaluateWhen(decl.when ?? undefined, {
           ...getContext(),
-          databaseDriver: col.driver,
-          databaseObjectKind: "column",
-          databaseSchema: col.schema,
-          databaseTable: col.table,
-          databaseColumn: col.column,
-          databaseColumnType: col.typeName,
-          databaseSelectionCount: columns.length,
+          ...databaseColumnWhen(col, columns.length),
         }),
       )
     )
@@ -423,6 +439,28 @@ export function pluginDatabaseColumnMenuItems(columns: readonly DatabaseColumnCo
 }
 
 registerDatabaseColumnMenuProvider(pluginDatabaseColumnMenuItems);
+
+/** Maven / Gradle tool window context menu commands (API 1.26). */
+export function pluginBuildNodeMenuItems(
+  tool: BuildNodeContext["tool"],
+  nodes: readonly BuildNodeContext[],
+): MenuItem[] {
+  if (!nodes.length) return [];
+  const out: MenuItem[] = [];
+  const groups = new Map<string, MenuItem[]>();
+  const arg = buildNodesArg(nodes);
+  for (const { pluginId, decl } of contextItems.values()) {
+    if (decl.menu !== `${tool}.context`) continue;
+    const holds = (node: BuildNodeContext) =>
+      evaluateWhen(decl.when ?? undefined, { ...getContext(), ...buildNodeWhenContext(node, nodes.length) });
+    if (!nodes.every(holds)) continue;
+    const action = pluginActionId(pluginId, decl.command);
+    if (getAction(action)) addGrouped(out, groups, pluginId, decl.submenu, { kind: "action", action, arg });
+  }
+  return flattenSingleGroups(out);
+}
+
+registerBuildNodeMenuProvider(pluginBuildNodeMenuItems);
 
 /** The when keys of one selected service. */
 export function serviceWhenContext(service: ServiceContext, count: number) {
@@ -485,12 +523,16 @@ export function pluginServiceActions(services: readonly ServiceContext[]): Servi
 }
 
 function projectMenu(pluginId: string, decl: MenuDecl, plugin: PluginInfo): () => void {
-  if (decl.menu === "git.branches.popup" || decl.menu === "git.branch.context") {
+  if (decl.menu === "git.branches.popup" || decl.menu === "git.branch.context" || decl.menu === "git.log.context") {
     const id = pluginActionId(pluginId, decl.command);
     return registerGitBranchAction(decl.menu, {
       id,
-      title: decl.commandTitle ?? getAction(id)?.title,
+      pluginId,
+      // For `git.log.context`, leave `title` unset unless localized via `commandTitle` so
+      // `gitLogContextActions` reads the live `action.title` if the command is retitled or reloaded.
+      title: decl.menu === "git.log.context" ? decl.commandTitle : (decl.commandTitle ?? getAction(id)?.title),
       when: decl.when ?? undefined,
+      submenu: decl.submenu ?? undefined,
     });
   }
   if (decl.menu === "tools") {
@@ -513,10 +555,13 @@ function projectMenu(pluginId: string, decl: MenuDecl, plugin: PluginInfo): () =
     decl.menu === "commit.message" ||
     decl.menu === "editor.title" ||
     decl.menu === "mainToolbar" ||
-    decl.menu === "runConsole.toolbar"
+    decl.menu === "runConsole.toolbar" ||
+    decl.menu === "database.toolbar" ||
+    decl.menu === "maven.toolbar" ||
+    decl.menu === "gradle.toolbar"
   ) {
     const action = pluginActionId(pluginId, decl.command);
-    const label = getAction(action)?.title ?? `${plugin.name}: ${decl.command}`;
+    const label = decl.commandTitle ?? getAction(action)?.title ?? `${plugin.name}: ${decl.command}`;
     return registerMenuSlotItem(decl.menu === "commit.message" ? "commitMessage" : decl.menu, {
       action,
       label,
@@ -525,9 +570,39 @@ function projectMenu(pluginId: string, decl: MenuDecl, plugin: PluginInfo): () =
       when: decl.when ?? null,
     });
   }
+  if (decl.menu === "markdown.codeBlock") return projectCodeBlockMenu(pluginId, decl, plugin);
   const key = `${++menuSeq}`;
   contextItems.set(key, { pluginId, decl });
   return () => void contextItems.delete(key);
+}
+
+/** A button on Markdown code blocks, while `editor.read` is granted: its command gets the block's text. */
+function projectCodeBlockMenu(pluginId: string, decl: MenuDecl, plugin: PluginInfo): () => void {
+  const action = pluginActionId(pluginId, decl.command);
+  let remove: (() => void) | null = null;
+  const refresh = () => {
+    const show = isGranted(pluginId, "editor.read");
+    if (show === !!remove) return;
+    if (!show) {
+      remove?.();
+      remove = null;
+      return;
+    }
+    remove = registerMenuSlotItem(MARKDOWN_CODE_BLOCK_SLOT, {
+      action,
+      label: decl.commandTitle ?? getAction(action)?.title ?? `${plugin.name}: ${decl.command}`,
+      verbatim: true,
+      icon: getAction(action)?.icon ?? pluginIconName(pluginId, plugin.icon),
+      when: decl.when ?? null,
+      primary: decl.primary,
+    });
+  };
+  const offPlugins = usePlugins.subscribe(refresh);
+  refresh();
+  return () => {
+    offPlugins();
+    remove?.();
+  };
 }
 
 // --- commit checks ----------------------------------------------------------------
@@ -611,9 +686,30 @@ interface StatusDecl {
   command?: string | null;
   align: "left" | "right";
   priority: number;
+  /** API 1.26: while false the item is not shown. */
+  when?: string | null;
 }
 
 function projectStatusBar(pluginId: string, decl: StatusDecl, plugin: PluginInfo | undefined): () => void {
+  if (!decl.when) return declareDeclaredStatusBar(pluginId, decl, plugin);
+  let dispose = () => {};
+  let visible = false;
+  const refresh = () => {
+    const next = evaluateWhen(decl.when ?? undefined);
+    if (next === visible) return;
+    dispose();
+    visible = next;
+    dispose = next ? declareDeclaredStatusBar(pluginId, decl, plugin) : () => {};
+  };
+  const unsubscribe = useContextKeys.subscribe(refresh);
+  refresh();
+  return () => {
+    unsubscribe();
+    dispose();
+  };
+}
+
+function declareDeclaredStatusBar(pluginId: string, decl: StatusDecl, plugin: PluginInfo | undefined): () => void {
   let disposed = false;
   const initialIcon = decl.icon
     ? decl.icon.endsWith(".svg")
@@ -658,6 +754,7 @@ interface ViewDecl {
   location: ToolWindowAnchor | "services";
   detail?: boolean;
   review?: boolean;
+  reviewInEditor?: boolean;
   reviewGeneration?: string;
   header?: "default" | "none" | null;
   web?: string;
@@ -671,29 +768,6 @@ interface FileIconDecl {
   /** A dark-theme variant was given. */
   dark: boolean;
   revision?: string;
-}
-
-interface FileTemplateDecl {
-  fileName?: string | null;
-  variables?: { name: string; prompt: string }[];
-  id: string;
-  name: string;
-  extension: string;
-  body: string;
-}
-
-/** A new file's icon: the plugin's own file icon for it, else the built-in one. */
-function templateIcon(pluginId: string, extension: string, fileName?: string | null): string {
-  const file = fileName ?? `untitled.${extension}`;
-  const own = usePlugins
-    .getState()
-    .ui.find(
-      (c) =>
-        c.pluginId === pluginId &&
-        c.point === "fileIcons" &&
-        (c.decl as FileIconDecl).patterns.some((p) => matchesPattern(p, file)),
-    );
-  return own ? `ext:fileIcon/${pluginId}/${(own.decl as FileIconDecl).id}` : fileIconName(file);
 }
 
 /** Registers a plugin's file icon (fetched first) and resolves matching files to it. */
@@ -781,6 +855,7 @@ function projectView(pluginId: string, decl: ViewDecl, index: number): () => voi
         ) : decl.review ? (
           <ChangeReview
             key={decl.reviewGeneration}
+            reviewInEditor={decl.reviewInEditor}
             pluginId={pluginId}
             view={decl.id}
             label={decl.title}
@@ -821,6 +896,15 @@ export function defineViewUiPoints(): () => void {
       title: "Menus",
       project: ({ pluginId, decl }, { plugin }) => projectMenu(pluginId, decl, plugin),
     }),
+    defineUiPoint<{ command: string; commands: string[] }>("toolsSubmenus", {
+      project: ({ pluginId, decl }) => {
+        const slot = `pluginTools/${pluginActionId(pluginId, decl.command)}`;
+        const dispose = decl.commands.map((id) =>
+          registerMenuSlotItem(slot, { action: pluginActionId(pluginId, id), label: id, verbatim: true }),
+        );
+        return () => dispose.forEach((off) => off());
+      },
+    }),
     defineUiPoint<KeymapDecl>("keymaps", {
       title: "Shortcuts",
       project: ({ pluginId, decl }) =>
@@ -845,6 +929,13 @@ export function defineViewUiPoints(): () => void {
       project: ({ pluginId, decl }, { index }) => projectView(pluginId, decl, index),
     }),
     defineCloneSourceUiPoint(),
+    defineUiPoint<DocumentSessionDecl>("documentSessions", {
+      project: ({ pluginId, decl }) => {
+        if (!decl.label) return () => {};
+        const { editor, setting, suffix } = decl.label;
+        return registerDocumentLabel("plugin." + pluginId + "." + editor, { pluginId, setting, suffix });
+      },
+    }),
     defineUiPoint<CustomEditorDecl>("customEditors", {
       title: "Editors",
       project: ({ pluginId, decl }) => {
@@ -856,24 +947,26 @@ export function defineViewUiPoints(): () => void {
         // Default-priority editors beat Settings › Files opened in associated applications.
         const suppressExternal =
           decl.priority === "default" ? registerExternalOpenSuppression(editorId, matches) : () => {};
-        const provider =
-          decl.priority !== "default"
+        const provider = beside
+          ? registerTextEditorWrapper({
+              id: editorId,
+              title: decl.title,
+              verbatimTitle: true,
+              optionOnly: decl.priority !== "default",
+              matches,
+              component: layoutWrapper(pluginId, decl),
+              tabActions: layoutActions(pluginId, decl),
+            })
+          : decl.priority !== "default"
             ? () => {}
             : tabs
               ? registerTabsCustomEditor(pluginId, decl, matches)
-              : beside
-                ? registerTextEditorWrapper({
-                    id: editorId,
-                    matches,
-                    component: layoutWrapper(pluginId, decl),
-                    tabActions: layoutActions(pluginId, decl),
-                  })
-                : registerFileEditorProvider({
-                    id: editorId,
-                    order: 40,
-                    matches,
-                    resolve: (path) => customEditorInput(pluginId, decl, path),
-                  });
+              : registerFileEditorProvider({
+                  id: editorId,
+                  order: 40,
+                  matches,
+                  resolve: (path) => customEditorInput(pluginId, decl, path),
+                });
         openWith.set(`${pluginId}/${decl.id}`, { pluginId, decl, matches });
         return () => {
           suppressExternal();
@@ -893,6 +986,7 @@ export function defineViewUiPoints(): () => void {
       project: ({ pluginId, decl }) => projectOverlay(pluginId, decl),
     }),
     defineProgressBarUiPoint(),
+    defineCaretEffectUiPoint(),
     defineUiPoint<DialogDecl>("dialogs", {
       title: "Dialogs",
       project: ({ pluginId, decl }) => projectDialog(pluginId, decl),
@@ -932,39 +1026,11 @@ export function defineViewUiPoints(): () => void {
       title: "Commit Checks",
       project: ({ pluginId, decl }) => projectCommitCheck(pluginId, decl),
     }),
-    defineUiPoint<{
-      source: string;
-      language: string;
-      entries: { name: string; prefixes: string[]; body: string; description: string }[];
-    }>("snippets", {
-      title: "Snippets",
-      project: ({ pluginId, decl }, { plugin }) =>
-        addContributedSnippets(
-          decl.entries.map((s, i) => ({
-            id: `plugin-snippet:${pluginId}:${decl.source}:${i}`,
-            pluginName: plugin.name,
-            language: decl.language,
-            prefixes: s.prefixes,
-            body: s.body,
-            description: s.description,
-          })),
-        ),
+    defineUiPoint<UrlHandlerDecl>("urlHandlers", {
+      title: "URL Handlers",
+      project: (item) => projectUrlHandler(item),
     }),
-    defineUiPoint<FileTemplateDecl>("fileTemplates", {
-      title: "File Templates",
-      project: ({ pluginId, decl }) =>
-        addContributedFileTemplate({
-          id: `plugin.${pluginId}.${decl.id}`,
-          name: decl.name,
-          icon: templateIcon(pluginId, decl.extension, decl.fileName),
-          extension: decl.extension,
-          nameStyle: "asis",
-          fileName: decl.fileName ?? undefined,
-          variables: decl.variables,
-          inferPackage: true,
-          kinds: [{ id: "file", label: decl.name, body: decl.body }],
-        }),
-    }),
+    defineTemplateUiPoints(),
   ];
   return () => disposers.reverse().forEach((d) => d());
 }
@@ -1008,28 +1074,38 @@ function projectWebTab(pluginId: string, decl: WebTabDecl): () => void {
 }
 
 /** One-time registrations behind the points: the editor kind and the context menu group. */
-export function startViewUi(openInput: (input: ReturnType<typeof customEditorInput>) => void): () => void {
+export function startViewUi(
+  openInput: (input: ReturnType<typeof customEditorInput>) => void,
+  openTextFile: (path: string) => void | Promise<void> = (path) =>
+    maybeEditorService()?.openFile(path, { asText: true, focus: true }),
+): () => void {
   const disposers = [
     registerLogActions(),
     registerContentActions(),
     registerEditorKind({
       kind: CUSTOM_EDITOR_KIND,
       component: CustomEditor,
-      title: (input) => basename(input.path ?? input.key),
+      title: (input) =>
+        documentLabel(
+          input.path ?? input.key,
+          basename(input.path ?? input.key),
+          useDocumentLabels.getState().providers,
+          useProject.getState().settings?.plugins,
+        ),
       icon: () => "db-table",
       restorable: true,
       document: customEditorDocument,
     }),
     registerEditorKind({
       kind: PLUGIN_LOG_EDITOR_KIND,
-      component: PluginLogEditor,
+      component: lazyComponent(() => import("./views/logEditor").then((m) => m.PluginLogEditor)),
       keepAlive: true,
       title: pluginLogEditorTitle,
       icon: () => "file-log",
     }),
     registerEditorKind({
       kind: PLUGIN_CONTENT_EDITOR_KIND,
-      component: PluginContentEditor,
+      component: lazyComponent(() => import("./views/contentEditor").then((m) => m.PluginContentEditor)),
       keepAlive: true,
       restorable: true,
       title: pluginContentEditorTitle,
@@ -1050,7 +1126,17 @@ export function startViewUi(openInput: (input: ReturnType<typeof customEditorInp
     registerServiceSelectionItems({ id: "plugins", menu: pluginServiceMenuItems, actions: pluginServiceActions }),
     registerMenuGroup({
       id: "plugins",
-      menus: ["editor", "projectView", "editorTab", "problems", "searchResults", "openIn"],
+      menus: [
+        "editor",
+        "projectView",
+        "editorTab",
+        "changes",
+        "gitLogChanges",
+        "problems",
+        "searchResults",
+        "openIn",
+        "renderedDoc",
+      ],
       order: 90,
       virtualProjectFolders: true,
       items: (menu, ctx) => {
@@ -1060,24 +1146,103 @@ export function startViewUi(openInput: (input: ReturnType<typeof customEditorInp
           ctx.line === undefined ? undefined : { line: ctx.line, column: ctx.column ?? 0 },
           ctx.dirs,
           menu === "projectView" ? ctx.projectView : undefined,
+          menu === "renderedDoc" ? ctx.renderedDoc : undefined,
         );
         const path = ctx.paths[0];
         if ((menu === "projectView" || menu === "editorTab") && path && !ctx.dirs?.[0]) {
           const editors = [...openWith.values()].filter((e) => e.matches(path));
-          const [only] = editors;
-          const opensDirectly =
-            editors.length === 1 &&
-            only &&
-            firstFileEditorCandidate(path) === `plugin.${only.pluginId}.${only.decl.id}`;
-          if (editors.length && !opensDirectly)
-            items.push({
-              label: tx("Open With"),
-              submenu: editors.map((e) => ({
-                label: e.decl.title,
-                verbatim: true,
-                run: () => openInput(customEditorInput(e.pluginId, e.decl, path)),
-              })),
-            });
+          if (editors.length) {
+            const { wrappers, overrides } = useTextEditorWrappers.getState();
+            const builtinWrappers = [...wrappers.values()].filter(
+              (w) => w.fallback && w.title && (w.matchesOpenWith ? w.matchesOpenWith(path) : w.matches(path)),
+            );
+            const [only] = editors;
+            const onlyId = only ? `plugin.${only.pluginId}.${only.decl.id}` : null;
+            const defaultIsFileProvider = !!firstMatchedFileEditorCandidate(path);
+            const opensDirectly =
+              editors.length === 1 &&
+              builtinWrappers.length === 0 &&
+              !!only &&
+              (only.decl.layout === "split" || only.decl.layout === "preview"
+                ? !defaultIsFileProvider && defaultTextEditorWrapperFor(wrappers, path)?.id === onlyId
+                : only.decl.layout === "tabs"
+                  ? !defaultIsFileProvider &&
+                    only.decl.priority === "default" &&
+                    defaultTextEditorWrapperFor(wrappers, path)?.id === TABS_WRAPPER_ID
+                  : firstFileEditorCandidate(path) === onlyId);
+            if (!opensDirectly) {
+              const { activeIsCustomTab, textTabOpen } = openTabStateForPath(path);
+              const activeWrapper =
+                !activeIsCustomTab && (textTabOpen || !defaultIsFileProvider)
+                  ? textEditorWrapperFor(wrappers, path, false, overrides)
+                  : undefined;
+              const activeWrapperId = activeWrapper?.id;
+              const submenu: MenuItem[] = editors.map((e) => {
+                const editorId = `plugin.${e.pluginId}.${e.decl.id}`;
+                const beside = e.decl.layout === "split" || e.decl.layout === "preview";
+                const tabs = e.decl.layout === "tabs" && e.decl.priority === "default";
+                if (beside) {
+                  return {
+                    label: e.decl.title,
+                    verbatim: true,
+                    ...(activeWrapperId ? { checked: activeWrapperId === editorId } : {}),
+                    run: () => {
+                      setTextEditorWrapperOverride(path, editorId);
+                      void Promise.resolve(openTextFile(path)).catch(() => {});
+                    },
+                  };
+                }
+                if (tabs) {
+                  return {
+                    label: e.decl.title,
+                    verbatim: true,
+                    ...(activeWrapperId ? { checked: activeWrapperId === TABS_WRAPPER_ID } : {}),
+                    run: () => {
+                      setTextEditorWrapperOverride(path, TABS_WRAPPER_ID);
+                      void Promise.resolve(openTextFile(path))
+                        .then(() => revealCustomEditorTab(e.pluginId, e.decl.id, path))
+                        .catch(() => {});
+                    },
+                  };
+                }
+                return {
+                  label: e.decl.title,
+                  verbatim: true,
+                  run: () => openInput(customEditorInput(e.pluginId, e.decl, path)),
+                };
+              });
+              const defaultWrapper = defaultTextEditorWrapperFor(wrappers, path);
+              if (builtinWrappers.length) {
+                submenu.push({ kind: "separator" });
+                for (const w of builtinWrappers) {
+                  submenu.push({
+                    label: w.verbatimTitle ? w.title! : tx(w.title!),
+                    verbatim: true,
+                    ...(activeWrapperId ? { checked: activeWrapperId === w.id } : {}),
+                    run: () => {
+                      setTextEditorWrapperOverride(path, w.id);
+                      void Promise.resolve(openTextFile(path))
+                        .then(() => w.onSelected?.(path))
+                        .catch(() => {});
+                    },
+                  });
+                }
+              } else if (activeWrapper?.optionOnly && (!defaultWrapper || defaultWrapper.fallback)) {
+                submenu.push(
+                  { kind: "separator" },
+                  {
+                    label: tx("Open as Text"),
+                    verbatim: true,
+                    run: () => {
+                      setTextEditorWrapperOverride(path, null);
+                      void Promise.resolve(openTextFile(path)).catch(() => {});
+                    },
+                  },
+                );
+              }
+              items.push({ label: tx("Open With"), submenu });
+            }
+          }
         }
         return items;
       },

@@ -15,10 +15,12 @@ import {
   type Rect,
   type ViewUpdate,
 } from "@codemirror/view";
-import { hideHint, showHint } from "@/editor/lsp/hint";
+import { hintField, hideHint, showHint } from "@/editor/lsp/hint";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { navigationModifierHeld } from "@/platform/navigationModifier";
-import { activeSession, evaluate, useDebug } from "../state";
+import { placeAt } from "../inlineWatches";
+import { activeSession, evaluate, rootOf, useDebug } from "../state";
+import { isJvmDebugAdapter, markForValue, useObjectMarks } from "../objectMarks";
 import { inlineValue, shownValue } from "../values";
 import { tx } from "@/platform/i18n";
 import { iconMarkup, selectableText } from "@/ui";
@@ -181,7 +183,8 @@ export function valueHint(
   value: Variable,
   session: DebugSessionId,
   max: number | null = 400,
-  opts: { expanded?: boolean; pin?: () => void } = {},
+  /** `pos`: what the hint is for; Add as Inline Watch uses its line. */
+  opts: { expanded?: boolean; pin?: () => void; pos?: number } = {},
 ): { dom: HTMLElement; destroy: () => void; readonly resize?: boolean; positioned?: (space: Rect) => void } {
   const dom = document.createElement("div");
   dom.className = `${styles.valueTooltip} ${selectableText}`;
@@ -284,7 +287,13 @@ export function valueHint(
     const body = document.createElement("div");
     body.className = styles.valueTooltipTreeBody!;
     dom.append(body);
-    tree = mountValueTree(body, expression, value, session);
+    tree = mountValueTree(
+      body,
+      expression,
+      value,
+      session,
+      opts.pos === undefined ? undefined : placeAt(view, opts.pos),
+    );
 
     const saved = loadValueTreeSize();
     if (saved) {
@@ -402,6 +411,9 @@ export function valueHint(
   name.className = styles.valueName!;
   name.textContent = `${expression} = `;
   const shown = shownValue(value.value, value.typeName);
+  const sessionObj = useDebug.getState().sessions[session];
+  const jvm = !!sessionObj && isJvmDebugAdapter(rootOf(sessionObj).adapter);
+  const mark = markForValue(useObjectMarks.getState().bySession[session], value.value, value.typeName, jvm);
   // A JVM object's `{Type@id}` leads its value; other types follow it.
   const leading = shown.label?.includes("@") ?? false;
   const type = (text: string) => {
@@ -412,6 +424,13 @@ export function valueHint(
   };
   summary.append(name);
   if (leading) summary.append(type(`${shown.label} `));
+  if (mark) {
+    const badge = document.createElement("span");
+    badge.className = styles.valueMark!;
+    badge.textContent = `[${mark}]`;
+    summary.append(badge);
+    if (shown.text) summary.append(" ");
+  }
   summary.append(max === null ? shown.text : inlineValue(shown.text, max));
   if (shown.label && !leading) summary.append(type(`  ${shown.label}`));
   dom.append(iconNode("variable", 16, styles.valueGlyph), summary);
@@ -446,15 +465,46 @@ function watchHintWidth(view: EditorView, dom: HTMLElement): () => void {
   };
 }
 
+/** Shows a value on request: an object as its tree. `max`: where a long value is cut off. */
 export function showQuickValue(
   view: EditorView,
   pos: number,
   expression: string,
   value: Variable,
   session: DebugSessionId,
+  max: number | null = 400,
 ) {
   if (value.variablesReference > 0) showValueTree(view, pos, expression, value, session);
-  else showHint(view, () => valueHint(view, expression, value, session), { pos, timeout: 60_000 });
+  else showStoppedHint(view, session, pos, () => valueHint(view, expression, value, session, max, { pos }), 60_000);
+}
+
+/** Shows a hint about a value, closed when its session leaves the stop the value was read in. */
+function showStoppedHint(
+  view: EditorView,
+  session: DebugSessionId,
+  pos: number,
+  create: () => ReturnType<typeof valueHint>,
+  timeout: number | null,
+) {
+  const open = () => {
+    const stop = useDebug.getState().stopSeq;
+    const unsubscribe = useDebug.subscribe((s) => {
+      if (s.stopSeq !== stop || s.sessions[session]?.status !== "paused") hideHint(view);
+    });
+    const hint = create();
+    return {
+      dom: hint.dom,
+      destroy: () => {
+        unsubscribe();
+        hint.destroy();
+      },
+      get resize() {
+        return hint.resize;
+      },
+      positioned: hint.positioned,
+    };
+  };
+  showHint(view, open, { pos, timeout });
 }
 
 export function valueTooltip(): Extension {
@@ -463,6 +513,9 @@ export function valueTooltip(): Extension {
       const dbg = workflowSettings().debugger;
       // ⌘/Ctrl-hover shows the navigation info instead (closed on press by the LSP hover).
       if (!dbg.valueTooltip || navigationModifierHeld()) return null;
+      // A Quick Evaluate / selection value popup is open: it owns the value display, and the
+      // mouse rests on the expression it evaluated, so a hover here would only cover it.
+      if (view.state.field(hintField, false) != null) return null;
       const session = activeSession();
       if (!session || session.status !== "paused") return null;
       const expr = expressionAt(view, pos);
@@ -482,6 +535,7 @@ export function valueTooltip(): Extension {
         above: true,
         create: (view) =>
           valueHint(view, expr.text, value, session.id, 400, {
+            pos: expr.from,
             // The tree outgrows the hint and may move to the other side of the line, away from the
             // mouse, which closed the hover tooltip before it could be reached. Like IDEA's value
             // popup it stays until Escape, a click in the editor or the next step.
@@ -495,34 +549,18 @@ export function valueTooltip(): Extension {
 
 function showValueTree(view: EditorView, pos: number, expression: string, value: Variable, session: DebugSessionId) {
   view.dispatch({ effects: closeHoverTooltips });
-  showHint(view, () => pinnedTree(view, expression, value, session), { pos, timeout: null });
-}
-
-/** An expanded value tree, closed when its session leaves the stop it was evaluated in. */
-function pinnedTree(view: EditorView, expression: string, value: Variable, session: DebugSessionId) {
-  const stop = useDebug.getState().stopSeq;
-  const unsubscribe = useDebug.subscribe((s) => {
-    if (s.stopSeq !== stop || s.sessions[session]?.status !== "paused") hideHint(view);
-  });
-  const hint = valueHint(view, expression, value, session, 400, { expanded: true });
-  // The tree has the focus, so the editor's Escape doesn't reach the hint.
-  hint.dom.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape" || e.defaultPrevented) return;
-    e.preventDefault();
-    hideHint(view);
-    view.focus();
-  });
-  return {
-    dom: hint.dom,
-    destroy: () => {
-      unsubscribe();
-      hint.destroy();
-    },
-    get resize() {
-      return hint.resize;
-    },
-    positioned: hint.positioned,
+  const create = () => {
+    const hint = valueHint(view, expression, value, session, 400, { expanded: true, pos });
+    // The tree has the focus, so the editor's Escape doesn't reach the hint.
+    hint.dom.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      e.preventDefault();
+      hideHint(view);
+      view.focus();
+    });
+    return hint;
   };
+  showStoppedHint(view, session, pos, create, null);
 }
 
 const SELECTION_DELAY = 400;
@@ -571,10 +609,9 @@ export function selectionValueTooltip(): Extension {
         }
         // The selection moved on while evaluating.
         if (seq !== this.seq) return;
-        showHint(this.view, () => valueHint(this.view, expr.text, value, session.id), {
-          pos: expr.from,
-          timeout: 60_000,
-        });
+        const { view } = this;
+        const create = () => valueHint(view, expr.text, value, session.id, 400, { pos: expr.from });
+        showStoppedHint(view, session.id, expr.from, create, 60_000);
       }
 
       destroy() {

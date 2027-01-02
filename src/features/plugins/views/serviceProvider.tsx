@@ -6,12 +6,13 @@
  */
 import { useEffect, useMemo, useState } from "react";
 import type { View, ViewEvent } from "@/bindings";
-import type { MenuItem } from "@/ui";
+import { lazyComponent, type MenuItem } from "@/ui";
 import type { ServiceProviderContribution, ServiceTreeItem } from "@/workbench/contributions";
 import { pluginsBackend } from "../backend";
 import { treeNodes, type TreeNode } from "./PluginView";
-import { ServicePane } from "./ServicePane";
 import { currentViewLocation, useViewLocation, useViewRevision } from "./viewStore";
+
+const ServicePane = lazyComponent(() => import("./ServicePane").then((m) => m.ServicePane));
 
 interface ServicesViewDecl {
   id: string;

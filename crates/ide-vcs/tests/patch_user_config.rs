@@ -11,6 +11,7 @@ const CONFIGS: &[&[(&str, &str)]] = &[
     &[("diff.mnemonicPrefix", "true")],
     &[("diff.srcPrefix", "old/"), ("diff.dstPrefix", "new/")],
     &[("diff.context", "0")],
+    &[("diff.relative", "true")],
     &[("diff.submodule", "log")],
     &[("diff.submodule", "diff")],
     &[("apply.whitespace", "fix")],
@@ -34,7 +35,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let base = ide_core::canonicalize(tmp.path()).unwrap();
         let dir = base.join("work");
         std::fs::create_dir(&dir).unwrap();
         git(&dir, &["init", "-q", "-b", "main"]);

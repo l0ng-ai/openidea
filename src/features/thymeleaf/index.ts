@@ -7,7 +7,9 @@
 import { Text, type Extension } from "@codemirror/state";
 import { EditorView, ViewPlugin } from "@codemirror/view";
 import {
+  invalidateNavigationProviders,
   offsetsToRange,
+  onEditorEvent,
   registerEditorContribution,
   registerNavigationProvider,
   type EditorDocContext,
@@ -23,13 +25,15 @@ import {
   inBundle,
   messageBasenames,
   propertyDefinition,
+  resourcesRoot,
+  templateLocations,
   templatePath,
   templatesRoot,
   thymeleafReferenceAt,
   unresolvedThymeleafReferences,
 } from "./references";
 
-const TEMPLATE_FILE = /\.html?$/i;
+const TEMPLATE_FILE = /\.(?:x?html|htm)$/i;
 
 async function read(path: string): Promise<string | null> {
   try {
@@ -43,19 +47,43 @@ function location(path: string, text: string, from: number, to: number, name?: s
   return { path, range: offsetsToRange(Text.of(text.split("\n")), from, to), name };
 }
 
-/** The Spring Boot `application.properties` / `.yml` text in the `resources` folder. */
+const APPLICATION_CONFIGS = ["application.properties", "application.yml", "application.yaml"] as const;
+
+const APPLICATION_CONFIG = /(?:^|\/)application(?:-[^/]+)?\.(?:properties|ya?ml)$/;
+
+/** The Spring Boot `application.properties` / `.yml` text in the `resources` folder, and that of its profiles. */
 async function applicationConfig(resources: string): Promise<ApplicationConfig> {
-  const [properties, ...yaml] = await Promise.all(
-    ["application.properties", "application.yml", "application.yaml"].map((name) => read(`${resources}/${name}`)),
+  const entries = await call(commands.fsReadDir(resources)).catch(() => []);
+  const profiles = entries.filter(
+    ({ kind, name }) => kind === "file" && name.startsWith("application-") && APPLICATION_CONFIG.test(name),
   );
-  return { properties: properties ?? "", yaml: yaml.map((text) => text ?? "") };
+  const [[properties, ...yaml], profileTexts] = await Promise.all([
+    Promise.all(APPLICATION_CONFIGS.map((name) => read(`${resources}/${name}`))),
+    Promise.all(profiles.map(async ({ name, path }) => ({ name, text: (await read(path)) ?? "" }))),
+  ]);
+  const inProfiles = (properties: boolean) =>
+    profileTexts.filter(({ name }) => name.endsWith(".properties") === properties).map(({ text }) => text);
+  return {
+    properties: properties ?? "",
+    yaml: yaml.map((text) => text ?? ""),
+    profiles: { properties: inProfiles(true).join("\n"), yaml: inProfiles(false) },
+  };
 }
 
-/** The definitions of `key` in the message bundles next to the templates `root`. */
-async function messageTargets(root: string, key: string): Promise<Array<Location & { name?: string }>> {
-  const resources = root.slice(0, root.lastIndexOf("/"));
-  const { properties, yaml } = await applicationConfig(resources);
-  const bases = messageBasenames([properties, ...yaml].join("\n"));
+/** The files `template` may name in the template at `path`: where the application config puts templates, then the default. */
+async function templateFiles(path: string, template: string): Promise<string[]> {
+  const resources = resourcesRoot(path);
+  if (!resources) return [];
+  const { locations } = templateLocations(resources, await applicationConfig(resources));
+  const nearest = templatesRoot(path);
+  const root = nearest?.startsWith(`${resources}/`) ? nearest : `${resources}/templates`;
+  const fallback = { prefix: `${root}/`, suffix: ".html" };
+  return [...new Set([...locations, fallback].map((location) => templatePath(location, template)))];
+}
+
+/** The definitions of `key` in the message bundles of the `resources` folder. */
+async function messageTargets(resources: string, key: string): Promise<Array<Location & { name?: string }>> {
+  const bases = messageBasenames(await applicationConfig(resources));
   const listings = await Promise.all(
     bases.map((base) =>
       call(
@@ -84,15 +112,30 @@ async function messageTargets(root: string, key: string): Promise<Array<Location
 const SOURCE = "thymeleaf-references";
 const INSPECT_DELAY = 600;
 
+function inDir(candidate: string, dir: string): boolean {
+  return candidate === dir || candidate.startsWith(`${dir}/`);
+}
+
 /** Warns about template and fragment references that resolve to nothing; re-checked on edits and file changes. */
 function unresolvedReferences(ctx: EditorDocContext): Extension {
   return ViewPlugin.define((view: EditorView) => {
     const { path } = ctx;
-    const spring = path.lastIndexOf("/src/main/resources/templates/");
+    const spring = path.lastIndexOf("/src/main/resources/");
     if (ctx.virtual || !TEMPLATE_FILE.test(path) || spring < 0 || !isTauri()) return {};
     const resources = path.slice(0, spring + "/src/main/resources".length);
+    let templates = `${resources}/templates`;
+    const affectsTarget = (p: string) =>
+      p !== path &&
+      (inDir(p, templates) || (p.slice(0, p.lastIndexOf("/")) === resources && APPLICATION_CONFIG.test(p)));
+    const readApplication = async () => {
+      const config = await applicationConfig(resources);
+      const prefix = templateLocations(resources, config).locations[0]?.prefix;
+      if (prefix) templates = prefix.slice(0, prefix.lastIndexOf("/"));
+      return config;
+    };
     let timer: ReturnType<typeof setTimeout> | undefined;
     let seq = 0;
+    let lastKey = "";
     const run = async () => {
       const mine = ++seq;
       const doc = view.state.doc;
@@ -102,26 +145,28 @@ function unresolvedReferences(ctx: EditorDocContext): Extension {
           ? await unresolvedThymeleafReferences(
               path,
               text,
-              () => applicationConfig(resources),
+              readApplication,
               projectFolder(useProject.getState().project, path)?.root ?? null,
               read,
             )
           : [];
       if (mine !== seq) return;
-      setFileDiagnostics(
-        path,
-        SOURCE,
-        refs.map((r) => ({
-          range: offsetsToRange(doc, r.from, r.to),
-          severity: "warning",
-          message:
-            r.kind === "fragment"
-              ? tx`Cannot resolve fragment '${r.fragment}'`
-              : tx`Cannot resolve template '${r.template}'`,
-          source: "Thymeleaf",
-          code: null,
-        })),
-      );
+      const diagnostics = refs.map((r) => ({
+        range: offsetsToRange(doc, r.from, r.to),
+        severity: "warning" as const,
+        message:
+          r.kind === "fragment"
+            ? tx`Cannot resolve fragment '${r.fragment}'`
+            : tx`Cannot resolve template '${r.template}'`,
+        source: "Thymeleaf",
+        code: null,
+      }));
+      const key = diagnostics
+        .map((d) => `${d.range.start.line}:${d.range.start.col}-${d.range.end.line}:${d.range.end.col}:${d.message}`)
+        .join("\n");
+      if (key === lastKey) return;
+      lastKey = key;
+      setFileDiagnostics(path, SOURCE, diagnostics);
     };
     const schedule = () => {
       clearTimeout(timer);
@@ -129,7 +174,11 @@ function unresolvedReferences(ctx: EditorDocContext): Extension {
     };
     schedule();
     const offFs = onIdeEvent("fsChanged", (e) => {
-      if (e.created.length || e.removed.length || e.modified.some((p) => p !== path && p.startsWith(resources)))
+      if (
+        e.created.some((p) => affectsTarget(p) || inDir(templates, p)) ||
+        e.removed.some((p) => affectsTarget(p) || inDir(templates, p)) ||
+        e.modified.some(affectsTarget)
+      )
         schedule();
     });
     return {
@@ -140,7 +189,10 @@ function unresolvedReferences(ctx: EditorDocContext): Extension {
         clearTimeout(timer);
         offFs();
         seq++;
-        setFileDiagnostics(path, SOURCE, []);
+        if (lastKey) {
+          lastKey = "";
+          setFileDiagnostics(path, SOURCE, []);
+        }
       },
     };
   });
@@ -148,6 +200,15 @@ function unresolvedReferences(ctx: EditorDocContext): Extension {
 
 export function activate(): () => void {
   const offUnresolved = registerEditorContribution({ id: "thymeleaf.unresolved", extensions: unresolvedReferences });
+  // Results are cached per document, and the application config decides where they lead.
+  const offFiles = onIdeEvent("fsChanged", (e) => {
+    if ([...e.created, ...e.modified, ...e.removed].some((p) => APPLICATION_CONFIG.test(p)))
+      invalidateNavigationProviders();
+  });
+  // A save may have no watcher event.
+  const offSaves = onEditorEvent((e) => {
+    if (e.type === "docSaved" && APPLICATION_CONFIG.test(e.path)) invalidateNavigationProviders();
+  });
   const offNavigation = registerNavigationProvider(async (view, offset) => {
     const doc = docOf(view);
     if (!doc || doc.virtual || !TEMPLATE_FILE.test(doc.path)) return null;
@@ -155,20 +216,27 @@ export function activate(): () => void {
     if (!text.includes("th:") && !text.includes("data-th-")) return null;
     const ref = thymeleafReferenceAt(text, offset);
     if (!ref) return null;
-    const root = templatesRoot(doc.path);
     const match = (targets: Array<Location & { name?: string }>) =>
       targets.length ? { from: ref.from, to: ref.to, targets } : null;
-    if (ref.kind === "message") return root ? match(await messageTargets(root, ref.key)) : null;
-    const path = ref.template ? (root ? templatePath(root, ref.template) : null) : doc.path;
-    if (!path) return null;
-    const target = path === doc.path ? text : await read(path);
-    if (target === null) return null;
-    if (ref.kind === "template") return match([location(path, target, 0, 0)]);
-    const at = fragmentDefinition(target, ref.fragment);
-    return at < 0 ? null : match([location(path, target, at, at + ref.fragment.length)]);
+    if (ref.kind === "message") {
+      const resources = resourcesRoot(doc.path);
+      return resources ? match(await messageTargets(resources, ref.key)) : null;
+    }
+    const files = ref.template ? await templateFiles(doc.path, ref.template) : [doc.path];
+    const texts = await Promise.all(files.map((file) => (file === doc.path ? text : read(file))));
+    for (const [i, path] of files.entries()) {
+      const target = texts[i] ?? null;
+      if (target === null) continue;
+      if (ref.kind === "template") return match([location(path, target, 0, 0)]);
+      const at = fragmentDefinition(target, ref.fragment);
+      if (at >= 0) return match([location(path, target, at, at + ref.fragment.length)]);
+    }
+    return null;
   });
   return () => {
     offUnresolved();
     offNavigation();
+    offFiles();
+    offSaves();
   };
 }

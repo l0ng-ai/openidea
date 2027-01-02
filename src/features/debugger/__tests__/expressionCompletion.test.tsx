@@ -15,6 +15,7 @@ import { DebuggerOverlays } from "../ui/Overlays";
 import { applyCompletion, completionPrefix, matchingCompletions } from "../ui/ExpressionCompletion";
 import { expressionItem, spliceExpression } from "../conditionCompletion";
 import { openEvaluateDialog, useOverlays } from "../ui/popoverStore";
+import { fieldValue, setFieldText } from "@/test/editorField";
 
 const session: DebugSession = {
   id: 1,
@@ -84,18 +85,119 @@ describe("expression completion", () => {
     useDebug.setState({ sessions: { 1: session }, active: 1 });
     render(<DebuggerOverlays />);
     act(() => openEvaluateDialog());
-    const field = screen.getByRole("textbox", { name: "Expression" }) as HTMLTextAreaElement;
-    fireEvent.change(field, { target: { value: "cl", selectionStart: 2, selectionEnd: 2 } });
+    const field = screen.getByRole("textbox", { name: "Expression" });
+    setFieldText(field, "cl");
     await act(() => vi.advanceTimersByTimeAsync(200));
     expect(completions).toHaveBeenCalledWith(1, 7, "cl", 0, 2);
     const options = screen.getAllByRole("option");
     expect(options.map((o) => o.textContent)).toEqual(["clientIdString", "clone()"]);
     fireEvent.keyDown(field, { key: "ArrowDown" });
     fireEvent.keyDown(field, { key: "Enter" });
-    expect(field.value).toBe("clone()");
+    expect(fieldValue(field)).toBe("clone()");
     expect(screen.queryByRole("option")).toBeNull();
     // The dialog stays open: Enter went to the completion, not to Evaluate.
     expect(useOverlays.getState().evaluate).not.toBeNull();
+  });
+
+  it("narrows the current completions locally while more of the same identifier is typed", async () => {
+    vi.useFakeTimers();
+    completions.mockResolvedValue({
+      status: "ok",
+      data: [
+        { label: "clientId", text: null, kind: "variable", detail: "String", sortText: null },
+        { label: "clone()", text: "clone()", kind: "method", detail: null, sortText: null },
+        { label: "count", text: null, kind: "variable", detail: "int", sortText: null },
+      ],
+    });
+    useDebug.setState({ sessions: { 1: session }, active: 1 });
+    render(<DebuggerOverlays />);
+    act(() => openEvaluateDialog());
+    const field = screen.getByRole("textbox", { name: "Expression" });
+    setFieldText(field, "c");
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(completions).toHaveBeenCalledTimes(1);
+    expect(completions).toHaveBeenLastCalledWith(1, 7, "c", 0, 1);
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["clientIdString", "clone()", "countint"]);
+    setFieldText(field, "cl");
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(completions).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["clientIdString", "clone()"]);
+  });
+
+  it("requests again when the current completions may have been cut short", async () => {
+    vi.useFakeTimers();
+    completions.mockResolvedValue({
+      status: "ok",
+      data: Array.from({ length: 50 }, (_, i) => ({
+        label: `client${i}`,
+        text: null,
+        kind: "variable",
+        detail: null,
+        sortText: null,
+      })),
+    });
+    useDebug.setState({ sessions: { 1: session }, active: 1 });
+    render(<DebuggerOverlays />);
+    act(() => openEvaluateDialog());
+    const field = screen.getByRole("textbox", { name: "Expression" });
+    setFieldText(field, "c");
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    setFieldText(field, "cl");
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(completions).toHaveBeenCalledTimes(2);
+    expect(completions).toHaveBeenLastCalledWith(1, 7, "cl", 0, 2);
+  });
+
+  it("requests again after backspace, a dot, an empty result, or an explicit request", async () => {
+    vi.useFakeTimers();
+    completions.mockResolvedValueOnce({ status: "ok", data: [] });
+    completions.mockResolvedValue({
+      status: "ok",
+      data: [
+        { label: "clientId", text: null, kind: "variable", detail: "String", sortText: null },
+        { label: "clone()", text: "clone()", kind: "method", detail: null, sortText: null },
+      ],
+    });
+    useDebug.setState({ sessions: { 1: session }, active: 1 });
+    render(<DebuggerOverlays />);
+    act(() => openEvaluateDialog());
+    const field = screen.getByRole("textbox", { name: "Expression" });
+
+    // An empty result is never reused.
+    setFieldText(field, "c");
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(completions).toHaveBeenCalledTimes(1);
+    expect(screen.queryAllByRole("option")).toEqual([]);
+
+    setFieldText(field, "cl");
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(completions).toHaveBeenCalledTimes(2);
+    expect(completions).toHaveBeenLastCalledWith(1, 7, "cl", 0, 2);
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["clientIdString", "clone()"]);
+
+    // Backspace shrinks the prefix: ask again.
+    setFieldText(field, "c");
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(completions).toHaveBeenCalledTimes(3);
+    expect(completions).toHaveBeenLastCalledWith(1, 7, "c", 0, 1);
+
+    // Growing it again narrows the current items locally.
+    setFieldText(field, "cl");
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(completions).toHaveBeenCalledTimes(3);
+
+    // An explicit request always goes to the adapter.
+    await act(async () => {
+      fireEvent.keyDown(field, { key: " ", code: "Space", ctrlKey: true });
+    });
+    expect(completions).toHaveBeenCalledTimes(4);
+    expect(completions).toHaveBeenLastCalledWith(1, 7, "cl", 0, 2);
+
+    // A `.` changes the head: ask again.
+    setFieldText(field, "cl.");
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(completions).toHaveBeenCalledTimes(5);
+    expect(completions).toHaveBeenLastCalledWith(1, 7, "cl.", 0, 3);
   });
 
   it("keeps ⌃Space in the field instead of running the keymap's completion for an editor", async () => {

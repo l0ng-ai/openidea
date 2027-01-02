@@ -7,6 +7,9 @@
  * Tasks (grouped), Run Configurations and its subprojects.
  */
 import { tx } from "@/platform/i18n";
+import { isAbsolutePath } from "@/platform/paths";
+import type { BuildNodeContext } from "@/workbench/contributions";
+import { gradleRunTasks, isSyncedGradleTestTask } from "@/platform/buildModel";
 import type {
   GradleModel,
   GradleProject,
@@ -65,7 +68,15 @@ export type BuildNode =
   | { kind: "plugin"; key: string; project: MavenProject; plugin: MavenPlugin }
   | { kind: "goal"; key: string; project: MavenProject; plugin: MavenPlugin; goal: string }
   | { kind: "dependencies"; key: string; project: MavenProject; dependencies: MavenDependency[] }
-  | { kind: "dependency"; key: string; dependency: MavenDependency }
+  | {
+      kind: "dependency";
+      key: string;
+      dependency: MavenDependency;
+      /** The module whose Dependencies list this node is under. */
+      pom: string;
+      /** The module's own dependency that brings this one in (itself when direct). */
+      direct: MavenDependency;
+    }
   | { kind: "runConfigs"; key: string; configs: RunConfig[] }
   | { kind: "runConfig"; key: string; config: RunConfig }
   | { kind: "gradleProject"; key: string; build: GradleModel; project: GradleProject }
@@ -85,6 +96,52 @@ export interface GradleRunOptions {
   offline: boolean;
   /** Skip Tests toolbar toggle: task runs get `-x test` (no Maven-style toggle exists in IDEA's Gradle window). */
   skipTests: boolean;
+}
+
+/** When a goal runs with the project's build (IDEA's Execute Before Build and the like), in menu order. */
+export const GOAL_TRIGGER_PHASES = ["beforeBuild", "afterBuild", "beforeRebuild", "afterRebuild"] as const;
+export type GoalTriggerPhase = (typeof GOAL_TRIGGER_PHASES)[number];
+
+export interface GoalTrigger {
+  phase: GoalTriggerPhase;
+  /** `mavenProjectKey` of the goal's project. */
+  project: string;
+  /** A lifecycle phase (`compile`) or `prefix:goal`. */
+  goal: string;
+}
+
+type GoalNode = Extract<BuildNode, { kind: "phase" | "goal" }>;
+
+export function isMavenGoal(node: BuildNode | undefined): node is GoalNode {
+  return node?.kind === "phase" || node?.kind === "goal";
+}
+
+export function mavenGoalOf(node: GoalNode): string {
+  return node.kind === "phase" ? node.phase : `${node.plugin.prefix}:${node.goal}`;
+}
+
+const sameTrigger = (a: GoalTrigger, b: GoalTrigger) =>
+  a.phase === b.phase && a.project === b.project && a.goal === b.goal;
+
+function goalTrigger(node: GoalNode, phase: GoalTriggerPhase): GoalTrigger {
+  return { phase, project: mavenProjectKey(node.project), goal: mavenGoalOf(node) };
+}
+
+export function goalTriggerPhases(node: GoalNode, triggers: readonly GoalTrigger[]): GoalTriggerPhase[] {
+  if (!triggers.length) return [];
+  return GOAL_TRIGGER_PHASES.filter((phase) => triggers.some((t) => sameTrigger(t, goalTrigger(node, phase))));
+}
+
+/** Adds every node's goal to `phase`, after the goals already there, or takes them all out. */
+export function withGoalTriggers(
+  triggers: readonly GoalTrigger[],
+  nodes: readonly GoalNode[],
+  phase: GoalTriggerPhase,
+  on: boolean,
+): GoalTrigger[] {
+  const changed = nodes.map((n) => goalTrigger(n, phase));
+  if (!on) return triggers.filter((t) => !changed.some((c) => sameTrigger(c, t)));
+  return [...triggers, ...changed.filter((c) => !triggers.some((t) => sameTrigger(c, t)))];
 }
 
 // ---------------------------------------------------------------------------
@@ -157,14 +214,54 @@ export function mavenRoots(model: MavenModel): BuildNode[] {
   return out;
 }
 
+const modulesByModel = new WeakMap<MavenModel, Map<MavenProject, MavenProject[]>>();
+
+/**
+ * The modules shown under each project. A module that several aggregators list belongs to the first
+ * of them, and a top-level project stays one, so that no project (and no row key) is there twice.
+ */
+function mavenModules(model: MavenModel): Map<MavenProject, MavenProject[]> {
+  let modules = modulesByModel.get(model);
+  if (modules) return modules;
+  modules = new Map();
+  const byKey = new Map(model.projects.filter((p) => p.aggregated).map((p) => [mavenProjectKey(p), p]));
+  for (const p of model.projects) {
+    const own: MavenProject[] = [];
+    for (const pom of p.modules) {
+      const key = mavenProjectKey({ ...p, pom });
+      const module = byKey.get(key);
+      if (!module || module === p) continue;
+      byKey.delete(key);
+      own.push(module);
+    }
+    modules.set(p, own);
+  }
+  modulesByModel.set(model, modules);
+  return modules;
+}
+
 /** Resolves a POM from either a project-relative or workspace-absolute model path. */
 export function mavenPomAtPath(projects: readonly MavenProject[], root: string | null, path: string): string | null {
   return projects.find((p) => p.pom === path || (root && `${root}/${p.pom}` === path))?.pom ?? null;
 }
 
-/** Run configurations of a Maven project: `maven` configs whose directory is the project's. */
+function alternatePomFile(project: MavenProject): string | undefined {
+  const file = project.pom.split("/").at(-1);
+  return file?.toLowerCase() === "pom.xml" ? undefined : file;
+}
+
+function mavenProjectLabel(project: MavenProject): string {
+  const file = alternatePomFile(project);
+  return file ? `${file} (${project.displayName})` : project.displayName;
+}
+
+/** Goals belong to their POM. Configurations with just a working directory use the default POM. */
 export function mavenRunConfigs(project: MavenProject, configs: readonly RunConfig[]): RunConfig[] {
-  return configs.filter((c) => c.kind === "maven" && normalizeDir(c.cwd) === project.dir);
+  return configs.filter((c) => {
+    if (c.kind !== "maven" || normalizeDir(c.cwd) !== project.dir) return false;
+    if (c.id.startsWith("maven:goal:")) return c.id.startsWith(`maven:goal:${project.pom}:`);
+    return !alternatePomFile(project);
+  });
 }
 
 /** Run configurations under this build, with nested independent builds owning their own runs. */
@@ -202,6 +299,7 @@ export function mavenChildren(
   node: BuildNode,
   model: MavenModel,
   configs: readonly RunConfig[],
+  basicPhasesOnly = true,
 ): BuildNode[] | undefined {
   switch (node.kind) {
     case "profiles":
@@ -224,14 +322,17 @@ export function mavenChildren(
         out.push({ kind: "dependencies", key: `${k}:deps`, project: p, dependencies: p.dependencies });
       const runs = mavenRunConfigs(p, configs);
       if (runs.length) out.push({ kind: "runConfigs", key: `${k}:runs`, configs: runs });
-      for (const pom of p.modules) {
-        const m = model.projects.find((x) => x.pom === pom && x.projectRoot === p.projectRoot);
-        if (m) out.push({ kind: "mavenProject", key: mavenProjectKey(m), project: m });
-      }
+      for (const m of mavenModules(model).get(p) ?? [])
+        out.push({ kind: "mavenProject", key: mavenProjectKey(m), project: m });
       return out;
     }
     case "lifecycle":
-      return LIFECYCLE.map((phase) => ({ kind: "phase", key: `${node.key}:${phase}`, project: node.project, phase }));
+      return (basicPhasesOnly ? LIFECYCLE : ALL_PHASES).map((phase) => ({
+        kind: "phase",
+        key: `${node.key}:${phase}`,
+        project: node.project,
+        phase,
+      }));
     case "plugins":
       return node.project.plugins.map((plugin) => ({
         kind: "plugin",
@@ -248,9 +349,9 @@ export function mavenChildren(
         goal,
       }));
     case "dependencies":
-      return dependencyNodes(node.key, node.dependencies);
+      return dependencyNodes(node.key, node.project.pom, node.dependencies);
     case "dependency": {
-      const kids = dependencyNodes(node.key, node.dependency.children);
+      const kids = dependencyNodes(node.key, node.pom, node.dependency.children, node.direct);
       return kids.length ? kids : undefined;
     }
     case "runConfigs":
@@ -261,7 +362,12 @@ export function mavenChildren(
 }
 
 /** The resolved dependencies; occurrences Maven omitted are shown by the Dependency Analyzer only. */
-function dependencyNodes(parent: string, deps: readonly MavenDependency[]): BuildNode[] {
+function dependencyNodes(
+  parent: string,
+  pom: string,
+  deps: readonly MavenDependency[],
+  direct?: MavenDependency,
+): BuildNode[] {
   return deps.flatMap((dependency, i) =>
     dependency.omitted == null
       ? [
@@ -269,6 +375,8 @@ function dependencyNodes(parent: string, deps: readonly MavenDependency[]): Buil
             kind: "dependency" as const,
             key: `${parent}/${dependency.groupId}:${dependency.artifactId}:${i}`,
             dependency,
+            pom,
+            direct: direct ?? dependency,
           },
         ]
       : [],
@@ -386,7 +494,7 @@ export function nodeLabel(node: BuildNode): string {
     case "profile":
       return node.profile.id;
     case "mavenProject":
-      return node.project.displayName;
+      return mavenProjectLabel(node.project);
     case "lifecycle":
       return tx("Lifecycle");
     case "phase":
@@ -414,6 +522,51 @@ export function nodeLabel(node: BuildNode): string {
     case "task":
       return node.task.name;
   }
+}
+
+/** What a plugin's menu entry is told about `node`; null for profiles and run configurations, which have no project. */
+export function buildNodeContext(
+  node: BuildNode,
+  root: string,
+  mavenProjects: readonly MavenProject[],
+): BuildNodeContext | null {
+  const absolute = (path: string) => (isAbsolutePath(path) ? path : path ? `${root}/${path}` : root);
+  if ("build" in node) {
+    const { project } = node;
+    return {
+      tool: "gradle",
+      kind: node.kind === "gradleProject" ? "project" : node.kind,
+      name: node.kind === "tasks" ? node.kind : nodeLabel(node),
+      projectDir: absolute(project.dir),
+      projectFile: project.buildFile === null ? null : absolute(project.buildFile),
+      projectPath: project.path,
+    };
+  }
+  const project =
+    node.kind === "dependency"
+      ? mavenProjects.find((p) => p.pom === node.pom)
+      : "project" in node
+        ? node.project
+        : undefined;
+  if (!project) return null;
+  // Folders are named in the interface language: a plugin gets the same name in any.
+  const folder = node.kind === "lifecycle" || node.kind === "plugins" || node.kind === "dependencies";
+  const name =
+    node.kind === "mavenProject"
+      ? project.artifactId
+      : node.kind === "plugin"
+        ? pluginCoordinates(node.plugin)
+        : folder
+          ? node.kind
+          : nodeLabel(node);
+  return {
+    tool: "maven",
+    kind: node.kind === "mavenProject" ? "project" : node.kind,
+    name,
+    projectDir: absolute(project.dir),
+    projectFile: absolute(project.pom),
+    projectPath: null,
+  };
 }
 
 export function nodeIcon(node: BuildNode): string {
@@ -484,17 +637,20 @@ export function splitArgs(line: string): string[] {
   return out;
 }
 
-/** Goals typed in "Execute Maven Goal" (a leading `mvn` / `mvnw` is ignored). */
+/** The Maven command a typed line may start with; `mvnd` is the Maven Daemon's. */
+export const MAVEN_COMMAND = /^(?:(?:\.[/\\])?mvnw?(?:\.cmd)?|mvnd(?:\.(?:cmd|exe|sh))?)(?=\s|$)/i;
+
+/** Goals typed in "Execute Maven Goal" (a leading `mvn` / `mvnw` / `mvnd` is ignored). */
 export function parseGoalLine(line: string): string[] {
   const args = splitArgs(line.trim());
-  if (args[0] && /^(\.\/)?mvnw?(\.cmd)?$/.test(args[0])) args.shift();
+  if (args[0] && !args[0].replace(MAVEN_COMMAND, "")) args.shift();
   return args;
 }
 
 /** Tasks typed in "Execute Gradle Task" (a leading `gradle` / `gradlew` is ignored). */
 export function parseTaskLine(line: string): string[] {
   const args = splitArgs(line.trim());
-  if (args[0] && /^(\.\/)?gradlew?(\.bat)?$/.test(args[0])) args.shift();
+  if (args[0] && /^(\.[/\\])?gradlew?(\.bat)?$/i.test(args[0])) args.shift();
   return args;
 }
 
@@ -576,7 +732,7 @@ export function resolveMavenGoals(goals: readonly string[], project: MavenProjec
 
 /** IDEA names Maven configurations `<project> [goal1,goal2]`. */
 export function mavenConfigName(project: MavenProject, goals: readonly string[]): string {
-  return `${project.displayName} [${goals.filter((g) => !g.startsWith("-")).join(",")}]`;
+  return `${mavenProjectLabel(project)} [${goals.filter((g) => !g.startsWith("-")).join(",")}]`;
 }
 
 export function mavenGoalConfig(
@@ -590,6 +746,14 @@ export function mavenGoalConfig(
     { profiles: model.profiles.filter((p) => p.projectRoot === project.projectRoot) },
     options,
   );
+  const pomFile = alternatePomFile(project);
+  if (
+    pomFile &&
+    !goals.some((arg) => arg === "-f" || arg === "--file" || arg.startsWith("--file=") || arg.startsWith("-f="))
+  ) {
+    const endOfOptions = args.indexOf("--");
+    args.splice(endOfOptions < 0 ? args.length : endOfOptions, 0, "-f", pomFile);
+  }
   return {
     id: `maven:goal:${project.pom}:${goals.join(" ")}`,
     name: mavenConfigName(project, goals),
@@ -634,20 +798,91 @@ function excludesTest(args: readonly string[]): boolean {
   });
 }
 
+/**
+ * Gradle options whose value is the next argument and not a task: command-line options
+ * (`-x`/`--exclude-task` names a task, so it is not here) and the value options of the
+ * built-in tasks (`test --tests`, `tasks --group`, `wrapper --gradle-version`, …).
+ */
+const GRADLE_OPTIONS_WITH_VALUE = new Set([
+  "-b",
+  "--build-file",
+  "-c",
+  "--settings-file",
+  "-g",
+  "--gradle-user-home",
+  "-p",
+  "--project-dir",
+  "--project-cache-dir",
+  "-I",
+  "--init-script",
+  "-D",
+  "--system-prop",
+  "-P",
+  "--project-prop",
+  "-F",
+  "--dependency-verification",
+  "-M",
+  "--write-verification-metadata",
+  "--console",
+  "--warning-mode",
+  "--max-workers",
+  "--priority",
+  "--include-build",
+  "--update-locks",
+  "--configuration-cache-problems",
+  "--tests",
+  "--dependency",
+  "--configuration",
+  "--task",
+  "--type",
+  "--dsl",
+  "--package",
+  "--project-name",
+  "--test-framework",
+  "--gradle-version",
+  "--distribution-type",
+  "--gradle-distribution-url",
+  "--gradle-distribution-sha256-sum",
+  "--args",
+  "--jvm-version",
+  "--jvm-vendor",
+  "--group",
+  "--property",
+  "--variant",
+  "--java-version",
+  "--insecure-protocol",
+  "--network-timeout",
+]);
+
 export function gradleTaskConfig(
   model: GradleModel,
   project: GradleProject,
   tasks: readonly string[],
   options: GradleRunOptions,
 ): RunConfig {
-  const args = tasks.map((t) => (t.startsWith("-") || t.startsWith(":") ? t : gradleTaskPath(project, t)));
+  // The value of an option such as `--tests com.Foo` is not a task and keeps its text.
+  const args: string[] = [];
+  const names: string[] = [];
+  let value = false;
+  for (const t of tasks) {
+    if (value || t.startsWith("-")) {
+      args.push(t);
+      value = !value && GRADLE_OPTIONS_WITH_VALUE.has(t);
+    } else {
+      args.push(t.startsWith(":") ? t : gradleTaskPath(project, t));
+      names.push(t);
+    }
+  }
   if (options.offline && !args.includes("--offline")) args.push("--offline");
   // Typed task names are project-path prefixed above, so the typed line is the one to inspect.
   if (options.skipTests && gradleHasTestTask([model]) && !excludesTest(tasks)) args.push("-x", "test");
-  const names = tasks.filter((t) => !t.startsWith("-"));
   const android = model.projects.some((p) => p.android);
+  // Synced builds report their `Test` tasks (`unitTests`, `functionalTest`); the names cover
+  // aggregate tasks (`check`, `build`) and builds not synced yet.
   const isTest = (t: string) =>
-    /(^|:)(test|check|build|integrationTest)$/.test(t) || (android && /(^|:)test\w+UnitTest$/.test(t));
+    isSyncedGradleTestTask(model.projects, t) ||
+    /(^|:)(test|check|build|integrationTest)$/.test(t) ||
+    (android && /(^|:)test\w+UnitTest$/.test(t));
   return {
     id: `gradle:task:${JSON.stringify([model.dir, project.path])}:${tasks.join(" ")}`,
     name: `${project.name} [${names.join(",")}]`,
@@ -658,7 +893,7 @@ export function gradleTaskConfig(
     // As for Maven: the Gradle JVM / `JAVA_HOME` is derived from Settings at launch, not frozen here.
     env: {},
     detected: false,
-    isTest: !options.skipTests && names.some(isTest),
+    isTest: !options.skipTests && gradleRunTasks(args).some(isTest),
     debugAdapter: null,
   };
 }
@@ -760,4 +995,12 @@ export function expandableKeys(
   };
   walk(roots);
   return out;
+}
+
+/** One line for each dependency whose POM the last sync did not find, with the first projects that use it. */
+export function missingPomLines(maven: Pick<MavenModel, "missingPoms">): string[] {
+  return (maven.missingPoms ?? []).map(({ dependency, modules }) => {
+    const projects = modules.slice(0, 3).join(", ") + (modules.length > 3 ? ", …" : "");
+    return tx`Missing POM: ${dependency} (${projects})`;
+  });
 }

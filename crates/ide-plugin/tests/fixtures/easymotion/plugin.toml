@@ -1,0 +1,21 @@
+id = "easymotion"
+name = "EasyMotion example"
+version = "0.1.0"
+description = "Minimal plugin API 1.25 example: jump labels on every word on screen, drawn over the text."
+authors = ["OpenIDEA contributors"]
+license = "Apache-2.0"
+engines.openidea = "^1.25"
+wasm = "dist/plugin.wasm"
+activation = ["on-command:*"]
+
+[capabilities]
+required = ["project.read", "editor.read"]
+
+[[contributes.commands]]
+id = "jump"
+title = "EasyMotion: Jump to Word"
+when = "editorFocus"
+
+[[contributes.keymaps]]
+command = "jump"
+key = "Ctrl+Semicolon"

@@ -7,10 +7,11 @@ export type Expression = {
   closed: boolean;
   /**
    * In element text, as a tag's attribute (or its value), or inside a quoted value. HTML must not
-   * read two more things: a comment between attributes, and the first letter of a component's name.
+   * read three more things: a comment between attributes, the first letter of a component's name,
+   * and the spaces of `</script >`, which HTML would not read as the end of the script.
    * The `in:` of a directive is only coloured.
    */
-  place: "text" | "tag" | '"' | "'" | "comment" | "component" | "directive";
+  place: "text" | "tag" | '"' | "'" | "comment" | "component" | "end" | "directive";
 };
 
 const QUOTES = new Set(['"', "'"]);
@@ -186,8 +187,11 @@ export function scanExpressions(text: string): Expression[] {
     }
     if (text[i] === "<") i--;
     else if (raw && !name[0].startsWith("/") && text[i - 1] !== "/") {
-      const close = matchAt(new RegExp(`</${name[1]}>`, "g"), text, i);
+      const close = matchAt(new RegExp(`</${name[1]}\\s*>`, "g"), text, i);
       if (!close) break;
+      const from = close.index + 2 + name[1]!.length,
+        to = close.index + close[0].length;
+      if (to - from > 1) out.push({ from, to, closed: true, place: "end" });
       i = close.index - 1;
     }
   }
@@ -203,7 +207,12 @@ export function maskExpressions(text: string, expressions: readonly Expression[]
     copied = 0;
   for (const { from, to, closed, place } of expressions) {
     if (!closed || place === "directive") continue;
-    const code = place === "comment" ? " ".repeat(to - from) : text.slice(from, to).replace(BREAKS[place], "_");
+    const code =
+      place === "comment"
+        ? " ".repeat(to - from)
+        : place === "end"
+          ? ">".padEnd(to - from)
+          : text.slice(from, to).replace(BREAKS[place], "_");
     // HTML reads the `/` of `a={b}/>` as part of the value, unless a space ends it.
     out += text.slice(copied, from) + (place === "tag" && text.startsWith("/>", to) ? `${code.slice(0, -1)} ` : code);
     copied = to;

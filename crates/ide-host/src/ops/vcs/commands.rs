@@ -7,7 +7,7 @@ use crate::ops::blocking;
 use ide_command::command;
 use ide_core::error::PushDivergence;
 use ide_core::ipc_path::IpcPath;
-use ide_core::workflow_settings::EmptyCherryPickAction;
+use ide_core::workflow_settings::{EmptyCherryPickAction, VcsMappings};
 use ide_core::{IdeResult, RequestId};
 use ide_vcs::*;
 use serde::{Deserialize, Serialize};
@@ -75,6 +75,9 @@ pub async fn revision_virtual_document(
 ) -> IdeResult<ide_lsp::types::VirtualDocument> {
     let target = revision_target(uri)?;
     let path = target.repo.join(&target.path);
+    if is_class_path(&target.path) {
+        return revision_class_document(host, window, uri, &target, &path).await;
+    }
     let (text, charset, has_bom) = revision_text(host, window, &path, &target.revision, encoding)
         .await?
         .ok_or_else(|| ide_core::IdeError::not_found("file is absent at this revision"))?;
@@ -89,6 +92,153 @@ pub async fn revision_virtual_document(
         has_bom,
         can_reload_encoding: true,
     })
+}
+
+pub(super) fn is_class_path(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("class"))
+}
+
+/// A `.class` blob of `target`'s revision decompiled by the project's Java server. The blob is
+/// materialized once per content hash under the local data cache, so the server's decompiled
+/// document cache is reused for the same revision. A working-copy revision (`WT`) reads the file
+/// on disk, so the working and file diff sides share this path with revision and index sides.
+async fn revision_class_document(
+    host: &Host,
+    window: &str,
+    uri: &str,
+    target: &RevisionTarget,
+    path: &Path,
+) -> IdeResult<ide_lsp::types::VirtualDocument> {
+    let project = host
+        .project(window)
+        .map_err(|_| ide_core::IdeError::unavailable("decompiling a class at a revision needs an open project"))?;
+    let bytes = revision_bytes(host, window, path, &target.revision)
+        .await?
+        .ok_or_else(|| ide_core::IdeError::not_found("file is absent at this revision"))?;
+    let internal = ide_build::jbuild::class_file_name(&bytes);
+    let file_name =
+        target.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "Class.class".into());
+    let digest = blake3::hash(&bytes).to_hex().to_string();
+    let cache_root = host.local_data_dir.join("cache").join(CLASS_REVISION_CACHE_DIR);
+    let cached = cache_root.join(&digest).join(&file_name);
+    let cached_write = cached.clone();
+    let keep_digest = digest.clone();
+    blocking(move || {
+        if !cached_write.exists() {
+            if let Some(parent) = cached_write.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&cached_write, &bytes)?;
+        }
+        // Age counts from last use. A marker records it instead of touching the class file,
+        // whose modification stamp invalidates the Java server's decompiled document cache.
+        if let Some(dir) = cached_write.parent()
+            && let Ok(marker) = std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(dir.join(CLASS_REVISION_USED_MARKER))
+        {
+            let _ = marker.set_modified(std::time::SystemTime::now());
+        }
+        prune_class_revision_cache(&cache_root, &keep_digest);
+        Ok(())
+    })
+    .await?;
+    let internal_name = internal
+        .ok_or_else(|| ide_core::IdeError::invalid(format!("{} is not a Java class file", target.path.display())));
+    let decompiled = async move {
+        let document =
+            project.lsp.java_class_file(&cached, None, std::future::ready::<IdeResult<String>>(internal_name)).await?;
+        // jdtls names the materialized class itself and decompiles it as a virtual document;
+        // java-analyzer returns the materialized Java source file.
+        if document.starts_with("jdt:") || document.to_ascii_lowercase().ends_with(".class") {
+            return project.lsp.virtual_document(&document).await.map(|doc| doc.text);
+        }
+        let source = ide_lsp::uri_to_path(&document).unwrap_or_else(|| PathBuf::from(&document));
+        tokio::fs::read_to_string(&source).await.map_err(|error| {
+            ide_core::IdeError::not_found(format!("the Java server produced no source for {}: {error}", path.display()))
+        })
+    }
+    .await;
+    let text = decompiled.map_err(|error| {
+        ide_core::IdeError::new(
+            error.kind,
+            format!("Cannot decompile {} at {}: {}", target.path.display(), target.revision, error.message),
+        )
+    })?;
+    Ok(ide_lsp::types::VirtualDocument {
+        uri: uri.into(),
+        language_id: ide_core::LanguageId::new("java"),
+        text,
+        title: file_name,
+        description: Some(format!("{} · {}", target.repo.display(), target.revision)),
+        decompiled: true,
+        encoding: "utf-8".into(),
+        has_bom: false,
+        can_reload_encoding: false,
+    })
+}
+
+const CLASS_REVISION_CACHE_DIR: &str = "decompiled-class-revisions";
+/// Marks when a cached class revision was last read, without touching the materialized class.
+const CLASS_REVISION_USED_MARKER: &str = ".used";
+/// A cached decompiled class revision unused for this long is removed when a new one is written.
+const CLASS_REVISION_RETENTION: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Removes cached class revisions older than [`CLASS_REVISION_RETENTION`] (keeping `keep`, the
+/// digest just used). A revision's age is the latest modification under its digest folder.
+fn prune_class_revision_cache(root: &Path, keep: &str) {
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    let Some(cutoff) = std::time::SystemTime::now().checked_sub(CLASS_REVISION_RETENTION) else { return };
+    for entry in entries.flatten() {
+        if entry.file_name().to_str() == Some(keep) || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let path = entry.path();
+        if last_used(&path).is_some_and(|time| time < cutoff)
+            && let Err(error) = std::fs::remove_dir_all(&path)
+        {
+            tracing::debug!(%error, path = %path.display(), "cannot remove an old decompiled class revision");
+        }
+    }
+}
+
+/// The latest modification time of the files under `dir` (the cache holds one file per digest).
+fn last_used(dir: &Path) -> Option<std::time::SystemTime> {
+    let mut latest: Option<std::time::SystemTime> = None;
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) {
+                latest = Some(latest.map_or(modified, |current| current.max(modified)));
+            }
+        }
+    }
+    latest.or_else(|| std::fs::metadata(dir).ok().and_then(|meta| meta.modified().ok()))
+}
+
+async fn revision_bytes(host: &Host, window: &str, path: &Path, rev: &str) -> IdeResult<Option<Vec<u8>>> {
+    if rev == "WT" {
+        let path = path.to_path_buf();
+        return blocking(move || match std::fs::read(&path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        })
+        .await;
+    }
+    let project = host.project(window).ok();
+    let external = external_log_of(host, window, path);
+    let (path, rev) = (path.to_path_buf(), rev.to_owned());
+    blocking(move || {
+        if let Some(project) = project {
+            return project.with_log_backend_of(&path, |repo| repo.file_bytes_at(&path, Some(rev.as_str())));
+        }
+        external
+            .ok_or_else(|| ide_core::IdeError::unavailable("external Git log is not open"))?
+            .file_bytes_at(&path, Some(rev.as_str()))
+    })
+    .await
 }
 
 /// Reads the open revision documents of a revision that moves again (a diff's Refresh), as a
@@ -249,6 +399,22 @@ pub struct VcsRoot {
     #[serde(default)]
     #[specta(optional)]
     pub unavailable: bool,
+    /// With `unavailable`: a linked worktree that was deleted, which is nothing to warn about.
+    #[serde(default)]
+    #[specta(optional)]
+    pub deleted: bool,
+    /// Monotonic token advancing when this repository's refs, HEAD, or branch config change.
+    #[serde(default)]
+    #[specta(optional)]
+    pub refs_version: Option<u64>,
+    /// Whether this Git repository has at least one tag, so tag lists can load lazily on expand.
+    #[serde(default)]
+    #[specta(optional)]
+    pub has_tags: Option<bool>,
+    /// The project was just opened and is still searched for nested repositories: more may follow.
+    #[serde(default)]
+    #[specta(optional)]
+    pub searching: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, Type)]
@@ -528,10 +694,10 @@ fn per_repo(
 ) -> IdeResult<()> {
     let groups = project.repos().group(paths);
     if groups.is_empty() {
-        return project.with_repo_recorded(None, recorded, |r| f(r, paths));
+        return project.with_repo_paths_recorded(None, paths, recorded, |r| f(r, paths));
     }
     for (repo, paths) in groups {
-        project.with_repo_recorded(Some(repo.root()), recorded, |r| f(r, &paths))?;
+        project.with_repo_paths_recorded(Some(repo.root()), &paths, recorded, |r| f(r, &paths))?;
     }
     Ok(())
 }
@@ -591,7 +757,7 @@ pub enum PatchSource {
 
 fn patch_export_base(project: &Project, base: PathBuf) -> IdeResult<PathBuf> {
     let base = if base.is_absolute() { base } else { project.root.join(base) };
-    dunce::canonicalize(base)
+    ide_core::canonicalize(base)
         .ok()
         .filter(|base| base.is_dir())
         .ok_or_else(|| ide_core::IdeError::invalid("Choose an existing base directory"))
@@ -679,6 +845,10 @@ fn unavailable_vcs_root(root: &Path) -> VcsRoot {
         has_remotes: None,
         resolved_conflicts: Vec::new(),
         unavailable: true,
+        deleted: false,
+        refs_version: None,
+        has_tags: None,
+        searching: false,
     }
 }
 
@@ -701,6 +871,8 @@ pub async fn vcs_refresh_roots(host: &Host, window: &str) -> IdeResult<()> {
 #[command(trust = always)]
 pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
     let project = host.project(window)?;
+    // Read before the repositories: `false` means the list below is the search's result.
+    let searching = !project.repositories_searched();
     let repos = project.repos();
     let backends = project.backends();
     let trusted = project.is_trusted();
@@ -744,6 +916,10 @@ pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
                     .collect();
                 let has_remotes = trusted.then(|| r.has_remotes().ok()).flatten();
                 let shallow = r.is_shallow().unwrap_or(false);
+                let (refs_version, has_tags) = match r.refs_state() {
+                    Ok((version, has_tags)) => (Some(version), Some(has_tags)),
+                    Err(_) => (None, None),
+                };
                 if r.is_stale() {
                     return unavailable_vcs_root(r.root());
                 }
@@ -766,9 +942,29 @@ pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
                     has_remotes,
                     resolved_conflicts,
                     unavailable: false,
+                    deleted: false,
+                    refs_version,
+                    has_tags,
+                    searching,
                 }
             })
             .collect();
+        // Deleted worktrees need no warning, unless the open project went with them or nothing else is
+        // left. They stay in the set, like any unavailable one, and can come back.
+        if roots.iter().any(|r| r.unavailable)
+            && project.root.is_dir()
+            && (!backends.is_empty() || roots.iter().any(|r| !r.unavailable))
+        {
+            let settings = project.settings.effective();
+            let added = settings.vcs.mappings.added.iter();
+            let added: Vec<_> =
+                added.filter_map(|p| canonical_path(&VcsMappings::resolve(&project.root, p)).ok()).collect();
+            for root in roots.iter_mut().filter(|r| r.unavailable) {
+                // A mapping whose folder was moved without Git needs a look.
+                let mapped = canonical_path(&root.root.0).is_ok_and(|path| added.contains(&path));
+                root.deleted = repos.at_root(&root.root.0).is_some_and(|repo| repo.is_deleted_worktree(!mapped));
+            }
+        }
         // A non-Git working copy shows its own head (a stream, `trunk`) where Git shows the branch.
         roots.extend(backends.iter().map(|b| VcsRoot {
             root: b.root().into(),
@@ -1101,7 +1297,10 @@ pub async fn vcs_log(host: &Host, window: &str, repo: Option<PathBuf>, query: Lo
             return backend.log(&query, &cancel);
         }
         project.with_log_repo_at(repo.as_deref(), |r| {
-            r.enable_log_index(&project.cache);
+            // Opening the shared index waits for a Log that is loading.
+            if !query.list_only {
+                r.enable_log_index(&project.cache);
+            }
             (r as &dyn Backend).log(&query, &cancel)
         })
     })
@@ -1140,6 +1339,28 @@ pub async fn vcs_log_refs(
     blocking(move || project.with_git_log_or_default(repo.as_deref(), |r| r.log_refs())).await
 }
 
+/// Monotonic version advancing when `repo`'s refs, HEAD, or branch/shallow config change.
+#[command(trust = always)]
+pub async fn vcs_refs_version(host: &Host, window: &str, repo: Option<PathBuf>) -> IdeResult<Option<u64>> {
+    let project = LogAccess::new(host, window, repo.as_deref());
+    blocking(move || project.with_git_log_or_default(repo.as_deref(), |r| r.refs_state().map(|(v, _)| Some(v)))).await
+}
+
+/// Ref decoration labels for only the requested commit ids (omits commits with no refs).
+#[command(trust = always)]
+pub async fn vcs_commit_refs(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+    ids: Vec<String>,
+) -> IdeResult<BTreeMap<String, Vec<String>>> {
+    let project = LogAccess::new(host, window, repo.as_deref());
+    blocking(move || {
+        project.with_git_log_or_default(repo.as_deref(), |r| Ok(r.commit_refs(&ids)?.into_iter().collect()))
+    })
+    .await
+}
+
 #[command(trust = always)]
 pub async fn vcs_log_users(host: &Host, window: &str, repo: Option<PathBuf>) -> IdeResult<Vec<String>> {
     let project = LogAccess::new(host, window, repo.as_deref());
@@ -1149,7 +1370,7 @@ pub async fn vcs_log_users(host: &Host, window: &str, repo: Option<PathBuf>) -> 
 #[command(trust = always)]
 pub async fn vcs_open_external_log(host: &Host, window: &str, path: PathBuf) -> IdeResult<ide_core::IpcPath> {
     host.ensure_git_enabled(window)?;
-    let path = dunce::canonicalize(path)?;
+    let path = ide_core::canonicalize(path)?;
     let repo = Repo::discover(&path)?.ok_or_else(|| ide_core::IdeError::unavailable("folder is not a Git worktree"))?;
     let root = repo.root().to_path_buf();
     repo.set_execution_allowed(false);
@@ -1376,6 +1597,14 @@ pub async fn vcs_stage(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeRes
     blocking(move || per_backend(&project, &paths, None, |r, paths| r.stage(paths))).await
 }
 
+/// Adds paths `.gitignore` hides: an explicit Add names them, so git's refusal is not the answer.
+#[command(trust = trusted)]
+pub async fn vcs_stage_forced(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || per_repo(&project, &paths, None, Repo::stage_forced)).await
+}
+
 #[command(trust = trusted)]
 pub async fn vcs_stage_without_content(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<()> {
     let project = host.project(window)?;
@@ -1427,6 +1656,31 @@ pub async fn vcs_add_to_ignore(
         }
         project.sink.emit(ide_core::IdeEvent::VcsChanged { root: project.root.clone().into() });
         result.map(|files| files.into_iter().map(Into::into).collect())
+    })
+    .await
+}
+
+#[command(trust = trusted)]
+pub async fn vcs_ignored_additions(host: &Host, window: &str, path: PathBuf) -> IdeResult<Vec<IpcPath>> {
+    let project = host.project(window)?;
+    project.require_trust()?;
+    blocking(move || {
+        project.with_repo_of(&path, |r| Ok(r.ignored_additions(&path)?.into_iter().map(Into::into).collect()))
+    })
+    .await
+}
+
+#[command(trust = trusted)]
+pub async fn vcs_unstage_ignored_additions(
+    host: &Host,
+    window: &str,
+    path: PathBuf,
+    paths: Vec<PathBuf>,
+) -> IdeResult<()> {
+    let project = host.project(window)?;
+    project.require_trust()?;
+    blocking(move || {
+        project.with_disk_sync(|| project.with_repo_of(&path, |r| r.unstage_ignored_additions(&path, &paths)))
     })
     .await
 }
@@ -1495,6 +1749,16 @@ pub async fn vcs_discard(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeR
 }
 
 #[command(trust = trusted)]
+pub async fn vcs_restore_revision(host: &Host, window: &str, paths: Vec<PathBuf>, rev: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || {
+        per_repo(&project, &paths, Some("Get from Revision"), |repo, paths| repo.restore_revision(paths, &rev))
+    })
+    .await
+}
+
+#[command(trust = trusted)]
 pub async fn vcs_restore_unstaged(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<()> {
     let project = host.project(window)?;
     blocking(move || per_repo(&project, &paths, Some("Rollback"), Repo::restore_unstaged)).await
@@ -1521,6 +1785,8 @@ pub async fn vcs_rollback_submodules(
     .await
 }
 
+/// Commit hooks may run for a long time. Cancel with `cancel_request(request)`.
+/// `on_output` gets what the hooks of a successful Git commit printed.
 #[command(trust = trusted)]
 pub async fn vcs_commit(
     host: &Host,
@@ -1528,16 +1794,33 @@ pub async fn vcs_commit(
     repo: Option<PathBuf>,
     message: String,
     options: CommitOptions,
+    request: RequestId,
+    on_output: Channel<String>,
 ) -> IdeResult<String> {
     host.require_trust(window)?;
-    // Commit hooks may run for a long time.
     let project = host.project(window)?;
-    blocking(move || {
+    let cancel = host.begin_project_request(window, request);
+    let result = blocking(move || {
+        let output = |text: String| {
+            let _ = on_output.send(text);
+        };
+        // Finishing a merge brings back the changes it put aside.
+        let _held = project.lsp.hold_watched_files();
         project.with_backend_recorded(repo.as_deref(), None, |r| {
-            r.commit(&message, &options, &|path| project.vcs_encoding(path, None))
+            let encoding = |path: &Path| project.vcs_encoding(path, None);
+            match r.as_git() {
+                Some(git) => {
+                    let commit = || git.commit_with_cancel(&message, &options, &encoding, &cancel, &output);
+                    project.agents.review_commit(git, commit)
+                }
+                None if cancel.is_cancelled() => Err(ide_core::IdeError::cancelled()),
+                None => r.commit(&message, &options, &encoding),
+            }
         })
     })
-    .await
+    .await;
+    host.end_request(request);
+    result
 }
 
 /// Keeps the prepared amend commit after a conflicting history replay.
@@ -1545,7 +1828,11 @@ pub async fn vcs_commit(
 pub async fn vcs_keep_amend_commit(host: &Host, window: &str, repo: PathBuf, commit: String) -> IdeResult<String> {
     host.require_trust(window)?;
     let project = host.project(window)?;
-    blocking(move || project.with_repo_recorded(Some(&repo), None, |r| r.keep_amend_commit(&commit))).await
+    blocking(move || {
+        project
+            .with_repo_recorded(Some(&repo), None, |r| project.agents.review_commit(r, || r.keep_amend_commit(&commit)))
+    })
+    .await
 }
 
 #[command(trust = trusted)]
@@ -1735,6 +2022,8 @@ pub async fn vcs_restore_head(
     let project = host.project(window)?;
     blocking(move || {
         let recorded = branch.is_some().then_some("Git rollback");
+        // Without a branch it still puts local changes aside around `reset --keep`.
+        let _held = project.lsp.hold_watched_files();
         project.with_repo_recorded(repo.as_deref(), recorded, |r| match checkout {
             Some(checkout) => {
                 let branch = branch.ok_or_else(|| ide_core::IdeError::invalid("The rebased branch is required"))?;
@@ -2277,7 +2566,23 @@ pub async fn vcs_revert_resolved(host: &Host, window: &str, paths: Vec<PathBuf>)
 pub async fn vcs_mark_resolved(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<()> {
     host.require_trust(window)?;
     let project = host.project(window)?;
-    blocking(move || per_backend(&project, &paths, Some("Mark resolved"), |b, paths| b.mark_resolved(paths))).await
+    blocking(move || mark_resolved(&project, &paths)).await
+}
+
+fn mark_resolved(project: &Project, paths: &[PathBuf]) -> IdeResult<()> {
+    per_backend(project, paths, Some("Mark resolved"), |b, paths| b.mark_resolved(paths))
+}
+
+/// [`vcs_mark_resolved`] for a plugin's merge editor (`vcs.mark-resolved`, API 1.26): one file,
+/// which must be in conflict, so the call can't stage other changes.
+pub(crate) fn mark_conflict_resolved(project: &Project, path: &Path) -> IdeResult<()> {
+    let paths = [path.to_path_buf()];
+    let status = project.with_backend_of(path, |b| b.status_paths(&paths))?;
+    let conflicted = |kind: Option<ChangeKind>| kind == Some(ChangeKind::Conflicted);
+    if !status.iter().any(|s| s.path.0 == path && (conflicted(s.staged) || conflicted(s.unstaged))) {
+        return Err(ide_core::IdeError::invalid(format!("{} is not in conflict", path.display())));
+    }
+    mark_resolved(project, &paths)
 }
 
 /// The conflicts of `path` the merge editor does not show (property and tree conflicts of
@@ -2322,15 +2627,24 @@ pub async fn vcs_stage_hunks(host: &Host, window: &str, path: PathBuf, hunks: Ve
 }
 
 /// Clones a repository (Get from VCS). Works without an open project.
+#[allow(clippy::too_many_arguments)]
 #[command(trust = always)]
 pub async fn vcs_clone(
     host: &Host,
+    window: &str,
     request: RequestId,
     url: String,
     dest: PathBuf,
     depth: Option<u32>,
+    github_login: Option<String>,
     on_output: Channel<String>,
 ) -> IdeResult<()> {
+    if let Some(login) = &github_login {
+        host.require_trust_if_project(window)?;
+        if !crate::github_auth::is_valid_github_login(login) {
+            return Err(ide_core::IdeError::invalid("Invalid GitHub login"));
+        }
+    }
     let settings = host.global_settings.effective();
     if !settings.vcs.git.enabled {
         return Err(ide_core::IdeError::unavailable("Git integration is disabled in Settings › Version Control › Git"));
@@ -2346,7 +2660,9 @@ pub async fn vcs_clone(
         "git",
         dest,
         on_output,
-        move |cancel, report| ide_vcs::clone(&url, &dest_for_work, depth, recurse_submodules, &cancel, report),
+        move |cancel, report| {
+            ide_vcs::clone(&url, &dest_for_work, depth, recurse_submodules, github_login.as_deref(), &cancel, report)
+        },
     )
     .await
 }
@@ -2358,14 +2674,21 @@ pub fn vcs_clone_background(host: &Host, request: RequestId) {
 }
 
 /// `git init` in `dir` (VCS › Create Git Repository…): with the git of the window's project when
-/// it is trusted, the default one in a window without a project. The project's repositories are
-/// detected again before it returns, so the new one is known to the next command.
+/// it is trusted, the default one in a window without a project. An unfinished `.git` is completed
+/// in a trusted project only, as Git reads its config. The project's repositories are detected
+/// again before it returns, so the new one is known to the next command.
 #[command(trust = always)]
 pub async fn vcs_init(host: &Host, window: &str, dir: PathBuf) -> IdeResult<()> {
     host.ensure_git_enabled(window)?;
     let project = host.project(window).ok();
     let git = project.as_ref().and_then(|p| p.git_executable());
+    let trusted = project.as_ref().is_some_and(|p| p.is_trusted());
     blocking(move || {
+        if !trusted && dir.join(".git").symlink_metadata().is_ok() {
+            return Err(ide_core::IdeError::unavailable(
+                "This folder already contains .git. Open the folder as a trusted project to create the repository",
+            ));
+        }
         ide_vcs::with_git_executable(git.as_deref(), || ide_vcs::init(&dir))?;
         if let Some(p) = project {
             p.refresh_repositories();
@@ -2397,8 +2720,10 @@ pub async fn vcs_git_version(host: &Host, window: &str, path: String) -> IdeResu
 
 /// The auto-detected git executable (shown as the field's placeholder).
 #[command(trust = always)]
-pub fn vcs_detected_git() -> Option<String> {
-    ide_vcs::detected_git_executable().map(|p| p.to_string_lossy().into_owned())
+pub async fn vcs_detected_git() -> Option<String> {
+    crate::ops::blocking_value(|| ide_vcs::detected_git_executable().map(|p| p.to_string_lossy().into_owned()))
+        .await
+        .unwrap_or_default()
 }
 
 /// `git config --get <key>` in the project repository; `None` when unset.
@@ -2498,6 +2823,7 @@ pub async fn vcs_watch_commit_messages(
 ) -> IdeResult<()> {
     let project = host.project(window)?;
     let cancel = host.begin_project_read_request(window, request);
+    host.watch_until_closed(window, request);
     let result = watch_commit_messages(project, repo, cancel, on_messages).await;
     host.end_request(request);
     result
@@ -2653,21 +2979,29 @@ pub async fn vcs_operation(
             GitOperation::DropCommitChanges { .. } => Some("Git drop selected changes"),
             _ => None,
         };
+        // Continue, Skip, Abort and finishing a merge bring back the changes put aside.
+        let _held = project.lsp.hold_watched_files();
         with_shelf_batch(&project, shelf_batch, || {
             project.with_repo_recorded(repo.as_deref(), recorded, |r| {
                 let result = match op {
                     GitOperation::Continue | GitOperation::StageAndContinue => {
                         let stage = matches!(op, GitOperation::StageAndContinue);
-                        return r.continue_operation_with(stage, empty_action, &cancel, &out).map(empty_result);
-                    }
-                    GitOperation::ContinueReviewedApply { checkpoint, message, options } => {
-                        return r
-                            .continue_reviewed_apply(&checkpoint, &message, &options, empty_action, &cancel, &out)
+                        return project
+                            .agents
+                            .review_commit(r, || r.continue_operation_with(stage, empty_action, &cancel, &out))
                             .map(empty_result);
                     }
-                    GitOperation::FinishMerge { branch, head, target } => {
-                        r.finish_merge(branch.as_deref(), &head, &target, &cancel, &out)
+                    GitOperation::ContinueReviewedApply { checkpoint, message, options } => {
+                        return project
+                            .agents
+                            .review_commit(r, || {
+                                r.continue_reviewed_apply(&checkpoint, &message, &options, empty_action, &cancel, &out)
+                            })
+                            .map(empty_result);
                     }
+                    GitOperation::FinishMerge { branch, head, target } => project
+                        .agents
+                        .review_commit(r, || r.finish_merge(branch.as_deref(), &head, &target, &cancel, &out)),
                     GitOperation::Abort { expected, expected_rebase } => {
                         check_rebase_state(r, expected_rebase.as_ref())?;
                         r.abort_expected_operation(expected.as_deref(), &cancel, &out)
@@ -3169,7 +3503,7 @@ pub async fn vcs_pending_patch(
     const MAX_PATCH: usize = 1 << 20;
     let project = host.project(window)?;
     blocking(move || {
-        project.with_repo_at(repo.as_deref(), |r| {
+        project.with_backend_at(repo.as_deref(), |r| {
             let changes = r.pending_changes(&options, MAX_PATCH, &|path| project.vcs_encoding(path, None))?;
             Ok(changes.into_iter().filter_map(|c| c.diff).collect())
         })
@@ -3332,11 +3666,15 @@ pub async fn vcs_apply_patch(
     repo: Option<PathBuf>,
     patch: String,
     paths: Option<Vec<String>>,
+    overwrite: bool,
 ) -> IdeResult<ApplyOutcome> {
     host.require_trust(window)?;
     let project = host.project(window)?;
     blocking(move || {
+        // `git apply --check` and the apply itself read the same files.
+        let _held = project.lsp.hold_watched_files();
         project.with_repo_recorded(repo.as_deref(), None, |r| match paths {
+            _ if overwrite => r.apply_patch_overwriting(&patch, paths.as_deref()),
             Some(paths) => r.apply_selected_patch(&patch, &paths),
             None => r.apply_patch(&patch),
         })
@@ -3365,6 +3703,7 @@ fn apply_patch_groups<T>(
     root: impl Fn(&T) -> &Path,
     apply: impl Fn(&T, &Repo) -> IdeResult<ApplyOutcome>,
 ) -> IdeResult<ProjectPatchOutcome> {
+    let _held = project.lsp.hold_watched_files();
     project.with_disk_sync(|| {
         let mut outcome = ApplyOutcome::default();
         let mut conflicted_repositories = Vec::new();
@@ -3393,17 +3732,19 @@ pub async fn vcs_apply_project_patch(
     base: PathBuf,
     patch: String,
     paths: Option<Vec<String>>,
+    overwrite: bool,
 ) -> IdeResult<ProjectPatchOutcome> {
     host.require_trust(window)?;
     let project = host.project(window)?;
     blocking(move || {
         let plan = ProjectPatch::at_base(&project.repos(), &project.root, &base, &patch, paths.as_deref())?;
-        apply_patch_groups(&project, plan.groups, |group| &group.root, |group, repo| group.apply(repo))
+        apply_patch_groups(&project, plan.groups, |group| &group.root, |group, repo| group.apply(repo, overwrite))
     })
     .await
 }
 
 #[command(trust = trusted)]
+#[allow(clippy::too_many_arguments)]
 pub async fn vcs_apply_mapped_patch(
     host: &Host,
     window: &str,
@@ -3412,13 +3753,14 @@ pub async fn vcs_apply_mapped_patch(
     patch: String,
     paths: Option<Vec<String>>,
     mappings: Vec<PatchPathMapping>,
+    overwrite: bool,
 ) -> IdeResult<ProjectPatchOutcome> {
     host.require_trust(window)?;
     let project = host.project(window)?;
     blocking(move || {
         let plan = mapped_patch(&project, repo.as_deref(), base.as_deref(), &patch, paths.as_deref(), &mappings)?;
         plan.require_destinations()?;
-        apply_patch_groups(&project, plan.groups, |group| &group.group.root, |group, repo| group.apply(repo))
+        apply_patch_groups(&project, plan.groups, |group| &group.group.root, |group, repo| group.apply(repo, overwrite))
     })
     .await
 }
@@ -3536,18 +3878,18 @@ pub async fn vcs_unshelve(
         }
         let mut result = ApplyOutcome { applied: Vec::new(), conflicts: Vec::new() };
         for (selection, wc) in selections.iter().zip(&working_copies) {
-            let outcome = match wc {
+            let (root, outcome) = match wc {
                 Some(backend) => project.backend_recorded(backend.as_ref(), Some("Unshelve"), |b| {
                     let wc = crate::ops::svn::as_svn(b)
                         .ok_or_else(|| ide_core::IdeError::invalid("not a Subversion working copy"))?;
-                    wc.unshelve(selection.patch())
+                    Ok((wc.root().to_path_buf(), wc.unshelve(selection.patch())?))
                 })?,
-                None => {
-                    project.with_repo_recorded(selection.repo.as_deref(), Some("Unshelve"), |r| selection.apply(r))?
-                }
+                None => project.with_repo_recorded(selection.repo.as_deref(), Some("Unshelve"), |r| {
+                    Ok((r.root().to_path_buf(), selection.apply(r)?))
+                })?,
             };
             if remove && outcome.conflicts.is_empty() {
-                ide_vcs::shelf::delete_paths(&shelf, &id, &outcome.applied)?;
+                selection.delete_applied(&shelf, &id, &root, &outcome.applied)?;
             }
             result.applied.extend(outcome.applied);
             result.conflicts.extend(outcome.conflicts);
@@ -3876,6 +4218,7 @@ ide_command::domain!(
     vcs_git_version,
     vcs_has_hook,
     vcs_ignore_blame_revision,
+    vcs_ignored_additions,
     vcs_init,
     vcs_linked_file_has_history,
     vcs_line_hunks,
@@ -3885,6 +4228,8 @@ ide_command::domain!(
     vcs_log_details_batch,
     vcs_invalidate_log_signatures,
     vcs_log_refs,
+    vcs_refs_version,
+    vcs_commit_refs,
     vcs_log_users,
     vcs_merge,
     vcs_merge_affected_files,
@@ -3932,6 +4277,7 @@ ide_command::domain!(
     vcs_shelve,
     vcs_shelves,
     vcs_stage,
+    vcs_stage_forced,
     vcs_stage_without_content,
     vcs_stage_formatted_text,
     vcs_staged_text,
@@ -3946,6 +4292,8 @@ ide_command::domain!(
     vcs_undo_commit,
     vcs_unshelve,
     vcs_unstage,
+    vcs_unstage_ignored_additions,
+    vcs_restore_revision,
     vcs_restore_unstaged,
     vcs_rollback_submodules,
     vcs_worktree_include,

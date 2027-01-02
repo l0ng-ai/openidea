@@ -4,6 +4,7 @@ import { formatMessage, tx } from "@/platform/i18n";
 import { occurrenceNavigator, showStatusInfo, useContributions } from "../contributions";
 import { scrollFocusedTreeToCenter } from "@/ui/Tree";
 import { isDistractionFree, setDistractionFree } from "../distractionFree";
+import { setPresentationMode } from "../presentationMode";
 import { focusEditor } from "../focus";
 import { chooseItem, promptInput } from "../inputDialogs";
 import { toggleMaximizeActiveView } from "../maximizeActiveView";
@@ -28,15 +29,18 @@ import {
   hideSideToolWindows,
   hideToolWindow,
   jumpToLastToolWindow,
+  toggleAnchorToolWindows,
   lastUsedToolWindow,
   openInActionId,
   openInEnabled,
   resizeActiveToolWindow,
   setToolWindowOpenIn,
   setToolWindowViewMode,
+  TOGGLE_TOOL_WINDOW,
   toolWindowsRestorable,
   useToolWindowLayout,
   toggleMaximizeToolWindow,
+  toggleToolWindow,
   viewModeOf,
   type ToolWindowSlot,
 } from "./store";
@@ -62,6 +66,7 @@ export function goToOccurrence(dir: 1 | -1): boolean {
 /** Window › Tool Window Layouts. */
 function layoutActions(): Action[] {
   const exitDistractionFree = () => {
+    void setPresentationMode(false);
     if (isDistractionFree()) setDistractionFree(false);
   };
   const pick = (title: string) =>
@@ -202,7 +207,7 @@ export function installToolWindowActions(): () => void {
         category: "Tool Windows",
         icon: tw.icon,
         keywords: ["tool window", "show", "hide"],
-        run: () => activateToolWindow(id),
+        run: ({ arg }) => (arg === TOGGLE_TOOL_WINDOW ? toggleToolWindow(id) : activateToolWindow(id)),
       });
       perWindow.set(id, { title: tw.title, icon: tw.icon, dispose });
     }
@@ -262,6 +267,30 @@ export function installToolWindowActions(): () => void {
       keywords: ["tool window"],
       when: "projectOpen && !popupOpen",
       run: hideSideToolWindows,
+    },
+    {
+      id: "toolwindow.toggleLeft",
+      title: "Toggle Left Tool Windows",
+      category: "Window",
+      keywords: ["tool window", "left", "sidebar"],
+      when: "projectOpen && !popupOpen",
+      run: () => toggleAnchorToolWindows("left"),
+    },
+    {
+      id: "toolwindow.toggleRight",
+      title: "Toggle Right Tool Windows",
+      category: "Window",
+      keywords: ["tool window", "right", "sidebar"],
+      when: "projectOpen && !popupOpen",
+      run: () => toggleAnchorToolWindows("right"),
+    },
+    {
+      id: "toolwindow.toggleBottom",
+      title: "Toggle Bottom Tool Windows",
+      category: "Window",
+      keywords: ["tool window", "bottom", "panel"],
+      when: "projectOpen && !popupOpen",
+      run: () => toggleAnchorToolWindows("bottom"),
     },
     {
       // Close Content, as IDEA (⌘W / Ctrl+F4 in a tool window): the selected closable tab, else the window.

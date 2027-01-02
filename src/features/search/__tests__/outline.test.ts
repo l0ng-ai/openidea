@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { OutlineItem } from "@/platform/ipc";
+import { resetKeyboardLayout } from "@/platform/keyboardLayout";
+import type { InheritedMember } from "../structure/inherited";
 import {
   allKeys,
   applyViewFilter,
   filterOutline,
+  groupByDefiningType,
   hasFields,
   hasVisibility,
   keyOutline,
@@ -12,6 +15,7 @@ import {
   sortOutline,
   symbolPathAt,
   visibleCount,
+  withInherited,
 } from "../structure/outline";
 
 const item = (
@@ -115,6 +119,28 @@ describe("outline helpers", () => {
     expect(filterOutline(nodes, "OC", true).nodes.map((n) => n.item.name)).toEqual(["OrderController"]);
   });
 
+  it("matches multi-token and keyboard-layout queries like matchText", () => {
+    const multi = keyOutline([item("Optimize Imports", "function", 0, 1), item("Import Export", "function", 2, 3)]);
+    const f = filterOutline(multi, "imp opt", true);
+    expect(f.nodes.map((n) => n.item.name)).toEqual(["Optimize Imports"]);
+    expect(f.matches.get(multi[0]!.key)).toEqual([0, 1, 2, 9, 10, 11]);
+    resetKeyboardLayout();
+    try {
+      for (const [key, code] of [
+        ["з", "KeyP"],
+        ["к", "KeyR"],
+        ["щ", "KeyO"],
+        ["в", "KeyD"],
+      ] as const)
+        window.dispatchEvent(new KeyboardEvent("keydown", { key, code }));
+      const typed = filterOutline(keyOutline([item("prod", "function", 0, 1)]), "зкщв", true);
+      expect(typed.best).toBe(typed.nodes[0]!.key);
+      expect(typed.matches.get(typed.nodes[0]!.key)).toEqual([0, 1, 2, 3]);
+    } finally {
+      resetKeyboardLayout();
+    }
+  });
+
   it("only highlights matches when not narrowing down", () => {
     const f = filterOutline(nodes, "list", false);
     expect(f.nodes).toBe(nodes);
@@ -125,6 +151,80 @@ describe("outline helpers", () => {
     expect(visibleCount(nodes, new Set())).toBe(5);
     expect(visibleCount(nodes, new Set([nodes[0]!.key]))).toBe(2);
     expect(parentKeys(nodes).get(nodes[0]!.children[1]!.key)).toBe(nodes[0]!.key);
+  });
+});
+
+describe("Methods by Defining Type", () => {
+  const member = (
+    name: string,
+    kind: OutlineItem["kind"],
+    line: number,
+    owner: string,
+    path: string,
+  ): InheritedMember => ({
+    item: item(name, kind, line, line + 1),
+    path,
+    owner,
+    ownerKind: "class",
+    ownerSelection: { line: 0, col: 6 },
+  });
+  const dog = item("Dog", "class", 0, 20, [item("bark", "method", 2, 6), item("eat()", "method", 3, 7)]);
+  const nodes = groupByDefiningType(
+    withInherited(
+      keyOutline([dog]),
+      new Map([
+        [
+          "0:4",
+          [
+            member("eat(String)", "method", 40, "Animal", "/p/Animal.java"),
+            member("sleep()", "method", 41, "Animal", "/p/Animal.java"),
+            member("age", "field", 42, "Living", "/p/Living.java"),
+          ],
+        ],
+      ]),
+    ),
+  );
+
+  it("groups inherited members under the supertype declaring them", () => {
+    const children = nodes[0]!.children;
+    expect(children.map((n) => n.item.name)).toEqual(["bark", "eat()", "Animal", "Living"]);
+    const animal = children[2]!;
+    expect(animal.group).toEqual({
+      owner: "Animal",
+      path: "/p/Animal.java",
+      selection: { line: 0, col: 6 },
+    });
+    expect(animal.item.kind).toBe("class");
+    expect(animal.children.map((n) => [n.item.name, n.inherited?.owner])).toEqual([
+      ["eat(String)", "Animal"],
+      ["sleep()", "Animal"],
+    ]);
+    expect(children[3]!.children.map((n) => n.item.name)).toEqual(["age"]);
+  });
+
+  it("leaves trees without inherited members untouched", () => {
+    const plain = keyOutline([dog]);
+    expect(groupByDefiningType(plain)).toBe(plain);
+    expect(groupByDefiningType(nodes)).toBe(nodes);
+  });
+
+  it("keeps caret paths off synthetic groups and narrows through them", () => {
+    expect(symbolPathAt(nodes, { line: 0, col: 6 })).toEqual([nodes[0]!.key]);
+    const group = filterOutline(nodes, "Animal", true).nodes[0]!.children;
+    expect(group.map((n) => n.item.name)).toEqual(["Animal"]);
+    expect(group[0]!.children).toEqual([]);
+    const filtered = filterOutline(nodes, "sleep", true).nodes[0]!.children;
+    expect(filtered.map((n) => n.item.name)).toEqual(["Animal"]);
+    expect(filtered[0]!.children.map((n) => n.item.name)).toEqual(["sleep()"]);
+  });
+
+  it("sorts groups together with the type's own members", () => {
+    expect(sortOutline(nodes, true)[0]!.children.map((n) => n.item.name)).toEqual([
+      "Animal",
+      "bark",
+      "eat()",
+      "Living",
+    ]);
   });
 });
 

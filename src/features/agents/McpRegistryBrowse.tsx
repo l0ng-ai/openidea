@@ -30,7 +30,8 @@ import {
   resolveRegistryInstallInput,
   type McpBackend,
 } from "./mcpModel";
-import { providerIcon } from "./model";
+import { useAgentErrorText } from "./agentErrorText";
+import { agentIcon } from "./store";
 import page from "./SettingsPage.module.css";
 import styles from "./McpServers.module.css";
 
@@ -77,6 +78,7 @@ export function McpRegistryBrowse({
   onUninstalled,
 }: Props) {
   const tx = useTx();
+  const errorText = useAgentErrorText();
   const configuredUrl = useProject((s) => s.settings?.agents?.mcpRegistryUrl ?? "");
   const initialRegistryUrl = normalizeRegistryBaseUrl(configuredUrl);
   const initialPreset = MCP_REGISTRY_PRESETS.find((p) => p.url === initialRegistryUrl);
@@ -368,7 +370,7 @@ export function McpRegistryBrowse({
           {error && (
             <div className={page.error} role="alert">
               <Icon name="error" size={14} />
-              <span>{error}</span>
+              <span>{errorText(error)}</span>
             </div>
           )}
 
@@ -601,7 +603,7 @@ export function McpRegistryBrowse({
               {loadMoreError && !loadingMore && (
                 <div className={clsx(page.error, styles.loadMoreError)} role="alert">
                   <Icon name="error" size={14} />
-                  <span className={styles.loadMoreErrorText}>{loadMoreError}</span>
+                  <span className={styles.loadMoreErrorText}>{errorText(loadMoreError)}</span>
                   <Button size="small" onClick={() => void fetchPage(activeRegistryUrl, query, nextCursor, true)}>
                     <T>Retry</T>
                   </Button>
@@ -654,6 +656,7 @@ function McpRegistryInstallDialog({
   onInstalled: (next: McpServer[], serverName: string, scope: McpScope) => void;
 }) {
   const tx = useTx();
+  const errorText = useAgentErrorText();
   const baseId = useId();
   const initialOpt =
     entry.installOptions.find((o) => o.id === initialOptionId) ??
@@ -857,7 +860,7 @@ function McpRegistryInstallDialog({
                   className={clsx(styles.agentChip, active && styles.agentChipSelected)}
                   onClick={() => toggleAgent(agent.id)}
                 >
-                  <Icon name={providerIcon(agent.id)} size={12} />
+                  <Icon name={agentIcon(agent.id)} size={12} />
                   <span>{agent.name}</span>
                 </button>
               );
@@ -871,7 +874,7 @@ function McpRegistryInstallDialog({
         {error && (
           <div className={clsx(page.error, styles.formWide)} role="alert">
             <Icon name="error" size={14} />
-            <span>{error}</span>
+            <span>{errorText(error)}</span>
           </div>
         )}
       </form>

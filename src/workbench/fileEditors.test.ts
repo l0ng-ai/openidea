@@ -1,8 +1,14 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  clearTextEditorWrapperOverrides,
+  defaultTextEditorWrapperFor,
+  firstMatchedFileEditorCandidate,
+  moveTextEditorWrapperOverrides,
+  pruneClosedOptionWrapperOverrides,
   registerFileEditorProvider,
   registerTextEditorWrapper,
   resolveFileEditor,
+  setTextEditorWrapperOverride,
   textEditorWrapperFor,
   useTextEditorWrappers,
 } from "./contributions";
@@ -73,6 +79,10 @@ describe("file editor providers", () => {
     }
   });
 
+  afterEach(() => {
+    clearTextEditorWrapperOverrides();
+  });
+
   it("finds the text editor wrapper of a path", () => {
     const dispose = registerTextEditorWrapper({ id: "md", matches: (p) => p.endsWith(".md"), component: () => null });
     const wrappers = useTextEditorWrappers.getState().wrappers;
@@ -80,5 +90,97 @@ describe("file editor providers", () => {
     expect(textEditorWrapperFor(wrappers, "/r/a.ts")).toBeUndefined();
     dispose();
     expect(useTextEditorWrappers.getState().wrappers.size).toBe(0);
+  });
+
+  it("prefers non-fallback wrappers, skips optionOnly by default, and honors per-file overrides", () => {
+    const offBuiltin = registerTextEditorWrapper({
+      id: "builtin.html",
+      fallback: true,
+      matches: (p) => p.endsWith(".html"),
+      component: () => null,
+    });
+    const offPlugin = registerTextEditorWrapper({
+      id: "plugin.inspector",
+      matches: (p) => p.endsWith(".html"),
+      component: () => null,
+    });
+    const offOption = registerTextEditorWrapper({
+      id: "plugin.option",
+      optionOnly: true,
+      matches: (p) => p.endsWith(".html"),
+      component: () => null,
+    });
+    try {
+      const wrappers = () => useTextEditorWrappers.getState().wrappers;
+      // Non-fallback plugin beats fallback built-in; optionOnly is skipped by default.
+      expect(defaultTextEditorWrapperFor(wrappers(), "/p/index.html")?.id).toBe("plugin.inspector");
+      expect(textEditorWrapperFor(wrappers(), "/p/index.html")?.id).toBe("plugin.inspector");
+
+      // Explicit per-file override switches back to built-in or activates an optionOnly wrapper.
+      setTextEditorWrapperOverride("/p/index.html", "builtin.html");
+      expect(textEditorWrapperFor(wrappers(), "/p/index.html")?.id).toBe("builtin.html");
+      expect(defaultTextEditorWrapperFor(wrappers(), "/p/index.html")?.id).toBe("plugin.inspector");
+
+      setTextEditorWrapperOverride("/p/index.html", "plugin.option");
+      expect(textEditorWrapperFor(wrappers(), "/p/index.html")?.id).toBe("plugin.option");
+
+      // Moving a file carries its override; disposing the overridden wrapper falls back cleanly.
+      moveTextEditorWrapperOverrides((p) => (p === "/p/index.html" ? "/p/moved.html" : null));
+      expect(textEditorWrapperFor(wrappers(), "/p/moved.html")?.id).toBe("plugin.option");
+      offOption();
+      expect(textEditorWrapperFor(wrappers(), "/p/moved.html")?.id).toBe("plugin.inspector");
+
+      // Clearing overrides returns to default resolution.
+      setTextEditorWrapperOverride("/p/moved.html", "builtin.html");
+      expect(textEditorWrapperFor(wrappers(), "/p/moved.html")?.id).toBe("builtin.html");
+      clearTextEditorWrapperOverrides();
+      expect(textEditorWrapperFor(wrappers(), "/p/moved.html")?.id).toBe("plugin.inspector");
+
+      // Pruning closed tabs clears optionOnly and unregistered overrides for those paths while keeping fallback and in-flight overrides.
+      const offOptionAgain = registerTextEditorWrapper({
+        id: "plugin.option",
+        optionOnly: true,
+        matches: (p) => p.endsWith(".html"),
+        component: () => null,
+      });
+      try {
+        setTextEditorWrapperOverride("/p/a.html", "plugin.option");
+        setTextEditorWrapperOverride("/p/b.html", "builtin.html");
+        setTextEditorWrapperOverride("/p/inflight.html", "plugin.option");
+        setTextEditorWrapperOverride("/p/gone.html", "plugin.removed");
+        pruneClosedOptionWrapperOverrides(new Set(["/p/a.html", "/p/b.html", "/p/gone.html"]));
+        expect(textEditorWrapperFor(wrappers(), "/p/a.html")?.id).toBe("plugin.inspector");
+        expect(textEditorWrapperFor(wrappers(), "/p/b.html")?.id).toBe("builtin.html");
+        expect(textEditorWrapperFor(wrappers(), "/p/inflight.html")?.id).toBe("plugin.option");
+        expect(useTextEditorWrappers.getState().overrides["/p/gone.html"]).toBeUndefined();
+      } finally {
+        offOptionAgain();
+      }
+    } finally {
+      offOption();
+      offPlugin();
+      offBuiltin();
+    }
+  });
+
+  it("excludes catch-all content probers from firstMatchedFileEditorCandidate", () => {
+    const offProber = registerFileEditorProvider({
+      id: "prober.hex",
+      order: 40,
+      resolve: () => null,
+    });
+    const offMatched = registerFileEditorProvider({
+      id: "viewer.notebook",
+      order: 50,
+      matches: (p) => p.endsWith(".ipynb"),
+      resolve: (p) => ({ kind: "notebook", key: p, path: p }),
+    });
+    try {
+      expect(firstMatchedFileEditorCandidate("/p/index.html")).toBeUndefined();
+      expect(firstMatchedFileEditorCandidate("/p/demo.ipynb")).toBe("viewer.notebook");
+    } finally {
+      offMatched();
+      offProber();
+    }
   });
 });

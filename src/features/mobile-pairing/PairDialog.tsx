@@ -3,6 +3,7 @@ import { call, commands, onIdeEvent, type MobileDevice, type RemoteSession } fro
 import { remoteInvoke, useRemote } from "@/platform/remote";
 import { formatDateTime } from "@/platform/dateFormat";
 import { tx, useTx } from "@/platform/i18n";
+import { hostLabels } from "@/platform/phoneWorkspace";
 import { Button, copyText, Dialog, Icon, T } from "@/ui";
 import { Spinner } from "@/ui/Spinner";
 import { notifications } from "@/workbench/contributions";
@@ -130,6 +131,8 @@ function PairDialog({ remote }: { remote: RemoteSession | null }) {
     closePairDialog();
   };
   const expired = pairing !== null && left <= 0;
+  const labels = hostLabels(devices ?? []);
+  const name = paired && labels.get(paired.id);
 
   return (
     <Dialog
@@ -162,7 +165,7 @@ function PairDialog({ remote }: { remote: RemoteSession | null }) {
             ) : (
               <p className={styles.lead} role="status">
                 {paired && remote
-                  ? devices?.some((d) => d.id === paired.id) && tx`${paired.name} paired with ${remote.host}.`
+                  ? name && tx`${name} paired with ${remote.host}.`
                   : t("Open OpenIDEA on your phone and scan this code.")}
               </p>
             )}
@@ -200,19 +203,31 @@ function PairDialog({ remote }: { remote: RemoteSession | null }) {
           </p>
         ) : (
           <ul className={styles.devices} aria-label={devicesTitle}>
-            {devices.map((d) => (
-              <li key={d.id} className={styles.device}>
-                <Icon name="mobile" size={16} className={styles.deviceIcon} />
-                <span className={styles.deviceName}>{d.name}</span>
-                <span className={styles.deviceMeta}>
-                  {d.online ? t("Connected") : t("Not connected")} ·{" "}
-                  {tx`Paired ${formatDateTime(new Date(d.pairedAtMs ?? 0))}`}
-                </span>
-                <button type="button" className={styles.link} onClick={() => void remove(d.id)}>
-                  {remote ? t("Revoke Access") : t("Remove")}
-                </button>
-              </li>
-            ))}
+            {devices.map((d) => {
+              const label = labels.get(d.id)!;
+              return (
+                <li key={d.id} className={styles.device}>
+                  <Icon name="mobile" size={16} className={styles.deviceIcon} />
+                  <span className={styles.deviceInfo}>
+                    <span className={styles.deviceName} title={label} dir={label === d.name ? undefined : "rtl"}>
+                      <bdi>{label}</bdi>
+                    </span>
+                    <span className={styles.deviceMeta}>
+                      {d.online ? t("Connected") : t("Not connected")} ·{" "}
+                      {tx`Paired ${formatDateTime(new Date(d.pairedAtMs ?? 0))}`}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    className={styles.link}
+                    aria-label={remote ? t`Revoke Access for ${label}` : t`Remove paired device ${label}`}
+                    onClick={() => void remove(d.id)}
+                  >
+                    {remote ? t("Revoke Access") : t("Remove")}
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>

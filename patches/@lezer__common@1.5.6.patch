@@ -1,0 +1,30 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+index ee3809d..d68c28b 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -1466,6 +1466,10 @@ function buildTree(data) {
+                 break;
+             let localSkipped = fork.id >= minRepeatType ? 4 : 0;
+             let nodeStart = fork.start;
++            // A comment can start after the mapping that follows it in YAML.
++            // Moving the buffer start forward would wrap the mapping's Uint16 offset.
++            if (size > skip && nodeStart > start)
++                break;
+             fork.next();
+             while (fork.pos > startPos) {
+                 if (fork.size < 0) {
+diff --git a/dist/index.js b/dist/index.js
+index 78fa8b4..5b75488 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -1464,6 +1464,10 @@ function buildTree(data) {
+                 break;
+             let localSkipped = fork.id >= minRepeatType ? 4 : 0;
+             let nodeStart = fork.start;
++            // A comment can start after the mapping that follows it in YAML.
++            // Moving the buffer start forward would wrap the mapping's Uint16 offset.
++            if (size > skip && nodeStart > start)
++                break;
+             fork.next();
+             while (fork.pos > startPos) {
+                 if (fork.size < 0) {

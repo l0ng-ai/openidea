@@ -1,15 +1,27 @@
 /**
- * Settings › Languages & Frameworks › Android: Android Studio's "Android SDK Location". Children
- * of a trusted Android project (Gradle, kotlin-lsp, jdtls, runs, terminals) get the SDK as
- * `ANDROID_HOME` / `ANDROID_SDK_ROOT` with `platform-tools` on `PATH` (`ide-host` `android_env`).
+ * Settings › Languages & Frameworks › Android: Android Studio's "Android SDK Location"
+ * plus Android Layout Preview engine, JDK 21+ runtime, cache, and default device/theme.
  */
-import { useEffect, useRef, useState } from "react";
-import { call, commands, onIdeEvent, type AndroidSdkStatus } from "@/platform/ipc";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Channel } from "@tauri-apps/api/core";
+import { ANDROID_DEVICE_PRESETS, ANDROID_THEME_PRESETS, formatByteSize } from "@/platform/androidPreviewPresets";
 import { tx } from "@/platform/i18n";
+import {
+  call,
+  commands,
+  isCancelled,
+  isTauri,
+  nextRequestId,
+  onIdeEvent,
+  type AndroidPreviewStatus,
+  type AndroidSdkStatus,
+  type InstallEvent,
+} from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { Button, Spinner, T } from "@/ui";
+import { useRemote } from "@/platform/remote";
+import { Button, ProgressBar, Spinner, T, type SelectOption } from "@/ui";
 import { useAppliedSetting, usePageContext } from "../components/context";
-import { Row, Section } from "../components/Form";
+import { Row, Section, SettingSelect } from "../components/Form";
 import { tildify } from "./components";
 import { PathInput } from "./PathInput";
 import styles from "./Sdk.module.css";
@@ -25,8 +37,11 @@ function sourceLabel(status: AndroidSdkStatus, overridden: boolean): string {
 /** The status of a lookup that failed (as opposed to one that found no SDK). */
 const FAILED = "failed" as const;
 
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
 export function AndroidPage() {
   const root = useProject((s) => s.project?.root ?? null);
+  const isRemote = useRemote((s) => s.session !== null);
   // The applied value: the backend resolves the SDK from the saved settings, not the staged ones.
   const sdk = useProject((s) => s.settings?.languages?.android?.sdk ?? "");
   const { scope } = usePageContext();
@@ -39,6 +54,14 @@ export function AndroidPage() {
   } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const latest = useRef(0);
+
+  const [previewStatus, setPreviewStatus] = useState<AndroidPreviewStatus | null>(null);
+  const [previewAttempt, setPreviewAttempt] = useState(0);
+  const [previewBusy, setPreviewBusy] = useState<"engine" | "jdk" | "cache" | null>(null);
+  const [previewProgress, setPreviewProgress] = useState<{ fraction: number | null; message: string } | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const previewReqRef = useRef<number | null>(null);
+
   useEffect(() => {
     if (!root) return;
     const request = ++latest.current;
@@ -48,10 +71,27 @@ export function AndroidPage() {
         if (request === latest.current) setStatus({ root, sdk, value });
       });
   }, [root, sdk, attempt]);
+
+  useEffect(() => {
+    if (isRemote || !isTauri() || typeof commands.androidPreviewStatus !== "function") return;
+    let live = true;
+    call(commands.androidPreviewStatus(null))
+      .then((next) => {
+        if (live) setPreviewStatus(next);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [isRemote, root, previewAttempt]);
+
   // A Gradle sync or Reload Environment may change the SDK or what it lacks, the trust whether it is
   // applied; an edited local.properties or an sdkmanager run happen outside this window.
   useEffect(() => {
-    const again = () => setAttempt((n) => n + 1);
+    const again = () => {
+      setAttempt((n) => n + 1);
+      setPreviewAttempt((n) => n + 1);
+    };
     const disposers = [onIdeEvent("androidSdkChanged", again), onIdeEvent("projectTrustChanged", again)];
     window.addEventListener("focus", again);
     return () => {
@@ -60,12 +100,123 @@ export function AndroidPage() {
     };
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (previewReqRef.current !== null) {
+        void commands.cancelRequest(previewReqRef.current).catch(() => {});
+        previewReqRef.current = null;
+      }
+    };
+  }, []);
+
+  const installEngine = useCallback(
+    (reinstall: boolean) => {
+      if (previewBusy || !isTauri()) return;
+      const req = nextRequestId();
+      previewReqRef.current = req;
+      setPreviewBusy("engine");
+      setPreviewError(null);
+      setPreviewProgress({ fraction: null, message: tx("Preparing preview engine download…") });
+      const onEvent = new Channel<InstallEvent>();
+      onEvent.onmessage = (ev) => {
+        setPreviewProgress((prev) =>
+          ev.type === "progress"
+            ? { fraction: ev.fraction, message: ev.message }
+            : { fraction: prev?.fraction ?? null, message: ev.text },
+        );
+      };
+      call(commands.androidPreviewInstallEngine(reinstall, req, onEvent))
+        .then((next) => setPreviewStatus(next))
+        .catch((e: unknown) => {
+          if (!isCancelled(e)) setPreviewError(errorText(e));
+        })
+        .finally(() => {
+          if (previewReqRef.current === req) previewReqRef.current = null;
+          setPreviewBusy(null);
+          setPreviewProgress(null);
+        });
+    },
+    [previewBusy],
+  );
+
+  const downloadPreviewJdk = useCallback(() => {
+    if (previewBusy || !isTauri()) return;
+    const req = nextRequestId();
+    previewReqRef.current = req;
+    setPreviewBusy("jdk");
+    setPreviewError(null);
+    setPreviewProgress({ fraction: null, message: tx("Preparing JDK 21 download…") });
+    const onEvent = new Channel<InstallEvent>();
+    onEvent.onmessage = (ev) => {
+      setPreviewProgress((prev) =>
+        ev.type === "progress"
+          ? { fraction: ev.fraction, message: ev.message }
+          : { fraction: prev?.fraction ?? null, message: ev.text },
+      );
+    };
+    call(commands.androidPreviewDownloadJdk(req, onEvent))
+      .then((next) => setPreviewStatus(next))
+      .catch((e: unknown) => {
+        if (!isCancelled(e)) setPreviewError(errorText(e));
+      })
+      .finally(() => {
+        if (previewReqRef.current === req) previewReqRef.current = null;
+        setPreviewBusy(null);
+        setPreviewProgress(null);
+      });
+  }, [previewBusy]);
+
+  const cancelPreviewTask = useCallback(() => {
+    const req = previewReqRef.current;
+    if (req !== null) {
+      previewReqRef.current = null;
+      void commands.cancelRequest(req).catch(() => {});
+    }
+  }, []);
+
+  const clearPreviewCache = useCallback(() => {
+    if (previewBusy || !isTauri()) return;
+    setPreviewBusy("cache");
+    setPreviewError(null);
+    call(commands.androidPreviewClearCache())
+      .then(() => setPreviewAttempt((n) => n + 1))
+      .catch((e: unknown) => setPreviewError(errorText(e)))
+      .finally(() => setPreviewBusy(null));
+  }, [previewBusy]);
+
+  const deviceOptions = useMemo<SelectOption[]>(
+    () => [
+      { value: "", label: "Default (Pixel 8)" },
+      ...ANDROID_DEVICE_PRESETS.map((d) => ({
+        value: d.id,
+        label: d.translatable ? tx(d.name) : d.name,
+        verbatim: !d.translatable,
+        detail: `${d.widthPx}×${d.heightPx}`,
+        verbatimDetail: true,
+      })),
+    ],
+    [],
+  );
+
+  const themeOptions = useMemo<SelectOption[]>(
+    () => [
+      { value: "", label: "Auto (AndroidManifest.xml)" },
+      ...ANDROID_THEME_PRESETS.map((t) => ({
+        value: t.value,
+        label: t.name,
+        verbatim: true,
+      })),
+    ],
+    [],
+  );
+
   // An answer for another project or an older value is not this one's; the last one shows until the next arrives.
   const answer = status?.root === root && status.sdk === sdk ? status.value : undefined;
   const failed = answer === FAILED;
   const current = failed ? null : answer;
   const detected = current && current.source !== "setting" ? current.path : null;
   const packages = current?.missing.join(", ") ?? "";
+  const engineSize = previewStatus ? formatByteSize(previewStatus.estimatedDownloadBytes) : "~188 MB";
   return (
     <div className={styles.page}>
       {failed && (
@@ -135,6 +286,162 @@ export function AndroidPage() {
             )}
           </Row>
         )}
+      </Section>
+
+      <Section title="Layout Preview">
+        {isRemote ? (
+          <Row label="Preview availability">
+            <span className={styles.note}>
+              <T>Android layout preview is only available locally.</T>
+            </span>
+          </Row>
+        ) : (
+          <>
+            {previewError && (
+              <div className={styles.error} role="alert">
+                {previewError}
+              </div>
+            )}
+            <Row
+              label="Preview engine"
+              hint={
+                previewStatus?.engineInstalled
+                  ? tildify(previewStatus.engineDir)
+                  : tx`Layoutlib rendering engine (${engineSize}) downloaded on demand.`
+              }
+            >
+              <div className={styles.interpreterRow}>
+                {previewStatus === null ? (
+                  <Spinner size={14} />
+                ) : previewStatus.engineInstalled ? (
+                  <>
+                    <span className={styles.path}>{tx`Installed (${previewStatus.engineVersion})`}</span>
+                    <Button disabled={!!previewBusy || !previewStatus.trusted} onClick={() => installEngine(true)}>
+                      <T>Reinstall Engine</T>
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <span className={styles.note}>
+                      <T>Not installed</T>
+                    </span>
+                    <Button
+                      variant="primary"
+                      disabled={!!previewBusy || !previewStatus.trusted}
+                      onClick={() => installEngine(false)}
+                    >
+                      <T>Download Preview Engine</T>
+                    </Button>
+                  </>
+                )}
+                {previewBusy === "engine" && (
+                  <Button onClick={cancelPreviewTask}>
+                    <T>Cancel</T>
+                  </Button>
+                )}
+              </div>
+            </Row>
+
+            {previewBusy === "engine" && previewProgress && (
+              <Row label="Download progress">
+                <div className={styles.downloadProgress}>
+                  <ProgressBar value={previewProgress.fraction} aria-label={tx("Downloading Android preview engine")} />
+                  <span className={styles.note}>{previewProgress.message}</span>
+                </div>
+              </Row>
+            )}
+
+            <Row
+              label="Preview JDK"
+              hint={
+                previewStatus?.jdkReady && previewStatus.jdkHome
+                  ? tildify(previewStatus.jdkHome)
+                  : previewStatus?.windowsArm64
+                    ? tx("Android layout preview on Windows ARM64 requires an x64 JDK 21 or newer.")
+                    : tx("Android layout preview requires JDK 21 or newer.")
+              }
+            >
+              <div className={styles.interpreterRow}>
+                {previewStatus === null ? (
+                  <Spinner size={14} />
+                ) : previewStatus.jdkReady ? (
+                  <span className={styles.path}>
+                    {tx`JDK ${previewStatus.jdkMajor ?? 21} (${previewStatus.jdkArch ?? previewStatus.requiredArch})`}
+                  </span>
+                ) : (
+                  <>
+                    <span className={styles.sdkProblem}>
+                      {previewStatus.windowsArm64 ? (
+                        <T>x64 JDK 21 or newer is required</T>
+                      ) : (
+                        <T>JDK 21 or newer is required</T>
+                      )}
+                    </span>
+                    <Button
+                      variant="primary"
+                      disabled={!!previewBusy || !previewStatus.trusted}
+                      onClick={downloadPreviewJdk}
+                    >
+                      {previewStatus.windowsArm64 ? <T>Download x64 JDK 21</T> : <T>Download JDK 21</T>}
+                    </Button>
+                  </>
+                )}
+                {previewBusy === "jdk" && (
+                  <Button onClick={cancelPreviewTask}>
+                    <T>Cancel</T>
+                  </Button>
+                )}
+              </div>
+            </Row>
+
+            {previewBusy === "jdk" && previewProgress && (
+              <Row label="Download progress">
+                <div className={styles.downloadProgress}>
+                  <ProgressBar value={previewProgress.fraction} aria-label={tx("Downloading JDK 21")} />
+                  <span className={styles.note}>{previewProgress.message}</span>
+                </div>
+              </Row>
+            )}
+
+            <Row
+              label="Preview cache"
+              hint="Cached PNG renders keyed by resources, configuration, and preview engine version."
+            >
+              <div className={styles.interpreterRow}>
+                {previewStatus === null ? (
+                  <Spinner size={14} />
+                ) : (
+                  <>
+                    <span className={styles.path}>
+                      {previewStatus.cacheFiles > 0
+                        ? tx`${previewStatus.cacheFiles} files (${formatByteSize(previewStatus.cacheBytes)})`
+                        : tx("Empty")}
+                    </span>
+                    <Button
+                      disabled={!!previewBusy || !previewStatus.trusted || previewStatus.cacheFiles === 0}
+                      onClick={clearPreviewCache}
+                    >
+                      <T>Clear Cache</T>
+                    </Button>
+                  </>
+                )}
+              </div>
+            </Row>
+          </>
+        )}
+
+        <SettingSelect
+          k="languages.android.previewDevice"
+          label="Default device"
+          options={deviceOptions}
+          hint="Device frame selected when opening an Android XML layout preview."
+        />
+        <SettingSelect
+          k="languages.android.previewTheme"
+          label="Default theme"
+          options={themeOptions}
+          hint="Theme applied by default when previewing XML layouts; Auto reads android:theme from AndroidManifest.xml."
+        />
       </Section>
     </div>
   );

@@ -7,6 +7,7 @@
 }
 
 .toolbar {
+  composes: toolWindowToolbar from "../../ui/Toolbar.module.css";
   flex: none;
   display: flex;
   align-items: center;
@@ -59,6 +60,17 @@
   box-sizing: border-box;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+/* Soft-Wrap off: a message stays on one line and the log scrolls sideways; a long
+   row (and its hover band) grows past the viewport instead of wrapping. */
+.noWrap .row {
+  width: max-content;
+  min-width: 100%;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+.noWrap .message {
+  flex: none;
 }
 .row:hover {
   background: var(--bg-hover);
@@ -183,4 +195,48 @@
   color: var(--danger);
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.completionPopup {
+  padding: 4px;
+  max-height: 240px;
+  overflow: auto;
+}
+.completionItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  width: 100%;
+  padding: 4px 8px;
+  border: none;
+  border-radius: var(--radius-selection, 5px);
+  background: transparent;
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  text-align: left;
+}
+.completionItem:hover {
+  background: var(--bg-tree-hover);
+  color: var(--fg-strong);
+}
+.completionActive,
+.completionActive:hover {
+  background: var(--bg-tree-selected);
+  color: var(--fg-strong);
+}
+.completionLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.completionDetail {
+  flex: none;
+  font-family: var(--font-ui);
+  color: var(--fg-subtle);
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

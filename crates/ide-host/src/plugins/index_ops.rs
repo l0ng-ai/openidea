@@ -204,6 +204,7 @@ pub async fn plugin_navigation_index(
                     selected_paths: Vec::new(),
                     global_settings: false,
                     git_action: None,
+                    confirmed_tool_call: false,
                 },
                 Some(&cancel),
             ) {

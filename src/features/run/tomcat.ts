@@ -1,10 +1,13 @@
 import { Channel } from "@tauri-apps/api/core";
 import { call, commands, isCancelled, nextRequestId, type BuildEvent, type RunConfig } from "@/platform/ipc";
+import { isOpenable } from "@/platform/openUrl";
 import { tx } from "@/platform/i18n";
 import { resolveJavaLaunch } from "@/platform/javaLaunch";
 import { followLaunchBuild } from "@/workbench/contributions";
 import type { RunConfigTypeContribution } from "@/workbench/contributions";
+import { browserField } from "./browserField";
 import { updatePolicyDefaults, updatePolicyFields } from "./updatePolicies";
+import { enhancedRedefinitionField } from "./jvmTypes";
 import { runUpdateBuild, updateBuildError } from "./buildUpdate";
 
 const validatePort = (value: string) =>
@@ -83,6 +86,7 @@ export const tomcatType: RunConfigTypeContribution = {
       control: "checkbox",
     },
     { key: "openBrowser", label: "Open browser after launch", control: "checkbox" },
+    browserField,
     {
       key: "browserUrl",
       label: "Browser URL",
@@ -100,6 +104,7 @@ export const tomcatType: RunConfigTypeContribution = {
       placeholder: "Project JDK",
       hint: "Java installation directory; empty uses the project JDK",
     },
+    enhancedRedefinitionField,
     { key: "vmOptions", label: "VM options", control: "textarea", rows: 2, mono: true },
     {
       key: "httpPort",
@@ -148,7 +153,7 @@ export const tomcatType: RunConfigTypeContribution = {
       config.params?.buildArtifact === "true" &&
       !config.beforeLaunch?.some((task) => task.kind === TOMCAT_BUILD_TASK)
     )
-      await buildTomcatArtifact(config, { report: options?.report });
+      await buildTomcatArtifact(config, { report: options?.report, signal: options?.signal });
     return config;
   },
 };
@@ -246,6 +251,8 @@ export interface BuildTomcatOptions {
   deploymentIndex?: number;
   /** Echoes build steps into the owning launch console while the build runs. */
   report?: (text: string, kind?: "system" | "stderr") => void;
+  /** Cancels the build in progress and skips the deployments after it. */
+  signal?: AbortSignal;
 }
 
 /** Builds the WAR of every artifact deployment that is out of date, streaming progress to Build & status bar. */
@@ -257,10 +264,13 @@ export async function buildTomcatArtifact(config: RunConfig, options: BuildTomca
       : deployments.slice(options.deploymentIndex, options.deploymentIndex + 1);
   for (const deployment of selected) {
     if ((deployment.params?.deployment ?? "artifact") !== "artifact") continue;
+    options.signal?.throwIfAborted();
     const request = nextRequestId();
     const follower = followLaunchBuild(request, tx`Build before launch: ${config.name}`, options.report);
     const channel = new Channel<BuildEvent>();
     channel.onmessage = (event) => follower.onEvent(event);
+    const cancel = () => void commands.cancelRequest(request).catch(() => undefined);
+    options.signal?.addEventListener("abort", cancel, { once: true });
     let build: RunConfig | null;
     try {
       follower.onEvent({ kind: "progress", message: tx("Resolving WAR artifact…"), fraction: null });
@@ -270,7 +280,10 @@ export async function buildTomcatArtifact(config: RunConfig, options: BuildTomca
     } catch (e) {
       follower.finish(isCancelled(e) ? "cancelled" : "failed");
       throw e;
+    } finally {
+      options.signal?.removeEventListener("abort", cancel);
     }
+    options.signal?.throwIfAborted();
     // oxlint-disable-next-line no-await-in-loop
     if (build) await runUpdateBuild(build);
   }
@@ -278,17 +291,21 @@ export async function buildTomcatArtifact(config: RunConfig, options: BuildTomca
 
 /**
  * Updates running artifact deployments without rebuilding their WARs: compiles each WAR module
- * incrementally and copies its changed classes, resources and web files into its deployment.
- * `false` when that isn't possible for one of them (other deployment kinds, no Java language
- * server, a changed dependency module): the caller rebuilds the WARs.
+ * incrementally and copies its changed classes, resources and web files into its deployment,
+ * patching the archives that package changed dependency modules. `classFiles`: the class files
+ * the sync actually wrote (empty when only resources changed, even if the build wrote classes).
+ * `reload`: a class was added or removed, which HotSwap cannot apply, so the webapp needs a
+ * reload. `false` when that isn't possible for one of them (other deployment kinds, no Java
+ * language server, a changed dependency module without an archive): the caller rebuilds the WARs.
  */
 export async function syncTomcatOutputs(
   config: RunConfig,
   resourcesOnly: boolean,
   buildPolicy: "make" | "noBuild" = "make",
-): Promise<false | { classFiles: string[]; outputDirs: string[] }> {
+): Promise<false | { classFiles: string[]; outputDirs: string[]; reload: boolean }> {
   const classFiles = new Set<string>();
   const outputDirs = new Set<string>();
+  let reload = false;
   const deployments = tomcatDeploymentConfigs(config);
   if (deployments.some((d) => (d.params?.deployment ?? "artifact") !== "artifact")) return false;
   const artifacts = await call(commands.runTomcatArtifacts());
@@ -309,12 +326,15 @@ export async function syncTomcatOutputs(
     if (info.build === "failed" || info.build === "withErrors" || info.build === "cancelled")
       throw updateBuildError(info);
     // oxlint-disable-next-line no-await-in-loop
-    if (!(await call(commands.runTomcatSync(deployment, artifact.module, info.classPaths, resourcesOnly))))
-      return false;
-    for (const file of info.writtenClasses) classFiles.add(file);
+    const synced = await call(commands.runTomcatSync(deployment, artifact.module, info.classPaths, resourcesOnly));
+    if (!synced.synced) return false;
+    reload ||= synced.reload;
+    // Only the classes the sync wrote changed. `info.writtenClasses` lists every class the
+    // build wrote, which a from-scratch build fills with the whole module.
+    for (const file of synced.changedClasses ?? []) classFiles.add(file);
     for (const dir of info.outputDirs) outputDirs.add(dir);
   }
-  return { classFiles: [...classFiles], outputDirs: [...outputDirs] };
+  return { classFiles: [...classFiles], outputDirs: [...outputDirs], reload };
 }
 
 /**
@@ -323,12 +343,14 @@ export async function syncTomcatOutputs(
  */
 const TOMCAT_STARTUP_PATTERNS = [
   /Server startup in/i,
-  /服务器在\s*\[?\d[\d,.\s]*\]?\s*(?:毫秒|ms)/,
-  /服务在\s*\[?\d[\d,.\s]*\]?\s*(?:毫秒|ms)/,
-  /伺服器在\s*\[?\d[\d,.\s]*\]?\s*(?:毫秒|ms)/,
+  // "…毫秒内启动" / "[n]毫秒后服务器启动"; the same words end in 初始化 on the earlier init line.
+  /服务器在\s*\[?\d[\d,.\s]*\]?\s*(?:毫秒|ms)\s*内?\s*启动/,
+  /服务在\s*\[?\d[\d,.\s]*\]?\s*(?:毫秒|ms)\s*内?\s*启动/,
+  /伺服器在\s*\[?\d[\d,.\s]*\]?\s*(?:毫秒|ms)\s*內?\s*啟動/,
+  /\[?\d[\d,.\s]*\]?\s*(?:毫秒|ms)\s*后\s*服务器启动/,
   /サーバーは\s*\[?\d[\d,.\s]*\]?\s*ミリ秒で起動しました/,
   /サーバーの起動が完了しました/,
-  /서버가\s*\[?\d[\d,.\s]*\]?\s*(?:밀리초|ms)/,
+  /서버가\s*\[?\d[\d,.\s]*\]?\s*(?:밀리초|ms)[^\n]*시작/,
   /Le démarrage du serveur a pris\s*\[?\d/i,
   /Démarrage du serveur en\s*\[?\d/i,
   /Arranque del servidor en\s*\[?\d/i,
@@ -340,11 +362,13 @@ const TOMCAT_STARTUP_PATTERNS = [
 
 const TOMCAT_SEVERE_LEVEL = /\b(?:SEVERE|FATAL|ERROR)\b|严重|嚴重|致命|重大|GRAVE|SCHWERWIEGEND|심각/i;
 const TOMCAT_CATALINA_START = /\borg\.apache\.catalina\.startup\.Catalina\.start\b/;
+/** `Catalina.load` reports initialization, before the applications are deployed. */
+const TOMCAT_CATALINA_LOAD = /\borg\.apache\.catalina\.startup\.Catalina\.load\b/;
 const TOMCAT_DURATION = /\[\d[\d,.\s]*\]|\b\d[\d,.\s]*\s*(?:ms|millisecond|Millisekund|milisegundo|мс)/i;
 
 /** Whether `line` announces that Tomcat finished starting up (any JVM locale). */
 export function isTomcatStartupLine(line: string): boolean {
-  if (TOMCAT_SEVERE_LEVEL.test(line)) return false;
+  if (TOMCAT_SEVERE_LEVEL.test(line) || TOMCAT_CATALINA_LOAD.test(line)) return false;
   return (
     TOMCAT_STARTUP_PATTERNS.some((re) => re.test(line)) ||
     (TOMCAT_CATALINA_START.test(line) && TOMCAT_DURATION.test(line))
@@ -368,7 +392,7 @@ export function tomcatDeploymentUrl(
       ?.replace(/\.war$/i, "") ||
     "";
   const explicit = index === 0 ? config.params?.browserUrl?.trim() : undefined;
-  if (explicit) return explicit;
+  if (explicit && isOpenable(explicit)) return explicit;
   const context = contextPath || p.contextPath?.trim() || (name && name !== "ROOT" ? `/${name}` : "/");
   return `http://localhost:${port}${context === "/" ? "/" : `/${context.replace(/^\/+|\/+$/g, "")}/`}`;
 }

@@ -5,7 +5,13 @@ import { useEditorRegistry } from "@/editor/api";
 import { useProject } from "@/platform/project";
 import { ServerStatus } from "./ServerStatus";
 import { useServers, type ServerEntry } from "./servers";
-import { useToolUpdates } from "@/workbench/contributions";
+import { useToolInstalls, useToolUpdates } from "@/workbench/contributions";
+
+const fileIconName = vi.hoisted(() => vi.fn(() => "file-json"));
+vi.mock("@/ui", async (original) => {
+  const ui = await original<typeof import("@/ui")>();
+  return { ...ui, fileIconName };
+});
 
 const documentServers = vi.hoisted(() => vi.fn(async (_doc: number) => ({ status: "ok", data: [1] })));
 vi.mock("@/platform/ipc", async (original) => {
@@ -20,8 +26,10 @@ const server = (status: ServerEntry["status"], message: string | null): ServerEn
   ({ id: 1, name: "jdtls", status, message, languages: ["Java"], root: null }) as unknown as ServerEntry;
 
 afterEach(() => {
+  fileIconName.mockClear();
   useServers.setState({ servers: new Map() });
-  useToolUpdates.setState({ latest: {} });
+  useToolUpdates.setState({ latest: {}, canInstall: {} });
+  useToolInstalls.setState({ installing: {} });
   useEditorRegistry.setState({ active: null });
   useProject.setState({ project: null });
 });
@@ -97,6 +105,30 @@ describe("Language server status popup", () => {
     off();
   });
 
+  it("shows the install's progress in place of Install, and stays open", () => {
+    const install = vi.fn();
+    const off = registerAction({ id: "tools.install", title: "Install", run: ({ arg }) => install(arg) });
+    useServers.setState({
+      servers: new Map([[1 as never, server("missing", "brew install jdtls")]]),
+    });
+    useToolUpdates.setState({ canInstall: { jdtls: true } });
+    render(<ServerStatus />);
+    fireEvent.click(screen.getByRole("button", { name: /^Language servers/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Install jdtls" }));
+    expect(install).toHaveBeenCalledWith("jdtls");
+
+    act(() => useToolInstalls.setState({ installing: { jdtls: { fraction: 0.4, message: "Downloading jdtls" } } }));
+    expect(screen.getByText("Installing…")).toBeVisible();
+    expect(screen.getByRole("progressbar", { name: "Installing jdtls" })).toHaveAttribute("aria-valuenow", "40");
+    expect(screen.getByText("Downloading jdtls")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Install jdtls" })).toBeNull();
+    expect(screen.queryByText("brew install jdtls")).toBeNull();
+
+    act(() => useToolInstalls.setState({ installing: {} }));
+    expect(screen.getByRole("button", { name: "Install jdtls" })).toBeVisible();
+    off();
+  });
+
   it("shows no update mark without one", () => {
     const off = registerAction({ id: "tools.install", title: "Install", run: () => {} });
     useServers.setState({ servers: new Map([[1 as never, server("ready", null)]]) });
@@ -107,6 +139,20 @@ describe("Language server status popup", () => {
     fireEvent.click(button);
     expect(screen.queryByRole("button", { name: "Update jdtls" })).toBeNull();
     off();
+  });
+
+  it("resolves the served file's icon from its basename and path, so plugin icons apply", async () => {
+    useProject.setState({ project: { root: "/work" } as never });
+    useEditorRegistry.setState({
+      active: { ctx: { doc: 10, path: "/work/module.yaml", language: "yaml" } } as never,
+    });
+    useServers.setState({ servers: new Map([[1 as never, server("ready", null)]]) });
+    documentServers.mockImplementation(async () => ({ status: "ok", data: [1] }));
+    render(<ServerStatus />);
+    await screen.findByRole("button", { name: "Language servers: jdtls" });
+    // The whole path as the file name, or a missing path, would never match a plugin's
+    // file-icon patterns (e.g. Amper's module.yaml brand icon).
+    expect(fileIconName).toHaveBeenCalledWith("module.yaml", "/work/module.yaml");
   });
 
   it("offers Download JDK N when jdtls can't start for want of a JDK", () => {
@@ -169,5 +215,45 @@ describe("Language server status popup", () => {
       expect(!!screen.queryByRole("button", { name: "Stop jdtls" }), status).toBe(stoppable);
       unmount();
     }
+  });
+
+  it("hides Install for missing servers that cannot be auto-installed (#10989)", () => {
+    const install = vi.fn();
+    const offInstall = registerAction({ id: "tools.install", title: "Install", run: ({ arg }) => install(arg) });
+    const offConfigure = registerAction({ id: "tools.languageServers", title: "Language Servers…", run: () => {} });
+    useServers.setState({
+      servers: new Map([
+        [
+          1 as never,
+          {
+            ...server("missing", "Install PowerShell 7 and set PSES_BUNDLE_PATH"),
+            id: 1 as never,
+            name: "powershell-editor-services",
+            languages: ["PowerShell"],
+          },
+        ],
+        [
+          2 as never,
+          {
+            ...server("missing", null),
+            id: 2 as never,
+            name: "rust-analyzer",
+            languages: ["Rust"],
+          },
+        ],
+      ]),
+    });
+    useToolUpdates.setState({
+      canInstall: { "powershell-editor-services": false, "rust-analyzer": true },
+    });
+    render(<ServerStatus />);
+    fireEvent.click(screen.getByRole("button", { name: /Language servers/ }));
+    expect(screen.queryByRole("button", { name: "Install powershell-editor-services" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Configure powershell-editor-services…" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Check for powershell-editor-services again" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Install rust-analyzer" }));
+    expect(install).toHaveBeenCalledWith("rust-analyzer");
+    offInstall();
+    offConfigure();
   });
 });

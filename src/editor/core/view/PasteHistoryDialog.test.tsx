@@ -12,6 +12,8 @@ import { compartments, fontExtension } from "../cm/setup";
 import {
   PasteHistoryDialogHost,
   openPasteHistory,
+  openToolPasteHistory,
+  registerToolPasteHistory,
   registerPasteHistoryActions,
   type PasteMode,
 } from "./PasteHistoryDialog";
@@ -237,4 +239,63 @@ describe("Paste from History chooser", () => {
     fireEvent.keyDown(search, { key: "Enter" });
     expect(paste).not.toHaveBeenCalled();
   });
+});
+
+it("routes the tool shortcut only to the focused, still-live input", async () => {
+  const first = document.createElement("textarea");
+  const second = document.createElement("textarea");
+  document.body.append(first, second);
+  let live = true;
+  const received = vi.fn();
+  const other = vi.fn();
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const disposeFirst = registerToolPasteHistory(
+    first,
+    () =>
+      openToolPasteHistory(
+        {
+          element: first,
+          canPaste: () => live && first.isConnected,
+          focus: () => first.focus(),
+        },
+        received,
+      ),
+    () => live,
+  );
+  const disposeSecond = registerToolPasteHistory(second, other, () => true);
+  try {
+    recordClipboard("older");
+    recordClipboard("newer");
+    render(<PasteHistoryDialogHost />);
+    first.focus();
+    await act(async () => {
+      await executeAction("tool.pasteFromHistory");
+    });
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(dialog.querySelectorAll('[role="option"]')[1]!);
+    fireEvent.click(screen.getByRole("button", { name: /^Paste$/ }));
+    expect(received).toHaveBeenCalledExactlyOnceWith("older", "normal");
+    expect(writeText).toHaveBeenCalledWith("older");
+    expect(clipboardHistory()[0]?.text).toBe("older");
+    expect(other).not.toHaveBeenCalled();
+    await waitFor(() => expect(first).toHaveFocus());
+
+    await act(async () => {
+      await executeAction("tool.pasteFromHistory");
+    });
+    live = false;
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Filter clipboard history" }), { key: "Enter" });
+    expect(received).toHaveBeenCalledTimes(1);
+    expect(other).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Filter clipboard history" }), { key: "Escape" });
+    second.focus();
+    await executeAction("tool.pasteFromHistory");
+    expect(other).toHaveBeenCalledOnce();
+  } finally {
+    disposeFirst();
+    disposeSecond();
+    first.remove();
+    second.remove();
+  }
 });

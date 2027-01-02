@@ -2,7 +2,7 @@
 import { create } from "zustand";
 import type { EditorView } from "@codemirror/view";
 import type { CSSProperties } from "react";
-import type { Location, Markup } from "@/bindings";
+import type { HoverImage, Location, Markup } from "@/bindings";
 import type { MenuItem } from "@/ui";
 import type { WorkspaceEditSummary } from "./workspaceEdit";
 
@@ -27,9 +27,13 @@ export interface ListPopupItem {
   icon?: string;
   /** Inspection fix, independent of the icon chosen for its severity. */
   quickFix?: boolean;
+  /** Whether this fix repairs an error (red bulb); unset: judged by the caret line. */
+  errorFix?: boolean;
   /** Symbol badge kind (`ui/icons` `SymbolBadge`) shown instead of an icon. */
   symbol?: string;
   emphasis?: boolean;
+  /** Acts on the line's gutter mark (`ContributedIntention.gutter`). */
+  gutter?: boolean;
   /** Disabled reason; disabled rows are shown but not activatable. */
   disabled?: string | null;
   shortcut?: string;
@@ -54,6 +58,8 @@ export interface DiffLine {
 
 export interface DocEntry {
   markup: Markup;
+  /** Shown below the documentation. */
+  image?: HoverImage | null;
   language: string | null;
   /** The file the documentation was asked about in (its imports qualify Go signatures). */
   file?: string;
@@ -61,6 +67,8 @@ export interface DocEntry {
   source?: () => Promise<Location | null>;
   /** Trusted external documentation supplied by the language, never parsed from Markdown. */
   externalUrl?: string;
+  /** The statement that imports the documented symbol, resolved on demand. */
+  importStatement?: () => Promise<string | null>;
 }
 
 export interface DefinitionTarget {
@@ -84,7 +92,8 @@ export interface ReformatOptions {
 export type LspPopup =
   | {
       kind: "importsOnPaste";
-      imports: string[];
+      /** Imports with the same `choice` are candidates for one name: at most one is selected. */
+      imports: { title: string; choice: number | null }[];
       onApply: (selected: number[]) => void;
       onClose: () => void;
     }
@@ -172,6 +181,8 @@ export type LspPopup =
       note?: string;
       /** Offers "Search in comments and strings" (Python). */
       commentsOption?: boolean;
+      /** Optional asynchronous validation, returning an inline refusal or null. */
+      validate?: (name: string) => Promise<string | null>;
       themeClasses: string;
       onSubmit: (name: string) => void;
     }
@@ -180,8 +191,8 @@ export type LspPopup =
       title: string;
       summary: WorkspaceEditSummary;
       confirmLabel: string;
-      /** `excluded`: indexes into `textMatches` the user unchecked. */
-      onConfirm: (excluded?: ReadonlySet<number>) => void;
+      /** `excluded`: indexes into `textMatches` the user unchecked; `excludedFiles`: paths they unchecked. */
+      onConfirm: (excluded?: ReadonlySet<number>, excludedFiles?: ReadonlySet<string>) => void;
       /** Comment and string matches of a rename, each with its line and a checkbox to leave it out. */
       textMatches?: (PreviewOccurrence & { path: string })[];
       /** Why confirmation is needed (shown as warnings above the changes). */

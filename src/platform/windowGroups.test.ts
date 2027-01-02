@@ -1,5 +1,41 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { reorderedTabs } from "./windowGroups";
+
+const windowGroupRestore = vi.fn();
+const windowGroupCurrent = vi.fn();
+
+vi.mock("@/platform/ipc", async (orig) => {
+  const real = await orig<typeof import("@/platform/ipc")>();
+  return {
+    ...real,
+    isTauri: () => true,
+    commands: {
+      ...real.commands,
+      windowGroupRestore: (...a: unknown[]) => windowGroupRestore(...a),
+      windowGroupCurrent: (...a: unknown[]) => windowGroupCurrent(...a),
+    },
+  };
+});
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  getCurrentWebviewWindow: () => ({ listen: async () => () => {} }),
+}));
+
+const { installWindowGroups } = await import("./windowGroups");
+const {
+  provideStartupLaunch,
+  markStartupLaunchedProject,
+  startupLaunchHandled,
+  useProject,
+  _resetStartupLaunchForTests,
+} = await import("@/platform/project");
+
+beforeEach(() => {
+  windowGroupRestore.mockReset().mockResolvedValue({ status: "ok", data: null });
+  windowGroupCurrent.mockReset().mockResolvedValue({ status: "ok", data: [] });
+  _resetStartupLaunchForTests();
+  provideStartupLaunch(Promise.resolve());
+  useProject.setState({ project: null, lightEdit: false });
+});
 
 describe("project window order", () => {
   const tabs = ["a", "b", "c"].map((label) => ({ label, name: label, current: label === "b", root: `/${label}` }));
@@ -12,5 +48,50 @@ describe("project window order", () => {
   it("ignores external drags and missing targets", () => {
     expect(reorderedTabs(tabs, "outside", "b")).toEqual(["a", "b", "c"]);
     expect(reorderedTabs(tabs, "a", "outside")).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("installWindowGroups", () => {
+  it("restores the last session's windows once, when the project came from the session restore", async () => {
+    useProject.setState({ project: { root: "/p/last" } as never });
+    const dispose = installWindowGroups();
+    try {
+      await startupLaunchHandled();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(windowGroupRestore).toHaveBeenCalledOnce();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("does not restore the last session's windows when the startup launch opened the project", async () => {
+    provideStartupLaunch(
+      Promise.resolve().then(() => {
+        useProject.setState({ project: { root: "/p/launch" } as never });
+        markStartupLaunchedProject();
+      }),
+    );
+    const dispose = installWindowGroups();
+    try {
+      await startupLaunchHandled();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(windowGroupRestore).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("still restores once when a project opens later without an explicit launch", async () => {
+    const dispose = installWindowGroups();
+    try {
+      await startupLaunchHandled();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(windowGroupRestore).not.toHaveBeenCalled();
+      useProject.setState({ project: { root: "/p/opened" } as never });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(windowGroupRestore).toHaveBeenCalledOnce();
+    } finally {
+      dispose();
+    }
   });
 });

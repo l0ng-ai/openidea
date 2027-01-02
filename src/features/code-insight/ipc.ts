@@ -127,7 +127,7 @@ export async function previewText(path: string): Promise<string> {
   return lines.join("\n");
 }
 
-export { readManyFileLines } from "@/editor/lsp/files";
+export { readLinesAt, readManyFileLines } from "@/editor/lsp/files";
 
 /**
  * Runs `fn` with a backend document id for `path`, holding a reference only

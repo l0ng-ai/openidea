@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type {
   AgentPluginCatalog,
   AgentPluginPreview,
@@ -11,6 +11,7 @@ import type {
 } from "@/bindings";
 import { closeSettings } from "@/features/settings/model/staging";
 import * as actions from "@/platform/actions";
+import { _resetI18nForTests, setLocale } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { SettingsFormContext, type SettingsForm } from "@/workbench/contributions";
 import { AgentPluginsPage, type PluginsBackend } from "./AgentPluginsPage";
@@ -102,6 +103,8 @@ const SAMPLE_CATALOG: AgentPluginCatalog = {
           hookFiles: ["hooks/hooks.json"],
           stdioCommands: ["azure: npx -y @azure/mcp server start"],
           lspCommands: ["go: gopls serve"],
+          monitorCommands: ["status: tail -F app.log"],
+          extensions: ["extensions/demo"],
           capabilityHash: "abc123",
           requiresConsent: true,
         },
@@ -299,6 +302,10 @@ describe("AgentPluginsPage", () => {
     const dialog = await screen.findByRole("dialog", { name: /Approve Plugin Capabilities/ });
     expect(within(dialog).getByText("azure: npx -y @azure/mcp server start")).toBeInTheDocument();
     expect(within(dialog).getByText("Language Server Process")).toBeInTheDocument();
+    expect(within(dialog).getByText("Background Monitor")).toBeInTheDocument();
+    expect(within(dialog).getByText("status: tail -F app.log")).toBeInTheDocument();
+    expect(within(dialog).getByText("Copilot Extension")).toBeInTheDocument();
+    expect(within(dialog).getByText("extensions/demo")).toBeInTheDocument();
     expect(within(dialog).getByText("go: gopls serve")).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Trust & Enable Plugin" }));
 
@@ -351,7 +358,9 @@ describe("AgentPluginsPage", () => {
     const install = within(installDlg).getByRole("button", { name: "Trust & Install Plugin" });
     expect(install).toBeDisabled();
     fireEvent.click(
-      within(installDlg).getByLabelText("Approve bundled MCP server, language server and lifecycle hook execution"),
+      within(installDlg).getByLabelText(
+        "Approve bundled MCP server, language server, monitor, extension and lifecycle hook execution",
+      ),
     );
     fireEvent.click(within(installDlg).getByLabelText("Confirm static security scan warnings"));
     expect(install).toBeDisabled();
@@ -390,5 +399,32 @@ describe("AgentPluginsPage", () => {
       expect(calls.addMarketplace).toEqual([{ scope: "user", source: "anthropics/claude-plugins-official" }]),
     );
     await waitFor(() => expect(within(dialog).queryByText("Suggested Marketplaces")).toBeNull());
+  });
+
+  describe("in another language", () => {
+    beforeEach(async () => {
+      await act(() => setLocale("ru"));
+    });
+    afterEach(() => act(() => _resetI18nForTests()));
+
+    it("translates why a marketplace did not open", async () => {
+      const { backend } = createMockBackend();
+      backend.browseMarketplace = vi.fn(async () =>
+        Promise.reject(new Error("No marketplace.json or agent plugin found at /tmp/none")),
+      );
+      render(<AgentPluginsPage backend={backend} />);
+      fireEvent.click(await screen.findByRole("tab", { name: "Маркетплейс" }));
+      expect(await screen.findByText("В /tmp/none нет ни marketplace.json, ни плагина агента")).toBeInTheDocument();
+    });
+
+    it("translates why an agent can't take the plugin", async () => {
+      const { backend } = createMockBackend();
+      render(<AgentPluginsPage backend={backend} />);
+      fireEvent.click(await screen.findByRole("tab", { name: "Маркетплейс" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Просмотреть и установить…" }));
+      fireEvent.click(await screen.findByLabelText("Целевой агент"));
+      const agents = await screen.findByRole("listbox", { name: "Целевой агент" });
+      expect(within(agents).getByText(/Gemini CLI читает `gemini-extension\.json`/)).toBeInTheDocument();
+    });
   });
 });

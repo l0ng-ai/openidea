@@ -2,6 +2,7 @@
  * the editor text and provider epoch; hover and click share bounded requests. */
 import type { EditorView } from "@codemirror/view";
 import type { Location } from "@/platform/ipc";
+import { editorSupportPending, editorSupportReady } from "./pendingSupport";
 
 export interface NavigationMatch {
   from: number;
@@ -51,6 +52,7 @@ const caches = new WeakMap<
   }
 >();
 export async function contributedNavigation(view: EditorView, offset: number): Promise<NavigationMatch | null> {
+  if (editorSupportPending()) await editorSupportReady();
   if (!providers.size) return null;
   const text = view.state.doc;
   let cache = caches.get(view);
@@ -84,4 +86,22 @@ export async function contributedNavigation(view: EditorView, offset: number): P
     cache.pending.delete(offset);
     throw error;
   }
+}
+
+/** The 0-based line `anchor` names in `text`, the content of `path`; null when the provider knows none. */
+type AnchorProvider = (path: string, text: string, anchor: string) => Promise<number | null>;
+const anchorProviders = new Set<AnchorProvider>();
+
+/** For file kinds whose `#anchor` targets are not written in the text (a Markdown heading). */
+export function registerAnchorProvider(provider: AnchorProvider): () => void {
+  anchorProviders.add(provider);
+  return () => {
+    anchorProviders.delete(provider);
+  };
+}
+
+/** The first line a provider finds; a failing provider finds nothing. */
+export async function anchorLine(path: string, text: string, anchor: string): Promise<number | null> {
+  const lines = await Promise.all([...anchorProviders].map((p) => p(path, text, anchor).catch(() => null)));
+  return lines.find((line) => line !== null) ?? null;
 }

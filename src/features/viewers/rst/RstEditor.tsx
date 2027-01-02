@@ -12,7 +12,7 @@ import { tx } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
 import { maybeEditorService, usePaneShown } from "@/workbench/contributions";
 import { EmptyState, FloatingToolbar, Spinner, SplitGroup, SplitHandle, SplitPanel, selectableText } from "@/ui";
-import { modeOf } from "../layoutModes";
+import { modeOf } from "@/workbench/layoutModes";
 import { ANCHOR_PREFIX, resolveLink, sanitizePreviewHtml } from "../markdown/render";
 import { createPreviewImageLoader } from "../previewImages";
 import { usePreviewSourcePath } from "../usePreviewSourcePath";
@@ -101,7 +101,7 @@ function RstPreview({ path, sourcePath }: { path: string; sourcePath: string }) 
     e.preventDefault();
     const target = resolveLink(path, a.getAttribute("href") ?? "");
     if (!target) return;
-    if (target.kind === "external") void openExternalUrl(target.url);
+    if (target.kind === "external") void openExternalUrl(target.url, { allowHandlers: true });
     else if (target.kind === "anchor") scrollTo(target.id);
     else if (target.path === path && target.anchor) scrollTo(target.anchor);
     else

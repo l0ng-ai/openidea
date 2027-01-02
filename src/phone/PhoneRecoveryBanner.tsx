@@ -10,7 +10,9 @@ export function PhoneRecoveryBanner() {
   return (
     <div className={styles.recovery}>
       <span role="status">
-        {phase === "failed" ? (
+        {phase === "stopped" ? (
+          <T>Server stopped</T>
+        ) : phase === "failed" ? (
           <T>Server disconnected</T>
         ) : (
           <>
@@ -19,9 +21,9 @@ export function PhoneRecoveryBanner() {
           </>
         )}
       </span>
-      {phase === "failed" && (
+      {(phase === "failed" || phase === "stopped") && (
         <Button size="small" onClick={() => void executeAction("phone.reconnect")}>
-          <T>Retry</T>
+          {phase === "stopped" ? <T>Start Server and Connect</T> : <T>Retry</T>}
         </Button>
       )}
       {phase !== "connecting" && (

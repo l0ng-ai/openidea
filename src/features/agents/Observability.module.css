@@ -2,6 +2,8 @@
  * Strictly uses design tokens from src/styles/tokens.css — no colour literals. */
 
 .usageEditor {
+  composes: surface glassClear from "../../styles/BackgroundImage.module.css";
+  --background-image-surface: var(--bg-app);
   --usage-inset: calc(var(--space-4) + var(--space-2));
   display: flex;
   flex-direction: column;
@@ -11,7 +13,7 @@
   height: 100%;
   container-type: inline-size;
   overflow: auto;
-  background: var(--bg-app);
+  background-color: var(--background-image-surface);
   color: var(--fg);
   font-size: var(--fs-ui);
 }
@@ -56,7 +58,7 @@
 
 .kpiGrid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: var(--space-3);
   padding: var(--space-4) var(--usage-inset);
   border-bottom: 1px solid var(--border);
@@ -92,6 +94,23 @@
 .kpiSub {
   font-size: var(--fs-tiny);
   color: var(--fg-secondary);
+}
+
+.otlpStatusLink {
+  align-self: flex-start;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--link);
+  font-size: var(--fs-tiny);
+  text-align: start;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.otlpStatusLink:hover {
+  color: var(--link-hover);
 }
 
 .inspector .tabsBar {

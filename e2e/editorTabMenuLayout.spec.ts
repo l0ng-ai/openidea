@@ -35,7 +35,7 @@ test("file tab actions are grouped around the tab the menu was opened from", asy
     ["File Color"],
     ["Copy Path/Reference…"],
     ["Split Right", "Split and Move Right", "Split Down", "Split and Move Down"],
-    ["Pin Tab", "Open in New Window", "Configure Editor Tabs…"],
+    ["Pin Tab", "Open in New Window", "Bookmark Open Tabs…", "Configure Editor Tabs…"],
   ]);
   await expect(menu.locator("xpath=ancestor::*[@data-popup][1]")).toBeInViewport({ ratio: 1 });
   await expect(menu.getByRole("menuitem", { name: "Close Tabs to the Left" })).toBeEnabled();

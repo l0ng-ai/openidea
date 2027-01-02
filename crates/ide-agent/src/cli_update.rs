@@ -69,6 +69,7 @@ pub(crate) fn package(id: &str) -> Option<&'static str> {
         "auggie" => "@augmentcode/auggie",
         "qoder" => "@qoder-ai/qodercli",
         "codebuddy" => "@tencent-ai/codebuddy-code",
+        "deepcode" => "@vegamo/deepcode-cli",
         "omp" => "@oh-my-pi/pi-coding-agent",
         _ => return None,
     })
@@ -251,9 +252,9 @@ impl Installation {
         if !program.is_absolute() || !self.folder.try_exists()? || !self.link.try_exists()? || !program.try_exists()? {
             return Ok(None);
         }
-        let folder = dunce::canonicalize(&self.folder)?;
+        let folder = ide_core::canonicalize(&self.folder)?;
         if fs::symlink_metadata(&self.folder)?.is_symlink()
-            || dunce::canonicalize(program)? != dunce::canonicalize(&self.link)?
+            || ide_core::canonicalize(program)? != ide_core::canonicalize(&self.link)?
         {
             return Ok(None);
         }
@@ -272,15 +273,15 @@ impl Installation {
         if !entry.try_exists()? {
             return Ok(None);
         }
-        let entry = dunce::canonicalize(entry)?;
+        let entry = ide_core::canonicalize(entry)?;
         if !entry.starts_with(&folder) {
             return Ok(None);
         }
         #[cfg(unix)]
-        let owns = fs::symlink_metadata(&self.link)?.is_symlink() && dunce::canonicalize(&self.link)? == entry;
+        let owns = fs::symlink_metadata(&self.link)?.is_symlink() && ide_core::canonicalize(&self.link)? == entry;
         #[cfg(windows)]
         let owns = {
-            let prefix = dunce::canonicalize(self.link.parent().unwrap())?;
+            let prefix = ide_core::canonicalize(self.link.parent().unwrap())?;
             let Ok(target) = entry.strip_prefix(prefix) else { return Ok(None) };
             let needle = format!("%dp0%\\{}\"", target.display()).to_lowercase();
             fs::read_to_string(&self.link)?.replace('/', "\\").to_lowercase().contains(&needle)
@@ -309,6 +310,24 @@ impl Installation {
 
 fn stable(version: &str) -> Option<semver::Version> {
     semver::Version::parse(version).ok().filter(|v| v.pre.is_empty() && v.build.is_empty())
+}
+
+fn parse_npm_version(text: &str) -> Option<String> {
+    fn version(value: &Value) -> Option<&str> {
+        match value {
+            Value::String(version) => Some(version),
+            Value::Array(versions) if versions.len() == 1 => version(&versions[0]),
+            Value::Object(fields) => fields.get("version").and_then(version),
+            _ => None,
+        }
+    }
+
+    let text = text.trim().trim_start_matches('\u{feff}').trim();
+    let candidate = serde_json::from_str::<Value>(text)
+        .ok()
+        .and_then(|value| version(&value).map(str::to_owned))
+        .unwrap_or_else(|| text.to_owned());
+    semver::Version::parse(&candidate).ok().map(|_| candidate)
 }
 
 fn parse_cli_version(text: &str) -> Option<String> {
@@ -403,8 +422,8 @@ fn maintain(
     if managed_version.is_none() && active_managed.is_some() {
         return Ok(Unmanaged { current: None, latest: None });
     }
-    let latest: String = serde_json::from_str(&run(&["view", &format!("{pkg}@latest"), "version", "--json"])?)
-        .map_err(|_| IdeError::invalid("Invalid npm version response"))?;
+    let latest = parse_npm_version(&run(&["view", &format!("{pkg}@latest"), "version", "--json"])?)
+        .ok_or_else(|| IdeError::invalid("Invalid npm version response"))?;
     let Some(current) = managed_version else {
         let Some(current) = detect_cli_version(program, program_env, cancel)? else {
             return Ok(Unmanaged { current: None, latest: Some(latest) });
@@ -471,7 +490,9 @@ fn run_npm(npm: &Path, args: &[&str], cancel: &CancellationToken) -> IdeResult<S
     }
     let mut cmd = Command::new(npm);
     cmd.args(args)
-        .current_dir(npm.parent().unwrap())
+        // Never npm's own folder: Windows looks for a command in the current folder before `PATH`, so a
+        // version manager's `npm` shim started there finds itself again, without end (#15267).
+        .current_dir(crate::home_dir().filter(|dir| dir.is_dir()).unwrap_or_else(std::env::temp_dir))
         .env("PATH", ide_core::tool_path::search_path())
         .env("NPM_CONFIG_UPDATE_NOTIFIER", "false")
         .env("NPM_CONFIG_LOGLEVEL", "error");
@@ -538,7 +559,7 @@ mod tests {
         fn npm(&self, script: &str) -> PathBuf {
             use std::os::unix::fs::PermissionsExt;
             let path = self.root.path().join("npm");
-            fs::write(&path, format!("#!/bin/sh\nset -eu\n{script}\n")).unwrap();
+            fs::write(&path, format!("#!/bin/sh\nset -eu\nstart=$PWD\ncd \"$(dirname \"$0\")\"\n{script}\n")).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
             path
         }
@@ -572,6 +593,18 @@ mod tests {
         assert_eq!(parse_cli_version("codex-cli 0.164.0\n").as_deref(), Some("0.164.0"));
         assert_eq!(parse_cli_version("v1.2.3-beta.1\n").as_deref(), Some("1.2.3-beta.1"));
         assert_eq!(parse_cli_version("no version here"), None);
+    }
+
+    #[test]
+    fn parses_npm_version_responses_across_output_formats() {
+        for response in
+            ["\"2.1.12\"", "[\"2.1.12\"]", "{\"version\":\"2.1.12\"}", "2.1.12", "  2.1.12\n", "\u{feff}2.1.12\n"]
+        {
+            assert_eq!(parse_npm_version(response), Some("2.1.12".into()), "{response:?}");
+        }
+        for response in ["", "null", "[]", "[\"1.0.0\",\"2.0.0\"]", "not-a-version"] {
+            assert_eq!(parse_npm_version(response), None, "{response:?}");
+        }
     }
 
     #[cfg(unix)]
@@ -777,6 +810,18 @@ esac"#,
             .unwrap(),
             Current { current: "1.0.118".into() }
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn npm_does_not_run_in_its_own_folder() {
+        let f = Fixture::new();
+        let npm = f.npm(r#"(cd "$start" && pwd -P) > cwd"#);
+        run_npm(&npm, &["view"], &CancellationToken::new()).unwrap();
+        let cwd = fs::read_to_string(f.root.path().join("cwd")).unwrap();
+        let own = ide_core::canonicalize(f.root.path()).unwrap();
+        assert!(!cwd.trim().is_empty());
+        assert_ne!(Path::new(cwd.trim()), own);
     }
 
     #[cfg(unix)]

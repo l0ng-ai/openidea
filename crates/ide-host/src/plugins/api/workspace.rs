@@ -49,11 +49,82 @@ impl HostWorkspace {
     fn open_document(&self, path: &Path) -> Option<(Arc<crate::project::Project>, ide_core::DocId)> {
         self.projects().into_iter().find_map(|p| p.documents.by_path(path).map(|doc| (p, doc)))
     }
+
+    fn read_effective_settings<R>(
+        &self,
+        root: Option<&Path>,
+        read: impl FnOnce(&ide_core::settings::Settings) -> R,
+    ) -> Option<R> {
+        let host = self.0.upgrade()?;
+        let Some(root) = root else {
+            return Some(host.global_settings.read_effective(read));
+        };
+        let projects = host.projects();
+        if let Some(project) = projects.iter().find(|project| project.root == root) {
+            return Some(project.settings.read_effective(read));
+        }
+        if let Some(project) = projects
+            .iter()
+            .find(|project| crate::project::workspace_member_roots(&project.root).iter().any(|member| member == root))
+        {
+            return Some(project.settings.read_effective(read));
+        }
+        Some(host.global_settings.read_effective(read))
+    }
+}
+
+fn plugin_path_file_name(path: &str) -> Option<&str> {
+    if path.is_empty() || path.contains('\0') {
+        return None;
+    }
+    let name = path.rsplit(['/', '\\']).next()?;
+    (!name.is_empty() && name != "." && name != "..").then_some(name)
+}
+
+fn detect_plugin_language(registry: &ide_language::LanguageRegistry, file_name: &str) -> Option<String> {
+    let classifier = registry.name_classifier();
+    let language = classifier.detect_name(file_name)?;
+    (language != &ide_core::LanguageId::plain_text()).then(|| language.to_string())
 }
 
 impl PluginWorkspace for HostWorkspace {
     fn database_host(&self) -> Option<Arc<crate::Host>> {
         self.0.upgrade()
+    }
+    fn language_for_path(&self, client: Option<&str>, root: Option<&Path>, path: &str) -> Option<String> {
+        let host = self.0.upgrade()?;
+        let file_name = plugin_path_file_name(path)?;
+        let project = match root {
+            // Only the open projects in memory: unlike `project_for`, this never reads
+            // workspace metadata from disk for an arbitrary path.
+            Some(root) => client
+                .and_then(|client| host.project(client).ok())
+                .filter(|project| project.root == root)
+                .or_else(|| host.windows_for_root(root).first().and_then(|window| host.project(window).ok()))
+                .or_else(|| {
+                    host.projects()
+                        .into_iter()
+                        .filter(|project| {
+                            project.root == root
+                                || root.starts_with(&project.root)
+                                || project.attached_roots().iter().any(|member| member == root)
+                        })
+                        .max_by_key(|project| project.root.components().count())
+                }),
+            None => client.and_then(|client| host.project(client).ok()),
+        };
+        if let Some(project) = project {
+            return detect_plugin_language(&project.languages, file_name);
+        }
+        let files = host.global_settings.read_effective(|settings| settings.files.clone());
+        let types = ide_language::FileTypes::from_settings(&files, None);
+        // Per-file overrides are path-based and never affect filename-only detection.
+        if types.associations.is_empty() && types.custom.is_empty() {
+            return detect_plugin_language(&host.languages, file_name);
+        }
+        let registry = host.languages.fork();
+        registry.set_file_types(types);
+        detect_plugin_language(&registry, file_name)
     }
     fn run_configuration(&self, client: &str, plugin: &str, config: &str) -> Result<ide_run::RunConfig, HostError> {
         let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
@@ -62,12 +133,12 @@ impl PluginWorkspace for HostWorkspace {
         let project = host.project(client).map_err(failed)?;
         project.require_trust().map_err(failed)?;
         let plugins = host.plugin_host().ok_or(HostError::Cancelled)?;
-        let detected = plugins
-            .run_detection()
-            .detect(&project.root)
-            .into_iter()
-            .find(|c| c.id == id)
-            .ok_or_else(|| HostError::NotFound("no owned run configuration with this id".into()))?;
+        let mut detected = plugins.run_detection().detect(&project.root).into_iter().find(|c| c.id == id);
+        if detected.is_none() && !plugins.on_plugin_thread(plugin) {
+            plugins.refresh_plugin_run_configurations(plugin, &project.root);
+            detected = plugins.run_detection().detect(&project.root).into_iter().find(|c| c.id == id);
+        }
+        let detected = detected.ok_or_else(|| HostError::NotFound("no owned run configuration with this id".into()))?;
         let mut config = ide_run::load_user_configs(&project.root)
             .map_err(failed)?
             .into_iter()
@@ -104,6 +175,7 @@ impl PluginWorkspace for HostWorkspace {
         let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
         let project = host.project(client).map_err(failed)?;
         project.require_trust().map_err(failed)?;
+        crate::ai_policy::require(&project.root).map_err(failed)?;
         // Scans the recorded transcripts on disk; plugin calls already run off the UI thread.
         Ok(project.agents.fork_session(agent, session_id, cwd).map_err(failed)?.id)
     }
@@ -118,6 +190,7 @@ impl PluginWorkspace for HostWorkspace {
         let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
         let project = host.project(client).map_err(failed)?;
         project.require_trust().map_err(failed)?;
+        crate::ai_policy::require(&project.root).map_err(failed)?;
         if let Some((session_id, cwd)) = fork {
             // The fork path validates the recording and builds the invocation itself.
             return Ok(project.agents.fork_session(provider, session_id, cwd).map_err(failed)?.id);
@@ -292,14 +365,14 @@ impl PluginWorkspace for HostWorkspace {
         // whatever window opened it — not just the ones its UI reported.
         let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
         host.project(client).map_err(failed)?;
-        let mut out = Vec::new();
-        for (file, source, diagnostics) in host.diagnostics.problems() {
-            if path.is_some_and(|p| p != file) {
-                continue;
-            }
-            out.push(ide_plugin::FileProblems { path: to_ipc(&file), source, diagnostics });
-        }
-        Ok(out)
+        let problems = match path {
+            Some(path) => host.diagnostics.problems_for(path),
+            None => host.diagnostics.problems(),
+        };
+        Ok(problems
+            .into_iter()
+            .map(|(file, source, diagnostics)| ide_plugin::FileProblems { path: to_ipc(&file), source, diagnostics })
+            .collect())
     }
 
     fn projects(&self) -> Vec<PathBuf> {
@@ -483,6 +556,29 @@ impl PluginWorkspace for HostWorkspace {
         Ok(())
     }
 
+    fn set_script_libraries(
+        &self,
+        plugin: &str,
+        root: &Path,
+        libraries: ide_lsp::ScriptLibraries,
+    ) -> Result<(), HostError> {
+        let project = self
+            .projects()
+            .into_iter()
+            .find(|p| p.root == root && !p.light)
+            .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
+        project.lsp.set_script_libraries(plugin, libraries);
+        Ok(())
+    }
+
+    fn retain_script_libraries(&self, plugin: &str, keep: &dyn Fn(&Path) -> bool) {
+        for project in self.projects() {
+            if !keep(&project.root) {
+                project.lsp.set_script_libraries(plugin, Default::default());
+            }
+        }
+    }
+
     fn clear_project_structure(&self, plugin: &str) {
         let Some(host) = self.0.upgrade() else { return };
         for project in self.projects() {
@@ -496,7 +592,7 @@ impl PluginWorkspace for HostWorkspace {
         let project = HostWorkspace::project_covering(self, root)
             .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
         let settings = project.settings.effective();
-        let model = crate::ops::build::load(&project.root, &project.build_cache_dir(), &settings);
+        let model = crate::ops::build::load(&crate::ops::build::workspace::window_scope(&project));
         Ok(crate::plugins::build_graph::discover_artifacts(&project.root, &model, &settings))
     }
 
@@ -557,6 +653,38 @@ impl PluginWorkspace for HostWorkspace {
         }
     }
 
+    fn vcs_backend_at(&self, client: Option<&str>, root: &Path) -> Option<Arc<dyn ide_vcs::Backend>> {
+        let host = self.0.upgrade()?;
+        let project = host.project(client?).ok()?;
+        if !project.is_trusted() {
+            return None;
+        }
+        let root = ide_core::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        // Only the invoking window's project: another project's exclusive working copy is not
+        // this window's to commit, and a nested backend does not guess a parent selection.
+        project.backend_at(Some(&root))
+    }
+
+    fn vcs_mark_resolved(&self, client: Option<&str>, root: &Path, path: &Path) -> Result<PathBuf, HostError> {
+        let project = self
+            .project_for(client, root)
+            .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
+        if !project.is_trusted() {
+            return Err(HostError::Denied("the project is not trusted".into()));
+        }
+        // `path` is a real path; the repositories know the file under the project root.
+        let path = ide_core::canonicalize(&project.root)
+            .ok()
+            .and_then(|real| Some(project.root.join(path.strip_prefix(real).ok()?)))
+            .unwrap_or_else(|| path.to_path_buf());
+        crate::ops::vcs::commands::mark_conflict_resolved(&project, &path).map_err(|e| match e.kind {
+            ide_core::error::ErrorKind::InvalidInput => HostError::Invalid(e.message),
+            ide_core::error::ErrorKind::Unavailable => HostError::NotFound(e.message),
+            _ => failed(e.message),
+        })?;
+        Ok(path)
+    }
+
     fn project_of(&self, window: &str) -> Option<PathBuf> {
         self.0.upgrade()?.project(window).ok().map(|p| p.root.clone())
     }
@@ -612,16 +740,14 @@ impl PluginWorkspace for HostWorkspace {
     }
 
     fn plugin_settings(&self, plugin: &str, root: Option<&Path>) -> serde_json::Map<String, serde_json::Value> {
-        let Some(host) = self.0.upgrade() else { return serde_json::Map::new() };
-        // A member root reads the settings of the group's project, like the
-        // group's own root does.
-        let settings = match root.and_then(|r| host.projects().into_iter().find(|p| p.root == r)) {
-            Some(p) => p.settings.effective(),
-            None => match root.map(|r| HostWorkspace::project_covering(self, r)) {
-                Some(Some(p)) => p.settings.effective(),
-                _ => host.global_settings.effective(),
-            },
-        };
-        settings.plugins.get(plugin).cloned().unwrap_or_default()
+        self.read_effective_settings(root, |settings| settings.plugins.get(plugin).cloned().unwrap_or_default())
+            .unwrap_or_default()
+    }
+
+    fn plugin_setting(&self, plugin: &str, root: Option<&Path>, key: &str) -> Option<serde_json::Value> {
+        self.read_effective_settings(root, |settings| {
+            settings.plugins.get(plugin).and_then(|entries| entries.get(key)).cloned()
+        })
+        .flatten()
     }
 }

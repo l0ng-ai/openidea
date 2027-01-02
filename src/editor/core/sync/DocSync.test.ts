@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { ChangeSet, Text } from "@codemirror/state";
 import type { IdeError, TextChange } from "@/platform/ipc";
-import { DocSync, toTextChanges } from "./DocSync";
+import { DocSync, toTextChanges, utf8Length } from "./DocSync";
 import { minimalChanges } from "./diff";
 
 function apply(text: string, changes: TextChange[]) {
@@ -533,6 +533,120 @@ describe("DocSync", () => {
       expect(sync.idle).toBe(true);
       expect(view.text.toString()).toBe(server.text);
     }
+  });
+});
+
+describe("utf8Length", () => {
+  it("counts UTF-8 bytes for ASCII, 2-byte, 3-byte and surrogate code units", () => {
+    expect(utf8Length("abc")).toBe(3);
+    expect(utf8Length("é")).toBe(2);
+    expect(utf8Length("世界")).toBe(6);
+    expect(utf8Length("😀")).toBe(4);
+    expect(utf8Length("\uD83D")).toBe(3);
+    expect(utf8Length("\uDE00")).toBe(3);
+    expect(utf8Length("a\r\né😀")).toBe(9);
+  });
+});
+
+describe("utf8Bytes", () => {
+  const expectBytes = (sync: DocSync) => expect(sync.utf8Bytes).toBe(utf8Length(sync.localText.toString()));
+
+  it("tracks local edits, multi-range changes and remote patches", async () => {
+    const initial = "héllo\r\n世界😀\n";
+    const { server, sync, type, frame, view } = setup(initial);
+    expect(sync.utf8Bytes).toBe(utf8Length(initial));
+
+    type(0, 0, "😀");
+    expectBytes(sync);
+    type(1, 2, ""); // deletes the low surrogate of the inserted pair
+    expectBytes(sync);
+    type(sync.localText.length, sync.localText.length, "\r\ncafé");
+    expectBytes(sync);
+    type(2, 3, "世");
+    expectBytes(sync);
+
+    const cs = ChangeSet.of(
+      [
+        { from: 0, to: 0, insert: "α" },
+        { from: view.text.length, to: view.text.length, insert: "中" },
+      ],
+      view.text.length,
+    );
+    view.text = cs.apply(view.text);
+    sync.local(cs);
+    expectBytes(sync);
+
+    frame(); // the buffered edits become inflight
+    sync.remote(server.patch([{ from: 0, to: 1, insert: "😀" }]));
+    expectBytes(sync);
+    await server.processAll();
+    await flushMicrotasks();
+    expectBytes(sync);
+    expect(server.text).toBe(sync.localText.toString());
+
+    // ChangeSet.of splits inserted text on /\r\n?|\n/, so the patch inserts LF to keep server.text comparable.
+    sync.remote(server.patch([{ from: server.text.length, to: server.text.length, insert: "\n中" }]));
+    expectBytes(sync);
+    expect(server.text).toBe(sync.localText.toString());
+
+    // Remote changes whose boundaries split a surrogate pair in the old or the new text.
+    const pairAt = server.text.indexOf("😀");
+    sync.remote(server.patch([{ from: pairAt + 1, to: pairAt + 2, insert: "" }]));
+    expectBytes(sync);
+    sync.remote(server.patch([{ from: pairAt + 1, to: pairAt + 1, insert: "\uDE00" }]));
+    expectBytes(sync);
+    expect(server.text).toBe(sync.localText.toString());
+  });
+
+  it("stays exact through snapshot rebases, resume and hard resyncs", async () => {
+    const initial = 'let a = "😀";\r\n世 = 1;';
+    const { server, sync, type, frame, host } = setup(initial);
+    expect(sync.utf8Bytes).toBe(utf8Length(initial));
+
+    // A lost patch forces a snapshot rebase while local typing is kept.
+    vi.useFakeTimers();
+    try {
+      type(10, 10, " // 😀"); // splits the existing surrogate pair
+      expectBytes(sync);
+      frame();
+      server.patch([{ from: 0, to: 3, insert: "var" }]); // event lost
+      await server.processAll();
+      type(0, 0, "é");
+      expectBytes(sync);
+      await vi.advanceTimersByTimeAsync(100);
+      await server.processAll();
+      await flushMicrotasks();
+      expectBytes(sync);
+      expect(sync.idle).toBe(true);
+      expect(sync.localText.toString()).toBe(server.text);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Resume after a missed remote patch rebases local edits over the snapshot.
+    sync.pause();
+    type(0, 0, "😀");
+    expectBytes(sync);
+    frame();
+    server.patch([{ from: server.text.length, to: server.text.length, insert: "中" }]);
+    sync.resume(await server.transport.snapshot());
+    expectBytes(sync);
+    await server.processAll();
+    await flushMicrotasks();
+    expectBytes(sync);
+    expect(sync.idle).toBe(true);
+    expect(sync.localText.toString()).toBe(server.text);
+
+    // Hard resync adopts the snapshot text and drops local changes.
+    server.failNext = { kind: "permissionDenied", message: "read-only" };
+    type(0, 0, "😀");
+    expectBytes(sync);
+    frame();
+    await server.processAll();
+    await flushMicrotasks();
+    expectBytes(sync);
+    expect(sync.localText.toString()).toBe(server.text);
+    expect(host.onDiscarded).toHaveBeenCalled();
   });
 });
 

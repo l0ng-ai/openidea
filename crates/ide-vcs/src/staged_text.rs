@@ -100,7 +100,7 @@ fn updated_text(bytes: &[u8], text: &str, encoding: TextEncoding) -> IdeResult<O
     Ok(Some(encode(&updated, encoding, has_bom(bytes, encoding))?))
 }
 
-fn publish_index(mut lock: gix::lock::File, path: &Path, scratch: &TempIndex) -> IdeResult<()> {
+pub(crate) fn publish_index(mut lock: gix::lock::File, path: &Path, scratch: &TempIndex) -> IdeResult<()> {
     let permissions = fs::metadata(path)?.permissions();
     let mut result = File::open(scratch.path())?;
     lock.with_mut(|out| {
@@ -193,6 +193,7 @@ impl Repo {
         let Some(contents) = updated_text(&bytes, text, encoding)? else {
             return Ok(current);
         };
+        write::require_unfiltered(self, &rel)?;
 
         // Let Git update the complete index, including its extensions, while its usual
         // lock protects the input version and prevents a concurrent writer from losing edits.

@@ -8,7 +8,7 @@ import type { DbCompletion, InlayHint } from "@/platform/ipc";
 import { analyzeInserts, valuesSlot, type ColumnSpan, type InsertSelect, type InsertValues } from "./sql/analyze";
 import { identName } from "./sql/lexer";
 import { nameMatcher, type SqlDriver } from "./sql/dialect";
-import { sourceOf } from "./sqlSupport";
+import { exceedsSqlCodeInsightLimit, sourceOf } from "./sqlSupport";
 import { useDatabase } from "./store";
 
 function targetTable(target: InsertValues["target"], model: DbCompletion | null, driver: SqlDriver) {
@@ -31,10 +31,10 @@ function selectNames(list: InsertSelect, model: DbCompletion | null, driver: Sql
 }
 
 export function valuesInfo(path: string): Extension {
-  const parse = (state: EditorState, driver: SqlDriver) => ({
-    driver,
-    ...analyzeInserts(state.doc.toString(), driver),
-  });
+  const parse = (state: EditorState, driver: SqlDriver) =>
+    exceedsSqlCodeInsightLimit(state.doc)
+      ? { driver, values: [], selects: [] }
+      : { driver, ...analyzeInserts(state.doc.toString(), driver) };
   const parsed = StateField.define<ReturnType<typeof parse>>({
     create: (state) => parse(state, sourceOf(path).driver),
     update(value, tr) {

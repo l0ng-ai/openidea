@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import type { Location, OutlineItem } from "@/platform/ipc";
+import { iconAreaExtension, iconAreaSource } from "@/editor/core/cm/iconArea";
+import type { Location, OutlineItem, Pos } from "@/platform/ipc";
 import { codeLenses, type EditorDocContext } from "@/editor/api";
 import { lspDoc } from "./lsp";
 
@@ -30,7 +31,8 @@ vi.mock("@tauri-apps/api/core", async (orig) => ({
 const { implementationsLens } = await import("./implementationLens");
 const { useLspPopup } = await import("./popupStore");
 const { useProject } = await import("@/platform/project");
-const { noteOtherChanges } = await import("@/editor/navigation/implementationGutter");
+const { implementationGutter, noteOtherChanges } = await import("@/editor/navigation/implementationGutter");
+const { foregroundStarted } = await import("./foreground");
 const { emitLocalIdeEvent } = await import("@/platform/ipc");
 
 const ctx = { doc: 7, path: "/p/A.java", language: "java", uiMode: "Java", readOnly: false };
@@ -185,6 +187,37 @@ describe("implementationsLens", () => {
     expect(titles(view)).toEqual([]);
   });
 
+  it("stops automatic implementation and hierarchy requests after disabling Inheritors", async () => {
+    const setInheritors = (codeVisionInheritors: boolean) => {
+      const inlay = { codeVision: true, codeVisionInheritors, codeVisionUsages: true, codeVisionAuthor: true };
+      useProject.setState({ settings: { editor: { inlay, gutterIconsDisabled: ["inheritors", "supers"] } } as never });
+    };
+    const refresh = async () => {
+      ipc.lspImplementations.mockClear();
+      ipc.lspTypeHierarchy.mockClear();
+      for (let n = 0; n < 12; n++) {
+        noteOtherChanges();
+        emitLocalIdeEvent({ type: "fsChanged", created: [], modified: ["/p/Another.java"], removed: [] });
+        // oxlint-disable-next-line no-await-in-loop -- let the editor settle between distinct refreshes
+        await vi.advanceTimersByTimeAsync(5000);
+      }
+      return ipc.lspImplementations.mock.calls.length;
+    };
+    setInheritors(true);
+    const view = editor();
+    await settle();
+    expect(await refresh()).toBe(12);
+    setInheritors(false);
+    await settle();
+    expect(await refresh()).toBe(0);
+    expect(titles(view)).toEqual([]);
+    expect(ipc.lspTypeHierarchy).not.toHaveBeenCalled();
+    setInheritors(true);
+    await settle();
+    expect(ipc.lspImplementations).toHaveBeenCalledOnce();
+    expect(titles(view)).toContain("2 implementations");
+  });
+
   it("recomputes when another file changes", async () => {
     editor();
     await settle();
@@ -193,6 +226,28 @@ describe("implementationsLens", () => {
     emitLocalIdeEvent({ type: "fsChanged", created: ["/p/one.rs"], modified: [], removed: [] });
     await settle();
     expect(ipc.lspImplementations.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("asks nothing when its own file is saved, and asks again when another file changes", async () => {
+    editor();
+    await settle();
+    ipc.lspImplementations.mockClear();
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [ctx.path], removed: [] });
+    await settle();
+    expect(ipc.lspImplementations).not.toHaveBeenCalled();
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: ["/p/Other.java"], removed: [] });
+    await settle();
+    expect(ipc.lspImplementations).toHaveBeenCalledOnce();
+  });
+
+  it("asks again when saved after the server withdrew its answer", async () => {
+    ipc.lspImplementations.mockResolvedValueOnce({ status: "error", error: { kind: "cancelled", message: "" } });
+    const view = editor();
+    await settle();
+    expect(titles(view)).toEqual([]);
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [ctx.path], removed: [] });
+    await settle();
+    expect(titles(view)).toContain("2 implementations");
   });
 
   it("opens the gutter marker's chooser on click", async () => {
@@ -220,5 +275,249 @@ describe("implementationsLens", () => {
       expect(popup.title).toContain("Choose Implementation");
       expect(popup.items.map((i) => i.location?.path)).toEqual(["/p/one.rs", "/p/two.rs"]);
     }
+  });
+
+  it("refreshes implementations on codeLens and javaClasspath without reopening closed supertype files", async () => {
+    const superFile = "/p/Base.java";
+    const superRange = loc(superFile, 0).range;
+    ipc.docOpen.mockResolvedValue(ok({ id: 99 }));
+    ipc.lspTypeHierarchy.mockImplementation(async (_req: number, doc: number, _pos: Pos, direction: string) =>
+      direction === "incoming" && doc === ctx.doc
+        ? ok([{ name: "Base", kind: "interface", path: superFile, range: superRange, selectionRange: superRange }])
+        : ok([]),
+    );
+    ipc.lspImplementations.mockResolvedValueOnce(ok([]));
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: DOC,
+        extensions: [lspDoc.of(ctx), iconAreaExtension, implementationGutter(ctx), implementationsLens()],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    await settle();
+    expect(titles(view)).toEqual([]);
+    const closedOpens = ipc.docOpen.mock.calls.filter((c) => c[0] === superFile).length;
+    expect(closedOpens).toBeGreaterThan(0);
+
+    ipc.lspImplementations.mockImplementation(async (_req: number, _doc: number, positions: []) =>
+      ok(positions.map(() => [loc("/p/impl.java", 0)])),
+    );
+    emitLocalIdeEvent({ type: "lspRefresh", server: 1, kind: "codeLens" });
+    await settle();
+    expect(titles(view)).toContain("1 implementation");
+    expect(ipc.docOpen.mock.calls.filter((c) => c[0] === superFile)).toHaveLength(closedOpens);
+
+    ipc.lspImplementations.mockImplementation(async (_req: number, _doc: number, positions: []) =>
+      ok(positions.map(() => [loc("/p/impl1.java", 0), loc("/p/impl2.java", 0)])),
+    );
+    emitLocalIdeEvent({ type: "lspRefresh", server: 1, kind: "javaClasspath" });
+    await settle();
+    expect(titles(view)).toContain("2 implementations");
+    expect(ipc.docOpen.mock.calls.filter((c) => c[0] === superFile)).toHaveLength(closedOpens);
+  });
+
+  it("does not freeze empty implementations computed while a server is busy indexing", async () => {
+    emitLocalIdeEvent({ type: "languageServer", server: 42, name: "java-analyzer", status: "busy", message: null });
+    ipc.lspImplementations.mockResolvedValueOnce(ok([]));
+    const view = editor();
+    await settle();
+    expect(titles(view)).toEqual([]);
+
+    ipc.lspImplementations.mockImplementation(async (_req: number, _doc: number, positions: []) =>
+      ok(positions.map(() => [loc("/p/impl.java", 0)])),
+    );
+    await vi.advanceTimersByTimeAsync(2000);
+    emitLocalIdeEvent({ type: "languageServer", server: 42, name: "java-analyzer", status: "ready", message: null });
+    await settle();
+    expect(titles(view)).toContain("1 implementation");
+  });
+});
+
+describe("the lens and the gutter markers of one document", () => {
+  type Answer = Awaited<ReturnType<typeof ipc.lspImplementations>>;
+  const cancelled = { status: "error" as const, error: { kind: "cancelled", message: "" } };
+  const failed = { status: "error" as const, error: { kind: "internal", message: "server error" } };
+
+  /** Requests stay open until answered; cancelling one answers it as the backend does. */
+  function holdRequests() {
+    const open: { request: number; positions: Pos[]; answer: (a: Answer) => void }[] = [];
+    ipc.lspImplementations.mockImplementation(
+      (request: number, _doc: number, positions: Pos[]) =>
+        new Promise((answer) => open.push({ request, positions, answer })),
+    );
+    ipc.cancelRequest.mockImplementation(async (id) => {
+      open.find((r) => r.request === id)?.answer(cancelled);
+    });
+    return open;
+  }
+  const answered = (positions: Pos[]) => ok(positions.map(() => [loc("/p/one.rs", 0)]));
+  const lines = (positions: Pos[]) => positions.map((p) => p.line);
+  const markers = (view: EditorView) => view.dom.querySelectorAll('[class*="cm-openidea-lineMarker-"]').length;
+  /** Also those outside the rendered lines. */
+  const placedMarkers = (view: EditorView) =>
+    view.state.facet(iconAreaSource).reduce((n, s) => n + s.markers(view).size, 0);
+  const ALL_LINES = [0, 1, 3, 4, 5, 6];
+
+  /** `gutterFirst`: which of the two starts its pass, and so asks, first. */
+  function both(gutterFirst = true, doc = DOC) {
+    const gutter = [iconAreaExtension, implementationGutter(ctx)];
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        extensions: [lspDoc.of(ctx), gutterFirst ? [gutter, implementationsLens()] : [implementationsLens(), gutter]],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    return view;
+  }
+
+  beforeEach(() => {
+    useProject.setState({
+      settings: {
+        editor: {
+          showGutterIcons: true,
+          gutterIconsDisabled: [],
+          inlay: { codeVision: true, codeVisionInheritors: true },
+        },
+      } as never,
+    });
+  });
+  afterEach(() => {
+    ipc.cancelRequest.mockReset().mockImplementation(async () => {});
+  });
+
+  it.each([{ first: "gutter" }, { first: "lens" }])(
+    "ask for each declaration once when the $first starts first",
+    async ({ first }) => {
+      ipc.lspImplementations.mockImplementation(async (_req: number, _doc: number, positions: Pos[]) => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return answered(positions);
+      });
+      const view = both(first === "gutter");
+      await settle();
+      const asked = ipc.lspImplementations.mock.calls.flatMap((c) => lines(c[2] as Pos[]));
+      expect(asked.sort()).toEqual(ALL_LINES);
+      expect(titles(view)).toHaveLength(6);
+      expect(markers(view)).toBe(6);
+    },
+  );
+
+  it("shows the lens without waiting for the gutter's super methods", async () => {
+    ipc.lspTypeHierarchy.mockImplementation((_req: number, _doc: number, _pos: Pos, direction: string) =>
+      direction === "incoming" ? new Promise(() => {}) : Promise.resolve(ok([])),
+    );
+    const view = both();
+    await settle();
+    expect(ipc.lspTypeHierarchy.mock.calls.some((c) => c[3] === "incoming")).toBe(true);
+    expect(titles(view)).toHaveLength(6);
+    expect(markers(view)).toBe(0);
+  });
+
+  it.each([{ first: "gutter" }, { first: "lens" }])(
+    "take turns batch by batch when the $first starts first",
+    async ({ first }) => {
+      const n = 150;
+      const text = Array.from({ length: n }, (_, i) => `class C${i} {}`).join("\n");
+      ipc.docOutline.mockImplementation(async () =>
+        ok(Array.from({ length: n }, (_, i) => ({ ...item("C", "class", 0, 6), ...at(i) }))),
+      );
+      const at = (line: number) => ({
+        range: { start: { line, col: 0 }, end: { line, col: 10 } },
+        selection_range: { start: { line, col: 6 }, end: { line, col: 7 } },
+      });
+      const open = holdRequests();
+      const view = both(first === "gutter", text);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(open).toHaveLength(1);
+      open[0]!.answer(answered(open[0]!.positions));
+      await flush();
+      // The first batch answered both: they show it, and only one of them asks for the second.
+      expect(titles(view)).toHaveLength(60);
+      expect(placedMarkers(view)).toBe(60);
+      expect(open).toHaveLength(2);
+    },
+  );
+
+  it("the lens asks itself when the gutter's request is cancelled", async () => {
+    const open = holdRequests();
+    const view = both();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(open).toHaveLength(1);
+    open[0]!.answer(cancelled);
+    await flush();
+    expect(open).toHaveLength(2);
+    expect(lines(open[1]!.positions)).toEqual(ALL_LINES);
+    open[1]!.answer(answered(open[1]!.positions));
+    await flush();
+    expect(titles(view)).toHaveLength(6);
+  });
+
+  it("the lens asks itself when the gutter's request fails", async () => {
+    const open = holdRequests();
+    const view = both();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(open).toHaveLength(1);
+    open[0]!.answer(failed);
+    await flush();
+    expect(open).toHaveLength(2);
+    expect(lines(open[1]!.positions)).toEqual(ALL_LINES);
+    open[1]!.answer(answered(open[1]!.positions));
+    await flush();
+    expect(titles(view)).toHaveLength(6);
+  });
+
+  it("a pass that waited asks nothing about text edited meanwhile", async () => {
+    const open = holdRequests();
+    const view = both();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(open).toHaveLength(1);
+    view.dispatch({ changes: { from: view.state.doc.length, insert: "\n" } });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(open).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(open).toHaveLength(2);
+    open[1]!.answer(answered(open[1]!.positions));
+    await flush();
+    expect(titles(view)).toHaveLength(6);
+    expect(markers(view)).toBe(6);
+  });
+
+  it("cancels the subtypes walk of a lens pass that an edit made stale, so the gutter need not wait for it", async () => {
+    const asked: number[] = [];
+    ipc.docOutline.mockImplementation(async () => {
+      // Two methods of one type with their signatures: its subtypes are walked first.
+      const [foo, bar, baz, qux, base] = outline;
+      const children = base!.children.map((m) => ({ ...m, name: `${m.name}()` }));
+      return ok([foo, bar, baz, qux, { ...base!, children }]);
+    });
+    ipc.lspTypeHierarchy.mockImplementation((request: number) => {
+      asked.push(request);
+      return new Promise(() => {});
+    });
+    const view = both(false);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(asked).toHaveLength(1);
+    view.dispatch({ changes: { from: view.state.doc.length, insert: "\n" } });
+    await flush();
+    expect(ipc.cancelRequest).toHaveBeenCalledWith(asked[0]);
+  });
+
+  it("ask once more after yielding to a request the user waits for", async () => {
+    const open = holdRequests();
+    const view = both();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(open).toHaveLength(1);
+    const done = foregroundStarted();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(open).toHaveLength(1);
+    done();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(open).toHaveLength(2);
+    open[1]!.answer(answered(open[1]!.positions));
+    await flush();
+    expect(titles(view)).toHaveLength(6);
+    expect(markers(view)).toBe(6);
   });
 });

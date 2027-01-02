@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanUpBranchNameOnTyping } from "@/platform/gitRefName";
@@ -50,6 +50,68 @@ describe("prompt dialog with a sanitizer (branch name)", () => {
     await user.paste("feature/add new thing");
     expect(input).toHaveValue("feature/add-new-thing");
     expect(screen.getByRole("button", { name: "Create" })).toBeEnabled();
+  });
+
+  it("leaves the Pinyin composition intact until the IME replaces it with a candidate", async () => {
+    render(<VcsDialogHost />);
+    let result: ReturnType<typeof open> | undefined;
+    act(() => {
+      result = open("feature/ui");
+    });
+    const input = await screen.findByRole<HTMLInputElement>("textbox", { name: "New branch name:" });
+    fireEvent.compositionStart(input);
+    fireEvent.input(input, {
+      target: { value: "feature/xian zhi" },
+      inputType: "insertCompositionText",
+      isComposing: true,
+    });
+    expect(input).toHaveValue("feature/xian zhi");
+    expect(screen.queryByText("Branch name contains invalid characters")).toBeNull();
+    expect(screen.getByRole("button", { name: "Create" })).toBeDisabled();
+
+    fireEvent.input(input, { target: { value: "feature/限制" }, isComposing: true });
+    fireEvent.compositionEnd(input, { data: "限制" });
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
+    await expect(result).resolves.toEqual({ value: "feature/限制", checked: false });
+  });
+
+  it("cleans a composition committed without a final input event and restores the caret", async () => {
+    render(<VcsDialogHost />);
+    act(() => void open("ab"));
+    const input = await screen.findByRole<HTMLInputElement>("textbox", { name: "New branch name:" });
+    fireEvent.compositionStart(input);
+    fireEvent.input(input, { target: { value: "ax  yb" } });
+    expect(input).toHaveValue("ax  yb");
+    input.setSelectionRange(5, 5);
+    fireEvent.compositionEnd(input, { data: "x  y" });
+    expect(input).toHaveValue("ax-yb");
+    expect(input.selectionStart).toBe(4);
+  });
+
+  it("keeps the overwrite decision when composition is cancelled and resets it on the next edit", async () => {
+    render(<VcsDialogHost />);
+    act(() => {
+      void promptText({
+        title: "Create New Branch",
+        label: "New branch name:",
+        initial: "topic",
+        sanitize: cleanUpBranchNameOnTyping,
+        overwriteBranch: (name) => name === "topic",
+      });
+    });
+    const input = await screen.findByRole<HTMLInputElement>("textbox", { name: "New branch name:" });
+    const overwrite = () => screen.getByRole("checkbox", { name: "Overwrite existing branch" });
+    await userEvent.click(overwrite());
+    await userEvent.click(input);
+    fireEvent.compositionStart(input);
+    fireEvent.input(input, { target: { value: "topicxian zhi" }, isComposing: true });
+    fireEvent.compositionEnd(input, { target: { value: "topic" }, data: "" });
+    expect(input).toHaveValue("topic");
+    expect(overwrite()).toBeChecked();
+    await userEvent.keyboard(" x");
+    expect(input).toHaveValue("topic-x");
+    await userEvent.keyboard("{Backspace}{Backspace}");
+    expect(overwrite()).not.toBeChecked();
   });
 
   it("keeps the caret after the rewritten character when editing mid-text", async () => {

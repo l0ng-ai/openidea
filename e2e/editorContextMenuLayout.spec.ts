@@ -76,3 +76,33 @@ test("the editor context menu groups editing, selection search and opening actio
   await expect(menu).toHaveCount(0);
   await expect(page.locator(".cm-content")).toHaveCount(2);
 });
+
+test("right-clicking blank editor space below the code opens the editor menu", async ({ workbench: page }) => {
+  await page.setViewportSize({ width: 650, height: 480 });
+  await page.evaluate(
+    async ({ file, source }) => {
+      const backend = "/src/editor/core/backend.ts";
+      const contributions = "/src/workbench/contributions.ts";
+      const { docBackend } = await import(/* @vite-ignore */ backend);
+      const { editorService } = await import(/* @vite-ignore */ contributions);
+      docBackend().files.set(file, source);
+      await editorService().openFile(file);
+    },
+    { file, source },
+  );
+  await expect(page.locator(".cm-content")).toContainText("sharedToken");
+  const blank = await page.evaluate(async () => {
+    const editorApi = "/src/editor/api.ts";
+    const { activeEditor } = await import(/* @vite-ignore */ editorApi);
+    const { view } = activeEditor();
+    const rect = view.scrollDOM.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: Math.min(rect.bottom - 12, window.innerHeight - 12) };
+  });
+  await page.mouse.click(blank.x, blank.y, { button: "right" });
+  const menu = page.getByRole("menu", { name: "Context menu" });
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: /^Show Context Actions/ })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: /^Find Usages/ })).toBeVisible();
+  // The generic text-field fallback must not win on blank editor space.
+  await expect(page.getByRole("menuitem", { name: "Select All" })).toHaveCount(0);
+});

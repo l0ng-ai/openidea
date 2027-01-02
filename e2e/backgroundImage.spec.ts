@@ -30,8 +30,14 @@ async function webkitFallbackCss(page: Page) {
       }
       for (const rule of Array.from(rules)) {
         if (!("cssRules" in rule) || !(rule as CSSGroupingRule).cssText.includes("-webkit-filter(")) continue;
+        // Under `:root`, so the copy outranks the layered rule wherever the dev server inserts
+        // that stylesheet, before or after this one.
         return Array.from((rule as CSSGroupingRule).cssRules)
-          .map((inner) => inner.cssText)
+          .map((inner) => {
+            const style = inner as CSSStyleRule;
+            const selectors = style.selectorText.split(",").map((selector) => `:root ${selector.trim()}`);
+            return `${selectors.join(", ")} { ${style.style.cssText} }`;
+          })
           .join("\n");
       }
     }
@@ -153,4 +159,93 @@ test("the background image stays behind editor text and tool window labels", asy
       expect(imagePixels, `${surface} filter fallback paints the image before color-mix()`).toBeGreaterThan(0);
     }
   }
+});
+
+test("a Markdown tab draws the background image fixed to the window, not once per pane (#10680)", async ({
+  workbench: page,
+}) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const appearance = "/src/features/settings/appearanceRuntime.ts";
+    const { applyBackgroundImage } = await import(/* @vite-ignore */ appearance);
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 2;
+    canvas.getContext("2d")!.fillRect(0, 0, 2, 2);
+    window.__ipc.handlers.fs_read_image = () => canvas.toDataURL();
+    applyBackgroundImage({ path: "/image.png", opacity: 50, fill: "scale", anchor: "top" });
+  });
+  await openFromTree(page, "README.md");
+  const scroller = page.locator(".cm-scroller").filter({ visible: true }).first();
+  await expect(scroller).toBeVisible();
+  // A transformed ancestor ties a fixed background to itself: each pane would draw its own copy.
+  const transformed = await scroller.evaluate((el) => {
+    const found: string[] = [];
+    for (let node = el.parentElement; node; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (style.transform !== "none" || style.willChange.includes("transform")) found.push(node.className);
+    }
+    return found;
+  });
+  expect(transformed).toEqual([]);
+});
+
+test("the editor gutter paints the background image under its own colour (#10681)", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const appearance = "/src/features/settings/appearanceRuntime.ts";
+    const { applyBackgroundImage } = await import(/* @vite-ignore */ appearance);
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 2;
+    canvas.getContext("2d")!.fillRect(0, 0, 2, 2);
+    window.__ipc.handlers.fs_read_image = () => canvas.toDataURL();
+    applyBackgroundImage({ path: "/image.png", opacity: 50, fill: "scale", anchor: "top" });
+  });
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue("--background-image")))
+    .toContain("blob:");
+  const editor = await openFromTree(page, "build.gradle.kts");
+  await expect(editor.locator(".cm-gutters")).toHaveCSS("background-image", /url\(/);
+});
+
+test("This project only keeps the image in the project's settings and Apply shows it", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const [project, schema, actions] = [
+      "/src/platform/project.ts",
+      "/src/features/settings/model/schema.ts",
+      "/src/platform/actions.ts",
+    ];
+    const { useProject } = await import(/* @vite-ignore */ project);
+    const { setAt, validateSettings } = await import(/* @vite-ignore */ schema);
+    const global = validateSettings(useProject.getState().settings);
+    let own = global;
+    let inProject = false;
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 2;
+    canvas.getContext("2d")!.fillRect(0, 0, 2, 2);
+    Object.assign(window.__ipc.handlers, {
+      fs_read_image: () => canvas.toDataURL(),
+      settings_get: () => own,
+      settings_get_global: () => global,
+      settings_project_has: () => inProject,
+      settings_set: ({ scope, key, value }: Record<string, string>) => {
+        inProject = scope === "project";
+        return (own = setAt(own, key, JSON.parse(value!)));
+      },
+    });
+    const { executeAction } = await import(/* @vite-ignore */ actions);
+    await executeAction("file.settings", "appearance");
+  });
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  await dialog.getByRole("checkbox", { name: "This project only" }).click();
+  await dialog.getByRole("textbox", { name: /^Image/ }).fill("/pics/a.png");
+  await dialog.getByRole("button", { name: "Apply", exact: true }).click();
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue("--background-image")))
+    .toContain("blob:");
+  const writes = await page.evaluate(() =>
+    window.__ipc.calls.filter((c) => c.cmd === "settings_set").map((c) => c.args as Record<string, string>),
+  );
+  expect(writes.map(({ scope, key }) => [scope, key])).toEqual([["project", "appearance.backgroundImage"]]);
+  await expect(dialog.getByRole("checkbox", { name: "This project only" })).toBeChecked();
 });

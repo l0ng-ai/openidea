@@ -58,7 +58,7 @@ fn unresolved(messages: &[String]) -> bool {
 #[ignore = "requires a Docker daemon, basedpyright and OPENIDEA_DOCKER_TEST_DIR"]
 async fn compose_target_is_the_python_interpreter() {
     let root = PathBuf::from(std::env::var("OPENIDEA_DOCKER_TEST_DIR").expect("OPENIDEA_DOCKER_TEST_DIR"));
-    let root = dunce::canonicalize(root).unwrap();
+    let root = ide_core::canonicalize(root).unwrap();
     let files = [
         ("compose.yaml", "services:\n  web:\n    build: .\n    volumes:\n      - .:/app\n    working_dir: /app\n"),
         (

@@ -12,7 +12,7 @@ mod common;
 
 use ide_core::{ChangeSet, DocId, IdeEvent, Pos, Range, RequestId, TextChange};
 use ide_host::{Host, HostConfig, ops};
-use ide_lsp::types::{FormatOptions, GotoKind};
+use ide_lsp::types::{FormatOptions, GotoKind, ReferenceAccess, References};
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -216,7 +216,7 @@ impl Smoke {
         warm_up: Duration,
     ) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join(fixture);
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join(fixture);
         copy_dir(&fixture_dir(fixture), &root);
         for (path, text) in files {
             let path = root.join(path);
@@ -235,6 +235,26 @@ impl Smoke {
             }),
             ..common::host_config(&app)
         }));
+        if language == "web_ls" {
+            // Select the second choice even on hosts that have every primary server.
+            for name in [
+                "vtsls",
+                "vscode-html-language-server",
+                "vscode-css-language-server",
+                "vue-language-server",
+                "svelte-language-server",
+                "astro-ls",
+                "angular-language-server",
+            ] {
+                host.global_settings
+                    .set(
+                        ide_workspace::settings::SettingsScope::Global,
+                        &format!("languageServers.{name}.enabled"),
+                        false.into(),
+                    )
+                    .unwrap();
+            }
+        }
         if language == "java" {
             // The Java checks assert jdtls diagnostics, actions and restart events.
             host.global_settings
@@ -396,12 +416,53 @@ impl Smoke {
                 true,
                 true,
                 false,
+                false,
                 ops::Channel::new(|_| {}),
             )
             .await;
             match &found {
                 Ok(r) if want.is_subset(&self.files(r.locations.iter().map(|l| l.path.clone()))) => Ok(()),
                 _ => Err(found.map(|r| self.files(r.locations.into_iter().map(|l| l.path)))),
+            }
+        })
+        .await;
+    }
+
+    async fn usage_access(&self, of: At, expected: &[(At, ReferenceAccess)]) {
+        let (doc, pos) = self.locate(of).await;
+        let mut want = Vec::new();
+        for (usage, access) in expected {
+            let (_, start) = self.locate(*usage).await;
+            want.push((self.path(usage.file), start, access));
+        }
+        self.retry("usage access", self.warm_up, || async {
+            let found = ops::lsp::lsp_references(
+                &self.host,
+                WINDOW,
+                RequestId(1),
+                doc,
+                pos,
+                true,
+                true,
+                false,
+                false,
+                ops::Channel::new(|_| {}),
+            )
+            .await;
+            let matches = |refs: &References| {
+                want.iter().all(|(path, start, access)| {
+                    refs.classified.iter().any(|r| {
+                        *r.location.path == **path
+                            && r.location.range.start == *start
+                            && r.access
+                                .as_ref()
+                                .is_some_and(|a| std::mem::discriminant(a) == std::mem::discriminant(access))
+                    })
+                })
+            };
+            match &found {
+                Ok(refs) if matches(refs) => Ok(()),
+                _ => Err(found),
             }
         })
         .await;
@@ -423,7 +484,16 @@ impl Smoke {
         let (doc, pos, before) = self.type_line(line).await;
         let trigger = line.text.ends_with('.').then(|| ".".to_string());
         self.retry("completion", self.warm_up, || async {
-            let found = ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(3), doc, pos, trigger.clone()).await;
+            let found = ops::lsp::lsp_completion(
+                &self.host,
+                WINDOW,
+                RequestId(3),
+                doc,
+                pos,
+                trigger.clone(),
+                ops::Channel::new(|_| {}),
+            )
+            .await;
             match &found {
                 Ok(list)
                     if list.items.iter().any(|i| i.label == offers || i.filter_text.as_deref() == Some(offers)) =>
@@ -537,7 +607,14 @@ impl Smoke {
             Indent::Spaces(n) => (n, true),
             Indent::Tabs => (4, false),
         };
-        let options = FormatOptions { tab_size, insert_spaces, on_save: false, tool: None };
+        let options = FormatOptions {
+            tab_size,
+            insert_spaces,
+            on_save: false,
+            tool: None,
+            lsp_only: false,
+            indent_chosen: false,
+        };
         let text = self
             .retry("format", self.warm_up, || async {
                 let edits = ops::lsp::lsp_format(&self.host, WINDOW, doc, None, options.clone()).await;
@@ -622,7 +699,9 @@ impl Smoke {
         let (doc, pos, before) = self.type_line(a.typed).await;
         assert!(!before.contains(a.result), "{a:?}: the file already contains the result");
         self.retry("auto-import completion", self.warm_up, || async {
-            let list = ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(6), doc, pos, None).await;
+            let list =
+                ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(6), doc, pos, None, ops::Channel::new(|_| {}))
+                    .await;
             let items = match &list {
                 Ok(l) => l.items.iter().filter(|i| i.label == a.label).cloned().collect::<Vec<_>>(),
                 Err(e) => return Err(format!("{e}")),
@@ -662,7 +741,9 @@ impl Smoke {
     async fn not_offered(&self, typed: Typed, label: &str, control: &str) {
         let (doc, pos, before) = self.type_line(typed).await;
         self.retry("completion without the item", self.warm_up, || async {
-            let list = ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(7), doc, pos, None).await;
+            let list =
+                ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(7), doc, pos, None, ops::Channel::new(|_| {}))
+                    .await;
             let labels: Vec<String> = match list {
                 Ok(l) => l.items.into_iter().map(|i| i.label).collect(),
                 Err(e) => vec![e.to_string()],
@@ -987,12 +1068,187 @@ async fn typescript() {
     smoke("typescript", TYPESCRIPT).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs web-ls on PATH"]
+async fn web_ls() {
+    let smoke = Smoke::open(
+        "web_ls",
+        "ts-app",
+        &[
+            ("index.html", "<div title=\"\u{1f30d}\" class=\"panel\"></div>\n"),
+            ("style.css", ".panel { color: red; }\n"),
+        ],
+        Duration::from_secs(30),
+    )
+    .await;
+    let usage = at("index.html", "class=", "panel");
+    let rule = at("style.css", ".panel", "panel");
+    smoke.definition(usage, rule).await;
+    smoke.references(rule, &["index.html"]).await;
+    smoke.rename(usage, "card", &["index.html", "style.css"]).await;
+    smoke.doc("src/index.ts").await;
+    let servers = ops::lsp::lsp_servers(&smoke.host, WINDOW).unwrap();
+    assert_eq!(servers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["web-ls"]);
+    smoke.run(&TYPESCRIPT).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs web-ls on PATH"]
+async fn web_ls_scripts_and_styles() {
+    let smoke = Smoke::open(
+        "web_ls",
+        "ts-app",
+        &[
+            ("src/App.vue", "<template><span /></template>\n"),
+            ("src/Counter.svelte", "<p>Hello</p>\n"),
+            ("src/Page.astro", "<p>Hello</p>\n"),
+            ("src/app.js", "const count = 42;\nconsole.log(count);\n"),
+            ("src/index.html", "<main>\n</main>\n"),
+            ("src/base.css", ".panel {\n  color: red;\n}\n"),
+            ("src/_theme.scss", "$gap: 4px;\n"),
+            ("src/app.scss", "@use './theme';\n.item { padding: theme.$gap; }\n"),
+            ("src/site.less", ".item { color: red; }\n"),
+            ("src/panel.tsx", "export const panelView = <p className=\"panel\" />;\n"),
+            ("src/card.jsx", "export const card = <div className=\"panel\" />;\n"),
+        ],
+        Duration::from_secs(15),
+    )
+    .await
+    .named("web_ls_scripts_and_styles");
+    for file in ["src/index.ts", "src/App.vue", "src/Counter.svelte", "src/Page.astro"] {
+        smoke.doc(file).await;
+    }
+    let count = at("src/app.js", "console.log", "count");
+    smoke.definition(count, at("src/app.js", "const count", "count")).await;
+    smoke.hover(count, "42").await;
+    smoke.completion(typed("src/app.js", "const count", "count."), "toFixed").await;
+    smoke.completion(typed("src/index.html", "<main>", "<di"), "div").await;
+    smoke.completion(typed("src/base.css", ".panel", "  col"), "color").await;
+    for file in ["src/base.css", "src/site.less"] {
+        smoke.hover(at(file, "color: red", "color"), "color").await;
+    }
+    smoke.definition(at("src/app.scss", "padding", "gap"), at("src/_theme.scss", "$gap", "gap")).await;
+    for file in ["src/panel.tsx", "src/card.jsx"] {
+        smoke.definition(at(file, "className", "panel"), at("src/base.css", ".panel", "panel")).await;
+    }
+    let servers = ops::lsp::lsp_servers(&smoke.host, WINDOW).unwrap();
+    assert_eq!(servers.len(), 1);
+    assert_eq!(servers[0].name, "web-ls");
+    assert_eq!(servers[0].languages.len(), 11);
+    smoke.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs web-ls on PATH"]
+async fn web_ls_css_modules() {
+    let smoke = Smoke::open(
+        "web_ls",
+        "ts-app",
+        &[
+            ("src/a.module.css", ".title { color: red; }\n"),
+            ("src/b.module.css", ".title { color: blue; }\n"),
+            ("src/view.tsx", "import a from './a.module.css';\nimport b from './b.module.css';\nexport const names = [a.title, b.title];\n"),
+        ],
+        Duration::from_secs(15),
+    )
+    .await
+    .named("web_ls_css_modules");
+    let class = at("src/a.module.css", ".title", "title");
+    smoke.definition(at("src/view.tsx", "const names", "title"), class).await;
+    smoke.completion(typed("src/view.tsx", "import b", "const cls = a."), "title").await;
+    smoke.rename(class, "heading", &["src/a.module.css", "src/view.tsx"]).await;
+    assert!(smoke.doc("src/view.tsx").await.1.contains("[a.heading, b.title]"));
+    assert!(smoke.doc("src/b.module.css").await.1.starts_with(".title "));
+    smoke.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs web-ls on PATH"]
+async fn web_ls_components() {
+    let smoke = Smoke::open(
+        "web_ls",
+        "ts-app",
+        &[
+            ("src/App.vue", "<script setup lang=\"ts\">const count = 1;</script>\n<template>{{ count }}</template>\n"),
+            ("src/Counter.svelte", "<script lang=\"ts\">let count = 1;</script>\n<p>{count}</p>\n"),
+            ("src/Page.astro", "---\nconst count = 1;\n---\n<p>{count}</p>\n"),
+        ],
+        Duration::from_secs(15),
+    )
+    .await
+    .named("web_ls_components");
+    for (file, tag) in [("src/App.vue", "<template>"), ("src/Counter.svelte", "<p>"), ("src/Page.astro", "<p>")] {
+        let usage = at(file, tag, "count");
+        smoke.definition(usage, at(file, "count = 1", "count")).await;
+        smoke.rename(usage, "total", &[file]).await;
+        let text = smoke.doc(file).await.1;
+        assert_eq!(text.matches("total").count(), 2, "{file}: {text}");
+        assert!(!text.contains("count"), "{file}: {text}");
+    }
+    smoke.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs web-ls on PATH"]
+async fn web_ls_angular() {
+    let smoke = Smoke::open(
+        "web_ls",
+        "ts-app",
+        &[
+            ("package.json", r#"{"type":"module","dependencies":{"@angular/core":"^20.0.0"}}"#),
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"target":"ES2022","experimentalDecorators":true,
+                    "module":"ESNext","moduleResolution":"Bundler","strict":true}}"#,
+            ),
+            ("node_modules/@angular/core/package.json", r#"{"name":"@angular/core","types":"index.d.ts"}"#),
+            ("node_modules/@angular/core/index.d.ts", "export declare function Component(options: any): any;\n"),
+            ("src/user.component.ts", "import { Component } from '@angular/core';\n@Component({ templateUrl: './user.component.html' })\nexport class UserComponent { username = 'Ada'; }\n"),
+            ("src/user.component.html", "<p>{{ username }}</p>\n"),
+            ("src/tag.ts", "import { Component } from '@angular/core';\n@Component({ template: '<p>{{ label }}</p>' })\nexport class TagComponent { label = 'Tag'; }\n"),
+        ],
+        Duration::from_secs(15),
+    )
+    .await
+    .named("web_ls_angular");
+    smoke
+        .definition(
+            at("src/user.component.html", "<p>", "username"),
+            at("src/user.component.ts", "export class", "username"),
+        )
+        .await;
+    smoke.definition(at("src/tag.ts", "template:", "label"), at("src/tag.ts", "export class", "label")).await;
+    smoke.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs web-ls on PATH"]
+async fn web_ls_restart() {
+    restart_recovers("web_ls", TYPESCRIPT, "web-ls", "web_ls_restart").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs web-ls on PATH"]
+async fn web_ls_external_change() {
+    external_change("web_ls", TYPESCRIPT, "web_ls_external_change").await;
+}
+
 /// Code Style › TypeScript › Imports (#6072): each change reaches the running vtsls, and its
 /// auto-imports follow it: relative or path alias, `/index` or not, and excluded files and
 /// specifiers left out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "language smoke: needs vtsls"]
 async fn typescript_import_style() {
+    check_typescript_import_style("typescript").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs web-ls on PATH"]
+async fn web_ls_import_style() {
+    check_typescript_import_style("web_ls").await;
+}
+
+async fn check_typescript_import_style(language: &'static str) {
     let checks = Checks {
         files: &[
             (
@@ -1012,10 +1268,12 @@ async fn typescript_import_style() {
             ("src/app/third.ts", "export const third = true;\n"),
             ("src/app/fourth.ts", "export const fourth = true;\n"),
             ("src/app/fifth.ts", "export const fifth = true;\n"),
+            ("src/app/sixth.ts", "export const sixth = true;\n"),
+            ("src/app/seventh.ts", "export const seventh = true;\n"),
         ],
         ..TYPESCRIPT
     };
-    let smoke = Smoke::start("typescript", &checks).await;
+    let smoke = Smoke::start(language, &checks).await.named(&format!("{language}_import_style"));
     let lsp = smoke.host.project(WINDOW).unwrap().lsp.clone();
     // Returns once vtsls has the change. A completion that runs before it fills tsserver's
     // module specifier cache for that file under the old preferences, and that cache is keyed
@@ -1023,7 +1281,7 @@ async fn typescript_import_style() {
     let set = async |key: &str, value: &str| {
         let scope = ide_workspace::settings::SettingsScope::Project;
         let key = format!("editor.codeStyle.languages.typescript.{key}");
-        ops::project::settings_set(&smoke.host, WINDOW, scope, key, value.into()).unwrap();
+        ops::project::settings_set(&smoke.host, WINDOW, scope, key, value.into()).await.unwrap();
         lsp.reconfigure().await;
     };
     let alpha = typed("src/app/main.ts", "export const ready", "alphaH");
@@ -1055,6 +1313,70 @@ async fn typescript_import_style() {
     set("autoImportSpecifierExcludeRegexes", "[]").await;
     let alpha = typed("src/app/fifth.ts", "export const fifth", "alphaH");
     smoke.auto_import(import(alpha, "alphaHelper", r#"from "../lib/alpha""#)).await;
+
+    // A pattern without a leading wildcard matches at any depth, one with `./` from the project.
+    for (pattern, file) in [("components/index.ts", "sixth"), ("./src/app/components/index.ts", "seventh")] {
+        set("autoImportFileExcludePatterns", &format!("[{pattern:?}]")).await;
+        let (file, line) = (format!("src/app/{file}.ts"), format!("export const {file}"));
+        smoke.not_offered(typed(file.leak(), line.leak(), "betaW"), "betaWidget", "betaWord").await;
+    }
+}
+
+/// Rename changes only the renamed side of an object shorthand (#14874), and still renames an
+/// imported name where it is declared (#1301).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs vtsls"]
+async fn typescript_shorthand_rename() {
+    const PROPS: &str = "export interface Props { title: string }
+
+export function show(props: Props) {
+  const { title = '' } = props;
+  return { title };
+}
+
+export function login(username: string) {
+  return JSON.stringify({ username });
+}
+";
+    const PAGE: &str = "import { login, type Props } from \"./props.ts\";
+
+export const page = ({ title }: Props): Props => {
+  console.log(title);
+  return { title };
+};
+export const actions = { login };
+";
+    let checks = Checks { files: &[("src/props.ts", PROPS), ("src/page.ts", PAGE)], ..TYPESCRIPT };
+    let smoke = Smoke::start("typescript", &checks).await.named("typescript_shorthand_rename");
+    let title = PROPS.replace("Props { title", "Props { label").replace("{ title = ''", "{ label: title = ''");
+    let page = PAGE.replace("({ title }", "({ label: title }").replace("return { title }", "return { label: title }");
+    let login = PAGE.replace("import { login", "import { signIn").replace("{ login }", "{ login: signIn }");
+    let cases = [
+        (at("src/props.ts", "interface Props { title", "title"), "label", title, page),
+        (
+            at("src/props.ts", "login(username: string)", "username"),
+            "userId",
+            PROPS.replace("username:", "userId:").replace("{ username }", "{ username: userId }"),
+            PAGE.to_owned(),
+        ),
+        // From the shorthand in another file.
+        (at("src/page.ts", "actions = { login }", "login"), "signIn", PROPS.replace("login(", "signIn("), login),
+    ];
+    for (symbol, to, props, page) in cases {
+        let (doc, pos) = smoke.locate(symbol).await;
+        let (page_doc, _) = smoke.doc("src/page.ts").await;
+        let (props_doc, _) = smoke.doc("src/props.ts").await;
+        let renamed = ops::lsp::lsp_rename(&smoke.host, WINDOW, RequestId(5), doc, pos, to.into())
+            .await
+            .unwrap_or_else(|e| smoke.fail("rename", e));
+        assert!(!renamed.preview, "{symbol:?}: {:?}", renamed.edit);
+        ops::lsp::apply_workspace_edit(&smoke.host, WINDOW, renamed.edit).await.unwrap();
+        assert_eq!(smoke.doc("src/props.ts").await.1, props, "{symbol:?}");
+        assert_eq!(smoke.doc("src/page.ts").await.1, page, "{symbol:?}");
+        smoke.restore(props_doc, PROPS).await;
+        smoke.restore(page_doc, PAGE).await;
+    }
+    smoke.shutdown().await;
 }
 
 /// The latest `tsc` diagnostics of `path` (Problems › TypeScript Project Errors), `None` before any.
@@ -1123,19 +1445,24 @@ async fn typescript_project_errors() {
         move || errors(file).is_some_and(|e| e.iter().any(|m| m.contains(text)))
     };
     let clear = |file: &'static str| move || errors(file).is_some_and(|e| e.is_empty());
-    let set = |on: bool| {
-        let scope = ide_workspace::settings::SettingsScope::Project;
-        ops::project::settings_set(
-            &smoke.host,
-            WINDOW,
-            scope,
-            "languages.typescript.watchProblems".into(),
-            on.to_string(),
-        )
-        .unwrap();
+    let host = smoke.host.clone();
+    let set = move |on: bool| {
+        let host = host.clone();
+        async move {
+            let scope = ide_workspace::settings::SettingsScope::Project;
+            ops::project::settings_set(
+                &host,
+                WINDOW,
+                scope,
+                "languages.typescript.watchProblems".into(),
+                on.to_string(),
+            )
+            .await
+            .unwrap();
+        }
     };
 
-    set(true);
+    set(true).await;
     wait("the first compilation", has("src/probe.ts", "not assignable")).await;
     wait("the solution's error", has("packages/app/index.ts", "not assignable to type 'string'")).await;
 
@@ -1158,7 +1485,7 @@ async fn typescript_project_errors() {
         move || errors("src/index.ts").is_some_and(|e| !e.is_empty() && !e.iter().any(|m| m.contains("formatMoney")));
     wait("index.ts fixed", fixed).await;
 
-    set(false);
+    set(false).await;
     wait("every error cleared", || {
         ["src/probe.ts", "src/index.ts", "packages/app/index.ts"].into_iter().all(|f| clear(f)())
     })
@@ -1335,6 +1662,19 @@ const GO: Checks = Checks {
 #[ignore = "language smoke: needs gopls"]
 async fn go() {
     smoke("go", GO).await;
+    // Find Usages tells the reads of a field from the writes.
+    let smoke = Smoke::start("go", &GO).await.named("go_usage_access");
+    let next_id = |line| at("internal/store/store.go", line, "nextID");
+    smoke
+        .usage_access(
+            next_id("nextID int"),
+            &[
+                (next_id("return &Store{nextID: 1"), ReferenceAccess::Write),
+                (next_id("n := &Note{ID: s.nextID"), ReferenceAccess::Read),
+                (next_id("s.nextID++"), ReferenceAccess::Write),
+            ],
+        )
+        .await;
 }
 
 const JAVA: Checks = Checks {
@@ -1524,6 +1864,113 @@ async fn kotlin_android_classpath() {
     smoke.diagnostic(MAIN, "Unresolved reference: junit").await;
 }
 
+const SCALA: Checks = Checks {
+    fixture: "scala",
+    files: &[],
+    warm_up: Duration::from_secs(420),
+    definition: (
+        at("src/main/scala/com/example/library/App.scala", "val library = new Library()", "Library"),
+        at("src/main/scala/com/example/library/Library.scala", "class Library(", "Library"),
+    ),
+    references: (
+        at("src/main/scala/com/example/library/Library.scala", "def search(query: String)", "search"),
+        &["src/main/scala/com/example/library/App.scala", "src/test/scala/com/example/library/LibrarySuite.scala"],
+    ),
+    hover: (
+        at("src/main/scala/com/example/library/App.scala", "library.search(\"java\")", "search"),
+        "def search(query: String): List[Book]",
+    ),
+    completion: (
+        typed("src/main/scala/com/example/library/App.scala", "val library = new Library()", "    library."),
+        "lend",
+    ),
+    quick_fix: QuickFix {
+        typed: typed(
+            "src/main/scala/com/example/library/App.scala",
+            "val library = new Library()",
+            "    val stamp = = 2",
+        ),
+        // Metals reports the open buffer's syntax errors live; type errors would need a save
+        // and a compile, so the check asserts what Metals answers without either.
+        diagnostic: "illegal start of simple expression",
+        fix: None,
+    },
+    intention: None,
+    format: (
+        typed("src/main/scala/com/example/library/App.scala", "val library = new Library()", "    val  pair=List(1,2)"),
+        "    val pair = List(1, 2)",
+    ),
+    indent: Indent::Spaces(2),
+    rename: Some((
+        at("src/main/scala/com/example/library/Library.scala", "def search(query: String)", "search"),
+        "find",
+        &[
+            "src/main/scala/com/example/library/App.scala",
+            "src/main/scala/com/example/library/Library.scala",
+            "src/test/scala/com/example/library/LibrarySuite.scala",
+        ],
+    )),
+    signature: (
+        typed("src/main/scala/com/example/library/App.scala", "val library = new Library()", "    library.lend("),
+        "isbn",
+    ),
+    outline: ("src/main/scala/com/example/library/Library.scala", &["Library", "lend", "search"]),
+    auto_import: AutoImport {
+        typed: typed(
+            "src/main/scala/com/example/library/App.scala",
+            "val library = new Library()",
+            "    val stamp = LocalDateTi",
+        ),
+        // Metals labels a completion from outside the scope "Name - package".
+        label: "LocalDateTime - java.time",
+        result: "import java.time.LocalDateTime",
+    },
+    organize_imports: None,
+    file_move: None,
+};
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs metals, a JDK and sbt"]
+async fn scala() {
+    let smoke = Smoke::start("scala", &SCALA).await;
+    // Metals asks before importing a new sbt build and the headless smoke has no one to
+    // click: answer the question the way the UI would, while the checks run.
+    let answering = tokio::spawn(answer_import_build_questions(smoke.events.clone()));
+    smoke.run(&SCALA).await;
+    answering.abort();
+}
+
+/// Answers a server's question that offers the `Import build` action (Metals' "New sbt
+/// workspace detected, would you like to import the build?") as it arrives. The handler
+/// waits 20 s for an answer and then dismisses, so poll the collected events closely.
+async fn answer_import_build_questions(events: Events) {
+    let deadline = Instant::now() + Duration::from_secs(600);
+    let mut answered = BTreeSet::new();
+    while Instant::now() < deadline {
+        let pending: Vec<(u32, String)> = {
+            let events = events.lock().unwrap();
+            events
+                .iter()
+                .filter_map(|e| match e {
+                    IdeEvent::LspMessageRequest { id, message, actions, .. }
+                        if !answered.contains(id) && actions.iter().any(|a| a == "Import build") =>
+                    {
+                        Some((*id, message.clone()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        for (id, message) in pending {
+            eprintln!("scala: answering {message:?} with \"Import build\"");
+            ops::lsp::lsp_message_request_answer(id, Some("Import build".into()))
+                .unwrap_or_else(|e| panic!("answering the message request: {e}"));
+            answered.insert(id);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 const PHP: Checks = Checks {
     fixture: "php-app",
     files: &[],
@@ -1572,12 +2019,103 @@ async fn php() {
     smoke("php", PHP).await;
 }
 
+/// fish has no imports to complete, so this runs the checks that apply instead of a `Checks` list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs fish and fish-lsp"]
+async fn fish() {
+    const NOTE: &str = "functions/note.fish";
+    const NOTES_PATH: &str = "functions/notes_path.fish";
+    const CALL: &str = "set -l file (notes_path";
+    let call = at(NOTE, CALL, "notes_path");
+    let declaration = at(NOTES_PATH, "function notes_path", "notes_path");
+    let number = at(NOTE, "set -l number 1", "number");
+    let smoke = Smoke::open("fish", "fish-app", &[], Duration::from_secs(60)).await;
+    smoke.definition(call, declaration).await;
+    // fish-lsp 1.1.5 finds the usages of a function only in its own file.
+    smoke.references(number, &[NOTE]).await;
+    smoke.hover(call, "Print the file of a notebook").await;
+    smoke.completion(typed(NOTE, CALL, "    cont"), "contains").await;
+    smoke
+        .quick_fix(QuickFix { typed: typed(NOTE, CALL, "    if true"), diagnostic: "missing closing token", fix: None })
+        .await;
+    smoke.format(typed(NOTE, CALL, "    set   -l  pair a   b"), Indent::Spaces(4), "    set -l pair a b").await;
+    smoke.outline(NOTE, &["note"]).await;
+    smoke.rename(number, "index", &[NOTE]).await;
+    smoke.shutdown().await;
+}
+
 // ---- Restart, external changes and multi-module projects (the required `Real servers` legs) ----
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "language smoke: needs vtsls"]
 async fn typescript_restart() {
     restart_recovers("typescript", TYPESCRIPT, "vtsls", "typescript_restart").await;
+}
+
+/// A symbol search starts the server the idle timer stopped, with a project loaded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs vtsls"]
+async fn typescript_idle_stop() {
+    let smoke = Smoke::open("typescript", "ts-app", &[], Duration::from_secs(120)).await.named("typescript_idle_stop");
+    let (doc, _) = smoke.doc("src/index.ts").await;
+    let lsp = smoke.host.project(WINDOW).unwrap().lsp.clone();
+    let found = async || {
+        let symbols = lsp.workspace_symbols("formatMoney", Default::default()).await.map_err(|e| e.to_string())?;
+        let names: Vec<_> = symbols.iter().map(|s| s.name.as_str()).collect();
+        names.iter().any(|name| name.starts_with("formatMoney")).then_some(()).ok_or(format!("only {names:?}"))
+    };
+    smoke.retry("symbols", smoke.warm_up, &found).await;
+    lsp.did_close(doc);
+    lsp.stop_idle_servers(Duration::ZERO).await;
+    let running =
+        || lsp.servers().iter().any(|s| s.name == "vtsls" && s.status == ide_core::event::ServerStatus::Ready);
+    assert!(!running());
+    let started = Instant::now();
+    found().await.unwrap_or_else(|e| smoke.fail("symbols after the stop", e));
+    eprintln!("symbols again in {:?}", started.elapsed());
+    assert!(running());
+    smoke.shutdown().await;
+}
+
+/// Renaming a property breaks an assignment from a type that keeps the old name; the error that was
+/// there before is not reported.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs vtsls"]
+async fn typescript_rename_check() {
+    const FILES: &[(&str, &str)] = &[
+        ("src/owner.ts", "export interface Owner {\n  telephone: string;\n}\n"),
+        (
+            "src/owners.ts",
+            "import type { Owner } from \"./owner.ts\";\n\nconst stored: Record<\"telephone\", string> = JSON.parse(\"{}\");\n\
+             export const owner: Owner = stored;\nexport const typo = owner.telephon;\nexport const number = owner.telephone;\n",
+        ),
+    ];
+    let smoke = Smoke::open("typescript", "ts-app", FILES, Duration::from_secs(120)).await;
+    let smoke = smoke.named("typescript_rename_check");
+    let rename = async |symbol: At, to: &str| {
+        let (doc, pos) = smoke.locate(symbol).await;
+        let renamed = smoke
+            .retry("rename", smoke.warm_up, || async {
+                let renamed = ops::lsp::lsp_rename(&smoke.host, WINDOW, RequestId(5), doc, pos, to.into()).await;
+                renamed
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| (r.edit.files.len() == 2).then_some(r).ok_or("one file".into()))
+            })
+            .await;
+        let baseline = ops::lsp::lsp_rename_baseline(&smoke.host, WINDOW, doc, renamed.edit.clone()).await.unwrap();
+        ops::lsp::apply_workspace_edit(&smoke.host, WINDOW, renamed.edit).await.unwrap();
+        let started = Instant::now();
+        let check = ops::lsp::lsp_rename_check(&smoke.host, WINDOW, doc, baseline.token).await;
+        eprintln!("checked in {:?}: {check:?}", started.elapsed());
+        check.unwrap_or_else(|e| smoke.fail("rename check", e)).errors
+    };
+    let errors = rename(at("src/owner.ts", "telephone: string", "telephone"), "phone").await;
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].path.ends_with("src/owners.ts") && errors[0].line == 3, "{errors:?}");
+    // The server holds the renamed text again: the way back starts from it.
+    let errors = rename(at("src/owner.ts", "phone: string", "phone"), "telephone").await;
+    assert!(errors.is_empty(), "{errors:?}");
+    smoke.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1618,6 +2156,23 @@ const JAVA_MODULES: Modules = Modules {
 #[ignore = "language smoke: needs jdtls, JDK 21 and Maven"]
 async fn java_multimodule() {
     multimodule("java", JAVA_MODULES, "java_multimodule").await;
+}
+
+/// Two Maven builds without a common parent; the library is in no repository.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs jdtls, JDK 21 and Maven"]
+async fn java_linked_builds() {
+    let smoke = Smoke::open("java", "java-linked-builds", &[], Duration::from_secs(300)).await;
+    let smoke = smoke.named("java_linked_builds");
+    let app = "app-group/app-server/src/main/java/com/example/app/App.java";
+    let library = "biz-project/module-biz/src/main/java/com/example/biz/BomMaterials.java";
+    smoke
+        .definition(
+            at(app, "new BomMaterials().describe", "describe"),
+            at(library, "public String describe", "describe"),
+        )
+        .await;
+    smoke.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

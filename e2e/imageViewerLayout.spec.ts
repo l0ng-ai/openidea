@@ -19,6 +19,7 @@ test("image controls and metadata stay readable in a narrow editor", async ({ wo
   const zoomIn = toolbar.getByRole("button", { name: "Zoom In", exact: true });
   const actualSize = toolbar.getByRole("button", { name: "Actual Size", exact: true });
   const chessboard = toolbar.getByRole("button", { name: "Show Chessboard", exact: true });
+  const grid = toolbar.getByRole("button", { name: "Show Grid", exact: true });
   const dimensions = toolbar.getByText(/128\s*×\s*96/);
   await expect(page.getByRole("img", { name: "status.png", exact: true })).toBeVisible();
   await expect(dimensions).toBeVisible();
@@ -31,7 +32,7 @@ test("image controls and metadata stay readable in a narrow editor", async ({ wo
   expect((await toolbar.boundingBox())!.height).toBeGreaterThan(wideHeight);
   expect((await dimensions.boundingBox())!.y).toBeGreaterThan((await zoomIn.boundingBox())!.y);
   await expect(dimensions).toHaveCSS("font-size", "13px");
-  for (const item of [zoomIn, actualSize, chessboard, dimensions]) {
+  for (const item of [zoomIn, actualSize, chessboard, grid, dimensions]) {
     await expect(item).toBeInViewport({ ratio: 1 });
   }
   await expect(toolbar.getByText("4.0 KB", { exact: true })).toBeVisible();
@@ -68,6 +69,7 @@ test("the image's context menu copies it and picks the colour under the pointer"
     await expect(menu.getByRole("menuitem", { name, exact: true })).toBeVisible();
   }
   await expect(menu.getByRole("menuitemcheckbox", { name: "Show Chessboard" })).toBeChecked();
+  await expect(menu.getByRole("menuitemcheckbox", { name: "Show Grid" })).not.toBeChecked();
   await expect(menu.getByRole("menuitem", { name: /^Zoom In/ })).toBeVisible();
   await menu.getByRole("menuitem", { name: "Show Color Picker", exact: true }).click();
   const picker = page.getByRole("dialog", { name: "Color picker", exact: true });

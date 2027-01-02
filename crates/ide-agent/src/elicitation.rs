@@ -1,20 +1,63 @@
-//! ACP elicitation in form mode: the agent's restricted JSON Schema as form fields, and the
-//! user's answer as the `elicitation/create` response.
+//! ACP elicitation in form and URL modes: form schemas as fields, external URLs as consent cards,
+//! and the user's answer as the `elicitation/create` response.
 
 use crate::model::{
     AgentForm, AgentFormField, AgentFormFieldKind, AgentFormOption, AgentPermissionOption, AgentQuestion,
-    AgentQuestionOption,
+    AgentQuestionOption, AgentUrlElicitation,
 };
 use serde::Deserialize;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::{Map, Value, json};
 
-/// The reply that declines the form; a JSON object of field name to values accepts it, and
+/// The reply that accepts a URL elicitation.
+pub(crate) const ACCEPT: &str = "accept";
+
+/// The reply that declines a form or URL elicitation; for forms a JSON object accepts it, and
 /// anything else cancels it.
 const DECLINE: &str = "decline";
 
 /// What the question card sends for Skip.
 const SKIP: &str = "reject";
+
+/// Parsed payload of an `elicitation/create` request.
+pub(crate) enum Elicitation {
+    Form(AgentForm),
+    Url(AgentUrlElicitation),
+}
+
+/// Parses an `elicitation/create` request in either form or URL mode.
+pub(crate) fn parse(params: &Value) -> Result<Elicitation, String> {
+    match params.get("mode").and_then(Value::as_str) {
+        Some("form") => form_of(params).map(Elicitation::Form),
+        Some("url") => url_of(params).map(Elicitation::Url),
+        _ => Err("unsupported elicitation mode".to_owned()),
+    }
+}
+
+/// The URL `elicitation/create` asks the user to open out of band.
+pub(crate) fn url_of(params: &Value) -> Result<AgentUrlElicitation, String> {
+    if params.get("mode").and_then(Value::as_str) != Some("url") {
+        return Err("expected url elicitation".to_owned());
+    }
+    let elicitation_id = params
+        .get("elicitationId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .ok_or("elicitationId is missing")?
+        .to_owned();
+    let url = params
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .ok_or("url is missing")?;
+    let parsed = reqwest::Url::parse(url).map_err(|_| "url is invalid")?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err("only http and https URLs are supported".to_owned());
+    }
+    Ok(AgentUrlElicitation { elicitation_id, url: url.to_owned() })
+}
 
 /// The form `elicitation/create` asks for; `Err` when it asks for something else.
 pub(crate) fn form_of(params: &Value) -> Result<AgentForm, String> {
@@ -340,6 +383,16 @@ pub(crate) fn answer(form: &AgentForm, reply: Option<&str>) -> (Value, String) {
     }
     let chosen = if shown.is_empty() { "Submitted".to_owned() } else { shown.join("; ") };
     (json!({ "action": "accept", "content": content }), chosen)
+}
+
+/// The `elicitation/create` response to a URL elicitation's `reply`, and what the conversation
+/// records as chosen.
+pub(crate) fn answer_url(reply: Option<&str>) -> (Value, String) {
+    match reply {
+        Some(ACCEPT) => (json!({ "action": "accept" }), "Opened link".to_owned()),
+        Some(DECLINE) => (json!({ "action": "decline" }), "Decline".to_owned()),
+        _ => (json!({ "action": "cancel" }), "Cancelled".to_owned()),
+    }
 }
 
 #[cfg(test)]
@@ -709,5 +762,39 @@ mod tests {
         assert_eq!(answer(&form, Some(DECLINE)), (json!({ "action": "decline" }), "Decline".to_owned()));
         assert_eq!(answer(&form, None).0, json!({ "action": "cancel" }));
         assert_eq!(answer(&form, Some("cancel")).0, json!({ "action": "cancel" }));
+    }
+
+    #[test]
+    fn url_mode_validates_scheme_and_id() {
+        let ok = url_of(&json!({
+            "mode": "url",
+            "elicitationId": "oauth-1",
+            "url": "https://example.com/auth?id=1",
+            "message": "Sign in"
+        }))
+        .unwrap();
+        assert_eq!(ok.elicitation_id, "oauth-1");
+        assert_eq!(ok.url, "https://example.com/auth?id=1");
+        assert!(matches!(
+            parse(&json!({
+                "mode": "url",
+                "elicitationId": "oauth-1",
+                "url": "http://localhost:8080/callback"
+            })),
+            Ok(Elicitation::Url(_))
+        ));
+        // Unsafe schemes, missing host, or missing id are rejected.
+        for bad in [
+            json!({ "mode": "url", "url": "https://example.com" }),
+            json!({ "mode": "url", "elicitationId": "  ", "url": "https://example.com" }),
+            json!({ "mode": "url", "elicitationId": "x", "url": "file:///etc/passwd" }),
+            json!({ "mode": "url", "elicitationId": "x", "url": "javascript:alert(1)" }),
+            json!({ "mode": "url", "elicitationId": "x", "url": "not a url" }),
+        ] {
+            assert!(url_of(&bad).is_err(), "{bad}");
+        }
+        assert_eq!(answer_url(Some(ACCEPT)), (json!({ "action": "accept" }), "Opened link".to_owned()));
+        assert_eq!(answer_url(Some(DECLINE)), (json!({ "action": "decline" }), "Decline".to_owned()));
+        assert_eq!(answer_url(None), (json!({ "action": "cancel" }), "Cancelled".to_owned()));
     }
 }

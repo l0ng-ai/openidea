@@ -14,6 +14,8 @@ use std::time::Duration;
 #[derive(Default)]
 struct Client {
     channels: Mutex<Vec<ChannelMessage>>,
+    /// Each ended channel, with how many values had arrived on it by then.
+    ended: Mutex<Vec<(u64, usize)>>,
     events: Mutex<Vec<EventMessage>>,
 }
 
@@ -21,6 +23,11 @@ impl Handler for Client {
     fn on_notification(&self, method: &str, params: Value) {
         match method {
             "channel" => self.channels.lock().push(serde_json::from_value(params).unwrap()),
+            "channelEnd" => {
+                let id = params["id"].as_u64().unwrap();
+                let values = self.channels.lock().iter().filter(|c| c.id == id).count();
+                self.ended.lock().push((id, values));
+            }
             "event" => self.events.lock().push(serde_json::from_value(params).unwrap()),
             _ => {}
         }
@@ -148,6 +155,12 @@ async fn serves_projects_files_documents_search_and_runs() {
     invoke(&peer, "project_trust_set", json!({"path": project, "trusted": true, "folder": false})).await.unwrap();
     let current = invoke(&peer, "project_current", json!({})).await.unwrap();
     assert_eq!(current["name"], "demo");
+    // Rename Project runs where the project is; an empty name brings the folder's back.
+    let renamed = invoke(&peer, "project_rename", json!({"name": " Shop "})).await.unwrap();
+    assert_eq!((&renamed["name"], &renamed["displayName"]), (&json!("Shop"), &json!("Shop")));
+    assert_eq!(invoke(&peer, "project_current", json!({})).await.unwrap()["displayName"], "Shop");
+    let renamed = invoke(&peer, "project_rename", json!({"name": ""})).await.unwrap();
+    assert_eq!(renamed["displayName"], "demo");
 
     // A SQL batch sends each outcome precisely once before the request reply.
     let file = project.join("test.sqlite");
@@ -304,7 +317,7 @@ async fn serves_projects_files_documents_search_and_runs() {
 
     // Real project-host ignore writes travel through the remote command dispatcher.
     assert!(Dispatcher::standard().commands().contains(&"vcs_add_to_ignore"));
-    let ignore_root = dunce::canonicalize(&project).unwrap();
+    let ignore_root = ide_core::canonicalize(&project).unwrap();
     // Not `.tmp`: a machine's global excludes file (often `*.tmp`) already
     // ignores those, so the backend never writes the entry anywhere.
     for (name, destination) in [("shared.ignore-me", "gitignore"), ("private.ignore-me", "localExclude")] {
@@ -325,8 +338,10 @@ async fn serves_projects_files_documents_search_and_runs() {
     );
 
     // Unknown commands and bad arguments come back as IdeErrors.
-    let e = invoke(&peer, "window_minimize", json!({})).await.unwrap_err();
+    let e = invoke(&peer, "window_minimize", json!({ "onEvent": { "$channel": 9 } })).await.unwrap_err();
     assert!(e.message.contains("not available remotely"), "{e:?}");
+    // The client can release a streaming argument the command never took.
+    until("unclaimed channel end", || client.ended.lock().contains(&(9, 0))).await;
     let e = invoke(&peer, "doc_save", json!({ "doc": "nope" })).await.unwrap_err();
     assert_eq!(e.kind, ide_core::error::ErrorKind::InvalidInput, "{e:?}");
 
@@ -337,6 +352,10 @@ async fn serves_projects_files_documents_search_and_runs() {
     let found = client.channels.lock().iter().filter(|c| c.id == 1).map(|c| c.data.clone()).collect::<Vec<_>>();
     assert!(found.iter().any(|d| d["type"] == "file"), "{found:?}");
     assert_eq!(found.last().unwrap()["type"], "done");
+    // ...and ends once the command has dropped it, so the client can release its callback.
+    until("search channel end", || client.ended.lock().iter().any(|(id, _)| *id == 1)).await;
+    let ends: Vec<_> = client.ended.lock().iter().filter(|(id, _)| *id == 1).copied().collect();
+    assert_eq!(ends, [(1, found.len())], "one end, after every value");
 
     // HTTP Client requests and their history are served by the project host.
     let history = invoke(&peer, "http_history", json!({})).await.unwrap();
@@ -367,6 +386,34 @@ async fn serves_projects_files_documents_search_and_runs() {
         client.events.lock().iter().find(|e| e.event_type() == "runExited").unwrap().window.as_deref(),
         Some("main")
     );
+
+    // A channel that outlives the reply stays open until the command drops it: here, until another
+    // receiver takes over the run's output.
+    let config = json!({ "id": "cat", "name": "cat", "kind": "shell", "command": "git", "args": ["stripspace"],
+        "cwd": null, "env": {}, "detected": false, "isTest": false, "debugAdapter": null });
+    let info = invoke(&peer, "run_start", json!({ "config": config, "onOutput": { "$channel": 3 } })).await.unwrap();
+    let ended = |id: u64| client.ended.lock().iter().filter(|(c, _)| *c == id).copied().collect::<Vec<_>>();
+    // Data that only looks like a channel is not one.
+    let e = invoke(&peer, "window_minimize", json!({ "data": { "outputs": [{ "$channel": 3 }] } })).await.unwrap_err();
+    assert!(e.message.contains("not available remotely"), "{e:?}");
+    assert_eq!(ended(3), [], "ended while the run still had it");
+    invoke(&peer, "run_attach", json!({ "id": info["id"], "onOutput": { "$channel": 4 } })).await.unwrap();
+    until("replaced run channel end", || !ended(3).is_empty()).await;
+    let values = client.channels.lock().iter().filter(|c| c.id == 3).count();
+    assert_eq!(ended(3), [(3, values)]);
+    invoke(&peer, "run_stdin", json!({ "id": info["id"], "data": "remote-late\n" })).await.unwrap();
+    invoke(&peer, "run_close_stdin", json!({ "id": info["id"] })).await.unwrap();
+    let text = |id: u64| -> String {
+        client
+            .channels
+            .lock()
+            .iter()
+            .filter(|c| c.id == id)
+            .filter_map(|c| c.data["text"].as_str().map(str::to_owned))
+            .collect()
+    };
+    until("output on the new receiver", || text(4).contains("remote-late")).await;
+    assert!(!text(3).contains("remote-late"));
 }
 
 trait EventType {
@@ -386,7 +433,7 @@ async fn local_deployment_runs_on_the_project_host() {
     let target = tmp.path().join("mounted");
     std::fs::create_dir(&project).unwrap();
     std::fs::create_dir(&target).unwrap();
-    let project = dunce::canonicalize(project).unwrap();
+    let project = ide_core::canonicalize(project).unwrap();
     let file = project.join("local.txt");
     std::fs::write(&file, "host file").unwrap();
     let slot = Arc::new(OnceLock::new());
@@ -399,6 +446,8 @@ async fn local_deployment_runs_on_the_project_host() {
     for cmd in [
         "deploy_coverage",
         "deploy_upload",
+        "deploy_overwrite",
+        "deploy_upload_revisions",
         "deploy_download",
         "deploy_delete_remote",
         "deploy_compare",
@@ -414,11 +463,18 @@ async fn local_deployment_runs_on_the_project_host() {
         "remote_mkdir",
         "remote_rename",
         "remote_download_into",
+        "http_environment_sources",
         "http_environments",
         "http_execute",
+        "http_execute_stream",
+        "http_sign_in_answer",
         "http_history",
         "http_history_get",
         "http_history_clear",
+        "http_save_response",
+        "http_cookies",
+        "http_cookie_delete",
+        "http_cookies_clear",
         "http_curl",
         "http_environment_file",
         "http_variable_definitions",
@@ -431,11 +487,15 @@ async fn local_deployment_runs_on_the_project_host() {
         "db_test_tunnel",
         "db_set_ssh_secret",
         "db_trust_ssh_host",
+        "db_agent_queries",
+        "db_set_agent_queries",
         "db_connected",
+        "db_unencrypted",
         "db_connect",
         "db_set_manual_commit",
         "db_finish_transaction",
         "db_disconnect",
+        "db_database_names",
         "db_databases",
         "db_schemas",
         "db_tables",
@@ -452,6 +512,7 @@ async fn local_deployment_runs_on_the_project_host() {
         "db_execute",
         "db_table_page",
         "db_apply_edits",
+        "db_edit_statements",
         "db_console_path",
         "db_consoles_dir",
         "db_consoles",
@@ -477,7 +538,9 @@ async fn local_deployment_runs_on_the_project_host() {
     assert!(host.ssh.connected().is_empty());
     invoke(&peer, "project_trust_set", json!({"path": project, "trusted": true, "folder": false})).await.unwrap();
     invoke(&peer, "open_project", json!({"path": project})).await.unwrap();
-    let deployment = json!({"servers": [{"id":"local", "kind":"local", "rootPath":target}], "defaultServer":"local"});
+    let deployment = json!({
+        "servers": [{"id":"local", "kind":"local", "rootPath":target}], "defaultServer":"local", "warnOnOverwrite":true
+    });
     invoke(&peer, "settings_set", json!({"scope":"project", "key":"deployment", "value":deployment.to_string()}))
         .await
         .unwrap();
@@ -490,12 +553,78 @@ async fn local_deployment_runs_on_the_project_host() {
     assert_eq!(std::fs::read_to_string(target.join("local.txt")).unwrap(), "host file");
     let entries = invoke(&peer, "remote_list", json!({"connection":{"kind":"local"}, "path":target})).await.unwrap();
     assert_eq!(entries[0]["name"], "local.txt");
+    let saved = std::fs::File::options().write(true).open(&file).unwrap();
+    saved.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)).unwrap();
+    let warned = invoke(&peer, "deploy_upload", json!({"paths":[file], "request":1009})).await.unwrap();
+    assert_eq!(warned["uploaded"], json!(["local.txt"]), "the overwrite warning sees every file");
+    let option = |key: &str, value: &str| json!({"scope":"project", "key":key, "value":value});
+    invoke(&peer, "settings_set", option("deployment.warnOnOverwrite", "false")).await.unwrap();
+    let again = invoke(&peer, "deploy_upload", json!({"paths":[file], "request":1005})).await.unwrap();
+    assert_eq!(again, json!({"files":0, "skipped":0, "errors":[], "unchanged":["local.txt"]}));
+    let copy = target.join("local.txt");
+    invoke(&peer, "fs_rename", json!({"from":copy, "to":target.join("local.bak")})).await.unwrap();
+    let renamed = invoke(&peer, "deploy_upload", json!({"paths":[file], "request":1007})).await.unwrap();
+    invoke(&peer, "fs_delete", json!({"path":copy, "permanently":true})).await.unwrap();
+    let deleted = invoke(&peer, "deploy_upload", json!({"paths":[file], "request":1008})).await.unwrap();
+    assert_eq!((&renamed["files"], &deleted["files"], copy.exists()), (&json!(1), &json!(1), true));
+    invoke(&peer, "settings_set", option("deployment.overwriteUpToDate", "true")).await.unwrap();
+    let all = invoke(&peer, "deploy_upload", json!({"paths":[file], "request":1006})).await.unwrap();
+    assert_eq!((&all["files"], &all["uploaded"]), (&json!(1), &json!(["local.txt"])));
+    invoke(&peer, "settings_set", option("deployment.warnOnOverwrite", "true")).await.unwrap();
     std::fs::write(target.join("local.txt"), "host download").unwrap();
     let report = invoke(&peer, "deploy_download", json!({"paths":[file], "request":1002})).await.unwrap();
     assert_eq!(report["files"], 1);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "host download");
+    std::fs::write(target.join("local.txt"), "remote edit").unwrap();
+    let blocked = invoke(&peer, "deploy_upload", json!({"paths":[file], "request":1003})).await.unwrap();
+    assert_eq!(blocked["files"], 0, "{blocked}");
+    assert_eq!(std::fs::read_to_string(target.join("local.txt")).unwrap(), "remote edit");
+    let approved =
+        invoke(&peer, "deploy_overwrite", json!({"conflict":blocked["conflicts"][0], "request":1004})).await.unwrap();
+    assert_eq!(approved["files"], 1, "{approved}");
+    assert_eq!(std::fs::read_to_string(target.join("local.txt")).unwrap(), "host download");
     invoke(&peer, "deploy_delete_remote", json!({"paths":[file]})).await.unwrap();
     assert!(!target.join("local.txt").exists());
+    invoke(&peer, "close_project", json!({})).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sqlite_commit_returns_the_transaction_outcome() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let file = root.join("test.sqlite");
+    std::fs::File::create(&file).unwrap();
+    let host = Arc::new(Host::new(common::host_config(tmp.path())));
+    host.open_project("main", &root).unwrap();
+    host.set_project_trust(&root, true, false).await.unwrap();
+    let (client_io, server_io) = tokio::io::duplex(1 << 20);
+    let (sr, sw) = tokio::io::split(server_io);
+    tokio::spawn(rpc::serve(host, Dispatcher::standard(), Arc::new(OnceLock::new()), sr, sw));
+    let (cr, cw) = tokio::io::split(client_io);
+    let peer = Peer::connect(cr, cw, Arc::new(Client::default()));
+
+    let source = ide_db::DataSource {
+        id: "test-db".into(),
+        name: "Test database".into(),
+        file: Some(file.into()),
+        ..Default::default()
+    };
+    invoke(&peer, "db_save_sources", json!({ "sources": [source] })).await.unwrap();
+    invoke(&peer, "db_set_manual_commit", json!({ "id": "test-db", "manual": true })).await.unwrap();
+    let statements =
+        ide_db::split::split("CREATE TABLE items (id INTEGER); INSERT INTO items VALUES (1)", ide_db::DbDriver::Sqlite);
+    let results = invoke(
+        &peer,
+        "db_execute",
+        json!({ "request": 1, "id": "test-db", "statements": statements, "maxRows": 10, "schema": null }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(results[1]["result"]["affected"].as_f64(), Some(1.0), "{results}");
+    let commit = json!({ "id": "test-db", "commit": true });
+    assert_eq!(invoke(&peer, "db_finish_transaction", commit.clone()).await.unwrap(), "committed");
+    assert_eq!(invoke(&peer, "db_finish_transaction", commit).await.unwrap(), "noTransaction");
     invoke(&peer, "close_project", json!({})).await.unwrap();
 }
 
@@ -595,7 +724,7 @@ async fn serves_builtin_mcp_over_remote_dispatch_and_routes_ui_requests() {
     let root = tmp.path().join("remote-mcp");
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(root.join("src/hello.txt"), "from remote mcp\n").unwrap();
-    let root = dunce::canonicalize(root).unwrap();
+    let root = ide_core::canonicalize(root).unwrap();
     let base = tmp.path().join("server");
     let data_dir = base.join("data");
 
@@ -748,7 +877,7 @@ async fn a_scoped_client_only_reaches_its_own_windows() {
 async fn a_second_client_window_joins_the_servers_project() {
     const PHONE: &str = "mobile-0123456789ab-main";
     let tmp = tempfile::tempdir().unwrap();
-    let project = dunce::canonicalize(tmp.path()).unwrap().join("demo");
+    let project = ide_core::canonicalize(tmp.path()).unwrap().join("demo");
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(project.join("a.txt"), "hello\n").unwrap();
     let peer_slot = Arc::new(OnceLock::new());
@@ -873,7 +1002,7 @@ async fn a_build_sync_without_its_reply_answers_null() {
     use std::os::unix::fs::PermissionsExt;
 
     let tmp = tempfile::tempdir().unwrap();
-    let project = dunce::canonicalize(tmp.path()).unwrap().join("app");
+    let project = ide_core::canonicalize(tmp.path()).unwrap().join("app");
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(
         project.join("pom.xml"),

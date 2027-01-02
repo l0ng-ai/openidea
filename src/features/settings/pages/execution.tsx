@@ -3,21 +3,25 @@
  * Stepping), Python Debugger and Run/Debug. Consumed by the run and debugger
  * features (and `ide-run` for encoding / termination timeout).
  */
-import { useEffect } from "react";
-import { WORKFLOW_LIMITS } from "@/platform/workflowSettings";
-import { useSettingsPageFocus } from "@/workbench/contributions";
+import { useEffect, useId, useState } from "react";
+import { javacHeapMb, WORKFLOW_LIMITS } from "@/platform/workflowSettings";
+import { useTx } from "@/platform/i18n";
+import { runConfigTypes, useRunConfigTypes, useSettingsPageFocus } from "@/workbench/contributions";
 import { isTauri } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import type { SelectOption } from "@/ui";
+import { Button, Input, Select, type SelectOption } from "@/ui";
 import { ColorSwatches, FormGroup, GlobListEditor, Row, SettingNumber, Toggle } from "../components/Form";
 import { usePageContext, useSetting } from "../components/context";
 import { PathInput } from "../languages/PathInput";
 import { useSettingsDialog } from "../model/staging";
+import { listenRunConfigTypes, type RunTypeInfo } from "../window/bridge";
 import { lazyPage } from "./lazyPage";
 import type { PageSpec } from "./spec";
 import { ToggleNumber } from "./workflowControls";
 import dataViewStyles from "./DebuggerDataViews.module.css";
+import styles from "./Workflow.module.css";
 
+const DockerSettings = lazyPage("build.docker", () => import("./DockerSettings").then((m) => m.DockerSettings));
 const CMakeProfiles = lazyPage("build.cmake", () => import("./cmake").then((m) => m.CMakeProfiles));
 const Toolchains = lazyPage("build.toolchains", () => import("./toolchains").then((m) => m.Toolchains));
 const GradlePage = lazyPage("build.gradle", () => import("../languages/LanguagePages").then((m) => m.GradlePage));
@@ -31,6 +35,39 @@ const L = WORKFLOW_LIMITS;
 
 const gdbLabel = "GDB executable";
 const lldbDapLabel = "LLDB DAP executable";
+
+const builtInServerLabel = "Enable built-in server";
+const externalLinksLabel = "Allow external applications to open links";
+
+export function BuiltInServer() {
+  const { scope } = usePageContext();
+  const [enabled, setEnabled] = useSetting<boolean>("debugger.builtInServerEnabled", "global");
+  if (!isTauri() || scope !== "global") return null;
+  return (
+    <Toggle
+      label={builtInServerLabel}
+      checked={enabled}
+      onChange={setEnabled}
+      hint="Lets web pages and other apps on this computer open files and links in OpenIDEA. It asks for confirmation first."
+    />
+  );
+}
+
+export function ExternalLinks() {
+  const { scope } = usePageContext();
+  const [enabled, setEnabled] = useSetting<boolean>("debugger.allowExternalLinks", "global");
+  const [server] = useSetting<boolean>("debugger.builtInServerEnabled", "global");
+  if (!isTauri() || scope !== "global") return null;
+  return (
+    <Toggle
+      label={externalLinksLabel}
+      checked={enabled}
+      onChange={setEnabled}
+      disabled={!server}
+      hint="Applies to all projects. OpenIDEA asks for confirmation each time."
+    />
+  );
+}
 
 function GdbExecutable() {
   return (
@@ -187,6 +224,125 @@ function ValueTooltipRow() {
   );
 }
 
+function JavacHeapRow() {
+  const id = useId();
+  const tx = useTx();
+  const [size, setSize] = useSetting<number | null | undefined>("build.javacHeapMb");
+  const [draft, setDraft] = useState<{ text: string; initial: number | null } | null>(null);
+  const parse = (text: string) => (/^\d+$/.test(text.trim()) ? javacHeapMb(Number(text)) : null);
+  const invalid = draft !== null && draft.text.trim() !== "" && parse(draft.text) === null;
+  return (
+    <Row
+      label="Java build process heap size (MB)"
+      htmlFor={id}
+      hint={
+        invalid
+          ? tx("Enter a positive whole number of megabytes or leave blank.")
+          : tx(
+              "Applies to the IDE's javac server only. With no IDE limit, it uses the heap limit in .mvn/jvm.config or defaults to 2048 MB.",
+            )
+      }
+    >
+      <Input
+        id={id}
+        className={styles.small}
+        inputMode="numeric"
+        placeholder={tx("Auto")}
+        invalid={invalid}
+        value={draft?.text ?? (size == null ? "" : String(size))}
+        onChange={(e) => {
+          const text = e.target.value;
+          const initial = draft ? draft.initial : (size ?? null);
+          setDraft({ text, initial });
+          // An invalid suffix must not leave a partial value (e.g. 4 from "4g") staged.
+          setSize(text.trim() ? (parse(text) ?? initial) : null);
+        }}
+        onBlur={() => setDraft(null)}
+      />
+    </Row>
+  );
+}
+
+const detectionLabel = "Automatically detect run configurations";
+const exclusionsLabel = "Excluded types";
+
+function RunDetection() {
+  const id = useId();
+  const tx = useTx();
+  const [enabled, setEnabled] = useSetting<boolean>("run.autoDetectConfigurations");
+  const [savedTypes, setExcluded] = useSetting<string[]>("run.excludedConfigurationTypes");
+  const excluded = [...new Set(savedTypes)];
+  const registry = useRunConfigTypes((s) => s.types);
+  const [parentTypes, setParentTypes] = useState<RunTypeInfo[]>();
+  useEffect(() => listenRunConfigTypes(setParentTypes), []);
+  // Detectors use raw kinds. Plugin form ids are not the kind of plugin suggestions.
+  const types = (parentTypes ?? runConfigTypes(registry)).filter((t) => !t.id.startsWith("plugin:"));
+  for (const [id, label] of [
+    ["composer", "Composer"],
+    ["deno", "Deno"],
+    ["gleam", "Gleam"],
+    ["just", "Just"],
+    ["make", "Make"],
+    ["mix", "Mix"],
+    ["php", "PHP"],
+    ["rebar3", "Rebar3"],
+    ["sbt", "sbt"],
+    ["swiftpm", "SwiftPM"],
+    ["xcode-test", "Xcode Test"],
+    ["zig", "Zig"],
+    ["zig-application", "Zig Application"],
+    ["cmake", "CMake"],
+    ["cmake-application", "CMake Application"],
+    ["plugin", "Plugin"],
+  ] as const) {
+    if (!types.some((type) => type.id === id)) types.push({ id, label, icon: "terminal" });
+  }
+  const options = types
+    .filter((type) => !excluded.includes(type.id))
+    .map(({ id, label, icon }) => ({ value: id, label, icon }));
+  return (
+    <>
+      <Toggle label={detectionLabel} checked={enabled} onChange={setEnabled} />
+      <FormGroup indented>
+        <Row label={exclusionsLabel} htmlFor={id} disabled={!enabled}>
+          <Select
+            id={id}
+            aria-label={exclusionsLabel}
+            placeholder="Add type…"
+            searchable
+            value={null}
+            options={options}
+            disabled={!enabled || !options.length}
+            onChange={(value) => setExcluded([...excluded, value])}
+          />
+          {excluded.map((value) => {
+            const type = types.find((type) => type.id === value);
+            const label = type ? tx(type.label) : tx("Unavailable");
+            return (
+              <Button
+                key={value}
+                size="small"
+                icon="close"
+                title={type?.label ?? value}
+                aria-label={tx`Remove ${label}`}
+                disabled={!enabled}
+                onClick={() => setExcluded(excluded.filter((item) => item !== value))}
+              >
+                <span className={styles.excludedType}>{label}</span>
+              </Button>
+            );
+          })}
+          {excluded.length > 1 && (
+            <Button size="small" variant="ghost" disabled={!enabled} onClick={() => setExcluded([])}>
+              Clear
+            </Button>
+          )}
+        </Row>
+      </FormGroup>
+    </>
+  );
+}
+
 const BUILD_WINDOW_WHEN = [
   { value: "always", label: "Always" },
   { value: "onError", label: "Only on errors" },
@@ -194,6 +350,25 @@ const BUILD_WINDOW_WHEN = [
 ];
 
 export const EXECUTION_PAGES: PageSpec[] = [
+  {
+    id: "build.docker",
+    title: "Docker",
+    group: BUILD_GROUP,
+    order: 366,
+    keywords: ["podman", "docker", "OPENIDEA_DOCKER"],
+    sections: [
+      {
+        options: [
+          {
+            kind: "custom",
+            label: "Container engine",
+            keywords: ["Auto", "Podman", "Executable", "Test"],
+            component: DockerSettings,
+          },
+        ],
+      },
+    ],
+  },
   {
     id: "build.compiler",
     title: "Compiler",
@@ -208,6 +383,8 @@ export const EXECUTION_PAGES: PageSpec[] = [
       "before launch",
       "Xcode",
       "code insight",
+      "javac",
+      "Java Compiler",
     ],
     sections: [
       {
@@ -227,10 +404,35 @@ export const EXECUTION_PAGES: PageSpec[] = [
             hint: "When Build opens, whether it takes keyboard focus from the editor.",
           },
           {
+            kind: "custom",
+            label: "Java build process heap size (MB)",
+            keywords: ["javac", "JVM", "Xmx", "jvm.config"],
+            component: JavacHeapRow,
+          },
+          {
+            kind: "text",
+            key: "build.javacVmOptions",
+            label: "Java build process VM options",
+            placeholder: "-XX:ActiveProcessorCount=4",
+            hint: "Added to the JVM options in .mvn/jvm.config when the IDE's javac server starts. -XX:ActiveProcessorCount=4 limits how many CPU cores it uses.",
+          },
+          {
             kind: "toggle",
             key: "build.xcodeIndexBuild",
             label: "Build Xcode projects in the background for code insight",
             hint: "Until an Xcode project's first build, sourcekit-lsp can't resolve types from its other targets. Builds what Run builds, at low priority, once.",
+          },
+        ],
+      },
+      {
+        title: "Java Compiler",
+        options: [
+          {
+            kind: "text",
+            key: "build.javacOptions",
+            label: "Additional command line parameters",
+            placeholder: "-parameters -Xlint:unchecked",
+            hint: "Passed to javac when a project without Maven or Gradle builds from its Project Structure. Maven and Gradle projects take compiler arguments from their build files.",
           },
         ],
       },
@@ -454,11 +656,17 @@ export const EXECUTION_PAGES: PageSpec[] = [
             key: "debugger.runToCursorInlay",
             label: "Show inlay Run to Cursor popup",
           },
+          {
+            kind: "toggle",
+            key: "debugger.unmuteOnFinish",
+            label: "Unmute breakpoints on session finish",
+          },
         ],
       },
       {
         title: "Built-in Server",
         options: [
+          { kind: "custom", label: builtInServerLabel, component: BuiltInServer },
           {
             kind: "number",
             key: "debugger.builtInServerPort",
@@ -466,6 +674,12 @@ export const EXECUTION_PAGES: PageSpec[] = [
             min: 1024,
             max: 65535,
             hint: "Starting loopback port for the built-in server (falls back to consecutive ports if already in use).",
+          },
+          {
+            kind: "custom",
+            label: externalLinksLabel,
+            keywords: ["open-url"],
+            component: ExternalLinks,
           },
         ],
       },
@@ -488,6 +702,7 @@ export const EXECUTION_PAGES: PageSpec[] = [
       {
         options: [
           { kind: "toggle", key: "debugger.sortValues", label: "Sort values alphabetically" },
+          { kind: "toggle", key: "debugger.hideNullElements", label: "Hide null elements in arrays and collections" },
           {
             kind: "toggle",
             key: "debugger.liveWatches",
@@ -541,7 +756,7 @@ export const EXECUTION_PAGES: PageSpec[] = [
     group: BUILD_GROUP,
     order: 362,
     projectScope: true,
-    keywords: ["debugpy", "python", "gevent", "subprocess"],
+    keywords: ["debugpy", "python", "gevent", "subprocess", "return values"],
     sections: [
       {
         options: [
@@ -556,6 +771,12 @@ export const EXECUTION_PAGES: PageSpec[] = [
             label: "Gevent compatible",
             hint: "Enable when debugging code that uses gevent monkey-patching.",
           },
+          {
+            kind: "toggle",
+            key: "debugger.python.showReturnValues",
+            label: "Show return values",
+            hint: "Show the returned value as a (return) variable in the caller's locals after stepping over or out of a call.",
+          },
         ],
       },
     ],
@@ -568,6 +789,16 @@ export const EXECUTION_PAGES: PageSpec[] = [
     projectScope: true,
     keywords: ["run configuration", "rerun", "stop", "terminate"],
     sections: [
+      {
+        options: [
+          {
+            kind: "custom",
+            label: detectionLabel,
+            keywords: [exclusionsLabel, "automatic detection", "auto-detect", "pytest", "unittest"],
+            component: RunDetection,
+          },
+        ],
+      },
       {
         options: [
           { kind: "toggle", key: "run.confirmRerun", label: "Confirm rerun with process termination" },

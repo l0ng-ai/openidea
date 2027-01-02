@@ -201,7 +201,7 @@ fn parent_pom(pom: &Path, text: &str, maven_repo: Option<&Path>) -> Option<PathB
         let is_parent = std::fs::read_to_string(&local)
             .is_ok_and(|t| own_artifact_id(&strip_xml_comments(&t)).as_deref() == Some(artifact.as_str()));
         if is_parent {
-            return Some(dunce::canonicalize(&local).unwrap_or(local));
+            return Some(ide_core::canonicalize(&local).unwrap_or(local));
         }
     }
     let version = coord("version").filter(|v| !v.contains("${"))?;

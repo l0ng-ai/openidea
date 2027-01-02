@@ -2,7 +2,7 @@
  * Solution folders and solution items in the Project view (#7431), from a stubbed workspace model;
  * `src/platform/dotnetSolutionFolders.test.ts` covers parsing `.sln` / `.slnx`.
  */
-import { expect, stubDesktop, test } from "./fixtures";
+import { expect, selectProjectView, stubDesktop, test } from "./fixtures";
 
 const SHOTS = process.env.E2E_SHOTS;
 
@@ -48,10 +48,12 @@ test("nested solution folders hold projects and solution items that open in the 
       },
     });
   });
+  await selectProjectView(page, "Solution");
   const tree = page.getByRole("tree", { name: "Project" });
-  await tree.getByRole("treeitem", { name: /Solution 'Acme'/ }).click();
+  await tree.getByRole("treeitem", { name: /^Acme\b/ }).click();
   await page.keyboard.press("ArrowRight");
-  for (const folder of ["src", "libs"]) {
+  // A solution folder's name ends with Rider's count of the projects in it and its subfolders.
+  for (const folder of ["src 1 project", "libs 1 project"]) {
     const node = tree.getByRole("treeitem", { name: folder, exact: true }).first();
     await node.click();
     await page.keyboard.press("ArrowRight");

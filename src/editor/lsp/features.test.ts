@@ -1,3 +1,6 @@
+import "./semantic/java";
+import "./semantic/javascript";
+import "./semantic/python";
 import { describe, expect, it } from "vitest";
 import { Text } from "@codemirror/state";
 import type { CodeAction } from "@/bindings";

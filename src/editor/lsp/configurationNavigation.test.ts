@@ -4,9 +4,10 @@ import { EditorView } from "@codemirror/view";
 import type { commands, Location } from "@/platform/ipc";
 
 const lspGoto = vi.hoisted(() => vi.fn<typeof commands.lspGoto>());
+const lspGotoDefinition = vi.hoisted(() => vi.fn<typeof commands.lspGotoDefinition>());
 vi.mock("@/platform/ipc", async (orig) => {
   const real = await orig<typeof import("@/platform/ipc")>();
-  return { ...real, isTauri: () => true, commands: { ...real.commands, lspGoto } };
+  return { ...real, isTauri: () => true, commands: { ...real.commands, lspGoto, lspGotoDefinition } };
 });
 const { emitLocalIdeEvent } = await import("@/platform/ipc");
 const { _emitEditorEvent } = await import("@/editor/api");
@@ -51,6 +52,22 @@ it("uses the whole Maven element value for the navigation underline", () => {
   expect(multilineView.state.sliceDoc(multilineRange.from, multilineRange.to)).toBe("cdf-parent");
 });
 
+it("uses the whole Java identifier, $ included, for the navigation underline", async () => {
+  const { findLanguageDescription, loadSupport } = await import("@/editor/core/cm/languages");
+  const java = (await loadSupport(findLanguageDescription("Java", "")!))!;
+  const text = "class A { int my$var = 1; }";
+  const view = new EditorView({
+    state: EditorState.create({
+      doc: text,
+      extensions: [lspDoc.of({ doc: 1, path: "/p/A.java", language: "java", uiMode: "java", readOnly: false }), java],
+    }),
+    parent: document.body,
+  });
+  views.push(view);
+  const range = navigationWord(view, text.indexOf("var"))!;
+  expect(view.state.sliceDoc(range.from, range.to)).toBe("my$var");
+});
+
 it("keeps a supplementary-plane letter in a configuration key", () => {
   const view = editor(1, "yaml", "𠮷key: 1\n");
   const range = navigationWord(view, 2)!;
@@ -62,6 +79,11 @@ beforeEach(() => {
   vi.useFakeTimers();
   invalidateConfigurationNavigation();
   lspGoto.mockReset().mockResolvedValue({ status: "ok", data: [target] });
+  lspGotoDefinition.mockReset().mockImplementation(async (doc, pos, exact) => {
+    const answer = await lspGoto(doc, pos, "definition", exact);
+    if (answer.status !== "ok") return answer;
+    return { status: "ok", data: { targets: answer.data, origin: null } };
+  });
   off = installConfigurationNavigationEvents();
 });
 afterEach(() => {

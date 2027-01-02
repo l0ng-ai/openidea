@@ -13,7 +13,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
 }));
 vi.mock("./store", () => run);
 
-import type { RunConfig } from "@/platform/ipc";
+import { emitLocalIdeEvent, type IdeEvent, type RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useEditorBanners } from "@/workbench/contributions";
 import { composerInstallConfig, registerComposerInstall } from "./composerInstall";
@@ -72,4 +72,12 @@ it("hides the banner once ignored, and in an untrusted project", async () => {
   dispose = registerComposerInstall();
   expect(render("/q/index.php").result.current).toBeNull();
   expect(ipc.sdkPhpComposerInstall).not.toHaveBeenCalledWith("/q/index.php");
+});
+
+it("rechecks open files when languages.php.composerJson changes", async () => {
+  const php = render("/p/app/src/Kernel.php");
+  await waitFor(() => expect(php.result.current?.text).toBe("Composer dependencies are not installed"));
+  ipc.sdkPhpComposerInstall.mockResolvedValue(ok(null));
+  act(() => emitLocalIdeEvent({ type: "settingsChanged", key: "languages.php.composerJson" } as IdeEvent));
+  await waitFor(() => expect(php.result.current).toBeNull());
 });

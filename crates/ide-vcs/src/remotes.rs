@@ -183,12 +183,15 @@ impl Repo {
         } else {
             self.fetch_all_remotes()?
         };
+        let mut base_args = vec!["fetch", "--progress"];
         if let Some(skip) = background_skip {
             remotes.retain(|name| !skip.contains(name));
+            // A scheduled fetch should not spawn detached maintenance. Older Git also accepts
+            // this spelling of --no-auto-maintenance.
+            base_args.push("--no-auto-gc");
         }
 
         let mut results = Vec::with_capacity(remotes.len());
-        let mut base_args = vec!["fetch", "--progress"];
         base_args.extend(fetch_tag_args(mode, true));
         for (i, remote) in remotes.iter().enumerate() {
             let mut args = base_args.clone();

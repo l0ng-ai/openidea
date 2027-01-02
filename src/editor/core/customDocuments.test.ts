@@ -133,6 +133,7 @@ function deferred<T>() {
 
 describe("custom editor document lifetime", () => {
   it("replaces clean document previews and keeps a preview after its first edit", async () => {
+    useProject.setState({ settings: { files: { autoSave: false }, editor: { tabs: { previewTab: true } } } as never });
     lifecycle.allowPreview = true;
     const openClean = async (name: string) => {
       const current = input(name);

@@ -1,0 +1,17 @@
+[package]
+name = "ide-unity"
+description = "Shared Unity project model: editor version, packages, assembly definitions, GUID graph and diagnostics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ide-core.workspace = true
+ide-vfs.workspace = true
+ignore.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+specta.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

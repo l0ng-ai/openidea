@@ -2,10 +2,11 @@
 import { Fragment, useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef } from "react";
 import clsx from "clsx";
 import { useShallow } from "zustand/react/shallow";
+import { sourceOriginArchiveName, sourceOriginArchiveRoot, useLibrarySourceOrigin } from "@/platform/libraryOrigin";
 import { executeAction } from "@/platform/actions";
 import { shortcutLabel } from "@/platform/keymap";
 import { basename, dirname, projectFolder, relativePath, useProject } from "@/platform/project";
-import type { LineEnding, OutlineItem } from "@/platform/ipc";
+import { call, commands, type LineEnding, type OutlineItem } from "@/platform/ipc";
 import {
   BarButton,
   Button,
@@ -17,16 +18,25 @@ import {
   showContextMenu,
   badgeKind,
   fileIconName,
+  lazyComponent,
   revealHorizontally,
+  type MenuItem,
 } from "@/ui";
-import { notifications, projectItemMenu, useProjectViewLead } from "@/workbench/contributions";
+import {
+  notifications,
+  projectItemMenu,
+  useEditorNavigation,
+  useProjectViewLead,
+  useProjectViewRoots,
+} from "@/workbench/contributions";
 import { useDistractionFree } from "@/workbench/distractionFree";
 import { useFilePresentation } from "@/ui/filePresentation";
-import { ENCODING_CHOICES, useEditorPrefs } from "@/platform/editorSettings";
+import { ENCODING_CHOICES, editorPrefs, useEditorPrefs } from "@/platform/editorSettings";
 import { BUNDLED_MONO_FAMILY, monoFontFamily } from "@/platform/fonts";
 import {
   bytecodeOf,
   bytecodePackage,
+  effectivePomOf,
   gitRevisionOf,
   isUntitledUri,
   isVirtualUri,
@@ -34,17 +44,22 @@ import {
   untitledTitle,
   virtualName,
 } from "@/platform/virtualDocs";
-import { editorController, isTextInput, useEditorStatus, useGotoLine, useTabs } from "../controller";
-import { useBreadcrumbOverrides } from "../breadcrumbs";
+import { isAbsolutePath } from "@/platform/paths";
+import { editorController, useEditorStatus, useGotoLine, useTabs, type EditorStatus } from "../controller";
+import { clearBreadcrumbOverride, useBreadcrumbOverrides } from "../breadcrumbs";
 import { setLineSeparators } from "../fileAttributes";
 import { languageInfo } from "../cm/languages";
 import { useDocMeta, useOutline, type DocMeta } from "../model/document";
 import { symbolChain } from "./outline";
 import { siblingSegment } from "./navBar";
-import { NavChildrenPopup, revealNavFolder } from "./NavBarPopup";
+import { revealNavFolder } from "./navBarState";
 import type { NavSegment } from "./navBar";
 import styles from "./EditorArea.module.css";
 import { tx, useTx } from "@/platform/i18n";
+
+const NavChildrenPopup = lazyComponent(() => import("./NavBarPopup").then((m) => m.NavChildrenPopup), {
+  prefetch: true,
+});
 
 function useActiveMeta() {
   const path = useEditorStatus((s) => s.status?.path ?? null);
@@ -59,11 +74,11 @@ const NO_SYMBOLS: OutlineItem[] = [];
  * editor slot reports a status. Switching to a file that is still loading (or
  * replacing a preview tab) would otherwise leave the bar without a path.
  */
-function useActiveTabPath(): string | null {
+function useActiveTabInput() {
   return useTabs((s) => {
     const pane = s.panes[s.activePane];
     const tab = pane?.tabs.find((t) => t.id === pane.active);
-    return tab && isTextInput(tab.input) ? tab.input.path : null;
+    return tab?.input ?? null;
   });
 }
 
@@ -138,6 +153,10 @@ function pathCrumbs(
       { label: file, icon: fileIconName(file), title: bytecode.classFile },
     ];
   }
+  // A Maven module's effective POM: where its POM is.
+  const effective = effectivePomOf(path);
+  if (effective && project)
+    return pathCrumbs(project, isAbsolutePath(effective.pom) ? effective.pom : `${project.root}/${effective.pom}`);
   const target = dir ? path : dirname(path);
   const segments: Crumb[] = [];
   if (project && target !== project.root && !target.startsWith(project.root + "/")) project = null;
@@ -147,22 +166,10 @@ function pathCrumbs(
     segments.push({ label, icon: "folder", title: target, nav: { kind: "dir", path: target, label } });
   }
   if (project && target !== project.root && target.startsWith(project.root + "/")) {
-    // Every directory from the root to the file, eliding the middle of deep paths.
-    const dirs = relativePath(project.root, target).split("/");
-    const shown = dirs.length > 4 ? [...dirs.slice(0, 1), "…", ...dirs.slice(-2)] : dirs;
-    let consumed = 0;
-    for (const label of shown) {
-      if (label === "…") {
-        consumed = dirs.length - 2;
-        segments.push({
-          label,
-          title: dirs.join("/"),
-          run: () => void executeAction("navigate.selectIn", { path: target }),
-        });
-        continue;
-      }
-      consumed += 1;
-      const at = `${project.root}/${dirs.slice(0, consumed).join("/")}`;
+    // Every directory from the root to the file; the strip scrolls when they don't fit.
+    let at = project.root;
+    for (const label of relativePath(project.root, target).split("/")) {
+      at = `${at}/${label}`;
       segments.push({
         label,
         icon: "folder",
@@ -346,19 +353,15 @@ function CrumbNav({
  */
 export function Breadcrumbs({ className, inStatusBar = false }: { className?: string; inStatusBar?: boolean }) {
   const statusPath = useEditorStatus((s) => s.status?.path ?? null);
-  const activeTabPath = useActiveTabPath();
+  const active = useActiveTabInput();
+  const trail = useEditorNavigation((s) => s.trail);
   // The project view's node wins while the tree is the user's context (IDEA's bar
   // follows it, e.g. a folder selected there), then the editor's file.
   const lead = useProjectViewLead((s) => s.lead);
-  const path = lead?.path ?? activeTabPath ?? statusPath;
+  const path = lead?.path ?? active?.path ?? statusPath;
   const currentProject = useProject((s) => s.project);
   const project = projectFolder(currentProject, path ?? "");
   const outline = useOutline((s) => (path ? s[path] : undefined));
-  const chain = useCaretSymbols(path, outline) ?? NO_SYMBOLS;
-  const isDir = !!lead && lead.path === path && lead.dir;
-  // The file crumb shows the icon the project tree and editor tabs show: a Java or Kotlin
-  // file's code element (class, interface, …) once it resolves, the plain file icon before.
-  const filePresentation = useFilePresentation(path && !isDir ? path : "");
   const position = useProject((s) => s.settings?.appearance?.navigationBar);
   // The status bar is the default (where the bar lived before the three-state
   // choice), so the footer instance shows unless the user moved the bar to the
@@ -366,9 +369,35 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
   // `top` (its caller gates the same way).
   const shown = inStatusBar ? position !== "top" && position !== "hidden" : position === "top";
   const distractionFree = useDistractionFree((s) => s.active);
-  if (!shown || distractionFree) return null;
+  const visible = shown && !distractionFree;
+  // Hidden strips pass a null path so the selector returns before scanning the outline.
+  const chain = useCaretSymbols(visible ? path : null, visible ? outline : undefined) ?? NO_SYMBOLS;
+  const isDir = !!lead && lead.path === path && lead.dir;
+  // The file crumb shows the icon the project tree and editor tabs show: a Java or Kotlin
+  // file's code element (class, interface, …) once it resolves, the plain file icon before.
+  const filePresentation = useFilePresentation(path && !isDir ? path : "");
+  const origin = useLibrarySourceOrigin(path, visible && !isDir);
+  const root = origin && sourceOriginArchiveRoot(origin);
+  const libraries = useProjectViewRoots((s) => (root ? s.roots.get("externalLibraries") : undefined));
+  if (!visible) return null;
   const segments: Crumb[] = [];
-  if (path) {
+  if (!lead && trail && trail.inputKey === active?.key) {
+    segments.push(...trail.segments.map((segment) => ({ ...segment, title: segment.label })));
+  } else if (path) {
+    if (origin && root) {
+      const label = sourceOriginArchiveName(origin);
+      const archive = root.slice(0, -1);
+      const group = libraries?.children?.find((g) =>
+        g.children?.some((r) => r.path === root || r.path === `${root}/` || r.path === `${origin.archive}!`),
+      );
+      const target = root.endsWith(".zip!") && origin.entry.startsWith(`${label}/`) ? `${root}/${label}` : root;
+      segments.push({
+        label,
+        icon: "file-archive",
+        title: `${group?.label ?? label} · ${archive}`,
+        run: () => void executeAction("navigate.selectInProjectView", target),
+      });
+    }
     segments.push(...pathCrumbs(project, path, isDir, filePresentation.icon));
     const file = basename(path);
     const stem = file.includes(".") ? file.slice(0, file.lastIndexOf(".")) || file : file;
@@ -395,6 +424,29 @@ export function StatusBarBreadcrumbs() {
   return <Breadcrumbs className={`${styles.status} ${styles.statusCrumbs}`} inStatusBar />;
 }
 
+/** Writes a breadcrumb preference to the global editor settings, keeping the store in sync. */
+async function setBreadcrumbsOption(option: "top" | "bottom" | "hidden"): Promise<void> {
+  try {
+    const save = async (key: string, value: unknown) => {
+      const settings = await call(commands.settingsSet("global", `editor.${key}`, JSON.stringify(value)));
+      useProject.setState({ settings });
+      return settings;
+    };
+    if (option === "hidden") {
+      await save("breadcrumbs.show", false);
+      return;
+    }
+    const settings = await save("breadcrumbs.placement", option);
+    if (!editorPrefs(settings).breadcrumbs.show) await save("breadcrumbs.show", true);
+  } catch (e) {
+    notifications().notify({
+      level: "error",
+      title: "Cannot change the setting",
+      body: e instanceof Error ? e.message : String(e),
+    });
+  }
+}
+
 /**
  * Settings › Editor › General › Breadcrumbs: the code structure at the caret
  * (class › method …) above or below the editor of `tabId`.
@@ -414,15 +466,24 @@ export function CodeBreadcrumbs({
   const language = useDocMeta((s) => s[path]?.language);
   const outline = useOutline((s) => s[path]);
   const [popup, setPopup] = useState<{ nav: NavSegment; anchor: HTMLElement } | null>(null);
+  const [outlinedPath, setOutlinedPath] = useState<string | null>(null);
+  if (outline?.length && outlinedPath !== path) setOutlinedPath(path);
   const activeTab = useTabs((s) => s.panes[s.activePane]?.active);
-  let chain = useCaretSymbols(activeTab && activeTab !== tabId ? null : path, outline);
+  const shown = forced ?? (prefs.show && (!language || !prefs.disabledLanguages.includes(language)));
+  const hasOutline = !!outline?.length || outlinedPath === path;
+  const visible = shown && prefs.placement === position && hasOutline;
+  // Hidden strips pass a null path so the selector returns before scanning the outline,
+  // and skip the slot-caret fallback below.
+  let chain = useCaretSymbols(
+    visible && !(activeTab && activeTab !== tabId) ? path : null,
+    visible ? outline : undefined,
+  );
+  if (!visible) return null;
   if (!chain) {
     // Not the active editor (another split): its own caret, as of this render.
     const caret = editorController().slots.get(tabId)?.caret();
     chain = outline ? symbolChain(outline, caret?.line ?? 0, caret?.col ?? 0) : NO_SYMBOLS;
   }
-  const shown = forced ?? (prefs.show && (!language || !prefs.disabledLanguages.includes(language)));
-  if (!shown || prefs.placement !== position || !chain.length) return null;
   const family = editorSettings?.fontFamily;
   const fontFamily =
     (family && family !== BUNDLED_MONO_FAMILY) || fallbackFont.trim()
@@ -439,14 +500,33 @@ export function CodeBreadcrumbs({
     if (!outline) return;
     setPopup({ nav: siblingSegment(path, chain, i), anchor });
   };
+  const chooseBreadcrumbOption = (option: "top" | "bottom" | "hidden") => {
+    clearBreadcrumbOverride(tabId);
+    void setBreadcrumbsOption(option);
+  };
+  const breadcrumbsMenu = (): MenuItem => ({
+    label: "Breadcrumbs",
+    submenu: [
+      { label: "Top", checked: prefs.show && prefs.placement === "top", run: () => chooseBreadcrumbOption("top") },
+      {
+        label: "Bottom",
+        checked: prefs.show && prefs.placement === "bottom",
+        run: () => chooseBreadcrumbOption("bottom"),
+      },
+      { label: "Don't Show", checked: !prefs.show, run: () => chooseBreadcrumbOption("hidden") },
+    ],
+  });
   const crumbMenu = (
     i: number,
     crumb: HTMLElement,
-    e: { clientX: number; clientY: number; preventDefault: () => void },
+    e: { clientX: number; clientY: number; preventDefault: () => void; stopPropagation: () => void },
   ) => {
     e.preventDefault();
-    if (outline)
-      showContextMenu(e, [{ id: "chooseSymbol", label: "Choose Symbol…", run: () => chooseSiblings(i, crumb) }]);
+    e.stopPropagation();
+    const items: MenuItem[] = [];
+    if (outline) items.push({ label: "Choose Symbol…", run: () => chooseSiblings(i, crumb) }, { kind: "separator" });
+    items.push(breadcrumbsMenu());
+    showContextMenu(e, items);
   };
   return (
     <BreadcrumbStrip
@@ -455,6 +535,10 @@ export function CodeBreadcrumbs({
       className={clsx(styles.codeCrumbs, position === "top" ? styles.codeCrumbsTop : styles.codeCrumbsBottom)}
       aria-label={tx("Code breadcrumbs")}
       onActivateAltDown={(crumb) => chooseSiblings(Number(crumb.dataset.crumbIndex), crumb)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        showContextMenu(e, [breadcrumbsMenu()]);
+      }}
     >
       {chain.map((item, i) => (
         <BarButton
@@ -483,20 +567,37 @@ export function CodeBreadcrumbs({
   );
 }
 
-export function CaretStatus() {
-  const status = useEditorStatus((s) => s.status);
-  if (!status) return null;
+function caretText(status: EditorStatus | null): string {
+  if (!status) return "";
   let text = `${status.line + 1}:${status.col + 1}`;
   if (status.carets > 1) text = `${status.carets} carets`;
   else if (status.selectedChars)
     text += ` (${status.selectedChars} chars${status.selectedLines ? `, ${status.selectedLines} line break${status.selectedLines > 1 ? "s" : ""}` : ""})`;
+  return text;
+}
+
+/** Updates its text from the status store directly: caret moves must not re-render the widget. */
+export function CaretStatus() {
+  const visible = useEditorStatus((s) => s.status !== null);
+  const textRef = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    if (!visible) return;
+    const update = (status: EditorStatus | null) => {
+      const el = textRef.current;
+      const text = caretText(status);
+      if (el && el.textContent !== text) el.textContent = text;
+    };
+    update(useEditorStatus.getState().status);
+    return useEditorStatus.subscribe((s) => update(s.status));
+  }, [visible]);
+  if (!visible) return null;
   return (
     <BarButton
       tooltip="Go to Line:Column"
       shortcut={shortcutLabel("navigate.gotoLine")}
       onClick={() => useGotoLine.setState({ open: true })}
     >
-      {text}
+      <span ref={textRef} />
     </BarButton>
   );
 }

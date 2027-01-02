@@ -41,6 +41,14 @@
 .button:focus-visible {
   outline-offset: -2px;
 }
+/* A dormant project keeps its name as legible as any other; only its badge is muted. */
+.dormant .badge {
+  opacity: 0.55;
+  filter: saturate(0.3);
+}
+.dormant .label {
+  color: var(--fg-muted);
+}
 
 .badge {
   display: flex;

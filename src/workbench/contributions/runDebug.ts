@@ -1,4 +1,5 @@
 import type { JavaBuildFollower } from "@/platform/javaLaunch";
+import type { StartupState } from "@/platform/serverPort";
 import type { ComponentType, ReactNode } from "react";
 import type { BuildKind, RequestId, RunConfig, RunId } from "@/bindings";
 import { notifyEach } from "@/platform/listeners";
@@ -13,6 +14,13 @@ import { create } from "zustand";
 export interface ExecutorLaunch {
   /** Launched instead of the configuration (the Run tab still shows the configuration). */
   launch: RunConfig;
+  /**
+   * For an Application or Spring Boot configuration: gives the command to start once the module is
+   * built and the classpath and JDK are resolved. The IDE starts it itself then, not through Gradle.
+   * For any other one: once its before-launch tasks have finished.
+   * Throwing stops the launch with that message.
+   */
+  resolved?(launch: RunConfig): Promise<RunConfig>;
   /** The process exited (not called when it failed to start). */
   finished(result: { exitCode: number | null; stopped: boolean }): void;
   /**
@@ -87,11 +95,31 @@ export interface RunConfigTypeField {
   options?: ReadonlyArray<{ value: string; label: string; detail?: string }>;
   /**
    * A `select`'s further options, read when the form shows it and when its value changes
-   * (installed JDKs, build modules); `value` is the current one.
+   * (installed JDKs, build modules); `value` is the current one. With `probeOptions`, read once
+   * with `""` when the form shows it and again when the project or settings change.
    */
   loadOptions?(value: string): Promise<ReadonlyArray<{ value: string; label: string; detail?: string }>>;
+  /**
+   * Adds options for the chosen `value` without repeating `loadOptions` (e.g. probing an
+   * interpreter path detection doesn't list). `detected` is what `loadOptions` returned.
+   */
+  probeOptions?(
+    value: string,
+    detected: ReadonlyArray<{ value: string; label: string; detail?: string }>,
+  ): Promise<ReadonlyArray<{ value: string; label: string; detail?: string }>>;
   /** Values offered while typing (e.g. the scripts of detected configurations). */
   suggestions?(configs: readonly RunConfig[], params: Readonly<Record<string, string>>): string[];
+  /**
+   * Values offered while typing the current text, loaded asynchronously (e.g. the project's
+   * classes). The form debounces queries and aborts outdated ones; results are merged with
+   * `suggestions`, keeping the first occurrence of each value.
+   */
+  loadSuggestions?(
+    query: string,
+    configs: readonly RunConfig[],
+    params: Readonly<Record<string, string>>,
+    signal?: AbortSignal,
+  ): Promise<readonly string[]>;
   required?: boolean;
   visible?(params: Readonly<Record<string, string>>): boolean;
   /**
@@ -159,10 +187,19 @@ export interface RunConfigTypeContribution {
   matches?(config: RunConfig): boolean;
   /** "Emulate terminal in output console" applies (default true). */
   terminal?: boolean;
+  /** New configurations of the type are test runs. */
+  isTest?: boolean;
+  /** The type runs in-process rather than launching a command (e.g. Unity tests). */
+  noProcess?: boolean;
   /** Adjusts what is launched right before it starts (e.g. the environment selecting a Docker daemon). */
   prepareLaunch?(
     config: RunConfig,
-    options?: { mode?: "run" | "debug"; report?: (text: string, kind?: "system" | "stderr") => void },
+    options?: {
+      mode?: "run" | "debug";
+      report?: (text: string, kind?: "system" | "stderr") => void;
+      /** Aborted when the user stops the run before its process starts. */
+      signal?: AbortSignal;
+    },
   ): Promise<RunConfig>;
   /**
    * Called once the run's process ended with `code`. Docker uses it for what outlives the
@@ -388,6 +425,8 @@ export interface DebugRunSession {
   rerun: (() => void) | null;
   stop: () => void;
   resume: () => void;
+  /** Selects the session in the Debug tool window and focuses it. */
+  show: () => void;
 }
 
 /** Configured debugger roots retained by the debugger, including finished output. */
@@ -401,6 +440,12 @@ export interface DebugServiceSession {
   httpPort?: number;
   /** Its servlet context path on that port, when the console reported one. */
   httpPath?: string;
+  /** Application startup phase for long-booting services (e.g. Spring Boot). */
+  startupState?: StartupState;
+  /** The debuggee's exit code once it has exited, if reported by the adapter. */
+  exitCode?: number | null;
+  /** Stopped by the user; a non-zero exit code then isn't a failure. */
+  stopped?: boolean;
   rerun: (() => void) | null;
   /** Rerun without opening the Debug tool window (the Services panel debugs in place). */
   rerunInPlace?: (() => void) | null;
@@ -484,6 +529,8 @@ export interface BuildCompletedEvent {
   file: string | null;
   system: string;
   userInitiated: boolean;
+  /** Where the IDE's Java build of these modules keeps its classes; empty when Maven or Gradle built. */
+  outputDirs?: string[];
 }
 
 const buildCompletedListeners = new Set<(event: BuildCompletedEvent) => void>();
@@ -499,6 +546,46 @@ export function onBuildCompleted(listener: (event: BuildCompletedEvent) => void)
 /** Publishes a successful build completion to listeners (debugger HotSwap, server deployment sync…). */
 export function notifyBuildCompleted(event: BuildCompletedEvent): void {
   notifyEach(buildCompletedListeners, (listener) => listener(event), "build completed");
+}
+
+/** The moment before or after a Build, Rebuild or Build Artifacts. */
+export interface BuildStep {
+  when: "before" | "after";
+  kind: BuildKind;
+  /** The file or folder whose module is built; `null` for the whole project. */
+  file: string | null;
+  /** Aborted when the build is cancelled. */
+  signal: AbortSignal;
+  onProgress: (message: string) => void;
+}
+
+/** Resolves with false to cancel the build; rejects to fail it. */
+type BuildStepRunner = (step: BuildStep) => Promise<boolean>;
+let buildStepRunner: BuildStepRunner | null = null;
+
+/** Lets the build tools run goals before a build and after a successful one. */
+export function registerBuildStepRunner(runner: BuildStepRunner): () => void {
+  buildStepRunner = runner;
+  return () => {
+    if (buildStepRunner === runner) buildStepRunner = null;
+  };
+}
+
+/** Undefined when nothing runs around builds. */
+export function runBuildStep(step: BuildStep): Promise<boolean> | undefined {
+  return buildStepRunner?.(step);
+}
+
+/** What a JVM the debugger attached to runs, for HotSwap: its launch can't tell. */
+export interface AttachedModule {
+  /** Its module's folder (absolute); `null` for the whole project. */
+  module: string | null;
+  /** It can run any module of the build in that folder. */
+  nested?: boolean;
+  /** It runs the module's tests. */
+  test: boolean;
+  /** Gradle started it: Gradle builds the module, even one that has a POM too. */
+  gradle?: boolean;
 }
 
 type LaunchBuildFollowerFactory = (

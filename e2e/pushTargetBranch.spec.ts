@@ -21,27 +21,30 @@ async function openPushDialog(
     tracked = true,
     sourceBranch = "",
     second = "billing-and-refunds",
+    upToDate = [] as string[],
+    pushArgs = undefined as Record<string, unknown> | undefined,
   } = {},
 ) {
   await stubDesktop(page);
   await page.evaluate(
-    async ({ root, outgoing, multi, keyboard, remote, tracked, sourceBranch, second, subject }) => {
+    async ({ root, outgoing, multi, keyboard, remote, tracked, sourceBranch, second, subject, upToDate, pushArgs }) => {
       const h = window.__ipc.handlers;
       const head =
         sourceBranch || (multi ? "feature/refine-checkout-pricing-and-order-summary-for-regional-release" : "main");
       const roots = multi ? [root, `${root}/${second}`] : [root];
       h.vcs_roots = () => roots.map((root) => ({ root, operation: null, head, headCommit: "1111111" }));
-      h.vcs_branch_info = () => ({
+      const pending = (repo: unknown) => outgoing && !upToDate.includes(repo as string);
+      h.vcs_branch_info = ({ repo }) => ({
         head,
         headCommit: "1111111",
         upstream: tracked ? `${remote}/${head}` : null,
-        ahead: outgoing ? 1 : 0,
+        ahead: pending(repo) ? 1 : 0,
         behind: 0,
         operation: null,
       });
       h.vcs_status = () => [];
-      h.vcs_log = () =>
-        outgoing
+      h.vcs_log = ({ repo }) =>
+        pending(repo)
           ? [
               {
                 id: "2222222",
@@ -85,9 +88,21 @@ async function openPushDialog(
       if (keyboard) return;
       const actionsModule = "/src/platform/actions.ts";
       const { executeAction } = await import(/* @vite-ignore */ actionsModule);
-      void executeAction("vcs.push");
+      void executeAction("vcs.push", pushArgs);
     },
-    { root: ROOT, outgoing, multi, keyboard, remote, tracked, sourceBranch, second, subject: OUTGOING },
+    {
+      root: ROOT,
+      outgoing,
+      multi,
+      keyboard,
+      remote,
+      tracked,
+      sourceBranch,
+      second,
+      subject: OUTGOING,
+      upToDate,
+      pushArgs,
+    },
   );
   if (keyboard) await page.keyboard.press("Meta+Shift+k");
   const dialog = page.getByRole("dialog", { name: /Push/ });
@@ -120,6 +135,21 @@ for (const multi of [false, true]) {
       await expect(editor.locator(".cm-content")).toBeFocused();
     });
   }
+}
+
+for (const multi of [false, true]) {
+  const repositories = multi ? "multiple repositories" : "one repository";
+  test(`Cmd+Shift+K focuses Push once it is enabled for ${repositories}, and Enter pushes`, async ({
+    workbench: page,
+  }) => {
+    const editor = await openFromTree(page, "build.gradle.kts");
+    await editor.locator(".cm-content").focus();
+    const { dialog } = await openPushDialog(page, { outgoing: true, multi, keyboard: true });
+    await expect(dialog.getByRole("button", { name: "Push", exact: true })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(dialog).toHaveCount(0);
+    await expect.poll(() => ipcCalls(page, "vcs_remote")).toHaveLength(multi ? 2 : 1);
+  });
 }
 
 test("Cmd+Enter cannot confirm Push with an invalid target branch", async ({ workbench: page }) => {
@@ -256,6 +286,69 @@ test("Push keeps commit subjects and changed files readable in a narrow window",
       return !!tree && !!message && message.y >= tree.y + tree.height;
     })
     .toBe(true);
+});
+
+test("the multi-repository Push dialog selects the current repository and shows its files", async ({
+  workbench: page,
+}) => {
+  const { dialog } = await openPushDialog(page, { outgoing: true, multi: true });
+  const commits = dialog.getByRole("tree", { name: "Outgoing commits" });
+  const first = commits.getByRole("treeitem", { name: /acme-api/ });
+  const second = commits.getByRole("treeitem", { name: /billing-and-refunds/ });
+  await expect(first).toHaveAttribute("aria-selected", "true");
+  await expect(dialog.getByRole("tree", { name: "Changed files" }).getByText("checkout.ts")).toBeVisible();
+  await expect(commits).not.toBeFocused();
+
+  // The keyboard walks on from the preselected row, and a row the user picks stays picked.
+  await commits.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(second).toHaveAttribute("aria-selected", "true");
+  await expect(first).not.toHaveAttribute("aria-selected", "true");
+});
+
+test("Push for the whole project selects the current repository even when it is up to date", async ({
+  workbench: page,
+}) => {
+  const { dialog } = await openPushDialog(page, { outgoing: true, multi: true, upToDate: [ROOT] });
+  const commits = dialog.getByRole("tree", { name: "Outgoing commits" });
+  await expect(commits.getByRole("treeitem", { name: /acme-api/ })).toHaveAttribute("aria-selected", "true");
+  await expect(commits.getByRole("treeitem", { name: /billing-and-refunds/ })).toHaveAttribute(
+    "aria-selected",
+    "false",
+  );
+  await expect(dialog.getByRole("tree", { name: "Changed files" })).toHaveCount(0);
+});
+
+test("Push for chosen repositories selects one with commits to push, skipping an up-to-date one", async ({
+  workbench: page,
+}) => {
+  const { dialog } = await openPushDialog(page, {
+    outgoing: true,
+    multi: true,
+    upToDate: [ROOT],
+    pushArgs: { repositories: [ROOT, `${ROOT}/billing-and-refunds`] },
+  });
+  const commits = dialog.getByRole("tree", { name: "Outgoing commits" });
+  await expect(commits.getByRole("treeitem", { name: /billing-and-refunds/ })).toHaveAttribute("aria-selected", "true");
+  await expect(commits.getByRole("treeitem", { name: /acme-api/ })).toHaveAttribute("aria-selected", "false");
+  await expect(dialog.getByRole("tree", { name: "Changed files" }).getByText("checkout.ts")).toBeVisible();
+});
+
+test("Push… for one repository of several selects its row", async ({ workbench: page }) => {
+  const { dialog } = await openPushDialog(page, { outgoing: true, multi: true, pushArgs: { repo: ROOT } });
+  await expect(dialog).toHaveAccessibleName("Push Commits to acme-api");
+  const commits = dialog.getByRole("tree", { name: "Outgoing commits" });
+  await expect(commits.getByRole("treeitem", { name: /acme-api/ })).toHaveAttribute("aria-selected", "true");
+});
+
+test("Push for chosen repositories selects no row when nothing is outgoing", async ({ workbench: page }) => {
+  const { dialog } = await openPushDialog(page, {
+    multi: true,
+    pushArgs: { repositories: [ROOT, `${ROOT}/billing-and-refunds`] },
+  });
+  const commits = dialog.getByRole("tree", { name: "Outgoing commits" });
+  await expect(commits.getByRole("treeitem")).toHaveCount(2);
+  await expect(commits.locator('[aria-selected="true"]')).toHaveCount(0);
 });
 
 test("a multi-repository Push row shows each repository name and remote in full", async ({ workbench: page }) => {

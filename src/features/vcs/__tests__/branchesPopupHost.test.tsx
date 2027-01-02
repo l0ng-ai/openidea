@@ -1,7 +1,8 @@
 import type { Branch } from "@/bindings";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
-import { BranchesPopupHost, showBranchesPopup, useBranchesPopup } from "../BranchWidget";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { showBranchesPopup, useBranchesPopup } from "../branchesPopupState";
+import { BranchesPopupHost } from "../BranchesPopup";
 import { useVcs } from "../store";
 
 const repoBranches = vi.hoisted(() => new Map<string, Branch[]>());
@@ -232,4 +233,119 @@ it("lists only the current repository's recent branches", async () => {
   const list = screen.getByRole("listbox", { name: "Repositories and branches" });
   await within(list).findByText("Local Branches in a");
   expect(within(list).queryByText("Recent Branches in a")).toBeNull();
+});
+
+describe("Ctrl+C on the branches popup", () => {
+  const copyBranch = (name: string, current = false): Branch => ({
+    name,
+    current,
+    remote: false,
+    upstream: null,
+    ahead: 0,
+    behind: 0,
+    lastCommitMs: null,
+    commit: "1111111",
+  });
+  const writeText = vi.fn(async (_text: string) => undefined);
+
+  beforeEach(() => {
+    writeText.mockClear();
+    vi.stubGlobal("navigator", { clipboard: { writeText }, userAgent: navigator.userAgent });
+    const branches = [copyBranch("main", true), copyBranch("develop")];
+    repoBranches.set("/work/app", branches);
+    useVcs.setState({
+      available: true,
+      root: "/work/app",
+      repo: "/work/app",
+      roots: ["/work/app"],
+      branchesLoaded: true,
+      branches,
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("copies the hovered branch name and prevents the browser copy", async () => {
+    render(<BranchesPopupHost />);
+    act(showBranchesPopup);
+    const list = screen.getByRole("listbox", { name: "Branches" });
+    const row = within(list).getByText("develop").closest('[role="option"]')!;
+    fireEvent.pointerMove(row, { clientX: 10, clientY: 10 });
+    const search = screen.getByRole("textbox");
+    expect(fireEvent.keyDown(search, { key: "c", metaKey: true })).toBe(false);
+    await waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith("develop"));
+  });
+
+  it("copies the keyboard-active branch row", async () => {
+    render(<BranchesPopupHost />);
+    act(showBranchesPopup);
+    const search = screen.getByRole("textbox");
+    fireEvent.change(search, { target: { value: "develop" } });
+    fireEvent.keyDown(search, { key: "c", metaKey: true });
+    await waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith("develop"));
+  });
+
+  it("leaves Ctrl+C to copy selected search text", () => {
+    render(<BranchesPopupHost />);
+    act(showBranchesPopup);
+    const search = screen.getByRole("textbox") as HTMLInputElement;
+    fireEvent.change(search, { target: { value: "dev" } });
+    search.setSelectionRange(0, 3);
+    expect(fireEvent.keyDown(search, { key: "c", metaKey: true })).toBe(true);
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  it("does not copy from a non-branch row", () => {
+    render(<BranchesPopupHost />);
+    act(showBranchesPopup);
+    const list = screen.getByRole("listbox", { name: "Branches" });
+    const group = within(list).getByText("Local").closest('[role="option"]')!;
+    fireEvent.pointerMove(group, { clientX: 10, clientY: 10 });
+    expect(fireEvent.keyDown(screen.getByRole("textbox"), { key: "c", metaKey: true })).toBe(true);
+    expect(writeText).not.toHaveBeenCalled();
+  });
+});
+
+it("filters a branch's actions as an action name is typed (#11955)", async () => {
+  const { useProject } = await import("@/platform/project");
+  const branch = (name: string, current = false): Branch => ({
+    name,
+    current,
+    remote: false,
+    upstream: null,
+    ahead: 0,
+    behind: 0,
+    lastCommitMs: null,
+  });
+  repoBranches.set("/work/app", [branch("main", true), branch("develop")]);
+  useProject.setState({ project: { root: "/work/app" } as never });
+  useVcs.setState({
+    available: true,
+    root: "/work/app",
+    repo: "/work/app",
+    roots: ["/work/app"],
+    branchesLoaded: true,
+    branches: repoBranches.get("/work/app")!,
+  });
+  render(<BranchesPopupHost />);
+  act(showBranchesPopup);
+  fireEvent.click(within(screen.getByRole("listbox", { name: "Branches" })).getByText("develop"));
+  const checkoutRow = await screen.findByRole("menuitem", { name: "Checkout" });
+  expect(checkoutRow).toHaveFocus();
+  const menu = checkoutRow.closest<HTMLElement>('[role="menu"]')!;
+  for (const key of "ren") {
+    fireEvent.keyDown(document.activeElement!, { key });
+  }
+  expect(
+    within(menu)
+      .getAllByRole("menuitem")
+      .map((row) => row.textContent),
+  ).toEqual(["Rename…"]);
+  expect(within(menu).getByRole("menuitem", { name: "Rename…" })).toHaveFocus();
+  // Escape clears the query and leaves the actions open.
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(within(menu).getAllByRole("menuitem").length).toBeGreaterThan(1);
+  expect(useBranchesPopup.getState().open).toBe(true);
 });

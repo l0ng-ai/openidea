@@ -49,8 +49,9 @@ h2{font-size:1.5em;padding-bottom:0.3em;border-bottom:1px solid var(--openidea-b
 h3{font-size:1.25em}
 #mdx-mount > :first-child{margin-top:0}
 p,ul,ol,blockquote,pre,table{margin:0 0 1em}
-a{color:var(--openidea-link);text-decoration:none;cursor:pointer}
-a:hover{text-decoration:underline}
+a{color:var(--openidea-link);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:0.18em;text-decoration-skip-ink:auto;text-decoration-color:color-mix(in srgb,currentColor 40%,transparent);cursor:pointer}
+a:hover,a:focus-visible{text-decoration-color:currentColor}
+a:has(> img:only-child){text-decoration:none}
 code{font-family:var(--openidea-font-mono,monospace);font-size:0.9em;padding:0.1em 0.35em;border-radius:4px;background:var(--openidea-bg-elevated)}
 pre{padding:10px 12px;border-radius:6px;background:var(--openidea-bg-elevated);overflow:auto;line-height:1.45}
 pre code{padding:0;background:none;font-size:0.93em}
@@ -89,11 +90,11 @@ aside[data-mdx-callout="danger"]{border-left-color:var(--openidea-danger)}
 [data-mdx-step-title]{margin:0 0 4px;font-weight:600;color:var(--openidea-fg-strong)}
 [data-mdx-tabs]{margin:0 0 1em;border:1px solid var(--openidea-border);border-radius:6px;overflow:hidden}
 .mdx-guest-tabbar{display:flex;gap:2px;padding:4px 8px 0;background:var(--openidea-bg-elevated);border-bottom:1px solid var(--openidea-border)}
-.mdx-guest-tabbar button{appearance:none;border:none;border-bottom:2px solid transparent;background:transparent;color:var(--openidea-fg-muted);padding:5px 10px;font:inherit;font-size:0.9em;cursor:pointer}
+.mdx-guest-tabbar button{appearance:none;border:none;border-bottom:2px solid transparent;background:transparent;color:var(--openidea-fg-muted);padding:5px 10px;font:inherit;font-size:0.9em}
 .mdx-guest-tabbar button.active{color:var(--openidea-fg-strong);border-bottom-color:var(--openidea-accent);font-weight:600}
 .mdx-guest-tabpanel{padding:10px 12px}
 details{margin:0 0 0.75em;border:1px solid var(--openidea-border);border-radius:6px;padding:8px 12px;background:var(--openidea-bg-elevated)}
-summary{font-weight:600;cursor:pointer;color:var(--openidea-fg-strong)}
+summary{font-weight:600;cursor:default;color:var(--openidea-fg-strong)}
 [data-mdx-badge]{display:inline-block;padding:1px 7px;border-radius:999px;font-size:0.8em;font-weight:600;border:1px solid var(--openidea-border);background:var(--openidea-bg-elevated)}
 [data-mdx-update]{margin:0 0 1.2em;padding:10px 14px;border-left:2px solid var(--openidea-accent);background:var(--openidea-bg-elevated);border-radius:0 6px 6px 0}
 [data-mdx-update-head]{display:flex;align-items:baseline;gap:8px;margin:0 0 6px}

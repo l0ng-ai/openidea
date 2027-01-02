@@ -9,7 +9,8 @@
 //! * server → client notification `event` `{ window, event }` (an `IdeEvent`
 //!   for that window, or every window when `window` is null);
 //! * server → client notification `channel` `{ id, data }`: one value of a
-//!   streaming argument;
+//!   streaming argument, and `channelEnd` `{ id }` once the command has dropped it
+//!   (or never took it), so the client can release its receiver;
 //! * server → client notification `plugin` `{ window, event }` and request
 //!   `plugin_secret` `{ plugin, name }` → `string | null`: code plugins of the
 //!   remote project (`plugins::remote_host`).
@@ -17,13 +18,15 @@
 use crate::Host;
 use crate::catalogue::TrustClass;
 use crate::clients::{ClientKind, Clients};
+use crate::coalesce::{Room, WindowSinks};
 use crate::ops::{self, Emit};
 use ide_core::{IdeError, IdeEvent, IdeResult};
 use ide_jsonrpc::{Handler, Peer, codes};
+use parking_lot::Mutex;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
@@ -34,6 +37,8 @@ use std::sync::{Arc, OnceLock};
 /// 5: fuzzy-match `indices` of file, folder and symbol results are UTF-16 units; a client
 /// of another version would highlight the wrong characters of non-ASCII names.
 pub const PROTOCOL_VERSION: u32 = 5;
+// The phone's SSH client does not link ide-host; it checks this version in the bridge banner.
+const _: () = assert!(PROTOCOL_VERSION == ide_pair::ssh::RPC_VERSION);
 pub const SESSION_REPLACED: &str = "session_replaced";
 /// What `openidea-server --attach` reports when another build's backend keeps the project
 /// (clients match it to offer stopping that backend).
@@ -56,6 +61,9 @@ pub struct ServerInfo {
     pub os: String,
     pub arch: String,
     pub home: String,
+    /// Content hash prefix (16 hex chars) of the running `openidea-server` binary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_policy: Option<RemoteIdlePolicy>,
 }
@@ -109,6 +117,10 @@ impl Drop for ChannelDropGuard {
 /// of a persistent daemon ([`crate::clients::Clients`]).
 pub trait PeerHandle: Send + Sync + 'static {
     fn current(&self) -> Option<Peer>;
+    /// The desktop that keeps the secrets of a command server window `window` made.
+    fn desktop_of(&self, _window: &str) -> Option<Peer> {
+        self.current()
+    }
     fn install(&self, peer: Peer) -> (u64, Option<Peer>);
     fn clear(&self, generation: u64) -> bool;
 }
@@ -132,6 +144,7 @@ impl PeerHandle for OnceLock<Peer> {
 pub struct Call {
     pub host: Arc<Host>,
     pub window: String,
+    pub(crate) client: Option<ClientKind>,
     pub args: Value,
     channel_sink: ChannelSink,
 }
@@ -154,8 +167,7 @@ impl Call {
         let id = self
             .args
             .get(name)
-            .and_then(|v| v.get("$channel"))
-            .and_then(Value::as_u64)
+            .and_then(channel_id)
             .ok_or_else(|| IdeError::invalid(format!("argument {name}: expected a channel")))?;
         let sink = self.channel_sink.clone();
         sink(ChannelSignal::Opened(id));
@@ -167,14 +179,92 @@ impl Call {
     }
 }
 
-fn peer_channel_sink(peer: Arc<dyn PeerHandle>) -> ChannelSink {
-    Arc::new(move |signal: ChannelSignal| {
-        if let ChannelSignal::Data(msg) = signal
-            && let Some(peer) = peer.current()
-        {
-            let _ = peer.notify("channel", msg);
+/// Server → client notification `{ id }`: no more values follow on streaming argument `id`.
+pub const CHANNEL_END: &str = "channelEnd";
+
+/// The streaming arguments (`{ "$channel": id }`) of one `invoke`, and which of them its command took.
+pub(crate) struct ArgChannels {
+    ids: Vec<u64>,
+    opened: Arc<Mutex<HashSet<u64>>>,
+}
+
+impl ArgChannels {
+    /// Channels anywhere in `args`, as the web client encodes them.
+    pub(crate) fn nested(args: &Value) -> Self {
+        let mut ids = Vec::new();
+        collect_arg_channels(args, &mut ids);
+        Self { ids, opened: Arc::default() }
+    }
+
+    /// Channels that are arguments themselves, as the desktop and the phone encode them and
+    /// [`Call::channel`] takes them: nested data that only looks like one stays data.
+    pub(crate) fn direct(args: &Value) -> Self {
+        let ids = args.as_object().map(|args| args.values().filter_map(channel_id).collect()).unwrap_or_default();
+        Self { ids, opened: Arc::default() }
+    }
+
+    /// `send` as the command's channel sink, recording the channels the command takes.
+    pub(crate) fn sink(&self, send: impl Fn(ChannelSignal) + Send + Sync + 'static) -> ChannelSink {
+        let opened = self.opened.clone();
+        Arc::new(move |signal: ChannelSignal| {
+            if let ChannelSignal::Opened(id) = signal {
+                opened.lock().insert(id);
+            }
+            send(signal);
+        })
+    }
+
+    /// The channels the command never took (it failed or was refused first): end these before its reply.
+    pub(crate) fn unclaimed(self) -> Vec<u64> {
+        let opened = self.opened.lock();
+        self.ids.into_iter().filter(|id| !opened.contains(id)).collect()
+    }
+}
+
+/// The id of a streaming argument (`{ "$channel": id }`).
+fn channel_id(arg: &Value) -> Option<u64> {
+    arg.get("$channel").and_then(Value::as_u64)
+}
+
+fn collect_arg_channels(val: &Value, out: &mut Vec<u64>) {
+    match val {
+        Value::Object(map) => {
+            if map.len() == 1
+                && let Some(id) = map.get("$channel").and_then(Value::as_u64)
+            {
+                out.push(id);
+                return;
+            }
+            for v in map.values() {
+                collect_arg_channels(v, out);
+            }
         }
-    })
+        Value::Array(items) => {
+            for v in items {
+                collect_arg_channels(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Forwards a command's streaming values to the client, and ends each channel the command drops.
+fn peer_channel_sink(peer: Arc<dyn PeerHandle>) -> impl Fn(ChannelSignal) + Send + Sync + 'static {
+    move |signal: ChannelSignal| match signal {
+        ChannelSignal::Opened(_) => {}
+        ChannelSignal::Data(msg) => {
+            if let Some(peer) = peer.current() {
+                let _ = peer.notify("channel", msg);
+            }
+        }
+        ChannelSignal::End(id) => end_channel(&*peer, id),
+    }
+}
+
+fn end_channel(peer: &dyn PeerHandle, id: u64) {
+    if let Some(peer) = peer.current() {
+        let _ = peer.notify(CHANNEL_END, serde_json::json!({ "id": id }));
+    }
 }
 
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -284,24 +374,30 @@ impl Dispatcher {
         let Some((trust, handler)) = self.handlers.get(cmd).cloned() else {
             return Err(IdeError::unavailable(format!("command {cmd} is not available")));
         };
-        host.authorize(&window, trust)?;
-        let call = Call { host, window, args, channel_sink };
+        host.authorize_call(&window, trust, &args)?;
+        let call = Call { host, window, client: None, args, channel_sink };
         handler(call).await
     }
 }
 
 /// Serves `host` over `reader` / `writer` until the client disconnects.
 /// `peer` must be the one whose events `host` sends ([`event_sink`]).
+///
+/// This is the `--stdio` transport (and non-Unix `--attach`). The outbound queue is
+/// bounded and a write that makes no progress for 10 seconds disconnects the client.
+/// [`serve_scoped`] stays unbounded so the mobile transport is unchanged.
 pub async fn serve<R, W, P>(host: Arc<Host>, dispatcher: Dispatcher, peer: Arc<P>, reader: R, writer: W)
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
     W: tokio::io::AsyncWrite + Unpin + Send + 'static,
     P: PeerHandle,
 {
-    serve_scoped(host, dispatcher, peer, reader, writer, None).await;
+    serve_client(host, dispatcher, peer, reader, writer, None, ClientQueue::Stdio).await;
 }
 
 /// Serve a client sharing the desktop host, restricted to its own windows.
+///
+/// The queue is unbounded. Phone pairing uses this path (`src-tauri` mobile transport).
 pub async fn serve_scoped<R, W, P>(
     host: Arc<Host>,
     dispatcher: Dispatcher,
@@ -309,6 +405,29 @@ pub async fn serve_scoped<R, W, P>(
     reader: R,
     writer: W,
     scope: Option<String>,
+) where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+    P: PeerHandle,
+{
+    serve_client(host, dispatcher, peer, reader, writer, scope, ClientQueue::Scoped).await;
+}
+
+enum ClientQueue {
+    /// `--stdio`: slot budget and a write-progress timeout, same as the daemon.
+    Stdio,
+    /// [`serve_scoped`], including the mobile transport.
+    Scoped,
+}
+
+async fn serve_client<R, W, P>(
+    host: Arc<Host>,
+    dispatcher: Dispatcher,
+    peer: Arc<P>,
+    reader: R,
+    writer: W,
+    scope: Option<String>,
+    queue: ClientQueue,
 ) where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
     W: tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -323,7 +442,10 @@ pub async fn serve_scoped<R, W, P>(
         scope: scope.clone(),
         stop: Default::default(),
     });
-    let p = Peer::connect(reader, writer, handler);
+    let p = match queue {
+        ClientQueue::Stdio => Peer::connect_bounded(reader, writer, handler, std::time::Duration::from_secs(10)),
+        ClientQueue::Scoped => Peer::connect(reader, writer, handler),
+    };
     let (generation, previous) = slot.install(p.clone());
     if let Some(old) = previous {
         old.kill();
@@ -341,7 +463,6 @@ pub async fn serve_scoped<R, W, P>(
 
 /// One client of a persistent daemon. Returns its connection and its generation in `clients`;
 /// the daemon cleans up after it when the connection closes.
-#[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn connect_persistent<R, W>(
     host: Arc<Host>,
@@ -394,20 +515,38 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         IdeEvent::WindowGroupsChanged
         | IdeEvent::McpBackgroundProjectsChanged
         | IdeEvent::MobileDevicesChanged
+        | IdeEvent::AccountChanged
+        | IdeEvent::IrohHostsChanged
         | IdeEvent::WindowFullscreenChanged
         | IdeEvent::RemoteConnectionLost { .. }
         | IdeEvent::UpdateStatusChanged { .. }
-        | IdeEvent::UpdateAvailable { .. } => false,
-        IdeEvent::McpRequest { .. } | IdeEvent::McpRequestClosed { .. } => trusted,
+        | IdeEvent::UpdateAvailable { .. }
+        // Link and password prompts are answered on the machine that asks. Their ids are counted per process,
+        // so one of the server would stand for a prompt of this machine.
+        | IdeEvent::UrlApiProbe { .. }
+        | IdeEvent::UrlApiConfirm { .. }
+        | IdeEvent::UrlApiConfirmDone { .. }
+        | IdeEvent::Askpass { .. }
+        | IdeEvent::AskpassDone { .. } => false,
+        IdeEvent::McpRequest { .. }
+        | IdeEvent::McpRequestClosed { .. }
+        | IdeEvent::DeploymentConflicts { .. }
+        | IdeEvent::PluginServerLaunchFailed { .. } => trusted,
+        // Without a path it opens a URL in this machine's browser.
+        IdeEvent::LspShowDocument { path, .. } => trusted || path.is_some(),
         IdeEvent::DbSourcesChanged
         | IdeEvent::AutomationsChanged
         | IdeEvent::PlotAdded { .. }
         | IdeEvent::ProjectTrustChanged { .. }
+        | IdeEvent::FileTrustChanged
         | IdeEvent::AndroidSdkChanged { .. }
+        | IdeEvent::AndroidPreviewAnimation { .. }
         | IdeEvent::Direnv { .. }
         | IdeEvent::FlutterDevices { .. }
         | IdeEvent::UnityEditor { .. }
         | IdeEvent::UnityPipeline { .. }
+        | IdeEvent::UnityTests { .. }
+        | IdeEvent::UnityConsole { .. }
         | IdeEvent::FsChanged { .. }
         | IdeEvent::ExcludedDirsChanged { .. }
         | IdeEvent::DocPatched { .. }
@@ -422,6 +561,7 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::CloneFinished { .. }
         | IdeEvent::IndexState { .. }
         | IdeEvent::VcsChanged { .. }
+        | IdeEvent::VcsLogFilterChanged { .. }
         | IdeEvent::MailmapChanged { .. }
         | IdeEvent::LanguageServer { .. }
         | IdeEvent::LanguageServerWarning { .. }
@@ -429,7 +569,6 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::LspRefresh { .. }
         | IdeEvent::LspMessageRequest { .. }
         | IdeEvent::LspMessageRequestDone { .. }
-        | IdeEvent::LspShowDocument { .. }
         | IdeEvent::TerminalOpened { .. }
         | IdeEvent::TerminalExited { .. }
         | IdeEvent::RunExited { .. }
@@ -437,13 +576,22 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::Notify { .. }
         | IdeEvent::SettingsChanged { .. }
         | IdeEvent::ProjectRootsChanged { .. }
-        | IdeEvent::Askpass { .. }
-        | IdeEvent::AskpassDone { .. }
         | IdeEvent::FileApiConfirm { .. }
         | IdeEvent::FileApiConfirmDone { .. }
         | IdeEvent::NotebookKernel { .. }
         | IdeEvent::WebServerStatusChanged => true,
     }
+}
+
+/// [`event_sink`] for every window of a server's client, with diagnostics that wait while the
+/// client's queue is busy (see [`crate::coalesce`]).
+pub fn window_sinks<P: PeerHandle>(peer: Arc<P>, runtime: tokio::runtime::Handle) -> WindowSinks {
+    WindowSinks::new(runtime, move |window| {
+        let sink = event_sink(peer.clone(), Some(window.to_owned()));
+        let peer = peer.clone();
+        let room: Room = Box::new(move || peer.current().is_none_or(|p| p.has_write_room()));
+        (sink, room)
+    })
 }
 
 struct PeerSink {
@@ -572,6 +720,18 @@ impl DaemonClient {
     }
 }
 
+fn current_build_hex() -> Option<String> {
+    static BUILD: OnceLock<Option<String>> = OnceLock::new();
+    BUILD
+        .get_or_init(|| {
+            let exe = std::env::current_exe().ok()?;
+            let mut hasher = blake3::Hasher::new();
+            hasher.update_reader(std::fs::File::open(&exe).ok()?).ok()?;
+            Some(hasher.finalize().to_hex()[..16].to_owned())
+        })
+        .clone()
+}
+
 pub(crate) fn server_info(idle_policy: Option<RemoteIdlePolicy>) -> ServerInfo {
     ServerInfo {
         version: env!("CARGO_PKG_VERSION").into(),
@@ -579,6 +739,7 @@ pub(crate) fn server_info(idle_policy: Option<RemoteIdlePolicy>) -> ServerInfo {
         os: std::env::consts::OS.into(),
         arch: std::env::consts::ARCH.into(),
         home: dirs::home_dir().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default(),
+        build: current_build_hex(),
         idle_policy,
     }
 }
@@ -607,12 +768,23 @@ impl Handler for ServerHandler {
         let internal = |e: serde_json::Error| (codes::INTERNAL_ERROR, e.to_string());
         match method {
             "initialize" => {
+                if params.get("acceptEncoding").and_then(Value::as_str) == Some("gzip")
+                    && let Some(peer) = self.peer.current()
+                {
+                    peer.compress_output();
+                }
                 if let Some((daemon, generation)) = daemon {
                     daemon.initialize(&self.host, &params, generation).map_err(error_reply)?;
                 }
                 serde_json::to_value(server_info(self.daemon.as_ref().map(|d| d.idle_policy))).map_err(internal)
             }
             "commands" => serde_json::to_value(self.dispatcher.commands()).map_err(internal),
+            #[cfg(unix)]
+            crate::git_logins::GIT_IDENTITY => {
+                let identity = serde_json::from_value(params).map_err(|e| (codes::INVALID_PARAMS, e.to_string()))?;
+                crate::git_logins::add_identity(&identity).map_err(|e| (codes::INTERNAL_ERROR, e.message))?;
+                Ok(Value::Null)
+            }
             "shutdown" => {
                 if let Some((daemon, generation)) = daemon {
                     self.stop.store(daemon.shutdown(&self.host, generation), std::sync::atomic::Ordering::Release);
@@ -622,37 +794,50 @@ impl Handler for ServerHandler {
             "invoke" => {
                 let call: Invoke =
                     serde_json::from_value(params).map_err(|e| (codes::INVALID_PARAMS, e.to_string()))?;
-                if self.scope.as_deref().is_some_and(|s| !call.window.starts_with(s)) {
-                    return Err(error_reply(IdeError::new(
-                        ide_core::error::ErrorKind::PermissionDenied,
-                        format!("window {} belongs to another client", call.window),
-                    )));
-                }
-                let window = match daemon {
-                    Some((daemon, generation)) => {
-                        // A client that calls before `initialize` (an earlier version) gives no name.
-                        if daemon.kind(generation) == ClientKind::Pending {
-                            daemon.initialize(&self.host, &Value::Null, generation).map_err(error_reply)?;
-                        }
-                        daemon.kind(generation).server_window(&call.window).map_err(error_reply)?
+                let channels = ArgChannels::direct(&call.args);
+                let reply = (|| {
+                    if self.scope.as_deref().is_some_and(|s| !call.window.starts_with(s)) {
+                        return Err(error_reply(IdeError::new(
+                            ide_core::error::ErrorKind::PermissionDenied,
+                            format!("window {} belongs to another client", call.window),
+                        )));
                     }
-                    None => call.window,
-                };
-                let c = Call {
-                    host: self.host.clone(),
-                    window,
-                    args: call.args,
-                    channel_sink: peer_channel_sink(self.peer.clone()),
-                };
-                // Requests run on blocking-capable threads: wait for the command here.
-                if let Some(answer) = self.dispatcher.interceptor.as_ref().and_then(|i| i(&c, &call.cmd)) {
-                    return self.host.runtime.block_on(answer).map_err(error_reply);
+                    let (window, client) = match daemon {
+                        Some((daemon, generation)) => {
+                            // A client that calls before `initialize` (an earlier version) gives no name.
+                            if daemon.kind(generation) == ClientKind::Pending {
+                                daemon.initialize(&self.host, &Value::Null, generation).map_err(error_reply)?;
+                            }
+                            let client = daemon.kind(generation);
+                            (client.server_window(&call.window).map_err(error_reply)?, Some(client))
+                        }
+                        None => (call.window, None),
+                    };
+                    let c = Call {
+                        host: self.host.clone(),
+                        window,
+                        client,
+                        args: call.args,
+                        channel_sink: channels.sink(peer_channel_sink(self.peer.clone())),
+                    };
+                    // Requests run on blocking-capable threads: wait for the command here.
+                    if let Some(answer) = self.dispatcher.interceptor.as_ref().and_then(|i| i(&c, &call.cmd)) {
+                        return self.host.runtime.block_on(answer).map_err(error_reply);
+                    }
+                    let Some((trust, handler)) = self.dispatcher.handlers.get(call.cmd.as_str()).cloned() else {
+                        return Err((
+                            codes::METHOD_NOT_FOUND,
+                            format!("command {} is not available remotely", call.cmd),
+                        ));
+                    };
+                    self.host.authorize_call(&c.window, trust, &c.args).map_err(error_reply)?;
+                    let command = ide_ssh::secrets::called_by(c.window.clone(), handler(c));
+                    self.host.runtime.block_on(command).map_err(error_reply)
+                })();
+                for id in channels.unclaimed() {
+                    end_channel(&*self.peer, id);
                 }
-                let Some((trust, handler)) = self.dispatcher.handlers.get(call.cmd.as_str()).cloned() else {
-                    return Err((codes::METHOD_NOT_FOUND, format!("command {} is not available remotely", call.cmd)));
-                };
-                self.host.authorize(&c.window, trust).map_err(error_reply)?;
-                self.host.runtime.block_on(handler(c)).map_err(error_reply)
+                reply
             }
             _ => Err((codes::METHOD_NOT_FOUND, format!("unknown method {method}"))),
         }
@@ -686,6 +871,18 @@ pub fn error_from_reply(e: ide_jsonrpc::RpcError) -> IdeError {
 mod tests {
     use super::*;
     use ide_core::event::{AskpassKind, McpUiRequest, NotifyLevel};
+
+    #[test]
+    fn server_info_includes_binary_build_id_and_tolerates_legacy_json() {
+        let info = server_info(None);
+        let build = info.build.as_deref().expect("server_info should report a binary build id");
+        assert_eq!(build.len(), 16);
+        assert!(build.bytes().all(|b| b.is_ascii_hexdigit()));
+
+        let legacy = r#"{"version":"0.1.59","protocol":5,"os":"linux","arch":"aarch64","home":"/home/me"}"#;
+        let parsed: ServerInfo = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.build, None);
+    }
 
     #[tokio::test]
     async fn an_early_request_waits_for_its_daemon_client_registration() {
@@ -809,6 +1006,9 @@ mod tests {
         ] {
             assert!(!client_accepts(&event, false), "{event:?}");
         }
+        let failed = IdeEvent::PluginServerLaunchFailed { plugin_id: "toy".into(), program: "toylsp".into() };
+        assert!(!client_accepts(&failed, false));
+        assert!(client_accepts(&failed, true));
         // Even for a trusted remote project, desktop-owned events stay blocked while remote MCP prompts pass.
         assert!(client_accepts(&IdeEvent::McpRequest { id: 1, request: confirm }, true));
         assert!(client_accepts(&IdeEvent::McpRequestClosed { id: 1 }, true));
@@ -821,6 +1021,10 @@ mod tests {
             IdeEvent::WindowFullscreenChanged,
             IdeEvent::McpBackgroundProjectsChanged,
             IdeEvent::MobileDevicesChanged,
+            IdeEvent::AccountChanged,
+            IdeEvent::IrohHostsChanged,
+            IdeEvent::Askpass { id: 1, prompt: "Password".into(), kind: AskpassKind::Secret, remember: false },
+            IdeEvent::AskpassDone { id: 1 },
         ] {
             assert!(!client_accepts(&event, true), "{event:?}");
         }
@@ -836,12 +1040,160 @@ mod tests {
                 ignore_rules: vec![],
             },
             IdeEvent::VcsChanged { root: "/srv/app".into() },
+            IdeEvent::VcsLogFilterChanged { root: "/srv/app".into(), branches: Some(vec!["main".into()]), paths: None },
             IdeEvent::Notify { level: NotifyLevel::Info, title: "Build".into(), body: None },
-            IdeEvent::Askpass { id: 1, prompt: "Password".into(), kind: AskpassKind::Secret, remember: false },
             IdeEvent::ProjectTrustChanged { root: "/srv/app".into(), trusted: true },
         ] {
             assert!(client_accepts(&event, false), "{event:?}");
             assert!(client_accepts(&event, true), "{event:?}");
         }
+    }
+
+    /// `--stdio` must drop a client that stops reading, because a write made no progress.
+    /// Pausing the clock keeps the 10s stall timeout from waiting on wall time.
+    #[tokio::test(start_paused = true)]
+    async fn stdio_client_that_stops_reading_disconnects_when_a_write_stalls() {
+        use std::time::Duration;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let peer_slot = Arc::new(OnceLock::new());
+        let host = Arc::new(Host::new(crate::HostConfig::for_test(tmp.path())));
+        let (mut client, server) = tokio::io::duplex(1);
+        let (server_read, server_write) = tokio::io::split(server);
+        tokio::spawn(serve(host, Dispatcher::default(), peer_slot.clone(), server_read, server_write));
+
+        let started = tokio::time::Instant::now();
+        let request = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":null}"#;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            ide_jsonrpc::framing::write_message(&mut client, request).await.unwrap();
+            loop {
+                if peer_slot.get().is_some() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("stdio client connected");
+
+        // The response cannot be written while this socket is not read. No timeout of our own:
+        // the paused clock jumps to the next timer whenever the runtime waits on blocking work,
+        // so a guard here would fire before the server even writes. The test runner bounds a hang.
+        let peer = peer_slot.get().unwrap().clone();
+        peer.closed().await;
+        let stalled = started.elapsed();
+        assert!(
+            stalled >= Duration::from_secs(10),
+            "disconnected after {stalled:?}, before a write could be stalled for 10s"
+        );
+        assert!(peer.is_closed());
+        // Keep the unread socket alive until the server has given up on it.
+        drop(client);
+    }
+
+    /// A large frame that keeps being accepted must outlive the write timeout. The timeout
+    /// means no bytes moved, not that the whole frame has a single deadline.
+    #[tokio::test(start_paused = true)]
+    async fn stdio_write_timeout_does_not_fire_while_bytes_are_accepted() {
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, BufReader};
+
+        const CHUNK: usize = 64 * 1024;
+        let tmp = tempfile::tempdir().unwrap();
+        let peer_slot = Arc::new(OnceLock::new());
+        let sink_peer = peer_slot.clone();
+        let host = Arc::new(Host::new(crate::HostConfig {
+            sink_for: Box::new(move |window| event_sink(sink_peer.clone(), Some(window.to_owned()))),
+            ..crate::HostConfig::for_test(tmp.path())
+        }));
+        let (client_io, server) = tokio::io::duplex(CHUNK);
+        let (server_read, server_write) = tokio::io::split(server);
+        tokio::spawn(serve(host.clone(), Dispatcher::default(), peer_slot.clone(), server_read, server_write));
+
+        let mut client = BufReader::new(client_io);
+        let request = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":null}"#;
+        // No virtual-time guards while the server works: see the test above.
+        ide_jsonrpc::framing::write_message(&mut client, request).await.unwrap();
+        let response = ide_jsonrpc::framing::read_message(&mut client).await.unwrap().unwrap();
+        assert!(serde_json::from_slice::<Value>(&response).unwrap()["id"] == 1);
+        let peer = peer_slot.get().unwrap().clone();
+
+        let payload = "x".repeat(8 * CHUNK);
+        host.window_sink("main").emit(IdeEvent::Notify {
+            level: NotifyLevel::Info,
+            title: "Build".into(),
+            body: Some(payload.clone()),
+        });
+
+        let mut prefix = Vec::new();
+        let mut buf = vec![0u8; CHUNK];
+        for _ in 0..8 {
+            // Longer than nothing, shorter than the 10s write-progress timeout.
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let n = client.read(&mut buf).await.unwrap();
+            assert!(n > 0, "stdio server closed while the client was still reading");
+            prefix.extend_from_slice(&buf[..n]);
+            assert!(!peer.is_closed(), "disconnected while bytes were still being accepted");
+        }
+
+        let mut stream = BufReader::new(prefix.as_slice().chain(client));
+        let body = ide_jsonrpc::framing::read_message(&mut stream).await.unwrap().unwrap();
+        assert!(body.iter().filter(|byte| **byte == b'x').count() >= payload.len());
+        assert!(!peer.is_closed(), "large frame that kept making progress was cut by the write timeout");
+    }
+
+    /// The sink a `--stdio` server gives a window.
+    fn sink_under_test(peer: Arc<OnceLock<Peer>>) -> ide_core::SharedSink {
+        window_sinks(peer, tokio::runtime::Handle::current()).sink("main")
+    }
+
+    #[tokio::test]
+    async fn a_burst_of_diagnostics_does_not_disconnect_a_slow_stdio_client() {
+        use std::time::Duration;
+        use tokio::io::BufReader;
+
+        const FILES: usize = 5_000;
+        let tmp = tempfile::tempdir().unwrap();
+        let peer_slot = Arc::new(OnceLock::new());
+        let host = Arc::new(Host::new(crate::HostConfig::for_test(tmp.path())));
+        let (client_io, server) = tokio::io::duplex(64 * 1024);
+        let (server_read, server_write) = tokio::io::split(server);
+        tokio::spawn(serve(host, Dispatcher::default(), peer_slot.clone(), server_read, server_write));
+
+        let mut client = BufReader::new(client_io);
+        let request = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":null}"#;
+        ide_jsonrpc::framing::write_message(&mut client, request).await.unwrap();
+        let response = ide_jsonrpc::framing::read_message(&mut client).await.unwrap().unwrap();
+        assert!(serde_json::from_slice::<Value>(&response).unwrap()["id"] == 1);
+        let peer = peer_slot.get().unwrap().clone();
+
+        let sink = sink_under_test(peer_slot.clone());
+        for file in 0..FILES {
+            sink.emit(IdeEvent::Diagnostics {
+                path: format!("/p/{file}.rs").as_str().into(),
+                source: "rust-analyzer".into(),
+                items: Vec::new(),
+            });
+        }
+        // An overflow only cancels the connection; a background task closes it.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!peer.is_closed(), "a client that is only slow was disconnected");
+
+        let mut received = std::collections::HashSet::new();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while received.len() < FILES {
+                let body = ide_jsonrpc::framing::read_message(&mut client).await.unwrap().expect("connection closed");
+                let message: Value = serde_json::from_slice(&body).unwrap();
+                if message["method"] != "event" {
+                    continue;
+                }
+                let message: EventMessage = serde_json::from_value(message["params"].clone()).unwrap();
+                if let IdeEvent::Diagnostics { path, .. } = message.event {
+                    received.insert(path);
+                }
+            }
+        })
+        .await
+        .expect("diagnostics of every file");
     }
 }

@@ -59,11 +59,19 @@ function operandIndex(
     const a = args[i]!;
     if (a === "--") return i + 1 < args.length ? i + 1 : -1;
     if (a.startsWith("-")) continue;
-    const prev = i > 0 ? args[i - 1]! : "";
-    const value = prev.startsWith("-") && !prev.includes("=") && (valueOptions.has(prev) || !operand(a));
-    if (!value) return i;
+    if (!optionValue(args[i - 1] ?? "", a, valueOptions, operand)) return i;
   }
   return -1;
+}
+
+/** Whether `a` is the value of the option `prev` before it, as `operandIndex` decides. */
+function optionValue(
+  prev: string,
+  a: string,
+  valueOptions: ReadonlySet<string>,
+  operand: (a: string) => boolean,
+): boolean {
+  return prev.startsWith("-") && !prev.includes("=") && (valueOptions.has(prev) || !operand(a));
 }
 
 const RUBY_VALUE_OPTIONS = new Set(
@@ -193,6 +201,30 @@ export const rakeType: RunConfigTypeContribution = {
     return { command: u.command, bundler: u.bundler, options: formatArgs(options), task: formatArgs(task) };
   },
 };
+
+/** The options among RSpec arguments, with their values: spec targets and everything after `--` dropped. */
+function rspecOptions(args: string[]): string[] {
+  const end = args.indexOf("--");
+  const rest = end < 0 ? args : args.slice(0, end);
+  return rest.filter(
+    (a, i) => a.startsWith("-") || optionValue(rest[i - 1] ?? "", a, RSPEC_VALUE_OPTIONS, looksLikeSpecTarget),
+  );
+}
+
+/**
+ * An RSpec configuration narrowed to `targets` (a file or folder run from the editor or the Project view): its
+ * own spec targets are replaced, the launcher and options kept. The arguments are split as the form's Target and
+ * RSpec options fields have them; a launcher the form can't read gets the targets appended.
+ */
+export function rspecSelection(config: RunConfig, targets: string[]): Pick<RunConfig, "args" | "params"> {
+  const params = config.params?.target !== undefined ? config.params : rspecType.paramsFrom!(config);
+  if (!params) return { args: [...config.args, ...targets] };
+  const options = [...rspecOptions(parseArgs(params.options ?? "")), ...rspecOptions(parseArgs(params.target ?? ""))];
+  return {
+    args: [...tool(params, "rspec").args, ...options, ...targets],
+    params: { ...params, options: formatArgs(options), target: formatArgs(targets) },
+  };
+}
 
 export const rspecType: RunConfigTypeContribution = {
   id: "rspec",

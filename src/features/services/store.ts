@@ -8,6 +8,7 @@ import { create } from "zustand";
 import { Channel } from "@tauri-apps/api/core";
 import type {
   ComposeOp,
+  ComposeService,
   ContainerOp,
   DockerConnection,
   DockerEndpoint,
@@ -19,10 +20,12 @@ import type {
   PruneTarget,
   RequestId,
 } from "@/platform/ipc";
+import { executeAction } from "@/platform/actions";
+import { formatArgs } from "@/platform/commandLine";
 import { tx } from "@/platform/i18n";
 import { call, commands, isCancelled, isTauri, nextRequestId } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { useRemote } from "@/platform/remote";
+import { hostOs, useRemote } from "@/platform/remote";
 import { notifications } from "@/workbench/contributions";
 import { DEFAULT_DOCKER_FILTERS, type DockerFilters } from "./model";
 
@@ -265,9 +268,13 @@ function saveConnectionDisconnected(id: string, disconnected: boolean): Promise<
 }
 
 /** Test login; resolves to docker's answer, rejects with its error. */
-export function testRegistryLogin(r: DockerRegistry, password: string | null): Promise<string> {
+export function testRegistryLogin(
+  r: DockerRegistry,
+  password: string | null,
+  request: RequestId = nextRequestId(),
+): Promise<string> {
   const endpoint = connections()[0]?.endpoint ?? { kind: "default" };
-  return call(commands.dockerRegistryLogin(endpoint, r, password));
+  return call(commands.dockerRegistryLogin(request, endpoint, r, password));
 }
 
 // ---------------------------------------------------------------------------
@@ -294,7 +301,7 @@ export function refresh(id?: string): Promise<void> {
       if (!connections().some((c) => c.id === id) || connectionState(id).disconnected) return;
       const wasReady = connectionState(id).snapshot?.availability.kind === "ready";
       patchConn(id, { snapshot, error: null });
-      if (snapshot.availability.kind === "ready" && !wasReady) startEvents(id);
+      if (snapshot.availability.kind === "ready" && (!wasReady || !ended.has(id))) startEvents(id);
     })
     .catch((e) => {
       if (epoch !== sessionEpoch) return;
@@ -320,6 +327,8 @@ function refreshSoon(id: string) {
 }
 
 const events = new Map<string, RequestId>();
+/** Streams that ended on their own: the next poll reopens them, so a daemon that refuses events isn't asked in a loop. */
+const ended = new Set<string>();
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 let watchers = 0;
 
@@ -337,12 +346,15 @@ function startEvents(id: string) {
     .finally(() => {
       if (epoch !== sessionEpoch || events.get(id) !== request) return;
       events.delete(id);
+      ended.add(id);
       // The stream ended on its own (daemon stopped): re-check the state.
       if (watchers > 0) refreshSoon(id);
     });
 }
 
 function stopEvents(id?: string) {
+  if (id === undefined) ended.clear();
+  else ended.delete(id);
   for (const [conn, r] of [...events]) {
     if (id !== undefined && conn !== id) continue;
     events.delete(conn);
@@ -356,6 +368,7 @@ function resetForHostChange() {
     void Promise.resolve(commands.cancelRequest?.(r)).catch(() => undefined);
   }
   events.clear();
+  ended.clear();
   for (const timer of debounces.values()) clearTimeout(timer);
   debounces.clear();
   inflight.clear();
@@ -379,6 +392,22 @@ useProject.subscribe((state, previous) => {
   }
 });
 
+/** After the engine was saved in Settings: offers the restart that applies it, unless it is the one in use. */
+export async function offerRestart() {
+  const key = "docker.restart";
+  const { restart } = await call(commands.dockerDetect("auto"));
+  // A remote host's backend restarts on its own terms: the page says so.
+  if (!restart || useRemote.getState().session) return notifications().expire?.(key);
+  notifications().notify({
+    level: "info",
+    title: "Container engine saved",
+    body: "Restart to apply the new container engine.",
+    key,
+    sticky: true,
+    actions: [{ label: "Restart", run: () => void executeAction("app.restart") }],
+  });
+}
+
 /**
  * Keeps the snapshots live while the tree is shown: events while a daemon runs,
  * a poll every 10 s while it does not (or its events stream is down).
@@ -392,7 +421,10 @@ export function watch(): () => void {
         const state = connectionState(c.id);
         if (state.disconnected) continue;
         const ready = state.snapshot?.availability.kind === "ready";
-        if (!ready || !events.has(c.id)) void refresh(c.id);
+        if (!ready || !events.has(c.id)) {
+          ended.delete(c.id);
+          void refresh(c.id);
+        }
       }
     }, 10_000);
   }
@@ -453,13 +485,53 @@ function closeEndpoint(id: string, endpoint: DockerEndpoint) {
 // ---------------------------------------------------------------------------
 // Operations
 
+/** The Podman machine a backend message says is not up (`ide-docker` `machine.rs`), with its name as it is. */
+export function machineOff(message: string) {
+  // The names Podman allows, which are one plain word to every shell.
+  const match = /^The Podman machine '([A-Za-z0-9][\w.-]*)' is (not running|starting)$/.exec(message);
+  if (!match) return;
+  const name = match[1]!;
+  return match[2] === "starting"
+    ? { name, starting: true, text: tx`The Podman machine '${name}' is starting` }
+    : { name, starting: false, text: tx`The Podman machine '${name}' is not running` };
+}
+
+/** The Podman a connection uses now, as a terminal can run it; undefined when it has none. */
+export function podmanOf(connId: string): string | undefined {
+  // Each shell of Windows quotes a path its own way, and Podman's installer puts it on PATH.
+  return hostOs() === "windows" ? "podman" : (connectionState(connId).snapshot?.executable ?? undefined);
+}
+
+/**
+ * Starts it from a shell tab on the window's host: Podman shows its progress there and Ctrl+C stops it. Not as
+ * the tab's own program: that program's end hangs up all it started, the machine too.
+ */
+export function startMachine(podman: string, name: string) {
+  void executeAction("terminal.runLines", {
+    lines: [formatArgs([podman, "machine", "start", name])],
+    name: `podman machine start ${name}`,
+  });
+}
+
 async function guarded(connId: string, title: string, run: () => Promise<unknown>): Promise<boolean> {
+  // Start belongs to the client and the host that failed, whatever the connection is by then.
+  const podman = podmanOf(connId);
+  const epoch = sessionEpoch;
   try {
     await run();
     return true;
   } catch (e) {
-    if (!isCancelled(e))
-      notifications().notify({ group: "run", level: "error", title, body: errorMessage(e), key: "docker-op" });
+    if (isCancelled(e)) return false;
+    const machine = machineOff(errorMessage(e));
+    const canStart = machine && !machine.starting && podman && epoch === sessionEpoch;
+    notifications().notify({
+      group: "run",
+      level: "error",
+      title,
+      body: machine?.text ?? errorMessage(e),
+      key: "docker-op",
+      actions: canStart ? [{ label: "Start", run: () => startMachine(podman, machine.name) }] : undefined,
+    });
     return false;
   } finally {
     refreshSoon(connId);
@@ -523,6 +595,11 @@ export function removeObjects(connId: string, object: DockerObject, ids: string[
   return object === "container" ? holding(connId, ids, "remove", run) : run();
 }
 
+export function createObject(connId: string, object: "network" | "volume", name: string): Promise<boolean> {
+  const failure = object === "network" ? tx("Could not create network") : tx("Could not create volume");
+  return guarded(connId, failure, () => call(commands.dockerCreate(endpointOf(connId), object, name)));
+}
+
 /** Runs a streaming operation, showing its latest output line in the view's banner. */
 async function task(
   connId: string,
@@ -548,7 +625,13 @@ async function task(
   };
   useServices.setState({ task: { title, line: "", request } });
   try {
-    return await guarded(connId, failure, () => run(request, out));
+    return await guarded(connId, failure, () =>
+      run(request, out).catch((e) => {
+        // Podman's raw error was its last line.
+        if (machineOff(errorMessage(e))) last = "";
+        throw e;
+      }),
+    );
   } finally {
     useServices.setState({ task: null });
     if (last)
@@ -567,9 +650,10 @@ export function cancelTask() {
   if (t) void commands.cancelRequest(t.request);
 }
 
-export const pullImage = (connId: string, reference: string) =>
+/** `platform` (`linux/amd64`) asks for that variant instead of the daemon's own. */
+export const pullImage = (connId: string, reference: string, platform: string | null = null) =>
   task(connId, `Pulling ${reference}…`, tx`Could not pull ${reference}`, (r, out) =>
-    call(commands.dockerPull(r, endpointOf(connId), reference, out)),
+    call(commands.dockerPull(r, endpointOf(connId), reference, platform, out)),
   );
 
 /** IDEA's Push Image: `source` tagged as `target` when they differ, then pushed. */
@@ -609,3 +693,8 @@ export function composeOp(connId: string, project: string, files: string[], work
     call(commands.dockerComposeOp(r, endpointOf(connId), project, files, workingDir, op, out)),
   );
 }
+
+export const scaleService = (connId: string, service: ComposeService, replicas: number) =>
+  task(connId, tx`Scaling ${service.service}…`, tx`Could not scale ${service.service}`, (r, out) =>
+    call(commands.dockerComposeScale(r, endpointOf(connId), service, replicas, out)),
+  );

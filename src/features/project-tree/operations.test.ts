@@ -9,17 +9,18 @@ import {
   paste,
   refreshOsClipboard,
   revealablePath,
+  revealTargets,
   selectionAfterDelete,
   transfer,
   topLevelPaths,
 } from "./operations";
 import { IpcError } from "@/platform/ipc";
-import { closeFileRefactorDialog, pendingFileRefactorDialog } from "./FileRefactorDialogs";
+import { closeFileRefactorDialog, pendingFileRefactorDialog } from "./fileRefactorState";
 import { useRemote } from "@/platform/remote";
 import { usePlatform } from "@/platform/platformInfo";
 import { provideEditorService, provideNotificationService, type EditorService } from "@/workbench/contributions";
 import { getAction } from "@/platform/actions";
-import { getContext } from "@/platform/context";
+import { getContext, setContext } from "@/platform/context";
 import { useEditorRegistry } from "@/editor/api";
 import { registerProjectActions } from "./actions";
 import { MemoryFs, setProjectFsForTests } from "./fs";
@@ -34,10 +35,18 @@ vi.mock("@/workbench/messages", async (original) => ({
   confirm: confirmMock,
 }));
 const clipboardText = vi.hoisted(() => vi.fn(async () => ""));
-vi.mock("@/platform/clipboard", async (original) => ({
-  ...(await original<typeof import("@/platform/clipboard")>()),
-  readClipboardPlainText: clipboardText,
-}));
+const written = vi.hoisted(() => [] as string[]);
+vi.mock("@/platform/clipboard", async (original) => {
+  const real = await original<typeof import("@/platform/clipboard")>();
+  return {
+    ...real,
+    readClipboardPlainText: clipboardText,
+    writeClipboardText: (text: string) => {
+      written.push(text);
+      return real.writeClipboardText(text);
+    },
+  };
+});
 const roots = vi.hoisted(() => vi.fn((): unknown[] => []));
 vi.mock("@/platform/projectRoots", async (original) => ({
   ...(await original<typeof import("@/platform/projectRoots")>()),
@@ -390,6 +399,35 @@ describe("OS file imports", () => {
   });
 });
 
+describe("copies within the project", () => {
+  afterEach(() => {
+    setProjectFsForTests(null);
+    initProjectTree(null);
+  });
+
+  it("copies the selection in one request and names what failed", async () => {
+    fs = new MemoryFs({ "/p/a/A.java": "", "/p/b.txt": "", "/p/c.txt": "", "/p/target/c.txt": "" }, "/p");
+    setProjectFsForTests(fs, "/p");
+    initProjectTree("/p", "p");
+    await loadDir("/p");
+    provideNotificationService({ notify });
+    notify.mockClear();
+    askMock.mockResolvedValue({ button: "copy", checked: false });
+    const copyAll = vi
+      .spyOn(fs, "copyAll")
+      .mockResolvedValue([{ kind: "permissionDenied", message: "denied" }, null, null]);
+    expect(await transfer(["/p/a", "/p/b.txt", "/p/c.txt"], "/p/target", "copy")).toBe("/p/target/b.txt");
+    expect(copyAll.mock.calls.map(([copies]) => copies)).toEqual([
+      [
+        { from: "/p/a", to: "/p/target/a" },
+        { from: "/p/b.txt", to: "/p/target/b.txt" },
+        { from: "/p/c.txt", to: "/p/target/c copy.txt" },
+      ],
+    ]);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ level: "error", body: "a: denied" }));
+  });
+});
+
 describe("project clipboard ownership", () => {
   beforeEach(async () => {
     fs = new MemoryFs({ "/p/target": null, "/p/source.txt": "source", "/other.txt": "other" }, "/p");
@@ -710,6 +748,20 @@ describe("Copy dialog buffer copies and Save As", () => {
     );
   });
 
+  it("copies the open file's path outside the Project view, and the selection's in it", async () => {
+    setSelection(new Set(["/p/other.txt"]), "/p/other.txt");
+    const copy = async (focused: boolean) => {
+      setContext("projectViewFocus", focused);
+      setContext("toolWindowFocus", focused);
+      setContext("activeToolWindow", focused ? "project" : null);
+      await getAction("project.copyAbsolutePath")!.run({ ctx: getContext() });
+      return written.at(-1);
+    };
+    expect(await copy(true)).toBe("/p/other.txt");
+    expect(await copy(false)).toBe("/p/source.txt");
+    setContext("projectViewFocus", false);
+  });
+
   it("opens the same Copy dialog for Save As and F5 using the active editor's file", async () => {
     setSelection(new Set(["/p/other.txt"]), "/p/other.txt");
     useEditorRegistry.setState({ active: { ctx: { path: "/p/source.txt" } } as never });
@@ -770,5 +822,34 @@ describe("revealablePath", () => {
       session: { target: { kind: "wsl", distro: "Ubuntu" }, root: "/p", host: "Ubuntu", os: "linux", commands: [] },
     });
     expect(revealablePath("/home/me/app")).toBe("/home/me/app");
+  });
+
+  it("replaces a library entry with its archive before translating the path", () => {
+    usePlatform.setState({ os: "macos" });
+    expect(revealablePath("/m2/lib.jar!/p/C.class")).toBe("/m2/lib.jar");
+  });
+});
+
+describe("revealTargets", () => {
+  const project = node("/p/src/Main.java");
+  const classes = [node("/m2/lib.jar!/p/A.class"), node("/m2/lib.jar!/p/B.class")];
+
+  it("keeps a real-only selection in one group", () => {
+    expect(revealTargets([project, node("/p/docs/README.md")])).toEqual([["/p/src/Main.java", "/p/docs/README.md"]]);
+  });
+
+  it("deduplicates entries of the same archive", () => {
+    expect(revealTargets(classes)).toEqual([["/m2/lib.jar"]]);
+  });
+
+  it("splits a mixed selection into real paths and archive containers", () => {
+    expect(revealTargets([project, ...classes, node("/other/tools.jar!/q/T.class")])).toEqual([
+      ["/p/src/Main.java"],
+      ["/m2/lib.jar", "/other/tools.jar"],
+    ]);
+  });
+
+  it("counts a path selected both as a jar and as an entry once, in the library group", () => {
+    expect(revealTargets([node("/m2/lib.jar"), ...classes])).toEqual([["/m2/lib.jar"]]);
   });
 });

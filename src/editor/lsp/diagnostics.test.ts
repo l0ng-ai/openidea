@@ -2,18 +2,21 @@ import { describe, expect, it, vi } from "vitest";
 import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { setLibraryRoots, viewShown, type EditorDocContext } from "@/editor/api";
-import { lspDoc } from "./lsp";
 import type { Diagnostic } from "@/bindings";
+import { onLocalDiagnosticsBatch } from "@/platform/localDiagnostics";
+import { emitLocalIdeEvent } from "@/platform/ipc";
+import { lspDoc } from "./lsp";
 import {
+  diagnosticMarks,
   diagnosticsAt,
   diagnosticsExtension,
   diagnosticsFor,
   installDiagnosticsEvents,
   setFileDiagnostics,
+  setFileDiagnosticsBatch,
   subscribeDiagnostics,
   toLintDiagnostics,
 } from "./diagnostics";
-import { emitLocalIdeEvent } from "@/platform/ipc";
 
 const d = (
   line: number,
@@ -76,6 +79,56 @@ describe("editor diagnostics store", () => {
   });
 });
 
+describe("setFileDiagnosticsBatch", () => {
+  it("publishes all sources of one pass with one editor and one problems notification", () => {
+    const path = "/p/batch.ts";
+    const editor = vi.fn();
+    const local = vi.fn();
+    const offEditor = subscribeDiagnostics(path, editor);
+    const offLocal = onLocalDiagnosticsBatch(local);
+    const first = d(0, 0, 2);
+    const second = d(1, 0, 2, "warning");
+    try {
+      setFileDiagnosticsBatch(path, [
+        { source: "first", items: [first] },
+        { source: "second", items: [second] },
+      ]);
+      expect(editor).toHaveBeenCalledTimes(1);
+      expect(editor).toHaveBeenCalledWith(undefined);
+      expect(local).toHaveBeenCalledTimes(1);
+      expect(local).toHaveBeenCalledWith(path, [
+        { producer: "first", items: [{ ...first, server: "first" }] },
+        { producer: "second", items: [{ ...second, server: "second" }] },
+      ]);
+      expect(diagnosticsFor(path).map((item) => [item.message, item.source])).toEqual([
+        ["m0:0", "first"],
+        ["m1:0", "second"],
+      ]);
+
+      editor.mockClear();
+      local.mockClear();
+      setFileDiagnosticsBatch(path, [
+        { source: "first", items: [] },
+        { source: "missing", items: [] },
+      ]);
+      expect(editor).toHaveBeenCalledTimes(1);
+      expect(local).toHaveBeenCalledTimes(1);
+      expect(local).toHaveBeenCalledWith(path, [{ producer: "first", items: [] }]);
+      expect(diagnosticsFor(path).map((item) => item.source)).toEqual(["second"]);
+
+      editor.mockClear();
+      local.mockClear();
+      setFileDiagnosticsBatch(path, [{ source: "missing", items: [] }]);
+      expect(editor).not.toHaveBeenCalled();
+      expect(local).not.toHaveBeenCalled();
+    } finally {
+      offEditor();
+      offLocal();
+      setFileDiagnostics(path, "second", []);
+    }
+  });
+});
+
 describe("toLintDiagnostics", () => {
   const doc = Text.of(["fn main() {", "  let x = 1;", "}"]);
 
@@ -110,6 +163,19 @@ describe("toLintDiagnostics", () => {
     expect(toLintDiagnostics(doc, [d(0, 2, 2)])[0]).toMatchObject({ from: 2, to: 3 });
     // At a line end the previous character is used.
     expect(toLintDiagnostics(doc, [d(2, 1, 1)])[0]).toMatchObject({ from: doc.length - 1, to: doc.length });
+  });
+});
+
+describe("diagnosticMarks", () => {
+  const doc = Text.of(["import java.util.List;", "let x = 1;"]);
+
+  it("marks an unused-code warning, as IDEA does, but not an unused-code info or hint", () => {
+    const lint = toLintDiagnostics(doc, [
+      d(0, 7, 21, "warning", { unnecessary: true, message: "The import java.util.List is never used" }),
+      d(0, 0, 6, "info", { unnecessary: true, message: "Unused import `java.util.List`" }),
+      d(1, 4, 5, "hint", { unnecessary: true, message: "x is declared but never read" }),
+    ]);
+    expect(diagnosticMarks(lint).map((m) => [m.from, m.severity])).toEqual([[7, "warning"]]);
   });
 });
 
@@ -316,5 +382,44 @@ describe("java unresolved type references", () => {
     imports.destroy();
     setFileDiagnostics(path, "jdtls", []);
     setFileDiagnostics(java, "jdtls", []);
+  });
+
+  it("clears cached diagnostics on project switch, close, and remote loss", async () => {
+    const { useProject } = await import("@/platform/project");
+    const { useRemote } = await import("@/platform/remote");
+    const proj = (root: string) => ({ name: root, root, trusted: true, isGit: false, settings: {} }) as never;
+    const stop = installDiagnosticsEvents();
+    const path = "/a/App.java";
+    const notified = vi.fn();
+    const unsub = subscribeDiagnostics(path, notified);
+    try {
+      useProject.setState({ project: proj("/a") });
+      emitLocalIdeEvent({ type: "diagnostics", path, source: "java-analyzer", items: [d(0, 0, 4)] });
+      expect(diagnosticsFor(path)).toHaveLength(1);
+
+      notified.mockClear();
+      useProject.setState({ project: proj("/b") });
+      expect(diagnosticsFor(path)).toEqual([]);
+      expect(notified).toHaveBeenCalled();
+
+      const session = {
+        host: "Ubuntu",
+        root: "/b",
+        os: "linux",
+        target: { kind: "ssh" as const, config: "s1" },
+        commands: [],
+      };
+      useRemote.setState({ session, lost: null });
+      emitLocalIdeEvent({ type: "diagnostics", path, source: "java-analyzer", items: [d(0, 0, 4)] });
+      expect(diagnosticsFor(path)).toHaveLength(1);
+
+      useRemote.setState({ lost: session.host });
+      expect(diagnosticsFor(path)).toEqual([]);
+    } finally {
+      unsub();
+      stop();
+      useProject.setState({ project: null });
+      useRemote.setState({ session: null, lost: null });
+    }
   });
 });

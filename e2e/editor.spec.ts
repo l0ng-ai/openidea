@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, openFromTree, test } from "./fixtures";
+import { expect, openFromTree, test, testWindows } from "./fixtures";
 
 test("opens a file from the project tree and types into it", async ({ workbench: page }) => {
   const editor = await openFromTree(page, "build.gradle.kts");
@@ -195,6 +195,24 @@ test("opening several files creates tabs and ⌘W closes the active one", async 
   await page.keyboard.press("Meta+w");
   await expect(tabs).toHaveCount(1);
   await expect(tabs.first()).toHaveText(/build\.gradle\.kts/);
+});
+
+testWindows("Ctrl+F4 in a background tab's menu closes that tab", async ({ workbench: page }) => {
+  await openFromTree(page, "settings.gradle.kts");
+  await openFromTree(page, "build.gradle.kts");
+  const tabs = page.getByRole("tablist", { name: "Editor tabs" });
+  const current = tabs.getByRole("tab", { name: "build.gradle.kts" });
+  const background = tabs.getByRole("tab", { name: "settings.gradle.kts" });
+  await background.click({ button: "right" });
+  const menu = page.getByRole("menu", { name: "Context menu" });
+  await expect(current).toHaveAttribute("aria-selected", "true");
+  await expect(menu.getByRole("menuitem", { name: "Close Ctrl+F4", exact: true })).toBeVisible();
+
+  await page.keyboard.press("Control+F4");
+
+  await expect(menu).toBeHidden();
+  await expect(background).toHaveCount(0);
+  await expect(current).toHaveAttribute("aria-selected", "true");
 });
 
 test("breadcrumbs follow the caret into the symbol under it", async ({ workbench: page }) => {
@@ -450,7 +468,15 @@ test("Markdown preview highlights ⌘F matches, selected words and scales diagra
     .poll(() =>
       page.evaluate(() => {
         const set = CSS.highlights.get("markdown-selection-match");
-        return set ? [...set].map((r) => (r as Range).toString()) : [];
+        return set
+          ? [...set].map((r) => {
+              if (r instanceof Range) return r.toString();
+              const live = document.createRange();
+              live.setStart(r.startContainer, r.startOffset);
+              live.setEnd(r.endContainer, r.endOffset);
+              return live.toString();
+            })
+          : [];
       }),
     )
     .toEqual(["Order", "Order"]);
@@ -463,10 +489,19 @@ test("Markdown preview highlights ⌘F matches, selected words and scales diagra
   await expect(find).toHaveValue("Order");
   await expect
     .poll(() =>
-      page.evaluate(() => ({
-        current: [...(CSS.highlights.get("markdown-preview-find-current") ?? [])].map((r) => (r as Range).toString()),
-        other: [...(CSS.highlights.get("markdown-preview-find") ?? [])].map((r) => (r as Range).toString()),
-      })),
+      page.evaluate(() => {
+        const textOf = (r: AbstractRange) => {
+          if (r instanceof Range) return r.toString();
+          const live = document.createRange();
+          live.setStart(r.startContainer, r.startOffset);
+          live.setEnd(r.endContainer, r.endOffset);
+          return live.toString();
+        };
+        return {
+          current: [...(CSS.highlights.get("markdown-preview-find-current") ?? [])].map(textOf),
+          other: [...(CSS.highlights.get("markdown-preview-find") ?? [])].map(textOf),
+        };
+      }),
     )
     .toEqual({ current: ["Order"], other: ["Order", "Order"] });
 
@@ -507,6 +542,57 @@ test("Markdown preview highlights ⌘F matches, selected words and scales diagra
   const reset = await widths();
   expect(reset.mermaid).toBeCloseTo(base.mermaid, 1);
   expect(reset.excalidraw).toBeCloseTo(base.excalidraw, 1);
+});
+
+test("renames matching XML opening and closing tags together as you type", async ({ workbench: page }) => {
+  const pomPath = "/dev/acme-api/pom.xml";
+  await page.evaluate(async (path) => {
+    const backendModule = "/src/editor/core/backend.ts";
+    const contribModule = "/src/workbench/contributions.ts";
+    const [{ docBackend }, { editorService }] = await Promise.all([
+      import(/* @vite-ignore */ backendModule),
+      import(/* @vite-ignore */ contribModule),
+    ]);
+    (docBackend() as { files: Map<string, string> }).files.set(
+      path,
+      "<project>\n  <dependency>\n    <groupId>com.example</groupId>\n  </dependency>\n</project>\n",
+    );
+    await editorService().openFile(path);
+  }, pomPath);
+
+  const editor = page.locator('.cm-editor[data-language="XML"]:visible').last();
+  await expect(editor).toBeVisible();
+  await expect(editor.locator(".cm-content")).toContainText("<groupId>com.example</groupId>");
+
+  // Place caret at the end of `<groupId` and type `s` — both tags rename together.
+  await page.evaluate(async (path) => {
+    const ctrlModule = "/src/editor/core/controller.ts";
+    const { editorController } = await import(/* @vite-ignore */ ctrlModule);
+    const view = editorController().manager.get(path)!.primarySlot()!.view;
+    const text = view.state.doc.toString();
+    const at = text.indexOf("<groupId>") + "<groupId".length;
+    view.dispatch({ selection: { anchor: at } });
+    view.focus();
+  }, pomPath);
+
+  await page.keyboard.type("s");
+  await expect(editor.locator(".cm-content")).toContainText("<groupIds>com.example</groupIds>");
+
+  // Select the entire tag name, delete it to `<>...</>`, and type `artifactId` — both tags restore.
+  await page.evaluate(async (path) => {
+    const ctrlModule = "/src/editor/core/controller.ts";
+    const { editorController } = await import(/* @vite-ignore */ ctrlModule);
+    const view = editorController().manager.get(path)!.primarySlot()!.view;
+    const text = view.state.doc.toString();
+    const from = text.indexOf("<groupIds>") + 1;
+    view.dispatch({ selection: { anchor: from, head: from + "groupIds".length } });
+    view.focus();
+  }, pomPath);
+
+  await page.keyboard.press("Backspace");
+  await expect(editor.locator(".cm-content")).toContainText("<>com.example</>");
+  await page.keyboard.type("artifactId");
+  await expect(editor.locator(".cm-content")).toContainText("<artifactId>com.example</artifactId>");
 });
 
 for (const mode of ["Preview Only", "Editor and Preview"]) {
@@ -568,12 +654,15 @@ test("Markdown preview keeps following find and edits after scrolling the source
   await find.fill("needle");
   const visibleMatch = () =>
     preview.evaluate((el) => {
-      const match = (CSS.highlights.get("markdown-find-current") as unknown as Set<Range> | undefined)
+      const match = (CSS.highlights.get("markdown-find-current") as unknown as Set<AbstractRange> | undefined)
         ?.values()
         .next().value;
       if (!match) return null;
       const box = el.getBoundingClientRect();
-      const range = match.getBoundingClientRect();
+      const live = document.createRange();
+      live.setStart(match.startContainer, match.startOffset);
+      live.setEnd(match.endContainer, match.endOffset);
+      const range = live.getBoundingClientRect();
       return range.top >= box.top && range.bottom <= box.bottom ? match.startContainer.textContent : null;
     });
   await expect.poll(visibleMatch).toBe("First needle");
@@ -909,6 +998,34 @@ test("vertical tabs leave a narrow editor group most of its width", async ({ wor
     const [paneBox, contentBox] = await Promise.all([pane.boundingBox(), pane.getByRole("tabpanel").boundingBox()]);
     expect(contentBox!.width).toBeGreaterThanOrEqual(paneBox!.width * 0.6 - 1);
   }
+});
+
+test("vertical editor tabs are as tall as horizontal ones and spaced like the tab strip", async ({
+  workbench: page,
+}) => {
+  await openFromTree(page, "settings.gradle.kts");
+  await openFromTree(page, "README.md");
+  const strip = page.getByRole("tablist", { name: "Editor tabs" });
+  const horizontal = (await strip.getByRole("tab").first().boundingBox())!.height;
+  await page.evaluate(async () => {
+    const projectModule = "/src/platform/project.ts";
+    const schemaModule = "/src/features/settings/model/schema.ts";
+    const [{ useProject }, { DEFAULT_SETTINGS }] = await Promise.all([
+      import(/* @vite-ignore */ projectModule),
+      import(/* @vite-ignore */ schemaModule),
+    ]);
+    const base = useProject.getState().settings ?? DEFAULT_SETTINGS;
+    useProject.setState({
+      settings: { ...base, editor: { ...base.editor, tabs: { ...base.editor.tabs, placement: "left" } } },
+    });
+  });
+  await expect(strip).toHaveAttribute("aria-orientation", "vertical");
+  const [first, second] = await Promise.all([0, 1].map((i) => strip.getByRole("tab").nth(i).boundingBox()));
+  expect(first!.height).toBeCloseTo(horizontal, 0);
+  const header = await page.evaluate(() =>
+    parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--h-header")),
+  );
+  expect(second!.y - first!.y).toBeCloseTo(header, 0);
 });
 
 test("dragging the vertical tab column's edge resizes it and the width is kept", async ({ workbench: page }) => {
@@ -1296,6 +1413,10 @@ test("drags selected text to move it, and copies it with Option held", async ({ 
     // Option is pressed once the drag is under way: Option+press itself starts a column selection.
     if (copy) await page.keyboard.down("Alt");
     await page.mouse.move(to.x, to.y, { steps: 4 });
+    // The cursor follows the drop: the plain arrow while it moves, `copy` with the modifier.
+    await expect
+      .poll(() => page.evaluate(() => getComputedStyle(document.documentElement).cursor))
+      .toBe(copy ? "copy" : "default");
     await expect(editor.locator(".cm-openidea-textDropLayer .cm-dropCursor")).toHaveCount(1);
     await page.mouse.up();
     if (copy) await page.keyboard.up("Alt");
@@ -1318,4 +1439,39 @@ test("drags selected text to move it, and copies it with Option held", async ({ 
   await expect.poll(docText).toBe("alpha beta");
   await page.keyboard.type("X");
   await expect.poll(docText).toBe("alXpha beta");
+});
+
+testWindows("Ctrl held from the press drags a copy, as in VS Code", async ({ workbench: page }) => {
+  const editor = await openFromTree(page, "build.gradle.kts");
+  const content = editor.locator(".cm-content");
+  const [grab, target] = (await content.evaluate(async (el) => {
+    const viewModule = "/node_modules/.vite/deps/@codemirror_view.js";
+    const { EditorView } = await import(/* @vite-ignore */ viewModule);
+    const view = EditorView.findFromDOM(el as HTMLElement)!;
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "alpha beta\ngamma\ndelta" } });
+    view.dispatch({ selection: { anchor: 0, head: 5 } });
+    view.focus();
+    return [2, 17].map((p) => {
+      const c = view.coordsAtPos(p, 1)!;
+      return { x: c.left + 1, y: (c.top + c.bottom) / 2 };
+    });
+  })) as [{ x: number; y: number }, { x: number; y: number }];
+  await page.keyboard.down("Control");
+  await page.mouse.move(grab.x, grab.y);
+  await page.mouse.down();
+  await page.mouse.move(target.x, target.y, { steps: 4 });
+  // Ctrl held from the press: the cursor is `copy` for the whole drag.
+  await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).cursor)).toBe("copy");
+  await expect(editor.locator(".cm-openidea-textDropLayer .cm-dropCursor")).toHaveCount(1);
+  await page.mouse.up();
+  await page.keyboard.up("Control");
+  await expect
+    .poll(() =>
+      content.evaluate(async (el) => {
+        const viewModule = "/node_modules/.vite/deps/@codemirror_view.js";
+        const { EditorView } = await import(/* @vite-ignore */ viewModule);
+        return EditorView.findFromDOM(el as HTMLElement)!.state.doc.toString();
+      }),
+    )
+    .toBe("alpha beta\ngamma\nalphadelta");
 });

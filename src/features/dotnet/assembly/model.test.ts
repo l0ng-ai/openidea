@@ -48,6 +48,14 @@ describe("assembly tree", () => {
     expect(system.map(nodeIcon)).toEqual(["symbol-type", "symbol-type", "symbol-type"]);
   });
 
+  it("sorts nested types numerically without changing namespace order", () => {
+    const roots = buildTree([type("Ns2.Box+Item10"), type("Ns10.Other"), type("Ns2.Box+Item2"), type("Ns2.Box")]);
+    expect(shape(roots)).toEqual([
+      ["Ns10", ["Other"]],
+      ["Ns2", [["Box", ["Item2", "Item10"]]]],
+    ]);
+  });
+
   it("names constructors after their type", () => {
     const rows = memberNodes("Ns.Box`1+Inner", [
       { name: ".ctor", kind: "constructor" },

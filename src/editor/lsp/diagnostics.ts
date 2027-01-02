@@ -11,7 +11,8 @@ import { forEachDiagnostic, linter, setDiagnostics, type Diagnostic as LintDiagn
 import type { Diagnostic, Severity } from "@/bindings";
 import { commands, ideEventsReady, isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { publishLocalDiagnostics } from "@/platform/localDiagnostics";
+import { useRemote } from "@/platform/remote";
+import { publishLocalDiagnosticsBatch, type LocalDiagnosticPublication } from "@/platform/localDiagnostics";
 import { intentionsChanged, isLibraryPath, scrollbarMarks, shownAgain, type ScrollbarMark } from "@/editor/api";
 import { inlineBackground } from "@/editor/core/cm/inlineBg";
 import { rangeToOffsets } from "./positions";
@@ -45,24 +46,61 @@ let lastStamp = 0;
 
 /** Diagnostics a UI-side inspection computed for `path` (shown in the editor and Problems). */
 export function setFileDiagnostics(path: string, source: string, items: Diagnostic[]) {
-  const had = byPath.get(path)?.has(source) ?? false;
-  storeDiagnostics(path, source, items);
-  // `server` names the producer for views that see the diagnostic alone (inspection controls).
-  if (items.length || had)
-    publishLocalDiagnostics(
-      path,
-      source,
-      items.map((d) => (d.server ? d : { ...d, server: source })),
-    );
+  setFileDiagnosticsBatch(path, [{ source, items }]);
 }
 
-function storeDiagnostics(path: string, source: string, items: Diagnostic[], published = false) {
+/**
+ * Publishes one inspection pass's replacements for `path` at once: views of the file are
+ * notified once for the whole pass, and Problems receives one batch instead of one event per
+ * producer.
+ */
+export function setFileDiagnosticsBatch(path: string, publications: readonly DiagnosticPublication[]) {
+  if (!publications.length) return;
+  let changed = false;
+  const local: LocalDiagnosticPublication[] = [];
+  for (const { source, items } of publications) {
+    const had = byPath.get(path)?.has(source) ?? false;
+    if (storeSource(path, source, items, false).changed) changed = true;
+    // `server` names the producer for views that see the diagnostic alone (inspection controls).
+    if (items.length || had)
+      local.push({
+        producer: source,
+        items: items.map((d) => (d.server ? d : { ...d, server: source })),
+      });
+  }
+  if (changed) listeners.get(path)?.forEach((l) => l(undefined));
+  if (local.length) publishLocalDiagnosticsBatch(path, local);
+}
+
+/** Editor views showing the diagnostics of `source` for `path`, by both. */
+const holders = new Map<string, number>();
+
+/**
+ * Registers a view that publishes `source`'s diagnostics for `path`. The list belongs to the
+ * file, not to the view: the returned release clears it only with the last view.
+ */
+export function holdFileDiagnostics(path: string, source: string): () => void {
+  const key = `${source}\n${path}`;
+  holders.set(key, (holders.get(key) ?? 0) + 1);
+  return () => {
+    const left = holders.get(key)! - 1;
+    if (left) {
+      holders.set(key, left);
+      return;
+    }
+    holders.delete(key);
+    setFileDiagnostics(path, source, []);
+  };
+}
+
+/** Stores one source's replacement; `items` is empty for library paths. */
+function storeSource(path: string, source: string, items: Diagnostic[], published = false) {
   // A library source opens read-only: errors a server reports in it (an SDK interface it
   // generated, a dependency's code) are not the user's to fix.
   if (isLibraryPath(path)) items = [];
   let sources = byPath.get(path);
   if (!items.length) {
-    if (!sources?.delete(source) && !published) return;
+    if (!sources?.delete(source) && !published) return { changed: false, items };
     if (!sources?.size) byPath.delete(path);
     stamps.get(path)?.delete(source);
   } else {
@@ -76,7 +114,13 @@ function storeDiagnostics(path: string, source: string, items: Diagnostic[], pub
     );
     noteDiagnosticCodes(source, items);
   }
-  listeners.get(path)?.forEach((l) => l(published ? { source, items } : undefined));
+  return { changed: true, items };
+}
+
+function storeDiagnostics(path: string, source: string, items: Diagnostic[], published = false) {
+  const stored = storeSource(path, source, items, published);
+  if (!stored.changed) return;
+  listeners.get(path)?.forEach((l) => l(published ? { source, items: stored.items } : undefined));
 }
 
 /** Diagnostics of `path` under the inspection profile in effect. */
@@ -85,6 +129,11 @@ export function diagnosticsFor(path: string): Diagnostic[] {
   if (!sources) return [];
   const profile = inspectionProfile();
   return [...sources].flatMap(([source, items]) => applyProfile(profile, source, items));
+}
+
+/** Diagnostics stored for `path` under `source`, before the profile is applied. */
+export function storedDiagnosticsFor(path: string, source: string): readonly Diagnostic[] {
+  return byPath.get(path)?.get(source) ?? [];
 }
 
 /** Inspections reporting a problem at `pos` of `path` (profile applied), most severe first. */
@@ -114,6 +163,13 @@ export function subscribeDiagnostics(path: string, l: Listener): () => void {
   };
 }
 
+function clearDiagnostics() {
+  if (!byPath.size && !stamps.size) return;
+  byPath.clear();
+  stamps.clear();
+  listeners.forEach((set) => set.forEach((l) => l()));
+}
+
 export function installDiagnosticsEvents(): () => void {
   const off = onIdeEvent("diagnostics", (e) => storeDiagnostics(e.path, e.source, e.items, true));
   // Diagnostics published before this window (re)loaded were missed: ask for them again.
@@ -125,7 +181,16 @@ export function installDiagnosticsEvents(): () => void {
   };
   if (useProject.getState().project) resend();
   const offProject = useProject.subscribe((s, prev) => {
-    if (s.project?.root !== prev.project?.root && s.project) resend();
+    if (s.project?.root === prev.project?.root) return;
+    clearDiagnostics();
+    if (s.project) resend();
+  });
+  const offRemote = useRemote.subscribe((s, prev) => {
+    const changedSession = s.session !== prev.session;
+    const lostConnection = s.lost !== null && prev.lost === null;
+    if (!prev.session || (!changedSession && !lostConnection)) return;
+    clearDiagnostics();
+    if (changedSession && s.session && useProject.getState().project) resend();
   });
   // Another inspection profile (or edits to it) re-filters every open file.
   const offProfile = subscribeInspectionProfile(() => listeners.forEach((set) => set.forEach((l) => l())));
@@ -133,6 +198,7 @@ export function installDiagnosticsEvents(): () => void {
     off();
     offProfile();
     offProject();
+    offRemote();
   };
 }
 
@@ -194,12 +260,16 @@ export interface ProblemMark extends ScrollbarMark {
   severity: Severity;
 }
 
+/** Unused code reported below a warning: only greyed out, not counted or marked (IDEA's Unused symbol). */
+export const isQuietUnused = (d: LintDiagnostic) =>
+  (d.severity === "hint" || d.severity === "info") && !!d.markClass?.includes("cm-lsp-unnecessary");
+
 /** Overview-lane (scrollbar) marks for diagnostics, errors on top. */
 export function diagnosticMarks(diags: readonly LintDiagnostic[]): ProblemMark[] {
   const out: ProblemMark[] = [];
   for (const d of diags) {
     const color = MARK_COLOR[d.severity];
-    if (!color || d.markClass?.includes("cm-lsp-unnecessary") || d.markClass?.includes("cm-lsp-typo")) continue;
+    if (!color || isQuietUnused(d) || d.markClass?.includes("cm-lsp-typo")) continue;
     out.push({
       from: d.from,
       to: d.to,
@@ -432,7 +502,18 @@ const lintTheme = EditorView.theme({
 });
 
 export function diagnosticsExtension() {
-  return [linter(null, { tooltipFilter: () => [], autoPanel: false }), marksField, diagnosticsSync, lintTheme];
+  // The filter must return null: an empty list is truthy, so lint would still mount a
+  // zero-height tooltip section, whose neighbour then gets CodeMirror's light-theme
+  // `#bbb` separator (the stray light line at the top of hover popups).
+  return [
+    linter(null, {
+      tooltipFilter: (() => null) as unknown as (diagnostics: readonly LintDiagnostic[]) => LintDiagnostic[],
+      autoPanel: false,
+    }),
+    marksField,
+    diagnosticsSync,
+    lintTheme,
+  ];
 }
 
 export interface PlacedDiagnostic {

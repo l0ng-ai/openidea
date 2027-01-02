@@ -4,14 +4,23 @@ import { create } from "zustand";
 import { call, commands, onIdeEvent, type OutputChunk, type RunConfig, type RunId } from "@/platform/ipc";
 import { windowLabel } from "@/platform/auxWindow";
 import { findManage } from "@/platform/django";
+import { helperRun } from "@/platform/helperRun";
 import { dirname, useProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
 import { AnsiStream, appendSpans, type Span } from "@/ui/ansi";
 import { editorService } from "@/workbench/contributions";
-import DRIVER from "./console.py?raw";
-import { request, stdoutParser, type ConsoleMessage, type ConsoleVariable } from "./protocol";
+import { flaskEnv } from "./flaskApp";
+import {
+  completeRequest,
+  fileRequest,
+  request,
+  stdoutParser,
+  type ConsoleMessage,
+  type ConsoleVariable,
+} from "./protocol";
 
 export type ConsoleStatus = "stopped" | "starting" | "idle" | "busy";
+export type ConsoleCompletion = { start: number; items: string[] };
 
 interface ConsoleState {
   status: ConsoleStatus;
@@ -33,15 +42,69 @@ const initial = (): ConsoleState => ({
   history: [],
 });
 
-export const useConsole = create<ConsoleState>(initial);
+const HISTORY_PREFIX = "openidea.pythonConsole.history.v1:";
+export const MAX_HISTORY = 200;
+
+/** localStorage key of a project's console history; separators and trailing slashes normalised. */
+export function historyKey(root: string | null | undefined): string | null {
+  if (!root) return null;
+  const normalized = root.replace(/\\/g, "/").replace(/\/+$/, "") || "/";
+  return `${HISTORY_PREFIX}${normalized}`;
+}
+
+/** Saved commands of the project at `root`. Commands can contain secrets, as in shell history. */
+export function loadHistory(root: string | null | undefined): string[] {
+  const key = historyKey(root);
+  if (!key) return [];
+  try {
+    const raw: unknown = JSON.parse(globalThis.localStorage?.getItem(key) ?? "[]");
+    return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string").slice(-MAX_HISTORY) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveHistory(root: string | null | undefined, history: readonly string[]): void {
+  const key = historyKey(root);
+  if (!key) return;
+  try {
+    globalThis.localStorage?.setItem(key, JSON.stringify(history.slice(-MAX_HISTORY)));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+const initialRoot = useProject.getState().project?.root ?? null;
+let historyRoot = initialRoot;
+
+export const useConsole = create<ConsoleState>(() => ({
+  ...initial(),
+  history: loadHistory(initialRoot),
+}));
 
 // ponytail: the oldest output goes past the cap; a virtualised list if consoles need more.
 const MAX_CHARS = 1_000_000;
+// Output waits for one animation frame, trimmed to the same tail: a paused frame
+// keeps at most MAX_CHARS UTF-16 units.
+let buffered: Span[] = [];
+let frame = 0;
 let runId: RunId | null = null;
 let generation = 0;
-const queue: string[] = [];
+type Queued = { code: string } | { file: string };
+const queue: Queued[] = [];
 /** Exits that arrived before their start call returned (an interpreter that fails at once). */
 const earlyExits = new Map<RunId, number | null>();
+const pendingCompletions = new Map<
+  number,
+  { cursor: number; generation: number; resolve: (completion: ConsoleCompletion) => void }
+>();
+let nextCompletionId = 0;
+
+function cancelCompletions() {
+  const pending = [...pendingCompletions.values()];
+  pendingCompletions.clear();
+  for (const { cursor, resolve } of pending) resolve({ start: cursor, items: [] });
+}
 
 /** The last `max` characters of `spans`. */
 export function tail(spans: Span[], max = MAX_CHARS): Span[] {
@@ -53,8 +116,32 @@ export function tail(spans: Span[], max = MAX_CHARS): Span[] {
   return [{ ...cut, text: cut.text.slice(cut.text.length - (max - total)) }, ...spans.slice(i)];
 }
 
+function publishBuffer() {
+  frame = 0;
+  if (!buffered.length) return;
+  const spans = buffered;
+  buffered = [];
+  useConsole.setState({ output: tail(appendSpans(useConsole.getState().output, spans)) });
+}
+
+function dropPending() {
+  buffered = [];
+  if (!frame) return;
+  cancelAnimationFrame(frame);
+  frame = 0;
+}
+
 function append(spans: Span[]) {
-  if (spans.length) useConsole.setState({ output: tail(appendSpans(useConsole.getState().output, spans)) });
+  if (!spans.length) return;
+  buffered = tail(appendSpans(buffered, spans));
+  if (!frame) frame = requestAnimationFrame(publishBuffer);
+}
+
+/** UTF-16 units of output waiting for the next frame. At most the tail cap. */
+export function bufferedOutputUnits(): number {
+  let units = 0;
+  for (const span of buffered) units += span.text.length;
+  return units;
 }
 
 const note = (text: string) => append([{ text, dim: true }]);
@@ -64,20 +151,36 @@ function echo(code: string) {
   append([{ text: lines.map((l, i) => (i ? "... " : ">>> ") + l).join("\n") + "\n", fg: "var(--accent)" }]);
 }
 
+/** A path as a single-quoted Python string, for the echo of a file run. */
+const quotePath = (path: string) => `'${path.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+
 function next() {
   // Before the start call returns there is no run to write to yet: the code waits.
   if (runId === null) return;
-  const code = queue.shift();
-  if (code === undefined) return;
+  const queued = queue.shift();
+  if (queued === undefined) return;
   useConsole.setState({ status: "busy" });
-  echo(code);
-  void call(commands.runStdin(runId, request(code))).catch((e) => note(`${String(e)}\n`));
+  if ("file" in queued) {
+    echo(`runfile(${quotePath(queued.file)})`);
+    void call(commands.runStdin(runId, fileRequest(queued.file))).catch((e) => note(`${String(e)}\n`));
+  } else {
+    echo(queued.code);
+    void call(commands.runStdin(runId, request(queued.code))).catch((e) => note(`${String(e)}\n`));
+  }
 }
 
 function onMessage(message: ConsoleMessage) {
+  if ("completions" in message) {
+    const { id, start, items } = message.completions;
+    const pending = pendingCompletions.get(id);
+    if (!pending) return;
+    pendingCompletions.delete(id);
+    pending.resolve(pending.generation === generation ? { start, items } : { start: pending.cursor, items: [] });
+    return;
+  }
   if ("ready" in message) {
-    const { version, ipython, django } = message.ready;
-    const extras = [ipython, django && `Django ${django}`].filter(Boolean).join(", ");
+    const { version, ipython, django, flask } = message.ready;
+    const extras = [ipython, django && `Django ${django}`, flask && `Flask ${flask}`].filter(Boolean).join(", ");
     useConsole.setState({ header: extras ? `Python ${version} (${extras})` : `Python ${version}`, status: "idle" });
   } else {
     useConsole.setState({ variables: message.done.variables, status: "idle" });
@@ -101,14 +204,17 @@ async function djangoEnv(near: string | null): Promise<Record<string, string>> {
   return { OPENIDEA_DJANGO_DIR: dirname(manage), ...(settings && { OPENIDEA_DJANGO_SETTINGS: settings }) };
 }
 
-function config(python: string, cwd: string, env: Record<string, string>): RunConfig {
+let driverSource: Promise<string> | null = null;
+const loadDriver = () => (driverSource ??= import("./console.py?raw").then((m) => m.default));
+
+function config(python: string, cwd: string, env: Record<string, string>, driver: string): RunConfig {
   return {
     id: `${PREFIX}${crypto.randomUUID()}`,
     name: "Python Console",
     // "python" puts the project's source roots on PYTHONPATH and unbuffers output.
     kind: "python",
     command: python,
-    args: ["-u", "-c", DRIVER],
+    args: ["-u", "-c", driver],
     cwd,
     env,
     detected: true,
@@ -153,9 +259,15 @@ export async function startConsole() {
       }
       // "system" chunks echo the command line, which is the driver's source here.
     };
-    const env = await djangoEnv(active);
+    const useIpython = useProject.getState().settings?.languages?.python?.useIpython ?? true;
+    const env = {
+      ...(await djangoEnv(active)),
+      ...(await flaskEnv(root)),
+      OPENIDEA_CONSOLE_IPYTHON: useIpython ? "1" : "0",
+    };
+    const driver = await loadDriver();
     if (mine !== generation) return;
-    const info = await call(commands.runStart(config(python, root, env), channel, null));
+    const info = await call(commands.runStart(helperRun(config(python, root, env, driver)), channel, null));
     if (mine !== generation) void call(commands.runStop(info.id)).catch(() => {});
     else {
       runId = info.id;
@@ -176,8 +288,21 @@ export async function startConsole() {
 export function execute(code: string) {
   if (!code.trim()) return;
   const { history } = useConsole.getState();
-  if (history[history.length - 1] !== code) useConsole.setState({ history: [...history, code].slice(-200) });
-  queue.push(code);
+  if (history[history.length - 1] !== code) {
+    const updated = [...history, code].slice(-MAX_HISTORY);
+    useConsole.setState({ history: updated });
+    saveHistory(useProject.getState().project?.root, updated);
+  }
+  queue.push({ code });
+  const { status } = useConsole.getState();
+  if (status === "stopped") void startConsole();
+  else if (status === "idle") next();
+}
+
+/** Runs the script at `path` in the console's namespace now, or after the code in progress; not kept in history. */
+export function executeFile(path: string) {
+  if (!path) return;
+  queue.push({ file: path });
   const { status } = useConsole.getState();
   if (status === "stopped") void startConsole();
   else if (status === "idle") next();
@@ -190,9 +315,29 @@ export function sendInput(line: string) {
   void call(commands.runStdin(runId, `${line}\n`)).catch(() => {});
 }
 
+/** Asks the driver to complete `code` before `cursor` (a UTF-16 offset) without running it. */
+export function complete(code: string, cursor: number): Promise<ConsoleCompletion> {
+  if (runId === null || useConsole.getState().status !== "idle") {
+    return Promise.resolve({ start: cursor, items: [] });
+  }
+  const id = ++nextCompletionId;
+  const target = runId;
+  const mine = generation;
+  return new Promise((resolve) => {
+    pendingCompletions.set(id, { cursor, generation: mine, resolve });
+    void call(commands.runStdin(target, completeRequest(id, code, cursor))).catch(() => {
+      const pending = pendingCompletions.get(id);
+      if (!pending) return;
+      pendingCompletions.delete(id);
+      pending.resolve({ start: cursor, items: [] });
+    });
+  });
+}
+
 export function stopConsole() {
   generation++;
   queue.length = 0;
+  cancelCompletions();
   const id = runId;
   runId = null;
   if (id !== null) void call(commands.runStop(id)).catch(() => {});
@@ -201,18 +346,53 @@ export function stopConsole() {
 
 export function restartConsole() {
   stopConsole();
+  dropPending();
   useConsole.setState({ output: [] });
   void startConsole();
 }
 
-export const clearOutput = () => useConsole.setState({ output: [] });
+export const clearOutput = () => {
+  dropPending();
+  useConsole.setState({ output: [] });
+};
+
+const SHOW_VARIABLES_KEY = "openidea.pythonConsole.showVariables";
+
+/** PyCharm's Show Variables toggle: the variables pane beside the output, shown until switched off. */
+export const useShowVariables = create<boolean>(() => {
+  try {
+    return globalThis.localStorage?.getItem(SHOW_VARIABLES_KEY) !== "false";
+  } catch {
+    return true;
+  }
+});
+
+export function toggleShowVariables() {
+  const show = !useShowVariables.getState();
+  useShowVariables.setState(show);
+  try {
+    globalThis.localStorage?.setItem(SHOW_VARIABLES_KEY, String(show));
+  } catch {
+    /* storage unavailable */
+  }
+}
 
 function onExit(id: RunId, code: number | null) {
   if (id !== runId) return;
   runId = null;
   queue.length = 0;
+  cancelCompletions();
   useConsole.setState({ status: "stopped" });
   note(`${tx`\n[Process finished with exit code ${String(code ?? "?")}]`}\n`);
+}
+
+/** Switches the store to another project: saves the old project's history and loads the new one's. */
+function resetForProject(prevRoot: string | null | undefined, nextRoot: string | null | undefined) {
+  stopConsole();
+  saveHistory(prevRoot, useConsole.getState().history);
+  historyRoot = nextRoot ?? null;
+  dropPending();
+  useConsole.setState({ ...initial(), history: loadHistory(nextRoot) });
 }
 
 /** Exit reporting, and a fresh console for each project. */
@@ -228,10 +408,13 @@ export function installConsole(): () => void {
     if (e.run === runId) onExit(e.run, e.code);
     else if (runId === null && useConsole.getState().status === "starting") earlyExits.set(e.run, e.code);
   });
+  const root = useProject.getState().project?.root ?? null;
+  if (root !== historyRoot) resetForProject(historyRoot, root);
   const offProject = useProject.subscribe((s, prev) => {
-    if (s.project?.root === prev.project?.root) return;
-    stopConsole();
-    useConsole.setState(initial());
+    const prevRoot = prev.project?.root ?? null;
+    const nextRoot = s.project?.root ?? null;
+    if (nextRoot === prevRoot) return;
+    resetForProject(prevRoot, nextRoot);
   });
   return () => {
     offExit();

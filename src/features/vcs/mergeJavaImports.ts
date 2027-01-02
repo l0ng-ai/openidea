@@ -6,7 +6,9 @@
 import { javaLanguage } from "@codemirror/lang-java";
 import type { EditorState, TransactionSpec } from "@codemirror/state";
 import type { SyntaxNode } from "@lezer/common";
-import { resolveConflictsWith, type MergeChange } from "./mergeModel";
+import type { SnapshotImports } from "@/editor/lsp/format";
+import { tx } from "@/platform/i18n";
+import { changesSide, resolveConflictsWith, unresolved, type MergeChange } from "./mergeModel";
 
 const HEADER_NODES = new Set(["PackageDeclaration", "ImportDeclaration", "LineComment", "BlockComment", ";"]);
 
@@ -17,7 +19,7 @@ interface TopNode {
   isError: boolean;
 }
 
-interface JavaImportLayout {
+interface ImportLayout {
   source: string;
   regionStart: number;
   regionEnd: number;
@@ -33,7 +35,7 @@ function isPlainImport(node: SyntaxNode): boolean {
   return plain;
 }
 
-function analyzeJavaImports(raw: string): JavaImportLayout {
+function analyzeJavaImports(raw: string): ImportLayout {
   const source = raw.replace(/\r\n?/g, "\n");
   const top = javaLanguage.parser.parse(source).topNode;
   let regionStart = 0;
@@ -74,7 +76,7 @@ function normalizeImport(statement: string): string {
  * complete, valid `ImportDeclaration` statements plus whitespace. Returns their source texts,
  * or `null` if the range touches non-import code, comments, or syntax errors.
  */
-function extractPureImports(layout: JavaImportLayout, from: number, to: number): string[] | null {
+function extractPureImports(layout: ImportLayout, from: number, to: number): string[] | null {
   if (from < layout.regionStart || to > layout.regionEnd || from > to) return null;
   const matched: TopNode[] = [];
   for (const node of layout.nodes) {
@@ -105,9 +107,9 @@ function trailingBlankSuffix(slice: string): string {
 
 function conflictImports(
   change: MergeChange,
-  left: JavaImportLayout,
-  right: JavaImportLayout,
-  result: JavaImportLayout,
+  left: ImportLayout,
+  right: ImportLayout,
+  result: ImportLayout,
 ): string[] | null {
   const leftImports = extractPureImports(left, change.leftRange[0], change.leftRange[1]);
   const rightImports = extractPureImports(right, change.rightRange[0], change.rightRange[1]);
@@ -139,19 +141,97 @@ function renderImportConflict(change: MergeChange, statements: readonly string[]
   return `${leading}${merged.join("\n")}${needsNewline ? "\n" : ""}${trailingBlank}`;
 }
 
+// Kotlin's CodeMirror mode is a tokenizer. Only handle complete, unambiguous
+// directives in the file header. Leave comments, escaped names and wildcards to the user.
+function analyzeKotlinImports(raw: string): ImportLayout {
+  const source = raw.replace(/\r\n?/g, "\n");
+  const imports: TopNode[] = [];
+  let regionStart = 0;
+  let regionEnd = 0;
+  for (const line of source.split("\n")) {
+    const text = line.trim();
+    if (text && !imports.length && /^(?:package\s+[\w.]+;?|\/\/.*)$/.test(text)) {
+      regionStart = regionEnd + line.length;
+    } else if (text) {
+      if (!/^import[ \t]+[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+(?:[ \t]+as[ \t]+[A-Za-z_]\w*)?;?$/.test(text)) break;
+      const from = regionEnd + line.indexOf(text);
+      imports.push({ name: "ImportDeclaration", from, to: from + text.length, isError: false });
+    }
+    regionEnd += line.length + 1;
+  }
+  return { source, regionStart, regionEnd, nodes: imports, imports };
+}
+
+const importName = (statement: string): string =>
+  normalizeImport(statement)
+    .replace(/^import (?:static )?/, "")
+    .replace(/;$/, "");
+
 /**
- * Resolves every unresolved conflict in `state` that lies wholly within the Java import block
- * to the deduplicated union of both sides' imports, without the base imports either side removed.
+ * Whether resolving would bring together two imports of one simple name that neither side has
+ * together. Two types do not compile then, and two static members can change what a call means.
  */
-export function resolveJavaImportConflicts(state: EditorState, ours: string, theirs: string): TransactionSpec | null {
-  const left = analyzeJavaImports(ours);
-  const right = analyzeJavaImports(theirs);
-  const result = analyzeJavaImports(state.doc.toString());
+function hasAmbiguousNames(added: string[], others: string[], sides: ImportLayout[]): boolean {
+  const simpleName = (name: string) => name.split(/[. ]/).at(-1)!;
+  const together = sides.map((side) => new Set(importsWithin(side, 0, side.source.length)));
+  const byName = new Map<string, Set<string>>();
+  for (const name of [...added, ...others]) {
+    const simple = simpleName(name);
+    byName.set(simple, (byName.get(simple) ?? new Set()).add(name));
+  }
+  return added.some((name) => {
+    const simple = simpleName(name);
+    if (simple === "*") return false;
+    return [...byName.get(simple)!].some(
+      (other) => other !== name && !together.some((names) => names.has(name) && names.has(other)),
+    );
+  });
+}
+
+const importsWithin = ({ imports, source }: ImportLayout, from: number, to: number): string[] =>
+  imports.filter((node) => node.from >= from && node.to <= to).map((n) => importName(source.slice(n.from, n.to)));
+
+/** The imports outside `resolving` that the file has or can still get from the changes left open. */
+function importsOutside(
+  state: EditorState,
+  resolving: readonly MergeChange[],
+  left: ImportLayout,
+  right: ImportLayout,
+  result: ImportLayout,
+): string[] {
+  const open = unresolved(state);
+  const settled = result.imports
+    .filter((node) => !open.some((c) => node.from >= c.from && node.to <= c.to))
+    .map((node) => importName(result.source.slice(node.from, node.to)));
+  const pending = open
+    .filter((c) => !resolving.includes(c))
+    .flatMap((c) => [
+      ...(changesSide(c, "left") ? importsWithin(left, ...c.leftRange) : []),
+      ...(changesSide(c, "right") ? importsWithin(right, ...c.rightRange) : []),
+    ]);
+  return [...settled, ...pending];
+}
+
+/** Only merge complete imports, preserving removals from the base on either side. */
+export function resolveImportConflicts(
+  state: EditorState,
+  ours: string,
+  theirs: string,
+  kotlin = false,
+): TransactionSpec | null {
+  const analyze = kotlin ? analyzeKotlinImports : analyzeJavaImports;
+  const left = analyze(ours);
+  const right = analyze(theirs);
+  const result = analyze(state.doc.toString());
   return resolveConflictsWith(state, (changes) => {
     const candidates = changes.flatMap((change) => {
       const statements = conflictImports(change, left, right, result);
       return statements ? [{ change, statements }] : [];
     });
+    const added = candidates.flatMap(({ statements }) => statements.map(importName));
+    const resolving = candidates.map(({ change }) => change);
+    const others = importsOutside(state, resolving, left, right, result);
+    if (hasAmbiguousNames(added, others, [left, right])) return new Map();
     // Imports inside these ranges will be replaced by the same transaction.
     const seen = new Set<string>();
     for (const node of result.imports) {
@@ -163,4 +243,112 @@ export function resolveJavaImportConflicts(state: EditorState, ours: string, the
       candidates.map(({ change, statements }) => [change, renderImportConflict(change, statements, seen)]),
     );
   });
+}
+
+/** The groups of IDEA's default import layout, separated by blank lines: all other, `javax` and `java`, static. */
+function importGroup(statement: string): number {
+  if (/^import static /.test(normalizeImport(statement))) return 2;
+  return /^javax?\./.test(importName(statement)) ? 1 : 0;
+}
+
+function compareImports(a: string, b: string): number {
+  const x = importName(a);
+  const y = importName(b);
+  const javax = Number(y.startsWith("javax.")) - Number(x.startsWith("javax."));
+  if (importGroup(a) === 1 && javax) return javax;
+  return x < y ? -1 : x > y ? 1 : 0;
+}
+
+/**
+ * Sorts, groups and deduplicates the Java import block. Null when that changes nothing or is not
+ * safe: the block holds a comment or a syntax error, or a part of it is still to be merged.
+ */
+function sortJavaImports(state: EditorState): TransactionSpec | null {
+  const layout = analyzeJavaImports(state.doc.toString());
+  const from = layout.imports[0]?.from;
+  const to = layout.imports.at(-1)?.to;
+  if (from === undefined || to === undefined) return null;
+  if (unresolved(state).some((c) => c.from <= to && c.to >= from)) return null;
+  const statements = extractPureImports(layout, from, to);
+  if (!statements) return null;
+  const unique = [...new Map(statements.map((s) => [normalizeImport(s), s])).values()];
+  const groups = [0, 1, 2].map((g) => unique.filter((s) => importGroup(s) === g).sort(compareImports));
+  const insert = groups
+    .filter((g) => g.length)
+    .map((g) => g.join("\n"))
+    .join("\n\n");
+  return layout.source.slice(from, to) === insert ? null : { changes: { from, to, insert } };
+}
+
+/**
+ * Optimize Imports in the merge result. While changes are unresolved the text is not the final one,
+ * so nothing is removed as unused; Java imports are then still sorted.
+ */
+export const mergeImports = (java: boolean): SnapshotImports => ({
+  incomplete: (state) =>
+    unresolved(state).length
+      ? tx(
+          java
+            ? "Unused imports are removed only after all changes are resolved"
+            : "Imports can be optimized after all changes are resolved",
+        )
+      : null,
+  cleanUp: java ? deduplicateJavaImports : undefined,
+  organize: java ? (state) => sortJavaImports(state) ?? deduplicateJavaImports(state) : undefined,
+});
+
+/**
+ * Removes duplicate Java import statements in the file's import block, keeping the first
+ * occurrence of each normalized statement. Works even when the class body below has syntax errors
+ * or no language server is available.
+ */
+export function deduplicateJavaImports(state: EditorState): TransactionSpec | null {
+  const layout = analyzeJavaImports(state.doc.toString());
+  const seen = new Set<string>();
+  const changes: Array<{ from: number; to: number }> = [];
+  const { doc } = state;
+
+  for (const node of layout.imports) {
+    if (node.isError) continue;
+    const key = normalizeImport(layout.source.slice(node.from, node.to));
+    if (!seen.has(key)) {
+      seen.add(key);
+      continue;
+    }
+    const startLine = doc.lineAt(node.from);
+    const endLine = doc.lineAt(node.to);
+    const beforeOnLine = doc.sliceString(startLine.from, node.from);
+    const afterOnLine = doc.sliceString(node.to, endLine.to);
+    const ownsLines = !/\S/.test(beforeOnLine) && !/\S/.test(afterOnLine);
+
+    let from: number;
+    let to: number;
+    if (ownsLines) {
+      if (endLine.to < doc.length) {
+        from = startLine.from;
+        to = endLine.to + 1;
+      } else if (startLine.from > 0) {
+        from = startLine.from - 1;
+        to = endLine.to;
+      } else {
+        from = startLine.from;
+        to = endLine.to;
+      }
+    } else if (/\S[ \t]+$/.test(beforeOnLine)) {
+      from = node.from - (beforeOnLine.length - beforeOnLine.trimEnd().length);
+      to = node.to;
+    } else if (/^[ \t]+\S/.test(afterOnLine)) {
+      from = node.from;
+      to = node.to + (afterOnLine.length - afterOnLine.trimStart().length);
+    } else {
+      from = node.from;
+      to = node.to;
+    }
+
+    const prev = changes[changes.length - 1];
+    if (prev && from < prev.to) from = prev.to;
+    if (from < to) changes.push({ from, to });
+  }
+
+  return changes.length ? { changes } : null;
 }

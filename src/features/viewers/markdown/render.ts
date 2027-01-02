@@ -7,18 +7,37 @@
  * placeholders, typeset by the preview (`renderMath`). YAML front matter is shown
  * as a table of its top-level fields.
  */
-import { Marked, Renderer, type Token, type Tokens, type TokensList } from "marked";
+import { Marked, Renderer, type Token, type TokenizerObject, type Tokens, type TokensList } from "marked";
 import DOMPurify from "dompurify";
 import { mathExtension } from "@/editor/lsp/markdownMath";
 import { takeDetachedHtml } from "@/platform/detachedDocument";
 import { opensOtherShare } from "@/platform/paths";
+import { renderBlockquote } from "./alerts";
 import { footnoteExtension, renderFootnotes } from "./footnotes";
 import { yieldPreviewWork } from "./previewTasks";
 
 export const ANCHOR_PREFIX = "user-content-";
 
-const escapeHtml = (s: string) =>
+export const escapeHtml = (s: string) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/** Recognize only Live Preview's sized image form; preserve richer HTML as raw source. */
+export function sizedImageWidth(source: string): number | null {
+  const match = /^ {0,3}<img src="[^"<>\n]*" alt="[^"<>\n]*"(?: title="[^"<>\n]*")? width="([1-9]\d*)"\s*\/?>/.exec(
+    source,
+  );
+  if (!match) return null;
+  const width = Number(match[1]);
+  return Number.isSafeInteger(width) ? width : null;
+}
+
+// Keep these tags inline. Otherwise a leading <img> starts an HTML block
+// and Marked stops parsing the rest of the paragraph as Markdown.
+export const sizedImageTokenizer: TokenizerObject = {
+  html(src) {
+    return sizedImageWidth(src) === null ? false : undefined;
+  },
+};
 
 const FENCE_ATTR = "data-markdown-fence";
 export const markdownFenceMarker = Array.from(crypto.getRandomValues(new Uint32Array(4)), (value) =>
@@ -51,7 +70,9 @@ function previewParser(marker: string, breaks: boolean, blockMath: boolean, foot
   return new Marked({
     gfm: true,
     breaks,
+    tokenizer: sizedImageTokenizer,
     renderer: {
+      blockquote: renderBlockquote,
       listitem(item) {
         const line = listItemLines.get(item);
         if (line === undefined) return false;
@@ -115,14 +136,32 @@ function purify(): ReturnType<typeof DOMPurify> {
 }
 
 /** GitHub-style heading anchor: lower case, punctuation dropped, spaces → dashes. */
-export function slugify(text: string): string {
+export const slugify = (text: string): string => slugOf(text.trim());
+
+function slugOf(text: string): string {
   return text
-    .trim()
     .toLowerCase()
-    .replace(/<[^>]*>/g, "")
-    .replace(/[^\p{L}\p{N}\s_-]/gu, "")
+    .replace(/[^\p{L}\p{M}\p{N}\s_-]/gu, "")
     .replace(/\s/g, "-");
 }
+
+/** The text of `tokens` as rendered: no markup, link destinations or images. */
+function visibleText(tokens: readonly Token[]): string {
+  return tokens
+    .map((token) => {
+      if (token.type === "html" || token.type === "image" || token.type === "footnoteReference") return "";
+      if ("tokens" in token && token.tokens) return visibleText(token.tokens);
+      return "text" in token && typeof token.text === "string" ? token.text : token.raw;
+    })
+    .join("");
+}
+
+/**
+ * The anchor of the next heading in document order; `slugs` holds those of the headings before it.
+ * As on GitHub, the space beside an image or a tag at either end becomes a dash.
+ */
+export const headingAnchor = (slugs: Map<string, number>, heading: Token): string =>
+  uniqueHeadingSlug(slugs, slugOf(visibleText((heading as Tokens.Heading).tokens)));
 
 /** Reserve an unused heading slug, including suffixes claimed by earlier headings. */
 export function uniqueHeadingSlug(slugs: Map<string, number>, base: string): string {
@@ -228,14 +267,15 @@ export type MarkdownMarkup = string | readonly MarkdownBlock[];
 function lexBlocks(body: string, parser: Marked): TokensList {
   // Marked repeatedly scans the remaining input for block boundaries. Keep the bytes of
   // standalone embedded images out of those scans and restore their URLs before rendering.
+  // Match destinations only so Marked parses the alt text, then validate the resulting tokens.
   const prefix = "openidea-embedded-image-";
   if (!body.includes(";base64,") || body.includes(prefix)) return parser.lexer(body);
   const urls: string[] = [];
   const compact = body.replace(
-    /^!\[\]\((data:image\/[\w.+-]+;base64,[A-Za-z0-9+/]{256,}={0,2})\)(?=[ \t]*\r?$)/gm,
+    /\]\((data:image\/[\w.+-]+;base64,[A-Za-z0-9+/]{256,}={0,2})\)(?=[ \t]*\r?$)/gm,
     (_, url: string) => {
       urls.push(url);
-      return `![](${prefix}${urls.length - 1})`;
+      return `](${prefix}${urls.length - 1})`;
     },
   );
   const tokens = parser.lexer(compact);
@@ -275,7 +315,7 @@ export function parseMarkdownBlocks(text: string, marker = markdownFenceMarker, 
       body = body.replace(/^<table>/, '<table data-markdown-table="">');
     }
     if (token.type === "heading") {
-      const id = uniqueHeadingSlug(slugs, slugify((token as Token & { text: string }).text));
+      const id = headingAnchor(slugs, token);
       body = body.replace(/^<h(\d)>/, `<h$1 id="${ANCHOR_PREFIX}${id}">`);
     }
     group ??= { line: start, endLine: start, html: "" };
@@ -325,11 +365,66 @@ const SANITIZE = {
   // The preview shares the IDE's document: a `<style>` in a file would restyle the whole IDE.
   // `srcset` and `<source>` would pick an image past the one the preview loads.
   FORBID_TAGS: ["style", "form", "source"],
-  FORBID_ATTR: ["style", "srcset"],
+  FORBID_ATTR: ["style", "srcset", "data-md-nowrap", "data-md-breakable"],
 };
 
 const wrap = (line: number, endLine: number, html: string) =>
   `<div data-line="${line}" data-end-line="${endLine}">${html}</div>`;
+
+const TABLE_NOWRAP_MAX_WIDTH = 20;
+const TABLE_BREAKABLE_MIN_RUN = 25;
+// CJK, Kana, and Hangul glyphs already allow line breaks between characters under UAX #14.
+const WIDE_BREAKABLE_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]/;
+
+/**
+ * Classifies an inline `<code>` or `<a>` span inside a Markdown table cell:
+ * - `"nowrap"`: short single token (≤ 20 display columns, no spaces) kept intact on one line.
+ * - `"breakable"`: has an unbreakable run ≥ 25 chars (long path, URL, hash, identifier) allowed to wrap.
+ * - `null`: default `overflow-wrap: break-word` at spaces/hyphens while preserving word min-content.
+ */
+export function classifyTableToken(text: string): "nowrap" | "breakable" | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  if (!/\s/.test(trimmed)) {
+    let width = 0;
+    for (const ch of trimmed) {
+      width += WIDE_BREAKABLE_RE.test(ch) ? 2 : 1;
+      if (width > TABLE_NOWRAP_MAX_WIDTH) break;
+    }
+    if (width <= TABLE_NOWRAP_MAX_WIDTH) return "nowrap";
+  }
+  let run = 0;
+  for (const ch of trimmed) {
+    if (ch === "-" || /\s/.test(ch) || WIDE_BREAKABLE_RE.test(ch)) {
+      run = 0;
+      continue;
+    }
+    if (++run >= TABLE_BREAKABLE_MIN_RUN) return "breakable";
+  }
+  return null;
+}
+
+function textOutsideCode(node: Node): string {
+  if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
+  if (node.nodeType !== Node.ELEMENT_NODE || (node as Element).tagName === "CODE") return "";
+  let text = "";
+  for (const child of node.childNodes) text += textOutsideCode(child);
+  return text;
+}
+
+function annotateTableTokens(root: HTMLElement): void {
+  if (root.getElementsByTagName("table").length === 0) return;
+  for (const el of root.querySelectorAll<HTMLElement>("th code, td code, th a, td a")) {
+    if (el.tagName === "CODE" && el.closest("pre")) continue;
+    if (el.tagName === "A" && el.querySelector("code")) {
+      if (classifyTableToken(textOutsideCode(el)) === "breakable") el.setAttribute("data-md-breakable", "");
+      continue;
+    }
+    const kind = classifyTableToken(el.textContent ?? "");
+    if (kind === "nowrap") el.setAttribute("data-md-nowrap", "");
+    else if (kind === "breakable") el.setAttribute("data-md-breakable", "");
+  }
+}
 
 /** DOMPurify's string result (`body.innerHTML`), then drop the parser document. */
 function sanitizeHtml(
@@ -337,6 +432,7 @@ function sanitizeHtml(
   config: NonNullable<Parameters<ReturnType<typeof DOMPurify>["sanitize"]>[1]>,
 ): string {
   const root = purify().sanitize(dirty, { ...config, RETURN_DOM: true });
+  if (root instanceof HTMLElement) annotateTableTokens(root);
   return takeDetachedHtml(root instanceof HTMLElement ? root : null);
 }
 
@@ -351,27 +447,41 @@ const sanitizeWhole = (all: readonly MarkdownBlock[]) =>
 export const sanitizePreviewHtml = (html: string) =>
   sanitizeHtml(html, { ...SANITIZE, USE_PROFILES: { html: true, mathMl: true }, SANITIZE_NAMED_PROPS: true });
 
+/** The top-level tokens of `text` after its front matter, with their 0-based source lines. */
+export function* markdownTokens(text: string): Generator<{ token: Token; line: number }> {
+  const front = frontMatter(text);
+  const body = front ? text.split("\n").slice(front.lines).join("\n") : text;
+  let line = front?.lines ?? 0;
+  for (const token of parserFor(body).lexer(body)) {
+    yield { token, line };
+    line += countLines(token.raw);
+  }
+}
+
 /**
  * 0-based source line of the heading the preview gives the anchor `anchor` (with or without
  * {@link ANCHOR_PREFIX}), or null when no heading has it. Lets a link to another file open at
  * that heading.
  */
 export function headingLine(text: string, anchor: string): number | null {
-  const want = slugify(anchor.startsWith(ANCHOR_PREFIX) ? anchor.slice(ANCHOR_PREFIX.length) : anchor);
-  if (!want) return null;
-  const front = frontMatter(text);
-  const body = front ? text.split("\n").slice(front.lines).join("\n") : text;
+  return findHeadingLine(text, slugify(anchor));
+}
+
+/** A heading slug can itself start with the prefix used for preview element ids. */
+export function findHeadingLine(text: string, slug: string, plain?: (heading: string) => string): number | null {
+  if (!slug) return null;
+  const unprefixed = slug.startsWith(ANCHOR_PREFIX) ? slug.slice(ANCHOR_PREFIX.length) : null;
   const slugs = new Map<string, number>();
-  let line = front?.lines ?? 0;
-  for (const token of parserFor(body).lexer(body)) {
-    if (
-      token.type === "heading" &&
-      uniqueHeadingSlug(slugs, slugify((token as Token & { text: string }).text)) === want
-    )
-      return line;
-    line += countLines(token.raw);
+  let preview: number | null = null;
+  let similar: number | null = null;
+  for (const { token, line } of markdownTokens(text)) {
+    if (token.type !== "heading") continue;
+    const id = headingAnchor(slugs, token);
+    if (id === slug) return line;
+    if (unprefixed && id === unprefixed) preview = line;
+    if (plain && plain((token as Tokens.Heading).text) === (unprefixed || slug)) similar ??= line;
   }
-  return null;
+  return preview ?? similar;
 }
 
 export interface MarkdownRenderOptions {
@@ -569,11 +679,26 @@ export function joinPath(dir: string, rel: string): string {
 }
 
 /** `decodeURIComponent`, or `s` as written when it isn't valid percent-encoding (docutils and raw HTML keep `50%off.png`). */
-function decodeLenient(s: string): string {
+export function decodeLenient(s: string): string {
   try {
     return decodeURIComponent(s);
   } catch {
     return s;
+  }
+}
+
+/** Normalizes an http(s) or protocol-relative image URL for opt-in remote loading, or null otherwise. */
+export function remoteImageUrl(source: string): { url: string; host: string } | null {
+  const src = source.trim();
+  if (!src || [...src].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) return null;
+  if (!/^https?:\/\//i.test(src) && !src.startsWith("//")) return null;
+  const candidate = src.startsWith("//") ? `https:${src}` : src;
+  try {
+    const parsed = new URL(candidate);
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.host) return null;
+    return { url: parsed.href, host: parsed.host };
+  } catch {
+    return null;
   }
 }
 
@@ -644,11 +769,8 @@ export function previewOffsetForLine(
   return bottom + ((line - endLine) / (b.line - endLine)) * (b.top - bottom);
 }
 
-/** Source line of the block at the top of a preview scrolled to `offset`: the first one if none is above it. */
-export function previewLineAtOffset(
-  blocks: ReadonlyArray<{ line: number; top: number; lineAtOffset?: (offset: number) => number | undefined }>,
-  offset: number,
-): number {
+/** Index of the block at the top of a preview scrolled to `offset`: the first one if none is above it. */
+function blockIndexAt(blocks: ReadonlyArray<{ top: number }>, offset: number): number {
   // Read only the offsets needed for the lookup. Reading every block's layout on each
   // scroll frame stutters on dense previews, and cached offsets would miss later reflows.
   let lo = 0;
@@ -658,6 +780,35 @@ export function previewLineAtOffset(
     if (blocks[mid]!.top <= offset + 1) lo = mid + 1;
     else hi = mid;
   }
-  const block = blocks[Math.max(0, lo - 1)];
+  return Math.max(0, lo - 1);
+}
+
+/** Source line of the block at the top of a preview scrolled to `offset`: the first one if none is above it. */
+export function previewLineAtOffset(
+  blocks: ReadonlyArray<{ line: number; top: number; lineAtOffset?: (offset: number) => number | undefined }>,
+  offset: number,
+): number {
+  const block = blocks[blockIndexAt(blocks, offset)];
   return block?.lineAtOffset?.(offset) ?? block?.line ?? 0;
+}
+
+/** Source line at `offset` of the preview, with the progress through it: the inverse of `previewOffsetForLine`. */
+export function previewPositionAtOffset(
+  blocks: Parameters<typeof previewOffsetForLine>[0],
+  offset: number,
+  end: number,
+  sourceOffsets?: readonly number[],
+): number {
+  const index = blockIndexAt(blocks, offset);
+  const block = blocks[index];
+  if (!block || offset <= 0) return 0;
+  // Search inside the block at the offset: looking up a line measures the block it is in.
+  let lo = block.line;
+  let hi = blocks[index + 1]?.line ?? block.endLine ?? block.line + 1;
+  while (hi - lo > 0.001) {
+    const mid = (lo + hi) / 2;
+    if (previewOffsetForLine(blocks, mid, end, sourceOffsets) <= offset) lo = mid;
+    else hi = mid;
+  }
+  return lo;
 }

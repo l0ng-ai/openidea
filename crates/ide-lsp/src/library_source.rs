@@ -106,14 +106,38 @@ pub(crate) fn source_in_archive(uri: &str, sources: &Path, encoding: Option<&str
 /// Sources jars of the artifact `jar`: `<name>-sources.jar` next to it (Maven
 /// repository), or in a sibling hash folder (Gradle `files-2.1/<g>/<a>/<v>/<hash>/`).
 fn sources_jars(jar: &Path) -> Vec<PathBuf> {
-    let (Some(dir), Some(stem)) = (jar.parent(), jar.file_stem().and_then(|s| s.to_str())) else { return vec![] };
-    let name = format!("{stem}-sources.jar");
-    let mut out: Vec<PathBuf> = vec![dir.join(&name)];
+    let Some(stem) = jar.file_stem().and_then(|s| s.to_str()) else { return vec![] };
+    artifact_files(jar, &format!("{stem}-sources.jar"))
+}
+
+/// The archives whose classes `sources` holds the sources of: the JDK of a `src.zip`, as JDT names
+/// it, or the artifact of a `-sources.jar`. `sources` itself when its classes are not known.
+pub(crate) fn binary_archives(sources: &Path) -> Vec<PathBuf> {
+    let name = sources.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    let mut out = if name == "src.zip" {
+        // `lib/src.zip`; `src.zip` beside `jre` in JDK 8.
+        vec![sources.with_file_name("jrt-fs.jar"), sources.with_file_name("jre").join("lib/rt.jar")]
+    } else if let Some(stem) = name.strip_suffix("-sources.jar") {
+        artifact_files(sources, &format!("{stem}.jar"))
+    } else {
+        Vec::new()
+    };
+    out.retain(|p| p.is_file());
+    if out.is_empty() {
+        out.push(sources.to_owned());
+    }
+    out
+}
+
+/// The files called `name` of the artifact that `file` belongs to.
+fn artifact_files(file: &Path, name: &str) -> Vec<PathBuf> {
+    let Some(dir) = file.parent() else { return vec![] };
+    let mut out: Vec<PathBuf> = vec![dir.join(name)];
     if let Some(version_dir) = dir.parent()
         && version_dir.ancestors().any(|a| a.file_name().is_some_and(|n| n == "files-2.1"))
         && let Ok(entries) = std::fs::read_dir(version_dir)
     {
-        out.extend(entries.flatten().map(|e| e.path().join(&name)));
+        out.extend(entries.flatten().map(|e| e.path().join(name)));
     }
     out.retain(|p| p.is_file());
     out

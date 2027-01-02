@@ -6,7 +6,7 @@
 import { classFileBreakpointReason } from "@/platform/classFiles";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { workflowSettings } from "@/platform/workflowSettings";
-import { useBreakpoints } from "./store";
+import { useBreakpoints, withLost } from "./store";
 
 let debuggable: Set<string> | null = null;
 let loading = false;
@@ -69,7 +69,8 @@ const languageOf = (path: string) =>
  * Django's however the server starts (uvicorn, gunicorn, pytest-django); other templates are Jinja2's.
  */
 export async function templateBreakpoints(): Promise<TemplateBreakpoints> {
-  const paths = Object.entries(useBreakpoints.getState().byFile)
+  // A lost breakpoint can come back while the program runs.
+  const paths = Object.entries(withLost(useBreakpoints.getState()))
     .filter(([path, list]) => !/\.pyi?$/i.test(path) && list.some((b) => b.enabled))
     .map(([path]) => path);
   const languages = await Promise.all(paths.map(languageOf));

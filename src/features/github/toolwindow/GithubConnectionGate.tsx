@@ -278,7 +278,9 @@ export function GithubConnectionGate({ children, issues = false }: { children: R
   const signIn = useGhSignIn();
   useEffect(() => {
     if (!useGhProjectAccount.getState().status) void loadProjectGithubAccount();
-    if (!useGhRepository.getState().availability) void refreshConnection();
+    // An action that opened this window may be connecting already; a second check would cancel its own.
+    const { availability, checking } = useGhRepository.getState();
+    if (!availability && !checking) void refreshConnection();
   }, []);
   if (!availability)
     return (

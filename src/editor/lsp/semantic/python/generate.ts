@@ -3,6 +3,7 @@
  * properties (getter and setter) for the chosen attributes, besides Override / Implement Methods.
  */
 import type { EditorView } from "@codemirror/view";
+import { PYTHON_KEYWORDS } from "@/editor/refactor/identifiers";
 import { showHint } from "../../hint";
 import { chooseMembers } from "../../memberChooser";
 import type { GenerateEntry } from "../languages";
@@ -80,6 +81,38 @@ export function classFields(lines: readonly string[], header: number): PythonFie
   return out;
 }
 
+const STRING_OR_COMMENT = /("""|''')(?:\\[\s\S]|[^\\])*?\1|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|#.*|\\\n/g;
+
+/** Whether `source` is one statement, which may span lines in brackets, and then only blank lines and comments. */
+function isOneStatement(source: string): boolean {
+  const code = source.replace(STRING_OR_COMMENT, "");
+  // A quote left over closes a string opened above: `source` starts inside a docstring.
+  if (/["']/.test(code)) return false;
+  let depth = 0;
+  for (let i = 0; i < code.length; i++) {
+    const c = code[i]!;
+    if ("([{".includes(c)) depth++;
+    else if (")]}".includes(c)) depth--;
+    else if (c === "\n" && depth === 0) return !code.slice(i).trim();
+  }
+  return depth === 0;
+}
+
+/** The first line of each decorator of the class headed at `header` (a decorator may span lines). */
+function decoratorLines(lines: readonly string[], header: number): string[] {
+  const indent = indentOf(lines[header - 1]!);
+  const out: string[] = [];
+  let next = header;
+  for (let n = header - 1; n >= 1; n--) {
+    const text = lines[n - 1]!;
+    if (indentOf(text) !== indent || text[indent] !== "@") continue;
+    if (!isOneStatement(lines.slice(n - 1, next - 1).join("\n"))) break;
+    out.push(text.trim());
+    next = n;
+  }
+  return out;
+}
+
 /**
  * Whether the class headed at `header` gets `__init__` from elsewhere: an enum, named tuple, typed
  * dict or pydantic model base, or a dataclass / attrs decorator.
@@ -87,9 +120,7 @@ export function classFields(lines: readonly string[], header: number): PythonFie
 export function generatesOwnInit(lines: readonly string[], header: number): boolean {
   const bases = /\(([\s\S]*)\)/.exec(classHeader(lines, header).text)?.[1] ?? "";
   if (bases.split(",").some((b) => OWN_INIT_BASE.test(b.replace(/\[.*$/, "").trim()))) return true;
-  for (let n = header - 1; n >= 1 && lines[n - 1]!.trim().startsWith("@"); n--)
-    if (OWN_INIT_DECORATOR.test(lines[n - 1]!.trim())) return true;
-  return false;
+  return decoratorLines(lines, header).some((d) => OWN_INIT_DECORATOR.test(d));
 }
 
 /**
@@ -123,7 +154,11 @@ export function instanceAttributes(lines: readonly string[], header: number): Py
 export function propertyAttributes(lines: readonly string[], header: number): PythonField[] {
   const fields = generatesOwnInit(lines, header) ? [] : classFields(lines, header);
   const names = new Set(fields.map((f) => f.name));
-  return [...fields, ...instanceAttributes(lines, header).filter((a) => !names.has(a.name))];
+  // `__dict__` and the like are Python's own, not attributes to wrap.
+  return [
+    ...fields,
+    ...instanceAttributes(lines, header).filter((a) => !names.has(a.name) && !/^__.+__$/.test(a.name)),
+  ];
 }
 
 /** An `__init__` taking `fields` (those with a value last, keeping it as the default) and assigning them. */
@@ -141,12 +176,18 @@ export function initText(fields: readonly PythonField[], indent: string, unit: s
   ].join("\n");
 }
 
+/** The property name for `attr`: without leading underscores, and `from_` for `_from` (PEP 8). */
+function propertyName(attr: PythonField): string {
+  const name = attr.name.replace(/^_+/, "");
+  return PYTHON_KEYWORDS.has(name) ? `${name}_` : name;
+}
+
 /**
  * The property for `attr`: a getter and setter over `self._name`, or over the attribute itself when
  * it is already private (`_x`, or name-mangled `__x`, which the class reads as written).
  */
 export function propertyText(attr: PythonField, indent: string, unit: string): string {
-  const name = attr.name.replace(/^_+/, "") || attr.name;
+  const name = propertyName(attr);
   const field = attr.name.startsWith("_") ? attr.name : `_${name}`;
   const type = attr.annotation;
   return [
@@ -205,7 +246,13 @@ export async function generatePythonProperties(view: EditorView): Promise<void> 
   if (!cls) return;
   const { lines, header } = cls;
   const taken = new Set(classMembers(lines, header).map((m) => m.name));
-  const attrs = propertyAttributes(lines, header).filter((a) => !taken.has(a.name.replace(/^_+/, "") || a.name));
+  const all = propertyAttributes(lines, header);
+  const names = new Set(all.map((a) => a.name));
+  const attrs = all.filter((a) => {
+    const name = propertyName(a);
+    // `_` and `_2d` leave no valid name once the underscores are gone.
+    return /^\p{L}/u.test(name) && !taken.has(name) && (name === a.name || !names.has(name));
+  });
   if (!attrs.length) {
     showHint(view, "No attributes to generate properties for");
     return;

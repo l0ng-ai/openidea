@@ -25,6 +25,10 @@ impl SwarmMcp {
         self.manager.get_or_init(|| Arc::downgrade(manager));
     }
 
+    pub(super) fn manager(&self) -> Option<Arc<AgentManager>> {
+        self.manager.get()?.upgrade()
+    }
+
     pub(super) fn clear(&self) {
         self.sessions.lock().clear();
         *self.listener.lock() = Weak::new();

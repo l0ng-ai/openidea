@@ -1,12 +1,31 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ide_core::{IdeError, IdeResult};
-use image::{ImageFormat, ImageReader, Limits};
+use image::metadata::Orientation;
+use image::{ImageDecoder, ImageFormat, ImageReader, Limits};
 use std::io::Cursor;
 
 /// Reserve the correct layout without decoding full images on the history path.
 pub(super) fn dimensions(data: &str) -> Option<(u32, u32)> {
     let header = STANDARD.decode(&data.as_bytes()[..data.len().min(16 * 1024)]).ok()?;
-    ImageReader::new(Cursor::new(header)).with_guessed_format().ok()?.into_dimensions().ok()
+    header_dimensions(&header, false)
+}
+
+/// Pixel size from the start of an image file. `upright` gives a JPEG the size it has once its
+/// EXIF rotation is applied, as a browser shows it.
+pub(in crate::ops) fn header_dimensions(header: &[u8], upright: bool) -> Option<(u32, u32)> {
+    let reader = ImageReader::new(Cursor::new(header)).with_guessed_format().ok()?;
+    let rotates = upright && reader.format() == Some(ImageFormat::Jpeg);
+    let mut decoder = reader.into_decoder().ok()?;
+    let (width, height) = decoder.dimensions();
+    let sideways = rotates
+        && matches!(
+            decoder.orientation(),
+            Ok(Orientation::Rotate90
+                | Orientation::Rotate270
+                | Orientation::Rotate90FlipH
+                | Orientation::Rotate270FlipH)
+        );
+    Some(if sideways { (height, width) } else { (width, height) })
 }
 
 pub(super) fn resolve(data: Option<String>, hash: &str, thumbnail: bool) -> IdeResult<String> {

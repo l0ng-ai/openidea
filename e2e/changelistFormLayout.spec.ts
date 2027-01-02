@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import type { ChangelistState } from "../src/bindings";
-import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
+import { expect, ipcCalls, stubDesktop, test, testWindows } from "./fixtures";
 
 async function action(page: Page, id: string, arg?: string[]) {
   await page.evaluate(
@@ -17,6 +17,60 @@ async function savedLists(page: Page) {
   const last = (await ipcCalls(page, "vcs_changelists_save")).at(-1);
   return last?.changelists as ChangelistState | undefined;
 }
+
+testWindows("Alt+Shift+M in the Commit menu moves only the selected changes", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const root = "/dev/acme-api";
+    const branch = { head: "main", headCommit: "c1", upstream: null, ahead: 0, behind: 0, operation: null };
+    const h = window.__ipc.handlers;
+    h.vcs_roots = () => [{ root, ...branch }];
+    h.vcs_branch_info = () => branch;
+    h.vcs_status = () =>
+      ["build.gradle.kts", "settings.gradle.kts", "README.md"].map((relPath) => ({
+        path: root + "/" + relPath,
+        relPath,
+        staged: null,
+        unstaged: "modified",
+        renamedFrom: null,
+      }));
+    h.vcs_changelists_save = () => null;
+    const storePath = "/src/features/vcs/store.ts";
+    const { useVcs, refreshNow } = await import(/* @vite-ignore */ storePath);
+    const listPath = "/src/features/vcs/changelists.ts";
+    const { initialChangelists, useChangelists } = await import(/* @vite-ignore */ listPath);
+    const state = initialChangelists();
+    state.lists.push({ id: "review", name: "Review", comment: "" });
+    h.vcs_changelists_load = () => state;
+    useVcs.setState({ available: true, root, repo: root });
+    await refreshNow();
+    useChangelists.setState({ state, root, loaded: true });
+  });
+  await page.keyboard.press("Control+k");
+  const changes = page.getByRole("tree", { name: "Changes", exact: true });
+  const first = changes.getByText("build.gradle.kts", { exact: true });
+  await first.click();
+  await changes.getByText("settings.gradle.kts", { exact: true }).click({ modifiers: ["Control"] });
+  await first.click({ button: "right" });
+  const menu = page.getByRole("menu", { name: "Context menu" });
+  await expect(menu.getByRole("menuitem", { name: /^Move to Another Changelist/ })).toBeVisible();
+
+  await page.keyboard.press("Alt+Shift+m");
+
+  const dialog = page.getByRole("dialog", { name: "Move Changes to Another Changelist" });
+  const name = dialog.getByRole("textbox", { name: "Name:" });
+  await expect(menu).toBeHidden();
+  await expect(name).toBeFocused();
+  await expect(name).toHaveValue("Review");
+  await dialog.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect
+    .poll(async () => (await savedLists(page))?.files)
+    .toEqual({
+      "build.gradle.kts": "review",
+      "settings.gradle.kts": "review",
+    });
+});
 
 test("changelist forms align the fields and preserve multiline comments through create, edit and move", async ({
   workbench: page,

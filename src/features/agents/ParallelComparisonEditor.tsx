@@ -38,9 +38,10 @@ import {
 } from "./compareModel";
 import { Composer } from "./Composer";
 import { canSend, emptyDraft } from "./composerModel";
+import { AgentFontZoomIndicator } from "./AgentFontZoomIndicator";
 import { useAgentFontZoomSurface } from "./fontZoom";
 import { branchLabel, compareKey, isBusy, isInterrupted, sessionKey } from "./model";
-import { ComparisonChangesView, useChangesRefresh } from "./session/ChangesTab";
+import { acceptNotice, ComparisonChangesView, useChangesRefresh } from "./session/ChangesTab";
 import { QuestionCard, type QuestionAnswer } from "./session/QuestionForm";
 import { Stream } from "./session/Stream";
 import { SubmitButton } from "./SubmitButton";
@@ -60,6 +61,7 @@ import {
   swapAcceptedChanges,
   unacceptChanges,
   useAgents,
+  useVisibleProviders,
 } from "./store";
 import { taskMenu } from "./taskActions";
 import styles from "./ParallelComparison.module.css";
@@ -221,7 +223,7 @@ function AttemptTile({
           {busy && <IconButton size="small" icon="stop" title="Stop" onClick={() => void cancelTask(task.id)} />}
           <IconButton
             size="small"
-            icon="external-link"
+            icon="toolwindow-agents"
             title="Open Attempt"
             onClick={(e) => {
               if (e.altKey || e.metaKey || e.ctrlKey) {
@@ -307,9 +309,10 @@ function ParallelComparisonBody({ batchId, fallbackTitle }: { batchId: string; f
   const [sending, setSending] = useState(false);
   const [expandedAttempt, setExpandedAttempt] = useState<number | null>(null);
 
+  const visible = useVisibleProviders();
   const installedProviders = useMemo(
-    () => providers.filter((p) => p.installed || p.source.kind !== "builtin" || p.commandOverridden),
-    [providers],
+    () => visible.filter((p) => p.installed || p.source.kind !== "builtin" || p.commandOverridden),
+    [visible],
   );
   const [judgeProviderId, setJudgeProviderId] = useState<string>(
     () => draft.compareJudge?.provider ?? draft.provider ?? installedProviders[0]?.id ?? "claude",
@@ -321,7 +324,12 @@ function ParallelComparisonBody({ batchId, fallbackTitle }: { batchId: string; f
   const scrollerRef = useRef<HTMLDivElement>(null);
   const composerKey = compareKey(batchId);
   const composer = useAgents((s) => s.composers.get(composerKey)) ?? emptyDraft();
-  const { fontZoom, zoomStyle } = useAgentFontZoomSurface(rootRef, composerKey, false, attempts.length > 0);
+  const { fontZoom, zoomStyle, customChat, indicator } = useAgentFontZoomSurface(
+    rootRef,
+    composerKey,
+    false,
+    attempts.length > 0,
+  );
 
   // Load judge entries whenever a judge task exists.
   useEffect(() => {
@@ -395,21 +403,7 @@ function ParallelComparisonBody({ batchId, fallbackTitle }: { batchId: string; f
           ? await swapAcceptedChanges(acceptedTask.id, target.id, null)
           : await acceptChanges(target.id, null);
       const undo = [{ label: tx("Undo Accept"), run: () => void handleUnaccept(target) }];
-      if (outcome.skipped.length > 0) {
-        const skippedNames = outcome.skipped.map((s) => s.path).join(", ");
-        notifications().notify({
-          level: "warning",
-          title: tx("Changes accepted, some files kept"),
-          body: tx`You changed them yourself, accept them by hand: ${skippedNames}.`,
-          actions: undo,
-        });
-      } else {
-        notifications().notify({
-          level: "info",
-          title: tx("Changes accepted"),
-          actions: undo,
-        });
-      }
+      notifications().notify({ ...acceptNotice(outcome), actions: undo });
     } catch (e) {
       notifications().notify({
         level: "error",
@@ -588,7 +582,7 @@ function ParallelComparisonBody({ batchId, fallbackTitle }: { batchId: string; f
   ];
 
   return (
-    <div ref={rootRef} className={styles.root} style={zoomStyle}>
+    <div ref={rootRef} className={styles.root} style={zoomStyle} data-agent-custom-chat={customChat ? "" : undefined}>
       <div
         className={styles.header}
         data-testid="comparison-header"
@@ -1102,6 +1096,7 @@ function ParallelComparisonBody({ batchId, fallbackTitle }: { batchId: string; f
           onUnaccept={(t) => void handleUnaccept(t)}
         />
       )}
+      <AgentFontZoomIndicator indicator={indicator} />
     </div>
   );
 }

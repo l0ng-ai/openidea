@@ -215,15 +215,28 @@ impl KotlinBridge {
             }
             let root = self.root.clone();
             let cache = self.cache.clone();
-            let settings = self.settings.effective();
+            let scope = crate::ops::build::workspace::Scope {
+                others: crate::ops::build::workspace::open_parents(&root, &cache, self.settings.reader()),
+                settings: self.settings.effective(),
+                root,
+                cache,
+            };
             let workspace = tokio::task::spawn_blocking(move || {
-                let model = crate::ops::build::load(&root, &cache, &settings);
-                let poms = kotlin_bridge::reactor_poms(&root, &model).collect::<Vec<_>>();
+                let model = crate::ops::build::load(&scope);
+                let poms = kotlin_bridge::reactor_poms(&scope.root, &model).collect::<Vec<_>>();
                 (model, poms)
             })
             .await;
             let Ok((mut model, poms)) = workspace else { continue };
             if !self.revision.lock().current(generation) {
+                continue;
+            }
+            // The bridge only extends jdtls (`openidea.kotlin.replace`), which as a `fallback`
+            // server is absent while java-analyzer or another server owns Java: staying silent
+            // keeps that default setup free of a failure on a reactor POM (#11366).
+            if !self.lsp.jdtls_serves(&self.root) {
+                self.clear_diagnostics(&mut diagnostics);
+                last_failure.clear();
                 continue;
             }
             if poms.is_empty() {

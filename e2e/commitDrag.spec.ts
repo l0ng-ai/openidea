@@ -260,3 +260,158 @@ test("dragging selected unversioned files onto a changelist adds exactly them", 
     .toEqual([{ paths: [`${ROOT}/notes.txt`, `${ROOT}/todo.txt`] }]);
   await expect.poll(() => changelistFiles(page)).toEqual({ "notes.txt": "default", "todo.txt": "default" });
 });
+
+/** A Git repository with staging area enabled and both staged and unstaged changes. */
+async function stubStagingRepository(page: Page, opts?: { groupByDir?: boolean }) {
+  await stubDesktop(page);
+  await page.evaluate(
+    async ({ root, groupByDir }) => {
+      const files = [
+        {
+          path: `${root}/build.gradle.kts`,
+          relPath: "build.gradle.kts",
+          staged: "modified" as string | null,
+          unstaged: null as string | null,
+          renamedFrom: null,
+        },
+        {
+          path: `${root}/src/App.kt`,
+          relPath: "src/App.kt",
+          staged: null as string | null,
+          unstaged: "modified" as string | null,
+          renamedFrom: null,
+        },
+        {
+          path: `${root}/src/Helper.kt`,
+          relPath: "src/Helper.kt",
+          staged: null as string | null,
+          unstaged: "modified" as string | null,
+          renamedFrom: null,
+        },
+      ];
+      const h = window.__ipc.handlers;
+      h.vcs_roots = () => [{ root, operation: null, head: "main", headCommit: "1111111" }];
+      h.vcs_branch_info = () => ({
+        head: "main",
+        headCommit: "1111111",
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+        operation: null,
+      });
+      h.vcs_status = () => files.map((f) => ({ ...f }));
+      h.vcs_stage = (args: Record<string, unknown>) => {
+        const paths = (args.paths as string[] | undefined) ?? [];
+        for (const f of files) {
+          if (paths.includes(f.path)) {
+            f.staged = f.staged ?? f.unstaged ?? "modified";
+            f.unstaged = null;
+          }
+        }
+        return null;
+      };
+      h.vcs_unstage = (args: Record<string, unknown>) => {
+        const paths = (args.paths as string[] | undefined) ?? [];
+        for (const f of files) {
+          if (paths.includes(f.path)) {
+            f.unstaged = f.unstaged ?? f.staged ?? "modified";
+            f.staged = null;
+          }
+        }
+        return null;
+      };
+      const project = "/src/platform/project.ts";
+      const { useProject } = await import(/* @vite-ignore */ project);
+      useProject.setState((s: { settings: Record<string, unknown> }) => ({
+        settings: {
+          ...s.settings,
+          vcs: { git: { stagingArea: true }, commit: { nonModal: true } },
+        },
+      }));
+      const commitStore = "/src/features/vcs/commitStore.ts";
+      const { useCommit } = await import(/* @vite-ignore */ commitStore);
+      useCommit.setState({ groupByDir: !!groupByDir });
+      const vcsModule = "/src/features/vcs/store.ts";
+      const { useVcs, refreshNow } = await import(/* @vite-ignore */ vcsModule);
+      useVcs.setState({ available: true, root, repo: root, branchesLoaded: false, stashesLoaded: false });
+      await refreshNow();
+    },
+    { root: ROOT, groupByDir: !!opts?.groupByDir },
+  );
+}
+
+test("dragging files between Staged Changes and Unstaged Changes stages, unstages, and highlights only compatible targets", async ({
+  workbench: page,
+}) => {
+  await openFromTree(page, "build.gradle.kts");
+  await stubStagingRepository(page);
+  await page.keyboard.press("Meta+k");
+  const changes = page.getByRole("region", { name: "Commit", exact: true }).getByRole("tree", { name: "Changes" });
+
+  const stagedItem = changes.getByRole("treeitem", { name: /^Staged Changes/ });
+  const unstagedItem = changes.getByRole("treeitem", { name: /^Unstaged Changes/ });
+  const stagedRow = stagedItem.locator("span[class*='nodeRow']");
+  const unstagedRow = unstagedItem.locator("span[class*='nodeRow']");
+  await expect(stagedItem).toBeVisible();
+  await expect(unstagedItem).toBeVisible();
+
+  // 1. Dropping an unstaged file onto Unstaged Changes does not highlight and makes no IPC call.
+  const app = changes.getByText("App.kt", { exact: true });
+  const appBox = (await app.boundingBox())!;
+  const unstagedBox = (await unstagedItem.boundingBox())!;
+  await page.mouse.move(appBox.x + appBox.width / 2, appBox.y + appBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(unstagedBox.x + unstagedBox.width / 2, unstagedBox.y + unstagedBox.height / 2, { steps: 10 });
+  await expect(unstagedRow).not.toHaveClass(/dropTarget/);
+  await page.mouse.up();
+  expect(await ipcCalls(page, "vcs_stage")).toEqual([]);
+  expect(await ipcCalls(page, "vcs_unstage")).toEqual([]);
+
+  // 2. Dragging an unstaged file onto Staged Changes highlights it and stages the file.
+  const stagedBox = (await stagedItem.boundingBox())!;
+  await page.mouse.move(appBox.x + appBox.width / 2, appBox.y + appBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(stagedBox.x + stagedBox.width / 2, stagedBox.y + stagedBox.height / 2, { steps: 10 });
+  await expect(stagedRow).toHaveClass(/dropTarget/);
+  await page.mouse.up();
+  await expect(stagedRow).not.toHaveClass(/dropTarget/);
+  await expect.poll(() => ipcCalls(page, "vcs_stage")).toEqual([{ paths: [`${ROOT}/src/App.kt`] }]);
+  await expect(changes.getByRole("treeitem", { name: /^Staged Changes 2 files/ })).toBeVisible();
+  await expect(changes.getByRole("treeitem", { name: /^Unstaged Changes 1 file/ })).toBeVisible();
+
+  // 3. Dragging a staged file onto Unstaged Changes highlights it and unstages the file.
+  const gradle = changes.getByText("build.gradle.kts", { exact: true });
+  const gradleBox = (await gradle.boundingBox())!;
+  const nextUnstagedBox = (await unstagedItem.boundingBox())!;
+  await page.mouse.move(gradleBox.x + gradleBox.width / 2, gradleBox.y + gradleBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(nextUnstagedBox.x + nextUnstagedBox.width / 2, nextUnstagedBox.y + nextUnstagedBox.height / 2, {
+    steps: 10,
+  });
+  await expect(unstagedRow).toHaveClass(/dropTarget/);
+  await page.mouse.up();
+  await expect(unstagedRow).not.toHaveClass(/dropTarget/);
+  await expect.poll(() => ipcCalls(page, "vcs_unstage")).toEqual([{ paths: [`${ROOT}/build.gradle.kts`] }]);
+  await expect(changes.getByRole("treeitem", { name: /^Staged Changes 1 file/ })).toBeVisible();
+  await expect(changes.getByRole("treeitem", { name: /^Unstaged Changes 2 files/ })).toBeVisible();
+});
+
+test("dragging a folder onto Staged Changes stages every file below it", async ({ workbench: page }) => {
+  await openFromTree(page, "build.gradle.kts");
+  await stubStagingRepository(page, { groupByDir: true });
+  await page.keyboard.press("Meta+k");
+  const changes = page.getByRole("region", { name: "Commit", exact: true }).getByRole("tree", { name: "Changes" });
+
+  const folder = changes.getByText("src", { exact: true });
+  const stagedItem = changes.getByRole("treeitem", { name: /^Staged Changes/ });
+  await expect(folder).toBeVisible();
+  await expect(stagedItem).toBeVisible();
+
+  await dragTree(page, (await folder.boundingBox())!, (await stagedItem.boundingBox())!);
+
+  await expect
+    .poll(() => ipcCalls(page, "vcs_stage"))
+    .toEqual([{ paths: [`${ROOT}/src/App.kt`, `${ROOT}/src/Helper.kt`] }]);
+  await expect(changes.getByRole("treeitem", { name: /^Staged Changes 3 files/ })).toBeVisible();
+  await expect(changes.getByRole("treeitem", { name: /^Unstaged Changes/ })).toHaveCount(0);
+});

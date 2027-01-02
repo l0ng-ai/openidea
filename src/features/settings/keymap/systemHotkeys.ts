@@ -21,7 +21,7 @@ import {
 import { isPageSwipe } from "@/platform/pageSwipe";
 import { usePlatform } from "@/platform/platformInfo";
 import { notifications } from "@/workbench/contributions";
-import { notificationPrefs } from "@/workbench/notificationStore";
+import { isMuted, notificationPrefs } from "@/workbench/notificationStore";
 
 export const SYSTEM_HOTKEY_KEY = "keymap.systemHotkeys";
 /** Its own notification group: "Don't Show Again" turns off this warning only (Settings › Notifications). */
@@ -71,6 +71,7 @@ export async function maybeWarnSystemHotkeys(): Promise<void> {
   const label = windowLabel();
   if (label && label !== "main") return;
   if (notificationPrefs(SYSTEM_HOTKEY_GROUP).display === "none") return;
+  if (isMuted({ key: SYSTEM_HOTKEY_KEY, title: "Some shortcuts are already used by another app" })) return;
   probed = true;
   try {
     const candidates = systemHotkeyCandidates(effectiveBindings());

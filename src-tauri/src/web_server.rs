@@ -161,6 +161,7 @@ impl DesktopWebServer {
             trust_project: false,
             auth_token: Some(token),
             credentials: settings.credentials().map(|(username, password)| WebCredentials { username, password }),
+            allowed_hosts: Vec::new(),
         }
     }
 }

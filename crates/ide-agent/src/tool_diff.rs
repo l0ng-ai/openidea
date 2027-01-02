@@ -3,6 +3,20 @@ use crate::{AgentDiffPreview, AgentToolDiff};
 use ide_core::IpcPath;
 use serde_json::Value;
 
+/// A file path from an agent's tool call. On Windows some adapters (Antigravity's `agy acp`) send
+/// a `file://` URL's pathname, `/C:/a/b`, which Windows can't open: the drive path drops the `/`.
+pub(super) fn agent_path(p: &str) -> IpcPath {
+    IpcPath(if cfg!(windows) { without_url_slash(p) } else { p }.into())
+}
+
+/// `/C:/a` and `/C:\a` without the slash before the drive letter; anything else unchanged.
+fn without_url_slash(p: &str) -> &str {
+    match p.as_bytes() {
+        [b'/', drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic() => &p[1..],
+        _ => p,
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PreviewBudget {
     bytes: usize,
@@ -13,7 +27,7 @@ impl PreviewBudget {
     pub fn diff(&mut self, item: &Value) -> AgentToolDiff {
         let field = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or_default();
         self.preview(
-            IpcPath(field("path").into()),
+            agent_path(field("path")),
             field("oldText"),
             field("newText"),
             field("unifiedDiff"),
@@ -96,6 +110,22 @@ impl PreviewBudget {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn drops_the_url_slash_before_a_drive_letter() {
+        assert_eq!(without_url_slash("/C:/p/src/A.java"), "C:/p/src/A.java");
+        assert_eq!(without_url_slash("/d:\\p\\a.rs"), "d:\\p\\a.rs");
+        for kept in ["/p/a.rs", "C:/p/a.rs", "/C:", "/C:a", "/1:/a", "//C:/a", "a"] {
+            assert_eq!(without_url_slash(kept), kept);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn opens_an_agent_s_url_drive_path_on_windows() {
+        let diff = PreviewBudget::default().diff(&json!({"path": "/C:/p/a.rs", "newText": "a\n"}));
+        assert_eq!(diff.path, IpcPath("C:/p/a.rs".into()));
+    }
 
     #[test]
     fn bounds_preview_across_files_without_truncating_stats() {

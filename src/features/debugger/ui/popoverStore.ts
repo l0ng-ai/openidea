@@ -50,6 +50,10 @@ interface OverlayState {
   streamAbort: DebugSessionId | null;
   /** View as Table; it stays open across steps, so it lives here rather than in the Variables view. */
   tableView: { expression: string; session: DebugSessionId } | null;
+  /** Mark Object dialog: assigns a session-scoped label to a JVM object instance. */
+  markObject: { session: DebugSessionId; objectId: string; display: string } | null;
+  /** Open Core Dump dialog. */
+  coreDump: boolean;
 }
 
 export const useOverlays = create<OverlayState>(() => ({
@@ -62,6 +66,8 @@ export const useOverlays = create<OverlayState>(() => ({
   streamChooser: null,
   streamAbort: null,
   tableView: null,
+  markObject: null,
+  coreDump: false,
 }));
 
 export function openBreakpointPopover(path: string, id: string, at: { x: number; y: number }, focusLog = false) {
@@ -82,6 +88,15 @@ export function openTableView(expression: string, session: DebugSessionId) {
   useOverlays.setState({ tableView: { expression, session } });
 }
 
+export function openMarkObjectDialog(target: { session: DebugSessionId; objectId: string; display: string }) {
+  useOverlays.setState({ markObject: target });
+}
+
+export function closeMarkObjectDialog() {
+  useOverlays.setState({ markObject: null });
+}
+
+/** Opens the dialog, or brings the open one up for `expression` (none: what was typed stays). */
 export function openEvaluateDialog(expression = "") {
   useOverlays.setState({ evaluate: { expression } });
 }

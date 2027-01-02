@@ -40,8 +40,8 @@ impl Repo {
         if !path.join(".git").exists() {
             return None;
         }
-        let root = dunce::canonicalize(self.root()).ok()?;
-        (dunce::canonicalize(&path).ok()?.strip_prefix(root).ok()? == rel).then_some(path)
+        let root = ide_core::canonicalize(self.root()).ok()?;
+        (ide_core::canonicalize(&path).ok()?.strip_prefix(root).ok()? == rel).then_some(path)
     }
 
     pub(crate) fn initialized_submodules(&self) -> IdeResult<Vec<PathBuf>> {

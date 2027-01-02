@@ -6,7 +6,6 @@
  */
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import clsx from "clsx";
-import { create } from "zustand";
 import { executeAction } from "@/platform/actions";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
@@ -15,12 +14,8 @@ import { runAnythingProviderList } from "@/workbench/contributions";
 import { useRowHeight } from "@/ui/density";
 import { buildRows, clearHistory, pushHistory, readHistory, shellRunConfig, type Row } from "./model";
 import styles from "./RunAnything.module.css";
+import { useRunAnything } from "./state";
 
-export const useRunAnything = create<{ open: boolean; initial: string }>(() => ({ open: false, initial: "" }));
-
-/** `initial`: the command line to start with (`manage.py `). */
-export const showRunAnything = (initial?: unknown) =>
-  useRunAnything.setState({ open: true, initial: typeof initial === "string" ? initial : "" });
 const close = () => useRunAnything.setState({ open: false });
 
 /** Runs a command line: a provider that claims it, else the platform shell. */

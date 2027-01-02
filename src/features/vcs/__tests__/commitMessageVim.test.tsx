@@ -2,11 +2,13 @@
 import { act, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
+import { undo } from "@codemirror/commands";
 import { activate as activateVim } from "@/features/vim";
 import { useVimSettings } from "@/features/vim/settings";
 import { registerAction } from "@/platform/actions";
 import { clearContext, setContext } from "@/platform/context";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
+import { installImeKeyGuard } from "@/platform/ime";
 import { Dialog } from "@/ui/Dialog";
 import { CommitMessageField, type CommitRunner } from "../CommitView";
 import { useCommit } from "../commitStore";
@@ -14,8 +16,8 @@ import { useVcs } from "../store";
 
 const runnerOf = (): CommitRunner & { run: (push: boolean) => Promise<void> } => ({
   emptyError: false,
-  clearEmptyError: vi.fn(),
   canCommit: true,
+  canPush: true,
   run: vi.fn(async () => {}),
 });
 
@@ -152,6 +154,60 @@ describe("Commit message field on an editor (#7024)", () => {
       expect(document.activeElement).not.toBe(view.contentDOM);
     } finally {
       dispose();
+    }
+  });
+  it.each([false, true])(
+    "the Esc that cancels an IME composition stays with the input method (Vim mode %s)",
+    async (vim) => {
+      useVimSettings.setState({ enabled: vim, handlers: {} }, true);
+      const disposeVim = activateVim();
+      const unguard = installImeKeyGuard();
+      try {
+        render(<CommitMessageField runner={runnerOf()} />);
+        const view = vim ? await untilVim() : viewOf();
+        act(() => view.focus());
+        if (vim) fireEvent.keyDown(view.contentDOM, { key: "i" });
+        fireEvent.compositionStart(view.contentDOM);
+        fireEvent.keyDown(view.contentDOM, { key: "Escape", keyCode: 229, isComposing: true });
+        expect(document.activeElement).toBe(view.contentDOM);
+        if (vim)
+          expect(
+            view.dom.getAttribute("data-vim-mode") ??
+              view.dom.closest("[data-vim-mode]")?.getAttribute("data-vim-mode"),
+          ).toBe("insert");
+      } finally {
+        unguard();
+        disposeVim();
+      }
+    },
+  );
+
+  it("Toggle Case changes the selection or the word at the caret, as one undoable edit", () => {
+    const disposeAction = registerAction({
+      id: "t.toggleCase",
+      title: "Toggle Case",
+      when: "editorTextFocus",
+      run: vi.fn(),
+      fieldEdit: { edit: (text) => text.toUpperCase(), word: /\w/ },
+    });
+    useKeymap.setState({ overrides: { "t.toggleCase": ["Meta+Shift+U"] } });
+    const uninstall = installKeyboardDispatcher(window);
+    try {
+      useCommit.setState({ message: "fix fooBar now" });
+      render(<CommitMessageField runner={runnerOf()} />);
+      const view = viewOf();
+      act(() => view.focus());
+      act(() => view.dispatch({ selection: { anchor: 6 } }));
+      fireEvent.keyDown(view.contentDOM, { key: "U", code: "KeyU", metaKey: true, shiftKey: true });
+      expect(view.state.doc.toString()).toBe("fix FOOBAR now");
+      expect([view.state.selection.main.from, view.state.selection.main.to]).toEqual([4, 10]);
+      expect(useCommit.getState().message).toBe("fix FOOBAR now");
+      act(() => void undo(view));
+      expect(view.state.doc.toString()).toBe("fix fooBar now");
+    } finally {
+      uninstall();
+      disposeAction();
+      useKeymap.setState({ overrides: {} });
     }
   });
 });

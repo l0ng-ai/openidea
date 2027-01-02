@@ -48,6 +48,7 @@ export function buildBranchTree(
   favorites: readonly string[] | null,
   tags: readonly string[] = [],
   groupByDirectory = true,
+  hasTags = false,
 ): BranchTreeNode[] {
   const local = branches.filter((b) => !b.remote);
   const localNames = new Set(local.map((b) => b.name));
@@ -130,7 +131,7 @@ export function buildBranchTree(
             "f:remote",
           ),
     });
-  if (tags.length)
+  if (tags.length || hasTags)
     out.push({
       key: "g:tags",
       label: "Tags",
@@ -143,7 +144,7 @@ export function buildBranchTree(
 
 /** Local / remote / tag groups contain a subtree for each registered repository. */
 export function buildRepositoryBranchTree(
-  repositories: readonly { root: string; name: string; branches: Branch[]; tags: string[] }[],
+  repositories: readonly { root: string; name: string; branches: Branch[]; tags: string[]; hasTags?: boolean }[],
   favoritesOf: (root: string) => readonly string[] | null,
   groupByDirectory = true,
 ): BranchTreeNode[] {
@@ -156,7 +157,7 @@ export function buildRepositoryBranchTree(
     }));
   const trees = repositories.map((r) => ({
     ...r,
-    nodes: buildBranchTree(r.branches, favoritesOf(r.root), r.tags, groupByDirectory),
+    nodes: buildBranchTree(r.branches, favoritesOf(r.root), r.tags, groupByDirectory, r.hasTags),
   }));
   const groups = [
     { key: "g:local", label: "Local" },
@@ -220,13 +221,14 @@ function byDirectory(entries: readonly { path: string[]; node: BranchTreeNode }[
  * one has it, else the first's; it counts as current when it is current in any of them.
  */
 export function buildMergedBranchTree(
-  repositories: readonly { root: string; name: string; branches: Branch[]; tags: string[] }[],
+  repositories: readonly { root: string; name: string; branches: Branch[]; tags: string[]; hasTags?: boolean }[],
   favorites: readonly string[] | null,
   current: string | null,
   groupByDirectory = true,
 ): BranchTreeNode[] {
   const merged = new Map<string, { branch: Branch; byRoot: Map<string, Branch>; current: boolean }>();
   const tagRoots = new Map<string, string[]>();
+  const hasAnyTags = repositories.some((r) => r.hasTags);
   for (const r of repositories) {
     for (const b of r.branches) {
       const key = `${b.remote}:${b.name}`;
@@ -251,7 +253,7 @@ export function buildMergedBranchTree(
         children: n.children && withRepos(n.children),
       };
     });
-  return withRepos(buildBranchTree(branches, favorites, [...tagRoots.keys()], groupByDirectory));
+  return withRepos(buildBranchTree(branches, favorites, [...tagRoots.keys()], groupByDirectory, hasAnyTags));
 }
 
 export interface LogTreeInput {
@@ -260,6 +262,7 @@ export interface LogTreeInput {
     name: string;
     branches: Branch[];
     tags: string[];
+    hasTags?: boolean;
     favorites: readonly string[] | null;
   }[];
   grouped: boolean;
@@ -276,7 +279,7 @@ export function buildLogTree({
   if (!repositories.length) return [];
   if (repositories.length === 1) {
     const r = repositories[0]!;
-    return buildBranchTree(r.branches, r.favorites, r.tags, groupByDirectory);
+    return buildBranchTree(r.branches, r.favorites, r.tags, groupByDirectory, r.hasTags);
   }
   if (grouped) {
     const favorites = new Map(repositories.map((r) => [r.root, r.favorites]));

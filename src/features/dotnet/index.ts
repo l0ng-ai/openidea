@@ -1,3 +1,4 @@
+import { lazyEditorExtension, registerEditorContribution } from "@/editor/api";
 import { executeAction, registerActions } from "@/platform/actions";
 import { basename, useProject } from "@/platform/project";
 import { fileIconName, lazyComponent } from "@/ui";
@@ -37,12 +38,17 @@ import {
   addProjectsToSolution,
   cancelDotnetEdit,
   editItems,
+  newSolutionFolder,
+  newSolutionProject,
   removeProjectFromSolution,
   removeProjectReference,
+  removeSolutionFolderAt,
+  renameSolutionFolderAt,
 } from "./edit";
 import { isDotnetFormatPath, isDotnetProjectPath, isDotnetSolutionPath } from "./target";
 import { closePublish, openPublish } from "./publish";
-import { cancelEf, runEf, type EfCommand } from "./ef";
+import { cancelEf, type EfCommand } from "./ef";
+import { openEfDialog } from "./efDialogState";
 import { manageUserSecrets } from "./userSecrets";
 import { T4_RUN, isT4Template, runT4 } from "./t4";
 import { isVirtualUri } from "@/platform/virtualDocs";
@@ -60,8 +66,21 @@ const EF_ACTIONS: Array<[EfCommand, title: string, menu: string]> = [
   ["update", "Update Database (EF Core)…", "Update Database…"],
 ];
 
+/** Rider's Manage NuGet Packages: the NuGet window, switched to the given (or context) project. */
+async function managePackages(arg: unknown) {
+  toolWindowService().show(NUGET, true);
+  const path = await contextTarget(arg);
+  if (!path || !isDotnetProjectPath(path)) return;
+  // Joins the window's first scan instead of aborting it; a running install or build is not aborted either.
+  await ensureDotnetModel();
+  if (useDotnet.getState().busy) return;
+  if (useDotnet.getState().selected !== path) await selectDotnet(path);
+  if (useDotnet.getState().selected === path) await listPackages();
+}
+
 function projectToolItems(path: string): MenuItem[] {
   return [
+    { kind: "action", action: "dotnet.managePackages", arg: path },
     { kind: "action", action: "dotnet.publish", arg: path },
     {
       label: "Entity Framework Core",
@@ -78,6 +97,15 @@ function projectToolItems(path: string): MenuItem[] {
 
 export function activate() {
   const disposers = [
+    // Rider's unused types: a C# class no code outside itself uses is greyed out.
+    registerEditorContribution({
+      id: "dotnet.unusedTypes",
+      order: 60,
+      extensions: lazyEditorExtension(
+        (ctx) => ctx.language === "csharp" && !ctx.virtual,
+        () => import("./unusedTypes").then((m) => m.unusedTypesExtension),
+      ),
+    }),
     registerToolWindow({
       id: NUGET,
       title: "NuGet Packages",
@@ -111,6 +139,16 @@ export function activate() {
       },
       // #7421: solution and project-reference edits; the Project view menu passes the paths.
       {
+        id: "dotnet.solution.newProject",
+        title: "Add New Project to Solution",
+        category: "Build",
+        hidden: true,
+        run: ({ arg }) => {
+          const a = arg as { solution: string; folder?: string[] };
+          return newSolutionProject(a.solution, a.folder);
+        },
+      },
+      {
         id: "dotnet.solution.addProject",
         title: "Add Existing Project to Solution",
         category: "Build",
@@ -128,6 +166,36 @@ export function activate() {
         run: ({ arg }) => {
           const a = arg as { solution: string; project: string };
           return removeProjectFromSolution(a.solution, a.project);
+        },
+      },
+      {
+        id: "dotnet.solution.newFolder",
+        title: "New Solution Folder",
+        category: "Build",
+        hidden: true,
+        run: ({ arg }) => {
+          const a = arg as { solution: string; folder?: string[] };
+          return newSolutionFolder(a.solution, a.folder);
+        },
+      },
+      {
+        id: "dotnet.solution.renameFolder",
+        title: "Rename Solution Folder",
+        category: "Build",
+        hidden: true,
+        run: ({ arg }) => {
+          const a = arg as { solution: string; folder: string[] };
+          return renameSolutionFolderAt(a.solution, a.folder);
+        },
+      },
+      {
+        id: "dotnet.solution.removeFolder",
+        title: "Remove Solution Folder",
+        category: "Build",
+        hidden: true,
+        run: ({ arg }) => {
+          const a = arg as { solution: string; folder: string[] };
+          return removeSolutionFolderAt(a.solution, a.folder);
         },
       },
       {
@@ -199,7 +267,7 @@ export function activate() {
         title,
         category: "Build",
         when: "projectOpen && !build.running",
-        run: ({ arg }: { arg?: unknown }) => runEf(command, arg),
+        run: ({ arg }: { arg?: unknown }) => openEfDialog(command, arg),
       })),
       {
         id: T4_RUN,
@@ -227,6 +295,13 @@ export function activate() {
           const project = selectedProject()?.path;
           if (project && (await runAudit(project)) && selectedProject()?.path === project) await checkUpdates();
         },
+      },
+      {
+        id: "dotnet.managePackages",
+        title: "Manage NuGet Packages",
+        category: "Build",
+        when: "projectOpen",
+        run: ({ arg }) => managePackages(arg),
       },
       {
         id: "dotnet.packages",
@@ -359,6 +434,10 @@ export function activate() {
     registerOverlay({
       id: "dotnet.publish",
       component: lazyComponent(() => import("./PublishDialog").then((m) => m.PublishDialogHost)),
+    }),
+    registerOverlay({
+      id: "dotnet.ef",
+      component: lazyComponent(() => import("./EfDialog").then((m) => m.EfDialogHost)),
     }),
     // A `.tt` template in the editor, its tab or the project view runs with `t4`.
     registerMenuGroup({

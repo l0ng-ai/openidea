@@ -1,40 +1,55 @@
 /** Three-pane merge editor: Yours | Result | Theirs, after IntelliJ's merge tool. */
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { setDiagnostics } from "@codemirror/lint";
 import { LanguageSupport } from "@codemirror/language";
 import {
   Compartment,
-  Prec,
+  StateEffect,
+  StateField,
   Transaction,
   type EditorState,
   type Extension,
+  type Text,
   type TransactionSpec,
 } from "@codemirror/state";
-import { EditorView, keymap } from "@codemirror/view";
-import { history, historyKeymap, undoDepth } from "@codemirror/commands";
-import type { MergeSides } from "@/bindings";
-import { embeddedEditorExtensions } from "@/editor/api";
-import { setFindOpen } from "@/editor/core/cm/find";
-import { FindPanel, searchAgain, seedFind, type FindTarget } from "@/editor/core/view/FindBar";
-import { formatAsFile } from "@/editor/lsp/format";
+import { EditorView, ViewPlugin, keymap, type ViewUpdate } from "@codemirror/view";
+import { history, historyField, historyKeymap, undoDepth } from "@codemirror/commands";
+import type { Diagnostic, MergeSides, MergeVersions } from "@/bindings";
+import { embeddedEditorExtensions, scrollbarMarks, type ScrollbarMark } from "@/editor/api";
+import { usePaneFind } from "@/editor/core/view/paneFind";
+import { diagnosticMarks, diagnosticsExtension, toLintDiagnostics, type ProblemMark } from "@/editor/lsp/diagnostics";
+import { formatAsFile, snapshotImports } from "@/editor/lsp/format";
+import { hoverExtension } from "@/editor/lsp/hover";
+import { lspTheme } from "@/editor/lsp/theme";
+import { javaUnresolvedTypeClass } from "@/editor/lsp/unresolvedTypes";
 import { executeAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { tx, useTxTemplate } from "@/platform/i18n";
-import { bindingsFor, normalizeBinding, registerKeyClaim, strokeOf } from "@/platform/keymap";
-import { call, commands } from "@/platform/ipc";
+import { applyProfileMixed, inspectionProfile, subscribeInspectionProfile } from "@/platform/inspections";
+import { call, commands, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
+import { hasInvokeRoute } from "@/platform/tauriCore";
 import { copyText } from "@/ui/selectableText";
 import { Button, Spinner, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
 import { editorService, type EditorInput } from "@/workbench/contributions";
+import { confirmDiscardMergeResult } from "@/workbench/mergeResult";
 import { blameSlot, toggleAnnotations } from "./blame";
-import { firstLineOf, languageFor, viewerBase } from "./cm";
-import { applyDiffFontZoom, currentDiffSurfaceFontZoom, useDiffFontZoomSurface } from "./diffFontZoom";
+import { diffAppearance, diffBreadcrumbs, documentTooltips, firstLineOf, languageFor, viewerBase } from "./cm";
+import {
+  applyDiffFontZoom,
+  currentDiffSurfaceFontZoom,
+  DiffFontZoomIndicator,
+  useDiffFontZoomSurface,
+} from "./diffFontZoom";
 import { loadDiffOptions, saveDiffOptions } from "./diffOptions";
-import { codeSoftWraps, softWrapActive } from "@/editor/core/cm/prefs";
+import { codeSoftWraps } from "@/editor/core/cm/prefs";
 import { editorPrefs } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
 import { registerSoftWrapSurface } from "@/workbench/softWrap";
 import { confirmDialog } from "./dialogs";
 import { focusedDiffNavigator, setFocusedDiffNavigator, type DiffNavigator } from "./diffNavigator";
 import { bindDividerWheel } from "./diffScroll";
+import { mergeFolds } from "./mergeFolding";
+import { loadMergeOptions, saveMergeOptions, type MergeOptions } from "./mergeOptions";
 import { mergeDividers } from "./mergeDividers";
 import { MergeNavigation, syncMergeScroll } from "./mergeScroll";
 import { mergeTitles } from "./conflicts";
@@ -46,13 +61,14 @@ import {
   mergeWords,
   resultControls,
   resultMarks,
+  setMergeWords,
   sideControls,
   sideMarks,
   syncSide,
   type MergeControls,
 } from "./mergeGutters";
 import { COMPARISONS, showCompareMenu, showResultMenu, showSettingsMenu, showSideMenu } from "./mergeMenus";
-import { resolveJavaImportConflicts } from "./mergeJavaImports";
+import { mergeImports, resolveImportConflicts } from "./mergeJavaImports";
 import { openDiffOverEditor } from "./diffInput";
 import {
   clearFocusedMergeEditor,
@@ -65,6 +81,7 @@ import {
   applyNonConflicting,
   applyTo,
   canApply,
+  changesSide,
   changesIn,
   changesInSide,
   resolveSimple,
@@ -74,14 +91,22 @@ import {
   startMerge,
   summarize,
   unresolved,
+  type MergeChange,
   type MergeAction,
   type MergeSide,
   type MergeSummary,
 } from "./mergeModel";
 import { MergeFooter, MergeToolbar } from "./MergeToolbar";
+import {
+  conflictStateInVcs,
+  mergeDraft,
+  setMergeDraft,
+  trackMountedMergeEditor,
+  type LoadedMergeState,
+} from "./mergeSync";
 import { baseName } from "./model";
 import { errorMessage, runOp, writeFileText } from "./ops";
-import { refreshNow, repoOf, vcsKindOf } from "./store";
+import { markConflictsResolved, repoOf, useVcs, vcsKindOf, type VcsState } from "./store";
 import styles from "./MergeEditor.module.css";
 
 import type { MergeData } from "./mergeKind";
@@ -137,41 +162,190 @@ const writeResolveImports = (on: boolean) => {
 const NO_LANGUAGE: Extension = [];
 
 type MergePane = MergeSide | "result";
-type FindWatcher = (u: { docChanged: boolean; selectionSet: boolean }) => void;
+type ExternalResolution = "closed" | "dirty" | "changed" | null;
 
-const FIND_ACTIONS = ["find.inFile", "find.replaceInFile", "find.next", "find.previous"];
+function isBinaryConflict(v: MergeVersions): boolean {
+  return !!v.binary || [v.base, v.ours, v.theirs].some((text) => text?.includes("\0"));
+}
 
-/** Whether `e` is one of the strokes bound to `actionId`. */
-function isStrokeOf(e: React.KeyboardEvent, actionId: string): boolean {
-  const stroke = strokeOf(e.nativeEvent);
-  return !!stroke && bindingsFor(actionId).some((b) => normalizeBinding(b) === stroke);
+function hasNoConflictStages(v: MergeVersions, binaryContent: boolean): boolean {
+  return !binaryContent && v.base === null && v.ours === null && v.theirs === null;
+}
+
+function sameMergeSides(a: MergeSides, b: MergeSides): boolean {
+  return (
+    a.operation === b.operation &&
+    a.reversed === b.reversed &&
+    a.branch === b.branch &&
+    a.commit === b.commit &&
+    a.otherBranch === b.otherBranch
+  );
+}
+
+function sameConflictVersions(loaded: LoadedMergeState | null, v: MergeVersions, binaryContent: boolean): boolean {
+  return (
+    !binaryContent &&
+    loaded !== null &&
+    loaded.base === v.base &&
+    loaded.ours === (v.ours ?? "") &&
+    loaded.theirs === (v.theirs ?? "") &&
+    sameMergeSides(loaded.sides, v.sides)
+  );
+}
+
+/** The panes as the find bars number them. */
+const FIND_PANES: readonly MergePane[] = ["left", "result", "right"];
+const RESULT_DIAGNOSTICS_DELAY = 400;
+
+const setResultDiagMarks = StateEffect.define<readonly ProblemMark[]>();
+
+const resultDiagMarksField = StateField.define<readonly ProblemMark[]>({
+  create: () => [],
+  update(marks, tr) {
+    for (const e of tr.effects) if (e.is(setResultDiagMarks)) return e.value;
+    if (!tr.docChanged || !marks.length) return marks;
+    return marks.map((m) => {
+      const from = tr.changes.mapPos(m.from);
+      return { ...m, from, to: Math.max(from, tr.changes.mapPos(m.to)) };
+    });
+  },
+  provide: (f) => scrollbarMarks.from(f, (marks): readonly ScrollbarMark[] => marks),
+});
+
+/**
+ * Pulls LSP diagnostics for the merge result's unsaved text snapshot (debounced, cancellable)
+ * without publishing to Problems or modifying the open document.
+ */
+export function mergeResultDiagnostics(path: string, isJava: boolean, delay = RESULT_DIAGNOSTICS_DELAY): Extension {
+  return [
+    diagnosticsExtension(),
+    resultDiagMarksField,
+    hoverExtension(),
+    lspTheme,
+    documentTooltips,
+    ViewPlugin.define((view) => {
+      if (!isTauri() && !hasInvokeRoute()) return {};
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let inFlight: ReturnType<typeof nextRequestId> | null = null;
+      let seq = 0;
+      let destroyed = false;
+      let lastItems: Diagnostic[] = [];
+      let lastDoc: Text | null = null;
+
+      const cancelInFlight = () => {
+        if (inFlight === null) return;
+        const id = inFlight;
+        inFlight = null;
+        void commands.cancelRequest(id).catch(() => {});
+      };
+
+      const applyItems = (items: Diagnostic[], doc: Text) => {
+        if (destroyed || view.state.doc !== doc) return;
+        const filtered = applyProfileMixed(inspectionProfile(), items);
+        const lint = toLintDiagnostics(doc, filtered, undefined, isJava ? javaUnresolvedTypeClass : undefined);
+        const tr = setDiagnostics(view.state, lint);
+        view.dispatch({
+          ...tr,
+          effects: [...[tr.effects ?? []].flat(), setResultDiagMarks.of(diagnosticMarks(lint))],
+        });
+      };
+
+      const run = async () => {
+        const mine = ++seq;
+        const doc = view.state.doc;
+        cancelInFlight();
+        const request = (inFlight = nextRequestId());
+        try {
+          const items = await call(commands.lspSnapshotDiagnostics(path, doc.toString(), request));
+          if (inFlight === request) inFlight = null;
+          if (destroyed || mine !== seq || view.state.doc !== doc) return;
+          lastItems = items;
+          lastDoc = doc;
+          applyItems(items, doc);
+        } catch {
+          if (inFlight === request) inFlight = null;
+          // Background diagnostics fail silently (cancelled or no language server).
+        }
+      };
+
+      const schedule = () => {
+        clearTimeout(timer);
+        cancelInFlight();
+        seq++;
+        timer = setTimeout(() => void run(), delay);
+      };
+
+      schedule();
+      const offServer = onIdeEvent("languageServer", (e) => {
+        if (e.status === "ready") schedule();
+      });
+      const offProfile = subscribeInspectionProfile(() => {
+        if (lastDoc) applyItems(lastItems, lastDoc);
+      });
+
+      return {
+        update(u: ViewUpdate) {
+          if (u.docChanged) schedule();
+        },
+        destroy() {
+          destroyed = true;
+          clearTimeout(timer);
+          cancelInFlight();
+          seq++;
+          offServer();
+          offProfile();
+        },
+      };
+    }),
+  ];
 }
 
 export function MergeEditor({ input }: { input: EditorInput }) {
   const { path } = input.data as MergeData;
-  const [state, setState] = useState<{
-    ours: string;
-    theirs: string;
-    base: string | null;
-    sides: MergeSides;
-  } | null>(null);
+  const [draft] = useState(() => mergeDraft(input.key));
+  const [state, setState] = useState<LoadedMergeState | null>(draft?.versions ?? null);
+  const stateRef = useRef<LoadedMergeState | null>(state);
   const [binary, setBinary] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lang, setLang] = useState<Extension | null>(null);
   const [summary, setSummary] = useState<MergeSummary>(NOTHING_LEFT);
+  const [options, setOptions] = useState(() =>
+    draft ? { ...loadMergeOptions(), ignore: draft.ignore } : loadMergeOptions(),
+  );
+  const [appearanceSlot] = useState(() => new Compartment());
+  const [foldSlot] = useState(() => new Compartment());
   const [autoApply, setAutoApply] = useState(readAutoApply);
-  const [resolveImports, setResolveImports] = useState(readResolveImports);
+  const [resolveImports, setResolveImports] = useState(() => draft?.resolveImports ?? readResolveImports());
   const [resolved, setResolved] = useState(false);
+  const [externalResolution, setExternalResolution] = useState<ExternalResolution>(draft ? "changed" : null);
+  const externalResolutionRef = useRef<ExternalResolution>(externalResolution);
+  const setLoadedState = useCallback((next: LoadedMergeState | null) => {
+    stateRef.current = next;
+    setState(next);
+  }, []);
+  const setExternalState = useCallback((next: ExternalResolution) => {
+    externalResolutionRef.current = next;
+    setExternalResolution(next);
+  }, []);
+  const stale = externalResolution !== null;
   const accepting = useRef(false);
+  const resolving = useRef(false);
+  const resolvedRef = useRef(false);
+  const loadSeq = useRef(0);
   const paneId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
-  const { surfaceKey: fontZoomKey, fontZoom } = useDiffFontZoomSurface(rootRef, {
+  const {
+    surfaceKey: fontZoomKey,
+    fontZoom,
+    indicator: zoomIndicator,
+  } = useDiffFontZoomSurface(rootRef, {
     enabled: !binary,
   });
   const paneRef = useRef<MergePane>("result");
   const [actionHost] = useState<MergeActionHost>(() => ({
     enabled: () => false,
     run: () => {},
+    options: () => options,
     autoApply: () => false,
     resolveImportConflicts: () => false,
   }));
@@ -191,43 +365,12 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     [],
   );
 
-  // Find (⌘F / ⌘R / ⌘G): the editor's find bar over the focused pane, as in IDEA's merge dialog.
-  const [find, setFind] = useState<{ pane: MergePane; replace: boolean; seq: number } | null>(null);
-  const findWatchers = useRef<Record<MergePane, Set<FindWatcher>>>({
-    left: new Set(),
-    result: new Set(),
-    right: new Set(),
-  });
-  /** The pane the bar searches (the last one, once closed: closing clears its highlights). */
-  const findPane = useRef<MergePane>("result");
-  const findOpen = useRef(false);
-  const closeFind = useCallback(() => {
-    findOpen.current = false;
-    setFind(null);
-    paneView(findPane.current)?.focus();
-  }, [paneView]);
-  /** Esc in a pane: closes the find bar before it collapses the selection (a found match). */
-  const escapeFind = useCallback(() => {
-    if (!findOpen.current) return false;
-    closeFind();
-    return true;
-  }, [closeFind]);
-  // Reads only refs, so the first render's one stays valid.
-  const [findTarget] = useState<FindTarget>(() => ({
-    id: `merge:${paneId}`,
-    view: () => paneView(findPane.current),
-    watch(fn) {
-      const set = findWatchers.current[findPane.current];
-      set.add(fn);
-      return () => void set.delete(fn);
-    },
-    isOpen: () => findOpen.current,
-  }));
-  // Shared with the diff viewer's "Use Soft Wraps"; unset follows the editor's soft-wrap setting.
-  const editorSoftWrap = useProject((s) => softWrapActive(s.settings?.editor?.softWrap, editorPrefs(s.settings), path));
+  // Find (⌘F / ⌘R / ⌘G): the editor's find bar over each pane, as in IDEA's merge dialog.
+  const find = usePaneFind(`merge:${paneId}`, rootRef, (pane) => paneView(FIND_PANES[pane]!), 1);
+  const { keys: findPaneKeys, reset: resetFind } = find;
+  // Shared with the diff viewer’s "Use Soft Wraps" setting.
   const softWrapIndent = useProject((s) => editorPrefs(s.settings).general.softWrapIndent);
-  const [savedSoftWrap, setSavedSoftWrap] = useState(() => loadDiffOptions().softWrap);
-  const softWrap = savedSoftWrap ?? editorSoftWrap;
+  const [softWrap, setSoftWrap] = useState(() => loadDiffOptions().softWrap);
   const wrapRef = useRef({ on: softWrap, indent: softWrapIndent });
   useEffect(() => {
     wrapRef.current = { on: softWrap, indent: softWrapIndent };
@@ -236,45 +379,146 @@ export function MergeEditor({ input }: { input: EditorInput }) {
   const toggleSoftWrap = useCallback(() => {
     const next = !wrapRef.current.on;
     saveDiffOptions({ ...loadDiffOptions(), softWrap: next });
-    setSavedSoftWrap(next);
+    setSoftWrap(next);
   }, []);
   const autoApplyRef = useRef(autoApply);
   useEffect(() => {
     autoApplyRef.current = autoApply;
   }, [autoApply]);
-  const resolveImportsRef = useRef(resolveImports);
-  useEffect(() => {
-    resolveImportsRef.current = resolveImports;
-  }, [resolveImports]);
-  const supportsImportResolve = lang instanceof LanguageSupport && lang.language.name === "java";
+  const java = lang instanceof LanguageSupport && lang.language.name === "java";
+  const kotlin = /\.kts?$/i.test(path);
+  const supportsImportResolve = java || kotlin;
   const txt = useTxTemplate();
   const titles = mergeTitles(state?.sides);
 
-  const load = useCallback(async () => {
-    try {
-      const v = await call(commands.vcsConflictVersions(path));
-      const binaryContent = !!v.binary || [v.base, v.ours, v.theirs].some((text) => text?.includes("\0"));
-      setBinary(binaryContent);
-      setError(null);
-      if (binaryContent) {
-        setState(null);
-        return;
+  const load = useCallback(
+    async (cancelled?: () => boolean) => {
+      const seq = ++loadSeq.current;
+      try {
+        const v = await call(commands.vcsConflictVersions(path));
+        if (seq !== loadSeq.current || cancelled?.()) return;
+        const binaryContent = isBinaryConflict(v);
+        if (hasNoConflictStages(v, binaryContent)) {
+          setError(null);
+          if (mergeDraft(input.key)) {
+            setExternalState("dirty");
+          } else {
+            setBinary(false);
+            setLoadedState(null);
+            setExternalState("closed");
+            void editorService().closeInput?.(input.key);
+          }
+          return;
+        }
+        setMergeDraft(input.key, null);
+        setExternalState(null);
+        setBinary(binaryContent);
+        setError(null);
+        if (binaryContent) {
+          setLoadedState(null);
+          return;
+        }
+        setLoadedState({
+          ours: v.ours ?? "",
+          theirs: v.theirs ?? "",
+          base: v.base,
+          sides: v.sides,
+        });
+      } catch (e) {
+        if (seq !== loadSeq.current || cancelled?.()) return;
+        setBinary(false);
+        setError(errorMessage(e));
       }
-      setState({
-        ours: v.ours ?? "",
-        theirs: v.theirs ?? "",
-        base: v.base,
-        sides: v.sides,
-      });
-    } catch (e) {
-      setBinary(false);
-      setError(errorMessage(e));
-    }
-  }, [path]);
+    },
+    [input.key, path, setExternalState, setLoadedState],
+  );
+
+  useEffect(() => trackMountedMergeEditor(input.key), [input.key]);
 
   useEffect(() => {
-    void Promise.resolve().then(load);
-  }, [load]);
+    let alive = true;
+    const recheck = async () => {
+      const seq = ++loadSeq.current;
+      try {
+        const v = await call(commands.vcsConflictVersions(path));
+        if (!alive || seq !== loadSeq.current) return;
+        const binaryContent = isBinaryConflict(v);
+        if (hasNoConflictStages(v, binaryContent)) {
+          if (mergeDraft(input.key)) {
+            setExternalState("dirty");
+          } else {
+            setBinary(false);
+            setLoadedState(null);
+            setExternalState("closed");
+            void editorService().closeInput?.(input.key);
+          }
+          return;
+        }
+        if (sameConflictVersions(stateRef.current, v, binaryContent)) {
+          setExternalState(null);
+          return;
+        }
+        if (mergeDraft(input.key)) {
+          setExternalState("changed");
+        } else {
+          setExternalState(null);
+          setError(null);
+          setBinary(binaryContent);
+          setLoadedState(
+            binaryContent
+              ? null
+              : {
+                  ours: v.ours ?? "",
+                  theirs: v.theirs ?? "",
+                  base: v.base,
+                  sides: v.sides,
+                },
+          );
+        }
+      } catch {
+        if (!alive || seq !== loadSeq.current) return;
+        setExternalState("changed");
+      }
+    };
+    const sync = (vcs: VcsState) => {
+      if (!alive) return;
+      const conflict = conflictStateInVcs(vcs, path);
+      if (conflict === "unknown") return;
+      if (conflict === "conflicted") {
+        if (externalResolutionRef.current === "dirty") void recheck();
+        return;
+      }
+      if (resolvedRef.current || resolving.current || accepting.current) return;
+      loadSeq.current++;
+      if (mergeDraft(input.key)) {
+        setExternalState("dirty");
+      } else {
+        setExternalState("closed");
+        void editorService().closeInput?.(input.key);
+      }
+    };
+    const off = useVcs.subscribe((next, prev) => {
+      if (
+        next.byPath !== prev.byPath ||
+        next.roots !== prev.roots ||
+        next.statusLoaded !== prev.statusLoaded ||
+        next.available !== prev.available
+      ) {
+        sync(next);
+      }
+    });
+    // A remounted draft can only be applied if the same versions are still conflicted.
+    void Promise.resolve().then(() => {
+      if (alive) return draft ? recheck() : load(() => !alive);
+    });
+    if (conflictStateInVcs(useVcs.getState(), path) === "resolved") {
+      void Promise.resolve().then(() => sync(useVcs.getState()));
+    }
+    return () => {
+      alive = false;
+      off();
+    };
+  }, [input.key, path, setExternalState, setLoadedState, draft, load]);
   // From a side's first line (hashbang-only scripts): the file on disk may start with a conflict marker.
   const firstLine = state ? firstLineOf(state.ours || state.theirs) : undefined;
   useEffect(() => {
@@ -286,12 +530,12 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     };
   }, [path, firstLine]);
 
+  const start = useMemo(
+    () => state && startMerge(state.ours, state.base ?? "", state.theirs, options.ignore),
+    [state, options.ignore],
+  );
   useEffect(() => {
-    if (!state || lang === null || !oursRef.current || !resultRef.current || !theirsRef.current) return;
-    // Like IntelliJ, the result starts as the base, with every change waiting to be decided.
-    const start = startMerge(state.ours, state.base ?? "", state.theirs);
-    // Each side against the base, line by line and then by words, as in the diff viewer.
-    const words = state.base === null ? null : mergeWords(state.base, state.ours, state.theirs);
+    if (!state || !start || lang === null || !oursRef.current || !resultRef.current || !theirsRef.current) return;
     const change = (index: number, action: MergeAction) => {
       setFocusedMergeEditor(actionHost);
       void executeAction("merge.change", { indexes: [index], action });
@@ -302,10 +546,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       resolveAutomatically: (index) => change(index, { type: "auto", side: "base" }),
     };
     const wrap = () => wrapSlot.of(codeSoftWraps(wrapRef.current.on, wrapRef.current.indent));
-    const findKeys = (pane: MergePane): Extension => [
-      EditorView.updateListener.of((u) => findWatchers.current[pane].forEach((fn) => fn(u))),
-      Prec.high(keymap.of([{ key: "Escape", run: escapeFind }])),
-    ];
+    const findKeys = (pane: MergePane) => findPaneKeys(FIND_PANES.indexOf(pane));
     const side = (which: MergeSide): Extension[] => [
       // The left pane's gutter is on its right, by the divider, as in the side-by-side diff.
       viewerBase({
@@ -322,15 +563,20 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       EditorView.updateListener.of((u) => {
         if (u.selectionSet) refreshMergeActions(actionHost);
       }),
-      sideMarks(which, words),
+      sideMarks(which, null),
+      foldSlot.of([]),
+      appearanceSlot.of([]),
       sideControls(which, controls),
       mergeStripe(which),
       mergeTheme,
     ];
     const ours = new EditorView({ doc: state.ours, parent: oursRef.current, extensions: side("left") });
     const theirs = new EditorView({ doc: state.theirs, parent: theirsRef.current, extensions: side("right") });
+    const saved = mergeDraft(input.key);
+    const previous = saved?.versions === state ? saved.result : null;
     const result: EditorView = new EditorView({
-      doc: start.text,
+      doc: previous?.doc ?? start.text,
+      selection: previous?.selection,
       parent: resultRef.current,
       extensions: [
         viewerBase({ readOnly: false, path, fontZoom: currentDiffSurfaceFontZoom(fontZoomKey), findBar: true }),
@@ -338,18 +584,27 @@ export function MergeEditor({ input }: { input: EditorInput }) {
         wrap(),
         history(),
         keymap.of(historyKeymap),
-        mergeField.init(() => start.changes),
+        previous ? historyField.init(() => previous.field(historyField)) : [],
+        mergeField.init(() => previous?.field(mergeField) ?? start.changes),
         mergeHistory,
         embeddedEditorExtensions(path),
         formatAsFile.of(path),
+        mergeResultDiagnostics(path, java),
+        snapshotImports.of(mergeImports(java)),
         lang,
-        resultMarks(words),
+        resultMarks(null),
+        foldSlot.of([]),
+        appearanceSlot.of([]),
         mergeStripe("result"),
         resultControls(controls),
         mergeTheme,
         EditorView.updateListener.of((u) => {
           if (u.selectionSet || mergeChanged(u)) refreshMergeActions(actionHost);
           if (!mergeChanged(u)) return;
+          setMergeDraft(
+            input.key,
+            undoDepth(u.state) ? { versions: state, ignore: options.ignore, resolveImports, result: u.state } : null,
+          );
           const changes = u.state.field(mergeField);
           ours.dispatch({ effects: syncSide.of(changes) });
           theirs.dispatch({ effects: syncSide.of(changes) });
@@ -360,20 +615,18 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     resultView.current = result;
     oursView.current = ours;
     theirsView.current = theirs;
-    ours.dispatch({ effects: syncSide.of(start.changes) });
-    theirs.dispatch({ effects: syncSide.of(start.changes) });
+    ours.dispatch({ effects: syncSide.of(result.state.field(mergeField)) });
+    theirs.dispatch({ effects: syncSide.of(result.state.field(mergeField)) });
     setSummary(summarize(result.state));
-    if (autoApplyRef.current) {
+    if (!previous && autoApplyRef.current) {
       const spec = applyNonConflicting(result.state, "base");
       // The starting point, not a step to undo.
       if (spec) result.dispatch({ ...spec, annotations: Transaction.addToHistory.of(false) });
     }
-    if (supportsImportResolve && resolveImportsRef.current) {
-      const spec = resolveJavaImportConflicts(result.state, state.ours, state.theirs);
+    if (!previous && supportsImportResolve && resolveImports) {
+      const spec = resolveImportConflicts(result.state, state.ours, state.theirs, kotlin);
       if (spec) result.dispatch({ ...spec, annotations: Transaction.addToHistory.of(false) });
     }
-    // Scroll the three panes together, lined up through their changes.
-    const stopSync = syncMergeScroll({ ours, result, theirs }, navigation);
     const stopWheel = [leftHandleRef.current, rightHandleRef.current].map((handle) =>
       handle ? bindDividerWheel(handle, result) : undefined,
     );
@@ -383,19 +636,85 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     return () => {
       navigation.interrupt();
       stopWheel.forEach((stop) => stop?.());
-      stopSync();
       stopDividers();
+      const current = mergeDraft(input.key);
+      if (current?.versions === state) {
+        // Keep undo history and the conflict decisions without retaining the old views.
+        const snapshot = result.state.update({ effects: StateEffect.reconfigure.of([mergeField, historyField]) }).state;
+        setMergeDraft(input.key, { ...current, result: snapshot });
+      }
       ours.destroy();
       theirs.destroy();
       result.destroy();
-      // The bar searched the views just destroyed.
-      findOpen.current = false;
-      setFind(null);
+      // The bars searched the views just destroyed.
+      resetFind();
       resultView.current = null;
       oursView.current = null;
       theirsView.current = null;
     };
-  }, [state, lang, path, actionHost, supportsImportResolve, fontZoomKey, wrapSlot, escapeFind, navigation]);
+  }, [
+    input.key,
+    options.ignore,
+    state,
+    lang,
+    path,
+    actionHost,
+    supportsImportResolve,
+    resolveImports,
+    java,
+    kotlin,
+    start,
+    foldSlot,
+    appearanceSlot,
+    fontZoomKey,
+    wrapSlot,
+    findPaneKeys,
+    resetFind,
+    navigation,
+  ]);
+
+  const { showWhitespaces, showLineNumbers, showIndentGuides, breadcrumbs } = options;
+  useEffect(() => {
+    const appearance = diffAppearance({ showWhitespaces, showLineNumbers, showIndentGuides });
+    for (const view of [oursView.current, resultView.current, theirsView.current]) {
+      view?.dispatch({ effects: appearanceSlot.reconfigure([appearance, diffBreadcrumbs(path, breadcrumbs)]) });
+    }
+  }, [
+    start,
+    lang,
+    resolveImports,
+    path,
+    showWhitespaces,
+    showLineNumbers,
+    showIndentGuides,
+    breadcrumbs,
+    appearanceSlot,
+  ]);
+
+  // View-only settings must not recreate Result or reset its history.
+  useEffect(() => {
+    const [ours, result, theirs] = [oursView.current, resultView.current, theirsView.current];
+    if (options.syncScroll && ours && result && theirs) return syncMergeScroll({ ours, result, theirs }, navigation);
+  }, [start, lang, resolveImports, options.syncScroll, navigation]);
+
+  useEffect(() => {
+    const [ours, result, theirs] = [oursView.current, resultView.current, theirsView.current];
+    if (!start || !ours || !result || !theirs) return;
+    const views = [ours, result, theirs] as const;
+    const folds = options.collapse ? mergeFolds(views, start.text, start.changes) : [];
+    views.forEach((view, i) => view.dispatch({ effects: foldSlot.reconfigure(folds[i] ?? []) }));
+  }, [start, lang, resolveImports, options.collapse, foldSlot, txt]);
+
+  useEffect(() => {
+    if (!state || !resultView.current) return;
+    const words =
+      options.highlight === "lines" || state.base === null
+        ? null
+        : mergeWords(state.base, state.ours, state.theirs, options.ignore);
+    for (const view of [oursView.current, resultView.current, theirsView.current]) {
+      view?.dispatch({ effects: setMergeWords.of(words) });
+    }
+  }, [state, lang, resolveImports, options.ignore, options.highlight]);
 
   useEffect(() => {
     for (const view of [oursView.current, resultView.current, theirsView.current]) {
@@ -424,17 +743,31 @@ export function MergeEditor({ input }: { input: EditorInput }) {
   };
 
   const goto = (dir: 1 | -1) => {
-    const v = resultView.current;
-    if (!v) return;
-    const open = unresolved(v.state);
+    const result = resultView.current;
+    const side = paneRef.current;
+    const active = paneView(side);
+    if (!result || !active) return;
+    const open = unresolved(result.state).filter((c) => side === "result" || changesSide(c, side));
     if (!open.length) return;
-    const head = v.state.selection.main.head;
-    const target =
-      dir === 1
-        ? (open.find((c) => c.from > head) ?? open[0]!)
-        : ([...open].reverse().find((c) => c.from < head) ?? open[open.length - 1]!);
-    navigation.lead("result");
-    moveTo(v, target.from);
+    const head = active.state.selection.main.head;
+    const offset = (c: MergeChange) =>
+      side === "result" ? c.from : side === "left" ? c.leftRange[0] : c.rightRange[0];
+    if (dir === -1) open.reverse();
+    const target = open.find((c) => (offset(c) - head) * dir > 0) ?? open[0]!;
+    navigation.lead(side === "result" ? "result" : side === "left" ? "ours" : "theirs");
+    // Explicit navigation reveals the matching location even with scrolling unlinked.
+    for (const [pane, at] of [
+      ["left", target.leftRange[0]],
+      ["result", target.from],
+      ["right", target.rightRange[0]],
+    ] as const) {
+      if (pane !== side)
+        paneView(pane)?.dispatch({
+          selection: { anchor: at },
+          effects: EditorView.scrollIntoView(at, { y: "center" }),
+        });
+    }
+    moveTo(active, offset(target));
   };
 
   /** Runs a command on the result; `reveal` then moves to what is left to decide. */
@@ -450,30 +783,37 @@ export function MergeEditor({ input }: { input: EditorInput }) {
   };
 
   const closeResolved = async () => {
+    setMergeDraft(input.key, null);
+    resolvedRef.current = true;
     setResolved(true);
-    await refreshNow();
     await editorService().closeInput?.(input.key);
     showRemainingConflicts(path);
   };
 
   /** Saves the edited merge result as text and marks the conflict resolved (`git add`, `svn resolve`). */
   const writeResolved = async (text: string) => {
-    const ok = await runOp(
-      tx`Resolve ${baseName(path)}`,
-      async () => {
-        await writeFileText(path, text, { save: true, exact: true });
-        // Git stages the result; another system marks the file resolved (`svn resolve`).
-        await call(vcsKindOf(repoOf(path)) === "git" ? commands.vcsStage([path]) : commands.vcsMarkResolved([path]));
-        return true;
-      },
-      { success: tx`${baseName(path)}: conflicts resolved` },
-    );
-    if (ok) await closeResolved();
+    resolving.current = true;
+    try {
+      const ok = await runOp(
+        tx`Resolve ${baseName(path)}`,
+        async () => {
+          await writeFileText(path, text, { save: true, exact: true });
+          // Git stages the result; another system marks the file resolved (`svn resolve`).
+          await call(vcsKindOf(repoOf(path)) === "git" ? commands.vcsStage([path]) : commands.vcsMarkResolved([path]));
+          markConflictsResolved([path]);
+          return true;
+        },
+        { success: tx`${baseName(path)}: conflicts resolved` },
+      );
+      if (ok) await closeResolved();
+    } finally {
+      resolving.current = false;
+    }
   };
 
   const apply = async () => {
     const v = resultView.current;
-    if (!v) return;
+    if (!v || stale) return;
     const remaining = unresolved(v.state).length;
     if (
       remaining > 0 &&
@@ -499,7 +839,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
 
   /** Accept Yours / Accept Theirs: that version as it is, whatever was done in the result. */
   const acceptSide = async (side: MergeSide) => {
-    if ((!state && !binary) || accepting.current) return;
+    if ((!state && !binary) || accepting.current || stale) return;
     accepting.current = true;
     try {
       if (
@@ -518,28 +858,27 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     }
   };
 
-  const cancel = async () => {
-    if (
-      modified() &&
-      !(await confirmDialog({
-        title: "Cancel Merge",
-        message: "Exit without applying the changes made in the result?",
-        okLabel: "Exit",
-        danger: true,
-      }))
-    )
-      return;
-    await editorService().closeInput?.(input.key);
+  const cancel = async (discard = false) => {
+    if (!discard && modified() && !(await confirmDiscardMergeResult())) return;
+    // The user has already confirmed, so the tab close guard need not ask again.
+    const pending = mergeDraft(input.key);
+    setMergeDraft(input.key, null);
+    if (!(await editorService().closeInput?.(input.key)) && pending) setMergeDraft(input.key, pending);
   };
 
   // Next / Previous Difference (F7 / Shift+F7 by default) jump between changes through
   // the keymap, as in the diff viewer.
-  // `goto` reads only refs, so the first render's one stays valid.
+  // Navigation reads live pane refs.
   const [nav] = useState<DiffNavigator>(() => ({
     next: () => goto(1),
     prev: () => goto(-1),
     jumpToSource: () => void editorService().openFile(path, { focus: true }),
-    applyChange: () => false,
+    applyChange: (source) => {
+      const id = source === "a" ? "acceptLeft" : "acceptRight";
+      if (!actionHost.enabled(id)) return false;
+      void actionHost.run(id);
+      return true;
+    },
     file: () => {},
     showSettings: () => void actionHost.run("settings"),
     focusOpposite: () => false,
@@ -563,12 +902,30 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     if (on) command((s) => applyNonConflicting(s, "base"), true);
   };
 
-  const setResolveImportConflicts = (on: boolean) => {
-    setResolveImports(on);
-    writeResolveImports(on);
-    if (on && supportsImportResolve && state) {
-      command((s) => resolveJavaImportConflicts(s, state.ours, state.theirs), true);
+  const confirmRestart = async () => {
+    if (stale) return false;
+    if (!modified()) return true;
+    const view = resultView.current;
+    return (
+      (await confirmDialog({
+        title: "Restart Merge",
+        message: "Changing this setting requires restarting the merge. Discard the changes made in Result?",
+        okLabel: "Discard Changes and Restart Merge",
+        danger: true,
+      })) &&
+      view === resultView.current &&
+      !externalResolutionRef.current
+    );
+  };
+
+  const updateOptions = async (patch: Partial<MergeOptions>) => {
+    const next = { ...options, ...patch };
+    if (next.ignore !== options.ignore) {
+      if (!(await confirmRestart())) return;
+      setMergeDraft(input.key, null);
     }
+    setOptions(next);
+    saveMergeOptions(next);
   };
 
   const activePane = () => {
@@ -591,28 +948,36 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     else if (id === "ignore") action = { type: "ignore", side: side === "result" ? null : side };
     else if (id === "resolveUsingYours" || id === "resolveUsingTheirs")
       action = { type: "accept", side: id === "resolveUsingYours" ? "left" : "right", resolve: true };
-    else if (id === "accept" && side !== "result") action = { type: "accept", side, resolve: false };
+    else if (id === "acceptLeft" || id === "acceptRight") {
+      const source = id === "acceptLeft" ? "left" : "right";
+      if (side !== "result" && side !== source) return null;
+      action = { type: "accept", side: source, resolve: false };
+    } else if (id === "accept" && side !== "result") action = { type: "accept", side, resolve: false };
     else return null;
     return { indexes, action };
   };
 
   const enabled = (id: MergeCommand) => {
-    if (id === "reload" || id === "cancel") return !resolved;
-    if (binary && !resolved) return id === "acceptYours" || id === "acceptTheirs";
+    if (id === "cancel") return !resolved;
+    if (id === "reload") return !resolved && externalResolution !== "dirty" && externalResolution !== "closed";
+    if (resolved) return false;
+    if (stale && (id === "apply" || id === "acceptYours" || id === "acceptTheirs")) return false;
+    if (binary) return id === "acceptYours" || id === "acceptTheirs";
     const v = resultView.current;
-    if (!v || error || resolved) return false;
-    const available = summarize(v.state);
+    if (!v || error) return false;
     switch (id) {
       case "applyLeft":
-        return available.left;
+        return summary.left;
       case "applyAll":
-        return available.all;
+        return summary.all;
       case "applyRight":
-        return available.right;
+        return summary.right;
       case "resolveSimple":
-        return available.simple;
+        return summary.simple;
       case "revert":
-        return available.revert;
+        return summary.revert;
+      case "acceptLeft":
+      case "acceptRight":
       case "accept":
       case "resolveUsingYours":
       case "resolveUsingTheirs":
@@ -638,6 +1003,8 @@ export function MergeEditor({ input }: { input: EditorInput }) {
 
   const menuPosition = (name: "compare" | "settings") => {
     const button = rootRef.current?.querySelector(`[data-merge-menu="${name}"]`);
+    // WebKit can open a toolbar menu before its editor has ever received focus.
+    if (button instanceof HTMLButtonElement) button.focus({ preventScroll: true });
     const rect = (button ?? rootRef.current)?.getBoundingClientRect();
     return { clientX: rect?.left ?? 0, clientY: rect?.bottom ?? 0 };
   };
@@ -652,8 +1019,20 @@ export function MergeEditor({ input }: { input: EditorInput }) {
         return command((s) => applyNonConflicting(s, "right"), true);
       case "resolveSimple":
         return command(resolveSimple, true);
-      case "revert":
-        return command(revertResolved, true);
+      case "revert": {
+        const view = resultView.current;
+        if (
+          view &&
+          (await confirmDialog({
+            title: "Confirm Revert",
+            message: "Revert all resolved changes to the base version? Unresolved changes will be kept.",
+            okLabel: "Revert",
+          })) &&
+          view === resultView.current
+        )
+          command(revertResolved, true);
+        return;
+      }
       case "acceptYours":
         return acceptSide("left");
       case "acceptTheirs":
@@ -663,6 +1042,16 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       case "cancel":
         return cancel();
       case "reload":
+        if (
+          modified() &&
+          !(await confirmDialog({
+            title: "Reload from Disk",
+            message: "Discard changes made in Result and reload the conflict from disk?",
+            okLabel: "Discard Changes and Reload",
+            danger: true,
+          }))
+        )
+          return;
         return load();
       case "compare":
         return showCompareMenu(menuPosition("compare"));
@@ -671,7 +1060,38 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       case "autoApply":
         return setAutoApplyNonConflicting(!autoApply);
       case "resolveImportConflicts":
-        return setResolveImportConflicts(!resolveImports);
+        if (supportsImportResolve && (await confirmRestart())) {
+          setMergeDraft(input.key, null);
+          setResolveImports(!resolveImports);
+          writeResolveImports(!resolveImports);
+        }
+        return;
+      case "showWhitespaces":
+      case "showLineNumbers":
+      case "showIndentGuides":
+        return updateOptions({ [id]: !options[id] });
+      case "breadcrumbsTop":
+        return updateOptions({ breadcrumbs: "top" });
+      case "breadcrumbsBottom":
+        return updateOptions({ breadcrumbs: "bottom" });
+      case "breadcrumbsHidden":
+        return updateOptions({ breadcrumbs: "hidden" });
+      case "collapse":
+        return updateOptions({ collapse: !options.collapse });
+      case "syncScroll":
+        return updateOptions({ syncScroll: !options.syncScroll });
+      case "ignoreNone":
+        return updateOptions({ ignore: "none" });
+      case "ignoreTrim":
+        return updateOptions({ ignore: "trim" });
+      case "ignoreWhitespace":
+        return updateOptions({ ignore: "whitespace" });
+      case "highlightLines":
+        return updateOptions({ highlight: "lines" });
+      case "highlightWords":
+        return updateOptions({ highlight: "words" });
+      case "acceptLeft":
+      case "acceptRight":
       case "accept":
       case "resolveUsingYours":
       case "resolveUsingTheirs":
@@ -741,6 +1161,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     Object.assign(actionHost, {
       enabled,
       run: runAction,
+      options: () => options,
       autoApply: () => autoApply,
       resolveImportConflicts: () => resolveImports,
     });
@@ -761,54 +1182,10 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     };
   }, [actionHost]);
 
-  const openFind = (replace: boolean) => {
-    const pane = paneRef.current;
-    if (!paneView(pane)) return;
-    if (findOpen.current && findPane.current !== pane)
-      paneView(findPane.current)?.dispatch({ effects: setFindOpen.of(false) });
-    findPane.current = pane;
-    findOpen.current = true;
-    // Replace only in the result: the two versions are read-only.
-    const withReplace = replace && pane === "result";
-    seedFind(findTarget, withReplace);
-    setFind((f) => ({ pane, replace: withReplace, seq: (f?.seq ?? 0) + 1 }));
+  const findBar = (pane: MergePane) => {
+    const index = FIND_PANES.indexOf(pane);
+    return find.isOpen(index) && <div className={styles.findRow}>{find.panel(index)}</div>;
   };
-  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.defaultPrevented) return;
-    if (isStrokeOf(e, "find.inFile")) openFind(false);
-    else if (isStrokeOf(e, "find.replaceInFile")) openFind(true);
-    else if (isStrokeOf(e, "find.next") || isStrokeOf(e, "find.previous")) {
-      if (!findOpen.current) findPane.current = paneRef.current;
-      if (!searchAgain(findTarget, isStrokeOf(e, "find.next"))) openFind(false);
-    } else if (e.key === "Escape" && findOpen.current) closeFind();
-    else return;
-    e.preventDefault();
-    e.stopPropagation();
-  };
-
-  // The IDE's Find would search the editor tab last active: keep the keys for this merge.
-  useEffect(
-    () =>
-      registerKeyClaim((e, stroke) => {
-        if (!(e.target instanceof Node) || !rootRef.current?.contains(e.target)) return false;
-        return FIND_ACTIONS.some((id) => bindingsFor(id).some((b) => normalizeBinding(b) === stroke));
-      }),
-    [],
-  );
-
-  const findBar = (pane: MergePane) =>
-    find?.pane === pane && (
-      <div className={styles.findRow}>
-        <FindPanel
-          target={findTarget}
-          version={pane}
-          replace={find.replace}
-          seq={find.seq}
-          onReplaceShown={pane === "result" ? (replace) => setFind((f) => f && { ...f, replace }) : undefined}
-          onClose={closeFind}
-        />
-      </div>
-    );
 
   const focusProps = {
     // WebKit doesn't focus a clicked button: focus then moves to the nearest focusable
@@ -835,21 +1212,30 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     },
   };
 
-  if (error)
-    return (
-      <div ref={rootRef} className={styles.message} {...focusProps}>
-        {error}
-        <Button onClick={() => void executeAction("merge.reload")}>
-          <T>Retry</T>
-        </Button>
-      </div>
-    );
   if (resolved)
     return (
       <div className={styles.message}>
         {tx`${baseName(path)} has been resolved and staged.`}
         <Button onClick={() => void editorService().openFile(path, { focus: true })}>
           <T>Open File</T>
+        </Button>
+      </div>
+    );
+  if (externalResolution === "closed")
+    return (
+      <div className={styles.message}>
+        {tx`${baseName(path)} has no merge conflicts.`}
+        <Button onClick={() => void editorService().openFile(path, { focus: true })}>
+          <T>Open File</T>
+        </Button>
+      </div>
+    );
+  if (error)
+    return (
+      <div ref={rootRef} className={styles.message} {...focusProps}>
+        {error}
+        <Button onClick={() => void executeAction("merge.reload")}>
+          <T>Retry</T>
         </Button>
       </div>
     );
@@ -882,10 +1268,44 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       onWheelCapture={navigation.interrupt}
       onPointerDownCapture={navigation.interrupt}
       onKeyDownCapture={navigation.interrupt}
-      onKeyDown={onKeyDown}
+      onKeyDown={find.onKeyDown}
     >
-      <MergeToolbar summary={summary} step={goto} run={(c) => void runAction(c)} />
-      {state && lang !== null && summary !== NOTHING_LEFT && !summary.pending && (
+      <MergeToolbar
+        summary={summary}
+        collapsed={options.collapse}
+        step={goto}
+        run={(c) => void runAction(c)}
+        stale={externalResolution === "changed" ? "changed" : stale ? "resolved" : undefined}
+      />
+      {(externalResolution === "dirty" || externalResolution === "changed") && (
+        <div className={styles.stale} role="status">
+          <span className={styles.processedText}>
+            {externalResolution === "changed" ? (
+              <T>Merge conflicts changed on disk.</T>
+            ) : (
+              <T>This file no longer has merge conflicts.</T>
+            )}
+          </span>
+          <div className={styles.staleActions}>
+            {externalResolution === "changed" && (
+              <button type="button" className={styles.processedLink} onClick={() => void load()}>
+                <T>Discard and Reload</T>
+              </button>
+            )}
+            <button
+              type="button"
+              className={styles.processedLink}
+              onClick={() => void editorService().openFile(path, { focus: true })}
+            >
+              <T>Open File</T>
+            </button>
+            <button type="button" className={styles.processedLink} onClick={() => void cancel(true)}>
+              <T>Discard and Close</T>
+            </button>
+          </div>
+        </div>
+      )}
+      {!stale && state && lang !== null && summary !== NOTHING_LEFT && !summary.pending && (
         <div className={styles.processed} role="status">
           <span className={styles.processedText}>
             <T>All changes have been processed.</T>
@@ -961,7 +1381,8 @@ export function MergeEditor({ input }: { input: EditorInput }) {
           </SplitPanel>
         </SplitGroup>
       </div>
-      <MergeFooter run={(c) => void runAction(c)} />
+      <MergeFooter run={(c) => void runAction(c)} disabled={stale} />
+      <DiffFontZoomIndicator indicator={zoomIndicator} />
     </div>
   );
 }

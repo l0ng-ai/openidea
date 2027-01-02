@@ -20,6 +20,7 @@ import type {
   DockerVolume,
 } from "@/platform/ipc";
 import { call, commands, isTauri } from "@/platform/ipc";
+import { openExternalUrl as openPlatformExternalUrl } from "@/platform/openUrl";
 import { tx, useTx, useTxTemplate } from "@/platform/i18n";
 import { Button, EmptyState, Icon, IconButton, Spinner, T } from "@/ui";
 import { copySelectionOnKeyDown } from "@/ui/selectableText";
@@ -51,16 +52,17 @@ import {
   stop,
   targetBusy,
 } from "./ops";
+import { openCreateContainerDialog } from "./createContainer";
 import { openContainerLogInEditor } from "./logEditor";
 import { hasComposeSource, jumpToContainerComposeSource, openComposeFile } from "./composeSource";
 import {
   ContainerOomBanner,
   ContainerResourcesSection,
-  devContainerFolderOf,
   isContainerOomKilled,
   openServiceDevContainerLimitsDialog,
   useDevContainerResourceStatus,
 } from "./containerResources";
+import { devContainerFolderOf } from "./devContainerLabels";
 import { ContainerStatsCharts } from "./ContainerStatsCharts";
 import {
   clearComposeStatsHistory,
@@ -742,12 +744,7 @@ function CommandField({ command, actions }: { command: FormattedDockerCommand; a
 
 async function openExternalUrl(url: string): Promise<void> {
   try {
-    if (isTauri()) {
-      const opener = await import("@tauri-apps/plugin-opener");
-      await opener.openUrl(url);
-    } else {
-      window.open(url, "_blank", "noopener");
-    }
+    await openPlatformExternalUrl(url);
   } catch (e) {
     notifications().notify({ group: "run", level: "error", title: "Cannot open link", body: String(e) });
   }
@@ -1265,7 +1262,7 @@ export function ContainerDashboard({
               actions={
                 hasComposeSource(container) && (
                   <IconButton
-                    icon="autoscroll-to-source"
+                    icon="edit-source"
                     size="small"
                     title="Jump to Source"
                     onClick={() => void jumpToContainerComposeSource(container, "command")}
@@ -1625,6 +1622,9 @@ export function ImageDashboard({
   return (
     <div className={styles.dashboard} tabIndex={0} onKeyDown={copySelectionOnKeyDown}>
       <div className={styles.dashboardActions}>
+        <Button size="small" onClick={() => openCreateContainerDialog(conn, image)}>
+          Create Container…
+        </Button>
         <Button size="small" onClick={() => showDetail("layers")}>
           Show Layers
         </Button>

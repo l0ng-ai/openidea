@@ -1,7 +1,7 @@
 /**
  * React `NodeView` components for rich Markdown elements in TipTap Live Preview:
  * - Fenced code blocks (editable language badge + live Mermaid SVG / KaTeX math preview)
- * - CSP-safe local/`data:` images with inline alt/src editing
+ * - CSP-safe images with inline resizing and alt/src editing
  * - Inline and display KaTeX math with click-to-edit TeX input
  * - Preserved raw Markdown blocks (YAML front matter, HTML blocks, reference definitions)
  */
@@ -10,22 +10,28 @@ import { NodeViewContent, NodeViewWrapper, type NodeViewProps } from "@tiptap/re
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import "@/editor/lsp/markdownMath.css";
+import { useActions } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { subscribeTheme, themeKey } from "@/platform/themeWatch";
 import { useProject } from "@/platform/project";
+import type { MenuSlotItem } from "@/workbench/contributions";
 import { Icon } from "@/ui";
 import { svgDataUrlSize } from "@/ui/svgSize";
 import { isMdxPath } from "../../fileKinds";
 import { imageUrl } from "../../previewImages";
 import { resolveDocsRootAssetPath } from "../../previewMedia";
+import { runCodeBlockItem, useCodeBlockItems } from "../codeBlockActions";
+import type { ResolvedCodeBlockRange } from "../codeBlockRange";
 import { renderMermaidSvg } from "../mermaid";
 import { PREVIEW_SOURCE_EDIT_DELAY } from "../previewTasks";
-import { resolveLink } from "../render";
+import { remoteImageUrl, resolveLink } from "../render";
+import { ImageResizeHandle } from "./ImageResizeHandle";
 import styles from "./MarkdownRichEditor.module.css";
 
 export interface RichEditorHostContextValue {
   filePath: string;
   readOnly: boolean;
+  resolveCodeBlockRange?: (pos: number | undefined) => ResolvedCodeBlockRange | null;
 }
 
 export const RichEditorHostContext = createContext<RichEditorHostContextValue>({
@@ -49,13 +55,32 @@ function allowedRootsFor(filePath: string): string[] {
 // Fenced Code Block (with language input + Mermaid / Math live preview)
 // ---------------------------------------------------------------------------
 
-export function CodeBlockNodeView({ node, updateAttributes, editor }: NodeViewProps) {
+export function CodeBlockNodeView({ node, updateAttributes, editor, getPos }: NodeViewProps) {
+  const { filePath, readOnly, resolveCodeBlockRange } = useContext(RichEditorHostContext);
   const language = typeof node.attrs.language === "string" ? node.attrs.language : "";
   const langLower = language.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
   const isMermaid = langLower === "mermaid";
   const isMath = langLower === "math";
   const bodyText = node.textContent;
   const editable = editor.isEditable;
+  const blockReadOnly = readOnly || !editable;
+  const contributedActions = useCodeBlockItems({ language: langLower, readOnly: blockReadOnly, viewMode: "live" });
+  const actions = useActions((s) => (contributedActions.length ? s.actions : null));
+  const primaryAction = contributedActions.find((item) => item.primary);
+
+  const runContributedAction = (item: MenuSlotItem) =>
+    runCodeBlockItem(
+      item,
+      {
+        path: filePath,
+        language: langLower,
+        info: language,
+        text: bodyText,
+        readOnly: blockReadOnly,
+        viewMode: "live",
+      },
+      resolveCodeBlockRange?.(getPos()) ?? null,
+    );
 
   const [editingSource, setEditingSource] = useState(false);
   const [mermaidEntry, setMermaidEntry] = useState<{
@@ -118,11 +143,33 @@ export function CodeBlockNodeView({ node, updateAttributes, editor }: NodeViewPr
           spellCheck={false}
           onChange={(e) => updateAttributes({ language: e.target.value || null })}
         />
-        {(isMermaid || isMath) && (
-          <button type="button" className={styles.nodeActionBtn} onClick={() => setEditingSource((v) => !v)}>
-            <Icon name="edit" size={12} />
-            <span>{editingSource ? tx("Hide source") : tx("Edit source")}</span>
-          </button>
+        {(contributedActions.length > 0 || isMermaid || isMath) && (
+          <div className={styles.codeHeaderActions}>
+            {contributedActions.map((item) => (
+              <button
+                key={item.action}
+                type="button"
+                className={styles.nodeActionBtn}
+                title={item.label}
+                data-md-code-action={item.action}
+                onClick={() => runContributedAction(item)}
+              >
+                <Icon name={actions?.get(item.action)?.icon ?? item.icon ?? "plugin"} size={12} />
+                <span>{item.label}</span>
+              </button>
+            ))}
+            {(isMermaid || isMath) && (
+              <button
+                type="button"
+                className={styles.nodeActionBtn}
+                title={editingSource ? tx("Hide source") : tx("Edit source")}
+                onClick={() => setEditingSource((v) => !v)}
+              >
+                <Icon name="edit" size={12} />
+                <span>{editingSource ? tx("Hide source") : tx("Edit source")}</span>
+              </button>
+            )}
+          </div>
         )}
       </div>
 
@@ -138,7 +185,13 @@ export function CodeBlockNodeView({ node, updateAttributes, editor }: NodeViewPr
           className={styles.mermaidPreview}
           contentEditable={false}
           data-md-mermaid-preview=""
-          onDoubleClick={() => {
+          onDoubleClick={(e) => {
+            if (primaryAction) {
+              e.preventDefault();
+              e.stopPropagation();
+              runContributedAction(primaryAction);
+              return;
+            }
             if (editable) setEditingSource(true);
           }}
         >
@@ -158,7 +211,13 @@ export function CodeBlockNodeView({ node, updateAttributes, editor }: NodeViewPr
           ref={mathPreviewRef}
           className={styles.mathBlockPreview}
           contentEditable={false}
-          onDoubleClick={() => {
+          onDoubleClick={(e) => {
+            if (primaryAction) {
+              e.preventDefault();
+              e.stopPropagation();
+              runContributedAction(primaryAction);
+              return;
+            }
             if (editable) setEditingSource(true);
           }}
         />
@@ -182,17 +241,21 @@ function usePreviewSource(source: string): string {
 // ---------------------------------------------------------------------------
 
 export function ImageNodeView({ node, updateAttributes, selected, editor }: NodeViewProps) {
-  const { filePath } = useContext(RichEditorHostContext);
+  const { filePath, readOnly } = useContext(RichEditorHostContext);
   const src = String(node.attrs.src ?? "");
   const alt = String(node.attrs.alt ?? "");
-  const editable = editor.isEditable;
+  const editable = !readOnly && editor.isEditable;
 
+  const imageRef = useRef<HTMLImageElement>(null);
+  const [previewWidth, setPreviewWidth] = useState<number | null>(null);
   const [loadedImage, setLoadedImage] = useState<{
     key: string;
     url: string | null;
     error: string | null;
   } | null>(null);
   const [measuredWidth, setMeasuredWidth] = useState<{ url: string; width: number } | null>(null);
+  const [approvedRemoteUrl, setApprovedRemoteUrl] = useState<string | null>(null);
+  const [failedRemoteUrl, setFailedRemoteUrl] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [draftSrc, setDraftSrc] = useState(src);
   const [draftAlt, setDraftAlt] = useState(alt);
@@ -205,6 +268,10 @@ export function ImageNodeView({ node, updateAttributes, selected, editor }: Node
     [filePath, isDataUrl, needsMdxRoot, trimmed],
   );
   const directPath = directTarget?.kind === "file" ? directTarget.path : "";
+  const remoteImage = useMemo(
+    () => (trimmed && !isDataUrl && !needsMdxRoot && !directPath ? remoteImageUrl(trimmed) : null),
+    [trimmed, isDataUrl, needsMdxRoot, directPath],
+  );
   const loadKey = trimmed && !isDataUrl && (needsMdxRoot || Boolean(directPath)) ? `${filePath}\n${trimmed}` : "";
 
   useEffect(() => {
@@ -248,19 +315,27 @@ export function ImageNodeView({ node, updateAttributes, selected, editor }: Node
   }, [loadKey, needsMdxRoot, directPath, filePath, trimmed]);
 
   const activeLoaded = loadedImage && loadedImage.key === loadKey ? loadedImage : null;
-  const resolvedUrl = isDataUrl ? trimmed : (activeLoaded?.url ?? null);
+  const remoteApproved = remoteImage !== null && approvedRemoteUrl === remoteImage.url;
+  const remoteFailed = remoteImage !== null && failedRemoteUrl === remoteImage.url;
+  const resolvedUrl = isDataUrl
+    ? trimmed
+    : remoteApproved && !remoteFailed
+      ? remoteImage.url
+      : (activeLoaded?.url ?? null);
   const svgWidth = useMemo(() => (resolvedUrl ? (svgDataUrlSize(resolvedUrl)?.w ?? null) : null), [resolvedUrl]);
   const naturalWidth = svgWidth ?? (resolvedUrl && measuredWidth?.url === resolvedUrl ? measuredWidth.width : null);
-  const wrapStyle = naturalWidth
-    ? ({ "--image-width": `${Number(naturalWidth.toFixed(2))}px` } as CSSProperties)
-    : undefined;
+  const savedWidth = typeof node.attrs.width === "number" ? node.attrs.width : null;
+  const width = resolvedUrl ? (previewWidth ?? savedWidth ?? naturalWidth) : null;
+  const wrapStyle = width ? ({ "--image-width": `${Number(width.toFixed(2))}px` } as CSSProperties) : undefined;
   const fallbackReason = !trimmed
     ? alt || tx("Image")
     : isDataUrl
       ? null
-      : !needsMdxRoot && directTarget?.kind !== "file"
-        ? tx("Remote images are not loaded")
-        : (activeLoaded?.error ?? trimmed);
+      : remoteFailed && remoteImage
+        ? tx`Unable to load image: ${remoteImage.url}`
+        : !needsMdxRoot && directTarget?.kind !== "file"
+          ? tx("Remote images are not loaded")
+          : (activeLoaded?.error ?? trimmed);
 
   const startEditing = () => {
     if (!editable) return;
@@ -279,13 +354,15 @@ export function ImageNodeView({ node, updateAttributes, selected, editor }: Node
       as="span"
       className={styles.imageWrap}
       style={wrapStyle}
-      data-natural-width={naturalWidth ? "" : undefined}
+      data-natural-width={width ? "" : undefined}
       data-selected={selected ? "true" : undefined}
     >
       {resolvedUrl ? (
         <img
+          ref={imageRef}
           src={resolvedUrl}
           alt={alt}
+          referrerPolicy={remoteApproved ? "no-referrer" : undefined}
           className={styles.image}
           onDoubleClick={startEditing}
           onLoad={(e) => {
@@ -300,6 +377,10 @@ export function ImageNodeView({ node, updateAttributes, selected, editor }: Node
             }
           }}
           onError={() => {
+            if (remoteApproved && remoteImage) {
+              setFailedRemoteUrl(remoteImage.url);
+              return;
+            }
             if (loadKey) {
               setLoadedImage((prev) =>
                 prev && prev.key === loadKey && prev.url === null && prev.error === src
@@ -309,11 +390,35 @@ export function ImageNodeView({ node, updateAttributes, selected, editor }: Node
             }
           }}
         />
+      ) : remoteImage && !remoteFailed ? (
+        <button
+          type="button"
+          className={styles.loadImage}
+          title={remoteImage.url}
+          onClick={() => {
+            setFailedRemoteUrl(null);
+            setApprovedRemoteUrl(remoteImage.url);
+          }}
+          onDoubleClick={startEditing}
+        >
+          {tx`Load image from ${remoteImage.host}`}
+        </button>
       ) : (
         <span className={styles.imageFallback} onDoubleClick={startEditing}>
           <Icon name="image" size={14} />
           <span>{alt ? `${alt} (${fallbackReason ?? src})` : (fallbackReason ?? src)}</span>
         </span>
+      )}
+      {editable && !editing && naturalWidth && width && (
+        <ImageResizeHandle
+          image={imageRef}
+          width={width}
+          preview={setPreviewWidth}
+          commit={(next) => {
+            if (next !== savedWidth) updateAttributes({ width: next });
+          }}
+          focusEditor={() => editor.view.focus()}
+        />
       )}
       {editing && editable && (
         <span className={styles.inlinePopover} contentEditable={false} data-md-skip-highlight="">

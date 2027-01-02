@@ -310,3 +310,131 @@ fn completion_offers_resources_after_an_at_sign() {
         assert_eq!(labels(no), None, "{no}");
     }
 }
+
+#[test]
+fn string_and_color_values_read_as_android_does() {
+    let strings = r#"<resources>
+    <string name="plain">Hello</string>
+    <string name="marked">It\'s <b>bold</b> &amp; <xliff:g id="n">%1$d</xliff:g></string>
+    <string name="cdata"><![CDATA[a > b]]></string>
+    <string name="quoted">" two  words "</string>
+    <string name="empty"/>
+    <string name="alias">@string/plain</string>
+    <string name="loop">@string/loop</string>
+</resources>"#;
+    let mut f = Fixture::new(&[
+        ("app/src/main/res/values/strings.xml", strings),
+        ("app/src/main/res/values-zh/strings.xml", r#"<resources><string name="plain">你好</string></resources>"#),
+    ]);
+    let files = f.scan();
+    let from = f.root.join("app/src/main/java/A.kt");
+    let value = |name: &str| value_of(&f.modules, &files, &from, "string", name);
+    assert_eq!(value("plain").as_deref(), Some("Hello"));
+    assert_eq!(value("marked").as_deref(), Some("It's bold & %1$d"));
+    assert_eq!(value("cdata").as_deref(), Some("a > b"));
+    assert_eq!(value("quoted").as_deref(), Some(" two words "));
+    assert_eq!(value("empty"), None);
+    assert_eq!(value("alias").as_deref(), Some("Hello"));
+    assert_eq!(value("loop"), None);
+
+    let code = "val a = R.string.plain\nval b = R.string.missing\n";
+    let items = parse(&from, FileKind::Code { kotlin: true }, code);
+    let all = Range::new(Pos::new(0, 0), Pos::new(9, 0));
+    assert_eq!(string_hints(&f.modules, &files, &from, &items, all), [(Pos::new(0, 22), "Hello".to_owned())]);
+    let elsewhere = Range::new(Pos::new(1, 0), Pos::new(9, 0));
+    assert!(string_hints(&f.modules, &files, &from, &items, elsewhere).is_empty());
+}
+
+#[test]
+fn colors_put_alpha_first_and_follow_aliases() {
+    assert_eq!(parse_color("#80FF0000"), Some([1.0, 0.0, 0.0, 128.0 / 255.0]));
+    assert_eq!(parse_color("#8F00"), Some([1.0, 0.0, 0.0, 136.0 / 255.0]));
+    assert_eq!(parse_color("#00FF00"), Some([0.0, 1.0, 0.0, 1.0]));
+    assert_eq!(parse_color("#0F0"), Some([0.0, 1.0, 0.0, 1.0]));
+    for bad in ["@android:color/white", "#12", "#GGGGGG", "red"] {
+        assert_eq!(parse_color(bad), None, "{bad}");
+    }
+    let colors_xml = r##"<resources>
+    <color name="red">#FF0000</color>
+    <color name="accent">@color/red</color>
+</resources>"##;
+    let mut f = Fixture::new(&[("app/src/main/res/values/colors.xml", colors_xml)]);
+    let files = f.scan();
+    let path = f.root.join("app/src/main/res/layout/a.xml");
+    let items = parse(&path, FileKind::Xml, r#"<View android:background="@color/accent" x="@color/none"/>"#);
+    let found = colors(&f.modules, &files, &path, &items);
+    assert_eq!(found, [(Range::new(Pos::new(0, 26), Pos::new(0, 39)), [1.0, 0.0, 0.0, 1.0])]);
+    let declared = parse(&f.root.join("app/src/main/res/values/colors.xml"), FileKind::Values, colors_xml);
+    let lines: Vec<_> = colors(&f.modules, &files, &path, &declared).iter().map(|c| c.0.start.line).collect();
+    assert_eq!(lines, [1, 2], "a literal above an alias keeps document order");
+}
+
+#[test]
+fn view_binding_leads_to_the_layout() {
+    let layout = r#"<LinearLayout>
+    <TextView android:id="@+id/title_text" />
+    <TextView android:id="@+id/body" />
+</LinearLayout>"#;
+    let mut f = Fixture::new(&[
+        ("app/src/main/res/layout/note_row.xml", layout),
+        ("app/src/main/res/layout/other.xml", r#"<View android:id="@+id/title_text"/>"#),
+    ]);
+    let files = f.scan();
+    let from = f.root.join("app/src/main/java/A.kt");
+    let found = |text: &str, needle: &str, kotlin: bool| {
+        let pos = at(text, needle, 1);
+        binding_at(text, kotlin, pos).map(|b| f.short(binding_definitions(&f.modules, &files, &from, &b)))
+    };
+    let row = |line: u32| Some(vec![format!("app/src/main/res/layout/note_row.xml:{line}")]);
+    let kt =
+        "private var _binding: NoteRowBinding? = null\nval binding get() = _binding!!\nfun f() { binding.titleText }\n";
+    assert_eq!(found(kt, "NoteRowBinding", true), row(0));
+    assert_eq!(found(kt, "titleText", true), row(1));
+    let inflate = "val views = NoteRowBinding.inflate(layoutInflater)\nfun f() { views?.body; views.root }\n";
+    assert_eq!(found(inflate, "body", true), row(2));
+    assert_eq!(found(inflate, "root", true), row(0));
+    let java = "class A { NoteRowBinding holder; void f() { holder.titleText.setText(\"\"); } }";
+    assert_eq!(found(java, "titleText", false), row(1));
+    // Not a binding, a comment, or a field the layout has no id for.
+    assert_eq!(found("val a = other.titleText // NoteRowBinding", "titleText", true), None);
+    assert_eq!(found("// NoteRowBinding\n", "NoteRowBinding", true), None);
+    assert_eq!(found(kt.replace("titleText", "missing").as_str(), "missing", true), Some(vec![]));
+}
+
+#[test]
+fn android_attributes_complete_names_and_values() {
+    let mut attrs = Attrs::default();
+    attrs.read(
+        r#"<resources>
+    <!-- <attr name="commented" /> -->
+    <attr name="__removed1" />
+    <attr name="orientation"><enum name="horizontal" value="0" /><enum name="vertical" value="1" /></attr>
+    <attr name="gravity"><flag name="top" value="1" /><flag name="start" value="2" /></attr>
+    <declare-styleable name="View"><attr name="visible" format="boolean" /></declare-styleable>
+    <declare-styleable name="LinearLayout"><attr name="orientation" /></declare-styleable>
+    <declare-styleable name="LinearLayout_Layout"><attr name="gravity" /></declare-styleable>
+</resources>"#,
+    );
+    let complete = |before: &str| attr_completions(&attrs, false, before);
+    let names = |before: &str, preferred: bool| {
+        complete(before)
+            .map(|(_, found)| found.into_iter().filter(|a| !preferred || a.preferred).map(|a| a.label).collect())
+            .unwrap_or_else(Vec::new)
+    };
+    let linear = "<?xml version=\"1.0\"?>\n<LinearLayout android:orientation=\"vertical\"\n    andr";
+    let (column, found) = complete(linear).unwrap();
+    assert_eq!((column, found[0].insert.as_str()), (4, "android:gravity=\"$0\""));
+    assert_eq!(names(linear, false), ["android:gravity", "android:visible"], "one already there is left out");
+    assert_eq!(names("<LinearLayout>\n  <TextView ", true), ["android:gravity", "android:visible"]);
+    assert_eq!(names("<FrameLayout>\n  <TextView ", true), ["android:visible"]);
+    for none in ["<TextView app:", "<TextView ", "<resources>\n  text", "<!-- <View ", "<View android:x=\"1\">"] {
+        let found = names(none, false);
+        assert_eq!(found.is_empty(), none != "<TextView ", "{none}: {found:?}");
+    }
+    assert_eq!(names("<View android:orientation=\"", false), ["horizontal", "vertical"]);
+    let (column, found) = complete("<View android:gravity=\"top|st").unwrap();
+    assert_eq!((column, found.len()), (27, 2));
+    assert_eq!(names("<View android:visible=\"", false), ["true", "false"]);
+    assert!(complete("<View android:orientation=\"@").is_none());
+    assert!(complete("<View app:orientation=\"").is_none());
+}

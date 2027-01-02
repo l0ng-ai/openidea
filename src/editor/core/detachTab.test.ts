@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { registerSaveParticipant } from "@/editor/api";
 import { EditorController, fileKey, useTabs } from "./controller";
 import { createMemoryBackend } from "./backend";
 import { initialTabsState } from "./model/tabs";
@@ -9,6 +10,17 @@ import { ask } from "@/workbench/messages";
 import type * as Messages from "@/workbench/messages";
 import { registerEditorKind, type EditorDocumentLifecycle } from "@/workbench/contributions";
 import * as light from "./openLightweightEditor";
+import * as embedded from "./embeddedDocuments";
+
+const aux = vi.hoisted(() => ({ window: null as { kind: string; parent: string } | null, close: vi.fn() }));
+vi.mock("@/platform/auxWindow", async (original) => ({
+  ...(await original<typeof import("@/platform/auxWindow")>()),
+  auxiliaryWindow: () => aux.window,
+}));
+vi.mock("@tauri-apps/api/window", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/window")>()),
+  getCurrentWindow: () => ({ close: aux.close }),
+}));
 
 vi.mock("@/workbench/messages", async (original) => ({
   ...(await original<typeof Messages>()),
@@ -54,6 +66,65 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.mocked(ask).mockReset();
   useProject.setState({ project: null, settings: null });
+  aux.window = null;
+  aux.close.mockReset();
+});
+
+describe("returnTab", () => {
+  const openInWindow = async () => {
+    aux.window = { kind: "editor", parent: "main" };
+    const backend = createMemoryBackend({ [path]: "one\ntwo\n" });
+    ctrl = new EditorController(backend);
+    ctrl.start();
+    await ctrl.openFile(path, { focus: false });
+    const [pane, id] = current();
+    ctrl.slotFor(id)!.dispatchLocal({ changes: { from: 0, insert: "new " }, selection: { anchor: 9, head: 11 } });
+    return { backend, pane, id, model: ctrl.slotFor(id)!.model };
+  };
+
+  it("hands the unsaved document and its selection to the project window, then closes", async () => {
+    const { backend, pane, id, model } = await openInWindow();
+    const save = vi.spyOn(backend, "save");
+    const handOff = vi.spyOn(embedded, "handOff").mockResolvedValue();
+    expect(await ctrl.returnTab(pane, id)).toBe(true);
+    expect(handOff).toHaveBeenCalledWith("main", [model], [{ start: { line: 1, col: 1 }, end: { line: 1, col: 3 } }]);
+    expect(hasTab(id)).toBe(false);
+    expect(aux.close).toHaveBeenCalledOnce();
+    expect(ask).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(ctrl.manager.get(path)).toBeUndefined());
+  });
+
+  it("keeps the tab when the project window can't take it", async () => {
+    const { pane, id, model } = await openInWindow();
+    vi.spyOn(embedded, "handOff").mockRejectedValue(new Error("refused"));
+    expect(await ctrl.returnTab(pane, id)).toBe(false);
+    expect(hasTab(id)).toBe(true);
+    expect(model.getMeta().dirty).toBe(true);
+    expect(aux.close).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ level: "error", body: "refused" }));
+  });
+
+  it("is offered in an editor window only", async () => {
+    const { pane, id } = await openInWindow();
+    const tab = useTabs.getState().panes[pane]!.tabs.find((t) => t.id === id)!;
+    expect(ctrl.canReturnTab(tab)).toBe(true);
+    aux.window = { kind: "settings", parent: "main" };
+    expect(ctrl.canReturnTab(tab)).toBe(false);
+    aux.window = null;
+    expect(ctrl.canReturnTab(tab)).toBe(false);
+  });
+
+  it("shows a tab that comes back with its selection, even when the file is already open", async () => {
+    ctrl = new EditorController(createMemoryBackend({ [path]: "one\ntwo\n", "/p/b.ts": "b\n" }));
+    ctrl.start();
+    await ctrl.openFile(path, { focus: false });
+    const doc = ctrl.activeSlot!.model.doc;
+    await ctrl.openFile("/p/b.ts", { focus: false, preview: false });
+    await ctrl.adoptDocument(path, doc, { start: { line: 1, col: 1 }, end: { line: 1, col: 3 } });
+    await vi.waitFor(() => expect(ctrl.activePath()).toBe(path));
+    await vi.waitFor(() => expect(ctrl.activeSlot!.currentState().selection.main).toMatchObject({ from: 5, to: 7 }));
+  });
 });
 
 describe("detachTab", () => {
@@ -189,6 +260,55 @@ describe("detachTab", () => {
     finish();
     expect(await result).toBe(true);
     expect(hasTab(id)).toBe(false);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    "keeps the tab instead of saving over a file another program changed, deleted=%s",
+    async (deleted) => {
+      const backend = createMemoryBackend({ [path]: "original\n" });
+      ctrl = new EditorController(backend);
+      ctrl.start();
+      await ctrl.openFile(path, { focus: false });
+      const [pane, id] = current();
+      const model = ctrl.slotFor(id)!.model;
+      ctrl.slotFor(id)!.dispatchLocal({ changes: { from: 0, to: 8, insert: "edited" } });
+      if (deleted) backend.files.delete(path);
+      else backend.files.set(path, "external\n");
+      // The host refuses the write.
+      backend.autosave = vi.fn(async () => false);
+      notify.mockClear();
+      expect(await ctrl.detachTab(pane, id)).toBe(false);
+      expect(backend.files.get(path)).toBe(deleted ? undefined : "external\n");
+      expect(hasTab(id)).toBe(true);
+      expect(model.getMeta().dirty).toBe(true);
+      expect(commands.windowOpenFileInNewWindow).not.toHaveBeenCalled();
+      expect(ask).not.toHaveBeenCalled();
+      // The move says why it stopped, whatever became of the conflict's own notification.
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({ level: "warning", key: `app.open:${path}`, userInitiated: true }),
+      );
+    },
+  );
+
+  it("runs the explicit save's participants once when nothing changed on disk", async () => {
+    const backend = createMemoryBackend({ [path]: "original\n" });
+    backend.autosave = vi.fn(async (doc) => {
+      await backend.save(doc);
+      return true;
+    });
+    const beforeSave = vi.fn(async () => {});
+    const off = registerSaveParticipant({ id: "detach-test", order: 1, beforeSave });
+    onTestFinished(off);
+    ctrl = new EditorController(backend);
+    ctrl.start();
+    await ctrl.openFile(path, { focus: false });
+    const [pane, id] = current();
+    ctrl.slotFor(id)!.dispatchLocal({ changes: { from: 0, to: 8, insert: "edited" } });
+    expect(await ctrl.detachTab(pane, id)).toBe(true);
+    expect(beforeSave).toHaveBeenCalledOnce();
+    expect(backend.autosave).toHaveBeenCalledOnce();
+    expect(backend.files.get(path)).toBe("edited\n");
     expect(ask).not.toHaveBeenCalled();
   });
 

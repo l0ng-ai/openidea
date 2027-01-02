@@ -5,13 +5,19 @@ import { useProject } from "./project";
 
 type ResolvedAgentSettings = Required<AgentSettings>;
 
+/** Settings › Agents › General: default and bounds for `agents.idleReleaseMinutes` (0 = never release on idle). */
+export const DEFAULT_AGENT_IDLE_RELEASE_MINUTES = 5;
+export const AGENT_IDLE_RELEASE_LIMITS = { min: 0, max: 1440 };
+
 export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
   showContextUsage: true,
   showWorkTime: true,
   showUsageLimits: true,
   showCost: false,
+  showClaudeStatusLine: false,
   smoothText: true,
-  fitWindowWidth: false,
+  conversationWidth: "normal",
+  optimizePromptButton: true,
   dictationButton: true,
   readAloudVoice: "",
   readAloudSpeed: "normal",
@@ -29,11 +35,16 @@ export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
   expandToolOutput: false,
   sendWith: "enter",
   whileRunning: "queue",
+  attachOpenFile: true,
   newTaskApprovals: "bypass",
+  reviewEdits: false,
   networkRetryWindow: "1h",
   resumeInterrupted: "ask",
+  deleteAgentSessions: "ask",
   confirmTerminateOnClose: true,
+  idleReleaseMinutes: DEFAULT_AGENT_IDLE_RELEASE_MINUTES,
   defaults: {},
+  customModels: {},
   mcpServers: {},
   mcpRegistryUrl: "",
   skills: {},

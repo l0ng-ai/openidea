@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  English · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a>
+  English · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.az.md">Azərbaycanca</a> · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · <a href="README.ar.md">العربية</a> · <a href="README.uk.md">Українська</a>
 </p>
 
 <p align="center">
@@ -35,6 +35,9 @@ its search-everything habits — to a native app with a Rust core.
 Editor, code insight, debugger, Git, terminal, database and HTTP clients,
 for 60+ languages. Builds for macOS, Windows and Linux.
 
+OpenIDEA Mobile for iPhone, iPad and Android connects to your computer or server:
+see [Connect from a phone](https://openidea.sh/en/guide/remote/mobile#install-the-app).
+
 On macOS you can also install it with Homebrew:
 
 ```bash
@@ -45,7 +48,7 @@ brew install --cask l0ng-ai/tap/openidea
 
 <table>
   <tr>
-    <td width="180" align="center"><a href="https://openidea.hualong-ai.com/"><img src=".github/assets/hualong.png" alt="HuaLongAI" width="150"></a></td>
+    <td width="180" align="center"><a href="https://openidea.hualong-ai.com/"><picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/hualong-dark.png"><img src=".github/assets/hualong.png" alt="HuaLongAI" width="120"></picture></a></td>
     <td>Thanks to <strong>HuaLongAI</strong> for sponsoring this project!<br>HuaLongAI is a stable, efficient API relay service for Codex, DeepSeek and Claude models, with 100% direct access to official sources, undiluted models and an average SLA above 99.2%. It offers transparent, token-level billing you can verify line by line, plus enterprise contracts and invoices. <a href="https://openidea.hualong-ai.com/">Sign up through OpenIDEA to get $2 in free credit.</a></td>
   </tr>
 </table>
@@ -77,19 +80,20 @@ themes, file icons and languages. They run as sandboxed WebAssembly components;
 themes, icon themes and languages need no code at all.
 
 Install them from Settings › Plugins, or start your own with
-`openidea-plugin new` — see [Writing OpenIDEA plugins](https://openidea.sh/en/plugins).
+`openidea-plugin new` — see [Writing OpenIDEA plugins](https://openidea.sh/en/plugins/overview).
 The plugin API is still a preview.
 
 ## Community
 
 - [Discord](https://discord.gg/AsZqMgxZm) — questions, feedback and release news.
+- [@l0ng_ai on X](https://x.com/l0ng_ai) — notes on building OpenIDEA.
 - QQ group (ID `959996167`) — scan to join:
 
   <img src=".github/assets/qq-group-qr.png" alt="OpenIDEA QQ group QR code" width="200">
 
-- WeChat group — scan to join:
+- Scan to add us on WeChat for a group invite.
 
-  <img src=".github/assets/wechat-group-7.png" alt="WeChat group QR code" width="200">
+  <img src=".github/assets/wechat-contact.png" alt="QR code to add a WeChat contact" width="200">
 
 - Contributing: see [CONTRIBUTING.md](CONTRIBUTING.md) and the [contributor docs](https://openidea.sh/en/contribute/setup).
 

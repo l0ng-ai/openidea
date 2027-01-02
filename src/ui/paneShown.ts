@@ -1,4 +1,4 @@
-import { createContext, createElement, useContext, type ReactNode } from "react";
+import { createContext, createElement, use, useContext, type ReactNode } from "react";
 
 const PaneShown = createContext(true);
 
@@ -8,4 +8,8 @@ export function PaneShownProvider({ value, children }: { value: boolean; childre
   return createElement(PaneShown.Provider, { value: parentShown && value }, children);
 }
 
-export const usePaneShown = () => useContext(PaneShown);
+/**
+ * Whether this pane is visible. Pass `false` when the caller has nothing to pause or resume
+ * while hidden so switching kept-alive tabs skips re-rendering idle rows.
+ */
+export const usePaneShown = (subscribe = true) => (subscribe ? use(PaneShown) : true);

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { registerActions } from "@/platform/actions";
+import { useProject } from "@/platform/project";
 import { Composer } from "./Composer";
 import { updateComposer } from "./store";
 
@@ -47,6 +48,7 @@ function renderComposer() {
 afterEach(() => {
   cleanup();
   updateComposer(KEY, { text: "" });
+  useProject.setState({ settings: null });
   dispose?.();
   dispose = undefined;
 });
@@ -86,6 +88,14 @@ describe("composer optimize prompt", () => {
     expect(
       screen.getByRole("button", { name: "Optimize Prompt requires an agent with a read-only mode" }),
     ).toBeDisabled();
+  });
+
+  it("is hidden when Settings › Agents › General turns it off", () => {
+    registerOptimize();
+    updateComposer(KEY, { text: "add logout" });
+    useProject.setState({ settings: { agents: { optimizePromptButton: false } } as never });
+    renderComposer();
+    expect(screen.queryByRole("button", { name: "Optimize Prompt" })).toBeNull();
   });
 
   it("is disabled while the composer is read-only", () => {

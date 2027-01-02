@@ -23,43 +23,59 @@ import {
   type EditorDocContext,
 } from "@/editor/api";
 import { appendGeneratedRequests } from "../generatedRequests";
+import { applyHostVariable } from "../hostVariable";
+import { requestUrlAt } from "../urlIntention";
 import { executeAction } from "@/platform/actions";
 import { writeClipboardText } from "@/platform/clipboard";
+import { editorPrefs } from "@/platform/editorSettings";
 import { tx } from "@/platform/i18n";
-import { call, commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { gutterIconMarkup, iconMarkup, showContextMenu, type MenuItem } from "@/ui";
-import { notifications, type MenuGroupContext } from "@/workbench/contributions";
+import { notifications, onEndpointsChanged, type MenuGroupContext } from "@/workbench/contributions";
+import {
+  invalidateJaxrsEditorMemo,
+  jaxrsControllersForEditor,
+  jaxrsControllersSync,
+  mayHaveJaxrsControllers,
+} from "../jaxrs/routeIndex";
+import {
+  invalidateMicronautEditorMemo,
+  mayHaveMicronautControllers,
+  micronautControllersForEditor,
+  micronautControllersSync,
+} from "../micronaut/routeIndex";
 import { constantPool } from "./constants";
 import { springAt, springControllers, type Controller, type Endpoint } from "./endpoints";
 import { findClientItems } from "./feignNavigation";
-import { bodyLookup, findHost, renderRequest, requestAddress, skeleton, type SourceReader } from "./request";
+import { bodyLookup, findHost, renderRequest, requestAddress, skeleton } from "./request";
 import { parseSource } from "./source";
+import { GENERATE_REQUEST, GENERATE_CONTROLLER_REQUESTS, URL_ACTIONS, COPY_URL, MODULE_ENDPOINTS } from "./actionIds";
+import { sourceReader } from "./sourceReader";
 import styles from "../HttpClient.module.css";
 
 export const SPRING_LANGUAGES = new Set(["java", "kotlin"]);
-export const GENERATE_REQUEST = "http.generateSpringRequest";
-export const GENERATE_CONTROLLER_REQUESTS = "http.generateSpringControllerRequests";
-
-export const URL_ACTIONS = "http.springUrlActions";
-export const COPY_URL = "http.copySpringUrl";
-export const MODULE_ENDPOINTS = "http.showModuleEndpoints";
-
-export const sourceReader: SourceReader = {
-  read: async (path) => {
-    try {
-      return await call(commands.fsReadText(path));
-    } catch {
-      return null;
-    }
-  },
-  filesNamed: (name) => call(commands.findFilesNamed(name)),
-};
 
 /** Controllers of `text`, with the other classes' constants loaded so far. */
 function controllersIn(text: string): Controller[] {
   return springControllers(text, (file) => constantPool().resolverFor(file));
+}
+
+/** JAX-RS and Micronaut controllers: `jaxrs` below, since both get the same icons and actions. */
+const jaxrsAndMicronautSync = (root: string | null, path: string, text: string): Controller[] => [
+  ...jaxrsControllersSync(root, path, text),
+  ...micronautControllersSync(root, path, text),
+];
+
+const mayHaveJaxrsOrMicronaut = (root: string | null, path: string, text: string): boolean =>
+  mayHaveJaxrsControllers(root, path, text) || mayHaveMicronautControllers(text);
+
+function allControllersIn(sourcePath: string, text: string): { spring: Controller[]; jaxrs: Controller[] } {
+  const root = useProject.getState().project?.root ?? null;
+  return {
+    spring: controllersIn(text),
+    jaxrs: jaxrsAndMicronautSync(root, sourcePath, text),
+  };
 }
 
 /** One request per endpoint (`paths[i]` picks another path of the mapping). */
@@ -74,7 +90,7 @@ export async function generateRequests(sourcePath: string, text: string, targets
   try {
     const root = useProject.getState().project?.root ?? null;
     const [host, lookup] = await Promise.all([
-      findHost(sourcePath, root, sourceReader),
+      findHost(sourcePath, root, sourceReader, targets[0]!.endpoint.framework === "Spring"),
       bodyLookup(
         sourcePath,
         parseSource(text),
@@ -89,7 +105,7 @@ export async function generateRequests(sourcePath: string, text: string, targets
         body: endpoint.bodyType ? skeleton(endpoint.bodyType, lookup) : undefined,
       }),
     );
-    await appendGeneratedRequests(blocks);
+    await appendGeneratedRequests(await applyHostVariable(blocks, host));
   } catch (err) {
     notifications().notify({
       level: "error",
@@ -128,16 +144,35 @@ function controllerItems(sourcePath: string, text: string, c: Controller): MenuI
     : [];
 }
 
+/** Innermost controller and endpoint across Spring, JAX-RS and Micronaut at `offset` (Spring wins range ties). */
+function controllerAt(
+  spring: Controller[],
+  jaxrs: Controller[],
+  offset: number,
+): { controller: Controller | null; endpoint: Endpoint | null; framework: "spring" | "jaxrs" } {
+  const s = springAt(spring, offset);
+  const j = springAt(jaxrs, offset);
+  if (s.controller && j.controller) {
+    const sSpan = s.controller.range.to - s.controller.range.from;
+    const jSpan = j.controller.range.to - j.controller.range.from;
+    // Micronaut's `@Controller` reads as a Spring one without mappings.
+    const springIsEmpty = jSpan === sSpan && !s.controller.endpoints.length;
+    return jSpan < sSpan || springIsEmpty ? { ...j, framework: "jaxrs" } : { ...s, framework: "spring" };
+  }
+  return s.controller ? { ...s, framework: "spring" } : { ...j, framework: "jaxrs" };
+}
+
 /** Editor context menu items for the caret at `offset`: the generate actions (a path choice for several paths). */
 export function springMenuItems(sourcePath: string, text: string, offset: number): MenuItem[] {
-  const { controller, endpoint } = springAt(controllersIn(text), offset);
+  const { spring, jaxrs } = allControllersIn(sourcePath, text);
+  const { controller, endpoint, framework } = controllerAt(spring, jaxrs, offset);
   const items: MenuItem[] = [];
   if (endpoint)
     items.push(
       endpoint.paths.length > 1
         ? generateRequestItem(sourcePath, text, endpoint)
         : { kind: "action", action: GENERATE_REQUEST, icon: "file-http" },
-      ...findClientItems(sourcePath, text, endpoint.offset),
+      ...(framework === "spring" ? findClientItems(sourcePath, text, endpoint.offset) : []),
     );
   if (controller?.endpoints.length)
     items.push({ kind: "action", action: GENERATE_CONTROLLER_REQUESTS, icon: "file-http" });
@@ -160,7 +195,9 @@ export function springTarget(arg?: unknown) {
   const { offset, path } = (arg ?? {}) as { offset?: number; path?: string };
   const text = e.view.state.doc.toString();
   const at = offset ?? e.view.state.selection.main.head;
-  return { view: e.view, sourcePath: e.ctx.path, text, at, path, ...springAt(controllersIn(text), at) };
+  const { spring, jaxrs } = allControllersIn(e.ctx.path, text);
+  const { controller, endpoint, framework } = controllerAt(spring, jaxrs, at);
+  return { view: e.view, sourcePath: e.ctx.path, text, at, path, controller, endpoint, framework };
 }
 
 /** The generate actions at the caret of the active editor. */
@@ -189,6 +226,7 @@ export async function generateAtCaret(scope: "endpoint" | "controller", arg?: un
 interface Mark {
   pos: number;
   offset: number;
+  framework: "spring" | "jaxrs";
   /** Endpoint key or the controller's name. */
   key: string;
   title: string;
@@ -206,28 +244,37 @@ const marksField = StateField.define<Mark[]>({
   },
 });
 
-function computeMarks(state: EditorState, controllers: Controller[]): Mark[] {
+function computeMarks(state: EditorState, spring: Controller[], jaxrs: Controller[]): Mark[] {
   const doc = state.doc;
   const marks: Mark[] = [];
   const lineStart = (offset: number) => doc.lineAt(Math.min(offset, doc.length)).from;
-  for (const c of controllers) {
-    if (c.endpoints.length)
-      marks.push({
-        pos: lineStart(c.offset),
-        offset: c.offset,
-        key: `class:${c.name}`,
-        title: "Generate Requests for Controller",
-        items: (path, text) => controllerItems(path, text, c),
-      });
-    for (const e of c.endpoints)
-      marks.push({
-        pos: lineStart(e.offset),
-        offset: e.offset,
-        key: `${e.httpMethod} ${e.paths.join(",")}`,
-        title: `${e.httpMethod} ${e.paths[0] ?? "/"}`,
-        items: (path, text) => [generateRequestItem(path, text, e), ...findClientItems(path, text, e.offset)],
-      });
-  }
+  const push = (controllers: Controller[], framework: "spring" | "jaxrs") => {
+    for (const c of controllers) {
+      if (c.endpoints.length)
+        marks.push({
+          pos: lineStart(c.offset),
+          offset: c.offset,
+          framework,
+          key: `${framework}:class:${c.name}`,
+          title: "Generate Requests for Controller",
+          items: (path, text) => controllerItems(path, text, c),
+        });
+      for (const e of c.endpoints)
+        marks.push({
+          pos: lineStart(e.offset),
+          offset: e.offset,
+          framework,
+          key: `${framework}:${e.httpMethod} ${e.paths.join(",")}`,
+          title: `${e.httpMethod} ${e.paths[0] ?? "/"}`,
+          items: (path, text) => [
+            generateRequestItem(path, text, e),
+            ...(framework === "spring" ? findClientItems(path, text, e.offset) : []),
+          ],
+        });
+    }
+  };
+  push(spring, "spring");
+  push(jaxrs, "jaxrs");
   // One icon per line (the first wins).
   return marks.filter((m, i) => marks.findIndex((x) => x.pos === m.pos) === i);
 }
@@ -275,6 +322,13 @@ const urlsField = StateField.define<DecorationSet>({
   },
   provide: (f) => EditorView.decorations.from(f),
 });
+
+/** Settings › Editor › Inlay Hints › URL paths, for a file of `language`. */
+function urlIconsOn(language: string): boolean {
+  const { inlay } = editorPrefs();
+  const shown = useProject.getState().settings?.editor?.inlayHints !== false;
+  return shown && inlay.urlPaths && !inlay.disabledLanguages.includes(language);
+}
 
 function computeUrls(state: EditorState, controllers: Controller[]): DecorationSet {
   const offsets = controllers.flatMap((c) => [...c.urls, ...c.endpoints.flatMap((e) => e.urls)]);
@@ -330,7 +384,8 @@ export async function copyUrlAtCaret(arg?: unknown): Promise<void> {
   }
   try {
     const root = useProject.getState().project?.root ?? null;
-    await writeClipboardText(requestAddress(await findHost(target.sourcePath, root, sourceReader), path));
+    const host = await findHost(target.sourcePath, root, sourceReader, target.framework === "spring");
+    await writeClipboardText(requestAddress(host, path));
   } catch (err) {
     notifications().notify({
       level: "error",
@@ -346,16 +401,22 @@ class SpringMarker extends GutterMarker {
     super();
   }
   override eq(other: GutterMarker): boolean {
-    return other instanceof SpringMarker && other.mark.key === this.mark.key && other.mark.title === this.mark.title;
+    return (
+      other instanceof SpringMarker &&
+      other.mark.framework === this.mark.framework &&
+      other.mark.key === this.mark.key &&
+      other.mark.title === this.mark.title
+    );
   }
   override toDOM(): Node {
     const el = document.createElement("div");
     el.className = styles.runMarker ?? "";
-    el.dataset.iconSource = "spring";
+    el.dataset.iconSource = this.mark.framework;
     el.title = this.mark.title;
     el.setAttribute("role", "button");
     el.setAttribute("aria-label", this.mark.title);
-    el.innerHTML = gutterIconMarkup("gutter-spring-request") ?? "";
+    el.innerHTML =
+      gutterIconMarkup(this.mark.framework === "spring" ? "gutter-spring-request" : "gutter-endpoint") ?? "";
     return el;
   }
 }
@@ -367,8 +428,22 @@ export function springEditorExtension(ctx: EditorDocContext): Extension {
   const path = ctx.path;
   const detector = ViewPlugin.fromClass(
     class {
+      seq = 0;
       timer: ReturnType<typeof setTimeout> | undefined;
+      unsubscribeEndpoints: () => void;
+      unsubscribeProject: () => void;
+      urlIcons = urlIconsOn(ctx.language);
       constructor(readonly view: EditorView) {
+        this.unsubscribeEndpoints = onEndpointsChanged(() => {
+          const text = this.view.state.doc.toString();
+          const root = useProject.getState().project?.root ?? null;
+          // Every framework can take a path from a dependency, even with the editor text unchanged.
+          if (this.view.state.field(marksField).length || mayHaveJaxrsOrMicronaut(root, path, text)) this.schedule(0);
+        });
+        this.unsubscribeProject = useProject.subscribe((state, previous) => {
+          if (state.project?.root !== previous.project?.root || urlIconsOn(ctx.language) !== this.urlIcons)
+            this.schedule(0);
+        });
         this.schedule(0);
       }
       update(u: ViewUpdate) {
@@ -376,23 +451,52 @@ export function springEditorExtension(ctx: EditorDocContext): Extension {
       }
       schedule(delay: number) {
         clearTimeout(this.timer);
+        // Bump seq immediately so an in-flight async resolution cannot apply stale offsets after a new edit.
+        const seq = ++this.seq;
         this.timer = setTimeout(() => {
-          const controllers = controllersIn(this.view.state.doc.toString());
-          const found = computeMarks(this.view.state, controllers);
-          const urls = computeUrls(this.view.state, controllers);
-          if (!RangeSet.eq([this.view.state.field(urlsField)], [urls]))
-            this.view.dispatch({ effects: setUrls.of(urls) });
-          const cur = this.view.state.field(marksField);
-          const same =
-            cur.length === found.length &&
-            cur.every((m, i) => m.pos === found[i]!.pos && m.offset === found[i]!.offset && m.key === found[i]!.key);
-          if (!same) this.view.dispatch({ effects: setMarks.of(found) });
-          // Paths built from other classes' constants: load those classes, then mark again.
-          if (found.length) {
-            const pool = constantPool();
-            void pool.load([parseSource(this.view.state.doc.toString())]).then((loaded) => {
-              if (loaded && pool === constantPool() && !this.destroyed) this.schedule(0);
-            });
+          const doc = this.view.state.doc;
+          const text = doc.toString();
+          const root = useProject.getState().project?.root ?? null;
+          const spring = controllersIn(text);
+          const apply = (jaxrs: Controller[]) => {
+            if (this.destroyed || seq !== this.seq || this.view.state.doc !== doc) return;
+            const found = computeMarks(this.view.state, spring, jaxrs);
+            this.urlIcons = urlIconsOn(ctx.language);
+            const urls = this.urlIcons ? computeUrls(this.view.state, [...spring, ...jaxrs]) : Decoration.none;
+            if (!RangeSet.eq([this.view.state.field(urlsField)], [urls]))
+              this.view.dispatch({ effects: setUrls.of(urls) });
+            const cur = this.view.state.field(marksField);
+            const same =
+              cur.length === found.length &&
+              cur.every(
+                (m, i) =>
+                  m.pos === found[i]!.pos &&
+                  m.offset === found[i]!.offset &&
+                  m.framework === found[i]!.framework &&
+                  m.key === found[i]!.key,
+              );
+            if (!same) this.view.dispatch({ effects: setMarks.of(found) });
+            // Paths built from other classes' constants: load those classes, then mark again.
+            if (found.length || urls.size > 0 || mayHaveJaxrsOrMicronaut(root, path, text)) {
+              const pool = constantPool();
+              void pool.load([parseSource(text)]).then((loaded) => {
+                if (loaded && pool === constantPool() && !this.destroyed) {
+                  invalidateJaxrsEditorMemo();
+                  invalidateMicronautEditorMemo();
+                  this.schedule(0);
+                }
+              });
+            }
+          };
+          const hadJaxrs = this.view.state.field(marksField).some((m) => m.framework === "jaxrs");
+          apply(jaxrsAndMicronautSync(root, path, text));
+          if (root && (hadJaxrs || mayHaveJaxrsOrMicronaut(root, path, text))) {
+            void Promise.all([
+              jaxrsControllersForEditor(root, path, text),
+              micronautControllersForEditor(root, path, text),
+            ])
+              .then((found) => apply(found.flat()))
+              .catch(() => undefined);
           }
         }, delay);
       }
@@ -400,14 +504,17 @@ export function springEditorExtension(ctx: EditorDocContext): Extension {
       destroy() {
         this.destroyed = true;
         clearTimeout(this.timer);
+        this.unsubscribeEndpoints();
+        this.unsubscribeProject();
       }
     },
   );
   const intentions = (view: EditorView): ContributedIntention[] => {
-    // Only files that have mappings (the gutter found some) are parsed again here.
-    if (!view.state.field(marksField, false)?.length) return [];
+    // Only files that have mappings (the gutter or URL icons found some) are parsed again here.
+    if (!view.state.field(marksField, false)?.length && view.state.field(urlsField, false)?.size === 0) return [];
     const text = view.state.doc.toString();
-    const { controller, endpoint } = springAt(controllersIn(text), view.state.selection.main.head);
+    const { spring, jaxrs } = allControllersIn(path, text);
+    const { controller, endpoint } = controllerAt(spring, jaxrs, view.state.selection.main.head);
     const out: ContributedIntention[] = [];
     // "Actions for URL" on the lines that show the globe.
     const line = view.state.doc.lineAt(view.state.selection.main.head);
@@ -423,7 +530,8 @@ export function springEditorExtension(ctx: EditorDocContext): Extension {
         icon: "web",
         run: () => urlActionsAtCaret(),
       });
-    if (endpoint)
+    // On a URL in the method's body the same action makes a request to that URL.
+    if (endpoint && !requestUrlAt(view.state, view.state.selection.main.head, ctx.language))
       out.push({
         id: GENERATE_REQUEST,
         label: "Generate Request in HTTP Client",
@@ -452,17 +560,26 @@ export function springEditorExtension(ctx: EditorDocContext): Extension {
     // In the shared icon area, after the run icons.
     iconAreaSource.of({
       order: 30,
-      markers: (view) =>
-        gutterIconsOn(view.state, "springRequests")
+      markers: (view) => {
+        if (!gutterIconsOn(view.state)) return RangeSet.empty;
+        const springOn = gutterIconsOn(view.state, "springRequests");
+        const visible = view.state.field(marksField).filter((m) => m.framework !== "spring" || springOn);
+        return visible.length
           ? RangeSet.of(
-              view.state.field(marksField).map((m) => new SpringMarker(m).range(m.pos)),
+              visible.map((m) => new SpringMarker(m).range(m.pos)),
               true,
             )
-          : RangeSet.empty,
+          : RangeSet.empty;
+      },
       mousedown: (view, block, event) => {
-        if (event.button !== 0 || !gutterIconsOn(view.state, "springRequests")) return false;
-        const el = (event.target as HTMLElement).closest?.('[data-icon-source="spring"]') as HTMLElement | null;
-        const mark = el && view.state.field(marksField).find((m) => m.pos === block.from);
+        if (event.button !== 0 || !gutterIconsOn(view.state)) return false;
+        const springOn = gutterIconsOn(view.state, "springRequests");
+        const el = (event.target as HTMLElement).closest?.(
+          '[data-icon-source="spring"], [data-icon-source="jaxrs"]',
+        ) as HTMLElement | null;
+        const mark =
+          el &&
+          view.state.field(marksField).find((m) => m.pos === block.from && (m.framework !== "spring" || springOn));
         if (!el || !mark) return false;
         const rect = el.getBoundingClientRect();
         event.preventDefault();

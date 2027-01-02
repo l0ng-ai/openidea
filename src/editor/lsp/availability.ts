@@ -61,9 +61,12 @@ export function onLspRefresh(kind: LspRefreshKind, fn: () => void): () => void {
     if (e.status === "starting") starting.add(e.server);
     else if (e.status === "ready" && starting.delete(e.server)) fn();
   });
+  // A running server may serve the document from now on, or no longer.
+  const offTrust = onIdeEvent("fileTrustChanged", fn);
   return () => {
     offRefresh();
     offStatus();
+    offTrust();
   };
 }
 
@@ -168,7 +171,12 @@ export function onServerSettled(fn: () => void): () => void {
 
 export function installAvailabilityEvents(): () => void {
   trackSpells();
-  return onIdeEvent("languageServer", (e) => {
+  const offStatus = onIdeEvent("languageServer", (e) => {
     if (e.status === "ready") clearBackoffs();
   });
+  const offTrust = onIdeEvent("fileTrustChanged", clearBackoffs);
+  return () => {
+    offStatus();
+    offTrust();
+  };
 }

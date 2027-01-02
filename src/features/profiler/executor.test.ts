@@ -5,6 +5,7 @@ const ipc = vi.hoisted(() => ({
   prepare: vi.fn(),
   collect: vi.fn(),
   gc: vi.fn(),
+  jfrDump: vi.fn(),
   notify: vi.fn(),
   action: vi.fn(),
 }));
@@ -22,6 +23,7 @@ vi.mock("@/platform/ipc", async (real) => ({
     profilerPrepare: ipc.prepare,
     profilerCollect: ipc.collect,
     profilerGcBeforeStop: ipc.gc,
+    profilerJfrDumpBeforeStop: ipc.jfrDump,
   },
   isTauri: () => true,
 }));
@@ -55,6 +57,7 @@ beforeEach(() => {
   ipc.prepare.mockReset();
   ipc.collect.mockReset();
   ipc.gc.mockReset();
+  ipc.jfrDump.mockReset();
   ipc.notify.mockReset();
   ipc.action.mockReset();
   ipc.prepare.mockImplementation(() => ok({ status: "ready", launch: config, spec: { id: "s" } }));
@@ -135,9 +138,21 @@ describe("profiler executors", () => {
     }
   });
 
-  it("only live objects has beforeStop", async () => {
+  it("a JFR run asks the JVM to write its recording before Stop, and a failure lets the Stop go on", async () => {
+    const spec = { kind: "jfr", file: "/p/recording.jfr", root: "/p", mode: "cpu" };
+    ipc.prepare.mockImplementation(() => ok({ status: "ready", launch: config, spec }));
+    const launch = await profilerExecutor("cpu").prepare(config);
+    ipc.jfrDump.mockImplementationOnce(() => ok(true));
+    await launch!.beforeStop!(7 as never);
+    expect(ipc.jfrDump).toHaveBeenCalledWith(7, spec);
+    ipc.jfrDump.mockImplementationOnce(() => Promise.resolve({ status: "error", error: "boom" }));
+    await expect(launch!.beforeStop!(7 as never)).resolves.toBeUndefined();
+  });
+
+  it("only live objects and JFR runs have beforeStop", async () => {
     const has = async (mode: "cpu" | "allocations" | "liveObjects") =>
       typeof (await profilerExecutor(mode).prepare(config))!.beforeStop;
+    // A spec of another profiler (async-profiler, py-spy): nothing to do before Stop.
     expect(await has("cpu")).toBe("undefined");
     expect(await has("allocations")).toBe("undefined");
     expect(await has("liveObjects")).toBe("function");

@@ -20,7 +20,8 @@ vi.mock("@/platform/actions", async (original) => ({
 const diff = vi.hoisted(() => ({ show: vi.fn(), changes: vi.fn(() => []) }));
 vi.mock("../logChanges", () => ({ showChangesDiff: diff.show, toLogChanges: diff.changes }));
 
-import { showSyncCommits, SyncCommitsPopupHost, useSyncCommits } from "../SyncCommitsPopup";
+import { SyncCommitsPopupHost } from "../SyncCommitsPopup";
+import { showSyncCommits, useSyncCommits } from "../syncCommitsState";
 
 const commit = (id: string, summary: string, author = "Ada Lovelace"): Commit => ({
   id,
@@ -82,6 +83,7 @@ describe("incoming and outgoing commits popup", () => {
       "/p",
       expect.objectContaining({
         range: "refs/remotes/published/review..refs/heads/main",
+        listOnly: true,
       }),
     );
   });

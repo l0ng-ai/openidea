@@ -2,7 +2,6 @@
 import { create } from "zustand";
 import { executeAction, getAction } from "@/platform/actions";
 import {
-  call,
   commands,
   IpcError,
   isCancelled,
@@ -12,7 +11,7 @@ import {
   type RecentProjectGroup,
   type RemoteTarget,
 } from "@/platform/ipc";
-import { closeProject, confirmLeaveProject, openProject, useProject } from "@/platform/project";
+import { confirmLeaveProject, openProject, useProject } from "@/platform/project";
 import {
   connectRemote,
   forgetRemote,
@@ -21,13 +20,15 @@ import {
   remoteLocation,
   resolveRemoteLocation,
   sameTarget,
+  shownPath,
   targetName,
+  type DevContainerOpening,
 } from "@/platform/remote";
 import { tx } from "@/platform/i18n";
 import { fuzzyMatch } from "@/ui";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
-import { openRemoteProject, type ProjectWindowOverride } from "@/workbench/projectWindow";
+import { openRemoteProject, requestProjectWindow, type ProjectWindowOverride } from "@/workbench/projectWindow";
 
 interface RecentState {
   projects: RecentProject[];
@@ -102,6 +103,7 @@ const REMOTE_KIND_LABEL: Record<RemoteTarget["kind"], string> = {
   ssh: "SSH",
   wsl: "WSL",
   devContainer: "Dev Container",
+  sshDevContainer: "Dev Container",
   iroh: "P2P",
 };
 
@@ -112,7 +114,7 @@ function remoteDetails(
   if (!r) return null;
   const host =
     recentRemotes().find((x) => sameTarget(x.target, r.target) && x.path === r.path)?.host || targetName(r.target);
-  return { kind: r.target.kind, kindLabel: REMOTE_KIND_LABEL[r.target.kind], host, path: r.path };
+  return { kind: r.target.kind, kindLabel: REMOTE_KIND_LABEL[r.target.kind], host, path: shownPath(r.target, r.path) };
 }
 
 export async function removeRecent(path: string) {
@@ -170,18 +172,13 @@ async function openRecentNow(
     return false;
   }
   if (import.meta.env.VITE_OPENIDEA_PHONE) {
-    const { directPhoneProject, forgetPhoneProject, lastPhoneProject, openPhoneProject } =
-      await import("@/phone/project");
-    const direct = directPhoneProject(project.path);
-    if (!direct && lastPhoneProject() === project.path) return true;
+    const { switchPhoneProject, lastPhoneProject, openPhoneProject } = await import("@/phone/project");
+    const switching = switchPhoneProject(project.path);
+    if (switching) return switching;
+    if (lastPhoneProject() === project.path) return true;
     if (!(await confirmLeaveProject(false))) return false;
     useRecent.setState({ opening: project.path });
     try {
-      if (direct) {
-        await closeProject();
-        forgetPhoneProject();
-        return await direct();
-      }
       const next = await openPhoneProject(project.path);
       useProject.setState({ project: next, settings: next.settings, lightEdit: false });
       return true;
@@ -206,7 +203,7 @@ async function openRecentNow(
   useRecent.setState({ opening: project.path });
   let preparedClose = false;
   try {
-    const outcome = await call(commands.windowOpenProject(project.path, false, [], false));
+    const outcome = await requestProjectWindow(project.path, false);
     if (outcome.kind !== "current") return true;
     if (current || useProject.getState().lightEdit) {
       if (!(await confirmLeaveProject())) return false;
@@ -247,9 +244,9 @@ async function openRemote(
   remote: { target: RemoteTarget; path: string },
   override?: ProjectWindowOverride | null,
 ): Promise<boolean> {
-  const here = async () => {
+  const here = async (opening?: DevContainerOpening) => {
     useRecent.setState({ opening: project.path });
-    await connectRemote(remote.target, remote.path);
+    await connectRemote(remote.target, remote.path, opening);
   };
   try {
     return override

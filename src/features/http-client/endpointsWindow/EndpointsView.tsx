@@ -3,7 +3,6 @@
  * grouped by module, and details with the generated HTTP Client request.
  */
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { create } from "zustand";
 import clsx from "clsx";
 import { tx } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
@@ -28,7 +27,7 @@ import {
   type TreeRowState,
 } from "@/ui";
 import { endpointRequest, renderEndpoint } from "../endpoints";
-import { appendGeneratedRequests } from "../generatedRequests";
+import { appendGeneratedRequests, generatedRequestsPath } from "../generatedRequests";
 import { runRequest } from "../store";
 import {
   distinct,
@@ -42,91 +41,7 @@ import {
 } from "./model";
 import { refreshEndpoints, useEndpoints } from "./store";
 import styles from "./EndpointsView.module.css";
-
-export const ENDPOINTS_WINDOW = "endpoints";
-const OPTIONS_KEY = "openidea.endpoints.view.v1";
-
-interface ViewOptions {
-  groupByFile: boolean;
-  autoscroll: boolean;
-  details: boolean;
-}
-
-function loadOptions(): Partial<ViewOptions> {
-  try {
-    return JSON.parse(globalThis.localStorage?.getItem(OPTIONS_KEY) ?? "{}") as Partial<ViewOptions>;
-  } catch {
-    return {};
-  }
-}
-
-export const useEndpointsViewOptions = create<ViewOptions>(() => ({
-  groupByFile: false,
-  autoscroll: false,
-  details: true,
-  ...loadOptions(),
-}));
-
-useEndpointsViewOptions.subscribe((s) => {
-  try {
-    globalThis.localStorage?.setItem(OPTIONS_KEY, JSON.stringify(s));
-  } catch {
-    /* storage unavailable */
-  }
-});
-
-type DetailsTab = "http" | "docs";
-
-interface ViewState {
-  query: string;
-  hiddenModules: Set<string>;
-  hiddenTypes: Set<string>;
-  hiddenFrameworks: Set<string>;
-  collapsed: Set<string>;
-  tab: DetailsTab;
-  currentId: string | null;
-  /** Show All Endpoints of Module: only the endpoints of this module folder. */
-  scope: string | null;
-}
-
-export const useEndpointsView = create<ViewState>(() => ({
-  query: "",
-  hiddenModules: new Set(),
-  hiddenTypes: new Set(),
-  hiddenFrameworks: new Set(),
-  collapsed: new Set(),
-  tab: "http",
-  currentId: null,
-  scope: null,
-}));
-
-export function resetEndpointsView(): void {
-  useEndpointsView.setState({
-    query: "",
-    hiddenModules: new Set(),
-    hiddenTypes: new Set(),
-    hiddenFrameworks: new Set(),
-    collapsed: new Set(),
-    currentId: null,
-    scope: null,
-  });
-}
-
-/** Only the endpoints of the module at `dir`, whatever was filtered or searched before. */
-export function showModuleEndpoints(dir: string): void {
-  resetEndpointsView();
-  useEndpointsView.setState({ scope: dir });
-}
-
-export function useEndpointsHeaderMenu(): MenuItem[] {
-  const o = useEndpointsViewOptions();
-  const toggle = (key: keyof ViewOptions) => () => useEndpointsViewOptions.setState({ [key]: !o[key] });
-  return [
-    { id: "group", label: "Group by File", checked: o.groupByFile, run: toggle("groupByFile") },
-    { id: "details", label: "Show Details", checked: o.details, run: toggle("details") },
-    { id: "autoscroll", label: "Autoscroll to Source", checked: o.autoscroll, run: toggle("autoscroll") },
-  ];
-}
+import { type DetailsTab, ENDPOINTS_WINDOW, useEndpointsViewOptions, useEndpointsView } from "./viewState";
 
 type Node =
   | { kind: "module"; key: string; name: string; endpoints: EndpointRow[] }
@@ -162,16 +77,46 @@ export function useVisibleEndpoints(): EndpointRow[] {
   );
 }
 
+const moduleKey = (module: string) => `module:${module}`;
+const fileKey = (module: string, file: string) => `file:${module}:${file}`;
+
+/** Collapses every module and file node of the endpoints read so far; nodes that appear later start expanded. */
+function collapseAllEndpoints(): void {
+  const keys = new Set<string>();
+  for (const e of useEndpoints.getState().endpoints) {
+    keys.add(moduleKey(e.module));
+    keys.add(fileKey(e.module, e.file));
+  }
+  useEndpointsView.setState({ collapsed: keys });
+}
+
 export function EndpointsHeaderActions() {
   const loading = useEndpoints((s) => s.loading);
+  const empty = useVisibleEndpoints().length === 0;
   return (
-    <IconButton
-      icon="refresh"
-      size="small"
-      title="Refresh"
-      disabled={loading}
-      onClick={() => void refreshEndpoints()}
-    />
+    <>
+      <IconButton
+        icon="refresh"
+        size="small"
+        title="Refresh"
+        disabled={loading}
+        onClick={() => void refreshEndpoints()}
+      />
+      <IconButton
+        icon="expand-all"
+        size="small"
+        title="Expand All"
+        disabled={empty}
+        onClick={() => useEndpointsView.setState({ collapsed: new Set() })}
+      />
+      <IconButton
+        icon="collapse-all"
+        size="small"
+        title="Collapse All"
+        disabled={empty}
+        onClick={collapseAllEndpoints}
+      />
+    </>
   );
 }
 
@@ -335,7 +280,11 @@ function HttpClientTab({ endpoint: e }: { endpoint: EndpointRow }) {
       });
   }, [block]);
   const submit = () => {
-    if (block) void runRequest(null, block, 0);
+    // As the scratch file, so the same environment resolves the host variable.
+    if (block)
+      void generatedRequestsPath()
+        .catch(() => null)
+        .then((path) => runRequest(path, block, 0));
   };
   const openInEditor = () => {
     if (!block) return;
@@ -477,7 +426,7 @@ export function EndpointsView() {
     () =>
       groupBy(endpoints, (e) => e.module).map((g) => ({
         kind: "module",
-        key: `module:${g.key}`,
+        key: moduleKey(g.key),
         name: g.key,
         endpoints: g.endpoints,
       })),
@@ -488,7 +437,7 @@ export function EndpointsView() {
       const leaf = (e: EndpointRow): Node => ({ kind: "endpoint", key: e.id, endpoint: e });
       if (n.kind === "module")
         return grouped
-          ? groupBy(n.endpoints, (e) => e.file).map((g) => ({ kind: "file", key: `file:${n.name}:${g.key}`, group: g }))
+          ? groupBy(n.endpoints, (e) => e.file).map((g) => ({ kind: "file", key: fileKey(n.name, g.key), group: g }))
           : n.endpoints.map(leaf);
       if (n.kind === "file") return n.group.endpoints.map(leaf);
       return undefined;
@@ -502,7 +451,7 @@ export function EndpointsView() {
       keys.add(m.key);
       if (grouped)
         for (const g of groupBy(m.endpoints, (e) => e.file)) {
-          const key = `file:${m.name}:${g.key}`;
+          const key = fileKey(m.name, g.key);
           if (!collapsed.has(key)) keys.add(key);
         }
     }

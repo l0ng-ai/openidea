@@ -46,7 +46,7 @@ pub async fn clipboard_text(app: AppHandle) -> IdeResult<Option<String>> {
 A missing list entry, or a list entry without a declaration, fails to compile. The crate docs of `ide-command` describe every option. The conventions:
 
 - every command returns `IdeResult<T>` (it rejects with `IdeError` in JS);
-- every command declares its [trust class](/en/contribute/security#project-trust-and-restricted-mode): `always`, `outside_restricted` (no project or a trusted one) or `trusted`;
+- every command declares its [trust class](/en/contribute/security#project-trust-and-restricted-mode): `always`, `outside_restricted` (no project or a trusted one), `outside_project` (also a window editing loose files) or `trusted`;
 - project-scoped commands resolve the project from the calling window;
 - streaming results use a `Channel<T>` argument; cancellable requests take a UI-allocated `RequestId` and are cancelled via `cancel_request`.
 
@@ -107,22 +107,16 @@ Conversion to and from byte offsets lives in `ide-text`. Convert at the edge of 
 
 High-volume or incremental results go through a `Channel<T>` argument, not the event bus. Find in Files:
 
-```rust src-tauri/src/commands/search.rs
-/// Find in Files. Results stream through `on_event`; ends with `Done`.
-/// Cancel with `cancel_request(request)`.
-#[tauri::command]
-#[specta::specta]
+```rust crates/ide-host/src/ops/search.rs
+#[command(trust = always)]
 pub async fn search_start(
-    window: Window,
-    state: State<'_, AppState>,
+    host: &Host,
+    window: &str,
     request: RequestId,
-    query: SearchQuery,
+    mut query: SearchQuery,
     on_event: Channel<SearchEvent>,
 ) -> IdeResult<()> {
-    let emit = std::sync::Arc::new(move |e| {
-        let _ = on_event.send(e);
-    });
-    ide_host::ops::search::start(&state.host, window.label(), request, query, emit).await
+    // ...
 }
 ```
 
@@ -153,16 +147,22 @@ void commands.cancelRequest(request);
 ```
 
 ```rust crates/ide-host/src/ops/search.rs
+let project = host.project(window)?;
 let cancel = host.begin_request(request);
 let events = on_event.clone();
 let syntax = host.syntax();
 let summary = host
     .blocking(move || {
-        search_project(&project, &syntax, &query, &cancel, &|file| events(SearchEvent::File { file }))
+        if !query.include_excluded {
+            query.exclude.extend(project.search_excludes_for(&project.root, &query.scope));
+        }
+        search_project(&project, &syntax, &query, &cancel, &|file| {
+            let _ = events.send(SearchEvent::File { file });
+        })
     })
     .await;
 host.end_request(request);
-on_event(SearchEvent::Done { summary: summary? });
+let _ = on_event.send(SearchEvent::Done { summary: summary? });
 ```
 
 Details that matter:
@@ -209,5 +209,5 @@ You don't write anything special for remote development. In a remote window, `sr
 
 1. Put the logic in the owning crate; convert errors to `IdeError` at its edge; use IPC coordinates.
 2. If it touches a project, write it in `ide-host::ops::<domain>` with `#[command(trust = …)]` and add it to the module's `domain!`. If only the desktop can run it, write the Tauri fn in `src-tauri/src/commands/<domain>.rs` with `#[desktop_command(trust = …)]` and add it to the module's `desktop_domain!`.
-3. Choose its trust class: `always` (also in Restricted Mode), `outside_restricted` (also with no project open) or `trusted`. If it executes anything, it is `trusted`.
+3. Choose its trust class: `always` (also in Restricted Mode), `outside_restricted` (also with no project open), `outside_project` (also in a window editing loose files; only when nothing from the files' folder is read or run), `trusted_file` (in that window, when the file of the command's `doc` is trusted) or `trusted`. If it executes anything, it is `trusted`.
 4. `pnpm gen:bindings`, then call it with `call(commands.yourCommand(...))`. It also rewrites `src-tauri/tests/commands.snap`; check that the new line shows the trust class and placement you meant.

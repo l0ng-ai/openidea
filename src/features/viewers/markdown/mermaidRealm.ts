@@ -19,13 +19,18 @@ export interface MermaidRealm {
 
 const LOAD_TIMEOUT_MS = 15_000;
 
+/**
+ * CSP applied inside the Mermaid measurement iframe before Mermaid loads: blocks all
+ * render-time network requests (e.g. `A@{ img: "https://..." }`, HTML `<img>` labels,
+ * or CSS `url(https://...)`) that would otherwise fire before `localSvg()` sanitizes the SVG.
+ */
+const MERMAID_FRAME_CSP =
+  "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src data: blob:;";
+
 let realm: Promise<MermaidRealm> | null = null;
 
 export function loadMermaidRealm(): Promise<MermaidRealm> {
-  realm ??= openFrame().catch(async (e: unknown) => {
-    console.warn("Mermaid draws in the page instead of its frame:", e);
-    return { mermaid: await runEntry(document, window), document };
-  });
+  realm ??= openFrame();
   realm.catch(() => (realm = null));
   return realm;
 }
@@ -76,12 +81,37 @@ async function openFrame(): Promise<MermaidRealm> {
     const win = frame.contentWindow;
     const doc = frame.contentDocument;
     if (!win || !doc) throw new Error("The Mermaid frame has no document");
+    const csp = doc.createElement("meta");
+    csp.httpEquiv = "Content-Security-Policy";
+    csp.content = MERMAID_FRAME_CSP;
+    doc.head.append(csp);
+    // WebKit settles the frame's zoom when a sheet with an at-rule arrives. Mermaid's own sheet
+    // has one: without this, it could change the scale after `calibrateFrame` measured it.
+    const settle = doc.createElement("style");
+    settle.textContent = "@keyframes openidea-settle{to{opacity:1}}";
+    doc.head.append(settle);
     copyFontFaces(doc);
     return { mermaid: await runEntry(doc, win), document: doc };
   } catch (e) {
     frame.remove();
     throw e;
   }
+}
+
+/**
+ * Makes `doc` measure in unzoomed CSS pixels. While the IDE is zoomed, WebKit can report the
+ * sizes in a frame multiplied by the page zoom. Mermaid writes them into the drawing, so
+ * node boxes come out too large and their labels sit left of the middle.
+ */
+export function calibrateFrame(doc: Document) {
+  const root = doc.documentElement;
+  root.style.removeProperty("zoom");
+  const probe = doc.createElement("div");
+  Object.assign(probe.style, { position: "absolute", width: "100px", height: "1px" });
+  doc.body.append(probe);
+  const scale = probe.getBoundingClientRect().width / 100;
+  probe.remove();
+  if (scale > 0 && Math.abs(scale - 1) > 0.001) root.style.setProperty("zoom", String(1 / scale));
 }
 
 /** The frame measures text in the same faces as the page: bundled ones from the stylesheets, user fonts from `document.fonts`. */

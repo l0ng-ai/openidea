@@ -38,7 +38,7 @@ pub const DEFAULT_IGNORED_NAMES: &[&str] = &[
 ];
 
 /// Matches single path segments against name patterns (`*` and `?` wildcards).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct IgnoredNames {
     exact: Vec<String>,
     wildcards: Vec<String>,

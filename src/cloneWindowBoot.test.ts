@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { bootCloneWindow } from "./cloneWindowBoot";
-import { embeddedTerminal } from "./workbench/contributions";
+import { embeddedTerminal, useContributions } from "./workbench/contributions";
 
 vi.mock("./features/app/locale", () => ({ installLocaleSync: () => () => {} }));
 vi.mock("./features/settings/runtime", () => ({ trackRuntimeSettings: () => () => {} }));
@@ -13,5 +13,10 @@ describe("bootCloneWindow", () => {
     expect(embeddedTerminal()).toBeUndefined();
     bootCloneWindow("main");
     expect(embeddedTerminal()).toBeTypeOf("function");
+  });
+
+  it("shows a clone's credential prompts in this window", () => {
+    bootCloneWindow("main");
+    expect(useContributions.getState().overlays.has("ssh.askpass")).toBe(true);
   });
 });

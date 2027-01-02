@@ -415,6 +415,20 @@ fn file_history(
     Ok((ids, paths))
 }
 
+/// Whether `rel` is a folder in the commit `id`, or in its parents when it deleted `rel`; `None`
+/// when none of them has it. A history that starts at a commit goes by this: the index and the
+/// working tree may have another file, a folder or another spelling at the path by now. A file
+/// that the commit replaced with a folder counts as the file.
+fn folder_at_commit(repo: &gix::Repository, rel: &str, id: ObjectId) -> Option<bool> {
+    let commit = repo.find_commit(id).ok()?;
+    // A tree that can't be read (a submodule on the way, a shallow or partial clone) lacks the path.
+    let is_folder = |id: ObjectId| {
+        let tree = repo.try_find_object(id).ok()??.peel_to_tree().ok()?;
+        Some(tree.lookup_entry_by_path(Path::new(rel)).ok()??.mode().is_tree())
+    };
+    std::iter::once(id).chain(commit.parent_ids().map(|p| p.detach())).filter_map(is_folder).min()
+}
+
 /// `git log --format=%x00%H --name-status -z`: each commit with the status letter of its
 /// first change (none for a merge listed without changes).
 fn parse_name_status_log(text: &str) -> Vec<(ObjectId, Option<char>)> {
@@ -473,6 +487,10 @@ fn lock(index: &std::sync::Mutex<crate::log_index::LogIndex>) -> std::sync::Mute
 pub(crate) fn log(r: &Repo, q: &LogQuery, cancel: &CancellationToken) -> IdeResult<Vec<Commit>> {
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
+    }
+    if q.list_only {
+        // Its own index: a list neither waits for a Log that is loading nor changes its caches.
+        return log_indexed(r, q, cancel, &Default::default());
     }
     let result = if q.summary_only {
         let mut all = q.clone();
@@ -555,6 +573,13 @@ pub(crate) fn log(r: &Repo, q: &LogQuery, cancel: &CancellationToken) -> IdeResu
             if stop {
                 break;
             }
+        }
+        // The branch that colours each row, so a shared stretch takes the colour of the branch that
+        // outranks the others even when that branch's own commits are outside the page.
+        let ids: Vec<ObjectId> = view.rows.iter().skip(start).take(result.len()).map(|row| row.id).collect();
+        let containing = index.colour_branches_batch(&repo, &ids, &shallow, cancel)?;
+        for (commit, branches) in result.iter_mut().zip(containing) {
+            commit.containing_branches = branches;
         }
         Ok(result)
     } else {
@@ -663,7 +688,11 @@ fn log_indexed(
     shared: &std::sync::Mutex<crate::log_index::LogIndex>,
 ) -> IdeResult<Vec<Commit>> {
     let repo = r.gix()?;
-    lock(shared).mailmap(&repo, r);
+    if q.list_only {
+        lock(shared).load_mailmap(&repo, r, true);
+    } else {
+        lock(shared).mailmap(&repo, r);
+    }
     let shallow: HashSet<ObjectId> =
         repo.shallow_commits().map_err(gx)?.map(|ids| ids.iter().copied().collect()).unwrap_or_default();
     let (decorations, head, _) = r.ref_decorations(&repo)?;
@@ -697,10 +726,20 @@ fn log_indexed(
         && q.since_ms.is_none()
         && q.until_ms.is_none()
     {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
         let mut guard = lock(shared);
         let index = &mut *guard;
-        update_head_reachable(&repo, index, head, cancel)?;
         let id = tips[0];
+        if q.list_only {
+            let mut commit = (*index.get(&repo, id)?).clone();
+            commit.refs = decorations.get(&id).cloned().unwrap_or_default();
+            commit.message = index.message(&repo, id)?;
+            commit.message_truncated = false;
+            return Ok(vec![commit]);
+        }
+        update_head_reachable(&repo, index, head, cancel)?;
         let record = index.get(&repo, id)?;
         let mut commit = (*record).clone();
         let shown_parents: Vec<String> = if shallow.contains(&id) {
@@ -727,6 +766,10 @@ fn log_indexed(
         commit.refs = decorations.get(&id).cloned().unwrap_or_default();
         commit.message = index.message(&repo, id)?;
         commit.message_truncated = false;
+        // The same projection the paged path applies, so a single-commit query carries the
+        // branch that colours it too.
+        commit.containing_branches =
+            index.colour_branches_batch(&repo, &[id], &shallow, cancel)?.pop().unwrap_or_default();
         return Ok(vec![commit]);
     }
     let rows = log_indexed_rows(r, q, head, cancel, shared)?;
@@ -741,6 +784,21 @@ fn log_indexed(
             return Err(IdeError::cancelled());
         }
         out.push(materialize_row(&repo, index, table.as_ref(), row, &shallow, &decorations, q.summary_only, None)?);
+    }
+    if q.list_only {
+        for commit in &mut out {
+            commit.graph_parents = None;
+            commit.graph_boundary_parents.clear();
+            commit.on_current_branch = None;
+        }
+        return Ok(out);
+    }
+    // The branch that colours each row, so a shared stretch takes the colour of the branch that
+    // outranks the others even when that branch's own commits are outside the visible page.
+    let ids: Vec<ObjectId> = rows.iter().map(|row| row.id).collect();
+    let containing = index.colour_branches_batch(&repo, &ids, &shallow, cancel)?;
+    for (commit, branches) in out.iter_mut().zip(containing) {
+        commit.containing_branches = branches;
     }
     Ok(out)
 }
@@ -776,8 +834,23 @@ fn log_indexed_rows(
         .into_iter()
         .filter(|p| !p.is_empty())
         .collect();
+    let mut folder_at_start = None;
+    if q.follow
+        && let ([rev], [tip]) = (revs.as_slice(), tips.as_slice())
+        && ObjectId::from_hex(rev.as_bytes()).is_ok()
+        && range.is_none()
+        && ranges.is_empty()
+        && let [path] = q.path.iter().chain(&q.paths).collect::<Vec<_>>().as_slice()
+    {
+        let given = r.given_rel_path(path)?;
+        folder_at_start = folder_at_commit(&repo, &given, *tip);
+        if folder_at_start.is_some() {
+            paths = vec![given];
+        }
+    }
     // A staged rename's history is under the name HEAD has.
-    if let [path] = paths.as_mut_slice()
+    if folder_at_start.is_none()
+        && let [path] = paths.as_mut_slice()
         && let Some(committed) = r.committed_path(path)
     {
         *path = committed;
@@ -823,7 +896,7 @@ fn log_indexed_rows(
     let mut history_paths = HashMap::new();
     let path_ids = if paths.is_empty() {
         None
-    } else if q.follow && paths.len() == 1 && !r.root().join(&paths[0]).is_dir() {
+    } else if q.follow && paths.len() == 1 && !folder_at_start.unwrap_or_else(|| r.root().join(&paths[0]).is_dir()) {
         // Following renames is for a file: a directory gains files all the time, and each
         // creation would cut its history short.
         let (ids, at) = file_history(r, &scopes, &paths[0], q.first_parent, cancel)?;
@@ -920,9 +993,11 @@ fn log_indexed_rows(
     let index = &mut *guard;
     // Under the guard that builds the rows: a query run meanwhile (after a branch switch)
     // may have moved the shared set to another HEAD.
-    update_head_reachable(&repo, index, head, cancel)?;
+    if !q.list_only {
+        update_head_reachable(&repo, index, head, cancel)?;
+    }
     // A query started before a shallow change may have reset `nodes` to its older set.
-    if index.shallow != shallow {
+    if !q.list_only && index.shallow != shallow {
         index.ensure_nodes(&repo, &tips, &shallow, cancel)?;
     }
     let db = index.db().cloned();
@@ -971,7 +1046,7 @@ fn log_indexed_rows(
                 .collect::<IdeResult<Vec<_>>>()?;
             (parents, (record.commit_time_ms / 1000.0) as i64)
         };
-        let shown_parents = if shallow.contains(&id) {
+        let shown_parents = if q.list_only || shallow.contains(&id) {
             Vec::new()
         } else if unfiltered {
             parents
@@ -1105,22 +1180,19 @@ fn sort_subset(
                             pruned.insert(curr, ancestors);
                         } else {
                             let sources = pruned.remove(&curr).unwrap_or(ancestors);
-                            let mut combined = Vec::new();
-                            for a in &sources {
-                                for &p in projected.get(a).into_iter().flatten() {
-                                    if !combined.contains(&p) {
-                                        combined.push(p);
-                                    }
-                                }
-                            }
-                            // Projections of several parents overlap: keep the commits not reachable through another.
-                            if sources.len() > 1 && combined.len() > 1 {
-                                let commits = combined.iter().map(|&p| ids[p]).collect();
-                                combined = without_redundant_parents(commits, cancel, &lookup)?
+                            let combined = if sources.len() > 1 {
+                                // Projections of several parents overlap: keep the commits not reachable through another.
+                                let groups = sources
+                                    .iter()
+                                    .map(|a| projected.get(a).into_iter().flatten().map(|&p| ids[p]).collect())
+                                    .collect();
+                                without_redundant_projections(groups, MAX_PROJECTED_PARENTS, cancel, &lookup)?
                                     .iter()
                                     .map(|id| positions[id])
-                                    .collect();
-                            }
+                                    .collect()
+                            } else {
+                                sources.first().and_then(|a| projected.get(a)).cloned().unwrap_or_default()
+                            };
                             projected.insert(curr, combined);
                         }
                     }
@@ -1218,21 +1290,46 @@ fn sort_subset(
 /// the same hidden ancestry for each visible child, without a truncation limit.
 /// How many commits one ancestry check of [`without_redundant_parents`] may walk.
 const REDUNDANT_PARENT_WALK: usize = 2_000;
+/// How many shown commits a hidden commit's graph parents may project onto.
+const MAX_PROJECTED_PARENTS: usize = 8;
 
 /// `parents` of a commit the graph hides, without those that are ancestors of another of them:
 /// whatever such a parent leads to is reached through the other one too. Without this, hiding the
 /// merges of a pull-request history (`M_k = merge(M_k-1, F_k)`) projects every merge onto all older
 /// features, so the projection grows with each merge and a long history never finishes.
-/// `lookup` gives a commit's parents and time (`None`: not available). Each check walks back from
-/// the other parent, skipping commits older than the candidate, for at most
-/// [`REDUNDANT_PARENT_WALK`] commits; when unsure the parent is kept.
+/// `lookup` gives a commit's parents and time (`None`: not available). Walks skip commits older
+/// than the parents they look for and stop after [`REDUNDANT_PARENT_WALK`] commits per parent;
+/// when unsure a parent is kept.
 fn without_redundant_parents(
-    mut parents: Vec<ObjectId>,
+    parents: Vec<ObjectId>,
+    cancel: &CancellationToken,
+    lookup: impl FnMut(ObjectId) -> IdeResult<Option<(Vec<ObjectId>, i64)>>,
+) -> IdeResult<Vec<ObjectId>> {
+    without_redundant_projections(parents.into_iter().map(|p| vec![p]).collect(), usize::MAX, cancel, lookup)
+}
+
+/// The union of `groups`, in order, without the commits that are ancestors of another of them.
+/// Commits within one group are taken as already free of each other's ancestors (the projections of
+/// a hidden commit's parents), so each group walks back once, only as far as the oldest commit of
+/// the other groups. At most `limit` commits are kept, the newest: hiding the merges of a history
+/// with hundreds of pull requests open at a time otherwise links every commit to all of them, and
+/// No Merges never finished loading (#11403).
+fn without_redundant_projections(
+    groups: Vec<Vec<ObjectId>>,
+    limit: usize,
     cancel: &CancellationToken,
     mut lookup: impl FnMut(ObjectId) -> IdeResult<Option<(Vec<ObjectId>, i64)>>,
 ) -> IdeResult<Vec<ObjectId>> {
+    let (mut parents, mut group_of) = (Vec::new(), Vec::new());
     let mut seen = HashSet::new();
-    parents.retain(|p| seen.insert(*p));
+    for (g, group) in groups.iter().enumerate() {
+        for &id in group {
+            if seen.insert(id) {
+                parents.push(id);
+                group_of.push(g);
+            }
+        }
+    }
     if parents.len() < 2 {
         return Ok(parents);
     }
@@ -1240,39 +1337,49 @@ fn without_redundant_parents(
     for p in &parents {
         times.push(lookup(*p)?.map(|(_, t)| t));
     }
+    let index: HashMap<ObjectId, usize> = parents.iter().enumerate().map(|(i, p)| (*p, i)).collect();
     let mut keep = vec![true; parents.len()];
-    for i in 0..parents.len() {
-        let Some(target_time) = times[i] else { continue };
-        for j in 0..parents.len() {
-            if i == j || !keep[j] || times[j].is_some_and(|t| t < target_time) {
-                continue;
-            }
-            if cancel.is_cancelled() {
-                return Err(IdeError::cancelled());
-            }
-            let (mut stack, mut visited) = (vec![parents[j]], HashSet::new());
-            let mut found = false;
-            while let Some(id) = stack.pop() {
-                if visited.len() >= REDUNDANT_PARENT_WALK {
-                    break;
-                }
-                if !visited.insert(id) {
-                    continue;
-                }
-                let Some((ps, time)) = lookup(id)? else { continue };
-                if id != parents[j] && time < target_time {
-                    continue;
-                }
-                if ps.contains(&parents[i]) {
-                    found = true;
-                    break;
-                }
-                stack.extend(ps);
-            }
-            if found {
-                keep[i] = false;
+    for g in 0..groups.len() {
+        let starts: Vec<ObjectId> =
+            (0..parents.len()).filter(|&i| group_of[i] == g && keep[i]).map(|i| parents[i]).collect();
+        let others = (0..parents.len()).filter(|&i| group_of[i] != g && keep[i]);
+        let Some(floor) = others.filter_map(|i| times[i]).min() else { continue };
+        if starts.is_empty() {
+            continue;
+        }
+        // Reachability is transitive: a commit reached from any start is expanded once.
+        let budget = REDUNDANT_PARENT_WALK * starts.len();
+        let mut visited: HashSet<ObjectId> = starts.iter().copied().collect();
+        let (mut stack, mut walked) = (starts, 0);
+        while let Some(id) = stack.pop() {
+            if walked >= budget {
                 break;
             }
+            walked += 1;
+            if walked % 1024 == 0 && cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            let Some((ps, time)) = lookup(id)? else { continue };
+            if time < floor {
+                continue;
+            }
+            for p in ps {
+                if let Some(&i) = index.get(&p)
+                    && times[i].is_some()
+                {
+                    keep[i] = false;
+                }
+                if visited.insert(p) {
+                    stack.push(p);
+                }
+            }
+        }
+    }
+    let mut kept: Vec<usize> = (0..parents.len()).filter(|&i| keep[i]).collect();
+    if kept.len() > limit {
+        kept.sort_by_key(|&i| std::cmp::Reverse(times[i].unwrap_or(i64::MAX)));
+        for &i in &kept[limit..] {
+            keep[i] = false;
         }
     }
     let mut keep = keep.into_iter();
@@ -1378,9 +1485,9 @@ impl Visibility<'_> {
     }
 
     /// `parents` of a hidden commit without those reachable through another of them.
-    fn prune(&mut self, repo: &gix::Repository, parents: Vec<ObjectId>) -> IdeResult<Vec<ObjectId>> {
+    fn prune(&mut self, repo: &gix::Repository, groups: Vec<Vec<ObjectId>>, limit: usize) -> IdeResult<Vec<ObjectId>> {
         let (index, table, shallow) = (&mut *self.index, self.table, &self.shallow);
-        without_redundant_parents(parents, self.cancel, |id| {
+        without_redundant_projections(groups, limit, self.cancel, |id| {
             if let Some((ps, time)) = index.nodes.get(&id) {
                 return Ok(Some((if shallow.contains(&id) { Vec::new() } else { ps.clone() }, *time)));
             }
@@ -1426,24 +1533,21 @@ impl Visibility<'_> {
                             .collect::<IdeResult<Vec<_>>>()?
                     };
                     if !expanded {
-                        let ancestors = self.prune(repo, ancestors)?;
+                        let ancestors =
+                            self.prune(repo, ancestors.into_iter().map(|p| vec![p]).collect(), usize::MAX)?;
                         stack.push((id, true));
                         stack.extend(ancestors.iter().rev().map(|p| (*p, false)));
                         self.pruned.insert(id, ancestors);
                     } else {
                         let sources = self.pruned.remove(&id).unwrap_or(ancestors);
-                        let mut nearest = Vec::new();
-                        for p in &sources {
-                            for ancestor in self.projected.get(p).into_iter().flatten() {
-                                if !nearest.contains(ancestor) {
-                                    nearest.push(*ancestor);
-                                }
-                            }
-                        }
-                        // Projections of several parents overlap: keep the commits not reachable through another.
-                        if sources.len() > 1 && nearest.len() > 1 {
-                            nearest = self.prune(repo, nearest)?;
-                        }
+                        let nearest = if sources.len() > 1 {
+                            // Projections of several parents overlap: keep the commits not reachable through another.
+                            let groups =
+                                sources.iter().map(|p| self.projected.get(p).cloned().unwrap_or_default()).collect();
+                            self.prune(repo, groups, MAX_PROJECTED_PARENTS)?
+                        } else {
+                            sources.first().and_then(|p| self.projected.get(p)).cloned().unwrap_or_default()
+                        };
                         self.projected.insert(id, nearest);
                     }
                 }
@@ -1608,9 +1712,6 @@ pub(crate) fn decorations(repo: &gix::Repository) -> IdeResult<(RefLabels, Optio
     let platform = repo.references().map_err(gx)?;
     for reference in platform.all().map_err(gx)? {
         let Ok(mut reference) = reference else { continue };
-        if reference.target().try_name().is_some() {
-            continue;
-        }
         let full = reference.name().as_bstr().to_owned();
         let label = if let Some(n) = full.strip_prefix(b"refs/heads/").or_else(|| full.strip_prefix(b"refs/remotes/")) {
             to_string(n.as_bstr())
@@ -1619,6 +1720,11 @@ pub(crate) fn decorations(repo: &gix::Repository) -> IdeResult<(RefLabels, Optio
         } else {
             continue;
         };
+        // Symbolic references are aliases of the branches they point at, not branches of their
+        // own; the graph takes a remote's `HEAD` from the branches that reach a commit instead.
+        if reference.target().try_name().is_some() {
+            continue;
+        }
         let Ok(id) = reference.peel_to_id() else { continue };
         map.entry(id.detach()).or_default().push(label);
     }
@@ -1679,7 +1785,7 @@ pub(crate) fn commit_file_change(r: &Repo, rev: &str, path: &str) -> IdeResult<O
     };
     let is_link = new.or(old).is_some_and(|(mode, _)| mode.is_link());
     let link = if is_link { link_tree.and_then(|t| link_target(&repo, t, path)) } else { None };
-    Ok(Some(ChangedFile { path: path.to_string(), kind, old_path, link }))
+    Ok(Some(ChangedFile { path: path.to_string(), kind, old_path, link, version: None }))
 }
 
 /// The path the added file `path` was renamed from in the commit: the rename search of
@@ -1737,12 +1843,19 @@ fn first_parent_changes(repo: &gix::Repository, rev: &str) -> IdeResult<CommitCh
     let mut opts = gix::diff::Options::default();
     opts.track_path().track_rewrites(Some(gix::diff::Rewrites::default()));
     let changes = repo.diff_tree_to_tree(old_tree.as_ref(), Some(&new_tree), Some(opts)).map_err(gx)?;
+    let version = |mode: gix::object::tree::EntryMode, id: ObjectId| Some(format!("{:06o}:{id}", mode.value()));
     let mut out = Vec::new();
     for change in changes {
         use gix::object::tree::diff::ChangeDetached as C;
         let (mut file, link) = match change {
-            C::Addition { location, entry_mode, .. } if !entry_mode.is_tree() => (
-                ChangedFile { path: to_string(location.as_ref()), kind: ChangeKind::Added, old_path: None, link: None },
+            C::Addition { location, entry_mode, id, .. } if !entry_mode.is_tree() => (
+                ChangedFile {
+                    path: to_string(location.as_ref()),
+                    kind: ChangeKind::Added,
+                    old_path: None,
+                    link: None,
+                    version: version(entry_mode, id),
+                },
                 entry_mode.is_link(),
             ),
             C::Deletion { location, entry_mode, .. } if !entry_mode.is_tree() => (
@@ -1751,24 +1864,27 @@ fn first_parent_changes(repo: &gix::Repository, rev: &str) -> IdeResult<CommitCh
                     kind: ChangeKind::Deleted,
                     old_path: None,
                     link: None,
+                    version: None,
                 },
                 entry_mode.is_link(),
             ),
-            C::Modification { location, entry_mode, .. } if !entry_mode.is_tree() => (
+            C::Modification { location, entry_mode, id, .. } if !entry_mode.is_tree() => (
                 ChangedFile {
                     path: to_string(location.as_ref()),
                     kind: ChangeKind::Modified,
                     old_path: None,
                     link: None,
+                    version: version(entry_mode, id),
                 },
                 entry_mode.is_link(),
             ),
-            C::Rewrite { source_location, location, entry_mode, copy, .. } if !entry_mode.is_tree() => (
+            C::Rewrite { source_location, location, entry_mode, id, copy, .. } if !entry_mode.is_tree() => (
                 ChangedFile {
                     path: to_string(location.as_ref()),
                     kind: if copy { ChangeKind::Added } else { ChangeKind::Renamed },
                     old_path: Some(to_string(source_location.as_ref())),
                     link: None,
+                    version: version(entry_mode, id),
                 },
                 entry_mode.is_link(),
             ),
@@ -1897,7 +2013,7 @@ fn merge_commit_changes(
 
 #[cfg(test)]
 mod tests {
-    use super::{LogSignature, LogSignatureCache, SIGNATURE_TTL, revision_args};
+    use super::{LogSignature, LogSignatureCache, SIGNATURE_TTL, log_indexed, revision_args};
     use gix::ObjectId;
     use std::time::{Duration, Instant};
 
@@ -1929,6 +2045,23 @@ mod tests {
         cache.store(before_refresh, refreshed, entry("E"));
         cache.store(cache.generation, now, entry("E"));
         assert_eq!(cache.get(&id, refreshed).unwrap().code, "G");
+    }
+
+    #[test]
+    fn the_single_commit_path_checks_for_cancellation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let args = "-c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q --allow-empty -m one";
+        for args in ["init -q", args] {
+            let status = std::process::Command::new("git").args(args.split(' ')).current_dir(tmp.path()).status();
+            assert!(status.unwrap().success());
+        }
+        let repo = crate::Repo::discover(tmp.path()).unwrap().unwrap();
+        let query = crate::LogQuery { limit: 1, list_only: true, ..Default::default() };
+        let cancel = ide_core::CancellationToken::new();
+        assert_eq!(log_indexed(&repo, &query, &cancel, &Default::default()).unwrap().len(), 1);
+        cancel.cancel();
+        let error = log_indexed(&repo, &query, &cancel, &Default::default()).unwrap_err();
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Cancelled);
     }
 
     #[test]

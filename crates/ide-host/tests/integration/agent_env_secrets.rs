@@ -15,7 +15,7 @@ fn host(dir: &Path) -> Arc<Host> {
 }
 
 fn open(host: &Host, tmp: &tempfile::TempDir) {
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir_all(&root).unwrap();
     host.trust.decide(&root, true, false).unwrap();
     host.open_project("main", &root).unwrap();
@@ -44,6 +44,8 @@ async fn agent_environment_values_stay_out_of_agent_files() {
             command: "/opt/mine".into(),
             args: vec![],
             env: env.clone(),
+            icon: None,
+            icon_dark: None,
         },
     )
     .await

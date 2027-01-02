@@ -7,15 +7,25 @@ import { phoneServes } from "@/phone/route";
 import { onPhoneProjectsChanged } from "@/phone/project";
 import { executeAction, useActions } from "@/platform/actions";
 import { call, commands, isTauri, type OpenProject } from "@/platform/ipc";
-import { HighlightedText, Icon, IconButton, PickerPopup, SearchField, showContextMenu, type IconName, T } from "@/ui";
+import {
+  HighlightedText,
+  Icon,
+  IconButton,
+  PickerPopup,
+  pointerRests,
+  SearchField,
+  showContextMenu,
+  type IconName,
+  T,
+} from "@/ui";
 import type { ProjectPopupProps } from "@/workbench/contributions";
-import { askRemoveRecent, ProjectBadge, projectAppearanceMenu, recentMenu, unavailableTitle } from "./RecentList";
+import { askRemoveRecent, openProjectMenu, ProjectBadge, recentMenu, unavailableTitle } from "./RecentList";
 import { RemoteKindTag } from "@/workbench/ProjectBadge";
 import { filterRecent, loadRecent, openRecent, useRecent, type RecentMatch } from "./recent";
 import styles from "./ProjectPopup.module.css";
 import { tx } from "@/platform/i18n";
 import { parseRemoteLocation } from "@/platform/remote";
-import { projectWindowOverride, type ProjectWindowOverride } from "@/workbench/projectWindow";
+import { projectWindowOverride, requestProjectWindow, type ProjectWindowOverride } from "@/workbench/projectWindow";
 
 type Entry =
   | { kind: "action"; id: string; label: string; icon: IconName }
@@ -24,7 +34,7 @@ type Entry =
 const ACTIONS: { id: string; label: string; icon: IconName }[] = [
   { id: "phone.projectsAndConnections", label: "Switch Project…", icon: "remote" },
   { id: "file.newProject", label: "New Project…", icon: "plus" },
-  { id: "file.openProject", label: "Open…", icon: "folder" },
+  { id: "file.openProject", label: "Open…", icon: "open" },
   { id: "vcs.clone", label: "Clone Repository…", icon: "branch" },
   { id: "remote.connect", label: "Remote Development…", icon: "remote" },
   { id: "phone.closeProject", label: "Close Project", icon: "close" },
@@ -91,7 +101,9 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
     if (e.kind === "action") void executeAction(e.id);
     // An open project goes to its window; the phone opens it alongside the desktop's.
     else if (e.open && !import.meta.env.VITE_OPENIDEA_PHONE && !parseRemoteLocation(e.m.project.path))
-      void call(commands.windowOpenProject(e.m.project.path, false, [], false)).catch(() => undefined);
+      void requestProjectWindow(e.m.project.path, false)
+        .then((outcome) => outcome.kind === "current" && openRecent(e.m.project, override))
+        .catch(() => undefined);
     // Opening a remote location focuses the window already connected to it.
     else void openRecent(e.m.project, override);
   };
@@ -183,18 +195,15 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
               aria-selected={i === current}
               data-index={i}
               className={clsx(styles.row, e.kind === "project" && styles.projectRow, i === current && styles.active)}
-              onMouseMove={() => i !== current && setActive(i)}
+              onMouseMove={(ev) => i !== current && !pointerRests(ev) && setActive(i)}
               onClick={(ev) => activate(e, projectWindowOverride(ev))}
               onContextMenu={(ev) => {
                 if (e.kind !== "project") return;
                 // Not the title bar's own menu: the popup sits inside it.
                 ev.preventDefault();
                 setActive(i);
-                // An open project is switched to, not opened or removed: only its colour and icon.
-                showContextMenu(
-                  ev,
-                  e.open ? projectAppearanceMenu(e.m.project) : recentMenu(e.m.project, onClose, onClose),
-                );
+                // An open project is switched to, not opened or removed: its folder actions, colour and icon.
+                showContextMenu(ev, e.open ? openProjectMenu(e.m.project) : recentMenu(e.m.project, onClose, onClose));
               }}
             >
               {e.kind === "action" ? (

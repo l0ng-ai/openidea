@@ -23,6 +23,12 @@
   background: var(--bg-elev);
   box-shadow: inset 0 -1px 0 var(--border);
 }
+/* Windows frames a frameless window on its other three sides only. */
+:global(:root[data-os="windows"]) .minimal.frameless {
+  background-image: linear-gradient(var(--border-window), var(--border-window));
+  background-size: 100% 1px;
+  background-repeat: no-repeat;
+}
 .minimal .windowTitle {
   margin-left: var(--space-2);
 }
@@ -75,7 +81,10 @@
 .item:empty {
   display: none;
 }
-.bar > .widget,
+.bar > .widget {
+  flex: none;
+}
+/* On its own: an engine without `:has()` drops the whole rule, with every selector in its list. */
 .item:has([data-toolbar-label]) {
   flex: none;
 }
@@ -154,6 +163,18 @@
   display: flex;
   align-items: center;
   gap: var(--space-1);
+}
+.entrySeparator {
+  flex: none;
+  height: 16px;
+  margin: 0 var(--space-1);
+  border-left: 1px solid var(--border-strong);
+}
+/* Nothing to separate: the entry before it shows nothing, at the start of a group or after another separator. */
+.drag + .item:empty + .entrySeparator,
+.item:empty:first-child + .entrySeparator,
+.entrySeparator + .item:empty + .entrySeparator {
+  display: none;
 }
 .tools {
   display: flex;
@@ -237,8 +258,10 @@
   display: flex;
   align-items: center;
 }
-/* Main menu › Separate toolbar: the titles in their own row below the title bar. */
+/* Main menu › Separate toolbar: the titles in their own row, the window's header above the
+   toolbar, with the caption buttons. */
 .menuRow {
+  --titlebar-pad-top: 0px;
   flex: none;
   display: flex;
   align-items: center;
@@ -246,6 +269,12 @@
   padding: 0 8px 0 10px;
   -webkit-user-select: none;
   user-select: none;
+}
+.menuRowCaptionsAtLeft {
+  padding-left: 0;
+}
+.menuRowCaptionsAtRight {
+  padding-right: 0;
 }
 /* The main menu titles. */
 .menuBar {

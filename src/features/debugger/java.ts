@@ -17,13 +17,24 @@ import {
   remoteJavaAgentNote,
   type JavaPreparation,
 } from "@/platform/javaLaunch";
-import { maybeEditorService, notifications } from "@/workbench/contributions";
+import { maybeEditorService, notifications, type AttachedModule } from "@/workbench/contributions";
 import { withEnvFiles } from "./launch";
 
 export const JAVA_ADAPTER = "java-debug";
 export const KOTLIN_ADAPTER = "kotlin-debug-adapter";
 export const JAVA_ANALYZER_ADAPTER = "java-analyzer";
 const KOTLIN_LSP = "kotlin-lsp";
+
+/** Whether breakpoints in `path` can suspend only the thread that hits them: java-analyzer debugs it
+ * (java-debug suspends by its own global setting, not per breakpoint). */
+export async function suspendsThreadAlone(path: string): Promise<boolean> {
+  if (!path.endsWith(".java")) return false;
+  try {
+    return (await call(commands.javaDebugAdapter(path))) === JAVA_ANALYZER_ADAPTER;
+  } catch {
+    return false;
+  }
+}
 
 export function isJavaDebuggable(rc: RunConfig): boolean {
   return isJvmApplication(rc) && [JAVA_ADAPTER, KOTLIN_ADAPTER].includes(rc.debugAdapter ?? JAVA_ADAPTER);
@@ -42,28 +53,34 @@ function baseName(p: string): string {
   return cut >= 0 ? s.slice(cut + 1) : s;
 }
 /** The name jdtls knows this folder's Java project by: Eclipse's project descriptor for an Eclipse
- * project, the Maven artifactId for a module (jdtls names those after the artifact, not the
- * folder), and the folder name when neither says anything.
+ * project, and the folder name when neither says anything. A Maven module returns nothing: jdtls
+ * imports it under a configurable template (`[groupId]-[artifactId]` since 1.64), so the POM's
+ * `artifactId` doesn't name the imported project — and a wrong name passed to java-debug breaks
+ * evaluate with "Project <name> cannot be found", while no name lets java-debug find the project
+ * of the main class itself.
  */
-export async function javaProjectName(root: string): Promise<string> {
+export async function javaProjectName(root: string): Promise<string | undefined> {
   const descriptor = await readText(join(root, ".project"));
   const eclipse = /<name>([^<]+)<\/name>/.exec(descriptor)?.[1]?.trim();
   if (eclipse) return eclipse;
-  const artifact = /<artifactId>\s*([^<\s]+)\s*<\/artifactId>/.exec(ownPom(await readText(join(root, "pom.xml"))))?.[1];
-  if (artifact && !artifact.includes("${")) return artifact;
+  if (/<project[\s>]/.test(await readText(join(root, "pom.xml")))) return undefined;
   return baseName(root);
 }
 
 /** The name jdtls imported the Java project at `projectRoot` under, asked from the server (java-debug's
  * main-class resolution): jdtls names a Maven project after a configurable template, so the POM
- * alone can't tell. The files decide when the server finds no main class to answer with.
+ * alone can't tell. When the server finds no main class to answer with, only a project whose files
+ * name it reliably (an Eclipse `.project`, a folder-named Gradle or plain project) is named here —
+ * a Maven module's `artifactId` does not name the imported project (see `javaProjectName`), and
+ * passing a wrong name makes evaluate fail outright ("Project <name> cannot be found"): then no
+ * `projectName` is sent and java-debug resolves the project itself from the main class.
  */
-async function debugProjectName(projectRoot: string, mainClass?: string): Promise<string> {
+async function debugProjectName(projectRoot: string, mainClass?: string): Promise<string | undefined> {
   try {
     const named = await call(commands.javaProjectName(projectRoot, mainClass ?? null));
     if (named) return named;
   } catch {
-    // An older jdtls or a project it hasn't imported: the files still name it.
+    // An older jdtls or a project it hasn't imported: the files still name it, when they say its name.
   }
   return javaProjectName(projectRoot);
 }
@@ -118,7 +135,7 @@ export async function jvmAttachDebuggerReady(
   reason?: string,
 ): Promise<boolean> {
   if (!reason && !(await moduleHasKotlinSources(module ? join(root, module) : root))) return true;
-  const tools = await call(commands.toolsList()).catch(() => []);
+  const tools = await call(commands.toolsList([KOTLIN_ADAPTER, KOTLIN_LSP])).catch(() => []);
   const missing = (name: string) => tools.find((t) => t.name === name)?.status === "missing";
   if (!missing(KOTLIN_ADAPTER) || !missing(KOTLIN_LSP)) return true;
   notifications().notify({
@@ -170,16 +187,16 @@ export async function javaLaunchConfig(
   const parsed = parseJavaArgs(rc.args);
   if (!parsed.mainClass) throw new Error(`No main class in '${rc.name}'`);
   preparation?.signal.throwIfAborted();
-  const { module, info, resolved } = await prepareJavaLaunch(rc, {
-    ...(preparation ?? {
+  const { module, info, resolved } = await prepareJavaLaunch(
+    rc,
+    preparation ?? {
       request: nextRequestId(),
       signal: new AbortController().signal,
       saveAll: async () => {
         await maybeEditorService()?.saveAll();
       },
-    }),
-    debug: true,
-  });
+    },
+  );
   const cwd = resolved.cwd ? join(root, resolved.cwd) : root;
   if (info.errorCount > 0 && !preparation?.report)
     notifications().notify({
@@ -278,6 +295,9 @@ export async function javaLaunchConfig(
     extraJson: JSON.stringify({
       __launchEcho,
       debugServer: port,
+      // HotSwap builds this module again and reloads what changed in these outputs.
+      projectRoot: join(root, module),
+      outputDirs: info.outputDirs,
       mainClass: parsed.mainClass,
       classPaths,
       modulePaths: info.modulePaths,
@@ -304,7 +324,7 @@ export interface JavaAttachTarget {
 
 export function isJavaAttachTarget(
   arg: unknown,
-): arg is JavaAttachTarget & { process?: number | null; runConfig?: RunConfig } {
+): arg is JavaAttachTarget & { process?: number | null; runConfig?: RunConfig; attached?: () => AttachedModule } {
   return !!arg && typeof arg === "object" && "port" in arg && typeof (arg as { port: unknown }).port === "number";
 }
 

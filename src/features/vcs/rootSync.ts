@@ -32,9 +32,24 @@ const branchAttr = (info: BranchInfo, head: string) =>
       ? "master-without-remote"
       : "local-branch";
 
-/** The branch name shown beside a repository root in the Project view. */
-export function rootBranchSuffix(info: BranchInfo): DecorationSegment | null {
-  if (!info.head) return null;
+/** Branch info plus the tag pointing exactly at a detached HEAD, when there is one (#15232). */
+export type RootBranchInfo = BranchInfo & { detachedTag?: string };
+
+/** A detached HEAD shows its exact tag, else its short commit, muted with a tooltip. */
+function detachedSuffix(info: RootBranchInfo): DecorationSegment | null {
+  const commit = info.headCommit;
+  const text = info.detachedTag ?? commit?.slice(0, 7);
+  if (!text) return null;
+  return {
+    text,
+    color: "var(--fg-muted)",
+    label: tx`Detached HEAD at ${commit ?? text}`,
+  };
+}
+
+/** The branch name (or detached HEAD tag / short commit) shown beside a repository root. */
+export function rootBranchSuffix(info: RootBranchInfo): DecorationSegment | null {
+  if (!info.head) return detachedSuffix(info);
   const attr = branchAttr(info, info.head);
   return styled(attr, { text: info.head, color: `var(--git-${attr}, var(--fg-muted))` });
 }
@@ -46,12 +61,14 @@ const changedLabel = (count: number) => tx`${count} changed files`;
  * The detailed suffix shown beside a repository root when sync details are on: the branch,
  * outgoing and incoming commit counts or the fetch mark, a separator and the working-tree marker.
  */
-export function rootSyncSuffix(info: BranchInfo, changed = 0, unfetched = false): DecorationSegment[] | null {
+export function rootSyncSuffix(info: RootBranchInfo, changed = 0, unfetched = false): DecorationSegment[] | null {
   const { head, upstream, behind } = info;
-  const ahead = outgoingCount(info);
-  if (!head) return null;
-  const attr = branchAttr(info, head);
-  const branch = styled(attr, { text: head, color: `var(--git-${attr}, var(--fg-muted))` });
+  const ahead = head ? outgoingCount(info) : 0;
+  const attr = head ? branchAttr(info, head) : null;
+  const branch = attr
+    ? styled(attr, { text: head!, color: `var(--git-${attr}, var(--fg-muted))` })
+    : detachedSuffix(info);
+  if (!branch) return null;
   const counts: DecorationSegment[] = [];
   if (ahead > 0)
     counts.push(
@@ -84,20 +101,43 @@ export function rootSyncSuffix(info: BranchInfo, changed = 0, unfetched = false)
   return [branch, ...counts, separator, workingTree];
 }
 
-/** Changed files per repository root (each file counted once, in its innermost repository). */
-export function changedByRoot(status: readonly FileStatus[], roots: readonly string[]): Map<string, number> {
+/**
+ * Changed files per repository root (each file counted once, in its innermost repository).
+ * With `includeUntracked` off, only untracked files (no staged change) are left out; a file
+ * removed from the index with `git rm --cached` keeps its staged deletion and counts.
+ */
+export function changedByRoot(
+  status: readonly FileStatus[],
+  roots: readonly string[],
+  includeUntracked = true,
+): Map<string, number> {
   const out = new Map<string, number>();
   for (const f of status) {
     if (f.staged === "ignored" || f.unstaged === "ignored") continue;
+    if (!includeUntracked && f.unstaged === "untracked" && f.staged === null) continue;
     const root = rootOf(f.path, roots);
     if (root) out.set(root, (out.get(root) ?? 0) + 1);
   }
   return out;
 }
 
-async function branchInfoOf(root: string): Promise<[string, BranchInfo] | null> {
+/** The tag whose peeled commit is `commit`, from the repo's ref decorations; none when unreadable. */
+async function detachedTagOf(root: string, commit: string): Promise<string | undefined> {
   try {
-    return [root, await call(commands.vcsBranchInfo(root))];
+    const refs = await call(commands.vcsCommitRefs(root, [commit]));
+    const tag = refs[commit]?.find((label) => label.startsWith("tag: "));
+    return tag?.slice("tag: ".length);
+  } catch {
+    return undefined;
+  }
+}
+
+async function branchInfoOf(root: string): Promise<[string, RootBranchInfo] | null> {
+  try {
+    const info = await call(commands.vcsBranchInfo(root));
+    if (!info.head && info.headCommit)
+      return [root, { ...info, detachedTag: await detachedTagOf(root, info.headCommit) }];
+    return [root, info];
   } catch {
     return null;
   }
@@ -126,7 +166,7 @@ export function installRootSync(): () => void {
   let running = false;
   let pending = false;
   let shown: ReadonlyMap<string, FileDecoration> = new Map();
-  let branches = new Map<string, BranchInfo>();
+  let branches = new Map<string, RootBranchInfo>();
 
   const publish = (next: ReadonlyMap<string, FileDecoration>) => {
     if (disposed || sameDecorations(next, shown)) return;
@@ -137,15 +177,14 @@ export function installRootSync(): () => void {
   const visibleRoots = () => {
     const { available, roots } = useVcs.getState();
     if (!available || !workflowSettings().vcs.git.showBranchInProjectView) return [];
-    const git = roots.filter((root) => vcsKindOf(root) === "git");
-    return git.length > 1 ? git : [];
+    return roots.filter((root) => vcsKindOf(root) === "git");
   };
 
   const update = async () => {
     const roots = visibleRoots();
     if (!roots.length) return publish(new Map());
     const infos = await Promise.all(roots.map(branchInfoOf));
-    const next = new Map<string, BranchInfo>();
+    const next = new Map<string, RootBranchInfo>();
     roots.forEach((root, i) => {
       // A repository whose branch can't be read now keeps what it showed.
       const info = infos[i]?.[1] ?? branches.get(root);
@@ -159,9 +198,10 @@ export function installRootSync(): () => void {
     const roots = visibleRoots();
     if (!roots.length) return publish(new Map());
     const s = useVcs.getState();
-    const detailed = workflowSettings().vcs.git.showSyncDetailsInProjectView;
+    const git = workflowSettings().vcs.git;
+    const detailed = git.showSyncDetailsInProjectView;
     // A nested non-Git root still owns its files even though it has no Git decoration.
-    const changed = detailed ? changedByRoot(s.status, s.roots) : null;
+    const changed = detailed ? changedByRoot(s.status, s.roots, git.includeUntrackedInProjectView) : null;
     const next = new Map<string, FileDecoration>();
     for (const root of roots) {
       const info = branches.get(root);
@@ -225,6 +265,7 @@ export function installRootSync(): () => void {
   const offGit = onIdeEvent("vcsChanged", scheduleSoon);
   const offSettings = onWorkflowSettingsChange((s) => s.vcs.git.showBranchInProjectView, schedule);
   const offDetails = onWorkflowSettingsChange((s) => s.vcs.git.showSyncDetailsInProjectView, render);
+  const offUntracked = onWorkflowSettingsChange((s) => s.vcs.git.includeUntrackedInProjectView, render);
   schedule();
   return () => {
     disposed = true;
@@ -233,6 +274,7 @@ export function installRootSync(): () => void {
     offGit();
     offSettings();
     offDetails();
+    offUntracked();
     setFileDecorations(PROVIDER, new Map());
   };
 }

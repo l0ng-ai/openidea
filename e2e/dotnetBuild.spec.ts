@@ -3,7 +3,7 @@
  * `dotnet` runs; the `ide-build` test checks the command line): the spec checks that the build
  * streams into the Build window and ends with a notification, as Build Project does.
  */
-import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
+import { expect, ipcCalls, selectProjectView, stubDesktop, test } from "./fixtures";
 
 const SHOTS = process.env.E2E_SHOTS;
 const FILE = "/dev/acme-api/App/Program.cs";
@@ -55,7 +55,8 @@ test("Build .NET Project on a solution runs in the Build window", async ({ workb
     });
   }, FILE);
 
-  await page.getByRole("treeitem", { name: /Solution 'Acme'/ }).click({ button: "right" });
+  await selectProjectView(page, "Solution");
+  await page.getByRole("treeitem", { name: /^Acme\b/ }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Build .NET Project" }).click();
   await expect(page.getByText("; expected").first()).toBeVisible();
   await expect(page.getByText("Build failed: 1 error").first()).toBeVisible();

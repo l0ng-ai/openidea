@@ -32,7 +32,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let dir = dunce::canonicalize(tmp.path()).unwrap().join("work");
+        let dir = ide_core::canonicalize(tmp.path()).unwrap().join("work");
         std::fs::create_dir(&dir).unwrap();
         git(&dir, &["init", "-q"]);
         for (k, v) in [("user.name", "Test User"), ("user.email", "test@example.com"), ("core.autocrlf", "false")] {

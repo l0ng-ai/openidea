@@ -247,4 +247,15 @@ describe("Debug console find", () => {
     fireEvent.contextMenu(log);
     expect(screen.getByText("Copy").closest("[aria-disabled]")).not.toBeNull();
   });
+
+  it("finds from the line in view when the first letter matches more than the cap above it", () => {
+    const text = Array.from({ length: 3_000 }, (_, i) => `line ${i} a\n`).join("");
+    const { log } = setup(text);
+    log.scrollTop = 2_500 * 18;
+    openFind(log);
+    type("a");
+    // The 500 lines from the one in view, after the 1 500 nearest above it: not the first 2 000 lines.
+    expect(screen.getByText("1501/2000+")).toBeInTheDocument();
+    expect(log.querySelector("[data-find-current]")?.closest("[data-index]")?.getAttribute("data-index")).toBe("2500");
+  });
 });

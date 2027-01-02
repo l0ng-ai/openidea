@@ -28,6 +28,8 @@ export interface MessageRequest {
   buttons: MessageButton[];
   /** Adds a Cancel button (id `cancel`) unless one is declared. Default true. */
   cancel?: boolean;
+  /** Initially focus Cancel. */
+  focusCancel?: boolean;
   /** "Don't ask again" and similar, shown under the text. */
   checkbox?: string;
   /** Initial state of `checkbox` (default unchecked). */
@@ -82,6 +84,7 @@ export interface ConfirmOptions {
   message: ReactNode;
   /** Label of the default button. */
   ok: string;
+  focusCancel?: boolean;
   icon?: MessageIconKind;
   presentation?: MessageRequest["presentation"];
   checkbox?: string;
@@ -100,6 +103,7 @@ export async function confirmChecked(opts: ConfirmOptions): Promise<{ checked: b
     body: opts.message,
     icon: opts.icon,
     presentation: opts.presentation,
+    focusCancel: opts.focusCancel,
     checkbox: opts.checkbox,
     checked: opts.checked,
     buttons: [{ id: "ok", label: opts.ok, primary: true }],
@@ -142,7 +146,7 @@ function MessageDialog({ message }: { message: Pending }) {
   const declared: DialogButton[] = message.buttons.map((b) => ({
     label: b.label,
     role: b.primary ? "default" : b.id === "cancel" ? "cancel" : "extra",
-    autoFocus: b.primary,
+    autoFocus: message.focusCancel ? b.id === "cancel" : b.primary,
     onClick: () => done(b.id),
   }));
   const withCancel = message.cancel !== false && !message.buttons.some((b) => b.id === "cancel");
@@ -159,7 +163,11 @@ function MessageDialog({ message }: { message: Pending }) {
         variant={message.presentation === "message" ? "message" : undefined}
         width={message.width ?? (message.presentation === "message" ? undefined : 460)}
         footerStart={!form && checkbox}
-        buttons={withCancel ? [...declared, { label: t("common.cancel"), role: "cancel" }] : declared}
+        buttons={
+          withCancel
+            ? [...declared, { label: t("common.cancel"), role: "cancel", autoFocus: message.focusCancel }]
+            : declared
+        }
       >
         {form ? (
           <div className={styles.form}>

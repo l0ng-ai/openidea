@@ -1,0 +1,42 @@
+---
+title: "Account and plugin reviews"
+description: "Sign in with GitHub to rate and review plugins, reply to reviews of your own, and manage your OpenIDEA account."
+---
+
+You can rate and review plugins with an OpenIDEA account. The account is optional: everything else works without one, and anybody can read reviews without signing in.
+
+<Note>OpenIDEA 0.1.62 and earlier have no account or reviews.</Note>
+
+## Sign in
+
+Open **Settings › Account** and choose **Sign In with GitHub…**. Finish in your web browser, then return to OpenIDEA.
+
+The account uses your public GitHub name and picture. It gets no access to your repositories, and it is separate from the GitHub CLI login that [pull requests](/en/guide/github) use. See the [privacy policy](/en/policies/privacy).
+
+## Review a plugin
+
+1. In **Settings › Plugins**, select a plugin you have installed and open its **Reviews** tab.
+2. Choose **Write a Review…**. If you aren't signed in, OpenIDEA asks you to sign in first.
+3. Pick one to five stars, add a text if you like, and choose **Publish Review**.
+
+Reviews are public and show your GitHub name and picture. You have one review per plugin, and can **Edit** or **Delete** it at any time. You can't review your own plugins.
+
+A plugin shows an average once it has five reviews. The rating in the plugin list can lag behind the **Reviews** tab by up to a day; **Rescan Plugins** in the gear menu refreshes the list.
+
+To report a review or a reply that breaks the [review rules](/en/policies/reviews), choose **Report…** next to it.
+
+## Reply to reviews of your plugins
+
+Sign in with a GitHub account listed under `owners` in your publisher's file in the [community registry](https://github.com/l0ng-ai/openidea-plugins). OpenIDEA then recognizes your plugins, and each review in their **Reviews** tab has a **Reply** button. A review has one public reply, which you can edit or delete.
+
+## Notifications
+
+While you are signed in, OpenIDEA tells you about new reviews of your plugins and replies to your reviews. **Show Reviews** opens them, and **Don't Show Again** turns these notifications off.
+
+## Manage your account
+
+**Settings › Account** also lets you:
+
+- sign out, here or on another computer you signed in on;
+- save your account's data as a JSON file with **Export Account Data…**;
+- delete the account with all its reviews and replies with **Delete Account…**. This can't be undone.

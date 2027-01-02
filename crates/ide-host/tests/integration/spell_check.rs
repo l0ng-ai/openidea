@@ -9,7 +9,7 @@ use std::sync::Arc;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn checks_from_the_documents_cached_syntax_tree() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("A.java"), "// a mesage\nclass A {}\n").unwrap();
     let host = Arc::new(Host::new(common::host_config(&tmp.path().join("app"))));
@@ -34,7 +34,7 @@ async fn checks_from_the_documents_cached_syntax_tree() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn skips_generated_sources_and_rechecks_when_the_header_changes() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     let generated = root.join("app/build/generated/A.java");
     std::fs::create_dir_all(generated.parent().unwrap()).unwrap();
     let source = "// a mesage\nclass A {}\n";
@@ -61,7 +61,7 @@ async fn skips_generated_sources_and_rechecks_when_the_header_changes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn checks_only_prose_and_declared_names_at_the_original_utf16_offsets() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir_all(&root).unwrap();
     let src =
         "import { frobnitz } from 'xyzzy';\n// frobnitz `xyzzy` mesage\nconst recieve = `😀 ${frobnitz()} wrng`;\n";

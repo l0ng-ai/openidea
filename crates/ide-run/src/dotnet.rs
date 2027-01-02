@@ -310,7 +310,7 @@ pub fn resolve(root: &Path, mut config: RunConfig) -> IdeResult<RunConfig> {
         .get("project")
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| IdeError::invalid("Select a .NET project"))?;
-    let project = dunce::canonicalize(root.join(project))?;
+    let project = ide_core::canonicalize(root.join(project))?;
     let dir = project.parent().ok_or_else(|| IdeError::invalid("Invalid .NET project path"))?;
     let profile_name = params.get("launchProfile").cloned().unwrap_or_default();
     let profile = if profile_name.is_empty() {
@@ -321,7 +321,7 @@ pub fn resolve(root: &Path, mut config: RunConfig) -> IdeResult<RunConfig> {
         })?
     };
     let executable = profile.is_executable();
-    let inherited_env = executable.then(|| crate::resolved_env(root, &config)).transpose()?;
+    let inherited_env = executable.then(|| crate::process::expansion_env(root, &config)).transpose()?;
     let expand = |value: String| {
         if let Some(inherited_env) = &inherited_env {
             let value = expand_environment_variables(&value, inherited_env);
@@ -360,7 +360,7 @@ pub fn resolve(root: &Path, mut config: RunConfig) -> IdeResult<RunConfig> {
     config.extras.params.insert("project".into(), project.to_string_lossy().into_owned());
     config.extras.params.insert("profileArgs".into(), expand(profile.command_line_args));
     // Tells the run and debug consoles to look for the Aspire Dashboard's address.
-    if parse_project_file(&project, &dunce::canonicalize(root)?).is_some_and(|p| p.aspire_host) {
+    if parse_project_file(&project, &ide_core::canonicalize(root)?).is_some_and(|p| p.aspire_host) {
         config.extras.params.insert("aspireHost".into(), "true".into());
     } else {
         config.extras.params.remove("aspireHost");

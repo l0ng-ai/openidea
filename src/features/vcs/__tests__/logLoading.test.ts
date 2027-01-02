@@ -33,6 +33,8 @@ vi.mock("../RevisionChooser", async (original) => ({
   chooseRepositoryRevision: api.chooseSource,
 }));
 
+import { useFormFactor } from "@/platform/formFactor";
+import { commands } from "@/platform/ipc";
 import { commitKey } from "../multiRoot";
 import { useVcs } from "../store";
 import { DEFAULT_LOG_OPTIONS, useLogOptions } from "../logOptions";
@@ -45,12 +47,16 @@ import {
   extendCommitSelection,
   goToChild,
   goToParent,
+  goToLogTop,
   goToRef,
   installGitLog,
+  loadMore,
   logState,
   openLogTab,
   selectGitTab,
   PAGE,
+  PHONE_PAGE,
+  prefetchRows,
   reloadLog,
   revealCommit,
   setLogBranches,
@@ -374,6 +380,49 @@ describe("commit navigation", () => {
     expect(api.log.mock.calls.length).toBeLessThan(5);
   });
 
+  it("loads small pages on a phone and leaves the branch list to what shows it", async () => {
+    const history = Array.from({ length: 180 }, (_, i) => ({ ...c(`h${i}`), logPosition: i, logTotal: 180 }));
+    api.log.mockImplementation(async (_repo: string, q: LogQuery) => ok(history.slice(q.skip, q.skip + q.limit)));
+    const branches = vi.spyOn(commands, "vcsBranches");
+    useFormFactor.setState({ formFactor: "phone", touch: true });
+    try {
+      await reloadLog();
+      expect(useGitLog.getState().commits).toHaveLength(PHONE_PAGE);
+      expect(prefetchRows()).toBeLessThan(PHONE_PAGE);
+      await loadMore();
+      expect(api.log.mock.lastCall?.[1]).toMatchObject({ skip: PHONE_PAGE, limit: PHONE_PAGE });
+      await loadMore();
+      await loadMore();
+      expect(useGitLog.getState().done).toBe(true);
+      expect(useGitLog.getState().commits.map((row) => row.id)).toEqual(history.map((row) => row.id));
+      expect(branches).not.toHaveBeenCalled();
+    } finally {
+      useFormFactor.setState({ formFactor: "desktop", touch: false });
+    }
+  });
+
+  it("goes to the top of the filtered history without loading the commits in between", async () => {
+    const history = Array.from({ length: 6_500 }, (_, i) => ({ ...c(`h${i}`), logPosition: i, logTotal: 6_500 }));
+    const target = history[6_400]!;
+    api.log.mockImplementation(async (_repo: string, q: LogQuery) =>
+      ok(q.seek === target.id ? history.slice(6_300) : history.slice(q.skip, q.skip + q.limit)),
+    );
+    useGitLog.setState((s) => ({ filters: { ...s.filters, authors: ["A"] } }));
+    useGitLog.setState({ seek: { repo: "/repo", id: target.id } });
+    await reloadLog();
+    expect(useGitLog.getState().commits[0]!.id).toBe("h6300");
+    api.log.mockClear();
+
+    await goToLogTop();
+    const { commits, selected, filters } = useGitLog.getState();
+    expect(api.log).toHaveBeenCalledOnce();
+    expect(api.log.mock.calls[0]?.[1]).toMatchObject({ seek: null, skip: 0 });
+    expect(commits[0]!.id).toBe("h0");
+    expect(commits.length).toBeLessThan(6_300);
+    expect(selected).toBe(commitKey(commits[0]!));
+    expect(filters.authors).toEqual(["A"]);
+  });
+
   it("navigates the displayed collapsed adjacency in both directions", async () => {
     const commits = [c("tip", ["middle"]), c("middle", ["base"]), c("base")];
     useGitLog.setState({ commits, done: true });
@@ -562,5 +611,46 @@ describe("commit navigation", () => {
 
     expect(useGitLog.getState().selected).toBe(commitKey({ ...c("parent"), repo: "/a" }));
     expect(api.choose).not.toHaveBeenCalled();
+  });
+});
+
+describe("filter changes keep the selected commit", () => {
+  it("seeks to the selected commit and reveals it when the new history has it", async () => {
+    const dev = c("dev1", ["base"]);
+    api.log.mockResolvedValue(ok([dev, c("base")]));
+    setLogBranches(["feature"]);
+    await vi.waitFor(() => expect(useGitLog.getState().commits).toHaveLength(2));
+    const key = commitKey(useGitLog.getState().commits[0]!);
+    useGitLog.setState({ selected: key, selection: [key] });
+    const tick = useGitLog.getState().revealTick;
+
+    api.log
+      .mockClear()
+      .mockImplementation(async (_repo: string | null, q: LogQuery) =>
+        ok(q.seek === "dev1" ? [c("merge", ["t1", "dev1"]), c("t1"), dev] : [c("t2")]),
+      );
+    setLogFilters({ branches: ["test"] });
+
+    await vi.waitFor(() => expect(useGitLog.getState().revealTick).toBe(tick + 1));
+    expect(api.log.mock.calls[0]?.[1]).toMatchObject({ seek: "dev1", branches: ["test"] });
+    expect(useGitLog.getState().selected).toBe(key);
+    expect(useGitLog.getState().seek).toBeNull();
+  });
+
+  it("starts from the top without a selection, or when the new history lacks it", async () => {
+    api.log.mockResolvedValue(ok([c("a")]));
+    setLogFilters({ branches: ["one"] });
+    await vi.waitFor(() => expect(api.log).toHaveBeenCalled());
+    expect(api.log.mock.calls.at(-1)?.[1].seek).toBeNull();
+
+    await vi.waitFor(() => expect(useGitLog.getState().commits).toHaveLength(1));
+    const key = commitKey(useGitLog.getState().commits[0]!);
+    useGitLog.setState({ selected: key, selection: [key] });
+    const tick = useGitLog.getState().revealTick;
+    api.log.mockClear().mockResolvedValue(ok([c("b")]));
+    setLogFilters({ branches: ["two"] });
+    await vi.waitFor(() => expect(useGitLog.getState().commits.map((x) => x.id)).toEqual(["b"]));
+    expect(api.log.mock.calls[0]?.[1].seek).toBe("a");
+    expect(useGitLog.getState().revealTick).toBe(tick);
   });
 });

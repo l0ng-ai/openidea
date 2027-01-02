@@ -417,7 +417,7 @@ fn http_basic_login_reaches_the_server() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(dir.path()).unwrap();
+    let base = ide_core::canonicalize(dir.path()).unwrap();
     let (url, sent) = http_server(Answer::Login);
     let cancel = CancellationToken::new();
     let checkout = |ctx: Arc<SvnContext>, name: &str| {
@@ -536,7 +536,7 @@ fn https_certificate_then_login() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(dir.path()).unwrap();
+    let base = ide_core::canonicalize(dir.path()).unwrap();
     let Some((url, log, _server)) = https_server(&base) else { return };
     // Logins are not kept; certificates accepted for good are (the configuration's default).
     let config = base.join("config");
@@ -599,7 +599,7 @@ fn unreachable_servers_and_rejected_logins_are_told_apart() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(dir.path()).unwrap();
+    let base = ide_core::canonicalize(dir.path()).unwrap();
     let ctx = Arc::new(SvnContext::new(Settings {
         config_dir: Some(config(&base, "config", false)),
         interactive: false,
@@ -655,7 +655,7 @@ fn many_info_calls_in_a_row() {
 fn version_output_of_svn_builds() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(dir.path()).unwrap();
+    let base = ide_core::canonicalize(dir.path()).unwrap();
     // Each stand-in at a path of its own: versions are cached per executable.
     let version = |name: &str, output: &str| {
         let exe = base.join(name);

@@ -134,8 +134,12 @@ fn describe(container: &DockerContainer) -> String {
 fn daemon() -> IdeResult<()> {
     match ide_docker::availability(&DockerEndpoint::Default) {
         DockerAvailability::Ready { .. } => {}
-        DockerAvailability::NotInstalled => return Err(IdeError::unavailable("Docker is not installed")),
-        DockerAvailability::DaemonDown { message, .. } => return Err(IdeError::unavailable(message)),
+        DockerAvailability::NotInstalled => {
+            return Err(IdeError::unavailable("Neither Docker nor Podman is installed"));
+        }
+        DockerAvailability::DaemonDown { message, .. } | DockerAvailability::Unusable { message } => {
+            return Err(IdeError::unavailable(message));
+        }
     }
     if ide_docker::endpoint_is_local(&DockerEndpoint::Default)? {
         Ok(())
@@ -167,7 +171,7 @@ fn target(call: &Call) -> IdeResult<Target> {
             if !real.is_file() {
                 return Err(IdeError::not_found(format!("config {raw} does not exist")));
             }
-            let base = dunce::canonicalize(root)?;
+            let base = ide_core::canonicalize(root)?;
             let inside =
                 real.strip_prefix(&base).map_err(|_| IdeError::invalid("config must be inside the project"))?;
             Some(root.join(inside))
@@ -184,7 +188,7 @@ fn target(call: &Call) -> IdeResult<Target> {
 }
 
 /// Every configuration file of the project the CLI can be pointed at.
-fn config_files(root: &Path) -> Vec<PathBuf> {
+pub(super) fn config_files(root: &Path) -> Vec<PathBuf> {
     let dir = root.join(".devcontainer");
     let mut files = vec![dir.join("devcontainer.json"), root.join(".devcontainer.json")];
     if ensure_inside(root, &dir).is_ok() {
@@ -251,7 +255,7 @@ fn envs_of(call: &Call) -> IdeResult<Vec<(String, String)>> {
 
 /// Pass the full approved ID to the CLI, including when the Run tab reruns this command.
 fn exec_argv(
-    cli: &Path,
+    cli: &std::process::Command,
     docker: &Path,
     target: &Target,
     container_id: &str,
@@ -259,7 +263,9 @@ fn exec_argv(
     command: &str,
 ) -> Vec<String> {
     let lossy = |p: &std::ffi::OsStr| p.to_string_lossy().into_owned();
-    let mut argv = vec![lossy(cli.as_os_str()), "exec".to_owned()];
+    let mut argv = vec![lossy(cli.get_program())];
+    argv.extend(cli.get_args().map(lossy));
+    argv.push("exec".to_owned());
     argv.extend(target.args().iter().map(|a| lossy(a)));
     argv.extend(["--container-id".to_owned(), container_id.to_owned()]);
     argv.extend(["--docker-path".to_owned(), lossy(docker.as_os_str())]);
@@ -310,7 +316,8 @@ status, plus host requirements when Docker is ready), `docker` \
         |call| async move {
             let target = target(&call)?;
             let data_dir = call.host.local_data_dir.clone();
-            let cli = call.host.blocking(move || Ok(crate::devcontainer::cli(&data_dir).is_ok())).await?;
+            let downloads = call.host.tool_downloads();
+            let cli = call.host.blocking(move || Ok(crate::devcontainer::cli(&data_dir, downloads).is_ok())).await?;
             let (docker, local, found) = match docker_ready(&call.host).await {
                 Ok(()) => match find(&call.host, &target).await {
                     Ok(found) => ("ready".to_owned(), true, found),
@@ -437,13 +444,13 @@ async fn start(call: Call) -> IdeResult<Output> {
         return Err(IdeError::invalid("noCache needs rebuild: true"));
     }
     let data_dir = call.host.local_data_dir.clone();
+    let downloads = call.host.tool_downloads();
     let (cli, docker) = call
         .host
         .blocking(move || {
             daemon()?;
-            let docker =
-                ide_docker::docker_executable().ok_or_else(|| IdeError::unavailable("Docker is not installed"))?;
-            Ok((crate::devcontainer::cli(&data_dir)?, docker))
+            let docker = ide_docker::binary(&DockerEndpoint::Default)?;
+            Ok((crate::devcontainer::cli(&data_dir, downloads)?, docker))
         })
         .await?;
     let found = find(&call.host, &target).await?;
@@ -510,7 +517,7 @@ async fn start(call: Call) -> IdeResult<Output> {
         if call.cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
-        call.project.require_trust()?;
+        call.require_trust()?;
         // The CLI's rebuild flag resolves labels again. Remove only the ID shown for approval.
         ops::docker_remove(&call.host, DockerEndpoint::Default, DockerObject::Container, vec![id.to_owned()], true)
             .await?;
@@ -521,6 +528,7 @@ async fn start(call: Call) -> IdeResult<Output> {
     let removed = removed.map(str::to_owned);
     let folder_for_override = target.folder().to_path_buf();
     let config_for_override = ide_core::ipc_path::to_ipc(config);
+    let (data_dir, config_for_up) = (call.host.local_data_dir.clone(), config_for_override.clone());
     let cancel = call.cancel.clone();
     let up = call
         .host
@@ -529,14 +537,22 @@ async fn start(call: Call) -> IdeResult<Output> {
                 ensure_inside(target.folder(), config)?;
             }
             let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
-            ide_remote::devcontainer::up(
-                &cli,
-                &docker,
-                &target,
-                &extra,
-                limit,
-                &mut |line| tracing::debug!(target: "devcontainer", "{line}"),
-                &cancel,
+            crate::devcontainer_built::remember_built(
+                &data_dir,
+                &DockerEndpoint::Default,
+                target.folder(),
+                &config_for_up,
+                || {
+                    ide_remote::devcontainer::up(
+                        cli,
+                        &docker,
+                        &target,
+                        &extra,
+                        limit,
+                        &mut |line| tracing::debug!(target: "devcontainer", "{line}"),
+                        &cancel,
+                    )
+                },
             )
         })
         .await?;
@@ -638,17 +654,17 @@ started in the container may keep running there. The container must be running (
             let envs = envs_of(&call)?;
             let target = target(&call)?;
             let config = target.config().ok_or_else(|| no_config(&call))?.to_path_buf();
-            if let Some(run) = call.host.mcp_agent_runs.get(call.root(), &name).filter(|r| r.running()) {
+            if let Some(run) = call.host.mcp_agent_runs.get(call.window_root(), &name).filter(|r| r.running()) {
                 return Err(busy(&run));
             }
             let data_dir = call.host.local_data_dir.clone();
+            let downloads = call.host.tool_downloads();
             let (cli, docker) = call
                 .host
                 .blocking(move || {
                     daemon()?;
-                    let docker = ide_docker::docker_executable()
-                        .ok_or_else(|| IdeError::unavailable("Docker is not installed"))?;
-                    Ok((crate::devcontainer::cli(&data_dir)?, docker))
+                    let docker = ide_docker::binary(&DockerEndpoint::Default)?;
+                    Ok((crate::devcontainer::cli(&data_dir, downloads)?, docker))
                 })
                 .await?;
             let found = find(&call.host, &target).await?;
@@ -673,7 +689,7 @@ started in the container may keep running there. The container must be running (
                 detail,
                 cwd: call.root().to_path_buf(),
                 env: Vec::new(),
-                execution: Execution::Container { id: container.id, config, argv },
+                execution: Execution::Container { id: container.id, folder: call.root().to_path_buf(), config, argv },
                 extra,
             };
             start_in_tab(&call, tab, EXEC_TIMEOUT_MS).await
@@ -949,7 +965,14 @@ printf '%s' "$5"
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
         let command = "echo \"$A\" && ls -- 'x y'; exit 3";
         let envs = vec![("A".to_owned(), "1 2".to_owned()), ("B_".to_owned(), String::new())];
-        let argv = exec_argv(&cli, Path::new("/usr/bin/docker"), &target(), &approved, &envs, command);
+        let argv = exec_argv(
+            &std::process::Command::new(&cli),
+            Path::new("/usr/bin/docker"),
+            &target(),
+            &approved,
+            &envs,
+            command,
+        );
         assert_eq!(argv[1], "exec");
         assert_eq!(&argv[argv.len() - 3..], ["sh", "-c", command]);
         let invoke =

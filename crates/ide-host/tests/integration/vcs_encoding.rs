@@ -16,7 +16,7 @@ fn git(root: &Path, args: &[&str]) {
 
 fn repo() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     std::fs::create_dir(&root).unwrap();
     git(&root, &["init", "-b", "main"]);
@@ -125,7 +125,7 @@ async fn gbk_document_gutter_diff_stage_and_rollback_share_encoding() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_directory_symlink_revision_is_its_target() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     std::fs::create_dir_all(root.join("target")).unwrap();
     git(&root, &["init", "-b", "main"]);

@@ -7,9 +7,22 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { useEditorRegistry } from "@/editor/api";
 import { onIdeEvent } from "@/platform/ipc";
+import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { FloatingToolbar, IconButton, SplitGroup, SplitHandle, SplitPanel } from "@/ui";
-import { browserIcon, isWebResource, openInBrowser, useBrowsers, useWebPreview, webUrl } from "./browsers";
+import {
+  browserIcon,
+  consumePreviewOnMount,
+  isWebResource,
+  loadBrowsers,
+  openInBrowser,
+  togglePreview,
+  useBrowsers,
+  usePendingWebPreview,
+  useWebPreview,
+  webUrl,
+} from "./browsers";
+import { useWebSettings } from "./settings";
 import styles from "./Web.module.css";
 import { tx } from "@/platform/i18n";
 
@@ -17,34 +30,46 @@ const RELOAD_DELAY = 250;
 
 export function WebEditor({ path, tabId, children }: { path: string; tabId: string; children: ReactNode }) {
   const preview = useWebPreview((s) => !!s[tabId]);
+  const pendingPreview = usePendingWebPreview((s) => !!s[ipcPath(path)]);
+  const showBrowserPopup = useWebSettings((s) => s.showBrowserPopup);
   const browsers = useBrowsers((s) => s.list);
   const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    void loadBrowsers();
+  }, []);
+  useEffect(() => {
+    if (!pendingPreview) return;
+    consumePreviewOnMount(path);
+    togglePreview(tabId, true);
+  }, [pendingPreview, path, tabId]);
   const editorPane = (
     <div ref={ref} className={styles.editor}>
       {children}
-      <FloatingToolbar targetRef={ref} className={styles.browserBar} hideOnTyping={false} retentionMs={1500}>
-        <div className={styles.actions} role="toolbar" aria-label={tx("Open in browser")}>
-          <IconButton
-            icon="eye"
-            size="small"
-            iconSize={16}
-            action="web.togglePreview"
-            actionArg={tabId}
-            pressed={preview}
-            title="Built-in Preview"
-          />
-          {browsers.map((b) => (
+      {showBrowserPopup && (
+        <FloatingToolbar targetRef={ref} className={styles.browserBar} hideOnTyping={false} retentionMs={1500}>
+          <div className={styles.actions} role="toolbar" aria-label={tx("Open in browser")}>
             <IconButton
-              key={b.id}
-              icon={browserIcon(b.id)}
+              icon="eye"
               size="small"
               iconSize={16}
-              title={b.name}
-              onClick={() => void openInBrowser(path, b.id)}
+              action="web.togglePreview"
+              actionArg={tabId}
+              pressed={preview}
+              title="Built-in Preview"
             />
-          ))}
-        </div>
-      </FloatingToolbar>
+            {browsers.map((b) => (
+              <IconButton
+                key={b.id}
+                icon={browserIcon(b.id)}
+                size="small"
+                iconSize={16}
+                title={b.name}
+                onClick={() => void openInBrowser(path, b.id)}
+              />
+            ))}
+          </div>
+        </FloatingToolbar>
+      )}
     </div>
   );
   if (!preview) return <div className={styles.split}>{editorPane}</div>;

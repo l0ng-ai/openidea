@@ -16,14 +16,17 @@ import { EditorView } from "@codemirror/view";
 import { useEffect, useMemo, useState } from "react";
 import { attachDocument, type DocumentAttachment } from "@/editor/api";
 import { tx } from "@/platform/i18n";
+import { onIdeEvent } from "@/platform/ipc";
 import { EmptyState, Spinner } from "@/ui";
 import {
   editorService,
+  useEditorTabId,
   notifyEditorDocumentChanged,
   type EditorDocumentLifecycle,
   type EditorInput,
 } from "@/workbench/contributions";
 import { pluginsBackend } from "../backend";
+import { matchesPattern } from "../fileMatch";
 import { PluginView } from "./PluginView";
 import { WebView, type DocumentState, type FrameDocument } from "./WebView";
 import styles from "./PluginView.module.css";
@@ -62,35 +65,7 @@ export function customEditorInput(pluginId: string, decl: CustomEditorDecl, path
   return { kind: CUSTOM_EDITOR_KIND, key: `${CUSTOM_EDITOR_KIND}:${pluginId}/${decl.id}:${path}`, path, data };
 }
 
-/** File name glob (`*`, `?`, `[abc]`, `{a,b}`), case-insensitive. */
-export function matchesPattern(pattern: string, name: string): boolean {
-  let re = "";
-  for (let i = 0; i < pattern.length; i++) {
-    const c = pattern[i]!;
-    if (c === "*") re += "[^/]*";
-    else if (c === "?") re += "[^/]";
-    else if (c === "{") {
-      const end = pattern.indexOf("}", i);
-      if (end < 0) re += "\\{";
-      else {
-        re += `(?:${pattern
-          .slice(i + 1, end)
-          .split(",")
-          .map((p) => p.replace(/[.+^$()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*"))
-          .join("|")})`;
-        i = end;
-      }
-    } else if (c === "[") {
-      const end = pattern.indexOf("]", i);
-      if (end < 0) re += "\\[";
-      else {
-        re += pattern.slice(i, end + 1);
-        i = end;
-      }
-    } else re += c.replace(/[.+^$()|\\]/g, "\\$&");
-  }
-  return new RegExp(`^${re}$`, "i").test(name);
-}
+export { matchesPattern };
 
 export function basename(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
@@ -267,6 +242,7 @@ function SessionBody({
   web,
   label,
   path,
+  outlineTabId,
 }: {
   state: Exclude<SessionState, null | { error: string }>;
   pluginId: string;
@@ -274,11 +250,19 @@ function SessionBody({
   web: boolean;
   label: string;
   path: string;
+  outlineTabId?: string | null;
 }) {
   const { session: s, revision } = state;
   if (web)
     return (
-      <WebView pluginId={pluginId} view={editorId} label={label} document={s.frameDocument} doc={s.attachment.doc} />
+      <WebView
+        pluginId={pluginId}
+        view={editorId}
+        label={label}
+        document={s.frameDocument}
+        doc={s.attachment.doc}
+        outlineTabId={outlineTabId}
+      />
     );
   return (
     <PluginView
@@ -301,28 +285,41 @@ export function CustomEditor({ input }: { input: EditorInput }) {
 }
 
 function BinaryCustomEditor({ input }: { input: EditorInput }) {
+  const tabId = useEditorTabId();
   const { pluginId, editorId, title } = input.data as CustomEditorData;
   const path = input.path!;
   const name = basename(path);
-  const document = useMemo<FrameDocument>(
-    () => ({
-      read: () => ({ version: 0, text: "", readOnly: true, name }),
+  const document = useMemo<FrameDocument>(() => {
+    let version = 0;
+    return {
+      read: () => ({ version, text: "", readOnly: true, name }),
       bytes: () => pluginsBackend().readFileBytes(path),
       size: async () => (await pluginsBackend().readFileRange(path, 0, 0)).total,
       readRange: async (offset, length) => (await pluginsBackend().readFileRange(path, offset, length)).data,
+      resolveLanguage: () => pluginsBackend().fileLanguage(path),
       edit: () => {
         throw new Error("the document is read-only");
       },
-      subscribe: () => () => {},
-    }),
-    [path, name],
-  );
+      subscribe: (listener) =>
+        onIdeEvent("fsChanged", ({ created, modified }) => {
+          if (created.includes(path) || modified.includes(path)) listener({ version: ++version, text: "" });
+        }),
+    };
+  }, [path, name]);
   return (
-    <WebView pluginId={pluginId} view={editorId} document={document} binaryPath={path} label={tx`${title}: ${name}`} />
+    <WebView
+      pluginId={pluginId}
+      view={editorId}
+      document={document}
+      binaryPath={path}
+      outlineTabId={tabId}
+      label={tx`${title}: ${name}`}
+    />
   );
 }
 
 function DocumentCustomEditor({ input }: { input: EditorInput }) {
+  const tabId = useEditorTabId();
   const data = input.data as CustomEditorData;
   const state = useSession(input.key, input.path ?? "", false);
 
@@ -347,6 +344,7 @@ function DocumentCustomEditor({ input }: { input: EditorInput }) {
         web={!!data.web}
         label={tx`${data.title}: ${basename(input.path ?? "")}`}
         path={input.path ?? ""}
+        outlineTabId={tabId}
       />
       <div className={styles.status}>
         <button

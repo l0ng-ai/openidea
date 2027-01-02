@@ -176,7 +176,8 @@ pub fn output_metadata(build_dir: &Path, variant: &str) -> IdeResult<PathBuf> {
     while let Some((dir, depth)) = stack.pop() {
         let file = dir.join("output-metadata.json");
         if let Ok(text) = std::fs::read_to_string(&file)
-            && serde_json::from_str::<OutputMetadata>(&text).is_ok_and(|m| m.variant_name.as_deref() == Some(variant))
+            && serde_json::from_str::<OutputMetadata>(&text)
+                .is_ok_and(|m| m.variant_name.as_deref().is_some_and(|name| names_variant(name, variant)))
         {
             return Ok(file);
         }
@@ -192,6 +193,19 @@ pub fn output_metadata(build_dir: &Path, variant: &str) -> IdeResult<PathBuf> {
         "The build wrote no APK for the {variant} variant: no output-metadata.json for it under {}",
         base.display()
     )))
+}
+
+/// Whether `name`, an `output-metadata.json`'s `variantName`, is `variant`. AGP 4.1 wrote the name
+/// of the task that processed the resources there (`processFreeDebugResources`).
+fn names_variant(name: &str, variant: &str) -> bool {
+    if name == variant {
+        return true;
+    }
+    let mut chars = variant.chars();
+    let Some(first) = chars.next() else { return false };
+    name.strip_prefix("process")
+        .and_then(|rest| rest.strip_suffix("Resources"))
+        .is_some_and(|task| task.chars().eq(first.to_uppercase().chain(chars)))
 }
 
 /// The APK of `metadata` (an `output-metadata.json`) for a device with ABIs `abis`, most
@@ -624,6 +638,25 @@ mod tests {
     }
 
     #[test]
+    fn agp_4_1_metadata_names_the_resources_task_instead_of_the_variant() {
+        let build = tempfile::tempdir().unwrap();
+        let write = |dir: &str, name: &str| {
+            let dir = build.path().join("outputs/apk").join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let json = format!(r#"{{"version":2,"variantName":"{name}","elements":[]}}"#);
+            std::fs::write(dir.join("output-metadata.json"), json).unwrap();
+        };
+        write("mtk6735/debug", "processMtk6735DebugResources");
+        write("release", "processReleaseResources");
+        let found = output_metadata(build.path(), "mtk6735Debug").unwrap();
+        assert!(found.ends_with("mtk6735/debug/output-metadata.json"), "{}", found.display());
+        assert!(output_metadata(build.path(), "release").unwrap().ends_with("release/output-metadata.json"));
+        assert!(output_metadata(build.path(), "mtk6735Release").is_err());
+        assert!(!names_variant("processMtk6735DebugResources", "mtk6735"));
+        assert!(!names_variant("processResources", ""));
+    }
+
+    #[test]
     fn abi_splits_pick_the_devices_preferred_abi_then_the_universal_apk() {
         let file = fixture("splits/output-metadata.json");
         let pick = |abis: &[&str]| pick_apk(&file, &strings(abis)).unwrap().path.file_name().unwrap().to_owned();
@@ -773,7 +806,8 @@ mod tests {
             )
             .unwrap_err();
             assert_eq!(std::fs::read_to_string(&args).unwrap().trim(), "-s R5 install -r -t -d /out/x.apk");
-            assert_eq!(lines[0], "Performing Streamed Install");
+            // stdout and stderr are read concurrently, so their lines may arrive in either order.
+            assert!(lines.iter().any(|l| l == "Performing Streamed Install"), "{lines:?}");
             assert!(err.message.contains("Uninstall a.b from R5"), "{}", err.message);
             let adb = fake_adb(temp.path(), "echo 'Performing Streamed Install'; echo Success");
             install_with(&adb, "R5", &[], Path::new("x.apk"), "a.b", &cancel, &mut |_, _| {}).unwrap();
@@ -857,7 +891,9 @@ mod tests {
             let (ok, lines) = follow(&adb, 3);
             assert!(ok);
             assert_eq!(lines, ["a.b is not running"]);
-            assert!(started.elapsed() < Duration::from_secs(5));
+            // Three 0.2 s polls; the bound only catches a follower that keeps waiting,
+            // with room for a loaded test machine.
+            assert!(started.elapsed() < Duration::from_secs(20));
         }
 
         #[test]

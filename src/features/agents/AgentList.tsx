@@ -13,6 +13,7 @@ import type {
   AgentModelCatalog,
   AgentProvider,
   AgentRegistry,
+  ClaudeAuthStatus,
   CopilotAuthStatus,
   CustomAgentInput,
   RegistryAgent,
@@ -23,10 +24,12 @@ import { PhoneStack } from "@/ui/PhoneStack";
 import { isCancelled, nextRequestId } from "@/platform/ipc";
 import { tx, useTxTemplate } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
+import { hostSupports } from "@/platform/hostCommands";
 import { useRemote } from "@/platform/remote";
 import clsx from "clsx";
 import {
   Button,
+  Checkbox,
   copyText,
   Dialog,
   EditableCombo,
@@ -37,6 +40,7 @@ import {
   ProgressBar,
   SearchField,
   Select,
+  selectableText,
   useSheetNav,
   Spinner,
   T,
@@ -46,9 +50,19 @@ import { useSettingsForm } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import { CliSignInDialog, type SignInTarget } from "@/workbench/CliSignInDialog";
 import { AgentCliInstall, AgentCliUpdate } from "./AgentCli";
-import { approvalDefaults, cursorModelDefaults, isPerModelOption, TASK_ONLY_APPROVAL } from "./composerModel";
-import { providerIcon, slugifyId } from "./model";
-import { useAgents } from "./store";
+import { formatArgs, parseArgs } from "./agentArgs";
+import { AgentEnvField } from "./AgentEnvField";
+import { formatAgentEnv, keepLineBreaks, parseAgentEnv } from "./agentEnv";
+import {
+  approvalDefaults,
+  cursorModelDefaults,
+  isPerModelOption,
+  TASK_ONLY_APPROVAL,
+  withCustomModels,
+} from "./composerModel";
+import { findableById, typedModelSearch } from "./ConfigPickers";
+import { providerLogo, slugifyId } from "./model";
+import { saveHiddenProviders, useAgents } from "./store";
 import {
   DISTRIBUTION_LABEL,
   afterInstall,
@@ -116,6 +130,9 @@ interface Job {
   message: string;
 }
 
+const agentLogo = ({ id, provider, registry }: Agent) =>
+  providerLogo(provider ?? { id, icon: { registryUrl: registry?.iconUrl } });
+
 const runnable = (a: Agent) =>
   a.provider
     ? a.provider.installed || a.provider.source.kind !== "builtin" || a.provider.commandOverridden
@@ -170,7 +187,23 @@ export function agentStatus(
   return null;
 }
 
-function AgentItem({ agent, working, phone }: { agent: Agent; working: boolean; phone: boolean }) {
+function useHiddenProviders() {
+  const form = useSettingsForm();
+  const hidden = useAgents((s) => s.hiddenProviders);
+  return form.useExternal("agents.hiddenProviders", hidden, saveHiddenProviders);
+}
+
+function AgentItem({
+  agent,
+  working,
+  phone,
+  hidden,
+}: {
+  agent: Agent;
+  working: boolean;
+  phone: boolean;
+  hidden: boolean;
+}) {
   const status = agent.provider
     ? agentStatus(agent.provider, agent.registry)
     : registryUpdate(null, agent.registry)
@@ -178,8 +211,13 @@ function AgentItem({ agent, working, phone }: { agent: Agent; working: boolean; 
       : null;
   return (
     <div className={clsx(styles.agentRow, !runnable(agent) && styles.agentMissing)}>
-      <Icon name={providerIcon(agent.id, agent.provider?.base)} size={16} />
+      <Icon name={agentLogo(agent)} size={16} />
       <span className={styles.agentName}>{agent.name}</span>{" "}
+      {hidden && (
+        <span className={styles.tag}>
+          <T>Hidden</T>
+        </span>
+      )}
       {working ? (
         <Spinner size={12} />
       ) : (
@@ -203,6 +241,7 @@ export function AgentList({
   registry: RegistryBackend;
   onChanged?: () => void;
 }) {
+  const hidden = useHiddenProviders();
   const [providers, setProviders] = useState<AgentProvider[] | null>(() => {
     if (backend !== tauriCommands) return null;
     if (cachedProviders) return cachedProviders;
@@ -504,7 +543,11 @@ export function AgentList({
           rowHeight={phone ? 44 : 28}
           sectionHeight={26}
           aria-label={tx("Agents")}
-          renderItem={(r) => <AgentItem phone={phone} agent={r as Agent} working={jobOf(r as Agent) != null} />}
+          renderItem={(r) =>
+            !isSection(r) && (
+              <AgentItem phone={phone} agent={r} working={jobOf(r) != null} hidden={hidden.value.includes(r.id)} />
+            )
+          }
         />
       ) : !providers ? (
         <div className={styles.loadingList}>
@@ -604,12 +647,13 @@ export function AgentList({
 }
 
 /** A titled separator over its indented rows: "Launch ─────────". */
-function Section({ title, children }: { title: string; children: ReactNode }) {
+function Section({ title, children, action }: { title: string; children: ReactNode; action?: ReactNode }) {
   return (
     <section className={styles.section} aria-label={tx(title)}>
       <div className={styles.sectionTitle}>
         <T>{title}</T>
         <span aria-hidden className={styles.sectionRule} />
+        {action}
       </div>
       <div className={styles.sectionBody}>{children}</div>
     </section>
@@ -665,7 +709,7 @@ function Details({
   return (
     <section className={styles.details} aria-label={agent.name}>
       <header className={styles.header}>
-        <Icon name={providerIcon(agent.id, provider?.base)} size={24} />
+        <Icon name={agentLogo(agent)} size={24} />
         <div className={styles.heading}>
           <h3>{agent.name}</h3>
           <div className={styles.facts}>
@@ -773,37 +817,6 @@ function Details({
   );
 }
 
-/** Splits arguments on whitespace, honoring single and double quotes. */
-function parseArgs(text: string): string[] {
-  const out: string[] = [];
-  let current: string | null = null;
-  let quote: '"' | "'" | null = null;
-  for (const ch of text.trim()) {
-    if (quote) {
-      if (ch === quote) quote = null;
-      else current += ch;
-    } else if (ch === '"' || ch === "'") {
-      current ??= "";
-      quote = ch;
-    } else if (/\s/.test(ch)) {
-      if (current !== null) {
-        out.push(current);
-        current = null;
-      }
-    } else {
-      current = (current ?? "") + ch;
-    }
-  }
-  if (quote) throw new Error(tx("Close the quoted argument before applying."));
-  if (current !== null) out.push(current);
-  return out;
-}
-
-/** Quotes one argv token at a time; `parseArgs` can read the result without shell expansion. */
-function formatArgs(args: readonly string[]): string {
-  return args.map((arg) => (/^[\w./:=@%+,-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'"'"'`)}'`)).join(" ");
-}
-
 function CustomAgentModal({
   backend,
   onClose,
@@ -818,6 +831,8 @@ function CustomAgentModal({
   const [command, setCommand] = useState("");
   const [argsText, setArgsText] = useState("");
   const [envText, setEnvText] = useState("");
+  const [icon, setIcon] = useState("");
+  const [iconDark, setIconDark] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -846,6 +861,8 @@ function CustomAgentModal({
         command: command.trim(),
         args: parseArgs(argsText),
         env: parseEnv(envText),
+        ...(icon.trim() && { icon: icon.trim() }),
+        ...(iconDark.trim() && { iconDark: iconDark.trim() }),
       };
       await backend.saveCustom(input);
       onSaved();
@@ -921,19 +938,79 @@ function CustomAgentModal({
           </div>
         </Row>
         <Row label={<T>Environment variables</T>} htmlFor={`${uid}-env`}>
-          <div className={styles.field}>
-            <Input
-              id={`${uid}-env`}
-              mono
-              value={envText}
-              placeholder="NAME=value; OTHER=value"
-              onChange={(e) => setEnvText(e.target.value)}
-            />
-          </div>
+          <AgentEnvField id={`${uid}-env`} value={envText} onChange={setEnvText} onInvalid={setError} />
         </Row>
+        {hostSupports("agent_custom_set_icon") && (
+          <IconRows
+            id={uid}
+            name={name.trim()}
+            backend={backend}
+            light={{ value: icon, set: setIcon, saving }}
+            dark={{ value: iconDark, set: setIconDark, saving }}
+            onError={setError}
+          />
+        )}
       </div>
     </Dialog>
   );
+}
+
+/** The image files shown as a custom agent's logo: one for every theme, one for dark themes. */
+function IconRows({
+  id,
+  name,
+  backend,
+  light,
+  dark,
+  onError,
+}: {
+  id: string;
+  name: string;
+  backend: CommandsBackend;
+  light: IconFile;
+  dark: IconFile;
+  onError: (message: string | null) => void;
+}) {
+  const row = (label: string, suffix: string, file: IconFile, hint: string) => (
+    <Row label={<T>{label}</T>} htmlFor={`${id}-${suffix}`} hint={<T>{hint}</T>}>
+      <div className={styles.field}>
+        <Input
+          id={`${id}-${suffix}`}
+          mono
+          value={file.value}
+          disabled={file.saving}
+          onChange={(e) => file.set(e.target.value)}
+        />
+        <IconButton
+          icon="folder-open"
+          title="Browse…"
+          disabled={file.saving}
+          onClick={() =>
+            backend.chooseIcon(name ? tx`Select an icon for ${name}` : tx("Select an icon"), file.value).then(
+              (path) => {
+                if (path) file.set(path);
+                onError(null);
+              },
+              (e: unknown) => onError(errorText(e)),
+            )
+          }
+        />
+        {file.value && <IconButton icon="close" title="Clear" disabled={file.saving} onClick={() => file.set("")} />}
+      </div>
+    </Row>
+  );
+  return (
+    <>
+      {row("Icon", "icon", light, "SVG or PNG file, up to 64 KiB. Empty: the default icon.")}
+      {row("Icon in dark themes", "icon-dark", dark, "Empty: the same icon as in light themes.")}
+    </>
+  );
+}
+
+interface IconFile {
+  value: string;
+  saving: boolean;
+  set: (path: string) => void;
 }
 
 /** A name and the agent-file id suggested from it, until the id is edited. */
@@ -1042,15 +1119,7 @@ function DuplicateAgentModal({
           </div>
         </Row>
         <Row label={<T>Environment variables</T>} htmlFor={`${uid}-env`} hint={copyEnvHint(base.id)}>
-          <div className={styles.field}>
-            <Input
-              id={`${uid}-env`}
-              mono
-              value={envText}
-              placeholder="NAME=value; OTHER=value"
-              onChange={(e) => setEnvText(e.target.value)}
-            />
-          </div>
+          <AgentEnvField id={`${uid}-env`} value={envText} onChange={setEnvText} onInvalid={setError} />
         </Row>
       </div>
     </Dialog>
@@ -1075,21 +1144,52 @@ function providerStatus(agent: AgentProvider): string {
 }
 
 /** Reload the executable choices when the provider settings refresh. */
-function useExecutables(backend: CommandsBackend, agent: AgentProvider): AgentExecutables | null {
-  const [found, setFound] = useState<{ agent: AgentProvider; executables: AgentExecutables } | null>(null);
+function useExecutables(backend: CommandsBackend, agent: AgentProvider, revision: number) {
+  const [found, setFound] = useState<{
+    agent: AgentProvider;
+    revision: number;
+    executables: AgentExecutables | null;
+  } | null>(null);
   const load = agent.commandEditable || (agent.id !== "copilot" && agent.canSignIn) ? backend.executables : undefined;
   useEffect(() => {
     if (!load) return;
     let live = true;
     load(agent.id).then(
-      (next) => live && setFound({ agent, executables: next }),
-      () => {},
+      (next) => live && setFound({ agent, revision, executables: next }),
+      () => live && setFound({ agent, revision, executables: null }),
     );
     return () => {
       live = false;
     };
-  }, [load, agent]);
-  return found?.agent === agent ? found.executables : null;
+  }, [load, agent, revision]);
+  if (!load) return null;
+  return found?.agent === agent && found.revision === revision ? found.executables : undefined;
+}
+
+/** The account Claude Code `agent` is signed in to, asked again on each `revision`; `null` until known. */
+function useClaudeAccount(backend: CommandsBackend, agent: AgentProvider, revision: number): ClaudeAuthStatus | null {
+  const [found, setFound] = useState<{ key: string; status: ClaudeAuthStatus | null } | null>(null);
+  const load =
+    agent.installed && agent.canSignIn && (agent.base ?? agent.id) === "claude" ? backend.claudeAuthStatus : undefined;
+  const { id } = agent;
+  const key = JSON.stringify([id, agent.program, agent.env]);
+  useEffect(() => {
+    if (!load) return;
+    let live = true;
+    load(id).then(
+      (status) => live && setFound({ key, status }),
+      () => live && setFound(null),
+    );
+    return () => {
+      live = false;
+    };
+  }, [load, id, key, revision]);
+  return load && found?.key === key ? found.status : null;
+}
+
+function signedInText({ email, organization }: ClaudeAuthStatus): string {
+  if (!email) return tx("Signed in");
+  return organization ? tx`Signed in as ${email} (${organization})` : tx`Signed in as ${email}`;
 }
 
 function executableDetail(install: AgentExecutable): string | undefined {
@@ -1112,7 +1212,11 @@ function ProviderSettings({
   onChanged?: () => void;
 }) {
   const form = useSettingsForm();
+  const hidden = useHiddenProviders();
   const host = useRemote((state) => state.session?.host);
+  const [claudeRevision, setClaudeRevision] = useState(0);
+  const recheckClaudeAccount = () => setClaudeRevision((n) => n + 1);
+  const claudeAccount = useClaudeAccount(backend, agent, claudeRevision);
   const base = agent.commandOverridden ? agent.program : "";
   const { value, current, set, saving } = form.useExternal(`agents.${agent.id}.command`, base, async (draft) => {
     const command = draft.trim() || null;
@@ -1152,16 +1256,26 @@ function ProviderSettings({
     onChanged?.();
     return value;
   });
-  const envBase = formatEnv(launchEnv(agent.env));
+  const envBase = formatAgentEnv(launchEnv(agent.env));
   const env = form.useExternal(`agents.${agent.id}.env`, envBase, async (draft) => {
-    const parsed = parseEnv(draft);
+    const parsed = keepLineBreaks(agent.env, parseEnv(draft));
     const account = agent.env[COPILOT_GITHUB_ACCOUNT_ENV];
     if (account) parsed[COPILOT_GITHUB_ACCOUNT_ENV] = account;
     await backend.setEnv(agent.id, parsed);
     await refresh();
+    recheckClaudeAccount();
     onChanged?.();
-    return formatEnv(launchEnv(parsed));
+    return formatAgentEnv(launchEnv(parsed));
   });
+  const saveIcon = (dark: boolean) => async (draft: string) => {
+    const path = draft.trim();
+    await backend.setCustomIcon(agent.id, dark, path || null);
+    await refresh();
+    onChanged?.();
+    return path;
+  };
+  const icon = form.useExternal(`agents.${agent.id}.icon`, agent.icon?.file ?? "", saveIcon(false));
+  const iconDark = form.useExternal(`agents.${agent.id}.iconDark`, agent.icon?.fileDark ?? "", saveIcon(true));
   const [error, setError] = useState<string | null>(null);
   const [signInTarget, setSignInTarget] = useState<SignInTarget | null>(null);
   const [copilotStatus, setCopilotStatus] = useState<CopilotAuthStatus | null>(null);
@@ -1231,7 +1345,8 @@ function ProviderSettings({
     }
   }, [canSignInInIde]);
   const installCommand = value.trim() === current ? agent.cliInstallCommand : undefined;
-  const executables = useExecutables(backend, agent);
+  const qoder = canSignInInIde && ["qoder", "qodercn"].includes(agent.base ?? agent.id);
+  const executables = useExecutables(backend, agent, qoder ? authRevision : 0);
   const autoInstall = executables?.installs.find((install) => install.auto);
   const autoPath =
     autoInstall && (autoInstall.version ? `${autoInstall.path} (${autoInstall.version})` : autoInstall.path);
@@ -1283,7 +1398,7 @@ function ProviderSettings({
     (account.value === ""
       ? activeCopilotStatus.authenticated
       : activeCopilotStatus.ghInstalled && ghAccounts.some((entry) => entry.login === account.value));
-  const authGate: DefaultsAuthGate =
+  const copilotGate: DefaultsAuthGate =
     agent.id !== "copilot"
       ? "ready"
       : fetchCopilotStatus && !activeCopilotStatus && !copilotStatusLoaded
@@ -1292,10 +1407,25 @@ function ProviderSettings({
           ? "unauthenticated"
           : "ready";
   const previewGithubAccount = agent.id === "copilot" && account.value !== account.current ? account.value : undefined;
+  const signedIn = qoder ? executables?.signedIn : claudeAccount?.signedIn;
+  const authGate: DefaultsAuthGate =
+    qoder && executables === undefined ? "checking" : qoder && signedIn === false ? "unauthenticated" : copilotGate;
   const accountScope =
     agent.id === "copilot"
       ? `${account.value || `default:${activeCopilotStatus?.login ?? ""}`}:${authRevision}`
-      : "default";
+      : qoder
+        ? String(authRevision)
+        : undefined;
+  const accountCatalog = useAccountCatalog(
+    agent,
+    backend,
+    authGate,
+    accountScope,
+    previewGithubAccount,
+    qoder && authRevision > 0,
+  );
+  const checkingAccount =
+    authGate === "checking" || (authGate === "ready" && (accountCatalog === null || accountCatalog?.refreshing));
   return (
     <>
       {value.trim() === current && agent.installed && agent.canCheckCliUpdate && (
@@ -1350,7 +1480,7 @@ function ProviderSettings({
                     variant={activeCopilotStatus && !activeCopilotStatus.authenticated ? "primary" : "secondary"}
                     onClick={() => {
                       pendingAddAccountPrevLogins.current = null;
-                      setSignInTarget({ kind: "agent", id: agent.id, name: agent.name });
+                      setSignInTarget({ kind: "agent", id: agent.id, name: agent.name, baseId: agent.base });
                     }}
                   >
                     <T>Sign In…</T>
@@ -1384,20 +1514,41 @@ function ProviderSettings({
         </Section>
       ) : (
         (agent.loginHint || canSignInInIde) && (
-          <Section title="Sign In">
+          <Section
+            title="Sign In"
+            action={
+              qoder && (
+                <IconButton
+                  size="small"
+                  icon="refresh"
+                  title="Refresh sign-in status and models"
+                  disabled={checkingAccount}
+                  onClick={() => setAuthRevision((n) => n + 1)}
+                />
+              )
+            }
+          >
+            {qoder && executables !== undefined && (
+              <p className={styles.text} role="status">
+                {signedIn == null ? tx("Sign-in status unknown") : signedIn ? tx("Signed in") : tx("Not signed in")}
+              </p>
+            )}
+            {claudeAccount?.signedIn && (
+              <p className={clsx(styles.text, selectableText)}>{signedInText(claudeAccount)}</p>
+            )}
             <div className={styles.signInRow}>
               {(canSignInInIde || installCommand) && (
                 <Button
                   ref={signIn}
                   size="small"
-                  variant="primary"
+                  variant={signedIn ? "secondary" : "primary"}
                   disabled={!canSignInInIde}
                   onClick={() => {
                     pendingAddAccountPrevLogins.current = null;
-                    setSignInTarget({ kind: "agent", id: agent.id, name: agent.name });
+                    setSignInTarget({ kind: "agent", id: agent.id, name: agent.name, baseId: agent.base });
                   }}
                 >
-                  <T>Sign In…</T>
+                  {signedIn ? <T>Switch account…</T> : <T>Sign In…</T>}
                 </Button>
               )}
               {(agent.loginHint || loginProgram || signInWithEnvironment) && (
@@ -1421,11 +1572,21 @@ function ProviderSettings({
         )
       )}
       <Section title="New Tasks">
+        <Checkbox
+          label="Show in agent pickers"
+          checked={!hidden.value.includes(agent.id)}
+          disabled={hidden.saving}
+          onChange={(show) =>
+            hidden.set(show ? hidden.value.filter((id) => id !== agent.id) : [...hidden.value, agent.id].sort())
+          }
+        />
         <AgentDefaults
+          key={qoder ? authRevision : undefined}
           agent={agent}
           backend={backend}
           authGate={authGate}
-          accountScope={accountScope}
+          accountScope={accountScope ?? "default"}
+          accountCatalog={accountCatalog}
           previewGithubAccount={previewGithubAccount}
         />
       </Section>
@@ -1521,6 +1682,7 @@ function ProviderSettings({
               backend={backend}
               refresh={async () => {
                 await refresh();
+                recheckClaudeAccount();
                 onChanged?.();
               }}
             />
@@ -1537,17 +1699,24 @@ function ProviderSettings({
                 )
               }
             >
-              <div className={styles.field}>
-                <Input
-                  id={`agent-env-${agent.id}`}
-                  mono
-                  value={env.value}
-                  disabled={env.saving}
-                  placeholder="NAME=value; OTHER=value"
-                  onChange={(e) => env.set(e.target.value)}
-                />
-              </div>
+              <AgentEnvField
+                id={`agent-env-${agent.id}`}
+                value={env.value}
+                disabled={env.saving}
+                onChange={env.set}
+                onInvalid={setError}
+              />
             </Row>
+          )}
+          {agent.source.kind === "custom" && hostSupports("agent_custom_set_icon") && (
+            <IconRows
+              id={`agent-${agent.id}`}
+              name={agent.name}
+              backend={backend}
+              light={icon}
+              dark={iconDark}
+              onError={setError}
+            />
           )}
         </div>
         {error && (
@@ -1574,6 +1743,12 @@ function ProviderSettings({
               });
               return;
             }
+            if (qoder) {
+              setAuthRevision((n) => n + 1);
+              onChanged?.();
+              return;
+            }
+            recheckClaudeAccount();
             void refresh().catch((e: unknown) => setError(errorText(e)));
             onChanged?.();
             if (agent.id === "copilot") void reloadCopilotStatus();
@@ -1601,24 +1776,7 @@ function ProviderSettings({
   );
 }
 
-/** `NAME=value` pairs separated by `;` or new lines. */
-function parseEnv(text: string): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const raw of text.split(/[;\n]/)) {
-    const pair = raw.trim();
-    if (!pair) continue;
-    const eq = pair.indexOf("=");
-    const key = eq < 0 ? "" : pair.slice(0, eq).trim();
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error(tx`Expected NAME=value: ${pair}`);
-    env[key] = pair.slice(eq + 1).trim();
-  }
-  return env;
-}
-
-const formatEnv = (env: Record<string, string>) =>
-  Object.entries(env)
-    .map(([k, v]) => `${k}=${v}`)
-    .join("; ");
+const parseEnv = (text: string) => parseAgentEnv(text, (pair) => new Error(tx`Expected NAME=value: ${pair}`));
 
 /** Login hints are plain text with optional backtick-delimited command spans. */
 function LoginHint({ text }: { text: string }) {
@@ -1652,7 +1810,10 @@ export function defaultOptions(
   newTaskApprovals: "bypass" | "ask" = "bypass",
 ): AgentConfigOption[] {
   const baseRaw = agent.config.filter(
-    (o) => o.id !== TASK_ONLY_APPROVAL && !isPerModelOption(o) && o.values.length > 1,
+    (o) =>
+      o.id !== TASK_ONLY_APPROVAL &&
+      !isPerModelOption(o) &&
+      (o.values.length > 1 || (o.category === "model" && !!agent.acceptsAnyModel)),
   );
   const approvals = approvalDefaults(baseRaw, newTaskApprovals);
   const base = baseRaw.map((o) => {
@@ -1686,61 +1847,50 @@ type DefaultsAuthGate = "checking" | "unauthenticated" | "ready";
 const isCatalogAuthError = (message: string | null | undefined): boolean =>
   !!message && /sign in required|authentication|not authenticated|unauthorized|not logged in/i.test(message);
 
-function AgentDefaults({
-  agent,
-  backend,
-  authGate,
-  accountScope,
-  previewGithubAccount,
-}: {
-  agent: AgentProvider;
-  backend: CommandsBackend;
-  authGate: DefaultsAuthGate;
-  accountScope: string;
-  previewGithubAccount?: string;
-}) {
-  const form = useSettingsForm();
-  const all = (form.useValue("agents.defaults") ?? {}) as Record<string, Record<string, string>>;
-  const newTaskApprovals = (form.useValue("agents.newTaskApprovals") as "bypass" | "ask" | undefined) ?? "bypass";
-  const chosen = all[agent.id] ?? {};
+/** The Settings window may not receive catalog events. Follow the initial snapshot until discovery finishes. */
+function useAccountCatalog(
+  agent: AgentProvider,
+  backend: CommandsBackend,
+  authGate: DefaultsAuthGate,
+  accountScope: string | undefined,
+  previewGithubAccount: string | undefined,
+  force: boolean,
+) {
   const refreshModels = backend.refreshModels;
   const previewCopilotModels = backend.previewCopilotModels;
-  const needsAccountCatalog = agent.id === "copilot" && agent.installed && !!(refreshModels || previewCopilotModels);
-  const scopeKey = `${agent.id}:${accountScope}`;
-
-  const storeCatalog = useAgents((s) => s.modelCatalogs.get(agent.id));
-  const [catalogByScope, setCatalogByScope] = useState<Record<string, AgentModelCatalog>>({});
-  const [fetchedByScope, setFetchedByScope] = useState<Record<string, AgentModelCatalog>>({});
-  const scopedAccountCatalog = catalogByScope[scopeKey] ?? null;
-  const scopedAccountSettled =
-    scopedAccountCatalog !== null &&
-    !scopedAccountCatalog.refreshing &&
-    (scopedAccountCatalog.refreshedAtMs !== null || scopedAccountCatalog.error !== null);
+  const enabled =
+    agent.installed &&
+    accountScope !== undefined &&
+    !!(refreshModels || (agent.id === "copilot" && previewCopilotModels));
+  const [result, setResult] = useState<{ agent: AgentProvider; scope: string; catalog: AgentModelCatalog } | null>(
+    null,
+  );
 
   useEffect(() => {
-    if (!needsAccountCatalog || authGate !== "ready" || scopedAccountSettled) return;
+    if (!enabled || authGate !== "ready") return;
     const load =
       previewGithubAccount !== undefined && previewCopilotModels
         ? () => previewCopilotModels(previewGithubAccount, null)
         : refreshModels
-          ? () => refreshModels(agent.id, null)
+          ? (reload: boolean) => (reload ? refreshModels(agent.id, null, true) : refreshModels(agent.id, null))
           : null;
     if (!load) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const poll = async () => {
+    const poll = async (reload = false) => {
       try {
-        const next = await load();
+        const next = await load(reload);
         if (!live) return;
-        setCatalogByScope((prev) => ({ ...prev, [scopeKey]: next }));
+        setResult({ agent, scope: accountScope, catalog: next });
         if (next.refreshing) {
           timer = setTimeout(() => void poll(), MODEL_SETTINGS_POLL_MS);
         }
       } catch (e) {
         if (!live) return;
-        setCatalogByScope((prev) => ({
-          ...prev,
-          [scopeKey]: {
+        setResult({
+          agent,
+          scope: accountScope,
+          catalog: {
             provider: agent.id,
             config: [],
             thoughtLevels: {},
@@ -1749,25 +1899,46 @@ function AgentDefaults({
             retryAtMs: null,
             error: errorText(e),
           },
-        }));
+        });
       }
     };
-    void poll();
+    void poll(force);
     return () => {
       live = false;
       if (timer) clearTimeout(timer);
     };
-  }, [
-    agent.id,
-    authGate,
-    needsAccountCatalog,
-    previewCopilotModels,
-    previewGithubAccount,
-    refreshModels,
-    scopeKey,
-    scopedAccountSettled,
-  ]);
+  }, [agent, authGate, enabled, previewCopilotModels, previewGithubAccount, force, refreshModels, accountScope]);
+  if (!enabled) return undefined;
+  return result?.agent === agent && result.scope === accountScope ? result.catalog : null;
+}
 
+function AgentDefaults({
+  agent,
+  backend,
+  authGate,
+  accountScope,
+  accountCatalog: scopedAccountCatalog,
+  previewGithubAccount,
+}: {
+  agent: AgentProvider;
+  backend: CommandsBackend;
+  authGate: DefaultsAuthGate;
+  accountScope: string;
+  accountCatalog: AgentModelCatalog | null | undefined;
+  previewGithubAccount?: string;
+}) {
+  const form = useSettingsForm();
+  const all = (form.useValue("agents.defaults") ?? {}) as Record<string, Record<string, string>>;
+  const newTaskApprovals = (form.useValue("agents.newTaskApprovals") as "bypass" | "ask" | undefined) ?? "bypass";
+  const chosen = all[agent.id] ?? {};
+  const allTyped = (form.useValue("agents.customModels") ?? {}) as Record<string, string[]>;
+  const typedModels = agent.acceptsAnyModel ? (allTyped[agent.id] ?? []) : null;
+  const refreshModels = backend.refreshModels;
+  const previewCopilotModels = backend.previewCopilotModels;
+  const needsAccountCatalog = scopedAccountCatalog !== undefined;
+  const scopeKey = `${agent.id}:${accountScope}`;
+  const storeCatalog = useAgents((s) => s.modelCatalogs.get(agent.id));
+  const [fetchedByScope, setFetchedByScope] = useState<Record<string, AgentModelCatalog>>({});
   const scopedFetchedCatalog = fetchedByScope[scopeKey] ?? null;
   const catalog = scopedFetchedCatalog ?? scopedAccountCatalog ?? (needsAccountCatalog ? undefined : storeCatalog);
   const effectiveAgent = useMemo<AgentProvider>(() => {
@@ -1788,7 +1959,11 @@ function AgentDefaults({
       thoughtLevels: { ...agent.thoughtLevels, ...catalog.thoughtLevels },
     };
   }, [agent, catalog, needsAccountCatalog]);
-  const options = defaultOptions(effectiveAgent, chosen, newTaskApprovals);
+  const options = defaultOptions(
+    { ...effectiveAgent, config: [...withCustomModels(effectiveAgent.config, typedModels)] },
+    chosen,
+    newTaskApprovals,
+  );
   const modelOption = options.find((o) => o.category === "model");
   const selectedModel = (modelOption && chosen[modelOption.id]) || modelOption?.current || null;
   const canLoadModelSettings =
@@ -1796,6 +1971,7 @@ function AgentDefaults({
   const unknownModelSettings =
     !!selectedModel &&
     !!modelOption?.values.some((v) => v.value === selectedModel) &&
+    !typedModels?.includes(selectedModel) &&
     !Object.hasOwn(effectiveAgent.thoughtLevels ?? {}, selectedModel);
   const fetchKey =
     authGate === "ready" && agent.installed && canLoadModelSettings && selectedModel && unknownModelSettings
@@ -1861,7 +2037,11 @@ function AgentDefaults({
     );
   }
   if (needsAccountCatalog && scopedAccountCatalog?.refreshedAtMs == null && scopedAccountCatalog?.error) {
-    return <p className={styles.error}>{scopedAccountCatalog.error}</p>;
+    return (
+      <p className={styles.error} role="alert">
+        {scopedAccountCatalog.error}
+      </p>
+    );
   }
   if (!options.length)
     return (
@@ -1885,11 +2065,16 @@ function AgentDefaults({
         }
       }
     }
+    if (typedModels && value && id === modelOption?.id && !modelOption.values.some((v) => v.value === value))
+      form.set("agents.customModels", { ...allTyped, [agent.id]: [...typedModels, value] });
     const { [agent.id]: __, ...others } = all;
     form.set("agents.defaults", Object.keys(next).length ? { ...others, [agent.id]: next } : others);
   };
   return (
     <div className={styles.form}>
+      {scopedAccountCatalog?.error && (
+        <p className={styles.rowHint} role="alert">{tx`Could not refresh models: ${scopedAccountCatalog.error}`}</p>
+      )}
       {options.map((o) => {
         const fallback = o.values.find((v) => v.value === o.current)?.name;
         const agentDefault = o.defaultValue ?? o.current;
@@ -1899,27 +2084,30 @@ function AgentDefaults({
             : tx`Agent's default (${fallback})`
           : tx("Agent's default");
         const currentChoice = chosen[o.id] ?? "";
+        const typed = o === modelOption && !!typedModels;
         const unavailableChoice =
           currentChoice && !o.values.some((v) => v.value === currentChoice)
-            ? [{ value: currentChoice, label: tx`${currentChoice} (unavailable)`, verbatim: true, disabled: true }]
+            ? [{ value: currentChoice, label: tx`${currentChoice} (unavailable)`, verbatim: true, disabled: !typed }]
             : [];
+        const values: SelectOption[] = o.values.map((v) => ({
+          value: v.value,
+          label: v.name,
+          verbatim: true,
+          detail: v.description ?? undefined,
+          verbatimDetail: true,
+        }));
         return (
           <Row key={o.id} label={o.name} htmlFor={`agent-default-${agent.id}-${o.id}`}>
             <div className={styles.select}>
               <Select
                 id={`agent-default-${agent.id}-${o.id}`}
                 alignDetails
+                {...(typed && typedModelSearch)}
                 value={currentChoice}
                 options={[
                   { value: "", label: defaultLabel },
                   ...unavailableChoice,
-                  ...o.values.map((v) => ({
-                    value: v.value,
-                    label: v.name,
-                    verbatim: true,
-                    detail: v.description ?? undefined,
-                    verbatimDetail: true,
-                  })),
+                  ...(typed ? findableById(values) : values),
                 ]}
                 onChange={(value) => choose(o.id, value)}
               />

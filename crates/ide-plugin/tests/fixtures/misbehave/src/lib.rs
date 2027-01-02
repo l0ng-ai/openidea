@@ -5,10 +5,10 @@ wit_bindgen::generate!({
     inline: "
         package fixture:misbehave;
         world misbehave {
-            include openidea:plugin/plugin-syntax@1.24.0;
-            export openidea:plugin/providers@1.24.0;
-            export openidea:plugin/file-actions@1.24.0;
-            export openidea:plugin/syntax-decorations-provider@1.24.0;
+            include openidea:plugin/plugin-syntax@1.28.0;
+            export openidea:plugin/providers@1.28.0;
+            export openidea:plugin/file-actions@1.28.0;
+            export openidea:plugin/syntax-decorations-provider@1.28.0;
         }
     ",
     path: "../../../../../wit",
@@ -51,6 +51,14 @@ impl commands::Guest for Misbehave {
             "echo" => Ok(arg),
             "message" => action_answer(arg.as_deref().unwrap_or("message-info")).map(Some),
             "panic" => panic!("boom"),
+            // Writes `arg` KiB (default 4) to stderr and returns, so a long-lived
+            // instance can log across many calls.
+            "stderr" => {
+                let kib: usize = arg.as_deref().unwrap_or("4").parse().unwrap_or(4);
+                let n = kib.saturating_mul(1024).max(1);
+                eprintln!("{}", "e".repeat(n - 1));
+                Ok(Some(kib.to_string()))
+            }
             "spin" => {
                 let mut x: u64 = 0;
                 loop {
@@ -67,6 +75,13 @@ impl commands::Guest for Misbehave {
             "read" => {
                 let project = ctx.project().ok_or_else(|| failed("no project is open"))?;
                 project.read_file(&arg.unwrap_or_default()).map(Some)
+            }
+            // The `project.read-files` results as Rust Debug, one line.
+            "read-files" => {
+                let project = ctx.project().ok_or_else(|| failed("no project is open"))?;
+                let arg = arg.unwrap_or_default();
+                let paths: Vec<String> = arg.split('\n').map(str::to_owned).collect();
+                project.read_files(&paths).map(|texts| Some(format!("{texts:?}")))
             }
             // The bytes `project.read-bytes` returns, as "len hex hex …" so binary survives.
             "read-bytes" => {

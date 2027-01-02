@@ -4,6 +4,7 @@
  * workbench events it subscribed to (`events.subscribe`), reported in
  * batches.
  */
+import { clearDiffReviews } from "@/workbench/review/diffSession";
 import { readClipboardPlainText, readClipboardPng, writeClipboardText } from "@/platform/clipboard";
 import { choosePath, chooseSavePath } from "@/platform/choosePath";
 import {
@@ -13,11 +14,22 @@ import {
   projectViewExpanded,
   providePluginTestParser,
   providePluginTestSelector,
+  notifications,
+  maybeAgentsService,
+  maybeCommitService,
+  maybeDatabaseService,
+  maybeEditorService,
+  maybeHttpClientEnvironmentService,
+  notifyMergeResolved,
+  onHttpEnvironmentChanged,
+  registerStatusItem,
+  holdStatusInfo,
 } from "@/workbench/contributions";
 import {
   contentTabData,
   contentTabKey,
   handleContentTabReplyText,
+  openPluginReviewDiff,
   openPluginDiffRequest,
   PLUGIN_CONTENT_EDITOR_KIND,
   WASM_CONTENT_VIEW,
@@ -39,43 +51,44 @@ import type {
   WorkbenchEvent,
 } from "@/bindings";
 import { useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { setPluginDecorations } from "./decorations";
 import { setPluginConsoleLinks, setPluginConsoleRules } from "./consoleRules";
-import { editorsFor, onEditorEvent, useEditorRegistry, type TextEditorHandle } from "@/editor/api";
+import {
+  activeEditor,
+  editorsFor,
+  focusedCellEditor,
+  onEditorEvent,
+  useEditorRegistry,
+  type TextEditorHandle,
+} from "@/editor/api";
 import { openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, executeActionOrThrow, getAction, onActionExecuted } from "@/platform/actions";
 import { clearContext, setContext, type ContextValue } from "@/platform/context";
-import { isTauri, onIdeEvent } from "@/platform/ipc";
-import { onLocalDiagnostics } from "@/platform/localDiagnostics";
+import { callDesktop, isTauri, onIdeEvent, type InputMethodState } from "@/platform/ipc";
+import { onLocalDiagnosticsBatch } from "@/platform/localDiagnostics";
 import { isOpenable, openExternalUrl } from "@/platform/openUrl";
 import { tx, VerbatimTextContext } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
 import { ipcPath } from "@/platform/paths";
-import { shortcutLabel } from "@/platform/keymap";
+import { shortcutLabel, suspendKeyboardDispatch } from "@/platform/keymap";
 import { BarButton } from "@/ui/BarButton";
 import { Icon, Menu, type MenuItem } from "@/ui";
-import {
-  notifications,
-  maybeAgentsService,
-  maybeCommitService,
-  maybeDatabaseService,
-  maybeEditorService,
-  registerStatusItem,
-} from "@/workbench/contributions";
 import { pickItems, promptInput } from "@/workbench/inputDialogs";
 import { openRevisionComparison } from "@/workbench/gitActions";
 import { ask, confirm } from "@/workbench/messages";
 import { removeTask, upsertTask, useTasks } from "@/workbench/tasks";
 import { editorContext } from "./editorContext";
 import { pluginsBackend } from "./backend";
-import { askNetPermission } from "./netAsk";
+import { trackSemanticContext } from "./semanticContext";
+import { askPluginPermission, confirmProgramChange } from "./permissionPrompt";
 import { confirmRemoteClipboardRead, confirmRemoteCopy, confirmRemoteOpen } from "./remoteAsk";
 import { usePluginT } from "./pluginText";
 import { setPluginOutput } from "./views/outputStore";
-import { PLUGIN_LOG_EDITOR_KIND } from "./views/logEditor";
+import { PLUGIN_LOG_EDITOR_KIND } from "./views/logEditorKind";
 import type { PluginLogEditorData } from "./views/logTab";
 import {
   PLUGIN_WEB_TAB_EDITOR_KIND,
@@ -99,7 +112,11 @@ import { revealCustomEditorTab, selectTextBottomTabForPath } from "./views/edito
 import { revealWindowView } from "./views/viewWindows";
 import { deferPluginDialog, openPluginDialog } from "./views/dialog";
 import { openPluginSettings } from "./settings";
+import { pluginIconName } from "./pluginIcon";
+import { resolveReportTarget } from "./reportIssue";
+import { openPluginIssueReport } from "./reportIssueStore";
 import { isLive, runPluginCommand, usePlugins } from "./store";
+import { gutterButtonRect } from "./gutterAnchor";
 
 // --- status bar items ---------------------------------------------------------
 
@@ -449,13 +466,23 @@ const POST_INTERVAL_MS = 500;
 const CARET_FLUSH_MS = 120;
 /** The caret is at rest after this long; conversation loads wait for it. */
 const CARET_SETTLE_MS = 600;
+/** How often the focused window's OS input state is sampled while a plugin watches it. */
+const INPUT_METHOD_POLL_MS = 250;
+/** Most changed files one `problems-changed-paths` event carries; more becomes `full`. */
+const MAX_PROBLEMS_PATHS = 256;
 
 let wanted = new Set<EventKind>();
+let semantic: ReturnType<typeof trackSemanticContext> | null = null;
 let queue: WorkbenchEvent[] = [];
 let postTimer: ReturnType<typeof setTimeout> | null = null;
 let postDue = 0;
 let settleTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingCaret: { editor: TextEditorHandle; project: ProjectInfo | null; doc: number; path: string } | null = null;
+let pendingProblems: { paths: string[]; seen: Set<string>; full: boolean } | null = null;
+let inputMethodTimer: ReturnType<typeof setInterval> | null = null;
+let inputMethodRead = false;
+let inputMethodAnnounce = false;
+let inputMethodState: InputMethodState | null = null;
 
 function invalidateCaret() {
   if (settleTimer) clearTimeout(settleTimer);
@@ -477,6 +504,7 @@ function isCurrentCaret(caret: NonNullable<typeof pendingCaret>): boolean {
 function flush() {
   postTimer = null;
   if (pendingCaret && !isCurrentCaret(pendingCaret)) invalidateCaret();
+  pendingProblems = null;
   const batch = queue;
   queue = [];
   if (!batch.length) return;
@@ -495,9 +523,18 @@ export function refreshEventKinds() {
     .eventKinds()
     .then((kinds) => {
       wanted = new Set(kinds);
+      semantic?.wanted(wanted.has("editor-context-changed"));
       if (wanted.has("settings-changed")) post({ kind: "settingsChanged", value: [] });
       // A plugin that just subscribed learns the folders already open.
       postProjectTreeExpanded(projectViewExpanded());
+      if (wanted.has("http-environment-changed")) {
+        const envByFile = maybeHttpClientEnvironmentService()?.environmentsByFile() ?? {};
+        for (const [path, environment] of Object.entries(envByFile)) {
+          post({ kind: "httpEnvironmentChanged", value: { path, environment: environment ?? null } });
+        }
+      }
+      if (document.hasFocus()) postWindowFocused();
+      syncInputMethodWatch(true);
     })
     .catch(() => {});
 }
@@ -511,8 +548,16 @@ function post(event: WorkbenchEvent) {
   }
   // Project-tree expand notes must appear with the folder, not after the 500ms
   // workbench batch — flush this event (and anything already queued) immediately.
-  // Vim mode consumers (e.g. IMEs) also need to react before the next keystroke.
-  if (event.kind === "projectTreeExpanded" || event.kind === "inputModeChanged") {
+  // Vim mode and OS input-method consumers (e.g. IMEs) also need to react
+  // before the next keystroke.
+  if (
+    event.kind === "projectTreeExpanded" ||
+    event.kind === "inputModeChanged" ||
+    event.kind === "inputMethodChanged" ||
+    event.kind === "windowFocused" ||
+    event.kind === "httpEnvironmentChanged" ||
+    event.kind === "actionPerformed"
+  ) {
     queue.push(event);
     if (postTimer) {
       clearTimeout(postTimer);
@@ -539,14 +584,86 @@ function postProjectTreeExpanded(paths: readonly string[]) {
   post({ kind: "projectTreeExpanded", value: [...paths] });
 }
 
+/** This window has the focus. The host drops repeats, which only it can tell across windows. */
+function postWindowFocused() {
+  if (wanted.has("window-focused")) post({ kind: "windowFocused" });
+}
+
+function sameInputMethod(a: InputMethodState | null, b: InputMethodState): boolean {
+  return a !== null && a.language === b.language && a.hkl === b.hkl && a.ime_open === b.ime_open;
+}
+
+function stopInputMethodWatch() {
+  if (inputMethodTimer) clearInterval(inputMethodTimer);
+  inputMethodTimer = null;
+  inputMethodAnnounce = false;
+  inputMethodState = null;
+}
+
+async function pollInputMethod() {
+  // The command reads the IDE's UI thread, which every window shares: only the focused
+  // window reports it, and one that gains focus reads it at once.
+  if (inputMethodRead || !document.hasFocus()) return;
+  inputMethodRead = true;
+  const announce = inputMethodAnnounce;
+  inputMethodAnnounce = false;
+  try {
+    const state = await callDesktop<InputMethodState>("input_method_state", {});
+    if (!inputMethodTimer) return;
+    const changed = !sameInputMethod(inputMethodState, state);
+    inputMethodState = state;
+    // Windows only. Post every transition, plus the current state once for a new subscriber.
+    if ((changed || announce) && wanted.has("input-method-changed")) {
+      post({
+        kind: "inputMethodChanged",
+        value: { language: state.language, hkl: state.hkl, imeOpen: state.ime_open },
+      });
+    }
+  } catch {
+    // Not available on this platform (non-Windows) or the window is gone: stop until
+    // the wanted kinds change again instead of polling a failing command.
+    stopInputMethodWatch();
+  } finally {
+    inputMethodRead = false;
+  }
+}
+
+/** Samples the OS input state while any plugin wants `input-method-changed`. */
+function syncInputMethodWatch(announce = false) {
+  if (!wanted.has("input-method-changed") || !isTauri()) {
+    stopInputMethodWatch();
+    return;
+  }
+  if (announce) inputMethodAnnounce = true;
+  if (!inputMethodTimer) {
+    inputMethodTimer = setInterval(() => void pollInputMethod(), INPUT_METHOD_POLL_MS);
+  }
+  void pollInputMethod();
+}
+
 /** Reports the events plugins subscribed to: files opened and saved, actions run, repositories changed. */
 function trackWorkbenchEvents(): () => void {
+  const context = trackSemanticContext((events) => pluginsBackend().postEvents(events));
+  semantic = context;
   refreshEventKinds();
+  const onWindowBlur = () => context.windowFocus(false);
+  const onWindowFocus = () => {
+    context.windowFocus(true);
+    if (inputMethodTimer) void pollInputMethod();
+    postWindowFocused();
+  };
+  window.addEventListener("focus", onWindowFocus);
+  window.addEventListener("blur", onWindowBlur);
+  // Returning to a window whose focus is inside a plugin's frame sends the page no `focus` event.
+  const offNativeFocus = isTauri()
+    ? getCurrentWindow().onFocusChanged(({ payload }) => payload && postWindowFocused())
+    : null;
   const offActive = useEditorRegistry.subscribe((s, prev) => {
     if (s.active !== prev.active) invalidateCaret();
   });
   const offProject = useProject.subscribe((s, prev) => {
     if (s.project !== prev.project) invalidateCaret();
+    if (s.project?.root !== prev.project?.root) context.reset();
   });
   const offEditor = onEditorEvent((e) => {
     if (e.type === "docClosed" && e.doc === pendingCaret?.doc) invalidateCaret();
@@ -596,12 +713,36 @@ function trackWorkbenchEvents(): () => void {
   // that draw them (Inspection Lens) re-read the snapshot when this fires. Typo and
   // other UI-side inspections publish through localDiagnostics instead, without an
   // `IdeEvent::diagnostics`, so wire both sources to the same notification.
-  const problemsChanged = () => {
-    if (wanted.has("problems-changed")) post({ kind: "problemsChanged" });
+  const problemsChanged = (path?: string) => {
+    const wantsLegacy = wanted.has("problems-changed");
+    const wantsPaths = wanted.has("problems-changed-paths");
+    if (!wantsLegacy && !wantsPaths) return;
+    if (wantsLegacy) post({ kind: "problemsChanged" });
+    if (!wantsPaths) return;
+    if (!pendingProblems) pendingProblems = { paths: [], seen: new Set(), full: false };
+    if (path === undefined || path === "") pendingProblems.full = true;
+    else if (!pendingProblems.full && !pendingProblems.seen.has(path)) {
+      if (pendingProblems.paths.length >= MAX_PROBLEMS_PATHS) pendingProblems.full = true;
+      else {
+        pendingProblems.seen.add(path);
+        pendingProblems.paths.push(path);
+      }
+    }
+    const value = pendingProblems.full ? { paths: [], full: true } : { paths: [...pendingProblems.paths], full: false };
+    const event: WorkbenchEvent = { kind: "problemsChangedPaths", value };
+    const queued = queue.findIndex((queued) => queued.kind === "problemsChangedPaths");
+    if (queued >= 0) queue[queued] = event;
+    else post(event);
   };
-  const offProblems = onIdeEvent("diagnostics", problemsChanged);
-  const offLocalProblems = onLocalDiagnostics(problemsChanged);
+  const offProblems = onIdeEvent("diagnostics", (e) => problemsChanged(e.path));
+  const offLocalProblems = onLocalDiagnosticsBatch((path) => problemsChanged(path));
+  const offHttpEnv = onHttpEnvironmentChanged((path, environment) => {
+    if (!wanted.has("http-environment-changed")) return;
+    post({ kind: "httpEnvironmentChanged", value: { path, environment } });
+  });
   return () => {
+    if (semantic === context) semantic = null;
+    context.dispose();
     offEditor();
     offActive();
     offProject();
@@ -610,17 +751,96 @@ function trackWorkbenchEvents(): () => void {
     offSettings();
     offProblems();
     offLocalProblems();
+    offHttpEnv();
+    window.removeEventListener("focus", onWindowFocus);
+    window.removeEventListener("blur", onWindowBlur);
+    void offNativeFocus?.then((off) => off());
+    stopInputMethodWatch();
     if (postTimer) clearTimeout(postTimer);
     postTimer = null;
     invalidateCaret();
+    pendingProblems = null;
     queue = [];
   };
 }
 
 const openPrompts = new Map<string, AbortController>();
 
+/** Keys that only change another key's meaning, never a key on their own. */
+const BARE_EDITOR_MODIFIERS = new Set(["Alt", "AltGraph", "Control", "Meta", "Shift"]);
+
+/** The editor that has keyboard focus: an editor tab, a diff pane or a notebook cell. */
+function focusedEditorView(): EditorView | null {
+  const active = document.activeElement;
+  const view =
+    (active instanceof HTMLElement ? EditorView.findFromDOM(active) : null) ??
+    focusedCellEditor() ??
+    activeEditor()?.view ??
+    null;
+  return view?.hasFocus ? view : null;
+}
+
+/**
+ * Waits for the next key press in the focused editor (`ui.read-key`, API 1.28).
+ * Returns `KeyboardEvent.key`, or `null` when no editor has focus, focus leaves
+ * it or `signal` aborts. Auto-repeat, IME composition and a bare modifier key
+ * are ignored; the returned key is consumed so the editor does not handle it.
+ */
+function readEditorKey(pluginName: string, signal: AbortSignal): Promise<string | null> {
+  return new Promise((resolve) => {
+    const view = focusedEditorView();
+    if (!view || signal.aborted) {
+      resolve(null);
+      return;
+    }
+    const dismissStatus = holdStatusInfo(tx`${pluginName} is waiting for a key press`);
+    let resumeKeys: (() => void) | undefined;
+    let settled = false;
+    const finish = (key: string | null) => {
+      if (settled) return;
+      settled = true;
+      document.removeEventListener("keydown", onKeyDown, true);
+      view.contentDOM.removeEventListener("blur", onBlur);
+      view.contentDOM.removeEventListener("focusout", onBlur);
+      window.removeEventListener("blur", onBlur);
+      signal.removeEventListener("abort", onAbort);
+      resumeKeys?.();
+      dismissStatus();
+      resolve(key);
+    };
+    const onAbort = () => finish(null);
+    const onBlur = () => finish(null);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229 || event.key === "Process") return;
+      if (BARE_EDITOR_MODIFIERS.has(event.key)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat) return;
+      finish(event.key);
+    };
+    try {
+      // The IDE keymap listens on the window before the editor sees a key; pause it
+      // so Escape, Enter and Backspace come back instead of running a workbench action.
+      resumeKeys = suspendKeyboardDispatch();
+      document.addEventListener("keydown", onKeyDown, true);
+      view.contentDOM.addEventListener("blur", onBlur);
+      view.contentDOM.addEventListener("focusout", onBlur);
+      window.addEventListener("blur", onBlur);
+      signal.addEventListener("abort", onAbort, { once: true });
+    } catch (error) {
+      finish(null);
+      console.warn("read-key prompt failed", error);
+    }
+  });
+}
+
 /** The user's answer in the shape `plugin_answer_prompt` takes: `null` when dismissed. */
-async function askUser(prompt: Prompt, signal: AbortSignal): Promise<string[] | null> {
+async function askUser(
+  pluginId: string,
+  promptId: string,
+  prompt: Prompt,
+  signal: AbortSignal,
+): Promise<string[] | null> {
   switch (prompt.kind) {
     case "pickFile":
     case "pickDirectory": {
@@ -649,6 +869,29 @@ async function askUser(prompt: Prompt, signal: AbortSignal): Promise<string[] | 
           });
         return null;
       }
+    }
+    case "searchPick": {
+      let sequence = 0;
+      const backend = pluginsBackend();
+      return pickItems({
+        title: prompt.title,
+        items: prompt.items,
+        multiple: prompt.multiple,
+        verbatim: true,
+        signal,
+        search: async (text, cursor, signal) => {
+          const request = ++sequence;
+          const cancel = () => void backend.pickerAction(promptId, { kind: "cancel", request }).catch(() => {});
+          signal.addEventListener("abort", cancel, { once: true });
+          try {
+            const page = await backend.pickerAction(promptId, { kind: "search", request, text, cursor });
+            if (!page) throw new Error(tx("Search failed"));
+            return page;
+          } finally {
+            signal.removeEventListener("abort", cancel);
+          }
+        },
+      });
     }
     case "quickPick": {
       // A plugin asks for a pick precisely so the user can choose from what it searched; the
@@ -679,6 +922,11 @@ async function askUser(prompt: Prompt, signal: AbortSignal): Promise<string[] | 
       });
       return text === null ? null : [text];
     }
+    case "readKey": {
+      const pluginName = usePlugins.getState().plugins.find((p) => p.id === pluginId)?.name ?? pluginId;
+      const key = await readEditorKey(pluginName, signal);
+      return key === null ? null : [key];
+    }
     case "confirm":
       return (await confirm({ title: prompt.title, message: prompt.message, ok: tx("OK"), signal, verbatim: true }))
         ? []
@@ -697,23 +945,24 @@ async function askUser(prompt: Prompt, signal: AbortSignal): Promise<string[] | 
       return result.button === "ok" ? [] : null;
     }
     case "netPermission":
-      // The host's own question: answered before this (`answerPrompt`).
-      return null;
+    case "programChanged":
+    case "programPermission":
+      return askPluginPermission(pluginId, prompt, signal);
   }
 }
 
 async function answerPrompt(promptId: string, prompt: Prompt, pluginId: string) {
   const controller = new AbortController();
   openPrompts.set(promptId, controller);
-  const answer =
-    prompt.kind === "netPermission"
-      ? await askNetPermission(pluginId, prompt.host, prompt.sessionOnly, controller.signal)
-      : await askUser(prompt, controller.signal);
+  const answer = await askUser(pluginId, promptId, prompt, controller.signal);
   openPrompts.delete(promptId);
   if (controller.signal.aborted) return;
-  await pluginsBackend()
-    .answerPrompt(promptId, answer)
-    .catch(() => {});
+  const backend = pluginsBackend();
+  if (prompt.kind === "searchPick") {
+    await backend.pickerAction(promptId, { kind: "finish", keys: answer }).catch(() => {});
+  } else {
+    await backend.answerPrompt(promptId, answer).catch(() => {});
+  }
 }
 
 /** Answers a plugin's request to this window's Commit view (`commit` API). */
@@ -769,6 +1018,22 @@ async function answerClipboard(requestId: string, pluginId: string) {
     .catch(() => {});
 }
 
+/** IDE actions taking a structured argument; plugins pass it as a JSON object string. */
+const JSON_ARG_ACTIONS: Record<string, true> = {
+  "find.inPath": true,
+  "find.replaceInPath": true,
+};
+
+function actionArgument(id: string, arg: unknown): unknown {
+  if (typeof arg !== "string" || !JSON_ARG_ACTIONS[id]) return arg;
+  try {
+    const parsed: unknown = JSON.parse(arg);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : arg;
+  } catch {
+    return arg;
+  }
+}
+
 async function answerCommand(e: Extract<PluginEvent, { type: "executeCommand" }>) {
   let answer: CommandAnswer;
   try {
@@ -787,7 +1052,7 @@ async function answerCommand(e: Extract<PluginEvent, { type: "executeCommand" }>
       );
       answer = { kind: "value", value };
     } else if (getAction(e.id)) {
-      await executeAction(e.id, e.arg);
+      await executeActionOrThrow(e.id, actionArgument(e.id, e.arg));
       answer = { kind: "value", value: null };
     } else answer = { kind: "notFound" };
   } catch (error) {
@@ -817,12 +1082,17 @@ function anchoredPick(
   if (anchor.line >= doc.lines) return Promise.resolve(null);
   const docLine = doc.line(anchor.line + 1);
   const coords = view.coordsAtPos(docLine.from);
+  // Opened by a gutter button's action on this line: the list drops down from that button.
+  const button = gutterButtonRect(view, anchor.line);
   const x =
+    button?.left ??
     view.dom.querySelector<HTMLElement>(".cm-gutters")?.getBoundingClientRect().left ??
     coords?.left ??
     view.dom.getBoundingClientRect().left;
   let y: number;
-  if (coords) {
+  if (button) {
+    y = button.bottom;
+  } else if (coords) {
     y = coords.bottom + 2;
   } else {
     // The line is outside the rendered viewport: clamp to the visible content edge
@@ -852,13 +1122,15 @@ function anchoredPick(
       kind: "list",
       anchor: { x, y },
       title: prompt.title,
+      compact: !!button,
       items: prompt.items.map((item) => ({
         id: item.key,
         label: item.label,
         detail: item.description ?? undefined,
         run: () => finish([item.key]),
       })),
-      onClose: () => finish(null),
+      // A chosen row closes the popup before it runs, so let `run` answer first.
+      onClose: () => queueMicrotask(() => finish(null)),
     });
   });
 }
@@ -887,6 +1159,9 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       return true;
     case "consoleLinksChanged":
       setPluginConsoleLinks(e.pluginId, e.rules);
+      return true;
+    case "conflictResolved":
+      notifyMergeResolved(e.path);
       return true;
     case "editorOpen": {
       const r = e.selection;
@@ -921,6 +1196,17 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
     case "contextChanged":
       refreshContextKeys();
       return true;
+    case "httpEnvironmentChanged": {
+      const httpEnv = maybeHttpClientEnvironmentService();
+      if (!httpEnv) return true;
+      const activePath = useEditorRegistry.getState().active?.ctx.path ?? null;
+      const targetPath =
+        e.path ?? (activePath && (activePath.endsWith(".http") || activePath.endsWith(".rest")) ? activePath : null);
+      // Without a path, only the active `.http` editor, as `set-http-environment` documents.
+      if (targetPath && (httpEnv.environmentsByFile()[targetPath] ?? null) !== (e.environment ?? null))
+        httpEnv.setEnvironment(targetPath, e.environment ?? null);
+      return true;
+    }
     case "windowStatusItemChanged":
       setStatusItem(e.pluginId, e.id, e.item, true);
       return true;
@@ -957,12 +1243,16 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
         }),
       );
       return true;
+    case "openReviewDiff":
+      openPluginReviewDiff(e);
+      return true;
     case "openDiff":
       try {
-        const { diff, fileName } = e;
+        const { diff, fileName, at } = e;
         openPluginDiffRequest(
           {
             ...diff,
+            at: at ?? undefined,
             leftLabel: diff.leftLabel ?? undefined,
             rightLabel: diff.rightLabel ?? undefined,
             title: diff.title ?? undefined,
@@ -1073,16 +1363,6 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       if (isRemoteWindow()) void openRemoteUrl(e.pluginId, e.url);
       else void openExternalUrl(e.url);
       return true;
-    case "promptRequested":
-      void answerPrompt(e.promptId, e.prompt, e.pluginId);
-      return true;
-    case "promptClosed":
-      openPrompts.get(e.promptId)?.abort();
-      openPrompts.delete(e.promptId);
-      return true;
-    case "promptWaiting":
-      bringWindowToFront();
-      return true;
     case "commitRequested":
       void answerCommit(e.requestId, e.request);
       return true;
@@ -1091,7 +1371,7 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       return true;
     case "revealView":
       if (
-        !openPluginDialog(e.pluginId, e.view) &&
+        !openPluginDialog(e.pluginId, e.view, e.anchor ?? null) &&
         !revealCustomEditorTab(e.pluginId, e.view) &&
         !revealWindowView(e.pluginId, e.view)
       )
@@ -1105,13 +1385,108 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       openPluginSettings(e.pluginId, e.page ?? null, e.permissions);
       return true;
     default:
+      return handlePluginRequest(e);
+  }
+}
+
+/**
+ * What a plugin asks of the window that ran its command: the balloon it reports with, or an
+ * answer to its question. The Settings window mounts only this (`settingsPages.ts`) — a
+ * settings-page action needs it and nothing else of the workbench runtime.
+ */
+export function handlePluginRequest(e: PluginEvent): boolean {
+  switch (e.type) {
+    case "notification": {
+      const plugin = usePlugins.getState().plugins.find((p) => p.id === e.pluginId);
+      const name = plugin?.name ?? e.pluginId;
+      const title = e.title || name;
+      const icon = e.level === "info" && plugin?.icon ? pluginIconName(e.pluginId, plugin.icon) : undefined;
+      notifications().notify({
+        // Not a key: a plugin's next notification with this title must not replace this one.
+        muteId: `plugins:${e.pluginId}:${title}`,
+        group: "plugins",
+        level: e.level,
+        ...(icon ? { icon } : {}),
+        title,
+        body: e.body || undefined,
+        verbatim: true,
+        actions: e.actions.map((a) => ({
+          label: a.label,
+          run: () => void runPluginCommand(e.pluginId, a.command, a.argument),
+        })),
+      });
+      return true;
+    }
+    case "failureNotice": {
+      const state = usePlugins.getState();
+      const plugin = state.plugins.find((p) => p.id === e.pluginId);
+      const name = plugin?.name || e.pluginName || e.pluginId;
+      const reason = e.failure.summary || e.failure.detail;
+      const target = resolveReportTarget(
+        plugin ?? { id: e.pluginId, source: "installed", homepage: null },
+        state.market,
+      );
+      const isRollback = e.failure.kind === "updateRollback" && !!e.restoredVersion;
+      const level = e.disabled ? "error" : "warning";
+      const title = isRollback
+        ? tx`${name} update rolled back`
+        : e.disabled
+          ? tx`Plugin “${name}” was disabled`
+          : tx`Plugin “${name}” crashed`;
+      const version = e.failure.version;
+      const restored = e.restoredVersion ?? "";
+      const body = isRollback
+        ? tx`${name} ${version} failed to start (${reason}); version ${restored} was restored.`
+        : e.disabled
+          ? reason
+          : tx`${reason}\nIt restarts the next time it is needed.`;
+      const actions: Array<{ label: string; run: () => void }> = [];
+      if (e.failure.reportable && target) {
+        actions.push({
+          label: tx("Report to Author…"),
+          run: () =>
+            openPluginIssueReport({
+              pluginId: e.pluginId,
+              pluginName: name,
+              failure: e.failure,
+              target,
+            }),
+        });
+      }
+      actions.push({
+        label: tx("Show Plugins"),
+        run: () => void executeAction("plugins.settings"),
+      });
+      notifications().notify({
+        muteId: `plugins:${e.pluginId}:failure:${e.failure.kind}:${e.disabled ? "disabled" : "notice"}`,
+        group: "plugins",
+        level,
+        title,
+        body: body || undefined,
+        actions,
+      });
+      return true;
+    }
+    case "promptRequested":
+      void answerPrompt(e.promptId, e.prompt, e.pluginId);
+      return true;
+    case "promptClosed":
+      openPrompts.get(e.promptId)?.abort();
+      openPrompts.delete(e.promptId);
+      return true;
+    case "promptWaiting":
+      bringWindowToFront();
+      return true;
+    default:
       return false;
   }
 }
 
 /** A remote window's plugin code runs on its server: what it opens here, the user confirms first. */
 async function openRemoteUrl(pluginId: string, url: string) {
-  if (isOpenable(url) && (await confirmRemoteOpen(pluginId, url))) await openExternalUrl(url);
+  if (isOpenable(url) && (await confirmRemoteOpen(pluginId, url))) {
+    await openExternalUrl(url);
+  }
 }
 
 /** A remote window's plugin code runs on its server: what it copies here, the user confirms first. */
@@ -1147,6 +1522,7 @@ function refreshOnProjectChange(): () => void {
     usePluginStatusItems.setState({ items: new Map() });
     clearViewBadges();
     clearPendingViewMessages();
+    clearDiffReviews();
     clearWebTabs();
     clearPendingWebTabMessages();
     refreshEventKinds();
@@ -1156,10 +1532,59 @@ function refreshOnProjectChange(): () => void {
   });
 }
 
+function watchServerPrograms() {
+  const seen = new Map<string, string>();
+  const controller = new AbortController();
+  const { signal } = controller;
+  const off = onIdeEvent("pluginServerLaunchFailed", async ({ pluginId, program }) => {
+    const backend = pluginsBackend();
+    const key = JSON.stringify([pluginId, program]);
+    try {
+      const file = await backend.program(pluginId, program, "global");
+      if (signal.aborted || file?.kind !== "changed" || seen.get(key) === file.revision) return;
+      seen.set(key, file.revision);
+      const name = usePlugins.getState().plugins.find((p) => p.id === pluginId)?.name ?? pluginId;
+      notifications().notify({
+        group: "plugins",
+        level: "warning",
+        key,
+        title: tx`${program} changed since you approved it.`,
+        body: name,
+        actions: [
+          {
+            label: tx("Review"),
+            run: async () => {
+              if (signal.aborted || !(await confirmProgramChange(name, file.change, signal))) return;
+              try {
+                await backend.reapproveProgram(pluginId, program, "global", file.revision);
+              } catch (error) {
+                seen.delete(key);
+                notifications().notify({
+                  group: "plugins",
+                  level: "error",
+                  title: tx("Approve plugin executable"),
+                  body: String(error),
+                });
+              }
+            },
+          },
+        ],
+      });
+    } catch (error) {
+      console.warn("Cannot inspect plugin language server", error);
+    }
+  });
+  return () => {
+    controller.abort();
+    off();
+  };
+}
+
 export function startRuntimeUi(): () => void {
   const stopParser = providePluginTestParser((config, chunk) => pluginsBackend().parseTestResults(config, chunk));
   const disposers = [
     startRunTargets(),
+    watchServerPrograms(),
     stopParser,
     providePluginTestSelector((config, tests) => pluginsBackend().selectTests(config, tests)),
     projectStatusItems(),
@@ -1208,6 +1633,7 @@ async function handleWindowRequest(e: Extract<PluginEvent, { type: "windowReques
       await editor.openInput({
         kind: PLUGIN_CONTENT_EDITOR_KIND,
         key: contentTabKey(e.pluginId, WASM_CONTENT_VIEW, data.key),
+        ...(data.session ? { skipReopen: true } : {}),
         data,
       });
       await pluginsBackend().answerCommand(e.requestId, { kind: "value", value: null });

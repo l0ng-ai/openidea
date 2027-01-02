@@ -7,6 +7,7 @@
 
 use ide_core::{IdeError, IdeResult};
 use ide_run::RunConfig;
+use ide_run::go::{BUILD_FLAGS_WITH_VALUE, TEST_FLAGS_WITH_VALUE};
 
 /// Start of the line printed before a Go program starts under Delve on a run target, followed by
 /// the project folder there.
@@ -20,55 +21,10 @@ pub fn go_debug(config: &RunConfig) -> bool {
     config.debug_adapter.as_deref() == Some("delve")
 }
 
-/// Build flags that take a value as the next argument (`-tags x`); the others are switches.
-const BUILD_FLAGS_WITH_VALUE: &[&str] = &[
-    "-C",
-    "-asmflags",
-    "-buildmode",
-    "-compiler",
-    "-coverpkg",
-    "-covermode",
-    "-exec",
-    "-gccgoflags",
-    "-gcflags",
-    "-installsuffix",
-    "-ldflags",
-    "-mod",
-    "-modfile",
-    "-o",
-    "-overlay",
-    "-p",
-    "-pgo",
-    "-pkgdir",
-    "-tags",
-    "-toolexec",
-];
 const BUILD_SWITCHES: &[&str] =
     &["-a", "-asan", "-buildvcs", "-cover", "-linkshared", "-msan", "-n", "-race", "-trimpath", "-v", "-work", "-x"];
 
-/// `go test` flags passed to the test binary (`-run X` becomes `-test.run=X`).
-const TEST_FLAGS_WITH_VALUE: &[&str] = &[
-    "-bench",
-    "-benchtime",
-    "-blockprofile",
-    "-count",
-    "-coverprofile",
-    "-cpu",
-    "-cpuprofile",
-    "-fuzz",
-    "-fuzztime",
-    "-list",
-    "-memprofile",
-    "-mutexprofile",
-    "-outputdir",
-    "-parallel",
-    "-run",
-    "-shuffle",
-    "-skip",
-    "-timeout",
-    "-trace",
-];
-const TEST_SWITCHES: &[&str] = &["-benchmem", "-failfast", "-short", "-v", "-json"];
+const TEST_SWITCHES: &[&str] = &["-artifacts", "-benchmem", "-failfast", "-fullpath", "-short", "-v", "-json"];
 
 /// `-name` of `-name`, `--name` or `-name=value`.
 fn flag_name(arg: &str) -> &str {
@@ -278,6 +234,8 @@ mod tests {
             "-x",
         ]);
         assert_eq!(dlv(&line), want);
+        let line = delve("go", &["test", "-artifacts", "-outputdir=out", "-fullpath", "./orders"]).unwrap();
+        assert!(dlv(&line).ends_with(&["-test.artifacts", "-test.outputdir=out", "-test.fullpath"]));
         assert!(delve("go", &["test", "./..."]).unwrap_err().message.contains("one package"));
         assert!(delve("go", &["test", "./a", "./b"]).unwrap_err().message.contains("one package"));
     }

@@ -2,7 +2,7 @@
 import type { MarkdownDefaultViewMode } from "@/bindings";
 import { currentMarkdownDefaultViewMode, useMarkdownDefaultViewMode } from "@/platform/languageSettings";
 import { isMdxPath } from "../fileKinds";
-import { createLayoutModes, modeOf, type LayoutMode, type LayoutModesState } from "../layoutModes";
+import { createLayoutModes, modeOf, type LayoutMode, type LayoutModesState } from "@/workbench/layoutModes";
 
 export type MarkdownLayoutMode = LayoutMode | "live";
 

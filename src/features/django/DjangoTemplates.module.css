@@ -1,0 +1,18 @@
+/* Django template and view navigation icons (buttons, so they work from the keyboard too). */
+.marker {
+  width: var(--openidea-gutter-icon-size, 14px);
+  height: var(--openidea-gutter-icon-size, 14px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  cursor: pointer;
+}
+
+.marker:hover,
+.marker:focus-visible {
+  background: var(--bg-hover);
+}

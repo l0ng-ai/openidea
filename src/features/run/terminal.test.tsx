@@ -164,4 +164,18 @@ describe("Emulate terminal in output console", () => {
     expect(session.terminal).toBe(true);
     expect(ipc.runStart.mock.calls[0]![0]).toMatchObject({ id: "plugin:go-task:dev", emulateTerminal: true });
   });
+
+  it("delivers ANSI-stripped lines to onLine and detects started servers in terminal mode", async () => {
+    const lines: string[] = [];
+    const session = (await startRun(config({ kind: "npm", emulateTerminal: true }), undefined, undefined, {
+      onLine: (line) => lines.push(line),
+    }))!;
+    const ch = lastChannel();
+    ch.onmessage({ kind: "stdout", text: "\x1b[32mTomcat started on port 8080 (http)\x1b[39m\r\n" });
+    ch.onmessage({ kind: "stdout", text: "Total: " });
+    ch.onmessage({ kind: "stdout", text: "$134.97\r\n" });
+    expect(lines).toEqual(["Tomcat started on port 8080 (http)", "Total: $134.97"]);
+    expect(useRun.getState().sessions.find((s) => s.id === session.id)?.httpPort).toBe(8080);
+    expect(runtime(session.id)!.console.lines.length).toBe(0);
+  });
 });

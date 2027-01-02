@@ -21,6 +21,7 @@ import { installXcodeBspHint } from "./xcodeBsp";
 import { installStyledTemplatesHint } from "./styledTemplates";
 import {
   installTool,
+  publishToolInstalls,
   publishToolUpdates,
   refreshTools,
   syncToolsAcrossWindows,
@@ -88,6 +89,7 @@ export function activate(): () => void {
       },
     ]),
     publishToolUpdates(),
+    publishToolInstalls(),
     syncToolsAcrossWindows(),
     installToolUpdates(),
     installMissingServerPrompts(),

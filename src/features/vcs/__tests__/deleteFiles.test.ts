@@ -142,7 +142,15 @@ describe("Delete… in the Changes view", () => {
   });
 
   it.each([false, true])("uses the paired command list for phone deletions (direct host: %s)", async (host) => {
-    const session = { id: "test", desktop: "Mac", os: "macos", home: "/", host };
+    const session = {
+      id: "test",
+      desktop: "Mac",
+      os: "macos",
+      home: "/",
+      host,
+      connection: 1,
+      transport: "iroh" as const,
+    };
     const paths = ["/p/a.txt", "/p/b.txt"];
     mocks.confirm.mockResolvedValue(true);
     routeToDesktop({ ...session, commands: ["fs_delete"] });

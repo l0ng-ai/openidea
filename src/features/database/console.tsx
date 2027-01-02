@@ -5,6 +5,7 @@
  * from the introspected schema.
  */
 import {
+  autocompletion,
   hasNextSnippetField,
   hasPrevSnippetField,
   insertCompletionText,
@@ -18,12 +19,21 @@ import {
   type CompletionSource,
 } from "@codemirror/autocomplete";
 import { Compartment, EditorState, Facet, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
+import { ensureSyntaxTree } from "@codemirror/language";
 import { PLSQL, PostgreSQL } from "@codemirror/lang-sql";
 import { Decoration, EditorView, ViewPlugin, WidgetType, showPanel, type Panel } from "@codemirror/view";
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { createRoot } from "react-dom/client";
-import { sqlEditorLanguage, type EditorDocContext } from "@/editor/api";
-import { call, commands, type DbSessionContext, type DbStatementOutcome } from "@/platform/ipc";
+import { indentedPaste } from "@/editor/core/cm/stringClipboard";
+import { sqlBackslashEscapes, sqlEditorLanguage, type EditorDocContext } from "@/editor/api";
+import {
+  call,
+  commands,
+  nextRequestId,
+  type DbSessionContext,
+  type DbStatementOutcome,
+  type RequestId,
+} from "@/platform/ipc";
 import { shortcutLabel } from "@/platform/keymap";
 import { Icon, IconButton, Select, Toolbar, lazyComponent } from "@/ui";
 import { useProject } from "@/platform/project";
@@ -40,6 +50,8 @@ import {
   splitTarget,
   targetOf,
 } from "./model";
+import { columnIcon, isTable } from "./nodes";
+import { runsSql } from "./objects";
 import { loadSavedCatalog, offerIntrospection } from "./introspection";
 import { analyze, templateContexts } from "./sql/analyze";
 import { valuesInfo } from "./valuesHints";
@@ -59,7 +71,6 @@ import {
   consoleHasPending,
   consoleUsesManualCommit,
   rebindConsole,
-  cancelConsole,
   closeInlineResults,
   inEditorResults,
   setInEditorResults,
@@ -84,21 +95,30 @@ import {
   sourceById,
   useDatabase,
 } from "./store";
+import { ALL_ROWS, supportsAllRows } from "./resultView";
 import styles from "./Database.module.css";
-import { tx } from "@/platform/i18n";
+import { tx, txNumber } from "@/platform/i18n";
 import { databaseRequest, projectRequest } from "./requests";
 import type { ResultTab } from "./store";
 
 /** `templates` feature's language-data key for finer template contexts. */
 const TEMPLATE_CONTEXT_KEY = "openideaTemplateContexts";
 
-import { confirmUnsafe, executionMarks, runField, setPreview, trackExecution } from "./executionMarks";
+import {
+  confirmUnsafe,
+  executionMarks,
+  previewField,
+  previewRanges,
+  runField,
+  setPreview,
+  trackExecution,
+} from "./executionMarks";
+import { exceedsSqlCodeInsightLimit } from "./sqlSupport";
 import { configuredSqlFileDialect, DB_CONSOLES_ROOT, SQL_LANGUAGE } from "./sqlLanguage";
 import { jdbcDialect } from "./vendors";
-export { SQL_LANGUAGE };
-const ROW_LIMITS = ["100", "500", "1000", "5000", "50000"];
-
-export { previewRanges } from "./executionMarks";
+import { relationModel } from "./virtualKeys";
+export { SQL_LANGUAGE, previewRanges };
+const ROW_LIMITS = ["100", "500", "1000", "5000", "50000", String(ALL_ROWS)];
 
 /** Runs `from`–`to` of `view`, following each statement as it executes. */
 async function executeRange(view: EditorView, path: string, from: number, to: number) {
@@ -166,22 +186,54 @@ const PREVIEW_TYPING_DELAY_MS = 150;
 const previewSync = ViewPlugin.define((view) => {
   const path = view.state.facet(consolePath);
   let run = 0;
+  let destroyed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let inflight: RequestId | undefined;
+  const stopPreview = () => {
+    if (inflight === undefined) return;
+    void commands.cancelRequest(inflight).catch(() => {});
+    inflight = undefined;
+  };
   const preview = () => {
     clearTimeout(timer);
     timer = undefined;
     const id = consoleSource(path);
     if (!id) return;
     const sent = view.state.doc;
+    if (exceedsSqlCodeInsightLimit(sent)) {
+      stopPreview();
+      run++;
+      if (view.state.field(previewField, false)?.length) {
+        queueMicrotask(() => {
+          if (!destroyed && view.state.doc === sent && view.state.field(previewField, false)?.length) {
+            view.dispatch({ effects: setPreview.of([]) });
+          }
+        });
+      }
+      return;
+    }
     const sel = view.state.selection.main;
     const token = ++run;
-    void call(commands.dbStatements(id, sent.toString(), sel.from, sel.to))
+    stopPreview();
+    const request = nextRequestId();
+    inflight = request;
+    void call(commands.dbStatements(id, sent.toString(), sel.from, sel.to, request))
       .then((statements) => {
-        // A newer move, an edit or a run started since: what came back no longer applies.
-        if (token !== run || view.state.doc !== sent || view.state.field(runField, false)?.executing) return;
+        // A newer move, an edit, view teardown, or a run started since: what came back no longer applies.
+        if (
+          destroyed ||
+          token !== run ||
+          view.state.doc !== sent ||
+          view.state.field(runField, false)?.executing ||
+          view.state.field(previewField, false) === undefined
+        )
+          return;
         view.dispatch({ effects: setPreview.of(statements.map((st) => ({ from: st.from, to: st.to }))) });
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (inflight === request) inflight = undefined;
+      });
   };
   preview();
   return {
@@ -197,7 +249,9 @@ const previewSync = ViewPlugin.define((view) => {
       } else if (u.selectionSet) preview();
     },
     destroy() {
+      destroyed = true;
       clearTimeout(timer);
+      stopPreview();
       run++;
     },
   };
@@ -427,6 +481,7 @@ function ConsoleBar({ path, view }: { path: string; view: EditorView }) {
   const source = sources.find((s) => s.id === boundId);
   const canExplain = supportsExplain(source);
   const driver = source?.driver;
+  const canAllRows = !driver || supportsAllRows(driver);
   const jdbc = driver === "jdbc";
   const supportsTransactions = driver !== "clickhouse" && !jdbc;
   const switchable = schemaSwitchable(driver);
@@ -464,13 +519,15 @@ function ConsoleBar({ path, view }: { path: string; view: EditorView }) {
   // IDEA's order: pick the data source, then a database and a schema in it.
   const sourceOptions = useMemo(
     () =>
-      sources.map((s) => ({
-        value: s.id ?? "",
-        label: s.name ?? "",
-        verbatim: true,
-        detail: sourceLabel(s).slice((s.name ?? "").length + 1),
-        icon: sourceIcon(s),
-      })),
+      sources
+        .filter((s) => runsSql(s.driver))
+        .map((s) => ({
+          value: s.id ?? "",
+          label: s.name ?? "",
+          verbatim: true,
+          detail: sourceLabel(s).slice((s.name ?? "").length + 1),
+          icon: sourceIcon(s),
+        })),
     [sources],
   );
   useEffect(() => {
@@ -542,16 +599,23 @@ function ConsoleBar({ path, view }: { path: string; view: EditorView }) {
       )}
       <IconButton
         icon="stop"
-        title="Cancel Running Statement"
+        className={styles.cancelStatements}
+        title="Cancel Running Statements"
+        action="db.cancelRunningStatements"
+        actionArg={path}
         disabled={!running}
-        onClick={() => cancelConsole(path)}
       />
       <span className={styles.toolbarSeparator} />
       <Select
         variant="ghost"
         aria-label="Row limit"
         value={String(maxRows)}
-        options={ROW_LIMITS.map((v) => ({ value: v, label: tx`${Number(v).toLocaleString("en")} rows` }))}
+        options={ROW_LIMITS.map((v) => ({
+          value: v,
+          label: Number(v) === ALL_ROWS ? tx`All` : tx`${txNumber(Number(v))} rows`,
+          keywords: v,
+          disabled: Number(v) === ALL_ROWS && !canAllRows,
+        }))}
         onChange={(v) => useDatabase.setState({ maxRows: Number(v) })}
       />
       {ddlTable && <IconButton icon="refresh" title="Reload the DDL" onClick={() => void reloadDdl(path)} />}
@@ -790,11 +854,13 @@ const ICONS: Record<CandidateKind, string | null> = {
   alias: null,
   join: "db-column-fk",
   type: null,
+  variable: "symbol-variable",
+  parameter: "symbol-parameter",
 };
 
 function iconOf(c: SqlCandidate): string | null {
   if (c.kind !== "column") return ICONS[c.kind];
-  return c.primaryKey ? "db-column-key" : c.foreignKey ? "db-column-fk" : "db-column";
+  return columnIcon(c);
 }
 
 function docNode(text: string): Node {
@@ -809,11 +875,12 @@ function applyCandidate(c: SqlCandidate, driver: SqlDriver, sql: SqlText) {
     // A selected template placeholder is replaced, as CodeMirror's own string completions do.
     const sel = view.state.selection.main;
     if (to === sel.from) to = sel.to;
+    const escape = (value: string, pos = from) => sql.escape?.(view.state, pos, value) ?? value;
     if (c.snippet) {
-      snippet(c.snippet)(view, completion, from, to);
+      snippet(escape(c.snippet))(view, completion, from, to);
       return;
     }
-    const text = c.insert ?? c.label;
+    const text = escape(c.insert ?? c.label);
     if (!c.addFrom) {
       // Every cursor, so a template variable used twice (`$alias$`) follows along.
       view.dispatch({
@@ -830,8 +897,9 @@ function applyCandidate(c: SqlCandidate, driver: SqlDriver, sql: SqlText) {
     const a = analyze(sql.text(view.state), to, driver);
     if (a.fromInsert !== null) {
       const clause = ` ${a.lowerKeywords ? "from" : "FROM"} ${c.addFrom}`;
-      if (a.fromInsert <= to) changes[0]!.insert += clause;
-      else changes.push({ from: a.fromInsert, insert: clause });
+      // Embedded SQL: the statement's end may not be a place in the host file's strings.
+      if (a.fromInsert <= to || (sql.at && !sql.at(view.state, a.fromInsert))) changes[0]!.insert += escape(clause);
+      else changes.push({ from: a.fromInsert, insert: escape(clause, a.fromInsert) });
     }
     view.dispatch({
       changes,
@@ -879,11 +947,11 @@ function catalogOf(id: string): SqlCatalog | undefined {
     schemas,
     tables: (database, schema) => {
       const known = read[database]?.find((s) => same(s.name, schema));
-      if (known) return known.tables.map((t) => ({ name: t.name, view: t.kind !== "table" }));
+      if (known) return known.tables.map((t) => ({ name: t.name, view: !isTable(t.kind) }));
       const exact = schemas(database)?.find((s) => same(s, schema));
       const at = target(database);
       const list = exact && at ? st.tables[tablesKey(at, exact)] : undefined;
-      return list?.status === "ok" ? list.value.map((t) => ({ name: t.name, view: t.kind !== "table" })) : null;
+      return list?.status === "ok" ? list.value.map((t) => ({ name: t.name, view: !isTable(t.kind) })) : null;
     },
     search: (prefix, limit) => {
       const wanted = prefix.toLowerCase();
@@ -894,7 +962,7 @@ function catalogOf(id: string): SqlCatalog | undefined {
         for (const schema of list)
           for (const t of schema.tables) {
             if (!t.name.toLowerCase().startsWith(wanted)) continue;
-            found.push({ database, schema: schema.name, name: t.name, view: t.kind !== "table" });
+            found.push({ database, schema: schema.name, name: t.name, view: !isTable(t.kind) });
             if (found.length >= limit) return found;
           }
       }
@@ -930,6 +998,22 @@ async function loadQualified(id: string, qualifier: readonly string[]): Promise<
   if (schema && !useDatabase.getState().tables[tablesKey(target, schema)]) await loadTables(target, schema);
 }
 
+/**
+ * {@link completionSource} for SQL in another language's file, which can be the first thing opened:
+ * it first reads the data sources and, unless metadata is paused, the schema, so the popup that opens
+ * while typing already lists tables and columns.
+ */
+export function embeddedCompletionSource(path: string, sql: SqlText): CompletionSource {
+  const complete = completionSource(path, sql);
+  return async (ctx) => {
+    if (sql.at && !sql.at(ctx.state, ctx.pos)) return null;
+    if (!useDatabase.getState().loaded) await loadSources();
+    const id = consoleSource(path);
+    if (id && allowsPassiveConsoleMetadata(id)) await loadCompletion(id);
+    return complete(ctx);
+  };
+}
+
 /** SQL completion in `path`, where `sql` says the SQL is (the whole file, or a mapper's statements). */
 export function completionSource(path: string, sql: SqlText = WHOLE_FILE): CompletionSource {
   return async (ctx: CompletionContext): Promise<CompletionResult | null> => {
@@ -941,7 +1025,7 @@ export function completionSource(path: string, sql: SqlText = WHOLE_FILE): Compl
     // A custom JDBC source (`driver: "jdbc"`) says nothing about how its server folds
     // identifiers; its URL does (`jdbc:oracle:thin:@…`). Quoting follows that dialect.
     const dialect = driver === "jdbc" ? jdbcDialect(source?.url) : null;
-    const model = id ? (useDatabase.getState().completion[id] ?? null) : null;
+    const model = id ? relationModel(id) : null;
     if (id && !model && allowsPassiveConsoleMetadata(id)) void loadCompletion(id);
     // Unqualified names resolve in the console's active schema (IDEA's schema dropdown).
     const schema = consoleSchema(path);
@@ -976,6 +1060,8 @@ export function completionSource(path: string, sql: SqlText = WHOLE_FILE): Compl
       catalog,
     });
     if (!candidates.length) return null;
+    // The editor's relevance sort reads sortText instead of CodeMirror's boost.
+    const hasJoins = candidates.some((c) => c.kind === "join");
     return {
       from: analysis.prefix.from,
       options: candidates.map((c) => ({
@@ -985,6 +1071,7 @@ export function completionSource(path: string, sql: SqlText = WHOLE_FILE): Compl
         icon: iconOf(c),
         type: c.kind === "keyword" ? "keyword" : c.kind,
         boost: Math.max(-99, Math.min(99, c.boost)),
+        sortText: hasJoins ? String(c.kind === "join" ? 100 - c.boost : 100).padStart(3, "0") + c.label : undefined,
         info: c.doc ? () => docNode(c.doc!) : undefined,
         apply: applyCandidate(c, driver, sql),
       })),
@@ -993,7 +1080,8 @@ export function completionSource(path: string, sql: SqlText = WHOLE_FILE): Compl
   };
 }
 
-const noKeywords: CompletionSource = (ctx) => ({ from: ctx.pos, options: [] });
+// `filter: false` marks the empty list as the final answer, so the fallback does not move on to the grammar's keywords.
+const noKeywords: CompletionSource = (ctx) => ({ from: ctx.pos, options: [], filter: false });
 
 function editorDriverOf(path: string): SqlDriver {
   return sqlDriverOf(sourceById(consoleSource(path)));
@@ -1017,6 +1105,9 @@ function dialectColours(path: string): Extension {
   };
   const initial = dialect();
   return [
+    sqlBackslashEscapes.of(() =>
+      ["mysql", "clickhouse", "snowflake"].includes(configuredSqlFileDialect(path) ?? editorDriverOf(path)),
+    ),
     slot.of(colours(initial)),
     ViewPlugin.define((view) => {
       let shown = initial;
@@ -1063,16 +1154,55 @@ const completeAfterTemplate = EditorView.updateListener.of((u) => {
   }, 0);
 });
 
+/** Repeat the SQL comment prefix and its whitespace while preserving the pasted text's indentation. */
+const pasteInComment = Prec.lowest(
+  EditorState.transactionFilter.of((tr) => {
+    const state = tr.startState;
+    if (!tr.isUserEvent("input.paste") || !tr.docChanged || state.selection.ranges.length !== 1) return tr;
+    const { from, to } = state.selection.main;
+    const line = state.doc.lineAt(from);
+    if (to > line.to || tr.newDoc.lines <= state.doc.lines) return tr;
+    // Only transform pastes at the selection. Leave whole lines pasted above the caret alone.
+    let pasted = "";
+    tr.changes.iterChanges((start, stop, _newFrom, _newTo, content) => {
+      if (start === from && stop === to) pasted = content.toString();
+    });
+    if (!pasted.includes("\n")) return tr;
+    const comment = ensureSyntaxTree(state, from, 20)?.resolveInner(from, -1);
+    if (comment?.name !== "LineComment") return tr;
+    const marker = /^(?:--|#)[ \t]*/.exec(state.sliceDoc(comment.from, from))?.[0];
+    if (!marker) return tr;
+    const indent = /^[ \t]*/.exec(line.text)![0];
+    const prefix = indent + marker;
+    const insert = pasted.replace(/\n/g, () => "\n" + prefix);
+    return {
+      changes: { from, to, insert },
+      selection: { anchor: from + insert.length },
+      userEvent: "input.paste",
+      annotations: indentedPaste.of(true),
+      scrollIntoView: true,
+    };
+  }),
+);
+
 export function consoleExtension(ctx: EditorDocContext): Extension {
   if (ctx.language !== SQL_LANGUAGE || ctx.virtual) return [];
-  if (ctx.readOnly) return dialectColours(ctx.path);
+  if (ctx.readOnly) return ctx.large ? [] : dialectColours(ctx.path);
+  if (ctx.large) {
+    return [consolePath.of(ctx.path), executionMarks, inlineField, syncInline, showPanel.of(consolePanel(ctx.path))];
+  }
   return [
     consolePath.of(ctx.path),
     executionMarks,
+    previewField,
     previewSync,
     inlineField,
     syncInline,
     showPanel.of(consolePanel(ctx.path)),
+    pasteInComment,
+    // Shorten the SQL delay so continuous typing does not keep resetting the default 100 ms timer.
+    // Briefly batch rapid edits. The editor still controls completion sources and the auto-popup setting.
+    autocompletion({ activateOnTypingDelay: 35 }),
     EditorState.languageData.of(() => [
       { openideaCompletion: completionSource(ctx.path), [TEMPLATE_CONTEXT_KEY]: templateContextsAt(ctx.path) },
     ]),

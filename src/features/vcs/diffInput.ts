@@ -1,15 +1,21 @@
 /** Diff editor inputs and helpers to open them. */
-import type { ChangedFile, FileStatus, RevisionChange } from "@/bindings";
+import type { AgentChangesView, ChangedFile, FileStatus, RevisionChange } from "@/bindings";
 import { COMBINED_DIFF_KIND, combinedOf, type CombinedDiffData } from "./allInOneDiff";
 import { auxiliaryWindow } from "@/platform/auxWindow";
-import { call, commands, isTauri, type LineEnding } from "@/platform/ipc";
+import { call, commands, isErrorKind, isTauri, type LineEnding } from "@/platform/ipc";
+import { isClassFile } from "@/platform/classFiles";
+import { virtualDocument } from "@/platform/virtualDocs";
 import { tx } from "@/platform/i18n";
+import { DIFF_REVIEW_KIND } from "@/workbench/review/diffSession";
+import { PROPOSED_EDIT_KIND, proposedEditId, proposedEditKey } from "@/workbench/review/proposedEdit";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { editorService, type EditorInput } from "@/workbench/contributions";
 import { baseName, effectiveKind } from "./model";
-import { readWorkingText } from "./ops";
+import type { FragmentRange } from "./fragmentSide";
+import { errorMessage, readWorkingText } from "./ops";
 import {
   changeFileNodes,
+  changeGroupPaths,
   groupFileNodes,
   renamedFromPath,
   stagingSide,
@@ -35,6 +41,7 @@ export type DiffSide =
   /**
    * `absent`: the file doesn't exist on this side (added / deleted), as IDEA's EmptyContent.
    * `editable`: a scratch text the user edits in the diff (Open Blank Diff Window).
+   * `error`: why the text of an agent snapshot couldn't be read, shown in place of the diff.
    */
   | {
       type: "text";
@@ -43,10 +50,11 @@ export type DiffSide =
       labelDetail?: string;
       absent?: boolean;
       editable?: boolean;
+      error?: string;
       gitlinkSource?: GitDiffSide;
     }
-  /** The file at the start of an agent task, read when this diff is displayed. */
-  | { type: "agentBase"; task: string; label: string }
+  /** The file at the start of an agent task, or as `view` compares it, read when this diff is displayed. */
+  | { type: "agentBase"; task: string; label: string; beforeTask?: boolean; view?: AgentChangesView }
   /** A Local History revision. */
   | { type: "history"; id: string; label: string };
 
@@ -102,6 +110,8 @@ export interface DiffData {
   mode?: "split" | "unified";
   /** The user picked both sides (Compare Files, with Clipboard, blank diff): they can be swapped. */
   swappable?: boolean;
+  /** The right side is this part of `path`, and is edited there (Compare with Clipboard on a selection). */
+  selection?: FragmentRange;
 }
 
 export const DIFF_KIND = "diff";
@@ -126,7 +136,7 @@ export function sideKey(s: DiffSide): string {
     case "text":
       return `text:${s.label}:${textHash(s.text)}`;
     case "agentBase":
-      return `agentBase:${s.task}`;
+      return s.beforeTask ? `agentBefore:${s.task}` : `agentBase:${s.task}${s.view ? `:${s.view}` : ""}`;
     case "history":
       return `hist:${s.id}`;
   }
@@ -158,8 +168,12 @@ export function sideLabel(s: DiffSide): string {
 }
 
 const diffKey = (data: DiffData) => {
+  const proposed = proposedEditId(data.context);
+  if (proposed !== null) return proposedEditKey(proposed);
   const key = (side: DiffSide) => sideKey(diffSideSource(side));
   const ends = `diff:${data.path}:${key(data.left)}:${key(data.right)}`;
+  const part = data.selection;
+  if (part) return `${ends}:selection:${part.from}:${part.to}:${textHash(part.document)}`;
   return data.middle ? `${ends}:middle:${key(data.middle)}` : ends;
 };
 
@@ -186,8 +200,37 @@ export function diffInputAtCaret(input: EditorInput): EditorInput {
   return { ...input, data: { ...data, line: caret.line, col: caret.col, lineSide: caret.side } };
 }
 
+// Review sessions are bound to the opening window and released on last close.
+export function isReviewDiff(data: DiffData) {
+  const kind = data.context?.kind;
+  return kind === DIFF_REVIEW_KIND || kind === PROPOSED_EDIT_KIND;
+}
+
 export function diffInput(data: DiffData): EditorInput {
-  return { kind: DIFF_KIND, key: diffKey(data), path: data.path, data };
+  return {
+    kind: DIFF_KIND,
+    key: diffKey(data),
+    path: data.path,
+    data,
+    ...((isReviewDiff(data) || data.selection) && { skipReopen: true }),
+  };
+}
+
+const diffWindowListeners = new Set<(input: EditorInput) => void>();
+
+/**
+ * Calls `fn` with each diff this project window's diff windows show (on opening, and as F7 moves
+ * along the chain), so a changes tree follows a diff there as it follows the active editor tab.
+ */
+export function onDiffWindowInput(fn: (input: EditorInput) => void): () => void {
+  diffWindowListeners.add(fn);
+  return () => void diffWindowListeners.delete(fn);
+}
+
+/** A diff window of this project window now shows `data`. */
+export function diffWindowShows(data: DiffData) {
+  const input = diffInput(data);
+  for (const fn of diffWindowListeners) fn(input);
 }
 
 /** `items` as a chain: each entry knows its siblings. */
@@ -196,7 +239,7 @@ export function withChain(items: readonly DiffData[], index: number): DiffData {
   return { ...items[index]!, chain };
 }
 
-/** Where `data` is in its chain: the files counter of the diff toolbar ("2/5 files"). */
+/** The position of `data` in its chain, shown in the Go to Changed File tooltip. */
 export function chainPosition(data: DiffData): { index: number; count: number } | null {
   const chain = data.chain;
   if (!chain) return null;
@@ -229,9 +272,19 @@ export function diffTitle(data: DiffData): string {
   return `${baseName(data.path)} (${sideLabel(data.left)} ↔ ${sideLabel(data.right)})`;
 }
 
+/** All-in-one diffs asked for at one of their files and not shown there yet. */
+const openedCombined = new WeakSet<CombinedDiffData>();
+
+/**
+ * Whether `data` comes from opening a file and wasn't shown yet: true once per opening. The same
+ * tab also gets data from Back / Forward or a restored session, which leave the view where it is.
+ */
+export const takeOpenedCombined = (data: CombinedDiffData) => openedCombined.delete(data);
+
 export async function openDiff(data: DiffData, opts: { preview?: boolean; focus?: boolean } = {}) {
   const combined = auxiliaryWindow()?.kind === "diff" ? null : combinedOf(data);
   const input = combined ? combinedDiffInput({ ...combined, revealKey: diffKey(data) }) : diffInput(data);
+  if (combined) openedCombined.add(input.data as CombinedDiffData);
   await editorService().openInput(input, { preview: opts.preview, focus: opts.focus ?? true });
 }
 
@@ -306,7 +359,11 @@ export function changeNodeDiff(node: ChangeNode, line?: number): DiffData {
     stagingAreaOn() && (node.group === "staged" || node.group === "unstaged")
       ? node.group
       : stagingSide(node.group, file);
-  return workingDiffData(node.path!, line, side, file);
+  const data = workingDiffData(node.path!, line, side, file);
+  // The staged and the unstaged diff of a file keep the titles that tell them apart.
+  if (side || !workflowSettings().vcs.commit.nonModal) return data;
+  const name = baseName(data.path);
+  return { ...data, title: tx`Commit: ${name}` };
 }
 
 export function stagingGutterDiffData(path: string, line?: number, range?: StagingRange): DiffData {
@@ -331,6 +388,29 @@ export function changeNodeDiffData(roots: readonly ChangeNode[], node: ChangeNod
     nodes.map((n) => taggedDiff(roots, n)),
     Math.max(0, nodes.indexOf(node)),
   );
+}
+
+/** A changed file's working diff, with the other files of its group (in tree order) as the F7 chain. */
+export function groupDiffData(tree: readonly ChangeNode[], path: string): DiffData {
+  const siblings = changeGroupPaths(tree, path);
+  return withChain(
+    siblings.map((p) => workingDiffData(p)),
+    Math.max(0, siblings.indexOf(path)),
+  );
+}
+
+/**
+ * One diff of Show Diff's `targets`: several as one chain; one with the other files of its
+ * group (IntelliJ's chain of the change's changelist), as the diff window shows them.
+ */
+export function targetsDiffData(tree: readonly ChangeNode[], targets: readonly (ChangeNode | string)[]): DiffData {
+  const [first] = targets;
+  if (targets.length > 1)
+    return withChain(
+      targets.map((t) => (typeof t === "string" ? workingDiffData(t) : taggedDiff(tree, t))),
+      0,
+    );
+  return typeof first === "string" ? groupDiffData(tree, first) : changeNodeDiffData(tree, first!);
 }
 
 /**
@@ -440,12 +520,52 @@ export function revisionChangeDiffData(change: RevisionChange, root = currentRep
 // immutable snapshot only for the lifetime of this side of the diff.
 const agentBases = new WeakMap<DiffSide, { path: string; text: Promise<string | null> }>();
 
+const startUnavailable = (message: string) => new Error(tx`Cannot show how this file was at the start: ${message}`);
+
+/** The read-only `git-revision:` document URI of `path` at `revision` in `repo`. */
+export function gitRevisionUri(repo: string, revision: string, path: string): string {
+  const bytes = new TextEncoder().encode(JSON.stringify({ repo, revision, path }));
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `git-revision:${hex}/${encodeURIComponent(path.split("/").at(-1)!)}`;
+}
+
+/** A full Git object id names one blob forever, so its decompiled document can stay cached. */
+const fixedRevision = (rev: string) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(rev);
+
+/** The revision `revision_class_document` reads the working file from disk for. */
+const WORKING_COPY_REVISION = "WT";
+
+/**
+ * A `.class` file's decompiled Java at `revision`, on the same backend path as any other
+ * revision side (`WT` reads the working file). `null` when the class is absent there.
+ */
+async function readDecompiledClass(path: string, revision: string): Promise<string | null> {
+  const repo = repoOf(path);
+  if (!repo) throw new Error(tx`Cannot show ${path} at ${revision}: it is not in an open repository`);
+  const uri = gitRevisionUri(repo, revision, path);
+  try {
+    // Moving revisions (HEAD, the index, the working copy) are read again: their URI names no
+    // fixed blob.
+    const doc = fixedRevision(revision) ? await virtualDocument(uri) : await call(commands.lspVirtualDocument(uri));
+    return doc.text;
+  } catch (error) {
+    // Absent at the revision (an added or deleted class): the diff shows an empty side.
+    if (isErrorKind(error, "notFound")) return null;
+    throw error;
+  }
+}
+
 export async function readDiffSide(path: string, side: DiffSide): Promise<string | null> {
   switch (side.type) {
-    case "rev":
+    case "rev": {
       if (side.svn) return call(commands.svnRepositoryFileAt(side.svn.repo, side.svn.path, side.rev));
-      return call(commands.vcsFileAt(side.path ?? path, side.rev));
+      const target = side.path ?? path;
+      // A class is compared as the Java its revision decompiles to, not as blob bytes.
+      if (isClassFile(target)) return readDecompiledClass(target, side.rev);
+      return call(commands.vcsFileAt(target, side.rev));
+    }
     case "worktree": {
+      if (isClassFile(path)) return readDecompiledClass(path, WORKING_COPY_REVISION);
       const text = await readWorkingText(path);
       // A working copy's folder (a row for its properties) has no text on disk: its side is
       // its properties, as the working copy reads them.
@@ -455,15 +575,24 @@ export async function readDiffSide(path: string, side: DiffSide): Promise<string
       return text;
     }
     case "file":
+      if (isClassFile(side.path)) return readDecompiledClass(side.path, WORKING_COPY_REVISION);
       return readWorkingText(side.path);
     case "text":
+      if (side.error) throw startUnavailable(side.error);
       return side.absent ? null : side.text;
     case "agentBase": {
       const cached = agentBases.get(side);
       if (cached?.path === path) return cached.text;
-      const text = call(commands.agentBaseText(side.task, path, null)).catch(() => {
+      const req = side.beforeTask
+        ? typeof commands.agentBeforeText === "function"
+          ? call(commands.agentBeforeText(side.task, path))
+          : Promise.resolve(null)
+        : call(commands.agentBaseText(side.task, path, side.view ?? null));
+      const text = req.catch((error) => {
         agentBases.delete(side);
-        return null;
+        // Recorded edits say with `hasBefore` whether there is an older version.
+        if (side.beforeTask) return null;
+        throw startUnavailable(errorMessage(error));
       });
       agentBases.set(side, { path, text });
       return text;

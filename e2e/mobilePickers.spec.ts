@@ -64,16 +64,25 @@ test("project picker can be searched and cleared with the soft keyboard", async 
   await expect(page.getByRole("option", { name: "Open…" })).toBeVisible();
 });
 
-test("project row actions open a nested menu without opening the folder", async ({ page }) => {
+test("a long press on a project row opens its menu in a sheet without expanding the row", async ({ page }) => {
   await page.goto("/");
-  const row = page.getByRole("treeitem", { name: "src", exact: true });
-  await row.getByRole("button", { name: "Actions for src" }).tap();
+  const tree = page.getByRole("tree", { name: "Project" });
+  const row = tree.getByRole("treeitem", { name: "src", exact: true });
+  await expect(row).toBeVisible();
+  await expect(tree.getByRole("button", { name: /^Actions for / })).toHaveCount(0);
+  await row.tap();
+  await tree.press("ArrowLeft");
+  await expect(row).toHaveAttribute("aria-expanded", "false");
+  await row.click({ button: "right" });
   const menu = page.getByRole("menu", { name: "Context menu" });
+  await expect(menu.getByRole("menuitem").first()).not.toBeFocused();
   await menu.getByRole("menuitem", { name: "New", exact: true }).tap();
   const actions = page.locator('[data-phone-sheet="bottom"]');
   await expect(actions.getByRole("menuitem", { name: "File", exact: true })).toBeInViewport();
   await actions.getByRole("button", { name: "Back" }).tap();
   await expect(menu).toBeVisible();
+  await page.getByRole("button", { name: "Close", exact: true }).tap();
+  await expect(menu).toHaveCount(0);
   await expect(row).toHaveAttribute("aria-expanded", "false");
 });
 

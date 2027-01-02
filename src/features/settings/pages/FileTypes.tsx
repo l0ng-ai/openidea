@@ -3,10 +3,12 @@
  * `languages/*.toml` with their file name patterns (the definition's plus the
  * user's) and hashbang patterns, stored in `files.fileTypes`. The backend
  * detects languages with them; open editors re-detect when they change.
+ * The user's own types (`files.customFileTypes`) are added, edited and removed here too, in the
+ * Global scope: they are the application's, a project only changes their patterns.
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
-import { Icon, Input, SplitGroup, SplitHandle, SplitPanel, T, fileIconName } from "@/ui";
+import { Icon, IconButton, Input, SplitGroup, SplitHandle, SplitPanel, T, fileIconName } from "@/ui";
 import { commands, isTauri, type LanguageInfo_Serialize as LanguageInfo } from "@/platform/ipc";
 import {
   addPattern,
@@ -16,10 +18,22 @@ import {
   setHashbangs,
   type FileTypeAssociations,
 } from "@/platform/fileTypes";
+import {
+  EMPTY_CUSTOM_FILE_TYPE,
+  customLanguageInfo,
+  newCustomFileTypeId,
+  removeAssociations,
+  validateCustomFileTypes,
+  withCustomFileTypes,
+  type CustomFileType,
+} from "@/platform/customFileTypes";
 import { GlobListEditor, Row } from "../components/Form";
-import { useSetting } from "../components/context";
+import { usePageContext, useSetting } from "../components/context";
+import { CustomFileTypeDialog } from "./CustomFileTypeDialog";
 import styles from "./FileTypes.module.css";
 import { tx } from "@/platform/i18n";
+
+const CUSTOM_KEY = "files.customFileTypes";
 
 function useLanguages(): LanguageInfo[] {
   const [langs, setLangs] = useState<LanguageInfo[]>([]);
@@ -65,7 +79,16 @@ export function RecognizedFileTypes() {
     observer.observe(element);
     return () => observer.disconnect();
   }, [desktop]);
-  const langs = useLanguages();
+  const editable = usePageContext().scope === "global";
+  const definitions = useLanguages();
+  const [rawCustom, setCustom] = useSetting<unknown>(CUSTOM_KEY);
+  const custom = useMemo(() => validateCustomFileTypes(rawCustom), [rawCustom]);
+  const langs = useMemo(
+    () => withCustomFileTypes(definitions, custom).sort((a, b) => a.name.localeCompare(b.name)),
+    [definitions, custom],
+  );
+  /** The type in the dialog: `id` is null for a new one. */
+  const [editing, setEditing] = useState<{ id: string | null } | null>(null);
   const [assoc, setAssoc] = useSetting<FileTypeAssociations>("files.fileTypes");
   const [filter, setFilter] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -85,6 +108,23 @@ export function RecognizedFileTypes() {
   const current = assoc ?? {};
   const patterns = selected ? effectivePatterns(selected, current).map((p) => p.pattern) : [];
   const hashbangs = selected ? (current[selected.id]?.hashbangs ?? []) : [];
+  const own = editable && selected && custom[selected.id] ? selected : null;
+  const toolTitle = (title: string) =>
+    editable ? title : "Custom file types apply to all projects: change them in the Global scope";
+
+  const save = (id: string, type: CustomFileType, next: string[]) => {
+    const lang = customLanguageInfo(id, type);
+    setCustom({ ...custom, [id]: type });
+    setAssoc(applyPatternEdit(current, [...langs.filter((l) => l.id !== id), lang], lang, next));
+    setSelectedId(id);
+    setFilter("");
+    setEditing(null);
+  };
+  const remove = (id: string) => {
+    const { [id]: _, ...rest } = custom;
+    setCustom(rest);
+    setAssoc(removeAssociations(current, definitions, id));
+  };
 
   return (
     <div className={styles.fileTypes} ref={container}>
@@ -98,6 +138,29 @@ export function RecognizedFileTypes() {
               aria-label="Filter file types"
               onChange={(e) => setFilter(e.target.value)}
             />
+            <div className={styles.toolbar} role="toolbar" aria-label={tx("Custom file types")}>
+              <IconButton
+                icon="plus"
+                title={toolTitle("Add File Type…")}
+                size="small"
+                disabled={!editable}
+                onClick={() => setEditing({ id: null })}
+              />
+              <IconButton
+                icon="minus"
+                title={toolTitle("Remove File Type")}
+                size="small"
+                disabled={!own}
+                onClick={() => own && remove(own.id)}
+              />
+              <IconButton
+                icon="edit"
+                title={toolTitle("Edit File Type…")}
+                size="small"
+                disabled={!own}
+                onClick={() => own && setEditing({ id: own.id })}
+              />
+            </div>
             <div className={styles.typeList} role="listbox" aria-label={tx("Recognized file types")}>
               {shown.map((l) => {
                 const sample = sampleFileName(l);
@@ -109,10 +172,11 @@ export function RecognizedFileTypes() {
                     aria-selected={l.id === selected?.id}
                     className={clsx(styles.type, l.id === selected?.id && styles.typeSelected)}
                     onClick={() => setSelectedId(l.id)}
+                    onDoubleClick={() => editable && custom[l.id] && setEditing({ id: l.id })}
                   >
                     <Icon name={sample ? fileIconName(sample) : "file-text"} size={16} />
                     <span className={styles.typeName}>{l.name}</span>
-                    {current[l.id] && (
+                    {current[l.id] && !custom[l.id] && (
                       <span className={styles.modified}>
                         <T>modified</T>
                       </span>
@@ -162,6 +226,26 @@ export function RecognizedFileTypes() {
           )}
         </SplitPanel>
       </SplitGroup>
+      {editing && (
+        <CustomFileTypeDialog
+          initial={(editing.id !== null && custom[editing.id]) || EMPTY_CUSTOM_FILE_TYPE}
+          initialPatterns={editing.id === null ? [] : (current[editing.id]?.patterns ?? [])}
+          isNew={editing.id === null}
+          takenNames={langs.filter((l) => l.id !== editing.id).map((l) => l.name)}
+          onClose={() => setEditing(null)}
+          onSave={(type, next) =>
+            save(
+              editing.id ??
+                newCustomFileTypeId(
+                  type.name,
+                  langs.map((l) => l.id),
+                ),
+              type,
+              next,
+            )
+          }
+        />
+      )}
     </div>
   );
 }

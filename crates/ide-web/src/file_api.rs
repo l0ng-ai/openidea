@@ -2,8 +2,8 @@
 //! `/api/file/<path>:<line>[:<column>]` endpoint (matching IntelliJ IDEA's Built-in Server API).
 //!
 //! Served by [`crate::WebServer`] on the single built-in loopback listener, alongside browser
-//! preview files. Requests carrying an external `Origin` or `Referer` (e.g. from a browser)
-//! ask the user for confirmation in the target project window before opening a file.
+//! preview files. The user confirms every request in a project window before any file is looked
+//! up, except from an origin allowed before in this run, or with this run's token.
 
 use ide_core::IdeResult;
 use percent_encoding::percent_decode_str;
@@ -32,6 +32,10 @@ const SOURCE_ROOT_PREFIXES: &[&str] = &[
 ];
 
 pub(crate) const ANONYMOUS_EXTERNAL_SOURCE: &str = "an external web page";
+/// A request that names no origin: a program, or an address typed into a browser.
+pub(crate) const LOCAL_SOURCE: &str = "an app on this computer";
+/// Carries this run's token ([`crate::WebServer::file_api_token`]).
+pub(crate) const TOKEN_HEADER: &str = "x-openidea-token";
 
 /// Parsed `/api/file/...` request (1-based line and column).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,6 +43,16 @@ pub struct FileApiRequest {
     pub path: String,
     pub line: Option<u32>,
     pub column: Option<u32>,
+}
+
+/// Outcome of an explicit handoff to one plugin in one project window.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UrlOutcome {
+    Opened,
+    Unhandled,
+    Disabled,
+    Cancelled,
+    TimedOut,
 }
 
 /// Callbacks bridging [`crate::WebServer`]'s `/api/file` endpoint to open project windows,
@@ -51,8 +65,8 @@ pub trait FileApiHandler: Send + Sync + 'static {
     /// (backed by `ide_index::ProjectIndex::files_named`).
     fn files_named(&self, project_root: &Path, name: &str) -> Vec<PathBuf>;
 
-    /// Prompts the user in the window holding `project_root` to confirm opening `file`
-    /// requested by an untrusted external `source`.
+    /// Prompts the user in the window holding `project_root` to confirm opening `file`, the path
+    /// as `source` asked for it: whether it exists is not known yet.
     fn confirm_untrusted(
         &self,
         project_root: PathBuf,
@@ -60,6 +74,9 @@ pub trait FileApiHandler: Send + Sync + 'static {
         file: PathBuf,
         line: Option<u32>,
     ) -> Pin<Box<dyn Future<Output = bool> + Send>>;
+
+    /// Offer a validated HTTPS link. Only an explicit choice in the IDE may dispatch it.
+    fn offer_url(&self, url: url::Url) -> Pin<Box<dyn Future<Output = UrlOutcome> + Send>>;
 
     /// Focuses the window holding `project_root` and opens `file` at 1-based `line` / `column`.
     fn open_file(&self, project_root: PathBuf, file: PathBuf, line: Option<u32>, column: Option<u32>) -> IdeResult<()>;

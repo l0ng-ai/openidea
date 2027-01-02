@@ -4,11 +4,20 @@
  * for `crates/ide-lsp/src/lib.rs` next to `crates/ide-vcs/src/lib.rs`).
  */
 
-const baseName = (p: string) => p.slice(p.lastIndexOf("/") + 1);
+const windowsPath = (p: string) => /^([A-Za-z]:[\\/]|\\\\)/.test(p);
+
+const baseName = (p: string) => {
+  const i = windowsPath(p) ? Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\")) : p.lastIndexOf("/");
+  return p.slice(i + 1);
+};
 
 /** Parent directory names of `path`, nearest first. */
 function parents(path: string): string[] {
-  return path.split("/").slice(0, -1).filter(Boolean).reverse();
+  return path
+    .split(windowsPath(path) ? /[\\/]/ : "/")
+    .slice(0, -1)
+    .filter(Boolean)
+    .reverse();
 }
 
 /**
@@ -44,7 +53,11 @@ export function disambiguateTitles(paths: readonly string[], titleOf = baseName)
       const name = dirs[i]!.find((segment) => nameCounts.get(segment) === 1);
       const paths = suffixes[i]!;
       const hint = name ?? paths.find((suffix, depth) => depth > 0 && suffixCounts.get(suffix) === 1);
-      out.set(path, hint ?? paths.at(-1) ?? "/");
+      // Different file names can have the same contributed tab title even in the
+      // same directory. Fall back to the actual path in that case.
+      const parent = paths.at(-1) ?? "/";
+      const sameParent = suffixCounts.get(parent) !== 1;
+      out.set(path, hint ?? (sameParent ? `${parent}/${baseName(path)}` : parent));
     });
   }
   return out;

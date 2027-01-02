@@ -8,7 +8,7 @@ import { EditorView } from "@codemirror/view";
 import { tx } from "@/platform/i18n";
 import { writeClipboardText } from "@/platform/clipboard";
 import type { LineClipboardOptions } from "@/platform/editorSettings";
-import { dispatchPaste, filterCopiedText, linePasteMode } from "./cm/clipboard";
+import { dispatchPaste, filterCopiedText, linePasteMode, replacesWholeLines } from "./cm/clipboard";
 
 export const MAX_CLIPBOARD_ENTRIES = 30;
 
@@ -18,6 +18,7 @@ interface ClipboardEntry {
 }
 
 let entries: ClipboardEntry[] = [];
+const mergedLineCopies = new WeakMap<ClipboardEntry, EditorSelection>();
 
 export function clipboardHistory(): readonly ClipboardEntry[] {
   return entries;
@@ -26,12 +27,19 @@ export function clipboardHistory(): readonly ClipboardEntry[] {
 /** Adds `text` on top; an existing equal entry moves up instead of repeating. */
 export function recordClipboard(text: string, linewise = false) {
   if (!text && !linewise) return;
-  entries = [{ text, linewise }, ...entries.filter((e) => e.text !== text)].slice(0, MAX_CLIPBOARD_ENTRIES);
+
+  // Pasting from the history keeps the entry, and with it the selection it was copied from.
+  const entry = entries.find((e) => e.text === text && e.linewise === linewise) ?? { text, linewise };
+  entries = [entry, ...entries.filter((e) => e.text !== text)].slice(0, MAX_CLIPBOARD_ENTRIES);
 }
 
 /** Only the latest copy determines the current clipboard's paste mode. */
 export function isLinewiseClipboardText(text: string): boolean {
   return entries[0]?.linewise === true && entries[0].text === text;
+}
+
+export function isMergedLineCopy(selection: EditorSelection): boolean {
+  return !!entries[0] && mergedLineCopies.get(entries[0]) === selection;
 }
 
 export function clearClipboardHistory() {
@@ -73,11 +81,22 @@ export function copiedText(state: EditorState): string {
   return filterCopiedText(state, text);
 }
 
+const graphemes = new Intl.Segmenter();
+
+/**
+ * Where to cut `text` at UTF-16 offset `end` without splitting a character (an emoji with its joiners, a flag,
+ * a letter with its marks): before the character `end` falls in, or after it when it starts the text.
+ */
+function cutAt(text: string, end: number): number {
+  const { index, segment } = graphemes.segment(text).containing(end)!;
+  return index > 0 ? index : segment.length;
+}
+
 /** Label of a history row: first non-blank line, shortened, plus the line count. */
 export function clipLabel(text: string, max = 80): { label: string; detail: string | undefined } {
   const lines = text.split(/\r\n?|\n/);
   const first = (lines.find((l) => l.trim()) ?? "").trim();
-  const label = first.length > max ? `${first.slice(0, max - 1)}…` : first || tx("(whitespace)");
+  const label = first.length > max ? `${first.slice(0, cutAt(first, max - 1))}…` : first || tx("(whitespace)");
   const count = /[\r\n]$/.test(text) ? lines.length - 1 : lines.length;
   return { label, detail: count > 1 ? tx`${count} lines` : undefined };
 }
@@ -86,14 +105,15 @@ function selectCopiedLines(view: EditorView, lines: ReturnType<typeof distinctCa
   const state = view.state;
   const ranges = lines.map(({ line }) => EditorSelection.range(line.from, Math.min(state.doc.length, line.to + 1)));
   const mainLine = state.doc.lineAt(state.selection.main.head).number;
-  view.dispatch({
-    selection: EditorSelection.create(
-      ranges,
-      lines.findIndex(({ line }) => line.number === mainLine),
-    ),
-    userEvent: "select",
-    scrollIntoView: true,
-  });
+  const selection = EditorSelection.create(
+    ranges,
+    lines.findIndex(({ line }) => line.number === mainLine),
+  );
+
+  // CodeMirror merges an adjacent empty last line into the line above. Only a paste over that same
+  // selection takes the line breaks from the copied text.
+  if (lines.length > 1 && selection.ranges.length === 1 && entries[0]) mergedLineCopies.set(entries[0], selection);
+  view.dispatch({ selection, userEvent: "select", scrollIntoView: true });
 }
 
 /**
@@ -188,7 +208,7 @@ export function clipboardHistoryExtension(options: LineClipboardOptions): Extens
         if (
           view.state.readOnly ||
           !isLinewiseClipboardText(text) ||
-          !view.state.selection.ranges.every((range) => range.empty)
+          !(view.state.selection.ranges.every((range) => range.empty) || replacesWholeLines(view.state, text))
         )
           return false;
         dispatchPaste(view, text);

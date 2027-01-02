@@ -3,8 +3,10 @@
  * Saved Macros… and Edit Macros…. Every saved macro is also an action
  * (`macros.play.<name>`), so it can get a shortcut in the keymap.
  */
-import { EditorView } from "@codemirror/view";
+import { closeCompletion } from "@codemirror/autocomplete";
+import { EditorView, runScopeHandlers } from "@codemirror/view";
 import { activeEditor, registerEditorContribution } from "@/editor/api";
+import { inputRecorder } from "@/editor/core/cm/inputRecorder";
 import { executeAction, onActionExecuted, registerActions, type Action } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
@@ -20,44 +22,62 @@ import {
   startRecording,
   stopRecording,
   storableArg,
+  syncMacrosFromStorage,
   useMacros,
   type MacroStep,
 } from "./model";
 import { isImeKey } from "@/platform/ime";
 
-/** Records typing and editor keys of every text editor while a macro records. */
-const recorder = [
-  EditorView.inputHandler.of((_view, _from, _to, text) => {
-    if (useMacros.getState().recording && !useMacros.getState().playing) recordStep({ kind: "text", text });
-    return false;
-  }),
-  EditorView.domEventHandlers({
-    keydown(e) {
-      // Keys the IDE keymap ran as actions were recorded as those actions.
-      if (e.defaultPrevented || isImeKey(e) || !useMacros.getState().recording) return false;
-      const key = editorKeyName(e);
-      if (key) recordStep({ kind: "key", key });
-      return false;
-    },
-  }),
-];
+/** Vim's Normal and Visual modes read typed text as commands. */
+function typesText(view: EditorView): boolean {
+  const mode = view.dom.closest("[data-openidea-vim]")?.getAttribute("data-vim-mode");
+  return !mode || mode === "insert" || mode === "replace";
+}
 
-function typeText(text: string): boolean {
+const isOneCharacter = (text: string) => [...text].length === 1;
+
+/** Records typing and editor keys of every text editor while a macro records. */
+const recorder = inputRecorder.of({
+  text(view, text) {
+    if (!useMacros.getState().recording || !typesText(view)) return null;
+    return () => recordStep(isOneCharacter(text) ? { kind: "text", text } : { kind: "text", text, whole: true });
+  },
+  key(_view, e) {
+    // Keys the IDE keymap ran as actions never get here: they were recorded as those actions.
+    const key = isImeKey(e) ? null : editorKeyName(e);
+    if (key) recordStep({ kind: "key", key });
+  },
+});
+
+function typeText(text: string, whole?: boolean): boolean {
   const view = activeEditor()?.view;
   if (!view) return false;
-  const { from, to } = view.state.selection.main;
-  const insert = () => view.state.update(view.state.replaceSelection(text), { userEvent: "input.type" });
-  // Input handlers (auto-closing brackets, completion triggers) see it as typed.
-  const handled = view.state.facet(EditorView.inputHandler).some((h) => h(view, from, to, text, insert));
-  if (!handled) view.dispatch(insert());
+  // One character at a time, as typed: brackets and quotes pair and step over only that way.
+  for (const ch of whole ? [text] : text) {
+    const { from, to } = view.state.selection.main;
+    const insert = () => view.state.update(view.state.replaceSelection(ch), { userEvent: "input.type" });
+    const handled = view.state.facet(EditorView.inputHandler).some((h) => h(view, from, to, ch, insert));
+    if (!handled) view.dispatch(insert());
+  }
   return true;
 }
 
-function pressKey(key: string): boolean {
+function pressKey(name: string): boolean {
   const view = activeEditor()?.view;
-  const command = EDITOR_KEY_COMMANDS[key];
+  const command = EDITOR_KEY_COMMANDS[name];
   if (!view || !command) return false;
-  command(view);
+  // A key an open lookup took is not recorded, so this one is for the editor.
+  closeCompletion(view);
+  const parts = name.split("+");
+  const event = new KeyboardEvent("keydown", {
+    key: parts.pop(),
+    metaKey: parts.includes("Meta"),
+    ctrlKey: parts.includes("Ctrl"),
+    altKey: parts.includes("Alt"),
+    shiftKey: parts.includes("Shift"),
+  });
+  // The editor's own bindings first: Backspace deletes a pair, Enter continues a comment.
+  if (!runScopeHandlers(view, event, "editor")) command(view);
   return true;
 }
 
@@ -153,6 +173,7 @@ export function activate(): () => void {
   };
   publish();
   const disposers = [
+    syncMacrosFromStorage(),
     useMacros.subscribe(publish),
     onActionExecuted((id, arg) => {
       const s = useMacros.getState();

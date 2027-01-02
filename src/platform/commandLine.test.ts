@@ -72,11 +72,36 @@ describe("parseShellCommand", () => {
 });
 
 describe("quotePath", () => {
-  it("quotes only paths with whitespace", () => {
-    expect(quotePath(String.raw`C:\Windows\system32\cmd.exe`)).toBe(String.raw`C:\Windows\system32\cmd.exe`);
-    expect(quotePath(String.raw`C:\Program Files\PowerShell\7\pwsh.exe`)).toBe(
+  it("leaves plain paths as they are", () => {
+    expect(quotePath("/bin/zsh", false)).toBe("/bin/zsh");
+    expect(quotePath(String.raw`C:\Windows\system32\cmd.exe`, true)).toBe(String.raw`C:\Windows\system32\cmd.exe`);
+  });
+
+  it("quotes paths with whitespace", () => {
+    expect(quotePath("/Applications/My Shell/fish", false)).toBe(`"/Applications/My Shell/fish"`);
+    expect(quotePath(String.raw`C:\Program Files\PowerShell\7\pwsh.exe`, true)).toBe(
       String.raw`"C:\Program Files\PowerShell\7\pwsh.exe"`,
     );
-    expect(parseShellCommand(quotePath("/Applications/My Shell/fish"), false)).toEqual(["/Applications/My Shell/fish"]);
+  });
+
+  it.each([
+    ["an apostrophe", "/opt/o'neil/zsh"],
+    ["an apostrophe and a space", "/opt/o'neil tools/zsh"],
+    ["a double quote", '/opt/5"/zsh'],
+    ["a double quote and a space", '/opt/5" disk/zsh'],
+    ["a backslash", String.raw`/opt/a\b/zsh`],
+    ["a backslash before a quote", String.raw`/opt/a\"b c/zsh`],
+    ["a dollar sign and a backtick", "/opt/$a `b/zsh"],
+  ])("reads back a Unix path with %s", (_, path) => {
+    expect(parseShellCommand(quotePath(path, false), false)).toEqual([path]);
+  });
+
+  it.each([
+    ["an apostrophe", String.raw`C:\Users\O'Neil\pwsh.exe`],
+    ["an apostrophe after a backslash", String.raw`C:\tools\'new'\pwsh.exe`],
+    ["an apostrophe and a space", String.raw`C:\Users\Pat O'Neil\pwsh.exe`],
+    ["a network share", String.raw`\\server\my share\pwsh.exe`],
+  ])("reads back a Windows path with %s", (_, path) => {
+    expect(parseShellCommand(quotePath(path, true), true)).toEqual([path]);
   });
 });

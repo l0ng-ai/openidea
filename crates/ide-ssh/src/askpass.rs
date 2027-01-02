@@ -43,16 +43,31 @@ pub fn classify(prompt: &str) -> AskpassKind {
     }
 }
 
-/// Whether the UI's credential dialog should offer to remember the answer:
-/// git's HTTPS password prompts only (the user name travels inside them).
+/// Which program invoked the askpass helper: `GIT_ASKPASS` (HTTPS credentials only)
+/// or `SSH_ASKPASS` (local SSH private-key passphrases only).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AskpassSource {
+    Git,
+    #[default]
+    Ssh,
+}
+
+/// Whether the UI's credential dialog should offer to remember the answer.
 pub fn remembers(prompt: &str) -> bool {
     crate::git_creds::prompt_key(prompt).is_some() && classify(prompt) == AskpassKind::Secret
+}
+
+pub(crate) fn remembers_for(source: AskpassSource, prompt: &str) -> bool {
+    crate::git_creds::prompt_key_for(source, prompt).is_some() && classify(prompt) == AskpassKind::Secret
 }
 
 #[derive(Serialize, Deserialize)]
 struct Request {
     #[serde(default)]
     command_id: Option<u64>,
+    #[serde(default)]
+    source: AskpassSource,
     #[serde(default)]
     silent: bool,
     token: String,
@@ -68,6 +83,7 @@ type Pending = Arc<Mutex<HashMap<u64, PendingPrompt>>>;
 
 struct PendingPrompt {
     command_id: Option<u64>,
+    source: AskpassSource,
     prompt: String,
     reply: Reply,
 }
@@ -81,6 +97,17 @@ enum Reply {
 /// Asks the user `prompt` (offering "Remember" with the flag) for this process's own SSH
 /// connections: the answer and whether to remember it, `None` when cancelled.
 pub type AuthPrompt = Arc<dyn Fn(String, bool) -> crate::session::PromptAnswer + Send + Sync>;
+
+type Answer = tokio::sync::oneshot::Receiver<(Option<String>, bool)>;
+
+/// A prompt of this process's own: its id and where its answer comes.
+fn register(pending: &Pending, next: &AtomicU64, prompt: String) -> (u64, Answer) {
+    let id = next.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let reply = Reply::InProcess(tx);
+    pending.lock().insert(id, PendingPrompt { command_id: None, source: AskpassSource::Ssh, prompt, reply });
+    (id, rx)
+}
 
 /// Serves prompts to `on_prompt`; answers come back through [`AskpassServer::answer`].
 pub struct AskpassServer {
@@ -139,11 +166,7 @@ impl AskpassServer {
     pub fn prompter(&self) -> AuthPrompt {
         let (pending, next, on_prompt) = (self.pending.clone(), self.next.clone(), self.on_prompt.clone());
         Arc::new(move |prompt: String, remember: bool| {
-            let id = next.fetch_add(1, Ordering::Relaxed);
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            pending
-                .lock()
-                .insert(id, PendingPrompt { command_id: None, prompt: prompt.clone(), reply: Reply::InProcess(tx) });
+            let (id, rx) = register(&pending, &next, prompt.clone());
             on_prompt(AskpassPrompt { id, kind: classify(&prompt), remember, prompt });
             let pending = pending.clone();
             Box::pin(async move {
@@ -154,6 +177,11 @@ impl AskpassServer {
         })
     }
 
+    /// The id for a question the caller shows itself, and its answer.
+    pub fn ask(&self, prompt: String) -> (u64, Answer) {
+        register(&self.pending, &self.next, prompt)
+    }
+
     /// Answers prompt `id` (`None`: cancelled). `remember` asks the git
     /// credential store to keep the answer once the command succeeds.
     pub fn answer(&self, id: u64, answer: Option<String>, remember: bool) {
@@ -162,7 +190,7 @@ impl AskpassServer {
                 && let Some(command_id) = p.command_id
                 && let Some(store) = crate::git_creds::get()
             {
-                store.answered(command_id, &p.prompt, a, remember);
+                store.answered_for(p.source, command_id, &p.prompt, a, remember);
             }
             match p.reply {
                 Reply::Helper(tx) => {
@@ -214,7 +242,7 @@ fn serve(
         // may still be running and could retry).
         if let Some(command_id) = req.command_id
             && let Some(store) = crate::git_creds::get()
-            && let Some(answer) = store.answer_saved(command_id, &prompt)
+            && let Some(answer) = store.answer_saved_for(req.source, command_id, &prompt)
         {
             let mut out = stream;
             let _ = writeln!(out, "{}", serde_json::to_string(&Response { answer: Some(answer) }).unwrap_or_default());
@@ -226,12 +254,17 @@ fn serve(
             let (tx, rx) = mpsc::channel();
             pending.lock().insert(
                 id,
-                PendingPrompt { command_id: req.command_id, prompt: prompt.clone(), reply: Reply::Helper(tx) },
+                PendingPrompt {
+                    command_id: req.command_id,
+                    source: req.source,
+                    prompt: prompt.clone(),
+                    reply: Reply::Helper(tx),
+                },
             );
             on_prompt(AskpassPrompt {
                 id,
                 kind: classify(&prompt),
-                remember: req.command_id.is_some() && remembers(&prompt),
+                remember: req.command_id.is_some() && remembers_for(req.source, &prompt),
                 prompt,
             });
             let answer = rx.recv_timeout(ANSWER_TIMEOUT).ok().flatten();
@@ -266,9 +299,9 @@ pub fn run_helper() -> Option<i32> {
     let mut args = std::env::args().skip(1);
     let first = args.next().unwrap_or_else(|| "Password:".into());
     // SSH supplies one prompt argument, including for keyboard-interactive authentication.
-    let prompt = match (first.as_str(), args.next()) {
-        ("--openidea-git-askpass", Some(prompt)) => prompt,
-        _ => first,
+    let (source, prompt) = match (first.as_str(), args.next()) {
+        ("--openidea-git-askpass", Some(prompt)) => (AskpassSource::Git, prompt),
+        _ => (AskpassSource::Ssh, first),
     };
     // Set for git's children, `ssh` included: its key passphrase prompt belongs to that command.
     let command_id = std::env::var(COMMAND_ENV).ok().and_then(|id| id.parse().ok());
@@ -278,7 +311,7 @@ pub fn run_helper() -> Option<i32> {
         writeln!(
             stream,
             "{}",
-            serde_json::to_string(&Request { command_id, silent, token, prompt }).unwrap_or_default()
+            serde_json::to_string(&Request { command_id, source, silent, token, prompt }).unwrap_or_default()
         )?;
         let mut line = String::new();
         BufReader::new(stream).read_line(&mut line)?;
@@ -345,6 +378,7 @@ mod tests {
                 "{}",
                 serde_json::to_string(&Request {
                     command_id: Some(42),
+                    source: AskpassSource::Ssh,
                     silent: false,
                     token,
                     prompt: "Password: ".into()
@@ -396,6 +430,7 @@ mod tests {
         stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let request = Request {
             command_id: Some(42),
+            source: AskpassSource::Git,
             silent: true,
             token: server.token.clone(),
             prompt: "Password for 'https://test-password.example.invalid': ".into(),

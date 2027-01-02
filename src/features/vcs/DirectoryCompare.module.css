@@ -84,7 +84,7 @@
   --list-inset: var(--table-inset);
   --name-track: minmax(min(96px, 20%), 1fr);
   --size-track: minmax(0, 72px);
-  --date-track: minmax(0, 132px);
+  --date-track: minmax(0, 148px);
   --compare-columns: var(--name-track) var(--size-track) var(--date-track) var(--status-width) var(--date-track)
     var(--size-track) var(--name-track);
   flex: 1;
@@ -223,4 +223,14 @@
 }
 .sync:disabled {
   cursor: default;
+}
+.summary {
+  flex: none;
+  padding: var(--space-1) var(--table-padding);
+  border-top: 1px solid var(--border);
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

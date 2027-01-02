@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { GradleModel, MavenModel, MavenPlugin, MavenProject, RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { beforeLaunchBuildConfig } from "./runAnything";
+import { beforeLaunchBuildConfig, lineTool } from "./runAnything";
 import { useBuild } from "./store";
 import {
   expandableKeys,
@@ -16,6 +16,7 @@ import {
   mavenChildren,
   mavenGoalConfig,
   mavenRoots,
+  mavenRunConfigs,
   mavenPomAtPath,
   nextProfileChoice,
   nodeIcon,
@@ -30,6 +31,28 @@ import {
   gradleHasTestTask,
   type BuildNode,
 } from "./model";
+
+it("runs the selected alternate POM relative to the Maven project's working directory", () => {
+  const alternate = project({ pom: "apps/pom-xc.xml", dir: "apps" });
+  const model = { profiles: [] };
+  const options = { offline: false, skipTests: false, profiles: {} };
+  const run = mavenGoalConfig(alternate, ["validate"], model, options);
+  expect(run).toMatchObject({
+    name: "pom-xc.xml (parent) [validate]",
+    cwd: "apps",
+    args: ["validate", "-f", "pom-xc.xml"],
+  });
+  const standard = project({ pom: "apps/pom.xml", dir: "apps" });
+  const defaultRun = mavenGoalConfig(standard, ["validate"], model, options);
+  expect(mavenRunConfigs(alternate, [defaultRun, run])).toEqual([run]);
+  expect(mavenRunConfigs(standard, [defaultRun, run])).toEqual([defaultRun]);
+  expect(nodeLabel({ kind: "mavenProject", project: alternate, key: "alternate" })).toBe("pom-xc.xml (parent)");
+  expect(mavenGoalConfig(alternate, ["-f", "own.xml", "validate"], model, options).args).toEqual([
+    "-f",
+    "own.xml",
+    "validate",
+  ]);
+});
 
 function project(over: Partial<MavenProject>): MavenProject {
   return {
@@ -156,6 +179,24 @@ describe("Maven tree", () => {
     // Lifecycle stays a folder; each phase is a gear.
     expect(nodeIcon(top[0]!)).toBe("folder");
     expect(nodeIcon(children(top[0]!)[0]!)).toBe("build-task");
+  });
+
+  it("shows a module that several aggregators list once, and keeps a listed top-level project on top", () => {
+    const modules = ["core/pom.xml", "tools/pom.xml"];
+    const model = {
+      ...maven,
+      projects: [
+        project({ pom: "all/pom.xml", displayName: "all", modules }),
+        project({ pom: "release/pom.xml", displayName: "release", modules: [...modules, "extra/pom.xml"] }),
+        project({ pom: "core/pom.xml", displayName: "core", aggregated: true }),
+        project({ pom: "tools/pom.xml", displayName: "tools", aggregated: false }),
+        project({ pom: "extra/pom.xml", displayName: "extra", aggregated: true }),
+      ],
+    };
+    const rows = mavenRoots(model).flatMap((n) => [n, ...(mavenChildren(n, model, []) ?? [])]);
+    expect(labels(rows.filter((n) => n.kind === "mavenProject"))).toEqual(["all", "core", "release", "extra", "tools"]);
+    const keys = rows.map((n) => n.key);
+    expect(new Set(keys).size).toBe(keys.length);
   });
 
   it("sorts Maven profiles by ID ignoring case while preserving the order used for Maven arguments", () => {
@@ -406,6 +447,33 @@ describe("Maven runs", () => {
     expect(splitArgs(`a "" 'b c'`)).toEqual(["a", "", "b c"]);
   });
 
+  it("drops the Windows wrapper prefix of a typed line", () => {
+    expect(parseGoalLine(".\\mvnw clean install")).toEqual(["clean", "install"]);
+    expect(parseGoalLine(".\\mvnw.cmd -q verify")).toEqual(["-q", "verify"]);
+    expect(parseTaskLine(".\\gradlew build")).toEqual(["build"]);
+    expect(parseTaskLine(".\\gradlew.bat :app:test")).toEqual([":app:test"]);
+    // Windows file names are case-insensitive.
+    expect(parseGoalLine(".\\MVNW.CMD verify")).toEqual(["verify"]);
+    expect(parseTaskLine("Gradlew.BAT build")).toEqual(["build"]);
+    // Only a wrapper in the current directory, as `./mvnw` already is.
+    expect(parseGoalLine("..\\mvnw verify")).toEqual(["..\\mvnw", "verify"]);
+    expect(parseTaskLine(".\\gradlewx build")).toEqual([".\\gradlewx", "build"]);
+  });
+
+  it("drops the Maven Daemon command of a typed line", () => {
+    expect(parseGoalLine("mvnd clean install")).toEqual(["clean", "install"]);
+    for (const command of ["mvnd.cmd", "mvnd.exe", "mvnd.sh", "MVND.CMD"])
+      expect(parseGoalLine(`${command} -q verify`)).toEqual(["-q", "verify"]);
+    expect(parseGoalLine("mvnd")).toEqual([]);
+    // Only as the command, and only by that name.
+    expect(parseGoalLine("verify mvnd")).toEqual(["verify", "mvnd"]);
+    expect(parseGoalLine("mvnd:goal verify")).toEqual(["mvnd:goal", "verify"]);
+    expect(parseGoalLine("mvndx verify")).toEqual(["mvndx", "verify"]);
+    // A quoted argument is one word.
+    expect(parseGoalLine('"mvn clean" verify')).toEqual(["mvn clean", "verify"]);
+    expect(parseGoalLine('"mvn" verify')).toEqual(["verify"]);
+  });
+
   it("completes phases and plugin goals for the last word, history for the whole line", () => {
     const c = goalCompletions("clean te", [surefire], ["clean test -DskipTests"]);
     expect(c.map((x) => x.label)).toEqual(["test", "test-compile"]);
@@ -544,6 +612,46 @@ describe("Gradle tree and runs", () => {
     ]);
   });
 
+  it("keeps option values of a typed task line unprefixed", () => {
+    const app = gradle.projects[1]!;
+    const run = (tasks: string[]) => gradleTaskConfig(gradle, app, tasks, { offline: false, skipTests: false });
+    // `--tests` filters test classes and `--console` takes a mode: neither value is a task.
+    const filtered = run(["test", "--tests", "com.example.FooTest"]);
+    expect(filtered.args).toEqual([":app:test", "--tests", "com.example.FooTest"]);
+    expect(filtered.name).toBe("app [test]");
+    expect(filtered.isTest).toBe(true);
+    expect(run(["build", "--console", "plain", "-P", "env=ci", "--max-workers", "2"]).args).toEqual([
+      ":app:build",
+      "--console",
+      "plain",
+      "-P",
+      "env=ci",
+      "--max-workers",
+      "2",
+    ]);
+    expect(run(["dependencyInsight", "--dependency", "guava", "--configuration", "runtimeClasspath"]).args).toEqual([
+      ":app:dependencyInsight",
+      "--dependency",
+      "guava",
+      "--configuration",
+      "runtimeClasspath",
+    ]);
+    // A value attached with `=` and a flag without a value leave the next task alone.
+    expect(run(["test", "--tests=com.Foo", "--fail-fast", "check"]).args).toEqual([
+      ":app:test",
+      "--tests=com.Foo",
+      "--fail-fast",
+      ":app:check",
+    ]);
+    // A value at the end of the line is not a task either.
+    expect(run(["build", "--tests"]).args).toEqual([":app:build", "--tests"]);
+    expect(run(["tasks", "--group", "build"]).args).toEqual([":app:tasks", "--group", "build"]);
+    // An option-like value is still the value: the task after it is prefixed.
+    expect(run(["-P", "--tests", "build"]).args).toEqual(["-P", "--tests", ":app:build"]);
+    // The program arguments of `run`.
+    expect(run(["run", "--args", "hello"]).args).toEqual([":app:run", "--args", "hello"]);
+  });
+
   it("runs an Android module's unit test task as a test run", () => {
     const android = { ...gradle, projects: gradle.projects.map((p, i) => ({ ...p, android: i === 1 })) };
     const isTest = (task: string, model = android) =>
@@ -553,6 +661,22 @@ describe("Gradle tree and runs", () => {
     // Compiles the tests only.
     expect(isTest("compileDebugUnitTestKotlin")).toBe(false);
     expect(isTest("testFastUnitTest", gradle as typeof android)).toBe(false);
+  });
+
+  it("runs a Test task of any name as a test run, as the sync reports it", () => {
+    const testTasks = [{ name: "unitTests", sourceFolders: ["app/src/test/java"] }];
+    const synced = { ...gradle, projects: gradle.projects.map((p, i) => (i === 1 ? { ...p, testTasks } : p)) };
+    const isTest = (project: number, ...tasks: string[]) =>
+      gradleTaskConfig(synced, synced.projects[project]!, tasks, { offline: false, skipTests: false }).isTest;
+    expect(isTest(1, "unitTests")).toBe(true);
+    expect(isTest(0, "checkstyleMain", "checkstyleTest", ":app:unitTests")).toBe(true);
+    // A plain name in the root project runs in every project that has the task.
+    expect(isTest(0, "unitTests")).toBe(true);
+    expect(isTest(0, ":libs:core:unitTests")).toBe(false);
+    expect(isTest(1, "checkstyleMain")).toBe(false);
+    // Left out of the run.
+    expect(isTest(1, "checkstyleMain", "-x", "unitTests")).toBe(false);
+    expect(isTest(1, "checkstyleMain", "--exclude-task", ":app:unitTests")).toBe(false);
   });
 
   it("appends -x test to task runs when Skip Tests is on", () => {
@@ -688,6 +812,16 @@ describe("Gradle tree and runs", () => {
         command: gradle.command,
         args: [":app:build"],
       });
+      expect(beforeLaunchBuildConfig("gradle", ".\\gradlew build", "app")).toMatchObject({ args: [":app:build"] });
+      expect(beforeLaunchBuildConfig("maven", ".\\mvnw.cmd verify", "app")).toMatchObject({ args: ["verify"] });
+      expect(beforeLaunchBuildConfig("maven", "mvnd verify", "app")).toMatchObject({ args: ["verify"] });
+      expect(beforeLaunchBuildConfig("maven", "mvnd", "app")).toBeNull();
+      expect(lineTool(".\\mvnw clean")).toBe("maven");
+      // Run Anything and the terminal start the daemon itself.
+      expect(lineTool("mvnd clean")).toBeNull();
+      expect(lineTool(".\\gradlew.bat build")).toBe("gradle");
+      expect(lineTool(".\\Mvnw.Cmd clean")).toBe("maven");
+      expect(lineTool(".\\mvnwx clean")).toBeNull();
       for (const tool of ["maven", "gradle"] as const) {
         expect(beforeLaunchBuildConfig(tool, "test", "removed")).toBeNull();
         expect(beforeLaunchBuildConfig(tool, "  ", ".")).toBeNull();

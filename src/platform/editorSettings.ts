@@ -30,7 +30,24 @@ export type CustomColorSchemes = Record<string, CustomColorScheme>;
 export const DOCSTRING_FORMATS = ["plain", "rest", "epytext", "google", "numpy"] as const;
 export type DocstringFormat = (typeof DOCSTRING_FORMATS)[number];
 
-export interface LanguageCodeStyle {
+/** PyCharm's Python preferred import style, when a server offers both forms. */
+export const PREFERRED_IMPORT_STYLES = ["from", "import"] as const;
+export type PreferredImportStyle = (typeof PREFERRED_IMPORT_STYLES)[number];
+
+export interface SqlWrapping {
+  keepExistingLineBreaks: boolean;
+  wrapColumns: boolean;
+  wrapValues: boolean;
+  alignColumns: boolean;
+  subqueryIndentation: "align" | "indent";
+  cteIndentation: "align" | "indent";
+  closingParenthesis: "auto" | "parent";
+  joinIndentation: "indent" | "from";
+  selectColumnsWrapping: "always" | "ifLong";
+  blankLinesAroundUnion: "remove" | "preserve";
+}
+
+export interface LanguageCodeStyle extends Partial<SqlWrapping> {
   /** Java formatter; relative XML paths start at the project root. */
   formatter?: "default" | "intellij" | "custom";
   formatterPath?: string;
@@ -38,6 +55,8 @@ export interface LanguageCodeStyle {
   tabSize?: number;
   indent?: number;
   hardWrapAt?: number;
+  /** SQL: optional formatting preset; `intellij` aligns columns and compacts short subqueries. */
+  preset?: "default" | "intellij";
   /** Code Generation › Comment Code (unset: the language's default, see `lineCommentDefaults`). */
   lineCommentAtFirstColumn?: boolean;
   lineCommentAddSpace?: boolean;
@@ -73,16 +92,39 @@ export interface SqlCaseStyle {
   identifiers: SqlWordCase;
 }
 
-/** SQL › Case of Code Style; unset, keywords become upper case and identifiers stay as written (IDEA's defaults). */
-export function sqlCaseStyle(prefs: EditorExtras): SqlCaseStyle {
-  return sqlCaseOf(prefs.codeStyle.languages.sql);
-}
-
-/** The SQL › Case of the SQL code style `own`, defaults filled in. */
-export function sqlCaseOf(own: LanguageCodeStyle | undefined): SqlCaseStyle {
+/** Older schemes keep compact INSERT lists and inherit the editor margin. */
+export function sqlStyleOf(own: LanguageCodeStyle | undefined, margin: number) {
   const pick = (v: unknown, def: SqlWordCase): SqlWordCase =>
     v === "upper" || v === "lower" || v === "keep" ? v : def;
-  return { keywords: pick(own?.keywordCase, "upper"), identifiers: pick(own?.identifierCase, "keep") };
+  const inRange = (n: number | undefined, max: number): n is number =>
+    n !== undefined && Number.isInteger(n) && n >= 1 && n <= max;
+  const indent = own?.indent ?? own?.tabSize;
+  const preset: "default" | "intellij" = own?.preset === "intellij" ? "intellij" : "default";
+  const intellij = preset === "intellij";
+  return {
+    preset,
+    keywords: pick(own?.keywordCase, "upper"),
+    identifiers: pick(own?.identifierCase, "keep"),
+    hardWrapAt: inRange(own?.hardWrapAt, 999)
+      ? own.hardWrapAt
+      : inRange(margin, 999)
+        ? margin
+        : EDITOR_EXTRA_DEFAULTS.codeStyle.hardWrapAt,
+    keepExistingLineBreaks: typeof own?.keepExistingLineBreaks === "boolean" ? own.keepExistingLineBreaks : intellij,
+    wrapColumns: typeof own?.wrapColumns === "boolean" ? own.wrapColumns : intellij,
+    wrapValues: typeof own?.wrapValues === "boolean" ? own.wrapValues : intellij,
+    alignColumns: own?.alignColumns !== false,
+    indent: inRange(indent, 16) ? indent : 4,
+    subqueryIndentation: own?.subqueryIndentation === "indent" ? "indent" : "align",
+    cteIndentation: own?.cteIndentation === "indent" ? "indent" : "align",
+    closingParenthesis: own?.closingParenthesis === "parent" ? "parent" : "auto",
+    joinIndentation: own?.joinIndentation === "from" ? "from" : "indent",
+    selectColumnsWrapping:
+      own?.selectColumnsWrapping === "ifLong" || (own?.selectColumnsWrapping === undefined && intellij)
+        ? "ifLong"
+        : "always",
+    blankLinesAroundUnion: own?.blankLinesAroundUnion === "preserve" ? "preserve" : "remove",
+  } satisfies SqlCaseStyle & SqlWrapping & { indent: number; hardWrapAt: number; preset: "default" | "intellij" };
 }
 
 /**
@@ -114,7 +156,14 @@ export function lineCommentStyleFor(
   };
 }
 
+/** Editor › Font › Line height as a multiple of the font height (0 = pixels). */
+export const LINE_SPACING_LIMITS = { min: 0.5, max: 5, step: 0.1 } as const;
+
 export const MAX_CODE_INSIGHT_FILE_SIZE_MB = 50;
+export const MAX_VERTICAL_SCROLL_OFFSET = 100;
+
+const WORD_MOVE_STOPS = ["current", "neighbor", "start", "end", "both"] as const;
+export type WordMoveStops = (typeof WORD_MOVE_STOPS)[number];
 
 export const EDITOR_EXTRA_DEFAULTS = {
   maxCodeInsightFileSizeMb: 5,
@@ -126,6 +175,8 @@ export const EDITOR_EXTRA_DEFAULTS = {
   dimInactiveCode: true,
   /** Docstring markup format the Python editor highlights (`plain` disables tag parsing). */
   docstringFormat: "rest" as DocstringFormat,
+  /** Settings › Python › Docstrings: write the signature's annotations into the stub as type placeholders. */
+  docstringTypePlaceholders: false,
   /** Color Scheme › Language Defaults › Rainbow brackets. */
   rainbowBrackets: false,
   /** The bracket kinds rainbow brackets colour; angle: generics and markup tags. */
@@ -139,6 +190,10 @@ export const EDITOR_EXTRA_DEFAULTS = {
   /** Typography Settings › Main / Bold font weight (CSS weights, IDEA's Regular / Bold). */
   fontWeight: 400,
   boldFontWeight: 700,
+  /** Editor › Font › Line height multiplier of the font's own height; 0 keeps the pixel value. */
+  lineSpacing: 0,
+  /** Editor › Font › Round character width to whole pixels (IDEA's integer font metrics). */
+  wholePixelWidth: false,
   general: {
     wheelZoom: false,
     wheelZoomScope: "active" as "active" | "all",
@@ -146,8 +201,13 @@ export const EDITOR_EXTRA_DEFAULTS = {
     markdownImageNamePattern: "image-{timestamp}",
     dragAndDrop: true,
     caretScroll: "minimize",
+    /** Lines kept visible above and below the caret when it is scrolled into view. */
+    verticalScrollOffset: 0,
+    /** Caret Movement › When moving by words: the word boundaries ⌥← / ⌥→ (Ctrl+← / Ctrl+→) stop at. */
+    wordMoveStops: "current" as WordMoveStops,
     softWrapFiles: "*.md; *.txt; *.rst; *.adoc",
     softWrapIndent: true,
+    softWrapAtMargin: false,
     scrollPastEnd: false,
     stripTrailingScope: "modified",
     keepTrailingOnCaretLine: true,
@@ -167,6 +227,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     lineNumbers: true,
     lineNumberMode: "absolute",
     methodSeparators: false,
+    colorPreviewBackground: false,
     whitespaceLeading: true,
     whitespaceInner: true,
     whitespaceTrailing: true,
@@ -176,6 +237,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     rainbowIndentGuidesFill: false,
     hardWrapGuides: true,
     intentionBulb: true,
+    agentSelectionButton: true,
     renderDocComments: false,
     distractionFreeWidth: 80,
   },
@@ -192,8 +254,16 @@ export const EDITOR_EXTRA_DEFAULTS = {
     documentationDelay: 500,
     parameterInfo: true,
     parameterInfoDelay: 1000,
+    /** Parameter Info › Show full method signatures: the name and return type along with the parameters. */
+    showFullMethodSignatures: false,
   },
-  autoImport: { addUnambiguous: false, optimizeOnTheFly: false, importsOnPaste: "ask" as "ask" | "always" | "never" },
+  autoImport: {
+    addUnambiguous: false,
+    optimizeOnTheFly: false,
+    importsOnPaste: "ask" as "ask" | "always" | "never",
+    showImportPopup: false,
+    preferredImportStyle: "from" as PreferredImportStyle,
+  },
   folding: {
     showOutline: true,
     showBottomArrows: true,
@@ -201,13 +271,16 @@ export const EDITOR_EXTRA_DEFAULTS = {
     fileHeader: true,
     imports: true,
     docComments: false,
+    methodBodies: false,
     goShortBlocks: true,
   },
   tabs: {
     placement: "top",
+    groupByModule: false,
     multipleRows: false,
     oneRowOverflow: "scroll",
     pinnedSeparateRow: false,
+    smallLabels: false,
     showFileIcon: true,
     showExtension: true,
     showDirectoryForNonUnique: true,
@@ -216,7 +289,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     showCloseButton: true,
     closeButtonPosition: "right",
     sortAlphabetically: false,
-    previewTab: true,
+    previewTab: false,
     openAtEnd: false,
     tabLimit: 30,
     closingPolicy: "lru",
@@ -224,6 +297,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
   },
   smartKeys: {
     smartHome: true,
+    endOnBlankLine: false,
     camelHumps: false,
     pairBrackets: true,
     pairQuotes: true,
@@ -231,6 +305,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     tabOutOfPair: true,
     semicolonAtStatementEnd: true,
     simultaneousTagEditing: true,
+    reformatBlockOnTypingBrace: true,
     reformatOnPaste: "indentEachLine",
     /** Advanced Settings: Copy/Cut with no selection copies the caret lines. */
     copyLineWhenNoSelection: true,
@@ -239,8 +314,19 @@ export const EDITOR_EXTRA_DEFAULTS = {
     /** Advanced Settings: linewise paste above the caret, at the caret, or trimmed at mid-line. */
     linePasteMode: "above" as LinePasteMode,
     escapeOnPaste: true,
+    /** JavaScript: typing `${` in a quoted string turns it into a template string. */
+    templateStringOnBrace: true,
     smartIndent: true,
     insertDocStub: true,
+    closeJavadocTags: true,
+    /** Ruby: `#` typed in a string that interpolates starts `#{}`. */
+    rubyInterpolationOnHash: false,
+    jsonCommaOnEnter: true,
+    jsonQuoteNames: true,
+    insertPythonSelf: true,
+    markdownTableNavigation: true,
+    yamlExpandKeysOnPaste: true,
+    parenthesizePythonOnEnter: true,
     backspaceUnindent: "autoindent",
     /** The styles Cycle Identifier Case goes through. */
     cycleCase: { snake: true, screaming: true, kebab: true, camel: true, pascal: true },
@@ -262,6 +348,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     parameters: true,
     other: true,
     closingLabels: true,
+    urlPaths: true,
     disabledLanguages: [] as string[],
     codeVision: true,
     codeVisionUsages: true,
@@ -269,6 +356,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     codeVisionInheritors: true,
     codeVisionNoUsages: true,
     codeVisionUsagesPosition: "top" as "top" | "right",
+    codeVisionInheritorsPosition: "top" as "top" | "right",
     codeVisionAuthorPosition: "top" as "top" | "right",
   },
   inlineCompletion: { enabled: true, onlyOnPause: false, pauseMs: 500, disabledLanguages: [] as string[] },
@@ -405,11 +493,18 @@ export function validateEditorExtras(raw: unknown): EditorExtras {
     out.maxCodeInsightFileSizeMb = EDITOR_EXTRA_DEFAULTS.maxCodeInsightFileSizeMb;
   }
   if (!["active", "all"].includes(out.general.wheelZoomScope)) out.general.wheelZoomScope = "active";
+  out.general.verticalScrollOffset = Math.min(
+    MAX_VERTICAL_SCROLL_OFFSET,
+    Math.max(0, Math.round(out.general.verticalScrollOffset)),
+  );
+  if (!WORD_MOVE_STOPS.includes(out.general.wordMoveStops)) out.general.wordMoveStops = "current";
   if (!["ask", "always", "never"].includes(out.autoImport.importsOnPaste)) out.autoImport.importsOnPaste = "ask";
+  if (!PREFERRED_IMPORT_STYLES.includes(out.autoImport.preferredImportStyle))
+    out.autoImport.preferredImportStyle = "from";
   if (!["above", "caret", "trim"].includes(out.smartKeys.linePasteMode)) out.smartKeys.linePasteMode = "above";
   if (!["hover", "always"].includes(out.folding.outlineVisibility)) out.folding.outlineVisibility = "hover";
   if (!DOCSTRING_FORMATS.includes(out.docstringFormat)) out.docstringFormat = "rest";
-  for (const k of ["codeVisionUsagesPosition", "codeVisionAuthorPosition"] as const)
+  for (const k of ["codeVisionUsagesPosition", "codeVisionInheritorsPosition", "codeVisionAuthorPosition"] as const)
     if (!["top", "right"].includes(out.inlay[k])) out.inlay[k] = "top";
   out.encodings.mappings = Object.fromEntries(
     Object.entries(out.encodings.mappings).filter(([, label]) => typeof label === "string"),
@@ -417,6 +512,10 @@ export function validateEditorExtras(raw: unknown): EditorExtras {
   out.rainbowBracketColors = Math.min(5, Math.max(2, Math.round(out.rainbowBracketColors)));
   out.fontWeight = fontWeightOf(out.fontWeight, EDITOR_EXTRA_DEFAULTS.fontWeight);
   out.boldFontWeight = fontWeightOf(out.boldFontWeight, EDITOR_EXTRA_DEFAULTS.boldFontWeight);
+  out.lineSpacing =
+    typeof out.lineSpacing === "number" && Number.isFinite(out.lineSpacing) && out.lineSpacing > 0
+      ? Math.min(LINE_SPACING_LIMITS.max, Math.max(LINE_SPACING_LIMITS.min, Math.round(out.lineSpacing * 100) / 100))
+      : 0;
   return out;
 }
 
@@ -433,6 +532,7 @@ export function powerSaveExtras(p: EditorExtras): EditorExtras {
   return {
     ...p,
     completion: { ...p.completion, autoPopup: false, parameterInfo: false, showDocumentation: false },
+    autoImport: { ...p.autoImport, showImportPopup: false },
     codeEditing: { ...p.codeEditing, quickDocOnHover: false, highlightUsages: false },
     inlay: { ...p.inlay, codeVisionUsages: false, codeVisionInheritors: false },
     inlineCompletion: { ...p.inlineCompletion, enabled: false },
@@ -448,6 +548,11 @@ export function editorPrefs(settings: unknown = useProject.getState().settings):
   const value = powerSave ? powerSaveExtras(valid) : valid;
   cache = { raw, powerSave, value };
   return value;
+}
+
+/** How the caret moves by word: by hump or whole word, and the boundaries it stops at. */
+export function wordMoveMode(prefs = editorPrefs()): { camelHumps: boolean; stops: WordMoveStops } {
+  return { camelHumps: prefs.smartKeys.camelHumps, stops: prefs.general.wordMoveStops };
 }
 
 /** Reactive variant of `editorPrefs`. */

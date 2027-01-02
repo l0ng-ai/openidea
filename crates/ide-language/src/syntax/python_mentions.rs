@@ -98,6 +98,37 @@ impl Syntax {
         })
         .unwrap_or_default()
     }
+
+    /// The identifiers of a notebook cell that refer to the module-level `name`: its binding in
+    /// `from m import name` / `import m as name`, and the bare uses in a cell that imports it.
+    /// A cell without such an import, a parameter, and an attribute (`m.name`) are left alone, so
+    /// a rename never guesses at code it cannot resolve.
+    pub fn python_symbol_uses(&self, text: &str, name: &str) -> Vec<Range> {
+        self.analyze(&LanguageId::new("python"), text, |_, tree, text| {
+            let idx = LineIndex::new(text);
+            let mut imported: Vec<Range> = Vec::new();
+            let mut bare: Vec<Range> = Vec::new();
+            walk(tree.root_node(), &mut |node| {
+                if node.kind() != "identifier" || text[node.start_byte()..node.end_byte()] != *name {
+                    return;
+                }
+                let range = || Range::new(idx.pos(node.start_byte()), idx.pos(node.end_byte()));
+                if in_import(node) {
+                    imported.push(range());
+                } else if !is_attribute(node) && !is_parameter(node) {
+                    bare.push(range());
+                }
+            });
+            // Without an import of the symbol, the bare `name`s belong to something else.
+            if imported.is_empty() {
+                return Some(Vec::new());
+            }
+            imported.append(&mut bare);
+            imported.sort_by_key(|r| (r.start.line, r.start.col));
+            Some(imported)
+        })
+        .unwrap_or_default()
+    }
 }
 
 fn walk<'a>(root: Node<'a>, f: &mut impl FnMut(Node<'a>)) {
@@ -113,6 +144,13 @@ fn walk<'a>(root: Node<'a>, f: &mut impl FnMut(Node<'a>)) {
             }
         }
     }
+}
+
+/// Whether `node` is part of an `import` statement (its binding, or the module an alias renames).
+fn in_import(node: Node) -> bool {
+    std::iter::successors(node.parent(), Node::parent)
+        .take_while(|p| !matches!(p.kind(), "module" | "block"))
+        .any(|p| matches!(p.kind(), "import_statement" | "import_from_statement" | "aliased_import"))
 }
 
 fn enclosing_function(node: Node) -> Option<Node> {
@@ -174,6 +212,30 @@ mod tests {
         check("user", "f\"\"\"\n[[user]]: {user}\n\"\"\"\n");
         // 插值里的字符串仍然是字符串。
         check("user", "f\"{row['[[user]]']}\"\n");
+    }
+
+    #[test]
+    fn symbol_uses_need_the_cell_to_import_it() {
+        let syntax = Syntax::new();
+        // The cell imports the name: its binding and its bare uses, never a string or comment.
+        let text = "from my_model import db_url\nprint(db_url)\ns = \"db_url\"  # db_url\n";
+        let ranges = syntax.python_symbol_uses(text, "db_url");
+        assert_eq!(ranges.len(), 2, "{ranges:?}");
+        assert_eq!(ranges[0].start, ide_core::Pos::new(0, 21));
+        assert_eq!(ranges[1].start, ide_core::Pos::new(1, 6));
+        // Nothing imported: the same word is something else in this cell.
+        assert!(syntax.python_symbol_uses("db_url = 1\nprint(db_url)\n", "db_url").is_empty());
+        assert!(syntax.python_symbol_uses("x = other_db_url\n", "db_url").is_empty());
+    }
+
+    #[test]
+    fn symbol_uses_leave_attributes_and_parameters_alone() {
+        let syntax = Syntax::new();
+        // `m.db_url` is the module object's attribute, and `db_url=1` a keyword argument name.
+        let text = "from my_model import db_url\nm.db_url\ndb_url_user = 1\nf(x=db_url)\n";
+        let ranges = syntax.python_symbol_uses(text, "db_url");
+        assert_eq!(ranges.len(), 2, "{ranges:?}");
+        assert_eq!(ranges[1].start, ide_core::Pos::new(3, 4));
     }
 
     #[test]

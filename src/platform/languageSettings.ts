@@ -180,9 +180,11 @@ export interface ArtifactConfigValid {
   outputDirectory: string;
   mainClass: string;
   includeLibraries: string[];
+  extractLibraries?: boolean;
 }
 
 export interface LanguagesValid {
+  sdks: Record<string, string[]>;
   pluginFormatters: Record<string, string>;
   python: {
     interpreter: string;
@@ -203,6 +205,8 @@ export interface LanguagesValid {
     profiler: PythonProfiler;
     /** matplotlib figures of Python runs go to the Plots tool window. */
     showPlotsInToolWindow: boolean;
+    /** Run the Python Console in IPython when the interpreter has it installed. */
+    useIpython: boolean;
   };
   ruby: { interpreter: string };
   zig: { zig: string };
@@ -210,8 +214,8 @@ export interface LanguagesValid {
   flutter: { sdk: string };
   /** `Xcode.app` (or its `Contents/Developer`) the project's Apple tools use; empty = `xcode-select`'s. */
   swift: { xcode: string };
-  /** Android SDK folder (empty = `local.properties` / `ANDROID_HOME` / default) and build variants by Gradle path. */
-  android: { sdk: string; buildVariants: Record<string, string> };
+  /** Android SDK folder (empty = `local.properties` / `ANDROID_HOME` / default), build variants, and preview defaults. */
+  android: { sdk: string; buildVariants: Record<string, string>; previewDevice: string; previewTheme: string };
   /** The running Unity Editor imports saved files. */
   unity: { refreshOnSave: boolean };
   /** sbt: `linkedProjects` null = automatic discovery; `home` empty = the build's `sbt` script, else `sbt` on PATH. */
@@ -228,6 +232,7 @@ export interface LanguagesValid {
     languageLevel: (typeof PHP_LANGUAGE_LEVELS)[number];
     includePaths: string[];
     stubs: string[];
+    composerJson: string;
     phpstanConfig: string;
     pintConfig: string;
     formatter: PhpFormatterChoice;
@@ -239,6 +244,8 @@ export interface LanguagesValid {
     checkOnTheFly: boolean;
     checkCommand: "check" | "clippy";
     rustfmtArgs: string;
+    /** The Cargo features code is analysed with, by package name; others have their `default` feature. */
+    cargoFeatures: Record<string, string[]>;
   };
   go: {
     goroot: string;
@@ -255,6 +262,7 @@ export interface LanguagesValid {
   ruff: ExternalFormatterValid & { fixOnSave: boolean };
   black: ExternalFormatterValid;
   java: {
+    addedJdks: string[];
     jdk: string;
     languageLevel: (typeof JAVA_LANGUAGE_LEVELS)[number];
     jdtlsJdk: string;
@@ -271,6 +279,8 @@ export interface LanguagesValid {
     };
     maven: {
       runnerJre: string;
+      /** JVM options for Maven itself (`MAVEN_OPTS`, or `MVND_OPTS` with the Maven Daemon); empty = the environment's. */
+      vmOptions: string;
       home: string;
       userSettings: string;
       toolchains: string;
@@ -320,6 +330,8 @@ export interface ProjectStructureValid {
   excluded: string[];
   /** Auto-detected roots the user unmarked. */
   unmarked: string[];
+  /** Folders whose build files are loaded besides the discovered ones. */
+  linkedProjects: string[];
   /** Content roots besides the project folder (absolute paths). */
   contentRoots: string[];
   /** Other projects (absolute paths) this project depends on; indexed and navigable with it. */
@@ -356,6 +368,7 @@ export const PYTHON_PROFILERS = ["auto", "cprofile", "py-spy", "yappi"] as const
 export type PythonProfiler = (typeof PYTHON_PROFILERS)[number];
 
 export const DEFAULT_LANGUAGES: LanguagesValid = {
+  sdks: {},
   pluginFormatters: {},
   python: {
     interpreter: "",
@@ -368,12 +381,13 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
     testRunner: "auto",
     profiler: "auto",
     showPlotsInToolWindow: true,
+    useIpython: true,
   },
   ruby: { interpreter: "" },
   zig: { zig: "" },
   flutter: { sdk: "" },
   swift: { xcode: "" },
-  android: { sdk: "", buildVariants: {} },
+  android: { sdk: "", buildVariants: {}, previewDevice: "", previewTheme: "" },
   unity: { refreshOnSave: true },
   sbt: { linkedProjects: null, home: "" },
   node: { runTarget: "", interpreter: "", packageManager: "", runtime: "" },
@@ -383,11 +397,20 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
     languageLevel: "",
     includePaths: [],
     stubs: [],
+    composerJson: "",
     phpstanConfig: "",
     pintConfig: "",
     formatter: "auto",
   },
-  rust: { toolchain: "", stdlib: "", checkOnSave: true, checkOnTheFly: false, checkCommand: "check", rustfmtArgs: "" },
+  rust: {
+    toolchain: "",
+    stdlib: "",
+    checkOnSave: true,
+    checkOnTheFly: false,
+    checkCommand: "check",
+    rustfmtArgs: "",
+    cargoFeatures: {},
+  },
   go: {
     goroot: "",
     gopath: "",
@@ -395,7 +418,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
     buildTags: DEFAULT_GO_BUILD_TAGS,
     modules: { env: {}, autoVendor: true },
   },
-  typescript: { version: "bundled" },
+  typescript: { version: "auto" },
   prettier: DEFAULT_FORMATTER,
   oxfmt: DEFAULT_FORMATTER,
   biome: DEFAULT_BIOME_FORMATTER,
@@ -403,6 +426,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
   ruff: DEFAULT_RUFF_FORMATTER,
   black: DEFAULT_PYTHON_FORMATTER,
   java: {
+    addedJdks: [],
     jdk: "",
     languageLevel: "",
     jdtlsJdk: "",
@@ -411,6 +435,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
     gradle: { linkedProjects: null, jvm: "", distribution: "wrapper", home: "", userHome: "", runUsing: "gradle" },
     maven: {
       runnerJre: "",
+      vmOptions: "",
       home: "",
       userSettings: "",
       toolchains: "",
@@ -447,6 +472,7 @@ export const DEFAULT_PROJECT_STRUCTURE: ProjectStructureValid = {
   testResourceRoots: [],
   excluded: [],
   unmarked: [],
+  linkedProjects: [],
   contentRoots: [],
   dependencies: [],
   memberDependencies: {},
@@ -571,6 +597,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
   const gradle = obj(java.gradle);
   const markdown = obj(l.markdown);
   return {
+    sdks: Object.fromEntries(Object.entries(obj(l.sdks)).map(([kind, paths]) => [kind, strings(paths)])),
     pluginFormatters: Object.fromEntries(
       Object.entries(obj(l.pluginFormatters)).filter(
         (entry): entry is [string, string] => typeof entry[1] === "string",
@@ -589,6 +616,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
       testRunner: oneOf(py.testRunner, PYTHON_TEST_RUNNERS, d.python.testRunner),
       profiler: oneOf(py.profiler, PYTHON_PROFILERS, d.python.profiler),
       showPlotsInToolWindow: bool(py.showPlotsInToolWindow, d.python.showPlotsInToolWindow),
+      useIpython: bool(py.useIpython, d.python.useIpython),
     },
     ruby: { interpreter: text(ruby.interpreter, d.ruby.interpreter) },
     zig: { zig: text(zig.zig, d.zig.zig) },
@@ -601,6 +629,8 @@ export function validateLanguages(raw: unknown): LanguagesValid {
           (entry): entry is [string, string] => typeof entry[1] === "string",
         ),
       ),
+      previewDevice: text(android.previewDevice, d.android.previewDevice),
+      previewTheme: text(android.previewTheme, d.android.previewTheme),
     },
     unity: { refreshOnSave: bool(unity.refreshOnSave, d.unity.refreshOnSave) },
     sbt: {
@@ -621,6 +651,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
       languageLevel: oneOf(php.languageLevel, PHP_LANGUAGE_LEVELS, d.php.languageLevel),
       includePaths: strings(php.includePaths),
       stubs: strings(php.stubs),
+      composerJson: text(php.composerJson, d.php.composerJson),
       phpstanConfig: text(php.phpstanConfig, d.php.phpstanConfig),
       pintConfig: text(php.pintConfig, d.php.pintConfig),
       formatter: oneOf(php.formatter, PHP_FORMATTERS, d.php.formatter),
@@ -632,6 +663,9 @@ export function validateLanguages(raw: unknown): LanguagesValid {
       checkOnTheFly: bool(rust.checkOnTheFly, d.rust.checkOnTheFly),
       checkCommand: oneOf(rust.checkCommand, ["check", "clippy"] as const, d.rust.checkCommand),
       rustfmtArgs: typeof rust.rustfmtArgs === "string" ? rust.rustfmtArgs : d.rust.rustfmtArgs,
+      cargoFeatures: Object.fromEntries(
+        Object.entries(obj(rust.cargoFeatures)).map(([name, features]) => [name, strings(features)]),
+      ),
     },
     go: {
       goroot: text(go.goroot, d.go.goroot),
@@ -657,6 +691,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
     ruff: validateRuffFormatter(l.ruff),
     black: validateFormatter(l.black, DEFAULT_PYTHON_FORMATTER),
     java: {
+      addedJdks: strings(java.addedJdks),
       jdk: text(java.jdk, d.java.jdk),
       languageLevel: oneOf(java.languageLevel, JAVA_LANGUAGE_LEVELS, d.java.languageLevel),
       jdtlsJdk: text(java.jdtlsJdk, d.java.jdtlsJdk),
@@ -674,6 +709,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
       },
       maven: {
         runnerJre: text(maven.runnerJre, d.java.maven.runnerJre),
+        vmOptions: text(maven.vmOptions, d.java.maven.vmOptions),
         home: text(maven.home, d.java.maven.home),
         userSettings: text(maven.userSettings, d.java.maven.userSettings),
         toolchains: text(maven.toolchains, d.java.maven.toolchains),
@@ -843,6 +879,7 @@ function validateArtifactsList(raw: unknown): ArtifactConfigValid[] {
       outputDirectory: text(a.outputDirectory, ""),
       mainClass: text(a.mainClass, ""),
       includeLibraries: strings(a.includeLibraries),
+      ...(a.extractLibraries === true ? { extractLibraries: true } : {}),
     });
   }
   return out;
@@ -857,6 +894,7 @@ export function validateProjectStructure(raw: unknown): ProjectStructureValid {
     testResourceRoots: folders(p.testResourceRoots),
     excluded: folders(p.excluded),
     unmarked: folders(p.unmarked),
+    linkedProjects: folders(p.linkedProjects),
     contentRoots: Array.isArray(p.contentRoots)
       ? [...new Set(p.contentRoots.filter((x): x is string => typeof x === "string" && !!x.trim()))]
       : [],
@@ -935,7 +973,8 @@ export function rootRole(roots: readonly RootFolder[], rel: string): FolderRole 
   return roots.find((x) => x.path === r)?.kind ?? null;
 }
 
-const inside = (rel: string, root: string) => !root || rel === root || rel.startsWith(`${root}/`);
+const inside = (rel: string, root: string) =>
+  !root || rel === root || (rel.length > root.length && rel.charCodeAt(root.length) === 47 && rel.startsWith(root));
 
 /** The innermost root containing the project-relative path `rel`. */
 export function rootFor(roots: readonly RootFolder[], rel: string): RootFolder | null {

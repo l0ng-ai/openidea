@@ -6,8 +6,10 @@
    every mono preview (Find results, Usages, …). */
 :root {
   --icon-color: var(--fg-icon);
-  --safe-area-left: env(safe-area-inset-left);
-  --safe-area-right: env(safe-area-inset-right);
+  --safe-area-top: calc(max(env(safe-area-inset-top, 0px), var(--android-safe-top, 0px)) / var(--phone-zoom, 1));
+  --safe-area-bottom: calc(env(safe-area-inset-bottom, 0px) / var(--phone-zoom, 1));
+  --safe-area-left: calc(env(safe-area-inset-left, 0px) / var(--phone-zoom, 1));
+  --safe-area-right: calc(env(safe-area-inset-right, 0px) / var(--phone-zoom, 1));
   font-variant-ligatures: none;
 }
 
@@ -50,6 +52,13 @@
   }
 }
 
+/* The picture a closing popup, dialog or balloon leaves behind (`ui/exitFade`). */
+[data-leaving],
+[data-leaving] * {
+  animation: none !important;
+  pointer-events: none !important;
+}
+
 html,
 body,
 #root {
@@ -61,8 +70,8 @@ body,
    Reserve that space beside the camera as well, including for sheets and popup placement. */
 @media (orientation: landscape) {
   :root[data-form-factor="phone"] {
-    --safe-area-left: max(env(safe-area-inset-left), env(safe-area-inset-top));
-    --safe-area-right: max(env(safe-area-inset-right), env(safe-area-inset-top));
+    --safe-area-left: calc(max(env(safe-area-inset-left, 0px), env(safe-area-inset-top, 0px)) / var(--phone-zoom, 1));
+    --safe-area-right: calc(max(env(safe-area-inset-right, 0px), env(safe-area-inset-top, 0px)) / var(--phone-zoom, 1));
   }
 }
 
@@ -131,6 +140,16 @@ textarea,
   cursor: text;
 }
 
+/* WebKit before Safari 16.2 adds 2px above and below a control with automatic height unless a rule
+   sets its margin. CodeMirror leaves that out of a block widget's height, so a diff's line numbers and
+   word highlights drifted from the text below each row of unchanged lines. */
+button,
+textarea,
+select,
+input:where(:not([type="checkbox"], [type="radio"], [type="range"])) {
+  margin: 0;
+}
+
 button {
   font: inherit;
   color: inherit;
@@ -139,6 +158,16 @@ button {
   padding: 0;
   /* Desktop convention: controls keep the arrow; only links get the hand. */
   cursor: default;
+}
+
+summary,
+[role="button"] {
+  cursor: default;
+}
+
+a[href],
+[role="link"] {
+  cursor: pointer;
 }
 
 input,
@@ -378,4 +407,15 @@ a:hover {
 }
 :root[data-theme="light"] .cm-plugin-fg {
   color: var(--plugin-fg-light);
+}
+
+/* macOS 12's system WebKit has no color-mix(): a token mixed with it leaves the button without a
+   background, so its light text disappears on hover. */
+@supports not (color: color-mix(in srgb, red 50%, blue)) {
+  :root,
+  :root[data-theme],
+  :root[data-color-theme] {
+    --accent-hover: var(--accent);
+    --bg-button-primary-hover: var(--bg-button-primary);
+  }
 }

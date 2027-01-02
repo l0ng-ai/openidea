@@ -4,7 +4,7 @@
 //! Perforce has no index, so every change is reported as `unstaged`; "staging"
 //! opens a file (`p4 edit` / `p4 add`) and the commit is `p4 submit`.
 
-use crate::cli::{args, escape, unescape};
+use crate::cli::{args, unescape};
 use crate::workspace::{OpenedFile, Workspace, decode};
 use ide_core::{CancellationToken, IdeError, IdeResult, error::ErrorKind};
 use ide_vcs::{
@@ -86,6 +86,7 @@ impl Workspace {
                 kind: action_kind(action),
                 old_path: None,
                 link: None,
+                version: None,
             })
             .collect();
         out.sort_by(|a, b| a.path.cmp(&b.path));
@@ -102,6 +103,7 @@ impl Workspace {
             id,
             graph_parents: Some(older.map(|o| vec![o.to_owned()]).unwrap_or_default()),
             on_current_branch: Some(true),
+            containing_branches: Vec::new(),
             email: format!("{user}@{}", record.text("client")),
             committer: user.clone(),
             author: user,
@@ -225,7 +227,7 @@ impl Backend for Workspace {
 
     fn file_mode_at(&self, path: &Path, rev: Option<&str>) -> IdeResult<Option<String>> {
         let working = rev == Some("WT");
-        let file = if working { escape(path) } else { self.revision_arg(path, rev) };
+        let file = if working { self.local_arg(path) } else { self.revision_arg(path, rev) };
         let out = match self.tagged(&args(["fstat", "-T", "depotFile,headType,type", &file])) {
             Ok(out) => out,
             Err(e) if e.kind == ErrorKind::NotFound => return Ok(None),
@@ -465,7 +467,13 @@ impl Backend for Workspace {
         let rel = self.rel_paths(&depot.iter().map(|(f, _)| f.clone()).collect::<Vec<_>>())?;
         let mut files: Vec<ChangedFile> = depot
             .into_iter()
-            .map(|(file, kind)| ChangedFile { path: rel[&file].clone(), kind, old_path: None, link: None })
+            .map(|(file, kind)| ChangedFile {
+                path: rel[&file].clone(),
+                kind,
+                old_path: None,
+                link: None,
+                version: None,
+            })
             .collect();
         files.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(files)
@@ -493,7 +501,7 @@ impl Backend for Workspace {
                     existing.old_path = old_path;
                 }
                 Some(_) => {}
-                None => files.push(ChangedFile { path: opened.rel_path, kind, old_path, link: None }),
+                None => files.push(ChangedFile { path: opened.rel_path, kind, old_path, link: None, version: None }),
             }
         }
         files.sort_by(|a, b| a.path.cmp(&b.path));

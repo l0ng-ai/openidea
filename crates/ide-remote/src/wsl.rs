@@ -4,11 +4,11 @@
 //! test parsers then work as for any local run.
 
 use crate::target::remote_command;
-use ide_core::remote_settings::RunTarget;
+use ide_core::remote_settings::{RunTarget, RunTargetKind};
 use ide_core::{IdeError, IdeResult};
 use ide_run::RunConfig;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Where the project is inside the target's distribution.
 pub fn project_root(target: &RunTarget, root: &Path) -> IdeResult<String> {
@@ -23,6 +23,46 @@ pub fn project_root(target: &RunTarget, root: &Path) -> IdeResult<String> {
         }),
         folder => Ok(folder.to_owned()),
     }
+}
+
+/// `file` on this machine as `target`'s WSL distribution names it: under `linux_root` when it is
+/// inside `root`, else through its `/mnt/<drive>` or `\\wsl.localhost\<distro>` path.
+pub fn linux_file(file: &Path, target: &RunTarget, root: &Path, linux_root: &str) -> IdeResult<String> {
+    if let Ok(rel) = file.strip_prefix(root)
+        && rel.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+    {
+        let rel = crate::mapping::posix(rel);
+        if rel.is_empty() {
+            return Ok(linux_root.to_owned());
+        }
+        return Ok(format!("{}/{rel}", linux_root.trim_end_matches('/')));
+    }
+    ide_core::wsl::linux_path(file, target.distro.trim()).ok_or_else(|| {
+        IdeError::invalid(format!("Run target '{}' can't reach {} from WSL", target.name, file.display()))
+    })
+}
+
+/// The `wsl.exe` arguments that run `php args` in `target`'s distribution, in `cwd`, with
+/// Xdebug off (as [`crate::docker::php_tool_args`] does for containers).
+pub fn php_tool_args(target: &RunTarget, cwd: &str, args: &[String]) -> IdeResult<Vec<String>> {
+    if target.kind != RunTargetKind::Wsl {
+        return Err(IdeError::invalid(format!("Run target '{}' is not a WSL distribution", target.name)));
+    }
+    let distro = target.distro.trim();
+    if !ide_core::wsl::is_valid_distro(distro) {
+        return Err(IdeError::invalid(format!(
+            "Run target '{}' has no WSL distribution; choose one in Settings › Run Targets",
+            target.name
+        )));
+    }
+    let php = match target.php.trim() {
+        "" => "php",
+        php => php,
+    };
+    let mut out: Vec<String> =
+        ["-d", distro, "--cd", cwd, "--exec", "env", "XDEBUG_MODE=off", php].map(String::from).to_vec();
+    out.extend(args.iter().cloned());
+    Ok(out)
 }
 
 /// The file on this machine of a path a run in the target's distribution printed (a
@@ -144,8 +184,10 @@ pub fn wsl_config(
         })?;
     }
     let mut env = file_env.clone();
-    if ide_run::is_python_kind(&config.kind) && !command.env.contains_key("PYTHONUNBUFFERED") {
-        env.insert("PYTHONUNBUFFERED".into(), "1".into());
+    if ide_run::is_python_kind(&config.kind) {
+        for (key, value) in ide_run::PYTHON_ENV {
+            env.entry(key.into()).or_insert_with(|| value.into());
+        }
     }
     env.extend(command.env.clone());
     // The distribution keeps its own `PATH`: a value here is this machine's, or a `.env`
@@ -263,7 +305,7 @@ mod tests {
         assert_eq!(out.env["DATA"], "/mnt/c/proj/data");
         assert_eq!(out.env["SECRET"], "s3");
         assert_eq!(out.env["PYTHONUNBUFFERED"], "1");
-        assert_eq!(out.env["WSLENV"], "USERPROFILE/p:DATA:PYTHONUNBUFFERED:SECRET");
+        assert_eq!(out.env["WSLENV"], "USERPROFILE/p:DATA:PYCHARM_HOSTED:PYTHONUNBUFFERED:SECRET");
         assert_eq!(out.cwd.as_ref().map(|p| p.to_path_buf()), Some(Path::new("/work/proj").to_path_buf()));
         assert_eq!(out.extras.target, None);
         assert!(out.extras.env_files.is_empty());
@@ -301,7 +343,7 @@ mod tests {
         c.env.insert("WSLENV".into(), "DATA/p".into());
         c.env.insert("DATA".into(), "x".into());
         let out = wsl_config(&c, &target(), Path::new("proj"), "/p", "wsl.exe", &BTreeMap::new(), Some("A/u")).unwrap();
-        assert_eq!(out.env["WSLENV"], "A/u:DATA/p:PYTHONUNBUFFERED");
+        assert_eq!(out.env["WSLENV"], "A/u:DATA/p:PYCHARM_HOSTED:PYTHONUNBUFFERED");
         c.env.insert("PATH".into(), "/here/bin:/usr/bin".into());
         let out = wsl_config(&c, &target(), Path::new("proj"), "/p", "wsl.exe", &BTreeMap::new(), None).unwrap();
         assert!(!out.env.contains_key("PATH") && !out.env["WSLENV"].contains("PATH"), "{:?}", out.env);
@@ -422,5 +464,72 @@ mod tests {
         c.cwd = Some(Path::new(r"D:\data").to_path_buf().into());
         let out = wsl_config(&c, &target(), root, &linux, "wsl.exe", &BTreeMap::new(), None).unwrap();
         assert_eq!(out.args[3], "/mnt/d/data", "a folder outside the project, through its /mnt path");
+    }
+
+    #[test]
+    fn php_tool_runs_through_wsl_exe_without_xdebug() {
+        let t = target();
+        let args = ["/mnt/c/work/proj/vendor/bin/phpstan".to_owned(), "analyse".to_owned()];
+        assert_eq!(
+            php_tool_args(&t, "/mnt/c/work/proj", &args).unwrap(),
+            [
+                "-d",
+                "Ubuntu-24.04",
+                "--cd",
+                "/mnt/c/work/proj",
+                "--exec",
+                "env",
+                "XDEBUG_MODE=off",
+                "php",
+                "/mnt/c/work/proj/vendor/bin/phpstan",
+                "analyse",
+            ]
+        );
+
+        let custom_php = RunTarget { php: " /usr/bin/php8.3 ".into(), ..t.clone() };
+        assert_eq!(php_tool_args(&custom_php, "/app", &args).unwrap()[7], "/usr/bin/php8.3");
+
+        for kind in [RunTargetKind::Docker, RunTargetKind::Compose, RunTargetKind::Ssh] {
+            let other = RunTarget { kind, name: "other".into(), ..t.clone() };
+            let err = php_tool_args(&other, "/app", &args).unwrap_err();
+            assert!(err.message.contains("not a WSL distribution"), "{kind:?}: {}", err.message);
+        }
+
+        for distro in ["", " ", "-u root"] {
+            let bad = RunTarget { distro: distro.into(), ..t.clone() };
+            let err = php_tool_args(&bad, "/app", &args).unwrap_err();
+            assert!(err.message.contains("no WSL distribution"), "{distro}: {}", err.message);
+        }
+    }
+
+    #[test]
+    fn php_tool_files_map_to_linux_paths_inside_and_outside_the_project() {
+        let t = target();
+        let root = Path::new(r"C:\work\proj");
+        assert_eq!(linux_file(root, &t, root, "/mnt/c/work/proj").unwrap(), "/mnt/c/work/proj");
+        assert_eq!(
+            linux_file(&root.join("src").join("A.php"), &t, root, "/mnt/c/work/proj").unwrap(),
+            "/mnt/c/work/proj/src/A.php"
+        );
+        // Custom project_root in the target overrides the /mnt default for project files.
+        assert_eq!(
+            linux_file(&root.join("src").join("A.php"), &t, root, "/home/me/proj").unwrap(),
+            "/home/me/proj/src/A.php"
+        );
+        assert_eq!(linux_file(&root.join("src").join("A.php"), &t, root, "/").unwrap(), "/src/A.php");
+        // Files outside the project (such as a temporary copy for PHP-CS-Fixer or Pint).
+        assert_eq!(
+            linux_file(Path::new(r"C:\Users\me\AppData\Local\Temp\fix\A.php"), &t, root, "/home/me/proj").unwrap(),
+            "/mnt/c/Users/me/AppData/Local/Temp/fix/A.php"
+        );
+        assert_eq!(
+            linux_file(Path::new(r"\\wsl.localhost\Ubuntu-24.04\tmp\fix\A.php"), &t, root, "/home/me/proj").unwrap(),
+            "/tmp/fix/A.php"
+        );
+        // Unreachable paths return a clear error.
+        let err = linux_file(Path::new(r"\\server\share\A.php"), &t, root, "/home/me/proj").unwrap_err();
+        assert!(err.message.contains("can't reach"), "{}", err.message);
+        let err = linux_file(Path::new(r"\\wsl.localhost\Debian\tmp\A.php"), &t, root, "/home/me/proj").unwrap_err();
+        assert!(err.message.contains("can't reach"), "{}", err.message);
     }
 }

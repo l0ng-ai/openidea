@@ -8,8 +8,13 @@ use crate::state::AppState;
 use ide_command::desktop_command;
 use ide_core::{EventSink, IdeError, IdeResult};
 use ide_host::catalogue::TrustClass;
+use ide_host::git_logins::{
+    GIT_IDENTITY, GIT_LOGIN_DROPPED, GIT_LOGIN_REQUEST, LoginReply, LoginRequest, Logins, Turns,
+};
 use ide_host::rpc::{ChannelMessage, EventMessage, Invoke, RemoteIdlePolicy, ServerInfo};
 use ide_jsonrpc::{Handler, Peer};
+pub(crate) use ide_remote::server_install::{PROBE_MARK, SERVER_BIN, SERVER_DIR, platform};
+use ide_ssh::folders::Folders;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -33,6 +38,85 @@ pub async fn remote_bootstrap_list(
     state.remote.list(&ide_ssh::FsConnection::Sftp { ssh }, &path).await
 }
 
+/// The folders in `path`, to complete the project directory while it is typed. `None` without an
+/// open connection to `target`: typing never connects, dials or asks for a password.
+/// A dev container's project folder is on this machine. Cancel with `cancel_request(request)`.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_bootstrap_folders(
+    state: State<'_, AppState>,
+    target: RemoteTarget,
+    path: String,
+    request: ide_core::RequestId,
+) -> IdeResult<Option<Folders>> {
+    let cancel = state.begin_request(request);
+    let typed = &state.typed_folders;
+    let listed = match target {
+        RemoteTarget::Ssh { config } => typed.list(state.ssh.clone(), &config, &path, &cancel).await,
+        RemoteTarget::Iroh { host } => {
+            let (iroh, stop, id) = (state.iroh.clone(), cancel.clone(), host.clone());
+            let work = async move {
+                tokio::select! {
+                    () = stop.cancelled() => Err(IdeError::cancelled()),
+                    listed = iroh.list_open(&id, &path) => Ok(listed?.map(|entries| {
+                        Folders::new(entries.into_iter().filter(|e| e.is_dir).map(|e| e.name), true)
+                    })),
+                }
+            };
+            typed
+                .in_turn(&host, &cancel, |_turn| async move {
+                    let _turn = _turn;
+                    work.await
+                })
+                .await
+        }
+        // `wsl.exe` would start a distribution that isn't running. An SSH dev container is only
+        // opened from its project.
+        RemoteTarget::Wsl { .. } | RemoteTarget::SshDevContainer { .. } => Ok(None),
+        RemoteTarget::DevContainer { .. } => {
+            let stop = cancel.clone();
+            let work = |turn| async move {
+                let listed = tokio::task::spawn_blocking(move || {
+                    let _turn = turn;
+                    local_folders(&path, &stop)
+                });
+                // A dead network folder may never answer: its thread keeps the turn until it does.
+                let listed = tokio::time::timeout(Duration::from_secs(30), listed).await;
+                let listed = listed.map_err(|_| {
+                    IdeError::new(ide_core::error::ErrorKind::TimedOut, "The folder did not answer in time")
+                })?;
+                listed.map_err(|e| IdeError::internal(e.to_string()))?.map(Some)
+            };
+            typed.in_turn("", &cancel, work).await
+        }
+    };
+    state.end_request(request);
+    listed
+}
+
+/// The folders in `path` on this machine. A file that goes away meanwhile is no failure.
+fn local_folders(path: &str, cancel: &ide_core::CancellationToken) -> IdeResult<Folders> {
+    let (mut names, mut complete) = (Vec::new(), true);
+    for entry in std::fs::read_dir(path)? {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let Ok(entry) = entry else {
+            complete = false;
+            continue;
+        };
+        let is_dir = match entry.file_type() {
+            Ok(kind) if kind.is_symlink() => std::fs::metadata(entry.path()).is_ok_and(|target| target.is_dir()),
+            kind => kind.is_ok_and(|kind| kind.is_dir()),
+        };
+        if is_dir && let Ok(name) = entry.file_name().into_string() {
+            names.push(name);
+        }
+    }
+    Ok(Folders::new(names, complete))
+}
+
 /// Where a remote project lives and how the server there is reached.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -44,6 +128,9 @@ pub enum RemoteTarget {
     /// The dev container of local folder `folder`, built and started with the Dev Containers CLI;
     /// `config` is its `devcontainer.json`, relative to the folder (empty = the default one).
     DevContainer { folder: String, config: String },
+    /// A dev container built from `folder` on SSH configuration `ssh`. Its in-container
+    /// workspace path is learned from the Dev Containers CLI, just like a local one.
+    SshDevContainer { ssh: String, folder: String, config: String },
     /// A paired remote `openidea-server` host reachable over iroh P2P (`host`: its EndpointId).
     Iroh { host: String },
 }
@@ -52,12 +139,6 @@ pub enum RemoteTarget {
 fn install_dir(version: &str) -> String {
     format!("~/{SERVER_DIR}/{version}")
 }
-
-/// Under the remote home: where the server builds are kept, one folder per version.
-pub(crate) const SERVER_DIR: &str = ".openidea/server";
-
-/// File name of the server binary on every host.
-pub(crate) const SERVER_BIN: &str = "openidea-server";
 
 /// The window name a desktop window's connection uses on the server, under its client name
 /// (see [`desktop_id`]).
@@ -88,8 +169,19 @@ fn desktop_id(state: &AppState) -> String {
     .clone()
 }
 
-/// Printed before a probe's answer: shell start-up files and `wsl.exe` may print first.
-pub(crate) const PROBE_MARK: &str = "__OPENIDEA_PROBE__";
+/// What an unsupported remote operation's error names: the project kind the window actually
+/// targets, not one particular kind. `remote_download_local` and `remote_import_local` transfer
+/// files over the SSH session, so windows without one (dev containers, P2P) cannot serve them yet;
+/// into a WSL project, files are copied directly.
+fn unsupported_transfer_error(action: &str, target: &RemoteTarget) -> IdeError {
+    let (article, kind) = match target {
+        RemoteTarget::DevContainer { .. } | RemoteTarget::SshDevContainer { .. } => ("a", "dev container"),
+        RemoteTarget::Wsl { .. } => ("a", "WSL"),
+        RemoteTarget::Iroh { .. } => ("a", "P2P"),
+        RemoteTarget::Ssh { .. } => ("an", "SSH"),
+    };
+    IdeError::unavailable(format!("{action} is not supported in {article} {kind} project yet"))
+}
 
 /// One remote window's connection.
 pub struct Connection {
@@ -101,15 +193,24 @@ pub struct Connection {
     pub root: String,
     pub display_name: String,
     pub host: String,
+    pub(crate) home: String,
+    /// Whose saved passwords this machine keeps for the server ([`ide_host::client_secrets`]), as
+    /// this machine reached it. `None`: none are kept (a dev container, or a host that could not be told).
+    secrets_host: Option<String>,
     /// The server's `std::env::consts::OS`: where the project's commands run.
     pub os: String,
+    /// The server's `std::env::consts::ARCH`: which platform binary matches the host.
+    pub server_arch: String,
     /// The version the server reports; another version than this app's lacks newer commands.
     pub server_version: String,
+    /// Present when a P2P server's version or binary build differs from this desktop build.
+    pub server_mismatch: Option<RemoteServerMismatch>,
     pub commands: Vec<String>,
     /// Streaming arguments by connection-wide id: where their values go (each webview numbers
     /// its own channels, a settings window shares this connection with its parent, and paired
     /// phones' windows use it too).
     channels: Channels,
+    settings_dialogs: SettingsDialogs,
     next_channel: std::sync::atomic::AtomicU64,
     /// Paired phones' windows on this project (`mobile.rs`). The server knows them by these
     /// labels, as views of the same project, and its events for them go to the phone.
@@ -167,6 +268,28 @@ impl Forward {
 pub(crate) type ChannelTarget = Arc<dyn Fn(Value) + Send + Sync>;
 type Channels = Arc<Mutex<HashMap<u64, ChannelTarget>>>;
 
+/// Handles a server's notification about a streaming argument.
+fn on_channel_notification(channels: &Channels, method: &str, params: Value) {
+    match method {
+        "channel" => match serde_json::from_value::<ChannelMessage>(params) {
+            Ok(m) => {
+                let channel = channels.lock().get(&m.id).cloned();
+                if let Some(target) = channel {
+                    target(m.data);
+                }
+            }
+            Err(e) => tracing::warn!("remote channel: {e}"),
+        },
+        // The server no longer sends on it: drop the receiver, and with it the window's callback.
+        ide_host::rpc::CHANNEL_END => {
+            if let Some(id) = params.get("id").and_then(Value::as_u64) {
+                channels.lock().remove(&id);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// A loss notification deferred while a replacement connect attempt is in flight; dispatched
 /// if the replacement fails and the closed connection is still the window's active one.
 struct DeferredLoss {
@@ -180,6 +303,7 @@ pub struct Connections {
     /// The connect attempt allowed to publish for each window. A later connect, or a
     /// disconnect, supersedes an attempt that is still starting the server.
     attempts: Mutex<HashMap<String, u64>>,
+    attempt_changed: tokio::sync::Notify,
     /// Number of currently in-flight connect/replacement attempts per window; defers
     /// transient loss notifications while a replacement dials and flushes them if it fails.
     in_flight: Mutex<HashMap<String, usize>>,
@@ -234,6 +358,7 @@ impl Connection {
             commands: self.commands.clone(),
             idle_policy: self.idle_policy,
             taken_over: self.taken_over.load(Ordering::Acquire),
+            server_mismatch: self.server_mismatch.clone(),
         }
     }
 
@@ -248,6 +373,12 @@ impl Connection {
         }
     }
 
+    /// Closes everything this window forwards: the Ports list and the built-in server's pages.
+    fn close_forwards(&self) {
+        self.forwards.lock().clear();
+        self.web_forwards.lock().clear();
+    }
+
     pub(crate) fn ssh_session(&self) -> Option<Arc<ide_ssh::Session>> {
         self.session.clone()
     }
@@ -256,14 +387,17 @@ impl Connection {
         self.iroh.clone()
     }
 
-    /// This machine's decision about the project (`None`: none yet). A dev container is its local
-    /// folder's project, trusted before it was started.
+    /// This machine's decision about the project (`None`: none yet). A dev container is the project
+    /// of its folder here or on its SSH host, trusted before it was started.
     pub fn trusted_here(&self, trust: &ide_host::trust::TrustStore) -> Option<bool> {
         match trust.remote_decision(&self.target_key(), &self.root) {
             Ok(Some(decision)) => Some(decision),
             Ok(None) => match &self.target {
                 RemoteTarget::DevContainer { folder, .. } => {
                     trust.trusted(std::path::Path::new(folder)).unwrap_or(false).then_some(true)
+                }
+                RemoteTarget::SshDevContainer { ssh, folder, .. } => {
+                    ssh_folder_trust(trust, ssh, folder).unwrap_or(Some(false))
                 }
                 _ => None,
             },
@@ -295,9 +429,9 @@ impl Connection {
     /// Runs `cmd` on the server in `window`, one of the project's windows there.
     pub(crate) async fn invoke(&self, window: &str, cmd: String, args: Value) -> IdeResult<Value> {
         let call = Invoke { window: window.to_owned(), cmd, args };
-        invoke_reply(&self.peer, call, std::time::Duration::from_secs(30))
-            .await
-            .map_err(|e| lost_connection_error(older_server_error(e, &self.server_version, &self.host), self))
+        invoke_reply(&self.peer, call, std::time::Duration::from_secs(30)).await.map_err(|e| {
+            lost_connection_error(older_server_error(e, &self.target, &self.server_version, &self.host), self)
+        })
     }
 }
 
@@ -371,7 +505,8 @@ impl Connections {
             // A dev container is one project: its folder there is only known once connected.
             .find(|(_, c)| {
                 c.target == *target
-                    && (matches!(target, RemoteTarget::DevContainer { .. }) || c.root.trim_end_matches('/') == root)
+                    && (matches!(target, RemoteTarget::DevContainer { .. } | RemoteTarget::SshDevContainer { .. })
+                        || c.root.trim_end_matches('/') == root)
             })
             .map(|(label, _)| label.clone())
     }
@@ -386,6 +521,7 @@ impl Connections {
         let mut attempts = self.attempts.lock();
         let next = attempts.get(window).copied().unwrap_or(0).wrapping_add(1);
         attempts.insert(window.to_owned(), next);
+        self.attempt_changed.notify_waiters();
         next
     }
 
@@ -403,9 +539,31 @@ impl Connections {
         };
         if let Some(old) = old {
             old.peer.kill();
-            old.forwards.lock().clear();
+            old.close_forwards();
         }
         true
+    }
+
+    /// Whether the server's events on the connection `attempt` made for `window` still go to the
+    /// window: it is the window's connection, or it is still starting and no later connect, nor a
+    /// disconnect or the window's close, has superseded it. The window's label can be reused by
+    /// then, so a superseded attempt's events would land in another project's window.
+    pub(crate) fn serves(&self, window: &str, attempt: u64, connection: Option<&Arc<Connection>>) -> bool {
+        // Lock order: `attempts` -> `windows` (matches `publish`).
+        let attempts = self.attempts.lock();
+        attempts.get(window).copied() == Some(attempt)
+            || connection.is_some_and(|c| self.windows.lock().get(window).is_some_and(|w| Arc::ptr_eq(w, c)))
+    }
+
+    /// Resolves when a later connect, a disconnect or the window's close has superseded `attempt`.
+    async fn superseded(&self, window: &str, attempt: u64) {
+        loop {
+            let changed = self.attempt_changed.notified();
+            if !self.serves(window, attempt, None) {
+                return;
+            }
+            changed.await;
+        }
     }
 
     /// Tracks an in-flight connect attempt until dropped (whether it publishes or fails).
@@ -444,20 +602,47 @@ impl Connections {
         self.begin(window);
         if let Some(c) = self.windows.lock().remove(window) {
             c.peer.kill();
-            c.forwards.lock().clear();
+            c.close_forwards();
         }
     }
 }
 
-/// `ssh://` / `wsl://` / `devcontainer://` / `iroh://` location, the same spelling the frontend stores.
+fn ssh_folder_trust(trust: &ide_host::trust::TrustStore, ssh: &str, folder: &str) -> IdeResult<Option<bool>> {
+    let target = RemoteTarget::Ssh { config: ssh.to_owned() };
+    trust.remote_decision(&serde_json::to_string(&target).map_err(|e| IdeError::internal(e.to_string()))?, folder)
+}
+
+fn require_ssh_trust(trust: &ide_host::trust::TrustStore, ssh: &str, folder: &str, config: &str) -> IdeResult<()> {
+    if !folder.starts_with('/') || folder.split('/').any(|part| matches!(part, "." | "..")) || !valid_config(config) {
+        return Err(IdeError::invalid("Invalid SSH dev container folder or configuration."));
+    }
+    if ssh_folder_trust(trust, ssh, folder)? != Some(true) {
+        return Err(IdeError::unavailable("Open and trust the project over SSH before reopening it in a container."));
+    }
+    Ok(())
+}
+
+fn valid_config(config: &str) -> bool {
+    matches!(config, "" | ".devcontainer.json" | ".devcontainer/devcontainer.json")
+        || config
+            .strip_prefix(".devcontainer/")
+            .and_then(|path| path.strip_suffix("/devcontainer.json"))
+            .is_some_and(|group| !matches!(group, "" | "." | "..") && !group.contains('/'))
+}
+
+/// The same remote project location the frontend stores.
 pub fn remote_location(target: &RemoteTarget, path: &str) -> String {
     let (scheme, name) = match target {
         RemoteTarget::Ssh { config } => ("ssh", config.as_str()),
         RemoteTarget::Wsl { distro } => ("wsl", distro.as_str()),
         RemoteTarget::DevContainer { folder, .. } => ("devcontainer", folder.as_str()),
+        RemoteTarget::SshDevContainer { ssh, .. } => ("ssh-devcontainer", ssh.as_str()),
         RemoteTarget::Iroh { host } => ("iroh", host.as_str()),
     };
     let config = match target {
+        RemoteTarget::SshDevContainer { folder, config, .. } => {
+            format!(":{}:{}", encode_uri_component(folder), encode_uri_component(config))
+        }
         RemoteTarget::DevContainer { config, .. } if !config.is_empty() => format!(":{}", encode_uri_component(config)),
         _ => String::new(),
     };
@@ -465,7 +650,7 @@ pub fn remote_location(target: &RemoteTarget, path: &str) -> String {
     format!("{scheme}://{}{config}{path}", encode_uri_component(name))
 }
 
-/// The remote project a `ssh://`, `wsl://`, `devcontainer://` or `iroh://` location names.
+/// The remote project a saved location names.
 pub fn parse_remote_location(location: &str) -> Option<(RemoteTarget, String)> {
     let (kind, rest) = if let Some(rest) = location.strip_prefix("ssh://") {
         ("ssh", rest)
@@ -473,6 +658,8 @@ pub fn parse_remote_location(location: &str) -> Option<(RemoteTarget, String)> {
         ("wsl", rest)
     } else if let Some(rest) = location.strip_prefix("iroh://") {
         ("iroh", rest)
+    } else if let Some(rest) = location.strip_prefix("ssh-devcontainer://") {
+        ("ssh-devcontainer", rest)
     } else {
         ("devcontainer", location.strip_prefix("devcontainer://")?)
     };
@@ -482,6 +669,16 @@ pub fn parse_remote_location(location: &str) -> Option<(RemoteTarget, String)> {
     }
     let authority = &rest[..slash];
     let path = rest[slash..].to_owned();
+    if kind == "ssh-devcontainer" {
+        let mut parts = authority.split(':');
+        let ssh = decode_uri_component(parts.next()?)?;
+        let folder = decode_uri_component(parts.next()?)?;
+        let config = decode_uri_component(parts.next()?)?;
+        if ssh.is_empty() || !folder.starts_with('/') || parts.next().is_some() {
+            return None;
+        }
+        return Some((RemoteTarget::SshDevContainer { ssh, folder, config }, path));
+    }
     let (name, config) = if kind == "devcontainer" {
         match authority.split_once(':') {
             Some((name, config)) => (name, config),
@@ -500,6 +697,10 @@ pub fn parse_remote_location(location: &str) -> Option<(RemoteTarget, String)> {
         "wsl" => RemoteTarget::Wsl { distro: name },
         "iroh" => RemoteTarget::Iroh { host: name },
         _ => RemoteTarget::DevContainer { folder: name, config },
+    };
+    let path = match &target {
+        RemoteTarget::Ssh { .. } | RemoteTarget::Iroh { .. } => ide_ssh::windows::native_path(&path).unwrap_or(path),
+        _ => path,
     };
     Some((target, path))
 }
@@ -569,6 +770,17 @@ pub struct ChannelFrame {
     pub data: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteServerMismatch {
+    pub server_version: String,
+    pub app_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_build: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_build: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteProject {
@@ -580,20 +792,93 @@ pub struct RemoteProject {
     pub os: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_policy: Option<RemoteIdlePolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_mismatch: Option<RemoteServerMismatch>,
     /// Commands routed to the server (the rest run locally).
     pub commands: Vec<String>,
     pub project: ide_host::ops::project::ProjectInfo,
 }
 
+// The server sees one project window for both the workbench and its Settings window.
+// Only the initiating plugin's modal dialogs and their replies belong in Settings.
+#[derive(Default)]
+struct SettingsDialogs(Mutex<HashMap<(String, String), usize>>);
+
+struct SettingsDialogCall<'a>(&'a SettingsDialogs, Vec<(String, String)>);
+
+impl SettingsDialogs {
+    fn begin(&self, plugin: &str, views: impl Iterator<Item = String>) -> SettingsDialogCall<'_> {
+        let keys: Vec<_> = views.map(|view| (plugin.to_owned(), view)).collect();
+        let mut active = self.0.lock();
+        for key in &keys {
+            *active.entry(key.clone()).or_default() += 1;
+        }
+        SettingsDialogCall(self, keys)
+    }
+
+    fn accepts(&self, event: &ide_host::plugins::PluginEvent) -> bool {
+        use ide_host::plugins::PluginEvent;
+        match event {
+            PluginEvent::RevealView { plugin_id, view, .. } | PluginEvent::ViewMessage { plugin_id, view, .. } => {
+                self.0.lock().contains_key(&(plugin_id.clone(), view.clone()))
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Drop for SettingsDialogCall<'_> {
+    fn drop(&mut self) {
+        let mut active = self.0.0.lock();
+        for key in &self.1 {
+            if let Some(count) = active.get_mut(key) {
+                *count -= 1;
+                if *count == 0 {
+                    active.remove(key);
+                }
+            }
+        }
+    }
+}
+
 struct ClientHandler {
     app: AppHandle,
     window: String,
+    attempt: u64,
     channels: Channels,
     connection: Arc<std::sync::OnceLock<std::sync::Weak<Connection>>>,
     taken_over: Arc<AtomicBool>,
+    git_logins: Logins,
 }
 
 impl ClientHandler {
+    /// A Git login for the dev container this window opened, and for no other remote project.
+    fn git_login(&self, request: &LoginRequest) -> LoginReply {
+        let connection = self.connection.get().and_then(std::sync::Weak::upgrade);
+        let Some(RemoteTarget::DevContainer { folder, .. }) = connection.map(|c| c.target.clone()) else {
+            return Err(String::new());
+        };
+        let state = self.app.state::<AppState>();
+        let mut shown = None;
+        let ask = async |question: String| {
+            let Some(askpass) = state.askpass.as_ref() else { return Ok(()) };
+            let (id, answer) = askpass.ask(question.clone());
+            shown = Some(id);
+            // In the container's own window: the focused one may be another project's, or closing.
+            let window = TauriSink { app: self.app.clone(), window: Some(self.window.clone()) };
+            let kind = ide_core::event::AskpassKind::Allow;
+            window.emit(ide_core::IdeEvent::Askpass { id, prompt: question, kind, remember: false });
+            let Ok((Some(answer), _)) = answer.await else { return Ok(()) };
+            crate::commands::ssh::git_login_set(self.app.state(), folder.clone(), Some(answer == "yes"))
+        };
+        let reply = self.git_logins.answer(request, &folder, &state.global_settings, &state.data_dir, ask);
+        let reply = tauri::async_runtime::block_on(reply);
+        if let Some(id) = shown {
+            crate::commands::ssh::ssh_askpass_answer(self.app.state(), id, None, false);
+        }
+        reply
+    }
+
     /// The server's windows are this window, and the phones' windows on its project, which it
     /// knows by their own labels.
     fn deliver(&self, m: EventMessage) {
@@ -625,6 +910,12 @@ impl ClientHandler {
         }
     }
 
+    /// Whether the window still takes this connection's events (see [`Connections::serves`]).
+    fn serves(&self) -> bool {
+        let connection = self.connection.get().and_then(std::sync::Weak::upgrade);
+        self.app.state::<AppState>().remote_dev.serves(&self.window, self.attempt, connection.as_ref())
+    }
+
     /// Whether this machine trusts the connection's project. Until it does, the server may not
     /// reach this machine's plugin keychain, OAuth listeners or plugin UI.
     fn trusted(&self) -> bool {
@@ -633,6 +924,22 @@ impl ClientHandler {
             .and_then(std::sync::Weak::upgrade)
             .is_some_and(|c| c.trusted_here(&self.app.state::<AppState>().host.trust) == Some(true))
     }
+
+    /// The key of the connection's project, whose plugins the server may act for.
+    fn project_key(&self) -> Result<String, (i64, String)> {
+        let connection = self.connection.get().and_then(std::sync::Weak::upgrade);
+        connection
+            .map(|c| c.project_key())
+            .ok_or_else(|| (ide_jsonrpc::codes::INVALID_REQUEST, "The connection is closed".into()))
+    }
+
+    /// The host whose saved passwords the server may use, whatever it asks for.
+    fn secrets_host(&self) -> Result<String, (i64, String)> {
+        let connection = self.connection.get().and_then(std::sync::Weak::upgrade);
+        connection
+            .and_then(|c| c.secrets_host.clone())
+            .ok_or_else(|| (ide_jsonrpc::codes::INVALID_REQUEST, "No passwords are kept for this remote host".into()))
+    }
 }
 
 impl Handler for ClientHandler {
@@ -640,41 +947,51 @@ impl Handler for ClientHandler {
         false
     }
 
+    fn on_closed(&self) {
+        self.git_logins.closed.cancel();
+    }
+
     fn on_notification(&self, method: &str, params: Value) {
         match method {
             "event" => match serde_json::from_value::<EventMessage>(params) {
                 Ok(m) => {
-                    if ide_host::rpc::client_accepts(&m.event, self.trusted()) {
+                    if self.serves() && ide_host::rpc::client_accepts(&m.event, self.trusted()) {
                         self.deliver(m);
                     }
                 }
                 Err(e) => tracing::warn!("remote event: {e}"),
             },
             // Plugin code of this window's project runs on the server.
-            ide_host::plugins::remote_host::EVENT_NOTIFICATION if self.trusted() => {
+            ide_host::plugins::remote_host::EVENT_NOTIFICATION if self.trusted() && self.serves() => {
                 match serde_json::from_value::<ide_host::plugins::remote_host::PluginEventMessage>(params) {
                     Ok(m) => {
                         if let Some(event) = ide_host::plugins::remote_host::sanitize_forwarded(m.event) {
-                            crate::commands::plugin::deliver_to(&self.window, event);
+                            let settings = m.window.is_some()
+                                && self
+                                    .connection
+                                    .get()
+                                    .and_then(std::sync::Weak::upgrade)
+                                    .is_some_and(|c| c.settings_dialogs.accepts(&event));
+                            if settings {
+                                crate::commands::plugin::deliver_to(
+                                    &crate::windows::settings_label(&self.window),
+                                    event,
+                                );
+                            } else {
+                                crate::commands::plugin::deliver_to(&self.window, event);
+                            }
                         }
                     }
                     Err(e) => tracing::warn!("remote plugin event: {e}"),
                 }
             }
-            "channel" => match serde_json::from_value::<ChannelMessage>(params) {
-                Ok(m) => {
-                    let channel = self.channels.lock().get(&m.id).cloned();
-                    if let Some(target) = channel {
-                        target(m.data);
-                    }
-                }
-                Err(e) => tracing::warn!("remote channel: {e}"),
-            },
-            _ => {}
+            GIT_LOGIN_DROPPED => params.as_u64().into_iter().for_each(|id| self.git_logins.dropped(id)),
+            _ => on_channel_notification(&self.channels, method, params),
         }
     }
 
     fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
+        use ide_host::client_secrets::{HOST_SECRET_REQUEST, HOST_SECRET_WRITE, HostSecret, HostSecretWrite};
         use ide_host::plugins::remote_host::{
             AUTH_REQUEST, AuthRequest, SECRET_REQUEST, SECRET_WRITE, SecretRequest, SecretWrite,
         };
@@ -684,26 +1001,54 @@ impl Handler for ClientHandler {
                 Ok(Value::Null)
             }
             // A remote plugin's request header needs a secret from this machine's keychain.
-            SECRET_REQUEST | SECRET_WRITE | AUTH_REQUEST if !self.trusted() => {
+            SECRET_REQUEST | SECRET_WRITE | AUTH_REQUEST | HOST_SECRET_REQUEST | HOST_SECRET_WRITE
+            | GIT_LOGIN_REQUEST
+                if !self.trusted() =>
+            {
                 Err((ide_jsonrpc::codes::INVALID_REQUEST, "Project is in Restricted Mode".into()))
             }
             SECRET_REQUEST => {
                 let r: SecretRequest =
                     serde_json::from_value(params).map_err(|e| (ide_jsonrpc::codes::INVALID_PARAMS, e.to_string()))?;
                 let state = self.app.state::<AppState>();
-                Ok(serde_json::to_value(state.plugins.declared_secret(&r.plugin, &r.name)).unwrap_or(Value::Null))
+                Ok(serde_json::to_value(state.plugins.declared_secret(Some(&self.project_key()?), &r.plugin, &r.name))
+                    .unwrap_or(Value::Null))
             }
             SECRET_WRITE => {
                 let request: SecretWrite =
                     serde_json::from_value(params).map_err(|e| (ide_jsonrpc::codes::INVALID_PARAMS, e.to_string()))?;
-                Ok(serde_json::to_value(self.app.state::<AppState>().plugins.remote_secret_write(request))
-                    .unwrap_or(Value::Null))
+                Ok(serde_json::to_value(
+                    self.app.state::<AppState>().plugins.remote_secret_write(Some(&self.project_key()?), request),
+                )
+                .unwrap_or(Value::Null))
+            }
+            // The remote host has no credential store of its own.
+            HOST_SECRET_REQUEST => {
+                let secret: HostSecret =
+                    serde_json::from_value(params).map_err(|e| (ide_jsonrpc::codes::INVALID_PARAMS, e.to_string()))?;
+                let value = self.app.state::<AppState>().host_secrets.get(&self.secrets_host()?, &secret);
+                Ok(serde_json::to_value(value).unwrap_or(Value::Null))
+            }
+            HOST_SECRET_WRITE => {
+                let write: HostSecretWrite =
+                    serde_json::from_value(params).map_err(|e| (ide_jsonrpc::codes::INVALID_PARAMS, e.to_string()))?;
+                let written = self.app.state::<AppState>().host_secrets.write(&self.secrets_host()?, &write);
+                Ok(serde_json::to_value(written).unwrap_or(Value::Null))
+            }
+            GIT_LOGIN_REQUEST => {
+                let request =
+                    serde_json::from_value(params).map_err(|e| (ide_jsonrpc::codes::INVALID_PARAMS, e.to_string()))?;
+                Ok(serde_json::to_value(self.git_login(&request)).unwrap_or(Value::Null))
             }
             AUTH_REQUEST => {
                 let request: AuthRequest =
                     serde_json::from_value(params).map_err(|e| (ide_jsonrpc::codes::INVALID_PARAMS, e.to_string()))?;
-                Ok(serde_json::to_value(self.app.state::<AppState>().plugins.remote_auth(&self.window, request))
-                    .unwrap_or(Value::Null))
+                Ok(serde_json::to_value(self.app.state::<AppState>().plugins.remote_auth(
+                    Some(&self.project_key()?),
+                    &self.window,
+                    request,
+                ))
+                .unwrap_or(Value::Null))
             }
             _ => Err((ide_jsonrpc::codes::METHOD_NOT_FOUND, format!("unhandled method {method}"))),
         }
@@ -731,7 +1076,8 @@ fn local_server_binary(os: &str, arch: &str) -> Option<std::path::PathBuf> {
 /// server by hand. Nothing says which version it is, so it is only used when this version's server
 /// cannot be downloaded.
 fn unversioned_server_binary(data: &std::path::Path, os: &str, arch: &str) -> Option<std::path::PathBuf> {
-    Some(data.join("server").join(format!("{os}-{arch}")).join("openidea-server")).filter(|p| p.is_file())
+    let dir = data.join("server").join(format!("{os}-{arch}"));
+    [SERVER_BIN, "openidea-server.exe"].map(|name| dir.join(name)).into_iter().find(|p| p.is_file())
 }
 
 /// Whether the server binary at `path` names `version` anywhere: every build embeds its own
@@ -788,25 +1134,18 @@ async fn download_server(
     .map_err(|e| IdeError::internal(e.to_string()))?
 }
 
-/// `uname -sm` → (`linux` | `macos`, `x86_64` | `aarch64`), as Rust names them.
-pub(crate) fn platform(uname: &str) -> (String, String) {
-    let mut parts = uname.split_whitespace();
-    let os = match parts.next().unwrap_or_default().to_ascii_lowercase().as_str() {
-        "darwin" => "macos".to_owned(),
-        other => other.to_owned(),
-    };
-    let arch = match parts.next().unwrap_or_default() {
-        "arm64" => "aarch64".to_owned(),
-        "amd64" => "x86_64".to_owned(),
-        other => other.to_owned(),
-    };
-    (os, arch)
+/// An absolute path on a server running `os`: never one this machine would read as a network
+/// share or a device (`//host/share`, `\\host\share`, `//./pipe`).
+fn server_path(path: &str, os: &str) -> bool {
+    if os == "windows" {
+        return ide_ssh::windows::native_path(path).as_deref() == Some(path);
+    }
+    path.starts_with('/') && !path.starts_with("//") && !path.contains('\\')
 }
 
-/// An absolute path on a server (Linux or macOS): never one this machine would read as a network
-/// share or a device (`//host/share`, `\\host\share`, `//./pipe`).
-fn server_path(path: &str) -> bool {
-    path.starts_with('/') && !path.starts_with("//") && !path.contains('\\')
+/// `path` of a project on a server running `os` as that machine's SFTP server names it.
+pub(crate) fn sftp_path(path: &str, os: &str) -> String {
+    (os == "windows").then(|| ide_ssh::windows::drive_path(path)).flatten().unwrap_or_else(|| path.to_owned())
 }
 
 /// What [`local_server`] settled on.
@@ -881,8 +1220,62 @@ pub(crate) async fn local_server(
     Ok(LocalServer::Binary { path: local, build, release_hash: release.then_some(hash) })
 }
 
-/// Makes sure this version of the server is installed on the host; returns its path.
-async fn ensure_server(state: &AppState, session: &ide_ssh::Session, progress: Arc<Progress>) -> IdeResult<String> {
+/// Parts untouched for this long are safe to drop: another window's in-progress upload keeps a recent mtime.
+const STALE_SERVER_PART_MINUTES: u32 = 30;
+
+/// Names a per-install temp upload file (another window may use its own).
+pub(crate) fn server_upload_part(remote_bin: &str, pid: u32, nanos: u128) -> String {
+    format!("{remote_bin}.{pid}-{nanos}.part")
+}
+
+/// `find` fragment that deletes old `openidea-server.*.part` files but not `keep` (in-progress elsewhere).
+pub(crate) fn stale_server_parts_cleanup(build_dir: &str, keep: &str) -> String {
+    let q = ide_ssh::shell::quote;
+    format!(
+        "find {} -maxdepth 1 -type f -name 'openidea-server.*.part' ! -name {} -mmin +{STALE_SERVER_PART_MINUTES} -delete",
+        q(build_dir),
+        q(keep),
+    )
+}
+
+/// An installed server, as its host starts it.
+enum InstalledServer {
+    /// Path of the binary on a Linux or macOS host.
+    Posix(String),
+    Windows(crate::remote_windows::Server),
+}
+
+impl InstalledServer {
+    /// The command line, for the host's login shell, that attaches to the host's backend.
+    fn attach_command(&self, path: &str, replace: bool) -> String {
+        match self {
+            Self::Posix(bin) => ide_ssh::shell::posix_command(&format!(
+                "{} --attach {}{} 2>&1",
+                ide_ssh::shell::tilde_quote(bin),
+                ide_ssh::shell::quote(if path.trim().is_empty() { "~" } else { path.trim() }),
+                if replace { " --replace" } else { "" },
+            )),
+            // `path` only finds the per-project backend of an old version; none ran on Windows.
+            Self::Windows(server) => server.attach_command(replace),
+        }
+    }
+
+    /// The folder of the binary is named after its build.
+    fn build(&self) -> &str {
+        let bin = match self {
+            Self::Posix(bin) => bin,
+            Self::Windows(server) => server.program(),
+        };
+        bin.rsplit('/').nth(1).unwrap_or_default()
+    }
+}
+
+/// Makes sure this version of the server is installed on the host.
+async fn ensure_server(
+    state: &AppState,
+    session: &ide_ssh::Session,
+    progress: Arc<Progress>,
+) -> IdeResult<InstalledServer> {
     progress(RemoteStage::Checking, None);
     let version = env!("CARGO_PKG_VERSION");
     let dir = install_dir(version);
@@ -890,29 +1283,37 @@ async fn ensure_server(state: &AppState, session: &ide_ssh::Session, progress: A
     let command = format!("echo {PROBE_MARK}; uname -sm; ls -d {}/*/openidea-server 2>/dev/null", q(&dir));
     let probe =
         tokio::time::timeout(OPEN_TIMEOUT, session.exec(&command, None)).await.map_err(open_timeout)??.stdout_str();
-    let probe = probe.split_once(PROBE_MARK).map_or(probe.as_str(), |(_, rest)| rest);
+    let probe = probe.split_once(PROBE_MARK).map_or("", |(_, rest)| rest);
     let mut lines = probe.lines().map(str::trim).filter(|l| !l.is_empty());
-    let (os, arch) = platform(lines.next().unwrap_or_default());
+    let uname = lines.next().unwrap_or_default();
+    if crate::remote_windows::may_be_windows(uname)
+        && let Some(server) = crate::remote_windows::ensure_server(state, session, version, progress.clone()).await?
+    {
+        return Ok(InstalledServer::Windows(server));
+    }
+    let (os, arch) = platform(uname);
     let installed: Vec<String> = lines.map(str::to_owned).collect();
     let (local, build, release_hash) =
         match local_server(state, version, &os, &arch, &installed, progress.clone()).await? {
-            LocalServer::Installed(bin) => return Ok(bin),
+            LocalServer::Installed(bin) => return Ok(InstalledServer::Posix(bin)),
             LocalServer::Binary { path, build, release_hash } => (path, build, release_hash),
         };
     if let Some(bin) = installed.iter().find(|b| b.ends_with(&format!("/{build}/openidea-server"))) {
-        return Ok(bin.to_string());
+        return Ok(InstalledServer::Posix(bin.to_string()));
     }
     let fs = ide_ssh::RemoteFs::new(session.sftp().await?);
     let remote_dir = fs.resolve(&dir).await;
     fs.close().await;
     let remote_dir = remote_dir?;
     let remote_bin = ide_ssh::sftp::join(&ide_ssh::sftp::join(&remote_dir, &build), "openidea-server");
+    let build_dir = ide_ssh::sftp::join(&remote_dir, &build);
     // Per install: another window may be installing the same build right now.
-    let tmp = format!(
-        "{remote_bin}.{}-{}.part",
+    let tmp = server_upload_part(
+        &remote_bin,
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos(),
     );
+    let part_name = std::path::Path::new(&tmp).file_name().unwrap().to_string_lossy();
     let started = std::time::Instant::now();
     progress(RemoteStage::Uploading, Some(0.0));
     let archive = if let Some(hash) = release_hash {
@@ -935,7 +1336,8 @@ async fn ensure_server(state: &AppState, session: &ide_ssh::Session, progress: A
     session
         .exec(
             &format!(
-                "chmod 755 {tmp} && mv -f {tmp} {bin} && find {dir} -mindepth 1 -maxdepth 1 ! -name {build} -exec rm -rf {{}} +",
+                "chmod 755 {tmp} && mv -f {tmp} {bin} && find {dir} -mindepth 1 -maxdepth 1 ! -name {build} -exec rm -rf {{}} + && {}",
+                stale_server_parts_cleanup(&build_dir, &part_name),
                 tmp = q(&tmp),
                 bin = q(&remote_bin),
                 dir = q(&remote_dir),
@@ -945,7 +1347,7 @@ async fn ensure_server(state: &AppState, session: &ide_ssh::Session, progress: A
         )
         .await?
         .into_stdout("installing openidea-server")?;
-    Ok(remote_bin)
+    Ok(InstalledServer::Posix(remote_bin))
 }
 
 /// The content hash of the server binary (cached per path, size and time).
@@ -967,9 +1369,9 @@ fn binary_hash(path: &std::path::Path) -> IdeResult<blake3::Hash> {
 
 // Bound individual server round trips. Installing a server and waiting for a
 // trust decision can legitimately take much longer.
-const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 
-fn open_timeout(_: tokio::time::error::Elapsed) -> IdeError {
+pub(crate) fn open_timeout(_: tokio::time::error::Elapsed) -> IdeError {
     IdeError::new(ide_core::error::ErrorKind::TimedOut, "The remote host did not respond while opening the project.")
 }
 
@@ -985,32 +1387,24 @@ async fn open_request<T: serde::de::DeserializeOwned>(
         .map_err(ide_host::rpc::error_from_reply)
 }
 
-async fn host_instance(peer: &Peer) -> IdeResult<String> {
+pub(crate) async fn host_instance(peer: &Peer) -> IdeResult<String> {
     let call = Invoke { window: SERVER_WINDOW.into(), cmd: "host_instance".into(), args: serde_json::json!({}) };
     open_request(peer, "invoke", call, OPEN_TIMEOUT).await
 }
 
 async fn attach_ssh(
     session: &ide_ssh::Session,
-    bin: &str,
+    server: &InstalledServer,
     path: &str,
     replace: bool,
     handler: Arc<dyn Handler>,
     tail: crate::remote_wsl::Tail,
 ) -> IdeResult<Peer> {
-    let attach_arg = if path.trim().is_empty() { "~" } else { path.trim() };
-    let stream = tokio::time::timeout(
-        OPEN_TIMEOUT,
-        session.exec_stream(&format!(
-            "{} --attach {}{} 2>&1",
-            ide_ssh::shell::tilde_quote(bin),
-            ide_ssh::shell::quote(attach_arg),
-            if replace { " --replace" } else { "" },
-        )),
-    )
-    .await
-    .map_err(open_timeout)?
-    .map_err(|e| IdeError::unavailable(format!("cannot start openidea-server: {e}")))?;
+    let command = server.attach_command(path, replace);
+    let stream = tokio::time::timeout(OPEN_TIMEOUT, session.exec_stream_raw(&command))
+        .await
+        .map_err(open_timeout)?
+        .map_err(|e| IdeError::unavailable(format!("cannot start openidea-server: {e}")))?;
     let (reader, writer) = tokio::io::split(stream);
     Ok(Peer::connect_with_output(reader, writer, handler, move |line| tail.push(line)))
 }
@@ -1057,14 +1451,29 @@ async fn initialize_server(
     Ok(info)
 }
 
+/// The folder `path` names on a server running `os`: `~` is its home, and a Windows drive path may
+/// come as the SFTP server names it (the connect dialog's folder list, a `ssh://` location).
+fn project_folder(path: &str, home: &str, os: &str) -> String {
+    let path = path.trim();
+    let windows = os == "windows";
+    let native = |p: &str| windows.then(|| ide_ssh::windows::native_path(p)).flatten().unwrap_or_else(|| p.to_owned());
+    if path.is_empty() || path == "~" {
+        return native(home);
+    }
+    match path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\").filter(|_| windows)) {
+        Some(rest) => native(&format!("{}/{rest}", home.trim_end_matches('/'))),
+        None => native(path),
+    }
+}
+
 /// A short-lived desktop client of the host daemon. Attaching doesn't open a project.
 /// A distinct client name keeps simultaneous grants from taking over each other's sessions.
 pub(crate) async fn attach_for_phone(state: &AppState, config: &str) -> IdeResult<Peer> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let session = state.ssh.session(config).await?;
-    let bin = ensure_server(state, &session, Arc::new(|_, _| {})).await?;
+    let server = ensure_server(state, &session, Arc::new(|_, _| {})).await?;
     let tail = crate::remote_wsl::Tail::default();
-    let peer = attach_ssh(&session, &bin, "~", false, Arc::new(ide_jsonrpc::NoopHandler), tail.clone()).await?;
+    let peer = attach_ssh(&session, &server, "~", false, Arc::new(ide_jsonrpc::NoopHandler), tail.clone()).await?;
     let client = format!("{}.phone-{}", desktop_id(state), NEXT.fetch_add(1, Ordering::Relaxed));
     initialize_server(&peer, &client, session.label(), &tail).await?;
     Ok(peer)
@@ -1088,6 +1497,24 @@ pub(crate) async fn attach_for_phone_iroh(state: &AppState, host_id: &str) -> Id
 #[tauri::command]
 #[specta::specta]
 pub async fn remote_connect(
+    window: Window,
+    state: State<'_, AppState>,
+    target: RemoteTarget,
+    path: String,
+    replace: bool,
+    switching: bool,
+    on_progress: Channel<RemoteProgress>,
+) -> IdeResult<RemoteProject> {
+    let location = remote_location(&target, &path);
+    // A window that reconnects in the background shows none of these failures.
+    connect(window, state, target, path, replace, switching, on_progress).await.inspect_err(|e| {
+        if e.kind != ide_core::error::ErrorKind::Cancelled {
+            tracing::warn!(kind = ?e.kind, "cannot connect to {location}: {e}");
+        }
+    })
+}
+
+async fn connect(
     window: Window,
     state: State<'_, AppState>,
     target: RemoteTarget,
@@ -1127,44 +1554,115 @@ pub async fn remote_connect(
     let handler = Arc::new(ClientHandler {
         app: window.app_handle().clone(),
         window: label.clone(),
+        attempt,
         channels: channels.clone(),
         connection: connection_slot.clone(),
         taken_over: taken_over.clone(),
+        git_logins: Logins::new(GIT_TURNS.clone()),
     });
     let tail = crate::remote_wsl::Tail::default();
+    let mut ports = Vec::new();
     let mut exec = None;
     let mut attached = None;
     let mut iroh_conn = None;
+    let secrets_host;
     let (peer, session, host, title_tag) = match &target {
         RemoteTarget::Ssh { config: id } => {
             let config = state.ssh.config(id)?;
             let session = state.ssh.session(id).await?;
-            let bin = ensure_server(&state, &session, progress.clone()).await?;
-            progress(RemoteStage::Starting, None);
-            let peer = attach_ssh(&session, &bin, &path, replace, handler, tail.clone()).await?;
+            // The shared session may be older than a change to `~/.ssh/config`.
+            secrets_host = Some(format!("ssh:{}", session.label()));
+            let attach = async {
+                let server = ensure_server(&state, &session, progress.clone()).await?;
+                progress(RemoteStage::Starting, None);
+                attach_ssh(&session, &server, &path, replace, handler, tail.clone()).await
+            };
+            let peer = attach.await.inspect_err(|e| {
+                // The shared session may have lost its network without noticing yet: try again on another.
+                if e.kind == ide_core::error::ErrorKind::TimedOut {
+                    state.ssh.forget(id, &session);
+                }
+            })?;
             (peer, Some(session), config.label(), config.label())
         }
         RemoteTarget::Wsl { distro } => {
             let bin = crate::remote_wsl::ensure_server(&state, distro, progress.clone()).await?;
             progress(RemoteStage::Starting, None);
+            secrets_host = match crate::remote_wsl::user(distro).await {
+                Ok(user) => Some(format!("wsl:{distro}:{user}")),
+                Err(e) => {
+                    tracing::warn!("saved passwords of {distro} are not available: {e}");
+                    None
+                }
+            };
             let attach_arg = if path.trim().is_empty() { "~" } else { path.trim() };
             let peer = crate::remote_wsl::spawn(distro, &bin, attach_arg, replace, handler, &tail)?;
             (peer, None, distro.clone(), format!("WSL: {distro}"))
         }
         RemoteTarget::DevContainer { folder, config } => {
-            let (peer, root, run) =
+            let (peer, root, run, hold) =
                 crate::remote_container::connect(&state, folder, config, replace, handler, &tail, &progress).await?;
             path = root;
-            // The MCP tools leave this container alone while a window is open in it.
-            attached = Some(state.host.dev_containers_attached.hold(run.container()));
+            // Its folder and configuration stay the same when another image or user takes its place.
+            secrets_host = None;
+            attached = Some(hold);
+            let (source, selected) = (folder.clone(), config.clone());
+            ports = tokio::task::spawn_blocking(move || {
+                ide_host::devcontainer::forward_ports(std::path::Path::new(&source), &selected)
+            })
+            .await
+            .unwrap_or_default();
             exec = Some(Arc::new(run));
             let name = std::path::Path::new(folder)
                 .file_name()
                 .map_or_else(|| folder.clone(), |n| n.to_string_lossy().into_owned());
             (peer, None, name.clone(), format!("Dev Container: {name}"))
         }
+        RemoteTarget::SshDevContainer { ssh, folder, config } => {
+            require_ssh_trust(&state.host.trust, ssh, folder, config)?;
+            let host = state.ssh.config(ssh)?.label();
+            let session = state.ssh.session(ssh).await?;
+            let attach = async {
+                let InstalledServer::Posix(server) = ensure_server(&state, &session, progress.clone()).await? else {
+                    return Err(IdeError::unavailable(
+                        "Reopening an SSH project in its dev container needs a Linux host.",
+                    ));
+                };
+                progress(RemoteStage::Container, None);
+                require_ssh_trust(&state.host.trust, ssh, folder, config)?;
+                // Only a window that lost its connection still holds this target.
+                let reattach = state.remote_dev.get(&label).filter(|c| c.target == target);
+                let request = ide_host::devcontainer_ssh::Request {
+                    folder: folder.into(),
+                    config: config.clone(),
+                    replace,
+                    reattach: reattach.and_then(|c| c.exec.as_ref().map(|exec| exec.up().clone())),
+                };
+                let opening = crate::remote_container::connect_over_ssh(
+                    &session, &host, &server, &request, handler, &tail, &progress,
+                );
+                // Dropped, it closes its channel, and with that the start on the host ends.
+                tokio::select! {
+                    biased;
+                    () = state.remote_dev.superseded(&label, attempt) => Err(IdeError::cancelled()),
+                    opened = opening => opened,
+                }
+            };
+            let (peer, opened, run) = attach.await.inspect_err(|e| {
+                if e.kind == ide_core::error::ErrorKind::TimedOut {
+                    state.ssh.forget(ssh, &session);
+                }
+            })?;
+            path = opened.up.folder;
+            ports = opened.ports;
+            secrets_host = None;
+            // Only port forwards hold the SSH session. File access goes into the container.
+            exec = Some(Arc::new(run));
+            (peer, None, host.clone(), format!("Dev Container: {host}"))
+        }
         RemoteTarget::Iroh { host: host_id } => {
             progress(RemoteStage::Starting, None);
+            secrets_host = Some(format!("iroh:{host_id}"));
             let (conn, name, send, recv) =
                 tokio::time::timeout(OPEN_TIMEOUT, state.iroh.open_rpc(host_id)).await.map_err(open_timeout)??;
             iroh_conn = Some(conn);
@@ -1173,7 +1671,12 @@ pub async fn remote_connect(
         }
     };
     let client = format!("{}.{label}", desktop_id(&state));
-    let info = initialize_server(&peer, &client, &host, &tail).await?;
+    let info = initialize_server(&peer, &client, &host, &tail).await.map_err(|e| match &target {
+        RemoteTarget::SshDevContainer { .. } if peer.is_closed() && tail.text().is_empty() => {
+            crate::remote_container::connection_lost(&host)
+        }
+        _ => e,
+    })?;
     if let Some(expected) = expected {
         let actual = host_instance(&peer).await.inspect_err(|_| peer.kill())?;
         if actual != expected {
@@ -1182,22 +1685,26 @@ pub async fn remote_connect(
         }
     }
     let commands: Vec<String> = crate::commands::routed().into_iter().map(str::to_owned).collect();
-    let root = if path.trim().is_empty() || path.trim() == "~" {
-        info.home.clone()
-    } else if let Some(rest) = path.trim().strip_prefix("~/") {
-        format!("{}/{rest}", info.home.trim_end_matches('/'))
-    } else {
-        path.trim().to_owned()
-    };
+    let root = project_folder(&path, &info.home, &info.os);
     progress(RemoteStage::Opening, None);
     let call =
         Invoke { window: SERVER_WINDOW.into(), cmd: "open_project".into(), args: serde_json::json!({ "path": root }) };
     let project: ide_host::ops::project::ProjectInfo = open_request(&peer, "invoke", call, OPEN_TIMEOUT).await?;
     // As the server resolved it (symlinks, a trailing `/`): the frontend compares it with the project's.
     let root = serde_json::to_value(&project.root).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or(root);
-    if !server_path(&root) {
+    if !server_path(&root, &info.os) {
         return Err(IdeError::invalid(format!("openidea-server opened an unexpected project folder: {root}")));
     }
+    let server_mismatch = if matches!(target, RemoteTarget::Iroh { .. }) {
+        let local_data = state.local_data_dir.clone();
+        let info_for_check = info.clone();
+        tokio::task::spawn_blocking(move || detect_iroh_server_mismatch(&local_data, &info_for_check))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
     let connection = Arc::new(Connection {
         peer,
         stopping: AtomicBool::new(false),
@@ -1207,10 +1714,15 @@ pub async fn remote_connect(
         root: root.clone(),
         display_name: project.display_name.clone(),
         host: host.clone(),
+        home: info.home.clone(),
+        secrets_host,
         os: info.os.clone(),
+        server_arch: info.arch.clone(),
         server_version: info.version.clone(),
+        server_mismatch: server_mismatch.clone(),
         commands: commands.clone(),
         channels,
+        settings_dialogs: SettingsDialogs::default(),
         next_channel: std::sync::atomic::AtomicU64::new(1),
         phones: Mutex::default(),
         session,
@@ -1224,13 +1736,19 @@ pub async fn remote_connect(
         _attached: attached,
     });
     let _ = connection_slot.set(Arc::downgrade(&connection));
-    if let RemoteTarget::DevContainer { folder, config } = &target {
-        forward_configured_ports(&connection, folder, config).await;
+    forward_configured_ports(&connection, ports).await;
+    if let RemoteTarget::DevContainer { folder, .. } = &target
+        && state.global_settings.read_effective(|s| s.vcs.git.share_with_containers)
+    {
+        let lent = tokio::time::timeout(Duration::from_secs(5), lend_git_identity(&connection.peer, folder)).await;
+        if !matches!(lent, Ok(Ok(()))) {
+            tracing::warn!("Git name and email for the dev container: {lent:?}");
+        }
     }
     if !state.remote_dev.publish(&label, attempt, connection.clone()) {
         tracing::debug!("{label}: remote connection superseded");
         connection.peer.kill();
-        connection.forwards.lock().clear();
+        connection.close_forwards();
         return Err(IdeError::cancelled());
     }
     let _ = window.set_title(&format!("{} [{title_tag}]", project.display_name));
@@ -1256,7 +1774,7 @@ pub async fn remote_connect(
             auth_plugins.forget_remote_loopbacks(&auth_window);
         }
         let Some(connection) = weak.upgrade() else { return };
-        connection.forwards.lock().clear();
+        connection.close_forwards();
         // Still the window's connection: not a disconnect or a replacement. If a replacement attempt
         // is currently in flight, defer the notification until it settles (discarding if it
         // succeeds, or firing if the replacement fails and leaves this dead connection active).
@@ -1326,20 +1844,25 @@ pub async fn remote_connect(
         server_version: info.version,
         os: info.os,
         idle_policy: info.idle_policy,
+        server_mismatch,
         commands,
         project,
     })
 }
 
-/// Sends the desktop's plugin languages, with the programs granted to them, to
-/// the window's server: `Workspace` contributions take effect where the project
-/// is. A server without the command answers an error, which is logged.
+/// Sends the desktop's plugin languages and `languageServers` entries, with
+/// the programs granted to them, to the window's server: `Workspace`
+/// contributions take effect where the project is. A server without the
+/// command answers an error, which is logged.
 pub async fn sync_plugin_languages(plugins: &ide_host::plugins::PluginHost, c: &Connection, _window: &str) {
     use ide_host::plugins::remote::{SYNC_COMMAND, SyncReport};
     let call = Invoke {
         window: SERVER_WINDOW.to_owned(),
         cmd: SYNC_COMMAND.into(),
-        args: serde_json::json!({ "languages": plugins.remote_languages_for(Some(&c.project_key())) }),
+        args: serde_json::json!({
+            "languages": plugins.remote_languages_for(Some(&c.project_key())),
+            "servers": plugins.remote_servers_for(Some(&c.project_key())),
+        }),
     };
     match c.peer.request::<_, SyncReport>("invoke", call, None).await {
         Ok(report) => {
@@ -1520,6 +2043,8 @@ pub struct RemoteSession {
     pub idle_policy: Option<RemoteIdlePolicy>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub taken_over: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_mismatch: Option<RemoteServerMismatch>,
 }
 
 /// The remote session of this window (a settings window: its parent's), if any.
@@ -1545,6 +2070,60 @@ pub async fn remote_devcontainer_check_requirements(
             std::path::Path::new(&folder),
             &config,
             &ide_docker::DockerEndpoint::Default,
+        )
+    })
+    .await
+    .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
+/// The dev container of a local folder when its configuration changed since the IDE built it:
+/// opening the folder starts the old container as it is.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_devcontainer_config_change(
+    state: State<'_, AppState>,
+    folder: String,
+    config: String,
+) -> IdeResult<Option<ide_host::devcontainer_built::DevContainerConfigChange>> {
+    let data_dir = state.host.local_data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        ide_host::devcontainer_built::config_change(
+            &data_dir,
+            &ide_docker::DockerEndpoint::Default,
+            std::path::Path::new(&folder),
+            &config,
+        )
+    })
+    .await
+    .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
+/// Removes `container`, the dev container of a local folder, so that opening the folder builds
+/// a new one. Refused while a window is open in it.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_devcontainer_remove(
+    state: State<'_, AppState>,
+    folder: String,
+    config: String,
+    container: String,
+) -> IdeResult<()> {
+    let (data_dir, folder) = (state.host.local_data_dir.clone(), std::path::PathBuf::from(folder));
+    if !state.host.trust.trusted(&folder).unwrap_or(false) {
+        return Err(IdeError::unavailable(format!("Trust {} before rebuilding its container.", folder.display())));
+    }
+    if state.host.dev_containers_attached.contains(&container) {
+        return Err(IdeError::unavailable("The dev container is open in a window. Close that window to rebuild it."));
+    }
+    tokio::task::spawn_blocking(move || {
+        ide_host::devcontainer_built::remove_container(
+            &data_dir,
+            &ide_docker::DockerEndpoint::Default,
+            &folder,
+            &config,
+            &container,
         )
     })
     .await
@@ -1783,7 +2362,7 @@ fn forward_route(target: &RemoteTarget, host: Option<&str>) -> Option<ForwardRou
     match (target, host) {
         (RemoteTarget::Ssh { .. }, None) => Some(ForwardRoute::Ssh),
         (RemoteTarget::Ssh { .. }, Some(_)) => None,
-        (RemoteTarget::DevContainer { .. }, _) => Some(ForwardRoute::Container),
+        (RemoteTarget::DevContainer { .. } | RemoteTarget::SshDevContainer { .. }, _) => Some(ForwardRoute::Container),
         (RemoteTarget::Iroh { .. }, None) => Some(ForwardRoute::Iroh),
         (RemoteTarget::Iroh { .. }, Some(_)) => None,
         (RemoteTarget::Wsl { .. }, None) => Some(ForwardRoute::Wsl),
@@ -1845,35 +2424,31 @@ async fn forward_web_url(c: &Connection, url: &str) -> IdeResult<String> {
             };
             let local = forward.port();
             c.web_forwards.lock().push((remote, forward));
+            // Lost while the port was opened: nobody closes it any more.
+            if c.peer.is_closed() {
+                c.close_forwards();
+                return Err(IdeError::unavailable("Remote project is disconnected"));
+            }
             local
         }
     };
     Ok(format!("http://127.0.0.1:{local}/{path}"))
 }
 
-/// Forwards the `forwardPorts` of the dev container's configuration (the local folder's).
-async fn forward_configured_ports(c: &Connection, folder: &str, config: &str) {
-    let local = std::path::PathBuf::from(folder);
-    let config = config.to_owned();
-    let ports = tokio::task::spawn_blocking(move || {
-        let path = match config.trim() {
-            "" => ide_workspace::devcontainer::find(&local),
-            config => Some(local.join(config)),
-        };
-        path.map(|path| {
-            ide_workspace::devcontainer::load_file(&path).map(|c| {
-                let own = c.forward_ports.into_iter().map(|port| (None, port));
-                own.chain(c.forward_host_ports.into_iter().map(|(host, port)| (Some(host), port))).collect::<Vec<_>>()
-            })
-        })
-        .transpose()
-    })
-    .await;
-    let ports = match ports {
-        Ok(Ok(Some(ports))) => ports,
-        Ok(Ok(None)) => return,
-        result => return tracing::warn!("{}: forwardPorts: {result:?}", c.host),
-    };
+/// Whose turn it is in each project, whichever window asks.
+static GIT_TURNS: std::sync::LazyLock<Turns> = std::sync::LazyLock::new(Default::default);
+
+/// Gives the container this computer's Git name and email, for what it doesn't say itself.
+async fn lend_git_identity(peer: &Peer, folder: &str) -> Result<(), String> {
+    let (folder, stop) = (std::path::PathBuf::from(folder), ide_core::CancellationToken::new());
+    let _stop = stop.clone().drop_guard();
+    let identity = tokio::task::spawn_blocking(move || ide_vcs::user_identity(&folder, &stop)).await;
+    let identity = identity.map_err(|e| e.to_string())?.map_err(|e| e.message)?;
+    peer.request::<_, Value>(GIT_IDENTITY, identity, None).await.map(drop).map_err(|e| e.to_string())
+}
+
+/// Forwards the `forwardPorts` of the dev container's configuration.
+async fn forward_configured_ports(c: &Connection, ports: Vec<ForwardKey>) {
     for key in ports {
         if c.forwards.lock().iter().any(|(forwarded, _)| *forwarded == key) {
             continue;
@@ -1964,9 +2539,369 @@ pub async fn remote_stop_backend(window: Window, state: State<'_, AppState>) -> 
         }
     }
     c.peer.kill();
-    c.forwards.lock().clear();
+    c.close_forwards();
     crate::window_groups::notify_changed(window.app_handle());
     Ok(())
+}
+
+/// How an active P2P host's `openidea-server` was updated.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum RemoteUpgradeMethod {
+    /// Downloaded and verified directly from GitHub/CNB releases on the remote host.
+    Release,
+    /// Streamed from this desktop's local/cached binary over a dedicated P2P QUIC stream.
+    Upload,
+    /// Installed and restarted in the background through the host's linked SSH configuration.
+    Ssh,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteUpgradeResult {
+    pub version: String,
+    pub build: String,
+    pub method: RemoteUpgradeMethod,
+}
+
+const P2P_UPGRADE_CHUNK_BYTES: usize = 256 * 1024;
+const P2P_UPGRADE_RECONNECT_TIMEOUT: Duration = Duration::from_secs(25);
+const DOGFOOD_MARKER_FILE: &str = ".dogfood-build-id";
+
+fn has_local_server_override(local_data_dir: &std::path::Path, version: &str, os: &str, arch: &str) -> bool {
+    if local_server_binary(os, arch).is_some() {
+        return true;
+    }
+    let cached = ide_tools::server::cached_path(local_data_dir, version, os, arch);
+    cached.is_file() && cached.parent().is_some_and(|dir| dir.join(DOGFOOD_MARKER_FILE).is_file())
+}
+
+fn is_missing_remote_command(e: &IdeError) -> bool {
+    e.message.contains("is not available remotely")
+}
+
+async fn open_iroh_upgrade_peer(c: &Connection) -> IdeResult<Peer> {
+    let quic =
+        c.iroh.as_ref().ok_or_else(|| IdeError::unavailable("P2P connection is not available for server upgrade"))?;
+    let (send, recv) = ide_pair::open_rpc_stream(quic)
+        .await
+        .map_err(|e| IdeError::unavailable(format!("cannot open upgrade stream to {}: {e}", c.host)))?;
+    let peer = Peer::connect(recv, send, Arc::new(ide_jsonrpc::NoopHandler));
+    let upgrade_client = format!("{}-upgrade", c.client_id);
+    if let Err(e) = peer
+        .request::<_, ServerInfo>(
+            "initialize",
+            serde_json::json!({ "version": ide_host::rpc::PROTOCOL_VERSION, "client": upgrade_client }),
+            None,
+        )
+        .await
+    {
+        peer.kill();
+        return Err(ide_host::rpc::error_from_reply(e));
+    }
+    Ok(peer)
+}
+
+async fn upgrade_over_p2p_release(state: &AppState, c: &Connection, app_version: &str) -> IdeResult<(String, String)> {
+    let source = server_release_source(state);
+    let peer = open_iroh_upgrade_peer(c).await?;
+    let call = Invoke {
+        window: SERVER_WINDOW.into(),
+        cmd: "host_upgrade_release".into(),
+        args: serde_json::json!({
+            "version": app_version,
+            "preferMirror": source.prefer_mirror,
+            "updaterPubkey": source.updater_pubkey,
+        }),
+    };
+    let reply = tokio::time::timeout(Duration::from_secs(300), peer.request::<_, Value>("invoke", call, None))
+        .await
+        .map_err(|_| {
+            IdeError::new(
+                ide_core::error::ErrorKind::TimedOut,
+                format!("Timed out downloading openidea-server on {}", c.host),
+            )
+        })
+        .and_then(|r| r.map_err(ide_host::rpc::error_from_reply));
+    peer.kill();
+    let value = reply?;
+    let version = value.get("version").and_then(Value::as_str).unwrap_or(app_version).to_owned();
+    let build = value.get("build").and_then(Value::as_str).unwrap_or_default().to_owned();
+    Ok((version, build))
+}
+
+async fn upgrade_over_p2p_upload(
+    state: &AppState,
+    c: &Connection,
+    app_version: &str,
+    progress: Arc<Progress>,
+) -> IdeResult<(String, String)> {
+    use base64::Engine as _;
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+    use std::io::Write as _;
+
+    let (local_path, expected_build, release_hash) =
+        match local_server(state, app_version, &c.os, &c.server_arch, &[], progress.clone()).await? {
+            LocalServer::Binary { path, build, release_hash } => (path, build, release_hash),
+            LocalServer::Installed(_) => {
+                return Err(IdeError::unavailable(format!(
+                    "No local openidea-server {app_version} binary is available for {}-{}",
+                    c.os, c.server_arch
+                )));
+            }
+        };
+
+    let peer = open_iroh_upgrade_peer(c).await?;
+    let begin = Invoke {
+        window: SERVER_WINDOW.into(),
+        cmd: "host_upgrade_begin".into(),
+        args: serde_json::json!({
+            "version": app_version,
+            "expectedBuild": expected_build,
+            "compressed": true,
+        }),
+    };
+    let begin_reply = match peer.request::<_, Value>("invoke", begin, None).await {
+        Ok(v) => v,
+        Err(e) => {
+            peer.kill();
+            return Err(ide_host::rpc::error_from_reply(e));
+        }
+    };
+    let upload_id = begin_reply
+        .get("uploadId")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| IdeError::internal("remote host returned an invalid upload id"))?;
+
+    progress(RemoteStage::Uploading, Some(0.0));
+    let compressed = match tokio::task::spawn_blocking(move || -> IdeResult<Vec<u8>> {
+        if let Some(hash) = release_hash
+            && let Some(archive) = ide_tools::server::matching_archive(&local_path, hash)
+        {
+            return Ok(archive);
+        }
+        let raw = std::fs::read(&local_path)?;
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(&raw)?;
+        Ok(encoder.finish()?)
+    })
+    .await
+    .map_err(|e| IdeError::internal(e.to_string()))
+    .and_then(|r| r)
+    {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            let cancel = Invoke {
+                window: SERVER_WINDOW.into(),
+                cmd: "host_upgrade_cancel".into(),
+                args: serde_json::json!({ "uploadId": upload_id }),
+            };
+            let _ = peer.request::<_, Value>("invoke", cancel, None).await;
+            peer.kill();
+            return Err(e);
+        }
+    };
+
+    let total = compressed.len().max(1);
+    let mut sent = 0usize;
+    for chunk in compressed.chunks(P2P_UPGRADE_CHUNK_BYTES) {
+        let data = base64::engine::general_purpose::STANDARD.encode(chunk);
+        let call = Invoke {
+            window: SERVER_WINDOW.into(),
+            cmd: "host_upgrade_chunk".into(),
+            args: serde_json::json!({ "uploadId": upload_id, "data": data }),
+        };
+        if let Err(e) = peer.request::<_, Value>("invoke", call, None).await {
+            let cancel = Invoke {
+                window: SERVER_WINDOW.into(),
+                cmd: "host_upgrade_cancel".into(),
+                args: serde_json::json!({ "uploadId": upload_id }),
+            };
+            let _ = peer.request::<_, Value>("invoke", cancel, None).await;
+            peer.kill();
+            return Err(ide_host::rpc::error_from_reply(e));
+        }
+        sent += chunk.len();
+        progress(RemoteStage::Uploading, Some((sent as f64 / total as f64).min(1.0)));
+    }
+
+    progress(RemoteStage::Starting, None);
+    let apply = Invoke {
+        window: SERVER_WINDOW.into(),
+        cmd: "host_upgrade_apply".into(),
+        args: serde_json::json!({ "uploadId": upload_id }),
+    };
+    let apply_reply = tokio::time::timeout(Duration::from_secs(60), peer.request::<_, Value>("invoke", apply, None))
+        .await
+        .map_err(|_| {
+            IdeError::new(
+                ide_core::error::ErrorKind::TimedOut,
+                format!("Timed out applying openidea-server update on {}", c.host),
+            )
+        })
+        .and_then(|r| r.map_err(ide_host::rpc::error_from_reply));
+    peer.kill();
+    let value = apply_reply?;
+    let version = value.get("version").and_then(Value::as_str).unwrap_or(app_version).to_owned();
+    let build = value.get("build").and_then(Value::as_str).unwrap_or(&expected_build).to_owned();
+    Ok((version, build))
+}
+
+async fn upgrade_via_linked_ssh(
+    state: &AppState,
+    ssh_id: &str,
+    progress: Arc<Progress>,
+) -> IdeResult<(String, String)> {
+    let session = state.ssh.session(ssh_id).await?;
+    let server = ensure_server(state, &session, progress.clone()).await?;
+    progress(RemoteStage::Starting, None);
+    // Without input the relay ends as soon as the new backend has answered.
+    tokio::time::timeout(Duration::from_secs(45), session.exec_raw(&server.attach_command("~", true), None))
+        .await
+        .map_err(|_| {
+            IdeError::new(
+                ide_core::error::ErrorKind::TimedOut,
+                format!("Timed out restarting openidea-server on {}", session.label()),
+            )
+        })??
+        .into_stdout("restarting openidea-server")?;
+    Ok((env!("CARGO_PKG_VERSION").to_owned(), server.build().to_owned()))
+}
+
+async fn wait_for_restarted_iroh_host(state: &AppState, host_id: &str, old_instance: Option<&str>) -> IdeResult<()> {
+    let deadline = tokio::time::Instant::now() + P2P_UPGRADE_RECONNECT_TIMEOUT;
+    let mut backoff = Duration::from_millis(250);
+    let mut last_error = None;
+    while tokio::time::Instant::now() < deadline {
+        state.iroh.evict(host_id).await;
+        match state.iroh.open_rpc(host_id).await {
+            Ok((_conn, _name, send, recv)) => {
+                let probe = Peer::connect(recv, send, Arc::new(ide_jsonrpc::NoopHandler));
+                let ready = match tokio::time::timeout(
+                    Duration::from_secs(5),
+                    probe.request::<_, ServerInfo>(
+                        "initialize",
+                        serde_json::json!({ "version": ide_host::rpc::PROTOCOL_VERSION, "client": "upgrade-probe" }),
+                        None,
+                    ),
+                )
+                .await
+                {
+                    Ok(Ok(_)) => match host_instance(&probe).await {
+                        Ok(instance) if old_instance != Some(instance.as_str()) => true,
+                        Ok(_) => false,
+                        Err(e) => {
+                            last_error = Some(e.message);
+                            false
+                        }
+                    },
+                    Ok(Err(e)) => {
+                        last_error = Some(ide_host::rpc::error_from_reply(e).message);
+                        false
+                    }
+                    Err(_) => false,
+                };
+                probe.kill();
+                if ready {
+                    return Ok(());
+                }
+            }
+            Err(e) => last_error = Some(e.message),
+        }
+        tokio::time::sleep(backoff).await;
+        backoff = (backoff * 2).min(Duration::from_secs(1));
+    }
+    Err(IdeError::new(
+        ide_core::error::ErrorKind::TimedOut,
+        format!(
+            "openidea-server restarted, but did not become reachable over P2P in time{}",
+            last_error.map(|e| format!(" ({e})")).unwrap_or_default()
+        ),
+    ))
+}
+
+/// Updates `openidea-server` on the active P2P (`iroh://`) remote host, restarts the daemon, and
+/// waits until the upgraded server is ready to accept a P2P reconnect.
+///
+/// Order of strategies:
+/// 1. Release builds without a local/dogfood override ask the host to download and verify the
+///    signed release binary directly (`host_upgrade_release`), falling back to QUIC upload if the
+///    host cannot reach GitHub/CNB.
+/// 2. Dogfood/local builds stream the desktop's staged binary over a dedicated QUIC bi-stream
+///    (`host_upgrade_begin`/`chunk`/`apply`).
+/// 3. Older servers that predate P2P self-upgrade fall back to the host's linked SSH config.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_upgrade_server(
+    window: Window,
+    state: State<'_, AppState>,
+    on_progress: Channel<RemoteProgress>,
+) -> IdeResult<RemoteUpgradeResult> {
+    let c = connection(&window, &state)?;
+    let RemoteTarget::Iroh { host: host_id } = c.target.clone() else {
+        return Err(IdeError::invalid("P2P server upgrade is only available for P2P (iroh) remote windows."));
+    };
+    if c.stopping.swap(true, Ordering::AcqRel) {
+        return Err(IdeError::unavailable("The remote backend is already stopping or updating."));
+    }
+    let progress: Arc<Progress> = Arc::new(move |stage, fraction| {
+        let _ = on_progress.send(RemoteProgress { stage, fraction });
+    });
+    let app_version = env!("CARGO_PKG_VERSION");
+    let old_instance = host_instance(&c.peer).await.ok();
+    let local_override = has_local_server_override(&state.local_data_dir, app_version, &c.os, &c.server_arch);
+
+    let outcome: IdeResult<(String, String, RemoteUpgradeMethod)> = async {
+        let mut predates_p2p = false;
+        if !local_override {
+            progress(RemoteStage::Downloading, None);
+            match upgrade_over_p2p_release(&state, &c, app_version).await {
+                Ok((version, build)) => return Ok((version, build, RemoteUpgradeMethod::Release)),
+                Err(e) if is_missing_remote_command(&e) => predates_p2p = true,
+                Err(e) => {
+                    tracing::warn!(host = %c.host, error = %e.message, "host-side release download failed; falling back to P2P binary upload");
+                }
+            }
+        }
+        if !predates_p2p {
+            match upgrade_over_p2p_upload(&state, &c, app_version, progress.clone()).await {
+                Ok((version, build)) => return Ok((version, build, RemoteUpgradeMethod::Upload)),
+                Err(e) if is_missing_remote_command(&e) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        // Older remote daemon predating `host_upgrade_*`: use linked SSH if configured.
+        let linked_ssh = state.iroh.hosts().into_iter().find(|h| h.id == host_id).and_then(|h| h.ssh_config);
+        let Some(ssh_id) = linked_ssh else {
+            return Err(IdeError::unavailable(format!(
+                "openidea-server on {} predates P2P self-upgrade. Update openidea-server on {} once (or link an SSH \
+                 configuration in Remote Development Settings) to enable one-click P2P upgrades.",
+                c.host, c.host
+            )));
+        };
+        let (version, build) = upgrade_via_linked_ssh(&state, &ssh_id, progress.clone()).await?;
+        Ok((version, build, RemoteUpgradeMethod::Ssh))
+    }
+    .await;
+
+    let (version, build, method) = match outcome {
+        Ok(res) => res,
+        Err(e) => {
+            c.stopping.store(false, Ordering::Release);
+            return Err(e);
+        }
+    };
+
+    progress(RemoteStage::Starting, None);
+    c.peer.kill();
+    if !matches!(method, RemoteUpgradeMethod::Ssh) {
+        // Give the old daemon a moment to finish its reply flush and begin exec replacement.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    wait_for_restarted_iroh_host(&state, &host_id, old_instance.as_deref()).await?;
+    Ok(RemoteUpgradeResult { version, build, method })
 }
 
 /// Runs a command on the window's remote server; `args` and the result are JSON
@@ -1988,7 +2923,7 @@ pub async fn remote_invoke(
         .remote_dev
         .get(&label)
         .ok_or_else(|| IdeError::unavailable("this window is not connected to a remote host"))?;
-    let batch_execution = cmd == "db_execute_stream";
+    let batch_execution = cmd == "db_execute_stream" || cmd == "db_execute_file_stream";
     let mut finite_channel = None;
     if let Value::Object(map) = &mut args {
         for (name, v) in map {
@@ -2008,6 +2943,27 @@ pub async fn remote_invoke(
             }
         }
     }
+    let _settings_call = if matches!(cmd.as_str(), "plugin_run_command" | "plugin_view_event")
+        && window.label() == crate::windows::settings_label(&label)
+        && let Some(plugin) = args["pluginId"].as_str()
+    {
+        let view = args["view"].as_str();
+        Some(
+            c.settings_dialogs.begin(
+                plugin,
+                state
+                    .plugins
+                    .ui_items("dialogs")
+                    .into_iter()
+                    .filter(|item| {
+                        item.plugin_id == plugin && item.decl["modeless"] != true && view.is_none_or(|v| v == item.key)
+                    })
+                    .map(|item| item.key),
+            ),
+        )
+    } else {
+        None
+    };
     let mirrored = (cmd == "doc_edit").then(|| args.clone());
     let web_url = cmd == "web_url";
     let call = Invoke { window: SERVER_WINDOW.into(), cmd, args };
@@ -2020,12 +2976,13 @@ pub async fn remote_invoke(
         if batch_execution
             && !c.peer.is_closed()
             && e.kind == ide_core::error::ErrorKind::Protocol
-            && e.message == "command db_execute_stream is not available remotely"
+            && (e.message == "command db_execute_stream is not available remotely"
+                || e.message == "command db_execute_file_stream is not available remotely")
         {
             // The console can use the old command. This rejection happens before execution.
             e
         } else {
-            lost_connection_error(older_server_error(e, &c.server_version, &c.host), &c)
+            lost_connection_error(older_server_error(e, &c.target, &c.server_version, &c.host), &c)
         }
     })?;
     if web_url && let Some(url) = result.as_str() {
@@ -2035,6 +2992,160 @@ pub async fn remote_invoke(
         mirror_edit(window.app_handle(), &c, &label, window.label(), edit);
     }
     Ok(result.to_string())
+}
+
+/// What the New Project window may run on a host: no project is open there to trust.
+const NEW_PROJECT_COMMANDS: [&str; 8] = [
+    "cancel_request",
+    "scaffold_catalog",
+    "scaffold_create",
+    "scaffold_free_name",
+    "scaffold_options",
+    "scaffold_requirements",
+    "scaffold_target_taken",
+    "sdk_detect",
+];
+
+/// The host a New Project window creates its project on. Dropping it disconnects;
+/// a command still running holds it until it ends.
+pub struct NewProjectHost {
+    target: RemoteTarget,
+    server: tokio::sync::OnceCell<NewProjectServer>,
+}
+
+struct NewProjectServer {
+    peer: Peer,
+    info: ServerInfo,
+    channels: Channels,
+    next_channel: std::sync::atomic::AtomicU64,
+}
+
+impl Drop for NewProjectServer {
+    fn drop(&mut self) {
+        self.peer.kill();
+    }
+}
+
+/// [`NewProjectHost`]s by window label.
+pub type NewProjectHosts = Mutex<HashMap<String, Arc<NewProjectHost>>>;
+
+/// Reuse the window's connection until it closes or the user chooses another host.
+fn new_project_host(hosts: &NewProjectHosts, window: &str, target: &RemoteTarget) -> Arc<NewProjectHost> {
+    let mut hosts = hosts.lock();
+    if let Some(host) = hosts.get(window)
+        && &host.target == target
+        && !host.server.get().is_some_and(|s| s.peer.is_closed())
+    {
+        return host.clone();
+    }
+    let host = Arc::new(NewProjectHost { target: target.clone(), server: tokio::sync::OnceCell::new() });
+    hosts.insert(window.to_owned(), host.clone());
+    host
+}
+
+/// Forwards the values of streaming arguments; nothing else concerns a window without a project.
+struct ChannelHandler(Channels);
+
+impl Handler for ChannelHandler {
+    fn on_notification(&self, method: &str, params: Value) {
+        on_channel_notification(&self.0, method, params);
+    }
+
+    fn on_request(&self, method: &str, _params: Value) -> Result<Value, (i64, String)> {
+        Err((ide_jsonrpc::codes::METHOD_NOT_FOUND, format!("unhandled method {method}")))
+    }
+}
+
+/// Attach without opening a project, as in [`attach_for_phone`].
+async fn attach_for_new_project(state: &AppState, target: &RemoteTarget) -> IdeResult<NewProjectServer> {
+    let tail = crate::remote_wsl::Tail::default();
+    let channels = Channels::default();
+    let handler = Arc::new(ChannelHandler(channels.clone()));
+    let (peer, name) = match target {
+        RemoteTarget::Wsl { distro } => {
+            let bin = crate::remote_wsl::ensure_server(state, distro, Arc::new(|_, _| {})).await?;
+            (crate::remote_wsl::spawn(distro, &bin, "~", false, handler, &tail)?, distro.clone())
+        }
+        RemoteTarget::Ssh { config } => {
+            let session = state.ssh.session(config).await?;
+            let bin = ensure_server(state, &session, Arc::new(|_, _| {})).await?;
+            (attach_ssh(&session, &bin, "~", false, handler, tail.clone()).await?, session.label().to_owned())
+        }
+        _ => return Err(IdeError::invalid("New Project requires SSH or WSL")),
+    };
+    // A previous connection may still be finishing a request after a switch away and back.
+    let client = format!("{}.new-project-{}", desktop_id(state), uuid::Uuid::new_v4());
+    let info = initialize_server(&peer, &client, &name, &tail).await.inspect_err(|_| peer.kill())?;
+    Ok(NewProjectServer { peer, info, channels, next_channel: std::sync::atomic::AtomicU64::new(1) })
+}
+
+/// Probes and creation must agree on the parent directory, including a host's `~` and SFTP drives.
+fn ssh_project_location(args: &mut Value, home: &str, os: &str) -> IdeResult<()> {
+    let Some(location) = args.get_mut("location") else { return Ok(()) };
+    let path = project_folder(location.as_str().unwrap_or_default(), home, os);
+    if !server_path(&path, os) {
+        return Err(IdeError::invalid("Enter an absolute location"));
+    }
+    *location = Value::String(path);
+    Ok(())
+}
+
+/// Like [`remote_invoke`], for the New Project window on an SSH host or WSL distribution.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_new_project_invoke(
+    window: Window,
+    state: State<'_, AppState>,
+    target: RemoteTarget,
+    cmd: String,
+    args: String,
+    on_channel: Channel<ChannelFrame>,
+) -> IdeResult<String> {
+    if !NEW_PROJECT_COMMANDS.contains(&cmd.as_str()) {
+        return Err(IdeError::invalid(format!("{cmd} is not a New Project command")));
+    }
+    let mut args: Value = serde_json::from_str(&args).map_err(|e| IdeError::invalid(format!("arguments: {e}")))?;
+    let host = new_project_host(&state.new_project_hosts, window.label(), &target);
+    let server = host.server.get_or_try_init(|| attach_for_new_project(&state, &target)).await?;
+    let mut cmd = cmd;
+    if matches!(target, RemoteTarget::Ssh { .. }) {
+        let location = if cmd == "scaffold_create" {
+            cmd = "scaffold_create_new".into();
+            args.get_mut("req").ok_or_else(|| IdeError::invalid("missing project request"))?
+        } else {
+            &mut args
+        };
+        ssh_project_location(location, &server.info.home, &server.info.os)?;
+    }
+    for v in args.as_object_mut().into_iter().flat_map(|map| map.values_mut()) {
+        if let Some(id) = v.get("$channel").and_then(Value::as_u64) {
+            let channel = on_channel.clone();
+            let own = server.next_channel.fetch_add(1, Ordering::Relaxed);
+            let target: ChannelTarget = Arc::new(move |data| {
+                let _ = channel.send(ChannelFrame { id, data: data.to_string() });
+            });
+            server.channels.lock().insert(own, target);
+            *v = serde_json::json!({ "$channel": own });
+        }
+    }
+    let call = Invoke { window: SERVER_WINDOW.into(), cmd, args };
+    let reply = invoke_reply(&server.peer, call, OPEN_TIMEOUT).await.map_err(|e| {
+        if server.peer.is_closed() && matches!(target, RemoteTarget::Ssh { .. }) {
+            IdeError::unavailable("Lost the connection to the SSH host")
+        } else {
+            e
+        }
+    })?;
+    Ok(reply.to_string())
+}
+
+/// Where a WSL project's Linux path is on this Windows machine; `None` for other targets.
+fn local_import_destination(to: &str, target: &RemoteTarget) -> Option<std::path::PathBuf> {
+    match target {
+        RemoteTarget::Wsl { distro } => Some(ide_core::wsl::windows_path(to, distro)),
+        _ => None,
+    }
 }
 
 /// A client OS file belongs to this machine even when its destination is remote.
@@ -2050,13 +3161,26 @@ pub async fn remote_import_local(
 ) -> IdeResult<Vec<String>> {
     let label = AppState::owner_window(window.label());
     let c = state.remote_dev.get(label).ok_or_else(|| IdeError::unavailable("Remote project is disconnected"))?;
-    let Some(session) = c.session.clone() else {
-        return Err(IdeError::unavailable("Importing local files is not supported in a WSL project yet"));
-    };
     let cancel = state.host.begin_request(request);
     let result = async {
+        // WSL files are reachable through `\\wsl.localhost\<distro>` (or a mounted drive), so
+        // the desktop can copy a dropped Windows file straight into the distribution.
+        if let Some(destination) = local_import_destination(&to, &c.target) {
+            let (from, cancel) = (from.clone(), cancel.clone());
+            let mut before = move |_: &std::path::Path| match cancel.is_cancelled() {
+                true => Err(IdeError::cancelled()),
+                false => Ok(()),
+            };
+            tokio::task::spawn_blocking(move || ide_workspace::file_ops::copy_with(&from, &destination, &mut before))
+                .await
+                .map_err(|e| IdeError::internal(format!("WSL import task failed: {e}")))??;
+            return Ok(Vec::new());
+        }
+        let Some(session) = c.session.clone() else {
+            return Err(unsupported_transfer_error("Importing local files", &c.target));
+        };
         let fs = ide_ssh::RemoteFs::new(session.sftp().await?);
-        let result = ide_remote::import::import_local(&fs, &from, &to, &cancel).await;
+        let result = ide_remote::import::import_local(&fs, &from, &sftp_path(&to, &c.os), &cancel).await;
         fs.close().await;
         result
     }
@@ -2091,8 +3215,9 @@ pub async fn remote_download_local(
     let label = AppState::owner_window(window.label());
     let c = state.remote_dev.get(label).ok_or_else(|| IdeError::unavailable("Remote project is disconnected"))?;
     let Some(session) = c.session.clone() else {
-        return Err(IdeError::unavailable("Downloading files is not supported in a WSL project yet"));
+        return Err(unsupported_transfer_error("Downloading files", &c.target));
     };
+    let paths: Vec<String> = paths.iter().map(|p| sftp_path(p, &c.os)).collect();
     let cancel = state.host.begin_request(request);
     let result = async {
         let fs = ide_ssh::RemoteFs::new(session.sftp().await?);
@@ -2109,11 +3234,73 @@ pub async fn remote_download_local(
     result
 }
 
-/// A command the server does not know, from a server of another version than this app: says so,
-/// instead of the bare JSON-RPC error.
-fn older_server_error(e: IdeError, server_version: &str, host: &str) -> IdeError {
+/// Compares a P2P server's reported version and binary build hash against this desktop build
+/// (checking any locally staged or cached `openidea-server` without downloading over the network).
+fn detect_iroh_server_mismatch(
+    local_data_dir: &std::path::Path,
+    info: &ide_host::rpc::ServerInfo,
+) -> Option<RemoteServerMismatch> {
+    let app_version = env!("CARGO_PKG_VERSION");
+    let local_bin = local_server_binary(&info.os, &info.arch).or_else(|| {
+        let cached = ide_tools::server::cached_path(local_data_dir, app_version, &info.os, &info.arch);
+        cached.is_file().then_some(cached)
+    });
+    let expected_build = local_bin.and_then(|p| binary_hash(&p).ok()).map(|h| h.to_hex()[..16].to_owned());
+    compare_iroh_server_build(info, app_version, expected_build)
+}
+
+fn compare_iroh_server_build(
+    info: &ide_host::rpc::ServerInfo,
+    app_version: &str,
+    expected_build: Option<String>,
+) -> Option<RemoteServerMismatch> {
+    if info.version != app_version {
+        return Some(RemoteServerMismatch {
+            server_version: info.version.clone(),
+            app_version: app_version.to_owned(),
+            server_build: info.build.clone(),
+            expected_build,
+        });
+    }
+    // Servers predating `ServerInfo.build` never send a build hash; same-version servers whose
+    // hash differs from a locally staged/cached binary (e.g. dogfood builds) also mismatch.
+    let build_mismatch = match (&info.build, &expected_build) {
+        (None, _) => true,
+        (Some(server), Some(expected)) => server != expected,
+        (Some(_), None) => false,
+    };
+    build_mismatch.then(|| RemoteServerMismatch {
+        server_version: info.version.clone(),
+        app_version: app_version.to_owned(),
+        server_build: info.build.clone(),
+        expected_build,
+    })
+}
+
+/// A command the server does not know, from a server of another version or build than this app:
+/// says so instead of the bare JSON-RPC error.
+fn older_server_error(e: IdeError, target: &RemoteTarget, server_version: &str, host: &str) -> IdeError {
     let app = env!("CARGO_PKG_VERSION");
-    if server_version == app || !e.message.contains("is not available remotely") {
+    if !e.message.contains("is not available remotely") {
+        return e;
+    }
+    if matches!(target, RemoteTarget::Iroh { .. }) {
+        let message = if server_version != app {
+            format!(
+                "openidea-server {server_version} on {host} does not match OpenIDEA {app}: {}. Update \
+                 openidea-server on {host} or reconnect over SSH to update it.",
+                e.message
+            )
+        } else {
+            format!(
+                "openidea-server on {host} is an older build than this OpenIDEA app: {}. Update openidea-server on \
+                 {host} or reconnect over SSH to update it.",
+                e.message
+            )
+        };
+        return IdeError::unavailable(message);
+    }
+    if server_version == app {
         return e;
     }
     IdeError::unavailable(format!(
@@ -2129,18 +3316,58 @@ fn lost_connection_error(e: IdeError, c: &Connection) -> IdeError {
     if c.peer.is_closed() { IdeError::unavailable(format!("Lost the connection to {}", c.host)) } else { e }
 }
 
-// Snapshot reads are one-shot requests; a silent host must not leave them pending forever.
+// Read-only requests the user is waiting on. Saves, edits, VCS, run and
+// long searches stay unbounded: a timeout would not prove the server stopped.
+const INTERACTIVE_READ_COMMANDS: &[&str] = &[
+    "docker_detect",
+    "docker_test",
+    "lsp_completion",
+    "lsp_document_highlights",
+    "lsp_goto",
+    "lsp_goto_definition",
+    "lsp_goto_implementation",
+    "lsp_gotos",
+    "lsp_hover",
+    "lsp_hover_append",
+    "lsp_implementation_locations",
+    "lsp_implementations",
+    "lsp_inline_completion",
+    "lsp_mouse_hover",
+    "lsp_resolve_completion",
+    "lsp_signature_help",
+    "lsp_signature_info",
+    "lsp_snapshot_completion",
+    "lsp_source_definition",
+    "web_goto",
+];
+
+const INTERACTIVE_TIMEOUT_MESSAGE: &str = "The remote host did not respond. Try again.";
+
+fn interactive_read_timeout(cmd: &str) -> bool {
+    INTERACTIVE_READ_COMMANDS.contains(&cmd)
+}
+
+// Snapshot reads and interactive editor requests are one-shot; a silent host
+// must not leave them pending forever.
 async fn invoke_reply(peer: &Peer, call: Invoke, snapshot_timeout: std::time::Duration) -> IdeResult<Value> {
     let timeout = match call.cmd.as_str() {
         // The desktop still needs these replies after remote_connect publishes the session.
         "project_trust_status" | "project_trust_set" | "project_current" => {
             return open_request(peer, "invoke", call, snapshot_timeout).await;
         }
-        "agent_entries" => Some("Loading the conversation timed out. Try again."),
+        "agent_entries" | "agent_conversation" => Some("Loading the conversation timed out. Try again."),
         "agent_providers" => Some("Loading agents timed out. Try again."),
         _ => None,
     };
     let reply = peer.request("invoke", &call, None);
+    if interactive_read_timeout(&call.cmd) {
+        // The host itself waits up to 40 s for a language server that starts or is busy
+        // (`ide-lsp`'s START_WAIT and LONG_TIMEOUT); only a silent host takes longer.
+        return tokio::time::timeout(snapshot_timeout * 2, reply)
+            .await
+            .map_err(|_| IdeError::new(ide_core::error::ErrorKind::TimedOut, INTERACTIVE_TIMEOUT_MESSAGE))?
+            .map_err(ide_host::rpc::error_from_reply);
+    }
     match timeout {
         Some(message) => tokio::time::timeout(snapshot_timeout, reply)
             .await
@@ -2153,6 +3380,26 @@ async fn invoke_reply(peer: &Peer, call: Invoke, snapshot_timeout: std::time::Du
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_dialog_routes_are_scoped_to_the_call_and_plugin() {
+        use ide_host::plugins::PluginEvent;
+        let routes = SettingsDialogs::default();
+        let reveal =
+            |id: &str, view: &str| PluginEvent::RevealView { plugin_id: id.into(), view: view.into(), anchor: None };
+        let reply =
+            PluginEvent::ViewMessage { plugin_id: "notes".into(), view: "password".into(), message: "ok".into() };
+        let outer = routes.begin("notes", std::iter::once("password".into()));
+        assert!(routes.accepts(&reveal("notes", "password")));
+        assert!(!routes.accepts(&reveal("notes", "editor")));
+        assert!(!routes.accepts(&reveal("other", "password")));
+        let inner = routes.begin("notes", std::iter::once("password".into()));
+        drop(outer);
+        assert!(routes.accepts(&reply));
+        drop(inner);
+        assert!(!routes.accepts(&reply));
+        assert!(!routes.accepts(&reveal("notes", "password")));
+    }
 
     #[test]
     fn servers_verify_against_the_updater_key_from_the_app_config() {
@@ -2177,6 +3424,8 @@ mod tests {
         let cases = [
             (RemoteTarget::Wsl { distro: "Ubuntu-24.04".into() }, "/home/me/app", "wsl://Ubuntu-24.04/home/me/app"),
             (RemoteTarget::Ssh { config: "my box".into() }, "/srv/app", "ssh://my%20box/srv/app"),
+            (RemoteTarget::Ssh { config: "win".into() }, "C:/src/app", "ssh://win/C:/src/app"),
+            (RemoteTarget::Iroh { host: "win".into() }, "C:/src/app", "iroh://win/C:/src/app"),
             (
                 RemoteTarget::DevContainer { folder: "/work/app".into(), config: "devcontainer.json".into() },
                 "/workspaces/app",
@@ -2186,6 +3435,15 @@ mod tests {
                 RemoteTarget::DevContainer { folder: "/work/app".into(), config: String::new() },
                 "/workspaces/app",
                 "devcontainer://%2Fwork%2Fapp/workspaces/app",
+            ),
+            (
+                RemoteTarget::SshDevContainer {
+                    ssh: "dev:1".into(),
+                    folder: "/srv/my app".into(),
+                    config: ".devcontainer/py/devcontainer.json".into(),
+                },
+                "/workspaces/app",
+                "ssh-devcontainer://dev%3A1:%2Fsrv%2Fmy%20app:.devcontainer%2Fpy%2Fdevcontainer.json/workspaces/app",
             ),
             (RemoteTarget::Iroh { host: "abc123endpoint".into() }, "/home/me/app", "iroh://abc123endpoint/home/me/app"),
         ];
@@ -2213,9 +3471,50 @@ mod tests {
     }
 
     #[test]
+    fn wsl_local_import_maps_the_linux_path_to_the_windows_share() {
+        let wsl = RemoteTarget::Wsl { distro: "Ubuntu".into() };
+        assert_eq!(
+            local_import_destination("/home/me/app", &wsl),
+            Some(ide_core::wsl::share_root("Ubuntu").join("home").join("me").join("app"))
+        );
+        assert_eq!(local_import_destination("/home/me/app", &RemoteTarget::Ssh { config: "box".into() }), None);
+    }
+
+    #[test]
+    fn unsupported_transfer_errors_name_the_project_kind() {
+        let container = RemoteTarget::DevContainer { folder: "/work/app".into(), config: String::new() };
+        let wsl = RemoteTarget::Wsl { distro: "Ubuntu".into() };
+        let iroh = RemoteTarget::Iroh { host: "abc123endpoint".into() };
+        let ssh = RemoteTarget::Ssh { config: "box".into() };
+        assert_eq!(
+            unsupported_transfer_error("Downloading files", &container).message,
+            "Downloading files is not supported in a dev container project yet"
+        );
+        assert_eq!(
+            unsupported_transfer_error("Downloading files", &wsl).message,
+            "Downloading files is not supported in a WSL project yet"
+        );
+        assert_eq!(
+            unsupported_transfer_error("Importing local files", &iroh).message,
+            "Importing local files is not supported in a P2P project yet"
+        );
+        assert_eq!(
+            unsupported_transfer_error("Importing local files", &ssh).message,
+            "Importing local files is not supported in an SSH project yet"
+        );
+        for target in [&container, &wsl, &iroh, &ssh] {
+            let e = unsupported_transfer_error("Downloading files", target);
+            assert_eq!(e.kind, ide_core::error::ErrorKind::Unavailable);
+            assert!(!e.message.contains("WSL") || matches!(target, RemoteTarget::Wsl { .. }));
+        }
+    }
+
+    #[test]
     fn a_command_missing_on_a_server_of_another_version_says_which_versions() {
+        let ssh = RemoteTarget::Ssh { config: "box".into() };
+        let iroh = RemoteTarget::Iroh { host: "abc123endpoint".into() };
         let missing = || IdeError::unavailable("-32601: command web_url is not available remotely");
-        let e = older_server_error(missing(), "0.1.32", "box");
+        let e = older_server_error(missing(), &ssh, "0.1.32", "box");
         assert_eq!(e.kind, ide_core::error::ErrorKind::Unavailable);
         assert!(
             e.message.starts_with(&format!(
@@ -2226,10 +3525,77 @@ mod tests {
             e.message
         );
         assert!(e.message.contains("command web_url is not available remotely"), "{}", e.message);
-        // The same version, or another error: unchanged.
-        assert_eq!(older_server_error(missing(), env!("CARGO_PKG_VERSION"), "box").message, missing().message);
-        let other = older_server_error(IdeError::unavailable("No such file"), "0.1.32", "box");
+        // The same version over SSH, or another error: unchanged.
+        assert_eq!(older_server_error(missing(), &ssh, env!("CARGO_PKG_VERSION"), "box").message, missing().message);
+        let other = older_server_error(IdeError::unavailable("No such file"), &ssh, "0.1.32", "box");
         assert_eq!(other.message, "No such file");
+
+        // Over P2P, both cross-version and same-version missing commands explain how to update instead of SSH reopen.
+        let p2p_ver = older_server_error(missing(), &iroh, "0.1.32", "box");
+        assert!(p2p_ver.message.contains("does not match OpenIDEA"), "{}", p2p_ver.message);
+        assert!(p2p_ver.message.contains("reconnect over SSH"), "{}", p2p_ver.message);
+        assert!(!p2p_ver.message.contains("Reopen the remote project"), "{}", p2p_ver.message);
+
+        let p2p_same = older_server_error(missing(), &iroh, env!("CARGO_PKG_VERSION"), "box");
+        assert!(p2p_same.message.contains("is an older build"), "{}", p2p_same.message);
+        assert!(p2p_same.message.contains("command web_url is not available remotely"), "{}", p2p_same.message);
+    }
+
+    #[test]
+    fn p2p_server_mismatch_detects_version_missing_build_and_dogfood_hash_differences() {
+        let info = |version: &str, build: Option<&str>| ide_host::rpc::ServerInfo {
+            version: version.into(),
+            protocol: ide_host::rpc::PROTOCOL_VERSION,
+            os: "linux".into(),
+            arch: "aarch64".into(),
+            home: "/home/me".into(),
+            build: build.map(str::to_owned),
+            idle_policy: None,
+        };
+        // Version mismatch always flags.
+        let m = compare_iroh_server_build(&info("0.1.59", Some("aaaa1111bbbb2222")), "0.1.60", None).unwrap();
+        assert_eq!(m.server_version, "0.1.59");
+        assert_eq!(m.app_version, "0.1.60");
+        // Older server without `build` flags even with same version and no local binary.
+        assert!(compare_iroh_server_build(&info("0.1.60", None), "0.1.60", None).is_some());
+        // Same version with a build hash and no locally staged binary: no false positive.
+        assert!(compare_iroh_server_build(&info("0.1.60", Some("aaaa1111bbbb2222")), "0.1.60", None).is_none());
+        // Same version with a different local dogfood binary hash: flags mismatch.
+        let m = compare_iroh_server_build(
+            &info("0.1.60", Some("aaaa1111bbbb2222")),
+            "0.1.60",
+            Some("cccc3333dddd4444".into()),
+        )
+        .unwrap();
+        assert_eq!(m.server_build.as_deref(), Some("aaaa1111bbbb2222"));
+        assert_eq!(m.expected_build.as_deref(), Some("cccc3333dddd4444"));
+        // Matching version and build hash: clean.
+        assert!(
+            compare_iroh_server_build(
+                &info("0.1.60", Some("cccc3333dddd4444")),
+                "0.1.60",
+                Some("cccc3333dddd4444".into()),
+            )
+            .is_none()
+        );
+    }
+
+    // The cleanup is a POSIX command for the remote host; Windows has no `sh` or `touch -t` for it.
+    #[cfg(unix)]
+    #[test]
+    fn stale_server_parts_cleanup_drops_only_old_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let build = dir.path();
+        let foreign = build.join("openidea-server.99999-111.part");
+        let stale = build.join("openidea-server.88888-222.part");
+        std::fs::write(&foreign, b"x").unwrap();
+        std::fs::write(&stale, b"x").unwrap();
+        let set_old = format!("touch -t 202401010000 {}", stale.display());
+        std::process::Command::new("sh").arg("-c").arg(&set_old).status().unwrap();
+        let cmd = stale_server_parts_cleanup(build.to_str().unwrap(), foreign.file_name().unwrap().to_str().unwrap());
+        std::process::Command::new("sh").arg("-c").arg(&cmd).status().unwrap();
+        assert!(foreign.exists(), "a recent .part from another install must stay");
+        assert!(!stale.exists(), "an old .part must be removed");
     }
 
     #[test]
@@ -2291,6 +3657,40 @@ mod tests {
         peer.kill();
     }
 
+    #[tokio::test]
+    async fn interactive_reads_time_out_when_the_host_never_replies() {
+        let (client, _silent_host) = tokio::io::duplex(4096);
+        let (reader, writer) = tokio::io::split(client);
+        let peer = Peer::connect(reader, writer, Arc::new(ide_jsonrpc::NoopHandler));
+        let timeout = Duration::from_millis(10);
+        for cmd in INTERACTIVE_READ_COMMANDS {
+            let call = Invoke { window: "main".into(), cmd: (*cmd).into(), args: serde_json::json!({}) };
+            let error = invoke_reply(&peer, call, timeout).await.unwrap_err();
+            assert_eq!(error.kind, ide_core::error::ErrorKind::TimedOut, "{cmd}");
+            assert_eq!(error.message, INTERACTIVE_TIMEOUT_MESSAGE, "{cmd}");
+        }
+        peer.kill();
+    }
+
+    #[tokio::test]
+    async fn writes_vcs_and_run_commands_wait_when_the_host_never_replies() {
+        let (client, _silent_host) = tokio::io::duplex(4096);
+        let (reader, writer) = tokio::io::split(client);
+        let peer = Peer::connect(reader, writer, Arc::new(ide_jsonrpc::NoopHandler));
+        let timeout = Duration::from_millis(10);
+        for cmd in ["doc_save", "doc_edit", "doc_autosave", "vcs_commit", "run_start", "lsp_references"] {
+            assert!(!interactive_read_timeout(cmd), "{cmd}");
+            let call = Invoke { window: "main".into(), cmd: cmd.into(), args: serde_json::json!({}) };
+            let reply = invoke_reply(&peer, call, timeout);
+            tokio::pin!(reply);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(40), &mut reply).await.is_err(),
+                "{cmd} must keep waiting"
+            );
+        }
+        peer.kill();
+    }
+
     /// A server that reports its project as trusted.
     struct TrustingServer;
 
@@ -2328,10 +3728,15 @@ mod tests {
             root: root.into(),
             display_name: "app".into(),
             host: "host".into(),
+            home: "/home/dev".into(),
+            secrets_host: None,
             os: "linux".into(),
+            server_arch: "x86_64".into(),
             server_version: env!("CARGO_PKG_VERSION").into(),
+            server_mismatch: None,
             commands: Vec::new(),
             channels: Arc::default(),
+            settings_dialogs: SettingsDialogs::default(),
             next_channel: std::sync::atomic::AtomicU64::new(1),
             phones: Mutex::default(),
             session: None,
@@ -2372,13 +3777,61 @@ mod tests {
         assert!(connections.publish("main", active_attempt, active.clone()));
 
         let replacement_attempt = connections.begin("main");
-        connections.cancel("main");
+        // What it is waiting for ends with it.
+        tokio::join!(connections.superseded("main", replacement_attempt), async { connections.cancel("main") });
         assert!(Arc::ptr_eq(&connections.get("main").unwrap(), &active));
 
         let replacement = Arc::new(connected(RemoteTarget::Ssh { config: "b".into() }, "/srv/b"));
         assert!(!connections.publish("main", replacement_attempt, replacement.clone()));
         assert!(Arc::ptr_eq(&connections.get("main").unwrap(), &active));
 
+        active.forwards.lock().push(((None, 80), Forward::Wsl(80)));
+        active.web_forwards.lock().push((81, Forward::Wsl(81)));
+        connections.disconnect("main");
+        assert!(active.forwards.lock().is_empty() && active.web_forwards.lock().is_empty());
+        replacement.peer.kill();
+    }
+
+    #[tokio::test]
+    async fn a_superseded_attempt_no_longer_serves_the_window() {
+        let connections = Connections::default();
+        // The connect of a tab closed while it was starting the server; the next tab reuses its label.
+        let closed = connections.begin("project-2");
+        assert!(connections.serves("project-2", closed, None));
+        connections.disconnect("project-2");
+        assert!(!connections.serves("project-2", closed, None));
+        let reopened = connections.begin("project-2");
+        assert!(!connections.serves("project-2", closed, None));
+        let stale = Arc::new(connected(RemoteTarget::Ssh { config: "box".into() }, "/home/dev/project/sub"));
+        assert!(!connections.publish("project-2", closed, stale.clone()));
+        assert!(!connections.serves("project-2", closed, Some(&stale)));
+        // The newer connect gets its events before and after it publishes.
+        assert!(connections.serves("project-2", reopened, None));
+        let current = Arc::new(connected(RemoteTarget::Ssh { config: "box".into() }, "/home/dev/project"));
+        assert!(connections.publish("project-2", reopened, current.clone()));
+        assert!(connections.serves("project-2", reopened, Some(&current)));
+        // Other windows are not affected.
+        assert!(!connections.serves("project-3", reopened, Some(&current)));
+        stale.peer.kill();
+        current.peer.kill();
+    }
+
+    #[tokio::test]
+    async fn a_published_connection_serves_the_window_until_replaced_or_dropped() {
+        let connections = Connections::default();
+        let first = connections.begin("main");
+        let active = Arc::new(connected(RemoteTarget::Ssh { config: "box".into() }, "/srv/app"));
+        assert!(connections.publish("main", first, active.clone()));
+        // A replacement (the P2P switch, Reconnect) is starting: the published connection keeps the window.
+        let second = connections.begin("main");
+        assert!(connections.serves("main", first, Some(&active)));
+        assert!(connections.serves("main", second, None));
+        let replacement = Arc::new(connected(RemoteTarget::Iroh { host: "box".into() }, "/srv/app"));
+        assert!(connections.publish("main", second, replacement.clone()));
+        assert!(!connections.serves("main", first, Some(&active)));
+        assert!(connections.serves("main", second, Some(&replacement)));
+        connections.disconnect("main");
+        assert!(!connections.serves("main", second, Some(&replacement)));
         active.peer.kill();
         replacement.peer.kill();
     }
@@ -2388,7 +3841,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let trust = ide_host::trust::TrustStore::load(&tmp.path().join("config"), &tmp.path().join("data"));
         let c = connected(RemoteTarget::Ssh { config: "box".into() }, "/srv/app");
-        for class in [TrustClass::OutsideRestricted, TrustClass::Trusted] {
+        for class in [TrustClass::OutsideRestricted, TrustClass::OutsideProject, TrustClass::Trusted] {
             let error = c.authorize(&trust, class).unwrap_err();
             assert_eq!(error.kind, ide_core::error::ErrorKind::Unavailable);
         }
@@ -2407,6 +3860,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ssh_dev_containers_follow_their_source_project_but_route_inside_the_container() {
+        let tmp = tempfile::tempdir().unwrap();
+        let trust = ide_host::trust::TrustStore::load(tmp.path(), tmp.path());
+        let source = connected(RemoteTarget::Ssh { config: "box".into() }, "/srv/app");
+        let target =
+            RemoteTarget::SshDevContainer { ssh: "box".into(), folder: source.root.clone(), config: String::new() };
+        let container = connected(target.clone(), "/workspace");
+        assert!(require_ssh_trust(&trust, "box", "/srv/app", "").is_err());
+        trust.decide_remote(&source.target_key(), &source.root, true, false).unwrap();
+        assert!(require_ssh_trust(&trust, "box", "/srv/app", ".devcontainer/py/devcontainer.json").is_ok());
+        assert!(require_ssh_trust(&trust, "another", "/srv/app", "").is_err());
+        assert!(require_ssh_trust(&trust, "box", "/srv/app", "../other/devcontainer.json").is_err());
+        assert_eq!(container.trusted_here(&trust), Some(true));
+        assert_eq!(forward_route(&target, None), Some(ForwardRoute::Container));
+        assert_eq!(forward_route(&target, Some("db")), Some(ForwardRoute::Container));
+        assert_ne!(source.project_key(), container.project_key());
+        trust.decide_remote(&source.target_key(), &source.root, false, false).unwrap();
+        assert_eq!(container.trusted_here(&trust), Some(false));
+        assert!(parse_remote_location("ssh-devcontainer://box/workspaces/app").is_none());
+    }
+
+    #[tokio::test]
+    async fn reopening_an_ssh_container_finds_its_window_by_source_even_before_up() {
+        let connections = Connections::default();
+        let target = |ssh: &str, config: &str| RemoteTarget::SshDevContainer {
+            ssh: ssh.into(),
+            folder: "/srv/app".into(),
+            config: config.into(),
+        };
+        let attempt = connections.begin("project");
+        let container = Arc::new(connected(target("box", ""), "/workspaces/app"));
+        assert!(connections.publish("project", attempt, container.clone()));
+        assert_eq!(connections.window_of(&target("box", ""), "/srv/app").as_deref(), Some("project"));
+        assert!(connections.window_of(&target("other", ""), "/srv/app").is_none());
+        assert!(connections.window_of(&target("box", ".devcontainer/db/devcontainer.json"), "/srv/app").is_none());
+        assert!(connections.window_of(&RemoteTarget::Ssh { config: "box".into() }, "/srv/app").is_none());
+        connections.disconnect("project");
+        assert!(connections.window_of(&target("box", ""), "/srv/app").is_none());
+    }
+
+    #[tokio::test]
     async fn a_dev_container_follows_its_local_folder() {
         let tmp = tempfile::tempdir().unwrap();
         let folder = tmp.path().join("app");
@@ -2422,11 +3916,42 @@ mod tests {
     }
 
     #[test]
+    fn new_project_location_uses_the_ssh_servers_home_and_drives() {
+        let mut args = serde_json::json!({ "location": "~/work" });
+        ssh_project_location(&mut args, "/home/dev", "linux").unwrap();
+        assert_eq!(args["location"], "/home/dev/work");
+        args["location"] = "C:/local".into();
+        assert!(ssh_project_location(&mut args, "/home/dev", "linux").is_err());
+        args["location"] = "/C:/work".into();
+        ssh_project_location(&mut args, "C:/Users/dev", "windows").unwrap();
+        assert_eq!(args["location"], "C:/work");
+    }
+
+    #[test]
     fn a_server_project_folder_is_never_a_share_or_device_here() {
-        assert!(server_path("/home/me/app"));
+        assert!(server_path("/home/me/app", "linux"));
+        assert!(server_path("C:/src/app", "windows"));
+        assert!(!server_path("C:/src/app", "linux"));
         for path in [r"\\host\share", "//host/share", "//./pipe/x", "//?/UNC/host/share", "home/me", r"/home/a\b", ""] {
-            assert!(!server_path(path), "{path}");
+            assert!(!server_path(path, "linux"), "{path}");
+            assert!(!server_path(path, "windows"), "{path}");
         }
+    }
+
+    #[test]
+    fn a_typed_or_browsed_folder_is_named_as_the_server_names_it() {
+        let win = |path| project_folder(path, r"C:\Users\me", "windows");
+        assert_eq!(win("~"), "C:/Users/me");
+        assert_eq!(win("~/src/app"), "C:/Users/me/src/app");
+        assert_eq!(win(r"~\src"), "C:/Users/me/src");
+        assert_eq!(win("/D:/src/app"), "D:/src/app");
+        assert_eq!(win(r" D:\src\app "), "D:/src/app");
+        let linux = |path| project_folder(path, "/home/me", "linux");
+        assert_eq!(linux(""), "/home/me");
+        assert_eq!(linux("~/app"), "/home/me/app");
+        assert_eq!(linux("/C:/app"), "/C:/app");
+        assert_eq!(sftp_path("C:/src/a.rs", "windows"), "/C:/src/a.rs");
+        assert_eq!(sftp_path("/src/a.rs", "linux"), "/src/a.rs");
     }
 
     #[test]
@@ -2434,6 +3959,17 @@ mod tests {
         assert_eq!(platform("Linux x86_64"), ("linux".into(), "x86_64".into()));
         assert_eq!(platform("Darwin arm64"), ("macos".into(), "aarch64".into()));
         assert_eq!(platform("Linux aarch64"), ("linux".into(), "aarch64".into()));
+    }
+
+    #[test]
+    fn dogfood_marker_switches_p2p_upgrade_to_local_upload() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = ide_tools::server::cached_path(dir.path(), "0.1.60", "linux", "aarch64");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, b"release").unwrap();
+        assert!(!has_local_server_override(dir.path(), "0.1.60", "linux", "aarch64"));
+        std::fs::write(bin.parent().unwrap().join(DOGFOOD_MARKER_FILE), b"0123456789abcdef\n").unwrap();
+        assert!(has_local_server_override(dir.path(), "0.1.60", "linux", "aarch64"));
     }
 
     #[test]
@@ -2446,11 +3982,14 @@ mod tests {
 }
 
 ide_command::desktop_domain!(
+    remote_bootstrap_folders,
     remote_bootstrap_list,
     remote_cancel_connect,
     remote_connect,
     remote_current,
     remote_devcontainer_check_requirements,
+    remote_devcontainer_config_change,
+    remote_devcontainer_remove,
     remote_devcontainer_resources,
     remote_devcontainer_set_limits,
     remote_disconnect,
@@ -2459,9 +3998,11 @@ ide_command::desktop_domain!(
     remote_forwarded_ports,
     remote_import_local,
     remote_invoke,
+    remote_new_project_invoke,
     remote_stop_backend,
     remote_stop_forwarding,
     remote_trust_remove_location,
     remote_trust_set,
     remote_trust_status,
+    remote_upgrade_server,
 );
