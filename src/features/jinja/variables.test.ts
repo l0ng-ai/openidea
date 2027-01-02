@@ -3,6 +3,7 @@ import { EditorState } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
 import type { EditorDocContext } from "@/editor/api";
 import { jinja, jinjaHtml } from "@/editor/core/cm/jinja";
+import { docScan, scanJinja } from "./scan";
 import { variableCompletion, variableCompletionExtension } from "./variables";
 
 const PAGE = "/p/app/templates/page.html.j2";
@@ -298,5 +299,65 @@ describe("Jinja template variable completion", () => {
     expect(await builtinLabels("{% for x in xs %}{% en")).toContain("endfor");
     expect(await builtinLabels("{% set x = 1 %}{{ x|up")).toContain("upper");
     expect(await builtinLabels("{{ ra")).toContain("range");
+  });
+
+  it("scans each document version once and follows edits", () => {
+    const state = EditorState.create({ doc: "{% set x = 1 %}{{  }}", extensions: [jinjaHtml()] });
+    const first = docScan(state.doc);
+    expect(docScan(state.doc)).toBe(first);
+    expect(first.text).toBe("{% set x = 1 %}{{  }}");
+    const pos = first.text.indexOf("{{") + 3;
+    expect(labels(variableCompletion(new CompletionContext(state, pos, true)))).toEqual(["x"]);
+
+    const prefix = "{% set y = 2 %}";
+    const edited = state.update({ changes: { from: 0, insert: prefix } }).state;
+    expect(edited.doc).not.toBe(state.doc);
+    expect(docScan(state.doc)).toBe(first);
+    const next = docScan(edited.doc);
+    expect(next).not.toBe(first);
+    expect(next.text).toBe(`${prefix}${first.text}`);
+    expect(labels(variableCompletion(new CompletionContext(edited, pos + prefix.length, true)))).toEqual(["x", "y"]);
+  });
+});
+
+describe("Jinja scanner", () => {
+  const contents = (text: string, tokens: readonly { contentStart: number; contentEnd: number }[]) =>
+    tokens.map((token) => text.slice(token.contentStart, token.contentEnd));
+
+  it("skips comments, raw blocks and comment blocks whole", () => {
+    const text = [
+      "{# {% set hidden = 1 %} #}",
+      "{% raw %}{{ raw }} {% if x %}{% endraw %}",
+      "{% comment %}{{ commented }}{% endcomment %}",
+      "{% macro shown() %}{{ shown }}{% endmacro %}",
+    ].join("\n");
+    const scan = scanJinja(text);
+    expect(contents(text, scan.expressions)).toEqual([" shown "]);
+    expect(contents(text, scan.tags)).toEqual([" macro shown() ", " endmacro "]);
+  });
+
+  it("records unclosed delimiters and raw or comment blocks without an end tag", () => {
+    const open = scanJinja("{{ value");
+    expect(open.expressions).toEqual([{ start: 0, contentStart: 2, contentEnd: 8, end: 8, closed: false }]);
+    expect(open.tags).toEqual([]);
+    expect(scanJinja("{% raw %}{{ ignored }}").expressions).toEqual([]);
+    expect(scanJinja("{% comment %}{{ ignored }}").expressions).toEqual([]);
+    expect(scanJinja("{% if x").tags).toEqual([{ start: 0, contentStart: 2, contentEnd: 7, end: 7, closed: false }]);
+  });
+
+  it("closes delimiters only outside quoted strings and skips unclosed comments", () => {
+    const quoted = "{{ \"}}\" + '}}' }}";
+    const expression = scanJinja(quoted).expressions[0]!;
+    expect(expression.closed).toBe(true);
+    expect(expression.contentEnd).toBe(quoted.length - 2);
+    expect(quoted.slice(expression.contentStart, expression.contentEnd)).toBe(" \"}}\" + '}}' ");
+
+    const escaped = '{{ "a\\"}}" }}';
+    const escape = scanJinja(escaped).expressions[0]!;
+    expect(escaped.slice(escape.contentStart, escape.contentEnd)).toBe(' "a\\"}}" ');
+    expect(escape.end).toBe(escaped.length);
+
+    expect(scanJinja('{% set s = "%}" %}{{ s }}').expressions).toHaveLength(1);
+    expect(scanJinja("{# unclosed {{ x }}")).toEqual({ tags: [], expressions: [] });
   });
 });

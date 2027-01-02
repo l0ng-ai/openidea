@@ -271,6 +271,8 @@ class Coffee(models.Model):
 
   it("finds the keyword being typed in a query, Q() included", () => {
     expect(lookupAt(`qs = Coffee.objects.filter(`)).toEqual({ model: "Coffee", path: [], word: "" });
+    // The cheap `objects` gate tolerates whitespace before the dot, as queryModel does.
+    expect(lookupAt(`Coffee.objects . filter(`)).toEqual({ model: "Coffee", path: [], word: "" });
     expect(lookupAt(`Coffee.objects.exclude(Q(price__gt=1)).filter(name="x", category__na`)).toEqual({
       model: "Coffee",
       path: ["category"],
@@ -284,6 +286,78 @@ class Coffee(models.Model):
     expect(lookupAt(`Coffee.objects.filter(name="a, b`)).toBeNull();
     expect(lookupAt(`coffees.filter(name`)).toBeNull();
     expect(lookupAt(`print(Q(name`)).toBeNull();
+    expect(lookupAt(`Coffee.obj`)).toBeNull();
+  });
+
+  it("finds keywords in create() and update(), Q() inside them too", () => {
+    expect(lookupAt(`Coffee.objects.create(`)).toEqual({ model: "Coffee", path: [], word: "" });
+    expect(lookupAt(`Coffee.objects.create(nam`)).toEqual({ model: "Coffee", path: [], word: "nam" });
+    expect(lookupAt(`Coffee.objects.filter(active=True).update(`)).toEqual({
+      model: "Coffee",
+      path: [],
+      word: "",
+    });
+    expect(lookupAt(`Coffee.objects.filter(active=True).update(price=1, category__`)).toEqual({
+      model: "Coffee",
+      path: ["category"],
+      word: "",
+    });
+    expect(lookupAt(`Coffee.objects.create(Q(category__na`)).toEqual({
+      model: "Coffee",
+      path: ["category"],
+      word: "na",
+    });
+    expect(lookupAt(`Coffee.objects.create(Q(name="x") | Q(tags__`)).toMatchObject({ path: ["tags"] });
+    expect(lookupAt(`Coffee.objects.create(price=`)).toBeNull();
+    expect(lookupAt(`coffee.create(name`)).toBeNull();
+    expect(lookupAt(`Coffee.update(name`)).toBeNull();
+  });
+
+  it("finds the field typed in a query method's string argument", () => {
+    expect(lookupAt(`Coffee.objects.order_by("-na`)).toEqual({
+      model: "Coffee",
+      path: [],
+      word: "na",
+      string: { method: "order_by", minus: true },
+    });
+    expect(lookupAt(`Coffee.objects.order_by("brand__na`)).toEqual({
+      model: "Coffee",
+      path: ["brand"],
+      word: "na",
+      string: { method: "order_by", minus: false },
+    });
+    expect(lookupAt(`Coffee.objects.filter(active=True).values_list("na`)).toEqual({
+      model: "Coffee",
+      path: [],
+      word: "na",
+      string: { method: "values_list", minus: false },
+    });
+    expect(lookupAt(`Coffee.objects.order_by("name", "brand__`)).toMatchObject({
+      path: ["brand"],
+      word: "",
+    });
+    expect(lookupAt(`Coffee.objects.prefetch_related("coffees__`)).toMatchObject({
+      path: ["coffees"],
+      word: "",
+    });
+    expect(lookupAt(`Coffee.objects.distinct('na`)).toEqual({
+      model: "Coffee",
+      path: [],
+      word: "na",
+      string: { method: "distinct", minus: false },
+    });
+    // Not a model receiver, not a field-list method, a non-positional string or a closed string.
+    expect(lookupAt(`coffees.order_by("na`)).toBeNull();
+    expect(lookupAt(`Coffee.order_by("na`)).toBeNull();
+    expect(lookupAt(`Coffee.objects.annotate("na`)).toBeNull();
+    expect(lookupAt(`Coffee.objects.filter("na`)).toBeNull();
+    expect(lookupAt(`Coffee.objects.create("na`)).toBeNull();
+    expect(lookupAt(`Coffee.objects.values(name="na`)).toBeNull();
+    expect(lookupAt(`Coffee.objects.order_by(F("na`)).toBeNull();
+    expect(lookupAt(`name = "na`)).toBeNull();
+    expect(lookupAt(`print("na`)).toBeNull();
+    expect(lookupAt(`Coffee.objects.order_by("name")`)).toBeNull();
+    expect(lookupAt(`Coffee.objects.order_by("name"`)).toBeNull();
   });
 });
 
@@ -302,9 +376,12 @@ describe("project models", () => {
     expect(result?.options.map((o) => o.label)).toContain("category__name");
   });
 
-  const complete = async (path: string, doc: string) => {
+  const completion = (path: string, doc: string) => {
     const state = EditorState.create({ doc });
-    const result = await lookupCompletion(path)(new CompletionContext(state, state.doc.length, true));
+    return lookupCompletion(path)(new CompletionContext(state, state.doc.length, true));
+  };
+  const complete = async (path: string, doc: string) => {
+    const result = await completion(path, doc);
     return result?.options.map((o) => o.label) ?? [];
   };
   const model = (name: string, field: string, base = "models.Model") => `class ${name}(${base}):\n    ${field}\n`;
@@ -425,6 +502,96 @@ describe("project models", () => {
       ...Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`/p/ml/models/net${i}.py`, chain.join("")])),
     };
     expect(await complete("/p/shop/views.py", "Tag.objects.filter(")).toEqual(["pk", "id", "label"]);
+  });
+
+  it("completes fields in create()/update() and in query method string arguments", async () => {
+    ipc.files = {
+      "/p/shop/models.py": `class Brand(models.Model):
+    name = models.CharField()
+    parent = models.ForeignKey("self", null=True, on_delete=models.CASCADE)
+
+
+class Coffee(models.Model):
+    name = models.CharField()
+    created = models.DateTimeField()
+    brand = models.ForeignKey(Brand, related_name="coffees", on_delete=models.CASCADE)
+    tags = models.ManyToManyField("Tag")
+
+
+class Tag(models.Model):
+    label = models.CharField()
+`,
+    };
+    const coffee = ["pk", "id", "name", "created", "brand", "brand_id", "tags"];
+    // create() and update() take the same field keywords as filter().
+    expect(await complete("/p/shop/views.py", "Coffee.objects.create(")).toEqual(coffee);
+    expect(await complete("/p/shop/views.py", "Coffee.objects.filter(active=True).update(")).toEqual(coffee);
+    expect(await complete("/p/shop/views.py", "Coffee.objects.create(Q(")).toEqual(coffee);
+
+    const orderBy = `Coffee.objects.order_by("-na`;
+    const descending = await completion("/p/shop/views.py", orderBy);
+    expect(descending?.from).toBe(orderBy.lastIndexOf("-"));
+    expect(descending?.options.map((o) => o.label)).toEqual(coffee.map((f) => `-${f}`));
+    expect(descending?.options.every((o) => o.type === "property")).toBe(true);
+    const second = `Coffee.objects.order_by("name", "-cr`;
+    expect((await completion("/p/shop/views.py", second))?.from).toBe(second.lastIndexOf("-"));
+    expect(await complete("/p/shop/views.py", `Coffee.objects.order_by("na`)).toContain("name");
+    expect(await complete("/p/shop/views.py", `Coffee.objects.order_by("na`)).not.toContain("-name");
+    expect(await complete("/p/shop/views.py", `Coffee.objects.order_by("-`)).toContain("-name");
+    expect(await complete("/p/shop/views.py", `Coffee.objects.order_by("`)).toContain("name");
+    expect(await complete("/p/shop/views.py", `Coffee.objects.order_by("brand__`)).toEqual(
+      expect.arrayContaining(["brand__name", "brand__parent", "brand__coffees"]),
+    );
+    expect(await complete("/p/shop/views.py", `Coffee.objects.order_by("brand__`)).not.toContain("brand__icontains");
+
+    const values = `Coffee.objects.values("na`;
+    const valuesResult = await completion("/p/shop/views.py", values);
+    expect(valuesResult?.from).toBe(values.lastIndexOf('"') + 1);
+    expect(valuesResult?.options.map((o) => o.label)).toContain("name");
+    const fieldMethods = ["values", "values_list", "only", "defer", "distinct"];
+    const plain = await Promise.all(
+      fieldMethods.map((method) => complete("/p/shop/views.py", `Coffee.objects.${method}("na`)),
+    );
+    const paths = await Promise.all(
+      fieldMethods.map((method) => complete("/p/shop/views.py", `Coffee.objects.${method}("brand__`)),
+    );
+    for (const labels of plain) expect(labels).toContain("name");
+    for (const labels of paths) expect(labels).toContain("brand__name");
+
+    // select_related() and prefetch_related() take relations and relation paths only.
+    const relationMethods = ["select_related", "prefetch_related"];
+    const relations = await Promise.all(
+      relationMethods.map((method) => complete("/p/shop/views.py", `Coffee.objects.${method}("bra`)),
+    );
+    const relationPaths = await Promise.all(
+      relationMethods.map((method) => complete("/p/shop/views.py", `Coffee.objects.${method}("brand__`)),
+    );
+    for (const labels of relations) {
+      expect(labels).toEqual(expect.arrayContaining(["brand", "tags"]));
+      expect(labels).not.toContain("name");
+    }
+    for (const labels of relationPaths) {
+      expect(labels).toEqual(expect.arrayContaining(["brand__parent", "brand__coffees"]));
+      expect(labels).not.toContain("brand__name");
+    }
+
+    // Non-model receivers, unrelated methods, strings outside these calls and closed strings stay empty.
+    const emptyDocs = [
+      `coffees.order_by("na`,
+      `Coffee.order_by("na`,
+      `Coffee.objects.annotate("na`,
+      `Coffee.objects.filter("na`,
+      `Coffee.objects.create("na`,
+      `Coffee.objects.values(name="na`,
+      `Coffee.objects.order_by(F("na`,
+      `Coffee.objects.order_by("name")`,
+      `Coffee.objects.values("name"`,
+      `print("na`,
+      `name = "na`,
+      `Coffee.objects.order_by(`,
+    ];
+    const empty = await Promise.all(emptyDocs.map((doc) => complete("/p/shop/views.py", doc)));
+    for (const labels of empty) expect(labels).toEqual([]);
   });
 
   it("knows which changed files can change the models", () => {

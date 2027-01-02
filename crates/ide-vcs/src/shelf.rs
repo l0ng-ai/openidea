@@ -328,6 +328,12 @@ impl ShelfSelection {
         Ok(outcome)
     }
 
+    /// Removes `applied`, what [`Self::apply`] restored in `root`, from the shelf.
+    pub fn delete_applied(&self, shelf: &Path, id: &str, root: &Path, applied: &[String]) -> IdeResult<()> {
+        sync_restored(root, applied.iter().map(|path| path.strip_prefix(&self.prefix).unwrap_or(path)))?;
+        delete_paths(shelf, id, applied)
+    }
+
     pub fn diff_files(&self, r: &Repo) -> IdeResult<Vec<ShelfDiffFile>> {
         diff_from_patch(r, &self.patch, &self.prefix)
     }
@@ -481,7 +487,13 @@ fn read_info(dir: &Path) -> Option<Info> {
 fn changed_files(patch: &str) -> Vec<ChangedFile> {
     crate::patch::parse_patch(patch)
         .into_iter()
-        .map(|file| ChangedFile { path: file.path, kind: file.kind, old_path: file.old_path, link: None })
+        .map(|file| ChangedFile {
+            path: file.path,
+            kind: file.kind,
+            old_path: file.old_path,
+            link: None,
+            version: None,
+        })
         .collect()
 }
 
@@ -507,7 +519,13 @@ pub fn list(shelf: &Path) -> IdeResult<Vec<ShelvedChangeList>> {
                 .map(|p| {
                     crate::patch::parse_patch(&p)
                         .into_iter()
-                        .map(|f| crate::ChangedFile { path: f.path, kind: f.kind, old_path: f.old_path, link: None })
+                        .map(|f| crate::ChangedFile {
+                            path: f.path,
+                            kind: f.kind,
+                            old_path: f.old_path,
+                            link: None,
+                            version: None,
+                        })
                         .collect()
                 })
                 .unwrap_or_default(),
@@ -520,7 +538,13 @@ pub fn list(shelf: &Path) -> IdeResult<Vec<ShelvedChangeList>> {
             repo: info.repo,
             files: crate::patch::parse_patch(&std::fs::read_to_string(dir.join(PATCH))?)
                 .into_iter()
-                .map(|f| crate::ChangedFile { path: f.path, kind: f.kind, old_path: f.old_path, link: None })
+                .map(|f| crate::ChangedFile {
+                    path: f.path,
+                    kind: f.kind,
+                    old_path: f.old_path,
+                    link: None,
+                    version: None,
+                })
                 .collect(),
         };
         if let Some(group) = info.group {
@@ -712,7 +736,13 @@ fn shelf_groups(
         };
         let (patch, files) = groups.entry(group).or_default();
         patch.push_str(section);
-        files.push(ChangedFile { path: file.path, kind: file.kind, old_path: file.old_path, link: None });
+        files.push(ChangedFile {
+            path: file.path,
+            kind: file.kind,
+            old_path: file.old_path,
+            link: None,
+            version: None,
+        });
     }
     Ok(groups)
 }
@@ -858,9 +888,26 @@ pub fn unshelve_path(r: &Repo, shelf: &Path, id: &str, remove: bool, path: Optio
     let patch = selected_patch(shelf, id, path)?;
     let outcome = crate::patch::apply(r, &patch)?;
     if remove && outcome.conflicts.is_empty() {
+        sync_restored(r.root(), outcome.applied.iter().map(String::as_str))?;
         delete_path(shelf, id, path)?;
     }
     Ok(outcome)
+}
+
+/// Syncs the restored `files` of `root` to disk. Comes before their removal from the shelf, which
+/// can reach the disk first and would leave no copy of the changes after a power cut.
+pub(crate) fn sync_restored<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>) -> IdeResult<()> {
+    for file in files {
+        let path = root.join(file);
+        // Not a file: a deletion, a symlink or a submodule.
+        let Some(meta) = path.symlink_metadata().ok().filter(std::fs::Metadata::is_file) else { continue };
+        // Windows cannot open a read-only file to sync it.
+        if cfg!(windows) && meta.permissions().readonly() {
+            continue;
+        }
+        ide_vfs::sync_file(&path)?;
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize, specta::Type)]
@@ -999,7 +1046,7 @@ pub fn import_patch(shelf: &Path, name: &str, patch: &str, repo: Option<&Path>) 
         group: None,
         files: files
             .into_iter()
-            .map(|f| crate::ChangedFile { path: f.path, kind: f.kind, old_path: f.old_path, link: None })
+            .map(|f| crate::ChangedFile { path: f.path, kind: f.kind, old_path: f.old_path, link: None, version: None })
             .collect(),
     };
     std::fs::write(dir.join(PATCH), patch)?;

@@ -1,0 +1,4 @@
+<!-- OpenIDEA: schema objects with a common name prefix (four tiles), dark -->
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M3 2.5H6.5V6.5H2.5V3C2.5 2.72386 2.72386 2.5 3 2.5ZM9.5 2.5H13C13.2761 2.5 13.5 2.72386 13.5 3V6.5H9.5V2.5ZM2.5 9.5H6.5V13.5H3C2.72386 13.5 2.5 13.2761 2.5 13V9.5ZM9.5 9.5H13.5V13C13.5 13.2761 13.2761 13.5 13 13.5H9.5V9.5Z" stroke="#CED0D6"/>
+</svg>

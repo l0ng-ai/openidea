@@ -10,6 +10,12 @@ const showCommitDialog = vi.hoisted(() => vi.fn());
 vi.mock("../CommitDialog", () => ({ showCommitDialog }));
 const vcsConfigGet = vi.fn(async (_repo: unknown, _key: string) => ({ status: "ok", data: null as string | null }));
 
+const auxiliaryWindow = vi.hoisted(() => vi.fn<() => { kind: string; parent: string } | null>(() => null));
+vi.mock("@/platform/auxWindow", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/platform/auxWindow")>()),
+  auxiliaryWindow,
+}));
+
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
   return {
@@ -170,6 +176,15 @@ describe("Git commit message suggestions", () => {
     expect(savedDraft("/p")).toBe("");
     await setAmend(false);
     expect(message()).toBe("Updated template");
+  });
+
+  it("does not watch in a diff window, which shows no commit message", () => {
+    dispose();
+    watchCommitMessages.mockClear();
+    auxiliaryWindow.mockReturnValue({ kind: "diff", parent: "main" });
+    dispose = installCommitMessages();
+    auxiliaryWindow.mockReturnValue(null);
+    expect(watchCommitMessages).not.toHaveBeenCalled();
   });
 
   it("scopes the watch to the selected repository and ignores stopped streams", () => {

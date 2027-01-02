@@ -52,6 +52,7 @@ import {
 import { highlightsOf, placeToOpen } from "./session";
 import {
   closeFindTab,
+  findTreeActions,
   pinFindTab,
   rerunFindTab,
   setFindMarks,
@@ -540,6 +541,13 @@ function FindActions({
   onExclude: () => void;
 }) {
   const searching = tab.state.status === "searching";
+  const setAll = (collapse: boolean) => setCollapsed(tab.id, collapse ? allExpandableKeys(roots) : new Set());
+  useLayoutEffect(() => {
+    findTreeActions.setAll = setAll;
+    return () => {
+      findTreeActions.setAll = null;
+    };
+  });
   return (
     <div className={styles.toolbar} role="toolbar" aria-orientation="vertical" aria-label={tx("Find actions")}>
       <IconButton icon="arrow-up" action="navigate.prevOccurrence" size="small" />
@@ -555,12 +563,19 @@ function FindActions({
           onClick={() => rerunFindTab(tab.id)}
         />
       )}
-      <IconButton icon="expand-all" title="Expand All" size="small" onClick={() => setCollapsed(tab.id, new Set())} />
+      <IconButton
+        icon="expand-all"
+        title="Expand All"
+        shortcut={shortcutLabel("find.expandAll")}
+        size="small"
+        onClick={() => setAll(false)}
+      />
       <IconButton
         icon="collapse-all"
         title="Collapse All"
+        shortcut={shortcutLabel("find.collapseAll")}
         size="small"
-        onClick={() => setCollapsed(tab.id, allExpandableKeys(roots))}
+        onClick={() => setAll(true)}
       />
       <IconButton icon="minus" title="Exclude / include (⌫)" size="small" disabled={!canExclude} onClick={onExclude} />
       <IconButton

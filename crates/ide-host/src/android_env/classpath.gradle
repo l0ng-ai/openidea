@@ -8,15 +8,27 @@ gradle.projectsEvaluated {
             def module = root.allprojects.find { it.projectDir.canonicalFile == src.parentFile.parentFile.canonicalFile }
             def android = module?.extensions?.findByName('android')
             if (!android) return
-            def variants = android.hasProperty('applicationVariants') ? android.applicationVariants : android.libraryVariants
             def selected = new groovy.json.JsonSlurper().parseText(System.getenv('OPENIDEA_ANDROID_VARIANTS'))[module.path]
-            def variant = variants.find { it.name == selected } ?:
-                          variants.find { it.buildType.name == 'debug' } ?: variants.find()
+            def variants = android.hasProperty('applicationVariants') ? android.applicationVariants :
+                           android.hasProperty('libraryVariants') ? android.libraryVariants : null
+            def variant, boot
+            if (variants != null) {
+                variant = (variants.find { it.name == selected } ?:
+                           variants.find { it.buildType.name == 'debug' } ?: variants.find())?.name
+                boot = android.bootClasspath
+            } else {
+                // AGP 9's DSL has no variants; each still has its compile task.
+                def names = module.tasks.names.collect { (it =~ /^compile(.+)JavaWithJavac$/).with { m -> m.find() ? m.group(1) : null } }
+                                 .findAll { it && !(it =~ /(UnitTest|AndroidTest|TestFixtures|ScreenshotTest)$/) }
+                variant = names.find { it == selected?.capitalize() } ?:
+                          names.find { it.endsWith('Debug') } ?: names.find()
+                boot = module.extensions.getByName('androidComponents').sdkComponents.bootClasspath.get()
+            }
             if (!variant) return
-            def name = variant.name.capitalize()
+            def name = variant.capitalize()
             def main = module.tasks.findByName("compile${name}Kotlin")
             if (!main?.hasProperty('libraries')) return
-            def cp = module.files(android.bootClasspath, main.libraries)
+            def cp = module.files(boot, main.libraries)
             def javac = module.tasks.findByName("compile${name}JavaWithJavac")
             if (javac) cp.from(javac.destinationDirectory)
             def suffix = [androidTest: 'AndroidTest', test: 'UnitTest'][src.name]

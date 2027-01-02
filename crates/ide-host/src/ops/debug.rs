@@ -46,8 +46,10 @@ async fn debug_start_with_password(
     let project = host.project(window)?;
     project.require_trust()?;
     let plugin_run = take_plugin_run(&mut config)?;
-    if let Some(run) = &plugin_run {
-        verify_plugin_run(host, window, run, Some(&config.adapter)).await?;
+    if let Some(run) = &plugin_run
+        && let Some(checked) = verify_plugin_run(host, window, run, Some(&config.adapter)).await?
+    {
+        apply_launch_built(&mut config, checked);
     }
     let cancel = project.closed.child_token();
     let unity_pid = if config.adapter == "unity" {
@@ -82,7 +84,7 @@ async fn debug_start_with_password(
         Some(Err(note)) => agents.notes.push(note),
         None => {}
     }
-    let config = add_java_agents(config, &agents.options);
+    let config = add_vm_options(config, &agents.options);
     let config = start_java_attach_listener(config, cfg!(windows));
     let mut config = keep_vm_argfiles_on_command_line(config);
     if config.adapter == "debugpy"
@@ -238,8 +240,11 @@ async fn debug_start_with_password(
         return Err(ide_core::IdeError::cancelled());
     }
     host.require_trust(window)?;
-    if let Some(run) = &plugin_run {
-        verify_plugin_run(host, window, run, None).await?;
+    if let Some(run) = &plugin_run
+        && let Some(checked) = verify_plugin_run(host, window, run, None).await?
+    {
+        // Recheck the actual artifact after preparing the debugger, just before launching.
+        apply_launch_built(&mut config, checked);
     }
     let server_port = debug_server_port(&config);
     if let Some(port) = server_port {
@@ -280,6 +285,8 @@ async fn debug_start_with_password(
 struct PluginRun {
     config: ide_run::RunConfig,
     program: String,
+    #[serde(default, rename = "buildRun")]
+    build_run: Option<ide_core::RunId>,
 }
 
 /// The key a native launch of a CMake target names its profile's toolchain with (empty = the
@@ -346,15 +353,52 @@ fn take_plugin_run(config: &mut LaunchConfig) -> IdeResult<Option<PluginRun>> {
     serde_json::from_value(run).map(Some).map_err(|e| ide_core::IdeError::invalid(e.to_string()))
 }
 
-async fn verify_plugin_run(host: &Host, window: &str, run: &PluginRun, adapter: Option<&str>) -> IdeResult<()> {
+async fn verify_plugin_run(
+    host: &Host,
+    window: &str,
+    run: &PluginRun,
+    adapter: Option<&str>,
+) -> IdeResult<Option<ide_run::RunConfig>> {
     let denied = |message| ide_core::IdeError::new(ide_core::error::ErrorKind::PermissionDenied, message);
     let plugins = host.plugin_host().ok_or_else(|| denied("plugin host is not available"))?;
     let (window, config) = (window.to_owned(), run.config.clone());
-    let checked = host.blocking(move || plugins.prepare_debug_run(&window, config)).await?;
+    let mut checked = host
+        .blocking({
+            let plugins = plugins.clone();
+            let window = window.clone();
+            move || plugins.prepare_debug_run(&window, config)
+        })
+        .await?;
     if checked.command != run.program || adapter.is_some_and(|name| checked.debug_adapter.as_deref() != Some(name)) {
         return Err(denied("plugin debug configuration changed before launch"));
     }
-    Ok(())
+    if checked.extras.params.contains_key(crate::plugins::DEBUG_BUILD) {
+        let root = &host.project(&window)?.root;
+        let build_id = format!("{}{}", run.config.id, crate::plugins::DEBUG_BUILD_SUFFIX);
+        if !run.build_run.is_some_and(|id| host.processes.successful_run_of(id, root, &build_id)) {
+            return Err(denied("plugin native debug requires a successful build of this configuration"));
+        }
+        let config = checked.clone();
+        checked.command = host
+            .blocking(move || plugins.resolve_launch_built_program(&window, &config))
+            .await?
+            .to_string_lossy()
+            .into_owned();
+        return Ok(Some(checked));
+    }
+    Ok(None)
+}
+
+/// Only the host-resolved project artifact and declared arguments may reach the native adapter.
+fn apply_launch_built(launch: &mut LaunchConfig, checked: ide_run::RunConfig) {
+    launch.program = Some(checked.command);
+    launch.args = checked.args;
+    launch.cwd = checked.cwd;
+    launch.env = checked.env;
+    launch.request = "launch".into();
+    launch.elevated = false;
+    // Adapter-specific JSON can override the program, cwd and other launch fields.
+    launch.extra_json = None;
 }
 
 fn native_debugger_command(
@@ -512,10 +556,10 @@ fn take_executor(config: &mut LaunchConfig) -> Option<String> {
     executor.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
 }
 
-/// Plugins' Java agents ([`ide_run::java_agent`]) after the configuration's VM options:
-/// java-debug's and java-analyzer's `vmArgs` (one line, or a list) or the Kotlin debugger's
-/// `vmArguments` (a list).
-fn add_java_agents(mut config: LaunchConfig, options: &[String]) -> LaunchConfig {
+/// `options` (plugins' Java agents, see [`ide_run::java_agent`], or a file encoding) after the
+/// configuration's VM options: java-debug's and java-analyzer's `vmArgs` (one line, or a list) or
+/// the Kotlin debugger's `vmArguments` (a list).
+fn add_vm_options(mut config: LaunchConfig, options: &[String]) -> LaunchConfig {
     if options.is_empty() || !is_jvm_launch(&config) {
         return config;
     }
@@ -696,7 +740,7 @@ fn echo_with(extra: &mut serde_json::Map<String, serde_json::Value>, options: &s
 /// A JVM launched by java-debug writes what java-debug decodes its output as
 /// (see [`ide_core::output_encoding::java_debug_vm_args`]). Settings › Console › Default
 /// encoding (`console`) applies as it does to Run, unless the launch has its own `encoding`.
-/// java-analyzer reads its debuggee as UTF-8 and adds the matching options itself; only the
+/// java-analyzer reads its debuggee as UTF-8 and adds the matching stream options itself; only the
 /// echoed command line learns of them (a program in a Windows pseudo-console is switched to
 /// UTF-8 when it starts, see `ide_dap`'s `runInTerminal`).
 fn match_java_debug_encoding(mut config: LaunchConfig, windows: bool, console: &str) -> LaunchConfig {
@@ -716,12 +760,16 @@ fn match_java_debug_encoding(mut config: LaunchConfig, windows: bool, console: &
             Some(serde_json::Value::String(text)) => text.clone(),
             _ => String::new(),
         };
-        let added = ide_core::output_encoding::java_analyzer_options(&own);
-        if !added.is_empty() {
-            echo_with(&mut extra, &added);
+        let streams = ide_core::output_encoding::java_analyzer_options(&own);
+        let inherited = |key: &str| std::env::var(key).ok();
+        let file = ide_core::output_encoding::java_analyzer_file_encoding(&own, &config.env, inherited, windows);
+        let added: Vec<&str> = [Some(streams.as_str()), file.as_deref()].into_iter().flatten().collect();
+        let added = added.join(" ");
+        if !added.trim().is_empty() {
+            echo_with(&mut extra, added.trim());
             config.extra_json = Some(serde_json::Value::Object(extra).to_string());
         }
-        return config;
+        return add_vm_options(config, file.as_slice());
     }
     let inherited = |key: &str| std::env::var(key).ok();
     let own_vm_args = extra.get("vmArgs").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
@@ -789,7 +837,7 @@ pub async fn debug_threads(host: &Host, session: DebugSessionId) -> IdeResult<Ve
     host.debugger.threads(session).await
 }
 
-/// Downloads a frame's Source Link file into the source cache (once) and returns its path;
+/// Gets the file of a frame's `sourceUrl` (once) and returns its path;
 /// cancellable with `cancel_request(request)`.
 #[command(trust = trusted)]
 pub async fn debug_fetch_source(
@@ -797,11 +845,11 @@ pub async fn debug_fetch_source(
     window: &str,
     request: ide_core::RequestId,
     url: String,
-) -> IdeResult<PathBuf> {
+) -> IdeResult<ide_core::IpcPath> {
     let token = host.begin_project_request(window, request);
     let result = tokio::select! {
         _ = token.cancelled() => Err(ide_core::IdeError::cancelled()),
-        r = ide_dap::fetch_source(&url) => r,
+        r = host.debugger.fetch_source(&url) => r.map(ide_core::IpcPath),
     };
     host.end_request(request);
     result
@@ -1007,9 +1055,10 @@ pub async fn debug_set_exception_breakpoints(
 #[command(trust = trusted)]
 pub async fn debug_set_exception_class_breakpoints(
     host: &Host,
+    window: &str,
     breakpoints: Vec<ExceptionClassBreakpoint>,
 ) -> IdeResult<()> {
-    host.debugger.set_exception_class_breakpoints(breakpoints).await;
+    host.debugger.set_exception_class_breakpoints(host.owner_window(window), breakpoints).await;
     Ok(())
 }
 
@@ -1199,6 +1248,23 @@ pub async fn debug_listen_for_jvm(
     let token = ide.begin_request(request);
     let result = jdwp::listen_for_jvm(&host, port, token).await;
     ide.end_request(request);
+    result
+}
+
+/// Waits (cancellable through `request`) until the JVM a build tool starts listens for a debugger
+/// on loopback `port`; returns the loopback port to attach to, or null when the JVM on that port
+/// is connected already.
+#[command(trust = trusted)]
+pub async fn debug_wait_for_jvm(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    port: u16,
+) -> IdeResult<Option<u16>> {
+    host.require_trust(window)?;
+    let token = host.begin_project_request(window, request);
+    let result = host.debugger.wait_for_jvm(port, token).await;
+    host.end_request(request);
     result
 }
 
@@ -1553,30 +1619,29 @@ mod tests {
         let field = |config: &LaunchConfig, key: &str| {
             serde_json::from_str::<serde_json::Value>(config.extra_json.as_deref().unwrap()).unwrap()[key].clone()
         };
-        let debugged =
-            add_java_agents(launch("java-debug", "launch", serde_json::json!({"vmArgs": "-Xmx1g"})), options);
+        let debugged = add_vm_options(launch("java-debug", "launch", serde_json::json!({"vmArgs": "-Xmx1g"})), options);
         assert_eq!(vm_args(&debugged), "-Xmx1g \"-javaagent:/my plugins/agent.jar=port=0\"");
-        assert_eq!(add_java_agents(debugged.clone(), options).extra_json, debugged.extra_json, "not added twice");
-        let none = add_java_agents(launch("java-debug", "launch", serde_json::json!({"vmArgs": null})), options);
+        assert_eq!(add_vm_options(debugged.clone(), options).extra_json, debugged.extra_json, "not added twice");
+        let none = add_vm_options(launch("java-debug", "launch", serde_json::json!({"vmArgs": null})), options);
         assert_eq!(vm_args(&none), "\"-javaagent:/my plugins/agent.jar=port=0\"");
-        let list = add_java_agents(launch("java-debug", "launch", serde_json::json!({"vmArgs": ["-Xmx1g"]})), options);
+        let list = add_vm_options(launch("java-debug", "launch", serde_json::json!({"vmArgs": ["-Xmx1g"]})), options);
         assert_eq!(vm_args(&list), serde_json::json!(["-Xmx1g", agent]));
         let kotlin = launch(ide_dap::kotlin::ADAPTER, "launch", serde_json::json!({"vmArguments": ["-Xmx1g"]}));
-        assert_eq!(field(&add_java_agents(kotlin, options), "vmArguments"), serde_json::json!(["-Xmx1g", agent]));
+        assert_eq!(field(&add_vm_options(kotlin, options), "vmArguments"), serde_json::json!(["-Xmx1g", agent]));
         let kotlin = launch(ide_dap::kotlin::ADAPTER, "launch", serde_json::json!({}));
-        assert_eq!(field(&add_java_agents(kotlin, options), "vmArguments"), serde_json::json!([agent]));
+        assert_eq!(field(&add_vm_options(kotlin, options), "vmArguments"), serde_json::json!([agent]));
         let java_analyzer =
             launch(ide_dap::adapter::JAVA_ANALYZER, "launch", serde_json::json!({"vmArgs": ["-Xmx1g"]}));
-        assert_eq!(vm_args(&add_java_agents(java_analyzer, options)), serde_json::json!(["-Xmx1g", agent]));
+        assert_eq!(vm_args(&add_vm_options(java_analyzer, options)), serde_json::json!(["-Xmx1g", agent]));
         // Attaching (remote debug included), other adapters, and no granted agent: unchanged.
         for config in [
             launch("java-debug", "attach", serde_json::json!({"vmArgs": "-Xmx1g"})),
             launch("debugpy", "launch", serde_json::json!({"vmArgs": "-Xmx1g"})),
         ] {
-            assert_eq!(add_java_agents(config.clone(), options).extra_json, config.extra_json);
+            assert_eq!(add_vm_options(config.clone(), options).extra_json, config.extra_json);
         }
         let config = launch("java-debug", "launch", serde_json::json!({"vmArgs": "-Xmx1g"}));
-        assert_eq!(add_java_agents(config.clone(), &[]).extra_json, config.extra_json);
+        assert_eq!(add_vm_options(config.clone(), &[]).extra_json, config.extra_json);
     }
 
     #[test]
@@ -1686,6 +1751,27 @@ mod tests {
     }
 
     #[test]
+    fn java_analyzer_launches_on_windows_write_logs_in_utf8() {
+        let vm_args = |vm: serde_json::Value, windows: bool| {
+            let extra = serde_json::json!({"mainClass": "a.Main", "vmArgs": vm});
+            extra_of(&match_java_debug_encoding(launch("java-analyzer", "launch", extra), windows, ""))["vmArgs"]
+                .clone()
+        };
+        assert_eq!(
+            vm_args(serde_json::json!(["-Xmx1g"]), true),
+            serde_json::json!(["-Xmx1g", "-Dfile.encoding=UTF-8"])
+        );
+        assert_eq!(vm_args(serde_json::json!("-Xmx1g"), true), "-Xmx1g -Dfile.encoding=UTF-8");
+        // The user's own choice stays, and nothing is added off Windows.
+        for (own, windows) in [("-Dfile.encoding=GBK", true), ("-Xmx1g", false)] {
+            assert_eq!(vm_args(serde_json::json!([own]), windows), serde_json::json!([own]));
+        }
+        let mut config = launch("java-analyzer", "launch", serde_json::json!({"vmArgs": []}));
+        config.env.insert("JAVA_TOOL_OPTIONS".into(), "-Dfile.encoding=GBK".into());
+        assert_eq!(extra_of(&match_java_debug_encoding(config, true, ""))["vmArgs"], serde_json::json!([]));
+    }
+
+    #[test]
     fn debug_console_echoes_the_options_the_host_adds() {
         let echo = |adapter: &str, extra: serde_json::Value, windows: bool| {
             let config = match_java_debug_encoding(launch(adapter, "launch", extra), windows, "");
@@ -1710,7 +1796,14 @@ mod tests {
         assert_eq!(fixed["__launchEcho"], line);
         // java-analyzer writes UTF-8 itself; the echo shows it.
         let analyzer = serde_json::json!({"vmArgs": ["-Xmx1g"], "__launchEcho": line});
-        assert_eq!(echo("java-analyzer", analyzer, false), format!("/jdk/bin/java {utf8} -Xmx1g -cp a.jar a.Main"));
+        assert_eq!(
+            echo("java-analyzer", analyzer.clone(), false),
+            format!("/jdk/bin/java {utf8} -Xmx1g -cp a.jar a.Main")
+        );
+        assert_eq!(
+            echo("java-analyzer", analyzer, true),
+            format!("/jdk/bin/java {utf8} -Dfile.encoding=UTF-8 -Xmx1g -cp a.jar a.Main")
+        );
     }
 }
 
@@ -1741,6 +1834,7 @@ ide_command::domain!(
     debug_jvm_memory_referrers,
     debug_jvm_thread_dump,
     debug_listen_for_jvm,
+    debug_wait_for_jvm,
     debug_pause,
     debug_read_memory,
     debug_redefine_classes,

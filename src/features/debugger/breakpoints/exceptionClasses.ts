@@ -21,6 +21,8 @@ export interface ExceptionClassEntry {
   classFiltersEnabled: boolean;
   /** The user's note, shown in the Breakpoints dialog. */
   description?: string;
+  /** The group it was moved to in the Breakpoints dialog. */
+  group?: string;
 }
 
 interface ExceptionClassState {
@@ -45,6 +47,7 @@ export function sanitizeExceptionClasses(raw: unknown): ExceptionClassEntry[] {
       classFilters: typeof x.classFilters === "string" ? x.classFilters : "",
       classFiltersEnabled: x.classFiltersEnabled === true,
       ...(typeof x.description === "string" && x.description ? { description: x.description } : {}),
+      ...(typeof x.group === "string" && x.group ? { group: x.group } : {}),
     }));
 }
 
@@ -85,7 +88,22 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 
 function scheduleSync() {
   clearTimeout(timer);
-  timer = setTimeout(() => void syncExceptionClasses(), 120);
+  timer = setTimeout(() => void flushExceptionClasses(), 120);
+}
+
+let sending: Promise<void> | undefined;
+
+/**
+ * Sends a pending list now and waits for one on its way: a starting session takes the list the
+ * backend has, which can be a closed window's.
+ */
+export async function flushExceptionClasses() {
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    timer = undefined;
+    sending = syncExceptionClasses();
+  }
+  await sending;
 }
 
 async function syncExceptionClasses() {

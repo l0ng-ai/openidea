@@ -266,14 +266,18 @@
     min-height: 44px;
   }
 }
-/* A software keyboard can leave less room than the two panel minima combined. */
-:global(:root[data-form-factor="phone"][data-keyboard]) {
-  .fontSplit:not(:has(.previewArea:focus)) > [data-panel]:last-child,
-  .fontSplit:not(:has(.previewArea:focus)) > [role="separator"],
-  .schemeSplit > :not(:first-child) {
-    /* The split library sets display on each panel inline. */
-    display: none !important;
-  }
+/* A software keyboard can leave less room than the two panel minima combined.
+   The split library sets display on each panel inline. */
+:global(:root[data-form-factor="phone"][data-keyboard]) .schemeSplit > :not(:first-child) {
+  display: none !important;
+}
+:global(:root[data-form-factor="phone"][data-keyboard])
+  .fontSplit:not(:has(.previewArea:focus))
+  > [data-panel]:last-child {
+  display: none !important;
+}
+:global(:root[data-form-factor="phone"][data-keyboard]) .fontSplit:not(:has(.previewArea:focus)) > [role="separator"] {
+  display: none !important;
 }
 .fontOptions {
   container: font-options / inline-size;

@@ -14,6 +14,7 @@ mod literals;
 mod outline;
 mod php_align;
 mod property_keys;
+mod pydantic_field;
 mod python_exports;
 mod python_facts;
 mod python_fixtures;
@@ -31,7 +32,7 @@ mod web;
 use crate::{FoldRange, LanguageConfig, LanguageRegistry, ScriptRegion, SymbolTag, shader_languages, ui_toolkit};
 pub use bundler_aliases::{bundler_additional_data, bundler_aliases};
 pub use cache::{MAX_CACHED_TREES, SyntaxCache, SyntaxCacheStats};
-pub use configuration::ConfigurationKey;
+pub use configuration::{ConfigurationKey, maven_placeholders};
 pub use external::{ExternalFold, ExternalSymbol, ExternalSyntax, ExternalToken, set_external_syntax};
 use grammars::{SPECS, Spec};
 pub use highlight::{SyntaxHighlightKind, SyntaxHighlights};
@@ -42,6 +43,10 @@ pub use literals::{Literal, LiteralKind, SpellingKind, SpellingRegion};
 pub use outline::{merge_flavors, merge_impl_traits, merge_kinds, merge_visibility};
 pub use php_align::PhpAlignment;
 pub use property_keys::PropertyKey;
+pub use pydantic_field::{
+    PydanticBaseRef, PydanticClassInfo, PydanticFieldDecl, PydanticModule, PythonCallTarget, parse_pydantic_module,
+    python_call_targets,
+};
 pub use python_facts::{
     MethodBody, PythonClassFacts, PythonFacts, PythonMethodFacts, PythonShadowing, PythonSuppression,
 };

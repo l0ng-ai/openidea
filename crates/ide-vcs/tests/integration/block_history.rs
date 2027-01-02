@@ -89,6 +89,40 @@ fn follows_the_block_through_edits_and_a_rename() {
 }
 
 #[test]
+fn selection_history_disambiguates_revisions_from_worktree_files() {
+    let fx = Fixture::new();
+    fx.write("notes.txt", "first\n");
+    fx.commit("Add notes");
+    let id = fx.git(&["rev-parse", "HEAD"]);
+    fx.write("HEAD", "unrelated\n");
+    fx.write(&id, "unrelated\n");
+    let repo = fx.repo();
+    let path = fx.path("notes.txt");
+    let full = history(&repo, &path, None, (0, 0));
+    let summary =
+        repo.block_history_summary(&path, None, (0, 0), encoding_rs::UTF_8, &CancellationToken::new()).unwrap();
+    for rows in [&full.revisions, &summary.diffs] {
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, id);
+    }
+}
+
+#[test]
+fn selection_history_follows_renames_even_when_diffs_do_not() {
+    let fx = renamed_history();
+    fx.git(&["config", "diff.renames", "false"]);
+    let repo = fx.repo();
+    let path = fx.path("b.txt");
+    let full = history(&repo, &path, None, (1, 2));
+    let summary =
+        repo.block_history_summary(&path, None, (1, 2), encoding_rs::UTF_8, &CancellationToken::new()).unwrap();
+    for rows in [&full.revisions, &summary.diffs] {
+        let shown: Vec<_> = rows.iter().map(|r| r.summary.as_str()).collect();
+        assert_eq!(shown, ["Shout three", "Shout two", "Add a"]);
+    }
+}
+
+#[test]
 fn selection_history_preserves_real_b_directories_and_spaces() {
     let fx = Fixture::new();
     let name = "b/my notes.txt";
@@ -104,6 +138,23 @@ fn selection_history_preserves_real_b_directories_and_spaces() {
         let summary = repo.block_history_summary(&path, None, (0, 0), encoding_rs::UTF_8, &cancel).unwrap();
         assert_eq!(full.revisions[0].path, name);
         assert_eq!(summary.diffs[0].path, name);
+    }
+}
+
+#[test]
+fn selection_history_keeps_utf8_paths_with_legacy_file_contents() {
+    let fx = Fixture::new();
+    let name = "商店 notes.txt";
+    let path = fx.path(name);
+    std::fs::write(&path, b"caf\xe9\n").unwrap();
+    fx.commit("Add notes");
+    let repo = fx.repo();
+    let cancel = CancellationToken::new();
+    let full = repo.block_history(&path, None, (0, 0), encoding_rs::WINDOWS_1252, &cancel).unwrap();
+    let summary = repo.block_history_summary(&path, None, (0, 0), encoding_rs::WINDOWS_1252, &cancel).unwrap();
+    for rev in [&full.revisions[0], &summary.diffs[0]] {
+        assert_eq!(rev.path, name);
+        assert_eq!(rev.after, "café\n");
     }
 }
 

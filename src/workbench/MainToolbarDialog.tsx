@@ -1,12 +1,11 @@
 /** Customize Main Toolbar dialog: the entries of each side, reorderable, plus added actions. */
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import clsx from "clsx";
-import { create } from "zustand";
-import { allActions, useActions } from "@/platform/actions";
+import { useActions } from "@/platform/actions";
 import { isAbsolutePath } from "@/platform/paths";
 import { basename } from "@/platform/project";
 import { useChromeIconSize } from "@/ui/density";
-import { t, tx } from "@/platform/i18n";
+import { useT, useTx } from "@/platform/i18n";
 import { open as openFile } from "@/platform/dialog";
 import { Button, Dialog, Icon, IconButton, Input, List, listNavigate, SearchField, T, fuzzyMatch } from "@/ui";
 import { useContributions } from "./contributions";
@@ -24,6 +23,7 @@ import {
   useEntryIcon,
   useMainToolbarSettings,
   widgetIcon,
+  widgetLabel,
   widgetTitle,
   TOOLBAR_SIDES,
   type ToolbarIcons,
@@ -31,14 +31,6 @@ import {
   type ToolbarSide,
 } from "./mainToolbar";
 import styles from "./MainToolbarDialog.module.css";
-
-const useCustomize = create<{ open: boolean }>(() => ({ open: false }));
-export const showCustomizeToolbar = () => useCustomize.setState({ open: true });
-
-export function MainToolbarDialogHost() {
-  const open = useCustomize((s) => s.open);
-  return open ? <CustomizeDialog onClose={() => useCustomize.setState({ open: false })} /> : null;
-}
 
 type Side = ToolbarSide;
 
@@ -72,7 +64,9 @@ function remove(layout: ToolbarLayout, side: Side, index: number): ToolbarLayout
   };
 }
 
-function CustomizeDialog({ onClose }: { onClose: () => void }) {
+export function CustomizeDialog({ onClose }: { onClose: () => void }) {
+  const tx = useTx();
+  const t = useT();
   const items = useContributions((s) => s.titleItems);
   const saved = useMainToolbarSettings();
   const [layout, setLayout] = useState<ToolbarLayout>(() => editableToolbar(saved, items.values()));
@@ -198,7 +192,7 @@ function CustomizeDialog({ onClose }: { onClose: () => void }) {
         )}
         <div className={styles.sides}>
           {TOOLBAR_SIDES.map((side) => (
-            <section key={side} className={styles.side} aria-label={SIDE_TITLES[side]}>
+            <section key={side} className={styles.side} aria-label={tx(SIDE_TITLES[side])}>
               <h3 className={styles.heading}>
                 <T>{SIDE_TITLES[side]}</T>
               </h3>
@@ -209,7 +203,7 @@ function CustomizeDialog({ onClose }: { onClose: () => void }) {
                 onActiveChange={(index) => setSel({ side, index })}
                 autoFocus={side === "left"}
                 className={styles.list}
-                aria-label={GROUP_LABELS[side]}
+                aria-label={tx(GROUP_LABELS[side])}
                 empty={
                   <div className={styles.empty}>
                     <T>Empty</T>
@@ -226,7 +220,7 @@ function CustomizeDialog({ onClose }: { onClose: () => void }) {
                         choice={icons[id]}
                         fallback={isActionEntry(id) ? ownIcon(id) : widgetIcon(id, items)}
                       />
-                      <span className={styles.rowLabel}>{widgetTitle(id, items)}</span>
+                      <span className={styles.rowLabel}>{widgetLabel(id, items, tx)}</span>
                     </div>
                   )
                 }
@@ -272,7 +266,7 @@ const COMMON_ICONS: readonly (readonly [icon: string, label: string])[] = [
   ["general-import", "Import"],
 ];
 
-type IconRow = { value: string; label: string } | { separator: string };
+type IconRow = { value: string; label: string; searchTerms: string[] } | { separator: string };
 const isSeparator = (row: IconRow) => "separator" in row;
 const SEPARATOR_HEIGHT = 9;
 
@@ -293,6 +287,9 @@ function ChooseIconDialog({
   onChoose: (choice: string) => void;
   onClose: () => void;
 }) {
+  const tx = useTx();
+  const t = useT();
+  const actions = useActions((s) => s.actions);
   const listId = useId();
   const iconSize = useChromeIconSize();
   const [query, setQuery] = useState("");
@@ -311,22 +308,32 @@ function ChooseIconDialog({
   );
   const rows = useMemo((): IconRow[] => {
     const common = new Set(COMMON_ICONS.map(([icon]) => icon));
-    const files = [...new Set([...browsed, ...usedFiles])].map((path) => ({ value: path, label: basename(path) }));
+    const files = [...new Set([...browsed, ...usedFiles])].map((path) => {
+      const label = basename(path);
+      return { value: path, label, searchTerms: [label] };
+    });
     // `close` draws as a close button in IconButton, not as the action's icon.
     common.add("close");
-    const others = allActions()
+    const others = [...actions.values()]
       .filter((a) => a.icon && !common.has(a.icon) && (common.add(a.icon), true))
-      .map((a) => ({ value: a.icon!, label: a.title }))
+      .map((a) => ({
+        value: a.icon!,
+        label: a.title,
+        searchTerms: a.keywords?.length ? [a.title, ...a.keywords] : [a.title],
+      }))
       .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
-    const first = COMMON_ICONS.map(([value, label]) => ({ value, label: tx(label) }));
+    const first = COMMON_ICONS.map(([value, raw]) => {
+      const label = tx(raw);
+      return { value, label, searchTerms: label === raw ? [label] : [label, raw] };
+    });
     // Keep the current icon listed even when no other action offers it, so OK alone changes nothing.
     for (const keep of new Set([ownIcon, current ?? ownIcon]))
       if (!isAbsolutePath(keep) && ![...first, ...others].some((row) => row.value === keep))
-        others.unshift({ value: keep, label: keep });
+        others.unshift({ value: keep, label: keep, searchTerms: [keep] });
     const q = query.trim();
-    if (q) return [...first, ...files, ...others].filter((row) => fuzzyMatch(row.label, q));
+    if (q) return [...first, ...files, ...others].filter((row) => row.searchTerms.some((term) => fuzzyMatch(term, q)));
     return [...first, { separator: "" }, ...files, ...others];
-  }, [browsed, usedFiles, query, current, ownIcon]);
+  }, [actions, browsed, usedFiles, query, current, ownIcon, tx]);
   const found = rows.findIndex((row) => !isSeparator(row) && row.value === chosen);
   const active = found >= 0 ? found : rows.findIndex((row) => !isSeparator(row));
   const activeRow = rows[active];
@@ -474,28 +481,39 @@ function ChoiceIcon({ value, size }: { value: string; size: number }) {
 
 /** Removed widgets, then every visible action, filtered by the query. */
 function AddPicker({ hidden, present, onPick }: { hidden: string[]; present: string[]; onPick: (id: string) => void }) {
+  const tx = useTx();
   const items = useContributions((s) => s.titleItems);
+  const actionMap = useActions((s) => s.actions);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const candidates = useMemo(() => {
-    const widgets = hidden.map((id) => ({
-      id,
-      label: widgetTitle(id, items),
-      detail: "Widget",
-      icon: widgetIcon(id, items),
-    }));
-    const actions = allActions()
-      .filter((a) => !a.hidden && !present.includes(`${ACTION_PREFIX}${a.id}`))
+    const widgetDetail = tx("Widget");
+    const widgets = hidden.map((id) => {
+      const raw = widgetTitle(id, items);
+      const label = widgetLabel(id, items, tx);
+      return {
+        id,
+        label,
+        detail: widgetDetail,
+        icon: widgetIcon(id, items),
+        searchTerms: label === raw ? [label] : [label, raw],
+      };
+    });
+    const asWidgets = new Set([...items.values()].map((i) => i.action));
+    const actions = [...actionMap.values()]
+      .filter((a) => !a.hidden && !asWidgets.has(a.id) && !present.includes(`${ACTION_PREFIX}${a.id}`))
       .map((a) => ({
         id: `${ACTION_PREFIX}${a.id}`,
         label: a.title,
         detail: a.category ?? "",
         icon: a.icon ?? NO_ICON,
+        searchTerms: a.keywords?.length ? [a.title, ...a.keywords] : [a.title],
       }))
       .sort((a, b) => a.label.localeCompare(b.label));
     const all = [...widgets, ...actions];
-    return query.trim() ? all.filter((c) => fuzzyMatch(c.label, query.trim())) : all;
-  }, [hidden, present, items, query]);
+    const q = query.trim();
+    return q ? all.filter((c) => c.searchTerms.some((term) => fuzzyMatch(term, q))) : all;
+  }, [hidden, present, items, actionMap, tx, query]);
   return (
     <div className={styles.picker}>
       <SearchField
@@ -515,7 +533,7 @@ function AddPicker({ hidden, present, onPick }: { hidden: string[]; present: str
         onActiveChange={setActive}
         onActivate={(c) => onPick(c.id)}
         className={styles.pickerList}
-        aria-label="Actions and widgets to add"
+        aria-label={tx("Actions and widgets to add")}
         renderItem={(c, state) => (
           <div className={clsx(styles.row, state.active && styles.activeRow)}>
             <Icon name={c.icon} size={14} className={styles.rowIcon} />

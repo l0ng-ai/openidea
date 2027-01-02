@@ -22,6 +22,7 @@ pub(crate) mod bindings {
         imports: { default: trappable },
         with: {
             "openidea:plugin/workspace.project": super::ProjectRes,
+            "openidea:plugin/fs.write-session": super::WriteSessionRes,
             "openidea:plugin/editor.text-editor": super::EditorRes,
             "openidea:plugin/invocation.invocation": super::InvocationRes,
             "openidea:plugin/tasks.task": super::TaskRes,
@@ -80,6 +81,47 @@ pub(crate) mod syntax_bindings {
 pub(crate) mod hover_actions_bindings {
     wasmtime::component::bindgen!({
         world: "plugin-hover-actions",
+        path: "../../wit",
+        imports: { default: trappable },
+        with: {
+            "openidea:plugin/types": super::bindings::openidea::plugin::types,
+            "openidea:plugin/log": super::bindings::openidea::plugin::log,
+            "openidea:plugin/ui": super::bindings::openidea::plugin::ui,
+            "openidea:plugin/storage": super::bindings::openidea::plugin::storage,
+            "openidea:plugin/workspace": super::bindings::openidea::plugin::workspace,
+            "openidea:plugin/editor": super::bindings::openidea::plugin::editor,
+            "openidea:plugin/decorations": super::bindings::openidea::plugin::decorations,
+            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
+            "openidea:plugin/vcs": super::bindings::openidea::plugin::vcs,
+            "openidea:plugin/build": super::bindings::openidea::plugin::build,
+            "openidea:plugin/commit": super::bindings::openidea::plugin::commit,
+            "openidea:plugin/events": super::bindings::openidea::plugin::events,
+            "openidea:plugin/tasks": super::bindings::openidea::plugin::tasks,
+            "openidea:plugin/diagnostics": super::bindings::openidea::plugin::diagnostics,
+            "openidea:plugin/net": super::bindings::openidea::plugin::net,
+            "openidea:plugin/secrets": super::bindings::openidea::plugin::secrets,
+            "openidea:plugin/run": super::bindings::openidea::plugin::run,
+            "openidea:plugin/process": super::bindings::openidea::plugin::process,
+            "openidea:plugin/output": super::bindings::openidea::plugin::output,
+            "openidea:plugin/auth": super::bindings::openidea::plugin::auth,
+            "openidea:plugin/command-runner": super::bindings::openidea::plugin::command_runner,
+            "openidea:plugin/language-servers": super::bindings::openidea::plugin::language_servers,
+            "openidea:plugin/ipc": super::bindings::openidea::plugin::ipc,
+            "openidea:plugin/fs": super::bindings::openidea::plugin::fs,
+            "openidea:plugin/views": super::bindings::openidea::plugin::views,
+            "openidea:plugin/settings": super::bindings::openidea::plugin::settings,
+            "openidea:plugin/database": super::bindings::openidea::plugin::database,
+            "openidea:plugin/mcp": super::bindings::openidea::plugin::mcp,
+            "openidea:plugin/extensions": super::bindings::openidea::plugin::extensions,
+            "openidea:plugin/plugin-apis": super::bindings::openidea::plugin::plugin_apis,
+        },
+    });
+}
+
+/// The optional `definition-origin-provider` export (API 1.28), bound on its own when present.
+pub(crate) mod definition_origin_bindings {
+    wasmtime::component::bindgen!({
+        world: "plugin-definition-origin",
         path: "../../wit",
         imports: { default: trappable },
         with: {
@@ -600,8 +642,23 @@ fn range_to_wit(r: &ide_core::Range) -> wit::Range {
 }
 
 impl StoreData {
+    fn network_grants(&self) -> Vec<Capability> {
+        let mut grants = self.granted.clone();
+        if grants.iter().any(|cap| matches!(cap, Capability::NetSetting { .. })) {
+            grants.extend(self.host.setting_network_grants(&self.subject, &self.granted));
+        }
+        grants
+    }
+
     fn require(&self, cap: Capability) -> Result<(), wit::Error> {
-        if self.granted.iter().any(|g| g.covers(&cap)) { Ok(()) } else { Err(wit::Error::Denied(cap.to_string())) }
+        if self.granted.iter().any(|g| g.covers(&cap))
+            || (matches!(cap, Capability::Net(_) | Capability::NetHttp(_))
+                && self.network_grants().iter().any(|g| g.covers(&cap)))
+        {
+            Ok(())
+        } else {
+            Err(wit::Error::Denied(cap.to_string()))
+        }
     }
 
     /// A handle keeps working for as long as its owner holds it, except while the plugin
@@ -737,7 +794,8 @@ impl StoreData {
                 Prompt::QuickPick { .. }
                 | Prompt::Input { multiline: false, .. }
                 | Prompt::Confirm { .. }
-                | Prompt::Message { .. },
+                | Prompt::Message { .. }
+                | Prompt::ReadKey,
                 Some(client),
             ) => Some(client.clone()),
             _ => {
@@ -1225,7 +1283,17 @@ impl ui::Host for StoreData {
             .and_then(|n| n.rsplit(['/', '\\']).next().map(str::to_owned))
             .filter(|n| !n.is_empty() && n != "." && n != "..")
             .map(|n| clip(n, MAX_TITLE));
-        self.pick_path(Prompt::PickFile { title: clip(title, MAX_TITLE), save: dialog.save, name, filters })
+        let result =
+            self.pick_path(Prompt::PickFile { title: clip(title, MAX_TITLE), save: dialog.save, name, filters })?;
+        if dialog.save && self.host.require_api("fs.begin-write", 28).is_ok() {
+            self.save_choice = result.as_ref().ok().and_then(|choice| {
+                let requested = choice.as_ref()?;
+                let path = self.writable_file(requested).ok()?;
+                self.host.check_file_write(&path).ok()?;
+                Some(crate::write_session::SaveChoice::capture(requested.clone(), path))
+            });
+        }
+        Ok(result)
     }
 
     fn pick_search(&mut self, title: String, initial: Vec<ui::PickItem>, multiple: bool) -> Fallible<ui::PickStep> {
@@ -1275,6 +1343,15 @@ impl ui::Host for StoreData {
         let prompt =
             Prompt::Input { prompt: clip(prompt, MAX_TITLE), value: value.map(|v| clip(v, 4096)), multiline: true };
         Ok(self.ask(prompt).map(|answer| answer.and_then(|text| text.into_iter().next())))
+    }
+
+    fn read_key(&mut self) -> Fallible<Option<String>> {
+        let answer = (|| {
+            self.require(Capability::InputEvents)?;
+            self.host.require_api("ui.read-key", 28).map_err(to_wit)?;
+            self.ask(Prompt::ReadKey).map(|answer| answer.and_then(|keys| keys.into_iter().next()))
+        })();
+        Ok(answer)
     }
 
     fn confirm(&mut self, title: String, body: String) -> Fallible<bool> {
@@ -1328,14 +1405,14 @@ impl storage::Host for StoreData {
         if let Err(e) = self.require(Capability::Storage) {
             return Ok(Err(e));
         }
-        Ok(self.trace_host("storage.set", |this| this.host.storage_set(&key, Some(value))).map_err(to_wit))
+        Ok(self.trace_lookup("storage.set", |this| this.host.storage_set(&key, Some(value))).map_err(to_wit))
     }
 
     fn delete(&mut self, key: String) -> Fallible<()> {
         if let Err(e) = self.require(Capability::Storage) {
             return Ok(Err(e));
         }
-        Ok(self.trace_host("storage.delete", |this| this.host.storage_set(&key, None)).map_err(to_wit))
+        Ok(self.trace_lookup("storage.delete", |this| this.host.storage_set(&key, None)).map_err(to_wit))
     }
 
     fn keys(&mut self, prefix: String) -> Fallible<Vec<String>> {
@@ -1809,6 +1886,13 @@ impl editor::Host for StoreData {
             })
             .collect();
         Ok(self.host.apply_edits(None, &path, version, edits).map_err(to_wit))
+    }
+
+    fn language_for_path(&mut self, path: String) -> wasmtime::Result<Option<String>> {
+        if self.host.require_api("editor.language-for-path", 28).is_err() {
+            return Ok(None);
+        }
+        Ok(self.host.language_for_path(&self.invocation, &path))
     }
 
     fn open_editors(&mut self) -> Fallible<Vec<editor::OpenEditor>> {
@@ -2932,10 +3016,15 @@ impl StoreData {
     /// The host request for `req` once its grants (asking under `net:ask`),
     /// secrets and body size are checked: shared by `fetch`, `fetch-stream` and
     /// `start`. Its timeout is at most `cap`, or the call's remaining budget.
-    fn net_request(&mut self, req: net::Request, cap: Option<Duration>) -> Result<HttpRequest, wit::Error> {
+    fn net_request(
+        &mut self,
+        req: net::Request,
+        options: net::RequestOptions,
+        cap: Option<Duration>,
+    ) -> Result<HttpRequest, wit::Error> {
         let capability = net_capability(&req.url).map_err(wit::Error::Invalid)?;
-        let mut grants = self.granted.clone();
-        if let Err(e) = self.require(capability.clone()) {
+        let mut grants = self.network_grants();
+        if !grants.iter().any(|g| g.covers(&capability)) {
             // `net:ask`: an HTTPS (or loopback) host the manifest does not list
             // may ask the user — commands and view actions from a window only. Plain
             // HTTP elsewhere always needs `net.http:<host>`.
@@ -2947,7 +3036,7 @@ impl StoreData {
                 _ => false,
             };
             if !allowed {
-                return Err(e);
+                return Err(wit::Error::Denied(capability.to_string()));
             }
             grants.push(capability.clone());
         }
@@ -2968,13 +3057,12 @@ impl StoreData {
             body: req.body,
             timeout: wanted.min(cap.unwrap_or_else(|| self.io_timeout())),
             grants,
+            follow_redirects: options.follow_redirects,
         })
     }
-}
 
-impl net::Host for StoreData {
-    fn fetch(&mut self, req: net::Request) -> Fallible<net::Response> {
-        let request = match self.net_request(req, None) {
+    fn net_fetch(&mut self, req: net::Request, options: net::RequestOptions) -> Fallible<net::Response> {
+        let request = match self.net_request(req, options, None) {
             Ok(request) => request,
             Err(e) => return Ok(Err(e)),
         };
@@ -2986,8 +3074,12 @@ impl net::Host for StoreData {
         Ok(outcome.map(wit_response).map_err(to_wit))
     }
 
-    fn fetch_stream(&mut self, req: net::Request) -> Fallible<Resource<ResponseStreamRes>> {
-        let request = match self.net_request(req, None) {
+    fn net_fetch_stream(
+        &mut self,
+        req: net::Request,
+        options: net::RequestOptions,
+    ) -> Fallible<Resource<ResponseStreamRes>> {
+        let request = match self.net_request(req, options, None) {
             Ok(request) => request,
             Err(e) => return Ok(Err(e)),
         };
@@ -3010,14 +3102,16 @@ impl net::Host for StoreData {
         }
     }
 
-    fn start(&mut self, req: net::Request, timer: Option<String>) -> Fallible<Resource<PendingResponseRes>> {
-        if let Err(e) = self.host.require_api("net.start", 26) {
-            return Ok(Err(to_wit(e)));
-        }
+    fn net_start(
+        &mut self,
+        req: net::Request,
+        timer: Option<String>,
+        options: net::RequestOptions,
+    ) -> Fallible<Resource<PendingResponseRes>> {
         if timer.as_ref().is_some_and(|id| id.is_empty() || id.len() > 128 || id.chars().any(char::is_control)) {
             return Ok(Err(wit::Error::Invalid("timer id must be 1-128 bytes without control characters".into())));
         }
-        let request = match self.net_request(req, Some(MAX_STARTED_REQUEST)) {
+        let request = match self.net_request(req, options, Some(MAX_STARTED_REQUEST)) {
             Ok(request) => request,
             Err(e) => return Ok(Err(e)),
         };
@@ -3029,6 +3123,56 @@ impl net::Host for StoreData {
             }
             Err(e) => Ok(Err(to_wit(e))),
         }
+    }
+}
+
+/// How the functions without options send a request.
+const DEFAULT_REQUEST_OPTIONS: net::RequestOptions = net::RequestOptions { follow_redirects: true };
+
+impl net::Host for StoreData {
+    fn fetch(&mut self, req: net::Request) -> Fallible<net::Response> {
+        self.net_fetch(req, DEFAULT_REQUEST_OPTIONS)
+    }
+
+    fn fetch_with_options(&mut self, req: net::Request, options: net::RequestOptions) -> Fallible<net::Response> {
+        if let Err(e) = self.host.require_api("net.fetch-with-options", 28) {
+            return Ok(Err(to_wit(e)));
+        }
+        self.net_fetch(req, options)
+    }
+
+    fn fetch_stream(&mut self, req: net::Request) -> Fallible<Resource<ResponseStreamRes>> {
+        self.net_fetch_stream(req, DEFAULT_REQUEST_OPTIONS)
+    }
+
+    fn fetch_stream_with_options(
+        &mut self,
+        req: net::Request,
+        options: net::RequestOptions,
+    ) -> Fallible<Resource<ResponseStreamRes>> {
+        if let Err(e) = self.host.require_api("net.fetch-stream-with-options", 28) {
+            return Ok(Err(to_wit(e)));
+        }
+        self.net_fetch_stream(req, options)
+    }
+
+    fn start(&mut self, req: net::Request, timer: Option<String>) -> Fallible<Resource<PendingResponseRes>> {
+        if let Err(e) = self.host.require_api("net.start", 26) {
+            return Ok(Err(to_wit(e)));
+        }
+        self.net_start(req, timer, DEFAULT_REQUEST_OPTIONS)
+    }
+
+    fn start_with_options(
+        &mut self,
+        req: net::Request,
+        timer: Option<String>,
+        options: net::RequestOptions,
+    ) -> Fallible<Resource<PendingResponseRes>> {
+        if let Err(e) = self.host.require_api("net.start-with-options", 28) {
+            return Ok(Err(to_wit(e)));
+        }
+        self.net_start(req, timer, options)
     }
 
     fn websocket_connect(
@@ -3980,7 +4124,22 @@ impl views::Host for StoreData {
             return Ok(Err(e));
         }
         let client = self.invocation.client.clone();
-        Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64), self.interactive).map_err(to_wit))
+        Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64), self.interactive, None).map_err(to_wit))
+    }
+
+    fn reveal_at(&mut self, view: String, path: String, range: wit::Range) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("views.reveal-at", 27) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        if let Err(e) = validate_ui_path(&path) {
+            return Ok(Err(e));
+        }
+        let client = self.invocation.client.clone();
+        let anchor = crate::RevealAnchor { path, range: core_range(range) };
+        Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64), self.interactive, Some(anchor)).map_err(to_wit))
     }
 
     fn set_badge(&mut self, view: String, badge: Option<String>) -> Fallible<()> {
@@ -4290,9 +4449,139 @@ impl From<sandbox::Refusal> for wit::Error {
     }
 }
 
-/// Files outside the open projects, gated by `fs.read:<path>` and
-/// `fs.write:<path>` grants.
+/// Retain the guest paths to recheck their grants and detect symlink changes at commit.
+pub struct WriteSessionRes {
+    source: String,
+    target: String,
+    session: Option<crate::write_session::Session>,
+}
+
+impl StoreData {
+    pub(crate) fn discard_write_sessions(&mut self) {
+        for (_, value) in self.table.iter_mut() {
+            if let Some(resource) = value.downcast_mut::<WriteSessionRes>() {
+                resource.session = None;
+            }
+        }
+    }
+
+    fn write_check(&self) -> impl Fn() -> Result<(), HostError> + use<> {
+        let cancel = self.io_cancel();
+        let lifecycle = self.cancel.clone();
+        let mut deadline = self.deadline;
+        if let CallerDeadline::Bounded(at) = self.caller_deadline {
+            deadline = deadline.min(at);
+        }
+        move || {
+            if lifecycle.writes_stopped() || cancel.is_cancelled() || Instant::now() >= deadline {
+                Err(HostError::Cancelled)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    fn write_step(
+        &mut self,
+        handle: Resource<WriteSessionRes>,
+        op: impl FnOnce(&mut crate::write_session::Session) -> Result<(), HostError>,
+    ) -> Fallible<()> {
+        let slot = &mut self.table.get_mut(&handle)?.session;
+        let Some(session) = slot else {
+            return Ok(Err(wit::Error::Invalid("write session already failed".into())));
+        };
+        let result = op(session);
+        if result.is_err() {
+            *slot = None;
+        }
+        Ok(result.map_err(to_wit))
+    }
+}
+
+impl fs::HostWriteSession for StoreData {
+    fn copy_range(&mut self, handle: Resource<WriteSessionRes>, offset: u64, length: u64) -> Fallible<()> {
+        self.trace_host("fs.copy-range", |this| {
+            let check = this.write_check();
+            this.write_step(handle, |s| s.copy_range(offset, length, check))
+        })
+    }
+
+    fn append(&mut self, handle: Resource<WriteSessionRes>, data: Vec<u8>) -> Fallible<()> {
+        self.trace_host("fs.append", |this| {
+            let check = this.write_check();
+            this.write_step(handle, |s| {
+                check()?;
+                s.append(&data)
+            })
+        })
+    }
+
+    fn drop(&mut self, handle: Resource<WriteSessionRes>) -> wasmtime::Result<()> {
+        self.table.delete(handle)?;
+        Ok(())
+    }
+}
+
 impl fs::Host for StoreData {
+    fn source_version_of(&mut self, path: String) -> Fallible<fs::SourceVersion> {
+        Ok(self.trace_host("fs.source-version-of", |this| {
+            this.host.require_api("fs.source-version-of", 28).map_err(to_wit)?;
+            let version = crate::write_session::source_version(&this.granted_file(&path)?).map_err(to_wit)?;
+            Ok(fs::SourceVersion { size: version.size, revision: version.revision })
+        }))
+    }
+
+    fn begin_write(&mut self, source: String, expected: String, target: String) -> Fallible<Resource<WriteSessionRes>> {
+        let result = self.trace_host("fs.begin-write", |this| {
+            this.host.require_api("fs.begin-write", 28).map_err(to_wit)?;
+            let check = this.write_check();
+            check().map_err(to_wit)?;
+            if this.table.iter_mut().filter(|(_, v)| v.is::<WriteSessionRes>()).count() >= 8 {
+                return Err(wit::Error::Invalid("at most eight write sessions per plugin".into()));
+            }
+            let input = this.granted_file(&source)?;
+            let output = this.writable_file(&target)?;
+            this.host.check_file_write(&output).map_err(to_wit)?;
+            let session = crate::write_session::Session::begin(&input, &expected, &output).map_err(to_wit)?;
+            if let Some(choice) = this.save_choice.take_if(|c| c.applies(&target, &output)) {
+                choice.validate(&session).map_err(to_wit)?;
+            }
+            check().map_err(to_wit)?;
+            Ok(WriteSessionRes { source, target, session: Some(session) })
+        });
+        match result {
+            Ok(resource) => Ok(Ok(self.table.push(resource)?)),
+            Err(e) => Ok(Err(e)),
+        }
+    }
+
+    fn commit(&mut self, handle: Resource<WriteSessionRes>) -> Fallible<()> {
+        let WriteSessionRes { source, target, session } = self.table.delete(handle)?;
+        let Some(session) = session else {
+            return Ok(Err(wit::Error::Invalid("write session already failed".into())));
+        };
+        Ok(self.trace_host("fs.commit", |this| {
+            let result = session.commit(this.write_check(), |input, output| {
+                if this.granted_file(&source).map_err(|_| HostError::Stale)? != input
+                    || this.writable_file(&target).map_err(|_| HostError::Stale)? != output
+                {
+                    return Err(HostError::Stale);
+                }
+                this.host.check_file_write(output)
+            });
+            // The guest may exit or ignore the error. Recovery locations must still reach the user.
+            let notice = match &result {
+                Ok(Some(message)) => Some((NotificationLevel::Warning, message)),
+                Err(HostError::Failed(message)) => Some((NotificationLevel::Error, message)),
+                _ => None,
+            };
+            if let Some((level, message)) = notice {
+                let _ = this.host.notify(this.client(), level, "File save".into(), message.clone(), Vec::new());
+            }
+            result.map(drop).map_err(to_wit)
+        }))
+    }
+
     fn plugin_dir(&mut self) -> Fallible<String> {
         Ok(self.trace_lookup("fs.plugin-dir", |this| this.host.plugin_dir()).map(|dir| to_ipc(&dir)).map_err(to_wit))
     }
@@ -4473,6 +4762,14 @@ pub(crate) mod semantic_bindings {
 pub(crate) mod hover_bindings {
     wasmtime::component::bindgen!({
         world: "hover", path: "../../wit",
+        with: { "openidea:plugin/types": super::bindings::openidea::plugin::types },
+    });
+}
+
+/// The optional `hover-image-provider` export (API 1.28), bound on its own when present.
+pub(crate) mod hover_image_bindings {
+    wasmtime::component::bindgen!({
+        world: "hover-image-exports", path: "../../wit",
         with: { "openidea:plugin/types": super::bindings::openidea::plugin::types },
     });
 }
@@ -6097,6 +6394,13 @@ impl bindings::openidea::plugin::extensions::Host for StoreData {
     }
 }
 impl bindings::openidea::plugin::mcp::Host for StoreData {
+    fn tools_changed(&mut self) -> wasmtime::Result<()> {
+        if self.last_call != "mcp-visibility" {
+            self.host.mcp_tools_changed();
+        }
+        Ok(())
+    }
+
     fn stdio_command(&mut self) -> wasmtime::Result<Option<Vec<String>>> {
         Ok(self.client().and_then(|client| self.host.mcp_stdio_command(client)))
     }
@@ -6152,6 +6456,15 @@ impl bindings::openidea::plugin::agents::Host for StoreData {
             })
             .map_err(to_wit))
     }
+}
+
+pub(crate) mod visibility_bindings {
+    wasmtime::component::bindgen!({ world: "mcp-visibility", path: "../../wit",
+        with: {
+            "openidea:plugin/types": super::bindings::openidea::plugin::types,
+            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
+        },
+    });
 }
 
 pub(crate) mod mcp_bindings {

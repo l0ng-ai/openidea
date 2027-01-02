@@ -1,8 +1,8 @@
 /**
  * vtsls' own TypeScript commands (`workspace/executeCommand`): Go to Source Definition, Go to
  * Project Configuration, Open TS Server Log and the target file of Move to File. vtsls opens the
- * configuration and the log itself (`window/showDocument`). typescript-language-server, TypeScript 7
- * and the Vue / Astro servers have none of them.
+ * configuration and the log itself (`window/showDocument`). web-ls and TypeScript 7 have only Go to
+ * Source Definition; typescript-language-server and the Vue / Astro servers have none of them.
  */
 import type { EditorView } from "@codemirror/view";
 import type { Command, Location } from "@/bindings";
@@ -16,7 +16,7 @@ import { confirm } from "@/workbench/messages";
 import { notifications } from "@/workbench/contributions";
 import { showHint } from "./hint";
 import { docOf, isUnavailable, lspRequest, reportLspError } from "./lsp";
-import { locationItems, navigateTo } from "./navigation";
+import { locationItems, navigateTo, startGesture } from "./navigation";
 import { caretAnchor, openPopup } from "./popupStore";
 import { offsetToPos } from "./positions";
 
@@ -34,15 +34,21 @@ export async function gotoSourceDefinition(view: EditorView) {
   const ctx = docOf(view);
   if (!ctx) return;
   const head = view.state.selection.main.head;
+  const superseded = startGesture(view);
   let locs: Location[];
   try {
     await whenSynced(view);
+    if (superseded()) return;
     const pos = offsetToPos(view.state.doc, head);
-    locs = await lspRequest(() => commands.lspSourceDefinition(nextRequestId(), ctx.doc, pos));
+    locs = await lspRequest(
+      () => commands.lspSourceDefinition(nextRequestId(), ctx.doc, pos),
+      () => !superseded(),
+    );
   } catch (e) {
-    report(view, e);
+    if (!superseded()) reportLspError(view, e, true);
     return;
   }
+  if (superseded()) return;
   if (!locs.length) {
     showHint(view, "Cannot find source definition", { tone: "error" });
     return;
@@ -51,12 +57,14 @@ export async function gotoSourceDefinition(view: EditorView) {
     await navigateTo(locs[0]!);
     return;
   }
+  const items = await locationItems(locs);
+  if (superseded()) return;
   openPopup({
     kind: "list",
     anchor: caretAnchor(view, head),
     targetKind: "sourceDefinition",
     title: tx("Choose Source Definition"),
-    items: await locationItems(locs),
+    items,
   });
 }
 

@@ -193,7 +193,7 @@ describe("idle endpoint preload", () => {
     await vi.runAllTimersAsync();
     idle.mock.lastCall![0]();
     await vi.runAllTimersAsync();
-    expect(jar).toHaveBeenCalledExactlyOnceWith("com.lib.ApiPaths");
+    expect(jar).toHaveBeenCalledExactlyOnceWith("com.lib.ApiPaths", expect.any(Number));
     jar.mockResolvedValue(prefix("/v2"));
     notifyBuildSynced("maven", true);
     await vi.runAllTimersAsync();

@@ -59,6 +59,8 @@ export interface SettingSchema {
   step?: number | null;
   /** API 1.21: shown only while the page's setting `key` equals `equals` or one of `in`. */
   when?: { key: string; equals?: unknown; in?: unknown[] } | null;
+  /** API 1.28: `"uri"` marks a string column as a `net:setting:` host source. */
+  format?: string | null;
 }
 
 /** The icon of option `index` of a page setting's (or its list items') `enumOptions`. */
@@ -120,19 +122,21 @@ const HEX6 = /^#[0-9a-f]{6}$/i;
 interface SettingsAction {
   title: string;
   command: string;
+  key?: string;
 }
-interface SettingsPage {
-  id: string;
-  title: string;
+interface SettingsContent {
   properties: SettingSchema[];
   actions?: SettingsAction[];
 }
+interface SettingsPage extends SettingsContent {
+  id: string;
+  title: string;
+}
 export type SettingsGroup = "plugins" | "languages" | "tools";
 
-export interface SettingsDecl {
+export interface SettingsDecl extends SettingsContent {
   title: string;
   group?: SettingsGroup | null;
-  properties: SettingSchema[];
   pages?: SettingsPage[];
   /** Set when options have icons (`settingIcon/…` assets); changes with their SVGs. */
   iconRevision?: string;
@@ -458,14 +462,17 @@ function SettingControl({
   pluginId,
   s,
   iconOf,
+  actions,
   highlighted = false,
 }: {
   pluginId: string;
   s: SettingSchema;
   iconOf: IconOf;
+  actions?: SettingsAction[];
   highlighted?: boolean;
 }) {
   const [invalid, setInvalid] = useState(false);
+  const [invalidItem, setInvalidItem] = useState("");
   const [hostInvalid, setHostInvalid] = useState(false);
   const [folderInvalid, setFolderInvalid] = useState(false);
   const form = useSettingsForm();
@@ -479,7 +486,7 @@ function SettingControl({
   const hasFsReadGrant = hasFsReadSettingGrant(pluginId, s.key);
   const hasFsReadDeclared = hasFsReadSettingDeclared(pluginId, s.key);
   const hasDerivedGrant = transports.length > 0 || hasFsReadGrant;
-  const [initialRaw] = useState(() => (typeof stored === "string" ? stored : ""));
+  const [initialRaw] = useState(() => netSettingPayload(stored));
   const applied = form.useExternal(`net-setting:${s.key}`, initialRaw, (raw) =>
     applyNetSettingValue(pluginId, s.key, transports, raw),
   );
@@ -489,11 +496,13 @@ function SettingControl({
   // What is typed into a host or folder field until it validates: `https:` on the
   // way to `https://…` is not one, and the field must not fall back to the staged value.
   const [draft, setDraft] = useState<string | null>(null);
+  const [arrayDraft, setArrayDraft] = useState<unknown[] | null>(null);
   const [shownValue, setShownValue] = useState(value);
   if (hasDerivedGrant && shownValue !== value) {
     // Staged (the draft became valid) or changed elsewhere, e.g. Reset.
     setShownValue(value);
     setDraft(null);
+    setArrayDraft(null);
     setHostInvalid(false);
     setFolderInvalid(false);
   }
@@ -523,6 +532,41 @@ function SettingControl({
     if (!valid) return;
     const check = ++hostCheck.current;
     cancelHostError();
+    if (hasDerivedGrant && transports.length && (Array.isArray(v) || v === null)) {
+      const raw = netSettingPayload(v);
+      setArrayDraft(Array.isArray(v) ? v : []);
+      if (netSettingEmpty(raw)) {
+        setHostInvalid(false);
+        setFolderInvalid(false);
+        form.setMapEntry("plugins", [pluginId, s.key], v);
+        applied.set(raw);
+        return;
+      }
+      void pluginsBackend()
+        .netSettingHost(pluginId, s.key, raw)
+        .then(
+          () => {
+            if (check !== hostCheck.current) return;
+            setHostInvalid(false);
+            form.setMapEntry("plugins", [pluginId, s.key], v);
+            applied.set(raw);
+          },
+          (error: unknown) => {
+            if (check !== hostCheck.current) return;
+            // Empty URI cells are valid: the row is staged and holds no host.
+            if (String(error).includes("holds no host")) {
+              setHostInvalid(false);
+              form.setMapEntry("plugins", [pluginId, s.key], v);
+              applied.set(raw);
+              return;
+            }
+            setInvalidItem(/item (\d+)/.exec(String(error))?.[1] ?? "");
+            cancelHostError();
+            hostError.current = { check, kind: "host", timer: setTimeout(showHostError, HOST_ERROR_DELAY_MS) };
+          },
+        );
+      return;
+    }
     if (!hasDerivedGrant || typeof v !== "string") {
       setHostInvalid(false);
       setFolderInvalid(false);
@@ -552,8 +596,9 @@ function SettingControl({
             form.setMapEntry("plugins", [pluginId, s.key], v);
             applied.set(v);
           },
-          () => {
+          (error: unknown) => {
             if (check !== hostCheck.current) return;
+            setInvalidItem(/item (\d+)/.exec(String(error))?.[1] ?? "");
             cancelHostError();
             hostError.current = { check, kind: "host", timer: setTimeout(showHostError, HOST_ERROR_DELAY_MS) };
           },
@@ -598,13 +643,18 @@ function SettingControl({
         />
       </div>
     ) : (
-      <ValueControl s={s} value={draft ?? value} iconOf={iconOf} set={handleChange} />
+      <ValueControl s={s} value={draft ?? arrayDraft ?? value} iconOf={iconOf} set={handleChange} />
     );
-  const example = s.example ? (
-    <span className={styles.example} data-style={s.example.style}>
-      {s.example.text}
-    </span>
-  ) : null;
+  const input = s.example ? (
+    <div className={styles.exampleRow}>
+      {control}
+      <span className={styles.example} data-style={s.example.style}>
+        {s.example.text}
+      </span>
+    </div>
+  ) : (
+    control
+  );
   return (
     <div
       className={highlighted ? `${styles.field} ${styles.fieldFocused}` : styles.field}
@@ -615,14 +665,13 @@ function SettingControl({
       }}
     >
       {s.type !== "boolean" && <span>{s.title}</span>}
-      {/* A sample sits in a second column, one row per setting, the way PyCharm previews a severity. */}
-      {example ? (
-        <div className={styles.exampleRow}>
-          {control}
-          {example}
+      {actions ? (
+        <div className={styles.actionRow}>
+          <div className={styles.actionInput}>{input}</div>
+          <ActionButtons pluginId={pluginId} actions={actions} />
         </div>
       ) : (
-        control
+        input
       )}
       {s.description && <div className={styles.description}>{s.description}</div>}
       {invalid && (
@@ -632,6 +681,7 @@ function SettingControl({
       )}
       {hostInvalid && (
         <p role="alert" className={styles.error}>
+          {invalidItem && `#${invalidItem}: `}
           <T>Enter a host (example.com) or a URL (https://example.com/).</T>
         </p>
       )}
@@ -668,6 +718,25 @@ function netSettingTransports(pluginId: string, key: string): boolean[] {
   return transports;
 }
 
+/** The staged `net:setting:` payload: a string setting's text, or a JSON array. */
+function netSettingPayload(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) return JSON.stringify(value);
+  return "";
+}
+
+function netSettingEmpty(raw: string): boolean {
+  const value = raw.trim();
+  if (!value) return true;
+  if (!value.startsWith("[")) return false;
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    return Array.isArray(parsed) && parsed.length === 0;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The value was applied in Settings: the host it names is approved here or
  * never — Deny is the default, and a value that arrives any other way stays
@@ -680,20 +749,32 @@ async function applyNetSettingValue(
   transports: boolean[],
   raw: unknown,
 ): Promise<string> {
-  const value = typeof raw === "string" ? raw.trim() : "";
+  const value = typeof raw === "string" ? raw.trim() : netSettingPayload(raw);
   const backend = pluginsBackend();
-  if (!value || !transports.length) {
+  if (netSettingEmpty(value) || !transports.length) {
     for (const http of transports) await backend.forgetNetSetting(pluginId, key, http);
     return value;
   }
-  const host = await backend.netSettingHost(pluginId, key, value);
-  const name = usePlugins.getState().plugins.find((p) => p.id === pluginId)?.name ?? pluginId;
+  let hosts: string[];
+  try {
+    hosts = (await backend.netSettingHost(pluginId, key, value)).split(" ").filter(Boolean);
+  } catch (error) {
+    if (!String(error).includes("holds no host")) throw error;
+    for (const http of transports) await backend.forgetNetSetting(pluginId, key, http);
+    return value;
+  }
+  const plugin = usePlugins.getState().plugins.find((p) => p.id === pluginId);
+  const name = plugin?.name ?? pluginId;
   for (const http of transports) {
-    const entry = usePlugins
-      .getState()
-      .plugins.find((p) => p.id === pluginId)
-      ?.netSettings.find((n) => n.setting === key && n.http === http);
-    if (entry?.host === host) continue; // the host is already the approved one
+    const approved = new Set(
+      plugin?.netSettings.filter((n) => n.setting === key && n.http === http).map((n) => n.host),
+    );
+    for (const previous of approved) {
+      if (previous && !hosts.includes(previous)) await backend.forgetNetSetting(pluginId, key, http, previous);
+    }
+    const pending = hosts.filter((host) => !approved.has(host));
+    if (!pending.length) continue;
+    const host = pending.join(", ");
     const answer = await ask({
       title: tx`Allow ${name} to connect to ${host}?`,
       body: [
@@ -712,9 +793,12 @@ async function applyNetSettingValue(
       cancel: false,
       icon: "question",
     });
-    if (answer.button === "allow") await backend.approveNetSetting(pluginId, key, http, host);
-    // A running plugin keeps the host approved before until its approval is dropped.
-    else await backend.forgetNetSetting(pluginId, key, http);
+    if (answer.button === "allow") {
+      for (const item of pending) await backend.approveNetSetting(pluginId, key, http, item);
+    } else if (!approved.size) {
+      // No retained approvals: drop any old host still held by the running actor.
+      await backend.forgetNetSetting(pluginId, key, http);
+    }
   }
   return value;
 }
@@ -780,9 +864,9 @@ function PageAction({ pluginId, action }: { pluginId: string; action: SettingsAc
     }
   };
   return (
-    <div>
+    <div className={styles.pageAction}>
       <Button disabled={running} onClick={() => void run()}>
-        <>{action.title}</>
+        <span>{action.title}</span>
       </Button>
       {error && (
         <p role="alert" className={styles.error}>
@@ -793,7 +877,17 @@ function PageAction({ pluginId, action }: { pluginId: string; action: SettingsAc
   );
 }
 
-function settingsPage(pluginId: string, page: Pick<SettingsPage, "properties" | "actions">) {
+function ActionButtons({ pluginId, actions }: { pluginId: string; actions: SettingsAction[] }) {
+  return actions.map((action, index) => <PageAction key={index} pluginId={pluginId} action={action} />);
+}
+
+function settingsPage(pluginId: string, page: SettingsContent) {
+  const byKey = new Map<string | undefined, SettingsAction[]>();
+  for (const action of page.actions ?? []) {
+    if (!byKey.has(action.key)) byKey.set(action.key, []);
+    byKey.get(action.key)!.push(action);
+  }
+  const footer = byKey.get(undefined);
   const conditional = page.properties.some((s) => s.when);
   return function PluginSettingsPage() {
     const pageRef = useRef<HTMLDivElement>(null);
@@ -846,22 +940,21 @@ function settingsPage(pluginId: string, page: Pick<SettingsPage, "properties" | 
                 pluginId={pluginId}
                 s={s}
                 iconOf={icons ? (i) => icons.get(`${s.key}/${i}`) : NO_ICONS}
+                actions={byKey.get(s.key)}
                 highlighted={highlightedKey === s.key}
               />
             ))}
           </section>
         ))}
-        {!!page.actions?.length && (
-          <>
-            <p className={styles.description}>
-              <T>Running an action applies pending settings first.</T>
-            </p>
-            <div className={styles.buttons}>
-              {page.actions.map((a, index) => (
-                <PageAction key={index} pluginId={pluginId} action={a} />
-              ))}
-            </div>
-          </>
+        {page.actions?.some((action) => !shown || action.key === undefined || shown.has(action.key)) && (
+          <p className={styles.description}>
+            <T>Running an action applies pending settings first.</T>
+          </p>
+        )}
+        {footer && (
+          <div className={styles.buttons}>
+            <ActionButtons pluginId={pluginId} actions={footer} />
+          </div>
         )}
         <PluginSecrets pluginId={pluginId} />
       </div>
@@ -869,7 +962,7 @@ function settingsPage(pluginId: string, page: Pick<SettingsPage, "properties" | 
   };
 }
 
-function keywords(page: Pick<SettingsPage, "properties" | "actions">): string[] {
+function keywords(page: SettingsContent): string[] {
   const fieldWords = (s: SettingSchema): string[] => [
     s.key,
     s.title,

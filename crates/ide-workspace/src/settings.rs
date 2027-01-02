@@ -1,3 +1,4 @@
+use ide_core::remote_settings::{DeploymentProject, DeploymentScope, DeploymentServer, DeploymentSettings};
 use ide_core::settings::{ProjectStructureSettings, Settings};
 use ide_core::{IdeError, IdeResult, project_dir};
 use parking_lot::{Mutex, RwLock};
@@ -79,11 +80,17 @@ pub enum SettingsScope {
 /// whether new tasks ask for approvals).
 const USER_ONLY: &[&[&str]] = &[
     &["mcpServer"],
+    &["docker"],
     &["remoteDevelopment"],
     &["settingsSync"],
     &["editor", "customSchemes"],
     // A project must not let the IDE connect again.
+    &["debugger", "allowExternalLinks"],
+    &["debugger", "builtInServerEnabled"],
     &["general", "blockBackgroundRequests"],
+    // Which dev containers may use this computer's Git logins.
+    &["vcs", "git", "shareWithContainers"],
+    &["vcs", "git", "containerLogins"],
     &["agentSecurity", "allowedCommands"],
     &["agents", "defaults"],
     &["agents", "customModels"],
@@ -91,6 +98,7 @@ const USER_ONLY: &[&[&str]] = &[
     &["agents", "reviewEdits"],
     &["agents", "observability"],
     &["agents", "resumeInterrupted"],
+    &["agents", "deleteAgentSessions"],
     &["agents", "confirmTerminateOnClose"],
     &["agents", "idleReleaseMinutes"],
     // Where MCP servers are listed and installed from.
@@ -103,6 +111,8 @@ const USER_ONLY: &[&[&str]] = &[
     &["notifications", "flashTaskbarOnAgentRequest"],
     &["notifications", "showAgentTasksOnAppIcon"],
     &["notifications", "agentSounds"],
+    // The notification volume is the user's, like the terminal bell's.
+    &["notifications", "volume"],
     &["database", "globalSqlDialect"],
     // Web server auth and listener: a downloaded project must not set a known
     // password/token or widen the bind host of the machine's server.
@@ -270,6 +280,23 @@ fn normalize_navigation_bar(mut layer: Json) -> Json {
     layer
 }
 
+/// Older settings stored the width of agent conversations as a boolean (`fitWindowWidth`,
+/// `true` = the whole pane). Remap it into `conversationWidth`, unless the layer has that too.
+fn normalize_conversation_width(mut layer: Json) -> Json {
+    let Some(agents) = layer.get_mut("agents").and_then(Json::as_object_mut) else {
+        return layer;
+    };
+    if let Some(fit) = agents.remove("fitWindowWidth").and_then(|v| v.as_bool()) {
+        agents.entry("conversationWidth").or_insert_with(|| if fit { "full" } else { "normal" }.into());
+    }
+    layer
+}
+
+/// `layer` with the keys of older versions replaced by the current ones.
+fn normalize_legacy_keys(layer: Json) -> Json {
+    normalize_conversation_width(normalize_navigation_bar(layer))
+}
+
 /// Reads one layer; `None` when missing or invalid (logged).
 fn read_layer(file: &Path) -> Option<Json> {
     parse_layer_text(file, &read_layer_text(file)?)
@@ -313,7 +340,7 @@ fn removed_theme_in(file: &Path) -> Option<String> {
 
 /// Merges `layer` onto `merged` if the result still deserializes, into the returned settings.
 fn try_merge(merged: &mut Json, layer: Json) -> Result<Settings, String> {
-    let (candidate, settings) = merged_onto(merged, &normalize_navigation_bar(layer))?;
+    let (candidate, settings) = merged_onto(merged, &normalize_legacy_keys(layer))?;
     *merged = candidate;
     Ok(settings)
 }
@@ -400,7 +427,7 @@ fn remove_nested(node: &mut Json, path: &[String]) {
 /// Reuse the successful merge on the normal path. Only probe individual settings on failure.
 /// If removing the identifiable bad values isn't sufficient, ignore the entire layer.
 fn sanitize_layer(below: &Json, layer: Json) -> (Option<(Json, Settings)>, Vec<InvalidSetting>) {
-    let mut layer = normalize_navigation_bar(layer);
+    let mut layer = normalize_legacy_keys(layer);
     let mut invalid = Vec::new();
     let mut result = merged_onto(below, &layer);
     if result.is_err() {
@@ -464,6 +491,78 @@ fn user_layer(file: &Path, text: Option<&str>, warnings: &mut Vec<SettingsWarnin
     (merged, settings)
 }
 
+/// Resolve the default against the list it was chosen from. Before per-server scope, even a
+/// default group inherited from the user file could only reach servers in the project list.
+fn merge_deployment(d: &mut DeploymentSettings, global: &DeploymentSettings, own: impl Fn(&str) -> bool) {
+    fn label(s: &DeploymentServer) -> &str {
+        let name = s.name.trim();
+        if name.is_empty() { s.id.trim() } else { name }
+    }
+
+    let own_servers = own("servers");
+    let count = if own_servers { d.servers.len() } else { 0 };
+    if own_servers {
+        for g in &global.servers {
+            // The old editor could copy global rows into the project, including their ids.
+            if !d.servers[..count]
+                .iter()
+                .any(|s| (!s.id.trim().is_empty() && s.id.trim() == g.id.trim()) || label(s) == label(g))
+            {
+                d.servers.push(g.clone());
+            }
+        }
+    }
+    let (local, visible) = d.servers.split_at(count);
+    let in_project = |id: &String| local.iter().any(|s| s.id == *id);
+    let in_global = |id: &String| visible.iter().any(|s| s.id == *id);
+    if !own("defaultServer") {
+        d.default_scope = None;
+    }
+    let id = &d.default_server;
+    let saved_groups = own("groups").then(|| d.groups.clone());
+    if own_servers || d.default_scope == Some(DeploymentScope::Project) {
+        for group in &mut d.groups {
+            group.servers.retain(in_project);
+        }
+    }
+    if !own("groups") {
+        // Only an old inherited default can refer to a group in the other file.
+        d.groups.retain(|g| {
+            own_servers && d.default_scope.is_none() && g.id == *id && (!g.servers.is_empty() || in_project(id))
+        });
+    }
+    d.project = Some(DeploymentProject {
+        server_count: count as u32,
+        groups: saved_groups.unwrap_or_else(|| d.groups.clone()),
+        default_server: own("defaultServer").then(|| id.clone()),
+    });
+
+    let project_group = d.groups.iter().any(|g| g.id == *id);
+    let global_group = global.groups.iter().any(|g| g.id == *id);
+    // An explicit choice belongs to one file. An older default can reach only the old list.
+    let valid = match d.default_scope {
+        Some(DeploymentScope::Global) => !project_group && !in_project(id) && (in_global(id) || global_group),
+        Some(DeploymentScope::Project) => in_project(id) || project_group,
+        None => {
+            project_group
+                || if own_servers { in_project(id) } else { in_global(id) || (!own("groups") && global_group) }
+        }
+    };
+    for g in &global.groups {
+        if !in_project(&g.id)
+            && !(own("groups") && in_global(&g.id) && d.default_scope.is_none())
+            && !d.groups.iter().any(|p| p.id == g.id)
+        {
+            let mut group = g.clone();
+            group.servers.retain(in_global);
+            d.groups.push(group);
+        }
+    }
+    if !valid {
+        d.default_server.clear();
+    }
+}
+
 /// The effective settings of the project whose settings file is `project_file` (none: the user's
 /// alone), merged onto `user`.
 fn project_settings(
@@ -474,7 +573,27 @@ fn project_settings(
 ) -> Settings {
     let below = &user.0;
     let layer = project_file.zip(text).and_then(|(file, text)| Some((file, parse_layer_text(file, text)?)));
-    let merged = layer.and_then(|(file, layer)| load_layer(file, SettingsScope::Project, below, layer, warnings));
+    let merged = layer.and_then(|(file, layer)| {
+        let keys = layer
+            .get("deployment")
+            .and_then(Json::as_object)
+            .map(|m| ["servers", "groups", "defaultServer"].map(|k| m.contains_key(k).then_some(k)));
+        let (json, mut settings) = load_layer(file, SettingsScope::Project, below, layer, warnings)?;
+        if let Some(keys) = keys {
+            let own = |key: &str| {
+                keys.contains(&Some(key))
+                    && !warnings
+                        .iter()
+                        .filter(|w| w.scope == SettingsScope::Project)
+                        .flat_map(|w| &w.invalid)
+                        .any(|i| i.path == ["deployment", key])
+            };
+            let empty = DeploymentSettings::default();
+            let global = user.1.as_ref().map_or(&empty, |s| &s.deployment);
+            merge_deployment(&mut settings.deployment, global, own);
+        }
+        Some((json, settings))
+    });
     let mut settings = match (merged, user) {
         (Some((_, settings)), _) => settings,
         (None, std::borrow::Cow::Owned((_, Some(settings)))) => settings,
@@ -482,6 +601,9 @@ fn project_settings(
         (None, std::borrow::Cow::Owned((below, None))) => serde_json::from_value(below).unwrap_or_default(),
         (None, std::borrow::Cow::Borrowed((below, None))) => serde::Deserialize::deserialize(below).unwrap_or_default(),
     };
+    if project_file.is_some() {
+        settings.deployment.project.get_or_insert_default();
+    }
     if let Some(root) = project_file.and_then(Path::parent).and_then(Path::parent)
         && let Ok(Some(workspace)) = crate::workspace::Workspace::load(root)
         && workspace.is_container(root)
@@ -689,6 +811,10 @@ fn set_in_document(doc: &mut DocumentMut, segments: &[&str], value: Option<toml_
     }
 }
 
+/// Each write reads the file, changes one key and writes it back: two at once would drop
+/// one of them. Every store of the process shares the global file, so the lock is global.
+static WRITES: Mutex<()> = Mutex::new(());
+
 impl SettingsStore {
     pub fn load(config_dir: &Path, project_root: Option<&Path>) -> Self {
         let store = Self {
@@ -805,6 +931,15 @@ impl SettingsStore {
         parse_layer(&text).map_err(|e| IdeError::invalid(format!("{} is not valid TOML: {e}", file.display())))
     }
 
+    /// Refresh both layers before Apply, even when only the (unwatched) user file changed.
+    /// A missing file is fine, an unreadable one must not look like an empty server list.
+    pub fn reload_checked(&self) -> IdeResult<(Settings, Settings)> {
+        let _writing = WRITES.lock();
+        self.global_layer()?;
+        self.project_layer()?;
+        Ok((self.effective(), self.reload()))
+    }
+
     /// Whether the project's own file sets the dotted `key`, also to the value it would have anyway.
     pub fn project_has(&self, key: &str) -> IdeResult<bool> {
         let layer = self.project_layer()?;
@@ -852,9 +987,6 @@ impl SettingsStore {
             return Err(IdeError::invalid(format!("invalid settings key {key:?}")));
         }
         reject_sensitive_otlp_header_write(segments, &value)?;
-        // Each write reads the file, changes one key and writes it back: two at once would drop
-        // one of them. Every store of the process shares the global file, so the lock is global.
-        static WRITES: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
         let _writing = WRITES.lock();
         let defaults = defaults_json();
         let mut cursor = &defaults;
@@ -980,6 +1112,8 @@ impl SettingsStore {
     /// valid TOML, or is ignored as a whole, keeps the previous settings in effect and is the error.
     pub fn reload_project_file(&self) -> Result<Option<(Settings, Settings)>, String> {
         let Some(file) = self.project_file.as_deref() else { return Ok(None) };
+        // Between writing the file and taking it over, this store's own write looks like another's.
+        let _writing = WRITES.lock();
         let text = read_layer_text(file);
         if *self.project_text.read() == text {
             return Ok(None);
@@ -1909,6 +2043,72 @@ mod tests {
     }
 
     #[test]
+    fn deployment_servers_merge_without_copying_or_retargeting() {
+        let config = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let global = config.path().join("settings.toml");
+        let local = project.path().join(".openidea/settings.toml");
+        std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+        let user = r#"[deployment]
+defaultServer = "prod"
+autoUpload = "always"
+servers = [{ id = "prod", name = "Production" }, { id = "preview", name = "Preview" }]
+"#;
+        let shared = r#"[deployment]
+servers = [{ id = "dev", name = "Preview", sshConfig = "ci" }]
+"#;
+        std::fs::write(&global, user).unwrap();
+        std::fs::write(&local, shared).unwrap();
+        let store = SettingsStore::load(config.path(), Some(project.path()));
+        let ids = |settings: Settings| settings.deployment.servers.into_iter().map(|s| s.id).collect::<Vec<_>>();
+        let effective = store.effective();
+        assert_eq!(effective.deployment.project.as_ref().unwrap().server_count, 1);
+        assert!(effective.deployment.default_server.is_empty());
+        assert_eq!(store.reload_checked().unwrap().1.deployment, effective.deployment);
+        assert_eq!(ids(effective), ["dev", "prod"]);
+        assert_eq!(ids(store.layer(SettingsScope::Project)), ["dev"]);
+        assert_eq!(ids(store.layer(SettingsScope::Global)), ["prod", "preview"]);
+        assert_eq!(ids(SettingsStore::load(config.path(), None).effective()), ["prod", "preview"]);
+        assert_eq!(std::fs::read_to_string(&local).unwrap(), shared);
+        assert_eq!(std::fs::read_to_string(&global).unwrap(), user);
+
+        let renamed = json!([{ "id": "dev", "name": "QA", "sshConfig": "ci" }]);
+        let saved = store.set(SettingsScope::Project, "deployment.servers", renamed).unwrap();
+        assert_eq!(ids(saved), ["dev", "prod", "preview"]);
+        assert_eq!(ids(store.layer(SettingsScope::Project)), ["dev"]);
+        assert_eq!(std::fs::read_to_string(&global).unwrap(), user);
+        std::fs::write(&global, user.replace("defaultServer = \"prod\"", "defaultServer = \"\"")).unwrap();
+        std::fs::write(&local, "[deployment]\nautoUpload = \"sometimes\"").unwrap();
+        let (_, refreshed) = store.reload_checked().unwrap();
+        assert!(refreshed.deployment.default_server.is_empty());
+        assert_eq!(store.effective(), refreshed);
+        std::fs::write(&local, "[deployment").unwrap();
+        assert!(store.reload_checked().unwrap_err().to_string().contains("settings.toml"));
+        assert_eq!(store.effective(), refreshed);
+    }
+
+    #[test]
+    fn deployment_group_keeps_its_previous_upload_targets() {
+        let config = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let store = SettingsStore::load(config.path(), Some(project.path()));
+        let global = json!({
+            "servers": [{"id": "a", "name": "One"}, {"id": "b", "name": "Two"}],
+            "groups": [{"id": "both", "servers": ["a", "b"]}],
+            "defaultServer": "both"
+        });
+        store.set(SettingsScope::Global, "deployment", global).unwrap();
+        let servers = json!([{"id": "a", "name": "Copied and renamed"}]);
+        let merged = store.set(SettingsScope::Project, "deployment.servers", servers).unwrap().deployment;
+        assert_eq!(merged.servers.len(), 2);
+        assert_eq!(merged.groups[0].servers, ["a"]);
+        assert_eq!(merged.default_server, "both");
+        let inherited = store.set(SettingsScope::Project, "deployment.servers", Json::Null).unwrap().deployment;
+        assert_eq!(inherited.groups[0].servers, ["a", "b"]);
+        assert_eq!(inherited.project.unwrap().server_count, 0);
+    }
+
+    #[test]
     fn layering_and_fallback() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = tmp.path().join("cfg");
@@ -2269,6 +2469,22 @@ mod tests {
 
         reloaded.set(SettingsScope::Global, key, Json::Null).unwrap();
         assert!(reloaded.reload().editor.inlay.code_vision_inheritors);
+
+        let pos_key = "editor.inlay.codeVisionInheritorsPosition";
+        assert_eq!(
+            reloaded.effective().editor.inlay.code_vision_inheritors_position,
+            ide_core::editor_settings::CodeVisionPosition::Top
+        );
+        reloaded.set(SettingsScope::Global, pos_key, json!("right")).unwrap();
+        assert_eq!(
+            SettingsStore::load(temp.path(), None).effective().editor.inlay.code_vision_inheritors_position,
+            ide_core::editor_settings::CodeVisionPosition::Right
+        );
+        reloaded.set(SettingsScope::Global, pos_key, Json::Null).unwrap();
+        assert_eq!(
+            reloaded.reload().editor.inlay.code_vision_inheritors_position,
+            ide_core::editor_settings::CodeVisionPosition::Top
+        );
     }
 
     #[test]
@@ -2697,6 +2913,24 @@ mod tests {
     }
 
     #[test]
+    fn docker_engine_is_a_host_setting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        std::fs::write(config.join("settings.toml"), "[editor]\ntabSize = 2\n").unwrap();
+        let store = SettingsStore::load(&config, Some(&project));
+        assert_eq!(store.effective().docker, Default::default());
+        let choice = json!({"engine":"podman","executable":"/opt/podman"});
+        assert!(store.set(SettingsScope::Project, "docker", choice.clone()).is_err());
+        store.set(SettingsScope::Global, "docker", choice.clone()).unwrap();
+        let loaded = SettingsStore::load(&config, Some(&project)).effective();
+        assert_eq!(serde_json::to_value(loaded.docker).unwrap(), choice);
+        assert_eq!(loaded.editor.tab_size, 2);
+    }
+
+    #[test]
     fn main_toolbar_icons_are_user_only() {
         let tmp = tempfile::tempdir().unwrap();
         let config = tmp.path().join("config");
@@ -2806,6 +3040,42 @@ mod tests {
             Hidden
         );
         assert_eq!(std::fs::read_to_string(&global_file).unwrap(), legacy);
+    }
+
+    #[test]
+    fn fit_window_width_migrates_to_the_conversation_width() {
+        use ide_core::settings::ConversationWidth::{Full, Normal, Wide};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        let global_file = tmp.path().join("settings.toml");
+        let project_file = project.join(".openidea/settings.toml");
+        let store = SettingsStore::load(tmp.path(), Some(&project));
+        assert_eq!(store.effective().agents.conversation_width, Normal);
+        for (global, own, expected) in [
+            ("fitWindowWidth = true", "", Full),
+            ("fitWindowWidth = false", "", Normal),
+            ("fitWindowWidth = \"yes\"", "", Normal),
+            ("fitWindowWidth = true\nconversationWidth = \"wide\"", "", Wide),
+            ("conversationWidth = \"wide\"", "showCost = true", Wide),
+            ("conversationWidth = \"wide\"", "fitWindowWidth = true", Full),
+            ("fitWindowWidth = true", "fitWindowWidth = false", Normal),
+        ] {
+            std::fs::write(&global_file, format!("[agents]\n{global}\n")).unwrap();
+            std::fs::write(&project_file, format!("[agents]\n{own}\n")).unwrap();
+            assert_eq!(store.reload().agents.conversation_width, expected, "{global} / {own}");
+        }
+
+        // Choosing a width leaves the old key for older versions; the new one wins.
+        std::fs::remove_file(&project_file).unwrap();
+        let legacy = "# mine\n[agents]\nfitWindowWidth = true\n";
+        std::fs::write(&global_file, legacy).unwrap();
+        let updated =
+            store.set(SettingsScope::Global, "agents.conversationWidth", serde_json::json!("normal")).unwrap();
+        assert_eq!(updated.agents.conversation_width, Normal);
+        assert!(std::fs::read_to_string(&global_file).unwrap().starts_with(legacy));
+        assert_eq!(SettingsStore::load(tmp.path(), None).effective().agents.conversation_width, Normal);
     }
 
     #[test]
@@ -2935,6 +3205,21 @@ mod tests {
         assert!(store.project_blocked_commands().is_err());
         std::fs::remove_file(&project_file).unwrap();
         assert!(store.project_blocked_commands().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_background_image_keeps_its_scope_after_a_reload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SettingsStore::load(tmp.path(), None);
+        let image = json!({"path": "/pics/all.png", "scope": "window"});
+        store.set(SettingsScope::Global, "appearance.backgroundImage", image).unwrap();
+        let saved = SettingsStore::load(tmp.path(), None).effective();
+        assert_eq!(saved.appearance.background_image.scope, "window");
+
+        // Saved before the setting existed.
+        let image = json!({"path": "/pics/all.png"});
+        let s = store.set(SettingsScope::Global, "appearance.backgroundImage", image).unwrap();
+        assert_eq!(s.appearance.background_image.scope, "surfaces");
     }
 
     #[test]
@@ -3122,8 +3407,27 @@ mod tests {
     }
 
     #[test]
+    fn notification_volume_is_a_user_setting() {
+        const KEY: &str = "notifications.volume";
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        // As written by the previous version: no volume yet, so it keeps the original loudness.
+        std::fs::write(config.join("settings.toml"), "[notifications]\nsound = true\n").unwrap();
+        std::fs::write(project.join(".openidea/settings.toml"), "[notifications]\nvolume = 10\n").unwrap();
+        let settings = SettingsStore::load(&config, Some(&project));
+        assert_eq!(settings.effective().notifications.volume, 50);
+        assert!(settings.set(SettingsScope::Project, KEY, json!(10)).is_err());
+        settings.set(SettingsScope::Global, KEY, json!(75)).unwrap();
+        let restarted = SettingsStore::load(&config, Some(&project));
+        assert_eq!(restarted.effective().notifications.volume, 75);
+    }
+
+    #[test]
     fn session_recovery_policies_are_user_settings() {
-        use ide_core::settings::{NetworkRetryWindow, ResumeInterruptedPolicy};
+        use ide_core::settings::{DeleteAgentSessions, NetworkRetryWindow, ResumeInterruptedPolicy};
 
         let tmp = tempfile::tempdir().unwrap();
         let config = tmp.path().join("config");
@@ -3131,17 +3435,19 @@ mod tests {
         std::fs::create_dir_all(project.join(".openidea")).unwrap();
         std::fs::write(
             project.join(".openidea/settings.toml"),
-            "[agents]\nresumeInterrupted = \"window\"\nconfirmTerminateOnClose = false\nnetworkRetryWindow = \"4h\"\n",
+            "[agents]\nresumeInterrupted = \"window\"\ndeleteAgentSessions = \"recordAndHistory\"\nconfirmTerminateOnClose = false\nnetworkRetryWindow = \"4h\"\n",
         )
         .unwrap();
         let settings = SettingsStore::load(&config, Some(&project));
         assert_eq!(settings.effective().agents.resume_interrupted, ResumeInterruptedPolicy::Ask);
+        assert_eq!(settings.effective().agents.delete_agent_sessions, DeleteAgentSessions::Ask);
         assert!(settings.effective().agents.confirm_terminate_on_close);
         assert_eq!(settings.effective().agents.network_retry_window, NetworkRetryWindow::Hours4);
 
         // Project scope cannot force auto-resume or disable close warnings.
         assert!(settings.set(SettingsScope::Project, "agents.resumeInterrupted", json!("window")).is_err());
         assert!(settings.set(SettingsScope::Project, "agents.confirmTerminateOnClose", json!(false)).is_err());
+        assert!(settings.set(SettingsScope::Project, "agents.deleteAgentSessions", json!("recordAndHistory")).is_err());
 
         // Global user scope updates USER_ONLY settings; project layer still overrides networkRetryWindow until cleared.
         let s = settings.set(SettingsScope::Global, "agents.resumeInterrupted", json!("restart")).unwrap();
@@ -3172,6 +3478,26 @@ mod tests {
         assert!(updated.agents.show_claude_status_line);
         let again = SettingsStore::load(&config, Some(&project));
         assert!(again.effective().agents.show_claude_status_line);
+    }
+
+    #[test]
+    fn external_links_are_user_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        std::fs::write(config.join("settings.toml"), "[debugger]\nbuiltInServerPort = 63343\n").unwrap();
+        let settings = SettingsStore::load(&config, Some(&project));
+        assert!(settings.effective().debugger.allow_external_links);
+        let key = "debugger.allowExternalLinks";
+        assert!(settings.set(SettingsScope::Project, key, json!(true)).is_err());
+        assert!(settings.set(SettingsScope::Project, "debugger", json!({"allowExternalLinks":true})).is_err());
+        settings.set(SettingsScope::Global, key, json!(false)).unwrap();
+        std::fs::write(project.join(".openidea/settings.toml"), "[debugger]\nallowExternalLinks = true\n").unwrap();
+        let loaded = SettingsStore::load(&config, Some(&project));
+        assert!(!loaded.effective().debugger.allow_external_links);
+        assert_eq!(loaded.effective().debugger.built_in_server_port, 63343);
     }
 
     #[test]

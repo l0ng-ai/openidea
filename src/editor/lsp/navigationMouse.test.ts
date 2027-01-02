@@ -1,7 +1,12 @@
 import { registerNavigationProvider } from "../navigationProviders";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EditorState, StateEffect } from "@codemirror/state";
+import { EditorState, StateEffect, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { syntaxHighlighting } from "@codemirror/language";
+import { java } from "@codemirror/lang-java";
+import { classHighlighter } from "@lezer/highlight";
+import { completedSyntaxState } from "@/test/syntax";
+import { setSyntaxHighlights, syntaxHighlightField } from "@/editor/core/cm/syntaxHighlight";
 import type { commands } from "@/platform/ipc";
 import { usePlatform } from "@/platform/platformInfo";
 import { resetNavigationModifier } from "@/platform/navigationModifier";
@@ -11,6 +16,7 @@ import { multiCaretMouse } from "@/editor/core/cm/multiCaret";
 import { columnModeExtension, isColumnMode } from "@/editor/core/cm/columnMode";
 
 const lspGoto = vi.hoisted(() => vi.fn<typeof commands.lspGoto>());
+const lspGotoDefinition = vi.hoisted(() => vi.fn<typeof commands.lspGotoDefinition>());
 vi.mock("@/platform/ipc", async (orig) => {
   const real = await orig<typeof import("@/platform/ipc")>();
   // Go to Implementation streams (`lspGotoImplementation`); here it answers all at once.
@@ -22,6 +28,7 @@ vi.mock("@/platform/ipc", async (orig) => {
     commands: {
       ...real.commands,
       lspGoto,
+      lspGotoDefinition,
       lspGotoImplementation,
       lspHighlights: vi.fn(async () => ({ status: "ok", data: [] })),
     },
@@ -62,6 +69,11 @@ beforeEach(() => {
   lspGoto.mockResolvedValue({
     status: "ok",
     data: [{ path: "/p/ServiceImpl.java", range: { start: { line: 4, col: 2 }, end: { line: 4, col: 5 } }, uri: null }],
+  });
+  lspGotoDefinition.mockImplementation(async (doc, pos, exact) => {
+    const answer = await lspGoto(doc, pos, "definition", exact);
+    if (answer.status !== "ok") return answer;
+    return { status: "ok", data: { targets: answer.data, origin: null } };
   });
   view = new EditorView({
     state: EditorState.create({
@@ -123,6 +135,21 @@ describe("mouse navigation", () => {
     expect(event.defaultPrevented).toBe(true);
   });
 
+  it.each(["window blur", "moving elsewhere"])(
+    "ignores stale hover coordinates after %s without mouseleave",
+    async (reason) => {
+      view.contentDOM.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+      if (reason === "window blur") window.dispatchEvent(new Event("blur"));
+      else document.body.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+      vi.mocked(view.posAtCoords).mockClear();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Meta", metaKey: true }));
+      expect(view.posAtCoords).not.toHaveBeenCalled();
+
+      view.contentDOM.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, metaKey: true }));
+      await vi.waitFor(() => expect(view.dom.querySelector(".cm-lsp-link")).not.toBeNull());
+    },
+  );
+
   it("underlines the symbol for the Option+Command hover, like the click it advertises", async () => {
     view.contentDOM.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, metaKey: true, altKey: true }));
     await vi.waitFor(() => expect(view.dom.querySelector(".cm-lsp-link")).not.toBeNull());
@@ -143,7 +170,7 @@ describe("mouse navigation", () => {
     usePlatform.setState({ os });
     click(mods);
     await vi.waitFor(() => expect(openFile).toHaveBeenCalledOnce());
-    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 9 }, "definition", true);
+    expect(lspGotoDefinition).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 9 }, true);
   });
 
   it("opens the definition only after a plain middle-button click is released", async () => {
@@ -468,4 +495,104 @@ describe("force click (macOS trackpad)", () => {
       expect(lspGoto).not.toHaveBeenCalled();
     },
   );
+});
+
+describe("missing declaration hint on keywords", () => {
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
+  const hintText = () => document.querySelector(".cm-lsp-hint")?.textContent ?? "";
+
+  function setup(doc: string, at: number, opts: { lezer?: boolean; backendHighlight?: boolean } = {}) {
+    const extensions: Extension[] = [
+      lspDoc.of({ doc: 1, path: "/p/Main.java", language: "java", uiMode: "Java", readOnly: false }),
+      syntaxHighlighting(classHighlighter),
+      syntaxHighlightField,
+      navigationExtension(),
+    ];
+    if (opts.lezer !== false) extensions.push(java());
+    view.setState(completedSyntaxState(EditorState.create({ doc, selection: { anchor: at }, extensions })));
+    if (opts.backendHighlight)
+      view.dispatch({ effects: setSyntaxHighlights.of({ kinds: ["keyword"], data: [0, 2, 0] }) });
+    vi.mocked(view.posAtCoords).mockReturnValue(at);
+    lspGoto.mockResolvedValue({ status: "ok", data: [] });
+  }
+
+  it("stays quiet on a keyword with no target, while still asking the server", async () => {
+    setup("if (x) return 1;", 1); // `if`
+    click({ metaKey: true });
+    await vi.waitFor(() => expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 1 }, "definition", true));
+    await settled();
+    expect(hintText()).not.toContain("Cannot find declaration");
+  });
+
+  it("stays quiet for the Go to Declaration shortcut on a keyword", async () => {
+    setup("if (x) return 1;", 10); // `return`
+    await gotoTargets(view, "definition");
+    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 10 }, "definition", true);
+    await settled();
+    expect(hintText()).not.toContain("Cannot find declaration");
+  });
+
+  it("stays quiet when only the backend tree-sitter highlights mark the word as a keyword", async () => {
+    setup("if (x) return 1;", 1, { lezer: false, backendHighlight: true });
+    click({ metaKey: true });
+    await vi.waitFor(() => expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 1 }, "definition", true));
+    await settled();
+    expect(hintText()).not.toContain("Cannot find declaration");
+  });
+
+  it("still reports a missing declaration on a non-keyword word", async () => {
+    setup("service.run()", 3); // `service`
+    click({ metaKey: true });
+    await vi.waitFor(() => expect(hintText()).toBe("Cannot find declaration to go to"));
+    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 3 }, "definition", true);
+  });
+
+  it("still reports a missing declaration on an operator, which some servers resolve", async () => {
+    setup("a + b", 2); // `+`
+    click({ metaKey: true });
+    await vi.waitFor(() => expect(hintText()).toBe("Cannot find declaration to go to"));
+    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(1, { line: 0, col: 2 }, "definition", true);
+  });
+
+  it("underlines a plugin origin range and does not re-query inside it", async () => {
+    const text = '<view class="header-notification-icon" />';
+    const start = text.indexOf("header-notification-icon");
+    view.destroy();
+    view = new EditorView({
+      state: EditorState.create({
+        doc: text,
+        extensions: [
+          lspDoc.of({ doc: 1, path: "/p/page.wxml", language: "xml", uiMode: "XML", readOnly: false }),
+          navigationExtension(),
+        ],
+      }),
+      parent: document.body,
+    });
+    lspGotoDefinition.mockResolvedValue({
+      status: "ok",
+      data: {
+        targets: [
+          { path: "/p/page.wxss", range: { start: { line: 0, col: 1 }, end: { line: 0, col: 25 } }, uri: null },
+        ],
+        origin: { start: { line: 0, col: start }, end: { line: 0, col: start + 24 } },
+      },
+    });
+    vi.spyOn(view, "posAtCoords").mockReturnValue(start + 2);
+    view.contentDOM.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, metaKey: true }));
+    await vi.waitFor(() =>
+      expect(view.dom.querySelector(".cm-lsp-link")?.textContent).toBe("header-notification-icon"),
+    );
+    expect(lspGotoDefinition).toHaveBeenCalledTimes(1);
+    vi.mocked(view.posAtCoords).mockReturnValue(start + 10);
+    view.contentDOM.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, metaKey: true }));
+    await vi.waitFor(() =>
+      expect(view.dom.querySelector(".cm-lsp-link")?.textContent).toBe("header-notification-icon"),
+    );
+    expect(lspGotoDefinition).toHaveBeenCalledTimes(1);
+    vi.mocked(view.posAtCoords).mockReturnValue(start + 7);
+    click({ metaKey: true });
+    await vi.waitFor(() =>
+      expect(openFile).toHaveBeenCalledWith("/p/page.wxss", { selection: { line: 0, col: 1 }, focus: true }),
+    );
+  });
 });

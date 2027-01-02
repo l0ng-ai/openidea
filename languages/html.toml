@@ -41,6 +41,14 @@ args = ["--stdio"]
 initialization-options = { provideFormatter = true, embeddedLanguages = { css = true, javascript = true } }
 install-hint = "npm i -g vscode-langservers-extracted"
 
+[[language-servers]]
+name = "web-ls"
+fallback = true
+command = "web-ls"
+args = ["--stdio"]
+install-hint = "Install web-ls in Settings › Languages & Frameworks › Language Servers (https://github.com/l0ng-ai/web-ls)"
+settings = { "js/ts" = { preferences = { useAliasesForRenames = false } } }
+
 # ESLint: only below a project's ESLint configuration; the server runs the project's own eslint.
 # With a template parser (`@angular-eslint/template-parser`) it lints Angular component
 # templates too (#10594).

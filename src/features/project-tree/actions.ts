@@ -1,11 +1,12 @@
 /** Actions of the project view (Find Action, keymap, other features via `executeAction`). */
-import { activeEditor, focusedCellEditor, libraryNavigationOrigin } from "@/editor/api";
+import { activeEditor, focusedCellEditor, isLibraryPath, libraryNavigationOrigin } from "@/editor/api";
 import { executeAction, getAction, registerActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
 import { call, commands } from "@/platform/ipc";
 import { FILE_COLOR_NAMES } from "@/platform/fileColors";
 import { archiveContainerPath, canRevealInFileManager, revealInFileManagerLabel } from "@/platform/fileManager";
 import { dirname, useProject } from "@/platform/project";
+import { isArchivePath } from "@/platform/paths";
 import { isUntitledUri, isVirtualUri } from "@/platform/virtualDocs";
 import { showContextMenu, type MenuItem } from "@/ui";
 import {
@@ -65,6 +66,7 @@ import {
   expandAll,
   expandSelected,
   hasVisibleSelection,
+  isReadOnlyPath,
   isUnavailablePath,
   modeAvailable,
   modeShows,
@@ -80,6 +82,8 @@ import { tx, txPart } from "@/platform/i18n";
 
 const FOCUS = "projectViewFocus";
 const OPEN = "projectOpen";
+/** File operations wait while the tree shows the remote tree cache (#8677). */
+const LIVE = "!projectTreeCached";
 
 /** Nodes for an action: paths passed as the argument, else the tree selection. */
 function nodesFrom(arg: unknown): ProjectNode[] {
@@ -104,6 +108,7 @@ function nodesFrom(arg: unknown): ProjectNode[] {
       ignored: false,
       excluded: false,
       symlink: false,
+      ...(isReadOnlyPath(p) && { readOnly: true }),
     };
   });
 }
@@ -234,9 +239,7 @@ export function selectInTargets(path: string, dir?: boolean): MenuItem[] {
     ...(getAction("navigate.navigationBar") && navBarPath === path
       ? [{ kind: "action" as const, action: "navigate.navigationBar", label: "Navigation Bar" }]
       : []),
-    ...(canRevealInFileManager()
-      ? [{ label: revealLabel(), icon: "external-link", run: () => void revealInFinder(nodesFrom(path)) }]
-      : []),
+    ...(canRevealInFileManager() ? [{ label: revealLabel(), run: () => void revealInFinder(nodesFrom(path)) }] : []),
     ...(getAction("terminal.openAt") && terminalDir
       ? [{ label: "Terminal", icon: "terminal", run: () => void delegate("terminal.openAt", terminalDir) }]
       : []),
@@ -250,8 +253,9 @@ export function selectInTargets(path: string, dir?: boolean): MenuItem[] {
 export function showNewPopupForEditor(orRoot = false): boolean {
   const editor = activeEditor();
   const path = editor && !editor.ctx.virtual ? editor.ctx.path : null;
+  if (path && (isLibraryPath(path) || isArchivePath(path) || isReadOnlyPath(path))) return false;
   const directory = path ? dirname(path) : orRoot ? (useProject.getState().project?.root ?? null) : null;
-  if (!directory) return false;
+  if (!directory || isReadOnlyPath(directory)) return false;
   const coords = path ? editor!.view.coordsAtPos(editor!.view.state.selection.main.head) : null;
   const at = coords
     ? { x: coords.left, y: coords.bottom + 2 }
@@ -438,16 +442,18 @@ export function registerProjectActions(): () => void {
       title: "New File",
       category: "File",
       icon: "file",
-      when: OPEN,
+      when: `${OPEN} && ${LIVE}`,
       keywords: ["create"],
       run: ({ arg, ctx }) => {
         // ⌘N inside the project view opens the New popup (File, Directory, templates);
         // in an editor (where Generate does not apply) it opens for the file's directory.
         if (arg === undefined && ctx[FOCUS] && showNewPopup()) return;
         if (arg === undefined && ctx.editorFocus && showNewPopupForEditor()) return;
+        const folder = folderFrom(arg);
+        if (!folder || isReadOnlyPath(folder)) return;
         // No focus request: the inline editor takes focus itself.
         showProjectView(false);
-        return beginNew("file", folderFrom(arg));
+        return beginNew("file", folder);
       },
     },
     {
@@ -456,7 +462,7 @@ export function registerProjectActions(): () => void {
       title: "New in This Directory…",
       category: "File",
       icon: "plus",
-      when: OPEN,
+      when: `${OPEN} && ${LIVE}`,
       keywords: ["create", "file", "same place", "current directory"],
       run: ({ ctx }) => {
         if (ctx[FOCUS] && showNewPopup()) return;
@@ -471,8 +477,10 @@ export function registerProjectActions(): () => void {
       hidden: true,
       when: OPEN,
       run: ({ arg }) => {
+        const folder = folderFrom(arg);
+        if (!folder || isReadOnlyPath(folder)) return;
         showProjectView(false);
-        return beginNew("file", folderFrom(arg));
+        return beginNew("file", folder);
       },
     },
     {
@@ -480,12 +488,14 @@ export function registerProjectActions(): () => void {
       title: "New Directory",
       category: "File",
       icon: "folder",
-      when: OPEN,
+      when: `${OPEN} && ${LIVE}`,
       keywords: ["create", "folder", "directory"],
       run: ({ arg }) => {
+        const folder = folderFrom(arg);
+        if (!folder || isReadOnlyPath(folder)) return;
         // No focus request: the inline editor takes focus itself.
         showProjectView(false);
-        return beginNew("dir", folderFrom(arg));
+        return beginNew("dir", folder);
       },
     },
     {
@@ -529,9 +539,8 @@ export function registerProjectActions(): () => void {
       id: "project.rename",
       title: "Rename File…",
       category: "Project View",
-      icon: "edit",
       // Also from editor tabs and Find Action (the active file); ⇧F6 only in the project view.
-      when: OPEN,
+      when: `${OPEN} && ${LIVE}`,
       keyWhen: FOCUS,
       keywords: ["refactor"],
       run: ({ arg, ctx }) => {
@@ -545,14 +554,14 @@ export function registerProjectActions(): () => void {
       title: "Rename File Inline",
       category: "Project View",
       hidden: true,
-      when: FOCUS,
+      when: `${FOCUS} && ${LIVE}`,
       run: () => beginRename(),
     },
     {
       id: "project.move",
       title: "Move File…",
       category: "Project View",
-      when: FOCUS,
+      when: `${FOCUS} && ${LIVE}`,
       keywords: ["refactor", "package"],
       run: ({ arg }) => openMoveDialog(nodesFrom(arg)),
     },
@@ -560,7 +569,7 @@ export function registerProjectActions(): () => void {
       id: "project.undoMove",
       title: "Undo Move / Rename",
       category: "Project View",
-      when: OPEN,
+      when: `${OPEN} && ${LIVE}`,
       keywords: ["refactor", "undo"],
       description: "Reverts the last file move or rename and its reference updates",
       run: () => {
@@ -572,7 +581,7 @@ export function registerProjectActions(): () => void {
       title: "Delete…",
       category: "Project View",
       icon: "trash",
-      when: FOCUS,
+      when: `${FOCUS} && ${LIVE}`,
       // Not while speed search (a popup) owns ⌫.
       keyWhen: "!popupOpen",
       keywords: ["remove", "trash"],
@@ -648,8 +657,14 @@ export function registerProjectActions(): () => void {
       },
     },
     { id: "project.copy", title: "Copy", category: "Project View", when: FOCUS, run: () => copySelection(false) },
-    { id: "project.cut", title: "Cut", category: "Project View", when: FOCUS, run: () => copySelection(true) },
-    { id: "project.paste", title: "Paste", category: "Project View", when: FOCUS, run: () => paste() },
+    {
+      id: "project.cut",
+      title: "Cut",
+      category: "Project View",
+      when: `${FOCUS} && ${LIVE}`,
+      run: () => copySelection(true),
+    },
+    { id: "project.paste", title: "Paste", category: "Project View", when: `${FOCUS} && ${LIVE}`, run: () => paste() },
     {
       id: "project.copyPath",
       title: "Copy Path",
@@ -678,7 +693,6 @@ export function registerProjectActions(): () => void {
       id: "project.revealInFinder",
       title: revealInFileManagerLabel(),
       category: "Project View",
-      icon: "external-link",
       when: OPEN,
       keywords: ["show in explorer", "open in finder"],
       run: ({ arg }) => revealInFinder(nodesFrom(contextTarget(arg))),
@@ -698,7 +712,6 @@ export function registerProjectActions(): () => void {
       id: "project.openWithAssociatedApp",
       title: "Open in Associated Application",
       category: "Project View",
-      icon: "external-link",
       when: OPEN,
       keywords: ["open with", "default application", "system application", "external"],
       run: ({ arg }) => void openWithAssociatedApp(nodesFrom(contextTarget(arg))),
@@ -718,7 +731,6 @@ export function registerProjectActions(): () => void {
       id: "project.findInFolder",
       title: "Find in Folder…",
       category: "Project View",
-      icon: "search",
       when: OPEN,
       run: ({ arg }) => {
         const dir = folderFrom(arg);
@@ -750,6 +762,7 @@ export function registerProjectActions(): () => void {
     {
       id: "project.reformatCode",
       title: "Reformat Code",
+      icon: "reformat-code",
       category: "Project View",
       hidden: true,
       when: FOCUS,
@@ -763,7 +776,8 @@ export function registerProjectActions(): () => void {
       when: FOCUS,
       run: ({ arg }) => {
         const node = nodesFrom(arg)[0];
-        if (node && !node.dir) delegate("code.optimizeImportsFile", { path: node.path });
+        if (node && !node.dir && !node.readOnly && !isReadOnlyPath(node.path))
+          delegate("code.optimizeImportsFile", { path: node.path });
       },
     },
     {

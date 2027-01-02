@@ -2,7 +2,6 @@ import type { Commit } from "@/bindings";
 import { setContext } from "@/platform/context";
 import { registerKeyClaim } from "@/platform/keymap";
 import { tx } from "@/platform/i18n";
-import { call, commands } from "@/platform/ipc";
 import { Scrollbar, Spinner, T, hideNativeScrollbar } from "@/ui";
 import { useRowHeight } from "@/ui/density";
 import { useGitLogChecks } from "@/workbench/contributions";
@@ -30,7 +29,7 @@ import { anchoredScrollTop } from "../logScrollAnchor";
 import { nextSpeedMatch } from "../logSearch";
 import { changesDiffData, showChangesDiff, useLogChanges } from "../logChanges";
 import {
-  PAGE,
+  prefetchRows,
   extendCommitSelection,
   goToChild,
   goToParent,
@@ -40,6 +39,7 @@ import {
   goToLogTop,
   loadNewer,
   selectCommit,
+  speedSearchLog,
   toggleCommitSelection,
   useGitLog,
 } from "../logStore";
@@ -362,7 +362,8 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
   // The next page is requested while a page of rows is still ahead, so scrolling
   // quickly doesn't reach the end before `git log` answers.
   useEffect(() => {
-    if (!finished && !loading && last && last.index >= commits.length - PAGE) void loadMore(scope ?? undefined);
+    if (!finished && !loading && last && last.index >= commits.length - prefetchRows())
+      void loadMore(scope ?? undefined);
   }, [last, commits.length, finished, loading, active, scope]);
 
   useLayoutEffect(() => {
@@ -418,30 +419,8 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
           virtualizer.scrollToIndex(found, { align: "auto" });
         } else if (query.length >= 2) {
           const generation = ++speedGeneration.current;
-          const roots = [...new Set(all.map(commitRepo))];
-          void Promise.all(
-            roots.map(async (repo) => {
-              const [hit] = await call(
-                commands.vcsLog(repo ?? currentRepo(), {
-                  skip: 0,
-                  limit: 1,
-                  summaryOnly: true,
-                  speedSearch: query,
-                  searchFields: [...(opts.showAuthor ? ["author"] : []), ...(opts.showHash ? ["hash"] : [])],
-                  branch: null,
-                  path: null,
-                  author: null,
-                  text: null,
-                }),
-              );
-              return hit ? { ...hit, repo } : null;
-            }),
-          )
-            .then((hits) => {
-              const hit = hits.find(Boolean);
-              if (hit && speedGeneration.current === generation) void goToRef(hit.id, commitRepo(hit));
-            })
-            .catch(() => undefined);
+          const searchFields = [...(opts.showAuthor ? ["author"] : []), ...(opts.showHash ? ["hash"] : [])];
+          void speedSearchLog(query, searchFields, scope ?? undefined, () => speedGeneration.current === generation);
         }
       }
       e.preventDefault();

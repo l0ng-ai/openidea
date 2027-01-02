@@ -75,6 +75,41 @@ describe(".icls schemes", () => {
     expect(parseIcls(xml).scheme.attributes).toMatchObject(scheme.attributes);
   });
 
+  it("round trips the data grid colours by IntelliJ's keys, and their defaults (#11741)", () => {
+    const { scheme } = parseIcls(`<scheme name="Grid" parent_scheme="Default"><colors>
+      <option name="GRID_STRIPE_COLOR" value="f5f8fe"/>
+    </colors><attributes>
+      <option name="GRID_NULL_VALUE"><value>
+        <option name="FOREGROUND" value="aaff"/><option name="BACKGROUND" value="fff3b0"/>
+        <option name="FONT_TYPE" value="1"/>
+      </value></option>
+    </attributes></scheme>`);
+    expect(scheme.attributes).toMatchObject({
+      dbNull: { foreground: "#00aaff", background: "#fff3b0", bold: true, italic: false },
+      dbRowStripe: { background: "#f5f8fe" },
+    });
+    const { id, customs } = importScheme({}, scheme);
+    const xml = exportIcls(id, customs);
+    expect(xml).toContain('<option name="GRID_STRIPE_COLOR" value="f5f8fe" />');
+    expect(parseIcls(xml).scheme.attributes).toMatchObject(scheme.attributes);
+    // An untouched scheme keeps NULL's muted italic text and gets no background.
+    expect(parseIcls(exportIcls("dark", {})).scheme.attributes).toMatchObject({
+      dbNull: { foreground: "#8c8f95", bold: false, italic: true },
+      dbRowStripe: { background: "#1f2024" },
+    });
+  });
+
+  it("exports the stripes in the caret row colour the user chose, as the grids draw them (#11741)", () => {
+    const xml = exportIcls("light", {}, { caretRow: { background: "#ffe0e0" } });
+    expect(xml).toContain('<option name="GRID_STRIPE_COLOR" value="ffe0e0" />');
+  });
+
+  it("exports the italic an attribute shows when only its colour was changed (#11741)", () => {
+    const { attributes } = parseIcls(exportIcls("light", {}, { "csharp.constant": { foreground: "#ff0000" } })).scheme;
+    expect(attributes["csharp.constant"]).toEqual({ foreground: "#ff0000", bold: false, italic: false });
+    expect(attributes.dbNull).toEqual({ foreground: "#6c707e", bold: false, italic: true });
+  });
+
   it("round trips the selection foreground through SELECTION_FOREGROUND (#2446)", () => {
     const { scheme } = parseIcls(`<scheme name="Sel" parent_scheme="Default"><colors>
       <option name="SELECTION_BACKGROUND" value="214283"/>

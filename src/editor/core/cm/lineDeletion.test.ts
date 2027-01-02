@@ -9,9 +9,12 @@ import {
   deleteToLogicalLineEnd,
   deleteToLogicalLineStart,
   hungryBackspace,
+  killSelectedRegion,
   killToWordEnd,
   killToWordStart,
+  saveToKillRing,
 } from "./lineDeletion";
+import { isStickySelection, stickySelectionField, toggleStickySelection } from "./stickySelection";
 
 vi.mock("@/platform/clipboard", () => ({ writeClipboardText: vi.fn(async () => {}) }));
 
@@ -37,7 +40,11 @@ function make(text: string, readOnly = false) {
     state: EditorState.create({
       doc,
       selection: EditorSelection.create(ranges),
-      extensions: [EditorState.allowMultipleSelections.of(true), EditorState.readOnly.of(readOnly)],
+      extensions: [
+        stickySelectionField,
+        EditorState.allowMultipleSelections.of(true),
+        EditorState.readOnly.of(readOnly),
+      ],
     }),
     parent: document.body,
   });
@@ -325,6 +332,106 @@ describe("Kill to Word Start / End", () => {
     expect(show(v)).toBe("a|b");
     expect(writeClipboardText).not.toHaveBeenCalled();
     expect(clipboardHistory()).toEqual([]);
+  });
+});
+
+describe("Kill Selected Region / Save to Kill Ring", () => {
+  const history = () => clipboardHistory().map((e) => e.text);
+
+  it("cuts the selection, lines and all", () => {
+    expect(run(killSelectedRegion, "a[b\nc]d")).toBe("a|d");
+    expect(writeClipboardText).toHaveBeenLastCalledWith("b\nc");
+    expect(history()).toEqual(["b\nc"]);
+  });
+
+  it("copies the selection and keeps it", () => {
+    expect(run(saveToKillRing, "a[b\nc]d")).toBe("a[b\nc]d");
+    expect(writeClipboardText).toHaveBeenLastCalledWith("b\nc");
+    expect(history()).toEqual(["b\nc"]);
+  });
+
+  it.each([
+    ["Kill Selected Region", killSelectedRegion, "a|\nd|"],
+    ["Save to Kill Ring", saveToKillRing, "a[b]\nd[e]"],
+  ])("%s takes every selection as one entry", (_, command, after) => {
+    expect(run(command, "a[b]\nd[e]")).toBe(after);
+    expect(history()).toEqual(["b\ne"]);
+  });
+
+  it("leaves a caret beside a selection where it is", () => {
+    expect(run(killSelectedRegion, "a[b]c\nd|e")).toBe("a|c\nd|e");
+    expect(history()).toEqual(["b"]);
+  });
+
+  it.each([
+    ["Kill Selected Region", killSelectedRegion],
+    ["Save to Kill Ring", saveToKillRing],
+  ])("%s does nothing without a selection, and keeps the key", (_, command) => {
+    const v = make("ab|c\nd");
+    expect(command(v)).toBe(true);
+    expect(show(v)).toBe("ab|c\nd");
+    expect(writeClipboardText).not.toHaveBeenCalled();
+    expect(history()).toEqual([]);
+  });
+
+  it("in a read-only editor copies but doesn't cut", () => {
+    const v = make("a[b]c", true);
+    expect(killSelectedRegion(v)).toBe(false);
+    expect(history()).toEqual([]);
+    saveToKillRing(v);
+    expect(show(v)).toBe("a[b]c");
+    expect(history()).toEqual(["b"]);
+  });
+
+  it("collects the kills that follow at the same caret", () => {
+    const v = make("one [two] three four");
+    killSelectedRegion(v);
+    killToWordEnd(false)(v);
+    killToWordStart(false)(v);
+    expect(show(v)).toBe("| four");
+    expect(history()).toEqual(["one two three"]);
+  });
+
+  it("starts a new entry: selecting text ends the kills before it", () => {
+    const v = make("one| two");
+    killToWordStart(false)(v);
+    v.dispatch({ selection: { anchor: 4, head: 0 } });
+    killSelectedRegion(v);
+    expect(show(v)).toBe("|");
+    expect(history()).toEqual([" two", "one"]);
+  });
+
+  it("doesn't add a later kill to a saved selection", () => {
+    const v = make("[ab] cd");
+    saveToKillRing(v);
+    killToWordEnd(false)(v);
+    expect(show(v)).toBe("ab|");
+    expect(history()).toEqual([" cd", "ab"]);
+  });
+
+  it("ends the kills before a save, even when the saved text is the same", () => {
+    const v = make("[ab] ab");
+    killSelectedRegion(v);
+    v.dispatch({ selection: { anchor: 1, head: 3 } });
+    saveToKillRing(v);
+    v.dispatch({ selection: { anchor: 0 } });
+    killToWordEnd(false)(v);
+    expect(show(v)).toBe("|");
+    expect(history()).toEqual([" ab", "ab"]);
+  });
+
+  it.each([
+    ["Kill Selected Region", killSelectedRegion, "| cd"],
+    ["Save to Kill Ring", saveToKillRing, "ab| cd"],
+  ])("%s ends sticky selection", (_, command, after) => {
+    const v = make("|ab cd");
+    toggleStickySelection(v);
+    v.dispatch({ selection: { anchor: 2 } });
+    expect(show(v)).toBe("[ab] cd");
+    command(v);
+    expect(isStickySelection(v.state)).toBe(false);
+    expect(show(v)).toBe(after);
+    expect(history()).toEqual(["ab"]);
   });
 });
 

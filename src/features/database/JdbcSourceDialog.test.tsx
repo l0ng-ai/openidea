@@ -38,6 +38,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       dbRemoveJdbcDriver: request("remove"),
       dbTest: request("test"),
       dbCreateDucklake: request("createLake"),
+      dbAgentQueries: request("agentQueries"),
     },
   };
 });

@@ -4,6 +4,9 @@
 //! chooser. Without a portal service and without `zenity`, rfd returns nothing and the UI reads
 //! that as a cancelled dialog. The frontend asks `file_dialog_needs_gtk` once, and routes the
 //! pickers through `gtk_pick_paths` when it answers true. GTK3 is already linked by the webview.
+//!
+//! On macOS the plugin's open panel answers with the target of a symbolic link. `pick_link` keeps the
+//! link: a virtual environment's `python` is one, and its target is the interpreter it was made from.
 
 use ide_command::desktop_command;
 use ide_core::{IdeError, IdeResult, IpcPath};
@@ -79,6 +82,74 @@ pub async fn gtk_pick_paths(window: tauri::Window, options: GtkPickOptions) -> I
     {
         let _ = (window, options);
         Err(IdeError::unavailable("The GTK file chooser is only available on Linux"))
+    }
+}
+
+#[derive(Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub struct PickLinkOptions {
+    pub title: Option<String>,
+    pub default_path: Option<PathBuf>,
+    pub directory: bool,
+}
+
+/// macOS: shows an open panel on `window` that lists hidden files and answers with the chosen path
+/// itself, not the target of a symbolic link. `None` when the user cancels.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn pick_link(window: tauri::Window, options: PickLinkOptions) -> IdeResult<Option<IpcPath>> {
+    #[cfg(target_os = "macos")]
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let parent = window.clone();
+        window
+            .run_on_main_thread(move || macos::pick_link(&parent, &options, tx))
+            .map_err(|e| IdeError::internal(e.to_string()))?;
+        Ok(rx.await.map_err(|e| IdeError::internal(e.to_string()))?.map(IpcPath))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, options);
+        Err(IdeError::unavailable("This file chooser is only available on macOS"))
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::PickLinkOptions;
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSModalResponseOK, NSOpenPanel, NSWindow};
+    use objc2_foundation::{NSString, NSURL};
+    use std::cell::Cell;
+    use std::path::PathBuf;
+    use tokio::sync::oneshot::Sender;
+
+    pub fn pick_link(parent: &tauri::Window, options: &PickLinkOptions, picked: Sender<Option<PathBuf>>) {
+        let (Some(mtm), Ok(ns_window)) = (MainThreadMarker::new(), parent.ns_window()) else { return };
+        let panel = NSOpenPanel::openPanel(mtm);
+        panel.setResolvesAliases(false);
+        panel.setShowsHiddenFiles(true);
+        panel.setCanChooseDirectories(options.directory);
+        panel.setCanChooseFiles(!options.directory);
+        if let Some(title) = &options.title {
+            panel.setMessage(Some(&NSString::from_str(title)));
+        }
+        if let Some(start) = options.default_path.as_deref().and_then(|p| p.ancestors().find(|a| a.is_dir())) {
+            let start = NSString::from_str(&start.to_string_lossy());
+            panel.setDirectoryURL(Some(&NSURL::fileURLWithPath_isDirectory(&start, true)));
+        }
+        let (picked, answered) = (Cell::new(Some(picked)), panel.clone());
+        let done = block2::RcBlock::new(move |response| {
+            let path = (response == NSModalResponseOK).then(|| answered.URL()).flatten().and_then(|url| url.path());
+            if let Some(picked) = picked.take() {
+                let _ = picked.send(path.map(|p| PathBuf::from(p.to_string())));
+            }
+        });
+        // SAFETY: `ns_window` is this window's live NSWindow, used on the main thread.
+        let window = unsafe { &*ns_window.cast::<NSWindow>() };
+        panel.beginSheetModalForWindow_completionHandler(window, &done);
     }
 }
 
@@ -227,4 +298,4 @@ mod tests {
     }
 }
 
-ide_command::desktop_domain!(file_dialog_needs_gtk, gtk_pick_paths);
+ide_command::desktop_domain!(file_dialog_needs_gtk, gtk_pick_paths, pick_link);

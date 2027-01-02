@@ -98,6 +98,52 @@ export interface GradleRunOptions {
   skipTests: boolean;
 }
 
+/** When a goal runs with the project's build (IDEA's Execute Before Build and the like), in menu order. */
+export const GOAL_TRIGGER_PHASES = ["beforeBuild", "afterBuild", "beforeRebuild", "afterRebuild"] as const;
+export type GoalTriggerPhase = (typeof GOAL_TRIGGER_PHASES)[number];
+
+export interface GoalTrigger {
+  phase: GoalTriggerPhase;
+  /** `mavenProjectKey` of the goal's project. */
+  project: string;
+  /** A lifecycle phase (`compile`) or `prefix:goal`. */
+  goal: string;
+}
+
+type GoalNode = Extract<BuildNode, { kind: "phase" | "goal" }>;
+
+export function isMavenGoal(node: BuildNode | undefined): node is GoalNode {
+  return node?.kind === "phase" || node?.kind === "goal";
+}
+
+export function mavenGoalOf(node: GoalNode): string {
+  return node.kind === "phase" ? node.phase : `${node.plugin.prefix}:${node.goal}`;
+}
+
+const sameTrigger = (a: GoalTrigger, b: GoalTrigger) =>
+  a.phase === b.phase && a.project === b.project && a.goal === b.goal;
+
+function goalTrigger(node: GoalNode, phase: GoalTriggerPhase): GoalTrigger {
+  return { phase, project: mavenProjectKey(node.project), goal: mavenGoalOf(node) };
+}
+
+export function goalTriggerPhases(node: GoalNode, triggers: readonly GoalTrigger[]): GoalTriggerPhase[] {
+  if (!triggers.length) return [];
+  return GOAL_TRIGGER_PHASES.filter((phase) => triggers.some((t) => sameTrigger(t, goalTrigger(node, phase))));
+}
+
+/** Adds every node's goal to `phase`, after the goals already there, or takes them all out. */
+export function withGoalTriggers(
+  triggers: readonly GoalTrigger[],
+  nodes: readonly GoalNode[],
+  phase: GoalTriggerPhase,
+  on: boolean,
+): GoalTrigger[] {
+  const changed = nodes.map((n) => goalTrigger(n, phase));
+  if (!on) return triggers.filter((t) => !changed.some((c) => sameTrigger(c, t)));
+  return [...triggers, ...changed.filter((c) => !triggers.some((t) => sameTrigger(c, t)))];
+}
+
 // ---------------------------------------------------------------------------
 // Maven tree
 
@@ -166,6 +212,32 @@ export function mavenRoots(model: MavenModel): BuildNode[] {
   for (const p of model.projects)
     if (!p.aggregated) out.push({ kind: "mavenProject", key: mavenProjectKey(p), project: p });
   return out;
+}
+
+const modulesByModel = new WeakMap<MavenModel, Map<MavenProject, MavenProject[]>>();
+
+/**
+ * The modules shown under each project. A module that several aggregators list belongs to the first
+ * of them, and a top-level project stays one, so that no project (and no row key) is there twice.
+ */
+function mavenModules(model: MavenModel): Map<MavenProject, MavenProject[]> {
+  let modules = modulesByModel.get(model);
+  if (modules) return modules;
+  modules = new Map();
+  const byKey = new Map(model.projects.filter((p) => p.aggregated).map((p) => [mavenProjectKey(p), p]));
+  for (const p of model.projects) {
+    const own: MavenProject[] = [];
+    for (const pom of p.modules) {
+      const key = mavenProjectKey({ ...p, pom });
+      const module = byKey.get(key);
+      if (!module || module === p) continue;
+      byKey.delete(key);
+      own.push(module);
+    }
+    modules.set(p, own);
+  }
+  modulesByModel.set(model, modules);
+  return modules;
 }
 
 /** Resolves a POM from either a project-relative or workspace-absolute model path. */
@@ -250,10 +322,8 @@ export function mavenChildren(
         out.push({ kind: "dependencies", key: `${k}:deps`, project: p, dependencies: p.dependencies });
       const runs = mavenRunConfigs(p, configs);
       if (runs.length) out.push({ kind: "runConfigs", key: `${k}:runs`, configs: runs });
-      for (const pom of p.modules) {
-        const m = model.projects.find((x) => x.pom === pom && x.projectRoot === p.projectRoot);
-        if (m) out.push({ kind: "mavenProject", key: mavenProjectKey(m), project: m });
-      }
+      for (const m of mavenModules(model).get(p) ?? [])
+        out.push({ kind: "mavenProject", key: mavenProjectKey(m), project: m });
       return out;
     }
     case "lifecycle":
@@ -925,4 +995,12 @@ export function expandableKeys(
   };
   walk(roots);
   return out;
+}
+
+/** One line for each dependency whose POM the last sync did not find, with the first projects that use it. */
+export function missingPomLines(maven: Pick<MavenModel, "missingPoms">): string[] {
+  return (maven.missingPoms ?? []).map(({ dependency, modules }) => {
+    const projects = modules.slice(0, 3).join(", ") + (modules.length > 3 ? ", …" : "");
+    return tx`Missing POM: ${dependency} (${projects})`;
+  });
 }

@@ -6,16 +6,12 @@ import { tooltipAttrs } from "@/ui";
 import { reviewActions } from "./context";
 
 export class HunkButtons extends WidgetType {
-  constructor(
-    readonly hunk: number,
-    /** An agent is at work: Undo waits for it. */
-    readonly working: boolean,
-  ) {
+  constructor(readonly hunk: number) {
     super();
   }
 
   override eq(other: HunkButtons) {
-    return other.hunk === this.hunk && other.working === this.working;
+    return other.hunk === this.hunk;
   }
 
   override get estimatedHeight() {
@@ -31,15 +27,12 @@ export class HunkButtons extends WidgetType {
         label: tx("Undo"),
         title: tx("Undo Agent Change"),
         action: "agents.review.undoChange",
-        blocked: this.working ? tx("An agent is working in this project: stop it to undo its changes") : null,
         run: () => actions?.undo(view, this.hunk),
       }),
-      // Keep writes nothing: an agent at work is no reason to hold it.
       button({
         label: tx("Keep"),
         title: tx("Keep Agent Change"),
         action: "agents.review.keepChange",
-        blocked: null,
         run: () => actions?.keep(view, this.hunk),
       }),
     );
@@ -52,14 +45,11 @@ function button({
   label,
   title,
   action,
-  blocked,
   run,
 }: {
   label: string;
   title: string;
   action: string;
-  /** Why it cannot run now. */
-  blocked: string | null;
   run: () => void;
 }): HTMLButtonElement {
   const el = document.createElement("button");
@@ -72,10 +62,8 @@ function button({
     key.textContent = shortcut;
     el.append(key);
   }
-  const tip = blocked ? tooltipAttrs(blocked) : tooltipAttrs(title, shortcut);
+  const tip = tooltipAttrs(title, shortcut);
   for (const [name, value] of Object.entries(tip)) el.setAttribute(name, value);
-  // Not `disabled`, which would also keep the tooltip from saying why.
-  if (blocked) el.setAttribute("aria-disabled", "true");
   // The caret stays where the user left it.
   el.addEventListener("mousedown", (e) => e.preventDefault());
   el.addEventListener("click", run);

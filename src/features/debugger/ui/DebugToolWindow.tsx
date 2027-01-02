@@ -32,7 +32,8 @@ import {
 import type { SelectOption } from "@/ui/Select";
 import { revealVertically } from "@/ui/Tabs";
 import { setMuted, useBreakpoints } from "../breakpoints/store";
-import { frameLabel, frameSourceNote, groupFrames } from "../frames";
+import { frameLabel, frameName, frameSourceNote, groupFrames, withoutArguments } from "../frames";
+import { toggleFramesView, useFramesView } from "../framesView";
 import { blurDebugView, focusDebugView } from "./focusedView";
 import { useActionEnabled } from "./useActionEnabled";
 import {
@@ -40,7 +41,9 @@ import {
   closeSessionTab,
   evaluate,
   frameLocals,
+  isFinished,
   isLive,
+  isProcessStopping,
   isThreadSuspended,
   selectFrame,
   selectSession,
@@ -76,12 +79,13 @@ import { useToolWindowPanelAnchor } from "@/workbench/toolwindows/store";
 import styles from "./DebugToolWindow.module.css";
 import { tx, useTx } from "@/platform/i18n";
 
-function ToolButton({ action, icon, tone }: { action: string; icon: string; tone?: "danger" }) {
+function ToolButton({ action, icon, tone, title }: { action: string; icon: string; tone?: "danger"; title?: string }) {
   const enabled = useActionEnabled(action);
   return (
     <IconButton
       icon={icon}
       action={action}
+      title={title}
       size="small"
       iconSize={16}
       disabled={!enabled}
@@ -111,6 +115,8 @@ const MORE_ITEMS: MenuItem[] = [
   { kind: "action", action: "debug.dotnetHeapSnapshot", icon: "heap-snapshot" },
 ];
 
+const MORE_SETTINGS: MenuItem[] = [{ kind: "separator" }, { kind: "action", action: "debug.unmuteOnFinish" }];
+
 function MoreActions() {
   const ref = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
@@ -119,7 +125,10 @@ function MoreActions() {
     return a && isLive(a) && a.caps?.jsPage ? a.id : null;
   });
   const recording = useJsProfile((s) => page != null && !!s.recording[page]);
-  const items = useMemo(() => [...MORE_ITEMS, ...pageProfileItems(page != null, recording)], [page, recording]);
+  const items = useMemo(
+    () => [...MORE_ITEMS, ...pageProfileItems(page != null, recording), ...MORE_SETTINGS],
+    [page, recording],
+  );
   return (
     <>
       <IconButton
@@ -152,6 +161,7 @@ async function setVariablesOnBreakpoint(on: boolean) {
 }
 
 function statusText(s: DebugSession): string {
+  if (isProcessStopping(s) || s.status === "stopping") return "Stopping…";
   if (s.status === "terminated") return s.exitCode != null ? `Finished · exit code ${s.exitCode}` : "Finished";
   if (s.status === "starting") return "Starting…";
   return s.status === "paused" ? "Suspended" : "Running";
@@ -171,7 +181,7 @@ export function DebugTabs() {
     text: s.name,
     verbatim: true,
     icon: "debug",
-    italic: s.status === "terminated",
+    italic: isFinished(s),
     closable: true,
     pinned: !child && !!sessions[owner]?.pinned,
     tooltip: statusText(s),
@@ -356,7 +366,12 @@ function DebugView({ consolePane, sideDocked = false }: { consolePane?: ReactNod
       <div className={styles.toolbar}>
         <Toolbar className={styles.actions} aria-label="Debugger actions">
           <ToolButton action="debug.rerun" icon="restart-debug" />
-          <ToolButton action="debug.stop" icon="stop" tone="danger" />
+          <ToolButton
+            action="debug.stop"
+            icon="stop"
+            tone="danger"
+            title={isProcessStopping(active) ? tx`Stopping… (click to kill)` : undefined}
+          />
           <span className={styles.sep} aria-hidden />
           <ToolButton action="debug.resume" icon="resume" />
           <ToolButton action="debug.pause" icon="pause" />
@@ -565,8 +580,10 @@ function ThreadSelector({ session }: { session: DebugSession }) {
 }
 
 function FramesPane({ session }: { session: DebugSession }) {
+  const processStopping = useDebug(() => isProcessStopping(session));
   const root = useProject((s) => s.project?.root ?? null);
   const [showAll, setShowAll] = useState(false);
+  const view = useFramesView();
   const list = useRef<HTMLDivElement>(null);
   const selectedRow = useRef<HTMLButtonElement>(null);
   const items = useMemo(
@@ -603,21 +620,13 @@ function FramesPane({ session }: { session: DebugSession }) {
         aria-label={tx("Frames")}
         tabIndex={0}
         onKeyDown={onKeyDown}
-        onFocus={() =>
-          focusDebugView({
-            view: "frames",
-            jumpToSource: () => {
-              const f = session.frames.find((x) => x.id === session.selectedFrame);
-              if (f) void revealFrame(f, true);
-            },
-          })
-        }
+        onFocus={() => focusDebugView({ view: "frames" })}
         onBlur={() => blurDebugView("frames")}
       >
         {!paused && (
           <div className={styles.note}>
             {session.status === "terminated"
-              ? tx("Finished")
+              ? tx(processStopping ? "Stopping…" : "Finished")
               : (remoteWaitingNote(rootOf(session).runConfig, reconnecting, session.status === "starting") ??
                 tx("Running…"))}
           </div>
@@ -667,7 +676,7 @@ function FramesPane({ session }: { session: DebugSession }) {
                   {
                     label: "Jump to Source",
                     shortcut: shortcutLabel("debug.jumpToSource", "F4"),
-                    disabled: !item.frame.path,
+                    disabled: !item.frame.path && !item.frame.sourceUrl,
                     run: () => void revealFrame(item.frame, true),
                   },
                   {
@@ -691,6 +700,28 @@ function FramesPane({ session }: { session: DebugSession }) {
                     run: () => setShowAll((v) => !v),
                   },
                   {
+                    label: "Customize Threads View",
+                    submenu: [
+                      {
+                        label: "Show Line Numbers",
+                        checked: view.lineNumbers,
+                        run: () => toggleFramesView("lineNumbers"),
+                      },
+                      {
+                        label: "Show Source File Names",
+                        checked: view.fileNames,
+                        run: () => toggleFramesView("fileNames"),
+                      },
+                      {
+                        label: "Show Argument Types",
+                        checked: view.argumentTypes,
+                        // Most adapters, debugpy for one, send names without them.
+                        disabled: session.frames.every((f) => withoutArguments(f.name) === f.name),
+                        run: () => toggleFramesView("argumentTypes"),
+                      },
+                    ],
+                  },
+                  {
                     label: "Copy Stack",
                     icon: "copy",
                     run: () =>
@@ -706,12 +737,14 @@ function FramesPane({ session }: { session: DebugSession }) {
               <Icon name="method" size={16} className={styles.frameIcon} />
               <span className={styles.frameText}>
                 <span className={styles.frameLabel}>
-                  <span className={styles.frameName}>{item.frame.name}</span>
-                  {item.frame.path && item.frame.line >= 0 && (
+                  <span className={styles.frameName}>{frameName(item.frame, view)}</span>
+                  {view.lineNumbers && item.frame.path && item.frame.line >= 0 && (
                     <span className={styles.frameLine}>:{item.frame.line + 1}</span>
                   )}
                 </span>
-                {item.frame.path && <span className={styles.frameFile}>, {basename(item.frame.path)}</span>}
+                {view.fileNames && item.frame.path && (
+                  <span className={styles.frameFile}>, {basename(item.frame.path)}</span>
+                )}
                 {item.frame.missingSource && (
                   <span className={styles.frameFile}>
                     {`${item.frame.module && !item.frame.path ? `, ${item.frame.module}` : ""} (${
@@ -737,6 +770,7 @@ interface EvalRow {
 }
 
 function VariablesPane({ session }: { session: DebugSession }) {
+  const processStopping = useDebug(() => isProcessStopping(session));
   const watches = useDebug((s) => s.watches);
   const inlineWatches = useInlineWatches((s) => s.watches);
   const inlineResults = useInlineWatches((s) => s.results);
@@ -1015,7 +1049,7 @@ function VariablesPane({ session }: { session: DebugSession }) {
       {frame == null && !watches.length && !lastEval ? (
         <div className={styles.note}>
           {session.status === "terminated"
-            ? tx("The session has finished.")
+            ? tx(processStopping ? "Stopping…" : "The session has finished.")
             : tx("Variables are available while suspended.")}
         </div>
       ) : (

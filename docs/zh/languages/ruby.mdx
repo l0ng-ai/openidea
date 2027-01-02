@@ -46,6 +46,10 @@ ERB 文件（`.erb`、`.html.erb` 等）只有语法高亮，没有语言服务�
 
 光标位于代码块的 `{`、`}`、`do`、`end` 或参数上时，按 `⌥⏎` / `Alt+Enter` 可换用另一种写法：**将“\{ \}”替换为“do end”** 把 `items.each { |i| p i }` 变为 `items.each do |i| p i end`，**将“do end”替换为“\{ \}”** 则相反。换行保持不变。如果代码块会因此归属另一个方法（例如 `puts items.map { |i| i * 2 }` 或 `it "works" do … end`），或者 `do` 代码块自带 `rescue` 或 `ensure`，则不提供此操作。
 
+### ERB 代码块
+
+在 ERB 文件中，输入打开 Ruby 代码块的标签（`<% if a %>`、`<% case a %>`、`<% items.each do |item| %>`、`<%= form_with do |f| %>`）结尾的 `%>` 时，会在光标后补上它的 `<% end %>`（该块已有时除外），并沿用开始标签的 `<%-` 和 `-%>`。在两者之间按 Enter 会在块内另起一行：页面文件（`.html.erb`、`.js.erb`、`.xml.erb`、`.turbo_stream.erb`、`.erb`、`.rhtml`）中该行会缩进；`.yml.erb`、`.text.erb` 等其他文件中缩进属于输出内容，因此保持不变。用 `{` 书写的代码块不会补全。
+
 ## 运行与测试
 
 项目根目录有 `Gemfile`、`Rakefile`、`.ruby-version`、`config.ru` 或 `.gemspec` 时，会自动检测：

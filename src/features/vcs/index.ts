@@ -41,6 +41,7 @@ import {
 import { registerPerforce } from "./perforce";
 import { useStagingArea } from "./staging";
 import {
+  concludeMerge,
   controlLabel,
   controlOperation,
   inProgress,
@@ -65,7 +66,8 @@ import { DIRECTORY_COMPARE_KIND, directoryCompareTitle, type DirectoryCompareDat
 import { SELECTION_HISTORY_KIND, type SelectionHistoryData } from "./selectionHistoryKind";
 import { registerLocalHistoryActions } from "./localHistoryActions";
 import { MERGE_KIND, type MergeData } from "./mergeKind";
-import { installMergeTabSync } from "./mergeSync";
+import { confirmDiscardMergeResult } from "@/workbench/mergeResult";
+import { installMergeTabSync, mergeDraft, setMergeDraft } from "./mergeSync";
 import { registerMergeActions } from "./mergeActions";
 import { baseName, stripSlash } from "./model";
 import { installCommitChecks } from "./commitChecks";
@@ -82,7 +84,7 @@ import { installFileConfirmations } from "./confirmations";
 import { installIgnoredAdditions } from "./ignoredAdditions";
 import { installIncomingCheck } from "./incoming";
 import { closeLogTab, installGitLog, selectGitTab, useGitLog } from "./logStore";
-import { installSvnToolWindow } from "./svnDetection";
+import { installSvnOnFirstUse } from "./svnOnFirstUse";
 import {
   currentRepoRoot,
   annotateLabel,
@@ -95,7 +97,6 @@ import {
   refreshNow,
   repoName,
   repoOf,
-  selectRepo,
   useVcs,
 } from "./store";
 import { installRootSync } from "./rootSync";
@@ -103,12 +104,11 @@ import { tx } from "@/platform/i18n";
 import { call, commands, nextRequestId } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
 import { useProject } from "@/platform/project";
-import { projectSession } from "@/platform/projectSession";
 import { openOnRemoteActions, registerOpenOnRemote } from "./openOnRemote";
 import { copyBranchNameActions } from "./copyBranchName";
 import { copyRepositoryPathActions, registerCopyRepositoryPath } from "./copyRepositoryPath";
 import { activateSettingsPages } from "./settingsPages";
-import { registerStagedEditor } from "./StagedEditor";
+import { registerStagedEditor } from "./stagedVersion";
 import { useSyncCommits } from "./syncCommitsState";
 
 const BranchesPopupHost = lazyWhen(
@@ -406,7 +406,6 @@ export function activate(): () => void {
     const repo = selected && roots.includes(selected) ? selected : (roots[0] ?? null);
     const op = repo && inProgress(operations[repo] ?? null);
     resolvedNoticeRepo = op ? repo : null;
-    const session = projectSession();
     if (op && repo)
       notifications().notify({
         group: "vcs",
@@ -417,14 +416,7 @@ export function activate(): () => void {
         actions: [
           ...(resolvedConflicts.size ? [{ label: "Review Resolved Conflicts…", run: showConflictsDialog }] : []),
           op === "merge"
-            ? {
-                label: "Commit…",
-                run: async () => {
-                  if (session !== projectSession()) return;
-                  await selectRepo(repo);
-                  if (session === projectSession()) await executeAction("vcs.commit");
-                },
-              }
+            ? concludeMerge(repo)
             : { label: controlLabel(op, "continue"), run: () => void controlOperation("continue", op, repo) },
           { label: controlLabel(op, "abort"), run: () => void controlOperation("abort", op, repo) },
         ],
@@ -445,7 +437,7 @@ export function activate(): () => void {
     installMergeTabSync(),
     installRootSync(),
     installGitLog(),
-    installSvnToolWindow(),
+    installSvnOnFirstUse(),
     installDiagnosticsTracking(),
     installCommitChecks(),
     useTodoSettings.subscribe(() => {
@@ -533,6 +525,11 @@ export function activate(): () => void {
     activateRevisionAnnotations(),
     registerEditorKind({
       kind: MERGE_KIND,
+      keepAlive: true,
+      singleton: true,
+      isBusy: (input) => !!mergeDraft(input.key),
+      confirmBusyClose: confirmDiscardMergeResult,
+      onClose: (input) => setMergeDraft(input.key, null),
       component: lazyComponent(() => import("./MergeEditor").then((m) => m.MergeEditor)),
       title: (input) => `Merge: ${baseName((input.data as MergeData).path)}`,
       icon: () => "branch",

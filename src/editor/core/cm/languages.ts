@@ -19,10 +19,11 @@ import {
   indentService,
   language as languageFacet,
   syntaxTree,
+  languageDataProp,
   type StreamParser,
   type TreeIndentContext,
 } from "@codemirror/language";
-import { NodeProp, type SyntaxNode } from "@lezer/common";
+import { IterMode, NodeProp, type SyntaxNode } from "@lezer/common";
 import { styleTags, tags as t } from "@lezer/highlight";
 import { languages as languageData } from "@codemirror/language-data";
 import type { DocBackend, LanguageInfo } from "../backend";
@@ -36,14 +37,17 @@ import { CSS_TAGS } from "./cssTags";
 import { customFileTypeMode } from "./customFileType";
 import { jsChainIndent } from "./jsChains";
 import { JS_TAGS } from "./jsTags";
+import { goClosingBrace, goIndent } from "./goIndent";
 import { goLiterals } from "./goLiterals";
 import { literalBounds } from "./javaLiterals";
 import { jsonBraces, jsonBrackets, jsonColon, jsonComma, jsonPropertyKey, rustMacro, rustSelf } from "./highlight";
 import { jsonEscapes } from "./jsonEscapes";
+import { yamlValueColors } from "./yamlValueColors";
 import { docCommentTags } from "./docCommentTags";
 import { SCRIPT_RANGE_LANGUAGES, inScriptRange, scriptRangesField } from "./scriptRanges";
 import { COMMENT_HOSTS, withCommentInjections } from "./commentHosts";
 import { kotlinLanguageComments } from "./kotlinLanguageComments";
+import { frontMatterEnd } from "./markdownFrontMatter";
 import type { FencedCodeMode } from "./markdown";
 import { sqlEditorLanguage } from "../../sqlEditorLanguage";
 
@@ -240,7 +244,10 @@ const OWN_MODES = [
   }),
   LanguageDescription.of({
     name: "LaTeX",
-    load: () => import("./latex").then((m) => new LanguageSupport(m.latexLanguage)),
+    load: async () => {
+      const [{ latexLanguage }, { latexPairing }] = await Promise.all([import("./latex"), import("./latexPairing")]);
+      return new LanguageSupport(latexLanguage, latexPairing);
+    },
   }),
   LanguageDescription.of({
     name: "Typst",
@@ -277,7 +284,8 @@ const OWN_MODES = [
     load: async () => {
       const { shell } = await import("@codemirror/legacy-modes/mode/shell");
       const { shellInterpolation } = await import("./shellInterpolation");
-      return new LanguageSupport(StreamLanguage.define(shellInterpolation(shell)));
+      const { shellIndent } = await import("./shellIndent");
+      return new LanguageSupport(StreamLanguage.define(shellInterpolation(shell)), shellIndent);
     },
   }),
   LanguageDescription.of({
@@ -355,6 +363,11 @@ const OWN_MODES = [
   LanguageDescription.of({ name: "Angular Template", load: () => import("./angular").then((m) => m.angular()) }),
   LanguageDescription.of({ name: "Thymeleaf", load: () => import("./thymeleaf").then((m) => m.thymeleafSupport()) }),
   LanguageDescription.of({
+    name: "EJS",
+    extensions: ["ejs"],
+    load: () => import("./ejs").then((m) => m.ejs()),
+  }),
+  LanguageDescription.of({
     name: "ERB",
     alias: ["erb", "rhtml"],
     extensions: ["erb", "rhtml"],
@@ -428,6 +441,22 @@ const OWN_MODES = [
     name: "Svelte",
     extensions: ["svelte"],
     load: () => import("./svelte").then((m) => m.svelte()),
+  }),
+  // Overrides the language-data Go mode, whose grammar misreads `for range x` and `a || b.c`.
+  LanguageDescription.of({
+    name: "Go",
+    load: () => import("./go").then((m) => m.go()),
+  }),
+  // Overrides the language-data PHP mode, whose grammar ends the class at PHP 8.4's `private(set)`.
+  LanguageDescription.of({
+    name: "PHP",
+    load: async () => {
+      const [stock, { phpWithSetVisibility }] = await Promise.all([
+        languageData.find((l) => l.name === "PHP")!.load(),
+        import("./php"),
+      ]);
+      return phpWithSetVisibility(stock);
+    },
   }),
   // Overrides the language-data HTML mode so versioned `<script>` types highlight as JavaScript.
   LanguageDescription.of({
@@ -802,6 +831,7 @@ const JSX_TAG_PAIRS = [
 const EXTRA_PROPS: Record<string, NonNullable<Parameters<LRLanguage["configure"]>[0]["props"]>> = {
   JSX: JSX_TAG_PAIRS,
   TSX: JSX_TAG_PAIRS,
+  Go: [goIndent],
   // The stock grammar continues only statements: a member's unfinished initializer stayed at the
   // member's column, where a local variable's goes one level deeper.
   Java: [indentNodeProp.add({ "FieldDeclaration ConstantDeclaration": javaMemberIndent })],
@@ -873,6 +903,9 @@ function bareExceptIndent(state: EditorState, pos: number): number | undefined {
   const line = state.doc.lineAt(pos);
   if (!/^\s*except:/.test(line.text)) return undefined;
   const own = line.text.search(/\S/);
+  // At column 0 no line above has a smaller indent (blank lines are -1, the rest >= 0), so the scan could only
+  // walk to line 1 and return undefined.
+  if (own <= 0) return undefined;
   for (let n = line.number - 1; n >= 1; n--) {
     const text = state.doc.line(n).text;
     const indent = text.search(/\S/);
@@ -974,7 +1007,7 @@ const cppAccessSpecifierIndent = [
 
 /** Extensions the stock modes lack, by CodeMirror language name. */
 const EXTRA_SUPPORT: Record<string, Extension[]> = {
-  Go: [goLiterals()],
+  Go: [goLiterals(), goClosingBrace],
   Java: [annotationIndent],
   Python: pythonDedent,
   C: [caseBodyIndent],
@@ -982,7 +1015,7 @@ const EXTRA_SUPPORT: Record<string, Extension[]> = {
   PHP: [caseBodyIndent],
   JSON: [jsonEscapes],
   Kotlin: [kotlinContinuation, kotlinLanguageComments(templateLanguage)],
-  YAML: [yamlIndent],
+  YAML: [yamlIndent, yamlValueColors],
   JavaScript: [jsChainIndent],
   TypeScript: [jsChainIndent],
   JSX: [jsChainIndent],
@@ -1213,6 +1246,46 @@ const FLAT_BLOCK_COMMENT_LANGS = new Set([
   "vue",
 ]);
 
+interface CommentTokens {
+  line?: string;
+  block?: { open: string; close: string };
+}
+
+const FRONT_MATTER = [{ commentTokens: { line: "#" } }];
+
+/**
+ * The comments of MDX in place of those of its mode, Markdown, whose `<!-- -->` is a syntax error in MDX. Fenced
+ * code keeps the comments of its language, and front matter is YAML.
+ */
+function mdxComments(tokens: CommentTokens): Extension {
+  const own = [{ commentTokens: tokens, flatBlockComments: true }];
+  const openOf = (state: EditorState, data: Language["data"]) =>
+    state.facet(data).find((d) => d.commentTokens)?.commentTokens.block?.open;
+  return Prec.high(
+    EditorState.languageData.of((state, pos, side) => {
+      if (pos <= frontMatterEnd(state)) return FRONT_MATTER;
+      const mode = state.facet(languageFacet);
+      if (!mode) return own;
+      // The innermost embedded language at `pos`, as CodeMirror finds it for the mode's own data.
+      let data = mode.data;
+      let fence = false;
+      let inFence = false;
+      for (
+        let node: SyntaxNode | null = syntaxTree(state).topNode;
+        node;
+        node = node.enter(pos, side, IterMode.ExcludeBuffers | IterMode.EnterBracketed)
+      ) {
+        if (node.name === "FencedCode") fence = true;
+        if (!node.type.isTop) continue;
+        data = node.type.prop(languageDataProp) ?? data;
+        inFence = fence;
+      }
+      // HTML in the page has the same comments as Markdown; a `<script>` in it has others.
+      return !inFence && openOf(state, data) === openOf(state, mode.data) ? own : [];
+    }),
+  );
+}
+
 /** Comment tokens and fallback indentation from the backend definition, below the mode's own data. */
 export function commentTokens(info: LanguageInfo | undefined, language = info?.id, path?: string): Extension {
   const lang = language ?? info?.id;
@@ -1222,11 +1295,13 @@ export function commentTokens(info: LanguageInfo | undefined, language = info?.i
   const needsIndent = !!lang && !NO_INDENT_LANGS.has(lang);
   if (!hasComments && !needsIndent) return [];
   const data: Record<string, unknown> = {};
+  const out: Extension[] = [];
   if (hasComments) {
-    const tokens: { line?: string; block?: { open: string; close: string } } = {};
+    const tokens: CommentTokens = {};
     if (info!.lineComment) tokens.line = info!.lineComment;
     if (info!.blockComment) tokens.block = { open: info!.blockComment[0], close: info!.blockComment[1] };
     data.commentTokens = tokens;
+    if (lang === "mdx") out.push(mdxComments(tokens));
     if (lang && FLAT_BLOCK_COMMENT_LANGS.has(lang)) data.flatBlockComments = true;
   }
   if (needsIndent && !findLanguageDescription(info?.uiMode ?? null, path ?? "")) {
@@ -1234,7 +1309,7 @@ export function commentTokens(info: LanguageInfo | undefined, language = info?.i
     data.indentFromFallback = true;
   }
   if (needsIndent) data.indentOnInput = /^\s*[}\])]$/;
-  const out: Extension[] = [Prec.lowest(EditorState.languageData.of(scriptAwareData(lang, info, data)))];
+  out.push(Prec.lowest(EditorState.languageData.of(scriptAwareData(lang, info, data))));
   if (hasComments && lang && SCRIPT_RANGE_LANGUAGES.has(lang)) out.push(scriptRangesField);
   if (needsIndent) out.push(Prec.lowest(fallbackIndent(lang)));
   return out;

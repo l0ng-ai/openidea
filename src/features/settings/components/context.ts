@@ -3,6 +3,7 @@ import { createContext, useCallback, useContext, useMemo, type ReactNode } from 
 import type { SettingsForm } from "@/workbench/contributions";
 import {
   applySettings,
+  baseFor,
   externalKey,
   stage,
   stageMapEntry,
@@ -10,6 +11,7 @@ import {
   stagedValue,
   useSettingsDialog,
   type Scope,
+  type SettingsLayer,
 } from "../model/staging";
 import { labelMatches } from "../model/pages";
 
@@ -26,7 +28,7 @@ export function usePageContext(): PageContextValue {
 }
 
 /** Staged value of a settings key plus a setter that stages edits for this page's scope. */
-export function useSetting<T>(key: string, scopeOverride?: Scope): [T, (value: T) => void] {
+export function useSetting<T>(key: string, scopeOverride?: SettingsLayer): [T, (value: T) => void] {
   const { pageId, scope: pageScope } = usePageContext();
   const scope = scopeOverride ?? pageScope;
   const value = useStagedValue(scope, key) as T;
@@ -52,10 +54,13 @@ export function useAppliedSetting<T>(key: string, scopeOverride?: Scope): T {
 }
 
 /** `stagedValue` for components; recomputed only when the base or the staged edits change. */
-export function useStagedValue(scope: Scope, key: string): unknown {
-  const base = useSettingsDialog((s) => (scope === "global" ? s.globalBase : s.base));
+export function useStagedValue(scope: SettingsLayer, key: string): unknown {
+  const base = useSettingsDialog((s) => baseFor(s, scope));
   const staged = useSettingsDialog((s) => s.staged);
-  return useMemo(() => stagedValue({ base, globalBase: base, staged }, scope, key), [base, staged, scope, key]);
+  return useMemo(
+    () => base && stagedValue({ base, globalBase: base, desktopBase: base, staged }, scope, key),
+    [base, staged, scope, key],
+  );
 }
 
 /** The form contributed pages edit through (`useSettingsForm`). */

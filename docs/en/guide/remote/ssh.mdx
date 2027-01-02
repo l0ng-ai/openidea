@@ -55,6 +55,10 @@ proxy is used for the first connection (the host, or its first `ProxyJump`) and 
 
 Saved passwords and passphrases go to the macOS Keychain, Windows Credential Manager or the Secret Service on Linux,
 never to a settings file. The **+**, **−** and copy buttons above the list add, remove and duplicate configurations.
+In a remote window, those of this computer's configurations stay on this computer and those of the host's own are saved
+on the remote host; when the host has no credential store (plain WSL, a server without a desktop), this computer's keeps
+them for that host. In a dev container without a credential store they are
+kept only for the session.
 
 Older versions stored saved credentials in plaintext in `ssh-passwords.json`. On startup, OpenIDEA moves them into
 the OS credential store. If the file still contains passwords, unlock the store and choose **Retry migration**, or
@@ -89,6 +93,16 @@ socket exported in `~/.zshrc` (for example a password manager's agent) works eve
 Host keys are checked against `known_hosts`. An unknown key has to be trusted once; a changed key is refused unless
 host key checking is turned off for that host.
 
+## Create a project on an SSH host
+
+From Welcome or a local window, choose **New Project…** and select a saved SSH configuration under
+**Create in**. Enter the parent folder in **Location** or browse the host. For example, with `~/Projects`
+and the name `Orchard`, OpenIDEA creates `~/Projects/Orchard` in the remote user's home. Choose a name
+that does not exist yet, even as an empty folder.
+
+The host supplies the SDKs and runs the generator and Git. The finished project opens through Remote
+Development. If the connection drops during creation, check the folder on the host before trying again.
+
 ## Open a remote project
 
 <Steps>
@@ -100,7 +114,9 @@ host key checking is turned off for that host.
   </Step>
   <Step title="Choose the folder">
     Type a path under **Project directory:** (`~` and `~/…` are relative to the remote home), or click **Browse** to
-    walk the remote folders.
+    walk the remote folders. Once the dialog is connected to the host, for example after **Browse**, it lists the
+    matching directories while you type: choose one with the arrow keys and `Tab` or `Enter`, or click it. `Esc` closes
+    the list.
   </Step>
   <Step title="Open">Click **Open**. If a project is already open, choose **This Window** or **New Window**.</Step>
 </Steps>
@@ -151,9 +167,12 @@ The Windows installer, the macOS app bundle and the Linux packages register the 
   `~/.openidea/data`.
 - Your keymap, appearance, editor font and colour scheme stay on the desktop. Project and tool settings live on the
   host.
+- **Settings › Tools › SSH Configurations** shows two lists: the ones on this computer, which Remote Development and
+  **Start SSH Session…** use, and the host's own, which this project's data source tunnels, deployment servers and run
+  targets use. Each is saved on its own machine; **+** asks where to add a configuration.
 - Your code plugins are synced to the server and run next to the project.
-- **Keep Backend Running** when closing a remote window, or **File › Disconnect from Remote Host**, leaves the remote IDE backend and its workloads running. Reopen the project to reattach.
-- **Stop Backend** when closing the window, or **File › Stop Remote Backend**, shuts down the backend and its workloads. See [Stopping a remote backend](/en/guide/remote/server#closing-or-stopping-a-remote-backend) for idle timeout and manual cleanup.
+- **Keep Project Running** when closing a remote window, or **File › Disconnect from Remote Host**, leaves the remote IDE backend and its workloads running. Reopen the project to reattach.
+- **Stop Project** when closing the window, or **File › Stop Project**, stops the project and everything running in it. See [Stopping a remote backend](/en/guide/remote/server#closing-or-stopping-a-remote-backend) for idle timeout and manual cleanup.
 
 ### Forward ports
 

@@ -114,7 +114,8 @@
   min-width: 0;
   min-height: var(--h-field);
 }
-.control > * {
+/* No specificity: a page's own field width wins whichever stylesheet loads first. */
+:where(.control > *) {
   max-width: 100%;
 }
 .hint {

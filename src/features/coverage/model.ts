@@ -15,7 +15,7 @@ const runsJvmTests = (args: readonly string[]) =>
   });
 
 /** An Application, Spring Boot or JAR Application configuration: its coverage is planned once it is built. */
-export function coversJavaApplication(config: Pick<RunConfig, "kind" | "isTest">): boolean {
+export function coversJavaApplication(config: Pick<RunConfig, "kind" | "isTest" | "args">): boolean {
   return (isJvmApplication(config) || config.kind === "jar-application") && !config.isTest;
 }
 
@@ -73,6 +73,7 @@ export function coverageSupports(config: Pick<RunConfig, "command" | "args" | "k
   }
   return (
     config.kind === "python" ||
+    config.kind === "django" ||
     config.kind === "pytest" ||
     /^(python[\d.]*|py|pytest|py\.test)$/.test(program) ||
     ((program === "uv" || program === "poetry") && args[0] === "run")

@@ -3,11 +3,13 @@
  *  - "Add unambiguous imports on the fly": an unresolved reference whose quick
  *    fixes contain exactly one import action gets it applied;
  *  - "Optimize imports on the fly": `source.organizeImports` runs once the file
- *    has no errors, unless its edit touches the caret line.
+ *    has no errors, unless its edit touches the caret line. Text put back by a
+ *    rollback, undo or reload from disk stays as it was until the next edit.
  * Both wait until typing pauses and never act on the caret line.
  */
 import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
 import { commands, type CodeAction, type Diagnostic } from "@/platform/ipc";
+import { restoredChange, restoresVcsText } from "@/editor/api";
 import { editorPrefs } from "@/platform/editorSettings";
 import { docOf, isUnavailable, lspRequest } from "./lsp";
 import { diagnosticsFor, subscribeDiagnostics } from "./diagnostics";
@@ -21,8 +23,8 @@ const IDLE_MS = 1500;
  * `using UnityEngine.SceneManagement;`, never with the word "import".
  */
 export const CSHARP_USING_FIX = /^using (?:static )?[\w.]+;$/;
-/** java-analyzer's add-import fix in Chinese UI: `导入 java.util.List` (`Import java.util.List` in English). */
-export const LOCALIZED_IMPORT_FIX = /^导入\s/;
+/** java-analyzer's add-import fix in Chinese UI: `导入` or `匯入 java.util.List` (`Import java.util.List` in English). */
+export const LOCALIZED_IMPORT_FIX = /^(?:导入|匯入)\s/;
 const IMPORT_TITLE = /\bimport\b/i;
 const IMPORT_FIX =
   /^(?:(?:add|insert|update) (?:an? )?import\b|import\b|from\s+[\w.]+\s+import\b|add .+ to (?:an? )?existing import\b)/i;
@@ -93,7 +95,8 @@ const autoImportPlugin = ViewPlugin.fromClass(
 
     update(u: ViewUpdate) {
       if (u.docChanged) {
-        this.dirty = true;
+        for (const tr of u.transactions)
+          if (tr.docChanged) this.dirty = !tr.annotation(restoredChange) && !restoresVcsText(tr);
         this.schedule();
       }
     }

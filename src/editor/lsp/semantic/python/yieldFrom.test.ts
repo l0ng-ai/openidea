@@ -145,6 +145,8 @@ describe("Yield from in Python", () => {
     "for x in items:\n    if a:\n        yield ¦x\n",
     "for x in items:\n    yield x\n    yield ¦x\n",
     "for x in items:\n    yield ¦x\n    x(\n",
+    "for x in items + :\n    yield ¦x\n",
+    "for x in (items:\n    yield ¦x\n",
   ])("is not offered on %j", (code) => {
     expect(transformed(code)).toBeNull();
   });
@@ -153,6 +155,25 @@ describe("Yield from in Python", () => {
     expect(transformed("async def f():\n    for x in items:\n        yield ¦x\n")).toBeNull();
     expect(transformed("async def f():\n    def g():\n        for x in items:\n            yield ¦x\n")).toBe(
       "async def f():\n    def g():\n        yield from items\n",
+    );
+  });
+
+  it.each([
+    "def f():\n    for x in items:\n        yield ¦x\n    print(x)\n",
+    "def f():\n    x = None\n    while more(x):\n        for x in items:\n            yield ¦x\n",
+    "def f():\n    last = lambda: x\n    for x in items:\n        yield ¦x\n    last()\n",
+    "def f():\n    global x\n    for x in items:\n        yield ¦x\n",
+    "def f():\n    try:\n        for x in items:\n            yield ¦x\n    except ValueError:\n        print(x)\n",
+  ])("isn't offered when other code reads the loop variable: %j", (code) => {
+    expect(transformed(code)).toBeNull();
+  });
+
+  it("is offered when the name gets a new value before it is read", () => {
+    expect(
+      transformed("def f():\n    for x in a:\n        yield ¦x\n    for x in b:\n        print(x)\n    # x\n"),
+    ).toBe("def f():\n    yield from a\n    for x in b:\n        print(x)\n    # x\n");
+    expect(transformed("def f():\n    for x in a:\n        yield ¦x\ndef g(x):\n    return x\n")).toBe(
+      "def f():\n    yield from a\ndef g(x):\n    return x\n",
     );
   });
 

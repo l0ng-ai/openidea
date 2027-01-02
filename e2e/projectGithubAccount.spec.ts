@@ -299,8 +299,10 @@ test("signs in via the in-IDE GitHub CLI dialog from Pull Requests and Clone Rep
     const { executeAction } = await import(/* @vite-ignore */ actionsPath);
     await executeAction("github.pullRequests");
   });
-  await expect(page.getByText("Not logged in to GitHub")).toBeVisible();
-  const prSignInBtn = page.getByRole("button", { name: "Sign In…" });
+  // The Clone Repository dialog may still be fading out with the same text.
+  const pullRequests = page.getByRole("region", { name: "Pull Requests" });
+  await expect(pullRequests.getByText("Not logged in to GitHub")).toBeVisible();
+  const prSignInBtn = pullRequests.getByRole("button", { name: "Sign In…" });
   await expect(prSignInBtn).toBeVisible();
 
   if (screenshotDir) {

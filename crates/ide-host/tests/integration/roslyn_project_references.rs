@@ -82,6 +82,7 @@ async fn roslyn_loads_a_referenced_sibling_project() {
         true,
         true,
         false,
+        false,
         ops::Channel::new(|_| {}),
     )
     .await

@@ -36,7 +36,7 @@ mod stream_trace;
 mod swiftpm;
 pub mod unity;
 
-pub use dotnet_symbols::{fetch_source, set_cache_root, set_decompiler};
+pub use dotnet_symbols::{set_cache_root, set_decompiler};
 
 use adapter::{AdapterIo, AdapterLauncher, AdapterSpec, ProcessLauncher};
 use connection::{Connection, DapError};
@@ -294,7 +294,8 @@ pub struct StackFrame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub instruction_pointer_reference: Option<String>,
-    /// `path` is a cache file to download from this Source Link URL first (`debug_fetch_source`).
+    /// Where `debug_fetch_source` gets the source: a Source Link URL to download into `path`, or a Java
+    /// library caller's source in the debug adapter (no `path`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub source_url: Option<String>,
@@ -453,7 +454,7 @@ pub struct DebugManager {
     exception_choices: Mutex<BTreeMap<String, bool>>,
     /// `adapter:filter` → the condition that filter is limited to.
     exception_conditions: Mutex<BTreeMap<String, String>>,
-    exception_classes: Mutex<Vec<ExceptionClassBreakpoint>>,
+    exception_classes: Mutex<exception_classes::ExceptionClasses>,
     /// In-flight stops, by session: a second Stop sets `stop_force`, the waiting one kills.
     stopping: Mutex<HashMap<DebugSessionId, Arc<Session>>>,
     jvm_finder: Mutex<jvm_memory::JvmFinder>,
@@ -838,7 +839,8 @@ fn exception_arguments(
 }
 
 /// Filter ids to enable: explicit choices win (`adapter:filter`, then the bare filter id,
-/// since adapters reuse ids such as `uncaught`), otherwise the adapter's default.
+/// since adapters reuse ids such as `uncaught`), otherwise the adapter's default. "Any exception" of
+/// the Java Exception Breakpoints, stored as java-debug's filters, turns java-analyzer's on too.
 pub(crate) fn enabled_filters(
     filters: &[ExceptionFilter],
     choices: &BTreeMap<String, bool>,
@@ -847,11 +849,11 @@ pub(crate) fn enabled_filters(
     filters
         .iter()
         .filter(|f| {
-            choices
-                .get(&format!("{adapter}:{}", f.filter))
-                .or_else(|| choices.get(&f.filter))
-                .copied()
-                .unwrap_or(f.default)
+            let choice = |adapter: &str| {
+                choices.get(&format!("{adapter}:{}", f.filter)).or_else(|| choices.get(&f.filter)).copied()
+            };
+            choice(adapter).unwrap_or(f.default)
+                || (adapter == adapter::JAVA_ANALYZER && choice("java-debug") == Some(true))
         })
         .map(|f| f.filter.clone())
         .collect()
@@ -1807,11 +1809,16 @@ impl DebugManager {
             && JVM_MEMORY_ADAPTERS.contains(&s.adapter.as_str())
             && let Some(port) = jvm_memory::local_jdwp_port(&arguments)
         {
-            if jdwp::is_listen_relay(port) {
-                s.listen_relay.store(true, Ordering::Release);
-            } else {
-                let finder = self.jvm_finder.lock().clone();
-                jvm_memory::find_attached_jvm(s, port, finder).await;
+            match jdwp::relayed_jvm(port) {
+                Some(jdwp::RelayedJvm::Remote) => s.listen_relay.store(true, Ordering::Release),
+                Some(jdwp::RelayedJvm::Local { port, pid }) => {
+                    let _ = s.jdwp_port.set(port);
+                    s.jvm_pid.store(pid.map_or(0, i64::from), Ordering::Release);
+                }
+                None => {
+                    let finder = self.jvm_finder.lock().clone();
+                    jvm_memory::find_attached_jvm(s, port, finder).await;
+                }
             }
         }
         if kotlin::is_kotlin(&s.adapter) {
@@ -1936,6 +1943,7 @@ impl DebugManager {
         let has_filters = s.caps.lock().get("exceptionBreakpointFilters").and_then(Value::as_array).is_some();
         {
             let _turn = s.exception_turn.lock().await;
+            s.exceptions_sent.store(true, Ordering::Release);
             if has_filters {
                 let _ = self.send_exception_breakpoints(s).await;
             }
@@ -2210,7 +2218,9 @@ impl DebugManager {
     async fn send_exception_breakpoints(&self, s: &Arc<Session>) -> IdeResult<()> {
         let filters = exception_filters_from(&s.caps.lock(), &s.adapter);
         let enabled = enabled_filters(&filters, &self.exception_choices.lock(), &s.adapter);
-        let arguments = exception_arguments(&filters, enabled, &self.exception_conditions.lock(), &s.adapter);
+        let mut arguments =
+            exception_arguments(&filters, enabled.clone(), &self.exception_conditions.lock(), &s.adapter);
+        self.add_exception_options(s, &enabled, &mut arguments);
         s.conn.request_timeout("setExceptionBreakpoints", arguments, REQUEST_TIMEOUT).await?;
         Ok(())
     }
@@ -2240,7 +2250,9 @@ impl DebugManager {
         *self.exception_choices.lock() = choices;
         *self.exception_conditions.lock() = conditions;
         for s in self.live_sessions() {
-            if !s.configured.load(Ordering::Acquire) || s.conn.is_closed() {
+            // java-analyzer's go with its class breakpoints, which are resent from then on.
+            let sent = if s.adapter == adapter::JAVA_ANALYZER { &s.exceptions_sent } else { &s.configured };
+            if !sent.load(Ordering::Acquire) || s.conn.is_closed() {
                 continue;
             }
             if exception_filters_from(&s.caps.lock(), &s.adapter).is_empty() {
@@ -2369,6 +2381,7 @@ impl DebugManager {
         if let Some(top) = frames.first_mut() {
             session.frame_sources.resolve(&session, thread_id, stop, top, &raw[0]["source"]).await;
         }
+        session.frame_sources.callers(&session, &mut frames, &raw);
         if session.adapter == adapter::JAVA_ANALYZER
             && let Some(stop) = stop
         {
@@ -2393,6 +2406,16 @@ impl DebugManager {
             .map_err(|e| IdeError::internal(e.to_string()))?;
         }
         Ok(frames)
+    }
+
+    /// Gets the file of a frame's `source_url` (once) and returns its path.
+    pub async fn fetch_source(&self, url: &str) -> IdeResult<std::path::PathBuf> {
+        let Some((s, reference)) = frame_source::parse_url(url) else { return dotnet_symbols::fetch_source(url).await };
+        let session = self.session(s)?;
+        // Goes on when the request is cancelled: the second click of a double click shares the read.
+        tokio::spawn(async move { session.frame_sources.open(&session, reference).await })
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))?
     }
 
     pub async fn scopes(&self, s: DebugSessionId, frame_id: i64) -> IdeResult<Vec<Scope>> {
@@ -3181,6 +3204,12 @@ impl DebugManager {
         }
         let reason = unsupported.then_some(FIELDS_UNSUPPORTED);
         Ok(result.unwrap_or_else(|| unverified(list.iter().map(|b| b.enabled), reason)))
+    }
+
+    /// See [`jdwp::wait_for_jvm`].
+    pub async fn wait_for_jvm(&self, port: u16, cancel: ide_core::CancellationToken) -> IdeResult<Option<u16>> {
+        let finder = self.jvm_finder.lock().clone();
+        jdwp::wait_for_jvm(port, finder, cancel).await
     }
 
     /// Whether (and how) `name` in the variables container `container` can be watched.

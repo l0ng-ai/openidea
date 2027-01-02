@@ -7,7 +7,8 @@ import { Channel } from "@tauri-apps/api/core";
 import type { DockerAvailability, DockerContainer, DockerLogLine, DockerObject, DockerRegistry } from "@/platform/ipc";
 import { tx, useTx, useTxTemplate } from "@/platform/i18n";
 import { call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
-import { Button, EmptyState, IconButton, LogPane, Spinner, Tabs, T } from "@/ui";
+import { Button, EmptyState, IconButton, Spinner, Tabs, T } from "@/ui";
+import { LogPane } from "@/ui/LogPane";
 import { type ServiceTreeItem } from "@/workbench/contributions";
 import { openRegistryDialog } from "./dialogs";
 import { isRunning, parseTreeKey, registryKey } from "./model";
@@ -30,7 +31,10 @@ import {
   connectionState,
   endpointOf,
   errorMessage,
+  machineOff,
+  podmanOf,
   refresh,
+  startMachine,
   useServices,
   type DetailTab,
 } from "./store";
@@ -55,11 +59,37 @@ function endpointText(ep: DockerEndpoint): string {
 
 /** Status instead of the tree when docker cannot be used. */
 function Unavailable({ availability, conn }: { availability: DockerAvailability; conn: string }) {
+  const txTemplate = useTxTemplate();
+  const machine = availability.kind === "unusable" ? machineOff(availability.message) : undefined;
+  if (machine) {
+    const podman = podmanOf(conn);
+    return (
+      <EmptyState
+        title={machine.text}
+        actions={
+          !machine.starting &&
+          podman && (
+            <Button onClick={() => startMachine(podman, machine.name)}>
+              <T>Start</T>
+            </Button>
+          )
+        }
+      />
+    );
+  }
   if (availability.kind === "notInstalled")
     return (
-      <EmptyState title="Docker is not installed">
-        <T>Install Docker Desktop, OrbStack, Colima or the Docker Engine and make sure</T> <code>docker</code>{" "}
-        <T>is on PATH.</T>
+      <EmptyState title="Docker or Podman not found">
+        <T>Install Docker or Podman and make sure its command is on PATH.</T>
+      </EmptyState>
+    );
+  if (availability.kind === "unusable")
+    return (
+      <EmptyState
+        title="The container engine cannot be used"
+        actions={<IconButton icon="refresh" title="Retry" onClick={() => void refresh(conn)} />}
+      >
+        {txTemplate(availability.message)}
       </EmptyState>
     );
   if (availability.kind === "daemonDown")
@@ -92,7 +122,7 @@ function LogView({ conn, container, running }: { conn: string; container: Docker
         toggles={[{ id: "timestamps", label: "Timestamps" }]}
         actions={
           <IconButton
-            icon="external-link"
+            icon="edit-source"
             size="small"
             title="Open Log in Editor"
             onClick={() => openContainerLogInEditor(conn, container)}

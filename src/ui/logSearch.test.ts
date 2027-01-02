@@ -23,6 +23,11 @@ describe("createLogMatcher", () => {
     ]);
   });
 
+  it("skips empty matches on a supplementary character and finds the text after it", () => {
+    const matcher = createLogMatcher({ ...options, query: "x*", regexp: true });
+    expect(matcher.matches("\u{1f680}xx")).toEqual([{ start: 2, end: 4 }]);
+  });
+
   it("supports regular expressions and flags invalid ones", () => {
     expect(createLogMatcher({ ...options, query: "err(or)?", regexp: true }).matches("error err")).toEqual([
       { start: 0, end: 5 },

@@ -116,6 +116,34 @@ describe("Merge 'else-if'", () => {
     expect(merge(code)).toBeNull();
   });
 
+  it.each([
+    ["an outer if", "if (z) if (a) b(); ¦else { if (c) d(); } else e();"],
+    ["an outer if around a loop", "if (z) for (;;) if (a) b(); ¦else { if (c) d(); } else e();"],
+    ["an outer if, past an else if", "if (z) if (a) b(); ¦else { if (c) d(); else if (f) g(); } else e();"],
+    ["an outer if, past a loop", "if (z) if (a) b(); ¦else { if (c) d(); else while (f) if (g) h(); } else e();"],
+  ])("isn't offered when the else of %s would move to the nested if", (_, code) => {
+    expect(merge(code)).toBeNull();
+  });
+
+  it.each([
+    [
+      "if (z) if (a) b(); ¦else { if (c) d(); else f(); } else e();",
+      "if (z) if (a) b(); ¦else if (c) d(); else f(); else e();",
+    ],
+    ["if (z) { if (a) b(); ¦else { if (c) d(); } } else e();", "if (z) { if (a) b(); ¦else if (c) d(); } else e();"],
+  ])("keeps the else of an outer if in %s", (code, expected) => {
+    expect(merge(code)).toBe(expected);
+  });
+
+  it.each([
+    ["if (a) b(); ¦else { if (c) d() } e();", "if (a) b(); ¦else if (c) d(); e();"],
+    ["if (a) b()\n¦else { if (c) d() }\n[1].map(e)", "if (a) b()\n¦else if (c) d();\n[1].map(e)"],
+    ["if (a) b()\n¦else { if (c) d() }\ne()", "if (a) b()\n¦else if (c) d()\ne()"],
+    ["if (a) b(); ¦else { if (c) d() }; e();", "if (a) b(); ¦else if (c) d(); e();"],
+  ])("ends the last statement where the brace did in %s", (code, expected) => {
+    expect(merge(code)).toBe(expected);
+  });
+
   it("needs an editable file and an empty selection", () => {
     expect(actionsOf(mount("if (a) b(); ¦else { if (c) d(); }", true))).toEqual([]);
     expect(actionsOf(mount("if (a) b(); ¦el¦se { if (c) d(); }"))).toEqual([]);

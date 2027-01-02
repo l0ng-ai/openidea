@@ -15,6 +15,9 @@ for (const theme of ["light", "dark"]) {
       (await import(/* @vite-ignore */ themePath)).previewTheme(theme);
       (await import(/* @vite-ignore */ settings)).openSettings("build.deployment.options");
     }, theme);
+    const overwrite = page.getByRole("checkbox", { name: "Overwrite up-to-date files" });
+    await expect(overwrite).toBeInViewport();
+    await expect(overwrite).not.toBeChecked();
     const option = page.getByRole("checkbox", { name: "Warn before overwriting a modified remote file" });
     await expect(option).toBeInViewport();
     await expect(option).not.toBeChecked();

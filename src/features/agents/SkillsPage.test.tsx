@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type {
   AgentSkillMode,
   AgentSkillSource,
@@ -10,6 +10,8 @@ import type {
   RemoteSkillPreview,
 } from "@/bindings";
 import { closeSettings, openSettings, stage, useSettingsDialog } from "@/features/settings/model/staging";
+import { _resetI18nForTests, setLocale } from "@/platform/i18n";
+import { commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import {
   SettingsFormContext,
@@ -353,5 +355,39 @@ describe("SkillsPage", () => {
     } finally {
       provideEditorService(previous as EditorService);
     }
+  });
+
+  describe("in another language", () => {
+    beforeEach(async () => {
+      await act(() => setLocale("ru"));
+    });
+    afterEach(() => act(() => _resetI18nForTests()));
+
+    it("translates why the skills did not load", async () => {
+      const b = backend();
+      b.list = vi.fn(async () => Promise.reject(new Error("Home directory is unavailable")));
+      render(<SkillsPage backend={b} />);
+      expect(await screen.findByText("Домашняя папка недоступна")).toBeInTheDocument();
+    });
+
+    it("translates why a repository was refused, and leaves curl's own words", async () => {
+      vi.spyOn(commands, "cancelRequest").mockResolvedValue();
+      const browse = vi.fn<NonNullable<SkillsBackend["browse"]>>();
+      render(<SkillsPage backend={{ ...backend(), browse, preview: vi.fn(), install: vi.fn() }} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Установить навык…" }));
+      const dialog = await screen.findByRole("dialog", { name: "Установка навыка агента" });
+      const shown = async (error: string) => {
+        browse.mockRejectedValueOnce(new Error(error));
+        fireEvent.change(within(dialog).getByRole("textbox", { name: "Репозиторий навыка" }), {
+          target: { value: `acme/${error.length}` },
+        });
+        fireEvent.click(within(dialog).getByRole("button", { name: "Fetch" }));
+        return (await within(dialog).findByRole("alert")).textContent;
+      };
+      expect(await shown("No SKILL.md found in acme/skills (main)")).toBe("В acme/skills (main) нет SKILL.md");
+      expect(await shown("GET https://api.github.com/repos/a/b failed: curl: (22) error: 404")).toBe(
+        "Не удалось загрузить https://api.github.com/repos/a/b: curl: (22) error: 404",
+      );
+    });
   });
 });

@@ -6,6 +6,8 @@ import { useRemote } from "@/platform/remote";
 
 const mocks = vi.hoisted(() => ({
   open: vi.fn(),
+  toolsList: vi.fn(),
+  install: vi.fn(),
   notify: vi.fn(),
   confirm: vi.fn(),
   ask: vi.fn(),
@@ -14,6 +16,10 @@ const mocks = vi.hoisted(() => ({
   checkRequirements: vi.fn(),
   readDir: vi.fn(),
   tauri: false,
+}));
+vi.mock("@/platform/actions", async (original) => ({
+  ...(await original<typeof import("@/platform/actions")>()),
+  executeAction: mocks.install,
 }));
 vi.mock("@/workbench/projectWindow", () => ({ openRemoteProject: mocks.open }));
 vi.mock("@/workbench/contributions", () => ({ notifications: () => ({ notify: mocks.notify }) }));
@@ -25,6 +31,7 @@ vi.mock("@/platform/ipc", async (original) => {
     isTauri: () => mocks.tauri,
     commands: {
       ...actual.commands,
+      toolsList: mocks.toolsList,
       remoteDevcontainerCheckRequirements: mocks.checkRequirements,
       remoteDevcontainerConfigChange: mocks.configChange,
       remoteDevcontainerRemove: mocks.removeContainer,
@@ -45,6 +52,7 @@ const project = (root: string, trusted = true) => ({ root, name: "app", trusted 
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.tauri = false;
+  mocks.toolsList.mockResolvedValue({ status: "ok", data: [] });
   useRemote.setState({ session: null });
   useProject.setState({ project: project("/Users/me/app") });
 });
@@ -57,6 +65,71 @@ it("opens the local project's dev container", async () => {
     "/Users/me/app",
   );
   expect(mocks.notify).not.toHaveBeenCalled();
+});
+
+it.each([true, false])("opens only if the Node.js and CLI install completed (%s)", async (installed) => {
+  mocks.tauri = true;
+  mocks.checkRequirements.mockResolvedValue({ status: "ok", data: { met: true } });
+  const missing = { name: "devcontainer", status: "missing", canInstall: true, nodeDownload: { reason: "missing" } };
+  mocks.toolsList
+    .mockResolvedValueOnce({ status: "ok", data: [missing] })
+    .mockResolvedValueOnce({ status: "ok", data: [{ name: "devcontainer-rs", status: "missing" }] })
+    .mockResolvedValueOnce({
+      status: "ok",
+      data: [installed ? { status: "installed", path: "/tools/devcontainer" } : missing],
+    });
+  await openDevContainer("/Users/me/app", "");
+  expect(mocks.install).toHaveBeenCalledWith("tools.install", "devcontainer");
+  expect(mocks.confirm).not.toHaveBeenCalled();
+  expect(mocks.open).toHaveBeenCalledTimes(installed ? 1 : 0);
+});
+
+it.each(["upgrade", "packageManager"])("opens an installed CLI without reinstalling for %s", async (reason) => {
+  mocks.tauri = true;
+  mocks.checkRequirements.mockResolvedValue({ status: "ok", data: { met: true } });
+  mocks.toolsList.mockResolvedValueOnce({ status: "ok", data: [{ status: "installed", nodeDownload: { reason } }] });
+  await openDevContainer("/Users/me/app", "");
+  expect(mocks.install).not.toHaveBeenCalled();
+  expect(mocks.open).toHaveBeenCalledOnce();
+});
+
+it("restores just the missing runtime for an installed CLI", async () => {
+  mocks.tauri = true;
+  mocks.confirm.mockResolvedValueOnce(true);
+  mocks.checkRequirements.mockResolvedValue({ status: "ok", data: { met: true } });
+  const cli = { status: "installed", canInstall: true, path: "/tools/devcontainer" };
+  mocks.toolsList
+    .mockResolvedValueOnce({ status: "ok", data: [{ ...cli, nodeDownload: { reason: "missing" } }] })
+    .mockResolvedValueOnce({ status: "ok", data: [{ name: "devcontainer-rs", status: "missing" }] })
+    .mockResolvedValueOnce({ status: "ok", data: [cli] });
+  await openDevContainer("/Users/me/app", "");
+  expect(mocks.install).toHaveBeenCalledExactlyOnceWith("tools.install", "node-runtime");
+  expect(mocks.open).toHaveBeenCalledOnce();
+});
+
+it.each(["missing", "installed"])("opens with devcontainer-rs when the official CLI (%s) can't run", async (status) => {
+  mocks.tauri = true;
+  mocks.checkRequirements.mockResolvedValue({ status: "ok", data: { met: true } });
+  const official = { name: "devcontainer", status, canInstall: true, nodeDownload: { reason: "missing" } };
+  mocks.toolsList
+    .mockResolvedValueOnce({ status: "ok", data: [official] })
+    .mockResolvedValueOnce({ status: "ok", data: [{ name: "devcontainer-rs", status: "installed" }] });
+  await openDevContainer("/Users/me/app", "");
+  expect(mocks.toolsList).toHaveBeenLastCalledWith(["devcontainer-rs"]);
+  expect(mocks.install).not.toHaveBeenCalled();
+  expect(mocks.confirm).not.toHaveBeenCalled();
+  expect(mocks.open).toHaveBeenCalledOnce();
+});
+
+it("opens a trusted container from a window whose own project is restricted", async () => {
+  mocks.tauri = true;
+  mocks.checkRequirements.mockResolvedValue({ status: "ok", data: { met: true } });
+  mocks.toolsList.mockResolvedValue({
+    status: "error",
+    error: { kind: "unavailable", message: "Project is in Restricted Mode.", data: null },
+  });
+  await openDevContainer("/Users/me/app", "");
+  expect(mocks.open).toHaveBeenCalledOnce();
 });
 
 it("requires trust before checking requirements or starting the container", async () => {
@@ -113,10 +186,36 @@ it("offers a trusted project once and remembers Don't ask again", async () => {
   }
 });
 
-it("does nothing in a remote window or without a project", async () => {
+it("reopens the SSH project on its host without consulting local Docker or tools", async () => {
+  mocks.tauri = true;
+  useProject.setState({ project: project("/srv/app") });
   useRemote.setState({
     session: { target: { kind: "ssh", config: "a" }, root: "/srv/app", host: "a", os: "linux", commands: [] },
   });
+  const trust = vi.fn().mockResolvedValue(true);
+  const off = provideProjectTrustPrompt(trust);
+  try {
+    await reopenInContainer();
+    expect(trust).toHaveBeenCalledWith("/srv/app", "current", true, expect.any(Function));
+    expect(mocks.open).toHaveBeenCalledWith(
+      { kind: "sshDevContainer", ssh: "a", folder: "/srv/app", config: "" },
+      "/srv/app",
+    );
+    expect(mocks.toolsList).not.toHaveBeenCalled();
+    expect(mocks.checkRequirements).not.toHaveBeenCalled();
+    expect(mocks.configChange).not.toHaveBeenCalled();
+  } finally {
+    off();
+  }
+});
+
+it("does nothing with a stale remote session, on another kind of host or without a project", async () => {
+  const session = { target: { kind: "ssh", config: "a" }, root: "/srv/app", host: "a", commands: [] } as const;
+  useRemote.setState({ session: { ...session, commands: [], os: "linux" } });
+  await reopenInContainer();
+  useRemote.setState({ session: { ...session, commands: [], root: "/Users/me/app", os: "windows" } });
+  await reopenInContainer();
+  useRemote.setState({ session: { ...session, commands: [], root: "/Users/me/app", os: "macos" } });
   await reopenInContainer();
   useRemote.setState({ session: null });
   useProject.setState({ project: null });
@@ -216,4 +315,65 @@ it("opens an unchanged container, or one that can't be checked, without asking",
   mocks.configChange.mockResolvedValueOnce({ status: "error", error: { kind: "unavailable", message: "no Docker" } });
   expect(await askDevContainerRebuild("/Users/me/app", "")).not.toBeNull();
   expect(mocks.ask).not.toHaveBeenCalled();
+});
+
+it("opens the selected SSH configuration only while its trusted session is current", async () => {
+  useProject.setState({ project: project("/srv/app") });
+  useRemote.setState({
+    session: { target: { kind: "ssh", config: "a" }, root: "/srv/app", host: "a", os: "linux", commands: [] },
+  });
+  const trust = vi
+    .fn()
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(true)
+    .mockImplementationOnce(() => {
+      useRemote.setState({ session: null });
+      return Promise.resolve(true);
+    });
+  const off = provideProjectTrustPrompt(trust);
+  const config = ".devcontainer/rust/devcontainer.json";
+  try {
+    await reopenInContainer("/srv/app/" + config);
+    expect(mocks.open).not.toHaveBeenCalled();
+    await reopenInContainer("/srv/app/" + config);
+    expect(mocks.open).toHaveBeenCalledWith(
+      { kind: "sshDevContainer", ssh: "a", folder: "/srv/app", config },
+      "/srv/app",
+    );
+    await reopenInContainer("/srv/app/" + config);
+    expect(mocks.open).toHaveBeenCalledOnce();
+    expect(mocks.readDir).not.toHaveBeenCalled();
+  } finally {
+    off();
+  }
+});
+
+it("uses the same SSH target for the default root file and the File action", async () => {
+  useProject.setState({ project: project("/srv/app") });
+  useRemote.setState({
+    session: {
+      target: { kind: "ssh", config: "a" },
+      root: "/srv/app",
+      host: "a",
+      os: "linux",
+      commands: ["fs_read_dir"],
+    },
+  });
+  const rootFile = { name: ".devcontainer.json", kind: "file" };
+  mocks.readDir.mockResolvedValueOnce({ status: "ok", data: [rootFile] });
+  await reopenInContainer("/srv/app/.devcontainer.json");
+  expect(mocks.open).toHaveBeenCalledWith(
+    { kind: "sshDevContainer", ssh: "a", folder: "/srv/app", config: "" },
+    "/srv/app",
+  );
+  mocks.readDir.mockResolvedValueOnce({
+    status: "ok",
+    data: [rootFile, { name: ".devcontainer", kind: "dir", path: "/srv/app/.devcontainer" }],
+  });
+  mocks.readDir.mockResolvedValueOnce({ status: "ok", data: [{ name: "devcontainer.json", kind: "file" }] });
+  await reopenInContainer("/srv/app/.devcontainer.json");
+  expect(mocks.open).toHaveBeenLastCalledWith(
+    { kind: "sshDevContainer", ssh: "a", folder: "/srv/app", config: ".devcontainer.json" },
+    "/srv/app",
+  );
 });

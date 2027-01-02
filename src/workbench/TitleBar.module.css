@@ -81,7 +81,10 @@
 .item:empty {
   display: none;
 }
-.bar > .widget,
+.bar > .widget {
+  flex: none;
+}
+/* On its own: an engine without `:has()` drops the whole rule, with every selector in its list. */
 .item:has([data-toolbar-label]) {
   flex: none;
 }

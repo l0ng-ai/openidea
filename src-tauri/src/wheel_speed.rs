@@ -63,6 +63,9 @@ mod tests {
     use objc2_core_graphics::{CGEventFlags, CGScrollEventUnit};
 
     fn wheel(unit: CGScrollEventUnit, y: i32, x: i32, flags: CGEventFlags) -> Retained<NSEvent> {
+        // macOS registers its event types on the first event and crashes when two threads do it at once.
+        static FIRST_EVENT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _lock = FIRST_EVENT.lock().unwrap();
         let event = CGEvent::new_scroll_wheel_event2(None, unit, 2, y, x, 0).unwrap();
         CGEvent::set_flags(Some(&event), flags);
         NSEvent::eventWithCGEvent(&event).unwrap()

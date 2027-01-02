@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 /// The discovery file, relative to the app data directory.
 const DISCOVERY_FILE: &str = "mcp/server.json";
 
+/// The folder of the entries of every running server, next to the discovery file.
+const SERVERS_DIR: &str = "servers";
+
 /// The discovery file of the IDE whose app data directory is `app_data`.
 pub fn discovery_path(app_data: &Path) -> PathBuf {
     app_data.join(DISCOVERY_FILE)
@@ -139,10 +142,31 @@ impl Discovery {
         out.retain(|d| ide_core::process::process_alive(d.pid));
         out
     }
+
+    /// The server of another process that runs for `path`. Connects to it, so call it from a
+    /// blocking context.
+    pub fn elsewhere(path: &Path) -> Option<Self> {
+        Self::elsewhere_than(path, std::process::id())
+    }
+
+    /// When a server for `path` last started or ended: either changes the folder of the entries.
+    /// One that crashed leaves its entry, and doesn't count.
+    pub fn servers_changed(path: &Path) -> io::Result<std::time::SystemTime> {
+        std::fs::metadata(path.with_file_name(SERVERS_DIR))?.modified()
+    }
+
+    /// Whether a server runs for `path`. Connects to it, so call it from a blocking context.
+    pub(crate) fn any_running(path: &Path) -> bool {
+        Self::candidates(path).iter().any(Self::running)
+    }
+
+    fn elsewhere_than(path: &Path, pid: u32) -> Option<Self> {
+        Self::candidates(path).into_iter().find(|d| d.pid != pid && d.running())
+    }
 }
 
 fn servers_dir(path: &Path) -> Option<PathBuf> {
-    path.parent().map(|dir| dir.join("servers"))
+    path.parent().map(|dir| dir.join(SERVERS_DIR))
 }
 
 fn server_entry_path(path: &Path, pid: u32, port: u16) -> Option<PathBuf> {
@@ -192,6 +216,10 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    fn closed_port() -> u16 {
+        std::net::TcpListener::bind((loopback(), 0)).unwrap().local_addr().unwrap().port()
+    }
+
     #[test]
     fn round_trips_privately_and_only_its_owner_removes_it() {
         let tmp = tempfile::tempdir().unwrap();
@@ -210,7 +238,9 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         }
-        let theirs = Discovery { pid: ours.pid.wrapping_add(1), ..ours.clone() };
+        // Nothing listens there, whatever process has that id.
+        let theirs =
+            Discovery { pid: ours.pid.wrapping_add(1), address: loopback(), port: closed_port(), ..ours.clone() };
         theirs.write(&path).unwrap();
         Discovery::remove_if_ours(&path);
         assert!(path.is_file(), "another process's file stays");
@@ -243,6 +273,34 @@ mod tests {
         running.write(&path).unwrap();
         assert_eq!(Discovery::candidates(&path), [running]);
         assert_eq!(sibling_entry_files(&path).len(), 1, "the entry of the ended process is removed");
+    }
+
+    #[test]
+    fn only_a_running_server_of_another_process_is_elsewhere() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = discovery_path(tmp.path());
+        let (ours, another) = (std::process::id(), std::process::id().wrapping_add(1));
+        assert_eq!(Discovery::elsewhere_than(&path, another), None, "no server at all");
+        let listener = std::net::TcpListener::bind((loopback(), 0)).unwrap();
+        let running = Discovery {
+            address: loopback(),
+            port: listener.local_addr().unwrap().port(),
+            token: "t".into(),
+            pid: ours,
+            version: "0.1.0".into(),
+        };
+        running.write(&path).unwrap();
+        // The test's own process stands in for the other one.
+        assert_eq!(Discovery::elsewhere_than(&path, another), Some(running.clone()));
+        assert_eq!(Discovery::elsewhere(&path), None, "this process's own server");
+        // It crashed, and its process id went to a program that does not listen there.
+        drop(listener);
+        assert_eq!(Discovery::elsewhere_than(&path, another), None);
+        // It crashed, and its port went to another program. No process has this id.
+        let taken = std::net::TcpListener::bind((loopback(), 0)).unwrap();
+        let crashed = Discovery { port: taken.local_addr().unwrap().port(), pid: u32::MAX - 1, ..running };
+        crashed.write(&path).unwrap();
+        assert_eq!(Discovery::elsewhere(&path), None);
     }
 
     #[test]

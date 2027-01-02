@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import type { AgentTask } from "@/bindings";
 import { useActiveWorkspace, type TaskTarget } from "@/platform/phoneWorkspace";
@@ -19,7 +19,8 @@ import {
   type MenuItem,
 } from "@/ui";
 import { canSend } from "./composerModel";
-import { isBusy, isInterrupted, taskStatusLabel, type TaskListState } from "./model";
+import { isBusy, isInterrupted, taskDisplayTitle, taskStatusLabel, type TaskListState } from "./model";
+import { highlightRangesToIndices, hitKindLabel, setConversationJump, useHistorySearch } from "./historySearch";
 import { execution, isOpenRequest, requestLabel } from "./phoneTasks";
 import { openTaskChanges, useLocalHead } from "./session/ChangesTab";
 import { agentIcon, archiveTask, openHome, useAgents } from "./store";
@@ -37,9 +38,10 @@ const ARCHIVE_ACTION_WIDTH = 76;
 interface ActionTarget {
   id: string;
   opener: HTMLElement;
+  onFind?: () => void;
 }
 
-function TaskActions({ id, opener, close }: ActionTarget & { close: () => void }) {
+function TaskActions({ id, opener, close, onFind }: ActionTarget & { close: () => void }) {
   const task = useAgents((s) => s.tasks.get(id));
   const provider = useAgents((s) => s.providers.find((p) => p.id === task?.provider)?.name ?? task?.provider);
   const workspace = useActiveWorkspace((s) => s.current);
@@ -48,6 +50,7 @@ function TaskActions({ id, opener, close }: ActionTarget & { close: () => void }
   if (!task) return null;
   const { remote, host, branch } = execution(task, swarm, workspace);
   const actions: MenuItem[] = [{ id: "changes", label: "Show Changes", icon: "diff", run: () => openTaskChanges(id) }];
+  if (onFind) actions.unshift({ id: "find", label: "Find in Conversation", icon: "search", run: onFind });
   if (!remote)
     actions.push({
       kind: "action",
@@ -71,7 +74,7 @@ function TaskActions({ id, opener, close }: ActionTarget & { close: () => void }
   );
 }
 
-export function TaskMenuButton({ id }: { id: string }) {
+export function TaskMenuButton({ id, onFind }: { id: string; onFind: () => void }) {
   const [opener, setOpener] = useState<HTMLButtonElement | null>(null);
   return (
     <>
@@ -83,7 +86,7 @@ export function TaskMenuButton({ id }: { id: string }) {
         aria-expanded={!!opener}
         onClick={(event) => setOpener(event.currentTarget)}
       />
-      {opener && <TaskActions id={id} opener={opener} close={() => setOpener(null)} />}
+      {opener && <TaskActions id={id} onFind={onFind} opener={opener} close={() => setOpener(null)} />}
     </>
   );
 }
@@ -134,6 +137,11 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
   const [expanded, setExpanded] = useState<Map<string, boolean>>(() => new Map());
   const [menu, setMenu] = useState<ActionTarget | null>(null);
   const [swipedId, setSwipedId] = useState<string | null>(null);
+  const closeSwipe = useCallback(() => setSwipedId(null), []);
+  const showActions = useCallback((id: string, opener: HTMLElement) => {
+    setSwipedId(null);
+    setMenu({ id, opener });
+  }, []);
   const listRef = useRef<HTMLDivElement>(null);
   const swipedIdRef = useRef<string | null>(null);
   useEffect(() => {
@@ -145,6 +153,13 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
     head ?? workspace?.branch ?? null,
     workspace?.path ?? null,
   );
+  const history = useHistorySearch(query, loaded && tasks.size > 0 && !pendingOnly);
+  const historyItems = history.results
+    .map((result) => {
+      const task = tasks.get(result.taskId);
+      return task ? { task, result } : null;
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null);
   const needsInput = (task: AgentTask) => task.status === "needsInput";
   const memberNeedsInput = (id: string) => swarmMembers.byCoordinator.get(id)?.some(needsInput);
   const source: Section[] = [
@@ -302,7 +317,7 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
         </div>
       )}
       <div ref={listRef} className={styles.list} onPointerDownCapture={list.hold}>
-        {list.sections.length === 0 && (
+        {list.sections.length === 0 && historyItems.length === 0 && !history.indexing && (
           <div className={styles.center}>
             {matches ? (
               <T>No matching tasks</T>
@@ -328,7 +343,7 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
               <span className={styles.count}>{section.tasks.length}</span>
             </>
           );
-          const rows = section.tasks.flatMap((task) => {
+          const rows = (folded ? [] : section.tasks).flatMap((task) => {
             const members = matches || pendingOnly ? undefined : swarmMembers.byCoordinator.get(task.id);
             const open =
               !!members &&
@@ -352,24 +367,9 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
                       : undefined
                   }
                   onSelect={onSelect}
-                  actions={
-                    picker
-                      ? undefined
-                      : (opener) => {
-                          setSwipedId(null);
-                          setMenu({ id: row.id, opener });
-                        }
-                  }
+                  actions={picker ? undefined : showActions}
                   swiped={!picker && swipedId === row.id}
-                  onCloseSwipe={() => setSwipedId(null)}
-                  onArchive={
-                    !picker && canArchive(tasks.get(row.id) ?? row)
-                      ? () => {
-                          setSwipedId(null);
-                          void archiveTask(row.id);
-                        }
-                      : undefined
-                  }
+                  onCloseSwipe={closeSwipe}
                 />
               );
             });
@@ -393,6 +393,56 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
             </section>
           );
         })}
+        {matches && (historyItems.length > 0 || history.indexing) && (
+          <section>
+            <h3 className={styles.sectionHead}>
+              <Icon name="search" size={14} />
+              <T>In Conversations</T>
+              <span className={styles.count}>{historyItems.length}</span>
+              {history.indexing && (
+                <span className={styles.indexingStatus}>
+                  <Spinner size={11} />
+                  <T>Indexing…</T>
+                </span>
+              )}
+            </h3>
+            <ul className={styles.rows}>
+              {historyItems.map(({ task, result }) => {
+                const extraMatches = result.matchCount - result.topHits.length;
+                return result.topHits.map((hit, idx) => (
+                  <li key={`${task.id}:${hit.subagentId ?? ""}:${hit.entryIndex}`} className={styles.line}>
+                    <button
+                      type="button"
+                      className={styles.historyRow}
+                      onClick={(event) => {
+                        setConversationJump(task.id, hit, query);
+                        onSelect({ task: task.id }, event.currentTarget);
+                      }}
+                    >
+                      {idx === 0 && (
+                        <span className={styles.historyHeader}>
+                          <span className={styles.rowTitleText}>{taskDisplayTitle(task)}</span>
+                          {task.status === "archived" && (
+                            <span className={styles.historyTag}>
+                              <T>Archived</T>
+                            </span>
+                          )}
+                          {extraMatches > 0 && <span className={styles.count}>{tx`+${extraMatches} more`}</span>}
+                        </span>
+                      )}
+                      <span className={styles.historyExcerpt}>
+                        <span className={styles.historyTag}>{tx(hitKindLabel(hit.kind))}</span>
+                        <span className={styles.historySnippet}>
+                          <HighlightedText text={hit.snippet} indices={highlightRangesToIndices(hit.highlights)} />
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                ));
+              })}
+            </ul>
+          </section>
+        )}
       </div>
       {!picker && count > 0 && (
         <footer className={styles.footer}>
@@ -407,7 +457,7 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
   );
 }
 
-function TaskRow({
+const TaskRow = memo(function TaskRow({
   task,
   head,
   unread,
@@ -421,7 +471,6 @@ function TaskRow({
   actions,
   swiped,
   onCloseSwipe,
-  onArchive,
 }: {
   task: AgentTask & TaskListState;
   head: string | null;
@@ -433,10 +482,9 @@ function TaskRow({
   member: boolean;
   team?: { count: number; expanded: boolean; toggle: () => void };
   onSelect: ListProps["onSelect"];
-  actions?: (opener: HTMLElement) => void;
+  actions?: (id: string, opener: HTMLElement) => void;
   swiped: boolean;
   onCloseSwipe: () => void;
-  onArchive?: () => void;
 }) {
   const tx = useTx();
   const workspace = useActiveWorkspace((s) => s.current);
@@ -469,14 +517,17 @@ function TaskRow({
   const showDetail = details.length > 0 || branchLabel !== null;
   return (
     <li className={clsx(styles.line, member && styles.member, swiped && styles.swiped)} data-agent-task-row={task.id}>
-      {onArchive && (
+      {actions && canArchive(task) && (
         <button
           type="button"
           data-swipe-action=""
           className={styles.swipeArchive}
           aria-label={tx("Archive")}
           tabIndex={swiped ? 0 : -1}
-          onClick={onArchive}
+          onClick={() => {
+            onCloseSwipe();
+            void archiveTask(task.id);
+          }}
         >
           <Icon name="archive" size={16} />
           <span>
@@ -511,7 +562,7 @@ function TaskRow({
             actions &&
             ((e) => {
               e.preventDefault();
-              actions(e.currentTarget);
+              actions(task.id, e.currentTarget);
             })
           }
         >
@@ -576,4 +627,4 @@ function TaskRow({
       </div>
     </li>
   );
-}
+});

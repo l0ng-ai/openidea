@@ -6,6 +6,7 @@ import { indentUnit } from "@codemirror/language";
 import { EditorSelection, Prec, Text, type ChangeSpec, type Extension } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { editorPrefs } from "@/platform/editorSettings";
+import { tagCompleted } from "../closeTagTyping";
 import { nextLiveSnippetField } from "../linkedSnippet";
 import { CLOSING_BLOCK, matchAt, scanExpressions } from "./scan";
 
@@ -95,7 +96,7 @@ function lacksClose(doc: Text, tags: readonly Tag[], index: number): boolean {
 }
 
 /** Completes the closing tag whose `{/` ends at `head`: that of the innermost block there, if it has none. */
-function completeClose(doc: Text, head: number): { changes: ChangeSpec; caret: number } | undefined {
+function completeClose(doc: Text, head: number): { changes: ChangeSpec; caret: number; rest: string } | undefined {
   const from = head - 2,
     next = doc.sliceString(head, head + 1),
     to = next === "}" ? head + 1 : head;
@@ -121,7 +122,7 @@ function completeClose(doc: Text, head: number): { changes: ChangeSpec; caret: n
     indent = isBlank(doc, start, from) ? indentAt(doc, block.from) : doc.sliceString(start, from),
     changes: ChangeSpec[] = [{ from: head, insert }];
   if (doc.sliceString(start, from) !== indent) changes.unshift({ from: start, to: from, insert: indent });
-  return { changes, caret: start + indent.length + `{/${block.name}}`.length };
+  return { changes, caret: start + indent.length + `{/${block.name}}`.length, rest: `${block.name}}` };
 }
 
 /**
@@ -147,10 +148,11 @@ const closeBlock: Parameters<typeof EditorView.inputHandler.of>[0] = (view, from
     tag = tags[index],
     next = tags[index + 1];
   let changes: ChangeSpec | undefined,
-    caret = head;
+    caret = head,
+    completed: string | undefined;
   if (text === "/") {
     const close = completeClose(doc, head);
-    if (close) ({ changes, caret } = close);
+    if (close) ({ changes, caret, rest: completed } = close);
   } else if (tag?.sigil === "#") {
     if (lacksClose(doc, tags, index)) changes = { from: head, insert: `{/${tag.name}}` };
   } else if (tag?.sigil === "/" && next?.sigil === "/" && next.name === tag.name && isBlank(doc, head, next.from)) {
@@ -167,7 +169,13 @@ const closeBlock: Parameters<typeof EditorView.inputHandler.of>[0] = (view, from
   }
   if (!changes) return true;
   const moved = EditorSelection.cursor(caret);
-  view.dispatch({ changes, selection: moved, scrollIntoView: true, userEvent: "input.type" });
+  view.dispatch({
+    changes,
+    selection: moved,
+    effects: completed ? tagCompleted.of({ to: caret, rest: completed }) : [],
+    scrollIntoView: true,
+    userEvent: "input.type",
+  });
   // A caret move makes Vim's `.` forget the added text, which it would repeat before what is typed next.
   if (view.dom.matches("[data-openidea-vim]")) view.dispatch({ selection: moved });
   return true;

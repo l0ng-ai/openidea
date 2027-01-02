@@ -354,6 +354,116 @@ describe("Markdown <-> TipTap JSON codec", () => {
     expect(tipTapDocToMarkdown(markdownToTipTapDoc(md), false)).toBe(md);
   });
 
+  it.each([
+    '<a id="setup_guide"></a>',
+    '<a id="setup_guide"></a>\n**Setup** guide',
+    "Press\n<kbd>Ctrl</kbd>+<kbd>C</kbd> to copy",
+    '# <img src="docs/my_logo.png" alt="Logo"> My \\_project\\_',
+    'See <a\n     href="a_b.md">\n<b>this</b></a> (or [<sub>that</sub>](c.md))',
+    "**<kbd>Esc</kbd>** <!-- a_b\n    c --> closes",
+    "- <b>a</b>\n\n  > <i title='b_c'>d</i>",
+    '| Key |\n| --- |\n| <span title="a_b">x</span><br/>y |',
+    "One.<br>\n**Two**<br/><br>three\n<br>four<br />",
+    "## One<br>two",
+    "\\<T> is `Array\\<T>`, not Array\\<T>",
+    "\\&lt; stands for \\&amp;lt;",
+    "a<!--> b <![CDATA[c > d_e]]> <?f_g?> <!H i_j>",
+  ])("keeps HTML in a paragraph as it was written: %j", (md) => {
+    const schema = getSchema(createMarkdownTipTapExtensions());
+    const doc = schema.nodeFromJSON(markdownToTipTapDoc(md)).toJSON() as JSONContent;
+    expect(tipTapDocToMarkdown(doc, false)).toBe(md);
+  });
+
+  it("keeps a heading of several lines in one piece", () => {
+    expect(tipTapDocToMarkdown(markdownToTipTapDoc("One\n  two\\\nthree\n==="), false)).toBe("# One two<br>three");
+  });
+
+  it.each([
+    ["The <pre> tag\n\n# Next", "The ", "\\<pre> tag\n\n# Next"],
+    ["The <b> tag", "The ", "<b> tag"],
+    ["The <b>\n**tag**", "The ", "\\<b>\n**tag**"],
+    ["The <br> **tag**", "The ", "<br> **tag**"],
+    ["The <br>\n**tag**", "The ", "  \n\n**tag**"],
+    ["The <br>\n<b>\n**tag**", "The ", "  \n\n\\<b>\n**tag**"],
+    ["One\ntwo <!-- c --> **d**", "two ", "One\n\\<!-- c --> **d**"],
+    ["One\ntwo <b>\n**d**", "two ", "One\n<b>\n**d**"],
+    ["The <!-- *c* a_b --> x", "The ", "\\<!-- \\*c\\* a\\_b --> x"],
+  ])("does not start an HTML block when the text before a tag goes: %j", (md, deleted, expected) => {
+    const doc = markdownToTipTapDoc(md);
+    const [text] = doc.content![0]!.content!;
+    text!.text = text!.text!.replace(deleted, "");
+    if (!text!.text) doc.content![0]!.content!.shift();
+    const written = tipTapDocToMarkdown(doc, false);
+    expect(written).toBe(expected);
+    expect(markdownToTipTapDoc(written).content!.map((block) => block.type)).not.toContain("markdownRawBlock");
+  });
+
+  const text = (value: string, ...marks: { type: string; attrs?: object }[]) => ({ type: "text", text: value, marks });
+  const write = (...content: JSONContent[]) =>
+    tipTapDocToMarkdown({ type: "doc", content: [{ type: "paragraph", content }] }, false);
+  const literal = { type: "literal" };
+  const bold = { type: "bold" };
+
+  it("does not start an HTML block after a blank line or in a list", () => {
+    const content = [text("a"), { type: "hardBreak" }, { type: "hardBreak" }, text("<b>", literal), text("\nx")];
+    expect(write(...content)).toBe("a  \n  \n\\<b>\nx");
+    const paragraph = markdownToTipTapDoc("One\n<b>\n**two**<br>\nthree\n<br>\nfour").content![0]!;
+    const list = { type: "bulletList", content: [{ type: "listItem", content: [paragraph] }] };
+    const written = tipTapDocToMarkdown({ type: "doc", content: [list] }, false);
+    expect(written).toContain("- One\n  \\<b>\n  **two**<br>\n  three\n");
+    expect(JSON.stringify(markdownToTipTapDoc(written))).not.toContain("markdownRawBlock");
+  });
+
+  it("keeps characters outside the BMP next to a tag", () => {
+    const md = "\u{10330}\u{10331} <b>x</b> y";
+    expect(tipTapDocToMarkdown(markdownToTipTapDoc(md), false)).toBe(md);
+  });
+
+  it("moves a tag out of bold text next to a letter", () => {
+    const key = [text("<kbd>", literal, bold), text("Esc", bold), text("</kbd>", literal, bold)];
+    expect(write(...key, text("s"))).toBe("**<kbd>Esc**</kbd>s");
+    expect(write(text("The"), ...key)).toBe("The<kbd>**Esc</kbd>**");
+  });
+
+  it("escapes what was typed between escaped characters or footnotes", () => {
+    const escaped = { type: "literal", attrs: { escaped: true } };
+    expect(write(text("<*a*&", escaped))).toBe("\\<\\*a\\*\\&");
+    expect(write(text("[^1](x)[^2]", literal))).toBe("[^1]&#40;x)[^2]");
+  });
+
+  it("keeps a tag whose end was typed again", () => {
+    const literal = (text: string) => ({ type: "text", text, marks: [{ type: "literal" }] });
+    const content = [literal("<kbd"), { type: "text", text: ">a " }, literal("<"), { type: "text", text: "/kbd>" }];
+    expect(tipTapDocToMarkdown({ type: "doc", content: [{ type: "paragraph", content }] }, false)).toBe(
+      "<kbd>a </kbd>",
+    );
+  });
+
+  it("keeps bold text that starts with an escaped tag next to a letter", () => {
+    const doc = markdownToTipTapDoc("Array **\\<T>** is");
+    doc.content![0]!.content![0]!.text = "Array";
+    expect(tipTapDocToMarkdown(doc, false)).toBe("Array\\<**T>** is");
+  });
+
+  it("escapes what was typed into the HTML of a paragraph", () => {
+    const written = (text: string) =>
+      tipTapDocToMarkdown(
+        {
+          type: "doc",
+          content: [{ type: "paragraph", content: [{ type: "text", text, marks: [{ type: "literal" }] }] }],
+        },
+        false,
+      );
+    expect(written('<a id="top">my_name</a>')).toBe('<a id="top">my\\_name</a>');
+    expect(written("<b class=>x_y</b>")).toBe("<b class=>x\\_y</b>");
+  });
+
+  it("still escapes a tag typed at the start of a line, and breaks a line with spaces", () => {
+    const content = [{ type: "text", text: "<b>a</b>" }, { type: "hardBreak" }, { type: "text", text: "<b>c</b>" }];
+    const typed = { type: "doc", content: [{ type: "paragraph", content }] };
+    expect(tipTapDocToMarkdown(typed, false)).toBe("\\<b>a</b>  \n\\<b>c</b>");
+  });
+
   it("does not read a footnote as a link to the first word of its note", () => {
     const [text] = markdownToTipTapDoc("Text[^1]\n\n[^1]: Note").content!;
     expect(text!.content).toEqual([

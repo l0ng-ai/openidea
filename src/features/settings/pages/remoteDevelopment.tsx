@@ -301,8 +301,8 @@ export const REMOTE_DEVELOPMENT_PAGE: PageSpec = {
           label: "When closing a remote window",
           options: [
             { value: "ask", label: "Ask" },
-            { value: "keep", label: "Keep backend running" },
-            { value: "stop", label: "Stop backend" },
+            { value: "keep", label: "Keep project running" },
+            { value: "stop", label: "Stop project" },
           ],
         },
         {

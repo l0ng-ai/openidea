@@ -33,6 +33,7 @@ import {
   useRun,
   runSelectedTests,
   rerunFailed,
+  setBeforeLaunchRunner,
   type RunSession,
 } from "./store";
 
@@ -88,12 +89,105 @@ describe("single-instance runs", () => {
     expect(useRun.getState().sessions.map((s) => s.id)).toEqual(["run1"]);
   });
 
+  it.each([
+    ["Run", "is running"],
+    ["Run", "is being debugged"],
+    ["Run", "is already stopping"],
+    ["Debug", "is being debugged"],
+  ])("%s on a configuration that %s stops its process once, then waits", async (action, state) => {
+    const runStop = vi.spyOn(commands, "runStop").mockResolvedValue({ status: "ok", data: null });
+    const off = activate();
+    const app = config("app");
+    useRun.setState({
+      sessions: [{ ...running("run1", app, 7), status: state === "is already stopping" ? "stopping" : "running" }],
+    });
+    if (state === "is being debugged") {
+      // As the debugger does: its Stop ends the process it is attached to.
+      const stop = async (options?: { stopProcess?: boolean }) => {
+        if (options?.stopProcess !== false) await executeAction("run.stopProcess", 7);
+      };
+      const debug = {
+        config: app,
+        startedAt: 0,
+        status: "running" as const,
+        processId: 7,
+        rerun: null,
+        stop,
+        show() {},
+      };
+      useDebugRunSessions.setState({
+        serviceSessions: [
+          { ...debug, id: 1 },
+          { ...debug, id: 2 },
+        ] as never,
+      });
+    }
+    let done = false;
+    const next = (action === "Run" ? startRun(app) : stopRunningInstances(app)).then(() => (done = true));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(runStop).toHaveBeenCalledTimes(state === "is already stopping" ? 0 : 1);
+    expect(done).toBe(false);
+
+    onRunExited(7 as never, 130);
+    await next;
+    runStop.mockRestore();
+    off?.();
+  });
+
   it("does nothing when the restart is cancelled", async () => {
     confirm.mockResolvedValue(false);
     const app = config("app");
     useRun.setState({ sessions: [running("run1", app)] });
     expect(await startRun(app)).toBeNull();
     expect(useRun.getState().sessions[0]!.status).toBe("running");
+  });
+
+  it("asks confirmRerun before running before-launch tasks, and asks only once", async () => {
+    const before = vi.fn(async () => true);
+    setBeforeLaunchRunner(before);
+    try {
+      const app = config("app", { beforeLaunch: [{ kind: "command", target: "echo build" }] });
+      useRun.setState({ sessions: [running("run1", app)] });
+      confirm.mockResolvedValueOnce(false);
+      expect(await startRun(app)).toBeNull();
+      expect(confirm).toHaveBeenCalledWith("app", 1);
+      expect(before).not.toHaveBeenCalled();
+
+      confirm.mockResolvedValueOnce(true);
+      await startRun(app);
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(before).toHaveBeenCalledOnce();
+    } finally {
+      setBeforeLaunchRunner(null);
+    }
+  });
+
+  it("run.run on a running configuration asks confirmRerun", async () => {
+    setContext("projectOpen", true);
+    const off = activate();
+    try {
+      const app = config("app");
+      useRun.setState({ configs: [app], selectedId: app.id, loaded: true, sessions: [running("run1", app)] });
+      confirm.mockResolvedValueOnce(false);
+      await executeAction("run.run");
+      expect(confirm).toHaveBeenCalledWith("app", 1);
+      expect(useRun.getState().sessions[0]!.status).toBe("running");
+
+      const parallel = config("parallel", { allowParallel: true });
+      useRun.setState({
+        configs: [parallel],
+        selectedId: parallel.id,
+        loaded: true,
+        sessions: [running("run2", parallel)],
+      });
+      confirm.mockClear();
+      await executeAction("run.run");
+      expect(confirm).not.toHaveBeenCalled();
+      expect(useRun.getState().sessions).toHaveLength(2);
+    } finally {
+      off?.();
+      setContext("projectOpen", false);
+    }
   });
 
   it("Rerun in the running tab restarts without asking", async () => {
@@ -125,6 +219,30 @@ describe("single-instance runs", () => {
     expect(await stopRunningInstances(app)).toBe(false);
     expect(await stopRunningInstances(config("other"))).toBe(true);
     expect(await stopRunningInstances(config("app", { allowParallel: true }))).toBe(true);
+  });
+
+  it("run.run on a configuration being debugged asks confirmRerun, then stops debugging and starts a run", async () => {
+    setContext("projectOpen", true);
+    const off = activate();
+    try {
+      const app = config("app");
+      const stop = debugging(app);
+      useRun.setState({ configs: [app], selectedId: app.id, loaded: true });
+      confirm.mockResolvedValueOnce(false);
+      await executeAction("run.run");
+      expect(confirm).toHaveBeenCalledWith("app", 1);
+      expect(stop).not.toHaveBeenCalled();
+      expect(useRun.getState().sessions).toHaveLength(0);
+
+      confirm.mockResolvedValueOnce(true);
+      await executeAction("run.run");
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(stop).toHaveBeenCalledOnce();
+      expect(useRun.getState().sessions).toHaveLength(1);
+    } finally {
+      off?.();
+      setContext("projectOpen", false);
+    }
   });
 
   it("debugs one instance at a time: stops the debugged one first, ignores a Debug while preparing", async () => {
@@ -214,9 +332,32 @@ describe("HTTP port", () => {
   it("is taken from the web server's started line and cleared on rerun", async () => {
     const app = config("app", { kind: "spring-boot" });
     const session = (await startRun(app))!;
+    expect(useRun.getState().sessions[0]!.startupState).toBe("starting");
     runtime(session.id)!.console.append({ kind: "stdout", text: "Tomcat started on port 8085 (http)\n" });
     expect(useRun.getState().sessions[0]!.httpPort).toBe(8085);
+    expect(useRun.getState().sessions[0]!.startupState).toBe("ready");
     await startRun(app, session.id);
+    expect(useRun.getState().sessions[0]!.httpPort).toBeUndefined();
+    expect(useRun.getState().sessions[0]!.startupState).toBe("starting");
+  });
+
+  it("transitions Spring Boot startupState on Started, Application run failed, and DevTools restart lines", async () => {
+    const app = config("worker", { kind: "spring-boot" });
+    const session = (await startRun(app))!;
+    const out = runtime(session.id)!.console;
+    expect(useRun.getState().sessions[0]!.startupState).toBe("starting");
+
+    out.append({ kind: "stdout", text: "Tomcat initialized with port(s): 8989 (http)\n" });
+    expect(useRun.getState().sessions[0]!.startupState).toBe("starting");
+
+    out.append({ kind: "stdout", text: "Started WorkerApplication in 4.2 seconds (JVM running for 4.9)\n" });
+    expect(useRun.getState().sessions[0]!.startupState).toBe("ready");
+
+    out.append({ kind: "stdout", text: "Starting WorkerApplication using Java 17 on host with PID 42\n" });
+    expect(useRun.getState().sessions[0]!.startupState).toBe("starting");
+
+    out.append({ kind: "stderr", text: "o.s.boot.SpringApplication : Application run failed\n" });
+    expect(useRun.getState().sessions[0]!.startupState).toBe("failed");
     expect(useRun.getState().sessions[0]!.httpPort).toBeUndefined();
   });
 });
@@ -290,6 +431,33 @@ describe("Tomcat browser launch", () => {
       }
     },
   );
+
+  it("passes the per-configuration browser when auto-opening Tomcat and Spring Boot", async () => {
+    const open = vi.spyOn(navigate, "openUrl").mockResolvedValue();
+    try {
+      const tomcat = config("tomcat-chrome", {
+        kind: "tomcat",
+        params: { openBrowser: "true", browser: "chrome", httpPort: "18080", contextPath: "/demo" },
+      });
+      const tcSession = (await startRun(tomcat))!;
+      runtime(tcSession.id)!.console.append({ kind: "stderr", text: "INFO Server startup in [420] milliseconds\n" });
+      expect(open).toHaveBeenCalledExactlyOnceWith("http://localhost:18080/demo/", { browser: "chrome" });
+
+      open.mockClear();
+      const boot = config("boot-edge", {
+        kind: "spring-boot",
+        params: { openBrowser: "true", browser: "edge" },
+      });
+      const bootSession = (await startRun(boot))!;
+      runtime(bootSession.id)!.console.append({
+        kind: "stdout",
+        text: "Tomcat started on port 8085 (http) with context path '/api'\n",
+      });
+      expect(open).toHaveBeenCalledExactlyOnceWith("http://localhost:8085/api/", { browser: "edge" });
+    } finally {
+      open.mockRestore();
+    }
+  });
 });
 
 describe("closing a Run tab", () => {

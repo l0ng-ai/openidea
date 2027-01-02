@@ -49,6 +49,26 @@ async function stubChanges(page: Page) {
   );
 }
 
+test("the changes and message split fills the Commit pane without sizing it", async ({ workbench: page }) => {
+  await stubChanges(page);
+  await page.keyboard.press("Meta+k");
+  const tree = page.getByRole("tree", { name: "Changes" });
+  await expect(tree.getByRole("treeitem", { name: /AccountSettlement/ })).toBeVisible();
+
+  const sizes = await tree.evaluate((el) => {
+    const split = el.closest<HTMLElement>("[data-group]")!;
+    const pane = split.parentElement!;
+    const fills = split.offsetWidth === pane.clientWidth && split.offsetHeight === pane.clientHeight;
+    // Probe the intrinsic height without a timing threshold. The split must not feed its
+    // contents back into the outer flex layout on every step of a divider drag.
+    pane.style.height = "max-content";
+    const intrinsic = pane.offsetHeight;
+    pane.style.removeProperty("height");
+    return { fills, intrinsic };
+  });
+  expect(sizes).toEqual({ fills: true, intrinsic: 0 });
+});
+
 test("changes and commit actions stay reachable when Structure and Git share the window", async ({
   workbench: page,
 }) => {

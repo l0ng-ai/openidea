@@ -60,12 +60,12 @@ describe("Maximize Commit Message", () => {
       selection: [first.id, second.id],
     });
     await executeAction("vcs.log.maximizeCommitMessage");
-    expect(mocks.openCommitMessages).toHaveBeenCalledWith([first, second]);
+    await vi.waitFor(() => expect(mocks.openCommitMessages).toHaveBeenCalledWith([first, second]));
   });
 
   it("opens the explicit commit argument without a log selection", async () => {
     const selected = commit("c", "Explicit message");
     await executeAction("vcs.log.maximizeCommitMessage", selected);
-    expect(mocks.openCommitMessages).toHaveBeenCalledWith([selected]);
+    await vi.waitFor(() => expect(mocks.openCommitMessages).toHaveBeenCalledWith([selected]));
   });
 });

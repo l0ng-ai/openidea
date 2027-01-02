@@ -70,6 +70,7 @@ pub struct Settings {
     /// Tools › SSH Configurations.
     pub ssh: SshSettings,
     pub remote_development: RemoteDevelopmentSettings,
+    pub docker: DockerCliSettings,
     /// Build, Execution, Deployment › Deployment.
     pub deployment: DeploymentSettings,
     /// Build, Execution, Deployment › Run Targets.
@@ -118,8 +119,10 @@ pub struct AgentSettings {
     pub show_claude_status_line: bool,
     /// Streaming text is revealed at a steady pace rather than chunk by chunk.
     pub smooth_text: bool,
-    /// Conversations and the composer expand to the full width of the pane instead of staying in a centred column.
-    pub fit_window_width: bool,
+    /// How wide the column of conversations and the composer is.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = ConversationWidth)]
+    pub conversation_width: ConversationWidth,
     /// The prompt shows the Optimize Prompt button left of Send.
     pub optimize_prompt_button: bool,
     /// The prompt shows a microphone that starts the system's dictation (Edit › Start Dictation).
@@ -183,6 +186,11 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = ResumeInterruptedPolicy)]
     pub resume_interrupted: ResumeInterruptedPolicy,
+    /// What deleting an agent task does with the agent's own session records (the task's session
+    /// and every subagent's). User settings only.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = DeleteAgentSessions)]
+    pub delete_agent_sessions: DeleteAgentSessions,
     /// Warn before closing a local window whose project still has running agent tasks.
     /// User settings only.
     pub confirm_terminate_on_close: bool,
@@ -244,7 +252,7 @@ impl Default for AgentSettings {
             show_cost: false,
             show_claude_status_line: false,
             smooth_text: true,
-            fit_window_width: false,
+            conversation_width: ConversationWidth::Normal,
             optimize_prompt_button: true,
             dictation_button: true,
             read_aloud_voice: String::new(),
@@ -268,6 +276,7 @@ impl Default for AgentSettings {
             review_edits: false,
             network_retry_window: NetworkRetryWindow::Hour1,
             resume_interrupted: ResumeInterruptedPolicy::Ask,
+            delete_agent_sessions: DeleteAgentSessions::Ask,
             confirm_terminate_on_close: true,
             idle_release_minutes: DEFAULT_AGENT_IDLE_RELEASE_MINUTES,
             defaults: BTreeMap::new(),
@@ -671,6 +680,19 @@ where
         .collect())
 }
 
+/// How wide the column of a conversation is, in a pane with room for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ConversationWidth {
+    /// `--agent-conversation-width`.
+    #[default]
+    Normal,
+    /// `--agent-conversation-width-wide`.
+    Wide,
+    /// The whole pane.
+    Full,
+}
+
 /// How the agent's reasoning shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -776,6 +798,21 @@ pub enum ResumeInterruptedPolicy {
     Off,
 }
 
+/// What deleting an agent task does with the agent's own session records.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DeleteAgentSessions {
+    /// Ask in the delete dialog: the history option starts unticked, so the task alone goes unless
+    /// the user says otherwise, and the branch, the worktree and the files are the dialog's own.
+    #[default]
+    Ask,
+    /// Delete the record only; keep the agent's sessions.
+    Record,
+    /// Delete the record and the agent's session records for the task and every subagent, with no
+    /// question asked.
+    RecordAndHistory,
+}
+
 /// Which built-in IDE tools the MCP server exposes before per-tool `disabled_tools` overrides.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -809,6 +846,9 @@ pub enum McpBackgroundProjects {
 pub struct McpServerSettings {
     /// Serve the tools on [`Self::address`] while the IDE runs.
     pub enabled: bool,
+    /// Let `claude` in a terminal connect to the project's window: its edits open in the diff viewer
+    /// and it sees the selection. Independent of [`Self::enabled`].
+    pub claude_code_ide: bool,
     /// Run the tools that change the project or start processes without asking first
     /// (IDEA's brave mode). Read from the IDE's own settings only, never a project's.
     pub run_without_confirmation: bool,
@@ -867,6 +907,7 @@ impl Default for McpServerSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            claude_code_ide: true,
             run_without_confirmation: false,
             agent_tab_limit: 1,
             agent_archive_limit: 999,
@@ -906,6 +947,8 @@ pub struct ToolDownloadSettings {
     /// Maven Central, dependency version completion from Maven Central, npm, PyPI and
     /// crates.io). Off by default.
     pub configured_registries_only: bool,
+    /// Use the IDE's Node.js for its npm tools even when the system version is suitable.
+    pub prefer_managed_node: bool,
     /// The managed Vue Language Server release. Empty selects it from the project's Vue dependency.
     pub vue_language_server_version: String,
     /// System Settings › Updates: look for newer versions of the language servers and debuggers
@@ -920,6 +963,7 @@ impl Default for ToolDownloadSettings {
         Self {
             github_mirror: String::new(),
             configured_registries_only: false,
+            prefer_managed_node: false,
             vue_language_server_version: String::new(),
             auto_check_updates: true,
             auto_download_updates: false,
@@ -1307,6 +1351,7 @@ impl Default for Settings {
             inspections: InspectionSettings::default(),
             spelling: SpellingSettings::default(),
             ssh: SshSettings::default(),
+            docker: DockerCliSettings::default(),
             remote_development: RemoteDevelopmentSettings::default(),
             deployment: DeploymentSettings::default(),
             run_targets: Vec::new(),
@@ -1459,6 +1504,9 @@ pub struct GeneralSettings {
     /// Hibernate background project tabs that have not been focused for `hibernate_inactive_tabs_minutes`.
     pub hibernate_inactive_tabs: bool,
     pub hibernate_inactive_tabs_minutes: u32,
+    /// Stop the language servers of web projects that had no open file for `stop_idle_language_servers_minutes`.
+    pub stop_idle_language_servers: bool,
+    pub stop_idle_language_servers_minutes: u32,
     pub date_format: DateFormatSettings,
     /// File › Power Save Mode: no automatic popups (completion, parameter info,
     /// quick documentation) or background highlighting (usages, code vision).
@@ -1501,6 +1549,8 @@ impl Default for GeneralSettings {
             idle_seconds: 15,
             hibernate_inactive_tabs: false,
             hibernate_inactive_tabs_minutes: 30,
+            stop_idle_language_servers: true,
+            stop_idle_language_servers_minutes: 30,
             date_format: DateFormatSettings::default(),
             power_save_mode: false,
             project_name: String::new(),
@@ -1542,6 +1592,9 @@ impl Default for DateFormatSettings {
 pub struct NotificationSettings {
     pub balloons: bool,
     pub sound: bool,
+    /// Volume of the IDE chime and the agent sounds, in percent. 50 preserves the original sound
+    /// level (the same curve as the terminal bell's volume).
+    pub volume: u8,
     /// Sounds of agent events, whatever `sound` and the popup type of their group say.
     pub agent_sounds: AgentSoundSettings,
     /// Mirror balloon notifications to the OS when no OpenIDEA window is focused.
@@ -1581,6 +1634,7 @@ impl Default for NotificationSettings {
         Self {
             balloons: true,
             sound: false,
+            volume: 50,
             agent_sounds: AgentSoundSettings::default(),
             system_notifications: true,
             flash_taskbar_on_agent_request: true,
@@ -1810,11 +1864,19 @@ pub struct BackgroundImageSettings {
     /// Where the image is anchored: `center`, `top-left`, `top`, `top-right`, `left`, `right`,
     /// `bottom-left`, `bottom`, `bottom-right`.
     pub anchor: String,
+    /// `surfaces` (the editor and tool windows) | `window` (the whole window).
+    pub scope: String,
 }
 
 impl Default for BackgroundImageSettings {
     fn default() -> Self {
-        Self { path: String::new(), opacity: 15, fill: "scale".into(), anchor: "center".into() }
+        Self {
+            path: String::new(),
+            opacity: 15,
+            fill: "scale".into(),
+            anchor: "center".into(),
+            scope: "surfaces".into(),
+        }
     }
 }
 
@@ -1963,6 +2025,10 @@ pub struct EditorSettings {
     /// Docstring markup format whose tags and keywords the Python editor highlights
     /// (`plain`, `rest`, `epytext`, `google`, `numpy`).
     pub docstring_format: String,
+    /// Settings › Python › Docstrings › Insert type placeholders in the documentation comment
+    /// stub: write the signature's parameter and return annotations into the docstring stub.
+    /// Off by default: the annotation in the signature already says the type.
+    pub docstring_type_placeholders: bool,
     /// Color Scheme › Language Defaults › Rainbow brackets: `()`, `[]`, `{}` coloured by depth.
     pub rainbow_brackets: bool,
     /// The bracket kinds rainbow brackets colour.
@@ -1978,6 +2044,8 @@ pub struct EditorSettings {
     pub font_weight: u16,
     /// Typography Settings › Bold font weight: wherever the editor renders bold.
     pub bold_font_weight: u16,
+    /// Editor › Font › Round character width to whole pixels (IDEA's integer font metrics).
+    pub whole_pixel_width: bool,
     pub general: EditorGeneralSettings,
     pub appearance: EditorAppearanceSettings,
     pub breadcrumbs: BreadcrumbsSettings,
@@ -2030,6 +2098,7 @@ impl Default for EditorSettings {
             semantic_highlighting: false,
             dim_inactive_code: true,
             docstring_format: "rest".into(),
+            docstring_type_placeholders: false,
             rainbow_brackets: false,
             rainbow_bracket_kinds: RainbowBracketKinds::default(),
             rainbow_bracket_colors: 3,
@@ -2038,6 +2107,7 @@ impl Default for EditorSettings {
             fallback_font: String::new(),
             font_weight: 400,
             bold_font_weight: 700,
+            whole_pixel_width: false,
             general: EditorGeneralSettings::default(),
             appearance: EditorAppearanceSettings::default(),
             breadcrumbs: BreadcrumbsSettings::default(),
@@ -2145,7 +2215,7 @@ impl Default for FileSettings {
             exclude: vec!["**/.git".into(), "**/node_modules".into(), "**/target".into()],
             ignored_names: crate::ignored::DEFAULT_IGNORED_NAMES.iter().map(|s| (*s).into()).collect(),
             trim_trailing_whitespace: true,
-            ensure_final_newline: true,
+            ensure_final_newline: false,
             local_history_days: 5,
             local_history_max_mb: 512,
             file_types: BTreeMap::new(),
@@ -2457,6 +2527,8 @@ pub struct PythonSettings {
     /// Show matplotlib figures of Python runs in the Plots tool window (the IDE sets `MPLBACKEND`
     /// unless the run sets it); off: matplotlib's own window.
     pub show_plots_in_tool_window: bool,
+    /// Run the Python Console in IPython when the interpreter has it installed; off: a plain interpreter.
+    pub use_ipython: bool,
 }
 
 impl Default for PythonSettings {
@@ -2472,6 +2544,7 @@ impl Default for PythonSettings {
             test_runner: "auto".into(),
             profiler: "auto".into(),
             show_plots_in_tool_window: true,
+            use_ipython: true,
         }
     }
 }
@@ -2710,6 +2783,7 @@ pub struct JavaSettings {
     /// (VS Code's `java.jdt.ls.vmargs`).
     pub jdtls_vm_args: String,
     /// Share one JDT LS across builds in an ordinary project window; other windows remain separate.
+    /// Maven builds that depend on each other share one either way.
     pub jdtls_shared: bool,
     /// JDK homes added by hand (Platform Settings › SDKs › Add JDK from Disk…), listed with the
     /// detected ones.
@@ -2878,7 +2952,11 @@ impl MavenSettings {
     /// Anything else is dropped: a bad `-T` would make every Maven run fail.
     pub fn thread_count(&self) -> Option<&str> {
         let value = self.threads.trim();
-        let number = value.strip_suffix('C').unwrap_or(value);
+        let Some(number) = value.strip_suffix('C') else {
+            // Maven parses a fixed thread count with Integer.parseInt.
+            let valid = value.bytes().all(|b| b.is_ascii_digit()) && value.parse::<i32>().is_ok_and(|n| n > 0);
+            return valid.then_some(value);
+        };
         let mut decimal = number.split('.');
         let well_formed = number.parse::<f64>().is_ok_and(|n| n > 0.0)
             && decimal.clone().count() <= 2
@@ -3061,6 +3139,9 @@ pub struct ArtifactConfig {
     pub main_class: String,
     /// Project library names included in the packaged artifact (`WEB-INF/lib` or JAR manifest).
     pub include_libraries: Vec<String>,
+    /// Extract included libraries into the target JAR instead of copying them next to it and linking via `Class-Path`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extract_libraries: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -3206,6 +3287,16 @@ mod tests {
     }
 
     #[test]
+    fn deleting_an_agent_task_asks_about_its_sessions_by_default() {
+        assert_eq!(Settings::default().agents.delete_agent_sessions, DeleteAgentSessions::Ask);
+        // A settings file written before the setting existed asks too.
+        let old: Settings = serde_json::from_str(r#"{"agents":{}}"#).unwrap();
+        assert_eq!(old.agents.delete_agent_sessions, DeleteAgentSessions::Ask);
+        assert_eq!(serde_json::to_value(DeleteAgentSessions::RecordAndHistory).unwrap(), "recordAndHistory");
+        assert_eq!(serde_json::to_value(DeleteAgentSessions::Record).unwrap(), "record");
+    }
+
+    #[test]
     fn editor_line_spacing_survives_a_save_and_defaults_to_pixels() {
         let saved: Settings = serde_json::from_str(r#"{"editor":{"lineHeight":27,"lineSpacing":1.5}}"#).unwrap();
         assert_eq!(serde_json::to_value(&saved).unwrap()["editor"]["lineSpacing"], 1.5);
@@ -3285,6 +3376,19 @@ mod tests {
     }
 
     #[test]
+    fn python_console_uses_ipython_by_default_and_keeps_an_explicit_opt_out() {
+        assert!(PythonSettings::default().use_ipython);
+        let old: Settings = serde_json::from_str(r#"{"languages":{"python":{"testRunner":"pytest"}}}"#).unwrap();
+        assert!(old.languages.python.use_ipython);
+        let off: Settings = serde_json::from_str(r#"{"languages":{"python":{"useIpython":false}}}"#).unwrap();
+        assert!(!off.languages.python.use_ipython);
+        assert_eq!(serde_json::to_value(&off).unwrap()["languages"]["python"]["useIpython"], false);
+        let round: PythonSettings =
+            serde_json::from_value(serde_json::to_value(&off.languages.python).unwrap()).unwrap();
+        assert!(!round.use_ipython);
+    }
+
+    #[test]
     fn removed_one_themes_read_as_islands_themes() {
         let settings: Settings = serde_json::from_str(
             r#"{"appearance":{"theme":"one-dark","preferredLightTheme":"one-light","preferredDarkTheme":"one-dark"}}"#,
@@ -3345,6 +3449,44 @@ mod tests {
         assert_eq!(unknown["database"]["tableColorMapping"], "off");
         assert_eq!(unknown["database"]["tableColorMappingScope"], "table");
         assert_eq!(unknown["database"]["alternateRowColors"], true);
+    }
+
+    #[test]
+    fn skipped_columns_have_ideas_defaults_in_older_settings_and_round_trip() {
+        let old: Settings = serde_json::from_str(r#"{"database":{"inEditorResults":true}}"#).unwrap();
+        let old = serde_json::to_value(&old).unwrap();
+        assert_eq!(old["database"]["skipComputedColumns"], true);
+        assert_eq!(old["database"]["skipGeneratedColumns"], false);
+
+        let set: Settings =
+            serde_json::from_str(r#"{"database":{"skipComputedColumns":false,"skipGeneratedColumns":true}}"#).unwrap();
+        let set = serde_json::to_value(&set).unwrap();
+        assert_eq!(set["database"]["skipComputedColumns"], false);
+        assert_eq!(set["database"]["skipGeneratedColumns"], true);
+    }
+
+    #[test]
+    fn csv_formats_are_none_in_older_settings_and_round_trip() {
+        let old: Settings = serde_json::from_str(r#"{"database":{"skipComputedColumns":false}}"#).unwrap();
+        assert_eq!(serde_json::to_value(&old).unwrap()["database"]["csvFormats"], serde_json::json!([]));
+
+        let format = serde_json::json!({
+            "id": "f1", "name": "Orders", "valueSeparator": "\t", "rowSeparator": "\r\n", "nullText": "NULL",
+            "rowPrefix": "<", "rowSuffix": ">", "quote": "'", "quoteEscape": "backslash", "quoting": "always",
+            "columnHeader": true, "rowHeader": true
+        });
+        let set: Settings = serde_json::from_value(serde_json::json!({"database": {"csvFormats": [format]}})).unwrap();
+        assert_eq!(serde_json::to_value(&set).unwrap()["database"]["csvFormats"], serde_json::json!([format]));
+
+        // A value this version does not know reads as the default and leaves the rest of the file readable.
+        let newer: Settings = serde_json::from_str(
+            r#"{"database":{"csvFormats":[{"id":"f1","quoting":"textOnly"}],"alternateRowColors":true}}"#,
+        )
+        .unwrap();
+        let newer = serde_json::to_value(&newer).unwrap();
+        assert_eq!(newer["database"]["csvFormats"][0]["quoting"], "whenNeeded");
+        assert_eq!(newer["database"]["csvFormats"][0]["valueSeparator"], ",");
+        assert_eq!(newer["database"]["alternateRowColors"], true);
     }
 
     #[test]
@@ -3577,6 +3719,19 @@ mod tests {
     }
 
     #[test]
+    fn docstring_type_placeholders_default_off_and_round_trip() {
+        let old: Settings = serde_json::from_str(r#"{"editor":{"docstringFormat":"google"}}"#).unwrap();
+        assert!(!old.editor.docstring_type_placeholders);
+        assert!(!Settings::default().editor.docstring_type_placeholders);
+        let mut settings = Settings::default();
+        settings.editor.docstring_type_placeholders = true;
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["editor"]["docstringTypePlaceholders"], true);
+        let restored: Settings = serde_json::from_value(json).unwrap();
+        assert!(restored.editor.docstring_type_placeholders);
+    }
+
+    #[test]
     fn dim_inactive_code_defaults_on_and_round_trips() {
         let mut settings = Settings::default();
         assert!(settings.editor.dim_inactive_code);
@@ -3719,15 +3874,14 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"agents":{"showCost":true,"foldTurns":true}}"#).unwrap();
         assert!(old.agents.show_cost);
         assert!(old.agents.show_context_usage && old.agents.show_work_time && old.agents.show_usage_limits);
-        assert!(!old.agents.fit_window_width);
+        assert_eq!(old.agents.conversation_width, ConversationWidth::Normal);
         assert!(!Settings::default().agents.show_cost);
-        assert!(!Settings::default().agents.fit_window_width);
         let mut settings = Settings::default();
         settings.agents.show_usage_limits = false;
-        settings.agents.fit_window_width = true;
+        settings.agents.conversation_width = ConversationWidth::Wide;
         let json = serde_json::to_value(&settings).unwrap();
         assert_eq!(json["agents"]["showUsageLimits"], false);
-        assert_eq!(json["agents"]["fitWindowWidth"], true);
+        assert_eq!(json["agents"]["conversationWidth"], "wide");
         let restored: Settings = serde_json::from_value(json).unwrap();
         assert_eq!(restored.agents, settings.agents);
     }
@@ -3785,6 +3939,15 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"editor":{"fontWeight":300,"boldFontWeight":600}}"#).unwrap();
         assert_eq!((s.editor.font_weight, s.editor.bold_font_weight), (300, 600));
         assert_eq!(s.editor.font_size, 13.0);
+    }
+
+    #[test]
+    fn whole_pixel_character_width_defaults_off_and_round_trips() {
+        let json = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(json["editor"]["wholePixelWidth"], false);
+        let s: Settings = serde_json::from_str(r#"{"editor":{"wholePixelWidth":true}}"#).unwrap();
+        assert!(s.editor.whole_pixel_width);
+        assert_eq!(serde_json::to_value(s).unwrap()["editor"]["wholePixelWidth"], true);
     }
 
     #[test]
@@ -3890,14 +4053,25 @@ mod tests {
             output_directory: "out/artifacts/backend_war_exploded".into(),
             main_class: String::new(),
             include_libraries: vec!["custom-lib".into()],
+            extract_libraries: false,
         });
 
         let value = serde_json::to_value(&settings).unwrap();
         assert_eq!(value["languages"]["java"]["languageLevel"], "21");
         assert_eq!(value["projectStructure"]["compilerOutput"], "out/production");
         assert_eq!(value["projectStructure"]["artifacts"][0]["kind"], "warExploded");
+        assert!(value["projectStructure"]["artifacts"][0].get("extractLibraries").is_none());
         let restored: Settings = serde_json::from_value(value).unwrap();
         assert_eq!(restored, settings);
+
+        // Old artifact JSON without `extractLibraries` defaults to false; true round-trips.
+        let legacy: ArtifactConfig =
+            serde_json::from_str(r#"{"name":"app","kind":"jar","module":".","includeLibraries":["deps"]}"#).unwrap();
+        assert!(!legacy.extract_libraries);
+        let fat = ArtifactConfig { extract_libraries: true, ..legacy };
+        let fat_val = serde_json::to_value(&fat).unwrap();
+        assert_eq!(fat_val["extractLibraries"], true);
+        assert_eq!(serde_json::from_value::<ArtifactConfig>(fat_val).unwrap(), fat);
     }
 
     #[test]
@@ -4081,12 +4255,16 @@ mod maven_linkage_tests {
         // A thread count, and a core multiplier whose fraction may be decimal.
         assert_eq!(threads("4").as_deref(), Some("4"));
         assert_eq!(threads(" 2 ").as_deref(), Some("2"));
+        assert_eq!(threads("2147483647").as_deref(), Some("2147483647"));
         assert_eq!(threads("1C").as_deref(), Some("1C"));
         assert_eq!(threads("2.0C").as_deref(), Some("2.0C"));
         assert_eq!(threads("0.5C").as_deref(), Some("0.5C"));
         // Everything else a `-T` would make every Maven run reject is dropped.
         assert_eq!(threads("abc").as_deref(), None);
         assert_eq!(threads("4x").as_deref(), None);
+        assert_eq!(threads("2.5").as_deref(), None);
+        assert_eq!(threads("2.0").as_deref(), None);
+        assert_eq!(threads("2147483648").as_deref(), None);
         assert_eq!(threads("0").as_deref(), None);
         assert_eq!(threads("-4").as_deref(), None);
         assert_eq!(threads("1e3").as_deref(), None);

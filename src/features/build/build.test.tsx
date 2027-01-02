@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { confirm } from "@/workbench/messages";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { executeAction, getAction, isActionEnabled, registerActions } from "@/platform/actions";
 import { clearContext, getContext, setContext } from "@/platform/context";
@@ -11,8 +12,10 @@ import {
   provideEditorService,
   provideNotificationService,
   provideToolWindowService,
+  registerBuildStepRunner,
   useContributions,
   type BuildCompletedEvent,
+  type BuildStep,
   type EditorService,
   type NotificationService,
   type ToolWindowService,
@@ -49,6 +52,11 @@ import {
   type BuildBackend,
   type BuildState,
 } from "./store";
+
+vi.mock("@/workbench/messages", async (original) => ({
+  ...(await original<typeof import("@/workbench/messages")>()),
+  confirm: vi.fn(async () => false),
+}));
 
 const err = (path: string | null, line: number, text = "cannot find symbol"): BuildMessage => ({
   severity: "error",
@@ -245,7 +253,8 @@ describe("build store batch flush", () => {
 type Note = Parameters<NotificationService["notify"]>[0];
 
 class FakeBackend implements BuildBackend {
-  calls: Array<{ kind: string; file: string | null; clear: string[]; cmake?: string }> = [];
+  calls: Array<{ kind: string; file: string | null; clear: string[]; cmake?: string; allowEngineChanges?: boolean }> =
+    [];
   cancelled: number[] = [];
   private finish?: (r: BuildResult) => void;
   private fail?: (e: unknown) => void;
@@ -257,8 +266,15 @@ class FakeBackend implements BuildBackend {
     clear: string[],
     onEvent: (e: BuildEvent) => void,
     cmake: string | null,
+    allowEngineChanges: boolean,
   ) {
-    this.calls.push({ kind, file, clear, ...(cmake ? { cmake } : {}) });
+    this.calls.push({
+      kind,
+      file,
+      clear,
+      ...(cmake ? { cmake } : {}),
+      ...(allowEngineChanges ? { allowEngineChanges } : {}),
+    });
     this.emit = onEvent;
     return new Promise<BuildResult>((resolve, reject) => {
       this.finish = resolve;
@@ -303,6 +319,9 @@ class FakeBackend implements BuildBackend {
       this.finish = resolve;
       this.fail = reject;
     });
+  }
+  unrealClean(dir: string, allow: boolean, _request: number, clear: string[], onEvent: (e: BuildEvent) => void) {
+    return this.run("clean", dir, _request, clear, onEvent, null, allow);
   }
   dotnetEf(
     file: string,
@@ -391,6 +410,55 @@ describe("build feature", () => {
     setContext("build.maven", false);
     setContext("build.gradle", false);
     clearContext("editorPath");
+  });
+
+  describe("a build that would change the Unreal Engine", () => {
+    const changes = { deletes: true, count: 7620, files: ["D:\\UE\\UnrealEditor.exe"], editor: true };
+    const stopped = { ...result([], false), system: "unreal" as const, engineChanges: changes };
+    const calls = () => fake.calls.map((c) => [c.kind, !!c.allowEngineChanges]);
+
+    it("asks, and does nothing more without a yes", async () => {
+      vi.mocked(confirm).mockResolvedValueOnce(false);
+      const done = startBuild("rebuild");
+      await act(async () => {});
+      fake.resolve(stopped);
+      await act(() => done);
+      expect(vi.mocked(confirm).mock.lastCall?.[0]).toMatchObject({ ok: "Delete and Rebuild", focusCancel: true });
+      const { message } = vi.mocked(confirm).mock.lastCall![0];
+      expect(message).toContain("This also rebuilds the Unreal Engine");
+      expect(message).not.toContain("UnrealEditor.exe");
+      expect(calls()).toEqual([["rebuild", false]]);
+      expect(getContext()["build.lastStatus"]).toBe("cancelled");
+      expect(notes).toEqual([]);
+    });
+
+    it("runs again with the change allowed after a yes", async () => {
+      vi.mocked(confirm).mockResolvedValueOnce(true);
+      const done = startBuild("rebuild");
+      await act(async () => {});
+      fake.resolve(stopped);
+      await vi.waitFor(() => expect(calls()).toHaveLength(2));
+      fake.resolve({ ...result([], true), system: "unreal" });
+      await act(() => done);
+      expect(calls()).toEqual([
+        ["rebuild", false],
+        ["rebuild", true],
+      ]);
+      expect(getContext()["build.lastStatus"]).toBe("success");
+    });
+
+    it("cleans only an Unreal Engine project, asking the same way", async () => {
+      expect(isActionEnabled(getAction("build.cleanProject")!)).toBe(false);
+      useProject.setState({ project: { root: "/p", name: "demo", unreal: {} } as never });
+      expect(isActionEnabled(getAction("build.cleanProject")!)).toBe(true);
+      vi.mocked(confirm).mockResolvedValueOnce(false);
+      void executeAction("build.cleanProject");
+      await act(async () => {});
+      fake.resolve(stopped);
+      await vi.waitFor(() => expect(getContext()["build.lastStatus"]).toBe("cancelled"));
+      expect(vi.mocked(confirm).mock.lastCall?.[0]).toMatchObject({ ok: "Delete" });
+      expect(calls()).toEqual([["clean", false]]);
+    });
   });
 
   it("shows dotnet format in the Build window, reruns it and publishes no build completion", async () => {
@@ -819,6 +887,7 @@ describe("build feature", () => {
     });
     expect(show).not.toHaveBeenCalled();
     expect(openFile).not.toHaveBeenCalled();
+    expect(notes.at(-1)).toMatchObject({ key: "build-finished", suppressGroupAction: false });
     notes
       .at(-1)
       ?.actions?.find((a) => a.label === "Show Build")
@@ -845,6 +914,7 @@ describe("build feature", () => {
       fake.resolve(result([], true));
       await run;
     });
+    expect(notes.at(-1)).toMatchObject({ key: "build-finished", suppressGroupAction: true });
     expect(show).not.toHaveBeenCalled();
 
     const failed = executeAction("build.buildProject", { activate: false });
@@ -1106,6 +1176,118 @@ describe("build feature", () => {
     await next;
     expect(useBuildRun.getState().status).toBe("cancelled");
     expect(isActionEnabled(getAction("build.stop")!)).toBe(false);
+  });
+
+  describe("steps around a build", () => {
+    let steps: BuildStep[];
+    let run: (step: BuildStep) => Promise<boolean>;
+    let off: () => void;
+    beforeEach(() => {
+      steps = [];
+      run = () => Promise.resolve(true);
+      off = registerBuildStepRunner((step) => {
+        steps.push(step);
+        return run(step);
+      });
+    });
+    afterEach(() => off());
+    const finish = (messages: BuildMessage[], success: boolean) =>
+      act(async () => fake.resolve(result(messages, success)));
+
+    it("run before the build and after a successful one, before listeners hear of it", async () => {
+      const events: string[] = [];
+      const offCompleted = onBuildCompleted(() => events.push("completed"));
+      let release!: (ok: boolean) => void;
+      run = (step) => {
+        events.push(step.when);
+        step.onProgress("Running 'app [validate]'…");
+        return new Promise((resolve) => (release = resolve));
+      };
+      const build = startBuild("rebuild", null);
+      await act(async () => {});
+      expect(steps).toMatchObject([{ when: "before", kind: "rebuild", file: null }]);
+      expect(fake.calls).toEqual([]);
+      await vi.waitFor(() => expect(useBuildRun.getState().message).toBe("Running 'app [validate]'…"));
+      await act(async () => release(true));
+      expect(fake.calls).toHaveLength(1);
+      await finish([], true);
+      expect(events).toEqual(["before", "after"]);
+      expect(getContext()["build.running"]).toBe(true);
+      await act(async () => release(true));
+      expect((await build)?.success).toBe(true);
+      expect(events).toEqual(["before", "after", "completed"]);
+      expect(getContext()["build.lastStatus"]).toBe("success");
+      offCompleted();
+    });
+
+    it("are not run after a failed build, nor around a CMake target or a compiled file", async () => {
+      const build = startBuild("build", "/p/core");
+      await act(async () => {});
+      await finish([err("/p/A.java", 1)], false);
+      await build;
+      expect(steps.map((s) => [s.when, s.file])).toEqual([["before", "/p/core"]]);
+
+      steps = [];
+      const cmake = startBuild("build", null, true, "cmake:app");
+      await act(async () => {});
+      await finish([], true);
+      await cmake;
+      const file = startCompileFile("/p/A.java");
+      await act(async () => {});
+      await finish([], true);
+      await file;
+      expect(steps).toEqual([]);
+    });
+
+    it("fail the build before it starts, and the next build still clears the old diagnostics", async () => {
+      const first = startBuild("build");
+      await act(async () => {});
+      await finish([err("/p/A.java", 1)], false);
+      await first;
+      run = () => Promise.reject(new Error("Maven goal 'app [validate]' failed with exit code 1."));
+      await act(async () => void (await startBuild("build")));
+      expect(fake.calls).toHaveLength(1);
+      expect(useBuildRun.getState()).toMatchObject({ status: "failed", files: ["/p/A.java"] });
+      expect(notes.at(-1)).toMatchObject({
+        title: "Build failed",
+        body: "Maven goal 'app [validate]' failed with exit code 1.",
+      });
+      expect(getContext()["build.lastStatus"]).toBe("failed");
+
+      run = () => Promise.resolve(true);
+      const next = startBuild("build");
+      await act(async () => {});
+      expect(fake.calls.at(-1)?.clear).toEqual(["/p/A.java"]);
+      await finish([], true);
+      await next;
+    });
+
+    it("fail a built project when the step after it fails, keeping its warnings to clear", async () => {
+      const completed = vi.fn();
+      const offCompleted = onBuildCompleted(completed);
+      run = (step) => (step.when === "after" ? Promise.reject(new Error("no")) : Promise.resolve(true));
+      const build = startBuild("build");
+      await act(async () => {});
+      await finish([warn("/p/B.java", 3)], true);
+      expect(await build).toBeNull();
+      expect(useBuildRun.getState()).toMatchObject({ status: "failed", files: ["/p/B.java"] });
+      expect(getContext()["build.lastStatus"]).toBe("failed");
+      expect(completed).not.toHaveBeenCalled();
+      offCompleted();
+    });
+
+    it("hear when the build is stopped, which ends it as cancelled", async () => {
+      run = (step) =>
+        new Promise((resolve) => step.signal.addEventListener("abort", () => resolve(false), { once: true }));
+      const build = startBuild("build");
+      await act(async () => {});
+      stopBuild();
+      await act(async () => void (await build));
+      expect(fake.calls).toEqual([]);
+      expect(useBuildRun.getState().status).toBe("cancelled");
+      expect(getContext()["build.running"]).toBe(false);
+      expect(notes).toEqual([]);
+    });
   });
 
   it("drops a previous project's build that was waiting for Save All", async () => {

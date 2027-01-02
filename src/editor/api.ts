@@ -32,7 +32,7 @@ import {
 } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import type { LanguageDescription } from "@codemirror/language";
-import type { HunkKind } from "@/bindings";
+import type { Diagnostic, HunkKind } from "@/bindings";
 import type { CodeAction, LineEnding } from "@/platform/ipc";
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
@@ -76,6 +76,7 @@ export { offsetsToRange, offsetToPos, posToOffset, rangeToOffsets, textEditsToCh
 export const HEAVY_LIMIT = 8_000_000;
 
 export { sqlEditorLanguage } from "./sqlEditorLanguage";
+export { sqlBackslashEscapes } from "./core/cm/stringClipboard";
 
 export interface EditorDocContext {
   doc: number;
@@ -376,6 +377,12 @@ export function focusedCellEditor(): EditorView | null {
   return focusedCell;
 }
 
+/** Reveal a position in a diff pane, expanding any collapsed unchanged lines around it. */
+type RevealDiffPosition = (view: EditorView, pos: number) => void;
+export const revealDiffPosition = Facet.define<RevealDiffPosition, RevealDiffPosition | null>({
+  combine: (values) => values[0] ?? null,
+});
+
 /**
  * The text pane that has focus in a diff or merge editor, or a preview (`embeddedEditorFocus`)
  * (`editable`: only one that can be edited). Text actions that need nothing but the view run
@@ -383,7 +390,11 @@ export function focusedCellEditor(): EditorView | null {
  */
 export function focusedDiffPane(editable: boolean): EditorView | null {
   const el = typeof document === "undefined" ? null : document.activeElement;
-  const view = el instanceof HTMLElement ? EditorView.findFromDOM(el) : null;
+  const dom = el?.closest<HTMLElement>(".cm-editor");
+  // `findFromDOM` returns the first editor inside any other element: for the list of an all-in-one
+  // diff that is a file the user is not in, for a pane with an open comment the comment's field.
+  const view = dom ? EditorView.findFromDOM(dom) : null;
+  if (el !== view?.contentDOM && el !== view?.scrollDOM) return null;
   return view && !(editable && view.state.readOnly) ? view : null;
 }
 
@@ -453,6 +464,26 @@ export const remoteChange = Annotation.define<boolean>();
  * panes share one document model; each pane has its own selection/undo).
  */
 export const mirroredChange = Annotation.define<boolean>();
+
+/**
+ * Set to true on remote and mirrored transactions that put text back rather than edit it:
+ * a reload from disk (a file rollback, a checkout), or another view's rollback or undo.
+ * For this view's own transactions see {@link restoresVcsText}.
+ */
+export const restoredChange = Annotation.define<boolean>();
+
+/**
+ * User events of edits that put back text as it was: a diff's revert arrow, a gutter rollback,
+ * or undo (which also takes back a save cleanup applied to that text).
+ */
+const RESTORE_EVENTS = ["revert", "input.rollback", "undo"];
+
+/** Whether `tr` (or an edit with user event `event`) puts back text as it was (a rollback or undo). */
+export function restoresVcsText(tr: Transaction | string): boolean {
+  return typeof tr === "string"
+    ? RESTORE_EVENTS.some((e) => tr === e || tr.startsWith(`${e}.`))
+    : RESTORE_EVENTS.some((e) => tr.isUserEvent(e));
+}
 
 /**
  * A temporary change that must not reach the document model or the backend
@@ -774,6 +805,8 @@ export interface ContributedIntention {
   quickFix?: boolean;
   /** The preferred fix: bold, and first among the fixes. */
   emphasis?: boolean;
+  /** Acts on the line's gutter mark: listed after the other actions, as in IDEA. */
+  gutter?: boolean;
   run: () => void | Promise<void>;
   /** A fallback for what the language server may offer itself: left out of ⌥↵ when one of its actions matches. */
   supersededBy?: (action: CodeAction) => boolean;
@@ -793,11 +826,17 @@ export function shownAgain(u: ViewUpdate): boolean {
   return u.transactions.some((tr) => tr.effects.some((e) => e.is(viewShown)));
 }
 
-/** Local fixes of a diagnostic range (hover link and Apply Quick Fix). */
-export const quickFixProviders = Facet.define<(view: EditorView, from: number, to: number) => ContributedIntention[]>();
+/** Local fixes of a diagnostic range (hover link and Apply Quick Fix), and of `problem` when it is known. */
+export const quickFixProviders =
+  Facet.define<(view: EditorView, from: number, to: number, problem?: Diagnostic) => ContributedIntention[]>();
 
-export function contributedQuickFixes(view: EditorView, from: number, to: number): ContributedIntention[] {
-  return view.state.facet(quickFixProviders).flatMap((provider) => provider(view, from, to));
+export function contributedQuickFixes(
+  view: EditorView,
+  from: number,
+  to: number,
+  problem?: Diagnostic,
+): ContributedIntention[] {
+  return view.state.facet(quickFixProviders).flatMap((provider) => provider(view, from, to, problem));
 }
 
 /**

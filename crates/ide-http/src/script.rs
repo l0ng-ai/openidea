@@ -24,8 +24,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-/// Wall-clock budget of one handler, tests included.
-pub(crate) const HANDLER_BUDGET: Duration = Duration::from_millis(500);
+/// Wall-clock budget of one handler, tests included. Unoptimized builds get four times as much:
+/// on a loaded CI runner they took longer than that to reach the memory limit.
+pub(crate) const HANDLER_BUDGET: Duration = Duration::from_millis(if cfg!(debug_assertions) { 2000 } else { 500 });
 /// Heap and stack limits of one handler's runtime.
 const HANDLER_MEMORY: usize = crate::budget::MAX_BYTES;
 const HANDLER_STACK: usize = 1 << 20;
@@ -439,6 +440,7 @@ mod tests {
             redirects: vec![],
             body: Some(body.into()),
             size: body.len() as f64,
+            size_at_least: false,
             truncated: false,
             saved_to: None,
             raw_body_saved: false,

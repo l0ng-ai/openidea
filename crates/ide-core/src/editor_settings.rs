@@ -29,6 +29,8 @@ pub struct EditorGeneralSettings {
     pub soft_wrap_files: String,
     /// Wrapped parts keep the original line's indent.
     pub soft_wrap_indent: bool,
+    /// Soft-wrapped lines of the editor also break at the hard wrap column, not only at its edge.
+    pub soft_wrap_at_margin: bool,
     /// Show virtual space at the file bottom.
     pub scroll_past_end: bool,
     /// Remove trailing spaces on save from: `modified` lines | `all` lines.
@@ -57,6 +59,7 @@ impl Default for EditorGeneralSettings {
             word_move_stops: "current".into(),
             soft_wrap_files: "*.md; *.txt; *.rst; *.adoc".into(),
             soft_wrap_indent: true,
+            soft_wrap_at_margin: false,
             scroll_past_end: false,
             strip_trailing_scope: "modified".into(),
             keep_trailing_on_caret_line: true,
@@ -240,6 +243,7 @@ pub struct FoldingSettings {
     pub file_header: bool,
     pub imports: bool,
     pub doc_comments: bool,
+    pub method_bodies: bool,
     pub go_short_blocks: bool,
 }
 
@@ -252,6 +256,7 @@ impl Default for FoldingSettings {
             file_header: true,
             imports: true,
             doc_comments: false,
+            method_bodies: false,
             go_short_blocks: true,
         }
     }
@@ -271,6 +276,8 @@ pub enum FoldingOutlineVisibility {
 pub struct EditorTabsSettings {
     /// `top` | `bottom` | `none`.
     pub placement: String,
+    /// With `placement` left or right: each module's tabs together, under the module's name.
+    pub group_by_module: bool,
     pub multiple_rows: bool,
     /// One row that doesn't fit: `scroll` the tabs panel | `squeeze` the tabs.
     pub one_row_overflow: String,
@@ -300,6 +307,7 @@ impl Default for EditorTabsSettings {
     fn default() -> Self {
         Self {
             placement: "top".into(),
+            group_by_module: false,
             multiple_rows: false,
             one_row_overflow: "scroll".into(),
             pinned_separate_row: false,
@@ -481,6 +489,8 @@ pub struct InlayHintsSettings {
     pub other: bool,
     /// The Dart server's closing labels (`// Column` after a widget's closing bracket).
     pub closing_labels: bool,
+    /// The globe before the URL path of a request mapping, with the actions for it.
+    pub url_paths: bool,
     pub disabled_languages: Vec<String>,
     /// Code vision as a whole (usages, author and language-server lenses); the switches below apply while it is on.
     pub code_vision: bool,
@@ -494,6 +504,8 @@ pub struct InlayHintsSettings {
     pub code_vision_no_usages: bool,
     /// Code vision: where the usages go, above the declaration or at the end of its line.
     pub code_vision_usages_position: CodeVisionPosition,
+    /// Code vision: where the inheritors count goes, above the declaration or at the end of its line.
+    pub code_vision_inheritors_position: CodeVisionPosition,
     /// Code vision: where the author goes, above the declaration or at the end of its line.
     pub code_vision_author_position: CodeVisionPosition,
 }
@@ -517,6 +529,7 @@ impl Default for InlayHintsSettings {
             parameters: true,
             other: true,
             closing_labels: true,
+            url_paths: true,
             disabled_languages: Vec::new(),
             code_vision: true,
             code_vision_usages: true,
@@ -524,6 +537,7 @@ impl Default for InlayHintsSettings {
             code_vision_author: true,
             code_vision_no_usages: true,
             code_vision_usages_position: CodeVisionPosition::Top,
+            code_vision_inheritors_position: CodeVisionPosition::Top,
             code_vision_author_position: CodeVisionPosition::Top,
         }
     }

@@ -22,6 +22,7 @@ use crate::types::{
 use crate::wit_host::api_provider_bindings::exports::openidea::plugin::api_provider as wit_api_provider;
 use crate::wit_host::completion_list_bindings::exports::openidea::plugin::completion_list_provider as wit_cl;
 use crate::wit_host::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider as wit_cr;
+use crate::wit_host::definition_origin_bindings::exports::openidea::plugin::definition_origin_provider as wit_dor;
 use crate::wit_host::hover_actions_bindings::exports::openidea::plugin::hover_actions as wit_hia;
 use crate::wit_host::injections_bindings::exports::openidea::plugin::injections as wit_inj;
 use crate::wit_host::inline_suggestions_bindings::exports::openidea::plugin::inline_suggestions_provider as wit_is;
@@ -56,6 +57,7 @@ use crate::wit_host::editor_tab_title_bindings::exports::openidea::plugin::edito
 use crate::wit_host::execution_configurations_bindings::exports::openidea::plugin::execution_configurations as wit_exec;
 use crate::wit_host::execution_configurations_bindings::openidea::plugin::launch_configurations as wit_exec_launch;
 use crate::wit_host::hover_append_bindings::exports::openidea::plugin::hover_append_provider as wit_ha;
+use crate::wit_host::hover_image_bindings::exports::openidea::plugin::hover_image_provider as wit_hi;
 use crate::wit_host::launch_configurations_bindings::exports::openidea::plugin::launch_configurations as wit_launch;
 use crate::wit_host::rendered_doc_bindings::exports::openidea::plugin::rendered_doc_provider as wit_rd;
 use crate::wit_host::run_configurations_bindings::exports::openidea::plugin::run_configurations as wit_configs;
@@ -80,7 +82,7 @@ use views_bindings::exports::openidea::plugin::view_provider as wit_view;
 use views_bindings::openidea::plugin::view_types as wit_vt;
 
 /// The API version of the world above, `major.minor` of [`host_api`].
-pub const API_VERSION: &str = "1.27";
+pub const API_VERSION: &str = "1.28";
 const EPOCH_TICK: Duration = Duration::from_millis(10);
 pub(crate) const MAX_TEXT: usize = 1 << 20;
 /// The most text, and the most PNG bytes, `ui.read-clipboard` returns.
@@ -335,6 +337,8 @@ pub trait HostApi: Send + Sync {
     ) -> Result<(), HostError> {
         Err(HostError::Failed("Maven execution is unavailable on this host".into()))
     }
+    /// The plugin's runtime visibility changed.
+    fn mcp_tools_changed(&self);
     /// Stdio argv only; no URL or bearer token.
     fn mcp_stdio_command(&self, client: &str) -> Option<Vec<String>>;
     /// What other plugins contributed to `point`, as (plugin id, JSON). Only the
@@ -481,6 +485,11 @@ pub trait HostApi: Send + Sync {
     fn reply_content_tab(&self, client: &str, request: &str, reply: crate::ContentTabReply) -> Result<(), HostError>;
     /// The invoking window's editors.
     fn open_editors(&self, client: &str) -> Result<Vec<crate::OpenEditor>, HostError>;
+    /// The language id the IDE assigns to `path` by file name and extension only (API 1.28),
+    /// or `None` for plain text and unknown paths.
+    fn language_for_path(&self, _invocation: &Invocation, _path: &str) -> Option<String> {
+        None
+    }
     /// Opens a validated file and optionally selects a range; `as_text` skips custom editors.
     fn editor_open(
         &self,
@@ -594,8 +603,8 @@ pub trait HostApi: Send + Sync {
     fn open_project(&self, client: Option<&str>, path: String, new_window: bool) -> Result<(), HostError>;
     /// Shows `prompt` in `client`'s window and waits for the answer until the
     /// user gives one or `cancel` fires: the chosen keys (`QuickPick`), the
-    /// text (`Input`, one element) or any value (`Confirm`: OK); `None` when
-    /// dismissed.
+    /// text (`Input`, one element), the pressed DOM key (`ReadKey`, one element)
+    /// or any value (`Confirm`: OK, `Message`); `None` when dismissed.
     fn ask(
         &self,
         client: Option<&str>,
@@ -612,8 +621,15 @@ pub trait HostApi: Send + Sync {
     ) -> Result<Box<dyn crate::PickerSession>, HostError>;
     /// Brings the plugin's declared view to the front in `client`'s window.
     /// When `allow_dialogs` is `false` (non-interactive MCP presentation), only declared
-    /// tool-window views are allowed.
-    fn reveal_view(&self, client: Option<&str>, view: &str, allow_dialogs: bool) -> Result<(), HostError>;
+    /// tool-window views are allowed. When `anchor` is `Some`, only a `popup = true` dialog
+    /// may be opened, anchored to that editor range (API 1.27).
+    fn reveal_view(
+        &self,
+        client: Option<&str>,
+        view: &str,
+        allow_dialogs: bool,
+        anchor: Option<crate::RevealAnchor>,
+    ) -> Result<(), HostError>;
     /// Sets (`Some`) or clears (`None`) the stripe badge of the plugin's declared view in `client`'s window (API 1.21).
     fn set_view_badge(&self, client: Option<&str>, view: &str, badge: Option<String>) -> Result<(), HostError>;
     /// Opens Settings in `client`'s window at one of the plugin's own pages
@@ -761,6 +777,10 @@ pub trait HostApi: Send + Sync {
     fn websocket_send_text(&self, connection: u64, text: String) -> Result<(), HostError>;
     fn websocket_drain(&self, connection: u64, limit: usize) -> Result<crate::WebSocketBatch, HostError>;
     fn websocket_close(&self, connection: u64);
+    /// Resolve only the setting grants in the current invocation's scope.
+    fn setting_network_grants(&self, subject: &ide_extension::ledger::Subject, scope: &[Capability])
+    -> Vec<Capability>;
+
     /// The `net:ask` answer for a request to HTTPS host `host` of this plugin
     /// (`subject`): `Some(true)` allowed and remembered (a host the user
     /// already allowed connects without asking again, also in the background),
@@ -1004,6 +1024,9 @@ pub trait HostApi: Send + Sync {
     fn plugin_dir(&self) -> Result<PathBuf, HostError>;
     /// The plugin's install / package directory (read-only for the guest).
     fn install_dir(&self) -> Result<PathBuf, HostError>;
+    /// Checks dirty buffers, project trust and path substitution. Returns true
+    /// for the plugin's private directory, where output must stay owner-only.
+    fn check_file_write(&self, real: &Path) -> Result<bool, HostError>;
     /// Replaces the text of a file whose real path the caller already checked:
     /// in one step, keeping its encoding and BOM (a new file is UTF-8). Refused
     /// while an editor holds unsaved changes for it.
@@ -1017,7 +1040,13 @@ pub trait HostApi: Send + Sync {
 pub struct PluginEngine {
     engine: Engine,
     linker: Linker<StoreData>,
+    /// Cumulative milliseconds the epoch ticker itself was delayed by process suspension or sleep.
+    suspended_ms: Arc<AtomicU64>,
 }
+
+/// An epoch-ticker sleep exceeding this (`EPOCH_TICK` is 10 ms) indicates process-wide
+/// suspension (e.g., sleep/wake or OS freeze) rather than slow plugin execution.
+const PROCESS_SUSPEND_THRESHOLD: Duration = Duration::from_millis(250);
 
 impl PluginEngine {
     pub fn new() -> Result<Self, String> {
@@ -1034,17 +1063,27 @@ impl PluginEngine {
         bind_task_fuel_refill(&mut linker).map_err(|e| e.to_string())?;
 
         let weak = engine.weak();
+        let suspended_ms = Arc::new(AtomicU64::new(0));
+        let suspended_tick = suspended_ms.clone();
         std::thread::Builder::new()
             .name("plugin-epoch".into())
             .spawn(move || {
+                let mut last = Instant::now();
                 while let Some(engine) = weak.upgrade() {
                     engine.increment_epoch();
                     drop(engine);
                     std::thread::sleep(EPOCH_TICK);
+                    let now = Instant::now();
+                    let step = now.saturating_duration_since(last);
+                    last = now;
+                    if step >= PROCESS_SUSPEND_THRESHOLD {
+                        let paused = step.saturating_sub(EPOCH_TICK).as_millis().min(u128::from(u64::MAX)) as u64;
+                        suspended_tick.fetch_add(paused, Ordering::Relaxed);
+                    }
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Self { engine, linker })
+        Ok(Self { engine, linker, suspended_ms })
     }
 
     pub fn compile(&self, wasm: &Path) -> Result<Component, String> {
@@ -1216,6 +1255,8 @@ fn store_precompiled(component: &Component, file: &Path) {
 pub struct CallCancel {
     flag: AtomicBool,
     token: Mutex<CancellationToken>,
+    /// Unlike call cancellation, shutdown applies to queued calls and `deactivate` too.
+    writes_stopped: AtomicBool,
 }
 
 impl CallCancel {
@@ -1228,6 +1269,14 @@ impl CallCancel {
     /// return `cancelled` and tasks report it; the guest keeps its instance.
     pub fn cancel_soft(&self) {
         self.token.lock().cancel();
+    }
+
+    pub(crate) fn stop_writes(&self) {
+        self.writes_stopped.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn writes_stopped(&self) -> bool {
+        self.writes_stopped.load(Ordering::Acquire)
     }
 
     pub(crate) fn token(&self) -> CancellationToken {
@@ -1304,8 +1353,8 @@ impl SoftBudgetLogThrottle {
 
 /// A lookup counts against the call's budget up to this long. The rest is the host's own delay.
 const PROMPT_LOOKUP: Duration = Duration::from_millis(20);
-/// Most time one call gets back for stalled lookups.
-const MAX_HOST_STALL: Duration = Duration::from_secs(5);
+/// Most time one call gets back for stalled local host reads/writes.
+const MAX_HOST_STALL: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct HostCallTrace {
@@ -1393,6 +1442,7 @@ pub struct StoreData {
     /// The running call is a command or an event.
     pub(crate) interactive: bool,
     pub(crate) picker: Option<Box<dyn crate::PickerSession>>,
+    pub(crate) save_choice: Option<crate::write_session::SaveChoice>,
     pub(crate) lookup_cancel: Option<CancellationToken>,
     /// Non-modal UI presentation is permitted (commands, events, or MCP tool calls with an open window).
     pub(crate) can_present: bool,
@@ -1410,6 +1460,10 @@ pub struct StoreData {
     pub(crate) host_io_grace_used: bool,
     /// How much longer the running call may take because of stalled lookups.
     pub(crate) stall_allowance: Duration,
+    /// Shared monotonic counter of process-wide suspension milliseconds from `PluginEngine`.
+    pub(crate) suspended_ms: Arc<AtomicU64>,
+    /// Value of `suspended_ms` already accounted for in `deadline` during the running call.
+    pub(crate) seen_suspended_ms: u64,
     /// Currently inside a `run-configurations` / `launch-configurations` / `execution-configurations` export call.
     pub(crate) in_run_configurations: bool,
     /// Fuel budget active for the running call (scales when a background task begins).
@@ -1420,6 +1474,42 @@ impl WasiView for StoreData {
     fn ctx(&mut self) -> WasiCtxView<'_> {
         WasiCtxView { ctx: &mut self.wasi, table: &mut self.table }
     }
+}
+
+/// Advances `deadline` by any newly observed process-wide suspension / sleep duration so a
+/// frozen or sleeping OS does not falsely time out a plugin when execution resumes.
+fn advance_deadline_for_suspension(
+    deadline: &mut Instant,
+    suspended_ms: &AtomicU64,
+    seen_suspended_ms: &mut u64,
+) -> Duration {
+    let cur = suspended_ms.load(Ordering::Relaxed);
+    let delta = cur.saturating_sub(*seen_suspended_ms);
+    if delta == 0 {
+        return Duration::ZERO;
+    }
+    *seen_suspended_ms = cur;
+    let paused = Duration::from_millis(delta);
+    *deadline += paused;
+    paused
+}
+
+/// Extends `deadline` for a local host operation that took `elapsed` wall time, first crediting
+/// any process-wide suspension observed during the call so suspension and local I/O stalls are
+/// never double-counted against `stall_allowance`.
+fn credit_local_host_stall(
+    deadline: &mut Instant,
+    stall_allowance: &mut Duration,
+    suspended_ms: &AtomicU64,
+    seen_suspended_ms: &mut u64,
+    elapsed: Duration,
+) -> Duration {
+    let suspended = advance_deadline_for_suspension(deadline, suspended_ms, seen_suspended_ms);
+    let non_suspended = elapsed.saturating_sub(suspended);
+    let stalled = non_suspended.saturating_sub(PROMPT_LOOKUP).min(*stall_allowance);
+    *stall_allowance -= stalled;
+    *deadline += stalled;
+    suspended + stalled
 }
 
 impl StoreData {
@@ -1437,17 +1527,27 @@ impl StoreData {
         out
     }
 
-    /// Like `trace_host`, for a lookup the host answers from memory or a single local file. When
-    /// the machine is too busy to answer promptly, the call gets the time it waited back: the
-    /// plugin did nothing wrong, and its instance would be dropped for it.
+    /// Advances `deadline` by any newly observed process-wide suspension / sleep duration so a
+    /// frozen or sleeping OS does not falsely time out a plugin when execution resumes.
+    pub(crate) fn advance_for_process_suspension(&mut self) -> Duration {
+        advance_deadline_for_suspension(&mut self.deadline, &self.suspended_ms, &mut self.seen_suspended_ms)
+    }
+
+    /// Like `trace_host`, for a local host operation (settings, storage, reading a local file).
+    /// When the machine is too busy or I/O-throttled to answer promptly, the call gets the time it
+    /// waited back: the plugin did nothing wrong, and its instance would be dropped for it.
     pub(crate) fn trace_lookup<R>(&mut self, op: &'static str, f: impl FnOnce(&mut Self) -> R) -> R {
         let started = Instant::now();
         let out = f(self);
         let elapsed = started.elapsed();
         self.host_calls.record(op, elapsed);
-        let stalled = elapsed.saturating_sub(PROMPT_LOOKUP).min(self.stall_allowance);
-        self.stall_allowance -= stalled;
-        self.deadline += stalled;
+        credit_local_host_stall(
+            &mut self.deadline,
+            &mut self.stall_allowance,
+            &self.suspended_ms,
+            &mut self.seen_suspended_ms,
+            elapsed,
+        );
         out
     }
 }
@@ -1582,6 +1682,7 @@ struct Exports {
     diagnostics: Option<crate::wit_host::diagnostics_bindings::exports::openidea::plugin::diagnostics_provider::Guest>,
     hover: Option<wit_hover::Guest>,
     hover_append: Option<wit_ha::Guest>,
+    hover_image: Option<wit_hi::Guest>,
     editor_tab_title: Option<wit_tab::Guest>,
     rendered_doc: Option<wit_rd::Guest>,
     commit_checks: Option<wit_cc::Guest>,
@@ -1591,6 +1692,7 @@ struct Exports {
     search: Option<wit_search::Guest>,
     hover_actions: Option<wit_hia::Guest>,
     completion_list: Option<wit_cl::Guest>,
+    definition_origin: Option<wit_dor::Guest>,
     inline_suggestions: Option<wit_is::Guest>,
     completion_resolve: Option<wit_cr::Guest>,
     rename: Option<wit_rename::Guest>,
@@ -1600,6 +1702,7 @@ struct Exports {
     launch_configurations: Option<wit_launch::Guest>,
     execution_configurations: Option<wit_exec::Guest>,
     test_results: Option<wit_tests::Guest>,
+    visibility: Option<crate::wit_host::visibility_bindings::exports::openidea::plugin::mcp_tool_visibility::Guest>,
     mcp: Option<crate::wit_host::mcp_bindings::exports::openidea::plugin::mcp_provider::Guest>,
 }
 
@@ -1741,6 +1844,45 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
     }
 }
 
+/// Keep unknown debugger extension kinds compatible with older plugins.
+fn decode_debugger_extension(kind: &str, data: &str) -> Option<crate::PluginDebugger> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LaunchBuilt {
+        build: crate::DebugBuildCommand,
+        program: String,
+        args: Vec<String>,
+        debugger: String,
+    }
+    if kind != "launch-built" || data.len() > 1 << 20 {
+        return None;
+    }
+    let launch: LaunchBuilt = serde_json::from_str(data).ok()?;
+    if launch.debugger != "native" {
+        return None;
+    }
+    Some(crate::PluginDebugger::LaunchBuilt { build: launch.build, program: launch.program, args: launch.args })
+}
+
+#[cfg(test)]
+#[test]
+fn launch_built_extension_decodes_without_changing_wit() {
+    let data =
+        r#"{"build":{"program":"c3c","args":["build","app"]},"program":"build/app","args":[],"debugger":"native"}"#;
+    let parsed = decode_debugger_extension("launch-built", data).unwrap();
+    assert_eq!(
+        parsed,
+        crate::PluginDebugger::LaunchBuilt {
+            build: crate::DebugBuildCommand { program: "c3c".into(), args: vec!["build".into(), "app".into()] },
+            program: "build/app".into(),
+            args: vec![],
+        }
+    );
+    assert!(decode_debugger_extension("future-kind", data).is_none());
+    assert!(decode_debugger_extension("launch-built", "{}").is_none());
+    assert!(decode_debugger_extension("launch-built", &data.replace("native", "python")).is_none());
+}
+
 impl Runtime {
     pub fn instantiate(engine: &PluginEngine, component: &Component, setup: RuntimeSetup) -> Result<Self, String> {
         let stderr = PluginStderr::new();
@@ -1774,6 +1916,7 @@ impl Runtime {
             invocation: Invocation::default(),
             interactive: false,
             picker: None,
+            save_choice: None,
             lookup_cancel: None,
             can_present: false,
             in_mcp_call: false,
@@ -1783,6 +1926,8 @@ impl Runtime {
             last_report: None,
             host_io_grace_used: false,
             stall_allowance: MAX_HOST_STALL,
+            suspended_ms: engine.suspended_ms.clone(),
+            seen_suspended_ms: engine.suspended_ms.load(Ordering::Relaxed),
             in_run_configurations: false,
             active_fuel: setup.limits.fuel,
         };
@@ -1793,11 +1938,14 @@ impl Runtime {
             let data = ctx.data_mut();
             if data.cancel.is_set() {
                 Err(wasmtime::Error::msg(CANCELLED))
-            } else if Instant::now() >= data.deadline {
-                data.timed_out = true;
-                Err(wasmtime::Error::msg(format!("timed out after {:?}", data.timeout)))
             } else {
-                Ok(UpdateDeadline::Continue(1))
+                data.advance_for_process_suspension();
+                if Instant::now() >= data.deadline {
+                    data.timed_out = true;
+                    Err(wasmtime::Error::msg(format!("timed out after {:?}", data.timeout)))
+                } else {
+                    Ok(UpdateDeadline::Continue(1))
+                }
             }
         });
         arm(&mut store, &setup.limits, setup.limits.timeout).map_err(|e| e.to_string())?;
@@ -1818,6 +1966,7 @@ impl Runtime {
         use crate::wit_host::diagnostics_bindings::exports::openidea::plugin::diagnostics_provider as wit_diag;
         let diagnostics_indices = wit_diag::GuestIndices::new(&pre).ok();
         let hover_append_indices = wit_ha::GuestIndices::new(&pre).ok();
+        let hover_image_indices = wit_hi::GuestIndices::new(&pre).ok();
         let editor_tab_title_indices = wit_tab::GuestIndices::new(&pre).ok();
         let rendered_doc_indices = wit_rd::GuestIndices::new(&pre).ok();
         let hover_indices = wit_hover::GuestIndices::new(&pre).ok();
@@ -1830,6 +1979,7 @@ impl Runtime {
         let project_view_inline_indices = wit_pvi::GuestIndices::new(&pre).ok();
         let hover_actions_indices = wit_hia::GuestIndices::new(&pre).ok();
         let completion_list_indices = wit_cl::GuestIndices::new(&pre).ok();
+        let definition_origin_indices = wit_dor::GuestIndices::new(&pre).ok();
         let inline_suggestions_indices = wit_is::GuestIndices::new(&pre).ok();
         let completion_resolve_indices = wit_cr::GuestIndices::new(&pre).ok();
         let rename_indices = wit_rename::GuestIndices::new(&pre).ok();
@@ -1844,9 +1994,15 @@ impl Runtime {
         let run_config_completion_indices = wit_rcc::GuestIndices::new(&pre).ok();
         let lf_indices = wit_lf::GuestIndices::new(&pre).ok();
         let inj_indices = wit_inj::GuestIndices::new(&pre).ok();
+        let visibility_indices =
+            crate::wit_host::visibility_bindings::exports::openidea::plugin::mcp_tool_visibility::GuestIndices::new(
+                &pre,
+            )
+            .ok();
         let mcp_indices =
             crate::wit_host::mcp_bindings::exports::openidea::plugin::mcp_provider::GuestIndices::new(&pre).ok();
         let instance = pre.instantiate(&mut store).map_err(api_hint)?;
+        let visibility = visibility_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let mcp = mcp_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let run_configurations =
             configs_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
@@ -1896,6 +2052,7 @@ impl Runtime {
             None => None,
         };
         let hover_append = hover_append_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let hover_image = hover_image_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let editor_tab_title =
             editor_tab_title_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let rendered_doc = rendered_doc_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
@@ -1923,6 +2080,8 @@ impl Runtime {
             hover_actions_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let completion_list =
             completion_list_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let definition_origin =
+            definition_origin_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let inline_suggestions =
             inline_suggestions_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let completion_resolve =
@@ -1958,6 +2117,7 @@ impl Runtime {
                 diagnostics,
                 hover,
                 hover_append,
+                hover_image,
                 editor_tab_title,
                 rendered_doc,
                 commit_checks,
@@ -1967,6 +2127,7 @@ impl Runtime {
                 search,
                 hover_actions,
                 completion_list,
+                definition_origin,
                 inline_suggestions,
                 completion_resolve,
                 rename,
@@ -1977,6 +2138,7 @@ impl Runtime {
                 execution_configurations,
                 test_results,
                 mcp,
+                visibility,
                 file_actions,
             },
             limits: setup.limits,
@@ -2038,7 +2200,8 @@ impl Runtime {
     }
 
     /// Completions for `field` of this plugin's configuration `config` (API 1.18); none
-    /// without the export. Items whose range falls outside `text` are dropped.
+    /// without the export. Items whose range falls outside `text`, or whose text is over the
+    /// limit, are dropped.
     pub fn run_configuration_complete(
         &mut self,
         config: &str,
@@ -2060,8 +2223,9 @@ impl Runtime {
             .into_iter()
             .filter(|i| i.replace_start <= i.replace_end && i.replace_end <= len)
             .take(crate::MAX_RUN_CONFIG_COMPLETIONS)
+            .filter(|i| i.insert.as_ref().unwrap_or(&i.label).len() <= MAX_RUN_CONFIG_INSERT)
             .map(|i| crate::RunConfigCompletion {
-                insert: clip(i.insert.unwrap_or_else(|| i.label.clone()), 4096),
+                insert: i.insert.unwrap_or_else(|| i.label.clone()),
                 label: clip(i.label, MAX_TITLE),
                 detail: i.detail.map(|d| clip(d, MAX_TITLE)),
                 replace_start: i.replace_start,
@@ -2144,7 +2308,8 @@ impl Runtime {
                             kind: a.kind,
                             command_contains: a.command_contains,
                         }),
-                        Some(wit_exec_launch::Debugger::Other(_)) | None => None,
+                        Some(wit_exec_launch::Debugger::Other(e)) => decode_debugger_extension(&e.kind, &e.data),
+                        None => None,
                     },
                     output_mode: match c.output_mode {
                         wit_run::OutputMode::Pipes => crate::PluginOutputMode::Pipes,
@@ -2178,7 +2343,8 @@ impl Runtime {
                             kind: a.kind,
                             command_contains: a.command_contains,
                         }),
-                        Some(wit_launch::Debugger::Other(_)) | None => None,
+                        Some(wit_launch::Debugger::Other(e)) => decode_debugger_extension(&e.kind, &e.data),
+                        None => None,
                     },
                     output_mode: crate::PluginOutputMode::Pipes,
                 })
@@ -2401,18 +2567,13 @@ impl Runtime {
                     label: clip(i.label, MAX_TITLE),
                     detail: i.detail.map(|d| clip(d, MAX_TITLE)),
                     kind: i.kind.map(|k| clip(k, 32)),
-                    insert_text: clip(i.insert_text, 64 << 10),
+                    insert_text: i.insert_text,
                     snippet: i.snippet,
                     replace: i.replace.map(range_from_wit),
                     sort_text: i.sort_text.map(|t| clip(t, 64)),
                     filter_text: i.filter_text.map(|t| clip(t, MAX_TITLE)),
                     documentation: i.documentation.map(|d| clip(d, 16 << 10)),
-                    additional_edits: i
-                        .additional_edits
-                        .into_iter()
-                        .take(MAX_ADDITIONAL_EDITS)
-                        .map(edit_from_wit)
-                        .collect(),
+                    additional_edits: i.additional_edits.into_iter().map(edit_from_wit).collect(),
                 }
             }};
         }
@@ -2427,14 +2588,26 @@ impl Runtime {
             let list = self.call("completion", invocation, timeout, |exports, store| {
                 exports.completion_list.as_ref().expect("checked").call_completion(store, &d, pos_to_wit(at), trigger)
             })?;
-            let items = list.items.into_iter().take(MAX_PROVIDER_ITEMS).map(|i| item!(i)).collect();
+            let items = list
+                .items
+                .into_iter()
+                .take(MAX_PROVIDER_ITEMS)
+                .filter(|i| completion_fits(&i.insert_text, &i.additional_edits))
+                .map(|i| item!(i))
+                .collect();
             return Ok((items, list.incomplete));
         }
         let d = doc_to_wit(doc);
         let items = self.provider_call("completion", &doc.path, timeout, |p, s| {
             p.call_completion(s, &d, pos_to_wit(at), trigger)
         })?;
-        Ok((items.into_iter().take(MAX_PROVIDER_ITEMS).map(|i| item!(i)).collect(), false))
+        let items = items
+            .into_iter()
+            .take(MAX_PROVIDER_ITEMS)
+            .filter(|i| completion_fits(&i.insert_text, &i.additional_edits))
+            .map(|i| item!(i))
+            .collect();
+        Ok((items, false))
     }
 
     /// Completion items carrying opaque `resolve` tokens (`completion-resolve-provider`, API 1.21),
@@ -2466,24 +2639,19 @@ impl Runtime {
                 .items
                 .into_iter()
                 .take(MAX_PROVIDER_ITEMS)
+                .filter(|r| completion_fits(&r.item.insert_text, &r.item.additional_edits))
                 .map(|r| PluginCompletionItemRef {
                     item: CompletionItem {
                         label: clip(r.item.label, MAX_TITLE),
                         detail: r.item.detail.map(|d| clip(d, MAX_TITLE)),
                         kind: r.item.kind.map(|k| clip(k, 32)),
-                        insert_text: clip(r.item.insert_text, 64 << 10),
+                        insert_text: r.item.insert_text,
                         snippet: r.item.snippet,
                         replace: r.item.replace.map(range_from_wit),
                         sort_text: r.item.sort_text.map(|t| clip(t, 64)),
                         filter_text: r.item.filter_text.map(|t| clip(t, MAX_TITLE)),
                         documentation: r.item.documentation.map(|d| clip(d, 16 << 10)),
-                        additional_edits: r
-                            .item
-                            .additional_edits
-                            .into_iter()
-                            .take(MAX_ADDITIONAL_EDITS)
-                            .map(edit_from_wit)
-                            .collect(),
+                        additional_edits: r.item.additional_edits.into_iter().map(edit_from_wit).collect(),
                     },
                     data: r.data.map(|d| clip(d, 64 << 10)),
                 })
@@ -2498,6 +2666,7 @@ impl Runtime {
     }
 
     /// Resolves details/edits of a completion item previously listed with `data` (API 1.21).
+    /// More edits than the limit are all left out, so the item keeps the ones it was listed with.
     pub fn resolve_completion_item(
         &mut self,
         doc: &ProviderDocument,
@@ -2542,18 +2711,17 @@ impl Runtime {
                 label: clip(i.label, MAX_TITLE),
                 detail: i.detail.map(|d| clip(d, MAX_TITLE)),
                 kind: i.kind.map(|k| clip(k, 32)),
-                insert_text: clip(i.insert_text, 64 << 10),
+                insert_text: clip(i.insert_text, MAX_INSERT_TEXT),
                 snippet: i.snippet,
                 replace: i.replace.map(range_from_wit),
                 sort_text: i.sort_text.map(|t| clip(t, 64)),
                 filter_text: i.filter_text.map(|t| clip(t, MAX_TITLE)),
                 documentation: i.documentation.map(|d| clip(d, 16 << 10)),
-                additional_edits: i
-                    .additional_edits
-                    .into_iter()
-                    .take(MAX_ADDITIONAL_EDITS)
-                    .map(edit_from_wit)
-                    .collect(),
+                additional_edits: if i.additional_edits.len() <= MAX_ADDITIONAL_EDITS {
+                    i.additional_edits.into_iter().map(edit_from_wit).collect()
+                } else {
+                    Vec::new()
+                },
             })
             .map_err(|e| CallError::Guest(e.into()))
     }
@@ -2588,10 +2756,8 @@ impl Runtime {
         Ok(found
             .into_iter()
             .take(MAX_INLINE_SUGGESTIONS)
-            .map(|(text, replace)| InlineSuggestion {
-                insert_text: clip(text, 64 << 10),
-                replace: replace.map(range_from_wit),
-            })
+            .filter(|(text, _)| completion_fits(text, &[]))
+            .map(|(insert_text, replace)| InlineSuggestion { insert_text, replace: replace.map(range_from_wit) })
             .collect())
     }
 
@@ -2666,10 +2832,36 @@ impl Runtime {
         at: ide_core::Pos,
         timeout: Duration,
     ) -> Result<Vec<Location>, CallError> {
+        Ok(self.provide_definition_with_origin(doc, at, timeout)?.0)
+    }
+
+    /// Definition targets and the optional source range. Uses
+    /// `definition-origin-provider` when the plugin exports it, else
+    /// `providers.definition` with no origin.
+    pub fn provide_definition_with_origin(
+        &mut self,
+        doc: &ProviderDocument,
+        at: ide_core::Pos,
+        timeout: Duration,
+    ) -> Result<(Vec<Location>, Option<ide_core::Range>), CallError> {
+        if self.exports.definition_origin.is_some() {
+            let d = wit_dor::Document {
+                path: to_ipc(&doc.path),
+                language: doc.language.clone(),
+                version: doc.version,
+                text: doc.text.clone(),
+            };
+            let invocation = self.invocation_for_path(&doc.path);
+            let found = self.call("definition", invocation, timeout, |exports, store| {
+                exports.definition_origin.as_ref().expect("checked").call_definition(store, &d, pos_to_wit(at))
+            })?;
+            let locations = found.targets.into_iter().take(MAX_PROVIDER_ITEMS).map(location_from_wit).collect();
+            return Ok((locations, found.origin.map(range_from_wit)));
+        }
         let d = doc_to_wit(doc);
         let locations =
             self.provider_call("definition", &doc.path, timeout, |p, s| p.call_definition(s, &d, pos_to_wit(at)))?;
-        Ok(locations.into_iter().take(MAX_PROVIDER_ITEMS).map(location_from_wit).collect())
+        Ok((locations.into_iter().take(MAX_PROVIDER_ITEMS).map(location_from_wit).collect(), None))
     }
 
     pub fn provide_line_markers(
@@ -2907,12 +3099,27 @@ impl Runtime {
         .map(|result| result.filter(|html| !html.trim().is_empty() && html.len() <= MAX_RENDERED_DOC_HTML))
     }
 
+    /// What the plugin adds to the hover at `at`. Uses `hover-image-provider`
+    /// when the plugin exports it, else `hover-provider`.
     pub fn provide_hover(
         &mut self,
         doc: &ProviderDocument,
         at: ide_core::Pos,
         timeout: Duration,
     ) -> Result<Option<PluginHover>, CallError> {
+        if self.exports.hover_image.is_some() {
+            let d = wit_hi::Document {
+                path: to_ipc(&doc.path),
+                language: doc.language.clone(),
+                version: doc.version,
+                text: doc.text.clone(),
+            };
+            let invocation = self.invocation_for_path(&doc.path);
+            let hover = self.call("hover", invocation, timeout, |e, store| {
+                e.hover_image.as_ref().expect("checked").call_hover(store, &d, pos_to_wit(at))
+            })?;
+            return Ok(hover.and_then(|h| plugin_hover(h.markdown, h.range, h.image)));
+        }
         if self.exports.hover.is_none() {
             return Err(CallError::missing_export("hover-provider"));
         }
@@ -2926,9 +3133,7 @@ impl Runtime {
         let hover = self.call("hover", invocation, timeout, |e, store| {
             e.hover.as_ref().expect("checked").call_hover(store, &d, pos_to_wit(at))
         })?;
-        Ok(hover
-            .filter(|h| !h.markdown.trim().is_empty())
-            .map(|h| PluginHover { markdown: clip(h.markdown, MAX_HOVER_BYTES), range: h.range.map(range_from_wit) }))
+        Ok(hover.and_then(|h| plugin_hover(h.markdown, h.range, None)))
     }
 
     pub fn provide_inlay_hints(
@@ -3302,6 +3507,9 @@ impl Runtime {
 
     /// Best effort; errors are logged.
     pub fn deactivate(&mut self) {
+        let data = self.store.data_mut();
+        data.cancel.stop_writes();
+        data.discard_write_sessions();
         if let Err(e) = self.call("deactivate", Invocation::default(), self.limits.timeout, |e, store| {
             e.plugin.openidea_plugin_lifecycle().call_deactivate(store)
         }) {
@@ -3398,6 +3606,9 @@ impl Runtime {
         let data = self.store.data_mut();
         data.invocation = Invocation::default();
         data.interactive = false;
+        if result.is_err() || data.cancel.token().is_cancelled() {
+            data.discard_write_sessions();
+        }
         // A guest can trap or return without answering the last lookup.
         data.picker = None;
         data.lookup_cancel = None;
@@ -3455,7 +3666,7 @@ impl Runtime {
                 // Typically the panic message: "panicked at src/lib.rs:1:2:\nboom".
                 if !stderr.tail.is_empty() {
                     let tail = stderr.tail.join("\n");
-                    msg = format!("{msg}\n{}", clip(tail, 1024));
+                    msg = format!("{msg}\n{}", clip(tail, 2048));
                 }
                 Err(CallError::Trap(msg))
             }
@@ -3528,6 +3739,7 @@ fn arm(store: &mut Store<StoreData>, limits: &Limits, timeout: Duration) -> wasm
     data.last_report = None;
     data.host_io_grace_used = false;
     data.stall_allowance = MAX_HOST_STALL;
+    data.seen_suspended_ms = data.suspended_ms.load(Ordering::Relaxed);
     data.active_fuel = limits.fuel;
     data.cancel.reset();
     // The callback above runs every tick and decides.
@@ -3607,6 +3819,16 @@ const MAX_HTML: usize = 4 << 20;
 
 /// Most additional edits of a completion item.
 const MAX_ADDITIONAL_EDITS: usize = 100;
+/// Longest text a completion item or inline suggestion inserts.
+const MAX_INSERT_TEXT: usize = 64 << 10;
+/// Longest text a run configuration field completion inserts.
+const MAX_RUN_CONFIG_INSERT: usize = 4096;
+
+/// Whether a completion is within the limits. One over them is left out rather than cut short:
+/// the range it replaces would lose whatever the cut removed.
+fn completion_fits(insert_text: &str, additional_edits: &[wit_types::TextEdit]) -> bool {
+    insert_text.len() <= MAX_INSERT_TEXT && additional_edits.len() <= MAX_ADDITIONAL_EDITS
+}
 
 fn edit_from_wit(e: wit_types::TextEdit) -> ide_core::TextEdit {
     ide_core::TextEdit { range: range_from_wit(e.range), new_text: e.text }
@@ -4063,6 +4285,16 @@ fn gutter_action_from(v: wit_lf::GutterAction) -> crate::language_features::Gutt
         argument: v.argument.map(|v| crate::runtime::clip(v, 65536)),
     }
 }
+
+/// A plugin's hover, or `None` without text: a picture never shows alone.
+fn plugin_hover(markdown: String, range: Option<wit_types::Range>, image: Option<String>) -> Option<PluginHover> {
+    (!markdown.trim().is_empty()).then(|| PluginHover {
+        markdown: clip(markdown, MAX_HOVER_BYTES),
+        range: range.map(range_from_wit),
+        image,
+    })
+}
+
 fn hover_action_from(v: wit_hia::HoverAction) -> crate::language_features::HoverAction {
     crate::language_features::HoverAction {
         line: v.line,
@@ -4435,6 +4667,25 @@ impl Runtime {
         }
     }
 
+    /// Query the optional visibility provider without granting interactive command privileges.
+    pub fn exposed_tools(&mut self, invocation: Invocation) -> Result<Vec<crate::ToolVisibility>, CallError> {
+        if self.exports.visibility.is_none() {
+            return Err(CallError::missing_export("mcp-tool-visibility"));
+        }
+        let result = self.call("mcp-visibility", invocation, self.limits.timeout, |e, store| {
+            let ctx = store.data_mut().new_invocation()?;
+            store.data_mut().in_mcp_call = true;
+            let result = e
+                .visibility
+                .as_ref()
+                .unwrap()
+                .call_exposed_tools(&mut *store, wasmtime::component::Resource::new_borrow(ctx.rep()));
+            store.data_mut().drop_invocation(ctx);
+            result
+        })?;
+        result.map_err(|e| CallError::Guest(e.into()))
+    }
+
     /// Optional MCP export, with the same wall-clock and fuel budgets as commands.
     pub fn mcp_call(&mut self, tool: &str, arguments: &str, invocation: Invocation) -> Result<String, CallError> {
         if self.exports.mcp.is_none() {
@@ -4465,6 +4716,22 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopping_writes_survives_call_reset_without_cancelling_other_work() {
+        let cancel = CallCancel::default();
+        cancel.cancel();
+        cancel.reset();
+        assert!(!cancel.writes_stopped(), "ordinary call cancellation must not stop future writes");
+
+        let running = cancel.token();
+        cancel.stop_writes();
+        assert!(cancel.writes_stopped());
+        assert!(!running.is_cancelled());
+        cancel.reset();
+        assert!(cancel.writes_stopped(), "queued calls and deactivate must not restore writes");
+        assert!(!cancel.is_set() && !cancel.token().is_cancelled());
+    }
 
     #[test]
     fn describe_trap_reports_plugin_limits() {
@@ -4911,5 +5178,47 @@ mod tests {
         let wit = event_to_wit_view(ViewEvent::Sort { column: 2, descending: true });
         let wit_vt::ViewEvent::Other(e) = wit else { panic!("{wit:?}") };
         assert_eq!((e.kind.as_str(), e.data.as_str()), ("sort", r#"{"column":2,"descending":true}"#));
+    }
+
+    #[test]
+    fn local_host_stalls_and_process_suspension_extend_deadline_without_double_counting() {
+        let base = Instant::now();
+        let mut deadline = base + Duration::from_secs(5);
+        let mut allowance = MAX_HOST_STALL;
+        let suspended = AtomicU64::new(0);
+        let mut seen = 0u64;
+
+        // A 10.2s local host stall (such as throttled storage.get / storage.set) refunds time past
+        // PROMPT_LOOKUP without exhausting the 15s MAX_HOST_STALL cap.
+        let credited = credit_local_host_stall(
+            &mut deadline,
+            &mut allowance,
+            &suspended,
+            &mut seen,
+            Duration::from_millis(10_200),
+        );
+        assert_eq!(credited, Duration::from_millis(10_180));
+        assert_eq!(deadline, base + Duration::from_millis(15_180));
+        assert_eq!(allowance, MAX_HOST_STALL - Duration::from_millis(10_180));
+
+        // Process-wide suspension advances the deadline once without consuming stall_allowance.
+        let before_suspend = deadline;
+        let allowance_before_suspend = allowance;
+        suspended.fetch_add(3_500, Ordering::Relaxed);
+        assert_eq!(advance_deadline_for_suspension(&mut deadline, &suspended, &mut seen), Duration::from_millis(3_500));
+        assert_eq!(deadline, before_suspend + Duration::from_millis(3_500));
+        assert_eq!(advance_deadline_for_suspension(&mut deadline, &suspended, &mut seen), Duration::ZERO);
+        assert_eq!(allowance, allowance_before_suspend);
+
+        // Simultaneous 3s suspension during a 4s local host call credits 3s suspension + 980ms I/O stall
+        // rather than double-counting the 3s freeze against stall_allowance.
+        let before_combined = deadline;
+        let allowance_before_combined = allowance;
+        suspended.fetch_add(3_000, Ordering::Relaxed);
+        let credited =
+            credit_local_host_stall(&mut deadline, &mut allowance, &suspended, &mut seen, Duration::from_millis(4_000));
+        assert_eq!(credited, Duration::from_millis(3_980));
+        assert_eq!(deadline, before_combined + Duration::from_millis(3_980));
+        assert_eq!(allowance, allowance_before_combined - Duration::from_millis(980));
     }
 }

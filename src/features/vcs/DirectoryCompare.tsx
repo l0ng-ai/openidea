@@ -996,7 +996,7 @@ export function DirectoryCompare({
       },
       {
         label: "Jump to Source",
-        icon: "external-link",
+        icon: "edit-source",
         shortcut: shortcutLabel("diff.jumpToSource"),
         disabled: !sourcePath(lead),
         run: jumpToSource,

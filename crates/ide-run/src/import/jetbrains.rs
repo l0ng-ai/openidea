@@ -4,9 +4,11 @@
 //! than one place is taken from the first, in that order.
 //!
 //! Python, Django server, Django tests, pytest, npm, Jest, Vitest, Node.js, Shell Script,
-//! Application, JAR Application, Spring Boot, Maven, Go Application / Go Test, Flutter, Docker
-//! (Dockerfile, Docker Image, Docker Compose) and compound configurations become the matching
-//! kinds; other types are skipped with their type.
+//! Application, JAR Application, Spring Boot, JUnit, Maven, Gradle, Go Application / Go Test,
+//! Flutter, Docker (Dockerfile, Docker Image, Docker Compose) and compound configurations become
+//! the matching kinds; other types are skipped with their type.
+//! Of the Before launch steps, builds, other configurations, Maven goals, Gradle tasks and npm
+//! scripts are converted; the others are reported as left out.
 //! `$PROJECT_DIR$` (and `$MODULE_DIR$`, `$MODULE_WORKING_DIR$`, `$ModuleFileDir$`, `$ContentRoot$`,
 //! `$ProjectFileDir$`, all the project directory here) and `$USER_HOME$` are replaced; another
 //! path variable skips the configuration.
@@ -16,10 +18,10 @@
 //! `.run`). The project directory of a nested one is its own folder.
 
 use super::{
-    Entry, Found, SkipReason, command_name, config, dart_package, env_var, flutter_run, normalize, path_from,
-    project_python, relative_to, working_dir,
+    Entry, Found, Origin, SkipReason, command_name, config, dart_package, env_var, flutter_run, join_args, normalize,
+    path_from, project_python, relative_to, working_dir,
 };
-use crate::RunConfig;
+use crate::{BeforeLaunchTask, BuildPolicy, RunConfig};
 use ide_core::IdeResult;
 use quick_xml::{Reader, XmlVersion, events::Event};
 use std::cell::Cell;
@@ -275,7 +277,9 @@ const COMPOUND: &str = "CompoundRunConfigurationType";
 const APPLICATION: &str = "Application";
 const JAR_APPLICATION: &str = "JarApplication";
 const SPRING_BOOT: &str = "SpringBootApplicationConfigurationType";
+const JUNIT: &str = "JUnit";
 const MAVEN: &str = "MavenRunConfiguration";
+const GRADLE: &str = "GradleRunConfiguration";
 const GO_APPLICATION: &str = "GoApplicationRunConfiguration";
 const GO_TEST: &str = "GoTestRunConfiguration";
 const FLUTTER: &str = "FlutterRunConfigurationType";
@@ -442,6 +446,9 @@ impl Cx<'_> {
         self.machine_values.set(false);
         let result = if name.is_empty() { Err(SkipReason::Invalid) } else { self.convert(&name, c) };
         let result = result.map(|mut found| {
+            if let Some(method) = c.child("method") {
+                self.before_launch(method, &mut found);
+            }
             // Values of this machine (its home) stay out of the shared run.toml.
             found.config.extras.local = self.machine_values.get();
             if let Some(folder) = c.attr("folderName").filter(|f| !f.trim().is_empty()) {
@@ -449,9 +456,6 @@ impl Cx<'_> {
             }
             // IDEA's "Allow multiple instances".
             found.config.allow_parallel = c.attr("singleton") == Some("false");
-            if c.child("method").is_some_and(|m| !m.children.is_empty()) {
-                found.ignored.push("before launch".into());
-            }
             found.ignored.sort();
             found
         });
@@ -477,7 +481,9 @@ impl Cx<'_> {
             APPLICATION => self.java_app(name, c, false, &mut ignored)?,
             JAR_APPLICATION => self.jar_app(name, c, &mut ignored)?,
             SPRING_BOOT => self.java_app(name, c, true, &mut ignored)?,
+            JUNIT => self.junit(name, c, &mut ignored)?,
             MAVEN => self.maven(name, c, &mut ignored)?,
+            GRADLE => self.gradle(name, c, &mut ignored)?,
             GO_APPLICATION => self.go_config(name, c, false, &mut ignored)?,
             GO_TEST => self.go_config(name, c, true, &mut ignored)?,
             FLUTTER => self.flutter(name, c)?,
@@ -489,7 +495,133 @@ impl Cx<'_> {
             PYTHON_TESTS => return Err(SkipReason::UnsupportedType { type_: format!("{ty} ({factory})") }),
             other => return Err(SkipReason::UnsupportedType { type_: other.to_owned() }),
         };
-        Ok(Found { config, members, ignored })
+        let origin = Origin { project_dir: self.project_dir.to_path_buf(), type_: ty.to_owned() };
+        Ok(Found { config, members, ignored, origin, run_steps: Vec::new() })
+    }
+
+    /// The enabled steps of `<method>`, in order. A step without an equivalent is left out.
+    fn before_launch(&self, method: &El, found: &mut Found) {
+        // These build their module on every launch, after the steps: `build_policy` says how.
+        let builds_itself = matches!(found.config.kind.as_str(), "application" | "spring-boot");
+        // Version 2 lists every step; older files leave out the ones the IDE adds by default.
+        let mut policy = (method.attr("v") == Some("2")).then_some(BuildPolicy::NoBuild);
+        let mut own_build = None;
+        for step in method.children_named("option") {
+            let id = step.attr("name").unwrap_or_default();
+            let enabled = step.attr("enabled") != Some("false");
+            if builds_itself && matches!(id, "Make" | "MakeNoErrorCheck") {
+                if enabled {
+                    own_build = Some(found.config.extras.before_launch.len());
+                    policy = (id == "MakeNoErrorCheck").then_some(BuildPolicy::MakeAndContinueOnErrors);
+                } else if own_build.is_none() && id == "Make" {
+                    policy = Some(BuildPolicy::NoBuild);
+                }
+                continue;
+            }
+            if !enabled {
+                continue;
+            }
+            let machine_values = self.machine_values.get();
+            let Some(task) = self.before_launch_task(id, step, &found.config) else {
+                self.machine_values.set(machine_values);
+                found.ignored.push(format!("before launch ({id})"));
+                continue;
+            };
+            if task.kind == "run" {
+                found.run_steps.push(Origin {
+                    project_dir: self.project_dir.to_path_buf(),
+                    type_: step.attr("run_configuration_type").unwrap_or_default().to_owned(),
+                });
+            }
+            found.config.extras.before_launch.push(task);
+        }
+        if !builds_itself {
+            return;
+        }
+        // Steps after the build may use the classes it compiles: build before them too.
+        if let Some(at) = own_build.filter(|&at| at < found.config.extras.before_launch.len()) {
+            if policy.is_none() {
+                let build = BeforeLaunchTask { kind: "build".into(), ..Default::default() };
+                found.config.extras.before_launch.insert(at, build);
+            } else {
+                // A build that fails would stop the launch, which this one must not.
+                found.ignored.push("build before the other launch steps".into());
+            }
+        }
+        found.config.extras.build_policy = policy;
+    }
+
+    /// The step `id` of a configuration converted to `rc`. The target of a `run` step is a name
+    /// until [`super::finish`] gives the configurations ids.
+    fn before_launch_task(&self, id: &str, step: &El, rc: &RunConfig) -> Option<BeforeLaunchTask> {
+        // A path variable without a value leaves out the step, not the configuration.
+        let path = |key: &str| Some(normalize(&self.project_dir.join(self.path(step.attr(key)).ok()??)));
+        // Words are split before their variables get values: a folder's name may have spaces.
+        let words = |key: &str, quotes: Quotes, dir: &Path| {
+            let words = parse_params(step.attr(key).unwrap_or_default(), quotes).into_iter().map(|word| {
+                let value = path_from(self.root, file_url_path(&self.expand(&word).ok()?), dir);
+                // `-Dkey=$PROJECT_DIR$/file` keeps the folder of this machine.
+                if word.contains('$') && value.contains(&*self.root.to_string_lossy()) {
+                    self.machine_values.set(true);
+                }
+                Some(value)
+            });
+            words.collect::<Option<Vec<_>>>()
+        };
+        let build_tool = |kind: &str, args: Vec<String>, dir: &Path| {
+            let dir = relative_to(dir, self.root).filter(|d| d != ".." && !d.starts_with("../"))?;
+            Some(BeforeLaunchTask { kind: kind.into(), target: join_args(&args), project_dir: Some(dir) })
+        };
+        match id {
+            "Make" | "MakeProject" => Some(BeforeLaunchTask { kind: "build".into(), ..Default::default() }),
+            "RunConfigurationTask" => {
+                let name = step.attr("run_configuration_name")?.trim().to_owned();
+                Some(BeforeLaunchTask { kind: "run".into(), target: name, ..Default::default() })
+            }
+            "Maven.BeforeRunTask" => {
+                let pom = path("file")?;
+                let dir = pom.parent()?;
+                let mut goals = words("goal", Quotes::Double, dir).filter(|goals| !goals.is_empty())?;
+                let file = pom.file_name()?.to_string_lossy();
+                if file != "pom.xml" {
+                    goals.extend(["-f".to_owned(), file.into_owned()]);
+                }
+                build_tool("maven", goals, dir)
+            }
+            "Gradle.BeforeRunTask" => {
+                // JVM options of the Gradle daemon have no place in a task line.
+                if step.attr("vmOptions").is_some_and(|o| !o.trim().is_empty()) {
+                    return None;
+                }
+                let dir = path("externalProjectPath")?;
+                // A subproject's tasks run in the folder of its build, which paths are relative to.
+                let build = self.gradle_build(&dir);
+                let mut line = words("tasks", Quotes::Single, build).filter(|tasks| !tasks.is_empty())?;
+                line.extend(words("scriptParameters", Quotes::Single, build)?);
+                build_tool("gradle", line, &dir)
+            }
+            // The step has the fields of an npm configuration; a shell command runs where the
+            // configuration does, with no variables of its own, in a shell with its own quoting.
+            "NpmBeforeRunTask" => {
+                // The folder a variable stands for may have spaces.
+                if step.value("arguments").is_some_and(|a| a.contains('$')) {
+                    return None;
+                }
+                let mut left_out = Vec::new();
+                let npm = self.npm("", step, &mut left_out).ok()?;
+                let plain = left_out.is_empty() && npm.env.is_empty() && npm.extras == crate::RunExtras::default();
+                let line = [vec![npm.command], npm.args].concat();
+                let unquoted = |a: &String| {
+                    !a.is_empty() && a.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:=@,+".contains(c))
+                };
+                (plain && npm.cwd == rc.cwd && line.iter().all(unquoted)).then(|| BeforeLaunchTask {
+                    kind: "command".into(),
+                    target: line.join(" "),
+                    ..Default::default()
+                })
+            }
+            _ => None,
+        }
     }
 
     /// Words of a Docker CLI option or container command field: expands known JetBrains path
@@ -1122,8 +1254,12 @@ impl Cx<'_> {
 
     fn django_server(&self, name: &str, c: &El, ignored: &mut Vec<String>) -> Res<RunConfig> {
         let (exe, mut args, dir, cwd) = self.interpreter(c, ignored)?;
-        args.push(self.manage_py(&dir)?);
+        let manage = self.manage_py(&dir)?;
         let custom = if c.flag("useCustomRunCommand") { self.text(c.option("customRunCommand"))? } else { None };
+        // The Django server form runs `manage.py runserver` from the working directory; another
+        // script or command stays a Python run.
+        let kind = if custom.is_none() && manage == "manage.py" { "django" } else { "python" };
+        args.push(manage);
         args.push(custom.unwrap_or_else(|| "runserver".into()));
         let port = self.text(c.option("port"))?;
         match (self.text(c.option("host"))?, port) {
@@ -1140,7 +1276,7 @@ impl Cx<'_> {
                 ignored.push(key.into());
             }
         }
-        let mut rc = config(name, "python", exe, args, Some("debugpy"));
+        let mut rc = config(name, kind, exe, args, Some("debugpy"));
         rc.cwd = cwd.map(Into::into);
         self.python_env(c, &mut rc, ignored)?;
         Ok(rc)
@@ -1476,24 +1612,50 @@ impl Cx<'_> {
 
     /// IDEA's Application and Spring Boot types, as the `application` / `spring-boot` forms run
     /// them: `java <vm options> -cp ${classpath} <main> [--spring.profiles.active=…] <arguments>`
-    /// with the module's runtime classpath.
+    /// with the module's runtime classpath. The form's params are stored too: the dialog edits
+    /// stored params as the form's values, so a partial map (the shortening alone) would hide the
+    /// main class.
     fn java_app(&self, name: &str, c: &El, spring: bool, ignored: &mut Vec<String>) -> Res<RunConfig> {
-        let main = if spring { "SPRING_BOOT_MAIN_CLASS" } else { "MAIN_CLASS_NAME" };
-        let Some(main) = self.text(c.option(main))? else { return Err(SkipReason::NothingToRun) };
+        let main_option = if spring { "SPRING_BOOT_MAIN_CLASS" } else { "MAIN_CLASS_NAME" };
+        let Some(main) = self.text(c.option(main_option))? else { return Err(SkipReason::NothingToRun) };
         let (_, cwd) = self.cwd(c.option("WORKING_DIRECTORY"))?;
-        let mut args = self.words(c.option("VM_PARAMETERS"))?;
-        args.extend(["-cp".to_owned(), "${classpath}".to_owned(), main]);
-        if spring && let Some(profiles) = self.text(c.option("ACTIVE_PROFILES"))? {
+        let vm = self.words(c.option("VM_PARAMETERS"))?;
+        let mut args = vm.clone();
+        args.extend(["-cp".to_owned(), "${classpath}".to_owned(), main.clone()]);
+        let profiles = if spring { self.text(c.option("ACTIVE_PROFILES"))? } else { None };
+        if let Some(profiles) = &profiles {
             args.push(format!("--spring.profiles.active={profiles}"));
         }
-        args.extend(self.words(c.option("PROGRAM_PARAMETERS"))?);
+        let program = self.words(c.option("PROGRAM_PARAMETERS"))?;
+        args.extend(program.iter().cloned());
         let mut rc =
             config(name, if spring { "spring-boot" } else { "application" }, "java".into(), args, Some("java-debug"));
         rc.cwd = cwd.map(Into::into);
+        let mut params =
+            BTreeMap::from([("mainClass".to_owned(), main), ("classpath".to_owned(), "${classpath}".to_owned())]);
+        if !vm.is_empty() {
+            params.insert("vmOptions".to_owned(), format_args(&vm));
+        }
+        if !program.is_empty() {
+            params.insert("programArgs".to_owned(), format_args(&program));
+        }
+        if let Some(profiles) = profiles {
+            params.insert("activeProfiles".to_owned(), profiles);
+        }
+        if spring {
+            // The form's update policy defaults (`updatePolicyDefaults`).
+            params.insert("onUpdate".to_owned(), "ask".to_owned());
+            params.insert("onDeactivation".to_owned(), "none".to_owned());
+        }
         self.envs(c, &mut rc);
         if let Some(module) = c.child("module").and_then(|m| m.attr("name")).filter(|m| !m.is_empty()) {
             match module_dir(self.project_dir, module) {
-                Some(dir) => rc.extras.module = Some(self.in_root(&dir)),
+                Some(dir) => {
+                    let dir = self.in_root(&dir);
+                    // The project root is `.` in the form (`ROOT_MODULE`).
+                    params.insert("module".to_owned(), if dir.is_empty() { ".".to_owned() } else { dir.clone() });
+                    rc.extras.module = Some(dir);
+                }
                 None => ignored.push(format!("module {module}")),
             }
         }
@@ -1502,18 +1664,19 @@ impl Cx<'_> {
             c.option("SHORTEN_COMMAND_LINE").or_else(|| c.child("shortenClasspath").and_then(|e| e.attr("name")));
         match shorten {
             Some("ARGS_FILE") => {
-                rc.extras.params.insert("shortenCommandLine".into(), "argfile".into());
+                params.insert("shortenCommandLine".into(), "argfile".into());
             }
             Some("MANIFEST") => {
-                rc.extras.params.insert("shortenCommandLine".into(), "jarmanifest".into());
+                params.insert("shortenCommandLine".into(), "jarmanifest".into());
             }
             Some("NONE") => {
-                rc.extras.params.insert("shortenCommandLine".into(), "none".into());
+                params.insert("shortenCommandLine".into(), "none".into());
             }
             // IDEA's own classpath-file launcher: the run shortens automatically instead.
             Some("CLASSPATH_FILE") => ignored.push("shorten command line (classpath file)".into()),
             _ => {}
         }
+        rc.extras.params = params;
         // Options the forms have no field for.
         if c.flag("ALTERNATIVE_JRE_PATH_ENABLED") {
             ignored.push("JRE".into());
@@ -1533,6 +1696,84 @@ impl Cx<'_> {
             if c.child("additionalParameters").is_some_and(|p| !p.children.is_empty()) {
                 ignored.push("override configuration properties".into());
             }
+        }
+        Ok(rc)
+    }
+
+    // ------------------------------------------------------------- JUnit
+
+    /// IDEA's JUnit configuration: a class, a method, a package or a pattern, run through the
+    /// module's Maven or Gradle build (the `junit` kind, whose command line the UI derives from
+    /// `module` and the test selector). VM options, environment variables and the module are
+    /// kept; IDEA's `shortenClasspath` and before-launch steps belong to the build here.
+    fn junit(&self, name: &str, c: &El, ignored: &mut Vec<String>) -> Res<RunConfig> {
+        let object = c.option("TEST_OBJECT").unwrap_or("class");
+        let class = self.text(c.option("MAIN_CLASS_NAME"))?.filter(|v| !v.is_empty());
+        let method = self.text(c.option("METHOD_NAME"))?.filter(|v| !v.is_empty());
+        let package = self.text(c.option("PACKAGE_NAME"))?.filter(|v| !v.is_empty());
+        let mut params = BTreeMap::new();
+        match object {
+            "class" | "method" => {
+                let Some(class) = class else { return Err(SkipReason::NothingToRun) };
+                params.insert("className".to_owned(), class);
+                match (object, method) {
+                    ("method", Some(method)) => {
+                        params.insert("testKind".to_owned(), "method".to_owned());
+                        params.insert("methodName".to_owned(), method);
+                    }
+                    _ => {
+                        params.insert("testKind".to_owned(), "class".to_owned());
+                    }
+                }
+            }
+            "package" => {
+                let Some(package) = package else { return Err(SkipReason::NothingToRun) };
+                params.insert("testKind".to_owned(), "package".to_owned());
+                params.insert("packageName".to_owned(), package);
+            }
+            "pattern" => {
+                // `<patterns><pattern testClass="a.OrderTest"/><pattern testClass="a.OrderTest,ships"/></patterns>`
+                let mut patterns = Vec::new();
+                for pattern in c.child("patterns").into_iter().flat_map(|p| p.children_named("pattern")) {
+                    let Some(test) = self.text(pattern.attr("testClass"))? else { continue };
+                    match test.split_once(',') {
+                        // The builds name the methods of a pattern in their own ways.
+                        Some(_) => ignored.push(format!("pattern {test}")),
+                        None => patterns.push(test),
+                    }
+                }
+                if patterns.is_empty() {
+                    return Err(SkipReason::NothingToRun);
+                }
+                params.insert("testKind".to_owned(), "pattern".to_owned());
+                params.insert("pattern".to_owned(), patterns.join(","));
+            }
+            other => return Err(SkipReason::UnsupportedType { type_: format!("JUnit ({other})") }),
+        }
+        let module = match c.child("module").and_then(|m| m.attr("name")).filter(|m| !m.is_empty()) {
+            Some(module) => match module_dir(self.project_dir, module) {
+                Some(dir) => self.in_root(&dir),
+                None => {
+                    ignored.push(format!("module {module}"));
+                    String::new()
+                }
+            },
+            None => String::new(),
+        };
+        // The project root is `.` in the form (`ROOT_MODULE`).
+        params.insert("module".to_owned(), if module.is_empty() { ".".to_owned() } else { module });
+        let vm = self.words(c.option("VM_PARAMETERS"))?;
+        if !vm.is_empty() {
+            params.insert("vmOptions".to_owned(), format_args(&vm));
+        }
+        let mut rc = config(name, "junit", String::new(), Vec::new(), Some("java-debug"));
+        rc.is_test = true;
+        rc.extras.params = params;
+        self.envs(c, &mut rc);
+        if let Some(dir) = self.path(c.option("WORKING_DIRECTORY"))?
+            && normalize(&self.project_dir.join(dir)) != normalize(self.project_dir)
+        {
+            ignored.push("working directory".into());
         }
         Ok(rc)
     }
@@ -1634,6 +1875,113 @@ impl Cx<'_> {
         rc.cwd = cwd.map(Into::into);
         rc.env.extend(env);
         Ok(rc)
+    }
+
+    // ------------------------------------------------------------- Gradle
+
+    /// Tasks with their options (`:app:test --tests "shop.CartTest"`), then the arguments. They run
+    /// in the folder of the build, where the wrapper is; a subproject is its `--project-dir`.
+    fn gradle(&self, name: &str, c: &El, ignored: &mut Vec<String>) -> Res<RunConfig> {
+        let settings = c.child("ExternalSystemSettings").ok_or(SkipReason::Invalid)?;
+        // The linked project may be its build script.
+        let project = settings.option("externalProjectPath").map(|path| match path.rsplit_once('/') {
+            Some((dir, file)) if file.ends_with(".gradle") || file.ends_with(".gradle.kts") => {
+                if !matches!(file, "build.gradle" | "build.gradle.kts") {
+                    ignored.push(format!("build script {file}"));
+                }
+                dir
+            }
+            _ => path,
+        });
+        let (dir, _) = self.cwd(project)?;
+        let wrapper = |dir: &Path| {
+            let command = crate::detect::wrapper(dir, "gradlew", "gradlew.bat", "gradle");
+            (command != "gradle").then_some(command)
+        };
+        let build = if wrapper(&dir).is_some() { &dir } else { self.gradle_build(&dir) };
+
+        let tasks = settings.option_el("taskNames").and_then(|o| o.child("list"));
+        let tasks = tasks.into_iter().flat_map(|l| l.children_named("option")).filter_map(|o| o.attr("value"));
+        // Each value is one word, with the quotes it was typed in; one without them may have spaces.
+        let unquote = |word: &str| {
+            let inner = strip_quotes(word);
+            let parsed = if inner == word { Vec::new() } else { parse_params(word, Quotes::Single) };
+            <[String; 1]>::try_from(parsed).map_or_else(|_| inner.to_owned(), |[word]| word)
+        };
+        let mut words: Vec<String> = tasks
+            .map(|task| match task.split_once('=') {
+                Some((option, value)) if option.starts_with('-') => format!("{option}={}", unquote(value)),
+                _ => unquote(task),
+            })
+            .filter(|task| !task.is_empty())
+            .collect();
+        words.extend(parse_params(settings.option("scriptParameters").unwrap_or_default(), Quotes::Single));
+        if words.is_empty() {
+            return Err(SkipReason::NothingToRun);
+        }
+        let mut args = self.gradle_args(&words, &dir)?;
+        if build != dir
+            && let Some(subproject) = relative_to(&dir, build)
+        {
+            args.insert(0, format!("--project-dir={subproject}"));
+        }
+        // They are for the Gradle daemon, not for the JVMs its tasks start as the form's are.
+        if settings.option("vmOptions").is_some_and(|o| !o.trim().is_empty()) {
+            ignored.push("VM options".into());
+        }
+
+        // A build without a wrapper uses the one of the project around it, as the Gradle tool window does.
+        let around = build.ancestors().skip(1).take_while(|d| d.starts_with(self.root));
+        let command = wrapper(build).or_else(|| {
+            let found = around.into_iter().find_map(|d| Some(d.join(wrapper(d)?)))?;
+            Some(path_from(self.root, found.to_string_lossy().into_owned(), build))
+        });
+        let mut rc = config(name, "gradle", command.unwrap_or_else(|| "gradle".into()), args, None);
+        // As the detected one, which test files run with. The others only become test runs at launch.
+        rc.is_test = rc.args == ["test"];
+        let (_, cwd) = working_dir(self.root, &build.to_string_lossy());
+        rc.env.extend(self.option_map(settings, "env")?);
+        if cwd.as_ref().is_some_and(|dir| dir.is_absolute()) || rc.env.values().any(|value| self.names_project(value)) {
+            self.machine_values.set(true);
+        }
+        rc.cwd = cwd.map(Into::into);
+        rc.extras.include_system_env = settings.option("passParentEnvs") != Some("false");
+        Ok(rc)
+    }
+
+    /// `words` with their variables replaced, for the project in `dir`.
+    fn gradle_args(&self, words: &[String], dir: &Path) -> Res<Vec<String>> {
+        // Gradle reads these paths from the project directory; a task may read its own from elsewhere.
+        const PATHS: [&str; 5] = ["-I", "--init-script", "--include-build", "--project-cache-dir", "-c"];
+        let mut args: Vec<String> = Vec::new();
+        for word in words {
+            let option = args.last().map_or("", String::as_str);
+            // `$Middle$` in `--tests "Outer$Middle$Inner"` is a nested class.
+            let test = option == "--tests" || word.starts_with("--tests=");
+            let mut value = self.expand_with(word, if test { Unknown::Keep } else { Unknown::Skip })?;
+            if PATHS.contains(&option) {
+                value = path_from(self.root, file_url_path(&value), dir);
+            }
+            if self.names_project(&value) {
+                self.machine_values.set(true);
+            }
+            args.push(value);
+        }
+        Ok(args)
+    }
+
+    /// Whether `value` has the opened folder's path, which only this machine has.
+    fn names_project(&self, value: &str) -> bool {
+        value.contains(&*self.root.to_string_lossy())
+    }
+
+    /// The folder of the Gradle build `dir` belongs to: the closest one with a settings file, or
+    /// `dir` itself.
+    fn gradle_build<'d>(&self, dir: &'d Path) -> &'d Path {
+        dir.ancestors()
+            .take_while(|d| d.starts_with(self.root))
+            .find(|d| ["settings.gradle", "settings.gradle.kts"].iter().any(|file| d.join(file).is_file()))
+            .unwrap_or(dir)
     }
 
     /// The values of `<option name="KEY"><list>` (or `<set>`)`<option value="…"/>…`.

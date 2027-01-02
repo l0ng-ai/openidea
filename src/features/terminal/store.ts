@@ -214,13 +214,22 @@ export function tabFullTitle(tab: TerminalTab, sessions?: Record<string, Session
   return tab.customName ?? programTitle(sessions?.[tab.session]) ?? tab.name;
 }
 
+const ROOT_ONLY = /^[\\/]+$/;
+const WINDOWS_DRIVE_ROOT = /^[A-Za-z]:[\\/]+$/;
+const WINDOWS_DRIVE_PREFIX = /^[A-Za-z]:[\\/]/;
+const TRAILING_PATH_SEPS = /[\\/]+$/;
+const LEADING_DOT_SEP = /^\.[\\/]/;
+
 /** Settings › Terminal › Start directory, resolved against the project root. */
 export function startDirectory(root: string): string {
-  const dir = workflowSettings().terminal.startDirectory.replace(/\/+$/, "");
-  if (!dir) return root;
-  if (dir.startsWith("/") || /^[A-Za-z]:[\\/]/.test(dir)) return dir;
+  const raw = workflowSettings().terminal.startDirectory.trim();
+  if (!raw) return root;
+  if (ROOT_ONLY.test(raw)) return raw[0]!;
+  if (WINDOWS_DRIVE_ROOT.test(raw)) return raw.slice(0, 3);
+  const dir = raw.replace(TRAILING_PATH_SEPS, "");
+  if (dir.startsWith("/") || WINDOWS_DRIVE_PREFIX.test(dir)) return dir;
   if (dir.startsWith("~/")) return dir;
-  return `${root.replace(/\/+$/, "")}/${dir.replace(/^\.\//, "")}`;
+  return `${root.replace(TRAILING_PATH_SEPS, "")}/${dir.replace(LEADING_DOT_SEP, "")}`;
 }
 
 /** The tabs of `group`, in strip order. */

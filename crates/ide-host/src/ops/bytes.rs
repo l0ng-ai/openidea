@@ -52,7 +52,7 @@ pub async fn fs_image_size(host: &Host, path: PathBuf) -> IdeResult<Option<(u32,
     blocking(move || image_size(&path, &opened)).await
 }
 
-fn image_size(path: &Path, opened: &[PathBuf]) -> IdeResult<Option<(u32, u32)>> {
+pub(crate) fn image_size(path: &Path, opened: &[PathBuf]) -> IdeResult<Option<(u32, u32)>> {
     let head = ide_vfs::read_image_head(path, opened, IMAGE_HEAD)?;
     Ok(header_dimensions(&head, true).filter(|&(width, height)| width > 0 && height > 0))
 }

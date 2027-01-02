@@ -35,8 +35,9 @@ use ide_run::RunConfig;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{BTreeMap, HashMap};
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use tree::TreeBuilder;
 
 /// What a profile measures.
@@ -242,6 +243,45 @@ fn convert_nettrace(tracer: &str, speedscope: &Path) -> IdeResult<()> {
     if !speedscope.is_file() {
         let detail = String::from_utf8_lossy(if out.stderr.is_empty() { &out.stdout } else { &out.stderr });
         return Err(IdeError::internal(format!("dotnet-trace could not convert the trace: {}", detail.trim())));
+    }
+    Ok(())
+}
+
+/// Adds what `perf script` prints for `data`, parsing it as it arrives: the text of a minute of
+/// a few busy threads is over a gigabyte.
+fn read_perf_script(
+    b: &mut TreeBuilder,
+    perf: &str,
+    data: &Path,
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+) -> IdeResult<()> {
+    let cannot_run = |e: std::io::Error| IdeError::unavailable(format!("cannot run {perf}: {e}"));
+    let mut child = ide_core::process::prepare(&mut Command::new(perf))
+        .args(["script", "-i"])
+        .arg(data)
+        .current_dir(cwd)
+        .envs(env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(cannot_run)?;
+    let stdout = child.stdout.take().expect("piped");
+    let mut stderr = child.stderr.take().expect("piped");
+    // Read on its own thread: perf would block on a full stderr pipe.
+    let errors = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = stderr.read_to_end(&mut text);
+        text
+    });
+    // Takes `stdout`, so a perf still writing after a failed read ends instead of blocking `wait`.
+    let parsed = formats::add_perf_script(b, BufReader::new(stdout));
+    let status = child.wait().map_err(cannot_run)?;
+    let errors = errors.join().unwrap_or_default();
+    parsed.map_err(cannot_run)?;
+    if !status.success() {
+        return Err(IdeError::internal(format!("perf script failed: {}", String::from_utf8_lossy(&errors).trim())));
     }
     Ok(())
 }
@@ -522,20 +562,7 @@ pub fn collect(spec: &ProfileSpec) -> IdeResult<Profile> {
             if !data.is_file() {
                 return Err(nothing_recorded("perf wrote no data"));
             }
-            let out = ide_core::process::prepare(&mut Command::new(perf))
-                .args(["script", "-i"])
-                .arg(data.as_ref() as &Path)
-                .current_dir(cwd)
-                .envs(env)
-                .output()
-                .map_err(|e| IdeError::unavailable(format!("cannot run {perf}: {e}")))?;
-            if !out.status.success() {
-                return Err(IdeError::internal(format!(
-                    "perf script failed: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                )));
-            }
-            formats::add_perf_script(&mut b, &String::from_utf8_lossy(&out.stdout));
+            read_perf_script(&mut b, perf, data.as_ref(), cwd.as_ref(), env)?;
             if b.is_empty() {
                 return Err(nothing_recorded("perf recorded no samples"));
             }
@@ -744,6 +771,53 @@ mod tests {
         let spin = p.frames.iter().find(|f| f.name == "com.example.Busy.spin").unwrap();
         assert_eq!(spin.file.as_deref(), Some(src.join("Busy.java").as_path()));
         assert_eq!(spin.line, Some(16), "the first sampled line of `spin`, 0-based");
+    }
+
+    /// Collects with `sh` standing in for perf: `sh script -i perf.data` runs `script` from `cwd`.
+    #[cfg(unix)]
+    fn collect_from_perf(script: &str) -> IdeResult<Profile> {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("perf.data");
+        std::fs::write(dir.path().join("script"), script).unwrap();
+        std::fs::write(&data, "").unwrap();
+        collect(&ProfileSpec::Perf {
+            perf: "sh".into(),
+            data: data.into(),
+            cwd: dir.path().to_path_buf().into(),
+            env: BTreeMap::from([("SYMBOL".to_owned(), "work".to_owned())]),
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn perf_warnings_do_not_block_its_output() {
+        // More than a pipe holds, on both streams and in turn.
+        let p = collect_from_perf(
+            r#"
+            i=0
+            while [ $i -lt 3000 ]; do
+                printf 'warning %0100d\n' $i >&2
+                printf 'app 1 1.0: cpu-clock:\n\t  1 %s+0x1 (/bin/app)\n\t  2 main+0x2 (/bin/app)\n\n' $SYMBOL
+                i=$((i + 1))
+            done"#,
+        )
+        .unwrap();
+        assert_eq!((p.profiler.as_str(), p.unit.as_str(), p.total), ("perf", "samples", 3000.0));
+        let names: Vec<&str> = p.frames.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["all", "main", "work"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_perf_script_reports_its_error() {
+        // What it printed before it failed is no profile.
+        let err = collect_from_perf(
+            "printf 'app 1 1.0: cpu-clock:\n\t  1 main+0x1 (/bin/app)\n\n'; echo 'incompatible file format' >&2; exit 1",
+        )
+        .unwrap_err();
+        assert_eq!(err.message, "perf script failed: incompatible file format");
+        let err = collect_from_perf("exit 0").unwrap_err();
+        assert!(err.message.contains("perf recorded no samples"), "{}", err.message);
     }
 
     #[test]

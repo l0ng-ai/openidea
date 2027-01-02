@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import clsx from "clsx";
 import type { Stash } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
@@ -18,6 +19,7 @@ import { KIND_COLOR, stripSlash } from "./model";
 import { showStashDiff, stashDiffData, type StashDiffRequest } from "./stashDiff";
 import { useDiffSource } from "./diffSource";
 import { useVcs } from "./store";
+import toolbarStyles from "@/ui/Toolbar.module.css";
 import styles from "./CommitView.module.css";
 
 export type StashEntry = Stash & { repo: string | null };
@@ -212,7 +214,11 @@ export function StashChanges({ stash, dialogLifetime }: { stash: StashEntry; dia
 
   return (
     <div ref={content} className={styles.changes}>
-      <div className={styles.toolbar} role="toolbar" aria-label={tx("Changed files")}>
+      <div
+        className={clsx(styles.toolbar, !dialogLifetime && toolbarStyles.toolWindowToolbar)}
+        role="toolbar"
+        aria-label={tx("Changed files")}
+      >
         <IconButton
           icon="diff"
           title="Show Diff"

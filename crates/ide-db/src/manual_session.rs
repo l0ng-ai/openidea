@@ -3,9 +3,19 @@ use crate::source::DbDriver;
 use crate::{ConsoleId, Held, Pool, QueryResult};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use specta::Type;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DbTransactionOutcome {
+    Committed,
+    RolledBack,
+    NoTransaction,
+}
 
 pub(super) type Session = Arc<ManualSession>;
 type ConsoleKey = (String, String);
@@ -36,12 +46,14 @@ impl Transaction {
         Ok(())
     }
 
-    async fn finish(&mut self, commit: bool) -> IdeResult<()> {
+    async fn finish(&mut self, commit: bool) -> IdeResult<DbTransactionOutcome> {
         if self.open {
-            self.connection.finish_manual(commit).await?;
+            let outcome = self.connection.finish_manual(commit).await?;
             self.open = false;
+            Ok(outcome)
+        } else {
+            Ok(DbTransactionOutcome::NoTransaction)
         }
-        Ok(())
     }
 
     /// Whether `statement`, which ran, ended the transaction.
@@ -124,7 +136,13 @@ impl ManualSession {
             }
             let tx = held.as_mut().expect("acquired above");
             let conn = &mut tx.connection;
-            conn.apply_context(schema).await?;
+            // A failed PostgreSQL transaction refuses the schema too, but it still takes the
+            // `ROLLBACK TO SAVEPOINT` that recovers it. The next statement sets the schema again.
+            if let Err(error) = conn.apply_context(schema).await
+                && !error.message.starts_with("[25P02]")
+            {
+                return Err(error);
+            }
             let result = conn.execute_from(pool, statement, skip, max_rows, &cancel).await;
             if cancel.is_cancelled() {
                 held.take().expect("opened above").connection.discard().await;
@@ -153,13 +171,14 @@ impl ManualSession {
         }
     }
 
-    pub(super) async fn finish(&self, commit: bool) -> IdeResult<()> {
+    pub(super) async fn finish(&self, commit: bool) -> IdeResult<DbTransactionOutcome> {
         let mut held = self.transaction.lock().await;
         if commit && self.retired.is_cancelled() {
             return Err(IdeError::cancelled());
         }
-        let Some(mut tx) = held.take() else { return Ok(()) };
-        if let Err(error) = tx.finish(commit).await {
+        let Some(mut tx) = held.take() else { return Ok(DbTransactionOutcome::NoTransaction) };
+        let outcome = tx.finish(commit).await;
+        if let Err(error) = outcome {
             // Snowflake targets share the same server session, so keep the failed transaction to be ended again.
             if matches!(tx.connection, Held::Snowflake(..)) {
                 *held = Some(tx);
@@ -168,7 +187,14 @@ impl ManualSession {
             }
             return Err(error);
         }
-        tx.release().await
+        if let Err(error) = tx.connection.restore_default().await {
+            tx.connection.discard().await;
+            if !commit {
+                return Err(error);
+            }
+            tracing::warn!("could not restore the default schema after transaction completion: {}", error.message);
+        }
+        outcome
     }
 
     pub(super) async fn rollback_and_release(&self) -> IdeResult<()> {

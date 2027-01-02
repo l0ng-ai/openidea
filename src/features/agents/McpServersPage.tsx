@@ -24,6 +24,7 @@ import { executeAction } from "@/platform/actions";
 import { formatMessage, useTx } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
 import { useProject } from "@/platform/project";
+import { canSignInInBrowser } from "@/platform/browserSignIn";
 import {
   Button,
   Dialog,
@@ -52,8 +53,10 @@ import {
 } from "./AgentMasterDetail";
 import { formatArgs, parseArgs } from "./agentArgs";
 import { formatEnvLines, parseEnvLines } from "./agentEnv";
+import { useAgentErrorText } from "./agentErrorText";
 import { defaultMcpBackend, useMcpCatalog, type McpBackend } from "./mcpModel";
 import { McpRegistryBrowse } from "./McpRegistryBrowse";
+import { McpSignInSection, takesSignIn, useMcpSignIns } from "./McpSignIn";
 import { AGENT_PLUGINS_PAGE, providerIcon } from "./model";
 import { agentIcon, useAgents } from "./store";
 import page from "./SettingsPage.module.css";
@@ -164,6 +167,7 @@ function ToolsPanel({
   tools?: readonly McpToolSummary[];
 }) {
   const tx = useTx();
+  const errorText = useAgentErrorText();
   const visibleTools = tools ?? probe?.tools ?? [];
   return (
     <div className={styles.toolsPanel}>
@@ -207,7 +211,7 @@ function ToolsPanel({
         ) : (
           <div className={page.error} role="alert">
             <Icon name="error" size={14} />
-            <span>{probe.error ?? tx("Connection failed")}</span>
+            <span>{probe.error ? errorText(probe.error) : tx("Connection failed")}</span>
           </div>
         )
       ) : (
@@ -347,6 +351,7 @@ export function IdeMcpServerPage({ backend = defaultMcpBackend }: { backend?: Mc
 
 export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpBackend }) {
   const tx = useTx();
+  const errorText = useAgentErrorText();
   const hasProject = useProject((s) => !!s.project?.root);
   const providers = useAgents((s) => s.providers);
   const settingsScope = useSettingsMcpScope();
@@ -448,6 +453,16 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
     [backend],
   );
 
+  const forgetProbe = useCallback((server: McpServer) => {
+    setProbes((prev) => {
+      const copy = { ...prev };
+      delete copy[server.id];
+      return copy;
+    });
+  }, []);
+
+  const signIn = useMcpSignIns(backend, servers, probes, { onSignedIn: probeServer, onSignedOut: forgetProbe });
+
   const toggleServer = async (server: McpServer, enabled: boolean) => {
     setBusyId(server.id);
     setError(null);
@@ -466,11 +481,7 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
     try {
       const next = await backend.remove(server.id);
       syncCatalog(next);
-      setProbes((prev) => {
-        const copy = { ...prev };
-        delete copy[server.id];
-        return copy;
-      });
+      forgetProbe(server);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -711,7 +722,7 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
       <AgentMasterDetailShell
         id="agent-mcp-external"
         headerControls={headerControls}
-        error={error}
+        error={error && errorText(error)}
         topStrip={
           notice ? (
             <div className={styles.noticeStrip} role="status">
@@ -941,6 +952,20 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
                 );
               }}
               onDelete={() => void removeServer(resolvedSelected.server)}
+              signIn={
+                signIn.signIns &&
+                takesSignIn(resolvedSelected.server) && (
+                  <McpSignInSection
+                    server={resolvedSelected.server}
+                    signIns={signIn.signIns}
+                    attempt={signIn.attempts[resolvedSelected.server.id]}
+                    probe={probes[resolvedSelected.server.id]}
+                    canOpenBrowser={canSignInInBrowser()}
+                    onSignIn={() => void signIn.signIn(resolvedSelected.server)}
+                    onSignOut={() => void signIn.signOut(resolvedSelected.server)}
+                  />
+                )
+              }
             />
           ) : resolvedSelected?.kind === "detected" ? (
             <DetectedServerDetail
@@ -1016,6 +1041,7 @@ function ConfiguredServerDetail({
   onEditJson,
   onCopyJson,
   onDelete,
+  signIn,
 }: {
   server: McpServer;
   probe?: McpProbeResult;
@@ -1029,6 +1055,7 @@ function ConfiguredServerDetail({
   onEditJson: () => void;
   onCopyJson: () => void;
   onDelete: () => void;
+  signIn?: ReactNode;
 }) {
   const tx = useTx();
   return (
@@ -1108,6 +1135,8 @@ function ConfiguredServerDetail({
           </Button>
         )}
       </div>
+
+      {signIn}
 
       <div className={masterStyles.detailSection}>
         <h4 className={masterStyles.detailSectionTitle}>
@@ -1303,6 +1332,7 @@ function McpServerModal({
   onSaved: (servers: McpServer[]) => void;
 }) {
   const tx = useTx();
+  const errorText = useAgentErrorText();
   const id = useId();
   const [editorTab, setEditorTab] = useState<"form" | "json">(backend.saveJson ? initialEditorTab : "form");
   const [name, setName] = useState(server?.name ?? "");
@@ -1407,7 +1437,7 @@ function McpServerModal({
         {error && (
           <div className={`${page.error} ${styles.formWide}`} role="alert">
             <Icon name="error" size={14} />
-            <span>{error}</span>
+            <span>{errorText(error)}</span>
           </div>
         )}
 

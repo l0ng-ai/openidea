@@ -13,7 +13,7 @@ import { jsTargets } from "./jsTargets";
 import { spockFilter, spockTargets } from "./spockTargets";
 import { formatArgs } from "./configs";
 import type { RunConfig } from "@/platform/ipc";
-import { applicationConfig, junitRunnerConfig, jvmTestConfig, runsJunitInIde } from "./application";
+import { applicationConfig, isPlainJava, junitRunnerConfig, jvmTestConfig, runsJunitInIde } from "./application";
 import { goTestParts, withoutGoSelection } from "./goArguments";
 import { cargoDirTarget, contextConfig, doctestConfig, relToCwd, testConfigFor } from "./context";
 import { djangoLabel, djangoTestsOf } from "./djangoTypes";
@@ -763,13 +763,19 @@ export function detectRunTargets(
         ? jsTargets(text)
         : [];
     case "python": {
+      // pythonTargets only reports a declaration header or a `__main__` guard, and doctests need a `>>>` line.
+      const hasTargets = /^[^\S\n]*(?:(?:async\s+)?def\s|class\s)|__main__/m.test(text);
+      const hasDoctests = text.includes(">>>");
+      if (!hasTargets && !hasDoctests) return [];
       const strings = inTripleQuotes(lines);
-      const targets = pythonTargets(lines, strings);
+      const targets = hasTargets ? pythonTargets(lines, strings) : [];
       // Docstring examples in any module; a line that is a test already keeps its test.
       const module = (relPath.split("/").pop() ?? relPath).replace(/\.py$/, "");
-      const doctests = pythonDoctestTargets(lines, strings)
-        .filter((d) => !targets.some((t) => t.line === d.line))
-        .map((d) => (d.path.length ? d : { ...d, name: module }));
+      const doctests = hasDoctests
+        ? pythonDoctestTargets(lines, strings)
+            .filter((d) => !targets.some((t) => t.line === d.line))
+            .map((d) => (d.path.length ? d : { ...d, name: module }))
+        : [];
       return [...targets, ...doctests].sort((a, b) => a.line - b.line);
     }
     case "php": {
@@ -850,7 +856,11 @@ export function targetConfig(
   }
   if (target.doctest) return doctestConfig(relPath, configs, target.path.join("."));
   const file = testConfigFor(relPath, configs, base, content);
-  if (!file) return null;
+  if (!file) {
+    if (!target.className || !isPlainJava(relPath, configs)) return null;
+    const method = target.kind === "test" ? target.path[target.path.length - 1] : undefined;
+    return junitRunnerConfig(target.className, method, relPath, configs);
+  }
   if (target.className && file.kind === "sbt") {
     // The file configuration ends in the file's suite glob: the class itself takes its place.
     // One test needs the framework's filter after sbt's `--`; without one the whole suite would

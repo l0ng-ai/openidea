@@ -16,6 +16,7 @@
 //! switches when the staged copy (a Safari 16.2+ update) has it. macOS 13+
 //! ships a new enough engine and never restarts the process.
 
+use std::ffi::OsStr;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
@@ -26,8 +27,9 @@ const STAGED_WEBKIT_PLIST: &str =
     "/Library/Apple/System/Library/StagedFrameworks/Safari/WebKit.framework/Resources/Info.plist";
 const SYSTEM_WEBKIT_PLIST: &str = "/System/Library/Frameworks/WebKit.framework/Resources/Info.plist";
 const DYLD_FRAMEWORK_PATH: &str = "DYLD_FRAMEWORK_PATH";
-/// Set on the re-exec so we never loop, and so the second process knows to
-/// drop the dyld variable before spawning children.
+/// Set to our process id on the re-exec, which keeps it, so we never loop and the second
+/// pass knows to drop the dyld variable. A restart (after an update, say) inherits the
+/// environment but is another process, and has to switch again.
 const REEXEC_MARKER: &str = "OPENIDEA_WEBKIT_REEXEC";
 const DISABLE: &str = "OPENIDEA_DISABLE_STAGED_WEBKIT";
 
@@ -42,15 +44,17 @@ const COLOR_MIX_WEBKIT: (u32, u32) = (614, 3);
 
 /// Call at the very start of `main`, before Tauri creates a webview.
 pub fn ensure_modern_webkit() {
-    if std::env::var_os(REEXEC_MARKER).is_some() {
+    if let Some(marker) = std::env::var_os(REEXEC_MARKER) {
         // dyld snapshots DYLD_* at process start, so removing it here keeps
         // the engine we loaded without passing the override to children.
-        clear_dyld_framework_path();
-        return;
+        clear_reexec_environment();
+        if is_own_reexec(&marker, std::process::id()) {
+            return;
+        }
     }
     // The `openidea` CLI wrapper runs this binary too, but never opens a
     // webview; don't pay for a re-exec on every git hook invocation.
-    if std::env::args_os().any(|arg| arg.as_os_str() == std::ffi::OsStr::new("--cli")) {
+    if std::env::args_os().any(|arg| arg.as_os_str() == OsStr::new("--cli")) {
         return;
     }
     if std::env::var_os(DISABLE).is_some() {
@@ -66,6 +70,10 @@ pub fn ensure_modern_webkit() {
     if needs_staged_webkit(system, || bundle_version(STAGED_WEBKIT_PLIST), true) {
         relaunch();
     }
+}
+
+fn is_own_reexec(marker: &OsStr, pid: u32) -> bool {
+    marker.to_str() == Some(pid.to_string().as_str())
 }
 
 /// `staged` is called only when its version decides.
@@ -88,7 +96,7 @@ fn relaunch() {
     let error = Command::new(exe)
         .args(std::env::args_os().skip(1))
         .env(DYLD_FRAMEWORK_PATH, STAGED_FRAMEWORKS)
-        .env(REEXEC_MARKER, "1")
+        .env(REEXEC_MARKER, std::process::id().to_string())
         .exec();
     // `exec` returns only on failure. Continue on the system engine so the
     // startup failure page can tell the user to install the Safari update.
@@ -114,8 +122,11 @@ fn bundle_prefix(version: &str) -> Option<(u32, u32)> {
 // `remove_var` is unsafe from edition 2024 on. This runs single-threaded at
 // the start of main, before Tauri starts any workers.
 #[allow(unused_unsafe)]
-fn clear_dyld_framework_path() {
-    unsafe { std::env::remove_var(DYLD_FRAMEWORK_PATH) };
+fn clear_reexec_environment() {
+    unsafe {
+        std::env::remove_var(DYLD_FRAMEWORK_PATH);
+        std::env::remove_var(REEXEC_MARKER);
+    }
 }
 
 #[cfg(test)]
@@ -131,6 +142,15 @@ mod tests {
         assert_eq!(bundle_prefix("16615"), Some((615, 0)));
         assert_eq!(bundle_prefix(""), None);
         assert_eq!(bundle_prefix("unknown"), None);
+    }
+
+    #[test]
+    fn only_the_reexecuted_process_itself_counts_as_switched() {
+        assert!(is_own_reexec(OsStr::new("4711"), 4711));
+        // A restarted app inherits the variable from the process before it; older versions set "1".
+        assert!(!is_own_reexec(OsStr::new("4711"), 4712));
+        assert!(!is_own_reexec(OsStr::new("1"), 4712));
+        assert!(!is_own_reexec(OsStr::new(""), 4712));
     }
 
     #[test]

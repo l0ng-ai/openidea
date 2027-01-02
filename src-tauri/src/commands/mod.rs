@@ -21,10 +21,13 @@ pub mod hotkeys;
 pub mod http;
 pub mod input_method;
 pub mod notification;
+pub mod oauth;
 pub mod perf;
 pub mod plugin;
 pub mod profiler;
+pub mod remote_tree_cache;
 pub mod ssh;
+pub mod tool_window;
 pub mod vcs;
 pub mod web;
 pub mod window;
@@ -42,12 +45,13 @@ use std::sync::LazyLock;
 // Desktop bodies of project-host commands (`#[command(desktop_body = …)]`), which their derived
 // adapters call.
 use app::{
-    close_project, open_project, project_current, project_roots, project_trust_remove_location, project_trust_set,
-    project_workspace_member_set, project_workspace_members, settings_get, settings_removed_theme, settings_set,
+    close_project, mcp_server_tools, open_project, project_current, project_roots, project_trust_remove_location,
+    project_trust_set, project_workspace_member_set, project_workspace_members, settings_get, settings_removed_theme,
+    settings_set,
 };
 use doc::doc_edit;
 use plugin::plugin_event_kinds;
-use workspace::{workspace_attach, workspace_update};
+use workspace::{project_rename, workspace_attach, workspace_update};
 
 /// A Tauri channel as the shared implementation's streaming argument.
 pub(crate) fn sender<T: tauri::ipc::IpcResponse + Send + Sync + 'static>(
@@ -213,15 +217,18 @@ fn catalogue() -> (tauri_specta::Commands<tauri::Wry>, Vec<Command>) {
         desktop input_method;
         desktop mobile;
         desktop notification;
+        desktop oauth;
         desktop perf;
         desktop plugin;
         desktop profiler;
         desktop remote_dev;
         desktop remote_iroh;
+        desktop remote_tree_cache;
         desktop ssh;
         desktop vcs;
         desktop web;
         desktop window;
+        desktop tool_window;
         desktop window_drag;
         desktop window_group;
         desktop wsl;

@@ -14,7 +14,7 @@ import { metaCompletionExtension } from "./meta";
 import { forgetModels, isModels, lookupCompletionExtension } from "./models";
 import { forgetSettings, isSettings, settingsCompletionExtension, settingsNavigation } from "./settings";
 import { checkStubs, isCurrent, resetStubs, snapshotRetryDelay, startCheck, useStubs, useStubsBanner } from "./stubs";
-import { djangoTemplateBlockCompletionExtension } from "./templateBlocks";
+import { djangoTemplateBlockCompletionExtension, forgetTemplateBlocks } from "./templateBlocks";
 import { djangoTemplateGutter } from "./templateGutter";
 import { templateInspectionExtension } from "./templateInspections";
 import { djangoTemplatePartialExtension, partialNavigation } from "./templatePartials";
@@ -26,6 +26,7 @@ import {
   forgetTemplateData,
 } from "./templates";
 import { templateLoadInspectionExtension } from "./templateLoadInspections";
+import { templateText } from "./templateSnapshot";
 import { djangoTemplateTagFilterCompletionExtension } from "./templateTagFilterCompletion";
 import { djangoTemplateVariableCompletionExtension, templateVariableNavigation } from "./templateVariables";
 import { templateSyntaxInspectionExtension } from "./templateSyntaxInspections";
@@ -75,17 +76,17 @@ export function activate(): () => void {
     registerNavigationProvider(async (view, offset) => {
       const doc = docOf(view);
       if (!doc || doc.virtual || doc.language !== "python") return null;
-      return settingsNavigation(view.state.doc.toString(), offset);
+      return settingsNavigation(templateText(view.state.doc), offset);
     }),
     registerNavigationProvider(async (view, offset) => {
       const doc = docOf(view);
       if (!doc || doc.virtual || doc.language !== "django-html") return null;
-      return djangoTemplateNavigation(doc.path, view.state.doc.toString(), offset);
+      return djangoTemplateNavigation(doc.path, templateText(view.state.doc), offset);
     }),
     registerNavigationProvider(async (view, offset) => {
       const doc = docOf(view);
       if (!doc || doc.virtual || doc.language !== "django-html") return null;
-      return djangoStaticNavigation(view.state.doc.toString(), offset);
+      return djangoStaticNavigation(templateText(view.state.doc), offset);
     }),
     registerEditorContribution({ id: "django.urlNames", extensions: urlCompletionExtension }),
     registerEditorContribution({ id: "django.settings", extensions: settingsCompletionExtension }),
@@ -117,6 +118,7 @@ export function activate(): () => void {
       if (changed.some(isModels)) forgetModels();
       if (changed.some(isSettings)) forgetSettings();
       if (changed.some((path) => isPythonFile(path) || isTemplateFilesChange(path))) forgetTemplateData();
+      if (changed.some(isTemplateFilesChange)) forgetTemplateBlocks();
       if (changed.some((path) => isTemplateTags(path) || isSettings(path))) forgetTemplateLibraries();
       if (
         [...e.created, ...e.removed].some((path) => isTemplateFilesChange(String(path))) ||
@@ -132,6 +134,7 @@ export function activate(): () => void {
       forgetSettings();
       forgetTemplates();
       forgetTemplateData();
+      forgetTemplateBlocks();
       forgetTemplateLibraries();
       forgetStaticFiles();
       if (!useStubs.getState().python) void checkProject();
@@ -145,6 +148,7 @@ export function activate(): () => void {
       forgetSettings();
       forgetTemplates();
       forgetTemplateData();
+      forgetTemplateBlocks();
       forgetTemplateLibraries();
       forgetStaticFiles();
       resetStubs();
@@ -153,13 +157,13 @@ export function activate(): () => void {
     registerNavigationProvider(async (view, offset) => {
       const doc = docOf(view);
       if (!doc || doc.virtual || doc.language !== "django-html") return null;
-      return partialNavigation(doc.language, doc.path, view.state.doc.toString(), offset);
+      return partialNavigation(doc.language, doc.path, templateText(view.state.doc), offset);
     }),
     registerEditorContribution({ id: "django.templatePartials", extensions: djangoTemplatePartialExtension }),
     registerNavigationProvider(async (view, offset) => {
       const doc = docOf(view);
       if (!doc || doc.virtual || doc.language !== "django-html") return null;
-      return templateVariableNavigation(doc.path, view.state.doc.toString(), offset);
+      return templateVariableNavigation(doc.path, templateText(view.state.doc), offset);
     }),
     registerEditorContribution({
       id: "django.templateVariables",

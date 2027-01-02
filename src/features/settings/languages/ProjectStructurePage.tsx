@@ -149,6 +149,11 @@ const ARTIFACT_KIND_OPTIONS: SelectOption[] = ARTIFACT_KINDS.map((k) => ({
   label: k === "jar" ? "JAR" : k === "war" ? "WAR Archive" : "WAR (exploded)",
 }));
 
+const JAR_LIBRARY_MODE_OPTIONS: SelectOption[] = [
+  { value: "copy", label: "Copy to the output directory and link via manifest" },
+  { value: "extract", label: "Extract to the target JAR" },
+];
+
 const FACET_KIND_OPTIONS: SelectOption[] = FACET_KINDS.map((kind) => ({ value: kind, label: FACET_LABELS[kind] }));
 
 const SDK_KINDS = Object.keys(SDK_TYPES) as ManagedSdk[];
@@ -2015,19 +2020,36 @@ function ArtifactsSection() {
                   </span>
                 </Row>
                 {current.kind === "jar" && (
-                  <Row
-                    label="Main class"
-                    htmlFor={mainClassId}
-                    hint="Entry-point class written to META-INF/MANIFEST.MF."
-                  >
-                    <Input
-                      id={mainClassId}
-                      mono
-                      value={current.mainClass}
-                      placeholder="com.example.Main"
-                      onChange={(e) => updateCurrent({ mainClass: e.target.value })}
-                    />
-                  </Row>
+                  <>
+                    <Row
+                      label="Main class"
+                      htmlFor={mainClassId}
+                      hint="Entry-point class written to META-INF/MANIFEST.MF."
+                    >
+                      <Input
+                        id={mainClassId}
+                        mono
+                        value={current.mainClass}
+                        placeholder="com.example.Main"
+                        onChange={(e) => updateCurrent({ mainClass: e.target.value })}
+                      />
+                    </Row>
+                    <Row
+                      label="JAR files from libraries"
+                      hint={
+                        current.extractLibraries
+                          ? "Library classes and resources are unpacked into the target JAR (self-contained)."
+                          : "Library JARs are copied next to the output JAR and linked via MANIFEST.MF Class-Path."
+                      }
+                    >
+                      <Select
+                        value={current.extractLibraries ? "extract" : "copy"}
+                        options={JAR_LIBRARY_MODE_OPTIONS}
+                        onChange={(v) => updateCurrent({ extractLibraries: v === "extract" })}
+                        aria-label="JAR files from libraries"
+                      />
+                    </Row>
+                  </>
                 )}
                 {(libraries ?? []).length > 0 && (
                   <Row label="Included libraries" stacked hint="Project libraries packaged into the artifact.">
@@ -2115,7 +2137,7 @@ function SdksSection() {
   const pick = async (kind: ManagedSdk, previous?: string) => {
     setAddError(null);
     const { title, directory, name } = SDK_TYPES[kind];
-    const picked = await choosePath({ directory, title: tx(title), defaultPath: previous });
+    const picked = await choosePath({ directory, title: tx(title), defaultPath: previous, keepLinks: true });
     if (!picked) return;
     setProbing(true);
     try {
@@ -2354,6 +2376,9 @@ const NAV_GROUPS: Array<{
           "WAR Exploded",
           "Output directory",
           "Main class",
+          "JAR files from libraries",
+          "Extract to the target JAR",
+          "Copy to the output directory and link via manifest",
           "Included libraries",
         ],
       },

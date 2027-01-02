@@ -3,14 +3,15 @@
  * by file. The routes are put together from all of them, as a router's prefix often comes from
  * another file.
  */
+import { invalidateNavigationProviders, onEditorEvent } from "@/editor/api";
 import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { insideAnyOf, ipcPath, isSameOrInside } from "@/platform/paths";
-import { projectFolder, relativePath, useProject } from "@/platform/project";
+import { relativePath, useProject } from "@/platform/project";
 import { endpointsChanged, registerEndpointProvider, type EndpointEntry } from "@/workbench/contributions";
 import { fileChanges, type FileChange } from "../fileChanges";
 import { mentionsGoRoutes, routesOf, type GoRoute } from "./routes";
 import { parseGo, type GoFile } from "./source";
-import { readRouteSources } from "../routeSources";
+import { readRouteSources, routeFolder } from "../routeSources";
 
 export const GO_ENDPOINTS = "http.go";
 
@@ -23,7 +24,8 @@ const SLICE_MS = 12;
 interface Index {
   key: string;
   root: string;
-  files: Promise<Map<string, GoFile>>;
+  /** Null after clearing caches. Keep watching the root so a change refreshes open gutters. */
+  files: Promise<Map<string, GoFile>> | null;
   routes: EndpointEntry[] | null;
   /** The files' paths, once scanned. */
   paths: (() => string[]) | null;
@@ -39,12 +41,38 @@ interface Index {
 }
 
 let cached: Index | null = null;
+// A scan reads disk, whereas fsReadText includes changes committed to the document model.
+const drafts = new Set<string>();
 
 export function registerGoEndpointProvider(): () => void {
   reset();
-  const unregister = registerEndpointProvider({ id: GO_ENDPOINTS, endpoints: goRouteIndex });
+  const unregister = registerEndpointProvider({ id: GO_ENDPOINTS, endpoints: goRouteIndex, releaseCaches });
   const offProject = useProject.subscribe((state, previous) => {
-    if (state.project?.root !== previous.project?.root || state.project?.trusted !== previous.project?.trusted) reset();
+    const changed =
+      state.project?.root !== previous.project?.root || state.project?.trusted !== previous.project?.trusted;
+    if (changed || state.project?.workspace !== previous.project?.workspace) invalidateNavigationProviders();
+    if (changed) {
+      drafts.clear();
+      reset();
+    }
+  });
+  let refresh: ReturnType<typeof setTimeout> | undefined;
+  const offEditor = onEditorEvent((e) => {
+    if (e.type !== "docChanged" && e.type !== "docSaved" && e.type !== "docClosed") return;
+    const path = ipcPath(e.path);
+    const root = cached?.root ?? useProject.getState().project?.root;
+    if (!root || sourcePath(root, path) === null) return;
+    if (e.type === "docChanged") drafts.add(path);
+    else if (!drafts.delete(path)) return;
+    if (cached) invalidateNavigationProviders();
+    if (cached?.files) {
+      cached.pending.set(path, "read");
+      cached.routes = null;
+      cached.edited = null;
+    }
+    // Navigation sees the edit at once. Refresh open lists and gutters after a burst of typing.
+    clearTimeout(refresh);
+    refresh = setTimeout(() => endpointsChanged(), 300);
   });
   const unsubscribe = onIdeEvent("fsChanged", (e) => {
     const index = cached;
@@ -58,6 +86,17 @@ export function registerGoEndpointProvider(): () => void {
     const inNewPath = insideAnyOf(maybeFolders);
     const added = maybeFolders.filter((path) => !inNewPath(path.slice(0, path.lastIndexOf("/"))));
     if (!changes.size && !gone.length && !added.length) return;
+    invalidateNavigationProviders();
+    for (const [path, change] of changes) if (change === "gone") drafts.delete(path);
+    if (gone.length) {
+      const removed = insideAnyOf(gone);
+      for (const path of drafts) if (removed(path)) drafts.delete(path);
+    }
+    if (!index.files) {
+      // There is no graph to update. A listener that still needs it can request a fresh scan.
+      endpointsChanged();
+      return;
+    }
     // One by one: a call takes a limited number of arguments.
     for (const path of gone) index.goneFolders.push(path);
     for (const path of added) index.newPaths.push(path);
@@ -68,11 +107,22 @@ export function registerGoEndpointProvider(): () => void {
     endpointsChanged();
   });
   return () => {
+    clearTimeout(refresh);
+    drafts.clear();
+    offEditor();
     offProject();
     unsubscribe();
     unregister();
     reset();
   };
+}
+
+function releaseCaches() {
+  if (!cached) return;
+  cached.files = null;
+  cached.paths = null;
+  cached.routes = null;
+  cached.edited = null;
 }
 
 function reset() {
@@ -84,7 +134,14 @@ export async function goRouteIndex(root: string): Promise<EndpointEntry[]> {
   if (index.routes) return index.routes;
   const files = await settled(index);
   if (cached !== index) return projectOf(root)?.trusted ? goRouteIndex(root) : [];
-  return (index.routes ??= routesOf([...files.values()]).map(entry));
+  return projectRoutes(index, files);
+}
+
+function projectRoutes(index: Index, files: Map<string, GoFile>): EndpointEntry[] {
+  // A clear during the scan must not pin the result again or restart the scan.
+  const routes = index.routes ?? routesOf([...files.values()]).map(entry);
+  if (index.files) index.routes = routes;
+  return routes;
 }
 
 /**
@@ -98,6 +155,13 @@ export async function goEndpointsOf(root: string, path: string, text: string): P
   const index = current(root);
   const indexed = await settled(index);
   if (cached !== index) return projectOf(root)?.trusted ? goEndpointsOf(root, path, text) : [];
+  // Switching between unmodified tabs shouldn't parse each file and link the whole project again.
+  if (indexed.get(source)?.source.text === text) {
+    index.edited = null;
+    return projectRoutes(index, indexed)
+      .filter((r) => r.path === source)
+      .map((r) => ({ ...r, path }));
+  }
   const { edited } = index;
   if (edited?.path === path && edited.text === text) return edited.routes;
   const files = new Map(indexed);
@@ -105,13 +169,15 @@ export async function goEndpointsOf(root: string, path: string, text: string): P
   const routes = routesOf([...files.values()])
     .filter((r) => r.path === source)
     .map((r) => entry({ ...r, path }));
-  index.edited = { path, text, routes };
+  if (index.files) index.edited = { path, text, routes };
   return routes;
 }
 
 /** The index's files, with the changed ones read again. */
 async function settled(index: Index): Promise<Map<string, GoFile>> {
-  const files = await index.files;
+  // Called synchronously after current(), before a clear can release the scan.
+  const files = await index.files!;
+  if (index.files && !index.paths) index.paths = () => [...files.keys()];
   const { goneFolders, newPaths, pending, reading } = index;
   while (cached === index && (goneFolders.length || newPaths.length || pending.size || reading.size)) {
     const isGone = insideAnyOf(goneFolders.splice(0));
@@ -137,15 +203,11 @@ async function settled(index: Index): Promise<Map<string, GoFile>> {
 function current(root: string): Index {
   const project = projectOf(root);
   const key = JSON.stringify([root, project?.workspace?.projects ?? null]);
-  if (cached?.key !== key) {
-    const files = scan(root).catch((error: unknown) => {
-      if (cached?.files === files) cached = null;
-      throw error;
-    });
+  if (cached?.key !== key || !cached.files) {
     const index: Index = {
       key,
       root,
-      files,
+      files: null,
       paths: null,
       routes: null,
       edited: null,
@@ -154,7 +216,11 @@ function current(root: string): Index {
       goneFolders: [],
       newPaths: [],
     };
-    void files.then((known) => (index.paths = () => [...known.keys()])).catch(() => {});
+    for (const path of drafts) if (sourcePath(root, path) !== null) index.pending.set(path, "read");
+    index.files = scan(index).catch((error: unknown) => {
+      if (cached === index && index.files) cached = null;
+      throw error;
+    });
     cached = index;
   }
   return cached;
@@ -183,7 +249,7 @@ function readChangedSource(index: Index, files: Map<string, GoFile>, path: strin
 function sourcePath(root: string, path: string): string | null {
   if (!/\.go$|\/go\.mod$/i.test(path) || path.endsWith("_test.go")) return null;
   const project = projectOf(root);
-  const folder = project ? projectFolder(project, path)?.root : root;
+  const folder = project ? routeFolder(project, path)?.root : root;
   if (!folder) return null;
   const base = ipcPath(folder).replace(/\/$/, "");
   if (!isSameOrInside(path, base)) return null;
@@ -195,17 +261,35 @@ function sourcePath(root: string, path: string): string | null {
 const mayBeFolder = (root: string, path: string) =>
   !/\/\.|\.[a-z]\w*$/i.test(path) && sourcePath(root, `${path}/x.go`) !== null;
 
-async function scan(root: string): Promise<Map<string, GoFile>> {
+async function scan(index: Index): Promise<Map<string, GoFile>> {
   const files = new Map<string, GoFile>();
-  let paused = performance.now();
-  for (const source of await readRouteSources("goRouteSources")) {
-    const path = ipcPath(source.path);
-    const rel = sourcePath(root, path);
-    if (rel !== null) files.set(path, parseGo({ path, rel, text: source.text }));
-    if (performance.now() - paused < SLICE_MS) continue;
-    // oxlint-disable-next-line no-await-in-loop -- lets the window respond between slices of a large project.
-    await new Promise((resolve) => setTimeout(resolve));
-    paused = performance.now();
+  const sources = await readRouteSources("goRouteSources");
+  if (cached !== index) return files;
+  // A hidden WebKit window can delay each timer by seconds. Post a task instead so a
+  // rescan after clearing caches still yields to input without waiting on those timers.
+  const channel = typeof MessageChannel === "function" ? new MessageChannel() : null;
+  try {
+    let paused = performance.now();
+    for (const source of sources) {
+      const path = ipcPath(source.path);
+      const rel = sourcePath(index.root, path);
+      if (rel !== null) files.set(path, parseGo({ path, rel, text: source.text }));
+      if (performance.now() - paused < SLICE_MS) continue;
+      // oxlint-disable-next-line no-await-in-loop -- let the window respond between slices of a large project.
+      await new Promise<void>((resolve) => {
+        if (!channel) {
+          setTimeout(resolve);
+          return;
+        }
+        channel.port1.onmessage = () => resolve();
+        channel.port2.postMessage(null);
+      });
+      if (cached !== index) break;
+      paused = performance.now();
+    }
+  } finally {
+    channel?.port1.close();
+    channel?.port2.close();
   }
   return files;
 }
@@ -213,6 +297,8 @@ async function scan(root: string): Promise<Map<string, GoFile>> {
 const entry = (r: GoRoute): EndpointEntry => ({
   method: r.method,
   url: r.url,
+  matchUrl: r.matchUrl,
+  declarationLength: r.declarationLength,
   framework: r.framework,
   controller: r.controller,
   methodName: r.handler,

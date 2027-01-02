@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 
 const mocks = vi.hoisted(() => ({
   pullRequestDiff: vi.fn(),
@@ -108,6 +108,7 @@ describe("Show Diff in a pull request's changes", () => {
   it("reuses the first diff tab when stepping to the next file", async () => {
     const local = await vi.importActual<typeof import("./data/local")>("./data/local");
     mocks.pullRequestDiff.mockImplementationOnce(local.openPullRequestFileDiff);
+    mockWindows("main");
     mockIPC(() => ({ root: "/p", base: "base", head: "head", files: [] }));
     useGhRepository.setState({ connection: { root: "/p", coordinates: { owner: "o", name: "r" } } as GHConnection });
     setPullRequestData(7, "details", () => ({ number: 7, baseRefName: "main", headRefName: "topic" }) as GHPullRequest);

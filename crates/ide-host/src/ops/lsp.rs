@@ -1,5 +1,6 @@
 use super::{Channel, blocking};
 mod nearest;
+mod shorthands;
 
 use crate::Host;
 use crate::plugins::{ProviderKind, editor_providers_for as editor_providers};
@@ -65,6 +66,24 @@ async fn prepare_actions(
 
 /// How long the language server may take before the plugins' items are shown without its own.
 const EARLY_COMPLETION: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Trigger characters the language servers and completion plugins for `doc` declare, so the
+/// completion popup follows them (for example Lua's `:` or XIDL's quote), not only the editor's fixed set.
+#[command(trust = trusted_file)]
+pub async fn lsp_completion_triggers(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<String>> {
+    let project = host.project(window)?;
+    let mut triggers = match project.lsp.completion_triggers(doc).await {
+        Ok(triggers) => triggers,
+        Err(error) if matches!(error.kind, ErrorKind::NotFound | ErrorKind::Unavailable) => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    if let (Some(plugins), Ok(language)) = (crate::plugins::editor_plugin_host(), project.documents.language(doc)) {
+        triggers.extend(plugins.completion_triggers(&language.0));
+        triggers.sort();
+        triggers.dedup();
+    }
+    Ok(triggers)
+}
 
 /// `on_early` receives the plugins' items when the language server is slower than they are; the
 /// answer that follows holds them again, merged with the server's.
@@ -254,8 +273,13 @@ pub(crate) fn plugin_providers(
     doc: DocId,
     kind: ProviderKind,
 ) -> Option<(std::sync::Arc<crate::plugins::PluginHost>, ProviderDocument)> {
-    let plugins = editor_providers(kind)?;
-    let snap = host.project(window).ok()?.documents.snapshot(doc).ok()?;
+    let plugins = crate::plugins::editor_plugin_host()?;
+    let project = host.project(window).ok()?;
+    let language = project.documents.language(doc).ok()?;
+    if !plugins.provides_for(kind, &language.0) {
+        return None;
+    }
+    let snap = project.documents.snapshot(doc).ok()?;
     let d = ProviderDocument {
         path: snap.path.0,
         language: snap.language.0,
@@ -437,7 +461,12 @@ pub async fn lsp_inline_completion(
     pos: Pos,
     automatic: bool,
 ) -> IdeResult<Vec<InlineCompletionItem>> {
-    let lsp = host.project(window)?.lsp.clone();
+    let project = host.project(window)?;
+    // The project's `.noai` marker disables inline suggestions for it.
+    if !crate::ai_policy::enabled_for_root(&project.root) {
+        return Ok(Vec::new());
+    }
+    let lsp = project.lsp.clone();
     let cancel = host.begin_request(request);
     // Plugins are asked alongside the servers; cancelled (cooperatively) when the
     // editor cancels the request, or when they are late and the servers have some.
@@ -598,13 +627,20 @@ async fn hover_at(
     // The append provider is selected for the outer document's language.
     // Don't hand it documentation from an injected language's virtual file.
     let revision = revision.filter(|_| target == doc);
-    let (result, hovers) = if let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Hover) {
-        tokio::join!(lsp.hover(target, pos, cancel), plugin_call(move || plugins.provide_hover(&d, pos)))
+    let (result, answers) = if let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Hover) {
+        let project = project.clone();
+        let answers = plugin_call(move || {
+            let hovers = plugins.provide_hover(&d, pos);
+            // Language features also work in a trusted loose file; its pictures have no project to be in.
+            let image = if project.is_trusted() { crate::plugins::hover_image(&project.root, &hovers) } else { None };
+            (hovers, image)
+        });
+        tokio::join!(lsp.hover(target, pos, cancel), answers)
     } else {
         (lsp.hover(target, pos, cancel).await, None)
     };
     host.end_request(request);
-    let hovers = hovers.unwrap_or_default();
+    let (hovers, image) = answers.unwrap_or_default();
     let server = match result {
         Ok(server) => server,
         Err(e) if !hovers.is_empty() && matches!(e.kind, ErrorKind::NotFound | ErrorKind::Unavailable) => None,
@@ -617,7 +653,7 @@ async fn hover_at(
                 .then(|| (revision, markup.clone()))
         })
     });
-    Ok((crate::plugins::merge_hover(server, hovers), original))
+    Ok((crate::plugins::merge_hover(server, hovers).map(|hover| Hover { image, ..hover }), original))
 }
 
 /// Requests bounded background contributions for a mounted mouse tooltip.
@@ -1137,6 +1173,15 @@ async fn revision_references(
     Ok(result)
 }
 
+/// Go to Declaration with an optional plugin source range for the hover underline.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DefinitionGoto {
+    pub targets: Vec<Location>,
+    /// Source range in the queried document when a plugin named one.
+    pub origin: Option<Range>,
+}
+
 #[command(trust = trusted_file)]
 pub async fn lsp_goto(
     host: &Host,
@@ -1146,17 +1191,41 @@ pub async fn lsp_goto(
     kind: GotoKind,
     exact: Option<bool>,
 ) -> IdeResult<Vec<Location>> {
+    Ok(lsp_goto_with_origin(host, window, doc, pos, kind, exact).await?.0)
+}
+
+/// Like [`lsp_goto`] for definition, and the plugin origin range when one was returned.
+#[command(trust = trusted_file)]
+pub async fn lsp_goto_definition(
+    host: &Host,
+    window: &str,
+    doc: DocId,
+    pos: Pos,
+    exact: Option<bool>,
+) -> IdeResult<DefinitionGoto> {
+    let (targets, origin) = lsp_goto_with_origin(host, window, doc, pos, GotoKind::Definition, exact).await?;
+    Ok(DefinitionGoto { targets, origin })
+}
+
+async fn lsp_goto_with_origin(
+    host: &Host,
+    window: &str,
+    doc: DocId,
+    pos: Pos,
+    kind: GotoKind,
+    exact: Option<bool>,
+) -> IdeResult<(Vec<Location>, Option<Range>)> {
     let exact = exact.unwrap_or(false);
     if kind == GotoKind::Definition
         && let Some(uri) = is_revision_document(host, window, doc)
     {
-        return revision_targets(host, window, &uri, pos, exact).await;
+        return Ok((revision_targets(host, window, &uri, pos, exact).await?, None));
     }
     // `R.string.x` and `@string/x` are declared in `res/`, not in a generated class.
     if kind == GotoKind::Definition
         && let Some(found) = super::android_resources::definition(host, window, doc, pos).await
     {
-        return Ok(found);
+        return Ok((found, None));
     }
     let target = position_document(host, window, doc, pos).await?;
     // ⌘B on a declaration shows its usages, also when a plugin's index links the name elsewhere
@@ -1174,7 +1243,7 @@ pub async fn lsp_goto(
                 project.documents.by_path(p).and_then(|id| project.documents.version(id).ok())
             })
         {
-            return Ok(found.targets);
+            return Ok((found.targets, None));
         }
     }
     let project = host.project(window)?;
@@ -1189,7 +1258,7 @@ pub async fn lsp_goto(
         if exact {
             project.lsp.restore_revision_path(&path, false, None);
         } else {
-            return mapped_working_goto(&project, target, &path, pos).await;
+            return Ok((mapped_working_goto(&project, target, &path, pos).await?, None));
         }
     }
     let mut result = project.lsp.goto(target, pos, kind).await;
@@ -1203,7 +1272,7 @@ pub async fn lsp_goto(
         let k =
             if kind == GotoKind::Implementation { ProviderKind::Implementation } else { ProviderKind::TypeDefinition };
         let Some((plugins, d)) = plugin_providers(host, window, doc, k) else {
-            return result;
+            return Ok((result?, None));
         };
         let locations = plugin_call(move || {
             if kind == GotoKind::Implementation {
@@ -1214,29 +1283,30 @@ pub async fn lsp_goto(
         })
         .await
         .unwrap_or_default();
-        return Ok(merge_language_locations(provider_server(result)?, locations));
+        return Ok((merge_language_locations(provider_server(result)?, locations), None));
     }
     if kind != GotoKind::Definition {
-        return result;
+        return Ok((result?, None));
     }
     // A Maven placeholder (`@profileActive@` in `application.yml` or `.properties`) navigates to its pom.
     let maven = super::maven_placeholder::definition(host, window, doc, pos).await;
     let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Definition) else {
         return match maven {
-            None => result,
+            None => Ok((result?, None)),
             Some(found) => {
                 let in_string = in_string_literal(host, window, doc, pos).await;
-                definition_targets(result, vec![found], in_string)
+                Ok((definition_targets(result, vec![found], in_string)?, None))
             }
         };
     };
-    let found = plugin_call(move || plugins.provide_definition(&d, pos)).await.unwrap_or_default();
+    let (found, origin) =
+        plugin_call(move || plugins.provide_definition_with_origin(&d, pos)).await.unwrap_or_default();
     let found: Vec<Location> = maven
         .into_iter()
         .chain(found.into_iter().map(|l| Location { path: l.path.into(), range: l.range, uri: None }))
         .collect();
     let in_string = !found.is_empty() && in_string_literal(host, window, doc, pos).await;
-    definition_targets(result, found, in_string)
+    Ok((definition_targets(result, found, in_string)?, origin))
 }
 
 /// Whether the syntax tree puts the identifier at `pos` as a declaration's name (`int f()`'s `f`).
@@ -1973,8 +2043,9 @@ async fn read_internal_class_name(path: &Path) -> IdeResult<String> {
 /// outside the language server's analysis scope; bulk scans over many symbols
 /// leave it off. Java, `project_wide`: without `libraries`, the dependencies and the JDK
 /// are not searched; with it, those found in the sources arrive on `on_partial` before
-/// the slower search for the rest, and the result has them all. Cancel with
-/// `cancel_request(request)`.
+/// the slower search for the rest, and the result has them all. `count_only` is for a number
+/// that is only shown: the server may leave out usages that are expensive to find, so never
+/// decide with it whether code can be deleted or changed. Cancel with `cancel_request(request)`.
 #[allow(clippy::too_many_arguments)]
 #[command(trust = trusted_file)]
 pub async fn lsp_references(
@@ -1986,6 +2057,7 @@ pub async fn lsp_references(
     include_declaration: bool,
     project_wide: bool,
     libraries: bool,
+    #[default] count_only: bool,
     on_partial: super::Channel<References>,
 ) -> IdeResult<References> {
     // The revision pane's document: its `git-revision:` URI never reaches the
@@ -2028,12 +2100,13 @@ pub async fn lsp_references(
             let _ = on_partial.send(merge_indexed_references(References::default(), symbol, include_declaration));
         }
         let result = lsp
-            .references_streaming(
+            .references_or_count(
                 target,
                 pos,
                 include_declaration,
                 project_wide,
                 libraries,
+                count_only,
                 cancel.clone(),
                 Some(&|refs| {
                     let refs = symbol.as_ref().map_or_else(
@@ -3120,6 +3193,9 @@ pub async fn lsp_rename(
             let path = project.documents.identity(doc)?.0;
             merge_plugin_rename(&project, &path, &mut renamed, plugin_answers)?;
             project.documents.prepare_workspace_edit(&mut renamed.edit)?;
+            if !shorthands::split(&project, (&path, pos), &new_name, &mut renamed.edit, &cancel)? {
+                renamed.preview = true;
+            }
             if let Some(symbol) = &symbol {
                 validate_indexed_symbol(&project, symbol, Some(&cancel))?;
             }
@@ -3133,6 +3209,27 @@ pub async fn lsp_rename(
     .await;
     host.end_request(request);
     result
+}
+
+/// Captures a TypeScript rename's original text before the rename is applied,
+/// so its new errors can be found afterwards.
+#[command(trust = trusted_file)]
+pub async fn lsp_rename_baseline(
+    host: &Host,
+    window: &str,
+    doc: DocId,
+    edit: WorkspaceEdit,
+) -> IdeResult<RenameCheckBaseline> {
+    let project = host.project(window)?;
+    project.lsp.rename_baseline(doc, edit).await
+}
+
+/// Lists the TypeScript errors a just-applied rename added compared with the
+/// baseline captured before it. Leaves tsserver holding the current text.
+#[command(trust = trusted_file)]
+pub async fn lsp_rename_check(host: &Host, window: &str, doc: DocId, token: u32) -> IdeResult<RenameCheck> {
+    let project = host.project(window)?;
+    project.lsp.rename_check_after(doc, token).await
 }
 
 async fn indexed_code_identifier(
@@ -3705,12 +3802,13 @@ pub async fn lsp_restart_named(host: &Host, name: String) -> IdeResult<()> {
 }
 
 /// Applies a (previewed) workspace edit, e.g. after rename confirmation.
+/// Returns the history id that undoes it.
 #[command(trust = always)]
-pub async fn apply_workspace_edit(host: &Host, window: &str, edit: WorkspaceEdit) -> IdeResult<()> {
+pub async fn apply_workspace_edit(host: &Host, window: &str, edit: WorkspaceEdit) -> IdeResult<Option<u32>> {
     let project = host.project(window)?;
     blocking(move || {
         record_before_multi_file_edit(&project, &edit);
-        project.documents.apply_workspace_edit(&edit)
+        project.documents.apply_workspace_edit_recorded(&edit)
     })
     .await
 }
@@ -3936,35 +4034,45 @@ pub struct PluginLanguageVisuals {
 #[command(trust = trusted_file)]
 pub async fn plugin_language_visuals(host: &Host, window: &str, doc: DocId) -> IdeResult<PluginLanguageVisuals> {
     let project = host.project(window)?;
-    let snap = project.documents.snapshot(doc)?;
+    let language = project.documents.language(doc)?;
+    let plugins = crate::plugins::editor_plugin_host().filter(|plugins| {
+        [ProviderKind::Injections, ProviderKind::Colors, ProviderKind::GutterActions, ProviderKind::HoverActions]
+            .into_iter()
+            .any(|kind| plugins.provides_for(kind, &language.0))
+    });
+    let snap = if plugins.is_some() { Some(project.documents.snapshot(doc)?) } else { None };
+    let root = snap.as_ref().map(|snap| project.tool_root(&snap.path));
+    let version = match &snap {
+        Some(snap) => snap.version,
+        None => project.documents.version(doc)?,
+    };
     let generation = project.lsp.injection_generation();
-    let root = project.tool_root(&snap.path);
     blocking(move || {
-        let d = ProviderDocument {
-            path: snap.path.0,
-            language: snap.language.0,
-            version: u64::from(snap.version),
-            text: snap.text,
-        };
         let mut out = PluginLanguageVisuals {
-            version: d.version,
+            version: u64::from(version),
             injections: vec![],
             colors: vec![],
             gutter_actions: vec![],
             hover_actions: vec![],
             late_gutter_actions: vec![],
         };
-        if d.text.len() <= crate::plugins::navigation::MAX_DOCUMENT_BYTES
-            && let Some(plugins) = crate::plugins::editor_plugin_host()
-        {
-            out.injections = plugins.provide_injections(&d);
-            out.colors = plugins.language_colors(&d);
-            (out.gutter_actions, out.late_gutter_actions) = plugins.language_gutter_actions(&d, Some(&root));
-            out.hover_actions = plugins.language_hover_actions(&d, Some(&root));
+        if let (Some(snap), Some(plugins), Some(root)) = (snap, plugins, root) {
+            let d = ProviderDocument {
+                path: snap.path.0,
+                language: snap.language.0,
+                version: u64::from(snap.version),
+                text: snap.text,
+            };
+            if d.text.len() <= crate::plugins::navigation::MAX_DOCUMENT_BYTES {
+                out.injections = plugins.provide_injections(&d);
+                out.colors = plugins.language_colors(&d);
+                (out.gutter_actions, out.late_gutter_actions) = plugins.language_gutter_actions(&d, Some(&root));
+                out.hover_actions = plugins.language_hover_actions(&d, Some(&root));
+            }
         }
         project.lsp.set_injections_at(
             doc,
-            d.version as u32,
+            version,
             out.injections
                 .iter()
                 .map(|i| ide_lsp::InjectedRange {
@@ -3990,6 +4098,12 @@ pub struct PluginGutterActions {
 #[command(trust = trusted_file)]
 pub async fn plugin_gutter_actions(host: &Host, window: &str, doc: DocId) -> IdeResult<PluginGutterActions> {
     let project = host.project(window)?;
+    let language = project.documents.language(doc)?;
+    let plugins = crate::plugins::editor_plugin_host()
+        .filter(|plugins| plugins.provides_for(ProviderKind::GutterActions, &language.0));
+    let Some(plugins) = plugins else {
+        return Ok(PluginGutterActions { actions: vec![], late: vec![] });
+    };
     let snap = project.documents.snapshot(doc)?;
     let root = project.tool_root(&snap.path);
     blocking(move || {
@@ -3999,11 +4113,10 @@ pub async fn plugin_gutter_actions(host: &Host, window: &str, doc: DocId) -> Ide
             version: u64::from(snap.version),
             text: snap.text,
         };
-        let (actions, late) = match crate::plugins::editor_plugin_host() {
-            Some(plugins) if d.text.len() <= crate::plugins::navigation::MAX_DOCUMENT_BYTES => {
-                plugins.language_gutter_actions(&d, Some(&root))
-            }
-            _ => Default::default(),
+        let (actions, late) = if d.text.len() <= crate::plugins::navigation::MAX_DOCUMENT_BYTES {
+            plugins.language_gutter_actions(&d, Some(&root))
+        } else {
+            Default::default()
         };
         Ok(PluginGutterActions { actions, late })
     })
@@ -5185,6 +5298,7 @@ ide_command::domain!(
     lsp_code_lens,
     lsp_color_presentations,
     lsp_completion,
+    lsp_completion_triggers,
     lsp_document_colors,
     lsp_document_highlights,
     lsp_edit_argument,
@@ -5206,6 +5320,7 @@ ide_command::domain!(
     lsp_snapshot_diagnostics,
     lsp_source_action_text,
     lsp_goto,
+    lsp_goto_definition,
     lsp_goto_implementation,
     lsp_gotos,
     lsp_hierarchy_members,
@@ -5238,6 +5353,8 @@ ide_command::domain!(
     lsp_rename_policy,
     lsp_references,
     lsp_rename,
+    lsp_rename_baseline,
+    lsp_rename_check,
     lsp_resend_diagnostics,
     lsp_resolve_class_file,
     lsp_resolve_library_source,

@@ -11,6 +11,7 @@
  */
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
+import { createCommentDraft, type CommentDraft } from "@/workbench/review/commentDraft";
 import { compareChangedFiles } from "../api/requests";
 import { addCommitComment, createReview, createThread } from "../data/operations";
 import { loadPullRequestData } from "../data/pullRequest";
@@ -26,6 +27,9 @@ export interface NewComment {
   /** The commit whose diff it is on; null for the pull request's changes. */
   commit: string | null;
   location: CommentLocation;
+  /** The editor and its pending request outlive the inlay. */
+  field: CommentDraft;
+  /** Text snapshot for subscribers that redraw the comment range and track unsaved changes. */
   text: string;
   createdAt: string;
   /** Bumped to move the focus into its editor. */
@@ -101,6 +105,7 @@ export function requestNewComment(
     path,
     commit,
     location,
+    field: createCommentDraft(),
     text: "",
     createdAt: new Date().toISOString(),
     focus: 1,
@@ -127,7 +132,7 @@ async function afterRevision(c: NewComment): Promise<string> {
   return c.commit ?? (await loadPullRequestData(c.number, "details")).headRefOid;
 }
 
-/** Sends `body` with `action`; the comment is closed once it is created. */
+/** Close only the draft the user sent. Its text or range may have changed in the meantime. */
 export async function submitNewComment(c: NewComment, action: SubmitAction, body: string): Promise<void> {
   if (action === "reviewComment") {
     const pending = await loadPullRequestData(c.number, "pendingReview");
@@ -165,5 +170,6 @@ export async function submitNewComment(c: NewComment, action: SubmitAction, body
     });
     setReviewDiffSettings({ reviewCommentsPreferred: action === "startReview" });
   }
-  removeNewComment(c.id);
+  const current = useNewComments.getState().comments.find((comment) => comment.id === c.id);
+  if (current?.text === body && current.location === c.location) removeNewComment(c.id);
 }

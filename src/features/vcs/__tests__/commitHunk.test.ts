@@ -10,6 +10,10 @@ const git = vi.hoisted(() => ({
   saveStaged: vi.fn(),
 }));
 
+vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tauri-apps/api/core")>()),
+  Channel: class {},
+}));
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
   return {
@@ -38,6 +42,7 @@ import { useProject } from "@/platform/project";
 import { provideNotificationService } from "@/workbench/contributions";
 import { commitHunk } from "../commitHunk";
 import { useCommit } from "../commitStore";
+import { hunkKeys } from "../hunks";
 import { useVcs } from "../store";
 
 const FILE = "/p/a.txt";
@@ -127,4 +132,19 @@ it("keeps the other changes' checkboxes", async () => {
   useCommit.setState({ checks: new Map([[FILE, "none"]]) });
   await commitHunk(first, "Rename one");
   expect(useCommit.getState().checks.get(FILE)).toBe("none");
+});
+
+it("shifts an excluded block's HEAD range after committing an insertion above it", async () => {
+  const inserted = { ...hunk(0, ""), kind: "added" as const, oldLines: 0 };
+  const second = { ...hunk(1, "two\n"), start: 2 };
+  const third = { ...hunk(3, "four\n"), start: 4 };
+  const hunks = [inserted, second, third];
+  git.head = "one\ntwo\nthree\nfour\n";
+  git.disk = "added\none\nTWO\nthree\nFOUR\n";
+  git.hunks = hunks;
+  const key = hunkKeys(git.disk, hunks)[1]!;
+  useCommit.setState({ checks: new Map([[FILE, "hunks"]]), excludedHunks: new Map([[FILE, new Set([key])]]) });
+  expect(await commitHunk({ ...first, ...inserted, newText: "added\n" }, "Add one")).toBe(true);
+  const shifted = hunkKeys(git.disk, [{ ...second, oldStart: 2 }]);
+  expect(useCommit.getState().excludedHunks.get(FILE)).toEqual(new Set(shifted));
 });

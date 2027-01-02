@@ -82,10 +82,10 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-3);
-  /* WebStorm: the breadcrumb centres 14px below the title bar, 16px in from the pane (the content
-     border's left inset). */
+  /* WebStorm: the header row starts 7px below the title bar, aligned with the sidebar's search
+     field, and 16px in from the pane (the content border's left inset). */
   min-height: var(--h-field);
-  padding: 0 12px 0 16px;
+  padding: 7px 12px 0 16px;
 }
 /* Controls a page puts beside its title (e.g. Plugins' tabs), centred in the header. */
 .headerSlot {

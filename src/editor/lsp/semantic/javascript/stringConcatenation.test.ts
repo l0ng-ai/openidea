@@ -186,6 +186,21 @@ describe("the template literal", () => {
   });
 
   it.each([
+    ["a $ before a brace", '"$" + "{x}" + a', "`\\${x}${a}`"],
+    ["a $ and a brace around an empty string", `"$" + "" + '{x}' + a`, "`\\${x}${a}`"],
+    ["an escaped backslash and a $ before a brace", String.raw`"\\$" + "{x}" + a`, "`\\\\\\${x}${a}`"],
+    ["an escaped $ before a brace", String.raw`"\$" + "{x}" + a`, "`\\${x}${a}`"],
+    ["a $ before an expression", '"$" + a + "{x}"', "`$${a}{x}`"],
+    ["a null escape before a digit", String.raw`"\0" + "1" + a`, "`\\x001${a}`"],
+    ["an escaped backslash and a zero before a digit", String.raw`"\\0" + "1" + a`, "`\\\\01${a}`"],
+    ["a null escape before a number", String.raw`"\0" + 1 + a`, "`\\0${1}${a}`"],
+    ["a split closing script tag", '"<script src=" + a + "></scr" + "ipt>"', "`<script src=${a}><\\/script>`"],
+    ["a closing script tag in one literal", '"<b>" + "</script>" + a', "`<b></script>${a}`"],
+  ])("keeps the value of adjacent literals with %s", (_, code, expected) => {
+    expect(matched(code)).toBe(expected);
+  });
+
+  it.each([
     ["a chain not starting with a string literal", 'a + "b"'],
     ["a longer chain not starting with a string literal", 'a + "b" + c'],
     ["a parenthesized leftmost string", '("a") + b'],

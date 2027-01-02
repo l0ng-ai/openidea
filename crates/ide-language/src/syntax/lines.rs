@@ -59,7 +59,21 @@ impl<'a> LineIndex<'a> {
         let byte = floor_char(self.text, byte.min(self.text.len()));
         let line = self.line_of(byte);
         let start = self.starts[line];
-        Pos::new(line as u32, (self.utf16_at(byte) - self.utf16_at(start)) as u32)
+        let col = if self.checkpoints.is_empty() {
+            (byte - start) as u32
+        } else {
+            let k = self.checkpoints.partition_point(|&(b, _)| b <= byte) - 1;
+            let (base, _) = self.checkpoints[k];
+            if start >= base {
+                // Same checkpoint interval: both offsets share `base`, so the
+                // difference is exactly the line prefix (usually a few dozen bytes).
+                utf16_len(&self.text[start..byte])
+            } else {
+                // Line starts before the checkpoint: keep the bounded conversion.
+                (self.utf16_at(byte) - self.utf16_at(start)) as u32
+            }
+        };
+        Pos::new(line as u32, col)
     }
 
     pub(crate) fn range(&self, start: usize, end: usize) -> Range {
@@ -176,6 +190,30 @@ mod tests {
         for off in [1usize, 3, 4, 9999, 40_001] {
             assert_eq!(idx.byte_of_utf16(off as u32), utf16_to_byte(&text, off), "offset {off}");
         }
+    }
+
+    #[test]
+    fn line_starting_before_checkpoint_ends_after_it() {
+        // Line 1 starts before the first 4096-byte checkpoint and ends after
+        // the next one, so early positions share the line start's checkpoint
+        // interval while later ones take the bounded-difference fallback.
+        let text = format!("é{}\n{}\n", "a".repeat(2000), "中x".repeat(2500));
+        let idx = LineIndex::new(&text);
+        assert!(idx.checkpoints.len() > 2);
+        let line_start = text.find('\n').unwrap() + 1;
+        assert!(line_start < idx.checkpoints[1].0);
+        let (mut col, mut line) = (0u32, 0u32);
+        for (i, c) in text.char_indices() {
+            if i == line_start {
+                (line, col) = (1, 0);
+            }
+            if i >= line_start {
+                assert_eq!(idx.pos(i), Pos::new(line, col), "byte {i}");
+            }
+            col += c.len_utf16() as u32;
+        }
+        // The trailing empty line starts past the last checkpoint.
+        assert_eq!(idx.pos(text.len()), Pos::new(2, 0));
     }
 
     #[test]

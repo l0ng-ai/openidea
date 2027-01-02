@@ -1,14 +1,38 @@
 /** Reading other files' text for previews (definitions, choosers), and backend documents for them. */
 import { editorsFor } from "@/editor/api";
 import { call, commands, isCancelled, isTauri, nextRequestId, type RequestId } from "@/platform/ipc";
+import { ipcPath } from "@/platform/paths";
 import { isVirtualUri, virtualDocument } from "@/platform/virtualDocs";
+
+/** Reads in flight, so callers asking for the same file meanwhile share one backend call. */
+const pendingReads = new Map<string, Promise<string[] | null>>();
+
+/** Forgets in-flight reads (tests). */
+export function clearPendingReads(): void {
+  pendingReads.clear();
+}
+
+function readDiskLines(key: string, path: string): Promise<string[] | null> {
+  const inFlight = pendingReads.get(key);
+  if (inFlight) return inFlight;
+  const reading = call(commands.fsReadText(path))
+    .then((text) => text.split(/\r\n?|\n/))
+    .catch(() => null);
+  pendingReads.set(key, reading);
+  void reading.finally(() => {
+    if (pendingReads.get(key) === reading) pendingReads.delete(key);
+  });
+  return reading;
+}
 
 /**
  * Lines of `path`: from an open editor when there is one (includes unsaved
- * edits), otherwise a read-only backend read.
+ * edits), otherwise a read-only backend read. Parallel reads of the same file
+ * share one backend call; nothing is kept once it finishes.
  */
 export async function readFileLines(path: string): Promise<string[] | null> {
-  const open = editorsFor(path)[0];
+  const key = ipcPath(path);
+  const open = editorsFor(path)[0] ?? (key === path ? undefined : editorsFor(key)[0]);
   if (open) return open.view.state.doc.toJSON();
   if (!isTauri()) return null;
   if (isVirtualUri(path))
@@ -16,12 +40,10 @@ export async function readFileLines(path: string): Promise<string[] | null> {
       (d) => d.text.split(/\r\n?|\n/),
       () => null,
     );
-  try {
-    const text = await call(commands.fsReadText(path));
-    return text.split(/\r\n?|\n/);
-  } catch {
-    return null;
-  }
+  const lines = await readDiskLines(key, path);
+  // An editor opened while the read was in flight has newer text than the disk.
+  const opened = editorsFor(path)[0] ?? (key === path ? undefined : editorsFor(key)[0]);
+  return opened ? opened.view.state.doc.toJSON() : lines;
 }
 
 /**

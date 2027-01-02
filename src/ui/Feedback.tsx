@@ -1,10 +1,11 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import clsx from "clsx";
 import { Icon, type IconName, type IconProps } from "./icons";
 import { IconButton } from "./Button";
 import { Given } from "./T";
 import { useTx } from "@/platform/i18n";
 import { selectableText } from "./selectableText";
+import { useExitFade } from "./exitFade";
 import styles from "./Feedback.module.css";
 
 export interface ProgressBarProps {
@@ -117,8 +118,11 @@ export function Toast({
   onPointerLeave,
 }: ToastProps) {
   const tx = useTx();
+  const balloonRef = useRef<HTMLDivElement>(null);
+  useExitFade(balloonRef);
   return (
     <div
+      ref={variant === "balloon" ? balloonRef : undefined}
       className={clsx(styles.toast, variant === "history" && styles.toastHistory, className)}
       role={level === "error" ? "alert" : "status"}
       data-level={level}

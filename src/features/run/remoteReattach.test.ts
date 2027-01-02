@@ -5,6 +5,9 @@ const ipc = vi.hoisted(() => ({
   runTemplates: vi.fn(),
   runList: vi.fn(),
   runAttach: vi.fn(),
+  fsScratchesDir: vi.fn(async () => ({ status: "ok", data: "/data/scratches" })),
+  fsReadDir: vi.fn(async () => ({ status: "ok", data: [] })),
+  vcsWritePatch: vi.fn(async (_path: string, _text: string, _encoding: null) => ({ status: "ok", data: null })),
 }));
 vi.mock("@/platform/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/platform/ipc")>()),
@@ -79,4 +82,23 @@ it("tries again when the first list could not be read", async () => {
   expect(runIds()).toEqual([]);
   await loadConfigs();
   await vi.waitFor(() => expect(runIds()).toEqual([1]));
+});
+
+it("keeps only a watcher's new cycles in the test history, not those in its earlier output", async () => {
+  const watcher = { ...config, kind: "npm", command: "npx", args: ["vitest", "watch"], isTest: true, watch: true };
+  const cycle = (count: string) => ({ kind: "stdout", text: ` ✓ a.test.js > adds 1ms\n\n      Tests  ${count}\n` });
+  let channel: { onmessage?: (chunk: unknown) => void } = {};
+  ipc.runConfigs.mockResolvedValue(ok([watcher]));
+  ipc.runList.mockResolvedValue([info(1)]);
+  ipc.runAttach.mockImplementation(async (id: number, onOutput: typeof channel) => {
+    channel = onOutput;
+    return ok({ info: info(id), config: watcher, buffered: [cycle("1 passed (1)"), cycle("2 passed (2)")] });
+  });
+  await loadConfigs();
+  await vi.waitFor(() => expect(runIds()).toEqual([1]));
+  await new Promise((r) => setTimeout(r, 200));
+  expect(ipc.vcsWritePatch).not.toHaveBeenCalled();
+
+  channel.onmessage!(cycle("3 passed (3)"));
+  await vi.waitFor(() => expect(ipc.vcsWritePatch).toHaveBeenCalledOnce());
 });

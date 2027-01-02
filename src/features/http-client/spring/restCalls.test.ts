@@ -8,6 +8,17 @@ const shape = (text: string) =>
   restCalls(text).map((c) => ({ ...c, url: text.slice(c.from, c.to), from: undefined, to: undefined }));
 
 describe("literal RestTemplate and WebClient call sites", () => {
+  it("links RestTemplate.execute only for a literal URL and known HTTP method", () => {
+    const text = java(`rest.execute("http://users/users/{id}?full=true", HttpMethod.GET, null, reader, id);
+      rest.execute("/jobs", org.springframework.http.HttpMethod.POST, writer, reader);
+      rest.execute("/other", method, null, reader);
+      rest.execute("/users/" + id, HttpMethod.GET, null, reader);`);
+    expect(shape(text)).toMatchObject([
+      { methods: ["GET"], paths: ["/users/{id}"], service: "users", url: "http://users/users/{id}?full=true" },
+      { methods: ["POST"], paths: ["/jobs"], url: "/jobs" },
+    ]);
+  });
+
   it("reads the verb, path and link span of RestTemplate calls", () => {
     const text = java(`rest.getForObject("/users/{id}", User.class, id);
       rest.postForEntity("/users", body, User.class);

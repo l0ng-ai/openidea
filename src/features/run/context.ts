@@ -181,9 +181,10 @@ export function projectPython(configs: RunConfig[], relPath?: string): { command
       relPath,
     );
   // A detected configuration says what the project uses; one made by hand only what it runs itself.
+  const pythonKind = (c: RunConfig) => c.kind === "python" || c.kind === "django";
   const py =
-    configs.find((c) => c.kind === "python" && c.detected) ??
-    configs.find((c) => c.kind === "python") ??
+    configs.find((c) => pythonKind(c) && c.detected) ??
+    configs.find(pythonKind) ??
     configs.find((c) => c.kind === "unittest");
   if (py) {
     // The interpreter part ends where the program starts: `-m`, or the script (`manage.py`). What follows
@@ -213,6 +214,7 @@ export const PYTHON_KINDS = [
   "unittest",
   "doctest",
   "django-test",
+  "django",
   "flask",
   "fastapi",
   "celery",
@@ -430,8 +432,11 @@ export function testConfigFor(
     }
     case "unity-test": {
       const tests = csharpTargets(content ?? "").filter((t) => t.kind === "test");
-      const filter = unityTestFilterForPaths(tests.map((t) => t.path));
-      return derived(base, relPath, filter ? { params: { ...base.params, filter } } : {});
+      const filter = unityTestFilterForPaths(
+        tests.map((t) => t.path),
+        base.params?.filter,
+      );
+      return derived(base, relPath, filter === null ? {} : { params: { ...base.params, filter } });
     }
     case "npm":
     case "bun": {

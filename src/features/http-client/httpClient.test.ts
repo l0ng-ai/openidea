@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { ensureSyntaxTree } from "@codemirror/language";
-import { bodyKind, formatMs, formatSize, prettyBody, prettyMarkup } from "./format";
+import { bodyKind, formatMs, formatResponseSize, formatSize, prettyBody, prettyMarkup } from "./format";
 import { httpLanguage } from "./language";
 
 describe("response bodies", () => {
@@ -17,9 +17,21 @@ describe("response bodies", () => {
     expect(bodyKind(null, "plain")).toBe("text");
   });
 
+  it("ignores format names in Content-Type parameters", () => {
+    expect(bodyKind('application/xml; profile="https://example.org/json"', "<item/>")).toBe("xml");
+    expect(bodyKind('text/plain; name="index.html"', "plain")).toBe("text");
+    expect(bodyKind('text/plain; name="index.html"', '{"id":1}')).toBe("json");
+  });
+
   it("pretty-prints JSON and leaves invalid JSON alone", () => {
     expect(prettyBody("json", '{"a":[1,2],"b":null}')).toBe('{\n  "a": [\n    1,\n    2\n  ],\n  "b": null\n}');
     expect(prettyBody("json", "{oops")).toBe("{oops");
+  });
+
+  it("shows every occurrence of a repeated key in a JSON response", () => {
+    expect(prettyBody("json", '{"id":9007199254740993,"status":"ok","id":2}')).toBe(
+      '{\n  "id": 9007199254740993,\n  "status": "ok",\n  "id": 2\n}',
+    );
   });
 
   it("keeps numeric values exact while formatting (defaults over raw)", () => {
@@ -32,6 +44,14 @@ describe("response bodies", () => {
     expect(prettyBody("json", '{"nested":{"deep":{"id":9007199254740993}}}')).toBe(
       '{\n  "nested": {\n    "deep": {\n      "id": 9007199254740993\n    }\n  }\n}',
     );
+  });
+
+  it("recognizes and indents XML with non-ASCII element names", () => {
+    const body = "<订单><编号>42</编号><état>ok</état></订单>";
+    expect(bodyKind(null, body)).toBe("xml");
+    expect(prettyBody("xml", body)).toBe("<订单>\n  <编号>42</编号>\n  <état>ok</état>\n</订单>");
+    const kept = '<a xml:space="preserve"><名> x </名>  y  </a>';
+    expect(prettyMarkup(kept + "<b/>")).toBe(kept + "\n<b/>");
   });
 
   it("preserves text and nested markup in xml:space regions while formatting siblings", () => {
@@ -66,6 +86,19 @@ describe("response bodies", () => {
         "</a>",
       ].join("\n"),
     );
+  });
+
+  it("does not end a verbatim HTML element at a longer tag name", () => {
+    for (const element of [
+      '<script>const tag = "</scripture>";</script>',
+      '<style>p::after { content: "</style-guide>"; }</STYLE>',
+      "<textarea>  </textarea2>  more  </textarea >",
+      "<pre><prefix>one</prefix>  two  </pre>",
+    ]) {
+      expect(prettyMarkup(`<div>${element}<p>next</p></div>`, true)).toBe(
+        ["<div>", `  ${element}`, "  <p>next</p>", "</div>"].join("\n"),
+      );
+    }
   });
 
   it("keeps textarea values verbatim when formatting HTML", () => {
@@ -253,6 +286,7 @@ describe("response bodies", () => {
       "  </ul>",
       "</p>",
     ]);
+    expect(lines('text/html; profile="https://example.org/xhtml"')).toEqual(lines("text/html"));
     expect(lines("text/html")).toEqual(["<p>", "  <b>a</b>", "<ul>", "  <li>b</li>", "</ul>", "</p>"]);
   });
 
@@ -287,6 +321,8 @@ describe("response bodies", () => {
     expect(formatSize(512)).toBe("512 B");
     expect(formatSize(2048)).toBe("2.0 KB");
     expect(formatSize(null)).toBe("0 B");
+    expect(formatResponseSize({ size: 300 * 1024 * 1024, sizeAtLeast: false })).toBe("300.0 MB");
+    expect(formatResponseSize({ size: 256 * 1024 * 1024 + 1, sizeAtLeast: true })).toBe("more than 256 MB");
     expect(formatMs(12.4)).toBe("12 ms");
     expect(formatMs(1500)).toBe("1.50 s");
   });
@@ -501,6 +537,7 @@ describe("http highlighting", () => {
       'POST /items\n\n< ./payload.json\n> {%\nclient.test("status", function () { client.assert(true); });\n%}\n### Next\nPOST /next\n\n{"ok": true}',
     );
     expect(t).toContainEqual(["meta", "< ./payload.json"]);
+    expect(tokens("POST /items\n\n<@ ./payload.json\n")).toContainEqual(["meta", "<@ ./payload.json"]);
     expect(t).toContainEqual(["meta", "> {%"]);
     expect(t).toContainEqual(["string", '"status"']);
     expect(t).toContainEqual(["keyword", "function"]);

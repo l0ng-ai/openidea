@@ -385,6 +385,11 @@ impl Timeline {
         }
     }
 
+    /// The card of subagent `id`, when this timeline is the one showing it.
+    pub fn subagent_card(&self, id: &str) -> Option<&AgentEntry> {
+        self.entries.get(*self.cards.get(id)?)
+    }
+
     /// Adds or updates the card of subagent `id` from its `subagent_update`; returns the
     /// card's index and whether the subagent stopped or resumed working, respectively.
     pub fn subagent(&mut self, id: &str, update: &Value, now: f64) -> (usize, bool, bool) {

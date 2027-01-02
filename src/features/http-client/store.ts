@@ -26,7 +26,8 @@ import {
   showServiceView,
   showStatusInfo,
 } from "@/workbench/contributions";
-import { liveBody } from "./liveBody";
+import { liveBody, type BodyEvent } from "./liveBody";
+import { answerSignIn } from "./signIn";
 
 export const SERVICE_VIEW = "httpClient";
 // Same bound as ide_http::history::MAX_ENTRIES. Only recent rows keep their bodies in the UI.
@@ -81,6 +82,8 @@ interface Running {
   url?: string;
   /** Live exchange populated once response headers arrive while the body is streaming. */
   live?: HttpExchange;
+  /** The page the user signs in on in the browser, while the request waits for that. */
+  signInUrl?: string;
 }
 
 interface HttpClientState {
@@ -374,7 +377,7 @@ function isStreamUnavailable(e: unknown): boolean {
 }
 
 /** Applies one streamed header or body-chunk update to the active running exchange. */
-function applyStreamEvent(request: RequestId, path: string | null, startedAt: number, event: HttpStreamEvent) {
+function applyStreamEvent(request: RequestId, path: string | null, startedAt: number, event: BodyEvent) {
   useHttpClient.setState((s) => {
     if (s.running?.request !== request) return s;
     if (event.type === "head") {
@@ -453,7 +456,13 @@ async function executeRequest(
   const live = liveBody((event) => {
     if (generation === projectGeneration) applyStreamEvent(request, path, startedAt, event);
   });
-  const channel = new Channel<HttpStreamEvent>(live.push);
+  const signIn = new AbortController();
+  const showSignIn = (signInUrl?: string) =>
+    useHttpClient.setState((s) => (s.running?.request === request ? { running: { ...s.running, signInUrl } } : s));
+  const channel = new Channel<HttpStreamEvent>((event) => {
+    if (event.type === "signIn") void answerSignIn(event, showSignIn, signIn.signal).finally(() => showSignIn());
+    else live.push(event);
+  });
   try {
     return await call(commands.httpExecuteStream(request, path, text, index, env, envPath, overrides, envDir, channel));
   } catch (e) {
@@ -463,6 +472,7 @@ async function executeRequest(
     throw e;
   } finally {
     live.dispose();
+    signIn.abort();
   }
 }
 

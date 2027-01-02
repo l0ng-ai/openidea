@@ -8,8 +8,13 @@ use crate::state::AppState;
 use ide_command::desktop_command;
 use ide_core::{EventSink, IdeError, IdeResult};
 use ide_host::catalogue::TrustClass;
+use ide_host::git_logins::{
+    GIT_IDENTITY, GIT_LOGIN_DROPPED, GIT_LOGIN_REQUEST, LoginReply, LoginRequest, Logins, Turns,
+};
 use ide_host::rpc::{ChannelMessage, EventMessage, Invoke, RemoteIdlePolicy, ServerInfo};
 use ide_jsonrpc::{Handler, Peer};
+pub(crate) use ide_remote::server_install::{PROBE_MARK, SERVER_BIN, SERVER_DIR, platform};
+use ide_ssh::folders::Folders;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -33,6 +38,85 @@ pub async fn remote_bootstrap_list(
     state.remote.list(&ide_ssh::FsConnection::Sftp { ssh }, &path).await
 }
 
+/// The folders in `path`, to complete the project directory while it is typed. `None` without an
+/// open connection to `target`: typing never connects, dials or asks for a password.
+/// A dev container's project folder is on this machine. Cancel with `cancel_request(request)`.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_bootstrap_folders(
+    state: State<'_, AppState>,
+    target: RemoteTarget,
+    path: String,
+    request: ide_core::RequestId,
+) -> IdeResult<Option<Folders>> {
+    let cancel = state.begin_request(request);
+    let typed = &state.typed_folders;
+    let listed = match target {
+        RemoteTarget::Ssh { config } => typed.list(state.ssh.clone(), &config, &path, &cancel).await,
+        RemoteTarget::Iroh { host } => {
+            let (iroh, stop, id) = (state.iroh.clone(), cancel.clone(), host.clone());
+            let work = async move {
+                tokio::select! {
+                    () = stop.cancelled() => Err(IdeError::cancelled()),
+                    listed = iroh.list_open(&id, &path) => Ok(listed?.map(|entries| {
+                        Folders::new(entries.into_iter().filter(|e| e.is_dir).map(|e| e.name), true)
+                    })),
+                }
+            };
+            typed
+                .in_turn(&host, &cancel, |_turn| async move {
+                    let _turn = _turn;
+                    work.await
+                })
+                .await
+        }
+        // `wsl.exe` would start a distribution that isn't running. An SSH dev container is only
+        // opened from its project.
+        RemoteTarget::Wsl { .. } | RemoteTarget::SshDevContainer { .. } => Ok(None),
+        RemoteTarget::DevContainer { .. } => {
+            let stop = cancel.clone();
+            let work = |turn| async move {
+                let listed = tokio::task::spawn_blocking(move || {
+                    let _turn = turn;
+                    local_folders(&path, &stop)
+                });
+                // A dead network folder may never answer: its thread keeps the turn until it does.
+                let listed = tokio::time::timeout(Duration::from_secs(30), listed).await;
+                let listed = listed.map_err(|_| {
+                    IdeError::new(ide_core::error::ErrorKind::TimedOut, "The folder did not answer in time")
+                })?;
+                listed.map_err(|e| IdeError::internal(e.to_string()))?.map(Some)
+            };
+            typed.in_turn("", &cancel, work).await
+        }
+    };
+    state.end_request(request);
+    listed
+}
+
+/// The folders in `path` on this machine. A file that goes away meanwhile is no failure.
+fn local_folders(path: &str, cancel: &ide_core::CancellationToken) -> IdeResult<Folders> {
+    let (mut names, mut complete) = (Vec::new(), true);
+    for entry in std::fs::read_dir(path)? {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let Ok(entry) = entry else {
+            complete = false;
+            continue;
+        };
+        let is_dir = match entry.file_type() {
+            Ok(kind) if kind.is_symlink() => std::fs::metadata(entry.path()).is_ok_and(|target| target.is_dir()),
+            kind => kind.is_ok_and(|kind| kind.is_dir()),
+        };
+        if is_dir && let Ok(name) = entry.file_name().into_string() {
+            names.push(name);
+        }
+    }
+    Ok(Folders::new(names, complete))
+}
+
 /// Where a remote project lives and how the server there is reached.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -44,6 +128,9 @@ pub enum RemoteTarget {
     /// The dev container of local folder `folder`, built and started with the Dev Containers CLI;
     /// `config` is its `devcontainer.json`, relative to the folder (empty = the default one).
     DevContainer { folder: String, config: String },
+    /// A dev container built from `folder` on SSH configuration `ssh`. Its in-container
+    /// workspace path is learned from the Dev Containers CLI, just like a local one.
+    SshDevContainer { ssh: String, folder: String, config: String },
     /// A paired remote `openidea-server` host reachable over iroh P2P (`host`: its EndpointId).
     Iroh { host: String },
 }
@@ -52,12 +139,6 @@ pub enum RemoteTarget {
 fn install_dir(version: &str) -> String {
     format!("~/{SERVER_DIR}/{version}")
 }
-
-/// Under the remote home: where the server builds are kept, one folder per version.
-pub(crate) const SERVER_DIR: &str = ".openidea/server";
-
-/// File name of the server binary on every host.
-pub(crate) const SERVER_BIN: &str = "openidea-server";
 
 /// The window name a desktop window's connection uses on the server, under its client name
 /// (see [`desktop_id`]).
@@ -88,16 +169,13 @@ fn desktop_id(state: &AppState) -> String {
     .clone()
 }
 
-/// Printed before a probe's answer: shell start-up files and `wsl.exe` may print first.
-pub(crate) const PROBE_MARK: &str = "__OPENIDEA_PROBE__";
-
 /// What an unsupported remote operation's error names: the project kind the window actually
 /// targets, not one particular kind. `remote_download_local` and `remote_import_local` transfer
 /// files over the SSH session, so windows without one (dev containers, P2P) cannot serve them yet;
 /// into a WSL project, files are copied directly.
 fn unsupported_transfer_error(action: &str, target: &RemoteTarget) -> IdeError {
     let (article, kind) = match target {
-        RemoteTarget::DevContainer { .. } => ("a", "dev container"),
+        RemoteTarget::DevContainer { .. } | RemoteTarget::SshDevContainer { .. } => ("a", "dev container"),
         RemoteTarget::Wsl { .. } => ("a", "WSL"),
         RemoteTarget::Iroh { .. } => ("a", "P2P"),
         RemoteTarget::Ssh { .. } => ("an", "SSH"),
@@ -116,6 +194,9 @@ pub struct Connection {
     pub display_name: String,
     pub host: String,
     pub(crate) home: String,
+    /// Whose saved passwords this machine keeps for the server ([`ide_host::client_secrets`]), as
+    /// this machine reached it. `None`: none are kept (a dev container, or a host that could not be told).
+    secrets_host: Option<String>,
     /// The server's `std::env::consts::OS`: where the project's commands run.
     pub os: String,
     /// The server's `std::env::consts::ARCH`: which platform binary matches the host.
@@ -222,6 +303,7 @@ pub struct Connections {
     /// The connect attempt allowed to publish for each window. A later connect, or a
     /// disconnect, supersedes an attempt that is still starting the server.
     attempts: Mutex<HashMap<String, u64>>,
+    attempt_changed: tokio::sync::Notify,
     /// Number of currently in-flight connect/replacement attempts per window; defers
     /// transient loss notifications while a replacement dials and flushes them if it fails.
     in_flight: Mutex<HashMap<String, usize>>,
@@ -291,6 +373,12 @@ impl Connection {
         }
     }
 
+    /// Closes everything this window forwards: the Ports list and the built-in server's pages.
+    fn close_forwards(&self) {
+        self.forwards.lock().clear();
+        self.web_forwards.lock().clear();
+    }
+
     pub(crate) fn ssh_session(&self) -> Option<Arc<ide_ssh::Session>> {
         self.session.clone()
     }
@@ -299,14 +387,17 @@ impl Connection {
         self.iroh.clone()
     }
 
-    /// This machine's decision about the project (`None`: none yet). A dev container is its local
-    /// folder's project, trusted before it was started.
+    /// This machine's decision about the project (`None`: none yet). A dev container is the project
+    /// of its folder here or on its SSH host, trusted before it was started.
     pub fn trusted_here(&self, trust: &ide_host::trust::TrustStore) -> Option<bool> {
         match trust.remote_decision(&self.target_key(), &self.root) {
             Ok(Some(decision)) => Some(decision),
             Ok(None) => match &self.target {
                 RemoteTarget::DevContainer { folder, .. } => {
                     trust.trusted(std::path::Path::new(folder)).unwrap_or(false).then_some(true)
+                }
+                RemoteTarget::SshDevContainer { ssh, folder, .. } => {
+                    ssh_folder_trust(trust, ssh, folder).unwrap_or(Some(false))
                 }
                 _ => None,
             },
@@ -414,7 +505,8 @@ impl Connections {
             // A dev container is one project: its folder there is only known once connected.
             .find(|(_, c)| {
                 c.target == *target
-                    && (matches!(target, RemoteTarget::DevContainer { .. }) || c.root.trim_end_matches('/') == root)
+                    && (matches!(target, RemoteTarget::DevContainer { .. } | RemoteTarget::SshDevContainer { .. })
+                        || c.root.trim_end_matches('/') == root)
             })
             .map(|(label, _)| label.clone())
     }
@@ -429,6 +521,7 @@ impl Connections {
         let mut attempts = self.attempts.lock();
         let next = attempts.get(window).copied().unwrap_or(0).wrapping_add(1);
         attempts.insert(window.to_owned(), next);
+        self.attempt_changed.notify_waiters();
         next
     }
 
@@ -446,7 +539,7 @@ impl Connections {
         };
         if let Some(old) = old {
             old.peer.kill();
-            old.forwards.lock().clear();
+            old.close_forwards();
         }
         true
     }
@@ -460,6 +553,17 @@ impl Connections {
         let attempts = self.attempts.lock();
         attempts.get(window).copied() == Some(attempt)
             || connection.is_some_and(|c| self.windows.lock().get(window).is_some_and(|w| Arc::ptr_eq(w, c)))
+    }
+
+    /// Resolves when a later connect, a disconnect or the window's close has superseded `attempt`.
+    async fn superseded(&self, window: &str, attempt: u64) {
+        loop {
+            let changed = self.attempt_changed.notified();
+            if !self.serves(window, attempt, None) {
+                return;
+            }
+            changed.await;
+        }
     }
 
     /// Tracks an in-flight connect attempt until dropped (whether it publishes or fails).
@@ -498,20 +602,47 @@ impl Connections {
         self.begin(window);
         if let Some(c) = self.windows.lock().remove(window) {
             c.peer.kill();
-            c.forwards.lock().clear();
+            c.close_forwards();
         }
     }
 }
 
-/// `ssh://` / `wsl://` / `devcontainer://` / `iroh://` location, the same spelling the frontend stores.
+fn ssh_folder_trust(trust: &ide_host::trust::TrustStore, ssh: &str, folder: &str) -> IdeResult<Option<bool>> {
+    let target = RemoteTarget::Ssh { config: ssh.to_owned() };
+    trust.remote_decision(&serde_json::to_string(&target).map_err(|e| IdeError::internal(e.to_string()))?, folder)
+}
+
+fn require_ssh_trust(trust: &ide_host::trust::TrustStore, ssh: &str, folder: &str, config: &str) -> IdeResult<()> {
+    if !folder.starts_with('/') || folder.split('/').any(|part| matches!(part, "." | "..")) || !valid_config(config) {
+        return Err(IdeError::invalid("Invalid SSH dev container folder or configuration."));
+    }
+    if ssh_folder_trust(trust, ssh, folder)? != Some(true) {
+        return Err(IdeError::unavailable("Open and trust the project over SSH before reopening it in a container."));
+    }
+    Ok(())
+}
+
+fn valid_config(config: &str) -> bool {
+    matches!(config, "" | ".devcontainer.json" | ".devcontainer/devcontainer.json")
+        || config
+            .strip_prefix(".devcontainer/")
+            .and_then(|path| path.strip_suffix("/devcontainer.json"))
+            .is_some_and(|group| !matches!(group, "" | "." | "..") && !group.contains('/'))
+}
+
+/// The same remote project location the frontend stores.
 pub fn remote_location(target: &RemoteTarget, path: &str) -> String {
     let (scheme, name) = match target {
         RemoteTarget::Ssh { config } => ("ssh", config.as_str()),
         RemoteTarget::Wsl { distro } => ("wsl", distro.as_str()),
         RemoteTarget::DevContainer { folder, .. } => ("devcontainer", folder.as_str()),
+        RemoteTarget::SshDevContainer { ssh, .. } => ("ssh-devcontainer", ssh.as_str()),
         RemoteTarget::Iroh { host } => ("iroh", host.as_str()),
     };
     let config = match target {
+        RemoteTarget::SshDevContainer { folder, config, .. } => {
+            format!(":{}:{}", encode_uri_component(folder), encode_uri_component(config))
+        }
         RemoteTarget::DevContainer { config, .. } if !config.is_empty() => format!(":{}", encode_uri_component(config)),
         _ => String::new(),
     };
@@ -519,7 +650,7 @@ pub fn remote_location(target: &RemoteTarget, path: &str) -> String {
     format!("{scheme}://{}{config}{path}", encode_uri_component(name))
 }
 
-/// The remote project a `ssh://`, `wsl://`, `devcontainer://` or `iroh://` location names.
+/// The remote project a saved location names.
 pub fn parse_remote_location(location: &str) -> Option<(RemoteTarget, String)> {
     let (kind, rest) = if let Some(rest) = location.strip_prefix("ssh://") {
         ("ssh", rest)
@@ -527,6 +658,8 @@ pub fn parse_remote_location(location: &str) -> Option<(RemoteTarget, String)> {
         ("wsl", rest)
     } else if let Some(rest) = location.strip_prefix("iroh://") {
         ("iroh", rest)
+    } else if let Some(rest) = location.strip_prefix("ssh-devcontainer://") {
+        ("ssh-devcontainer", rest)
     } else {
         ("devcontainer", location.strip_prefix("devcontainer://")?)
     };
@@ -536,6 +669,16 @@ pub fn parse_remote_location(location: &str) -> Option<(RemoteTarget, String)> {
     }
     let authority = &rest[..slash];
     let path = rest[slash..].to_owned();
+    if kind == "ssh-devcontainer" {
+        let mut parts = authority.split(':');
+        let ssh = decode_uri_component(parts.next()?)?;
+        let folder = decode_uri_component(parts.next()?)?;
+        let config = decode_uri_component(parts.next()?)?;
+        if ssh.is_empty() || !folder.starts_with('/') || parts.next().is_some() {
+            return None;
+        }
+        return Some((RemoteTarget::SshDevContainer { ssh, folder, config }, path));
+    }
     let (name, config) = if kind == "devcontainer" {
         match authority.split_once(':') {
             Some((name, config)) => (name, config),
@@ -676,7 +819,7 @@ impl SettingsDialogs {
     fn accepts(&self, event: &ide_host::plugins::PluginEvent) -> bool {
         use ide_host::plugins::PluginEvent;
         match event {
-            PluginEvent::RevealView { plugin_id, view } | PluginEvent::ViewMessage { plugin_id, view, .. } => {
+            PluginEvent::RevealView { plugin_id, view, .. } | PluginEvent::ViewMessage { plugin_id, view, .. } => {
                 self.0.lock().contains_key(&(plugin_id.clone(), view.clone()))
             }
             _ => false,
@@ -705,9 +848,37 @@ struct ClientHandler {
     channels: Channels,
     connection: Arc<std::sync::OnceLock<std::sync::Weak<Connection>>>,
     taken_over: Arc<AtomicBool>,
+    git_logins: Logins,
 }
 
 impl ClientHandler {
+    /// A Git login for the dev container this window opened, and for no other remote project.
+    fn git_login(&self, request: &LoginRequest) -> LoginReply {
+        let connection = self.connection.get().and_then(std::sync::Weak::upgrade);
+        let Some(RemoteTarget::DevContainer { folder, .. }) = connection.map(|c| c.target.clone()) else {
+            return Err(String::new());
+        };
+        let state = self.app.state::<AppState>();
+        let mut shown = None;
+        let ask = async |question: String| {
+            let Some(askpass) = state.askpass.as_ref() else { return Ok(()) };
+            let (id, answer) = askpass.ask(question.clone());
+            shown = Some(id);
+            // In the container's own window: the focused one may be another project's, or closing.
+            let window = TauriSink { app: self.app.clone(), window: Some(self.window.clone()) };
+            let kind = ide_core::event::AskpassKind::Allow;
+            window.emit(ide_core::IdeEvent::Askpass { id, prompt: question, kind, remember: false });
+            let Ok((Some(answer), _)) = answer.await else { return Ok(()) };
+            crate::commands::ssh::git_login_set(self.app.state(), folder.clone(), Some(answer == "yes"))
+        };
+        let reply = self.git_logins.answer(request, &folder, &state.global_settings, &state.data_dir, ask);
+        let reply = tauri::async_runtime::block_on(reply);
+        if let Some(id) = shown {
+            crate::commands::ssh::ssh_askpass_answer(self.app.state(), id, None, false);
+        }
+        reply
+    }
+
     /// The server's windows are this window, and the phones' windows on its project, which it
     /// knows by their own labels.
     fn deliver(&self, m: EventMessage) {
@@ -761,11 +932,23 @@ impl ClientHandler {
             .map(|c| c.project_key())
             .ok_or_else(|| (ide_jsonrpc::codes::INVALID_REQUEST, "The connection is closed".into()))
     }
+
+    /// The host whose saved passwords the server may use, whatever it asks for.
+    fn secrets_host(&self) -> Result<String, (i64, String)> {
+        let connection = self.connection.get().and_then(std::sync::Weak::upgrade);
+        connection
+            .and_then(|c| c.secrets_host.clone())
+            .ok_or_else(|| (ide_jsonrpc::codes::INVALID_REQUEST, "No passwords are kept for this remote host".into()))
+    }
 }
 
 impl Handler for ClientHandler {
     fn trace_payloads(&self) -> bool {
         false
+    }
+
+    fn on_closed(&self) {
+        self.git_logins.closed.cancel();
     }
 
     fn on_notification(&self, method: &str, params: Value) {
@@ -802,11 +985,13 @@ impl Handler for ClientHandler {
                     Err(e) => tracing::warn!("remote plugin event: {e}"),
                 }
             }
+            GIT_LOGIN_DROPPED => params.as_u64().into_iter().for_each(|id| self.git_logins.dropped(id)),
             _ => on_channel_notification(&self.channels, method, params),
         }
     }
 
     fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
+        use ide_host::client_secrets::{HOST_SECRET_REQUEST, HOST_SECRET_WRITE, HostSecret, HostSecretWrite};
         use ide_host::plugins::remote_host::{
             AUTH_REQUEST, AuthRequest, SECRET_REQUEST, SECRET_WRITE, SecretRequest, SecretWrite,
         };
@@ -816,7 +1001,10 @@ impl Handler for ClientHandler {
                 Ok(Value::Null)
             }
             // A remote plugin's request header needs a secret from this machine's keychain.
-            SECRET_REQUEST | SECRET_WRITE | AUTH_REQUEST if !self.trusted() => {
+            SECRET_REQUEST | SECRET_WRITE | AUTH_REQUEST | HOST_SECRET_REQUEST | HOST_SECRET_WRITE
+            | GIT_LOGIN_REQUEST
+                if !self.trusted() =>
+            {
                 Err((ide_jsonrpc::codes::INVALID_REQUEST, "Project is in Restricted Mode".into()))
             }
             SECRET_REQUEST => {
@@ -833,6 +1021,24 @@ impl Handler for ClientHandler {
                     self.app.state::<AppState>().plugins.remote_secret_write(Some(&self.project_key()?), request),
                 )
                 .unwrap_or(Value::Null))
+            }
+            // The remote host has no credential store of its own.
+            HOST_SECRET_REQUEST => {
+                let secret: HostSecret =
+                    serde_json::from_value(params).map_err(|e| (ide_jsonrpc::codes::INVALID_PARAMS, e.to_string()))?;
+                let value = self.app.state::<AppState>().host_secrets.get(&self.secrets_host()?, &secret);
+                Ok(serde_json::to_value(value).unwrap_or(Value::Null))
+            }
+            HOST_SECRET_WRITE => {
+                let write: HostSecretWrite =
+                    serde_json::from_value(params).map_err(|e| (ide_jsonrpc::codes::INVALID_PARAMS, e.to_string()))?;
+                let written = self.app.state::<AppState>().host_secrets.write(&self.secrets_host()?, &write);
+                Ok(serde_json::to_value(written).unwrap_or(Value::Null))
+            }
+            GIT_LOGIN_REQUEST => {
+                let request =
+                    serde_json::from_value(params).map_err(|e| (ide_jsonrpc::codes::INVALID_PARAMS, e.to_string()))?;
+                Ok(serde_json::to_value(self.git_login(&request)).unwrap_or(Value::Null))
             }
             AUTH_REQUEST => {
                 let request: AuthRequest =
@@ -926,21 +1132,6 @@ async fn download_server(
     })
     .await
     .map_err(|e| IdeError::internal(e.to_string()))?
-}
-
-/// `uname -sm` → (`linux` | `macos`, `x86_64` | `aarch64`), as Rust names them.
-pub(crate) fn platform(uname: &str) -> (String, String) {
-    let mut parts = uname.split_whitespace();
-    let os = match parts.next().unwrap_or_default().to_ascii_lowercase().as_str() {
-        "darwin" => "macos".to_owned(),
-        other => other.to_owned(),
-    };
-    let arch = match parts.next().unwrap_or_default() {
-        "arm64" => "aarch64".to_owned(),
-        "amd64" => "x86_64".to_owned(),
-        other => other.to_owned(),
-    };
-    (os, arch)
 }
 
 /// An absolute path on a server running `os`: never one this machine would read as a network
@@ -1367,15 +1558,20 @@ async fn connect(
         channels: channels.clone(),
         connection: connection_slot.clone(),
         taken_over: taken_over.clone(),
+        git_logins: Logins::new(GIT_TURNS.clone()),
     });
     let tail = crate::remote_wsl::Tail::default();
+    let mut ports = Vec::new();
     let mut exec = None;
     let mut attached = None;
     let mut iroh_conn = None;
+    let secrets_host;
     let (peer, session, host, title_tag) = match &target {
         RemoteTarget::Ssh { config: id } => {
             let config = state.ssh.config(id)?;
             let session = state.ssh.session(id).await?;
+            // The shared session may be older than a change to `~/.ssh/config`.
+            secrets_host = Some(format!("ssh:{}", session.label()));
             let attach = async {
                 let server = ensure_server(&state, &session, progress.clone()).await?;
                 progress(RemoteStage::Starting, None);
@@ -1392,6 +1588,13 @@ async fn connect(
         RemoteTarget::Wsl { distro } => {
             let bin = crate::remote_wsl::ensure_server(&state, distro, progress.clone()).await?;
             progress(RemoteStage::Starting, None);
+            secrets_host = match crate::remote_wsl::user(distro).await {
+                Ok(user) => Some(format!("wsl:{distro}:{user}")),
+                Err(e) => {
+                    tracing::warn!("saved passwords of {distro} are not available: {e}");
+                    None
+                }
+            };
             let attach_arg = if path.trim().is_empty() { "~" } else { path.trim() };
             let peer = crate::remote_wsl::spawn(distro, &bin, attach_arg, replace, handler, &tail)?;
             (peer, None, distro.clone(), format!("WSL: {distro}"))
@@ -1400,15 +1603,66 @@ async fn connect(
             let (peer, root, run, hold) =
                 crate::remote_container::connect(&state, folder, config, replace, handler, &tail, &progress).await?;
             path = root;
+            // Its folder and configuration stay the same when another image or user takes its place.
+            secrets_host = None;
             attached = Some(hold);
+            let (source, selected) = (folder.clone(), config.clone());
+            ports = tokio::task::spawn_blocking(move || {
+                ide_host::devcontainer::forward_ports(std::path::Path::new(&source), &selected)
+            })
+            .await
+            .unwrap_or_default();
             exec = Some(Arc::new(run));
             let name = std::path::Path::new(folder)
                 .file_name()
                 .map_or_else(|| folder.clone(), |n| n.to_string_lossy().into_owned());
             (peer, None, name.clone(), format!("Dev Container: {name}"))
         }
+        RemoteTarget::SshDevContainer { ssh, folder, config } => {
+            require_ssh_trust(&state.host.trust, ssh, folder, config)?;
+            let host = state.ssh.config(ssh)?.label();
+            let session = state.ssh.session(ssh).await?;
+            let attach = async {
+                let InstalledServer::Posix(server) = ensure_server(&state, &session, progress.clone()).await? else {
+                    return Err(IdeError::unavailable(
+                        "Reopening an SSH project in its dev container needs a Linux host.",
+                    ));
+                };
+                progress(RemoteStage::Container, None);
+                require_ssh_trust(&state.host.trust, ssh, folder, config)?;
+                // Only a window that lost its connection still holds this target.
+                let reattach = state.remote_dev.get(&label).filter(|c| c.target == target);
+                let request = ide_host::devcontainer_ssh::Request {
+                    folder: folder.into(),
+                    config: config.clone(),
+                    replace,
+                    reattach: reattach.and_then(|c| c.exec.as_ref().map(|exec| exec.up().clone())),
+                };
+                let opening = crate::remote_container::connect_over_ssh(
+                    &session, &host, &server, &request, handler, &tail, &progress,
+                );
+                // Dropped, it closes its channel, and with that the start on the host ends.
+                tokio::select! {
+                    biased;
+                    () = state.remote_dev.superseded(&label, attempt) => Err(IdeError::cancelled()),
+                    opened = opening => opened,
+                }
+            };
+            let (peer, opened, run) = attach.await.inspect_err(|e| {
+                if e.kind == ide_core::error::ErrorKind::TimedOut {
+                    state.ssh.forget(ssh, &session);
+                }
+            })?;
+            path = opened.up.folder;
+            ports = opened.ports;
+            secrets_host = None;
+            // Only port forwards hold the SSH session. File access goes into the container.
+            exec = Some(Arc::new(run));
+            (peer, None, host.clone(), format!("Dev Container: {host}"))
+        }
         RemoteTarget::Iroh { host: host_id } => {
             progress(RemoteStage::Starting, None);
+            secrets_host = Some(format!("iroh:{host_id}"));
             let (conn, name, send, recv) =
                 tokio::time::timeout(OPEN_TIMEOUT, state.iroh.open_rpc(host_id)).await.map_err(open_timeout)??;
             iroh_conn = Some(conn);
@@ -1417,7 +1671,12 @@ async fn connect(
         }
     };
     let client = format!("{}.{label}", desktop_id(&state));
-    let info = initialize_server(&peer, &client, &host, &tail).await?;
+    let info = initialize_server(&peer, &client, &host, &tail).await.map_err(|e| match &target {
+        RemoteTarget::SshDevContainer { .. } if peer.is_closed() && tail.text().is_empty() => {
+            crate::remote_container::connection_lost(&host)
+        }
+        _ => e,
+    })?;
     if let Some(expected) = expected {
         let actual = host_instance(&peer).await.inspect_err(|_| peer.kill())?;
         if actual != expected {
@@ -1456,6 +1715,7 @@ async fn connect(
         display_name: project.display_name.clone(),
         host: host.clone(),
         home: info.home.clone(),
+        secrets_host,
         os: info.os.clone(),
         server_arch: info.arch.clone(),
         server_version: info.version.clone(),
@@ -1476,13 +1736,19 @@ async fn connect(
         _attached: attached,
     });
     let _ = connection_slot.set(Arc::downgrade(&connection));
-    if let RemoteTarget::DevContainer { folder, config } = &target {
-        forward_configured_ports(&connection, folder, config).await;
+    forward_configured_ports(&connection, ports).await;
+    if let RemoteTarget::DevContainer { folder, .. } = &target
+        && state.global_settings.read_effective(|s| s.vcs.git.share_with_containers)
+    {
+        let lent = tokio::time::timeout(Duration::from_secs(5), lend_git_identity(&connection.peer, folder)).await;
+        if !matches!(lent, Ok(Ok(()))) {
+            tracing::warn!("Git name and email for the dev container: {lent:?}");
+        }
     }
     if !state.remote_dev.publish(&label, attempt, connection.clone()) {
         tracing::debug!("{label}: remote connection superseded");
         connection.peer.kill();
-        connection.forwards.lock().clear();
+        connection.close_forwards();
         return Err(IdeError::cancelled());
     }
     let _ = window.set_title(&format!("{} [{title_tag}]", project.display_name));
@@ -1508,7 +1774,7 @@ async fn connect(
             auth_plugins.forget_remote_loopbacks(&auth_window);
         }
         let Some(connection) = weak.upgrade() else { return };
-        connection.forwards.lock().clear();
+        connection.close_forwards();
         // Still the window's connection: not a disconnect or a replacement. If a replacement attempt
         // is currently in flight, defer the notification until it settles (discarding if it
         // succeeds, or firing if the replacement fails and leaves this dead connection active).
@@ -2096,7 +2362,7 @@ fn forward_route(target: &RemoteTarget, host: Option<&str>) -> Option<ForwardRou
     match (target, host) {
         (RemoteTarget::Ssh { .. }, None) => Some(ForwardRoute::Ssh),
         (RemoteTarget::Ssh { .. }, Some(_)) => None,
-        (RemoteTarget::DevContainer { .. }, _) => Some(ForwardRoute::Container),
+        (RemoteTarget::DevContainer { .. } | RemoteTarget::SshDevContainer { .. }, _) => Some(ForwardRoute::Container),
         (RemoteTarget::Iroh { .. }, None) => Some(ForwardRoute::Iroh),
         (RemoteTarget::Iroh { .. }, Some(_)) => None,
         (RemoteTarget::Wsl { .. }, None) => Some(ForwardRoute::Wsl),
@@ -2158,35 +2424,31 @@ async fn forward_web_url(c: &Connection, url: &str) -> IdeResult<String> {
             };
             let local = forward.port();
             c.web_forwards.lock().push((remote, forward));
+            // Lost while the port was opened: nobody closes it any more.
+            if c.peer.is_closed() {
+                c.close_forwards();
+                return Err(IdeError::unavailable("Remote project is disconnected"));
+            }
             local
         }
     };
     Ok(format!("http://127.0.0.1:{local}/{path}"))
 }
 
-/// Forwards the `forwardPorts` of the dev container's configuration (the local folder's).
-async fn forward_configured_ports(c: &Connection, folder: &str, config: &str) {
-    let local = std::path::PathBuf::from(folder);
-    let config = config.to_owned();
-    let ports = tokio::task::spawn_blocking(move || {
-        let path = match config.trim() {
-            "" => ide_workspace::devcontainer::find(&local),
-            config => Some(local.join(config)),
-        };
-        path.map(|path| {
-            ide_workspace::devcontainer::load_file(&path).map(|c| {
-                let own = c.forward_ports.into_iter().map(|port| (None, port));
-                own.chain(c.forward_host_ports.into_iter().map(|(host, port)| (Some(host), port))).collect::<Vec<_>>()
-            })
-        })
-        .transpose()
-    })
-    .await;
-    let ports = match ports {
-        Ok(Ok(Some(ports))) => ports,
-        Ok(Ok(None)) => return,
-        result => return tracing::warn!("{}: forwardPorts: {result:?}", c.host),
-    };
+/// Whose turn it is in each project, whichever window asks.
+static GIT_TURNS: std::sync::LazyLock<Turns> = std::sync::LazyLock::new(Default::default);
+
+/// Gives the container this computer's Git name and email, for what it doesn't say itself.
+async fn lend_git_identity(peer: &Peer, folder: &str) -> Result<(), String> {
+    let (folder, stop) = (std::path::PathBuf::from(folder), ide_core::CancellationToken::new());
+    let _stop = stop.clone().drop_guard();
+    let identity = tokio::task::spawn_blocking(move || ide_vcs::user_identity(&folder, &stop)).await;
+    let identity = identity.map_err(|e| e.to_string())?.map_err(|e| e.message)?;
+    peer.request::<_, Value>(GIT_IDENTITY, identity, None).await.map(drop).map_err(|e| e.to_string())
+}
+
+/// Forwards the `forwardPorts` of the dev container's configuration.
+async fn forward_configured_ports(c: &Connection, ports: Vec<ForwardKey>) {
     for key in ports {
         if c.forwards.lock().iter().any(|(forwarded, _)| *forwarded == key) {
             continue;
@@ -2277,7 +2539,7 @@ pub async fn remote_stop_backend(window: Window, state: State<'_, AppState>) -> 
         }
     }
     c.peer.kill();
-    c.forwards.lock().clear();
+    c.close_forwards();
     crate::window_groups::notify_changed(window.app_handle());
     Ok(())
 }
@@ -2732,7 +2994,7 @@ pub async fn remote_invoke(
     Ok(result.to_string())
 }
 
-/// What the New Project window may run in a distribution: no project is open there to trust.
+/// What the New Project window may run on a host: no project is open there to trust.
 const NEW_PROJECT_COMMANDS: [&str; 8] = [
     "cancel_request",
     "scaffold_catalog",
@@ -2744,15 +3006,16 @@ const NEW_PROJECT_COMMANDS: [&str; 8] = [
     "sdk_detect",
 ];
 
-/// The WSL distribution a New Project window creates its project in. Dropping it disconnects;
+/// The host a New Project window creates its project on. Dropping it disconnects;
 /// a command still running holds it until it ends.
 pub struct NewProjectHost {
-    distro: String,
+    target: RemoteTarget,
     server: tokio::sync::OnceCell<NewProjectServer>,
 }
 
 struct NewProjectServer {
     peer: Peer,
+    info: ServerInfo,
     channels: Channels,
     next_channel: std::sync::atomic::AtomicU64,
 }
@@ -2766,16 +3029,16 @@ impl Drop for NewProjectServer {
 /// [`NewProjectHost`]s by window label.
 pub type NewProjectHosts = Mutex<HashMap<String, Arc<NewProjectHost>>>;
 
-/// The window's host in `distro`: the one it has, unless that is another distribution or closed.
-fn new_project_host(hosts: &NewProjectHosts, window: &str, distro: &str) -> Arc<NewProjectHost> {
+/// Reuse the window's connection until it closes or the user chooses another host.
+fn new_project_host(hosts: &NewProjectHosts, window: &str, target: &RemoteTarget) -> Arc<NewProjectHost> {
     let mut hosts = hosts.lock();
     if let Some(host) = hosts.get(window)
-        && host.distro == distro
+        && &host.target == target
         && !host.server.get().is_some_and(|s| s.peer.is_closed())
     {
         return host.clone();
     }
-    let host = Arc::new(NewProjectHost { distro: distro.to_owned(), server: tokio::sync::OnceCell::new() });
+    let host = Arc::new(NewProjectHost { target: target.clone(), server: tokio::sync::OnceCell::new() });
     hosts.insert(window.to_owned(), host.clone());
     host
 }
@@ -2793,26 +3056,48 @@ impl Handler for ChannelHandler {
     }
 }
 
-/// Attaches to the server of `distro` without opening a project (see [`attach_for_phone`]).
-async fn attach_for_new_project(state: &AppState, window: &str, distro: &str) -> IdeResult<NewProjectServer> {
-    let bin = crate::remote_wsl::ensure_server(state, distro, Arc::new(|_, _| {})).await?;
+/// Attach without opening a project, as in [`attach_for_phone`].
+async fn attach_for_new_project(state: &AppState, target: &RemoteTarget) -> IdeResult<NewProjectServer> {
     let tail = crate::remote_wsl::Tail::default();
     let channels = Channels::default();
-    let peer = crate::remote_wsl::spawn(distro, &bin, "~", false, Arc::new(ChannelHandler(channels.clone())), &tail)?;
-    let server = NewProjectServer { peer, channels, next_channel: std::sync::atomic::AtomicU64::new(1) };
-    initialize_server(&server.peer, &format!("{}.{window}", desktop_id(state)), distro, &tail).await?;
-    Ok(server)
+    let handler = Arc::new(ChannelHandler(channels.clone()));
+    let (peer, name) = match target {
+        RemoteTarget::Wsl { distro } => {
+            let bin = crate::remote_wsl::ensure_server(state, distro, Arc::new(|_, _| {})).await?;
+            (crate::remote_wsl::spawn(distro, &bin, "~", false, handler, &tail)?, distro.clone())
+        }
+        RemoteTarget::Ssh { config } => {
+            let session = state.ssh.session(config).await?;
+            let bin = ensure_server(state, &session, Arc::new(|_, _| {})).await?;
+            (attach_ssh(&session, &bin, "~", false, handler, tail.clone()).await?, session.label().to_owned())
+        }
+        _ => return Err(IdeError::invalid("New Project requires SSH or WSL")),
+    };
+    // A previous connection may still be finishing a request after a switch away and back.
+    let client = format!("{}.new-project-{}", desktop_id(state), uuid::Uuid::new_v4());
+    let info = initialize_server(&peer, &client, &name, &tail).await.inspect_err(|_| peer.kill())?;
+    Ok(NewProjectServer { peer, info, channels, next_channel: std::sync::atomic::AtomicU64::new(1) })
 }
 
-/// Like [`remote_invoke`], for the New Project window with a location in WSL distribution
-/// `distro`: runs one of [`NEW_PROJECT_COMMANDS`] there, connecting first when needed.
+/// Probes and creation must agree on the parent directory, including a host's `~` and SFTP drives.
+fn ssh_project_location(args: &mut Value, home: &str, os: &str) -> IdeResult<()> {
+    let Some(location) = args.get_mut("location") else { return Ok(()) };
+    let path = project_folder(location.as_str().unwrap_or_default(), home, os);
+    if !server_path(&path, os) {
+        return Err(IdeError::invalid("Enter an absolute location"));
+    }
+    *location = Value::String(path);
+    Ok(())
+}
+
+/// Like [`remote_invoke`], for the New Project window on an SSH host or WSL distribution.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
 pub async fn remote_new_project_invoke(
     window: Window,
     state: State<'_, AppState>,
-    distro: String,
+    target: RemoteTarget,
     cmd: String,
     args: String,
     on_channel: Channel<ChannelFrame>,
@@ -2821,8 +3106,18 @@ pub async fn remote_new_project_invoke(
         return Err(IdeError::invalid(format!("{cmd} is not a New Project command")));
     }
     let mut args: Value = serde_json::from_str(&args).map_err(|e| IdeError::invalid(format!("arguments: {e}")))?;
-    let host = new_project_host(&state.new_project_hosts, window.label(), &distro);
-    let server = host.server.get_or_try_init(|| attach_for_new_project(&state, window.label(), &distro)).await?;
+    let host = new_project_host(&state.new_project_hosts, window.label(), &target);
+    let server = host.server.get_or_try_init(|| attach_for_new_project(&state, &target)).await?;
+    let mut cmd = cmd;
+    if matches!(target, RemoteTarget::Ssh { .. }) {
+        let location = if cmd == "scaffold_create" {
+            cmd = "scaffold_create_new".into();
+            args.get_mut("req").ok_or_else(|| IdeError::invalid("missing project request"))?
+        } else {
+            &mut args
+        };
+        ssh_project_location(location, &server.info.home, &server.info.os)?;
+    }
     for v in args.as_object_mut().into_iter().flat_map(|map| map.values_mut()) {
         if let Some(id) = v.get("$channel").and_then(Value::as_u64) {
             let channel = on_channel.clone();
@@ -2835,7 +3130,14 @@ pub async fn remote_new_project_invoke(
         }
     }
     let call = Invoke { window: SERVER_WINDOW.into(), cmd, args };
-    Ok(invoke_reply(&server.peer, call, OPEN_TIMEOUT).await?.to_string())
+    let reply = invoke_reply(&server.peer, call, OPEN_TIMEOUT).await.map_err(|e| {
+        if server.peer.is_closed() && matches!(target, RemoteTarget::Ssh { .. }) {
+            IdeError::unavailable("Lost the connection to the SSH host")
+        } else {
+            e
+        }
+    })?;
+    Ok(reply.to_string())
 }
 
 /// Where a WSL project's Linux path is on this Windows machine; `None` for other targets.
@@ -3014,7 +3316,39 @@ fn lost_connection_error(e: IdeError, c: &Connection) -> IdeError {
     if c.peer.is_closed() { IdeError::unavailable(format!("Lost the connection to {}", c.host)) } else { e }
 }
 
-// Snapshot reads are one-shot requests; a silent host must not leave them pending forever.
+// Read-only requests the user is waiting on. Saves, edits, VCS, run and
+// long searches stay unbounded: a timeout would not prove the server stopped.
+const INTERACTIVE_READ_COMMANDS: &[&str] = &[
+    "docker_detect",
+    "docker_test",
+    "lsp_completion",
+    "lsp_document_highlights",
+    "lsp_goto",
+    "lsp_goto_definition",
+    "lsp_goto_implementation",
+    "lsp_gotos",
+    "lsp_hover",
+    "lsp_hover_append",
+    "lsp_implementation_locations",
+    "lsp_implementations",
+    "lsp_inline_completion",
+    "lsp_mouse_hover",
+    "lsp_resolve_completion",
+    "lsp_signature_help",
+    "lsp_signature_info",
+    "lsp_snapshot_completion",
+    "lsp_source_definition",
+    "web_goto",
+];
+
+const INTERACTIVE_TIMEOUT_MESSAGE: &str = "The remote host did not respond. Try again.";
+
+fn interactive_read_timeout(cmd: &str) -> bool {
+    INTERACTIVE_READ_COMMANDS.contains(&cmd)
+}
+
+// Snapshot reads and interactive editor requests are one-shot; a silent host
+// must not leave them pending forever.
 async fn invoke_reply(peer: &Peer, call: Invoke, snapshot_timeout: std::time::Duration) -> IdeResult<Value> {
     let timeout = match call.cmd.as_str() {
         // The desktop still needs these replies after remote_connect publishes the session.
@@ -3026,6 +3360,14 @@ async fn invoke_reply(peer: &Peer, call: Invoke, snapshot_timeout: std::time::Du
         _ => None,
     };
     let reply = peer.request("invoke", &call, None);
+    if interactive_read_timeout(&call.cmd) {
+        // The host itself waits up to 40 s for a language server that starts or is busy
+        // (`ide-lsp`'s START_WAIT and LONG_TIMEOUT); only a silent host takes longer.
+        return tokio::time::timeout(snapshot_timeout * 2, reply)
+            .await
+            .map_err(|_| IdeError::new(ide_core::error::ErrorKind::TimedOut, INTERACTIVE_TIMEOUT_MESSAGE))?
+            .map_err(ide_host::rpc::error_from_reply);
+    }
     match timeout {
         Some(message) => tokio::time::timeout(snapshot_timeout, reply)
             .await
@@ -3043,7 +3385,8 @@ mod tests {
     fn settings_dialog_routes_are_scoped_to_the_call_and_plugin() {
         use ide_host::plugins::PluginEvent;
         let routes = SettingsDialogs::default();
-        let reveal = |id: &str, view: &str| PluginEvent::RevealView { plugin_id: id.into(), view: view.into() };
+        let reveal =
+            |id: &str, view: &str| PluginEvent::RevealView { plugin_id: id.into(), view: view.into(), anchor: None };
         let reply =
             PluginEvent::ViewMessage { plugin_id: "notes".into(), view: "password".into(), message: "ok".into() };
         let outer = routes.begin("notes", std::iter::once("password".into()));
@@ -3092,6 +3435,15 @@ mod tests {
                 RemoteTarget::DevContainer { folder: "/work/app".into(), config: String::new() },
                 "/workspaces/app",
                 "devcontainer://%2Fwork%2Fapp/workspaces/app",
+            ),
+            (
+                RemoteTarget::SshDevContainer {
+                    ssh: "dev:1".into(),
+                    folder: "/srv/my app".into(),
+                    config: ".devcontainer/py/devcontainer.json".into(),
+                },
+                "/workspaces/app",
+                "ssh-devcontainer://dev%3A1:%2Fsrv%2Fmy%20app:.devcontainer%2Fpy%2Fdevcontainer.json/workspaces/app",
             ),
             (RemoteTarget::Iroh { host: "abc123endpoint".into() }, "/home/me/app", "iroh://abc123endpoint/home/me/app"),
         ];
@@ -3305,6 +3657,40 @@ mod tests {
         peer.kill();
     }
 
+    #[tokio::test]
+    async fn interactive_reads_time_out_when_the_host_never_replies() {
+        let (client, _silent_host) = tokio::io::duplex(4096);
+        let (reader, writer) = tokio::io::split(client);
+        let peer = Peer::connect(reader, writer, Arc::new(ide_jsonrpc::NoopHandler));
+        let timeout = Duration::from_millis(10);
+        for cmd in INTERACTIVE_READ_COMMANDS {
+            let call = Invoke { window: "main".into(), cmd: (*cmd).into(), args: serde_json::json!({}) };
+            let error = invoke_reply(&peer, call, timeout).await.unwrap_err();
+            assert_eq!(error.kind, ide_core::error::ErrorKind::TimedOut, "{cmd}");
+            assert_eq!(error.message, INTERACTIVE_TIMEOUT_MESSAGE, "{cmd}");
+        }
+        peer.kill();
+    }
+
+    #[tokio::test]
+    async fn writes_vcs_and_run_commands_wait_when_the_host_never_replies() {
+        let (client, _silent_host) = tokio::io::duplex(4096);
+        let (reader, writer) = tokio::io::split(client);
+        let peer = Peer::connect(reader, writer, Arc::new(ide_jsonrpc::NoopHandler));
+        let timeout = Duration::from_millis(10);
+        for cmd in ["doc_save", "doc_edit", "doc_autosave", "vcs_commit", "run_start", "lsp_references"] {
+            assert!(!interactive_read_timeout(cmd), "{cmd}");
+            let call = Invoke { window: "main".into(), cmd: cmd.into(), args: serde_json::json!({}) };
+            let reply = invoke_reply(&peer, call, timeout);
+            tokio::pin!(reply);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(40), &mut reply).await.is_err(),
+                "{cmd} must keep waiting"
+            );
+        }
+        peer.kill();
+    }
+
     /// A server that reports its project as trusted.
     struct TrustingServer;
 
@@ -3343,6 +3729,7 @@ mod tests {
             display_name: "app".into(),
             host: "host".into(),
             home: "/home/dev".into(),
+            secrets_host: None,
             os: "linux".into(),
             server_arch: "x86_64".into(),
             server_version: env!("CARGO_PKG_VERSION").into(),
@@ -3390,14 +3777,18 @@ mod tests {
         assert!(connections.publish("main", active_attempt, active.clone()));
 
         let replacement_attempt = connections.begin("main");
-        connections.cancel("main");
+        // What it is waiting for ends with it.
+        tokio::join!(connections.superseded("main", replacement_attempt), async { connections.cancel("main") });
         assert!(Arc::ptr_eq(&connections.get("main").unwrap(), &active));
 
         let replacement = Arc::new(connected(RemoteTarget::Ssh { config: "b".into() }, "/srv/b"));
         assert!(!connections.publish("main", replacement_attempt, replacement.clone()));
         assert!(Arc::ptr_eq(&connections.get("main").unwrap(), &active));
 
-        active.peer.kill();
+        active.forwards.lock().push(((None, 80), Forward::Wsl(80)));
+        active.web_forwards.lock().push((81, Forward::Wsl(81)));
+        connections.disconnect("main");
+        assert!(active.forwards.lock().is_empty() && active.web_forwards.lock().is_empty());
         replacement.peer.kill();
     }
 
@@ -3469,6 +3860,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ssh_dev_containers_follow_their_source_project_but_route_inside_the_container() {
+        let tmp = tempfile::tempdir().unwrap();
+        let trust = ide_host::trust::TrustStore::load(tmp.path(), tmp.path());
+        let source = connected(RemoteTarget::Ssh { config: "box".into() }, "/srv/app");
+        let target =
+            RemoteTarget::SshDevContainer { ssh: "box".into(), folder: source.root.clone(), config: String::new() };
+        let container = connected(target.clone(), "/workspace");
+        assert!(require_ssh_trust(&trust, "box", "/srv/app", "").is_err());
+        trust.decide_remote(&source.target_key(), &source.root, true, false).unwrap();
+        assert!(require_ssh_trust(&trust, "box", "/srv/app", ".devcontainer/py/devcontainer.json").is_ok());
+        assert!(require_ssh_trust(&trust, "another", "/srv/app", "").is_err());
+        assert!(require_ssh_trust(&trust, "box", "/srv/app", "../other/devcontainer.json").is_err());
+        assert_eq!(container.trusted_here(&trust), Some(true));
+        assert_eq!(forward_route(&target, None), Some(ForwardRoute::Container));
+        assert_eq!(forward_route(&target, Some("db")), Some(ForwardRoute::Container));
+        assert_ne!(source.project_key(), container.project_key());
+        trust.decide_remote(&source.target_key(), &source.root, false, false).unwrap();
+        assert_eq!(container.trusted_here(&trust), Some(false));
+        assert!(parse_remote_location("ssh-devcontainer://box/workspaces/app").is_none());
+    }
+
+    #[tokio::test]
+    async fn reopening_an_ssh_container_finds_its_window_by_source_even_before_up() {
+        let connections = Connections::default();
+        let target = |ssh: &str, config: &str| RemoteTarget::SshDevContainer {
+            ssh: ssh.into(),
+            folder: "/srv/app".into(),
+            config: config.into(),
+        };
+        let attempt = connections.begin("project");
+        let container = Arc::new(connected(target("box", ""), "/workspaces/app"));
+        assert!(connections.publish("project", attempt, container.clone()));
+        assert_eq!(connections.window_of(&target("box", ""), "/srv/app").as_deref(), Some("project"));
+        assert!(connections.window_of(&target("other", ""), "/srv/app").is_none());
+        assert!(connections.window_of(&target("box", ".devcontainer/db/devcontainer.json"), "/srv/app").is_none());
+        assert!(connections.window_of(&RemoteTarget::Ssh { config: "box".into() }, "/srv/app").is_none());
+        connections.disconnect("project");
+        assert!(connections.window_of(&target("box", ""), "/srv/app").is_none());
+    }
+
+    #[tokio::test]
     async fn a_dev_container_follows_its_local_folder() {
         let tmp = tempfile::tempdir().unwrap();
         let folder = tmp.path().join("app");
@@ -3481,6 +3913,18 @@ mod tests {
         trust.decide(&folder, true, false).unwrap();
         assert_eq!(c.trusted_here(&trust), Some(true));
         assert!(c.authorize(&trust, TrustClass::Trusted).is_ok());
+    }
+
+    #[test]
+    fn new_project_location_uses_the_ssh_servers_home_and_drives() {
+        let mut args = serde_json::json!({ "location": "~/work" });
+        ssh_project_location(&mut args, "/home/dev", "linux").unwrap();
+        assert_eq!(args["location"], "/home/dev/work");
+        args["location"] = "C:/local".into();
+        assert!(ssh_project_location(&mut args, "/home/dev", "linux").is_err());
+        args["location"] = "/C:/work".into();
+        ssh_project_location(&mut args, "C:/Users/dev", "windows").unwrap();
+        assert_eq!(args["location"], "C:/work");
     }
 
     #[test]
@@ -3538,6 +3982,7 @@ mod tests {
 }
 
 ide_command::desktop_domain!(
+    remote_bootstrap_folders,
     remote_bootstrap_list,
     remote_cancel_connect,
     remote_connect,

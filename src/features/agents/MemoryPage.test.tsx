@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type {
   AgentMemoryCatalog,
   AgentMemoryEntry,
@@ -12,6 +12,7 @@ import type {
   PromoteAgentMemoryInput,
 } from "@/bindings";
 import { closeSettings } from "@/features/settings/model/staging";
+import { _resetI18nForTests, setLocale } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { SettingsFormContext, type SettingsForm } from "@/workbench/contributions";
 import { MemoryPage, type MemoryBackend } from "./MemoryPage";
@@ -307,5 +308,24 @@ describe("MemoryPage (Rules & Memory)", () => {
 
     expect(screen.getByText("3 rollouts")).toBeInTheDocument();
     expect(screen.queryByText("0 notes")).toBeNull();
+  });
+
+  describe("in another language", () => {
+    beforeEach(async () => {
+      await act(() => setLocale("ru"));
+    });
+    afterEach(() => act(() => _resetI18nForTests()));
+
+    it("translates why a rule was not created", async () => {
+      const { backend } = createBackend();
+      backend.create = vi.fn(async () =>
+        Promise.reject(new Error("Memory name must not contain path separators or `..`")),
+      );
+      render(<MemoryPage backend={backend} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Добавить правило или инструкцию…" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "Содержимое" }), { target: { value: "x" } });
+      fireEvent.click(screen.getByRole("button", { name: "Создать" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("В имени не должно быть разделителей пути и `..`");
+    });
   });
 });

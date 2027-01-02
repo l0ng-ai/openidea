@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   fileHref,
   findAll,
+  findRangeFilter,
   findRanges,
   formatClockTooltip,
   formatDuration,
@@ -9,7 +10,6 @@ import {
   formatSentAt,
   formatTimeDivider,
   formatTimeRange,
-  isFindRangeShown,
   isLongTurn,
   pathLink,
   quoteText,
@@ -354,6 +354,11 @@ describe("finding", () => {
     expect(findAll("Abc abc ABC", "abc")).toEqual([0, 4, 8]);
     expect(findAll("aaa", "")).toEqual([]);
   });
+  it("keeps literal matches in the original text after a dotted capital I", () => {
+    const root = document.createElement("div");
+    root.textContent = "İstanbul A+B a+b";
+    expect(findRanges(root, "a+b").map((range) => range.toString())).toEqual(["A+B", "a+b"]);
+  });
   it("maps matches to DOM ranges", () => {
     const root = document.createElement("div");
     root.innerHTML = "<p>one <code>two</code> one</p>";
@@ -375,13 +380,25 @@ describe("finding", () => {
 
     // Simulate WebKit's content-visibility: hidden on closed <details>, where getClientRects() stays non-empty.
     for (const r of ranges) r.getClientRects = () => [new DOMRect(0, 0, 10, 10)] as unknown as DOMRectList;
-    expect(ranges.filter((r) => isFindRangeShown(r, root)).map((r) => r.startContainer.parentElement?.tagName)).toEqual(
-      ["SUMMARY", "P"],
-    );
+    expect(ranges.filter(findRangeFilter(root)).map((r) => r.startContainer.parentElement?.tagName)).toEqual([
+      "SUMMARY",
+      "P",
+    ]);
 
     for (const d of root.querySelectorAll("details")) d.open = true;
-    expect(ranges.filter((r) => isFindRangeShown(r, root)).map((r) => r.startContainer.parentElement?.tagName)).toEqual(
-      ["DIV", "SUMMARY", "PRE", "P"],
-    );
+    expect(ranges.filter(findRangeFilter(root)).map((r) => r.startContainer.parentElement?.tagName)).toEqual([
+      "DIV",
+      "SUMMARY",
+      "PRE",
+      "P",
+    ]);
+  });
+  it("asks for styles only around the matches, once per element", () => {
+    const root = document.createElement("div");
+    root.innerHTML = `${"<p>other <code>text</code></p>".repeat(50)}<p>${"match <b>match</b> ".repeat(20)}</p>`;
+    const style = vi.spyOn(window, "getComputedStyle");
+    expect(findRanges(root, "match")).toHaveLength(40);
+    expect(style).toHaveBeenCalledTimes(21);
+    style.mockRestore();
   });
 });

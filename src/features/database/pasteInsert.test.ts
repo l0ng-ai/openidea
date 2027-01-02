@@ -14,6 +14,15 @@ const parse = (text: string, target: string, columns: string[], driver: DbDriver
   parseInsertPaste(text, driver, target, columns);
 
 describe("pasting Copy as INSERT into a new row", () => {
+  it("reads doubled closing brackets in SQL Server identifiers", () => {
+    const text = "INSERT INTO [sales] ([Cost [USD]]]) VALUES (12);";
+    expect(parse(text, "sales", ["Cost [USD]"], "sqlServer")).toEqual({
+      kind: "row",
+      values: new Map([["Cost [USD]", "12"]]),
+    });
+    expect(parse(text, "sales", ["Cost [USD]"], "sqlite")).toEqual({ kind: "invalid" });
+  });
+
   it("maps columns by name and keeps quotes, commas, backslashes, NULL and empty text", () => {
     const text = sql(
       "postgres",
@@ -37,6 +46,16 @@ describe("pasting Copy as INSERT into a new row", () => {
         ["name", "O'Hara, Jr.\\x"],
       ]),
     });
+  });
+
+  it("round-trips SQL Server Unicode literals from Copy as INSERT", () => {
+    const text = sql("sqlServer", "users", [{ name: "name", type: "nvarchar" }], ["O'林"]);
+    expect(text).toContain("N'O''林'");
+    expect(parse(text, "users", ["name"], "sqlServer")).toEqual({
+      kind: "row",
+      values: new Map([["name", "O'林"]]),
+    });
+    expect(parse(text, "users", ["name"], "sqlite")).toEqual({ kind: "invalid" });
   });
 
   it("keeps an empty string apart from NULL", () => {
