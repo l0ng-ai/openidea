@@ -1,4 +1,5 @@
 import { useProject } from "@/platform/project";
+import { playTerminalBell } from "@/platform/sound";
 import { workflowSettings } from "@/platform/workflowSettings";
 import {
   applySettingsToAll,
@@ -42,6 +43,7 @@ const workbench = vi.hoisted(() => ({
 
 const clipboard = vi.hoisted(() => ({ writeClipboardText: vi.fn(async (_text: string) => undefined) }));
 
+vi.mock("@/platform/sound", () => ({ playTerminalBell: vi.fn() }));
 vi.mock("@/platform/ipc", () => ({ call: ipc.call, commands: ipc.commands, isTauri: () => true }));
 vi.mock("@/platform/clipboard", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -932,6 +934,25 @@ describe("terminal tab spinner state (#3831)", () => {
       await new Promise<void>((resolve) => session.term.write(chunk, resolve));
     }
   };
+
+  it("uses the current bell settings for BEL in a running session, ignoring OSC terminators", async () => {
+    const session = new TerminalSession({ key: "s-bell", cwd: "/repo", onChange() {}, onFocus() {} });
+    const { settings } = useProject.getState();
+    try {
+      useProject.setState({ settings: { terminal: { audibleBell: true } } } as never);
+      await feed(session, "\x1b]9;4;3\x07", "\x07");
+      expect(playTerminalBell).toHaveBeenCalledExactlyOnceWith(50);
+      useProject.setState({ settings: { terminal: { bellVolume: 80 } } } as never);
+      await feed(session, "\x07");
+      expect(playTerminalBell).toHaveBeenLastCalledWith(80);
+      useProject.setState({ settings: { terminal: { audibleBell: false, bellVolume: 80 } } } as never);
+      await feed(session, "\x07");
+      expect(playTerminalBell).toHaveBeenCalledTimes(2);
+    } finally {
+      useProject.setState({ settings });
+      session.dispose();
+    }
+  });
 
   it("lets a program's OSC 9;4 progress decide the spinner over the OSC 133 boundaries", async () => {
     const session = new TerminalSession({ key: "s-progress", cwd: "/repo", onChange() {}, onFocus() {} });

@@ -5,6 +5,7 @@
 mod algorithms;
 pub mod askpass;
 pub mod filesystem;
+pub mod folders;
 pub mod ftp;
 pub mod git_creds;
 pub mod manager;

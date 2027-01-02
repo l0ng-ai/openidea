@@ -55,6 +55,7 @@ import { ScopesDialogOverlay, showScopesDialog } from "./find/ScopesDialog";
 import { hideFindPopup, parseFindArg, runFindPopupCommand, showFindPopup, useFindPopup } from "./find/store";
 import {
   disposeFindWindow,
+  findTreeActions,
   openEditorResults,
   rerunActiveFindTab,
   rerunFindTab,
@@ -503,6 +504,24 @@ export function activate(): void | (() => void) {
         icon: "refresh",
         when: "projectOpen && activeToolWindow == 'find'",
         run: rerunActiveFindTab,
+      },
+      {
+        id: "find.expandAll",
+        title: "Expand All",
+        category: "Find",
+        icon: "expand-all",
+        when: "projectOpen && activeToolWindow == 'find'",
+        keyWhen: "!embeddedEditorFocus && !findBarFocus",
+        run: () => findTreeActions.setAll?.(false),
+      },
+      {
+        id: "find.collapseAll",
+        title: "Collapse All",
+        category: "Find",
+        icon: "collapse-all",
+        when: "projectOpen && activeToolWindow == 'find'",
+        keyWhen: "!embeddedEditorFocus && !findBarFocus",
+        run: () => findTreeActions.setAll?.(true),
       },
       {
         // IDEA's ExportToTextFile in the Find tool window (Alt+O in the results' context menu).

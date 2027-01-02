@@ -21,6 +21,11 @@ describe("fileReferenceAt", () => {
     expect(at(7, 10)).toMatchObject({ value: "2026-11-10T135253.200.json", response: true });
   });
 
+  it("finds the file whose variables are substituted", () => {
+    expect(fileReferenceAt(Text.of(["<@ ./body.json"]), 5)).toMatchObject({ value: "./body.json", from: 3, to: 14 });
+    expect(fileReferenceAt(Text.of(["<@./body.json"]), 5)).toBeNull();
+  });
+
   it("ignores inline handler scripts, the marker itself and other lines", () => {
     expect(at(5, 6)).toBeNull();
     expect(at(7, 0)).toBeNull();

@@ -408,6 +408,9 @@ web = "web/index.html"
 frames = ["https://play.example.com"]   # up to 16 origins
 ```
 
+For local servers with dynamic ports, `http://localhost:*` and `http://127.0.0.1:*`
+are also allowed with the corresponding `net:<host>` capability.
+
 The pages of that directory get `frame-src` with the declared origins the user granted;
 an origin whose capability is declined or revoked is left out, and without `frames` a page
 can embed nothing. The embedded page keeps the frame's sandbox (scripts, an opaque origin,

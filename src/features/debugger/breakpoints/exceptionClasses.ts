@@ -88,7 +88,22 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 
 function scheduleSync() {
   clearTimeout(timer);
-  timer = setTimeout(() => void syncExceptionClasses(), 120);
+  timer = setTimeout(() => void flushExceptionClasses(), 120);
+}
+
+let sending: Promise<void> | undefined;
+
+/**
+ * Sends a pending list now and waits for one on its way: a starting session takes the list the
+ * backend has, which can be a closed window's.
+ */
+export async function flushExceptionClasses() {
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    timer = undefined;
+    sending = syncExceptionClasses();
+  }
+  await sending;
 }
 
 async function syncExceptionClasses() {

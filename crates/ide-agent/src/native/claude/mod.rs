@@ -31,9 +31,9 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use translate::{Translator, Update};
 
-use crate::SESSION_STATE_UPDATE;
 use crate::provider::ProviderSpec;
 use crate::security;
+use crate::{AgentSubagentType, SESSION_STATE_UPDATE, SUBAGENT_TYPES_UPDATE};
 
 /// How long the CLI gets to answer a control request.
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -98,16 +98,17 @@ pub(crate) fn connect_remote(
     Ok(super::serve(shim, client))
 }
 
-/// What discovery found: ACP `availableCommands`, `configOptions` for the configured model,
-/// and each model's settings (effort, ultracode) by model value.
+/// What discovery found: ACP `availableCommands`, the subagents, `configOptions` for the
+/// configured model, and each model's settings (effort, ultracode) by model value.
 pub(crate) struct Discovered {
     pub commands: Vec<Value>,
+    pub subagent_types: Vec<AgentSubagentType>,
     pub options: Value,
     pub settings: Vec<(String, Vec<Value>)>,
 }
 
-/// Discover the slash commands and the model, mode, effort and ultracode options without a
-/// prompt, ACP session, or pending session file.
+/// Discover the slash commands, the subagents and the model, mode, effort and ultracode options
+/// without a prompt, ACP session, or pending session file.
 pub(crate) async fn discover(spec: ProviderSpec, cwd: PathBuf) -> Result<Discovered, String> {
     tokio::time::timeout(DISCOVER_TIMEOUT, async move {
         let spec = tokio::task::spawn_blocking(move || {
@@ -165,6 +166,7 @@ pub(crate) async fn discover(spec: ProviderSpec, cwd: PathBuf) -> Result<Discove
         settings.no_bypass = no_bypass;
         Ok(Discovered {
             commands: settings.commands.clone(),
+            subagent_types: settings.subagent_types.clone(),
             options: settings.options(),
             settings: settings.settings_by_model(),
         })
@@ -293,6 +295,7 @@ struct State {
     /// When the usage limit the CLI last reported as reached resets.
     limit_resets_ms: Option<f64>,
     subscription: Option<String>,
+    account: Option<String>,
     terminal_only: Vec<String>,
     titled: bool,
     /// A title is being read or generated.
@@ -630,6 +633,7 @@ impl Shim {
                 cancel_at: None,
                 limit_resets_ms: None,
                 subscription: None,
+                account: None,
                 terminal_only: Vec::new(),
                 titled: false,
                 titling: false,
@@ -840,6 +844,7 @@ impl Shim {
                 update["plan"] = json!(session.st.lock().subscription);
                 Ok(update)
             }
+            "_openidea/account" => Ok(json!(self.session(&params)?.st.lock().account)),
             "_openidea/context_usage" => {
                 let session = self.session(&params)?;
                 let proc = session.st.lock().proc.clone().ok_or_else(|| internal("Claude Code is not running"))?;
@@ -1038,6 +1043,12 @@ impl Session {
             old.kill.cancel();
             old.end();
         }
+        let saved = match &start {
+            Start::New { .. } => None,
+            Start::Resume { id, .. } | Start::Fork { from: id, .. } => {
+                shim.transcript(&self.cwd, id).and_then(|path| history::saved_tokens(&path))
+            }
+        };
         let mut args = shim.config.args.clone();
         if let Some(config) = &self.mcp_config {
             args.extend(["--mcp-config".to_owned(), config.to_string_lossy().into_owned()]);
@@ -1163,10 +1174,11 @@ impl Session {
         let chosen = {
             let mut st = self.st.lock();
             st.subscription = init.pointer("/account/subscriptionType").and_then(Value::as_str).map(str::to_owned);
+            st.account = init.pointer("/account/email").and_then(Value::as_str).map(str::to_owned);
             st.settings = Settings::from_cli(&init, &applied);
             st.settings.no_bypass = no_bypass;
             st.proc = Some(proc.clone());
-            st.tr.new_process();
+            st.tr.new_process(saved.unwrap_or_default());
             st.start = start;
             st.chosen.clone()
         };
@@ -1221,17 +1233,27 @@ impl Session {
         Ok(())
     }
 
+    /// Reports the slash commands and the subagents.
     fn announce_commands(self: &Arc<Self>) {
         let me = self.clone();
         // After the response that makes the session known.
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(20)).await;
-            let commands = me.st.lock().settings.commands.clone();
+            let (commands, subagent_types) = {
+                let st = me.st.lock();
+                (st.settings.commands.clone(), st.settings.subagent_types.clone())
+            };
             if let Some(shim) = me.shim() {
-                shim.notify(vec![Update {
-                    session: me.id.clone(),
-                    update: json!({ "sessionUpdate": "available_commands_update", "availableCommands": commands }),
-                }]);
+                shim.notify(vec![
+                    Update {
+                        session: me.id.clone(),
+                        update: json!({ "sessionUpdate": "available_commands_update", "availableCommands": commands }),
+                    },
+                    Update {
+                        session: me.id.clone(),
+                        update: json!({ "sessionUpdate": SUBAGENT_TYPES_UPDATE, "subagentTypes": subagent_types }),
+                    },
+                ]);
             }
         });
     }

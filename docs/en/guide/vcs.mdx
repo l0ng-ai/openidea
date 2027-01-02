@@ -56,7 +56,9 @@ Turn off **View Options › Show Unversioned Files Separately** to list untracke
 <Steps>
   <Step title="Choose what to commit">
     Check the files to include. Unversioned files and conflicts are not included by default, and only the active
-    changelist is checked. `Space` toggles the selected item. A partially staged file includes only its staged hunks.
+    changelist is checked. `Space` toggles the selected item. A partially staged file includes only its staged hunks
+    by default; uncheck and check it again to include the whole file. One you edit after **Undo Commit** is included whole
+    while the project stays open.
   </Step>
   <Step title="Write the message">
     Type in the message box. The **Commit Message History** button (or `⌃M` / `Ctrl+M`) offers your last 20 messages.
@@ -126,7 +128,7 @@ For modified lines, the popup highlights the old words and the editor highlights
 ## Roll back, add and ignore
 
 - **Rollback…** opens **Rollback Changes**: pick the files, optionally **Delete local copies of added files**.
-- **Add to VCS** adds untracked files. When you create or delete files, OpenIDEA asks whether to add or remove them in Git; change this under **Settings › Version Control › Confirmation**.
+- **Add to VCS** adds untracked files. A path that `.gitignore` hides is not in the Changes list: naming it asks whether to add it anyway, and accepting force-adds it. When you create or delete files, OpenIDEA asks whether to add or remove them in Git; change this under **Settings › Version Control › Confirmation**.
 - **Add to .gitignore** writes a rule to the nearest `.gitignore` or to `.git/info/exclude`.
 
 ## Diff viewer

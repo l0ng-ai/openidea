@@ -585,7 +585,8 @@ function ConfigChooser() {
                       onClick={(e) => {
                         e.stopPropagation();
                         close();
-                        running.rerun?.();
+                        if (running.debug) void executeAction("run.debugConfig", c);
+                        else void startRun(c);
                       }}
                     />
                     <IconButton

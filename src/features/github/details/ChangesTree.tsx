@@ -14,8 +14,10 @@ import { dirKeys, type FileTreeNode } from "@/features/vcs/fileTree";
 import { filesUnder } from "@/features/vcs/logChanges";
 import { dirName, fileCount, KIND_COLOR, renameFrom } from "@/features/vcs/model";
 import { useTx } from "@/platform/i18n";
+import { repositoryPath } from "@/platform/paths";
 import { basename } from "@/platform/project";
-import { Icon, Tree, fileIconName, showContextMenu, T, type MenuItem, type TreeHandle } from "@/ui";
+import { Icon, Tree, showContextMenu, T, type MenuItem, type TreeHandle } from "@/ui";
+import { ChangedFileIcon } from "@/ui/ChangedFileIcon";
 import { editorService } from "@/workbench/contributions";
 import type { GHCommitFile, GHPullRequestFileViewedState, GHPullRequestReviewThread } from "../api/types";
 import { openPullRequestFileDiff } from "../data/local";
@@ -203,6 +205,11 @@ export function ChangesTree({ number, files, commitSha, viewedState, threads, ch
   );
 }
 
+function inReviewRoot(path: string): string | null {
+  const root = reviewRoot();
+  return root && repositoryPath(root, path);
+}
+
 function ChangeRow(props: {
   node: Node;
   flat: boolean;
@@ -218,7 +225,11 @@ function ChangeRow(props: {
   const f = node.file;
   const name = f ? (
     <>
-      <Icon name={fileIconName(node.name)} size={16} className={styles.fileIcon} />
+      <ChangedFileIcon
+        path={changeKind(f) === "deleted" ? null : inReviewRoot(f.filename)}
+        name={node.name}
+        className={styles.fileIcon}
+      />
       <span className={styles.fileName} style={{ color: KIND_COLOR[changeKind(f)] }}>
         {node.name}
       </span>

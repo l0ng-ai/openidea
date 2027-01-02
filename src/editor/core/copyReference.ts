@@ -139,7 +139,7 @@ export interface PropertiesEntry {
  * The `.properties` entry on `line` (`task.pool.corePoolSize = 8`); null on a comment or blank line,
  * or with a malformed `\uXXXX` in the key (which `java.util.Properties` rejects).
  */
-function propertiesEntry(line: string): PropertiesEntry | null {
+export function propertiesEntry(line: string): PropertiesEntry | null {
   const text = line.replace(/^[ \t\f]+/, "");
   if (!text || text[0] === "#" || text[0] === "!") return null;
   const key = unescapeProperties(text, /[=: \t\f]/);
@@ -154,13 +154,13 @@ export function propertiesKey(line: string): string | null {
 }
 
 /** An odd run of trailing backslashes continues the entry on the next line. */
-function continues(line: string): boolean {
+export function continues(line: string): boolean {
   let n = 0;
   while (n < line.length && line[line.length - 1 - n] === "\\") n++;
   return n % 2 === 1;
 }
 
-type Lines = { readonly lines: number; line(n: number): { text: string } };
+export type Lines = { readonly lines: number; line(n: number): { text: string } };
 
 /**
  * The `.properties` entry covering 1-based line `at` of `doc`, which starts on an earlier

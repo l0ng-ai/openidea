@@ -209,6 +209,13 @@ async fn checkout_reloads_clean_open_documents_before_returning() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_revision_reloads_clean_open_documents_before_returning() {
+    let f = Fixture::new().await;
+    vcs::vcs_restore_revision(&f.host, "main", vec![f.path.clone()], "other".into()).await.unwrap();
+    f.assert_clean(OTHER);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rollback_reloads_clean_open_documents_before_returning() {
     let f = Fixture::new().await;
     f.saved_edit(&format!("{ORIGINAL}\n"));

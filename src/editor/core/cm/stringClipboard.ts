@@ -132,7 +132,7 @@ function readEscape(text: string, at: number, language: string, slash = false): 
   let numeric: RegExpExecArray | null = null;
   let radix = 16;
   if (ch === "u") {
-    if (language === "rust") numeric = /^u\{([\da-fA-F][\da-fA-F_]{0,6})\}/.exec(rest);
+    if (language === "rust") numeric = /^u\{((?:[\da-fA-F]_*){1,6})\}/.exec(rest);
     else if (language === "swift") numeric = /^u\{([\da-fA-F]{1,8})\}/.exec(rest);
     else if (language === "ruby") numeric = /^u\{\s*([\da-fA-F]{1,6})\s*\}/.exec(rest);
     else if (JS.has(language)) numeric = /^u\{([\da-fA-F]+)\}/.exec(rest);

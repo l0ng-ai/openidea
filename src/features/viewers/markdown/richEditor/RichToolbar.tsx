@@ -11,6 +11,7 @@ import { useEffect, useRef, useState, type MouseEvent } from "react";
 import type { Editor } from "@tiptap/react";
 import clsx from "clsx";
 import { tx } from "@/platform/i18n";
+import { shortcutLabel } from "@/platform/keymap";
 import { Icon, type IconName } from "@/ui";
 import { activeTableColumnInfo, setGfmColumnAlignment } from "./schema";
 import styles from "./MarkdownRichEditor.module.css";
@@ -18,9 +19,11 @@ import styles from "./MarkdownRichEditor.module.css";
 interface RichToolbarProps {
   editor: Editor;
   readOnly: boolean;
+  linkEditorOpen: boolean;
+  onOpenLinkEditor: () => void;
 }
 
-type PopoverKind = "heading" | "link" | "image" | null;
+type PopoverKind = "heading" | "image" | null;
 
 const HEADING_LEVELS = [1, 2, 3, 4, 5, 6] as const;
 
@@ -28,14 +31,14 @@ function keepSelection(e: MouseEvent) {
   e.preventDefault();
 }
 
-export function RichToolbar({ editor, readOnly }: RichToolbarProps) {
+export function RichToolbar({ editor, readOnly, linkEditorOpen, onOpenLinkEditor }: RichToolbarProps) {
   // Force toolbar re-render on editor selection/transaction changes so active states stay exact.
   const [, setTick] = useState(0);
   const [popover, setPopover] = useState<PopoverKind>(null);
-  const [linkUrl, setLinkUrl] = useState("");
   const [imageSrc, setImageSrc] = useState("");
   const [imageAlt, setImageAlt] = useState("");
   const wrapRef = useRef<HTMLDivElement>(null);
+  const skipNextLinkClickRef = useRef(false);
 
   useEffect(() => {
     const bump = () => setTick((n) => n + 1);
@@ -72,24 +75,14 @@ export function RichToolbar({ editor, readOnly }: RichToolbarProps) {
   const activeHeading = HEADING_LEVELS.find((lvl) => editor.isActive("heading", { level: lvl })) ?? null;
   const tableInfo = activeTableColumnInfo(editor);
 
+  const linkShortcut = shortcutLabel("markdown.createLink");
   const openLinkPopover = () => {
-    if (popover === "link") {
-      setPopover(null);
+    if (skipNextLinkClickRef.current) {
+      skipNextLinkClickRef.current = false;
       return;
     }
-    const existing = editor.getAttributes("link").href;
-    setLinkUrl(typeof existing === "string" ? existing : "");
-    setPopover("link");
-  };
-
-  const applyLink = () => {
-    const trimmed = linkUrl.trim();
-    if (!trimmed) {
-      editor.chain().focus().extendMarkRange("link").unsetLink().run();
-    } else {
-      editor.chain().focus().extendMarkRange("link").setLink({ href: trimmed }).run();
-    }
     setPopover(null);
+    onOpenLinkEditor();
   };
 
   const openImagePopover = () => {
@@ -211,9 +204,21 @@ export function RichToolbar({ editor, readOnly }: RichToolbarProps) {
         {toolBtn("md-inline-code", tx("Inline code"), () => editor.chain().focus().toggleCode().run(), {
           active: editor.isActive("code"),
         })}
-        {toolBtn("md-link", tx("Link"), openLinkPopover, {
-          active: editor.isActive("link") || popover === "link",
-        })}
+        <button
+          type="button"
+          className={clsx(styles.toolBtn, (editor.isActive("link") || linkEditorOpen) && styles.toolBtnActive)}
+          aria-label={tx("Link")}
+          aria-pressed={editor.isActive("link") || linkEditorOpen}
+          title={linkShortcut ? `${tx("Link")} (${linkShortcut})` : tx("Link")}
+          disabled={readOnly}
+          onPointerDown={() => {
+            skipNextLinkClickRef.current = linkEditorOpen;
+          }}
+          onMouseDown={keepSelection}
+          onClick={openLinkPopover}
+        >
+          <Icon name="md-link" size={15} />
+        </button>
 
         <span className={styles.toolSep} aria-hidden="true" />
 
@@ -258,46 +263,6 @@ export function RichToolbar({ editor, readOnly }: RichToolbarProps) {
           active: popover === "image",
         })}
       </div>
-
-      {/* Inline Link popover */}
-      {popover === "link" && !readOnly && (
-        <div className={styles.popoverBar} role="dialog" aria-label={tx("Link")}>
-          <input
-            type="text"
-            className={styles.popoverInput}
-            value={linkUrl}
-            placeholder={tx("https://example.com or ./file.md")}
-            aria-label={tx("Link URL")}
-            autoFocus
-            onChange={(e) => setLinkUrl(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                applyLink();
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                setPopover(null);
-                editor.commands.focus();
-              }
-            }}
-          />
-          <button type="button" className={styles.popoverPrimaryBtn} onClick={applyLink}>
-            {tx("Apply")}
-          </button>
-          {editor.isActive("link") && (
-            <button
-              type="button"
-              className={styles.popoverGhostBtn}
-              onClick={() => {
-                editor.chain().focus().extendMarkRange("link").unsetLink().run();
-                setPopover(null);
-              }}
-            >
-              {tx("Remove")}
-            </button>
-          )}
-        </div>
-      )}
 
       {/* Inline Image popover */}
       {popover === "image" && !readOnly && (

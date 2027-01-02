@@ -357,6 +357,65 @@ describe("Python string conversions keep the code valid", () => {
     expect((await convert(`"a" + str(a or (lambda: 1))`)).fString).toBe(`f"a{a or (lambda: 1)}"`);
   });
 
+  it("does not turn a brace or a percent sign written as an escape into a field", async () => {
+    const braces = ["\\x7b", "\\x7D", "\\173", "\\u007b", "\\U0000007d", "\\N{LEFT CURLY BRACKET}", "\\\\\\x7b"];
+    const fromPercent = await Promise.all(braces.map((b) => convert(`"${b}%s" % x`)));
+    const fromFormat = await Promise.all(braces.map((b) => convert(`"${b}${b}{}".format(x)`)));
+    for (const [i, b] of braces.entries()) {
+      // An f-string reads its fields before the escapes.
+      expect(fromPercent[i], b).toEqual({ fString: `f"${b}{x}"` });
+      expect(fromFormat[i], b).toEqual({});
+    }
+    const percents = ["\\x25", "\\45", "\\045", "\\u0025", "\\U00000025", "\\N{PERCENT SIGN}"];
+    const results = await Promise.all(percents.map((p) => convert(`"${p}${p} %s" % x`)));
+    for (const [i, p] of percents.entries()) expect(results[i], p).toEqual({});
+  });
+
+  it("converts strings where the backslash is not such an escape", async () => {
+    expect(await convert(String.raw`r"\x7b%s" % x`)).toEqual({
+      fString: String.raw`rf"\x7b{x}"`,
+      format: String.raw`r"\x7b{}".format(x)`,
+    });
+    expect(await convert(String.raw`"\\x7b\\x25%s" % x`)).toEqual({
+      fString: String.raw`f"\\x7b\\x25{x}"`,
+      format: String.raw`"\\x7b\\x25{}".format(x)`,
+    });
+    expect((await convert(String.raw`"\\x7b{}".format(x)`)).fString).toBe(String.raw`f"\\x7b{x}"`);
+    expect((await convert(String.raw`r"\x7b{}".format(x)`)).fString).toBe(String.raw`rf"\x7b{x}"`);
+  });
+
+  it("leaves a field that prints its own source alone", async () => {
+    expect(await convert(`f"{'%s' % x=}"`, 4)).toEqual({});
+    expect(await convert(`f"{'{}'.format(x)=}"`, 4)).toEqual({});
+    expect((await convert(`f"{'%s' % x}"`, 4)).fString).toBe(`f'{x}'`);
+    expect((await convert(`f"{'{}'.format(x)}"`, 4)).fString).toBe(`f'{x}'`);
+  });
+
+  it("skips a parenthesized tuple, which % unpacks", async () => {
+    const exprs = [
+      `"%s" % ((a,))`,
+      `"%s" % ((a,) if b else c)`,
+      `"%s" % (a or (b,))`,
+      `"%d" % ((a,) + b)`,
+      `"%s" % (a if b else ((c,)))`,
+      `"%s" % (2 * (a,))`,
+    ];
+    const results = await Promise.all(exprs.map((expr) => convert(expr)));
+    for (const [i, expr] of exprs.entries()) expect(results[i], expr).toEqual({});
+    expect((await convert(`"%s" % ((a,),)`)).fString).toBe(`f"{(a,)}"`);
+    expect((await convert(`"%s" % (x in (1, 2))`)).fString).toBe(`f"{(x in (1, 2))}"`);
+    expect((await convert(`"%s" % (a if x not in (1, 2) else b)`)).fString).toBe(`f"{(a if x not in (1, 2) else b)}"`);
+    expect((await convert(`"%s" % ('%s-%s' % (a, b))`)).fString).toBe(`f"{('%s-%s' % (a, b))}"`);
+    expect((await convert(`"%s" % (a or f((b,)))`)).fString).toBe(`f"{(a or f((b,)))}"`);
+  });
+
+  it("keeps the parentheses of a yield in int()", async () => {
+    expect(await convert(`"%d" % (yield)`)).toEqual({
+      fString: `f"{int((yield))}"`,
+      format: `"{}".format(int((yield)))`,
+    });
+  });
+
   it("does not let an octal escape take in the next literal's digits", async () => {
     expect(await convert(String.raw`"\1" + "2"`)).toEqual({});
     expect(await convert(String.raw`"\\\01" + f"7{x}"`)).toEqual({});

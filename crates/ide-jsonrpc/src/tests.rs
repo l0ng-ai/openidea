@@ -993,7 +993,7 @@ mod wire {
         }
 
         async fn send(&mut self, message: Value) {
-            self.framing.write(&mut self.writer, message.to_string().as_bytes(), None).await.unwrap();
+            self.framing.write(&mut self.writer, message.to_string().as_bytes(), false, None).await.unwrap();
         }
     }
 
@@ -1257,7 +1257,7 @@ mod wire {
         let body = br#"{"jsonrpc":"2.0","method":"m"}"#;
         for framing in FRAMINGS {
             let mut out = Borrowing { body: body.as_ptr(), borrowed: false, calls: 0 };
-            framing.write(&mut out, body, None).await.unwrap();
+            framing.write(&mut out, body, false, None).await.unwrap();
             assert!(out.borrowed, "{framing:?}: the body was copied");
             assert_eq!(out.calls, 1, "{framing:?}");
         }
@@ -1275,7 +1275,7 @@ mod wire {
             for vectored in [false, true] {
                 for timeout in [None, Some(Duration::from_secs(1))] {
                     let mut out = Trickle { vectored, ..Default::default() };
-                    framing.write(&mut out, body, timeout).await.unwrap();
+                    framing.write(&mut out, body, false, timeout).await.unwrap();
                     assert_eq!(out.written, wanted, "{framing:?} vectored={vectored} {timeout:?}");
                     assert_eq!((out.calls, out.flushes), (wanted.len().div_ceil(7), 1));
                 }
@@ -1329,11 +1329,71 @@ mod wire {
         for framing in FRAMINGS {
             for vectored in [false, true] {
                 let mut out = Full { vectored, ..Default::default() };
-                let write = framing.write(&mut out, b"{}", None);
+                let write = framing.write(&mut out, b"{}", false, None);
                 let result = tokio::time::timeout(Duration::from_secs(1), write).await;
                 let kind = result.map(|written| written.map_err(|e| e.kind()));
                 assert_eq!(kind, Ok(Err(std::io::ErrorKind::WriteZero)), "{framing:?} vectored={vectored}");
             }
         }
     }
+}
+
+/// Reads one frame's header lines and its body as sent.
+async fn raw_frame<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> (String, Vec<u8>) {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+    let mut header = String::new();
+    loop {
+        let start = header.len();
+        reader.read_line(&mut header).await.unwrap();
+        if &header[start..] == "\r\n" {
+            break;
+        }
+    }
+    let len = header.lines().find_map(|l| l.strip_prefix("Content-Length: ")).unwrap().parse().unwrap();
+    let mut body = vec![0; len];
+    reader.read_exact(&mut body).await.unwrap();
+    (header, body)
+}
+
+#[tokio::test]
+async fn large_messages_are_compressed_only_for_a_peer_that_accepts_gzip() {
+    let (client, server) = duplex(64 * 1024);
+    let (reader, writer) = tokio::io::split(server);
+    let peer = Peer::connect(reader, writer, Arc::new(NoopHandler));
+    let mut client = BufReader::new(client);
+    let payload = "commit ".repeat(100_000);
+
+    peer.notify("event", &payload).unwrap();
+    let (header, body) = raw_frame(&mut client).await;
+    assert!(!header.contains("Content-Encoding"));
+    assert!(body.len() > payload.len());
+
+    peer.compress_output();
+    peer.notify("event", "small").unwrap();
+    let (header, body) = raw_frame(&mut client).await;
+    assert!(!header.contains("Content-Encoding"));
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["params"], "small");
+
+    peer.notify("event", &payload).unwrap();
+    let (header, body) = raw_frame(&mut client).await;
+    assert!(header.contains("Content-Encoding: gzip\r\n"));
+    assert!(body.len() < payload.len() / 10);
+
+    // The reader of the same version gets the original message, and what follows it.
+    peer.notify("event", &payload).unwrap();
+    peer.notify("event", "after").unwrap();
+    let first = framing::read_message(&mut client).await.unwrap().unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&first).unwrap()["params"], payload);
+    let next = framing::read_message(&mut client).await.unwrap().unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&next).unwrap()["params"], "after");
+}
+
+#[tokio::test]
+async fn a_compressed_message_cannot_grow_past_the_limit_and_unknown_encodings_fail() {
+    let (packed, gzip) = framing::compress(vec![b'x'; 100_000]).await;
+    assert!(gzip);
+    assert_eq!(framing::gunzip(&packed, 100_000).unwrap().len(), 100_000);
+    assert_eq!(framing::gunzip(&packed, 99_999).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    let mut input = &b"Content-Length: 2\r\nContent-Encoding: br\r\n\r\n{}"[..];
+    assert!(framing::read_message(&mut input).await.is_err());
 }

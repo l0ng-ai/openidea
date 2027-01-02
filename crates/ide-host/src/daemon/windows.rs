@@ -261,7 +261,7 @@ pub fn redirect_log() {
 }
 
 /// Stops the daemon holding `path` (another build's, which refused to retire): asks it to
-/// shut down like the remote Stop Backend action does, and kills it if it hasn't after a while.
+/// shut down like the remote Stop Project action does, and kills it if it hasn't after a while.
 pub(super) fn stop(path: &Path) -> Result<(), String> {
     let failed = |e: io::Error| format!("cannot stop the backend of {}: {e}", path.display());
     let Some(endpoint) = Endpoint::of(path).map_err(failed)? else { return Ok(()) };

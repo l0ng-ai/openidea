@@ -4,14 +4,14 @@
 //!
 //! A rename captures its original and renamed text before the edit is applied
 //! (`rename_baseline`). Once the edit is applied, `rename_check_after` collects
-//! the post-rename diagnostics, briefly reverts the edited files through
-//! tsserver's `updateOpen` (without touching editor documents), collects the
-//! earlier diagnostics and puts the current text back. A failed or timed-out
-//! check is reported as an error to the caller, which stays silent.
+//! the post-rename diagnostics, briefly reverts the edited files in tsserver
+//! (without touching editor documents), collects the earlier diagnostics and
+//! puts the current text back. A failed or timed-out check is reported as an
+//! error to the caller, which stays silent.
 
 use crate::ts_file_moves::COMMAND;
 use crate::types::{RenameCheck, RenameCheckBaseline, RenameCheckError};
-use crate::{LspManager, Target};
+use crate::{DocState, LspManager, Target, rpc_err};
 use futures::StreamExt;
 use ide_core::error::ErrorKind;
 use ide_core::{CancellationToken, DocId, FileEdit, IdeError, IdeResult, IpcPath, TextEdit, WorkspaceEdit};
@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -169,7 +170,10 @@ impl LspManager {
         if timeout < MIN_REVERT_TIME {
             return Err(timed_out());
         }
-        let opened: Vec<bool> = baseline.files.iter().map(|file| self.opened_on_target(&t, &file.path)).collect();
+        let opened: Vec<bool> = {
+            let docs = self.docs.lock();
+            baseline.files.iter().map(|file| text_on_target(&docs, &t, &file.path).is_some()).collect()
+        };
         // Files open in the editor keep reporting: an edit or Undo right after the check must reach Problems.
         let held: Vec<PathBuf> =
             baseline.files.iter().zip(&opened).filter(|(_, open)| !**open).map(|(file, _)| file.path.clone()).collect();
@@ -188,6 +192,8 @@ impl LspManager {
         if restored.is_err() {
             // The original text may still be in tsserver; a restart drops it.
             let _ = self.restart(t.server.id).await;
+        } else {
+            self.request_diagnostics(&t);
         }
         let before = before?;
         restored?;
@@ -205,13 +211,15 @@ impl LspManager {
         }
     }
 
-    fn opened_on_target(&self, t: &Target, path: &Path) -> bool {
-        self.docs.lock().values().any(|d| {
-            (d.path == path || d.canonical == path)
-                && d.servers
-                    .iter()
-                    .any(|a| a.server.id == t.server.id && a.opened_gen.is_some_and(|g| g == t.run.generation))
-        })
+    /// Has vtsls diagnose its open files again: what it reported while tsserver held the original
+    /// text may be missing errors. A `didChange` without changes does that and leaves the text alone.
+    fn request_diagnostics(&self, t: &Target) {
+        for d in self.docs.lock().values().filter(|d| is_open_on(d, t)) {
+            let params = json!({ "textDocument": { "uri": d.uri, "version": d.version }, "contentChanges": [] });
+            if let Err(e) = t.run.peer.notify("textDocument/didChange", params) {
+                tracing::debug!("{}: didChange: {e}", t.server.name);
+            }
+        }
     }
 
     /// Original and renamed text of every file the edit changes.
@@ -287,30 +295,44 @@ impl LspManager {
         Ok(out)
     }
 
+    /// Gives tsserver the editor's text of its open files again and closes the files the check opened,
+    /// those not `opened` in the editor before it.
     async fn restore_after_check(&self, t: &Target, files: &[BaselineFile], opened: &[bool]) -> IdeResult<()> {
-        let mut latest = self.renamed_texts(files);
-        // Typing meanwhile reaches tsserver on its own: send the text again when it changed under the request.
-        for _ in 0..3 {
-            self.ts_update_open(t, restore_update(files, opened, &latest), RESTORE_TIMEOUT).await?;
-            let now = self.renamed_texts(files);
-            if now == latest {
-                break;
+        const METHOD: &str = "workspace/executeCommand";
+        let request = |command: &str, args: Value| {
+            t.run.peer.request::<_, Value>(METHOD, json!({ "command": COMMAND, "arguments": [command, args] }), None)
+        };
+        let (mut sent, first) = {
+            // Typed text and opened files are sent under this lock: they reach vtsls either before these
+            // requests or after them. Only `didClose` is sent just after the lock is released.
+            let docs = self.docs.lock();
+            let latest: Vec<Option<&str>> = files.iter().map(|file| text_on_target(&docs, t, &file.path)).collect();
+            let close = files.iter().zip(opened).zip(&latest).filter(|((_, opened), text)| !**opened && text.is_none());
+            let close: Vec<&PathBuf> = close.map(|((file, _), _)| &file.path).collect();
+            let mut sent = Box::pin(futures::future::join3(
+                // vtsls passes what the editor sent on before any request but `updateOpen`. Left until after
+                // that, typed text would be inserted a second time.
+                request("status", json!({})),
+                request("updateOpen", restore_update(files, opened, &latest)),
+                // Closing a file that isn't open fails an assertion in tsserver and ends vtsls; an editor may
+                // have opened and closed one of these. The request before has opened them all.
+                request("updateOpen", json!({ "closedFiles": close })),
+            ));
+            // The first poll writes the requests; the answers are awaited below.
+            let first = sent.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+            (sent, first)
+        };
+        let (status, text, close) = match first {
+            Poll::Ready(answers) => answers,
+            Poll::Pending => tokio::time::timeout(RESTORE_TIMEOUT, &mut sent).await.map_err(|_| timed_out())?,
+        };
+        for answer in [status, text, close] {
+            let answer = answer.map_err(|e| rpc_err(&t.server.name, METHOD, e))?;
+            if answer.get("success").and_then(Value::as_bool) == Some(false) {
+                return Err(IdeError::unavailable("tsserver couldn't put the text back after the rename check"));
             }
-            latest = now;
         }
         Ok(())
-    }
-
-    fn renamed_texts(&self, files: &[BaselineFile]) -> Vec<Option<String>> {
-        let docs = self.docs.lock();
-        files
-            .iter()
-            .map(|file| {
-                docs.values()
-                    .find(|d| d.path == file.path || d.canonical == file.path)
-                    .map(|d| d.text.as_str().to_owned())
-            })
-            .collect()
     }
 
     async fn project_files(
@@ -385,6 +407,16 @@ impl LspManager {
         }
         Ok(())
     }
+}
+
+/// The text of the file at `path` if an editor has it open on the server.
+fn text_on_target<'a>(docs: &'a HashMap<DocId, DocState>, t: &Target, path: &Path) -> Option<&'a str> {
+    let d = docs.values().find(|d| (d.path == path || d.canonical == path) && is_open_on(d, t))?;
+    Some(d.text.as_str())
+}
+
+fn is_open_on(d: &DocState, t: &Target) -> bool {
+    d.servers.iter().any(|a| a.server.id == t.server.id && a.opened_gen == Some(t.run.generation))
 }
 
 fn ts_body(result: &Value) -> Option<&Value> {
@@ -527,18 +559,18 @@ fn revert_update(files: &[BaselineFile]) -> Value {
     json!({ "openFiles": files.iter().map(|file| open_file(&file.path, &file.original)).collect::<Vec<_>>() })
 }
 
-/// `updateOpen` arguments after the check: files open in the editor get their `latest` text back,
-/// the others are closed again.
-fn restore_update(files: &[BaselineFile], opened: &[bool], latest: &[Option<String>]) -> Value {
-    let (mut open_files, mut closed_files) = (Vec::new(), Vec::new());
+/// `updateOpen` arguments after the check: files open in the editor get their `latest` text back, the
+/// ones the check opened the renamed text. A file closed in the editor meanwhile is closed in tsserver too.
+fn restore_update(files: &[BaselineFile], opened: &[bool], latest: &[Option<&str>]) -> Value {
+    let mut open_files = Vec::new();
     for ((file, opened), latest) in files.iter().zip(opened).zip(latest) {
-        if *opened {
-            open_files.push(open_file(&file.path, latest.as_deref().unwrap_or(&file.new_text)));
-        } else {
-            closed_files.push(&file.path);
+        match latest {
+            Some(text) => open_files.push(open_file(&file.path, text)),
+            None if !opened => open_files.push(open_file(&file.path, &file.new_text)),
+            None => {}
         }
     }
-    json!({ "openFiles": open_files, "closedFiles": closed_files })
+    json!({ "openFiles": open_files })
 }
 
 #[cfg(test)]
@@ -612,7 +644,7 @@ mod tests {
     }
 
     #[test]
-    fn replaces_whole_texts_and_closes_what_the_check_opened() {
+    fn puts_whole_texts_back() {
         let file = |path: &str, original: &str, new_text: &str| BaselineFile {
             path: path.into(),
             original: original.into(),
@@ -623,17 +655,11 @@ mod tests {
             file("/p/closed.tsx", "telephone();", "phone();"),
         ];
         let ts = |text: &str| json!({ "file": "/p/open.ts", "fileContent": text, "scriptKindName": "TS" });
+        let tsx = |text: &str| json!({ "file": "/p/closed.tsx", "fileContent": text, "scriptKindName": "TSX" });
+        assert_eq!(revert_update(&files), json!({ "openFiles": [ts("let telephone = 1;"), tsx("telephone();")] }));
         assert_eq!(
-            revert_update(&files),
-            json!({ "openFiles": [
-                ts("let telephone = 1;"),
-                { "file": "/p/closed.tsx", "fileContent": "telephone();", "scriptKindName": "TSX" },
-            ] })
-        );
-        let typed = Some("let phone = 12;".to_owned());
-        assert_eq!(
-            restore_update(&files, &[true, false], &[typed, None]),
-            json!({ "openFiles": [ts("let phone = 12;")], "closedFiles": ["/p/closed.tsx"] })
+            restore_update(&files, &[true, false], &[Some("let phone = 12;"), None]),
+            json!({ "openFiles": [ts("let phone = 12;"), tsx("phone();")] })
         );
     }
 }

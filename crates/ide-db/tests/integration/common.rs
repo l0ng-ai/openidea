@@ -1,6 +1,6 @@
 //! What the tests of several databases compare.
 
-use ide_db::{ServerObjectGroup, TableElements};
+use ide_db::{ColumnInfo, DbColumnGeneration, ServerObjectGroup, TableDetails, TableElements};
 
 /// Each key, index, check and trigger as a line of text.
 pub fn element_lines(tables: &[TableElements]) -> Vec<String> {
@@ -22,6 +22,24 @@ pub fn element_lines(tables: &[TableElements]) -> Vec<String> {
         lines.extend(t.triggers.iter().map(|g| format!("{on} trigger {} {} {}", g.name, g.timing, g.events)));
     }
     lines
+}
+
+/// The columns the database computes, then those it fills when no value is given.
+pub fn computed_and_generated(details: &TableDetails) -> (Vec<&str>, Vec<&str>) {
+    let named = |generation| {
+        let columns = details.columns.iter().filter(|c| c.generation == Some(generation));
+        columns.map(|c| c.name.as_str()).collect()
+    };
+    (named(DbColumnGeneration::Computed), named(DbColumnGeneration::Generated))
+}
+
+/// Each column the database fills, with what it takes to write it again (`total Stored price * 3`).
+pub fn filled_columns(details: &TableDetails) -> Vec<String> {
+    let filled = |c: &ColumnInfo| {
+        let again = c.generation_expression.as_deref().or(c.identity_seed.as_deref()).unwrap_or_default();
+        Some(format!("{} {:?} {again}", c.name, c.generation_kind?).trim_end().to_owned())
+    };
+    details.columns.iter().filter_map(filled).collect()
 }
 
 /// The kinds of `groups`, in order.

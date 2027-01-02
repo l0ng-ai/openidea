@@ -394,3 +394,19 @@ it("trusts the workspace folder first when it is not trusted itself", async () =
   await act(async () => executeAction("project.trust"));
   expect(decide).toHaveBeenCalledWith("/ws", true, false);
 });
+
+it("requires the desktop's trust before building even when the SSH host already trusts the project", async () => {
+  remoteSession();
+  status.mockResolvedValue({ status: "ok", data: { root: "/srv/app", trusted: true, decided: true } });
+  render(<OverlayHost />);
+  const opening = confirmProjectTrust("/srv/app", "current", true).then(
+    () => "trusted",
+    () => "cancelled",
+  );
+  await screen.findByRole("dialog");
+  expect(screen.queryByRole("button", { name: "Preview in Restricted Mode" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Don't Open" }));
+  expect(await opening).toBe("cancelled");
+  expect(decide).not.toHaveBeenCalled();
+  expect(remoteDecide).not.toHaveBeenCalled();
+});

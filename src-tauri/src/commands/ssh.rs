@@ -40,6 +40,17 @@ pub fn git_credential_forget(_state: State<'_, AppState>, key: String) {
     }
 }
 
+/// Settings › Git: whether the dev container of `project` may use the Git logins (`None`: asks again).
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn git_login_set(state: State<'_, AppState>, project: String, allow: Option<bool>) -> IdeResult<()> {
+    let key = ide_host::git_logins::ANSWERS;
+    state.global_settings.set_map_entry(ide_workspace::SettingsScope::Global, key, &project, allow.into())?;
+    state.sink.emit(IdeEvent::SettingsChanged { key: key.into() });
+    Ok(())
+}
+
 /// Tools › Start SSH Session: a shell on configuration `id` in a terminal tab, through the
 /// built-in client with the configuration's saved credentials.
 #[desktop_command(trust = always)]
@@ -69,4 +80,10 @@ pub async fn ssh_open_terminal(
     .await
 }
 
-ide_command::desktop_domain!(git_credential_forget, git_credentials, ssh_askpass_answer, ssh_open_terminal,);
+ide_command::desktop_domain!(
+    git_credential_forget,
+    git_credentials,
+    git_login_set,
+    ssh_askpass_answer,
+    ssh_open_terminal
+);

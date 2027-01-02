@@ -1,7 +1,8 @@
 /**
  * Inspections of `.editorconfig`: values the IDE does not read, properties a later line of the
  * same section or a section for the same files overrides, properties that repeat the value of an earlier
- * section, `root` inside a section, sections with the same file pattern, and patterns with stray spaces. Lines are read as `ide-workspace::editorconfig` reads them.
+ * section, `root` inside a section, sections with the same file pattern, and patterns with stray spaces, needless
+ * braces or alternatives that add no files. Lines are read as `ide-workspace::editorconfig` reads them.
  */
 import type { ChangeSpec, Extension, Text } from "@codemirror/state";
 import { ViewPlugin, type EditorView } from "@codemirror/view";
@@ -20,14 +21,24 @@ import {
   EDITORCONFIG_INVALID_VALUE_PRODUCER,
   EDITORCONFIG_MISPLACED_ROOT_PRODUCER,
   EDITORCONFIG_OVERRIDDEN_PROPERTY_PRODUCER,
+  EDITORCONFIG_REDUNDANT_ALTERNATIVE_PRODUCER,
   EDITORCONFIG_REDUNDANT_PROPERTY_PRODUCER,
   EDITORCONFIG_SPACE_IN_PATTERN_PRODUCER,
+  EDITORCONFIG_UNNECESSARY_BRACES_PRODUCER,
   inspectionProfile,
   producerInspectionId,
 } from "@/platform/inspections";
 import { basename } from "@/platform/project";
 import { FLAG, PROPERTIES } from "./completion";
-import { covers, disjoint, parsePattern } from "./patterns";
+import {
+  braceGroups,
+  covers,
+  disjoint,
+  parsePattern,
+  patternTokens,
+  redundantAlternatives,
+  type BraceGroup,
+} from "./patterns";
 
 const DELAY_MS = 300;
 const PRODUCERS = [
@@ -38,6 +49,8 @@ const PRODUCERS = [
   EDITORCONFIG_SPACE_IN_PATTERN_PRODUCER,
   EDITORCONFIG_OVERRIDDEN_PROPERTY_PRODUCER,
   EDITORCONFIG_REDUNDANT_PROPERTY_PRODUCER,
+  EDITORCONFIG_UNNECESSARY_BRACES_PRODUCER,
+  EDITORCONFIG_REDUNDANT_ALTERNATIVE_PRODUCER,
 ];
 
 interface Property {
@@ -68,9 +81,11 @@ export interface Problem {
   from: number;
   to: number;
   line: number;
-  fix?: "remove" | "moveToTop" | "merge" | "removeSpaces";
-  /** The edit of the `merge` and `removeSpaces` fixes. */
+  fix?: "remove" | "moveToTop" | "merge" | "removeSpaces" | "removeBraces" | "removeAlternative";
+  /** The edit of the fixes that change more than a line. */
   changes?: ChangeSpec;
+  /** The name `removeBraces` keeps or `removeAlternative` takes out: a pattern can have several of them. */
+  name?: string;
 }
 
 /** `root` above the first section, where nothing else is read, then the properties of each section. */
@@ -215,7 +230,7 @@ function duplicateSections(doc: Text, all: Block[]): Problem[] {
  * (`{My File.txt,b}`), an escaped one and an alternative not typed yet (`{js, }`) are left out.
  */
 function straySpaces(pattern: string): { from: number; to: number }[] {
-  const tokens = [...pattern.matchAll(/\\.|\[(?:[!^]?\]|[!^]?[^\]!^]|[!^][!^])[^\]]*\]|\s+|[^\\[{},\s]+|./g)];
+  const tokens = patternTokens(pattern);
   const out: { from: number; to: number }[] = [];
   const groups: { spaces: typeof out; list: boolean }[] = [];
   for (const [i, { 0: token, index }] of tokens.entries()) {
@@ -256,6 +271,75 @@ function spacesInPatterns(doc: Text, all: Block[]): Problem[] {
       changes: spaces.map((s) => ({ from: from + 1 + s.from, to: from + 1 + s.to })),
     };
   });
+}
+
+/** Braces with one name in them, and alternatives that match no file the others don't. */
+function needlessAlternatives(doc: Text, all: Block[]): Problem[] {
+  return all.flatMap(({ line, pattern: known }) => {
+    if (known === null) return [];
+    const { from: start, text } = doc.line(line);
+    const from = start + text.indexOf("[") + 1;
+    const pattern = doc.sliceString(from, start + text.trimEnd().length - 1);
+    // The IDE expands a range within other braces or not depending on the braces before it.
+    if (/\{[^}]*\{/.test(pattern) && pattern.includes("..")) return [];
+    return braceGroups(pattern).flatMap((group): Problem[] => {
+      const names = group.alternatives.map((a) => pattern.slice(a.from, a.to));
+      if (names.length === 1) {
+        // `{}` is still being typed, `{1..3}` is a range.
+        if (!names[0]!.trim() || names[0]!.includes("..")) return [];
+        const changes = withoutBraces(pattern, group, names[0]!, from);
+        return [
+          {
+            producer: EDITORCONFIG_UNNECESSARY_BRACES_PRODUCER,
+            message: tx("Other tools can read braces around a single name as part of the file name"),
+            from: from + group.from,
+            to: from + group.to,
+            line,
+            fix: changes && "removeBraces",
+            changes,
+            name: names[0]!,
+          },
+        ];
+      }
+      return redundantAlternatives(pattern, group).map(({ index, other }) => {
+        const { from: first, to: last } = group.alternatives[index]!;
+        const name = names[index]!;
+        const wider = names[other]!;
+        // Two alternatives: the other one stays without the braces, which other tools can read literally.
+        const changes =
+          names.length === 2
+            ? withoutBraces(pattern, group, wider, from)
+            : index
+              ? { from: from + first - 1, to: from + last }
+              : { from: from + first, to: from + last + 1 };
+        return {
+          producer: EDITORCONFIG_REDUNDANT_ALTERNATIVE_PRODUCER,
+          message:
+            name === wider
+              ? tx`'${name}' is already in this list`
+              : tx`'${name}' adds no files to this list: '${wider}' matches them too`,
+          from: from + first,
+          to: from + last,
+          line,
+          fix: changes && "removeAlternative",
+          changes,
+          name,
+        };
+      });
+    });
+  });
+}
+
+/** Puts `name` in the place of the braces, unless the pattern would be read differently then. */
+function withoutBraces(pattern: string, group: BraceGroup, name: string, offset: number): ChangeSpec | undefined {
+  const before = pattern.slice(0, group.from);
+  const after = pattern.slice(group.to);
+  // `{*}*` is not `**`, and a `**` crosses folders differently at the edge of the braces.
+  if (name.includes("**") || before.endsWith("**") || after.startsWith("**")) return undefined;
+  if ((before.endsWith("*") && name.startsWith("*")) || (name.endsWith("*") && after.startsWith("*"))) return undefined;
+  // A space or `/` at the edge of the whole pattern is dropped.
+  if (name !== name.trim() || (!before.trim() && name.startsWith("/"))) return undefined;
+  return { from: offset + group.from, to: offset + group.to, insert: name };
 }
 
 /**
@@ -379,6 +463,7 @@ export function editorConfigProblems(doc: Text): Problem[] {
     ...problems,
     ...propertiesOfOtherSections(all),
     ...spacesInPatterns(doc, all),
+    ...needlessAlternatives(doc, all),
     ...duplicateSections(doc, all),
   ];
 }
@@ -434,21 +519,29 @@ function lineRemoval(doc: Text, number: number): { from: number; to: number } {
   return to < doc.length ? { from, to: to + 1 } : { from: Math.max(0, from - 1), to };
 }
 
-function fixLabel(fix: Problem["fix"]): string {
+function fixLabel(fix: Problem["fix"], name = ""): string {
   if (fix === "merge") return tx("Merge duplicate sections");
   if (fix === "removeSpaces") return tx("Remove spaces");
+  if (fix === "removeBraces") return tx`Remove braces around '${name}'`;
+  if (fix === "removeAlternative") return tx`Remove '${name}' from the list`;
   return fix === "moveToTop" ? tx("Move to the top of the file") : tx("Remove property");
 }
 
-function fixes(view: EditorView, hit: (problem: Problem) => boolean): ContributedIntention[] {
+/** The fixes of the problems `hit` picks, those of `first` before the others. */
+function fixes(
+  view: EditorView,
+  hit: (problem: Problem) => boolean,
+  first: (problem: Problem) => boolean,
+): ContributedIntention[] {
   const { doc, readOnly } = view.state;
   if (readOnly) return [];
   const profile = inspectionProfile();
   return editorConfigProblems(doc)
     .filter((p) => p.fix && profile[producerInspectionId(p.producer)]?.enabled !== false && hit(p))
-    .map(({ fix, from, to, line, producer, changes }) => ({
+    .sort((a, b) => Number(first(b)) - Number(first(a)))
+    .map(({ fix, from, to, line, producer, changes, name }) => ({
       id: `${producer}.${fix}:${from}`,
-      label: fixLabel(fix),
+      label: fixLabel(fix, name),
       quickFix: true,
       emphasis: true,
       run: () => {
@@ -468,11 +561,22 @@ export function editorConfigInspectionsExtension({ path, virtual, large }: Edito
   if (virtual || large || basename(path) !== ".editorconfig") return [];
   return [
     inspections(path),
-    quickFixProviders.of((view, from, to) => fixes(view, (p) => from <= p.to && to >= p.from)),
+    quickFixProviders.of((view, from, to) =>
+      fixes(
+        view,
+        (p) => from <= p.to && to >= p.from,
+        (p) => p.from === from && p.to === to,
+      ),
+    ),
     intentionProviders.of((view) => {
       const { doc, selection } = view.state;
-      const { number } = doc.lineAt(selection.main.head);
-      return fixes(view, (p) => p.line === number);
+      const { head } = selection.main;
+      const { number } = doc.lineAt(head);
+      return fixes(
+        view,
+        (p) => p.line === number,
+        (p) => p.from <= head && head <= p.to,
+      );
     }),
   ];
 }

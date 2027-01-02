@@ -555,7 +555,8 @@ function post(event: WorkbenchEvent) {
     event.kind === "inputModeChanged" ||
     event.kind === "inputMethodChanged" ||
     event.kind === "windowFocused" ||
-    event.kind === "httpEnvironmentChanged"
+    event.kind === "httpEnvironmentChanged" ||
+    event.kind === "actionPerformed"
   ) {
     queue.push(event);
     if (postTimer) {

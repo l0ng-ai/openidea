@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { create } from "zustand";
 import type { AndroidModule } from "@/bindings";
 import { BarButton, Icon, Menu, type MenuItem } from "@/ui";
-import { executeAction } from "@/platform/actions";
+import { executeAction, executeActionFrom } from "@/platform/actions";
 import {
   chooseVariant,
   initAndroidModules,
@@ -107,7 +107,7 @@ function Chooser({ modules, main }: { modules: AndroidModule[]; main: AndroidMod
         aria-label={tx`Build variant: ${variant}`}
         aria-haspopup="menu"
         aria-expanded={open}
-        onClick={() => void executeAction("run.androidChooseVariant")}
+        onClick={() => void executeActionFrom("toolbar", "run.androidChooseVariant")}
       >
         <Icon name="project-android" size={16} />
         <span className={styles.widgetName} data-toolbar-label="">

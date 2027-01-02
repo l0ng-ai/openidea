@@ -29,7 +29,7 @@ import { anchoredScrollTop } from "../logScrollAnchor";
 import { nextSpeedMatch } from "../logSearch";
 import { changesDiffData, showChangesDiff, useLogChanges } from "../logChanges";
 import {
-  PAGE,
+  prefetchRows,
   extendCommitSelection,
   goToChild,
   goToParent,
@@ -362,7 +362,8 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
   // The next page is requested while a page of rows is still ahead, so scrolling
   // quickly doesn't reach the end before `git log` answers.
   useEffect(() => {
-    if (!finished && !loading && last && last.index >= commits.length - PAGE) void loadMore(scope ?? undefined);
+    if (!finished && !loading && last && last.index >= commits.length - prefetchRows())
+      void loadMore(scope ?? undefined);
   }, [last, commits.length, finished, loading, active, scope]);
 
   useLayoutEffect(() => {

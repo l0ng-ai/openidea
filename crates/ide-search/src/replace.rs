@@ -102,22 +102,32 @@ pub trait ReplaceHost: Sync {
 }
 
 /// IDEA's "Preserve case": `FOO` → upper-cases the replacement, `Foo` →
-/// capitalises it, `foo` → lower-cases its first letter.
+/// capitalises it, `foo` → lower-cases its first letter. A replacement in capitals
+/// (`URL`) becomes `Url` and `url` for the last two.
 pub fn preserve_case(found: &str, replacement: &str) -> String {
-    let letters: Vec<char> = found.chars().filter(|c| c.is_alphabetic()).collect();
-    let Some(first) = found.chars().find(|c| c.is_alphabetic()) else { return replacement.to_owned() };
-    if letters.len() > 1 && letters.iter().all(|c| c.is_uppercase()) {
+    let letters_of = |text: &str| text.chars().filter(|c| c.to_lowercase().ne(c.to_uppercase())).collect::<Vec<char>>();
+    let is_upper = |c: &char| c.is_uppercase();
+    let letters = letters_of(found);
+    let Some((first, tail)) = letters.split_first() else { return replacement.to_owned() };
+    if !tail.is_empty() && letters.iter().all(is_upper) {
         return replacement.to_uppercase();
+    }
+    let cased = letters_of(replacement);
+    let lower_found = !tail.iter().any(is_upper) && !letters.last().is_some_and(is_upper);
+    if lower_found && cased.len() > 1 && cased.iter().all(is_upper) {
+        let lower = replacement.to_lowercase();
+        if !is_upper(first) {
+            return lower;
+        }
+        return lower.replacen(&cased[0].to_lowercase().to_string(), &cased[0].to_string(), 1);
     }
     let mut chars = replacement.chars();
     let Some(head) = chars.next() else { return String::new() };
     let rest = chars.as_str();
-    if first.is_uppercase() {
+    if is_upper(first) {
         head.to_uppercase().chain(rest.chars()).collect()
-    } else if first.is_lowercase() {
-        head.to_lowercase().chain(rest.chars()).collect()
     } else {
-        replacement.to_owned()
+        head.to_lowercase().chain(rest.chars()).collect()
     }
 }
 

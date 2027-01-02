@@ -21,7 +21,8 @@ pub fn declared_encoding(bytes: &[u8]) -> Option<&'static Encoding> {
     let value = value.trim_start().strip_prefix('=')?.trim_start();
     let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
     let (label, _) = value[1..].split_once(quote)?;
-    Encoding::for_label(label.trim().as_bytes()).filter(|&encoding| encoding != UTF_16LE && encoding != UTF_16BE)
+    Encoding::for_label_no_replacement(label.trim().as_bytes())
+        .filter(|&encoding| encoding != UTF_16LE && encoding != UTF_16BE)
 }
 
 #[cfg(test)]
@@ -58,6 +59,7 @@ mod tests {
             r#"<?xml version="1.0" encoding=""?>"#,
             r#"<?xml version="1.0" encoding="X-UNKNOWN"?>"#,
             r#"<?xml version="1.0" encoding="UTF-16"?>"#,
+            r#"<?xml version="1.0" encoding="ISO-2022-KR"?>"#,
             r#"text <?xml version="1.0" encoding="GBK"?>"#,
         ] {
             assert_eq!(declared_encoding(text.as_bytes()), None, "{text}");

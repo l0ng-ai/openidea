@@ -190,6 +190,15 @@ interface editor {
     /// without an `inlay-hints` provider declaration.
     refresh-inlay-hints: func(project: borrow<project>, path: option<string>) -> result<_, error>;
 
+    /// The language id the IDE assigns to `path` by file name and extension only
+    /// (API 1.28): exact file names, file-name patterns, then the longest matching
+    /// compound extension, as for the editor. Includes the user's file type
+    /// associations and languages contributed by enabled plugins. Does not read the
+    /// file, touch the filesystem or require project trust, and works from any
+    /// call. Returns `none` for unknown paths, plain text and empty or invalid
+    /// paths.
+    language-for-path: func(path: string) -> option<string>;
+
     /// A file open in an editor.
     resource text-editor {
         /// Absolute path of the file.

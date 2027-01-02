@@ -18,8 +18,8 @@ export type SnippetNode =
 /** Deeper placeholders are text: the parser recurses. */
 const MAX_DEPTH = 100;
 
-/** `variables: false` leaves `$NAME` and `${NAME…}` as text. */
-export function parseSnippet(src: string, { variables = true } = {}): SnippetNode[] {
+/** With `variables`, any other `$NAME` and `${NAME…}`, and every variable's transform, stays text. */
+export function parseSnippet(src: string, variables?: { has(name: string): boolean }): SnippetNode[] {
   let i = 0;
   /** Where a `$` turned out to be text: an enclosing one that fails too parses its content again. */
   const failed = new Set<number>();
@@ -92,7 +92,7 @@ export function parseSnippet(src: string, { variables = true } = {}): SnippetNod
       else if (segment === 1 && c === "{") braces++;
       else if (segment === 1 && c === "}" && braces > 0) braces--;
       // A shell's `${1/a/b}` ends here.
-      else if (segment === 1 && c === "}" && !variables) return false;
+      else if (segment === 1 && c === "}" && variables) return false;
       else if (segment === 2) {
         i++;
         if (c === "}") return true;
@@ -111,8 +111,8 @@ export function parseSnippet(src: string, { variables = true } = {}): SnippetNod
     if (src[i] !== "{") {
       const n = readInt();
       if (n !== null) return { t: "tab", n, children: null };
-      const name = variables ? readName() : null;
-      if (name !== null) return { t: "var", name, children: null };
+      const name = readName();
+      if (name !== null && (!variables || variables.has(name))) return { t: "var", name, children: null };
       i = start;
       return null;
     }
@@ -167,7 +167,8 @@ export function parseSnippet(src: string, { variables = true } = {}): SnippetNod
     if (name === null) return fail();
     const c = src[i];
     // The `${1:/upcase}` of a transform is no placeholder.
-    if (!variables) return c === "/" && skipTransform() ? { t: "text", v: src.slice(start, i) } : fail();
+    if (variables && (c === "/" || !variables.has(name)))
+      return c === "/" && skipTransform() ? { t: "text", v: src.slice(start, i) } : fail();
     if (c === "}") {
       i++;
       return { t: "var", name, children: null };

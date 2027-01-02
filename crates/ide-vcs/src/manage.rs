@@ -309,7 +309,9 @@ impl Repo {
         let args = rebase_args(upstream, options)?;
         self.validate_rebase(options)?;
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        crate::preserve::around(self, "Local changes saved before rebase", || run(self.root(), &args, None).map(|_| ()))
+        crate::preserve::around(self, "Local changes saved before rebase", || {
+            self.run_rebase(&args, |args| run(self.root(), args, None).map(|_| ()))
+        })
     }
 
     pub(crate) fn validate_rebase(&self, options: &RebaseOptions) -> IdeResult<()> {
@@ -339,7 +341,8 @@ impl Repo {
         let args = pull_args(remote, branches, rebase, options)?;
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         crate::preserve::around(self, "Local changes saved before update", || {
-            cli::run_streaming(self.root(), &args, cancel, on_output)
+            let pull = |args: &[&str]| cli::run_streaming(self.root(), args, cancel, on_output);
+            if rebase == Some(true) { self.run_rebase(&args, pull) } else { pull(&args) }
         })
     }
 

@@ -6,12 +6,12 @@ import type { Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { onEditorEvent } from "@/editor/api";
 import { isMavenPom } from "@/platform/buildFiles";
-import { commands, IpcError, isCancelled, onIdeEvent, type GotoKind, type Location } from "@/platform/ipc";
+import { commands, IpcError, isCancelled, onIdeEvent, type GotoKind, type Location, type Range } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { onServerSettled } from "./availability";
 import { currentGesture } from "./gesture";
 import { docOf, lspRequest } from "./lsp";
-import { offsetToPos } from "./positions";
+import { offsetToPos, rangeToOffsets } from "./positions";
 import { charAround } from "@/platform/codePoints";
 
 // Events provide invalidation; the age limit is a backstop for servers/remote
@@ -34,6 +34,50 @@ interface Cached {
 const results = new Map<string, Cached>();
 const editors = new WeakMap<EditorView, number>();
 let nextEditor = 0;
+/** Plugin origin ranges for the current document, so moving inside one does not re-query. */
+const origins = new WeakMap<
+  EditorView,
+  { text: Text; path: string; revision: number; hits: { from: number; to: number }[] }
+>();
+
+function rememberOrigin(view: EditorView, origin: Range | null | undefined) {
+  if (!origin) return;
+  const doc = docOf(view);
+  if (!doc) return;
+  const { from, to } = rangeToOffsets(view.state.doc, origin);
+  if (from >= to) return;
+  const text = view.state.doc;
+  let cache = origins.get(view);
+  if (!cache || cache.text !== text || cache.path !== doc.path || cache.revision !== revision) {
+    cache = { text, path: doc.path, revision, hits: [] };
+    origins.set(view, cache);
+  }
+  if (!cache.hits.some((h) => h.from === from && h.to === to)) {
+    cache.hits.push({ from, to });
+    if (cache.hits.length > 128) cache.hits.shift();
+  }
+}
+
+/** Cached plugin origin covering `offset`, if a definition answer named one. */
+export function definitionOriginAt(view: EditorView, offset: number): { from: number; to: number } | null {
+  const doc = docOf(view);
+  const cache = origins.get(view);
+  if (!doc || !cache || cache.text !== view.state.doc || cache.path !== doc.path || cache.revision !== revision)
+    return null;
+  return cache.hits.find((h) => h.from <= offset && offset < h.to) ?? null;
+}
+
+async function definitionAnswerWithOrigin(
+  view: EditorView,
+  doc: number,
+  pos: { line: number; col: number },
+  exact: boolean,
+  current?: () => boolean,
+): Promise<Location[]> {
+  const answer = await lspRequest(() => commands.lspGotoDefinition(doc, pos, exact), current);
+  rememberOrigin(view, answer.origin);
+  return answer.targets;
+}
 
 function requestKey(view: EditorView, from: number, to: number, kind: GotoKind): string {
   let editor = editors.get(view);
@@ -155,10 +199,15 @@ export function requestNavigation(
   exact = false,
 ): Promise<Location[]> {
   const doc = docOf(view)!;
-  const word = navigationWord(view, offset);
+  const origin = kind === "definition" ? definitionOriginAt(view, offset) : null;
+  const word = origin ?? navigationWord(view, offset);
   const config = isConfigurationDocument(view);
-  if (!word || !(config ? kind === "definition" : SHARED_KINDS.has(kind)))
-    return lspRequest(() => commands.lspGoto(doc.doc, offsetToPos(view.state.doc, offset), kind, exact));
+  if (!word || !(config ? kind === "definition" : SHARED_KINDS.has(kind))) {
+    const pos = offsetToPos(view.state.doc, offset);
+    return kind === "definition"
+      ? definitionAnswerWithOrigin(view, doc.doc, pos, exact)
+      : lspRequest(() => commands.lspGoto(doc.doc, pos, kind, exact));
+  }
   const key = requestKey(view, word.from, word.to, kind);
   const text = view.state.doc;
   const version = revision;
@@ -193,10 +242,23 @@ export function requestNavigation(
     size: 0,
     exact,
     retain: true,
-    pending: lspRequest(() => commands.lspGoto(doc.doc, offsetToPos(text, at), kind, exact), current)
+    pending: (kind === "definition"
+      ? definitionAnswerWithOrigin(view, doc.doc, offsetToPos(text, at), exact, current)
+      : lspRequest(() => commands.lspGoto(doc.doc, offsetToPos(text, at), kind, exact), current)
+    )
       .then((locations) => {
         if (!current()) throw new IpcError({ kind: "cancelled", message: "cancelled" });
         entry.size = locations.length;
+        if (kind === "definition") {
+          const named = definitionOriginAt(view, offset);
+          if (named) {
+            const originKey = requestKey(view, named.from, named.to, kind);
+            if (originKey !== key) {
+              results.delete(originKey);
+              results.set(originKey, entry);
+            }
+          }
+        }
         if ((!locations.length || !entry.retain) && results.get(key) === entry) results.delete(key);
         let size = 0;
         for (const value of results.values()) size += value.size;

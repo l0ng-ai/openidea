@@ -22,6 +22,7 @@ import { activate } from "../index";
 import { setCurrentRepository } from "../api/client";
 import type { GHRepository, GHUser } from "../api/types";
 import { useGhProjectAccount } from "../data/account";
+import { clearList, useGhPrList } from "../data/list";
 import * as repositoryData from "../data/repository";
 import { useGhRepository } from "../data/repository";
 import {
@@ -79,6 +80,7 @@ describe("tabs", () => {
   });
 
   it("targets the active pull request tab, else the list selection", () => {
+    useGhPrList.setState({ items: [{ number: 3 } as never] });
     setListSelection(3);
     expect(contextPullRequest()).toBe(3);
     openPullRequestTab(9);
@@ -86,6 +88,7 @@ describe("tabs", () => {
     closeTab("pr:9");
     expect(useGhTabs.getState().active).toBe("list");
     expect(contextPullRequest()).toBe(3);
+    clearList();
   });
 
   it("keys timeline tabs by repository and number", () => {

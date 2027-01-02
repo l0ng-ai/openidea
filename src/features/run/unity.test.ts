@@ -42,6 +42,7 @@ import {
 } from "@/workbench/contributions";
 import { csharpTargets } from "./csharpTargets";
 import { targetConfig } from "./targets";
+import { testConfigFor } from "./context";
 import { frameworkFor } from "./testing";
 import { failedTestPaths, rerunFailedConfig } from "./testing/rerun";
 import { testState } from "./testing/states";
@@ -316,6 +317,34 @@ public class PlayerTests {
       name: "Failed: Unity EditMode Tests",
       params: { mode: "editMode", filter: "Game.Tests.PlayerTests.PlayerDies" },
     });
+  });
+
+  it("runs every failed test and every test of a file when their classes share no namespace", async () => {
+    const results = new TestResults();
+    results.apply([
+      { type: "result", path: ["PlayerTests", "Dies"], status: "failed" },
+      { type: "result", path: ["EnemyTests", "Attacks"], status: "failed" },
+    ]);
+    const paths = failedTestPaths(results);
+    expect((await rerunFailedConfig(unityTestConfig("editMode"), paths))?.params?.filter).toBe("");
+    const filtered = unityTestConfig("editMode");
+    filtered.params!.filter = "Tests";
+    expect((await rerunFailedConfig(filtered, paths))?.params?.filter).toBe("Tests");
+
+    const file = `class PlayerTests { [Test] public void Dies() { } }
+class EnemyTests { [Test] public void Attacks() { } }`;
+    const fileFilter = () => testConfigFor("Assets/Tests/AllTests.cs", [filtered], undefined, file)?.params?.filter;
+    expect(fileFilter()).toBe("Tests");
+    filtered.params!.filter = "PlayerTests";
+    expect(fileFilter()).toBe("");
+  });
+
+  it("matches the results of a class with arguments to its test in the editor", async () => {
+    mocks.unityRunTests.mockResolvedValueOnce(
+      ok(testRun("editMode", null, { results: [testCase('Game.Tests.LevelTests("a.b").Loads', "passed")] })),
+    );
+    await startRun(unityTestConfig("editMode"));
+    await vi.waitFor(() => expect(testState({ path: ["Game.Tests.LevelTests", "Loads"] })).toBe("passed"));
   });
 });
 describe("Unity Console in the Run console", () => {

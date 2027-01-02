@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useRemote } from "@/platform/remote";
+import { deferred } from "@/test/deferred";
 import { SourceDialog } from "./SourceDialog";
 
 const ipc = vi.hoisted(() => ({ call: vi.fn(), cancel: vi.fn(async () => {}), saveSource: vi.fn(), desktop: true }));
@@ -18,6 +19,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       ...real.commands,
       dbJdbcDrivers: request("dbJdbcDrivers"),
       dbTest: request("dbTest"),
+      dbDatabaseNames: request("dbDatabaseNames"),
       dbPgpassReview: request("dbPgpassReview"),
       dbAgentQueries: request("dbAgentQueries"),
       dbSetAgentQueries: request("dbSetAgentQueries"),
@@ -260,6 +262,196 @@ describe("new data source", () => {
     expect(screen.queryByLabelText("Private key:")).toBeNull();
     expect((screen.getByLabelText("Password:") as HTMLInputElement).type).toBe("password");
     for (const field of ["Schema:", "Warehouse:", "Role:"]) expect(screen.getByLabelText(field)).toBeTruthy();
+  });
+});
+
+describe("Database names", () => {
+  const field = () => screen.getByLabelText("Database:");
+  const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  const testNow = () => fireEvent.click(button("Test Connection"));
+  const succeeded = () => screen.findByText("Succeeded: Server 1");
+  const listed = () =>
+    waitFor(() => {
+      expect(button("Show list")).toBeEnabled();
+      expect(button("Show list")).not.toHaveAttribute("aria-busy");
+    });
+  // What the dialog asks as it opens doesn't count.
+  const opening = ["dbJdbcDrivers", "dbAgentQueries"];
+  const calls = () => ipc.call.mock.calls.map(([call]) => call).filter(([name]) => !opening.includes(name));
+  const requests = () => calls().map(([command]) => command);
+  const options = () => screen.getAllByRole("option").map((option) => option.textContent);
+  let names: () => Promise<string[]>;
+  let test: () => Promise<string>;
+  beforeEach(() => {
+    names = async () => ["archive_reports", "hr_old", "sales"];
+    test = async () => "Server 1";
+    ipc.call.mockImplementation(([command]) =>
+      command === "dbTest" ? test() : command === "dbDatabaseNames" ? names() : Promise.resolve([]),
+    );
+  });
+  const open = (database = "") =>
+    render(<SourceDialog initial={null} preset={{ driver: "mysql", database, user: "reader" }} />);
+
+  it.each([
+    ["PostgreSQL", true],
+    ["MySQL", true],
+    ["MariaDB", true],
+    ["Microsoft SQL Server", true],
+    ["Oracle", false],
+    ["ClickHouse", false],
+    ["MongoDB", false],
+  ])("tests %s with the plain request first", async (vendor, lists) => {
+    render(<SourceDialog initial={null} />);
+    if (vendor !== "PostgreSQL") select("Data source type", vendor);
+    type("Host:", "db.example");
+    type("User:", "reader");
+    type("Password:", "pw");
+    testNow();
+    await succeeded();
+    if (lists) await listed();
+    const [tested, asked] = calls();
+    expect(tested).toEqual(["dbTest", expect.objectContaining({ host: "db.example", user: "reader" }), "pw", null]);
+    // The names are read with exactly what was tested.
+    expect(asked).toEqual(lists ? ["dbDatabaseNames", expect.any(Number), ...tested.slice(1)] : undefined);
+    expect(requests()).toHaveLength(lists ? 2 : 1);
+  });
+
+  it("shows the result and frees OK without waiting for the names", async () => {
+    names = () => deferred<string[]>().promise;
+    open();
+    testNow();
+    await succeeded();
+    expect(button("OK")).toBeEnabled();
+    expect(button("Show list")).toHaveAttribute("aria-busy", "true");
+  });
+
+  it("asks for no names after a failed test, and takes the old ones away", async () => {
+    open();
+    testNow();
+    await listed();
+    test = () => Promise.reject(new Error("[42000] Unknown database 'slaes'"));
+    fireEvent.click(button("Refresh databases"));
+    await screen.findByText("[42000] Unknown database 'slaes'");
+    expect(requests()).toEqual(["dbTest", "dbDatabaseNames", "dbTest"]);
+    expect(button("Show list")).toBeDisabled();
+  });
+
+  it("only notes that the names could not be read", async () => {
+    names = () => Promise.reject(new Error("[28000] Access denied"));
+    open();
+    testNow();
+    await screen.findByText("Could not read the database names.");
+    expect(screen.getByText("Succeeded: Server 1")).toBeInTheDocument();
+    names = async () => [];
+    testNow();
+    await screen.findByText("No databases found.");
+  });
+
+  it("cancels the read and drops its answer when the login is edited, also when typed back", async () => {
+    const answer = deferred<string[]>();
+    names = () => answer.promise;
+    open();
+    testNow();
+    await succeeded();
+    type("Name:", "Reports");
+    type("Database:", "sales");
+    fireEvent.click(screen.getByRole("tab", { name: "Options" }));
+    fireEvent.click(screen.getByRole("tab", { name: "General" }));
+    expect(ipc.cancel).not.toHaveBeenCalled();
+    type("User:", "other");
+    type("User:", "reader");
+    expect(ipc.cancel).toHaveBeenCalledTimes(1);
+    await act(async () => answer.resolve(["late"]));
+    expect(button("Show list")).toBeDisabled();
+    expect(requests()).toEqual(["dbTest", "dbDatabaseNames"]);
+  });
+
+  it.each(["edited", "closed"])("asks for nothing when the dialog was %s while its test ran", async (how) => {
+    const tested = deferred<string>();
+    test = () => tested.promise;
+    const { unmount } = open();
+    testNow();
+    if (how === "edited") type("User:", "other");
+    else unmount();
+    await act(async () => tested.resolve("Server 1"));
+    expect(requests()).toEqual(["dbTest"]);
+  });
+
+  it("cancels the read when the dialog closes", async () => {
+    names = () => deferred<string[]>().promise;
+    const { unmount } = open();
+    testNow();
+    await succeeded();
+    unmount();
+    expect(ipc.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves every key but Alt+Down to the text field", async () => {
+    open("hr");
+    testNow();
+    await listed();
+    for (const init of [
+      { key: "Enter", shiftKey: true },
+      { key: "Enter", altKey: true },
+      { key: "ArrowDown" },
+      { key: "ArrowUp" },
+      { key: "ArrowUp", shiftKey: true },
+      { key: "ArrowDown", shiftKey: true },
+    ])
+      expect(fireEvent.keyDown(field(), init)).toBe(true);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(field()).toHaveValue("hr");
+    fireEvent.keyDown(field(), { key: "ArrowDown", altKey: true });
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+  });
+
+  it("keeps a typed name that isn't listed unless another one is chosen", async () => {
+    open("hr");
+    testNow();
+    await listed();
+    fireEvent.click(button("Show list"));
+    expect(options()).toEqual(["hr", "archive_reports", "hr_old", "sales"]);
+    fireEvent.keyDown(screen.getByPlaceholderText("Search…"), { key: "Enter" });
+    expect(field()).toHaveValue("hr");
+    fireEvent.click(button("Show list"));
+    const search = screen.getByPlaceholderText("Search…");
+    fireEvent.change(search, { target: { value: "Sales" } });
+    expect(options()).toEqual(["sales", 'Use "Sales"']);
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(field()).toHaveValue("sales");
+    // Part of a name takes the match, and the Enter still held then doesn't press OK.
+    fireEvent.click(button("Show list"));
+    fireEvent.change(screen.getByPlaceholderText("Search…"), { target: { value: "reports" } });
+    fireEvent.keyDown(screen.getByPlaceholderText("Search…"), { key: "Enter" });
+    expect(field()).toHaveValue("archive_reports");
+    fireEvent.keyDown(field(), { key: "Enter", repeat: true });
+    await act(async () => {});
+    expect(ipc.saveSource).not.toHaveBeenCalled();
+    fireEvent.keyDown(field(), { key: "Enter" });
+    await waitFor(() => expect(ipc.saveSource).toHaveBeenCalledTimes(1));
+  });
+
+  it("stays the plain field with a URL alone and on an older remote host", async () => {
+    open();
+    fireEvent.click(button("URL only"));
+    testNow();
+    await succeeded();
+    expect(requests()).toEqual(["dbTest"]);
+    fireEvent.click(button("default"));
+    expect(button("Show list")).toBeDisabled();
+    act(() =>
+      useRemote.setState({
+        session: {
+          target: { kind: "ssh", config: "dev" },
+          root: "/project",
+          host: "dev",
+          os: "linux",
+          commands: ["db_test"],
+        },
+      }),
+    );
+    expect(field()).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show list" })).toBeNull();
   });
 });
 

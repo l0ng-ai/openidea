@@ -182,6 +182,12 @@ impl SftpFs {
         }
     }
 
+    /// The regular file at `path`, when the server tells its size.
+    pub(crate) async fn stat_file(&self, path: &str) -> Option<RemoteEntry> {
+        let attrs = self.sftp.metadata(path).await.ok().filter(|a| a.is_regular() && a.size.is_some())?;
+        Some(entry(path.to_owned(), String::new(), &attrs, false))
+    }
+
     /// Entries of `dir`, folders first, then by name; symlinks to folders count as folders.
     pub async fn list(&self, dir: &str) -> IdeResult<Vec<RemoteEntry>> {
         let read = self.sftp.read_dir(dir).await.map_err(|e| err(dir, e))?;
@@ -253,6 +259,8 @@ impl SftpFs {
             self.mkdir_all(folder).await?;
         }
         let temp = if folder == "." { staged_upload_name() } else { join(folder, &staged_upload_name()) };
+        // Read before the content: a save during the upload must not pass for what was sent.
+        let mtime = preserve_time.then(|| mtime_of(local)).flatten();
         let mut input = tokio::fs::File::open(local).await?;
         let opened = self
             .sftp
@@ -277,7 +285,7 @@ impl SftpFs {
                     .await
                     .map_err(|e| err(&temp, e))?;
             }
-            if let Some(t) = preserve_time.then(|| mtime_of(local)).flatten() {
+            if let Some(t) = mtime {
                 let attrs = FileAttributes { atime: Some(t), mtime: Some(t), ..FileAttributes::empty() };
                 if let Err(e) = self.sftp.set_metadata(&temp, attrs).await {
                     tracing::debug!("SFTP: cannot set the time of {temp}: {e}");

@@ -29,12 +29,16 @@ A configuration that ran shows its console in the detail pane; one debugged from
 ## Docker
 
 OpenIDEA works with Docker Desktop, OrbStack, Colima, Rancher Desktop, Docker Engine and Podman.
-For Podman, choose **Docker CLI default** when you add a connection. Start your Podman machine first if you use one.
+For Podman, choose **Docker CLI default** when you add a connection. When Services can tell which Podman machine is stopped, it names the machine and offers **Start**, which runs `podman machine start <name>` in a terminal tab. On Windows, this needs `podman` on `PATH`. OpenIDEA never starts a machine by itself.
 Compose needs a provider such as Docker Compose. That provider requires a running Podman socket.
 
-OpenIDEA looks for `docker` first, then `podman`, on `PATH` and in the usual installation folders.
-If `docker` is missing, saved connections, `DOCKER_HOST`, `DOCKER_CONTEXT` and a listening Docker socket still take precedence over `podman`.
-To choose a specific executable, set `OPENIDEA_DOCKER` to its full path before starting OpenIDEA.
+In **Settings › Build, Execution, Deployment › Docker**, choose a **Container engine** for this host. A remote window saves its choice on the remote host.
+
+- **Auto** shows the executable OpenIDEA found. It looks for `docker` first, then `podman`, on `PATH` and in the usual installation folders.
+  If `docker` is missing, saved connections, `DOCKER_HOST`, `DOCKER_CONTEXT` and a listening Docker socket still take precedence over `podman`.
+- Choose **Docker** or **Podman** to use that engine for the **Docker CLI default** connection. Leave **Executable** empty to find it automatically, or enter a full path or a command on `PATH`. **Test** runs it without saving the change. A valid `OPENIDEA_DOCKER` path overrides this setting.
+
+A change applies after OpenIDEA restarts, or in a remote window after the backend on that host restarts. Saved sockets, hosts and contexts ignore this setting and use Docker, unless `OPENIDEA_DOCKER` names another executable. Containers stay in the engine that created them: after a change, **Reopen in Container** builds a new dev container in the new engine.
 
 ### Connections
 
@@ -95,6 +99,8 @@ Selecting an item shows tabs in the detail pane:
 ## Dockerfiles and Compose files
 
 OpenIDEA recognizes `Dockerfile`, `Containerfile`, `Dockerfile.<name>`, `*.dockerfile` and `*.containerfile`, and Compose files (YAML whose name contains `compose`, or whose content looks like a Compose file). For a file detected by content, a banner lets you choose **Not a Compose file** or **Keep as Docker Compose**.
+
+Docker's language server provides BuildKit diagnostics and quick fixes for Dockerfiles. Two optional features are off by default because they send the image names in `FROM` instructions to Docker's services: **Docker Hub tag inlay hints** and **Docker Scout vulnerability information** (hover and diagnostics). To turn them on, add `"inlay-hint"` to `features` under `[languageServers.docker-language-server]` and set `vulnerabilityScanning = true` under `[languageServers.docker-language-server.initializationOptions.docker.lsp.experimental]` in `settings.toml`; the same initialization options are under **Startup** in **Settings › Languages & Frameworks › Language Servers**.
 
 The gutter shows run icons:
 
@@ -166,7 +172,10 @@ The **Options** page under Deployment has:
 | **Exclude items by name**                                    | `.git;.svn;.hg;.idea;.openidea;.DS_Store;*.pyc;__pycache__` |
 | **Upload changed files automatically to the default server** | **Never** (or **On explicit save action**, **Always**)      |
 | **Delete remote files when local are deleted**               | off                                                         |
+| **Overwrite up-to-date files**                               | off                                                         |
 | **Preserve files timestamps**                                | on                                                          |
+
+An upload skips files that have the same size and modification time on the server, and its report lists them. Every file is sent over FTP, while **Warn before overwriting a modified remote file** is on, and without **Preserve files timestamps**; **Deploy Commit to…** also sends every file. A change that keeps both the size and the time isn't noticed. To send every file, turn on **Overwrite up-to-date files**.
 
 To leave out files by path, add `.openidea/deployignore` to the project. It uses the syntax of `.gitignore`, with paths relative to the project root, and can be shared in version control:
 
@@ -202,6 +211,6 @@ Unknown host keys are confirmed before connecting, and OpenIDEA asks for a passw
 
 ## Not supported
 
-- Kubernetes, and Podman-specific features.
+- Kubernetes, and Podman-specific features other than **Start** for a stopped machine.
 - Creating volumes or networks, browsing files inside containers, pushing images.
 - FTP, FTPS and WebDAV deployment servers (only SFTP and local folders).

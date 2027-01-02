@@ -2217,12 +2217,14 @@ fn detect_one_unreal(root: &Path, out: &mut Vec<RunConfig>) {
         return;
     }
     let editor = editor.to_string_lossy().into_owned();
-    out.extend(unreal_configs(&project, &editor));
+    // A Blueprint project has nothing to compile before it starts.
+    let builds = !ide_workspace::unreal::targets(root).is_empty();
+    out.extend(unreal_configs(&project, &editor, builds));
 }
 
 /// The editor, the game and a dedicated server: the three start-up modes the engine documents,
 /// all run by `UnrealEditor.exe` and differing only in the flag.
-fn unreal_configs(project: &Path, editor: &str) -> Vec<RunConfig> {
+fn unreal_configs(project: &Path, editor: &str, builds: bool) -> Vec<RunConfig> {
     let project = project.to_string_lossy().into_owned();
     [
         ("unreal:editor", "Unreal Editor", None),
@@ -2232,7 +2234,14 @@ fn unreal_configs(project: &Path, editor: &str) -> Vec<RunConfig> {
     .into_iter()
     .map(|(id, name, flag)| {
         let args: Vec<&str> = std::iter::once(project.as_str()).chain(flag).collect();
-        config(id.to_owned(), name, "unreal", editor, &args).debug("lldb-dap")
+        let mut config = config(id.to_owned(), name, "unreal", editor, &args).debug("lldb-dap");
+        if builds {
+            config
+                .extras
+                .before_launch
+                .push(crate::BeforeLaunchTask { kind: "unrealBuild".into(), ..Default::default() });
+        }
+        config
     })
     .collect()
 }
@@ -2353,7 +2362,10 @@ mod tests {
 
     #[test]
     fn every_unreal_project_offers_the_editor_the_game_and_a_dedicated_server() {
-        let configs = unreal_configs(Path::new("/p/Game.uproject"), "UE/UnrealEditor.exe");
+        let configs = unreal_configs(Path::new("/p/Game.uproject"), "UE/UnrealEditor.exe", true);
+        assert!(configs.iter().all(|c| c.extras.before_launch.iter().map(|t| t.kind.as_str()).eq(["unrealBuild"])));
+        let blueprints = unreal_configs(Path::new("/p/Game.uproject"), "UE/UnrealEditor.exe", false);
+        assert!(blueprints.iter().all(|c| c.extras.before_launch.is_empty()));
         let listed: Vec<(&str, &str)> = configs.iter().map(|c| (c.id.as_str(), c.name.as_str())).collect();
         assert_eq!(
             listed,

@@ -110,7 +110,7 @@ describe("leading comment documentation at a use", () => {
     const server = vi
       .spyOn(lsp, "lspRequest")
       .mockResolvedValueOnce({ contents: { kind: "markdown", value: signature } })
-      .mockResolvedValueOnce(target ? [target] : []);
+      .mockResolvedValueOnce(target ? { targets: [target], origin: null } : { targets: [], origin: null });
     const read = vi.spyOn(files, "readFileLines").mockResolvedValue(keys);
     const view = new EditorView({
       state: EditorState.create({

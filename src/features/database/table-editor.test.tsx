@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { DbDriver, DbTablePage } from "@/platform/ipc";
 import { MessagesHost } from "@/workbench/messages";
 import { executeAction, getAction, isActionEnabled, registerAction } from "@/platform/actions";
@@ -257,6 +257,8 @@ describe("table editor capabilities", () => {
       render(<TableEditor input={tableInput("source", "public", "users")} />);
     });
     const button = await screen.findByRole("button", { name: "DDL" });
+    // SQL, the statement behind the rows, is only for query results.
+    expect(screen.queryByRole("button", { name: "SQL" })).toBeNull();
     fireEvent.click(button);
     expect(backend.openDdl).toHaveBeenCalledWith("source", "public", "users", undefined);
   });
@@ -619,6 +621,59 @@ describe("table editor capabilities", () => {
   });
 });
 
+it("leaves the computed column of its table out of a duplicated row and of a pasted block", async () => {
+  onTestFinished(installTableEditorFocus());
+  const column = { dataType: "INT", nullable: true, default: null, primaryKey: false };
+  const columns: DbTablePage["details"]["columns"] = [
+    { ...column, name: "id", primaryKey: true },
+    { ...column, name: "price" },
+    { ...column, name: "doubled", generation: "computed" },
+    { ...column, name: "note", dataType: "TEXT" },
+  ];
+  backend.driver = "sqlite";
+  backend.applyEdits.mockResolvedValue({ status: "ok", data: 1 });
+  backend.page.mockResolvedValue({
+    status: "ok",
+    data: {
+      ...page,
+      result: {
+        ...page.result,
+        columns: columns.map((c) => ({ name: c.name, typeName: c.dataType })),
+        rows: [
+          ["1", "5", "10", "new"],
+          ["2", "6", "12", "paid"],
+        ],
+      },
+      details: { ...page.details, columns },
+    },
+  });
+  await act(async () => {
+    render(<TableEditor input={tableInput("shop", "main", "orders")} />);
+  });
+  fireEvent.mouseDown(screen.getAllByRole("gridcell")[1]!, { button: 0 });
+  fireEvent.paste(screen.getByRole("grid"), { clipboardData: { getData: () => "7\t99\tsent" } });
+  act(() => screen.getByRole("grid").focus());
+  await act(async () => activeTableEditor()!.commands!.duplicateRows!.run([1]));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Submit" })));
+  expect(backend.applyEdits.mock.lastCall?.[3]).toEqual([
+    {
+      kind: "update",
+      key: [{ column: "id", value: "1" }],
+      values: [
+        { column: "price", value: "7" },
+        { column: "note", value: "sent" },
+      ],
+    },
+    {
+      kind: "insert",
+      values: [
+        { column: "price", value: "6" },
+        { column: "note", value: "paid" },
+      ],
+    },
+  ]);
+});
+
 describe("pasting Copy as INSERT into a new row", () => {
   const columns = [
     { name: "id", type: "BIGINT", primaryKey: true, nullable: false },
@@ -658,6 +713,55 @@ describe("pasting Copy as INSERT into a new row", () => {
       fireEvent.click(screen.getByRole("button", { name: "Submit" }));
     });
   };
+
+  it("fills the selected cells of a new row before submission", async () => {
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells.at(-2)!, { button: 0 });
+    fireEvent.mouseEnter(cells.at(-1)!);
+    fireEvent.mouseUp(window);
+    paste("same");
+    expect(backend.applyEdits).not.toHaveBeenCalled();
+    await submit();
+    expect(backend.applyEdits.mock.calls[0]?.[3]).toEqual([
+      {
+        kind: "insert",
+        values: [
+          { column: "name", value: "same" },
+          { column: "note", value: "same" },
+        ],
+      },
+    ]);
+  });
+
+  it("stages overflow from a multi-row paste in the table editor", async () => {
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[cells.length - 3]!, { button: 0 });
+    fireEvent.mouseEnter(cells[cells.length - 2]!);
+    fireEvent.mouseUp(window);
+    paste("2,Bea\r\n3,Cam");
+    expect(backend.applyEdits).not.toHaveBeenCalled();
+    await submit();
+    expect(backend.applyEdits.mock.calls[0]?.[3]).toEqual([
+      {
+        kind: "insert",
+        values: [
+          { column: "id", value: "2" },
+          { column: "name", value: "Bea" },
+        ],
+      },
+      {
+        kind: "insert",
+        values: [
+          { column: "id", value: "3" },
+          { column: "name", value: "Cam" },
+        ],
+      },
+    ]);
+  });
 
   it("maps columns by name without executing SQL or submitting the row", async () => {
     await open();
@@ -1759,6 +1863,13 @@ describe("All rows", () => {
     });
     await screen.findByRole("gridcell", { name: "Ann" });
     fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "100",
+      "500",
+      "1,000",
+      "5,000",
+      "All",
+    ]);
     await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
     expect(await screen.findByRole("gridcell", { name: "Cat" })).toBeVisible();
     const allCalls = backend.page.mock.calls.map((call) => [call[6], call[7], call[8]]);

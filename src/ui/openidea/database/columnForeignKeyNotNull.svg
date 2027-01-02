@@ -1,0 +1,4 @@
+<!-- OpenIDEA: foreign key column that takes no NULL -->
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M8.5 13.5H6M2.5 10V3.5C2.5 2.94772 2.94772 2.5 3.5 2.5H12.5C13.0523 2.5 13.5 2.94772 13.5 3.5V6.5" stroke="#6C707E"/><path d="M6.5 3V13.5" stroke="#6C707E"/><circle cx="2.75" cy="13.25" r="1.75" stroke="#6C707E"/><circle cx="12" cy="9.5" r="1.75" stroke="#3574F0"/><path d="M12 11.25V15M12 13.5H13.5" stroke="#3574F0" stroke-linecap="round"/>
+</svg>
