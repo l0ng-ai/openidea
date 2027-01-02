@@ -86,6 +86,13 @@ describe("the bar of a file without changes", () => {
     expect(bar!.querySelectorAll("button:disabled")).toHaveLength(0);
   });
 
+  it("focuses a clicked button, as WebKit doesn't", async () => {
+    const bar = await open(queued("/p/b.ts"));
+    const more = bar!.querySelector<HTMLElement>("[aria-label='More Agent Review Actions']")!;
+    more.firstElementChild!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(document.activeElement).toBe(more);
+  });
+
   it("gives its focus to the editor when it goes", async () => {
     const bar = await open(queued("/p/b.ts"));
     [...bar!.querySelectorAll("button")].find((b) => b.textContent === "Keep All")!.focus();
