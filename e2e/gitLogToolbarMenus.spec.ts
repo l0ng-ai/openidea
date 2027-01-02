@@ -61,6 +61,57 @@ test.beforeEach(async ({ workbench: page }) => {
   await expect(page.getByRole("listbox", { name: "Commits" }).getByRole("option").first()).toBeVisible();
 });
 
+test("the Git header opens independent logs with the current filters", async ({ workbench: page }) => {
+  const tabs = page.getByRole("tablist", { name: "Git" });
+  const tab = (name: string) => tabs.getByRole("tab", { name, exact: true });
+  const add = page.getByRole("button", { name: "Open New Git Log Tab", exact: true });
+  const filters = page.getByRole("toolbar", { name: "Log filters" });
+  const matchCase = filters.getByRole("button", { name: "Match Case" });
+  const regex = filters.getByRole("button", { name: "Regex" });
+  const commits = page.getByRole("listbox", { name: "Commits" });
+  const commit = (n: number) => commits.getByRole("option", { name: new RegExp(`\\bCommit ${n}\\b`) });
+
+  const lastTab = await tabs.getByRole("tab").last().boundingBox();
+  const button = await add.boundingBox();
+  const gap = button!.x - (lastTab!.x + lastTab!.width);
+  expect(gap).toBeGreaterThanOrEqual(0);
+  expect(gap).toBeLessThanOrEqual(8);
+
+  await matchCase.click();
+  await commit(1).click();
+  await add.click();
+  await expect(tab("Log: 1")).toHaveAttribute("aria-selected", "true");
+  await expect(matchCase).toHaveAttribute("aria-pressed", "true");
+  await regex.click();
+  await commit(2).click();
+  await add.click();
+  await expect(tab("Log: 2")).toHaveAttribute("aria-selected", "true");
+  await expect(regex).toHaveAttribute("aria-pressed", "true");
+  await matchCase.click();
+  await commit(3).click();
+
+  await tab("Log").click();
+  await expect(matchCase).toHaveAttribute("aria-pressed", "true");
+  await expect(regex).toHaveAttribute("aria-pressed", "false");
+  await expect(commit(1)).toHaveAttribute("aria-selected", "true");
+  await tab("Log: 1").click();
+  await expect(matchCase).toHaveAttribute("aria-pressed", "true");
+  await expect(regex).toHaveAttribute("aria-pressed", "true");
+  await expect(commit(2)).toHaveAttribute("aria-selected", "true");
+  await tab("Log: 1").locator("..").getByRole("button", { name: "Close Tab" }).click();
+  await tab("Log: 2").click();
+  await expect(matchCase).toHaveAttribute("aria-pressed", "false");
+  await expect(commit(3)).toHaveAttribute("aria-selected", "true");
+  await add.click();
+  await expect(tab("Log: 1")).toHaveAttribute("aria-selected", "true");
+  await expect(tab("Log: 2")).toHaveAttribute("aria-selected", "false");
+  await filters.getByRole("button", { name: "Open Another Log Tab" }).click();
+  await page.getByRole("menuitem", { name: "In Tool Window" }).click();
+  await expect(tab("Log: 3")).toHaveAttribute("aria-selected", "true");
+  await expect(matchCase).toHaveAttribute("aria-pressed", "false");
+  await expect(regex).toHaveAttribute("aria-pressed", "true");
+});
+
 async function openLogPathEditor(page: Page) {
   const toolbar = page.getByRole("toolbar", { name: "Log filters", exact: true });
   const filter = toolbar.getByRole("button", { name: /^Paths(:|$)/ });

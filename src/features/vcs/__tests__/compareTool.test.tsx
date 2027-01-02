@@ -46,8 +46,8 @@ vi.mock("@/platform/ipc", async (original) => {
     },
   };
 });
-vi.mock("@/ui", async (original) => ({
-  ...(await original<typeof import("@/ui")>()),
+vi.mock("@/ui/icons", async (original) => ({
+  ...(await original<typeof import("@/ui/icons")>()),
   Icon: ({ name }: { name: string }) => <span data-testid={`icon-${name}`} />,
 }));
 vi.mock("../diffInput", async (original) => {
@@ -313,11 +313,14 @@ describe("CompareToolWindow", () => {
     );
   });
 
-  it("keeps the file-type icon for a comparison of two revisions", async () => {
+  it("shows the declaration icon of a working tree file when comparing two revisions", async () => {
+    mocks.presentations.mockResolvedValue({
+      status: "ok",
+      data: [{ path: "/workspace/client/src/PricingRule.java", presentation: { kind: "interface" } }],
+    });
     mocks.revisions.mockResolvedValue({ status: "ok", data: [{ ...modified, path: "src/PricingRule.java" }] });
     render(<ChangesBetweenDialog from={from} to={{ rev: "next", label: "next" }} onClose={() => {}} />);
-    expect(await screen.findByTestId("icon-file-java")).toBeInTheDocument();
-    expect(mocks.presentations).not.toHaveBeenCalled();
+    expect(await screen.findByTestId("icon-interface")).toBeInTheDocument();
   });
 
   it("opens the selected revision diff from the native comparison toolbar", async () => {

@@ -3,7 +3,7 @@
 use ide_core::{CancellationToken, IdeResult, error::ErrorKind};
 use ide_db::{
     CellValue, DataSource, DbDriver, DbKeyKind, DbManager, DbOptions, DbProperty, DbRowEdit, DbSchemaSelection,
-    DbTableKind, DbVirtualForeignKey, DbVisibilityChange, QueryResult, SortKey,
+    DbTableKind, DbTransactionOutcome, DbVirtualForeignKey, DbVisibilityChange, QueryResult, SortKey,
 };
 use sqlx::{ConnectOptions as _, Connection as _};
 use std::time::Duration;
@@ -134,6 +134,29 @@ async fn completion_model_has_foreign_keys() -> IdeResult<()> {
     let actions: Vec<_> = d.foreign_keys.iter().map(|k| (k.name.as_deref(), k.on_delete, k.on_update)).collect();
     assert_eq!(actions, vec![(None, Some(NoAction), Some(SetNull)), (None, Some(Cascade), Some(NoAction))]);
     assert!(m.foreign_keys.iter().all(|k| k.name.is_none() && k.on_delete.is_none()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn lists_and_completes_generated_columns() -> IdeResult<()> {
+    let (_tmp, db) = setup().await;
+    let c = CancellationToken::new();
+    db.execute(
+        "s1",
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY, price REAL, quantity INTEGER, \
+         total REAL GENERATED ALWAYS AS (price * quantity) STORED, \
+         label TEXT GENERATED ALWAYS AS (quantity || ' items') VIRTUAL)",
+        1,
+        &c,
+    )
+    .await?;
+    let d = db.table_details("s1", "main", "orders").await?;
+    let columns: Vec<_> = d.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(columns, vec!["id", "price", "quantity", "total", "label"]);
+    let completion = db.completion("s1").await?;
+    let orders = completion.tables.iter().find(|t| t.name == "orders").unwrap();
+    let columns: Vec<_> = orders.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(columns, vec!["id", "price", "quantity", "total", "label"]);
     Ok(())
 }
 
@@ -281,6 +304,32 @@ async fn test_connection_and_disconnect() -> IdeResult<()> {
 async fn count(db: &DbManager) -> String {
     let r = db.execute("s1", "SELECT count(*) FROM users", 1, &CancellationToken::new()).await.unwrap();
     r.rows[0][0].clone().unwrap()
+}
+
+#[tokio::test]
+async fn commit_without_an_open_manual_transaction_reports_no_transaction() -> IdeResult<()> {
+    let (_tmp, db) = setup().await;
+    db.set_manual_commit("s1", true).await?;
+    assert_eq!(db.finish_transaction("s1", true).await?, DbTransactionOutcome::NoTransaction);
+    Ok(())
+}
+
+#[tokio::test]
+async fn commit_in_auto_mode_reports_no_transaction() -> IdeResult<()> {
+    let (_tmp, db) = setup().await;
+    assert_eq!(db.finish_transaction("s1", true).await?, DbTransactionOutcome::NoTransaction);
+    Ok(())
+}
+
+#[tokio::test]
+async fn commit_after_insert_reports_committed() -> IdeResult<()> {
+    let (_tmp, db) = setup().await;
+    db.set_manual_commit("s1", true).await?;
+    db.execute("s1", "INSERT INTO users (name) VALUES ('dee')", 1, &CancellationToken::new()).await?;
+    assert_eq!(db.finish_transaction("s1", true).await?, DbTransactionOutcome::Committed);
+    db.set_manual_commit("s1", false).await?;
+    assert_eq!(count(&db).await, "4");
+    Ok(())
 }
 
 #[tokio::test]
@@ -665,5 +714,52 @@ async fn sqlite_has_no_server_or_database_objects() -> IdeResult<()> {
     let (_tmp, db) = setup().await;
     let objects = db.server_objects("s1").await?;
     assert_eq!((objects.server, objects.database), (vec![], vec![]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn tells_computed_and_generated_columns() -> IdeResult<()> {
+    let (_tmp, db) = setup().await;
+    let c = CancellationToken::new();
+    // On the heap: in a debug build the states of this many calls overflow the test thread's stack.
+    let execute = |sql: &'static str| Box::pin(db.execute("s1", sql, 10, &c));
+    let details = |table: &'static str| Box::pin(db.table_details("s1", "main", table));
+    let create = "CREATE TABLE Orders (id INTEGER PRIMARY KEY AUTOINCREMENT, price INT, \
+                  doubled INT AS (price * 2), total INT GENERATED ALWAYS AS (price * 3) STORED, note TEXT DEFAULT 'new')";
+    execute(create).await?;
+    // SQLite compares table names without case.
+    let orders = details("orders").await?;
+    let names: Vec<_> = orders.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["id", "price", "doubled", "total", "note"]);
+    assert_eq!(crate::common::computed_and_generated(&orders), (vec!["doubled", "total"], vec!["id"]));
+    // A plain INTEGER PRIMARY KEY is not declared AUTOINCREMENT.
+    let users = details("users").await?;
+    assert_eq!(crate::common::computed_and_generated(&users), (vec![], vec![]));
+    // Tables that only name the word: SQLite fills neither key.
+    let line = "CREATE TABLE line (order_id INTEGER, product_id INTEGER, autoincrement_from INT, \
+                PRIMARY KEY (order_id, product_id))";
+    let code = "CREATE TABLE code (id INTEGER PRIMARY KEY, autoincrement_from INT) WITHOUT ROWID";
+    for (table, create) in [("line", line), ("code", code)] {
+        execute(create).await?;
+        let found = details(table).await?;
+        assert_eq!(crate::common::computed_and_generated(&found), (vec![], vec![]), "{table}");
+    }
+    // A virtual table's hidden columns, here `note_search` and `rank`, are not in `SELECT *`.
+    execute("CREATE VIRTUAL TABLE note_search USING fts5(title, body)").await?;
+    let notes = details("note_search").await?;
+    assert_eq!(notes.columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["title", "body"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn tells_generated_columns_without_their_expression() -> IdeResult<()> {
+    let (_tmp, db) = setup().await;
+    let c = CancellationToken::new();
+    let create = "CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, price INT, \
+                  doubled INT AS (price * 2), total INT GENERATED ALWAYS AS (price * 3) STORED)";
+    Box::pin(db.execute("s1", create, 10, &c)).await?;
+    let orders = Box::pin(db.table_details("s1", "main", "orders")).await?;
+    // SQLite has the expression only in the table's text.
+    assert_eq!(crate::common::filled_columns(&orders), ["id ByDefault", "doubled Virtual", "total Stored"]);
     Ok(())
 }

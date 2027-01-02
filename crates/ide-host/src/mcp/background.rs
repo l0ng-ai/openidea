@@ -68,6 +68,8 @@ pub struct BackgroundProjects {
     observer: RwLock<Option<Observer>>,
     /// Set by [`BackgroundProjects::serve_none`].
     serves_none: AtomicBool,
+    /// Set by [`BackgroundProjects::retire`]: only the loaded projects are served.
+    retiring: AtomicBool,
 }
 
 #[derive(Default)]
@@ -173,18 +175,26 @@ impl Policy {
     }
 
     fn resolve(&self, path: &Path, within: Option<&Path>) -> Option<PathBuf> {
+        // A project whose root carries `.noai` is never loaded or served in the background.
         policy::resolve(self.mode, &self.listed, &self.decisions, &self.recents, self.home.as_deref(), path, within)
+            .filter(|root| !ide_core::ai_policy::project_noai(root))
     }
 }
 
 /// The root of the project that serves `path` in the background under the current
 /// settings and trust decisions; with `within`, only a root strictly inside it. Opens nothing.
 pub(crate) fn serving_root(host: &Host, path: &Path, within: Option<&Path>) -> Option<PathBuf> {
-    Policy::current(host)?.resolve(path, within)
+    let background = &host.mcp_background;
+    let root = Policy::current(host)?.resolve(path, within)?;
+    (!background.retiring.load(Ordering::Relaxed) || background.state.lock().entries.contains_key(&root))
+        .then_some(root)
 }
 
 /// Why [`serving_root`] serves nothing for the existing `path`, and what to ask the user for.
 pub(crate) fn refusal(host: &Host, path: &Path) -> &'static str {
+    if host.mcp_background.retiring.load(Ordering::Relaxed) {
+        return "The server of another OpenIDEA that has started serves it now: connect to that one.";
+    }
     let policy = Policy::current(host);
     let (mode, decisions) = policy.map_or_else(Default::default, |p| (Some(p.mode), p.decisions));
     policy::refusal(mode.unwrap_or(McpBackgroundProjects::Off), &decisions, path)
@@ -365,6 +375,30 @@ impl BackgroundProjects {
         }
         host.close_project_detached(&key);
         true
+    }
+
+    /// Hands the projects over to another OpenIDEA's server: unloads each one that no call or
+    /// run holds, and opens no other until [`Self::resume`]. It waits for a background open
+    /// that is under way, so call it from a blocking context. `true` once none is left.
+    pub(crate) fn retire(&self, host: &Host) -> bool {
+        // Before the gate: an open that takes it afterwards sees this.
+        self.retiring.store(true, Ordering::Relaxed);
+        let mut removed = false;
+        {
+            let _gate = self.gate.lock();
+            for (root, _) in self.entries() {
+                removed |= self.remove(host, &root, Only::Unheld);
+            }
+        }
+        if removed {
+            self.notify();
+        }
+        self.state.lock().entries.is_empty()
+    }
+
+    /// The server [`Self::retire`] made way for is gone: opens projects again.
+    pub(crate) fn resume(&self) {
+        self.retiring.store(false, Ordering::Relaxed);
     }
 
     /// The projects no call or run holds that have been idle for the configured time at `now`.

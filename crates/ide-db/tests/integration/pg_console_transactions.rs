@@ -1,5 +1,5 @@
 use ide_core::{CancellationToken, IdeResult, error::ErrorKind};
-use ide_db::{ConsoleId, DataSource, DbDriver, DbManager, QueryResult};
+use ide_db::{ConsoleId, DataSource, DbDriver, DbManager, DbTransactionOutcome, QueryResult};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,9 +13,7 @@ async fn run(db: &DbManager, console: ConsoleId<'_>, sql: &str, token: &Cancella
     Box::pin(db.execute_in_console(TARGET, sql, 0, 10, token, Some("public"), Some(console))).await
 }
 
-#[tokio::test]
-#[ignore = "requires a disposable local PostgreSQL fixture with OPENIDEA_PG_CONSOLE_PORT and console_fixture db/user"]
-async fn console_transactions_have_independent_commit_stop_and_release() -> IdeResult<()> {
+async fn fixture() -> IdeResult<(tempfile::TempDir, DbManager)> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     let ssh = Arc::new(ide_ssh::SshManager::new(root.join("ssh-passwords.json")));
@@ -31,6 +29,13 @@ async fn console_transactions_have_independent_commit_stop_and_release() -> IdeR
         ..Default::default()
     }])
     .await?;
+    Ok((dir, db))
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable local PostgreSQL fixture with OPENIDEA_PG_CONSOLE_PORT and console_fixture db/user"]
+async fn console_transactions_have_independent_commit_stop_and_release() -> IdeResult<()> {
+    let (_dir, db) = fixture().await?;
     let cancel = CancellationToken::new();
     let observer = db.pool(TARGET).await?;
     db.execute(TARGET, "CREATE TABLE public.console_tx (id int PRIMARY KEY)", 0, &cancel).await?;
@@ -155,5 +160,89 @@ async fn console_transactions_have_independent_commit_stop_and_release() -> IdeR
     println!(
         "Stop A rolled back only A. B committed afterward, and releasing A rolled back its next transaction and freed a slot."
     );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable local PostgreSQL fixture with OPENIDEA_PG_CONSOLE_PORT and console_fixture db/user"]
+async fn console_commit_after_failed_commit_reports_no_transaction() -> IdeResult<()> {
+    let (_dir, db) = fixture().await?;
+    let cancel = CancellationToken::new();
+    let observer = db.pool(TARGET).await?;
+    db.execute(
+        TARGET,
+        "CREATE TABLE public.console_deferred (id int UNIQUE DEFERRABLE INITIALLY DEFERRED)",
+        0,
+        &cancel,
+    )
+    .await?;
+    db.set_postgres_console_manual(TARGET, A, true).await?;
+    run(&db, A, "INSERT INTO public.console_deferred VALUES (1), (1)", &cancel).await?;
+    let first = db.finish_postgres_console_transaction(TARGET, A, true).await.unwrap_err();
+    assert!(first.message.contains("[23505]"), "{first:?}");
+    let second = db.finish_postgres_console_transaction(TARGET, A, true).await?;
+    assert!(observer.rows("SELECT id FROM public.console_deferred", 10).await?.is_empty());
+    db.execute(TARGET, "DROP TABLE public.console_deferred", 0, &cancel).await?;
+    db.disconnect(TARGET).await;
+    assert_eq!(second, DbTransactionOutcome::NoTransaction);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable local PostgreSQL fixture with OPENIDEA_PG_CONSOLE_PORT and console_fixture db/user"]
+async fn console_commit_rolls_back_an_aborted_transaction() -> IdeResult<()> {
+    let (_dir, db) = fixture().await?;
+    let cancel = CancellationToken::new();
+    let observer = db.pool(TARGET).await?;
+    db.execute(TARGET, "CREATE TABLE public.console_aborted (id int)", 0, &cancel).await?;
+    db.set_postgres_console_manual(TARGET, A, true).await?;
+    run(&db, A, "DROP TABLE public.console_aborted", &cancel).await?;
+    let error = run(&db, A, "SELECT * FROM missing", &cancel).await.unwrap_err();
+    assert!(error.message.contains("[42P01]"), "{error:?}");
+    let outcome = db.finish_postgres_console_transaction(TARGET, A, true).await?;
+    let rows = "SELECT id FROM public.console_aborted";
+    assert!(observer.rows(rows, 10).await?.is_empty());
+    run(&db, A, "INSERT INTO public.console_aborted VALUES (1)", &cancel).await?;
+    assert!(observer.rows(rows, 10).await?.is_empty());
+    db.finish_postgres_console_transaction(TARGET, A, false).await?;
+    db.execute(TARGET, "DROP TABLE public.console_aborted", 0, &cancel).await?;
+    db.disconnect(TARGET).await;
+    assert_eq!(outcome, DbTransactionOutcome::RolledBack);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable local PostgreSQL fixture with OPENIDEA_PG_CONSOLE_PORT and console_fixture db/user"]
+async fn console_commit_after_rollback_to_savepoint_preserves_the_insert() -> IdeResult<()> {
+    let (_dir, db) = fixture().await?;
+    let cancel = CancellationToken::new();
+    let observer = db.pool(TARGET).await?;
+    db.execute(TARGET, "CREATE TABLE public.console_savepoint (id int)", 0, &cancel).await?;
+    db.set_postgres_console_manual(TARGET, A, true).await?;
+    run(&db, A, "INSERT INTO public.console_savepoint VALUES (1)", &cancel).await?;
+    run(&db, A, "SAVEPOINT s", &cancel).await?;
+    let error = run(&db, A, "SELECT * FROM missing", &cancel).await.unwrap_err();
+    assert!(error.message.contains("[42P01]"), "{error:?}");
+    run(&db, A, "ROLLBACK TO SAVEPOINT s", &cancel).await?;
+    let outcome = db.finish_postgres_console_transaction(TARGET, A, true).await?;
+    assert_eq!(outcome, DbTransactionOutcome::Committed);
+    assert_eq!(observer.rows("SELECT id FROM public.console_savepoint", 10).await?, [[Some("1".into())]]);
+    db.execute(TARGET, "DROP TABLE public.console_savepoint", 0, &cancel).await?;
+    db.disconnect(TARGET).await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable local PostgreSQL fixture with OPENIDEA_PG_CONSOLE_PORT and console_fixture db/user"]
+async fn console_commit_reports_division_by_zero_beyond_the_page_limit() -> IdeResult<()> {
+    let (_dir, db) = fixture().await?;
+    let cancel = CancellationToken::new();
+    db.set_postgres_console_manual(TARGET, A, true).await?;
+    let page = run(&db, A, "SELECT 1/(20-n) FROM generate_series(1,20) n", &cancel).await?;
+    assert_eq!(page.rows.len(), 10);
+    assert!(page.has_more);
+    let error = db.finish_postgres_console_transaction(TARGET, A, true).await.unwrap_err();
+    assert!(error.message.contains("[22012]"), "{error:?}");
+    db.disconnect(TARGET).await;
     Ok(())
 }

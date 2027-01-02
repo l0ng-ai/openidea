@@ -8,6 +8,7 @@
  * - a selection spanning several template nodes (text with one or more `{{ … }}` variables, or
  *   several runs) or several lines becomes `{% blocktrans %}…{% endblocktrans %}`, because a
  *   Django tag cannot span lines and text mixed with variables is what `blocktrans` is for.
+ * `blocktrans` only looks up plain names, so other expressions are bound to one in its `with`.
  * Surrounding whitespace is left outside the wrapped range (PyCharm skips one trailing
  * whitespace element; OpenIDEA trims both ends so indentation and trailing newlines stay put).
  * Selections cut into a template tag, variable, comment, `comment`/`verbatim`/`blocktrans` block
@@ -34,6 +35,10 @@ const HTML_TAG_NODES = new Set([
   "IncompleteCloseTag",
 ]);
 const WHITESPACE = /\s/;
+/** What Django takes for a variable; over several lines it is text. */
+const VARIABLE = /\{\{(.*?)\}\}/g;
+/** A variable without attributes or filters. */
+const PLAIN_NAME = /^[\p{L}_][\p{L}\p{N}_]*$/u;
 const LINE_BREAK = /[\r\n]/;
 
 export interface TransWrapEdit {
@@ -45,8 +50,12 @@ export interface TransWrapEdit {
   load: { from: number; insert: string } | null;
 }
 
-/** `value` as a template string: itself when quoted already, null when it holds both kinds of quotes. */
+/**
+ * `value` as a template string: itself when quoted already, null when a string in a tag can't hold it
+ * as it is written: both kinds of quotes, a backslash (an escape there) or the `%}` that ends the tag.
+ */
 function stringLiteral(value: string): string | null {
+  if (value.includes("\\") || value.includes("%}")) return null;
   const quote = value.charAt(0);
   if (value.length > 1 && /["']/.test(quote) && value.indexOf(quote, 1) === value.length - 1) return value;
   if (!value.includes('"')) return `"${value}"`;
@@ -60,6 +69,37 @@ function isBlockTransElement(text: string, node: SyntaxNode): boolean {
   const name = open.getChild("TagName");
   const tag = name ? text.slice(name.from, name.to) : "";
   return tag === "blocktrans" || tag === "blocktranslate";
+}
+
+/** The expression between `{{` and `}}` without the spaces around it and its `|`, which would split a tag's argument. */
+const expressionOf = (inside: string) =>
+  inside.trim().replace(/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\s*\|\s*/g, (_, string?: string) => string ?? "|");
+
+/**
+ * `selected` in `blocktrans` tags. Inside them Django looks `{{ … }}` up as one name, so `{{ user.name }}` and
+ * `{{ name|upper }}` would render as nothing: these are bound to a name in the opening tag. Null for an
+ * expression that a tag can't hold.
+ */
+function blockTrans(selected: string): string | null {
+  const expressions = Array.from(selected.matchAll(VARIABLE), (match) => expressionOf(match[1]!));
+  if (expressions.some((expression) => !expression || expression.includes("%}"))) return null;
+  const taken = new Set(expressions.filter((expression) => PLAIN_NAME.test(expression)));
+  const bound = new Map<string, string>();
+  for (const expression of expressions) {
+    if (PLAIN_NAME.test(expression) || bound.has(expression)) continue;
+    // The last attribute: `name` for `user.name|upper`, `items` for `items.0`.
+    const base = /^[\w.]*?([A-Za-z]\w*)(?:\.\d+)*(?:\||$)/.exec(expression)?.[1] ?? "value";
+    let name = base;
+    for (let n = 2; taken.has(name); n++) name = `${base}${n}`;
+    taken.add(name);
+    bound.set(expression, name);
+  }
+  const body = selected.replace(VARIABLE, (variable, inside: string) => {
+    const name = bound.get(expressionOf(inside));
+    return name ? `{{ ${name} }}` : variable;
+  });
+  const bindings = Array.from(bound, ([expression, name]) => ` ${name}=${expression}`).join("");
+  return `{% blocktrans${bindings && ` with${bindings}`} %}${body}{% endblocktrans %}`;
 }
 
 interface ContentKind {
@@ -120,8 +160,8 @@ function insideHtmlTagMarkup(tree: Tree, pos: number): boolean {
   return false;
 }
 
-/** Whether a top-level `{% load %}` in the template loads the `i18n` library, whole, selective or dotted. */
-function hasTopLevelI18nLoad(text: string, tree: Tree, usage: TemplateUsage): boolean {
+/** Whether a top-level `{% load %}` before `pos` loads `tag` of the `i18n` library, whole, selective or dotted. */
+function loadsI18nTag(text: string, tree: Tree, usage: TemplateUsage, tag: string, pos: number): boolean {
   const topLevel = new Set<string>();
   for (let child = tree.topNode.firstChild; child; child = child.nextSibling) {
     if (child.name !== "Tag") continue;
@@ -129,8 +169,8 @@ function hasTopLevelI18nLoad(text: string, tree: Tree, usage: TemplateUsage): bo
     if (name && text.slice(name.from, name.to) === "load") topLevel.add(`${child.from}:${child.to}`);
   }
   return usage.events.some((event) => {
-    if (event.kind !== "load" || !topLevel.has(`${event.from}:${event.to}`)) return false;
-    if (event.library !== null) return matchesLibrary(event.library, "i18n");
+    if (event.kind !== "load" || event.to > pos || !topLevel.has(`${event.from}:${event.to}`)) return false;
+    if (event.library !== null) return matchesLibrary(event.library, "i18n") && event.tokens.includes(tag);
     return event.tokens.some((token) => matchesLibrary(token, "i18n"));
   });
 }
@@ -157,11 +197,14 @@ export function wrapTransEdit(doc: Text, eol: string, from: number, to: number):
   const selected = text.slice(start, end);
   const only = content.length === 1 ? content[0] : null;
   const literal = only?.kind === "text" && !LINE_BREAK.test(selected) ? stringLiteral(selected) : null;
-  const trans = literal ? `{% trans ${literal} %}` : `{% blocktrans %}${selected}{% endblocktrans %}`;
+  const insert = literal ? `{% trans ${literal} %}` : blockTrans(selected);
+  if (!insert) return null;
 
   const usage = parseTemplateUsage(text);
-  const load = hasTopLevelI18nLoad(text, tree, usage) ? null : loadInsertion(doc, eol, "i18n");
-  return { from: start, to: end, insert: trans, load };
+  const load = loadsI18nTag(text, tree, usage, literal ? "trans" : "blocktrans", start)
+    ? null
+    : loadInsertion(doc, eol, "i18n");
+  return { from: start, to: end, insert, load };
 }
 
 /** Document changes for an edit, keeping the load insertion before the wrapped text at the same offset. */

@@ -354,6 +354,11 @@ describe("finding", () => {
     expect(findAll("Abc abc ABC", "abc")).toEqual([0, 4, 8]);
     expect(findAll("aaa", "")).toEqual([]);
   });
+  it("keeps literal matches in the original text after a dotted capital I", () => {
+    const root = document.createElement("div");
+    root.textContent = "İstanbul A+B a+b";
+    expect(findRanges(root, "a+b").map((range) => range.toString())).toEqual(["A+B", "a+b"]);
+  });
   it("maps matches to DOM ranges", () => {
     const root = document.createElement("div");
     root.innerHTML = "<p>one <code>two</code> one</p>";

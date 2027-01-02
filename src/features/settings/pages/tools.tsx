@@ -11,15 +11,18 @@ import clsx from "clsx";
 import { quotePath } from "@/platform/commandLine";
 import { compileOutputFilter } from "@/platform/outputFilters";
 import { choosePath } from "@/platform/choosePath";
+import { open } from "@/platform/dialog";
 import { commands, isTauri } from "@/platform/ipc";
+import { usePlatform } from "@/platform/platformInfo";
 import { hostOs, useRemote } from "@/platform/remote";
+import { playTerminalBell } from "@/platform/sound";
 import {
   DEFAULT_EXTERNAL_TOOL,
   EXTERNAL_TOOL_MACROS,
   WORKFLOW_LIMITS,
   type ExternalToolValid,
 } from "@/platform/workflowSettings";
-import { Button, Checkbox, IconButton, Input, Menu, type SelectOption, T } from "@/ui";
+import { Button, Checkbox, hasIcon, IconButton, Input, Menu, type SelectOption, Slider, T } from "@/ui";
 import {
   FormGroup,
   GlobListEditor,
@@ -43,7 +46,8 @@ import { tx } from "@/platform/i18n";
 import { DEFAULT_WORKFLOW, TERMINAL_MAX_FPS_OPTIONS } from "@/platform/workflowSettings";
 import { AGENT_IDLE_RELEASE_LIMITS } from "@/platform/agentSettings";
 import { DEFAULT_SETTINGS } from "../model/schema";
-import { updateWebSettings, useWebSettings } from "@/features/web/settings";
+import { updateWebSettings, useWebSettings, type DefaultBrowserSetting } from "@/platform/webSettings";
+import { browserDisplayName, loadInstalledBrowsers, useInstalledBrowsers } from "@/platform/webBrowsers";
 
 export const TOOLS_GROUP = "Tools";
 
@@ -86,9 +90,19 @@ const RESUME_INTERRUPTED_OPTIONS = [
   { value: "window", label: "Auto-resume within recovery window" },
   { value: "off", label: "Never auto-resume" },
 ];
+const DELETE_AGENT_SESSIONS_OPTIONS = [
+  { value: "ask", label: "Ask every time" },
+  { value: "recordAndHistory", label: "Delete the record and the agent's history" },
+  { value: "record", label: "Delete the record only" },
+];
 const TOOL_CALL_OPTIONS = [
   { value: "grouped", label: "Grouped by what they did" },
   { value: "each", label: "One per line" },
+];
+const CONVERSATION_WIDTH_OPTIONS = [
+  { value: "normal", label: "Normal" },
+  { value: "wide", label: "Wide" },
+  { value: "full", label: "Full" },
 ];
 const THINKING_OPTIONS = [
   { value: "auto", label: "Open while it streams" },
@@ -274,6 +288,37 @@ function TerminalKeybindingsLink() {
   );
 }
 
+function TerminalBell() {
+  const [enabled, setEnabled] = useSetting<boolean>("terminal.audibleBell");
+  const [volume, setVolume] = useSetting<number>("terminal.bellVolume");
+  const bellMatch = useLabelMatch("Audible bell");
+  const volumeMatch = useLabelMatch("Bell volume");
+  const previewMatch = useLabelMatch("Preview bell");
+  const matched = bellMatch || volumeMatch || previewMatch;
+  return (
+    <div className={clsx(styles.inlineRow, matched && styles.matched)} data-search-match={matched || undefined}>
+      <Checkbox checked={enabled} onChange={setEnabled} label={<SearchLabel text="Audible bell" />} />
+      <span className={terminalStyles.bellControls}>
+        <Slider
+          aria-label="Bell volume"
+          min={L.terminalBellVolume.min}
+          max={L.terminalBellVolume.max}
+          value={volume}
+          unit="%"
+          disabled={!enabled}
+          onChange={setVolume}
+        />
+        <IconButton
+          icon="speaker"
+          title="Preview bell"
+          disabled={!enabled || volume === 0}
+          onClick={() => playTerminalBell(volume)}
+        />
+      </span>
+    </div>
+  );
+}
+
 function TerminalOptions() {
   return (
     <>
@@ -282,7 +327,7 @@ function TerminalOptions() {
           left={
             <>
               <BoundToggle k="terminal.keepSshTabName" label="Keep SSH connection name as tab name" />
-              <BoundToggle k="terminal.audibleBell" label="Audible bell" />
+              <TerminalBell />
               <BoundToggle k="terminal.closeOnExit" label="Close session when it ends" />
               <BoundToggle k="terminal.mouseReporting" label="Mouse reporting" />
               <BoundToggle k="terminal.copyOnSelection" label="Copy to clipboard on selection" />
@@ -938,6 +983,121 @@ const dictationOptions: OptionSpec[] = import.meta.env.VITE_OPENIDEA_PHONE
       },
     ];
 
+function browserOptionIcon(id: string): string {
+  return hasIcon(`browser-${id}`) ? `browser-${id}` : "web";
+}
+
+function DefaultBrowserOption() {
+  const page = usePageContext();
+  const form = useSettingsFormFor(page.pageId, page.scope);
+  const saved = useWebSettings((s) => s.defaultBrowser);
+  const installed = useInstalledBrowsers((s) => s.list);
+  const pathId = useId();
+  useEffect(() => {
+    void loadInstalledBrowsers();
+  }, []);
+  const browser = form.useExternal<DefaultBrowserSetting>("defaultBrowser", saved, async (value) => {
+    updateWebSettings({ defaultBrowser: value });
+    return value;
+  });
+
+  const selectedValue =
+    browser.value.mode === "detected" && browser.value.browserId
+      ? `detected:${browser.value.browserId}`
+      : browser.value.mode === "custom"
+        ? "custom"
+        : "system";
+
+  const options: SelectOption<string>[] = [
+    { value: "system", label: "System default", icon: "web" },
+    ...installed.map((b) => ({
+      value: `detected:${b.id}`,
+      label: b.name,
+      verbatim: true,
+      icon: browserOptionIcon(b.id),
+      ...(b.executable ? { detail: b.executable, verbatimDetail: true } : {}),
+    })),
+  ];
+  if (
+    browser.value.mode === "detected" &&
+    browser.value.browserId &&
+    !installed.some((b) => b.id === browser.value.browserId)
+  ) {
+    const id = browser.value.browserId;
+    options.push({
+      value: `detected:${id}`,
+      label: `${browserDisplayName(id)} (${tx("not installed")})`,
+      verbatim: true,
+      icon: browserOptionIcon(id),
+    });
+  }
+  options.push({ value: "custom", label: "Custom path", icon: "folder-open" });
+
+  const browse = async () => {
+    // The browser starts on this desktop, also from a remote window.
+    const picked = await open({ directory: false, title: tx("Select Browser Executable") });
+    if (picked) browser.set({ mode: "custom", customPath: picked });
+  };
+
+  const { os } = usePlatform.getState();
+  const placeholder =
+    os === "macos"
+      ? "/Applications/Google Chrome.app"
+      : os === "windows"
+        ? "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
+        : "/usr/bin/google-chrome";
+
+  return (
+    <>
+      <Row
+        label="Default browser"
+        hint="Used by Open in Browser for running web apps, console links, and HTML files when no specific browser is chosen."
+      >
+        <Select
+          aria-label="Default browser"
+          value={selectedValue}
+          options={options}
+          onChange={(next) => {
+            if (next === "system") {
+              browser.set({ mode: "system" });
+            } else if (next === "custom") {
+              browser.set({ mode: "custom", customPath: browser.value.customPath ?? "" });
+            } else if (next.startsWith("detected:")) {
+              browser.set({ mode: "detected", browserId: next.slice("detected:".length) });
+            }
+          }}
+        />
+      </Row>
+      {browser.value.mode === "custom" && (
+        <Row
+          label="Browser executable"
+          htmlFor={pathId}
+          hint="Path to a browser executable or macOS .app bundle. Falls back to the system default browser if unavailable."
+          className={terminalStyles.textRow}
+        >
+          <div className={terminalStyles.shellControls}>
+            <Input
+              id={pathId}
+              mono
+              value={browser.value.customPath ?? ""}
+              placeholder={placeholder}
+              onChange={(e) => browser.set({ mode: "custom", customPath: e.target.value })}
+            />
+            <IconButton
+              icon="folder-open"
+              size="small"
+              title="Browse…"
+              aria-label="Browse"
+              disabled={!isTauri()}
+              onClick={() => void browse()}
+            />
+          </div>
+        </Row>
+      )}
+    </>
+  );
+}
+
 function BrowserPopupOption() {
   const page = usePageContext();
   const form = useSettingsFormFor(page.pageId, page.scope);
@@ -1029,6 +1189,8 @@ export const TOOLS_PAGES: PageSpec[] = [
             kind: "custom",
             label: "Audible bell",
             keywords: [
+              "Bell volume",
+              "Preview bell",
               "Keep SSH connection name as tab name",
               "Close session when it ends",
               "Mouse reporting",
@@ -1124,6 +1286,10 @@ export const TOOLS_PAGES: PageSpec[] = [
       "resume",
       "interrupted",
       "recovery",
+      "delete",
+      "history",
+      "session",
+      "trash",
       "idle",
       "timeout",
       "release",
@@ -1171,6 +1337,18 @@ export const TOOLS_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "agents.confirmTerminateOnClose",
             label: "Confirm before closing window with running agent tasks",
+          },
+        ],
+      },
+      {
+        title: "Deleting",
+        options: [
+          {
+            kind: "select",
+            key: "agents.deleteAgentSessions",
+            label: "When deleting an agent task",
+            options: DELETE_AGENT_SESSIONS_OPTIONS,
+            hint: "The agent's own session records are what its CLI shows and what Import Sessions lists. Deleting them cannot be undone for agents that keep no trash (OpenCode). The dialog's worktree box removes the worktree as before; the branch and the files the agent changed always stay.",
           },
         ],
       },
@@ -1251,9 +1429,11 @@ export const TOOLS_PAGES: PageSpec[] = [
             hint: "Text appears at a steady pace instead of in bursts.",
           },
           {
-            kind: "toggle",
-            key: "agents.fitWindowWidth",
-            label: "Fit conversation to the window width",
+            kind: "select",
+            key: "agents.conversationWidth",
+            label: "Conversation width",
+            options: CONVERSATION_WIDTH_OPTIONS,
+            hint: "Wide and Full fit more on each line, which helps with larger text.",
           },
           {
             kind: "toggle",
@@ -1417,6 +1597,13 @@ export const TOOLS_PAGES: PageSpec[] = [
     keywords: [
       "browser",
       "browsers",
+      "default browser",
+      "system default",
+      "custom path",
+      "chrome",
+      "firefox",
+      "edge",
+      "safari",
       "popup",
       "floating",
       "preview",
@@ -1428,6 +1615,18 @@ export const TOOLS_PAGES: PageSpec[] = [
     ],
     sections: [
       {
+        title: "Web Browsers",
+        options: [
+          {
+            kind: "custom",
+            label: "Default browser",
+            keywords: ["default browser", "system default", "custom path", "executable", "chrome", "edge", "firefox"],
+            component: DefaultBrowserOption,
+          },
+        ],
+      },
+      {
+        title: "Preview",
         options: [
           {
             kind: "custom",

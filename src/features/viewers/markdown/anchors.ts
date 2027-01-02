@@ -1,4 +1,3 @@
-import type { Tokens } from "marked";
 import { isMarkdownPath, isMdxPath } from "../fileKinds";
 
 /** A code fence, on its own or as the start of a list item. */
@@ -44,16 +43,7 @@ const plainAnchor = (heading: string) =>
  */
 export async function markdownAnchorLine(path: string, text: string, anchor: string): Promise<number | null> {
   if (!isMarkdownPath(path, "source")) return null;
-  const { ANCHOR_PREFIX, frontMatter, headingAnchor, markdownTokens } = await import("./render");
-  const want = (anchor.startsWith(ANCHOR_PREFIX) ? anchor.slice(ANCHOR_PREFIX.length) : anchor).toLowerCase();
-  if (!want) return null;
+  const { frontMatter, findHeadingLine } = await import("./render");
   const source = isMdxPath(path) ? withoutJsx(text, frontMatter(text)?.lines ?? 0) : text;
-  const slugs = new Map<string, number>();
-  let similar: number | null = null;
-  for (const { token, line } of markdownTokens(source)) {
-    if (token.type !== "heading") continue;
-    if (headingAnchor(slugs, token) === want) return line;
-    if (plainAnchor((token as Tokens.Heading).text) === want) similar ??= line;
-  }
-  return similar;
+  return findHeadingLine(source, anchor.toLowerCase(), plainAnchor);
 }

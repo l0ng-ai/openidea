@@ -76,8 +76,9 @@ manifest fields are described in [`plugins/README.md`](README.md).
   so that compact mode and the user's font settings keep working.
 - The conversation's layout is themeable through `--agent-conversation-width`
   and the `--agent-chat-*` variables of the `:root` block in `tokens.css`:
-  `--agent-conversation-width` sets the message column width (ignored while the
-  **Fit conversation to the window width** setting is on),
+  `--agent-conversation-width` and `--agent-conversation-width-wide` set the
+  message column while the **Conversation width** setting is Normal and Wide
+  (Wide is never narrower than Normal; Full ignores both),
   `--agent-chat-line-height` and `--agent-chat-line-height-phone` set the line
   height of message text, and `--agent-chat-row-gap`, `--agent-chat-process-gap`,
   `--agent-chat-block-gap`, `--agent-chat-list-gap`, `--agent-chat-head-gap`,
@@ -393,7 +394,7 @@ a token.
 
 <!-- BEGIN GENERATED TOKEN REFERENCE: pnpm gen:theme-docs -->
 
-323 themeable tokens: 155 in the UI theme file, 168 in the editor colour scheme file.
+325 themeable tokens: 157 in the UI theme file, 168 in the editor colour scheme file.
 
 ### Surfaces (UI theme)
 
@@ -467,6 +468,8 @@ a token.
 | `--danger` | `#f57e84` | `#c54e58` |
 | `--warning` | `#d59637` | `#a56906` |
 | `--success` | `#6db083` | `#338555` |
+| `--bg-run-active` | `#338555` | `var(--success)` |
+| `--bg-run-stop` | `#c54e58` | `var(--danger)` |
 | `--db-connected` | `#2fe02f` | `#00ff00` |
 | `--db-connected-ring` | `#1d6b1d` | `#5b995b` |
 | `--info` | `#548af7` | `#3871e1` |

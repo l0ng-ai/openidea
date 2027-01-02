@@ -400,6 +400,10 @@ export const intellijWindows: Record<string, string[]> = {
   // Rerun in the Find / Find Usages tool windows only (when).
   "find.rerun": ["Ctrl+F5"],
   "usages.rerun": ["Ctrl+F5"],
+  "find.expandAll": ["Ctrl+=", "Ctrl+Shift+="],
+  "find.collapseAll": ["Ctrl+-", "Ctrl+Shift+-"],
+  "usages.expandAll": ["Ctrl+=", "Ctrl+Shift+="],
+  "usages.collapseAll": ["Ctrl+-", "Ctrl+Shift+-"],
   "run.chooseConfig": ["Alt+Shift+F10"],
   "run.chooseDebugConfig": ["Alt+Shift+F9"],
   "run.editConfigs": [],

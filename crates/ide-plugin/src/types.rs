@@ -996,6 +996,8 @@ pub struct HttpRequest {
     pub timeout: Duration,
     /// Grants checked again before following a redirect.
     pub grants: Vec<ide_extension::Capability>,
+    /// When false, the first response is the outcome, also when it is a redirect.
+    pub follow_redirects: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

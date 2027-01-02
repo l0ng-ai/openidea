@@ -68,7 +68,7 @@ for (const theme of ["light", "dark"] as const) {
     const grid = page.getByRole("grid", { name: "Table view of the file" });
     await expect(grid).toBeVisible();
     await expect(page.getByText(/Showing .* of 600 MB \(<1%\) — read-only preview\./)).toBeVisible();
-    await expect(page.getByText(`Delimiter: Comma · ${INITIAL_ROWS} rows`)).toBeVisible();
+    await expect(page.getByText(`Delimiter: Comma · ${INITIAL_ROWS.toLocaleString("en")} rows`)).toBeVisible();
     await expect(grid.getByRole("gridcell", { name: "Alice Chen", exact: true })).toBeVisible();
     await expect(grid.getByRole("gridcell", { name: "Elena Rossi", exact: true })).toBeVisible();
     // > 512 MiB files cannot open as text, so Open as Text is omitted.
@@ -80,13 +80,13 @@ for (const theme of ["light", "dark"] as const) {
 
     // Load More appends the next chunk and completes the row that was split mid-quote across chunk 1/2.
     await page.getByRole("button", { name: "Load More" }).click();
-    await expect(page.getByText(`Delimiter: Comma · ${LOADED_ROWS} rows`)).toBeVisible();
+    await expect(page.getByText(`Delimiter: Comma · ${LOADED_ROWS.toLocaleString("en")} rows`)).toBeVisible();
 
     // First row is header toggle updates row count cleanly.
     await page.getByRole("checkbox", { name: "First row is header" }).uncheck();
-    await expect(page.getByText(`Delimiter: Comma · ${LOADED_ROWS + 1} rows`)).toBeVisible();
+    await expect(page.getByText(`Delimiter: Comma · ${(LOADED_ROWS + 1).toLocaleString("en")} rows`)).toBeVisible();
     await page.getByRole("checkbox", { name: "First row is header" }).check();
-    await expect(page.getByText(`Delimiter: Comma · ${LOADED_ROWS} rows`)).toBeVisible();
+    await expect(page.getByText(`Delimiter: Comma · ${LOADED_ROWS.toLocaleString("en")} rows`)).toBeVisible();
 
     // ⌘F / Ctrl+F finds the completed split-quote row while active, and does not hijack Find in another tab of the same pane.
     await grid.getByRole("gridcell", { name: "Seattle", exact: true }).click();

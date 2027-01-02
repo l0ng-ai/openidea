@@ -328,6 +328,13 @@ describe("Split into separate declarations", () => {
     ],
     ["C-style arrays", "int a[] = null, b[] = null;", "int[] a = null;\nint[] b = null;"],
     ["mixed C-style arrays", "int[] a = null, b[] = null;", "int[] a = null;\nint[][] b = null;"],
+    ["an annotated outer dimension", "int[] a @B [], b;", "int @B [][] a;\nint[] b;"],
+    ["annotations on both dimensions", "int @A [] a @B [], b;", "int @B [] @A [] a;\nint @A [] b;"],
+    [
+      "array dimensions outside a generic type",
+      "final List<int[]> @A [][] a[], b;",
+      "final List<int[]>[] @A [][] a;\nfinal List<int[]> @A [][] b;",
+    ],
     ["multiple C-style dimensions", "int a[][] = null, b[] = null;", "int[][] a = null;\nint[] b = null;"],
   ])("splits %s", (_, code, expected) => {
     expect(split(code)).toBe(expected);

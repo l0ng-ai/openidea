@@ -35,9 +35,10 @@ export function phpDocTags(text: string): string[] {
   }
   if (depth > 0) return [];
   const tags = splitTopLevel(text.slice(m[0].length, i - 1)).flatMap((param) => {
-    const p = /^(?:#\[[^\]]*\]\s*)*(?:(?:public|protected|private|readonly)\s+)*([^$=.]*?)\s*(\.\.\.)?\s*(\$\w+)/.exec(
-      param.trim(),
-    );
+    const p =
+      /^(?:#\[[^\]]*\]\s*)*(?:(?:(?:public|protected|private)(?:\(set\))?|readonly)\s+)*([^$=.]*?)\s*(\.\.\.)?\s*(\$\w+)/.exec(
+        param.trim(),
+      );
     if (!p) return [];
     // `&$x` passes by reference: the `&` belongs to no type (`Foo&Bar` is an intersection).
     const type = p[1]!.replace(/&\s*$/, "").trim().replace(/\s+/g, " ");

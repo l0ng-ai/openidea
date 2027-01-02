@@ -7,7 +7,6 @@ use gix::bstr::ByteSlice;
 use ide_core::error::ErrorData;
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -174,22 +173,22 @@ impl History {
 struct Commit {
     tree: String,
     parents: Vec<String>,
-    author: String,
+    author: gix::actor::Signature,
     encoding: Option<String>,
-    data: Vec<u8>,
-    message_start: usize,
+    message: Vec<u8>,
 }
 
 impl Commit {
     fn read(repo: &Repo, id: &str) -> IdeResult<Self> {
         let data = run(repo.root(), &["cat-file", "commit", id], None)?.stdout;
-        let header_end = data.find(b"\n\n").ok_or_else(|| IdeError::invalid("invalid commit data"))?;
-        let headers = data[..header_end].to_str_lossy();
-        let header = |prefix| headers.lines().find_map(|line| line.strip_prefix(prefix)).map(str::to_owned);
-        let parents = headers.lines().filter_map(|line| line.strip_prefix("parent ").map(str::to_owned)).collect();
-        let tree = header("tree ").ok_or_else(|| IdeError::invalid("commit has no tree"))?;
-        let author = header("author ").ok_or_else(|| IdeError::invalid("commit has no author"))?;
-        Ok(Self { tree, parents, author, encoding: header("encoding "), data, message_start: header_end + 2 })
+        let commit = gix::objs::CommitRef::from_bytes(&data, repo.gix()?.object_hash()).map_err(gx)?;
+        Ok(Self {
+            tree: commit.tree().to_string(),
+            parents: commit.parents().map(|id| id.to_string()).collect(),
+            author: commit.author().map_err(gx)?.to_owned().map_err(gx)?,
+            encoding: commit.encoding.map(|label| label.to_str().map(str::to_owned)).transpose().map_err(gx)?,
+            message: commit.message.to_vec(),
+        })
     }
 
     fn first_parent(&self) -> Option<&str> {
@@ -199,13 +198,29 @@ impl Commit {
     fn write(&self, repo: &Repo, tree: &str, parents: &[&str], new_message: Option<&str>) -> IdeResult<String> {
         let (message, encoding) =
             new_message.map_or_else(|| (self.message(), self.encoding()), |message| (message.as_bytes(), "UTF-8"));
-        Self::write_commit(repo, tree, parents, message, encoding, self.identity())
+        Self::write_commit(repo, tree, parents, message, encoding, &self.author_for(encoding)?)
     }
 
-    fn identity(&self) -> (&str, &str, &str) {
-        let (name, rest) = self.author.split_once(" <").unwrap_or((&self.author, ""));
-        let (email, date) = rest.split_once("> ").unwrap_or((rest, ""));
-        (name, email, date)
+    fn author_for(&self, encoding: &str) -> IdeResult<gix::actor::Signature> {
+        let mut author = self.author.clone();
+        if self.encoding().eq_ignore_ascii_case(encoding) || (author.name.is_ascii() && author.email.is_ascii()) {
+            return Ok(author);
+        }
+        let source = encoding_rs::Encoding::for_label(self.encoding().as_bytes())
+            .ok_or_else(|| IdeError::invalid("unknown commit author encoding"))?;
+        let target = encoding_rs::Encoding::for_label(encoding.as_bytes())
+            .ok_or_else(|| IdeError::invalid("unknown new commit encoding"))?;
+        for field in [&mut author.name, &mut author.email] {
+            let text = source
+                .decode_without_bom_handling_and_without_replacement(field)
+                .ok_or_else(|| IdeError::invalid("invalid commit author encoding"))?;
+            let (bytes, actual, lossy) = target.encode(&text);
+            if lossy || actual != target {
+                return Err(IdeError::invalid("cannot represent the commit author in the new encoding"));
+            }
+            *field = bytes.into_owned().into();
+        }
+        Ok(author)
     }
 
     fn write_commit(
@@ -214,24 +229,28 @@ impl Commit {
         parents: &[&str],
         message: &[u8],
         encoding: &str,
-        author: (&str, &str, &str),
+        author: &gix::actor::Signature,
     ) -> IdeResult<String> {
-        let (name, email, date) = author;
-        let env = [
-            ("GIT_AUTHOR_NAME", OsStr::new(name)),
-            ("GIT_AUTHOR_EMAIL", OsStr::new(email)),
-            ("GIT_AUTHOR_DATE", OsStr::new(date)),
-        ];
-        let encoding = format!("i18n.commitEncoding={encoding}");
-        let mut args = vec!["-c", &encoding, "commit-tree", tree];
-        for parent in parents {
-            args.extend(["-p", parent]);
-        }
-        Ok(run_env(repo.root(), &args, Some(message), &env)?.stdout_str().trim().to_string())
+        // Keep author bytes out of environment variables, which cannot carry arbitrary bytes on all platforms.
+        let ident = run(repo.root(), &["var", "GIT_COMMITTER_IDENT"], None)?.stdout;
+        let commit = gix::objs::Commit {
+            tree: gix::ObjectId::from_hex(tree.as_bytes()).map_err(gx)?,
+            parents: parents
+                .iter()
+                .map(|id| gix::ObjectId::from_hex(id.as_bytes()))
+                .collect::<Result<_, _>>()
+                .map_err(gx)?,
+            author: author.clone(),
+            committer: gix::actor::SignatureRef::from_bytes(ident.trim()).map_err(gx)?.to_owned().map_err(gx)?,
+            encoding: (!encoding.eq_ignore_ascii_case("UTF-8")).then(|| encoding.into()),
+            message: message.into(),
+            extra_headers: Vec::new(),
+        };
+        Ok(repo.gix()?.write_object(commit).map_err(gx)?.to_string())
     }
 
     fn message(&self) -> &[u8] {
-        &self.data[self.message_start..]
+        &self.message
     }
 
     fn encoding(&self) -> &str {
@@ -315,28 +334,25 @@ pub(crate) fn amend(
     let selected = selected.trim();
     let addition = Commit::read(repo, selected)?;
 
-    let (original_name, original_email, original_date) = commit.identity();
-    let (new_name, new_email, new_date) = addition.identity();
-    let (name, email) = if options.author.as_deref().is_some_and(|a| !a.trim().is_empty()) {
-        (new_name, new_email)
+    let mut author = if options.author.as_deref().is_some_and(|a| !a.trim().is_empty()) {
+        addition.author.clone()
     } else {
-        (original_name, original_email)
+        commit.author_for(addition.encoding())?
     };
-    let date = if options.author_date.as_deref().is_some_and(|date| !date.trim().is_empty()) {
-        new_date
+    if options.author_date.as_deref().is_some_and(|date| !date.trim().is_empty()) {
+        author.time = addition.author.time;
     } else {
-        original_date
-    };
-    let author = (name, email, date);
+        author.time = commit.author.time;
+    }
     let paths = changed_paths(repo, &before, selected)?;
     let Some(rewritten) =
-        replay_amend(repo, &history, &commit, &addition, author, selected, head.tree != addition.tree)?
+        replay_amend(repo, &history, &commit, &addition, &author, selected, head.tree != addition.tree)?
     else {
         history.ensure_current(repo)?;
         let mut message = format!("amend! {original}\n\n").into_bytes();
         message.extend_from_slice(addition.message());
         let commit =
-            Commit::write_commit(repo, &addition.tree, &[before.as_str()], &message, addition.encoding(), author)?;
+            Commit::write_commit(repo, &addition.tree, &[before.as_str()], &message, addition.encoding(), &author)?;
         let entries = affected_index_entries(repo, &before, index.as_deref(), &paths)?;
         *repo.amend_recovery.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(PendingAmend { commit: commit.clone(), history, paths, entries });
@@ -354,7 +370,7 @@ fn replay_amend(
     history: &History,
     commit: &Commit,
     addition: &Commit,
-    author: (&str, &str, &str),
+    author: &gix::actor::Signature,
     selected: &str,
     changed: bool,
 ) -> IdeResult<Option<String>> {

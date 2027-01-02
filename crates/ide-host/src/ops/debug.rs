@@ -46,8 +46,10 @@ async fn debug_start_with_password(
     let project = host.project(window)?;
     project.require_trust()?;
     let plugin_run = take_plugin_run(&mut config)?;
-    if let Some(run) = &plugin_run {
-        verify_plugin_run(host, window, run, Some(&config.adapter)).await?;
+    if let Some(run) = &plugin_run
+        && let Some(checked) = verify_plugin_run(host, window, run, Some(&config.adapter)).await?
+    {
+        apply_launch_built(&mut config, checked);
     }
     let cancel = project.closed.child_token();
     let unity_pid = if config.adapter == "unity" {
@@ -238,8 +240,11 @@ async fn debug_start_with_password(
         return Err(ide_core::IdeError::cancelled());
     }
     host.require_trust(window)?;
-    if let Some(run) = &plugin_run {
-        verify_plugin_run(host, window, run, None).await?;
+    if let Some(run) = &plugin_run
+        && let Some(checked) = verify_plugin_run(host, window, run, None).await?
+    {
+        // Recheck the actual artifact after preparing the debugger, just before launching.
+        apply_launch_built(&mut config, checked);
     }
     let server_port = debug_server_port(&config);
     if let Some(port) = server_port {
@@ -280,6 +285,8 @@ async fn debug_start_with_password(
 struct PluginRun {
     config: ide_run::RunConfig,
     program: String,
+    #[serde(default, rename = "buildRun")]
+    build_run: Option<ide_core::RunId>,
 }
 
 /// The key a native launch of a CMake target names its profile's toolchain with (empty = the
@@ -346,15 +353,52 @@ fn take_plugin_run(config: &mut LaunchConfig) -> IdeResult<Option<PluginRun>> {
     serde_json::from_value(run).map(Some).map_err(|e| ide_core::IdeError::invalid(e.to_string()))
 }
 
-async fn verify_plugin_run(host: &Host, window: &str, run: &PluginRun, adapter: Option<&str>) -> IdeResult<()> {
+async fn verify_plugin_run(
+    host: &Host,
+    window: &str,
+    run: &PluginRun,
+    adapter: Option<&str>,
+) -> IdeResult<Option<ide_run::RunConfig>> {
     let denied = |message| ide_core::IdeError::new(ide_core::error::ErrorKind::PermissionDenied, message);
     let plugins = host.plugin_host().ok_or_else(|| denied("plugin host is not available"))?;
     let (window, config) = (window.to_owned(), run.config.clone());
-    let checked = host.blocking(move || plugins.prepare_debug_run(&window, config)).await?;
+    let mut checked = host
+        .blocking({
+            let plugins = plugins.clone();
+            let window = window.clone();
+            move || plugins.prepare_debug_run(&window, config)
+        })
+        .await?;
     if checked.command != run.program || adapter.is_some_and(|name| checked.debug_adapter.as_deref() != Some(name)) {
         return Err(denied("plugin debug configuration changed before launch"));
     }
-    Ok(())
+    if checked.extras.params.contains_key(crate::plugins::DEBUG_BUILD) {
+        let root = &host.project(&window)?.root;
+        let build_id = format!("{}{}", run.config.id, crate::plugins::DEBUG_BUILD_SUFFIX);
+        if !run.build_run.is_some_and(|id| host.processes.successful_run_of(id, root, &build_id)) {
+            return Err(denied("plugin native debug requires a successful build of this configuration"));
+        }
+        let config = checked.clone();
+        checked.command = host
+            .blocking(move || plugins.resolve_launch_built_program(&window, &config))
+            .await?
+            .to_string_lossy()
+            .into_owned();
+        return Ok(Some(checked));
+    }
+    Ok(None)
+}
+
+/// Only the host-resolved project artifact and declared arguments may reach the native adapter.
+fn apply_launch_built(launch: &mut LaunchConfig, checked: ide_run::RunConfig) {
+    launch.program = Some(checked.command);
+    launch.args = checked.args;
+    launch.cwd = checked.cwd;
+    launch.env = checked.env;
+    launch.request = "launch".into();
+    launch.elevated = false;
+    // Adapter-specific JSON can override the program, cwd and other launch fields.
+    launch.extra_json = None;
 }
 
 fn native_debugger_command(
@@ -793,7 +837,7 @@ pub async fn debug_threads(host: &Host, session: DebugSessionId) -> IdeResult<Ve
     host.debugger.threads(session).await
 }
 
-/// Downloads a frame's Source Link file into the source cache (once) and returns its path;
+/// Gets the file of a frame's `sourceUrl` (once) and returns its path;
 /// cancellable with `cancel_request(request)`.
 #[command(trust = trusted)]
 pub async fn debug_fetch_source(
@@ -801,11 +845,11 @@ pub async fn debug_fetch_source(
     window: &str,
     request: ide_core::RequestId,
     url: String,
-) -> IdeResult<PathBuf> {
+) -> IdeResult<ide_core::IpcPath> {
     let token = host.begin_project_request(window, request);
     let result = tokio::select! {
         _ = token.cancelled() => Err(ide_core::IdeError::cancelled()),
-        r = ide_dap::fetch_source(&url) => r,
+        r = host.debugger.fetch_source(&url) => r.map(ide_core::IpcPath),
     };
     host.end_request(request);
     result
@@ -1011,9 +1055,10 @@ pub async fn debug_set_exception_breakpoints(
 #[command(trust = trusted)]
 pub async fn debug_set_exception_class_breakpoints(
     host: &Host,
+    window: &str,
     breakpoints: Vec<ExceptionClassBreakpoint>,
 ) -> IdeResult<()> {
-    host.debugger.set_exception_class_breakpoints(breakpoints).await;
+    host.debugger.set_exception_class_breakpoints(host.owner_window(window), breakpoints).await;
     Ok(())
 }
 

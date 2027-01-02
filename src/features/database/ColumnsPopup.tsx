@@ -6,6 +6,7 @@ import { useState } from "react";
 import { Icon, Input, List, Popup, listNavigate } from "@/ui";
 import { tx } from "@/platform/i18n";
 import type { GridColumn } from "./Grid";
+import { columnIcon } from "./nodes";
 import styles from "./Database.module.css";
 import { useRowHeight } from "@/ui/density";
 
@@ -82,7 +83,7 @@ export function ColumnsPopup(props: {
           const c = props.columns[col]!;
           return (
             <span className={styles.columnsRow}>
-              <Icon name={c.primaryKey ? "db-column-key" : c.foreignKey ? "db-column-fk" : "db-column"} size={16} />
+              <Icon name={columnIcon(c)} size={16} />
               {c.name}
               {c.type && c.type !== "NULL" && <span className={styles.treeType}>{c.type}</span>}
             </span>

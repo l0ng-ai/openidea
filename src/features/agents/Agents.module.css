@@ -48,6 +48,48 @@
   color: var(--fg-subtle);
   font-size: var(--fs-tiny);
 }
+.groupTrailing {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-left: auto;
+  margin-right: var(--space-2);
+  color: var(--fg-subtle);
+  font-size: var(--fs-tiny);
+}
+.indexingStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.hitCount {
+  flex: none;
+  color: var(--fg-subtle);
+  font-size: var(--fs-tiny);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.hitKind {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  white-space: nowrap;
+}
+.hitSnippet {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
 /* A task is being dragged over this group: dropping it puts the task there. */
 .dropOver {
   background: var(--bg-hover);
@@ -392,6 +434,44 @@
   gap: var(--space-1-5);
   min-width: 0;
   width: 100%;
+}
+/* The caret of a parent row that started subagent sessions; the space is kept when it has none. */
+.chooserToggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: none;
+  color: var(--fg-muted);
+}
+.chooserToggle:hover:enabled {
+  background: var(--bg-tree-hover, color-mix(in srgb, var(--fg-strong) 6%, transparent));
+  color: var(--fg-strong);
+}
+.chooserToggle:disabled {
+  cursor: default;
+}
+/* A subagent's session under its parent: indented past the caret, behind a guide line. */
+.chooserChild {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  width: 100%;
+  padding-left: calc(var(--space-4) + var(--space-1));
+  margin-left: var(--space-1);
+  border-left: 1px solid var(--border);
+  color: var(--fg-muted);
+}
+.chooserChildIcon {
+  flex: none;
+  color: var(--fg-subtle);
+  --icon-color: currentColor;
 }
 .chooserFooter {
   display: flex;

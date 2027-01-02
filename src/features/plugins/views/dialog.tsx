@@ -29,6 +29,8 @@ export interface DialogDecl {
   popup?: boolean;
   /** Persistent and non-modal, including on the welcome screen. */
   modeless?: boolean;
+  /** API 1.28: closes the modal dialog on outside click in the IDE window without closing on app deactivation. */
+  dismissOnOutsideClick?: boolean;
 }
 
 const MIN_WIDTH = 320;
@@ -295,6 +297,7 @@ function OpenPluginDialog({
       onClose={close}
       popup={decl.popup}
       modeless={decl.modeless}
+      dismissOnBackdrop={decl.dismissOnOutsideClick || undefined}
       resizable="both"
       width={initialSize.w}
       initialSize={initialSize}

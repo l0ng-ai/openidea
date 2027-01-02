@@ -1,6 +1,6 @@
 /** What the commit, rollback and add actions apply to; their operations load when one runs. */
 import type { CommitApplyKind, FileStatus } from "@/bindings";
-import { groupOf } from "./changes";
+import { groupOf, selectionIndex } from "./changes";
 import { currentPlan } from "./commitSelection";
 import { effectiveKind, stripSlash } from "./model";
 import { useVcs } from "./store";
@@ -55,10 +55,39 @@ export function rollbackCandidates(
  */
 export function addToVcsTargets(paths: readonly string[], status: readonly FileStatus[]): string[] {
   const untracked = status.filter((f) => effectiveKind(f) === "untracked").map((f) => stripSlash(f.path));
-  const out = new Set<string>();
-  for (const raw of paths) {
-    const p = stripSlash(raw);
-    for (const u of untracked) if (u === p || u.startsWith(`${p}/`)) out.add(u);
+  if (!paths.length || !untracked.length) return [];
+  const selected = selectionIndex(paths);
+  // Preserve selection order, and status order within each selected directory.
+  const bySelection: string[][] = [];
+  for (const path of untracked) {
+    const index = selected(path);
+    if (index !== undefined) (bySelection[index] ??= []).push(path);
   }
-  return [...out];
+  return [...new Set(bySelection.flat())];
+}
+
+/**
+ * Selected paths the Changes list says nothing about: no row for the path itself, below it
+ * (a selected folder), or above it (an untracked folder git reports as one entry). These are
+ * the clean-tracked ones, and the git-ignored ones that no status row carries.
+ */
+export function unlistedSelections(paths: readonly string[], status: readonly FileStatus[]): string[] {
+  const entries = status.map((f) => stripSlash(f.path));
+  return paths.filter((p) => {
+    const path = stripSlash(p);
+    return !entries.some((e) => e === path || e.startsWith(`${path}/`) || path.startsWith(`${e}/`));
+  });
+}
+
+/**
+ * The git-ignored paths among `selection`, matched against the ignored list, which reports an
+ * ignored directory as one entry. Only a directory the user named is force-added: one that merely
+ * contains ignored children keeps them out, as `git add` itself does.
+ */
+export function ignoredAddTargets(selection: readonly string[], ignored: readonly FileStatus[]): string[] {
+  const entries = ignored.map((f) => stripSlash(f.path));
+  return selection.filter((p) => {
+    const path = stripSlash(p);
+    return entries.some((e) => path === e || path.startsWith(`${e}/`));
+  });
 }

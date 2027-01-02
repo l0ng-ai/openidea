@@ -10,6 +10,7 @@
   background: none;
 }
 .toolbar {
+  composes: toolWindowToolbar from "../../ui/Toolbar.module.css";
   min-height: var(--h-header);
   flex: none;
   display: flex;

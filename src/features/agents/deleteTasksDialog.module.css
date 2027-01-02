@@ -1,3 +1,10 @@
 .option {
   margin-top: var(--space-3);
 }
+
+/* A quiet line under a choice, for the one thing the choice cannot undo. */
+.note {
+  margin-top: var(--space-1);
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+}

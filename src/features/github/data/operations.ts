@@ -369,6 +369,8 @@ export async function toggleReaction(
 // ---------------------------------------------------------------------------
 // New pull requests
 
+type PullRequestField = "reviewers" | "assignees" | "labels";
+
 /**
  * Creates a pull request in the connected repository (`GHPRCreationService`): `head` is
  * the branch (`owner:branch` for a fork's). A blank title falls back to the branch name,
@@ -385,6 +387,7 @@ export async function createPullRequest(input: {
   assignees?: string[];
   labels?: string[];
   onSettingMetadata?: () => void;
+  onMetadataError?: (pr: GHPullRequestShort, fields: PullRequestField[], skipped: boolean) => void;
 }): Promise<GHPullRequestShort> {
   const { repository } = requireConnection();
   const branch = input.head.slice(input.head.indexOf(":") + 1);
@@ -396,15 +399,30 @@ export async function createPullRequest(input: {
     body: input.body.trim() ? input.body : null,
     draft: input.draft,
   });
-  // In a repository chosen meanwhile, the number belongs to another issue or pull request.
-  if (useGhRepository.getState().connection?.repository.id !== repository.id) return pr;
   const n = pr.number;
-  if (input.reviewers?.length || input.assignees?.length || input.labels?.length) input.onSettingMetadata?.();
-  await settle([
-    ...(input.reviewers?.length ? [adjustReviewers(n, { added: input.reviewers, removed: [] })] : []),
-    ...(input.assignees?.length ? [api.updateAssignees(n, input.assignees)] : []),
-    ...(input.labels?.length ? [api.replaceLabels(n, input.labels)] : []),
-  ]);
+  const { reviewers, assignees, labels } = input;
+  const updates: { field: PullRequestField; send: () => Promise<void> }[] = [];
+  if (reviewers?.length)
+    updates.push({ field: "reviewers", send: () => adjustReviewers(n, { added: reviewers, removed: [] }) });
+  if (assignees?.length) updates.push({ field: "assignees", send: () => api.updateAssignees(n, assignees) });
+  if (labels?.length) updates.push({ field: "labels", send: () => api.replaceLabels(n, labels) });
+
+  // In a repository chosen meanwhile, the number belongs to another issue or pull request.
+  if (useGhRepository.getState().connection?.repository.id !== repository.id) {
+    if (updates.length)
+      input.onMetadataError?.(
+        pr,
+        updates.map((u) => u.field),
+        true,
+      );
+    return pr;
+  }
+  if (updates.length) {
+    input.onSettingMetadata?.();
+    const results = await Promise.allSettled(updates.map((u) => u.send()));
+    const failed = updates.filter((_, i) => results[i]!.status === "rejected").map((u) => u.field);
+    if (failed.length) input.onMetadataError?.(pr, failed, false);
+  }
   void reloadList();
   return pr;
 }

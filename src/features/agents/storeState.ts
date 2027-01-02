@@ -73,6 +73,8 @@ export interface AgentsState {
   groupedChanges: Map<string, AgentChanges>;
   /** What the task's last turn changed, when the Changes pane shows that. */
   turnChanges: Map<string, AgentChange[]>;
+  /** The copies to or from the checkout under way: whose, and of which files (`null`: all). */
+  copies: readonly { task: string; paths: readonly string[] | null }[];
   /** Scroll position and follow-output preference by conversation, shared by both hosts. */
   scrollPositions: Map<string, { top: number; stick: boolean; from?: number }>;
   providers: AgentProvider[];
@@ -139,6 +141,7 @@ export const useAgents = create<AgentsState>(() => ({
   recordedChanges: new Map(),
   groupedChanges: new Map(),
   turnChanges: new Map(),
+  copies: [],
   providers: [],
   hiddenProviders: loadHiddenProviders(),
   limits: new Map(),

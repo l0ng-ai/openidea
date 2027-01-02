@@ -22,6 +22,7 @@ use crate::types::{
 use crate::wit_host::api_provider_bindings::exports::openidea::plugin::api_provider as wit_api_provider;
 use crate::wit_host::completion_list_bindings::exports::openidea::plugin::completion_list_provider as wit_cl;
 use crate::wit_host::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider as wit_cr;
+use crate::wit_host::definition_origin_bindings::exports::openidea::plugin::definition_origin_provider as wit_dor;
 use crate::wit_host::hover_actions_bindings::exports::openidea::plugin::hover_actions as wit_hia;
 use crate::wit_host::injections_bindings::exports::openidea::plugin::injections as wit_inj;
 use crate::wit_host::inline_suggestions_bindings::exports::openidea::plugin::inline_suggestions_provider as wit_is;
@@ -483,6 +484,11 @@ pub trait HostApi: Send + Sync {
     fn reply_content_tab(&self, client: &str, request: &str, reply: crate::ContentTabReply) -> Result<(), HostError>;
     /// The invoking window's editors.
     fn open_editors(&self, client: &str) -> Result<Vec<crate::OpenEditor>, HostError>;
+    /// The language id the IDE assigns to `path` by file name and extension only (API 1.28),
+    /// or `None` for plain text and unknown paths.
+    fn language_for_path(&self, _invocation: &Invocation, _path: &str) -> Option<String> {
+        None
+    }
     /// Opens a validated file and optionally selects a range; `as_text` skips custom editors.
     fn editor_open(
         &self,
@@ -1033,7 +1039,13 @@ pub trait HostApi: Send + Sync {
 pub struct PluginEngine {
     engine: Engine,
     linker: Linker<StoreData>,
+    /// Cumulative milliseconds the epoch ticker itself was delayed by process suspension or sleep.
+    suspended_ms: Arc<AtomicU64>,
 }
+
+/// An epoch-ticker sleep exceeding this (`EPOCH_TICK` is 10 ms) indicates process-wide
+/// suspension (e.g., sleep/wake or OS freeze) rather than slow plugin execution.
+const PROCESS_SUSPEND_THRESHOLD: Duration = Duration::from_millis(250);
 
 impl PluginEngine {
     pub fn new() -> Result<Self, String> {
@@ -1050,17 +1062,27 @@ impl PluginEngine {
         bind_task_fuel_refill(&mut linker).map_err(|e| e.to_string())?;
 
         let weak = engine.weak();
+        let suspended_ms = Arc::new(AtomicU64::new(0));
+        let suspended_tick = suspended_ms.clone();
         std::thread::Builder::new()
             .name("plugin-epoch".into())
             .spawn(move || {
+                let mut last = Instant::now();
                 while let Some(engine) = weak.upgrade() {
                     engine.increment_epoch();
                     drop(engine);
                     std::thread::sleep(EPOCH_TICK);
+                    let now = Instant::now();
+                    let step = now.saturating_duration_since(last);
+                    last = now;
+                    if step >= PROCESS_SUSPEND_THRESHOLD {
+                        let paused = step.saturating_sub(EPOCH_TICK).as_millis().min(u128::from(u64::MAX)) as u64;
+                        suspended_tick.fetch_add(paused, Ordering::Relaxed);
+                    }
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Self { engine, linker })
+        Ok(Self { engine, linker, suspended_ms })
     }
 
     pub fn compile(&self, wasm: &Path) -> Result<Component, String> {
@@ -1330,8 +1352,8 @@ impl SoftBudgetLogThrottle {
 
 /// A lookup counts against the call's budget up to this long. The rest is the host's own delay.
 const PROMPT_LOOKUP: Duration = Duration::from_millis(20);
-/// Most time one call gets back for stalled lookups.
-const MAX_HOST_STALL: Duration = Duration::from_secs(5);
+/// Most time one call gets back for stalled local host reads/writes.
+const MAX_HOST_STALL: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct HostCallTrace {
@@ -1437,6 +1459,10 @@ pub struct StoreData {
     pub(crate) host_io_grace_used: bool,
     /// How much longer the running call may take because of stalled lookups.
     pub(crate) stall_allowance: Duration,
+    /// Shared monotonic counter of process-wide suspension milliseconds from `PluginEngine`.
+    pub(crate) suspended_ms: Arc<AtomicU64>,
+    /// Value of `suspended_ms` already accounted for in `deadline` during the running call.
+    pub(crate) seen_suspended_ms: u64,
     /// Currently inside a `run-configurations` / `launch-configurations` / `execution-configurations` export call.
     pub(crate) in_run_configurations: bool,
     /// Fuel budget active for the running call (scales when a background task begins).
@@ -1447,6 +1473,42 @@ impl WasiView for StoreData {
     fn ctx(&mut self) -> WasiCtxView<'_> {
         WasiCtxView { ctx: &mut self.wasi, table: &mut self.table }
     }
+}
+
+/// Advances `deadline` by any newly observed process-wide suspension / sleep duration so a
+/// frozen or sleeping OS does not falsely time out a plugin when execution resumes.
+fn advance_deadline_for_suspension(
+    deadline: &mut Instant,
+    suspended_ms: &AtomicU64,
+    seen_suspended_ms: &mut u64,
+) -> Duration {
+    let cur = suspended_ms.load(Ordering::Relaxed);
+    let delta = cur.saturating_sub(*seen_suspended_ms);
+    if delta == 0 {
+        return Duration::ZERO;
+    }
+    *seen_suspended_ms = cur;
+    let paused = Duration::from_millis(delta);
+    *deadline += paused;
+    paused
+}
+
+/// Extends `deadline` for a local host operation that took `elapsed` wall time, first crediting
+/// any process-wide suspension observed during the call so suspension and local I/O stalls are
+/// never double-counted against `stall_allowance`.
+fn credit_local_host_stall(
+    deadline: &mut Instant,
+    stall_allowance: &mut Duration,
+    suspended_ms: &AtomicU64,
+    seen_suspended_ms: &mut u64,
+    elapsed: Duration,
+) -> Duration {
+    let suspended = advance_deadline_for_suspension(deadline, suspended_ms, seen_suspended_ms);
+    let non_suspended = elapsed.saturating_sub(suspended);
+    let stalled = non_suspended.saturating_sub(PROMPT_LOOKUP).min(*stall_allowance);
+    *stall_allowance -= stalled;
+    *deadline += stalled;
+    suspended + stalled
 }
 
 impl StoreData {
@@ -1464,17 +1526,27 @@ impl StoreData {
         out
     }
 
-    /// Like `trace_host`, for a lookup the host answers from memory or a single local file. When
-    /// the machine is too busy to answer promptly, the call gets the time it waited back: the
-    /// plugin did nothing wrong, and its instance would be dropped for it.
+    /// Advances `deadline` by any newly observed process-wide suspension / sleep duration so a
+    /// frozen or sleeping OS does not falsely time out a plugin when execution resumes.
+    pub(crate) fn advance_for_process_suspension(&mut self) -> Duration {
+        advance_deadline_for_suspension(&mut self.deadline, &self.suspended_ms, &mut self.seen_suspended_ms)
+    }
+
+    /// Like `trace_host`, for a local host operation (settings, storage, reading a local file).
+    /// When the machine is too busy or I/O-throttled to answer promptly, the call gets the time it
+    /// waited back: the plugin did nothing wrong, and its instance would be dropped for it.
     pub(crate) fn trace_lookup<R>(&mut self, op: &'static str, f: impl FnOnce(&mut Self) -> R) -> R {
         let started = Instant::now();
         let out = f(self);
         let elapsed = started.elapsed();
         self.host_calls.record(op, elapsed);
-        let stalled = elapsed.saturating_sub(PROMPT_LOOKUP).min(self.stall_allowance);
-        self.stall_allowance -= stalled;
-        self.deadline += stalled;
+        credit_local_host_stall(
+            &mut self.deadline,
+            &mut self.stall_allowance,
+            &self.suspended_ms,
+            &mut self.seen_suspended_ms,
+            elapsed,
+        );
         out
     }
 }
@@ -1618,6 +1690,7 @@ struct Exports {
     search: Option<wit_search::Guest>,
     hover_actions: Option<wit_hia::Guest>,
     completion_list: Option<wit_cl::Guest>,
+    definition_origin: Option<wit_dor::Guest>,
     inline_suggestions: Option<wit_is::Guest>,
     completion_resolve: Option<wit_cr::Guest>,
     rename: Option<wit_rename::Guest>,
@@ -1769,6 +1842,45 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
     }
 }
 
+/// Keep unknown debugger extension kinds compatible with older plugins.
+fn decode_debugger_extension(kind: &str, data: &str) -> Option<crate::PluginDebugger> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LaunchBuilt {
+        build: crate::DebugBuildCommand,
+        program: String,
+        args: Vec<String>,
+        debugger: String,
+    }
+    if kind != "launch-built" || data.len() > 1 << 20 {
+        return None;
+    }
+    let launch: LaunchBuilt = serde_json::from_str(data).ok()?;
+    if launch.debugger != "native" {
+        return None;
+    }
+    Some(crate::PluginDebugger::LaunchBuilt { build: launch.build, program: launch.program, args: launch.args })
+}
+
+#[cfg(test)]
+#[test]
+fn launch_built_extension_decodes_without_changing_wit() {
+    let data =
+        r#"{"build":{"program":"c3c","args":["build","app"]},"program":"build/app","args":[],"debugger":"native"}"#;
+    let parsed = decode_debugger_extension("launch-built", data).unwrap();
+    assert_eq!(
+        parsed,
+        crate::PluginDebugger::LaunchBuilt {
+            build: crate::DebugBuildCommand { program: "c3c".into(), args: vec!["build".into(), "app".into()] },
+            program: "build/app".into(),
+            args: vec![],
+        }
+    );
+    assert!(decode_debugger_extension("future-kind", data).is_none());
+    assert!(decode_debugger_extension("launch-built", "{}").is_none());
+    assert!(decode_debugger_extension("launch-built", &data.replace("native", "python")).is_none());
+}
+
 impl Runtime {
     pub fn instantiate(engine: &PluginEngine, component: &Component, setup: RuntimeSetup) -> Result<Self, String> {
         let stderr = PluginStderr::new();
@@ -1812,6 +1924,8 @@ impl Runtime {
             last_report: None,
             host_io_grace_used: false,
             stall_allowance: MAX_HOST_STALL,
+            suspended_ms: engine.suspended_ms.clone(),
+            seen_suspended_ms: engine.suspended_ms.load(Ordering::Relaxed),
             in_run_configurations: false,
             active_fuel: setup.limits.fuel,
         };
@@ -1822,11 +1936,14 @@ impl Runtime {
             let data = ctx.data_mut();
             if data.cancel.is_set() {
                 Err(wasmtime::Error::msg(CANCELLED))
-            } else if Instant::now() >= data.deadline {
-                data.timed_out = true;
-                Err(wasmtime::Error::msg(format!("timed out after {:?}", data.timeout)))
             } else {
-                Ok(UpdateDeadline::Continue(1))
+                data.advance_for_process_suspension();
+                if Instant::now() >= data.deadline {
+                    data.timed_out = true;
+                    Err(wasmtime::Error::msg(format!("timed out after {:?}", data.timeout)))
+                } else {
+                    Ok(UpdateDeadline::Continue(1))
+                }
             }
         });
         arm(&mut store, &setup.limits, setup.limits.timeout).map_err(|e| e.to_string())?;
@@ -1859,6 +1976,7 @@ impl Runtime {
         let project_view_inline_indices = wit_pvi::GuestIndices::new(&pre).ok();
         let hover_actions_indices = wit_hia::GuestIndices::new(&pre).ok();
         let completion_list_indices = wit_cl::GuestIndices::new(&pre).ok();
+        let definition_origin_indices = wit_dor::GuestIndices::new(&pre).ok();
         let inline_suggestions_indices = wit_is::GuestIndices::new(&pre).ok();
         let completion_resolve_indices = wit_cr::GuestIndices::new(&pre).ok();
         let rename_indices = wit_rename::GuestIndices::new(&pre).ok();
@@ -1958,6 +2076,8 @@ impl Runtime {
             hover_actions_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let completion_list =
             completion_list_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let definition_origin =
+            definition_origin_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let inline_suggestions =
             inline_suggestions_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let completion_resolve =
@@ -2002,6 +2122,7 @@ impl Runtime {
                 search,
                 hover_actions,
                 completion_list,
+                definition_origin,
                 inline_suggestions,
                 completion_resolve,
                 rename,
@@ -2182,7 +2303,8 @@ impl Runtime {
                             kind: a.kind,
                             command_contains: a.command_contains,
                         }),
-                        Some(wit_exec_launch::Debugger::Other(_)) | None => None,
+                        Some(wit_exec_launch::Debugger::Other(e)) => decode_debugger_extension(&e.kind, &e.data),
+                        None => None,
                     },
                     output_mode: match c.output_mode {
                         wit_run::OutputMode::Pipes => crate::PluginOutputMode::Pipes,
@@ -2216,7 +2338,8 @@ impl Runtime {
                             kind: a.kind,
                             command_contains: a.command_contains,
                         }),
-                        Some(wit_launch::Debugger::Other(_)) | None => None,
+                        Some(wit_launch::Debugger::Other(e)) => decode_debugger_extension(&e.kind, &e.data),
+                        None => None,
                     },
                     output_mode: crate::PluginOutputMode::Pipes,
                 })
@@ -2704,10 +2827,36 @@ impl Runtime {
         at: ide_core::Pos,
         timeout: Duration,
     ) -> Result<Vec<Location>, CallError> {
+        Ok(self.provide_definition_with_origin(doc, at, timeout)?.0)
+    }
+
+    /// Definition targets and the optional source range. Uses
+    /// `definition-origin-provider` when the plugin exports it, else
+    /// `providers.definition` with no origin.
+    pub fn provide_definition_with_origin(
+        &mut self,
+        doc: &ProviderDocument,
+        at: ide_core::Pos,
+        timeout: Duration,
+    ) -> Result<(Vec<Location>, Option<ide_core::Range>), CallError> {
+        if self.exports.definition_origin.is_some() {
+            let d = wit_dor::Document {
+                path: to_ipc(&doc.path),
+                language: doc.language.clone(),
+                version: doc.version,
+                text: doc.text.clone(),
+            };
+            let invocation = self.invocation_for_path(&doc.path);
+            let found = self.call("definition", invocation, timeout, |exports, store| {
+                exports.definition_origin.as_ref().expect("checked").call_definition(store, &d, pos_to_wit(at))
+            })?;
+            let locations = found.targets.into_iter().take(MAX_PROVIDER_ITEMS).map(location_from_wit).collect();
+            return Ok((locations, found.origin.map(range_from_wit)));
+        }
         let d = doc_to_wit(doc);
         let locations =
             self.provider_call("definition", &doc.path, timeout, |p, s| p.call_definition(s, &d, pos_to_wit(at)))?;
-        Ok(locations.into_iter().take(MAX_PROVIDER_ITEMS).map(location_from_wit).collect())
+        Ok((locations.into_iter().take(MAX_PROVIDER_ITEMS).map(location_from_wit).collect(), None))
     }
 
     pub fn provide_line_markers(
@@ -3572,6 +3721,7 @@ fn arm(store: &mut Store<StoreData>, limits: &Limits, timeout: Duration) -> wasm
     data.last_report = None;
     data.host_io_grace_used = false;
     data.stall_allowance = MAX_HOST_STALL;
+    data.seen_suspended_ms = data.suspended_ms.load(Ordering::Relaxed);
     data.active_fuel = limits.fuel;
     data.cancel.reset();
     // The callback above runs every tick and decides.
@@ -5000,5 +5150,47 @@ mod tests {
         let wit = event_to_wit_view(ViewEvent::Sort { column: 2, descending: true });
         let wit_vt::ViewEvent::Other(e) = wit else { panic!("{wit:?}") };
         assert_eq!((e.kind.as_str(), e.data.as_str()), ("sort", r#"{"column":2,"descending":true}"#));
+    }
+
+    #[test]
+    fn local_host_stalls_and_process_suspension_extend_deadline_without_double_counting() {
+        let base = Instant::now();
+        let mut deadline = base + Duration::from_secs(5);
+        let mut allowance = MAX_HOST_STALL;
+        let suspended = AtomicU64::new(0);
+        let mut seen = 0u64;
+
+        // A 10.2s local host stall (such as throttled storage.get / storage.set) refunds time past
+        // PROMPT_LOOKUP without exhausting the 15s MAX_HOST_STALL cap.
+        let credited = credit_local_host_stall(
+            &mut deadline,
+            &mut allowance,
+            &suspended,
+            &mut seen,
+            Duration::from_millis(10_200),
+        );
+        assert_eq!(credited, Duration::from_millis(10_180));
+        assert_eq!(deadline, base + Duration::from_millis(15_180));
+        assert_eq!(allowance, MAX_HOST_STALL - Duration::from_millis(10_180));
+
+        // Process-wide suspension advances the deadline once without consuming stall_allowance.
+        let before_suspend = deadline;
+        let allowance_before_suspend = allowance;
+        suspended.fetch_add(3_500, Ordering::Relaxed);
+        assert_eq!(advance_deadline_for_suspension(&mut deadline, &suspended, &mut seen), Duration::from_millis(3_500));
+        assert_eq!(deadline, before_suspend + Duration::from_millis(3_500));
+        assert_eq!(advance_deadline_for_suspension(&mut deadline, &suspended, &mut seen), Duration::ZERO);
+        assert_eq!(allowance, allowance_before_suspend);
+
+        // Simultaneous 3s suspension during a 4s local host call credits 3s suspension + 980ms I/O stall
+        // rather than double-counting the 3s freeze against stall_allowance.
+        let before_combined = deadline;
+        let allowance_before_combined = allowance;
+        suspended.fetch_add(3_000, Ordering::Relaxed);
+        let credited =
+            credit_local_host_stall(&mut deadline, &mut allowance, &suspended, &mut seen, Duration::from_millis(4_000));
+        assert_eq!(credited, Duration::from_millis(3_980));
+        assert_eq!(deadline, before_combined + Duration::from_millis(3_980));
+        assert_eq!(allowance, allowance_before_combined - Duration::from_millis(980));
     }
 }

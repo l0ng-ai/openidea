@@ -35,8 +35,8 @@ impl std::fmt::Display for ArtifactKey {
 /// What adding an exclusion does to a POM.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Exclusion {
-    /// The edit that adds it.
-    Edit(TextEdit),
+    /// The edits that add it, one per declaration without it.
+    Edit(Vec<TextEdit>),
     /// The dependency already excludes it (or everything, `*:*`).
     Present,
 }
@@ -66,13 +66,14 @@ fn matches(e: &Element, key: &ArtifactKey, props: &HashMap<String, String>) -> b
         && text("artifactId").as_deref() == Some(key.artifact_id.as_str())
 }
 
-/// The `<dependency>` declaring `key` in the project's `<dependencies>`, else in a
-/// profile's (never `<dependencyManagement>`, which declares no dependency).
-fn find_dependency<'a>(project: &'a Element, key: &ArtifactKey) -> Option<&'a Element> {
+/// The `<dependency>` elements declaring `key` in the project's `<dependencies>`, then in its
+/// profiles' (never `<dependencyManagement>`, which declares no dependency): one per classifier
+/// or type.
+fn find_dependencies<'a>(project: &'a Element, key: &ArtifactKey) -> Vec<&'a Element> {
     let props = properties(project);
     let own = project.list("dependencies", "dependency");
     let profiles = project.list("profiles", "profile").into_iter().flat_map(|p| p.list("dependencies", "dependency"));
-    own.into_iter().chain(profiles).find(|d| matches(d, key, &props))
+    own.into_iter().chain(profiles).filter(|d| matches(d, key, &props)).collect()
 }
 
 /// 0-based line / UTF-16 column of byte offset `at`.
@@ -111,23 +112,38 @@ fn escape(s: &str) -> String {
 /// the whole `<dependency>` when it has none; `None` when the POM does not declare it.
 pub fn declaration(text: &str, key: &ArtifactKey) -> Option<Range> {
     let project = xml::parse(text)?;
-    let dep = find_dependency(&project, key)?;
+    let dep = *find_dependencies(&project, key).first()?;
     let target = dep.child("artifactId").unwrap_or(dep);
     Some(Range::new(pos_at(text, target.start), pos_at(text, target.end)))
 }
 
-/// Adds `exclude` to the `<exclusions>` of the dependency declaring `dependency` in `text`
-/// (a POM); `None` when the POM does not declare it.
+/// Adds `exclude` to the `<exclusions>` of every dependency declaring `dependency` in `text`
+/// (a POM): the one left out would still bring it in. `None` when the POM does not declare it.
 pub fn add_exclusion(text: &str, dependency: &ArtifactKey, exclude: &ArtifactKey) -> Option<Exclusion> {
     let project = xml::parse(text)?;
-    let dep = find_dependency(&project, dependency)?;
+    let deps = find_dependencies(&project, dependency);
+    if deps.is_empty() {
+        return None;
+    }
+    let props = properties(&project);
+    let edits: Vec<TextEdit> = deps.into_iter().filter_map(|dep| exclusion_edit(text, dep, exclude, &props)).collect();
+    Some(if edits.is_empty() { Exclusion::Present } else { Exclusion::Edit(edits) })
+}
+
+/// The edit adding `exclude` to `dep`; `None` when it already excludes it.
+fn exclusion_edit(
+    text: &str,
+    dep: &Element,
+    exclude: &ArtifactKey,
+    props: &HashMap<String, String>,
+) -> Option<TextEdit> {
     let unit = indent_unit(text, dep);
     let (g, a) = (escape(&exclude.group_id), escape(&exclude.artifact_id));
 
     // Insert `lines` before `parent`'s end tag, one level deeper than `parent`; on one line
     // (`compact`) when `parent` is not laid out one element per line.
     let insert = |parent: &Element, lines: &[(usize, String)], compact: String| {
-        Exclusion::Edit(insert_lines(text, parent, &unit, 1, lines, compact))
+        insert_lines(text, parent, &unit, 1, lines, compact)
     };
     let exclusion_lines = |depth: usize| {
         vec![
@@ -140,14 +156,13 @@ pub fn add_exclusion(text: &str, dependency: &ArtifactKey, exclude: &ArtifactKey
     let compact = format!("<exclusion><groupId>{g}</groupId><artifactId>{a}</artifactId></exclusion>");
 
     if let Some(exclusions) = dep.child("exclusions") {
-        let props = properties(&project);
         let wildcard = ArtifactKey::new("*", "*");
         let any_artifact = ArtifactKey::new(exclude.group_id.clone(), "*");
         if exclusions
             .children_named("exclusion")
-            .any(|e| [exclude, &wildcard, &any_artifact].iter().any(|k| matches(e, k, &props)))
+            .any(|e| [exclude, &wildcard, &any_artifact].iter().any(|k| matches(e, k, props)))
         {
-            return Some(Exclusion::Present);
+            return None;
         }
         return Some(insert(exclusions, &exclusion_lines(0), compact));
     }
@@ -157,40 +172,115 @@ pub fn add_exclusion(text: &str, dependency: &ArtifactKey, exclude: &ArtifactKey
     Some(insert(dep, &lines, format!("<exclusions>{compact}</exclusions>")))
 }
 
-/// Updates the version of `key` where it is declared. `poms` are the module's POM and its parents,
-/// nearest first; the edit is for the one at the returned index. The declaration is the
-/// `<dependency>` with a version, else the `<dependencyManagement>` entry, or the property either
-/// refers to. With neither, the module's POM gets a `<dependencyManagement>` entry. `None` when the
-/// version comes from a property none of `poms` defines.
-pub fn update_version(poms: &[&str], key: &ArtifactKey, version: &str) -> Option<(usize, TextEdit)> {
+/// Updates the version of `key` from `current` where it is declared. `poms` are the module's POM
+/// and its parents, nearest first; each edit is for the one at its index. A version is declared by
+/// the `<dependency>`, else by its `<dependencyManagement>` entry, or by the property either refers
+/// to. `key` can be declared several times (by classifier, type or profile): those at `current` are
+/// updated together. Without a declared version, the module's POM gets a `<dependencyManagement>`
+/// entry. `None` when no declaration is known to be at `current` and they have different versions,
+/// or one comes from outside `poms`: which one to update is not known then.
+pub fn update_version(
+    poms: &[&str],
+    key: &ArtifactKey,
+    current: &str,
+    version: &str,
+) -> Option<Vec<(usize, TextEdit)>> {
     let projects = poms.iter().map(|text| xml::parse(text)).collect::<Option<Vec<_>>>()?;
     let v = escape(version);
-    let direct = projects.iter().map(|p| find_dependency(p, key)).enumerate();
-    let managed = projects.iter().map(|p| managed_dependency(p, key)).enumerate();
-    let declared = direct.chain(managed).find_map(|(i, dep)| Some((i, dep?.child("version")?)));
-    if let Some((i, element)) = declared {
-        let raw = element.text.trim();
-        if !raw.contains("${") {
-            return Some((i, replace_element_text(poms[i], element, &v)));
-        }
-        let name = raw.strip_prefix("${")?.strip_suffix('}')?.trim();
-        return projects.iter().enumerate().find_map(|(i, p)| {
-            let property = p.child("properties")?.child(name)?;
-            Some((i, replace_element_text(poms[i], property, &v)))
-        });
+    let mut props = HashMap::new();
+    for project in projects.iter().rev() {
+        props.extend(properties(project));
     }
-    let (text, project) = (*poms.first()?, projects.first()?);
-    Some((0, add_managed(text, project, key, &v)))
+    // What tells apart the declarations of one artifact, as in Maven.
+    let variant = |dep: &Element| {
+        let text = |name: &str| dep.text_of(name).map(|t| maven::interpolate(&t, &props));
+        (text("type").unwrap_or_else(|| "jar".into()), text("classifier"))
+    };
+    // The nearest POM's declaration of a variant hides those of its parents.
+    let nearest = |declared: for<'a> fn(&'a Element, &ArtifactKey) -> Vec<&'a Element>| {
+        let mut out: Vec<(usize, &Element)> = Vec::new();
+        for (i, project) in projects.iter().enumerate() {
+            let hidden: HashSet<_> = out.iter().map(|(_, dep)| variant(dep)).collect();
+            out.extend(declared(project, key).into_iter().filter(|d| !hidden.contains(&variant(d))).map(|d| (i, d)));
+        }
+        out
+    };
+    let direct = nearest(find_dependencies);
+    let managed = nearest(managed_dependencies);
+    // The `<version>` of each declaration, or of its managed entry.
+    let declared: Vec<Option<(usize, &Element)>> = direct
+        .iter()
+        .map(|&(i, dep)| {
+            let own = dep.child("version").map(|version| (i, version));
+            own.or_else(|| {
+                let (i, entry) = managed.iter().find(|(_, entry)| variant(entry) == variant(dep))?;
+                Some((*i, entry.child("version")?))
+            })
+        })
+        .collect();
+    // Those of the entries for transitive dependencies.
+    let transitive: Vec<Option<(usize, &Element)>> = managed
+        .iter()
+        .filter(|(_, entry)| !direct.iter().any(|(_, dep)| variant(dep) == variant(entry)))
+        .map(|&(i, entry)| Some((i, entry.child("version")?)))
+        .collect();
+
+    let value = |source: &(usize, &Element)| maven::interpolate(source.1.text.trim(), &props);
+    let edits = |sources: Vec<(usize, &Element)>| {
+        let mut edits: Vec<(usize, TextEdit)> = Vec::new();
+        for (n, source) in sources.iter().enumerate() {
+            // Several versions can come from one property.
+            if !sources[..n].contains(source) {
+                edits.push((source.0, replace_element_text(poms[source.0], source.1, &v)));
+            }
+        }
+        Some(edits)
+    };
+    for versions in [&declared, &transitive] {
+        let sources = versions.iter().flatten().filter_map(|&(i, version)| version_source(&projects, i, version));
+        let at_current: Vec<_> = sources.filter(|source| value(source) == current).collect();
+        if !at_current.is_empty() {
+            return edits(at_current);
+        }
+    }
+    let versions = if declared.is_empty() { transitive } else { declared };
+    if versions.iter().all(Option::is_none) {
+        if managed.iter().any(|(_, entry)| entry.child("version").is_some()) {
+            return None;
+        }
+        let (text, project) = (*poms.first()?, projects.first()?);
+        return Some(vec![(0, add_managed(text, project, key, &v))]);
+    }
+    let sources = versions
+        .into_iter()
+        .map(|version| version.and_then(|(i, version)| version_source(&projects, i, version)))
+        .collect::<Option<Vec<_>>>()?;
+    if sources.iter().any(|source| value(source) != value(&sources[0])) {
+        return None;
+    }
+    edits(sources)
 }
 
-fn managed_dependency<'a>(project: &'a Element, key: &ArtifactKey) -> Option<&'a Element> {
+/// The element with the text of `version`, of the POM at `i`: itself, or the property it refers to.
+fn version_source<'a>(projects: &'a [Element], i: usize, version: &'a Element) -> Option<(usize, &'a Element)> {
+    let raw = version.text.trim();
+    if !raw.contains("${") {
+        return Some((i, version));
+    }
+    let name = raw.strip_prefix("${")?.strip_suffix('}')?.trim();
+    projects.iter().enumerate().find_map(|(i, p)| Some((i, p.child("properties")?.child(name)?)))
+}
+
+fn managed_dependencies<'a>(project: &'a Element, key: &ArtifactKey) -> Vec<&'a Element> {
     let props = properties(project);
-    project.at("dependencyManagement/dependencies")?.children_named("dependency").find(|d| matches(d, key, &props))
+    let mut deps = project.list("dependencyManagement/dependencies", "dependency");
+    deps.retain(|d| matches(d, key, &props));
+    deps
 }
 
 /// Adds a `<dependencyManagement>` entry for `key`, or gives the one without a version `v` (escaped).
 fn add_managed(text: &str, project: &Element, key: &ArtifactKey, v: &str) -> TextEdit {
-    if let Some(dep) = managed_dependency(project, key) {
+    if let Some(dep) = managed_dependencies(project, key).first() {
         let line = format!("<version>{v}</version>");
         return insert_lines(text, dep, &indent_unit(text, dep), 1, &[(0, line.clone())], line);
     }
@@ -298,6 +388,12 @@ pub fn declaring_poms(model: &MavenModel, pom: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
+    fn apply_all(text: &str, edits: &[TextEdit]) -> String {
+        let mut edits: Vec<_> = edits.iter().collect();
+        edits.sort_by_key(|e| std::cmp::Reverse((e.range.start.line, e.range.start.col)));
+        edits.into_iter().fold(text.to_owned(), |text, edit| apply(&text, edit))
+    }
+
     fn apply(text: &str, edit: &TextEdit) -> String {
         let offset = |p: Pos| {
             let start: usize = text.split_inclusive('\n').take(p.line as usize).map(str::len).sum();
@@ -310,7 +406,7 @@ mod tests {
 
     fn exclude(text: &str, dep: (&str, &str), excl: (&str, &str)) -> Option<String> {
         match add_exclusion(text, &ArtifactKey::new(dep.0, dep.1), &ArtifactKey::new(excl.0, excl.1))? {
-            Exclusion::Edit(e) => Some(apply(text, &e)),
+            Exclusion::Edit(edits) => Some(apply_all(text, &edits)),
             Exclusion::Present => Some(text.to_owned()),
         }
     }
@@ -441,8 +537,139 @@ mod tests {
     }
 
     fn updated(poms: &[&str], version: &str) -> Option<(usize, String)> {
-        let (i, edit) = update_version(poms, &ArtifactKey::new("org.example", "lib"), version)?;
-        Some((i, apply(poms[i], &edit)))
+        let edits = update_version(poms, &ArtifactKey::new("org.example", "lib"), "3.12.0", version)?;
+        let [(i, edit)] = &edits[..] else { panic!("one edit expected: {edits:?}") };
+        Some((*i, apply(poms[*i], edit)))
+    }
+
+    /// The POMs after updating `org.example:lib` from `current` to 9.
+    fn updated_all(poms: &[&str], current: &str) -> Option<Vec<String>> {
+        let edits = update_version(poms, &ArtifactKey::new("org.example", "lib"), current, "9")?;
+        let of = |i: usize| edits.iter().filter(|(at, _)| *at == i).map(|(_, e)| e.clone()).collect::<Vec<_>>();
+        Some(poms.iter().enumerate().map(|(i, text)| apply_all(text, &of(i))).collect())
+    }
+
+    /// `<dependencies>` with `org.example:lib` once per item, which is what follows its artifactId.
+    fn variants(items: &[&str]) -> String {
+        let one = |item: &&str| {
+            format!("<dependency><groupId>org.example</groupId><artifactId>lib</artifactId>{item}</dependency>\n")
+        };
+        format!("<dependencies>\n{}</dependencies>", items.iter().map(one).collect::<String>())
+    }
+
+    const LINUX: &str = "<classifier>linux</classifier>";
+
+    #[test]
+    fn update_version_updates_every_variant_at_that_version() {
+        let project = |linux: &str, osx: &str, plain: &str| {
+            let deps = variants(&[
+                &format!("<version>{linux}</version>{LINUX}"),
+                &format!("<version>{osx}</version><classifier>osx</classifier>"),
+                &format!("<version>{plain}</version>"),
+            ]);
+            format!("<project>{deps}</project>")
+        };
+        let run = |text: &str, current: &str| updated_all(&[text], current).unwrap().remove(0);
+        assert_eq!(run(&project("1", "1", "1"), "1"), project("9", "9", "9"));
+        // Only the version that was chosen, wherever it is declared.
+        assert_eq!(run(&project("1", "2", "1"), "1"), project("9", "2", "9"));
+        assert_eq!(run(&project("1", "2", "1"), "2"), project("1", "9", "1"));
+        // A version Maven shows differently from the POM: only when there is one to update.
+        assert_eq!(run(&project("1", "1", "1"), "1.5"), project("9", "9", "9"));
+        assert_eq!(updated_all(&[&project("1", "2", "1")], "1.5"), None);
+    }
+
+    #[test]
+    fn update_version_updates_variants_in_profiles_and_management() {
+        let project = |v: &str| {
+            let profile = |classifier: &str| {
+                let deps = variants(&[&format!("<version>{v}</version><classifier>{classifier}</classifier>")]);
+                format!("<profile>{deps}</profile>")
+            };
+            format!("<project><profiles>{}{}</profiles></project>", profile("linux"), profile("osx"))
+        };
+        assert_eq!(updated_all(&[&project("1")], "1").unwrap(), [project("9")]);
+
+        let module = format!("<project>{}</project>", variants(&["", LINUX]));
+        let parent = |v: &str| {
+            let deps = variants(&[&format!("<version>{v}</version>"), &format!("<version>{v}</version>{LINUX}")]);
+            format!("<project><dependencyManagement>{deps}</dependencyManagement></project>")
+        };
+        assert_eq!(updated_all(&[&module, &parent("1")], "1").unwrap(), [module, parent("9")]);
+    }
+
+    #[test]
+    fn update_version_follows_the_properties_of_variants() {
+        let module = |literal: &str| {
+            let deps = variants(&[
+                "<version>${lib.version}</version>",
+                &format!("<version>${{lib.version}}</version>{LINUX}"),
+                &format!("<version>{literal}</version><classifier>osx</classifier>"),
+            ]);
+            format!("<project>{deps}</project>")
+        };
+        let parent = |v: &str| format!("<project><properties><lib.version>{v}</lib.version></properties></project>");
+        // One edit of the shared property, and the literal in the other file.
+        assert_eq!(updated_all(&[&module("1"), &parent("1")], "1").unwrap(), [module("9"), parent("9")]);
+        assert_eq!(updated_all(&[&module("2"), &parent("1")], "2").unwrap(), [module("9"), parent("1")]);
+        // The property refers to another one.
+        let nested = |v: &str| parent(v).replace("<properties>", "<properties><base>1</base>");
+        assert_eq!(updated_all(&[&module("2"), &nested("${base}")], "1").unwrap(), [module("2"), nested("9")]);
+        // Defined outside the project: only the literal is known.
+        assert_eq!(updated_all(&[&module("1")], "1").unwrap(), [module("9")]);
+        assert_eq!(updated_all(&[&module("1")], "2"), None);
+    }
+
+    #[test]
+    fn update_version_tells_managed_variants_from_declared_ones() {
+        let module = |linux: &str| {
+            format!("<project>{}</project>", variants(&["", &format!("<version>{linux}</version>{LINUX}")]))
+        };
+        let parent = |plain: &str| {
+            let deps = variants(&[&format!("<version>5</version>{LINUX}"), &format!("<version>{plain}</version>")]);
+            format!("<project><dependencyManagement>{deps}</dependencyManagement></project>")
+        };
+        let run =
+            |linux: &str, plain: &str, current: &str| updated_all(&[&module(linux), &parent(plain)], current).unwrap();
+        assert_eq!(run("1", "2", "2"), [module("1"), parent("9")]);
+        assert_eq!(run("1", "2", "1"), [module("9"), parent("2")]);
+        assert_eq!(run("1", "1", "1"), [module("9"), parent("9")]);
+        // The other one is managed outside the project, so its version is not known.
+        assert_eq!(updated_all(&[&module("1")], "1").unwrap(), [module("9")]);
+        assert_eq!(updated_all(&[&module("1")], "2"), None);
+
+        // Only another variant is managed here: it is updated when it is the one, and gets no second version.
+        let linux = format!("<project>{}</project>", variants(&[LINUX]));
+        let plain = |v: &str| parent(v).replace(LINUX, "<classifier>osx</classifier>");
+        assert_eq!(updated_all(&[&linux, &plain("1")], "1").unwrap(), [linux.clone(), plain("9")]);
+        assert_eq!(updated_all(&[&linux, &plain("1")], "2"), None);
+    }
+
+    #[test]
+    fn update_version_keeps_to_the_nearest_declared_version() {
+        // The parent's managed version is not the one in use, even when it was asked for.
+        let project = |v: &str| format!("<project>{}</project>", variants(&[&format!("<version>{v}</version>")]));
+        let parent = format!(
+            "<project><dependencyManagement>{}</dependencyManagement></project>",
+            variants(&["<version>1</version>"])
+        );
+        assert_eq!(updated_all(&[&project("2"), &parent], "1").unwrap(), [project("9"), parent]);
+    }
+
+    #[test]
+    fn excludes_from_every_variant() {
+        let excluded = "<exclusions><exclusion><groupId>g</groupId><artifactId>a</artifactId></exclusion></exclusions>";
+        let project = |plain: &str, linux: &str| {
+            let profile = variants(&[&format!("{LINUX}{linux}")]);
+            format!("<project>{}<profiles><profile>{profile}</profile></profiles></project>", variants(&[plain, plain]))
+        };
+        let run = |text: &str| exclude(text, ("org.example", "lib"), ("g", "a")).unwrap();
+        let all = project(excluded, excluded);
+        assert_eq!(run(&project("", "")), all);
+        // Those that have it already are left alone.
+        assert_eq!(run(&project(excluded, "")), all);
+        assert_eq!(run(&project("", excluded)), all);
+        assert_eq!(run(&all), all);
     }
 
     /// A POM with `head`, then the dependency `org.example:lib` with `version` as its version element.

@@ -15,6 +15,8 @@ import {
 } from "@/platform/ipc";
 import { tx, txTemplate, useTxTemplate } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
+import type { ChangedFile } from "@/bindings";
+import { repositoryPath } from "@/platform/paths";
 import { relativePath, useProject } from "@/platform/project";
 import { deploymentSecretKey, type AutoUploadValid, type DeploymentServerValid } from "@/platform/remoteSettings";
 import { workflowSettings } from "@/platform/workflowSettings";
@@ -160,7 +162,7 @@ async function pickServer(title: string, paths: string[]): Promise<DeploymentSer
 }
 
 /** Upload to…: a server covering the selection, or a group with such a server (all its servers). */
-async function pickUploadTargets(paths: string[]): Promise<DeploymentServerValid[] | null> {
+async function pickUploadTargets(paths: string[], title = "Upload to"): Promise<DeploymentServerValid[] | null> {
   const servers = await coveringServers(paths);
   if (!servers) return null;
   const { servers: configured, groups } = deployment();
@@ -173,7 +175,7 @@ async function pickUploadTargets(paths: string[]): Promise<DeploymentServerValid
     const label = tx`${name} (group)`;
     if (!choices.has(label)) choices.set(label, members);
   }
-  const picked = await chooseItem({ title: "Upload to", items: [...choices.keys()] });
+  const picked = await chooseItem({ title, items: [...choices.keys()] });
   return picked === null ? null : (choices.get(picked) ?? null);
 }
 
@@ -181,13 +183,90 @@ async function defaultServer(title: string, paths: string[]): Promise<Deployment
   return resolveServer(deployment(), null) ?? pickServer(title, paths);
 }
 
+/** The commit in a Git Log action's argument. */
+function commitTarget(arg: unknown): { id: string; repo: string } | null {
+  const { id, repo } = (arg ?? {}) as { id?: unknown; repo?: unknown };
+  return typeof id === "string" && id && typeof repo === "string" && repo ? { id, repo } : null;
+}
+
+/** Deploys every file changed in a commit, with the content it has in that commit. */
+async function deployCommit(arg: unknown) {
+  const target = commitTarget(arg);
+  if (!target) return;
+  if (!deployment().servers.length) return notifyNoServers();
+  const { id, repo } = target;
+  let changes: ChangedFile[];
+  try {
+    changes = await call(commands.vcsCommitFiles(repo, id));
+  } catch (e) {
+    notifications().notify({
+      level: "error",
+      title: "Cannot read the files of the commit",
+      body: errorText(e),
+      group: GROUP,
+    });
+    return;
+  }
+  const revisions: RevisionFile[] = changes.map((change) => ({
+    path: repositoryPath(repo, change.path),
+    revision: change.kind === "deleted" ? null : id,
+  }));
+  if (!revisions.length) {
+    notifications().notify({ level: "info", title: "No files in the commit to deploy", group: GROUP });
+    return;
+  }
+  const paths = revisions.map((file) => file.path);
+  // A group deploys to each server in turn; each reports on its own, and a failure doesn't stop the rest.
+  for (const server of (await pickUploadTargets(paths, "Deploy Commit to")) ?? []) {
+    // oxlint-disable-next-line no-await-in-loop -- group servers deploy in turn so each reports independently.
+    await transfer("upload", server, paths, revisions);
+  }
+}
+
+/** Files listed in a report; more would slow the window down. */
+const LISTED = 1000;
+
+function FileList({ title, files }: { title: string; files: string[] }) {
+  const txt = useTxTemplate();
+  return (
+    <details className={styles.uploads} open={files.length <= 5}>
+      <summary>{title}</summary>
+      <ul className={styles.uploadNames} tabIndex={0} aria-label={title}>
+        {[...files]
+          .sort((a, b) => a.localeCompare(b))
+          .slice(0, LISTED)
+          .map((file) => (
+            <li key={file} className={styles.mono}>
+              {file}
+            </li>
+          ))}
+        {files.length > LISTED && <li>{txt(`and ${files.length - LISTED} more`)}</li>}
+      </ul>
+    </details>
+  );
+}
+
 function ReportBody({ report }: { report: TransferReport }) {
   const txt = useTxTemplate();
   const root = projectRoot();
   const shown = report.errors.slice(0, 10);
+  const { uploaded = [], unchanged = [] } = report;
   return (
     <div className={styles.report}>
-      {report.skipped > 0 && <div>{txt(`Skipped: ${report.skipped}`)}</div>}
+      {uploaded.length > 0 && <FileList title={txt(`Uploaded: ${uploaded.length}`)} files={uploaded} />}
+      {unchanged.length > 0 && (
+        <>
+          <FileList title={txt(`Skipped (unchanged): ${unchanged.length}`)} files={unchanged} />
+          <div>
+            {txt("To send unchanged files too, turn on “Overwrite up-to-date files” in the Deployment options.")}
+          </div>
+        </>
+      )}
+      {report.skipped > 0 && (
+        <div>
+          {txt(unchanged.length ? `Skipped for other reasons: ${report.skipped}` : `Skipped: ${report.skipped}`)}
+        </div>
+      )}
       {shown.length > 0 && (
         <ul className={styles.reportErrors}>
           {shown.map((e, i) => (
@@ -211,14 +290,18 @@ export function showReport(
 ) {
   if (report.conflicts?.length) {
     if (verb === "upload") showConflicts(report.conflicts, revisions, true);
-    if (!report.files && !report.errors.length && report.skipped === report.conflicts.length) return;
+    const rest = report.files || report.unchanged?.length || report.errors.length;
+    if (!rest && report.skipped === report.conflicts.length) return;
   }
   const resolved = toRemoteHostTarget(target);
   const s = summarizeReport(report, verb, targetLabel(resolved));
   notifications().notify({
     level: s.level,
     title: s.title.replace("{n}", String(s.params.n)).replace("{server}", s.params.server),
-    body: report.errors.length || report.skipped ? <ReportBody report={report} /> : undefined,
+    body:
+      report.errors.length || report.skipped || report.uploaded?.length || report.unchanged?.length ? (
+        <ReportBody report={report} />
+      ) : undefined,
     group: GROUP,
     // One per server, so each server of a group reports on its own.
     key: `deployment.${verb}.${resolved.id}`,
@@ -777,6 +860,16 @@ export function registerDeploymentActions(): () => void {
         // oxlint-disable-next-line no-await-in-loop -- chosen servers upload in turn so each reports independently; a failure must not stop the rest.
         for (const server of (await pickUploadTargets(paths)) ?? []) await transfer("upload", server, paths, revisions);
       }),
+    },
+    {
+      id: "deployment.deployCommit",
+      title: "Deploy Commit to…",
+      description: "Deploy the files changed in a commit to a deployment server",
+      category: CATEGORY,
+      hidden: true,
+      when,
+      keywords: ["deploy", "sftp", "upload", "remote", "commit"],
+      run: ({ arg }) => deployCommit(arg),
     },
     {
       id: "deployment.downloadRemoteInto",

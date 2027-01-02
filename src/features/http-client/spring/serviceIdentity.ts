@@ -53,7 +53,7 @@ function evidence(name: string, text: string): Evidence {
     const key = match[2]!.replace(/^["']|["']$/g, "");
     unresolved ||= key.includes("\\");
     const path = [...stack.map((s) => s.key), key].join(".");
-    const value = (match[3] ?? "").replace(/\s+#.*$/, "").trim();
+    const value = (match[3] ?? "").replace(/(?:^|\s+)#.*$/, "").trim();
     entries.push([path, value.replace(/^"([^"\\]*)"$|^'([^']*)'$/, "$1$2")]);
     if (!value) stack.push({ indent, key });
     if (/^[|>][+-]?\d?$/.test(value)) blockIndent = indent;
