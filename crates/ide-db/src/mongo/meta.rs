@@ -170,10 +170,7 @@ impl Fields {
                     nullable: present < documents,
                     primary_key: name == "_id",
                     name,
-                    default: None,
-                    comment: None,
-                    default_constraint: None,
-                    generation: None,
+                    ..Default::default()
                 }
             })
             .collect()

@@ -37,13 +37,13 @@ const CATALOG_TEMPLATE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </catalog>
 "#;
 
-/// Writes the bundled catalog (idempotent) and prepends it to LemMinX `xml.catalogs`.
-pub fn configure_lemminx_catalogs(cfg: &mut LanguageServerConfig) {
+/// Keep explicit catalogs ahead of bundled and project defaults.
+pub(super) fn configure_lemminx_catalogs(cfg: &mut LanguageServerConfig, project_root: &Path) {
     if cfg.name != SERVER {
         return;
     }
     let Some(catalog) = ensure_catalog() else { return };
-    let catalog = path_for_settings(&catalog);
+    let spring = spring_catalog(project_root, &catalog);
     let mut settings = cfg.settings.take().filter(Value::is_object).unwrap_or_else(|| json!({}));
     let Some(root) = settings.as_object_mut() else {
         cfg.settings = Some(settings);
@@ -57,12 +57,83 @@ pub fn configure_lemminx_catalogs(cfg: &mut LanguageServerConfig) {
         cfg.settings = Some(settings);
         return;
     };
-    if catalogs.iter().any(|v| v.as_str() == Some(catalog.as_str())) {
-        cfg.settings = Some(settings);
-        return;
+    for path in [Some(catalog), spring].into_iter().flatten() {
+        let value = Value::String(path_for_settings(&path));
+        if !catalogs.contains(&value) {
+            catalogs.push(value);
+        }
     }
-    catalogs.insert(0, Value::String(catalog));
     cfg.settings = Some(settings);
+}
+
+pub(super) fn is_spring_schemas(path: &Path) -> bool {
+    path.ends_with("META-INF/spring.schemas")
+}
+
+/// Whether adding or removing `path` changes the project's catalog. An XSD's own text doesn't.
+pub(super) fn affects_catalog(path: &Path) -> bool {
+    is_spring_schemas(path) || path.extension().is_some_and(|ext| ext == "xsd")
+}
+
+fn spring_catalog(project_root: &Path, bundled: &Path) -> Option<PathBuf> {
+    use std::fmt::Write;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    let root = dunce::canonicalize(project_root).ok()?;
+    let mut mappings = std::collections::BTreeMap::new();
+    let files = ignore::WalkBuilder::new(&root)
+        .parents(false)
+        .filter_entry(|entry| {
+            entry.depth() == 0
+                || !matches!(entry.file_name().to_str(), Some("target" | "build" | "out" | "node_modules"))
+        })
+        .sort_by_file_name(Ord::cmp)
+        .build();
+    for entry in files.flatten() {
+        let path = entry.path();
+        if !is_spring_schemas(path) || !entry.file_type().is_some_and(|t| t.is_file()) {
+            continue;
+        }
+        let Some(resources) = path.parent().and_then(Path::parent) else { continue };
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        for line in text.lines() {
+            let Some((id, target)) = spring_mapping(resources, line) else { continue };
+            mappings.entry(id).or_insert(target);
+        }
+    }
+    if mappings.is_empty() {
+        return None;
+    }
+    let escape = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let mut xml = String::from(r#"<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog">"#);
+    for (id, target) in mappings {
+        let uri = crate::uri::path_to_uri_string(&target);
+        writeln!(xml, r#"<system systemId="{}" uri="{}"/>"#, escape(&id), escape(&uri)).ok()?;
+    }
+    xml.push_str("</catalog>\n");
+    // A different path makes a mapping edit observable to didChangeConfiguration,
+    // without overwriting another workspace's catalog in the shared process directory.
+    let mut hash = DefaultHasher::new();
+    xml.hash(&mut hash);
+    let path = bundled.with_file_name(format!("spring-{:016x}.xml", hash.finish()));
+    write_if_changed(&path, xml.as_bytes()).then_some(path)
+}
+
+fn spring_mapping(resources: &Path, line: &str) -> Option<(String, PathBuf)> {
+    let (key, value) = line.trim().split_once('=')?;
+    let id = key.trim_end().replace(r"\:", ":");
+    let value = value.trim_start().trim_start_matches('/').replace(r"\ ", " ");
+    if !(id.starts_with("http://") || id.starts_with("https://"))
+        || id.contains(char::is_control)
+        || value.contains(['*', '?'])
+        || value.contains("${")
+        || !value.ends_with(".xsd")
+        || Path::new(&value).components().any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let target = dunce::canonicalize(resources.join(value)).ok()?;
+    (target.starts_with(resources) && target.is_file()).then_some((id, target))
 }
 
 fn ensure_catalog() -> Option<PathBuf> {
@@ -125,12 +196,12 @@ mod tests {
     }
 
     #[test]
-    fn prepends_catalog_without_dropping_user_entries() {
+    fn appends_catalog_after_user_entries() {
         let reg = LanguageRegistry::load(None).unwrap();
         let xml = reg.get(&ide_core::LanguageId::new("xml")).unwrap();
         let mut cfg = xml.language_servers[0].clone();
         cfg.settings = Some(json!({"xml": {"catalogs": ["/user/catalog.xml"]}}));
-        configure_lemminx_catalogs(&mut cfg);
+        configure_lemminx_catalogs(&mut cfg, tempfile::tempdir().unwrap().path());
         let list: Vec<String> = cfg.settings.as_ref().unwrap()["xml"]["catalogs"]
             .as_array()
             .unwrap()
@@ -139,13 +210,13 @@ mod tests {
             .map(str::to_owned)
             .collect();
         assert_eq!(list.len(), 2);
-        assert!(list[0].ends_with("catalog.xml"));
-        assert!(list[0].contains(&format!("openidea-xml-catalog-{}", std::process::id())));
-        assert_eq!(list[1], "/user/catalog.xml");
-        configure_lemminx_catalogs(&mut cfg);
+        assert!(list[1].ends_with("catalog.xml"));
+        assert!(list[1].contains(&format!("openidea-xml-catalog-{}", std::process::id())));
+        assert_eq!(list[0], "/user/catalog.xml");
+        configure_lemminx_catalogs(&mut cfg, tempfile::tempdir().unwrap().path());
         assert_eq!(cfg.settings.as_ref().unwrap()["xml"]["catalogs"].as_array().unwrap().len(), 2);
 
-        let catalog = PathBuf::from(&list[0]);
+        let catalog = PathBuf::from(&list[1]);
         let body = std::fs::read_to_string(&catalog).unwrap();
         assert_eq!(body, CATALOG_TEMPLATE);
         assert!(body.contains(&format!(r#"name="{DOCTRINE_NS}""#)));
@@ -173,7 +244,43 @@ mod tests {
         let yaml = reg.get(&ide_core::LanguageId::new("yaml")).unwrap();
         let mut cfg = yaml.language_servers[0].clone();
         let before = cfg.settings.clone();
-        configure_lemminx_catalogs(&mut cfg);
+        configure_lemminx_catalogs(&mut cfg, tempfile::tempdir().unwrap().path());
         assert_eq!(cfg.settings, before);
+    }
+
+    #[test]
+    fn spring_catalog_tracks_module_resources_after_user_catalogs() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let reg = LanguageRegistry::load(None).unwrap();
+        let cfg = reg.get(&ide_core::LanguageId::new("xml")).unwrap().language_servers[0].clone();
+        let catalogs = |root: &Path| {
+            let mut cfg = cfg.clone();
+            cfg.settings = Some(json!({"xml":{"catalogs":["/user/catalog.xml"]}}));
+            configure_lemminx_catalogs(&mut cfg, root);
+            cfg.settings.unwrap()["xml"]["catalogs"].clone()
+        };
+        let before = catalogs(root);
+        for name in ["one", "two"] {
+            let meta = root.join(name).join("src/main/resources/META-INF");
+            std::fs::create_dir_all(&meta).unwrap();
+            std::fs::write(meta.join("local schema.xsd"), "<schema/>").unwrap();
+            std::fs::write(meta.join("spring.schemas"), format!(
+                "http\\://example.org/{name}.xsd = /META-INF/local schema.xsd\nhttps\\://example.org/jar.xsd=META-INF/missing.xsd\n"
+            )).unwrap();
+        }
+        let after = catalogs(root);
+        assert_ne!(after, before);
+        assert_eq!(after[0], "/user/catalog.xml");
+        assert_eq!(after, catalogs(root));
+        let body = std::fs::read_to_string(after[2].as_str().unwrap()).unwrap();
+        assert_eq!(body.matches("<system ").count(), 2);
+        assert!(body.contains("one.xsd") && body.contains("two.xsd") && body.contains("local%20schema.xsd"));
+        std::fs::remove_file(root.join("one/src/main/resources/META-INF/spring.schemas")).unwrap();
+        let changed = catalogs(root);
+        assert_ne!(changed, after);
+        assert!(!std::fs::read_to_string(changed[2].as_str().unwrap()).unwrap().contains("one.xsd"));
+        std::fs::remove_file(root.join("two/src/main/resources/META-INF/local schema.xsd")).unwrap();
+        assert_eq!(catalogs(root), before);
     }
 }

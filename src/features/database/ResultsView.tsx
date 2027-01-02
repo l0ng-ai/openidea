@@ -33,8 +33,8 @@ import {
   DataView,
   ExtractorSelect,
   PanelToggle,
-  type ExtractorFormat,
   exportMenu,
+  useExtractor,
   type DataPanel,
 } from "./DataView";
 import { queryTable, type ExportData } from "./export";
@@ -321,7 +321,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
   const [view, setView] = useState<"table" | "chart">("table");
   const [panel, setPanel] = useState<DataPanel | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [extractor, setExtractor] = useState<ExtractorFormat>("csv");
+  const [extractor, setExtractor] = useExtractor();
   const r = tab.outcome.result;
   const columns = useMemo(() => (r ? r.columns.map((c) => ({ name: c.name, type: c.typeName })) : []), [r]);
   const source = useDatabase((s) => s.sources.find((source) => source.id === splitTarget(tab.sourceId).id));
