@@ -8,7 +8,8 @@
   pointer-events: none;
 }
 
-.slot[data-surface="task-list"] {
+.slot[data-surface="task-list"],
+.slot[data-surface="modal-dialog"] {
   width: 100%;
 }
 
@@ -26,7 +27,8 @@
   pointer-events: none;
 }
 
-.skin[data-surface="task-list"] {
+.skin[data-surface="task-list"],
+.skin[data-surface="modal-dialog"] {
   width: 100%;
   max-height: var(--h-row);
 }

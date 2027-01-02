@@ -153,7 +153,7 @@ work), but 0.1 code no longer runs: rebuild it against the 1.0 SDK.
 | `editorPanels`      | `id`, `web`, `width` (pixels, 40–400), `when?`, `frames?` (API 1.16) — needs `editor.read` (API 1.9; _Editor panels_)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | no            |
 | `overlays`          | `id`, `web`, `width`, `height` (pixels, 40–800), `anchor?`, `when?`, `interactive?` — floats over the workbench, never takes the focus (API 1.18; _Overlays_)                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | no            |
 | `caretEffects`      | `id`, `web`, `when?` — draw carets in a transparent, sandboxed page per text editor (API 1.26, [Caret effects](#caret-effects))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | no            |
-| `progressBar`       | `id`, `web`, `width` (40–400 px), `height` (4–32 px), `when?`, `surfaces?` — skins background task progress indicators (API 1.23; `task-list` in 1.28; [Progress bar skins](#progress-bar-skins))                                                                                                                                                                                                                                                                                                                                                                                                                                | no            |
+| `progressBar`       | `id`, `web`, `width` (40–400 px), `height` (4–32 px), `when?`, `surfaces?` — skins background task progress indicators (API 1.23; `task-list` and `modal-dialog` in 1.28; [Progress bar skins](#progress-bar-skins))                                                                                                                                                                                                                                                                                                                                                                                                             | no            |
 | `runAnything`       | `prefix`, `title?` — Run Anything lines starting with `prefix`, answered by the `run-anything-provider` export (API 1.18; _Run Anything entries_)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | no            |
 | `dialogs`           | `id`, `title`, `web`, `width` (320–1600), `height` (200–1200) — a modal, resizable dialog opened by `views::reveal(id)` (API 1.18; _Dialogs_)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | no            |
 | `webTabs`           | `id`, `title`, `icon?`, `iconDark?`, `web`, `frames?`, `keepAlive?`, `restorable?`, `review?` — keyed web editor tabs opened via `views.open-web-tab` (API 1.23; _Web tabs_)                                                                                                                                                                                                                                                                                                                                                                                                                                                     | to open them  |
@@ -611,10 +611,11 @@ Set `dismissOnOutsideClick = true` on `[[contributes.dialogs]]` (API 1.28) to le
 dialog close when the user clicks outside it in the IDE window without closing when the
 application loses focus (unlike `popup = true`). Cannot be combined with `modeless = true`.
 
-Include `"task-list"` in `surfaces` on `[[contributes.progressBar]]` (API 1.28) to skin
-progress bars inside the Background Tasks popup as well as (or instead of) `"status-bar"`.
-Up to four task-list rows run skin frames concurrently; extra rows and reduced-motion mode
-fall back to the native progress bar. See [Progress bar skins](#progress-bar-skins).
+Include `"task-list"` and/or `"modal-dialog"` in `surfaces` on `[[contributes.progressBar]]`
+(API 1.28) to skin progress bars inside the Background Tasks popup and modal progress
+dialogs as well as (or instead of) `"status-bar"`. Up to four task-list rows run skin
+frames concurrently; extra rows and reduced-motion mode fall back to the native progress
+bar. See [Progress bar skins](#progress-bar-skins).
 
 `host::language_for_path(path)` (`editor.language-for-path`, API 1.28) resolves the language id
 the IDE would assign to a path by file name and extension only: `site.yml` → `yaml`,
@@ -4494,7 +4495,7 @@ See [the example page](../crates/ide-plugin/tests/fixtures/caret-effect/web/inde
 #### Progress bar skins
 
 Declare a package web page to draw background task progress bars (API 1.23;
-`task-list` in API 1.28):
+`task-list` and `modal-dialog` in API 1.28):
 
 ```toml
 engines.openidea = "^1.28"
@@ -4504,22 +4505,24 @@ id = "indicator"
 web = "web/progress/index.html"
 width = 120
 height = 20
-surfaces = ["status-bar", "task-list"]
+surfaces = ["status-bar", "task-list", "modal-dialog"]
 # when = "plugin.example.skin.showing"
 ```
 
 Omit `surfaces` or set `surfaces = ["status-bar"]` (API 1.23+) to skin only the
-status-bar indicator. Add `"task-list"` (API 1.28+) to skin progress bars in the
-Background Tasks popup as well (or set `surfaces = ["task-list"]` for the popup
-alone). `surfaces` must be non-empty without duplicates.
+status-bar indicator. Add `"task-list"` and/or `"modal-dialog"` (API 1.28+) to
+skin progress bars in the Background Tasks popup and modal operation dialogs
+(terminating processes, downloading a JDK, connecting to a remote host, cloning
+a repository). `surfaces` must be non-empty without duplicates.
 
 The package web-page rules apply. `width` is 40–400 px and `height` is 4–32 px;
-the host constrains the available space (in `task-list`, the frame stretches across
-the row's progress track up to row height, and at most four task-list rows run skin
-frames at once while any remaining rows use the native bar). The project-opening
-screen, startup splash, and Settings keep their native indicators. The skin page
-takes no focus or clicks. The IDE retains the widget's lifetime, labels, accessible
-progress value, and click and cancel behavior. The skin cannot control the task.
+the host constrains the available space (in `task-list` and `modal-dialog`, the
+frame stretches across the row's progress track up to row height, and at most four
+task-list rows run skin frames at once while any remaining rows use the native
+bar). The project-opening screen, startup splash, and Settings keep their native
+indicators. The skin page takes no focus or clicks. The IDE retains the widget's
+lifetime, labels, accessible progress value, and click and cancel behavior. The
+skin cannot control the task.
 
 Per surface, the first registered skin whose optional `when` holds wins. The next
 eligible skin takes over if the winner becomes ineligible or is removed. The native
