@@ -355,6 +355,7 @@
 }
 /* Sits in the list like a tree row: no frame at rest, a fill on hover and a ring while typing. */
 .taskSearch {
+  composes: glassClear from "../../styles/BackgroundImage.module.css";
   flex: none;
   height: var(--h-list-row);
   margin: 2px var(--tree-inset, 12px) 2px;

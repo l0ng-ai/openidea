@@ -1,3 +1,6 @@
+.preview {
+  composes: glassPopup from "../../../styles/BackgroundImage.module.css";
+}
 .preview:global(.cm-tooltip) {
   width: max-content;
   max-width: min(400px, var(--find-preview-width, 100vw), calc(100vw - 16px));
@@ -18,6 +21,10 @@
 .preview :global(.cm-tooltip-arrow)::after {
   border-top-color: var(--bg-popup);
   border-bottom-color: var(--bg-popup);
+}
+:global(:root[data-glass]) .preview :global(.cm-tooltip-arrow)::after {
+  border-top-color: var(--glass-popup-tint);
+  border-bottom-color: var(--glass-popup-tint);
 }
 
 .code {

@@ -35,12 +35,15 @@
   font-size: var(--fs-ui);
 }
 .opening {
+  composes: surface glassClear from "../styles/BackgroundImage.module.css";
+  --background-image-surface: var(--bg-frame);
+  --workbench-background-image: var(--background-image, none);
   position: absolute;
   inset: 0;
   z-index: var(--z-panel);
   display: flex;
   flex-direction: column;
-  background: var(--bg-frame);
+  background-color: var(--bg-frame);
 }
 .openingMain {
   flex: 1;

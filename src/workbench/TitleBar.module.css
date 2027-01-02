@@ -23,6 +23,9 @@
   background: var(--bg-elev);
   box-shadow: inset 0 -1px 0 var(--border);
 }
+:global(:root[data-glass]) .minimal {
+  background: transparent;
+}
 /* Windows frames a frameless window on its other three sides only. */
 :global(:root[data-os="windows"]) .minimal.frameless {
   background-image: linear-gradient(var(--border-window), var(--border-window));
@@ -38,6 +41,9 @@
 .dialogBar {
   background: var(--bg-dialog, var(--bg-elev));
   box-shadow: none;
+}
+:global(:root[data-glass]) .dialogBar {
+  background: transparent;
 }
 .overlay.dialogBar {
   --h-titlebar: var(--h-dialog-titlebar);

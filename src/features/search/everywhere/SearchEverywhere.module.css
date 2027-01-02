@@ -14,6 +14,10 @@
   flex-direction: column;
   overflow: hidden;
 }
+:global(:root[data-glass]) .header,
+:global(:root[data-glass]) .footer {
+  background: transparent;
+}
 .header {
   flex: none;
   display: flex;

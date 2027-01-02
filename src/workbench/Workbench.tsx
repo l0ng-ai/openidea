@@ -153,7 +153,7 @@ export function Workbench() {
   const statusBar = useAppearanceFlag("showStatusBar");
   const navBarPosition = useNavigationBarPosition();
   const phone = useFormFactor((s) => s.formFactor === "phone");
-  const frame = project ? styles.framed : lightEdit || standaloneTitle ? styles.lightEditFrame : undefined;
+  const frame = lightEdit || standaloneTitle ? styles.lightEditFrame : styles.framed;
   const tintName = openingPath ? openingDisplayName(openingPath) : project?.name;
   const tintRoot = openingPath ?? (remoteTarget && root ? remoteLocation(remoteTarget, root) : root);
 

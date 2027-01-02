@@ -87,6 +87,11 @@
   font-weight: 400;
 }
 
+:global(:root[data-glass]) .table th {
+  background: var(--glass-popup-tint);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+}
 .table th:first-child {
   width: 42%;
 }

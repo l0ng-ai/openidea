@@ -53,6 +53,12 @@
   background: var(--bg-island);
   color: var(--fg);
 }
+:global(:root[data-glass]) .selected,
+:global(:root[data-glass]) .selected:hover {
+  background: var(--glass-ui-tint);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+}
 .tab {
   display: flex;
   align-items: center;

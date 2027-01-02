@@ -1,5 +1,6 @@
 /* HelpTooltip / ToolTip.*: feedback-bg surface with feedback-border; shortcut in secondary text. */
 .tooltip {
+  composes: glassPopup from "../styles/BackgroundImage.module.css";
   position: fixed;
   z-index: var(--z-tooltip);
   display: flex;
