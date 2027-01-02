@@ -2,5 +2,15 @@
 <html lang="en">
   <body>
     <p>Anchored popup fixture</p>
+    <button hidden>Show card</button>
+    <script>
+      if (!window.openidea?.dialog && window.openidea?.view?.showPopup) {
+        const button = document.querySelector("button");
+        button.hidden = false;
+        button.addEventListener("click", () => {
+          void openidea.view.showPopup("card", button.getBoundingClientRect(), { showHeader: false });
+        });
+      }
+    </script>
   </body>
 </html>

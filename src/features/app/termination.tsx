@@ -2,6 +2,7 @@
 import { create } from "zustand";
 import { Dialog, ProgressBar } from "@/ui";
 import { tx } from "@/platform/i18n";
+import { ProgressSlot } from "@/workbench/contributions";
 import styles from "./Termination.module.css";
 
 interface TerminationState {
@@ -36,7 +37,11 @@ export function TerminationOverlay() {
       buttons={[{ label: tx`Kill process`, role: "default", onClick: kill }]}
     >
       <div className={styles.body}>
-        <ProgressBar aria-label={tx`Terminating`} />
+        <ProgressSlot
+          surface="modal-dialog"
+          snapshot={{ title, message: tx`Waiting for process detach`, fraction: null, done: false }}
+          fallback={<ProgressBar aria-label={tx`Terminating`} />}
+        />
         <div className={styles.text}>{tx`Waiting for process detach`}</div>
       </div>
     </Dialog>

@@ -574,12 +574,12 @@ function fixDocstringChanges(
 
 function functionFindings(fn: SyntaxNode, doc: Text, lineBreak: string): IncorrectDocstringFinding[] {
   const body = fn.getChild("Body");
-  if (!body || signatureHasError(fn)) return [];
+  if (!body) return [];
   const statement = firstBodyStatement(body);
   if (!statement || statement.name !== "ExpressionStatement") return [];
   const expr = statement.firstChild;
   if (!expr || expr.name === "Comment" || !stringExpression(expr, doc)) return [];
-  if (hasError(statement)) return [];
+  if (signatureHasError(fn) || hasError(statement)) return [];
   const params = namedParameters(fn, doc);
   if (!params) return [];
   const parsed = parseDocstring(doc, expr);

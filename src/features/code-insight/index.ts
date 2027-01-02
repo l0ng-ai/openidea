@@ -37,7 +37,7 @@ import {
 } from "./usages";
 import { viewContext, type CaretContext } from "./ipc";
 import { showBytecode } from "./bytecode";
-import { canExportHierarchy, resetHierarchy, showHierarchy } from "./hierarchy";
+import type { HierarchyMode } from "./hierarchy";
 import { installServerEvents, linterCovers } from "./servers";
 import { ServerStatus } from "./ServerStatus";
 import { reportProblems } from "./problemsReport";
@@ -56,8 +56,14 @@ const UsagesPopup = lazyWhen(
   () => import("./UsagesPopup").then((m) => m.UsagesPopup),
 );
 
-const HierarchyTabs = lazyComponent(() => import("./HierarchyView").then((m) => m.HierarchyTabs));
-const HierarchyView = lazyComponent(() => import("./HierarchyView").then((m) => m.HierarchyView));
+/** Set once a hierarchy was shown; before that there is none to reset or export. */
+let hierarchy: typeof import("./hierarchy") | null = null;
+const loadHierarchy = async () => (hierarchy = await import("./hierarchy"));
+const showHierarchy = async (mode: HierarchyMode) => (await loadHierarchy()).showHierarchy(mode);
+
+const loadHierarchyView = () => Promise.all([import("./HierarchyView"), loadHierarchy()]).then(([view]) => view);
+const HierarchyTabs = lazyComponent(() => loadHierarchyView().then((m) => m.HierarchyTabs));
+const HierarchyView = lazyComponent(() => loadHierarchyView().then((m) => m.HierarchyView));
 
 const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus) && !embeddedEditorFocus";
 
@@ -82,7 +88,7 @@ export function activate(): () => void {
     forgetInheritanceGraph();
     clearProblems();
     resetUsages();
-    resetHierarchy();
+    hierarchy?.resetHierarchy();
   };
   const unsubProject = useProject.subscribe((s, prev) => {
     const from = location;
@@ -301,7 +307,7 @@ export function activate(): () => void {
         icon: "export",
         when: "projectOpen && activeToolWindow == 'hierarchy'",
         keywords: ["hierarchy", "callers", "subtypes", "save", "report", "txt"],
-        enabled: () => canExportHierarchy(),
+        enabled: () => hierarchy?.canExportHierarchy() ?? false,
         run: () => import("./hierarchyExport").then((m) => m.exportHierarchyToTextFile()),
       },
       {

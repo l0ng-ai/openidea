@@ -10,6 +10,7 @@ import { EditorState, type Extension, type Text } from "@codemirror/state";
 import type { EditorDocContext, NavigationMatch } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { position } from "./pyscan";
+import { templateText } from "./templateSnapshot";
 
 const FORLOOP_PROPERTIES = ["counter", "counter0", "first", "last", "parentloop", "revcounter", "revcounter0"];
 const FORLOOP_COUNTERS = new Set(["counter", "counter0", "revcounter", "revcounter0"]);
@@ -442,7 +443,7 @@ const parsedByDoc = new WeakMap<Text, ParsedTemplateVariables>();
 export function parsedTemplateVariables(doc: Text): ParsedTemplateVariables {
   let parsed = parsedByDoc.get(doc);
   if (!parsed) {
-    parsed = parseTemplateVariables(doc.toString());
+    parsed = parseTemplateVariables(templateText(doc));
     parsedByDoc.set(doc, parsed);
   }
   return parsed;
@@ -723,10 +724,12 @@ export function djangoTemplateVariableCompletionExtension(doc: EditorDocContext)
     : [];
 }
 
-/** Go to Declaration from a template variable use to the identifier binding it in its tag. */
-export function templateVariableNavigation(path: string, text: string, offset: number): NavigationMatch | null {
-  if (offset < 0 || offset > text.length) return null;
-  const parsed = parseTemplateVariables(text);
+function navigationFromParsed(
+  path: string,
+  text: string,
+  parsed: ParsedTemplateVariables,
+  offset: number,
+): NavigationMatch | null {
   const site = expressionSiteAt(parsed, offset);
   if (!site || site.member || !site.word) return null;
   const binding = findBinding(parsed, site.word.value, offset);
@@ -742,4 +745,17 @@ export function templateVariableNavigation(path: string, text: string, offset: n
       },
     ],
   };
+}
+
+/** Go to Declaration from a template variable use to the identifier binding it in its tag. */
+export function templateVariableNavigation(path: string, text: string, offset: number): NavigationMatch | null {
+  if (offset < 0 || offset > text.length) return null;
+  return navigationFromParsed(path, text, parseTemplateVariables(text), offset);
+}
+
+/** Go to Declaration from a variable use in a document snapshot, reusing the shared parse. */
+export function templateVariableNavigationIn(path: string, doc: Text, offset: number): NavigationMatch | null {
+  if (offset < 0 || offset > doc.length) return null;
+  const text = templateText(doc);
+  return navigationFromParsed(path, text, parsedTemplateVariables(doc), offset);
 }

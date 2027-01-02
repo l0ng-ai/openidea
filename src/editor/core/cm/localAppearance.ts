@@ -3,6 +3,7 @@
  * preferences so gutter providers can read them without loading the editor setup.
  */
 import { Facet, StateEffect, StateField, type EditorState } from "@codemirror/state";
+import type { HighlightingLevel } from "@/platform/highlightingLevels";
 import { editorPrefs, gutterIconGroupOn, type EditorExtras } from "@/platform/editorSettings";
 
 /**
@@ -62,13 +63,6 @@ export function gutterIconsOn(
 export const colorPreviewBackground = Facet.define<boolean, boolean>({
   combine: (values) => values.some(Boolean),
 });
-
-/**
- * The editor's highlighting level (IDEA's Configure Current File Analysis): All Problems
- * (the default), Syntax (colouring without problems) and None (plain text). It lives in
- * the editor state and is not saved.
- */
-export type HighlightingLevel = "inspections" | "syntax" | "none";
 
 /** The chooser's items in IDEA's order and wording. */
 export const HIGHLIGHTING_LEVEL_ITEMS: readonly { id: HighlightingLevel; label: string }[] = [

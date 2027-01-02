@@ -65,6 +65,7 @@ export function hideSplash(): void {
             setTimeout(() => {
               if (document.documentElement.dataset.boot === "failed") return;
               el.remove();
+              window.dispatchEvent(new Event("openidea:splash-removed"));
               window.dispatchEvent(new Event("openidea:boot-ready"));
             }, 200);
           },

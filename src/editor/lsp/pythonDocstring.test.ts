@@ -409,6 +409,37 @@ describe("Python docstrings", () => {
     ]);
   });
 
+  it("finds Sphinx roles at line start, mid-line, after punctuation and non-role colons", () => {
+    const source = [
+      ":func:`load` starts a line.",
+      "",
+      "Inline :class:`~pathlib.Path` and ::func:`load` after punctuation, plus ratio:value and a: b.",
+      "",
+      "Times 10:30, URLs https://example.com/a:b, paths C:/tmp:dir and :meth:`Cart.add` near the end.",
+      "",
+      ":attr:`Cart.items` at the end",
+    ].join("\n");
+    const root = render(source);
+    const links = [...root.querySelectorAll("a.cm-lsp-doc-role")];
+    expect(links.map((link) => link.textContent)).toEqual(["Path"]);
+    const code = [...root.querySelectorAll("code.cm-lsp-doc-role")];
+    expect(code.map((el) => el.textContent)).toEqual(["load", "load", "Cart.add", "Cart.items"]);
+    expect(root.textContent).toContain("ratio:value");
+    expect(root.textContent).toContain("https://example.com/a:b");
+    expect(root.textContent).toContain("C:/tmp:dir");
+  });
+
+  it("keeps unknown and blank Sphinx roles literal while rendering later roles", () => {
+    expect(detectPythonDocstringFormat(":notarole:`x`")).toBe("plain");
+    expect(detectPythonDocstringFormat(":func:`  `")).toBe("plain");
+    expect(detectPythonDocstringFormat(":func:`load`")).toBe("rest");
+    const root = render(":notarole:`x` and :func:`  ` then :func:`load`.");
+    const code = [...root.querySelectorAll("code.cm-lsp-doc-role")];
+    expect(code.map((el) => el.textContent)).toEqual(["load"]);
+    expect(root.textContent).toContain(":notarole:");
+    expect(root.textContent).toContain("then");
+  });
+
   it("keeps LaTeX math and escaped hover brackets inside Python docstrings", () => {
     const root = render("Energy $E = mc^2$ and :math:`a^2 + b^2`.");
     expect(root.querySelectorAll(".katex")).toHaveLength(2);

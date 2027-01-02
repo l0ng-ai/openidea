@@ -1159,7 +1159,7 @@ function roleInfo(roleName: string): RoleInfo | null {
   return null;
 }
 
-const SPHINX_ROLE = /^:([A-Za-z][\w-]*(?::[A-Za-z][\w-]*)*):`([^`\n]+)`/;
+const SPHINX_ROLE_AT = /:([A-Za-z][\w-]*(?::[A-Za-z][\w-]*)*):`([^`\n]+)`/y;
 
 interface MatchedRole {
   raw: string;
@@ -1167,9 +1167,15 @@ interface MatchedRole {
   content: string;
 }
 
-function matchSphinxRole(src: string): MatchedRole | null {
-  const m = SPHINX_ROLE.exec(src);
-  if (!m) return null;
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function matchSphinxRoleAt(src: string, at: number): MatchedRole | null {
+  if (src.charCodeAt(at) !== 0x3a || !isAsciiLetter(src.charCodeAt(at + 1))) return null;
+  SPHINX_ROLE_AT.lastIndex = at;
+  const m = SPHINX_ROLE_AT.exec(src);
+  if (!m || m.index !== at) return null;
   const role = m[1]!;
   if (!roleInfo(role)) return null;
   const content = m[2]!;
@@ -1179,14 +1185,14 @@ function matchSphinxRole(src: string): MatchedRole | null {
 
 function lineHasSphinxRole(line: string): boolean {
   for (let i = line.indexOf(":"); i !== -1; i = line.indexOf(":", i + 1)) {
-    if (matchSphinxRole(line.slice(i))) return true;
+    if (matchSphinxRoleAt(line, i)) return true;
   }
   return false;
 }
 
 function startsWithSphinxRole(line: string): boolean {
   const trimmed = line.trimStart();
-  return trimmed.startsWith(":") && !!matchSphinxRole(trimmed);
+  return trimmed.startsWith(":") && !!matchSphinxRoleAt(trimmed, 0);
 }
 
 function parseRoleContent(content: string): { target: string; display: string } {
@@ -1246,12 +1252,12 @@ export function pythonDocstringExtension(): MarkedExtension {
         level: "inline",
         start(src) {
           for (let i = src.indexOf(":"); i !== -1; i = src.indexOf(":", i + 1)) {
-            if (matchSphinxRole(src.slice(i))) return i;
+            if (matchSphinxRoleAt(src, i)) return i;
           }
           return undefined;
         },
         tokenizer(src): PythonRoleToken | undefined {
-          const match = matchSphinxRole(src);
+          const match = matchSphinxRoleAt(src, 0);
           if (!match) return undefined;
           return {
             type: "pythonRole",

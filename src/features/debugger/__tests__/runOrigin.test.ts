@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { executeAction, registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import * as settings from "@/platform/workflowSettings";
 import {
   provideNotificationService,
   provideToolWindowService,
@@ -12,6 +13,7 @@ import { registerDebugActions } from "../actions";
 import {
   adoptSession,
   appendConsole,
+  clearConsole,
   handleDebugEvent,
   publishContext,
   rerunSession,
@@ -67,6 +69,63 @@ it("announces the app's web server port once it appears on the console", () => {
   expect(useDebugRunSessions.getState().serviceSessions).toBe(withPort);
 });
 
+it("re-reads the last console line and lets the latest server line win", () => {
+  adoptSession(60, { runConfig: config });
+  const summary = () => useDebugRunSessions.getState().serviceSessions[0];
+  appendConsole(60, "stdout", "booting\n");
+  appendConsole(60, "stdout", "Tomcat started on port 80");
+  expect(summary()?.httpPort).toBe(80);
+  // Extending the partial last line replaces it; the port is read again from the new text.
+  appendConsole(60, "stdout", "80");
+  expect(summary()?.httpPort).toBe(8080);
+  appendConsole(60, "stdout", " (http) with context path '/api'\n");
+  expect(summary()).toMatchObject({ httpPort: 8080, httpPath: "/api" });
+  // A later server line wins, even after the line it replaced became a frozen prefix.
+  appendConsole(60, "stdout", "Netty started on port 9090\n");
+  expect(summary()).toMatchObject({ httpPort: 9090, httpPath: "" });
+  // Appending another line still finds the server announced in the last line.
+  appendConsole(60, "stdout", "still running\n");
+  expect(summary()).toMatchObject({ httpPort: 9090, httpPath: "" });
+  appendConsole(60, "stdout", "Undertow started on port(s) 7070 (http)\n");
+  expect(summary()).toMatchObject({ httpPort: 7070, httpPath: "" });
+});
+
+it("keeps the announced port as a fallback after the line is trimmed and lets a new port replace it", () => {
+  const current = settings.workflowSettings();
+  const spy = vi.spyOn(settings, "workflowSettings").mockReturnValue({
+    ...current,
+    console: { ...current.console, overrideBuffer: true, bufferKb: 1 },
+  });
+  try {
+    adoptSession(61, { runConfig: config });
+    const summary = () => useDebugRunSessions.getState().serviceSessions[0];
+    appendConsole(61, "stdout", "Tomcat started on port 8080 (http) with context path '/api'\n");
+    expect(summary()).toMatchObject({ httpPort: 8080, httpPath: "/api" });
+    // Fill the buffer until the announced line scrolls out of the front.
+    appendConsole(61, "stdout", ("x".repeat(299) + "\n").repeat(5));
+    expect(useDebug.getState().console[61]!.some((line) => line.text.includes("Tomcat started"))).toBe(false);
+    expect(summary()).toMatchObject({ httpPort: 8080, httpPath: "/api" });
+    appendConsole(61, "stdout", "Netty started on port 9090\n");
+    expect(summary()).toMatchObject({ httpPort: 9090, httpPath: "" });
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it("keeps the announced port across clearConsole until a new server line appears", () => {
+  adoptSession(62, { runConfig: config });
+  const summary = () => useDebugRunSessions.getState().serviceSessions[0];
+  appendConsole(62, "stdout", "Tomcat started on port 8080\n");
+  appendConsole(62, "stdout", "more output\n");
+  expect(summary()?.httpPort).toBe(8080);
+  clearConsole(62);
+  expect(useDebug.getState().console[62]).toEqual([]);
+  appendConsole(62, "stdout", "noise\n");
+  expect(summary()?.httpPort).toBe(8080);
+  appendConsole(62, "stdout", "Netty started on port 9090\n");
+  expect(summary()?.httpPort).toBe(9090);
+});
+
 it("tracks Spring Boot startup readiness, failure, and exit code on debug service summaries", () => {
   const boot: RunConfig = { ...config, id: "boot:app", name: "App", kind: "spring-boot" };
   adoptSession(1, { runConfig: boot });
@@ -83,6 +142,32 @@ it("tracks Spring Boot startup readiness, failure, and exit code on debug servic
   expect(useDebugRunSessions.getState().serviceSessions).toMatchObject([
     { id: 1, status: "terminated", startupState: "failed", exitCode: 1 },
   ]);
+});
+
+it("keeps Spring Boot startup state after the line is trimmed and hides the port once it fails", () => {
+  const boot: RunConfig = { ...config, id: "boot:trim", name: "BootTrim", kind: "spring-boot" };
+  const current = settings.workflowSettings();
+  const spy = vi.spyOn(settings, "workflowSettings").mockReturnValue({
+    ...current,
+    console: { ...current.console, overrideBuffer: true, bufferKb: 1 },
+  });
+  try {
+    adoptSession(63, { runConfig: boot });
+    const summary = () => useDebugRunSessions.getState().serviceSessions[0];
+    expect(summary()?.startupState).toBe("starting");
+    appendConsole(63, "stdout", "Tomcat started on port(s): 8080 (http) with context path '/app'\n");
+    expect(summary()).toMatchObject({ startupState: "ready", httpPort: 8080, httpPath: "/app" });
+    // Fill the buffer until the startup line scrolls out of the front.
+    appendConsole(63, "stdout", ("x".repeat(299) + "\n").repeat(5));
+    expect(useDebug.getState().console[63]!.some((line) => line.text.includes("Tomcat started"))).toBe(false);
+    expect(summary()).toMatchObject({ startupState: "ready", httpPort: 8080, httpPath: "/app" });
+    appendConsole(63, "stderr", "o.s.boot.SpringApplication : Application run failed\n");
+    expect(summary()?.startupState).toBe("failed");
+    expect(summary()?.httpPort).toBeUndefined();
+    expect(summary()?.httpPath).toBe("");
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 it("stops shared-process debugger roots without stopping their process until requested", async () => {

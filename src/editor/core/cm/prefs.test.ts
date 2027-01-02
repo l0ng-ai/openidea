@@ -1,13 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { EditorState } from "@codemirror/state";
+import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { codeSoftWraps, indentPastedText, matchesFilePatterns, softWrapActive } from "./prefs";
+import {
+  codeSoftWraps,
+  indentPastedText,
+  matchesFilePatterns,
+  methodLinesField,
+  prefsExtension,
+  setMethodLines,
+  softWrapActive,
+} from "./prefs";
 import { columnWidth } from "./lineInset";
 import { detectIndent, effectiveIndent, prefsOf, wrapExtension } from "./setup";
 import { ModifiedRanges, saveCleanupChanges } from "../model/document";
 import { enforceTabLimit, initialTabsState, openTab } from "../model/tabs";
 import { matchesCase } from "@/editor/lsp/completion";
 import { DEFAULT_SETTINGS } from "@/features/settings/model/schema";
+import { validateEditorExtras } from "@/platform/editorSettings";
 import type { EditorSettings } from "@/platform/ipc";
 
 describe("editor settings behaviour", () => {
@@ -114,5 +123,75 @@ describe("editor settings behaviour", () => {
     expect(matchesCase("string", "s", "first")).toBe(true);
     expect(matchesCase("toString", "tS", "all")).toBe(true);
     expect(matchesCase("tostring", "tS", "all")).toBe(false);
+  });
+});
+
+describe("method separators", () => {
+  const DOC = "fn a() {\n    one();\n}\n\nfn b() {\n    two();\n}";
+  const options = (methodSeparators: boolean) => ({
+    prefs: validateEditorExtras({ appearance: { methodSeparators } }),
+    path: "/p/a.ts",
+    showWhitespace: false,
+    hardWrapAt: 120,
+    readOnly: false,
+  });
+  const mount = (methodSeparators: boolean) => {
+    const prefs = new Compartment();
+    const view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({
+        doc: DOC,
+        extensions: [methodLinesField, prefs.of(prefsExtension(options(methodSeparators)))],
+      }),
+    });
+    const setSeparators = (on: boolean) => {
+      view.dispatch({ effects: prefs.reconfigure(prefsExtension(options(on))) });
+    };
+    return { view, setSeparators };
+  };
+  const separatorTexts = (view: EditorView) =>
+    [...view.contentDOM.querySelectorAll<HTMLElement>(".cm-openidea-methodSeparator")].map((el) => el.textContent);
+
+  it("draws no separators while the setting is off, and paints the kept lines when turned on", () => {
+    const { view, setSeparators } = mount(false);
+    view.dispatch({ effects: setMethodLines.of([4]) });
+    expect(view.dom.classList.contains("cm-openidea-methodSeparators")).toBe(false);
+    expect(separatorTexts(view)).toEqual([]);
+    setSeparators(true);
+    expect(view.dom.classList.contains("cm-openidea-methodSeparators")).toBe(true);
+    expect(separatorTexts(view)).toEqual(["fn b() {"]);
+    setSeparators(false);
+    expect(separatorTexts(view)).toEqual([]);
+    view.destroy();
+  });
+
+  it("keeps separators on their method lines across edits and unchanged outline refreshes", () => {
+    const { view } = mount(true);
+    view.dispatch({ effects: setMethodLines.of([0, 4]) });
+    expect(separatorTexts(view)).toEqual(["fn b() {"]);
+    const kept = view.state.field(methodLinesField);
+    view.dispatch({ effects: setMethodLines.of([0, 4]) });
+    expect(view.state.field(methodLinesField)).toBe(kept);
+    // Text inserted above the method shifts offsets without adding lines: the separator follows it.
+    view.dispatch({ changes: { from: 0, insert: "pub " } });
+    expect(view.state.field(methodLinesField)).toEqual([0, 4]);
+    expect(view.state.field(methodLinesField)).not.toBe(kept);
+    expect(separatorTexts(view)).toEqual(["fn b() {"]);
+    // An effect and a doc change in one transaction takes the effect's lines.
+    const next = [0, 4];
+    view.dispatch({ changes: { from: 0, insert: "pub " }, effects: setMethodLines.of(next) });
+    expect(view.state.field(methodLinesField)).toBe(next);
+    expect(separatorTexts(view)).toEqual(["fn b() {"]);
+    view.destroy();
+  });
+
+  it("keeps mapping separators through edits while the setting is off", () => {
+    const { view, setSeparators } = mount(false);
+    view.dispatch({ effects: setMethodLines.of([4]) });
+    view.dispatch({ changes: { from: 0, insert: "pub " } });
+    expect(separatorTexts(view)).toEqual([]);
+    setSeparators(true);
+    expect(separatorTexts(view)).toEqual(["fn b() {"]);
+    view.destroy();
   });
 });

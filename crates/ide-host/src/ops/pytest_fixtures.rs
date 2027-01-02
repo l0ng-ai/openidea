@@ -171,24 +171,35 @@ fn open_document_paths(project: &Project) -> HashSet<PathBuf> {
 
 /// Module lookups of one [`Scope::layers`] call: open documents come from their editor buffers,
 /// installed files from the layer cache (or parsed and cached on a miss), project files from disk.
+/// Repeats within the call — the same module imported under several names — are answered from
+/// the request-local `resolved` and `imports` memos, which drop with the call.
 struct LayerModules<'a> {
     project: &'a Project,
     syntax: &'a Syntax,
     open: &'a HashSet<PathBuf>,
     modules: &'a mut HashMap<PathBuf, Arc<PytestModule>>,
+    /// Modules read by this call, open buffers and project files included.
+    resolved: HashMap<PathBuf, Option<Arc<PytestModule>>>,
+    /// Imported module files found by this call, as [`import_file_cached`] keys them.
+    imports: HashMap<(Option<PathBuf>, String), Option<PathBuf>>,
 }
 
 impl LayerModules<'_> {
     fn module(&mut self, path: &Path) -> Option<Arc<PytestModule>> {
-        // The user edits these, also outside the IDE: a request after a change must see it.
-        if is_project_file(self.project, path) {
-            return module_of(self.project, self.syntax, path);
-        }
-        if self.open.contains(path) {
-            // Do not keep an open buffer's text in the closed-file cache: once the document
-            // closes, pytest reads the file (whose edits may not have been saved).
-            self.modules.remove(path);
-            return module_of(self.project, self.syntax, path);
+        let project_file = is_project_file(self.project, path);
+        if project_file || self.open.contains(path) {
+            if let Some(hit) = self.resolved.get(path) {
+                return hit.clone();
+            }
+            // The user edits these, also outside the IDE: a request after a change must see it.
+            // An open non-project buffer must not stay in the installed-file cache either: once
+            // the document closes, pytest reads the file (whose edits may not have been saved).
+            if !project_file {
+                self.modules.remove(path);
+            }
+            let module = module_of(self.project, self.syntax, path);
+            self.resolved.insert(path.to_path_buf(), module.clone());
+            return module;
         }
         if let Some(module) = self.modules.get(path) {
             return Some(module.clone());
@@ -244,7 +255,14 @@ impl Scope {
         if open.contains(path) {
             entry.modules.remove(path);
         }
-        let mut modules = LayerModules { project, syntax, open: &open, modules: &mut entry.modules };
+        let mut modules = LayerModules {
+            project,
+            syntax,
+            open: &open,
+            modules: &mut entry.modules,
+            resolved: HashMap::new(),
+            imports: HashMap::new(),
+        };
         self.layers_with(&mut modules, path, own)
     }
 
@@ -286,7 +304,9 @@ impl Scope {
     fn imported(&self, modules: &mut LayerModules<'_>, path: &Path, module: &PytestModule) -> Vec<Layer> {
         let mut out: Vec<(PathBuf, PytestModule)> = Vec::new();
         for import in &module.imports {
-            let Some(file) = import_file(&import.module, path, &self.search) else { continue };
+            let Some(file) = import_file_cached(&mut modules.imports, &import.module, path, &self.search) else {
+                continue;
+            };
             let Some(from) = modules.module(&file) else { continue };
             let picked = from.fixtures.iter().filter(|f| f.class.is_none()).filter_map(|f| {
                 let star = import.name == "*" && !f.function.starts_with('_');
@@ -326,6 +346,24 @@ fn import_file(module: &str, path: &Path, search: &[PathBuf]) -> Option<PathBuf>
         return Some(base.join("__init__.py")).filter(|p| p.is_file());
     }
     module_file(rest, &[base.to_path_buf()])
+}
+
+/// [`import_file`] remembered for one request: the same import is resolved once. The key keeps
+/// the module as written (leading dots included), so `.foo` and `..foo` from one file resolve
+/// against their own base folders.
+fn import_file_cached(
+    memo: &mut HashMap<(Option<PathBuf>, String), Option<PathBuf>>,
+    module: &str,
+    path: &Path,
+    search: &[PathBuf],
+) -> Option<PathBuf> {
+    let key = (if module.starts_with('.') { path.parent().map(Path::to_path_buf) } else { None }, module.to_owned());
+    if let Some(hit) = memo.get(&key) {
+        return hit.clone();
+    }
+    let file = import_file(module, path, search);
+    memo.insert(key, file.clone());
+    file
 }
 
 /// A fixture definition: its file and the range of its name there.
@@ -1444,6 +1482,73 @@ mod tests {
         project.documents.edit(conftest_info.id, conftest_info.version, edit).unwrap();
         let second = scope.layers_at(&project, &syntax, &path, own, now + Duration::from_millis(1));
         assert_eq!(fixture_names(&second[1].1), ["base", "extra"]);
+        crate::ops::project::close_project(&host, "main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn relative_imports_with_different_dot_counts_resolve_separately() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let (host, project) = test_host(&base);
+        let syntax = host.syntax();
+        let near = project.root.join("dir/foo.py");
+        let far = project.root.join("foo.py");
+        write_file(&near, "import pytest\n\n\n@pytest.fixture\ndef near():\n    return 1\n");
+        write_file(&far, "import pytest\n\n\n@pytest.fixture\ndef far():\n    return 2\n");
+        let path = project.root.join("dir/test_mod.py");
+        let text = "from .foo import near\nfrom ..foo import far\n\ndef test_it(near, far):\n    pass\n";
+        write_file(&path, text);
+        let own = Arc::new(syntax.pytest_module(&python(), text));
+        let scope = Scope { search: vec![project.root.clone()], tail: Arc::new(Vec::new()) };
+        let now = Instant::now();
+
+        // `.foo` resolves in the file's folder, `..foo` one folder up: one import memo entry
+        // per module as written, never colliding on the trimmed name `foo`.
+        let layers = scope.layers_at(&project, &syntax, &path, own, now);
+        let paths: Vec<&Path> = layers.iter().map(|(p, _)| p.as_path()).collect();
+        assert_eq!(paths, [path.as_path(), near.as_path(), far.as_path()]);
+        assert_eq!(fixture_names(&layers[1].1), ["near"]);
+        assert_eq!(fixture_names(&layers[2].1), ["far"]);
+        crate::ops::project::close_project(&host, "main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_module_imported_by_several_names_is_one_layer_and_reread_after_an_edit() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let (host, project) = test_host(&base);
+        let syntax = host.syntax();
+        let shared = project.root.join("tests/shared.py");
+        let shared_text = concat!(
+            "import pytest\n\n\n",
+            "@pytest.fixture\ndef a():\n    return 1\n\n\n",
+            "@pytest.fixture\ndef b():\n    return 2\n",
+        );
+        write_file(&shared, shared_text);
+        let path = project.root.join("tests/test_mod.py");
+        let text = "from tests.shared import a, b\n\ndef test_it(a, b):\n    pass\n";
+        write_file(&path, text);
+        let own = Arc::new(syntax.pytest_module(&python(), text));
+        let scope = Scope { search: vec![project.root.clone()], tail: Arc::new(Vec::new()) };
+        let now = Instant::now();
+
+        // Both imported names resolve to one layer of the shared module, with both fixtures.
+        let first = scope.layers_at(&project, &syntax, &path, own.clone(), now);
+        let paths: Vec<&Path> = first.iter().map(|(p, _)| p.as_path()).collect();
+        assert_eq!(paths, [path.as_path(), shared.as_path()]);
+        assert_eq!(fixture_names(&first[1].1), ["a", "b"]);
+
+        // The module memo lives only for one call: an on-disk edit is seen within the TTL.
+        let edited_text = concat!(
+            "import pytest\n\n\n",
+            "@pytest.fixture\ndef a():\n    return 10\n\n\n",
+            "@pytest.fixture(name=\"renamed\")\ndef b():\n    return 2\n",
+        );
+        write_file(&shared, edited_text);
+        let second = scope.layers_at(&project, &syntax, &path, own, now + Duration::from_millis(1));
+        let paths: Vec<&Path> = second.iter().map(|(p, _)| p.as_path()).collect();
+        assert_eq!(paths, [path.as_path(), shared.as_path()]);
+        assert_eq!(fixture_names(&second[1].1), ["a", "renamed"]);
         crate::ops::project::close_project(&host, "main");
     }
 }

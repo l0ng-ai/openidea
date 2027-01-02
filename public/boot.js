@@ -105,6 +105,7 @@
       actions.append(copy, retry, report);
       panel.append(title, hint, details, actions, status);
       document.getElementById("splash")?.remove();
+      window.dispatchEvent(new Event("openidea:splash-removed"));
       document.body.appendChild(panel);
       copy.focus();
     };
@@ -240,12 +241,103 @@ try {
   // The splash's frame, text and accent colours, resolved by theme.ts (splash.css).
   const colors = [
     ["--boot-frame", last?.frame],
+    ["--boot-island", last?.island],
     ["--boot-fg", last?.fg],
+    ["--boot-fg-strong", last?.fgStrong],
     ["--boot-accent", last?.accent],
   ].filter(([, v]) => typeof v === "string" && /^#[0-9a-f]{3,8}$/i.test(v));
   if (colors.length) addStyle("openidea-boot-colors", `:root { ${colors.map(([k, v]) => `${k}: ${v};`).join(" ")} }`);
 } catch {
   /* storage unavailable */
+}
+// Restores the last window's background image, glass and compact mode on the splash before
+// the app's settings load (appearanceRuntime.ts writes this). The image is read through the
+// host, as the app does, and kept in a splash-only variable so the app's later apply doesn't
+// flicker it away.
+try {
+  const saved = JSON.parse(localStorage.getItem("openidea.startupAppearance") ?? "null");
+  const root = document.documentElement;
+  if (saved && typeof saved.path === "string" && saved.path) {
+    if (saved.compact === true) root.dataset.compact = "";
+    const fills = { scale: ["cover", "no-repeat"], plain: ["auto", "no-repeat"], tile: ["auto", "repeat"] };
+    const anchors = [
+      "top-left",
+      "top",
+      "top-right",
+      "left",
+      "center",
+      "right",
+      "bottom-left",
+      "bottom",
+      "bottom-right",
+    ];
+    const number = (value, fallback, min, max) =>
+      typeof value === "number" && Number.isFinite(value) && value >= min && value <= max ? value : fallback;
+    const opacity = number(saved.opacity, 15, 0, 100);
+    const fill = fills[saved.fill] ?? fills.scale;
+    const anchor = anchors.includes(saved.anchor) ? saved.anchor.replace("-", " ") : "center";
+    root.style.setProperty("--splash-background-image-opacity", String(opacity / 100));
+    root.style.setProperty("--splash-background-image-size", fill[0]);
+    root.style.setProperty("--splash-background-image-repeat", fill[1]);
+    root.style.setProperty("--splash-background-image-position", anchor);
+    const glass = saved.glass;
+    if (glass && glass.enabled === true) {
+      root.dataset.glass = "";
+      root.style.setProperty("--glass-ui-solidity", String(number(glass.uiSolidity, 30, 0, 100) / 100));
+      root.style.setProperty("--glass-popup-solidity", String(number(glass.popupSolidity, 50, 0, 100) / 100));
+      root.style.setProperty("--glass-blur", `${number(glass.blur, 24, 0, 40)}px`);
+      root.style.setProperty("--glass-saturation", `${number(glass.saturation, 180, 100, 300)}%`);
+    }
+    const internals = window.__TAURI_INTERNALS__;
+    if (typeof internals?.invoke === "function") {
+      let splashImageUrl = "";
+      let splashRemoved = false;
+      const releaseSplashImage = () => {
+        splashRemoved = true;
+        if (splashImageUrl) URL.revokeObjectURL(splashImageUrl);
+        splashImageUrl = "";
+        root.style.removeProperty("--splash-background-image");
+        delete root.dataset.splashImage;
+        window.removeEventListener("openidea:boot-ready", releaseSplashImage);
+        window.removeEventListener("openidea:splash-removed", releaseSplashImage);
+      };
+      window.addEventListener("openidea:boot-ready", releaseSplashImage);
+      window.addEventListener("openidea:splash-removed", releaseSplashImage);
+      // Base64-to-blob conversion runs on the main thread: a 7 MB 4K PNG added ~150 ms to
+      // startup, while a 4K JPEG (~0.8 MB) added ~15 ms. Skip images that large on the splash.
+      const MAX_SPLASH_IMAGE_BYTES = 4 * 1024 * 1024;
+      Promise.resolve()
+        .then(() => internals.invoke("fs_probe", { path: saved.path }).catch(() => null))
+        .then((probe) => {
+          if (probe && typeof probe.size === "number" && probe.size > MAX_SPLASH_IMAGE_BYTES) return null;
+          return internals.invoke("fs_read_image", { path: saved.path });
+        })
+        .then((dataUrl) => {
+          if (splashRemoved) return;
+          if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:")) return;
+          const comma = dataUrl.indexOf(",");
+          if (comma < 0) return;
+          const header = dataUrl.slice(5, comma);
+          const type = header.split(";")[0] || "application/octet-stream";
+          const body = dataUrl.slice(comma + 1);
+          let bytes;
+          if (header.endsWith(";base64")) {
+            const binary = atob(body);
+            bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+          } else {
+            bytes = new TextEncoder().encode(decodeURIComponent(body));
+          }
+          const url = URL.createObjectURL(new Blob([bytes], { type }));
+          splashImageUrl = url;
+          root.style.setProperty("--splash-background-image", `url("${url}")`);
+          root.dataset.splashImage = "";
+        })
+        .catch(() => {});
+    }
+  }
+} catch {
+  /* storage unavailable or malformed */
 }
 // Settings windows (`settings-<parent>`) load this page too: splash.css drops the logo for them.
 if (window.__TAURI_INTERNALS__?.metadata?.currentWindow?.label?.startsWith("settings-")) {

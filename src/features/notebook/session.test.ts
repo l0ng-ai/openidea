@@ -4,6 +4,7 @@ import { EditorState } from "@codemirror/state";
 import type { IdeEvent, JupyterServer, NotebookSnapshot } from "@/bindings";
 import { IpcError } from "@/platform/ipc";
 import type * as Ipc from "@/platform/ipc";
+import { useEditorDocuments } from "@/workbench/contributions";
 import {
   caretAfterHistory,
   closeNotebook,
@@ -1146,7 +1147,7 @@ describe("notebook run progress", () => {
       executing: session.getState().executing?.cell ?? null,
       queued: [...session.getState().queued],
     });
-    return { session, send, emit, paint, finish, state };
+    return { session, backend: m.backend, send, emit, paint, finish, state };
   }
 
   it("queues every cell, then marks the one the kernel is busy with", async () => {
@@ -1203,5 +1204,98 @@ describe("notebook run progress", () => {
     await run.finish();
     run.paint();
     expect(run.state()).toEqual({ executing: null, queued: [] });
+  });
+
+  it("reduces a frame's stream events into one snapshot for both cells", async () => {
+    const run = await running();
+    const get = vi.spyOn(run.backend, "get");
+    const stream = (cell: string, version: number, text: string) =>
+      run.emit({
+        cell,
+        kind: "stream",
+        version,
+        dirty: true,
+        changedCells: [cell],
+        content: { name: "stdout", text },
+      });
+    stream("cell-a", 2, "one ");
+    stream("cell-a", 3, "two\n");
+    stream("cell-b", 4, "three ");
+    stream("cell-b", 5, "four\n");
+    run.paint();
+    const snapshot = run.session.getState().snapshot!;
+    expect(snapshot.version).toBe(5);
+    expect(snapshot.dirty).toBe(true);
+    expect(snapshot.cells[0]!.outputs).toEqual([{ output_type: "stream", name: "stdout", text: "one two\n" }]);
+    expect(snapshot.cells[1]!.outputs).toEqual([{ output_type: "stream", name: "stdout", text: "three four\n" }]);
+    expect(get).not.toHaveBeenCalled();
+    await run.finish();
+  });
+
+  it("refreshes the notebook instead of applying a frame with a revision gap", async () => {
+    const run = await running();
+    const get = vi.spyOn(run.backend, "get");
+    run.emit({
+      cell: "cell-a",
+      kind: "stream",
+      version: 3,
+      dirty: true,
+      changedCells: ["cell-a"],
+      content: { name: "stdout", text: "lost\n" },
+    });
+    run.paint();
+    expect(get).toHaveBeenCalledWith("document-a");
+    expect(run.session.getState().snapshot?.version).toBe(1);
+    expect(run.session.getState().snapshot?.cells[0]?.outputs).toEqual([]);
+    await run.finish();
+  });
+
+  it("bumps the editor document revision when streaming turns dirty, not on later frames", async () => {
+    const revision = () => useEditorDocuments.getState().revision;
+    const run = await running();
+    const clean = revision();
+    run.send("cell-a", "iopub.status.busy");
+    run.paint();
+    expect(revision()).toBe(clean);
+    const stream = (version: number) =>
+      run.emit({
+        cell: "cell-a",
+        kind: "stream",
+        version,
+        dirty: true,
+        changedCells: ["cell-a"],
+        content: { name: "stdout", text: `${version}\n` },
+      });
+    stream(2);
+    run.paint();
+    const dirty = revision();
+    expect(dirty).toBe(clean + 1);
+    stream(3);
+    run.paint();
+    stream(4);
+    run.paint();
+    expect(revision()).toBe(dirty);
+    await run.finish();
+    expect(revision()).toBe(dirty);
+  });
+
+  it("bumps the editor document revision when an edit turns dirty and when save clears it", async () => {
+    const revision = () => useEditorDocuments.getState().revision;
+    const m = model();
+    const session = new NotebookSession("/p/a.ipynb", m.backend, true);
+    await session.load();
+    const clean = revision();
+    session.edit({ type: "setSource", cell: "cell-a", source: "draft" });
+    expect(revision()).toBe(clean + 1);
+    await session.settled();
+    const settled = revision();
+    expect(settled).toBe(clean + 2);
+    await session.save();
+    expect(session.isDirty()).toBe(false);
+    const saved = revision();
+    expect(saved).toBe(settled + 1);
+    session.reveal("cell-a");
+    expect(revision()).toBe(saved);
+    await session.close();
   });
 });

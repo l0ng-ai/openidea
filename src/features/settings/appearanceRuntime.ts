@@ -72,9 +72,45 @@ export function applyThemeAppearance(
   root: HTMLElement = document.documentElement,
 ): void {
   const image = effectiveBackgroundImage(s.appearance.backgroundImage, theme?.backgroundImage);
-  applyBackgroundImage(image, root);
   const glass = effectiveGlass(s.appearance.glass, theme?.glass);
-  applyGlassAppearance({ ...glass, enabled: glass.enabled && !!image.path }, root);
+  const activeGlass = { ...glass, enabled: glass.enabled && !!image.path };
+  applyBackgroundImage(image, root);
+  applyGlassAppearance(activeGlass, root);
+  rememberStartupAppearance(image, activeGlass, root);
+}
+
+/** localStorage key read by public/boot.js to paint the start-up splash before settings load. */
+export const STARTUP_APPEARANCE_KEY = "openidea.startupAppearance";
+
+function rememberStartupAppearance(image: BackgroundImageValid, glass: GlassSettingsValid, root: HTMLElement): void {
+  try {
+    if (!image.path || image.opacity === 0) {
+      localStorage.removeItem(STARTUP_APPEARANCE_KEY);
+      return;
+    }
+    const compact = root.dataset.compact !== undefined;
+    localStorage.setItem(
+      STARTUP_APPEARANCE_KEY,
+      JSON.stringify({
+        path: image.path,
+        opacity: image.opacity,
+        fill: image.fill,
+        anchor: image.anchor,
+        glass: glass.enabled
+          ? {
+              enabled: true,
+              uiSolidity: glass.uiSolidity,
+              popupSolidity: glass.popupSolidity,
+              blur: glass.blur,
+              saturation: glass.saturation,
+            }
+          : null,
+        ...(compact ? { compact: true } : {}),
+      }),
+    );
+  } catch {
+    /* storage unavailable */
+  }
 }
 
 /** Root attributes and CSS variables for the Appearance options; `theme` is the selected theme's. */

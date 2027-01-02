@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { fileHighlightingLevel, loadHighlightingLevels } from "@/platform/highlightingLevels";
 import { useProject } from "@/platform/project";
 import type { EditorInput } from "@/workbench/contributions";
 import { activateEditorWindow } from "./EditorWindow";
@@ -120,6 +121,23 @@ describe("lightweight window handoff", () => {
         doc: 7,
       }),
     );
+  });
+
+  it("knows the project's highlighting levels before it opens a file", async () => {
+    const key = "openidea.highlightingLevels.v1:/project";
+    localStorage.setItem(key, JSON.stringify({ "/project/a.ts": "syntax" }));
+    onTestFinished(() => {
+      localStorage.removeItem(key);
+      loadHighlightingLevels(null);
+    });
+    boot.takeLaunch.mockResolvedValueOnce({ editor: { path: "/project/a.ts" } });
+    boot.editorController.mockReturnValue({ manager: { get: () => undefined } });
+    let level: string | undefined;
+    boot.openFile.mockImplementationOnce(async () => {
+      level = fileHighlightingLevel("/project/a.ts");
+    });
+    stop = activateEditorWindow("main");
+    await vi.waitFor(() => expect(level).toBe("syntax"));
   });
 
   it("reports failure without opening a broken conversation", async () => {
