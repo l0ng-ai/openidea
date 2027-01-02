@@ -167,7 +167,7 @@ export function DownloadJdkDialog({
                 <ProgressSlot
                   surface="modal-dialog"
                   snapshot={{
-                    title: "Downloading JDK",
+                    title: tx("Downloading JDK"),
                     message: progress.message ?? null,
                     fraction: progress.fraction ?? null,
                     done: false,

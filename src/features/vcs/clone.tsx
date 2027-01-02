@@ -636,7 +636,7 @@ export function CloneDialog({
             <ProgressSlot
               surface="modal-dialog"
               snapshot={{
-                title: "Clone progress",
+                title: tx("Clone progress"),
                 message: progress.line || tx("Cloning…"),
                 fraction: progress.fraction ?? null,
                 done: false,
