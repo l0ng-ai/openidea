@@ -308,6 +308,28 @@ pub struct ColumnInfo {
     #[serde(default)]
     #[specta(optional)]
     pub identity_seed: Option<String>,
+    /// MySQL: the column's collation, when it isn't the table's.
+    #[serde(default)]
+    #[specta(optional)]
+    pub collation: Option<String>,
+    /// MySQL: what else its definition says, as SQL (`on update CURRENT_TIMESTAMP`, `invisible`).
+    #[serde(default)]
+    #[specta(optional)]
+    pub attributes: Option<String>,
+}
+
+/// The clauses of a MySQL column's `extra` that no other field has.
+fn mysql_attributes(extra: &str) -> Option<String> {
+    let words: Vec<_> = extra.split([' ', ',']).filter(|w| !w.is_empty()).collect();
+    let is = |i: usize, word: &str| words.get(i).is_some_and(|w| w.eq_ignore_ascii_case(word));
+    let mut out = Vec::new();
+    if let Some(i) = (0..words.len()).find(|&i| is(i, "on") && is(i + 1, "update")) {
+        out.extend(words.get(i + 2).map(|time| format!("on update {time}")));
+    }
+    if (0..words.len()).any(|i| is(i, "invisible")) {
+        out.push("invisible".into());
+    }
+    (!out.is_empty()).then(|| out.join(" "))
 }
 
 impl ColumnInfo {
@@ -328,6 +350,8 @@ impl ColumnInfo {
         // PostgreSQL starts a `CASE` on a new line.
         column.generation_expression = it.next().flatten().map(|e| e.trim().to_owned());
         column.identity_seed = it.next().flatten();
+        column.collation = it.next().flatten();
+        column.attributes = it.next().flatten().and_then(|extra| mysql_attributes(&extra));
         Some(column)
     }
 }

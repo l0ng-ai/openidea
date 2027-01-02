@@ -1039,6 +1039,30 @@ async fn tells_expressions_and_identity_kinds() -> IdeResult<()> {
 
 /// A default is what `DEFAULT` takes: a table written with the defaults of another has the same ones.
 #[tokio::test]
+async fn columns_tell_what_a_new_definition_has_to_repeat() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for stmt in [
+        "DROP DATABASE IF EXISTS oi_kept",
+        "CREATE DATABASE oi_kept CHARACTER SET utf8mb4",
+        "CREATE TABLE oi_kept.t (plain VARCHAR(10), own VARCHAR(10) COLLATE latin1_bin, \
+         saved DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3), hidden INT INVISIBLE)",
+    ] {
+        db.execute("m", stmt, 10, &c).await?;
+    }
+    let columns = db.table_details("m", "oi_kept", "t").await?.columns;
+    let kept: Vec<_> = columns
+        .iter()
+        .map(|c| (c.collation.as_deref(), c.attributes.as_deref().map(str::to_ascii_lowercase)))
+        .collect();
+    let saved = Some("on update current_timestamp(3)".to_owned());
+    assert_eq!(kept, [(None, None), (Some("latin1_bin"), None), (None, saved), (None, Some("invisible".into()))]);
+    db.execute("m", "DROP DATABASE oi_kept", 1, &c).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn column_defaults_are_written_back_as_they_were() -> IdeResult<()> {
     let tmp = tempfile::tempdir()?;
     let Some(db) = manager(&tmp, "").await else { return Ok(()) };

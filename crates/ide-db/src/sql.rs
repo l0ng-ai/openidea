@@ -224,7 +224,8 @@ pub(crate) fn table_sizes(driver: DbDriver, schema: &str) -> Option<String> {
 /// Rows: `name, type, nullable (YES/NO or 0/1), default, is_pk (0/1)`, and on the engines that tell:
 /// the column's comment (empty on SQLite and SQL Server), how the database fills the column (not on
 /// ClickHouse and Snowflake), the name of the default's constraint (SQL Server), a computed column's
-/// expression (PostgreSQL, SQL Server) and an identity's `start, increment` (PostgreSQL, SQL Server, Oracle).
+/// expression (PostgreSQL, SQL Server), an identity's `start, increment` (PostgreSQL, SQL Server, Oracle),
+/// and on MySQL a collation other than the table's and `extra`.
 /// It fills a column by computing it, `s` (stored) or `v` (virtual), by an identity, `a` (always) or `d`
 /// (by default), or by a sequence's default, `g`.
 pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
@@ -288,7 +289,9 @@ pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
             "SELECT column_name, column_type, is_nullable, {MYSQL_DEFAULT}, \
              CASE WHEN column_key = 'PRI' THEN 1 ELSE 0 END, column_comment, \
              CASE WHEN extra LIKE '%VIRTUAL%' THEN 'v' WHEN extra LIKE '%STORED%' OR extra LIKE '%PERSISTENT%' \
-               THEN 's' WHEN extra LIKE '%auto_increment%' THEN 'd' END \
+               THEN 's' WHEN extra LIKE '%auto_increment%' THEN 'd' END, NULL, NULL, NULL, \
+             CASE WHEN collation_name <> (SELECT table_collation FROM information_schema.tables \
+               WHERE table_schema = {s} AND table_name = {t}) THEN collation_name END, extra \
              FROM information_schema.columns WHERE table_schema = {s} AND table_name = {t} \
              ORDER BY ordinal_position"
         ),
