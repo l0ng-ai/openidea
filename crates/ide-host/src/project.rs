@@ -417,7 +417,8 @@ impl Host {
             let settings = settings.clone();
             let root = root.to_path_buf();
             lsp.set_maven_repository_hook(Box::new(move || {
-                ide_sdk::apply::maven_local_repository(&root, &settings.effective())
+                ide_build::moved_maven_local(&root)
+                    .or_else(|| ide_sdk::apply::maven_local_repository(&root, &settings.effective()))
                     .or_else(ide_sdk::apply::default_maven_repository)
             }));
         }
