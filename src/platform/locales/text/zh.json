@@ -16942,6 +16942,7 @@
   "This change is no longer the same; review it again": "该更改已发生变化，请重新查看",
   "The encoding, BOM or line endings changed, or the earlier text can't be read in full": "编码、BOM 或换行符已改变，或无法完整读取之前的文本",
   "The files go back to what they held before the agent. Your changes beside them stay.": "文件将恢复为代理修改前的内容。你在其他位置所做的修改会保留。",
+  "OpenIDEA does not know whether the agent changed these files. Their changes will be undone too:": "OpenIDEA 无法确定这些文件是否由代理修改。其中的更改也将被撤销：",
   "These files the agent created will be deleted:": "将删除代理创建的以下文件：",
   "OpenIDEA does not know whether the agent made these files. They will be deleted too:": "OpenIDEA 无法确定这些文件是否由代理创建。它们也将被删除：",
   "Undo All Agent Changes": "撤销代理的全部更改",

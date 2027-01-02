@@ -10209,6 +10209,7 @@
   "This change is no longer the same; review it again": "This change is no longer the same; review it again",
   "The encoding, BOM or line endings changed, or the earlier text can't be read in full": "The encoding, BOM or line endings changed, or the earlier text can't be read in full",
   "The files go back to what they held before the agent. Your changes beside them stay.": "The files go back to what they held before the agent. Your changes beside them stay.",
+  "OpenIDEA does not know whether the agent changed these files. Their changes will be undone too:": "OpenIDEA does not know whether the agent changed these files. Their changes will be undone too:",
   "These files the agent created will be deleted:": "These files the agent created will be deleted:",
   "OpenIDEA does not know whether the agent made these files. They will be deleted too:": "OpenIDEA does not know whether the agent made these files. They will be deleted too:",
   "Undo All Agent Changes": "Undo All Agent Changes",

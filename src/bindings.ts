@@ -6756,8 +6756,8 @@ export type AgentReviewFile = {
 	/**  A change still waits to learn who made it: the file cannot be decided on meanwhile. */
 	pending: boolean,
 	/**
-	 *  A new file no edit of the agent names: a command of the agent's likely made it, but
-	 *  someone else may have. Deleting it is confirmed apart.
+	 *  No edit of the agent names the file: a command of the agent's likely wrote it, but someone
+	 *  else may have. Undo of the whole queue, and deleting a new file, list it apart.
 	 */
 	unconfirmed: boolean,
 };
