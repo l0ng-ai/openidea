@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setContext } from "@/platform/context";
+import { beginTermination, endTermination, TerminationOverlay } from "@/features/app/termination";
 import { BackgroundTasksHost, showBackgroundTasks, StatusBar, TaskStatus } from "@/workbench/StatusBar";
 import { useProject } from "@/platform/project";
 import { provideProgressRenderer, registerStatusItem, TASK_LIST_SKIN_LIMIT } from "@/workbench/contributions";
@@ -374,4 +375,25 @@ it("skins task-list rows independently up to the concurrent frame limit", async 
   setFrameReady(promoted, loadDocument(promoted).version);
   const promotedBar = popup.querySelector(`[role="progressbar"][aria-label="Task ${TASK_LIST_SKIN_LIMIT + 1}"]`)!;
   expect(promotedBar.contains(promoted)).toBe(true);
+});
+
+it("skins modal-dialog progress bars only when a skin opts into modal-dialog", async () => {
+  setPluginsBackend({ ...createMemoryPluginsBackend([]), webPageUrl: async () => "about:blank" });
+  const offStatus = projectProgressBar("skin.status", decl);
+  disposers.push(offStatus, () => endTermination());
+  act(() => beginTermination(["dev-server"], () => {}));
+  render(<TerminationOverlay />);
+  expect(screen.getByRole("progressbar", { name: "Terminating" })).toBeTruthy();
+  expect(document.querySelector('iframe[data-plugin-webview="skin.status"]')).toBeNull();
+
+  const offDialog = projectProgressBar("skin.modal", { ...decl, surfaces: ["modal-dialog"] });
+  disposers.push(offDialog);
+  const frame = await waitFor(() => {
+    const node = document.querySelector<HTMLIFrameElement>('iframe[data-plugin-webview="skin.modal"]');
+    expect(node).not.toBeNull();
+    return node!;
+  });
+  expect(frame.parentElement?.dataset.surface).toBe("modal-dialog");
+  setFrameReady(frame, loadDocument(frame).version);
+  expect(screen.getByRole("progressbar", { name: "Terminating 'dev-server'" }).contains(frame)).toBe(true);
 });

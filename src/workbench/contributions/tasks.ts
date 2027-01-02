@@ -1,7 +1,7 @@
 import { createElement, type ComponentType, type ReactNode } from "react";
 import { create } from "zustand";
 
-export type ProgressSurface = "status-bar" | "task-list";
+export type ProgressSurface = "status-bar" | "task-list" | "modal-dialog";
 
 /** Maximum concurrent plugin progress-bar pages rendered inside the Background Tasks list. */
 export const TASK_LIST_SKIN_LIMIT = 4;
@@ -57,7 +57,7 @@ const DEFAULT_SURFACES: readonly ProgressSurface[] = ["status-bar"];
 export const useProgressSkin = create<{
   skins: Record<ProgressSurface, ProgressSkinRegistration | null>;
 }>(() => ({
-  skins: { "status-bar": null, "task-list": null },
+  skins: { "status-bar": null, "task-list": null, "modal-dialog": null },
 }));
 
 const candidates = new Set<{ skin: ProgressSkinRegistration; eligible: boolean }>();
@@ -74,10 +74,11 @@ function firstEligible(surface: ProgressSurface): ProgressSkinRegistration | nul
 function refresh() {
   const statusBar = firstEligible("status-bar");
   const taskList = firstEligible("task-list");
+  const modalDialog = firstEligible("modal-dialog");
   const prev = useProgressSkin.getState().skins;
-  if (statusBar !== prev["status-bar"] || taskList !== prev["task-list"]) {
+  if (statusBar !== prev["status-bar"] || taskList !== prev["task-list"] || modalDialog !== prev["modal-dialog"]) {
     useProgressSkin.setState({
-      skins: { "status-bar": statusBar, "task-list": taskList },
+      skins: { "status-bar": statusBar, "task-list": taskList, "modal-dialog": modalDialog },
     });
   }
 }
