@@ -21,6 +21,7 @@ vi.mock("@/platform/auxWindow", () => ({ windowLabel: () => "main" }));
 afterEach(() => {
   vi.restoreAllMocks();
   useProject.setState({ settings: null });
+  useToolWindowLayout.setState({ detached: [], viewModes: {} });
 });
 
 it.each(["float", "window"] as const)("%s follows the owner's native zoom until docked", async (mode) => {
@@ -252,6 +253,49 @@ it("moves the panel's editors and splits to the window's document, and back when
   await waitFor(() => expect(editor.root).toBe(document));
   expect(dragListeners()).toBe(0);
   expect(editor).toBe(first);
+  view.unmount();
+  frame.remove();
+});
+
+it("does not destroy a native window again after it closes itself", async () => {
+  useToolWindowLayout.setState({ detached: ["project"], viewModes: { project: "window" } });
+  const frame = document.body.appendChild(document.createElement("iframe"));
+  const child = frame.contentWindow!;
+  child.document.body.innerHTML = '<main id="tool-window"></main>';
+  vi.spyOn(window, "open").mockReturnValue(child);
+  vi.spyOn(child, "close").mockImplementation(() => {});
+  let destroyed: (() => void) | undefined;
+  const native = {
+    destroy: vi.fn(),
+    once: vi.fn((_event: string, handler: () => void) => {
+      destroyed = handler;
+    }),
+    isFullscreen: vi.fn(),
+    onResized: vi.fn(),
+  };
+  vi.spyOn(NativeWindow, "getByLabel").mockResolvedValue(native as unknown as NativeWindow);
+  vi.spyOn(Webview, "getByLabel").mockResolvedValue({
+    setZoom: vi.fn().mockResolvedValue(undefined),
+  } as unknown as Webview);
+
+  function Harness() {
+    const detached = useToolWindowLayout((s) => s.detached.includes("project"));
+    const mode = useToolWindowLayout((s) => s.viewModes.project);
+    return detached ? (
+      <ToolWindowSurface id="project" title="Project" mode={mode === "window" ? "window" : undefined}>
+        Project
+      </ToolWindowSurface>
+    ) : null;
+  }
+
+  const view = render(<Harness />);
+  await waitFor(() => expect(child.document.getElementById("tool-window")!.childElementCount).toBe(1));
+  await waitFor(() => expect(destroyed).toBeDefined());
+  act(() => destroyed!());
+  await waitFor(() => expect(useToolWindowLayout.getState().detached).toEqual([]));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(native.destroy).not.toHaveBeenCalled();
+  expect(child.close).toHaveBeenCalledOnce();
   view.unmount();
   frame.remove();
 });

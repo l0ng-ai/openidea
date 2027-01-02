@@ -103,8 +103,10 @@ export function ToolWindowSurface({
     }
     popup.current = child;
     let dispose: (() => void) | undefined;
+    let nativeClosing = false;
     const close = () => {
       if (!live) return;
+      nativeClosing = true;
       if (dispose) hideToolWindow(id);
       else failed();
     };
@@ -127,7 +129,7 @@ export function ToolWindowSurface({
     );
     const closeChild = () => {
       live = false;
-      void native.then((w) => w?.destroy()).catch(() => {});
+      if (!nativeClosing) void native.then((w) => w?.destroy()).catch(() => {});
       child.close();
     };
     const started = Date.now();
