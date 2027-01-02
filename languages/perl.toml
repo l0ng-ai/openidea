@@ -1,6 +1,6 @@
 id = "perl"
 name = "Perl"
-extensions = ["pl", "pm", "pod", "psgi", "cgi"]
+extensions = ["pl", "pm", "pod", "psgi", "cgi", "t"]
 filenames = ["cpanfile", "Makefile.PL", "Build.PL"]
 first-line = "^#!.*\\bperl[0-9.]*\\b"
 line-comment = "#"

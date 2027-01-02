@@ -1,7 +1,14 @@
-use openidea_plugin::{Error, Event, Invocation, Plugin, StatusItem, StatusMenuEntry, host, register_plugin};
+use openidea_plugin::{Context, Error, Event, Invocation, Plugin, StatusItem, StatusMenuEntry, host, register_plugin};
 #[derive(Default)]
 struct Api14;
 impl Plugin for Api14 {
+    fn activate(&mut self, _: &Context) -> Result<(), Error> {
+        match host::storage::get("connect_on_activate")? {
+            Some(name) => host::ipc_connect(&name)?.close(),
+            None => Ok(()),
+        }
+    }
+
     fn run_command(&mut self, id: &str, ctx: &Invocation, arg: Option<&str>) -> Result<Option<String>, Error> {
         let arg = arg.unwrap_or_default();
         match id {
@@ -62,6 +69,10 @@ impl Plugin for Api14 {
             ))),
             "vcs-blame" => Ok(Some(format!("{:?}", ctx.project().unwrap().vcs_blame(arg)?))),
             "vcs-diff" => ctx.project().unwrap().vcs_diff(if arg.is_empty() { None } else { Some(arg) }, None),
+            "connect-on-activate" => {
+                host::storage::set("connect_on_activate", arg)?;
+                Ok(None)
+            }
             "ipc" => {
                 let stream = host::ipc_connect(arg)?;
                 stream.write(b"echo")?;

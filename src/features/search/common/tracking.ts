@@ -14,9 +14,9 @@ import {
 } from "@/editor/api";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
 import {
+  dropLocations,
   MERGE_DISTANCE,
   recordLocation,
-  renameLocations,
   type DismissedLocation,
   type RecentLocation,
 } from "./locations";
@@ -93,15 +93,18 @@ let pendingChanged = false;
 function scheduleRecord(view: EditorView, path: string, changed: boolean) {
   pendingChanged ||= changed;
   clearTimeout(recordTimer);
+  // The delay must not keep a closed editor's view and DOM alive.
+  const pending = new WeakRef(view);
   recordTimer = setTimeout(() => {
+    const current = pending.deref();
     const handle = activeEditor();
-    if (!handle || handle.view !== view || !view.dom.isConnected) return;
-    const c = caretOf(view, path, handle.ctx.doc);
+    if (!current || !handle || handle.view !== current || !current.dom.isConnected) return;
+    const c = caretOf(current, path, handle.ctx.doc);
     const entry: RecentLocation = {
       path,
       line: c.line,
       col: c.col,
-      ...snippetAround(view, c.line),
+      ...snippetAround(current, c.line),
       changed: pendingChanged,
       time: Date.now(),
     };
@@ -167,11 +170,7 @@ export function installTracking(): () => void {
   });
   const unsubFs = onIdeEvent("fsChanged", (e) => {
     if (!e.removed.length) return;
-    useTracking.setState((s) => {
-      let locations = s.locations;
-      for (const p of e.removed) locations = renameLocations(locations, p, null);
-      return { locations };
-    });
+    useTracking.setState((s) => ({ locations: dropLocations(s.locations, e.removed) }));
   });
 
   return () => {

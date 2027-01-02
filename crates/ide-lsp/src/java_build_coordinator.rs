@@ -232,7 +232,7 @@ async fn drain(run: &Running, roots: &[PathBuf], cancel: Option<CancellationToke
         Some(projects) => projects
             .iter()
             .filter_map(Value::as_str)
-            .filter_map(crate::jdtls::project_path)
+            .filter_map(crate::uri::uri_to_path)
             .map(|p| ide_core::canonicalize(&p).unwrap_or(p))
             .filter(|p| roots.iter().any(|root| p.starts_with(root)))
             .collect::<Vec<_>>(),

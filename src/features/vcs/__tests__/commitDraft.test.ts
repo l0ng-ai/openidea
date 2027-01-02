@@ -23,6 +23,7 @@ import {
   flushDraft,
   installCommitMessages,
   keepMessageAfterCommit,
+  messageHistory,
   savedDraft,
   setAmend,
   setChangelistDraft,
@@ -251,6 +252,21 @@ describe("commit message draft (#4423)", () => {
     expect(savedDraft("/a")).toBe("my draft");
   });
 
+  it("keeps an edited amend message in the history when another commit is chosen", async () => {
+    type("my draft");
+    await setAmend(true);
+    const earlier = (id: string) =>
+      ({ root: "/a", commit: { id, message: `message of ${id}` }, head: { commit: "head" } }) as never;
+    await setAmend(true, earlier("one"));
+    expect(messageHistory()).toEqual(["my draft"]);
+    type("edited amend message");
+    await setAmend(true, earlier("two"));
+    expect(message()).toBe("message of two");
+    expect(messageHistory()).toEqual(["edited amend message", "my draft"]);
+    await setAmend(false);
+    expect(message()).toBe("my draft");
+  });
+
   it("discards original commit files from an Amend mode that ended during the request", async () => {
     let complete!: (result: { status: string; data: { path: string }[] }) => void;
     vcsCommitFiles.mockImplementation(() => new Promise((resolve) => (complete = resolve)));
@@ -284,7 +300,10 @@ describe("commit message draft (#4423)", () => {
     useVcs.setState({ root: "/p", repo: "/p/api", roots: ["/p/api", "/p/web"], status: [change("web/b.txt")] });
     type("draft");
     await setAmend(true);
-    expect(vcsLog).toHaveBeenCalledWith("/p/web", expect.objectContaining({ branch: "HEAD", limit: 1 }));
+    expect(vcsLog).toHaveBeenCalledWith(
+      "/p/web",
+      expect.objectContaining({ branch: "HEAD", limit: 1, listOnly: true }),
+    );
     expect(message()).toBe("last commit in /p/web");
     await setAmend(false);
 

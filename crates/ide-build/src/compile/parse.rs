@@ -30,6 +30,9 @@ pub(crate) enum Format {
     Gcc,
     /// MSBuild (`dotnet build`): `C:\p\A.cs(12,5): error CS1002: msg [C:\p\App.csproj]`.
     Msbuild,
+    /// UnrealBuildTool: MSVC's `C:\p\A.cpp(12,5): error C2065: msg`, its linker's
+    /// `A.cpp.obj : error LNK2019: msg` and UnrealHeaderTool's `C:\p\A.h(12): Error: msg`.
+    Unreal,
     /// `dotnet-t4`: `/tmp/t4-x1y2/Model.tt(12,5): ERROR: msg`, with the template copied to a temp folder.
     T4,
     /// `xcodebuild`: swiftc / clang lines like [`Format::Gcc`], their notes (`path:3:6: note:` or
@@ -41,9 +44,9 @@ pub(crate) enum Format {
 /// What a printed column counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ColUnit {
-    /// Unicode scalar values (javac, kotlinc, rustc).
+    /// Unicode scalar values (kotlinc, rustc).
     Char,
-    /// UTF-16 code units (tsc).
+    /// UTF-16 code units (javac carets, tsc).
     Utf16,
     /// Bytes (go).
     Byte,
@@ -145,7 +148,9 @@ pub(super) fn path_line_col(s: &str) -> Option<(&str, u32, Option<u32>, &str)> {
 }
 
 fn looks_like_source_path(p: &str) -> bool {
-    !p.is_empty() && !p.contains(' ') && p.rsplit(['/', '\\']).next().is_some_and(|name| name.contains('.'))
+    // Reject leading prose, but allow spaces after a path separator (e.g. C:\Users\Jane Doe).
+    let first = p.split(['/', '\\']).next().unwrap_or_default();
+    !first.contains(' ') && p.rsplit(['/', '\\']).next().is_some_and(|name| name.contains('.'))
 }
 
 /// `[12,5] msg` (Maven) → (12, 5, msg).
@@ -325,6 +330,45 @@ fn msbuild_line(line: &str) -> Option<RawMessage> {
     Some(m)
 }
 
+fn unreal_line(line: &str) -> Option<RawMessage> {
+    let line = line.trim();
+    let words = [
+        (": fatal error ", Severity::Error),
+        (": error ", Severity::Error),
+        (": warning ", Severity::Warning),
+        (": error: ", Severity::Error),
+        (": warning: ", Severity::Warning),
+        (": Error: ", Severity::Error),
+        (": Warning: ", Severity::Warning),
+    ];
+    let (at, word, severity) = words
+        .into_iter()
+        .filter_map(|(word, severity)| Some((line.find(word)?, word, severity)))
+        .min_by_key(|w| w.0)?;
+    let (head, rest) = (line[..at].trim_end(), &line[at + word.len()..]);
+    // Clang and UnrealHeaderTool print no code.
+    let (code, text) = if word.ends_with(": ") {
+        (None, rest)
+    } else {
+        let (code, text) = rest.split_once(':').filter(|(code, _)| !code.is_empty() && !code.contains(' '))?;
+        (Some(code.to_owned()), text)
+    };
+    let mut m = RawMessage::new(severity, text.trim(), ColUnit::Utf16);
+    m.code = code;
+    match head.strip_suffix(')').and_then(|h| h.rsplit_once('(')) {
+        Some((path, pos)) => {
+            let mut pos = pos.split(',').map(num);
+            m.line = Some(pos.next().flatten()?);
+            m.col = pos.next().flatten();
+            m.path = Some(path.trim().to_owned());
+        }
+        // The linker names an object file or a library, which has no source to open.
+        None if m.code.is_some() => m.text = format!("{head}: {}", m.text),
+        None => return None,
+    }
+    Some(m)
+}
+
 /// dotnet-t4: `<path>(12,5): ERROR: msg` or `WARNING:`. `t4` runs a copy of the template in a `t4-*`
 /// folder under the temp directory, so a path there is reduced to the file name, which resolves against the
 /// template's folder (the step's working directory).
@@ -493,7 +537,9 @@ impl OutputParser {
             let t = line.trim_end();
             if t.trim_start() == "^" {
                 if p.msg.col.is_none() {
+                    // javac pads the caret with one space per UTF-16 code unit, preserving tabs.
                     p.msg.col = u32::try_from(t.chars().count()).ok();
+                    p.msg.unit = ColUnit::Utf16;
                 }
                 p.source_lines = 0;
                 return true;
@@ -560,6 +606,7 @@ impl OutputParser {
             Format::Go => go_line(&line),
             Format::Gcc => gcc_line(&line),
             Format::Msbuild => msbuild_line(&line),
+            Format::Unreal => unreal_line(&line),
             Format::T4 => t4_line(&line),
             Format::Xcode => xcode_line(&line),
             Format::Cargo => None,
@@ -649,6 +696,38 @@ mod tests {
         assert_eq!(pos(&out[1]), (Severity::Error, "/p/src/K t.kt", 4, Some(9)));
         assert_eq!(pos(&out[2]), (Severity::Warning, "/p/src/K.kt", 2, Some(3)));
         assert_eq!(out[2].text, "Variable 'y' is never used");
+    }
+
+    #[test]
+    fn compiler_paths_with_spaces_keep_their_locations() {
+        let javac = parse(
+            Format::Gradle,
+            "/work/my project/src/Example.java:1: error: cannot find symbol\nclass Example { Missing field; }\n                ^\n",
+        );
+        assert_eq!(javac.len(), 1);
+        assert_eq!(pos(&javac[0]), (Severity::Error, "/work/my project/src/Example.java", 1, Some(17)));
+
+        let maven = parse(Format::Maven, "[WARNING] C:\\Users\\Jane Doe\\A.java:[3,8] unchecked conversion\n");
+        assert_eq!(maven.len(), 1);
+        assert_eq!(pos(&maven[0]), (Severity::Warning, "C:\\Users\\Jane Doe\\A.java", 3, Some(8)));
+        assert!(parse(Format::Maven, "[ERROR] Failed to compile src/A.java:[3,8] error\n").is_empty());
+
+        let kotlin = parse(Format::Gradle, "e: src/my module/A.kt:4:9 Unresolved reference 'x'.\n");
+        assert_eq!(pos(&kotlin[0]), (Severity::Error, "src/my module/A.kt", 4, Some(9)));
+        let ts = parse(Format::Tsc, "src/my module/A.ts(2,7): error TS2304: Cannot find name 'x'.\n");
+        assert_eq!(pos(&ts[0]), (Severity::Error, "src/my module/A.ts", 2, Some(7)));
+    }
+
+    #[test]
+    fn javac_caret_after_a_supplementary_character_is_already_utf16() {
+        let source = r#"class Example { String s = "😀"; Missing value; }"#;
+        let log = format!("/p/Example.java:1: error: cannot find symbol\n{source}\n{}^\n", " ".repeat(33));
+        for format in [Format::Gradle, Format::AndroidGradle] {
+            let out = parse(format, &log);
+            let msg = &out[0];
+            let column = crate::compile::utf16_col(Some(source), msg.col.unwrap(), msg.unit);
+            assert_eq!(column, 33);
+        }
     }
 
     #[test]
@@ -755,6 +834,36 @@ mod tests {
         assert_eq!((out[2].path.as_deref(), out[2].line), (Some("/p/App/App.csproj"), None));
         assert_eq!(out[2].text, "Unable to find package Foo.");
         assert_eq!((out[3].path.as_deref(), out[3].code.as_deref()), (None, Some("MSB1009")));
+    }
+
+    #[test]
+    fn unreal_compiler_linker_and_header_tool_messages() {
+        let out = parse(
+            Format::Unreal,
+            "[1/4] Compile [x64] Probe.cpp\n\
+             C:\\My Games\\Probe\\Source\\Probe.cpp(12,5): error C2065: 'Foo': undeclared identifier\n\
+             \x20   Foo = 1;\n\
+             \x20   ^\n\
+             C:\\My Games\\Probe\\Source\\Probe.cpp(3,10): fatal error C1083: Cannot open include file: 'X.h': No such file or directory\n\
+             C:\\My Games\\Probe\\Source\\Probe.cpp(7,1): note: see declaration of 'Bar'\n\
+             C:\\My Games\\Probe\\Source\\Probe.h(9): Error: Unrecognized type 'FFoo'\n\
+             C:\\My Games\\Probe\\Source\\Probe.cpp(20,2): warning C4996: 'Old': deprecated\n\
+             Module.Probe.cpp.obj : error LNK2019: unresolved external symbol \"void Bar()\"\n\
+             UnrealEditor-Probe.dll : fatal error LNK1120: 1 unresolved externals\n\
+             Result: Failed (OtherCompilationError)\n",
+        );
+        assert_eq!(out.len(), 6, "{out:?}");
+        let cpp = "C:\\My Games\\Probe\\Source\\Probe.cpp";
+        assert_eq!(pos(&out[0]), (Severity::Error, cpp, 12, Some(5)));
+        assert_eq!((out[0].code.as_deref(), out[0].text.as_str()), (Some("C2065"), "'Foo': undeclared identifier"));
+        assert_eq!(pos(&out[1]), (Severity::Error, cpp, 3, Some(10)));
+        assert_eq!(out[1].text, "Cannot open include file: 'X.h': No such file or directory");
+        assert_eq!(pos(&out[2]), (Severity::Error, "C:\\My Games\\Probe\\Source\\Probe.h", 9, None));
+        assert_eq!((out[2].code.as_deref(), out[2].text.as_str()), (None, "Unrecognized type 'FFoo'"));
+        assert_eq!(pos(&out[3]), (Severity::Warning, cpp, 20, Some(2)));
+        assert_eq!(out[4].path, None);
+        assert_eq!(out[4].text, "Module.Probe.cpp.obj: unresolved external symbol \"void Bar()\"");
+        assert_eq!((out[5].path.as_deref(), out[5].code.as_deref()), (None, Some("LNK1120")));
     }
 
     #[test]

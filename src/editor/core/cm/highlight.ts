@@ -39,6 +39,8 @@ export const jsonBrackets = Tag.define(t.squareBracket);
 export const jsonColon = Tag.define(t.separator);
 export const jsonComma = Tag.define(t.separator);
 export const jsonPropertyKey = Tag.define(t.propertyName);
+/** Plain YAML scalar values: schemes choose their colour (`--syn-yaml-value`), default editor text. */
+export const yamlValue = Tag.define("yamlValue");
 
 function token(
   tag: Tag | Tag[],
@@ -128,6 +130,7 @@ export const openideaHighlightStyle = HighlightStyle.define([
   token(jsonColon, "json-colon", { color: "punct" }),
   token(jsonComma, "json-comma", { color: "punct" }),
   token(jsonPropertyKey, "json-property-key", { color: "property" }),
+  token(yamlValue, "yaml-value"),
   // `<!doctype>` is a sub-tag of `meta`; PyCharm leaves the XML prologue as plain text.
   { tag: t.documentMeta, color: "var(--fg-editor)" },
   token([t.constant(t.variableName), t.atom, t.special(t.variableName)], "constant", { italic: "italic" }),
@@ -145,6 +148,8 @@ export const openideaHighlightStyle = HighlightStyle.define([
   // Markup (Markdown, docs)
   token(t.heading, "markup-heading", { bold: "var(--fw-code-bold, 700)" }),
   token(t.processingInstruction, "processing-instruction", { color: "keyword" }),
+  // An autolink is a leaf, so its link style takes precedence over quotes and headings.
+  token(t.special(t.link), "link", { effect: "underline" }),
   { tag: t.emphasis, fontStyle: "italic" },
   { tag: t.strong, fontWeight: "var(--fw-code-bold, 700)" },
   { tag: t.strikethrough, textDecoration: "line-through" },

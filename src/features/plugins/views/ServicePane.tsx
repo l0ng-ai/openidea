@@ -4,7 +4,8 @@
 import { useEffect, useState } from "react";
 import type { ServiceTab } from "@/bindings";
 import { tx, VerbatimTextContext } from "@/platform/i18n";
-import { EmptyState, LogPane, Spinner, Tabs } from "@/ui";
+import { EmptyState, Spinner, Tabs } from "@/ui";
+import { LogPane } from "@/ui/LogPane";
 import { copySelectionOnKeyDown } from "@/ui/selectableText";
 import { pluginsBackend } from "../backend";
 import { usePaneShown } from "@/workbench/contributions";

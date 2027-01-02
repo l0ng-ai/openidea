@@ -2,8 +2,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { CodeAction } from "@/bindings";
-import { executeAction } from "@/platform/actions";
-import { getContext, setContext, useContextKeys } from "@/platform/context";
+import { executeAction, getAction } from "@/platform/actions";
+import { evaluateWhen, getContext, setContext, useContextKeys } from "@/platform/context";
 import { _setFocusedCellEditor } from "@/editor/api";
 import { registerLspActions } from "./actions";
 import { registerInlineCompletionActions } from "./inlineCompletion";
@@ -65,6 +65,21 @@ afterEach(() => {
   useContextKeys.setState({}, true);
   _setFocusedCellEditor(null);
   vi.clearAllMocks();
+});
+
+it("registers External Documentation next to Quick Documentation", () => {
+  expect(getAction("code.externalDocumentation")).toMatchObject({
+    title: "External Documentation",
+    category: "Code",
+  });
+  expect(getAction("code.externalDocumentation")?.keywords).toContain("shift+f1");
+});
+
+it("offers Rearrange Code for Java documents", () => {
+  const when = getAction("code.rearrange")?.when;
+  expect(when).toContain("editorLangId == java");
+  expect(evaluateWhen(when, { textEditorActive: true, editorFocus: true, editorLangId: "java" })).toBe(true);
+  expect(evaluateWhen(when, { textEditorActive: true, editorFocus: true, editorLangId: "kotlin" })).toBe(false);
 });
 
 /** Mounts the text editor of an open tab (a background text tab, as in a split with a notebook). */
@@ -339,6 +354,8 @@ describe("Implement Methods and Override Methods", () => {
       action("Add unimplemented methods", "quickfix", { pid: "0", rid: "0" }),
       action("Implement missing members", "quickfix", { id: "add_impl_missing_members:QuickFix:0" }),
       action("Implement interface 'Shape'", "quickfix"),
+      action("Add missing imports", "source.addMissingImports"),
+      action("Add all missing imports", "quickfix"),
       action("Organize imports", "source.organizeImports", "opaque"),
     ];
     expect(await offered("code.implementMethods", actions)).toEqual([
@@ -346,6 +363,15 @@ describe("Implement Methods and Override Methods", () => {
       "Implement missing members",
       "Implement interface 'Shape'",
     ]);
+  });
+
+  it("does not offer Add missing imports in Generate", async () => {
+    const actions = [
+      action("Add missing imports", "source.addMissingImports"),
+      action("Add missing imports", "quickfix"),
+      action("Implement members", "quickfix"),
+    ];
+    expect(await offered("code.generate", actions)).toEqual(["Implement members"]);
   });
 
   it("does not offer implementing as overriding", async () => {

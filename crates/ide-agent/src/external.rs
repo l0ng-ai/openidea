@@ -15,21 +15,101 @@
 
 use super::native::claude::history;
 use crate::automation::parse_iso_timestamp_ms;
+use ide_core::{IdeResult, IpcPath};
+use ide_vcs::Repo;
 use serde::Serialize;
 use specta::Type;
 use std::collections::HashMap;
 use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-/// Which sessions to list: those of the open project, or every session on the machine.
+/// Which sessions to list: those of the open project, of its repository, or every session on the
+/// machine.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum SessionScope {
     /// Sessions that ran in the project (or a folder below it), the default.
     #[default]
     Project,
+    /// Sessions that ran in any worktree of the Git repository the project is in.
+    Repository,
     /// Every session on this machine, whatever project it belongs to.
     All,
+}
+
+/// The worktree of the project's repository a session ran in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionWorktree {
+    pub path: IpcPath,
+    /// The branch checked out there now; `None` when HEAD is detached.
+    pub branch: Option<String>,
+    /// The folder the session ran in is gone: the agent can't start there.
+    pub missing: bool,
+}
+
+/// A folder whose sessions are listed, with the worktree they are shown under.
+pub(crate) struct SessionFolder {
+    pub path: PathBuf,
+    pub worktree: Option<SessionWorktree>,
+}
+
+impl SessionFolder {
+    /// The innermost of `folders` that `cwd` is in: worktrees may lie inside one another.
+    pub fn of<'a>(cwd: &Path, folders: &'a [SessionFolder]) -> Option<&'a SessionFolder> {
+        folders.iter().filter(|f| cwd.starts_with(&f.path)).max_by_key(|f| f.path.components().count())
+    }
+}
+
+/// The folders of [`SessionScope::Repository`]: every worktree `git worktree list` names for each of
+/// `repos`, and each of `projects` as it is spelled there (it may be a link, or in no repository).
+/// Fails when Git can't list the worktrees of any of them.
+pub(crate) fn repository_folders(projects: &[PathBuf], repos: &[Arc<Repo>]) -> IdeResult<Vec<SessionFolder>> {
+    let mut folders: Vec<SessionFolder> = Vec::new();
+    let mut failed = None;
+    for repo in repos {
+        match repo.worktrees() {
+            Ok(worktrees) => folders.extend(worktrees.into_iter().map(|w| SessionFolder {
+                // Git names it with `/` on Windows too; agents compare the text with a session's folder.
+                path: w.path.0.components().collect(),
+                worktree: Some(SessionWorktree { path: w.path, branch: w.branch, missing: false }),
+            })),
+            Err(e) => {
+                tracing::warn!("listing the worktrees of {}: {e}", repo.root().display());
+                failed = Some(e);
+            }
+        }
+    }
+    if let Some(e) = failed.filter(|_| folders.is_empty()) {
+        return Err(e);
+    }
+    for project in projects {
+        let canonical = ide_core::canonicalize(project).unwrap_or_else(|_| project.clone());
+        let worktree = SessionFolder::of(&canonical, &folders).and_then(|f| f.worktree.clone());
+        folders.push(SessionFolder { path: project.clone(), worktree });
+    }
+    Ok(folders)
+}
+
+/// Keeps the `sessions` that ran in one of `folders` and names the worktree of each. One without a
+/// folder stays: its agent listed it for one of them.
+pub(crate) fn place_sessions(sessions: &mut Vec<ExternalSession>, folders: &[SessionFolder]) {
+    sessions.retain_mut(|s| {
+        let Some(cwd) = s.cwd.as_deref().map(Path::new) else { return true };
+        let Some(folder) = SessionFolder::of(cwd, folders) else { return false };
+        s.worktree = folder.worktree.clone();
+        if let Some(worktree) = &mut s.worktree
+            && !cwd.is_dir()
+        {
+            worktree.missing = true;
+            // It may have been a worktree of its own that Git no longer lists.
+            if worktree.path.0.is_dir() {
+                worktree.branch = None;
+            }
+        }
+        true
+    });
 }
 
 /// A session on this machine that no task holds yet.
@@ -54,6 +134,76 @@ pub struct ExternalSession {
     /// Forking copies its transcript into a new session; a session an ACP agent lists
     /// (`session/list`) can only be imported.
     pub forkable: bool,
+    /// The session that started this one, when the agent records it: a subagent's session. Import
+    /// lists it under its parent; importing pulls only the parent, as the tree shows.
+    pub parent_session_id: Option<String>,
+    /// Set by [`SessionScope::Repository`] only.
+    pub worktree: Option<SessionWorktree>,
+}
+
+/// OpenCode's session database: `$OPENCODE_DB`, else under `$XDG_DATA_HOME` or `~/.local/share`.
+/// The protocol's `session/list` does not name a session's parent, but the database does.
+pub(crate) fn opencode_db_path(home: Option<&Path>) -> Option<PathBuf> {
+    if let Some(db) = std::env::var_os("OPENCODE_DB") {
+        return Some(PathBuf::from(db));
+    }
+    let data =
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| home.map(|home| home.join(".local/share")))?;
+    Some(data.join("opencode").join("opencode.db"))
+}
+
+/// The parent of every OpenCode session that has one, read from its database.
+///
+/// `session/list` carries no parent field, and the sessions it returns are flat, so this map is
+/// what lets the import dialog nest a subagent under the session that started it. Any failure
+/// (no database, an older schema, a locked file) yields an empty map: the list stays flat.
+pub async fn opencode_parents(db: &Path) -> HashMap<String, String> {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let mut out = HashMap::new();
+    if !tokio::fs::metadata(db).await.is_ok_and(|m| m.is_file()) {
+        return out;
+    }
+    let options =
+        SqliteConnectOptions::new().filename(db).read_only(true).busy_timeout(std::time::Duration::from_millis(150));
+    let Ok(mut conn) = SqliteConnection::connect_with(&options).await else {
+        return out;
+    };
+    // OpenCode 2 keeps the authoritative table; older databases only have `session`.
+    for sql in [
+        "SELECT id, parent_id FROM session_v2 WHERE parent_id IS NOT NULL",
+        "SELECT id, parent_id FROM session WHERE parent_id IS NOT NULL",
+    ] {
+        let rows: Result<Vec<(String, String)>, _> = sqlx::query_as(sql).fetch_all(&mut conn).await;
+        if let Ok(rows) = rows {
+            for (id, parent) in rows {
+                out.entry(id).or_insert(parent);
+            }
+        }
+    }
+    out
+}
+
+/// Leaves out what `held` names, and with it the sessions it started: without their parent they
+/// would look like sessions of their own.
+pub(crate) fn drop_held(sessions: &mut Vec<ExternalSession>, held: impl Fn(&str, &str) -> bool) {
+    let parents: HashMap<(String, String), String> = sessions
+        .iter()
+        .filter_map(|s| Some(((s.provider.clone(), s.session_id.clone()), s.parent_session_id.clone()?)))
+        .collect();
+    sessions.retain(|s| {
+        let mut id = s.session_id.clone();
+        // Bounded: recorded parents may form a cycle.
+        for _ in 0..=parents.len() {
+            if held(&s.provider, &id) {
+                return false;
+            }
+            match parents.get(&(s.provider.clone(), id)) {
+                Some(parent) => id = parent.clone(),
+                None => return true,
+            }
+        }
+        true
+    });
 }
 
 /// Modification time of `path` in ms, else 0.
@@ -113,6 +263,8 @@ fn transcript_entries(bytes: &[u8]) -> Vec<serde_json::Value> {
 struct ClaudeListing {
     entries: Vec<serde_json::Value>,
     tail_title: Option<String>,
+    /// The folder `/cd` last moved the session to.
+    relocated: Option<String>,
     updated_ms: f64,
 }
 
@@ -120,7 +272,17 @@ fn entry_cwd(entry: &serde_json::Value) -> Option<&str> {
     entry.get("cwd").and_then(serde_json::Value::as_str)
 }
 
-/// Inspect the beginning for cwd, creation time and the first prompt, and the end for a recent title.
+/// The folder the last `relocated` record of `entries` names: Claude Code writes one after `/cd`
+/// and repeats it through the transcript.
+fn relocated_cwd(entries: &[serde_json::Value]) -> Option<String> {
+    let of = |entry: &serde_json::Value| {
+        (entry.get("type")?.as_str()? == "relocated").then(|| entry.get("relocatedCwd")?.as_str().map(str::to_owned))?
+    };
+    entries.iter().rev().find_map(of)
+}
+
+/// Inspect the beginning for cwd, creation time and the first prompt, and the end for a recent
+/// title and folder.
 fn claude_metadata(path: &Path) -> std::io::Result<ClaudeListing> {
     let mut file = std::fs::File::open(path)?;
     let metadata = file.metadata()?;
@@ -143,19 +305,18 @@ fn claude_metadata(path: &Path) -> std::io::Result<ClaudeListing> {
             entries.push(entry);
         }
     }
-    let tail_title = if size > CLAUDE_METADATA_BYTES {
+    let (tail_title, tail_relocated) = if size > CLAUDE_METADATA_BYTES {
         file.seek(SeekFrom::Start(size - CLAUDE_METADATA_BYTES))?;
         bytes.clear();
         file.take(CLAUDE_METADATA_BYTES).read_to_end(&mut bytes)?;
         // The tail may start in the middle of a JSON record.
-        bytes
-            .iter()
-            .position(|&byte| byte == b'\n')
-            .and_then(|end| history::title(&transcript_entries(&bytes[end + 1..])))
+        let tail = bytes.iter().position(|&byte| byte == b'\n').map(|end| transcript_entries(&bytes[end + 1..]));
+        tail.map(|tail| (history::title(&tail), relocated_cwd(&tail))).unwrap_or_default()
     } else {
-        None
+        (None, None)
     };
-    Ok(ClaudeListing { entries, tail_title, updated_ms: modified_ms(metadata.modified().ok()) })
+    let relocated = tail_relocated.or_else(|| relocated_cwd(&entries));
+    Ok(ClaudeListing { entries, tail_title, relocated, updated_ms: modified_ms(metadata.modified().ok()) })
 }
 
 /// Claude Code transcripts: `<config>/projects/<escaped cwd>/<id>.jsonl`.
@@ -194,35 +355,102 @@ pub fn claude_sessions(config_dir: &Path, roots: Option<&[PathBuf]>) -> Vec<Exte
             if id.is_empty() {
                 continue;
             }
-            let Ok(ClaudeListing { entries, tail_title, updated_ms }) = claude_metadata(&path) else { continue };
+            let Ok(ClaudeListing { entries, tail_title, relocated, updated_ms }) = claude_metadata(&path) else {
+                continue;
+            };
             let title = tail_title
                 .or_else(|| history::title(&entries))
                 .or_else(|| entries.iter().filter(|e| history::is_turn_start(e)).filter_map(message_text).next())
                 .map(|t| short(&t))
                 .unwrap_or_else(|| format!("Claude Code session {}", &id[..id.len().min(8)]));
-            let cwd = entries.iter().find_map(entry_cwd).map(str::to_owned);
+            let cwd = relocated.or_else(|| entries.iter().find_map(entry_cwd).map(str::to_owned));
             let created_ms = entries.iter().filter_map(entry_timestamp).next();
             // Escaping is lossy (`a/b-c` and `a/b/c` share a folder): the transcript decides.
             if !in_project(cwd.as_deref(), roots) {
                 continue;
             }
-            out.push(ExternalSession {
+            let parent = ExternalSession {
                 provider: "claude".to_owned(),
-                session_id: id,
+                session_id: id.clone(),
                 title,
                 cwd,
                 updated_ms,
                 created_ms,
                 in_use: false,
                 forkable: true,
-            });
+                parent_session_id: None,
+                worktree: None,
+            };
+            // Claude Code keeps a subagent's transcript in `<id>/subagents/<child>.jsonl`; when
+            // that folder exists, they are listed under the session that started them.
+            let subagents = dir.join(&id).join("subagents");
+            let children: Vec<ExternalSession> = if subagents.is_dir() {
+                std::fs::read_dir(&subagents)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|d| d.path())
+                    .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
+                    .filter_map(|p| claude_subagent(&p, &parent))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            out.push(parent);
+            out.extend(children);
         }
     }
     out
 }
 
-/// The `session_meta` line of a Codex rollout file: `(id, cwd)`, across shapes.
-fn codex_meta(line: &serde_json::Value) -> Option<(String, Option<String>)> {
+/// A Claude Code subagent transcript, under its parent's `<id>/subagents/` folder: listed under
+/// the parent, never a task of its own to import.
+fn claude_subagent(path: &Path, parent: &ExternalSession) -> Option<ExternalSession> {
+    let session_id = path.file_stem()?.to_str().filter(|id| !id.is_empty())?.to_owned();
+    let file = std::fs::File::open(path).ok()?;
+    // The few words Claude Code shows for it, when it recorded them; else its prompt.
+    let mut title = std::fs::read(path.with_extension("meta.json"))
+        .ok()
+        .and_then(|meta| serde_json::from_slice::<serde_json::Value>(&meta).ok())
+        .and_then(|meta| meta.get("description")?.as_str().map(short))
+        .filter(|title| !title.is_empty());
+    let mut created_ms: Option<f64> = None;
+    let mut cwd: Option<String> = None;
+    for line in std::io::BufReader::new(file).lines().take(200) {
+        let Ok(line) = line else { break };
+        let Ok(e) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+        if title.is_none()
+            && let Some(t) = message_text(&e)
+                .or_else(|| e.pointer("/message/content").and_then(serde_json::Value::as_str).map(str::to_owned))
+        {
+            title = Some(short(&t));
+        }
+        if created_ms.is_none() {
+            created_ms = entry_timestamp(&e);
+        }
+        if cwd.is_none() {
+            cwd = entry_cwd(&e).map(str::to_owned);
+        }
+        if title.is_some() && created_ms.is_some() {
+            break;
+        }
+    }
+    Some(ExternalSession {
+        provider: "claude".to_owned(),
+        title: title.unwrap_or_else(|| format!("Claude Code subagent {}", &session_id[..session_id.len().min(8)])),
+        session_id,
+        cwd: cwd.or_else(|| parent.cwd.clone()),
+        updated_ms: mtime(path),
+        created_ms,
+        in_use: false,
+        forkable: false,
+        parent_session_id: Some(parent.session_id.clone()),
+        worktree: parent.worktree.clone(),
+    })
+}
+
+/// The `session_meta` line of a Codex rollout file: `(id, cwd, parent thread)`, across shapes.
+fn codex_meta(line: &serde_json::Value) -> Option<(String, Option<String>, Option<String>)> {
     let payload =
         line.get("payload").filter(|p| p.get("type").and_then(serde_json::Value::as_str) == Some("session_meta"));
     let inner = payload.and_then(|p| p.get("payload")).or_else(|| {
@@ -233,7 +461,12 @@ fn codex_meta(line: &serde_json::Value) -> Option<(String, Option<String>)> {
     })?;
     let id = inner.get("id").and_then(serde_json::Value::as_str)?.to_owned();
     let cwd = inner.get("cwd").and_then(serde_json::Value::as_str).map(str::to_owned);
-    Some((id, cwd))
+    // A thread the user forked has `forked_from_id` alone; only a spawned one names a parent.
+    let parent = ["/parent_thread_id", "/source/subagent/thread_spawn/parent_thread_id", "/parentThreadId"]
+        .iter()
+        .find_map(|key| inner.pointer(key)?.as_str().filter(|p| !p.is_empty()))
+        .map(str::to_owned);
+    Some((id, cwd, parent))
 }
 
 /// A prose line of a Codex rollout file (a user message), across shapes.
@@ -258,7 +491,7 @@ fn codex_user_text(line: &serde_json::Value) -> Option<String> {
 /// One rollout file's session, or `None` when it names no `session_meta`.
 fn codex_file(path: &Path) -> Option<ExternalSession> {
     let file = std::fs::File::open(path).ok()?;
-    let mut id: Option<(String, Option<String>)> = None;
+    let mut id: Option<(String, Option<String>, Option<String>)> = None;
     let mut title: Option<String> = None;
     let mut created_ms: Option<f64> = None;
     // `session_meta` is first, but cap the scan: giant rollouts must not stall listing.
@@ -284,7 +517,7 @@ fn codex_file(path: &Path) -> Option<ExternalSession> {
             break;
         }
     }
-    let (session_id, cwd) = id?;
+    let (session_id, cwd, parent) = id?;
     Some(ExternalSession {
         provider: "codex".to_owned(),
         title: title.unwrap_or_else(|| format!("Codex session {}", &session_id[..session_id.len().min(8)])),
@@ -293,7 +526,10 @@ fn codex_file(path: &Path) -> Option<ExternalSession> {
         updated_ms: mtime(path),
         created_ms,
         in_use: false,
-        forkable: true,
+        // A spawned agent's thread resumes on its own, but importing one is the parent's job.
+        forkable: parent.is_none(),
+        parent_session_id: parent,
+        worktree: None,
     })
 }
 
@@ -620,6 +856,8 @@ pub fn jcode_sessions(jcode_home: &Path, roots: Option<&[PathBuf]>) -> Vec<Exter
             created_ms: None,
             in_use: jcode_session_in_use(jcode_home, &session_id),
             forkable: true,
+            parent_session_id: None,
+            worktree: None,
         });
     }
     // Files not in the index (older installs): streamed once each; `messages` is skipped
@@ -657,6 +895,8 @@ pub fn jcode_sessions(jcode_home: &Path, roots: Option<&[PathBuf]>) -> Vec<Exter
             created_ms: None,
             in_use: jcode_session_in_use(jcode_home, &id),
             forkable: true,
+            parent_session_id: None,
+            worktree: None,
         });
     }
     out
@@ -984,6 +1224,8 @@ pub fn copilot_sessions(copilot_home: &Path, home: Option<&Path>, roots: Option<
                 created_ms: None,
                 in_use: copilot_session_in_use(&dir),
                 forkable: true,
+                parent_session_id: None,
+                worktree: None,
             };
             Some((session, cli_user_named))
         })
@@ -1060,6 +1302,22 @@ mod tests {
     }
 
     #[test]
+    fn a_claude_session_moved_with_cd_is_listed_in_its_last_folder() {
+        let moved = |to: &str| json!({"type": "relocated", "relocatedCwd": to, "sessionId": "s"});
+        let filler = json!({"type": "tool", "output": "x".repeat(256 * 1024)});
+        for large in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut lines = vec![claude_user("first", "First prompt"), moved("/work/lib")];
+            lines.extend(large.then(|| filler.clone()));
+            lines.push(moved("/work/tool"));
+            write(&tmp.path().join("projects/-work-tool/session.jsonl"), &lines);
+            let listed = |root: &str| claude_sessions(tmp.path(), Some(&[PathBuf::from(root)]));
+            assert_eq!(listed("/work/tool")[0].cwd.as_deref(), Some("/work/tool"), "large: {large}");
+            assert!(listed("/work/app").is_empty());
+        }
+    }
+
+    #[test]
     fn claude_listing_finds_cwd_in_a_large_first_prompt() {
         let tmp = tempfile::tempdir().unwrap();
         write(&tmp.path().join("projects/-work-app/session.jsonl"), &[claude_user("first", &"x".repeat(128 * 1024))]);
@@ -1096,6 +1354,82 @@ mod tests {
     }
 
     #[test]
+    fn claude_subagent_transcripts_are_listed_under_their_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let projects = tmp.path().join("projects/-work-app");
+        write(&projects.join("abc.jsonl"), &[claude_user("u1", "parent work")]);
+        write(&projects.join("abc/subagents/child.jsonl"), &[claude_user("u2", "child work")]);
+        let sessions = claude_sessions(tmp.path(), Some(&[PathBuf::from("/work/app")]));
+        let by_id: HashMap<_, _> = sessions.into_iter().map(|s| (s.session_id.clone(), s)).collect();
+        assert_eq!(by_id["abc"].parent_session_id, None);
+        assert_eq!(by_id["child"].parent_session_id.as_deref(), Some("abc"));
+        assert_eq!(by_id["child"].title, "child work");
+        assert!(!by_id["child"].forkable, "a subagent is not imported on its own");
+
+        std::fs::write(projects.join("abc/subagents/child.meta.json"), r#"{"description":"Check the totals"}"#)
+            .unwrap();
+        let sessions = claude_sessions(tmp.path(), Some(&[PathBuf::from("/work/app")]));
+        assert_eq!(sessions.iter().find(|s| s.session_id == "child").unwrap().title, "Check the totals");
+    }
+
+    #[test]
+    fn a_held_session_takes_the_ones_it_started_with_it() {
+        let session = |provider: &str, id: &str, parent: Option<&str>| ExternalSession {
+            provider: provider.into(),
+            session_id: id.into(),
+            title: id.into(),
+            cwd: None,
+            updated_ms: 0.0,
+            created_ms: None,
+            in_use: false,
+            forkable: false,
+            parent_session_id: parent.map(str::to_owned),
+            worktree: None,
+        };
+        let mut sessions = vec![
+            session("codex", "root", None),
+            session("codex", "child", Some("root")),
+            session("codex", "grandchild", Some("child")),
+            session("claude", "child", Some("root")),
+            session("codex", "other", Some("elsewhere")),
+            session("codex", "a", Some("b")),
+            session("codex", "b", Some("a")),
+        ];
+        drop_held(&mut sessions, |provider, id| provider == "codex" && id == "root");
+        let left: Vec<_> = sessions.iter().map(|s| (s.provider.as_str(), s.session_id.as_str())).collect();
+        assert_eq!(left, [("claude", "child"), ("codex", "other"), ("codex", "a"), ("codex", "b")]);
+    }
+
+    #[test]
+    fn codex_spawned_threads_name_their_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        // As Codex writes them; releases without the top-level key have the source alone.
+        let source = json!({"subagent": {"thread_spawn": {"parent_thread_id": "parent", "depth": 1}}});
+        for (id, meta) in [
+            (
+                "child",
+                json!({"id": "child", "cwd": "/work/app", "forked_from_id": "parent",
+                "parent_thread_id": "parent", "source": source}),
+            ),
+            ("older", json!({"id": "older", "cwd": "/work/app", "source": source})),
+            ("fork", json!({"id": "fork", "cwd": "/work/app", "forked_from_id": "parent", "source": "vscode"})),
+        ] {
+            write(
+                &tmp.path().join(format!("sessions/2026/01/02/rollout-{id}.jsonl")),
+                &[json!({"type": "session_meta", "payload": meta})],
+            );
+        }
+        let sessions = codex_sessions(tmp.path(), Some(&[PathBuf::from("/work/app")]));
+        let by_id: HashMap<_, _> = sessions.into_iter().map(|s| (s.session_id.clone(), s)).collect();
+        for id in ["child", "older"] {
+            assert_eq!(by_id[id].parent_session_id.as_deref(), Some("parent"), "{id}");
+            assert!(!by_id[id].forkable);
+        }
+        assert_eq!(by_id["fork"].parent_session_id, None);
+        assert!(by_id["fork"].forkable);
+    }
+
+    #[test]
     fn codex_meta_accepts_current_and_legacy_shapes() {
         let meta = json!({"id": "thread-1", "cwd": "/work/app"});
         for line in [
@@ -1103,7 +1437,7 @@ mod tests {
             json!({"payload": {"type": "session_meta", "payload": meta}}),
             json!({"type": "session_meta", "id": "thread-1", "cwd": "/work/app"}),
         ] {
-            assert_eq!(codex_meta(&line), Some(("thread-1".to_owned(), Some("/work/app".to_owned()))));
+            assert_eq!(codex_meta(&line), Some(("thread-1".to_owned(), Some("/work/app".to_owned()), None)));
         }
     }
 
@@ -1506,5 +1840,34 @@ mod tests {
         let by_id: HashMap<_, _> = sessions.into_iter().map(|s| (s.session_id.clone(), s)).collect();
         assert!(by_id["session_live"].in_use, "{by_id:?}");
         assert!(!by_id["session_idle"].in_use);
+    }
+
+    #[tokio::test]
+    async fn opencode_parents_reads_the_database_and_tolerates_a_missing_one() {
+        use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+        let tmp = tempfile::tempdir().unwrap();
+
+        // No database at all: nothing to nest.
+        assert!(opencode_parents(&tmp.path().join("absent.db")).await.is_empty());
+
+        // An older schema with no session_v2 table still reports its parents.
+        let db = tmp.path().join("opencode.db");
+        let mut conn =
+            SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&db).create_if_missing(true))
+                .await
+                .unwrap();
+        sqlx::query("CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT)").execute(&mut conn).await.unwrap();
+        sqlx::query("INSERT INTO session VALUES ('child', 'parent'), ('root', NULL)").execute(&mut conn).await.unwrap();
+        drop(conn);
+        let parents = opencode_parents(&db).await;
+        assert_eq!(parents.get("child").map(String::as_str), Some("parent"));
+        assert!(!parents.contains_key("root"));
+
+        // A database with no such table is flat, not an error.
+        let empty = tmp.path().join("empty.db");
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&empty).create_if_missing(true))
+            .await
+            .unwrap();
+        assert!(opencode_parents(&empty).await.is_empty());
     }
 }

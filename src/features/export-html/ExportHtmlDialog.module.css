@@ -1,0 +1,23 @@
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4) var(--space-1);
+  font-size: var(--fs-ui);
+}
+
+.output {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.directory {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.directory > :first-child {
+  flex: 1;
+  min-width: 0;
+}

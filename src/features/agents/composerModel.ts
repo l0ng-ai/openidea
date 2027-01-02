@@ -13,6 +13,7 @@ import type {
   AgentRetry,
   AgentTokens,
   AgentUsage,
+  TokenTotals,
 } from "@/bindings";
 import { tx, txPart } from "@/platform/i18n";
 import { imagePlaceholders, imagesInPromptOrder } from "./composerImages";
@@ -58,9 +59,23 @@ export const emptyDraft = (): ComposerDraft => ({
 export type MessageToken = { kind: "text" | "file" | "command"; value: string };
 
 /**
+ * How a message names one of Claude Code's subagents, in the two forms it reads: `@agent-` takes
+ * ASCII letters, digits, `_`, `:`, `.`, `@` and `-`, any other name goes in quotes. `null` for a
+ * name that holds a `"`, which neither form can.
+ */
+export function subagentMention(name: string): string | null {
+  if (/^[\w:.@-]*\w$/.test(name)) return `@agent-${name}`;
+  return name.includes('"') ? null : `@"${name} (agent)"`;
+}
+
+/** Whether a reference {@link messageTokens} found is the quoted form of {@link subagentMention}. */
+const isQuotedSubagent = (token: string) => token.endsWith(' (agent)"');
+
+/**
  * A message's text split into plain runs, `@file` references and `/command` skills. A
  * command is a `/word` at the start or after whitespace; a reference likewise after `@`.
- * Punctuation that ends either belongs to the text.
+ * Punctuation that ends either belongs to the text. A {@link subagentMention} is one reference
+ * too, the only kind that can hold a space or a second `@`.
  */
 export function messageTokens(text: string): MessageToken[] {
   const out: MessageToken[] = [];
@@ -68,14 +83,16 @@ export function messageTokens(text: string): MessageToken[] {
   // Full-width punctuation ends one too, as Chinese text runs on without a space after it.
   // （） stay inside: file names carry them ("报告（终稿）.md"); a trailing `（…）` note
   // after an extension still ends it ("@a.md（见附件）" → "@a.md").
-  for (const match of text.matchAll(/(^|\s)([@/][^\s@，。；：！？、【】《》「」『』]+)/g)) {
+  for (const match of text.matchAll(
+    /(^|\s)(@"[^"\n]+ \(agent\)"|(?:@agent-[\w:.@-]*|[@/])[^\s@，。；：！？、【】《》「」『』]+)/g,
+  )) {
     let token = match[2]!;
     // An unmatched `（` opens a note, not a path: cut there ("@a.md（见附件" → "@a.md").
-    const open = token.lastIndexOf("（");
+    const open = isQuotedSubagent(token) ? -1 : token.lastIndexOf("（");
     if (open >= 0 && !token.slice(open + 1).includes("）")) token = token.slice(0, open);
     // Punctuation after it ends the sentence, not the path: "see @a.ts, then /review."
     // A `）` that closes a `（` in the path stays: "@报告（终稿）" keeps its name.
-    while (/[,.;:!?)\]}>'"，。；：！？、）】》」』]$/.test(token)) {
+    while (!isQuotedSubagent(token) && /[,.;:!?)\]}>'"，。；：！？、）】》」』]$/.test(token)) {
       if (token.endsWith("）") && token.slice(0, -1).includes("（")) break;
       token = token.slice(0, -1);
     }
@@ -175,6 +192,17 @@ export function shellHistoryMatches(history: readonly string[], query: string, m
     if (out.length >= max) break;
   }
   return out;
+}
+
+/** At most `max` subagents whose name holds `query`: those that start with it first, then by name. */
+export function matchSubagents<T extends { name: string }>(subagents: readonly T[], query: string, max: number): T[] {
+  const q = query.toLowerCase();
+  if (!q) return [];
+  const rank = (s: T) => (s.name.toLowerCase().startsWith(q) ? 0 : 1);
+  return subagents
+    .filter((s) => s.name.toLowerCase().includes(q))
+    .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
+    .slice(0, max);
 }
 
 /** Replaces the completion with `insert` plus a space; returns the text and the caret after it. */
@@ -412,8 +440,9 @@ export interface Mention {
   lines?: { from: number; to: number };
 }
 
-/** `@src/a.rs:10-20` → its path and lines; `null` for an empty `@`. */
+/** `@src/a.rs:10-20` → its path and lines; `null` for an empty `@` and for a quoted subagent. */
 export function parseMention(token: string): Mention | null {
+  if (isQuotedSubagent(token)) return null;
   const m = /^@(.+?)(?::(\d+)(?:-(\d+))?)?$/.exec(token);
   if (!m) return null;
   const rel = m[1]!;
@@ -833,8 +862,16 @@ export const hasMention = (text: string, mention: string) =>
   new RegExp(`(?:^|\\s)${escapeRe(mention)}(?=\\s|$)`).test(text);
 
 /** Whether `text` still holds the `@rel` mention, with or without a line range. */
-export const isMentioned = (text: string, rel: string) =>
-  new RegExp(`@${escapeRe(rel)}(?![\\w./-])|@${escapeRe(rel)}:`).test(text);
+export const isMentioned = (text: string, rel: string) => new RegExp(`@${escapeRe(rel)}(?!\\.*[\\w/-])`).test(text);
+
+/** A selection chip needs both a registered file and a line mention still in the draft. */
+export function hasLineReference(draft: ComposerDraft, file: FileRef): boolean {
+  if (!draft.files.some((ref) => ref.path === file.path && ref.rel === file.rel)) return false;
+  return messageTokens(draft.text).some((token) => {
+    const mention = token.kind === "file" ? parseMention(token.value) : null;
+    return mention?.rel === file.rel && !!mention.lines;
+  });
+}
 
 /** The prompt to send: attached files, files still mentioned in the text (each once), and the images. */
 export function toPrompt(draft: ComposerDraft): AgentPrompt {
@@ -996,7 +1033,7 @@ export const modeOption = (config: readonly AgentConfigOption[]) => config.find(
  * Claude `acceptEdits`, Gemini `auto_edit`, Codex `full-access`…). Unknown modes ask. Codex's
  * `auto-review` has its own icon: a reviewer agent answers the requests `auto` puts to the user.
  */
-export function modeIcon(mode: string): string {
+export function modeIcon(mode: string, base?: string): string {
   const m =
     mode
       .toLowerCase()
@@ -1005,6 +1042,8 @@ export function modeIcon(mode: string): string {
       ?.replace(/[^a-z]/g, "") ?? "";
   if (m.includes("plan") || m === "architect") return "todo";
   if (m.includes("bypass") || m === "yolo" || m.includes("fullaccess") || m === "dangerous") return "unlock";
+  // Codex's Ask writes to the workspace once approved; elsewhere "ask" only answers questions.
+  if (m === "ask" && base === "codex") return "lock";
   if (m.includes("readonly") || m === "ask" || m === "chat") return "eye";
   if (m.includes("edit") || m === "code") return "edit";
   if (m === "autoreview") return "toolwindow-inspection";
@@ -1082,9 +1121,9 @@ export function usageLabel(u: AgentUsage): {
 } {
   const percent = Math.min(100, Math.round((u.used / u.size) * 100));
   return {
-    short: `${tokens(u.used)}/${tokens(u.size)} (${percent}%)`,
+    short: `${tokenCount(u.used)}/${tokenCount(u.size)} (${percent}%)`,
     percent,
-    detail: tx`${tokens(u.used)} / ${tokens(u.size)} tokens`,
+    detail: tx`${tokenCount(u.used)} / ${tokenCount(u.size)} tokens`,
   };
 }
 
@@ -1255,16 +1294,16 @@ export function costLabel(c: AgentCost): string {
   }
 }
 
-/** The last turn's tokens: "in 77.3k · cached 51.3k · out 509". */
-export function turnTokensLabel(t: AgentTokens): string {
-  const parts = [tx`in ${tokens(t.input)}`];
-  if (t.cached) parts.push(tx`cached ${tokens(t.cached)}`);
-  parts.push(tx`out ${tokens(t.output)}`);
+/** A turn's or a session's tokens: "in 77.3k · cached 51.3k · out 509". */
+export function turnTokensLabel(t: AgentTokens | TokenTotals): string {
+  const parts = [tx`in ${tokenCount(t.input)}`];
+  if (t.cached) parts.push(tx`cached ${tokenCount(t.cached)}`);
+  parts.push(tx`out ${tokenCount(t.output)}`);
   return parts.join(" · ");
 }
 
 /** `850`, `83.1k`, `1M`. */
-function tokens(n: number): string {
+export function tokenCount(n: number): string {
   if (n >= 1_000_000) return `${+(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1000) return `${+(n / 1000).toFixed(n >= 100_000 ? 0 : 1)}k`;
   return `${Math.round(n)}`;

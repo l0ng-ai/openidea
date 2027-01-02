@@ -8,8 +8,8 @@ import { PhoneRecoveryBanner } from "./PhoneRecoveryBanner";
 import { PhoneGate } from "./PhoneGate";
 import { installPhoneViewport } from "./viewport";
 import { installAndroidSystemBars } from "./systemBars";
-import { installAndroidNetworkBridge } from "./androidEvents";
 import { setCommandsRunElsewhere } from "@/platform/choosePath";
+import { applyPhoneZoom, loadPhoneZoom } from "@/platform/zoom";
 
 function hasSavedStartupTheme(): boolean {
   try {
@@ -28,8 +28,8 @@ export function bootPhone(): void {
   if (!useProject.getState().project && !hasSavedStartupTheme())
     applyThemeAttributes(prefersLight() ? "light" : "dark");
   installAndroidSystemBars();
-  installAndroidNetworkBridge();
   setCommandsRunElsewhere(true);
+  applyPhoneZoom(loadPhoneZoom());
   if (import.meta.env.DEV) void import("./devEval").then((m) => m.installPhoneEval());
   registerWorkbenchBanner({ id: "phone.recovery", component: PhoneRecoveryBanner });
   mountWindowRoot(PhoneApp);

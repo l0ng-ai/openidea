@@ -368,6 +368,11 @@ const BASE_ATTRIBUTES: readonly AttributeDef[] = [
     fg: "--diff-separator-wave",
   },
 
+  // Color Scheme › Database: IDEA's DataGridColors GRID_NULL_VALUE and GRID_STRIPE_COLOR. The data grids
+  // read the variables directly; their defaults follow the muted text and the caret row in tokens.css.
+  syn("dbNull", "Null data", ["Database"], "db-null", { defaultItalic: true }),
+  { id: "dbRowStripe", name: "Alternating row color", path: ["Database"], bg: "--bg-grid-row-stripe" },
+
   syn("keyword", "Keyword", [LD], "keyword"),
   // `true`, `false`, `null`: keywords in JetBrains schemes, which have no key of their own for them.
   syn("literalKeyword", "Literal keyword", [LD], "literal", { inherit: "keyword" }),
@@ -624,6 +629,13 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
       ["rust.formatSpecifier", "Format specifier", "rust-format-specifier", "escape"],
     ] as const
   ).map(([id, name, token, inherit]) => ({ ...syn(id, name, ["Rust"], token, { inherit }), language: "Rust" })),
+  {
+    id: "sqlStatementToExecute",
+    name: "Statement to execute",
+    path: ["SQL"],
+    effect: "--border-sql-statement",
+    bg: "--bg-sql-statement",
+  },
   // DataGrip's SQL names.
   ...(
     [
@@ -1208,7 +1220,8 @@ const LANGUAGE_DEFAULTS: Partial<Record<string, LanguageAttributes>> = {
 
 /**
  * Rider's SQL colours in the built-in schemes. Rider shows them on SQL injected into a C# string, so they
- * apply to that fragment only (see `EMBEDDED_SQL`): SQL files and consoles keep the Language Defaults.
+ * apply to such a fragment only, in C# and Go (see `EMBEDDED_SQL`): SQL files and consoles keep the
+ * Language Defaults.
  */
 const EMBEDDED_SQL_DEFAULTS: Partial<Record<string, LanguageAttributes>> = {
   dark: riderSql({
@@ -1506,9 +1519,9 @@ export function inheritChain(attr: AttributeDef, suffix = ""): string[] {
 }
 
 /**
- * The attributes an editor shows for a scheme before user overrides: imported
- * values where the scheme sets them, otherwise the theme token and the editor's
- * built-in defaults.
+ * The attributes an editor shows for a scheme before the user's change of this
+ * one: imported values where the scheme sets them, otherwise the theme token
+ * and the editor's built-in defaults.
  */
 export function resolvedAttribute(
   id: string,
@@ -1522,13 +1535,10 @@ export function resolvedAttribute(
   if (!attr) return {};
   const custom = customSchemes(customs)[id];
   const own = custom?.attributes[attr.id];
-  // A language's attribute inherits the user's Language Defaults overrides (`lineComment`, …).
-  const inherited = attr.language
-    ? baseOverrides
-    : attr.id === "docComment" && baseOverrides?.lineComment
-      ? { lineComment: baseOverrides.lineComment }
-      : undefined;
-  const vars = resolvedSchemeTokens(id, customs, redGreen, inherited, themeTokens);
+  // The user's other changes show where the attribute follows them: Language Defaults in a language, the caret
+  // row's colour in a data grid's stripes. Its own change is no part of what it falls back to.
+  const { [attr.id]: _own, ...others } = baseOverrides ?? {};
+  const vars = resolvedSchemeTokens(id, customs, redGreen, others, themeTokens);
   if (attr.language) {
     // Match the PHP editor's language-scoped aliases before applying its own overrides.
     if (attr.language === "PHP") {
@@ -1586,6 +1596,12 @@ export function resolvedAttribute(
     const effectColor = hexIn(effectCss);
     if (effectColor) out.effectColor = effectColor;
   }
+  // The preview uses the accent for both its outline and its translucent fill by default.
+  if (attr.id === "sqlStatementToExecute") {
+    const accent = hexIn(vars.get("--accent"));
+    out.effectColor ??= accent;
+    out.background ??= accent;
+  }
   if (token) {
     if (!attr.italicOnly) out.bold = own?.bold ?? boldFromCss(syn("-bold")) ?? attr.defaultBold ?? false;
     const italicCss = syn("-italic") ?? (token === "comment" ? vars.get("--syn-comment-style") : undefined);
@@ -1612,7 +1628,7 @@ const SAFE = /^[^;{}<>]*$/;
 /**
  * Stylesheet text for the chosen scheme and its overrides: a `:root` block unless the theme's own colours are
  * used unchanged, then a block per language with anything to set — the built-in scheme's language defaults
- * (Rider's C#, RustRover's Rust, and Rider's SQL on the SQL fragment of a C# string only), the imported
+ * (Rider's C#, RustRover's Rust, and Rider's SQL on the SQL fragment of a C# or Go string only), the imported
  * scheme's own and the user's language overrides. "" only when none of these applies.
  */
 export function schemeCss(

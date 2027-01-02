@@ -26,7 +26,7 @@ interface Hint {
 
 const setHint = StateEffect.define<Hint | null>();
 
-const hintField = StateField.define<Hint | null>({
+export const hintField = StateField.define<Hint | null>({
   create: () => null,
   update(value, tr) {
     for (const e of tr.effects) if (e.is(setHint)) return e.value;
@@ -129,6 +129,11 @@ export function showPendingHint(view: EditorView, content: string): () => void {
       hideHint(view);
     }
   };
+}
+
+/** The hint `view` shows, to tell later whether it is still the same one. */
+export function shownHint(view: EditorView): object | null {
+  return view.state.field(hintField, false) ?? null;
 }
 
 export function hideHint(view: EditorView): boolean {

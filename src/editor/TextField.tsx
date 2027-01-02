@@ -6,15 +6,18 @@
  * The commit message field is the first user (#7024).
  */
 import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, type CSSProperties, type RefObject } from "react";
-import { Annotation, Compartment, EditorState, Prec } from "@codemirror/state";
+import { Annotation, Compartment, EditorState, Prec, type Extension } from "@codemirror/state";
 import { EditorView, keymap, placeholder as cmPlaceholder, type ViewUpdate } from "@codemirror/view";
 import { defaultKeymap, history, redo, standardKeymap, undo } from "@codemirror/commands";
-import { embeddedEditorExtensions } from "./api";
+import { embeddedEditorExtensions, fieldIndentExtension, fieldLanguageExtensions } from "./api";
 import { editorHistoryKeymap } from "./core/cm/baseKeymap";
 import { caretStyles } from "./core/cm/theme";
 import { imeSyllableSpaces } from "./core/cm/imeCommit";
 import type { Action } from "@/platform/actions";
 import { FIELD_EDIT_EVENT, fieldEditChange } from "@/platform/fieldEdit";
+import { extension } from "@/platform/fileTypes";
+import { useFormFactor } from "@/platform/formFactor";
+import { proseEditorAttributes } from "@/platform/ime";
 
 /** Marks a transaction the field itself made (an external value or a host echo): no `onChange`. */
 export const fieldEcho = Annotation.define<boolean>();
@@ -67,8 +70,12 @@ export interface TextFieldProps {
   value: string;
   /** Text typed or deleted in the field; not called for the field's own echo transactions. */
   onChange: (text: string, view: EditorView, update: ViewUpdate) => void;
+  /** Whose text the field shows: when it changes, Undo no longer reaches the text shown before. */
+  historyKey?: string;
   /** A stable pseudo document path; embedded editor contributions and their events use it. */
   path: string;
+  /** Colours the text as code in the language of this file; without it the text is plain. */
+  languagePath?: string | null;
   placeholder?: string;
   ariaLabel?: string;
   spellCheck?: boolean;
@@ -78,6 +85,11 @@ export interface TextFieldProps {
   wrap?: boolean;
   /** Only a text field's keys (`standardKeymap`), not the code editor's line moves and copies. */
   textKeys?: boolean;
+  /**
+   * Tab and ⇧Tab indent as in `languagePath`'s editor; Escape, then Tab, moves the focus, and a
+   * second Escape is the field's usual one. Without it Tab moves the focus.
+   */
+  indents?: boolean;
   /** Reported on the editor as `aria-invalid` (a failed check at the field). */
   invalid?: boolean;
   /** Listbox controlled while a completion popup is open. */
@@ -107,7 +119,9 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
   {
     value,
     onChange,
+    historyKey,
     path,
+    languagePath,
     placeholder,
     ariaLabel,
     ariaControls,
@@ -116,6 +130,7 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
     autoFocus,
     wrap = true,
     textKeys = false,
+    indents = false,
     invalid,
     onFocus,
     onBlur,
@@ -131,9 +146,16 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
 ) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
+  const touch = useFormFactor((s) => s.touch);
+  const historyCompartment = useRef(new Compartment());
   const wrapCompartment = useRef(new Compartment());
+  const indentCompartment = useRef(new Compartment());
   const readOnlyCompartment = useRef(new Compartment());
   const placeholderCompartment = useRef(new Compartment());
+  const languageCompartment = useRef(new Compartment());
+  const contentAttrsCompartment = useRef(new Compartment());
+  /** The file whose language colours the text now. */
+  const colouredPath = useRef<string | null>(null);
   // The handlers change every render; the view is built once and reads them through refs.
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
@@ -141,6 +163,10 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
   onKeyDownRef.current = onKeyDown;
   const onKeyDownFirstRef = useRef(onKeyDownFirst);
   onKeyDownFirstRef.current = onKeyDownFirst;
+  const indentsRef = useRef(indents);
+  indentsRef.current = indents;
+  /** Until when Tab leaves a field it indents, after Escape. */
+  const tabLeavesUntil = useRef(0);
   const onSelectionChangeRef = useRef(onSelectionChange);
   onSelectionChangeRef.current = onSelectionChange;
   const onFocusRef = useRef(onFocus);
@@ -158,16 +184,20 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
         doc: valueRef.current,
         extensions: [
           FIELD_THEME,
-          history(),
+          historyCompartment.current.of(history()),
           imeSyllableSpaces,
           wrapCompartment.current.of(wrap ? EditorView.lineWrapping : []),
           readOnlyCompartment.current.of(readOnlyExtension(readOnly)),
           Prec.highest(
             EditorView.domEventHandlers({
-              keydown: (event, current) => onKeyDownFirstRef.current?.(event, current) === true,
+              keydown: (event, current) => {
+                if (event.key !== "Escape") tabLeavesUntil.current = 0;
+                return onKeyDownFirstRef.current?.(event, current) === true;
+              },
             }),
           ),
           placeholderCompartment.current.of(placeholder ? cmPlaceholder(placeholder) : []),
+          languageCompartment.current.of([]),
           embeddedEditorExtensions(path),
           EditorView.updateListener.of((update) => {
             if (!update.docChanged) {
@@ -183,6 +213,13 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
               // Vim had the key first (its handlers run at highest precedence);
               // only an Escape Vim does not use moves the focus, as the textarea's did.
               if (event.key === "Escape" && !event.defaultPrevented && !current.composing) {
+                if (indentsRef.current && Date.now() > tabLeavesUntil.current) {
+                  // CodeMirror's own Escape, then Tab, which returning true here would skip.
+                  tabLeavesUntil.current = Date.now() + 2000;
+                  current.setTabFocusMode(2000);
+                  event.stopPropagation();
+                  return true;
+                }
                 current.contentDOM.blur();
                 return true;
               }
@@ -201,19 +238,25 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
             blur(event, current) {
               // A view being destroyed (unmount, or React re-running the effect) blurs on removal:
               // only the live field's blur counts.
+              tabLeavesUntil.current = 0;
               if (view.current === current) onBlurRef.current?.(event);
               return false;
             },
           }),
+          indentCompartment.current.of([]),
           // Field shortcuts such as Mod-Enter must run before CodeMirror's insertBlankLine.
           keymap.of([...(textKeys ? standardKeymap : defaultKeymap), ...editorHistoryKeymap]),
           EditorView.editorAttributes.of({ "data-editor-text-field": "" }),
-          EditorView.contentAttributes.of({
-            "aria-label": ariaLabel ?? "",
-            "aria-multiline": "true",
-            role: "textbox",
-            spellcheck: spellCheck ? "true" : "false",
-          }),
+          contentAttrsCompartment.current.of(
+            EditorView.contentAttributes.of({
+              "aria-label": ariaLabel ?? "",
+              "aria-multiline": "true",
+              role: "textbox",
+              ...(spellCheck
+                ? proseEditorAttributes(touch, { desktopSpellCheck: true })
+                : proseEditorAttributes(false)),
+            }),
+          ),
         ],
       }),
     });
@@ -238,6 +281,11 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
   }, [wrap]);
 
   useLayoutEffect(() => {
+    const extension = indents ? fieldIndentExtension(languagePath ?? null) : [];
+    view.current?.dispatch({ effects: indentCompartment.current.reconfigure(extension) });
+  }, [indents, languagePath]);
+
+  useLayoutEffect(() => {
     view.current?.dispatch({ effects: readOnlyCompartment.current.reconfigure(readOnlyExtension(readOnly)) });
   }, [readOnly]);
 
@@ -246,6 +294,35 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
       effects: placeholderCompartment.current.reconfigure(placeholder ? cmPlaceholder(placeholder) : []),
     });
   }, [placeholder]);
+
+  useLayoutEffect(() => {
+    view.current?.dispatch({
+      effects: contentAttrsCompartment.current.reconfigure(
+        EditorView.contentAttributes.of({
+          "aria-label": ariaLabel ?? "",
+          "aria-multiline": "true",
+          role: "textbox",
+          ...(spellCheck ? proseEditorAttributes(touch, { desktopSpellCheck: true }) : proseEditorAttributes(false)),
+        }),
+      ),
+    });
+  }, [touch, spellCheck, ariaLabel]);
+
+  useLayoutEffect(() => {
+    const show = (path: string | null, language: Extension) => {
+      colouredPath.current = path;
+      view.current?.dispatch({ effects: languageCompartment.current.reconfigure(language) });
+    };
+    // Another file of the same type keeps the colours while its language loads, so they don't flash.
+    const type = extension(languagePath ?? "");
+    if (colouredPath.current && (!type || type !== extension(colouredPath.current))) show(null, []);
+    if (!languagePath) return;
+    let current = true;
+    void fieldLanguageExtensions(languagePath).then((language) => current && show(languagePath, language));
+    return () => {
+      current = false;
+    };
+  }, [languagePath]);
 
   useLayoutEffect(() => {
     const editor = view.current;
@@ -259,6 +336,12 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
       annotations: fieldEcho.of(true),
     });
   }, [value]);
+
+  // After the value's effect: the new owner's text is where its history starts.
+  useLayoutEffect(() => {
+    for (const extension of [[], history()])
+      view.current?.dispatch({ effects: historyCompartment.current.reconfigure(extension) });
+  }, [historyKey]);
 
   // `data-autofocus` moves at runtime (the Commit window takes the activation focus
   // only when Commit… asked for the message), like the textarea attribute did. Set before

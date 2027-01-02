@@ -1,4 +1,3 @@
-import { invokeRuntime } from "@/platform/tauriCore";
 import { reducedMotion } from "@/platform/motion";
 
 export interface AndroidNetworkChangeDetail {
@@ -9,23 +8,6 @@ export interface AndroidNetworkChangeDetail {
 export interface AndroidBackProgressDetail {
   progress: number;
   edge: number;
-}
-
-/**
- * Bridges native Android ConnectivityManager network transitions into Rust's iroh endpoint
- * (`phone_network_changed`) so Wi-Fi <-> 5G handoffs rebind sockets immediately instead of
- * waiting for QUIC idle timeout.
- */
-export function installAndroidNetworkBridge(): () => void {
-  const onChange = (event: Event) => {
-    const detail = (event as CustomEvent<AndroidNetworkChangeDetail>).detail;
-    if (!detail) return;
-    if (detail.changed) {
-      void invokeRuntime("phone_network_changed").catch(() => {});
-    }
-  };
-  window.addEventListener("openidea:network-change", onChange);
-  return () => window.removeEventListener("openidea:network-change", onChange);
 }
 
 /**

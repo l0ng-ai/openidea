@@ -1,6 +1,7 @@
+import type { ResultRange } from "@/editor/resultPositions";
 import type { FileMatches } from "@/platform/ipc";
 import { basename, relDir } from "../common/open";
-import { countFileMatches } from "./session";
+import { countFileMatches, placesOf } from "./session";
 import type { UsageGroup } from "./replaceFlow";
 
 export type Node =
@@ -13,6 +14,8 @@ export type Node =
       line: number;
       col: number;
       endCol: number;
+      /** The first match, for where it is now. */
+      place: ResultRange;
       text: string;
       /** Column of `text` in the real line. */
       textCol: number;
@@ -34,6 +37,7 @@ function fileNode(f: FileMatches): FileNode {
       line: m.line,
       col: first[0] + m.textOffset,
       endCol: first[1] + m.textOffset,
+      place: placesOf(m)[0]!,
       text,
       textCol: lead + m.textOffset,
       ranges: m.ranges

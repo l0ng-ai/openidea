@@ -38,6 +38,11 @@ pub struct FileStatus {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[specta(optional)]
     pub dir: bool,
+    /// The staged copy as `mode:id`, which changes with whatever is staged next. Absent without
+    /// one: nothing staged, a staged deletion, or a system without an index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub staged_version: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -267,9 +272,9 @@ pub struct Commit {
     /// Reachability from HEAD, computed independently of the visible filters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_current_branch: Option<bool>,
-    /// Local and remote branches whose tip reaches this commit, computed without the visible
-    /// filters. The graph colours a commit by the highest-priority branch here, so a stretch two
-    /// branches share takes the colour of the branch that outranks the other.
+    /// The branch the graph colours this commit by, computed without the visible filters: of the
+    /// branches whose first-parent line reaches it, the one that outranks the others. At most one
+    /// name; [`LogDetails::containing_branches`] lists them all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub containing_branches: Vec<String>,
     pub author: String,
@@ -381,6 +386,11 @@ pub struct LogQuery {
     pub request: Option<ide_core::RequestId>,
     #[serde(default)]
     pub summary_only: bool,
+    /// For lists that draw no graph: leaves out the graph parents, the current-branch mark and
+    /// the containing branches, which take a walk of the whole history. Pages by `skip` and
+    /// `limit` only.
+    #[serde(default)]
+    pub list_only: bool,
     /// Inclusive refresh boundary. Clients join only verified linear prefixes.
     #[serde(default)]
     pub stop_at: Option<String>,
@@ -532,6 +542,11 @@ pub struct ChangedFile {
     #[serde(default)]
     #[specta(optional)]
     pub link: Option<LinkTarget>,
+    /// The file after the change as `mode:id`, like `FileStatus::staged_version`. Only the files of
+    /// one commit have it, except deleted ones.
+    #[serde(default)]
+    #[specta(optional)]
+    pub version: Option<String>,
 }
 
 /// What a symbolic link in a revision points to, resolved inside that revision's tree.
@@ -722,6 +737,9 @@ pub struct PatchFile {
     pub applies: bool,
     #[serde(default)]
     pub missing_base: bool,
+    /// The patch creates the file, but a file is already at its path.
+    #[serde(default)]
+    pub exists: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, Type)]
@@ -1045,6 +1063,7 @@ mod blame;
 mod block_history;
 mod case_rename;
 pub mod changelists;
+mod checked_out;
 mod cherry_pick_plan;
 mod cli;
 mod commit_message;
@@ -1058,6 +1077,7 @@ mod conflict_resolution;
 mod diff;
 mod external_diff;
 mod history;
+mod host_login;
 mod ignore;
 mod index_writes;
 mod log_index;
@@ -1077,6 +1097,7 @@ mod incoming;
 mod refs;
 mod remotes;
 mod repo;
+pub use checked_out::{Checkout, CheckoutRecord};
 pub use repo::DiffEntry;
 mod roots;
 pub mod settings_repo;
@@ -1096,11 +1117,12 @@ mod write;
 pub use backend::{Backend, BackendProvider, ExternalUpdate, UpdateSummary, UpdatedItem};
 pub use cherry_pick_plan::CherryPickOptions;
 pub use cli::{
-    GitCommandObserver, askpass_env, detected_git_executable, filter_overrides_from, git_version, restrict,
-    set_askpass_env, set_default_git_executable, set_git_command_observer,
+    GitCommandObserver, LOGIN_PROGRAM, askpass_env, detected_git_executable, filter_overrides_from, git_version,
+    restrict, set_askpass_env, set_default_git_executable, set_git_command_observer,
 };
 pub use diff::build_partial_patch;
 pub use external_diff::{ExternalDiffSide, launch_external_diff};
+pub use host_login::{saved_login, user_identity};
 pub use ide_core::error::{PushRefResult, PushRefStatus, PushReport};
 pub use ignore::{IgnoreDestination, add_to_ignore};
 pub use incoming::IncomingRefsReport;
@@ -1118,11 +1140,17 @@ pub use roots::{ProjectUpdateTarget, Repos, marked_folders};
 pub use signing::{GitSigningConfig, GitSigningEdit, GpgSigningKey, SshSigningKey};
 pub use staged_text::{StagedText, StagedTextEdit, StagingLineHunk, StagingLineHunks};
 
-fn clone_args(url: &str, dest: &str, depth: Option<u32>, recurse_submodules: bool) -> IdeResult<Vec<String>> {
+fn clone_args(
+    no_hooks: String,
+    url: &str,
+    dest: &str,
+    depth: Option<u32>,
+    recurse_submodules: bool,
+) -> IdeResult<Vec<String>> {
     if depth == Some(0) {
         return Err(IdeError::invalid("clone depth must be greater than zero"));
     }
-    let mut args = vec!["-c".into(), "core.hooksPath=".into(), "clone".into(), "--progress".into()];
+    let mut args = vec!["-c".into(), no_hooks, "clone".into(), "--progress".into()];
     if recurse_submodules {
         args.push("--recurse-submodules".into());
     }
@@ -1133,6 +1161,26 @@ fn clone_args(url: &str, dest: &str, depth: Option<u32>, recurse_submodules: boo
     Ok(args)
 }
 
+// Resolve the selected login inside Git's helper, so a keyring token never
+// reaches the clone arguments, checkout filters or the saved remote.
+const GITHUB_CLONE_CONFIG: [&str; 4] = [
+    "-c",
+    "credential.https://github.com.helper=",
+    "-c",
+    r#"credential.https://github.com.helper=!f() {
+    test "$1" = get || return 0
+    gh="$OPENIDEA_CLONE_GH"
+    if ! token=$("$gh" auth token --hostname github.com --user "$OPENIDEA_CLONE_LOGIN" 2>/dev/null); then
+        token=${GH_TOKEN:-$GITHUB_TOKEN}
+        if test -z "$token" || test "$("$gh" api --hostname github.com user --jq .login)" != "$OPENIDEA_CLONE_LOGIN"; then
+            echo quit=true
+            return 0
+        fi
+    fi
+    printf 'username=%s\npassword=%s\n' "$OPENIDEA_CLONE_LOGIN" "$token"
+}; f"#,
+];
+
 /// Clones `url` into `dest` (which must not exist or be empty), streaming progress.
 /// `depth` creates a shallow clone containing at most that many commits.
 pub fn clone(
@@ -1140,6 +1188,7 @@ pub fn clone(
     dest: &Path,
     depth: Option<u32>,
     recurse_submodules: bool,
+    github_login: Option<&str>,
     cancel: &CancellationToken,
     on_output: &dyn Fn(String),
 ) -> IdeResult<()> {
@@ -1148,7 +1197,7 @@ pub fn clone(
     let dest = if dest.is_absolute() { dest.to_path_buf() } else { std::env::current_dir()?.join(dest) };
     #[cfg(windows)]
     if let Some(target) = wsl_clone_target(&dest) {
-        let args = clone_args(url, &target.dest, depth, recurse_submodules)?;
+        let args = clone_args(cli::no_hooks_wsl(), url, &target.dest, depth, recurse_submodules)?;
         let mut cmd = cli::wsl_git_command(&target.distro, &target.cwd);
         cmd.args(&args);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -1159,8 +1208,15 @@ pub fn clone(
     let cwd = tempfile::tempdir()?;
     // No repository's config applies in that empty folder, so the user's git runs as it is.
     let _scope = ExecutionScope::enter(true);
-    let args = clone_args(url, &dest, depth, recurse_submodules)?;
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let args = clone_args(cli::no_hooks(), url, &dest, depth, recurse_submodules)?;
+    let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
+    if let Some(login) = github_login.filter(|_| url.starts_with("https://github.com/")) {
+        let gh = ide_core::tool_path::find_gh_executable()
+            .ok_or_else(|| IdeError::unavailable("GitHub CLI is not installed"))?;
+        args.splice(0..0, GITHUB_CLONE_CONFIG);
+        let env = [("OPENIDEA_CLONE_GH", gh.as_os_str()), ("OPENIDEA_CLONE_LOGIN", login.as_ref())];
+        return cli::run_streaming_env(cwd.path(), &args, &env, cancel, on_output);
+    }
     cli::run_streaming(cwd.path(), &args, cancel, on_output)
 }
 
@@ -1212,17 +1268,69 @@ mod clone_tests {
         assert_eq!(wsl_clone_target(Path::new(r"\\wsl.localhost\-x\app")), None);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn github_clone_overrides_the_default_helper_only_on_github() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::{Command, Stdio};
+
+        let dir = tempfile::tempdir().unwrap();
+        let gh = dir.path().join("fake gh");
+        std::fs::write(
+            &gh,
+            r#"#!/bin/sh
+case "$*" in
+  "auth token --hostname github.com --user collaborator") echo selected ;;
+  "api --hostname github.com user --jq .login") echo ambient-user ;;
+  *) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let fill = |host: &str, login: &str| {
+            let mut child = Command::new("git")
+                .current_dir(dir.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GH_TOKEN", "ambient")
+                .env_remove("GITHUB_TOKEN")
+                .env("OPENIDEA_CLONE_GH", &gh)
+                .env("OPENIDEA_CLONE_LOGIN", login)
+                .args(["-c", "credential.helper=!f() { echo username=other; echo password=default; }; f"])
+                .args(super::GITHUB_CLONE_CONFIG)
+                .args(["credential", "fill"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            writeln!(child.stdin.take().unwrap(), "url=https://{host}/org/repo.git\n").unwrap();
+            let out = child.wait_with_output().unwrap();
+            out.status.success().then(|| String::from_utf8(out.stdout).unwrap())
+        };
+        let selected = fill("github.com", "collaborator").unwrap();
+        assert!(selected.contains("username=collaborator\npassword=selected"));
+        assert!(fill("github.com", "ambient-user").unwrap().contains("password=ambient"));
+        assert!(fill("github.com", "signed-out").is_none());
+        assert!(fill("github.com.example.org", "collaborator").unwrap().contains("password=default"));
+    }
+
     #[test]
     fn builds_full_and_shallow_clone_commands() {
         assert_eq!(
-            clone_args("https://example.test/repo.git", "/tmp/repo", None, false).unwrap(),
-            ["-c", "core.hooksPath=", "clone", "--progress", "--", "https://example.test/repo.git", "/tmp/repo"]
+            clone_args("core.hooksPath=/none".into(), "https://example.test/repo.git", "/tmp/repo", None, false)
+                .unwrap(),
+            ["-c", "core.hooksPath=/none", "clone", "--progress", "--", "https://example.test/repo.git", "/tmp/repo"]
         );
         assert_eq!(
-            clone_args("https://example.test/repo.git", "/tmp/repo", Some(3), true).unwrap(),
+            clone_args("core.hooksPath=/none".into(), "https://example.test/repo.git", "/tmp/repo", Some(3), true)
+                .unwrap(),
             [
                 "-c",
-                "core.hooksPath=",
+                "core.hooksPath=/none",
                 "clone",
                 "--progress",
                 "--recurse-submodules",
@@ -1233,15 +1341,18 @@ mod clone_tests {
                 "/tmp/repo",
             ]
         );
-        assert!(clone_args("https://example.test/repo.git", "/tmp/repo", Some(0), true).is_err());
+        assert!(
+            clone_args("core.hooksPath=/none".into(), "https://example.test/repo.git", "/tmp/repo", Some(0), true)
+                .is_err()
+        );
     }
 }
 
 /// Creates an empty repository in `dir` (`git init`).
 pub fn init(dir: &Path) -> IdeResult<()> {
-    // `git init` runs nothing a repository config names, so the configured git runs as it is.
     let _scope = ExecutionScope::enter_with(true, opening_git_executable());
-    cli::run(dir, &["init", "-q"], None).map(|_| ())
+    // Writing the first `HEAD` runs the `reference-transaction` hook of a `.git` that was already there.
+    cli::run(dir, &["-c", &cli::no_hooks(), "init", "-q"], None).map(|_| ())
 }
 
 /// Checks a complete reference name using Git's reference naming rules.
@@ -1266,11 +1377,16 @@ pub struct Repo {
     execution_allowed: std::sync::atomic::AtomicBool,
     git_executable: std::sync::RwLock<Option<std::sync::Arc<Path>>>,
     root: PathBuf,
+    /// The file system `root` was on when it was opened.
+    #[cfg(unix)]
+    device: Option<u64>,
     git_dir: PathBuf,
     inner: std::sync::Mutex<repo::Cache>,
     ignored: std::sync::RwLock<IgnoredNames>,
     /// Working-tree status from `git status` instead of gitoxide.
     cli_status: std::sync::atomic::AtomicBool,
+    /// Untracked folders the last full status named as a whole.
+    untracked_folders: std::sync::RwLock<Vec<String>>,
     /// Set once the worktree or its git directory is no longer valid so callers stop retrying it.
     stale: std::sync::atomic::AtomicBool,
     automatic_shelf: std::sync::RwLock<Option<shelf::AutomaticShelf>>,
@@ -1355,6 +1471,53 @@ impl Repo {
         let _scope = self.execution_scope();
         Ok([self.git_dir.clone(), repo::absolute(self.gix()?.common_dir())?])
     }
+    pub fn review_ignored(&self, path: &Path) -> IdeResult<bool> {
+        let _scope = self.execution_scope();
+        let rel = self.rel_path(path)?;
+        if self.ignored.read().unwrap_or_else(|p| p.into_inner()).is_ignored_path(&rel) {
+            return Ok(true);
+        }
+        let result = cli::run_raw(self.root(), &["check-ignore", "--no-index", "-q", "--", &format!("./{rel}")], None)?;
+        Ok(result.code != Some(1))
+    }
+
+    /// The files outside the working tree that say what Git ignores here: `info/exclude` and
+    /// the user's `core.excludesFile` (or its default place).
+    pub fn ignore_rule_files(&self) -> IdeResult<Vec<PathBuf>> {
+        let _scope = self.execution_scope();
+        let ask = |args: &[&str]| -> IdeResult<Option<PathBuf>> {
+            let result = cli::run_raw(self.root(), args, None)?;
+            let text = String::from_utf8_lossy(&result.stdout);
+            let line = text.trim_end_matches(['\r', '\n']);
+            Ok((result.code == Some(0) && !line.is_empty()).then(|| self.root().join(line)))
+        };
+        let mut files: Vec<_> = ask(&["rev-parse", "--git-path", "info/exclude"])?.into_iter().collect();
+        match ask(&["config", "--path", "core.excludesFile"])? {
+            Some(file) => files.push(file),
+            None => files.extend(
+                std::env::var_os("XDG_CONFIG_HOME")
+                    .filter(|dir| !dir.is_empty())
+                    .map(PathBuf::from)
+                    .or_else(|| std::env::home_dir().map(|home| home.join(".config")))
+                    .map(|dir| dir.join("git/ignore")),
+            ),
+        }
+        Ok(files)
+    }
+
+    pub fn head_operation(&self, before: Option<&str>, after: Option<&str>) -> Option<String> {
+        let _scope = self.execution_scope();
+        let repo = self.gix().ok()?;
+        let reference = repo.try_find_reference("HEAD").ok()??;
+        let mut platform = reference.log_iter();
+        let mut lines = platform.rev().ok()??;
+        let line = lines.next()?.ok()?;
+        if line.new_oid != after? || before.is_some_and(|id| line.previous_oid != id) {
+            return None;
+        }
+        Some(line.message.to_string())
+    }
+
     /// Untracked files with one of these names (or under such a folder) are not reported.
     pub fn set_ignored_names(&self, names: IgnoredNames) {
         let _scope = self.execution_scope();
@@ -1687,7 +1850,13 @@ impl Repo {
     }
     /// Enables the disposable, content-addressed log cache outside the worktree.
     pub fn enable_log_index(&self, cache_dir: &Path) {
-        let key = blake3::hash(self.git_dir.to_string_lossy().as_bytes()).to_hex().to_string();
+        // All worktrees of one repository share the commit database, so the cache is keyed by
+        // the common directory: for a linked worktree `git_dir` is `<main>/.git/worktrees/<name>`.
+        // Git writes its resolved path into a linked worktree, the main one is opened as given.
+        let dir =
+            self.gix().and_then(|repo| repo::absolute(repo.common_dir())).unwrap_or_else(|_| self.git_dir.clone());
+        let dir = ide_core::canonicalize(&dir).unwrap_or(dir);
+        let key = blake3::hash(dir.to_string_lossy().as_bytes()).to_hex().to_string();
         self.log_index.lock().unwrap_or_else(|p| p.into_inner()).open(&cache_dir.join(key));
     }
     /// Reference names and peeled commit ids, including tags and detached HEAD.
@@ -1944,6 +2113,11 @@ impl Repo {
         let _scope = self.execution_scope();
         write::stage(self, paths)
     }
+    /// Stages paths git would refuse as ignored; see [`write::stage_forced`].
+    pub fn stage_forced(&self, paths: &[PathBuf]) -> IdeResult<()> {
+        let _scope = self.execution_scope();
+        write::stage_forced(self, paths)
+    }
     pub fn stage_without_content(&self, paths: &[PathBuf]) -> IdeResult<()> {
         let _scope = self.execution_scope();
         write::stage_without_content(self, paths)
@@ -1957,6 +2131,11 @@ impl Repo {
         let _scope = self.execution_scope();
         write::restore_unstaged(self, paths)
     }
+    /// Checks out files from a revision into the worktree, leaving the index unchanged.
+    pub fn restore_revision(&self, paths: &[PathBuf], rev: &str) -> IdeResult<()> {
+        let _scope = self.execution_scope();
+        write::restore_revision(self, paths, rev)
+    }
     /// Applies a unified-diff patch to the index (partial staging of hunks/lines).
     /// Zero-context patches (see [`build_partial_patch`]) are accepted.
     pub fn stage_patch<E: Into<TextEncoding>>(
@@ -1965,6 +2144,9 @@ impl Repo {
         encoding: &dyn Fn(&Path) -> IdeResult<E>,
     ) -> IdeResult<()> {
         let _scope = self.execution_scope();
+        for file in patch::parse_patch(patch) {
+            write::require_unfiltered(self, &file.path)?;
+        }
         write::stage_patch(self, patch, &|path| encoding(path).map(Into::into))
     }
     /// Stages a formatter's edits against the index text it started from.
@@ -2003,7 +2185,7 @@ impl Repo {
     pub fn commit(&self, message: &str, amend: bool, sign_off: bool) -> IdeResult<String> {
         let _scope = self.execution_scope();
         let options = CommitOptions { amend, sign_off, author: None, run_hooks: true, ..Default::default() };
-        write::commit(self, message, &options, &|_| Ok(encoding_rs::UTF_8.into()), &CancellationToken::new())
+        write::commit(self, message, &options, &|_| Ok(encoding_rs::UTF_8.into()), &CancellationToken::new(), &|_| {})
     }
     /// Commits with the Commit Options popup's choices.
     pub fn commit_with<E: Into<TextEncoding>>(
@@ -2012,18 +2194,20 @@ impl Repo {
         options: &CommitOptions,
         encoding: &dyn Fn(&Path) -> IdeResult<E>,
     ) -> IdeResult<String> {
-        self.commit_with_cancel(message, options, encoding, &CancellationToken::new())
+        self.commit_with_cancel(message, options, encoding, &CancellationToken::new(), &|_| {})
     }
-    /// [`commit_with`](Self::commit_with) that stops `git commit` and its hooks when `cancel` fires.
+    /// [`commit_with`](Self::commit_with) that stops `git commit` and its hooks when `cancel` fires
+    /// and passes what the hooks of a successful commit printed to `output`.
     pub fn commit_with_cancel<E: Into<TextEncoding>>(
         &self,
         message: &str,
         options: &CommitOptions,
         encoding: &dyn Fn(&Path) -> IdeResult<E>,
         cancel: &CancellationToken,
+        output: &dyn Fn(String),
     ) -> IdeResult<String> {
         let _scope = self.execution_scope();
-        write::commit(self, message, options, &|path| encoding(path).map(Into::into), cancel)
+        write::commit(self, message, options, &|path| encoding(path).map(Into::into), cancel, output)
     }
     /// Appends the commit prepared during a failed earlier Amend.
     pub fn keep_amend_commit(&self, commit: &str) -> IdeResult<String> {
@@ -2444,7 +2628,8 @@ impl Repo {
             if let Some(branch) = expected_branch {
                 write::require_checked_out_branch(self.root(), branch, cancel)?;
             }
-            cli::run_streaming(&self.root, &args, cancel, on_output)
+            let pull = |args: &[&str]| cli::run_streaming(&self.root, args, cancel, on_output);
+            if rebase { self.run_rebase(&args, pull) } else { pull(&args) }
         })
     }
     /// Pushes the current branch. `set_upstream` pushes to the branch's remote (or
@@ -2847,7 +3032,16 @@ impl Repo {
     /// Applies the file sections with the selected destination paths.
     pub fn apply_selected_patch(&self, patch: &str, paths: &[String]) -> IdeResult<ApplyOutcome> {
         let _scope = self.execution_scope();
-        patch::apply_selected(self, patch, paths)
+        patch::apply_selected(self, patch, paths, false)
+    }
+    /// Applies the patch, or the file sections of `paths`, replacing the files it creates that
+    /// are already on disk.
+    pub fn apply_patch_overwriting(&self, patch: &str, paths: Option<&[String]>) -> IdeResult<ApplyOutcome> {
+        let _scope = self.execution_scope();
+        match paths {
+            Some(paths) => patch::apply_selected(self, patch, paths, true),
+            None => patch::apply_overwriting(self, patch, ""),
+        }
     }
     /// Saves the changes of `paths` under `shelf_dir` and reverts them.
     pub fn shelve(&self, shelf_dir: &Path, name: &str, paths: &[PathBuf]) -> IdeResult<ShelvedChangeList> {

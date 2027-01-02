@@ -224,13 +224,17 @@ export function stashLabel(message: string): { branch: string | null; text: stri
 /** SSH front hosts that serve the same service as the web host in the value. */
 const WEB_HOST_ALIASES: Record<string, string> = {
   "ssh.bitbucket.org": "bitbucket.org",
+  "altssh.bitbucket.org": "bitbucket.org",
   "ssh.github.com": "github.com",
   "altssh.gitlab.com": "gitlab.com",
 };
 
+/** Hosts that serve `git@host:/o/r.git` as the repository `o/r`; elsewhere it is a folder of the server. */
+const SERVICE_HOST = /(?:^|\.)(?:github|gitlab|gitee|gitcode|bitbucket)\./i;
+
 /**
  * Web page of a git remote URL (`git@github.com:o/r.git`, `ssh://git@host:22/o/r`,
- * `https://user@host:8443/o/r.git`), or null for local paths. An http(s) remote keeps its
+ * `https://user@host:8443/o/r.git`), or null for folders (`C:\git\r.git` too). An http(s) remote keeps its
  * scheme and port; an ssh or git one opens on https without its port.
  */
 export function remoteWebUrl(url: string): string | null {
@@ -242,13 +246,16 @@ export function remoteWebUrl(url: string): string | null {
   let host: string;
   let port = "";
   let path: string;
-  const scp = /^(?:[^@/]+@)?([^:/]+):(?!\/)(.+)$/.exec(u);
-  const full = /^(ssh|git|https?):\/\/(?:[^@/]+@)?([^/:]+)(:\d+)?\/(.+)$/.exec(u);
+  // Colons inside a bracketed IPv6 host belong to the host, before the port or scp path.
+  const scp = /^(?:[^@/]+@)?(\[[\da-fA-F:.]+\]|[^:/[\]]+):(?!\/\/)(.+)$/.exec(u);
+  const full = /^(ssh|git|https?):\/\/(?:[^@/]+@)?(\[[\da-fA-F:.]+\]|[^:/[\]]+)(:\d+)?\/(.+)$/.exec(u);
   if (full) {
     [, , host, , path] = full as unknown as [string, string, string, string, string];
     if (full[1]!.startsWith("http")) [scheme, port] = [full[1]!, full[3] ?? ""];
-  } else if (scp) [, host, path] = scp as unknown as [string, string, string];
-  else return null;
+  } else if (scp) {
+    [, host, path] = scp as unknown as [string, string, string];
+    if (/^[\\/]/.test(path) && !SERVICE_HOST.test(host)) return null;
+  } else return null;
   host = WEB_HOST_ALIASES[host.toLowerCase()] ?? host;
   return `${scheme}://${host}${port}/${path.replace(/^\/+/, "")}`;
 }
@@ -257,7 +264,8 @@ export function remoteWebUrl(url: string): string | null {
 export function commitWebUrl(remoteUrl: string, sha: string): string | null {
   const base = remoteWebUrl(remoteUrl);
   if (!base) return null;
-  return `${base}/${/bitbucket\.org\//.test(base) ? "commits" : "commit"}/${sha}`;
+  const bitbucket = /^https?:\/\/bitbucket\.org(?::\d+)?\//i.test(base);
+  return `${base}/${bitbucket ? "commits" : "commit"}/${sha}`;
 }
 
 /** How a Git hosting service lays out its file pages. */

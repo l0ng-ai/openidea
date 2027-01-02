@@ -1,3 +1,4 @@
+import { lazyFunction } from "@/platform/lazyFunction";
 import { tx, txPart } from "@/platform/i18n";
 import { useFormFactor } from "@/platform/formFactor";
 import { getAction, isActionEnabled } from "@/platform/actions";
@@ -18,7 +19,7 @@ import {
   goToRef,
   holdsName,
   isPlainBranchRef,
-  openLogTab,
+  openNewLogTab,
   recentFilterValues,
   recentLogFilters,
   recentFilterKey,
@@ -31,11 +32,12 @@ import {
 import { authorLabel, relTo } from "../model";
 import { branchesByRepo } from "../multiRoot";
 import { LogPathsEditor, chooseLogPaths } from "../PathFilterDialog";
-import { openExternalLog } from "../RevisionBrowser";
 import { currentRepo, repoName, useVcs, useVcsKind } from "../store";
 import { useDropdownMenu, useLogRepositories, useReadOnlyLog } from "./logHooks";
 import { fetchLogUsers, groupLogUsers, knownLogUsers } from "./logUsers";
 import { toggle } from "./shared";
+
+const openExternalLog = lazyFunction(() => import("../RevisionBrowser"), "openExternalLog");
 
 // --- filters ----------------------------------------------------------------
 
@@ -570,18 +572,8 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
             size="small"
             onClick={(e) =>
               menuBelow(e, [
-                {
-                  label: "In Tool Window",
-                  run: () => {
-                    openLogTab("log", `Log ${useGitLog.getState().logTabs.length + 1}`);
-                  },
-                },
-                {
-                  label: "In Editor",
-                  run: () => {
-                    openLogTab("log", `Log ${useGitLog.getState().logTabs.length + 1}`, "editor");
-                  },
-                },
+                { label: "In Tool Window", run: () => openNewLogTab("toolWindow", scope) },
+                { label: "In Editor", run: () => openNewLogTab("editor", scope) },
                 { label: "External Repository…", run: openExternalLog },
               ])
             }

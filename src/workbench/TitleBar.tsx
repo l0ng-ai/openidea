@@ -2,16 +2,11 @@ import { ContributedToolbar } from "./ContributedToolbar";
 import { useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { useActions } from "@/platform/actions";
+import { useTx } from "@/platform/i18n";
 import { isWebMode } from "@/platform/webBridge";
 import { shortcutLabel, useKeymap } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
-import {
-  openingDisplayName,
-  openingDisplayPath,
-  parseRemoteLocation,
-  remoteLocation,
-  useRemote,
-} from "@/platform/remote";
+import { openingDisplayName, openingDisplayPath, remoteLocation, useRemote } from "@/platform/remote";
 import { BarButton, Icon, IconButton, Menu, type MenuItem, showContextMenu, T } from "@/ui";
 import { useChromeIconSize } from "@/ui/density";
 import { useContributions, useWorkbenchSlots, type TitleItemContribution } from "./contributions";
@@ -21,6 +16,7 @@ import {
   editableToolbar,
   entryAction,
   isActionEntry,
+  isSeparatorEntry,
   NO_ICON,
   PROJECT_WIDGET,
   resolveToolbar,
@@ -31,11 +27,12 @@ import {
   useMainToolbarSettings,
   VCS_WIDGET,
   widgetTitle,
+  withoutLooseSeparators,
 } from "./mainToolbar";
 import { WindowControls } from "./WindowControls";
 import { captionButtons } from "./windowButtons";
 import { usePlatform } from "@/platform/platformInfo";
-import { ProjectAvatar, RemoteProjectCorner } from "./ProjectBadge";
+import { badgedRemote, ProjectAvatar, RemoteProjectCorner } from "./ProjectBadge";
 import { keymapItems, themeItems, themePreview, type ThemePreview, VIEW_MODE_ITEMS } from "./quickSwitch";
 import { useContributedThemes } from "@/platform/themes";
 import { currentThemeChoice, useThemeOverride } from "./theme";
@@ -69,6 +66,7 @@ export function TitleItem({ item }: { item: TitleItemContribution }) {
 }
 
 export function ProjectButton() {
+  const tx = useTx();
   const name = useProject((s) =>
     s.openingPath ? openingDisplayName(s.openingPath) : s.project?.displayName || s.project?.name,
   );
@@ -77,12 +75,13 @@ export function ProjectButton() {
   const remoteTarget = useRemote((s) => s.session?.target ?? null);
   const location =
     openingPath ?? (remoteTarget && projectRoot ? remoteLocation(remoteTarget, projectRoot) : projectRoot);
-  const remote = location ? parseRemoteLocation(location) : null;
+  const remote = location ? badgedRemote(location) : null;
   const tooltip = location ? openingDisplayPath(location) : undefined;
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
   const actions = useActions((s) => s.actions);
   const Popup = useWorkbenchSlots((s) => s.projectPopup);
+  const projectMenu = useWorkbenchSlots((s) => s.projectMenu);
   const items = useMemo<MenuItem[]>(() => {
     const list: MenuItem[] = [];
     if (actions.has("file.newProject")) list.push({ kind: "action", action: "file.newProject", label: "New Project…" });
@@ -104,6 +103,11 @@ export function ProjectButton() {
         aria-haspopup={Popup ? "dialog" : "menu"}
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
+        onContextMenu={(e) => {
+          if (!location || !projectMenu) return;
+          e.preventDefault();
+          showContextMenu(e, projectMenu({ path: location, name: label }));
+        }}
       >
         <span
           className={clsx(styles.avatar, remote && styles.avatarRemote)}
@@ -123,7 +127,7 @@ export function ProjectButton() {
       {Popup ? (
         open && <Slot component={Popup} anchor={ref} onClose={() => setOpen(false)} />
       ) : (
-        <Menu open={open} onClose={() => setOpen(false)} anchor={ref} items={items} aria-label="Project" />
+        <Menu open={open} onClose={() => setOpen(false)} anchor={ref} items={items} aria-label={tx("Project")} />
       )}
     </>
   );
@@ -133,6 +137,7 @@ const VCS_FALLBACK_ACTIONS = ["vcs.createRepository", "vcs.clone", "vcs.localHis
 
 /** "Version Control ▾" shown while no VCS widget is contributed (project without a repository). */
 export function VcsFallback() {
+  const tx = useTx();
   const gitOn = useGitEnabled();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
@@ -158,7 +163,7 @@ export function VcsFallback() {
         </span>
         <Icon name="chevron-down" size={16} className={styles.chevron} />
       </BarButton>
-      <Menu open={open} onClose={() => setOpen(false)} anchor={ref} items={items} aria-label="Version Control" />
+      <Menu open={open} onClose={() => setOpen(false)} anchor={ref} items={items} aria-label={tx("Version Control")} />
     </>
   );
 }
@@ -179,11 +184,12 @@ export function customizeToolbarItems(
     ...(shown.center ?? []),
     ...shown.right,
     ...hidden.filter((id) => !isActionEntry(id)),
-  ];
+  ].filter((id) => !isSeparatorEntry(id));
   return [
     ...entries.map<MenuItem>((id) => ({
       id: `toolbar.${id}`,
       label: widgetTitle(id, items),
+      ...(isActionEntry(id) ? { verbatim: true } : {}),
       checked: !hidden.includes(id),
       run: () => toggle(id),
     })),
@@ -244,7 +250,17 @@ export function gearMenuItems(
 function useToolbar() {
   const map = useContributions((s) => s.titleItems);
   const saved = useMainToolbarSettings();
-  const shown = useMemo(() => resolveToolbar(saved, map.values()), [saved, map]);
+  const actions = useActions((s) => s.actions);
+  const shown = useMemo(() => {
+    const { left, center, right } = resolveToolbar(saved, map.values());
+    const shows = (id: string) =>
+      isActionEntry(id) ? actions.has(entryAction(id)) : id === PROJECT_WIDGET || id === VCS_WIDGET || map.has(id);
+    const settled = (entries: string[]) => {
+      const visible = new Set(withoutLooseSeparators(entries, shows));
+      return entries.filter((id) => !isSeparatorEntry(id) || visible.has(id));
+    };
+    return { left: settled(left), center: settled(center), right: settled(right) };
+  }, [saved, map, actions]);
   const toggle = (id: string) => {
     const layout = editableToolbar(saved, map.values());
     const side = map.get(id)?.align ?? (id === SEARCH_ENTRY ? "right" : "left");
@@ -255,6 +271,7 @@ function useToolbar() {
 }
 
 function GearButton({ customize }: { customize: MenuItem[] }) {
+  const tx = useTx();
   const iconSize = useChromeIconSize();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
@@ -290,7 +307,7 @@ function GearButton({ customize }: { customize: MenuItem[] }) {
         aria-expanded={open}
         onClick={() => (open ? close() : setOpen(true))}
       />
-      <Menu open={open} onClose={close} anchor={ref} items={items} aria-label="IDE and Project Settings" />
+      <Menu open={open} onClose={close} anchor={ref} items={items} aria-label={tx("IDE and Project Settings")} />
     </>
   );
 }
@@ -302,6 +319,8 @@ function ToolbarEntry({ id, items }: { id: string; items: ReadonlyMap<string, Ti
   const action = isActionEntry(id) ? actions.get(entryAction(id)) : undefined;
   const icon = useEntryIcon(useMainToolbarSettings()?.icons?.[id], action?.icon ?? NO_ICON);
   if (id === PROJECT_WIDGET) return <ProjectButton />;
+  if (isSeparatorEntry(id))
+    return <span className={styles.entrySeparator} role="separator" aria-orientation="vertical" />;
   const item = items.get(id);
   if (item) return <TitleItem item={item} />;
   if (id === VCS_WIDGET) return <VcsFallback />;
@@ -336,7 +355,7 @@ function CompactTitle({ title }: { title?: string }) {
  * the caption buttons. `dialog`: a dialog window's bar (Settings), close button only; with
  * `maximize` (the diff window) also the maximize button.
  * `lightEdit`: a LightEdit window's bar, its title and the menu but no toolbar widgets.
- * `compact`: IDEA's compact header (Distraction Free, View › Appearance › Toolbar off).
+ * `compact`: IDEA's compact header (Distraction Free, Presentation Mode, View › Appearance › Toolbar off).
  * `bare`: the window frame only.
  */
 export function TitleBar({

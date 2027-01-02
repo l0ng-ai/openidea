@@ -135,7 +135,7 @@ fn summary(entries: &[AgentEntry]) -> Vec<String> {
         .iter()
         .map(|e| match e {
             AgentEntry::User { text, .. } => format!("user: {}", text.lines().next().unwrap_or_default()),
-            AgentEntry::Agent { text } => format!("agent: {text}"),
+            AgentEntry::Agent { text, .. } => format!("agent: {text}"),
             AgentEntry::Tool { title, status, diffs, .. } => format!("{title} {status:?} {}", diffs.len()),
             AgentEntry::Permission { title, chosen, .. } => format!("{title}? {}", chosen.clone().unwrap_or_default()),
             other => format!("{other:?}"),
@@ -253,7 +253,7 @@ async fn an_autonomous_v2_turn_is_running_and_stoppable() {
             .entries(&task.id, None)
             .unwrap()
             .iter()
-            .any(|e| matches!(e, AgentEntry::Agent { text } if text.contains("awake")))
+            .any(|e| matches!(e, AgentEntry::Agent { text, .. } if text.contains("awake")))
         {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

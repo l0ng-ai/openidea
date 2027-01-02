@@ -35,6 +35,32 @@ describe("PullToRefresh", () => {
     expect(onRefresh).toHaveBeenCalledOnce();
   });
 
+  it("keeps a pull going when the parent renders again with a new callback", () => {
+    const onRefresh = vi.fn();
+    const { container, rerender } = render(<PullToRefresh onRefresh={() => {}}>Projects</PullToRefresh>);
+    const scroller = container.firstElementChild as HTMLElement;
+    touch(scroller, "touchstart", 100, 50);
+    touch(scroller, "touchmove", 100, 260);
+    rerender(<PullToRefresh onRefresh={onRefresh}>Projects</PullToRefresh>);
+    touch(scroller, "touchend", 100, 260);
+    expect(onRefresh).toHaveBeenCalledOnce();
+  });
+
+  it("puts the list back when it is disabled during a pull", () => {
+    const { container, rerender } = render(<PullToRefresh onRefresh={() => {}}>Projects</PullToRefresh>);
+    const scroller = container.firstElementChild as HTMLElement;
+    const content = scroller.lastElementChild as HTMLElement;
+    touch(scroller, "touchstart", 100, 50);
+    touch(scroller, "touchmove", 100, 260);
+    expect(content.style.transform).not.toBe("");
+    rerender(
+      <PullToRefresh disabled onRefresh={() => {}}>
+        Projects
+      </PullToRefresh>,
+    );
+    expect(content.style.transform).toBe("");
+  });
+
   it("ignores pull when scrolled down", () => {
     const onRefresh = vi.fn();
     const { container } = render(

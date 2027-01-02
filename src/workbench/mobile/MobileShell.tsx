@@ -22,7 +22,7 @@ import { backFromPopup, isPopupOpen, topPopupElement } from "@/ui/popupState";
 import { installSwipe, isIOSDevice } from "@/ui/swipe";
 import { dismissPhoneSurface, phoneDetail } from "@/ui/phoneMotion";
 import { installAndroidPredictiveBack } from "@/phone/androidEvents";
-import { triggerHaptic } from "@/phone/haptics";
+import { triggerHaptic } from "@/platform/haptics";
 import { tx } from "@/platform/i18n";
 import { executeAction } from "@/platform/actions";
 import { Balloons } from "../Notifications";

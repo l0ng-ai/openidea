@@ -105,7 +105,8 @@ export function recoverPhone(
   function start(startServer = false) {
     if (stopped || attempt) return;
     takenOver = false;
-    const hadVisible = usePhoneRecovery.getState().current !== null;
+    const shown = usePhoneRecovery.getState().current?.phase;
+    const hadVisible = shown !== undefined && shown !== "silent";
     failed = false;
     delay = MIN_BACKOFF_MS;
     if (!navigator.onLine) {

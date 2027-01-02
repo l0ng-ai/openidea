@@ -1,3 +1,4 @@
+import { conversationOf } from "@/test/conversation";
 import { act, fireEvent, render } from "@testing-library/react";
 import { useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +19,9 @@ vi.mock("@/platform/ipc", async (original) => ({
   commands: {
     agentProviders: () => ok([]),
     agentProbe: () => ok({ available: true, version: "1.0.0", detail: null }),
+    get agentConversation() {
+      return conversationOf(this.agentEntries);
+    },
     agentEntries: () => ok([]),
     agentTaskChanges: () => ok({ uncommitted: [], commits: [] }),
     agentCommands: () => ok([]),

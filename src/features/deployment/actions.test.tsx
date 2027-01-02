@@ -1,10 +1,11 @@
+import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DeploymentServerValid } from "@/platform/remoteSettings";
 import type { SyncEntry } from "@/platform/ipc";
 import { hasIcon } from "@/ui/icons";
 
 const mocks = vi.hoisted(() => ({
-  actions: [] as { id: string; icon?: string; hidden?: boolean; run: (context: { arg: string[] }) => unknown }[],
+  actions: [] as { id: string; icon?: string; hidden?: boolean; run: (context: { arg: unknown }) => unknown }[],
   servers: [] as DeploymentServerValid[],
   groups: [] as { id: string; name: string; servers: string[] }[],
   defaultServer: "one",
@@ -12,6 +13,10 @@ const mocks = vi.hoisted(() => ({
   choose: vi.fn(),
   notify: vi.fn(),
   upload: vi.fn(),
+  overwrite: vi.fn(),
+  vcsFileAt: vi.fn(),
+  uploadRevisions: vi.fn(),
+  commitFiles: vi.fn(),
   compare: vi.fn(),
   probe: vi.fn(),
   entryKind: vi.fn(),
@@ -73,6 +78,10 @@ vi.mock("@/platform/ipc", () => ({
   commands: {
     deployCoverage: async () => mocks.coverage,
     deployUpload: mocks.upload,
+    deployOverwrite: mocks.overwrite,
+    vcsFileAt: mocks.vcsFileAt,
+    vcsCommitFiles: mocks.commitFiles,
+    deployUploadRevisions: mocks.uploadRevisions,
     deployCompare: mocks.compare,
     fsProbe: mocks.probe,
     fsEntryKind: mocks.entryKind,
@@ -83,7 +92,7 @@ vi.mock("@/platform/ipc", () => ({
     settingsSet: mocks.settingsSet,
   },
 }));
-import { compareRemoteFile, registerDeploymentActions, runSync } from "./actions";
+import { compareRemoteFile, registerDeploymentActions, runSync, showConflicts } from "./actions";
 import { useDeployment } from "./store";
 
 async function run(id: string, paths = ["/project/a", "/project/b"]) {
@@ -110,6 +119,11 @@ beforeEach(() => {
   ];
   mocks.choose.mockResolvedValue(null);
   mocks.upload.mockResolvedValue({ files: 1, skipped: 1, errors: [] });
+  mocks.commitFiles.mockResolvedValue([
+    { path: "src/a.txt", kind: "modified", oldPath: null },
+    { path: "src/gone.txt", kind: "deleted", oldPath: null },
+  ]);
+  mocks.uploadRevisions.mockResolvedValue({ files: 1, skipped: 1, errors: [] });
   mocks.compare.mockResolvedValue([]);
   mocks.probe.mockResolvedValue({ size: 8, binary: false, tooLarge: false });
   mocks.remoteOpen.mockResolvedValue("/cache/a");
@@ -121,6 +135,75 @@ beforeEach(() => {
   mocks.openWindow.mockResolvedValue(undefined);
   useDeployment.setState({ sync: null });
   registerDeploymentActions();
+});
+describe("changed remote files", () => {
+  const conflict = { server: "one", path: "/project/a", remotePath: "/app/a", version: "v1" };
+  it("compares a save conflict with the affected server and leaves it untouched on Skip", async () => {
+    mocks.defaultServer = "two";
+    mocks.compare.mockResolvedValue([{ path: "a", remotePath: "/app/a", local: { size: 1 }, remote: { size: 1 } }]);
+    showConflicts([conflict]);
+    const warning = mocks.notify.mock.calls[0]![0];
+    await warning.actions[0].run();
+    expect(mocks.compare).toHaveBeenCalledWith(conflict.path, "one", 1);
+    expect(mocks.execute).toHaveBeenCalledWith("vcs.openDiff", expect.objectContaining({ path: conflict.path }));
+    const afterCompare = mocks.notify.mock.calls[1]![0];
+    afterCompare.actions[1].run();
+    await afterCompare.actions[2].run();
+    expect(mocks.overwrite).not.toHaveBeenCalled();
+  });
+  it("keeps the selected commit when a second remote edit requires another decision", async () => {
+    const latest = { ...conflict, version: "v2" };
+    mocks.compare.mockResolvedValue([{ path: "a", remotePath: "/app/a", local: null, remote: { size: 1 } }]);
+    mocks.vcsFileAt.mockResolvedValue("committed");
+    mocks.overwrite.mockResolvedValueOnce({ files: 0, skipped: 1, errors: [], conflicts: [latest] });
+    mocks.overwrite.mockResolvedValueOnce({ files: 1, skipped: 0, errors: [] });
+    showConflicts([conflict], [{ path: conflict.path, revision: "commit" }]);
+    await mocks.notify.mock.calls[0]![0].actions[0].run();
+    expect(mocks.execute).toHaveBeenCalledWith(
+      "vcs.openDiff",
+      expect.objectContaining({ left: { type: "text", text: "committed", label: "commit" } }),
+    );
+    await mocks.notify.mock.calls[1]![0].actions[2].run();
+    expect(mocks.overwrite).toHaveBeenCalledExactlyOnceWith(conflict, "commit", 1);
+    await mocks.notify.mock.calls[2]![0].actions[2].run();
+    expect(mocks.overwrite).toHaveBeenLastCalledWith(latest, "commit", 1);
+  });
+  it("only retries the conflicting file after explicit approval", async () => {
+    mocks.upload.mockResolvedValue({ files: 0, skipped: 1, errors: [], conflicts: [conflict] });
+    mocks.overwrite.mockResolvedValue({ files: 1, skipped: 0, errors: [] });
+    await run("deployment.uploadToDefault", [conflict.path]);
+    const warning = mocks.notify.mock.calls.find(([notice]) => notice.level === "warning")?.[0];
+    expect(warning?.actions.map((a: { label: string }) => a.label)).toEqual(["Compare", "Skip", "Overwrite Remote"]);
+    expect(mocks.overwrite).not.toHaveBeenCalled();
+    await warning.actions[2].run();
+    expect(mocks.overwrite).toHaveBeenCalledExactlyOnceWith(conflict, null, 1);
+  });
+});
+describe("upload report", () => {
+  it("tells sent files from unchanged ones and how to send those too", async () => {
+    const unchanged = Array.from({ length: 1200 }, (_, i) => `src/${String(i).padStart(4, "0")}.js`);
+    mocks.upload.mockResolvedValue({ files: 1, skipped: 3, errors: [], uploaded: ["src/edited.js"], unchanged });
+    await run("deployment.uploadToDefault", ["/project"]);
+    const report = mocks.notify.mock.calls.at(-1)![0];
+    expect(report.title).toBe("Uploaded 1 files to one");
+    render(report.body);
+    const list = (title: string) => screen.getByText(title).closest("details")!;
+    expect(list("Uploaded: 1").textContent).toContain("src/edited.js");
+    expect(list("Uploaded: 1").open).toBe(true);
+    expect(list("Skipped (unchanged): 1200").textContent).toMatch(/0000\.js.*0999\.jsand 200 more$/);
+    expect(list("Skipped (unchanged): 1200").open).toBe(false);
+    expect(screen.getByText(/turn on “Overwrite up-to-date files”/)).toBeTruthy();
+    expect(screen.getByText("Skipped for other reasons: 3")).toBeTruthy();
+  });
+  it("reports an upload that sent nothing", async () => {
+    mocks.upload.mockResolvedValue({ files: 0, skipped: 0, errors: [], unchanged: ["a"] });
+    await run("deployment.uploadToDefault", ["/project/a"]);
+    const report = mocks.notify.mock.calls.at(-1)![0];
+    expect(report.title).toBe("Uploaded 0 files to one");
+    render(report.body);
+    expect(screen.queryByText(/^Uploaded:/)).toBeNull();
+    expect(screen.getByText("Skipped (unchanged): 1")).toBeTruthy();
+  });
 });
 describe("server groups", () => {
   it("offers a group with a covering server and uploads to each of its servers, past a failure", async () => {
@@ -157,6 +240,91 @@ describe("server groups", () => {
     await run("deployment.uploadTo");
     await vi.waitFor(() => expect(mocks.upload).toHaveBeenCalledTimes(2));
     expect(mocks.upload.mock.calls.map((c) => c[1])).toEqual(["two", "one"]);
+  });
+});
+describe("files of a commit", () => {
+  const arg = {
+    paths: ["/project/a"],
+    revisions: [
+      { path: "/project/a", revision: "c1" },
+      { path: "/project/gone", revision: null },
+    ],
+  };
+  it.each(["deployment.uploadToDefault", "deployment.uploadTo"])(
+    "%s uploads their content in the commit",
+    async (id) => {
+      mocks.uploadRevisions.mockResolvedValue({ files: 1, skipped: 1, errors: [] });
+      mocks.choose.mockResolvedValue("one");
+      mocks.actions.find((action) => action.id === id)!.run({ arg });
+      await vi.waitFor(() => expect(mocks.uploadRevisions).toHaveBeenCalledExactlyOnceWith(arg.revisions, "one", 1));
+      expect(mocks.upload).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ level: "info" })));
+    },
+  );
+});
+describe("deploy commit", () => {
+  const arg = { id: "abc123", repo: "/project" };
+
+  it("uploads the files changed in the commit with their commit revisions, skipping deleted ones", async () => {
+    mocks.coverage = [
+      { server: "one", paths: ["/project/src/a.txt", "/project/src/gone.txt"], skipped: [] },
+      { server: "two", paths: [], skipped: [] },
+    ];
+    mocks.choose.mockResolvedValue("one");
+    await mocks.actions.find((action) => action.id === "deployment.deployCommit")!.run({ arg });
+    expect(mocks.commitFiles).toHaveBeenCalledWith("/project", "abc123");
+    expect(mocks.choose).toHaveBeenCalledWith({ title: "Deploy Commit to", items: ["one"] });
+    expect(mocks.uploadRevisions).toHaveBeenCalledExactlyOnceWith(
+      [
+        { path: "/project/src/a.txt", revision: "abc123" },
+        { path: "/project/src/gone.txt", revision: null },
+      ],
+      "one",
+      1,
+    );
+    expect(mocks.upload).not.toHaveBeenCalled();
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Uploaded 1 files to one" }));
+  });
+
+  it("deploys to each server of a chosen group and reports independently, past a failure", async () => {
+    mocks.groups = [{ id: "g", name: "Production", servers: ["one", "two"] }];
+    mocks.coverage = [
+      { server: "one", paths: ["/project/src/a.txt"], skipped: [] },
+      { server: "two", paths: ["/project/src/a.txt"], skipped: [] },
+    ];
+    mocks.choose.mockResolvedValue("Production (group)");
+    mocks.uploadRevisions.mockRejectedValueOnce(new Error("connection refused"));
+    await mocks.actions.find((action) => action.id === "deployment.deployCommit")!.run({ arg });
+    expect(mocks.choose).toHaveBeenCalledWith({
+      title: "Deploy Commit to",
+      items: ["one", "two", "Production (group)"],
+    });
+    expect(mocks.uploadRevisions).toHaveBeenCalledTimes(2);
+    expect(mocks.uploadRevisions.mock.calls.map((call) => call[1])).toEqual(["one", "two"]);
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Cannot upload to one" }));
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Uploaded 1 files to two" }));
+  });
+
+  it("warns when no server is configured", async () => {
+    mocks.servers = [];
+    await mocks.actions.find((action) => action.id === "deployment.deployCommit")!.run({ arg });
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: "No deployment server configured" }));
+    expect(mocks.commitFiles).not.toHaveBeenCalled();
+  });
+
+  it("reports when the commit has no files", async () => {
+    mocks.commitFiles.mockResolvedValue([]);
+    await mocks.actions.find((action) => action.id === "deployment.deployCommit")!.run({ arg });
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ title: "No files in the commit to deploy" }));
+    expect(mocks.choose).not.toHaveBeenCalled();
+  });
+
+  it("reports a commit that cannot be read", async () => {
+    mocks.commitFiles.mockRejectedValueOnce(new Error("not a commit"));
+    await mocks.actions.find((action) => action.id === "deployment.deployCommit")!.run({ arg });
+    expect(mocks.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ level: "error", title: "Cannot read the files of the commit" }),
+    );
   });
 });
 describe("no default server", () => {
@@ -490,6 +658,7 @@ describe("toolbar customization eligibility", () => {
 
   it("keeps internal actions hidden and Automatic Upload iconless", () => {
     for (const id of [
+      "deployment.deployCommit",
       "deployment.uploadLocalInto",
       "deployment.uploadFiles",
       "deployment.uploadFolder",

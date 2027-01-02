@@ -6,7 +6,7 @@
  */
 import type { Location, OutlineItem, Range, SymbolKind } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
-import { targetLabel } from "@/editor/lsp/files";
+import { phpTypeName, targetLabel } from "@/editor/lsp/files";
 import { baseName, outlineSignature, type SuperMethod } from "./structureNav";
 
 export type MarkerKind = "implemented" | "overridden" | "implementing" | "overriding";
@@ -383,7 +383,9 @@ export function enclosingTypeName(lines: readonly string[] | null | undefined, t
 /** Display name of a target: the type itself for type markers, the type around it for methods. */
 export function targetName(lines: readonly string[] | null | undefined, target: Location, method: boolean): string {
   if (!method) {
-    const name = targetLabel(lines?.[target.range.start.line] ?? "", target.range.start.col);
+    const { line, col } = target.range.start;
+    const text = lines?.[line] ?? "";
+    const name = phpTypeName(target.path, text, col) ?? targetLabel(text, col);
     if (name) return name;
   }
   return enclosingTypeName(lines, target);

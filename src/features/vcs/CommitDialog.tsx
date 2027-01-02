@@ -9,10 +9,10 @@ import { useEffect, useState } from "react";
 import clsx from "clsx";
 import { tx } from "@/platform/i18n";
 import { formatBinding, hostBinding } from "@/platform/keymap";
-import { Dialog, Select, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
+import { Dialog, Icon, Select, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
 import { activeList, useChangelists } from "./changelists";
 import { CommitOptionsBody } from "./CommitOptions";
-import { useCommit } from "./commitStore";
+import { setDialogDiffPreview, useCommit } from "./commitStore";
 import {
   ChangesTree,
   CommitMessageField,
@@ -24,7 +24,6 @@ import {
 } from "./CommitView";
 import { commitLegend } from "./commitLegend";
 import { openDialog } from "./dialogs";
-import { useVcs } from "./store";
 import { useCommitTargetsGit } from "./commitSelection";
 import viewStyles from "./CommitView.module.css";
 import styles from "./CommitDialog.module.css";
@@ -61,9 +60,13 @@ export function showCommitDialog(preferredList: string | null = null) {
   // or else at the active list.
   useCommit.setState({ tab: "changes", dialogList: preferredList ?? activeList(useChangelists.getState().state).id });
   open = true;
+  let closed = false;
   openDialog((close) => (
     <CommitDialog
       onClose={() => {
+        // A commit still running at Cancel closes again when it ends, maybe under a newer dialog.
+        if (closed) return;
+        closed = true;
         open = false;
         useCommit.setState({ dialogList: null });
         close();
@@ -103,11 +106,14 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
   const legend = commitLegend(includedFiles);
   const amend = useCommit((s) => s.amend);
   const blocked = useCommit((s) => !!s.checkResult?.blocked && !s.checkResult.stale);
-  const remoteBusy = useVcs((s) => s.remoteBusy);
   const git = useCommitTargetsGit();
   const runner = useCommitRunner(included, onClose);
   const diff = useCommit((s) => s.dialogDiffPreview);
   const [initialSize] = useState(loadCommitDialogSize);
+  // Not cleared in the store: Local Changes shares it, and its Commit… starts from it.
+  const list = useCommit((s) => s.dialogList);
+  const [left, setLeft] = useState({ list, selection: null as readonly string[] | null });
+  if (left.list !== list) setLeft({ list, selection: useCommit.getState().selection });
   return (
     <Dialog
       open
@@ -134,7 +140,7 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
               {
                 label: commitAndPushLabel(amend),
                 role: "extra" as const,
-                disabled: !runner.canCommit || !!remoteBusy,
+                disabled: !runner.canPush,
                 title: formatBinding(hostBinding("Alt+Meta+Enter")),
                 onClick: () => void runner.run(true),
               },
@@ -178,7 +184,7 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
                 <SplitHandle />
                 <SplitPanel id="message" defaultSize="50%" minSize="120px">
                   <div className={viewStyles.commit}>
-                    <CommitMessageField runner={runner} onOpenToolWindow={onClose} />
+                    <CommitMessageField runner={runner} onOpenToolWindow={onClose} selectOnOpen />
                   </div>
                 </SplitPanel>
               </SplitGroup>
@@ -186,13 +192,22 @@ function CommitDialog({ onClose }: { onClose: () => void }) {
                 <CommitOptionsBody />
               </div>
             </div>
+            <button
+              type="button"
+              className={styles.diffToggle}
+              aria-expanded={diff}
+              onClick={() => setDialogDiffPreview(!diff)}
+            >
+              <Icon name={diff ? "chevron-down" : "chevron-right"} size={12} />
+              {tx("Diff")}
+            </button>
           </SplitPanel>
           {diff && (
             <>
               <SplitHandle />
               <SplitPanel id="diff" defaultSize="40%" minSize="120px">
                 <div className={styles.diff} role="region" aria-label={tx("Diff")}>
-                  <DialogDiffPreview />
+                  <DialogDiffPreview left={left.selection} />
                 </div>
               </SplitPanel>
             </>

@@ -196,6 +196,56 @@ describe("python generate fixes", () => {
     expect(propertyAttributes(["class C(Enum):", "    A = 1"], 1)).toEqual([]);
   });
 
+  it("adds an underscore to a property named like a keyword", async () => {
+    const doc = "class Edge:\n    def __init__(self, start: str):\n        self._from: str = start";
+    expect(await run(doc, 1, generatePythonProperties)).toBe(
+      [
+        doc,
+        "",
+        "    @property",
+        "    def from_(self) -> str:",
+        "        return self._from",
+        "",
+        "    @from_.setter",
+        "    def from_(self, value: str) -> None:",
+        "        self._from = value",
+      ].join("\n"),
+    );
+    for (const [field, property] of [
+      ["__class", "class_"],
+      ["_None", "None_"],
+      ["_match", "match"],
+      ["_type", "type"],
+      ["_from_", "from_"],
+    ])
+      expect(propertyText({ name: field!, annotation: null, value: null }, "", "  ")).toContain(
+        `@property\ndef ${property}(self):\n  return self.${field}\n`,
+      );
+  });
+
+  it("does not offer an attribute whose property is already there under the keyword's name", async () => {
+    const doc = [
+      "class Edge:",
+      "    _from = None",
+      "",
+      "    @property",
+      "    def from_(self):",
+      "        return self._from",
+    ].join("\n");
+    expect(await run(doc, 1, generatePythonProperties)).toBe(doc);
+  });
+
+  it("does not offer an attribute whose property would take another attribute's name", async () => {
+    const doc = "class Edge:\n    def __init__(self, a, b):\n        self._from = a\n        self.from_ = b";
+    const out = await run(doc, 1, generatePythonProperties);
+    expect(out.match(/def from_\(self\):\n.*/g)).toEqual(["def from_(self):\n        return self._from_"]);
+  });
+
+  it("does not offer attributes that leave no name for a property", async () => {
+    const doc = "class Grid:\n    _ = 0\n    __ = 0\n    _2d = None";
+    expect(await run(doc, 1, generatePythonProperties)).toBe(doc);
+  });
+
   it("turns a public class attribute into the property's private field", async () => {
     const doc = [
       "class Counter:",
@@ -244,5 +294,39 @@ describe("python generate fixes", () => {
 
   it("reads the bases of a header spanning lines", () => {
     expect(generatesOwnInit(["class C(", "    Base,", "    Enum,", "):", "    A = 1"], 1)).toBe(true);
+  });
+
+  it("does not add __init__ to a class whose decorator spans lines", async () => {
+    const docs = [
+      "@dataclass(\n    frozen=True,\n)",
+      "@dataclasses.dataclass(\n    frozen=True, slots=True)",
+      '@dataclass(\n    frozen=True,  # "no (changes\n)\n@register(\n    "a)",\n    """b\n(""",\n)',
+      "@register\n@dataclass(\nfrozen=True\n)\n# a comment (\n",
+      "@dataclass\n\n@total_ordering",
+      '@dataclass\n@doc("""a \\""" ( """)',
+    ].map((decorators) => `import x\n\n${decorators}\nclass Point:\n    x: int\n    y: int = 0`);
+    expect(await Promise.all(docs.map((doc) => run(doc, doc.split("\n").length, generatePythonInit)))).toEqual(docs);
+    const nested = "class Outer:\n    @define(\n        slots=True,\n    )\n    class Point:\n        x: int";
+    expect(await run(nested, 6, generatePythonInit)).toBe(nested);
+  });
+
+  it("does not take a decorator of the code above for the class's own", () => {
+    for (const above of [
+      ["@dataclass(", "    frozen=True,", ")", "class A:", "    x: int", ""],
+      ["@dataclass", "class A: pass"],
+      ["@dataclass(frozen=True)", "class A(", "):", "    pass"],
+      ['"""', "@dataclass", '"""'],
+      ['"""Use', '@dataclass"""', ""],
+      ["@dataclass", "class A:", "    x: int", "", "@register(", "    1,", ")"],
+      ["@register(dataclass)", "# @dataclass"],
+      ["@dataclass("],
+    ])
+      expect(generatesOwnInit([...above, "class B:", "    y: int"], above.length + 1)).toBe(false);
+  });
+
+  it("does not offer a property for Python's own attributes", async () => {
+    const doc =
+      "class Record:\n    def __init__(self, data):\n        self.__dict__ = data\n        self.__doc__ = None";
+    expect(await run(doc, 1, generatePythonProperties)).toBe(doc);
   });
 });

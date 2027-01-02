@@ -112,6 +112,9 @@
 .optional {
   stroke-dasharray: 5 3;
 }
+.virtual {
+  stroke-dasharray: 1.5 3;
+}
 .arrow {
   fill: var(--fg-secondary);
 }

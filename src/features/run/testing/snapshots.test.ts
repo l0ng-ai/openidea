@@ -60,6 +60,23 @@ describe("snapshot mismatches", () => {
     expect(targetNodes(r.roots, { path: ["cart"], file: "b.test.js" })).toEqual([]);
   });
 
+  it("finds the results of a titled test, not those of one whose title differs in parentheses", () => {
+    const r = new TestResults();
+    r.apply(
+      ["cart", "cart (guest)", "cart (user) (2)"].map((name) => ({
+        type: "result" as const,
+        path: ["a.test.js", name],
+        status: "failed" as const,
+      })),
+    );
+    const found = (title: string) =>
+      targetNodes(r.roots, { path: [title], file: "a.test.js", titles: true }).map((n) => n.name);
+    expect(found("cart")).toEqual(["cart"]);
+    expect(found("cart (guest)")).toEqual(["cart (guest)"]);
+    expect(found("cart (user)")).toEqual(["cart (user) (2)"]);
+    expect(found("cart (admin)")).toEqual([]);
+  });
+
   it.each([
     ["Jest", jestObsolete],
     ["Vitest", vitestObsolete],

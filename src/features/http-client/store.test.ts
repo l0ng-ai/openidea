@@ -1,5 +1,12 @@
+import type { Channel } from "@tauri-apps/api/core";
 import { beforeEach, expect, it, vi } from "vitest";
-import { IpcError, type HttpEnvironmentSource, type HttpExchange, type HttpRequestBlock } from "@/platform/ipc";
+import {
+  IpcError,
+  type HttpEnvironmentSource,
+  type HttpExchange,
+  type HttpRequestBlock,
+  type HttpStreamEvent,
+} from "@/platform/ipc";
 import {
   cancelRunning,
   copyAsCurl,
@@ -11,6 +18,7 @@ import {
   runAll,
   runRequest,
   selectEntry,
+  selectRunning,
   setEnvironment,
   setEnvironmentSource,
   useHttpClient,
@@ -22,14 +30,35 @@ const backend = vi.hoisted(() => ({
   httpEnvironments: vi.fn(),
   httpCurl: vi.fn(),
   httpExecute: vi.fn(),
+  httpExecuteStream: vi.fn(),
   httpHistoryGet: vi.fn(),
   httpRequests: vi.fn(),
   httpRunSteps: vi.fn(),
   cancelRequest: vi.fn(),
+  httpSignInAnswer: vi.fn(),
+  oauthCallbackBegin: vi.fn(),
+  oauthCallbackClose: vi.fn(),
+  oauthCallbackWait: vi.fn(),
+}));
+const openExternalUrl = vi.hoisted(() => vi.fn());
+vi.mock("@/platform/openUrl", () => ({ openExternalUrl }));
+vi.mock("@/platform/phoneApp", () => ({ isPhoneApp: () => false }));
+const web = vi.hoisted(() => ({ mode: false }));
+vi.mock("@/platform/webBridge", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/platform/webBridge")>()),
+  isWebMode: () => web.mode,
 }));
 const writeClipboardText = vi.hoisted(() => vi.fn());
 vi.mock("@/platform/clipboard", () => ({ writeClipboardText }));
 const notify = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({
+  Channel: class MockChannel<T> {
+    onmessage: (msg: T) => void = () => {};
+    constructor(onmessage?: (msg: T) => void) {
+      if (onmessage) this.onmessage = onmessage;
+    }
+  },
+}));
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/platform/ipc")>();
   // The command answers with a `Result`; the tests stub the blocks alone.
@@ -92,9 +121,13 @@ beforeEach(() => {
   localStorage.clear();
   useHttpClient.setState(initial);
   vi.resetAllMocks();
+  web.mode = false;
   backend.httpEnvironmentSources.mockResolvedValue(ok(defaultSources));
   backend.httpEnvironments.mockResolvedValue(ok(["A", "B"]));
   backend.httpExecute.mockResolvedValue(ok(exchange));
+  backend.httpExecuteStream.mockImplementation((request, filePath, body, index, env, envPath, overrides, envDir) =>
+    backend.httpExecute(request, filePath, body, index, env, envPath, overrides, envDir),
+  );
   backend.httpRequests.mockResolvedValue(blocks);
   backend.httpRunSteps.mockResolvedValue(ok([]));
 });
@@ -958,4 +991,207 @@ it("openEnvironmentFile validates stale remembered source before opening and ign
   secondRaced.release();
   await Promise.all([opening, newerLoad]);
   expect(backend.httpEnvironmentFile).toHaveBeenCalledWith(list2, true, null);
+});
+
+it("streams response headers and chunks live into state and lets the user toggle between history and live", async () => {
+  let channel!: Channel<HttpStreamEvent>;
+  let finish!: (value: ReturnType<typeof ok<HttpExchange>>) => void;
+  backend.httpExecuteStream.mockImplementationOnce(
+    (_req, _path, _text, _index, _env, _envPath, _overrides, _envDir, onEvent: Channel<HttpStreamEvent>) => {
+      channel = onEvent;
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    },
+  );
+  const older = response("old");
+  useHttpClient.setState({ history: [older.entry], exchanges: [older], selected: "old" });
+
+  const pending = runRequest(path, text, 0);
+  await vi.waitFor(() => expect(backend.httpExecuteStream).toHaveBeenCalledTimes(1));
+  expect(useHttpClient.getState().viewingLive).toBe(true);
+
+  channel.onmessage({
+    type: "head",
+    request: { name: "SSE", method: "GET", url: "http://127.0.0.1/events", headers: [], body: null },
+    status: 200,
+    statusText: "OK",
+    version: "HTTP/1.1",
+    headers: [["content-type", "text/event-stream"]],
+    contentType: "text/event-stream",
+    redirects: [],
+    ttfbMs: 12,
+    binary: false,
+  });
+  expect(useHttpClient.getState().running?.live?.response).toMatchObject({
+    status: 200,
+    body: "",
+    size: 0,
+  });
+
+  channel.onmessage({ type: "chunk", text: "data: one\n\n", size: 11, truncated: false, elapsedMs: 25 });
+  channel.onmessage({ type: "chunk", text: "data: two\n\n", size: 22, truncated: false, elapsedMs: 50 });
+  expect(useHttpClient.getState().running?.live?.response).toMatchObject({ body: "data: one\n\n", size: 11 });
+  await vi.waitFor(() =>
+    expect(useHttpClient.getState().running?.live?.response).toMatchObject({
+      body: "data: one\n\ndata: two\n\n",
+      size: 22,
+      totalMs: 50,
+    }),
+  );
+
+  // Peeking at an earlier history row does not stop the stream; selectRunning switches back.
+  await selectEntry("old");
+  expect(useHttpClient.getState().viewingLive).toBe(false);
+  selectRunning();
+  expect(useHttpClient.getState().viewingLive).toBe(true);
+
+  const finalExchange: HttpExchange = {
+    ...exchange,
+    entry: { ...exchange.entry, id: "done" },
+    response: {
+      status: 200,
+      statusText: "OK",
+      version: "HTTP/1.1",
+      headers: [["content-type", "text/event-stream"]],
+      contentType: "text/event-stream",
+      redirects: [],
+      body: "data: one\n\ndata: two\n\n",
+      size: 22,
+      truncated: false,
+      stopped: false,
+      ttfbMs: 12,
+      totalMs: 60,
+    },
+  };
+  finish(ok(finalExchange));
+  expect(await pending).toBe(true);
+  expect(useHttpClient.getState().running).toBeNull();
+  expect(useHttpClient.getState().selected).toBe("done");
+
+  // Late frames arriving after resolution are ignored.
+  channel.onmessage({ type: "chunk", text: "stale", size: 27, truncated: false, elapsedMs: 70 });
+  expect(useHttpClient.getState().running).toBeNull();
+});
+
+it.each([
+  { kind: "protocol" as const, message: "command http_execute_stream is not available remotely" },
+  { kind: "unavailable" as const, message: "command http_execute_stream is not available" },
+])("falls back to httpExecute when remote server lacks http_execute_stream ($kind)", async (error) => {
+  backend.httpExecuteStream.mockResolvedValueOnce({ status: "error", error });
+  backend.httpExecute.mockResolvedValueOnce(ok(response("legacy")));
+  expect(await runRequest(path, text, 0)).toBe(true);
+  expect(backend.httpExecute).toHaveBeenCalledTimes(1);
+  expect(useHttpClient.getState().selected).toBe("legacy");
+  expect(notify).not.toHaveBeenCalled();
+});
+
+it("does not send the request again when streaming fails for another reason", async () => {
+  const error = { kind: "notFound" as const, message: "body.json not found" };
+  backend.httpExecuteStream.mockResolvedValueOnce({ status: "error", error });
+  await runRequest(path, text, 0);
+  expect(backend.httpExecute).not.toHaveBeenCalled();
+});
+
+/** A promise settled from outside. */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
+}
+
+const signIn: HttpStreamEvent = {
+  type: "signIn",
+  state: "s1",
+  url: "https://a.test/authorize?tenant=1&state=s1",
+  port: 0,
+  path: "/callback",
+  redirectUri: null,
+};
+
+/** A host that asks for `event` and sends the request once the window answered; what it was told. */
+function hostAsking(event: HttpStreamEvent) {
+  const answered = deferred<unknown>();
+  backend.cancelRequest.mockResolvedValue(null);
+  backend.httpSignInAnswer.mockImplementation(async (_state, answer) => {
+    answered.resolve(answer);
+    return ok(null);
+  });
+  backend.httpExecuteStream.mockImplementation(async (...args: unknown[]) => {
+    (args.at(-1) as Channel<HttpStreamEvent>).onmessage(event);
+    await answered.promise;
+    return ok(exchange);
+  });
+  return answered.promise;
+}
+
+it("signs in in the browser and sends the request with the answer", async () => {
+  const answered = hostAsking(signIn);
+  const browser = deferred<string>();
+  backend.oauthCallbackBegin.mockResolvedValue(ok({ id: 7, redirectUri: "http://127.0.0.1:5000/callback" }));
+  backend.oauthCallbackWait.mockImplementation(async () => ok(await browser.promise));
+
+  const run = runRequest(path, text, 0);
+  await vi.waitFor(() => expect(useHttpClient.getState().running?.signInUrl).toBeTruthy());
+  const page = "https://a.test/authorize?tenant=1&state=s1&redirect_uri=http%3A%2F%2F127.0.0.1%3A5000%2Fcallback";
+  expect(useHttpClient.getState().running?.signInUrl).toBe(page);
+  expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith(page);
+  expect(backend.oauthCallbackBegin).toHaveBeenCalledWith(0, "/callback");
+  expect(backend.oauthCallbackWait).toHaveBeenCalledWith(7, "s1", expect.any(Number));
+
+  browser.resolve("code=c&state=s1");
+  expect(await answered).toEqual({
+    type: "returned",
+    redirectUri: "http://127.0.0.1:5000/callback",
+    query: "code=c&state=s1",
+  });
+  expect(await run).toBe(true);
+});
+
+it("sends the configured redirect URL as it is", async () => {
+  const answered = hostAsking({ ...signIn, port: 8080, path: "/a", redirectUri: "http://localhost:8080/a" });
+  backend.oauthCallbackBegin.mockResolvedValue(ok({ id: 7, redirectUri: "http://127.0.0.1:8080/a" }));
+  backend.oauthCallbackWait.mockResolvedValue(ok("code=c&state=s1"));
+  await runRequest(path, text, 0);
+  await answered;
+  expect(backend.oauthCallbackBegin).toHaveBeenCalledWith(8080, "/a");
+  expect(new URL(openExternalUrl.mock.calls[0]![0]).searchParams.get("redirect_uri")).toBe("http://localhost:8080/a");
+});
+
+it("tells the host why nobody can sign in", async () => {
+  const taken = hostAsking(signIn);
+  const error = { kind: "io", message: "Can't listen for the browser's answer on port 1" };
+  backend.oauthCallbackBegin.mockResolvedValue({ status: "error", error });
+  await runRequest(path, text, 0);
+  expect(await taken).toEqual({ type: "failed", message: error.message });
+
+  web.mode = true;
+  const remote = hostAsking(signIn);
+  await runRequest(path, text, 0);
+  expect(await remote).toMatchObject({ type: "failed", message: expect.stringContaining("desktop app") });
+  expect(openExternalUrl).not.toHaveBeenCalled();
+});
+
+it("stops listening for the browser when the request is stopped", async () => {
+  hostAsking(signIn);
+  const stopped = deferred<unknown>();
+  backend.httpExecuteStream.mockImplementation(async (...args: unknown[]) => {
+    (args.at(-1) as Channel<HttpStreamEvent>).onmessage(signIn);
+    return stopped.promise;
+  });
+  const cancelled = { status: "error", error: { kind: "cancelled", message: "cancelled" } };
+  const browser = deferred<unknown>();
+  backend.oauthCallbackBegin.mockResolvedValue(ok({ id: 7, redirectUri: "http://127.0.0.1:5000/callback" }));
+  backend.oauthCallbackWait.mockImplementation(() => browser.promise);
+
+  const run = runRequest(path, text, 0);
+  await vi.waitFor(() => expect(backend.oauthCallbackWait).toHaveBeenCalled());
+  cancelRunning();
+  stopped.resolve(cancelled);
+  expect(await run).toBe(false);
+  expect(backend.cancelRequest).toHaveBeenCalledWith(backend.oauthCallbackWait.mock.calls[0]![2]);
+  browser.resolve(cancelled);
+  await Promise.resolve();
+  expect(backend.httpSignInAnswer).not.toHaveBeenCalled();
+  expect(notify).not.toHaveBeenCalled();
 });

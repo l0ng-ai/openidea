@@ -63,6 +63,7 @@ export function diffPlacementMenuItems(target: DiffPlacementTarget): MenuItem[] 
     {
       id: asTab ? toTab : toWindow,
       label: asTab ? "Show Diff in Editor Tab" : "Show Diff in Separate Window",
+      icon: asTab ? undefined : "move-to-window",
       run: () => void moveDiff(target, asTab),
     },
   ];

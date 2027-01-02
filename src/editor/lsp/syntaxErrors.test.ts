@@ -41,6 +41,7 @@ vi.mock("@/editor/structure", () => ({
   },
 }));
 vi.mock("./diagnostics", () => ({
+  holdFileDiagnostics: () => () => {},
   setFileDiagnostics: (path: string, source: string, items: unknown[]) => published.push([path, source, items]),
 }));
 

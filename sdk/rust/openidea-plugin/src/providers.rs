@@ -9,7 +9,8 @@
 //! ```
 //!
 //! They run on the editing path: answer within ~50 ms (later results are
-//! dropped; at 500 ms the call is interrupted). Inline completion may take
+//! dropped; at 500 ms the call is interrupted). Definition, implementation and
+//! type definition requests have 500 ms and 2 s instead. Inline completion may take
 //! longer (it may use the network) but is cancelled when the user types on.
 //!
 //! Completion that depends on what has been typed (API 1.16) overrides
@@ -19,6 +20,10 @@
 //! Ghost text with several variants (API 1.26) overrides
 //! [`Providers::inline_completions`] and registers it too:
 //! `register_plugin!(T, providers, inline_completions)`.
+//!
+//! Definition that names the hover source range (API 1.28) overrides
+//! [`Providers::definition_origin`] and registers it too:
+//! `register_plugin!(T, providers, definition_origin)`.
 
 use crate::types::{Location, Position, Range, TextEdit};
 
@@ -224,9 +229,26 @@ pub trait Providers {
         Vec::new()
     }
 
+    /// [`Providers::definition`] plus an optional source range (API 1.28).
+    /// Called instead of `definition` once registered with
+    /// `register_plugin!(T, providers, definition_origin)`; by default it
+    /// returns `definition`'s targets and no origin, so the editor tokenizes
+    /// the word.
+    fn definition_origin(&mut self, doc: &Document, at: Position) -> DefinitionOrigin {
+        DefinitionOrigin { targets: self.definition(doc, at), origin: None }
+    }
+
     fn line_markers(&mut self, _doc: &Document) -> Vec<LineMarker> {
         Vec::new()
     }
+}
+
+/// Targets of Go to Declaration, and the source range the ⌘-hover underline
+/// and ⌘-click hit area use when `origin` is set (API 1.28).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DefinitionOrigin {
+    pub targets: Vec<Location>,
+    pub origin: Option<Range>,
 }
 
 /// Completion item carrying an opaque token resolved lazily on focus (API 1.21).
@@ -271,4 +293,33 @@ pub trait RenameProvider {
         _at: Position,
         _new_name: &str,
     ) -> Result<Vec<(String, Vec<TextEdit>)>, crate::Error>;
+}
+
+/// Whether a declared rename policy covers the symbol and permits renaming.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RenamePolicyDecision {
+    NotApplicable,
+    Allowed,
+    Rejected(String),
+}
+
+/// Optional rename policy (API 1.27): register with `register_plugin!(T, rename_policy)`.
+/// A plugin returns NotApplicable for symbols it does not own.
+pub trait RenamePolicyProvider {
+    fn rename_veto(&mut self, _doc: &Document, _at: Position) -> RenamePolicyDecision {
+        RenamePolicyDecision::NotApplicable
+    }
+
+    fn validate_name(&mut self, _doc: &Document, _at: Position, _new_name: &str) -> Option<String> {
+        None
+    }
+
+    fn check_rename(&mut self, doc: &Document, at: Position, new_name: Option<&str>) -> RenamePolicyDecision {
+        match self.rename_veto(doc, at) {
+            RenamePolicyDecision::Allowed => new_name
+                .and_then(|name| self.validate_name(doc, at, name))
+                .map_or(RenamePolicyDecision::Allowed, RenamePolicyDecision::Rejected),
+            other => other,
+        }
+    }
 }

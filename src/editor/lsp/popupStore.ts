@@ -2,7 +2,7 @@
 import { create } from "zustand";
 import type { EditorView } from "@codemirror/view";
 import type { CSSProperties } from "react";
-import type { Location, Markup } from "@/bindings";
+import type { HoverImage, Location, Markup } from "@/bindings";
 import type { MenuItem } from "@/ui";
 import type { WorkspaceEditSummary } from "./workspaceEdit";
 
@@ -27,9 +27,13 @@ export interface ListPopupItem {
   icon?: string;
   /** Inspection fix, independent of the icon chosen for its severity. */
   quickFix?: boolean;
+  /** Whether this fix repairs an error (red bulb); unset: judged by the caret line. */
+  errorFix?: boolean;
   /** Symbol badge kind (`ui/icons` `SymbolBadge`) shown instead of an icon. */
   symbol?: string;
   emphasis?: boolean;
+  /** Acts on the line's gutter mark (`ContributedIntention.gutter`). */
+  gutter?: boolean;
   /** Disabled reason; disabled rows are shown but not activatable. */
   disabled?: string | null;
   shortcut?: string;
@@ -54,6 +58,8 @@ export interface DiffLine {
 
 export interface DocEntry {
   markup: Markup;
+  /** Shown below the documentation. */
+  image?: HoverImage | null;
   language: string | null;
   /** The file the documentation was asked about in (its imports qualify Go signatures). */
   file?: string;
@@ -61,6 +67,8 @@ export interface DocEntry {
   source?: () => Promise<Location | null>;
   /** Trusted external documentation supplied by the language, never parsed from Markdown. */
   externalUrl?: string;
+  /** The statement that imports the documented symbol, resolved on demand. */
+  importStatement?: () => Promise<string | null>;
 }
 
 export interface DefinitionTarget {
@@ -173,6 +181,8 @@ export type LspPopup =
       note?: string;
       /** Offers "Search in comments and strings" (Python). */
       commentsOption?: boolean;
+      /** Optional asynchronous validation, returning an inline refusal or null. */
+      validate?: (name: string) => Promise<string | null>;
       themeClasses: string;
       onSubmit: (name: string) => void;
     }

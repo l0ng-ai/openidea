@@ -3,14 +3,16 @@
 // fixture, the Aspire CLI bundle (several hundred MB) come from nuget.org, so outside CI the
 // test runs only with OPENIDEA_ASPIRE=1. It uses the real HOME: the Aspire CLI checks the HTTPS
 // development certificate there and may ask to trust it.
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { cpSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Readable } from "node:stream";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { dotnetCommand } from "@/features/run/dotnetTypes";
 import { watchAspireDashboard } from "@/workbench/aspireDashboard";
-import { type Sandbox, cliSdks, sandbox } from "./cliTestkit";
+import { cliSdks, sandbox } from "./cliTestkit";
 
 const open = vi.fn();
 vi.mock("@/workbench/contributions", () => ({
@@ -29,21 +31,6 @@ it.runIf(enabled && !sdk)("has no SDK 10 here (CI fails on this)", () => {
 });
 
 describe.skipIf(!sdk)("Aspire AppHost with SDK 10", () => {
-  let sb: Sandbox;
-  let child: ChildProcess | undefined;
-
-  const stop = (signal: NodeJS.Signals) => {
-    try {
-      if (child?.pid) process.kill(-child.pid, signal);
-    } catch {
-      // Already gone.
-    }
-  };
-  afterEach(() => {
-    stop("SIGKILL");
-    sb?.dispose();
-  });
-
   it.each([
     // What `dotnet new aspire-apphost` generates: `dotnet run` hands it to the Aspire CLI.
     ["Aspire 17 (Aspire CLI)", {}],
@@ -57,11 +44,12 @@ describe.skipIf(!sdk)("Aspire AppHost with SDK 10", () => {
     ],
   ])("announces a dashboard that answers: %s", async (_, files: Record<string, string>) => {
     const home = homedir();
-    sb = sandbox(sdk!, () => ({
+    const sb = sandbox(sdk!, () => ({
       HOME: home,
       DOTNET_CLI_HOME: home,
       NUGET_PACKAGES: process.env.NUGET_PACKAGES ?? join(home, ".nuget", "packages"),
     }));
+    onTestFinished(() => sb.dispose());
     cpSync(resolve("fixtures/aspire-app"), sb.root, {
       recursive: true,
       filter: (path) => !/[\\/](bin|obj)$/.test(path),
@@ -73,11 +61,18 @@ describe.skipIf(!sdk)("Aspire AppHost with SDK 10", () => {
     let output = "";
     open.mockClear();
     const { command, args } = dotnetCommand({ project: "AppHost/AppHost.csproj" });
-    child = spawn(command, args, {
+    const child = spawn(command, args, {
       cwd: sb.root,
       detached: true,
+      // Every process of the run inherits the extra pipe, so it closes when the last one ends.
+      stdio: ["pipe", "pipe", "pipe", "pipe"],
       env: {
         ...process.env,
+        // Build servers would outlive the run and hold that pipe.
+        MSBUILDDISABLENODEREUSE: "1",
+        UseSharedCompilation: "false",
+        // Otherwise DCP also probes Podman, whose first rootless start can hang and outlive SIGINT.
+        ASPIRE_CONTAINER_RUNTIME: "docker",
         DOTNET_CLI_UI_LANGUAGE: "en",
         // The fixture's `http` profile, as the .NET Project configuration passes it on.
         DOTNET_LAUNCH_PROFILE: "http",
@@ -89,6 +84,21 @@ describe.skipIf(!sdk)("Aspire AppHost with SDK 10", () => {
         ASPIRE_RESOURCE_SERVICE_ENDPOINT_URL: "http://localhost:20176",
       },
     });
+    const ended = once((child.stdio[3] as Readable).resume(), "close");
+    const stop = (signal: NodeJS.Signals) => {
+      try {
+        process.kill(-child.pid!, signal);
+      } catch {
+        // Already gone.
+      }
+    };
+    // Runs before the sandbox is deleted. DCP, which builds and runs the service, has sessions of its
+    // own: it notices that the AppHost is gone and winds down after the group has ended, still
+    // writing to the workspace.
+    onTestFinished(async () => {
+      stop("SIGKILL");
+      await ended;
+    }, 60_000);
     const read = (data: Buffer) => {
       output += data;
       watch(String(data));
@@ -106,7 +116,7 @@ describe.skipIf(!sdk)("Aspire AppHost with SDK 10", () => {
 
     // Stop signals the process group: the AppHost, its dashboard and the service all end.
     stop("SIGINT");
-    await vi.waitFor(() => expect(() => process.kill(-child!.pid!, 0)).toThrow(), { timeout: 60_000, interval: 500 });
+    await vi.waitFor(() => expect(() => process.kill(-child.pid!, 0)).toThrow(), { timeout: 60_000, interval: 500 });
     // DCP shuts the dashboard down just after the group is gone.
     await vi.waitFor(() => expect(fetch(url)).rejects.toThrow(), { timeout: 60_000, interval: 500 });
   });

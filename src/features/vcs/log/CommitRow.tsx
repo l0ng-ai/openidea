@@ -18,11 +18,11 @@ import { commitKey, commitRepo } from "../multiRoot";
 import { CommitHoverCardContext } from "../logContext";
 import { useVcs } from "../store";
 import { CommitMessage, RefLabels } from "./CommitMessage";
-import { GraphCell } from "./GraphCell";
+import { GraphCell, type GraphContinuation } from "./GraphCell";
 import { RootCell, type RootSegment } from "./RootCell";
 import { RowResizeHandle } from "./RowResizeHandle";
 import { authorLabel } from "../model";
-import { commitMenu } from "./commitMenu";
+import { commitMenu, loadMenuBranches } from "./commitMenu";
 import { SUBJECT_COLUMN, columnSequence, type LogColumn } from "./shared";
 import { columnPrev, useRepositoryWidth } from "./useColumnResize";
 
@@ -41,16 +41,22 @@ function inHoverCardPath(
   point: { x: number; y: number } | null,
 ): boolean {
   if (!subject || !point) return false;
+  const anchor = subject.getBoundingClientRect();
   const card = (body?.closest<HTMLElement>("[data-popup]") ?? body)?.getBoundingClientRect();
-  const boxes = [subject.getBoundingClientRect(), card].filter(
-    (rect): rect is DOMRect => !!rect && (rect.width > 0 || rect.height > 0),
+  const withinWidth = (rect: DOMRect) =>
+    point.x >= rect.left - HOVER_CARD_PATH_PAD && point.x <= rect.right + HOVER_CARD_PATH_PAD;
+  const contains = (rect: DOMRect) =>
+    withinWidth(rect) && point.y >= rect.top - HOVER_CARD_PATH_PAD && point.y <= rect.bottom + HOVER_CARD_PATH_PAD;
+  if (contains(anchor)) return true;
+  if (!card || !card.width || !card.height) return false;
+  if (contains(card)) return true;
+  // The popup can flip above the subject. Only bridge the gap where their widths overlap.
+  return (
+    withinWidth(anchor) &&
+    withinWidth(card) &&
+    point.y >= Math.min(anchor.bottom, card.bottom) &&
+    point.y <= Math.max(anchor.top, card.top)
   );
-  if (!boxes.length) return false;
-  const left = Math.min(...boxes.map((r) => r.left)) - HOVER_CARD_PATH_PAD;
-  const right = Math.max(...boxes.map((r) => r.right)) + HOVER_CARD_PATH_PAD;
-  const top = Math.min(...boxes.map((r) => r.top)) - HOVER_CARD_PATH_PAD;
-  const bottom = Math.max(...boxes.map((r) => r.bottom)) + HOVER_CARD_PATH_PAD;
-  return point.x >= left && point.x <= right && point.y >= top && point.y <= bottom;
 }
 
 function CommitRowView({
@@ -58,6 +64,7 @@ function CommitRowView({
   commit: c,
   fileHistoryTarget,
   graph,
+  rowIndex,
   top,
   height,
   selected,
@@ -72,6 +79,7 @@ function CommitRowView({
   hoverColor,
   highlighted,
   highlightedNodes,
+  continuation,
   onHover,
   onFragment,
   onNavigate,
@@ -86,6 +94,7 @@ function CommitRowView({
   commit: Commit;
   fileHistoryTarget: string | null;
   graph: GraphRow | undefined;
+  rowIndex?: number;
   top: number;
   height: number;
   selected: boolean;
@@ -101,6 +110,7 @@ function CommitRowView({
   hoverColor: string | null;
   highlighted: ReadonlySet<string>;
   highlightedNodes: ReadonlySet<string>;
+  continuation?: GraphContinuation | null;
   onHover: (color: string | null) => void;
   onFragment: (from: string, target: string, expand: boolean) => void;
   onNavigate: (index: number, key?: string) => void;
@@ -197,10 +207,12 @@ function CommitRowView({
       {graph && (
         <GraphCell
           row={graph}
+          rowIndex={rowIndex}
           head={head}
           activeColor={hoverColor}
           highlighted={highlighted}
           highlightedNodes={highlightedNodes}
+          continuation={continuation}
           onHover={onHover}
           onNavigate={onNavigate}
           targetTitle={targetTitle}
@@ -282,7 +294,10 @@ function CommitRowView({
         }}
         onContextMenu={(e) => {
           e.preventDefault();
-          showContextMenu(e, commitMenu(c, selectedCommits(), fileHistoryTarget));
+          const show = () => showContextMenu(e, commitMenu(c, selectedCommits(), fileHistoryTarget));
+          const branches = loadMenuBranches(c);
+          if (branches) void branches.then(show);
+          else show();
         }}
       >
         {repository && (

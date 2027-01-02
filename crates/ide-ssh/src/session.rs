@@ -1,5 +1,5 @@
 //! An authenticated SSH connection (russh), optionally through `ProxyJump`
-//! hosts or a `ProxyCommand`, and what runs over it: commands, processes, SFTP
+//! hosts, a `ProxyCommand` or an HTTP / SOCKS5 proxy, and what runs over it: commands, processes, SFTP
 //! and TCP channels.
 //!
 //! Host keys are checked against `known_hosts`; an unknown key fails the
@@ -7,6 +7,7 @@
 //! (or is recorded silently under `StrictHostKeyChecking accept-new`), and a
 //! changed key is refused unless host key checking is off.
 
+use crate::proxy::Proxy;
 use crate::target::{
     ForwardDirection, Hop, HostKeyPolicy, PortForward, SshFiles, SshTarget, expand, home, resolve_hops,
 };
@@ -15,7 +16,7 @@ use ide_core::{IdeError, IdeResult, error::ErrorKind};
 use parking_lot::Mutex;
 use russh::client::{self, Handle, Msg};
 use russh::keys::{self, HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate, known_hosts};
-use russh::{ChannelMsg, ChannelStream, ChannelWriteHalf, Sig};
+use russh::{Channel, ChannelMsg, ChannelStream, ChannelWriteHalf, Sig};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -24,6 +25,9 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
+
+#[cfg(target_os = "macos")]
+mod gssapi;
 
 /// Generous: a relayed VPN path (e.g. Tailscale via DERP) can take ~1 s per round trip.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
@@ -49,6 +53,11 @@ pub trait KeyPassphrases: Send + Sync {
     }
     /// `passphrase` decrypted `key`: kept for the session, and saved with `save`.
     fn unlocked(&self, key: &Path, passphrase: &str, save: bool);
+}
+
+/// Recheck a caller's permission after resolving aliases or waiting for credentials.
+pub trait DestinationReview: Send + Sync {
+    fn check_host<'a>(&'a self, host: &'a str) -> Pin<Box<dyn Future<Output = IdeResult<()>> + Send + 'a>>;
 }
 
 /// Time spent waiting for the user's answer, which the connect timeout leaves out.
@@ -159,7 +168,7 @@ impl ExecOutput {
 
 /// An open SSH connection; dropping it closes the sessions.
 pub struct Session {
-    handle: Handle<Client>,
+    handle: Arc<Handle<Client>>,
     /// Sessions of the `ProxyJump` hosts, kept alive under `handle`.
     _jumps: Vec<Handle<Client>>,
     label: String,
@@ -172,6 +181,32 @@ pub struct Session {
     /// The `RemoteForward`s the client accepts connections for, the config's and those added
     /// by [`Session::forward_remote`].
     remote_forwards: Arc<Mutex<Vec<PortForward>>>,
+    /// Channels that forwarded connections may take for a command each, of all windows together: a
+    /// server allows ten by default for everything on the connection.
+    pub relays: tokio::sync::Semaphore,
+}
+
+/// Forwarded connections that may run a command each at the same time.
+pub const RELAYS: usize = 4;
+
+/// An open channel, closed when it is dropped before somebody took it over.
+struct Opened(Option<Channel<Msg>>);
+
+impl Opened {
+    fn get(&mut self) -> &mut Channel<Msg> {
+        self.0.as_mut().expect("not taken over")
+    }
+
+    fn take(mut self) -> Channel<Msg> {
+        self.0.take().expect("not taken over")
+    }
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        // As a stream it closes when dropped.
+        drop(self.0.take().map(Channel::into_stream));
+    }
 }
 
 /// A dynamically forwarded loopback port. Drop removes the route before releasing its listener.
@@ -215,10 +250,20 @@ impl Session {
         files: &SshFiles,
         keys: Option<&dyn KeyPassphrases>,
     ) -> Result<Session, ConnectError> {
+        Self::connect_reviewed(target, secret, files, keys, None).await
+    }
+
+    pub(crate) async fn connect_reviewed(
+        target: &SshTarget,
+        secret: Option<&str>,
+        files: &SshFiles,
+        keys: Option<&dyn KeyPassphrases>,
+        review: Option<&dyn DestinationReview>,
+    ) -> Result<Session, ConnectError> {
         let host = format!("{}:{}", target.host, target.port.unwrap_or(22));
         let waited = UserWait::default();
         let start = Instant::now();
-        let work = Self::connect_inner(target, secret, files, keys, &waited);
+        let work = Self::connect_inner(target, secret, files, keys, &waited, review);
         tokio::pin!(work);
         loop {
             let tick = waited.deadline(start).unwrap_or_else(|| Instant::now() + Duration::from_millis(500));
@@ -243,6 +288,7 @@ impl Session {
         files: &SshFiles,
         keys: Option<&dyn KeyPassphrases>,
         waited: &UserWait,
+        review: Option<&dyn DestinationReview>,
     ) -> Result<Session, ConnectError> {
         // Resolving may run `Match exec` commands from the config.
         let hops = {
@@ -251,12 +297,17 @@ impl Session {
                 .await
                 .map_err(|e| io(format!("cannot read the SSH config: {e}")))??
         };
+        // Match exec and config edits can change the final host since the desktop review.
+        let last = hops.last().expect("at least one hop");
         let mut sessions: Vec<Handle<Client>> = Vec::new();
         let mut remote_forwards = Arc::default();
         for (i, hop) in hops.iter().enumerate() {
-            let last = i == hops.len() - 1;
+            if let Some(review) = review {
+                review.check_host(&last.host).await?;
+            }
+            let final_hop = i == hops.len() - 1;
             let (mut handle, forwards) = match sessions.last() {
-                None => connect_first_hop(hop, &files.known_hosts).await?,
+                None => connect_first_hop(hop, target.proxy.as_ref(), &files.known_hosts).await?,
                 Some(prev) => {
                     let channel = prev
                         .channel_open_direct_tcpip(hop.host.as_str(), u32::from(hop.port), "127.0.0.1", 0)
@@ -266,7 +317,10 @@ impl Session {
                 }
             };
             // Jump hosts always use the agent / identity files; the secret belongs to the target.
-            let mode = if last { target.auth } else { SshAuth::OpenSsh };
+            if let Some(review) = review {
+                review.check_host(&last.host).await?;
+            }
+            let mode = if final_hop { target.auth } else { SshAuth::OpenSsh };
             let mut auth = authenticate(&mut handle, hop, mode, &target.key_file, secret, keys, waited).await?;
             if let client::AuthResult::Failure { partial_success: true, remaining_methods } = &auth
                 && remaining_methods.contains(&russh::MethodKind::Password)
@@ -278,6 +332,9 @@ impl Session {
                     ))
                 })?;
                 let (password, _) = waited.answer(question).await.ok_or_else(IdeError::cancelled)?;
+                if let Some(review) = review {
+                    review.check_host(&last.host).await?;
+                }
                 auth = handle.authenticate_password(&hop.user, password).await.map_err(|e| io(e.to_string()))?;
                 if !auth.success() {
                     return Err(denied(format!("SSH server password rejected for {}", hop.label())).into());
@@ -290,15 +347,15 @@ impl Session {
             remote_forwards = forwards;
         }
         let handle = sessions.pop().expect("at least one hop");
-        let last = hops.last().expect("at least one hop");
         Ok(Session {
-            handle,
+            handle: Arc::new(handle),
             _jumps: sessions,
             label: last.label(),
             forwards: last.forwards.clone(),
             listeners: Mutex::default(),
             stopping_forwards: tokio::sync::Mutex::new(false),
             remote_forwards,
+            relays: tokio::sync::Semaphore::new(RELAYS),
         })
     }
 
@@ -381,6 +438,7 @@ impl Session {
         *stopped = true;
     }
 
+    /// The `user@host:port` it connected to, whatever `~/.ssh/config` says since.
     pub fn label(&self) -> &str {
         &self.label
     }
@@ -390,35 +448,69 @@ impl Session {
         self.handle.is_closed()
     }
 
+    async fn open_session(&self) -> Result<Opened, russh::Error> {
+        self.open(|ssh| async move { ssh.channel_open_session().await }).await
+    }
+
+    /// Opens a channel in a task of its own, which goes on when the caller is gone: the server counts
+    /// the channel from the request on, and one that arrives for nobody has to be closed.
+    async fn open<F>(&self, open: impl FnOnce(Arc<Handle<Client>>) -> F) -> Result<Opened, russh::Error>
+    where
+        F: Future<Output = Result<Channel<Msg>, russh::Error>> + Send + 'static,
+    {
+        let open = open(self.handle.clone());
+        let opened = tokio::spawn(async move { open.await.map(|channel| Opened(Some(channel))) });
+        opened.await.unwrap_or(Err(russh::Error::Disconnect))
+    }
+
     /// A TCP connection to `host:port` as seen from the SSH host.
     pub async fn direct_tcpip(&self, host: &str, port: u16) -> Result<ChannelStream<Msg>, russh::Error> {
-        let channel = self.handle.channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0).await?;
-        Ok(channel.into_stream())
+        let (host, port) = (host.to_owned(), u32::from(port));
+        let open =
+            |ssh: Arc<Handle<Client>>| async move { ssh.channel_open_direct_tcpip(host, port, "127.0.0.1", 0).await };
+        Ok(self.open(open).await?.take().into_stream())
+    }
+
+    /// A connection to the Unix socket at `path` on the SSH host.
+    pub async fn direct_streamlocal(&self, path: &str) -> IdeResult<ChannelStream<Msg>> {
+        let path = path.to_owned();
+        let channel = self.open(|ssh| async move { ssh.channel_open_direct_streamlocal(path).await }).await;
+        Ok(channel.map_err(|e| self.failed(e))?.take().into_stream())
     }
 
     /// Starts `command` and returns its stdin / stdout as one byte stream (stderr is dropped).
     /// Commands are POSIX shell, run by `sh` whatever the login shell ([`crate::shell::posix_command`]).
     pub async fn exec_stream(&self, command: &str) -> Result<ChannelStream<Msg>, russh::Error> {
-        let channel = self.handle.channel_open_session().await?;
-        channel.exec(true, crate::shell::posix_command(command)).await?;
-        Ok(channel.into_stream())
+        self.exec_stream_raw(&crate::shell::posix_command(command)).await
+    }
+
+    /// [`Self::exec_stream`] with `command` handed to the login shell as it is (a Windows host).
+    pub async fn exec_stream_raw(&self, command: &str) -> Result<ChannelStream<Msg>, russh::Error> {
+        let mut channel = self.open_session().await?;
+        channel.get().exec(true, command).await?;
+        Ok(channel.take().into_stream())
     }
 
     /// Runs `command` (POSIX shell, run by `sh` whatever the login shell) and collects its output.
     pub async fn exec(&self, command: &str, stdin: Option<&[u8]>) -> IdeResult<ExecOutput> {
-        let mut channel = self.handle.channel_open_session().await.map_err(|e| self.failed(e))?;
-        channel.exec(true, crate::shell::posix_command(command)).await.map_err(|e| self.failed(e))?;
+        self.exec_raw(&crate::shell::posix_command(command), stdin).await
+    }
+
+    /// [`Self::exec`] with `command` handed to the login shell as it is (a Windows host).
+    pub async fn exec_raw(&self, command: &str, stdin: Option<&[u8]>) -> IdeResult<ExecOutput> {
+        let mut channel = self.open_session().await.map_err(|e| self.failed(e))?;
+        channel.get().exec(true, command).await.map_err(|e| self.failed(e))?;
         if let Some(input) = stdin {
-            channel.data(input).await.map_err(|e| self.failed(e))?;
+            channel.get().data(input).await.map_err(|e| self.failed(e))?;
         }
-        channel.eof().await.map_err(|e| self.failed(e))?;
+        channel.get().eof().await.map_err(|e| self.failed(e))?;
         let mut out = ExecOutput::default();
         loop {
             // After the exit status, output still in flight is read until the channel goes quiet: a
             // background child that inherited stdout keeps the channel open past the exit (as in `spawn`).
             let msg = match out.code {
-                None => channel.wait().await,
-                Some(_) => tokio::time::timeout(EXIT_DRAIN, channel.wait()).await.ok().flatten(),
+                None => channel.get().wait().await,
+                Some(_) => tokio::time::timeout(EXIT_DRAIN, channel.get().wait()).await.ok().flatten(),
             };
             match msg {
                 Some(ChannelMsg::Data { data }) => out.stdout.extend_from_slice(&data),
@@ -428,8 +520,7 @@ impl Session {
                 None => break,
             }
         }
-        // Closed here, the channel doesn't stay open on the server for that child.
-        let _ = channel.close().await;
+        // The channel closes here: it doesn't stay open on the server for that child.
         Ok(out)
     }
 
@@ -442,19 +533,20 @@ impl Session {
         pty: Option<(u16, u16)>,
         on_output: Box<dyn FnMut(Output<'_>) + Send>,
     ) -> IdeResult<RemoteProcess> {
-        let channel = self.handle.channel_open_session().await.map_err(|e| self.failed(e))?;
+        let mut channel = self.open_session().await.map_err(|e| self.failed(e))?;
         if let Some((cols, rows)) = pty {
             channel
+                .get()
                 .request_pty(true, "xterm-256color", u32::from(cols), u32::from(rows), 0, 0, &[])
                 .await
                 .map_err(|e| self.failed(e))?;
         }
         if command.is_empty() {
-            channel.request_shell(true).await.map_err(|e| self.failed(e))?;
+            channel.get().request_shell(true).await.map_err(|e| self.failed(e))?;
         } else {
-            channel.exec(true, crate::shell::posix_command(command)).await.map_err(|e| self.failed(e))?;
+            channel.get().exec(true, crate::shell::posix_command(command)).await.map_err(|e| self.failed(e))?;
         }
-        let (mut read, write) = channel.split();
+        let (mut read, write) = channel.take().split();
         let (tx, rx) = oneshot::channel();
         let hangup = Arc::new(tokio::sync::Notify::new());
         let hung_up = hangup.clone();
@@ -623,11 +715,15 @@ impl Session {
 
     /// An SFTP session on its own channel.
     pub async fn sftp(&self) -> IdeResult<russh_sftp::client::SftpSession> {
-        let channel = self.handle.channel_open_session().await.map_err(|e| self.failed(e))?;
-        channel.request_subsystem(true, "sftp").await.map_err(|e| self.failed(e))?;
-        russh_sftp::client::SftpSession::new(channel.into_stream())
+        russh_sftp::client::SftpSession::new(self.sftp_stream().await?)
             .await
             .map_err(|e| io(format!("SFTP is not available on {}: {e}", self.label)))
+    }
+
+    pub(crate) async fn sftp_stream(&self) -> IdeResult<ChannelStream<Msg>> {
+        let mut channel = self.open_session().await.map_err(|e| self.failed(e))?;
+        channel.get().request_subsystem(true, "sftp").await.map_err(|e| self.failed(e))?;
+        Ok(channel.take().into_stream())
     }
 
     fn failed(&self, e: russh::Error) -> IdeError {
@@ -771,7 +867,7 @@ async fn remote_forward(channel: russh::Channel<Msg>, reply: client::ChannelOpen
 
 #[derive(Debug)]
 enum HostKeyIssue {
-    Unknown(PublicKey),
+    Unknown(Box<PublicKey>),
     Changed(usize),
 }
 
@@ -802,7 +898,7 @@ impl client::Handler for Client {
             Ok(false) | Err(_) if self.host_key_policy == HostKeyPolicy::AcceptNew && self.learn(&key) => {
                 return Ok(true);
             }
-            Ok(false) | Err(_) => HostKeyIssue::Unknown(key),
+            Ok(false) | Err(_) => HostKeyIssue::Unknown(Box::new(key)),
         };
         *self.issue.lock() = Some(issue);
         Ok(false)
@@ -951,8 +1047,11 @@ fn spawn_proxy_command(command: &str) -> Result<ProxyStream, std::io::Error> {
     Ok(ProxyStream { child, stdin, stdout, stderr: stderr_buf })
 }
 
-async fn connect_first_hop(hop: &Hop, known_hosts: &Path) -> Result<Connected, ConnectError> {
-    if let Some(command) = hop.proxy_command.as_deref() {
+async fn connect_first_hop(hop: &Hop, proxy: Option<&Proxy>, known_hosts: &Path) -> Result<Connected, ConnectError> {
+    if let Some(proxy) = proxy {
+        let stream = proxy.connect(&hop.host, hop.port).await?;
+        connect(hop, known_hosts, Some(stream)).await
+    } else if let Some(command) = hop.proxy_command.as_deref() {
         let stream = spawn_proxy_command(command).map_err(|e| {
             ConnectError::Other(io(format!("cannot start ProxyCommand for {}:{}: {e}", hop.host, hop.port)))
         })?;
@@ -981,7 +1080,7 @@ where
 {
     let config = Arc::new(client::Config {
         inactivity_timeout: None,
-        keepalive_interval: Some(Duration::from_secs(30)),
+        keepalive_interval: Some(Duration::from_secs(10)),
         keepalive_max: 3,
         nodelay: true,
         preferred: hop.algorithms.preferred(),
@@ -1008,7 +1107,7 @@ where
         Some(HostKeyIssue::Unknown(key)) => ConnectError::UnknownHostKey(Box::new(UnknownHostKey {
             host: hop.host.clone(),
             port: hop.port,
-            key,
+            key: *key,
             known_hosts: hop.known_hosts.clone(),
         })),
         Some(HostKeyIssue::Changed(line)) => ConnectError::Other(IdeError::new(
@@ -1197,10 +1296,16 @@ async fn authenticate(
             with_key(handle, user, key).await
         }
         SshAuth::OpenSsh => {
-            if let Ok(result) = handle.authenticate_none(user).await
-                && auth_progress(&result)
-            {
-                return Ok(result);
+            if let Ok(result) = handle.authenticate_none(user).await {
+                if auth_progress(&result) {
+                    return Ok(result);
+                }
+                #[cfg(target_os = "macos")]
+                if let client::AuthResult::Failure { remaining_methods, .. } = result
+                    && let Some(auth) = gssapi::authenticate(handle, hop, &remaining_methods).await?
+                {
+                    return Ok(auth);
+                }
             }
             let refused = match with_agent(handle, hop).await {
                 AgentAuth::Accepted(result) => return Ok(result),

@@ -91,6 +91,213 @@ All 1 tests passed.
     expect(r.summary).toEqual({ passed: 1, skipped: 1, failed: 0 });
   });
 
+  it("does not take a printed line that ends like a status for the result", () => {
+    // Output of Zig 0.17.1, paths shortened.
+    const r = results(
+      zigParser(),
+      `1/6 main.test.ok line then fail...step one OK
+FAIL (Boom)
+/work/main.zig:3:57: 0x1041bb083 in test.ok line then fail (test)
+test "ok line then fail" { print("step one OK\\n", .{}); return error.Boom; }
+                                                        ^
+2/6 main.test.ok line then more then fail...step one OK
+step two
+FAIL (Boom)
+/work/main.zig:4:77: 0x1041bae77 in test.ok line then more then fail (test)
+test "ok line then more then fail" { print("step one OK\\nstep two\\n", .{}); return error.Boom; }
+                                                                            ^
+3/6 main.test.fail line then ok...FAIL (Old)
+OK
+4/6 main.test.skip line then skip...SKIP
+SKIP
+5/6 main.test.ok in source...x
+FAIL (Boom)
+/work/main.zig:9:42: 0x1041ba643 in test.ok in source (test)
+test "ok in source" { print("x\\n", .{}); return error.Boom; // OK
+                                         ^
+6/6 main.test.last...done OK
+OK
+2 passed; 1 skipped; 3 failed.
+error: the following test command failed with exit code 1:
+/work/.zig-cache/o/a0e7e8a44b332183494255e758c8e22a/test --seed=0x7fc40a5b
+`,
+    );
+    const first = leaf(r, "main", "ok line then fail")!;
+    expect(first.own).toBe("failed");
+    expect(first.output[0]).toBe("step one OK");
+    expect(first.location).toEqual({ path: "/work/main.zig", line: 3, col: 57, resolve: "path" });
+    const second = leaf(r, "main", "ok line then more then fail")!;
+    expect(second.own).toBe("failed");
+    expect(second.output.slice(0, 2)).toEqual(["step one OK", "step two"]);
+    expect(leaf(r, "main", "fail line then ok")).toMatchObject({ own: "passed", output: ["FAIL (Old)"] });
+    expect(leaf(r, "main", "skip line then skip")).toMatchObject({ own: "skipped", output: ["SKIP"] });
+    expect(leaf(r, "main", "ok in source")?.own).toBe("failed");
+    expect(leaf(r, "main", "last")).toMatchObject({ own: "passed", output: ["done OK"] });
+    expect(r.counts()).toMatchObject({ passed: 2, skipped: 1, failed: 3, running: 0 });
+    expect(r.summary).toEqual({ passed: 2, skipped: 1, failed: 3 });
+  });
+
+  it("reads the status after the last of several printed lines", () => {
+    const r = results(
+      zigParser(),
+      `1/3 main.test.passes...line one
+line twoOK
+2/3 main.test.fails...a
+bFAIL (Boom)
+/work/main.zig:8:53: 0x1041ba84f in test.fails (test)
+    return error.Boom;
+    ^
+3/3 main.test.last...x OK
+yOK
+2 passed; 0 skipped; 1 failed.
+`,
+    );
+    expect(leaf(r, "main", "passes")).toMatchObject({ own: "passed", output: ["line one", "line two"] });
+    const failed = leaf(r, "main", "fails")!;
+    expect(failed.own).toBe("failed");
+    expect(failed.output).toEqual(["a", "b", "return error.Boom;", "^"]);
+    expect(failed.location).toMatchObject({ path: "/work/main.zig", line: 8 });
+    expect(leaf(r, "main", "last")).toMatchObject({ own: "passed", output: ["x OK", "y"] });
+  });
+
+  it("keeps the result of a test whose leak is reported after it", () => {
+    const r = results(
+      zigParser(),
+      `1/2 main.test.leaks...hiOK
+[SafeAllocator] (err): leaked [addr: 10a800010, len: 3 (0x3) align: 1] allocated at: 
+/work/main.zig:11:57: 0x1041ba35b in test.leaks (test)
+    const a = try std.testing.allocator.alloc(u8, 3); // SKIP
+                                                        ^
+???:?:?: 0x198e20f8f in start (/usr/lib/dyld)
+
+2/2 main.test.last...OK
+All 2 tests passed.
+1 errors were logged.
+1 tests leaked memory.
+`,
+    );
+    const leaks = leaf(r, "main", "leaks")!;
+    expect(leaks.own).toBe("passed");
+    expect(leaks.output[0]).toBe("hi");
+    expect(leaks.location).toBeUndefined();
+    expect(leaf(r, "main", "last")).toMatchObject({ own: "passed", output: [] });
+  });
+
+  it("does not pass a test that panics after printing OK", () => {
+    const r = results(
+      zigParser(),
+      `1/2 panic.test.a...OK
+2/2 panic.test.panics after ok...step OK
+thread 12068383 panic: bad
+/work/panic.zig:3:61: 0x10444a15f in test.panics after ok (test)
+    @panic("bad");
+    ^
+error: the following test command terminated with signal ABRT:
+`,
+    );
+    expect(leaf(r, "panic", "a")?.own).toBe("passed");
+    const panicked = leaf(r, "panic", "panics after ok")!;
+    expect(panicked.own).toBe("running");
+    expect(panicked.output.slice(0, 2)).toEqual(["step OK", "thread 12068383 panic: bad"]);
+    r.finish(1);
+    expect(panicked.own).toBe("skipped");
+  });
+
+  it("settles a run cut short: a printed OK is output, a failure stays", () => {
+    const passed = results(zigParser(), "1/2 main.test.a...step OK");
+    expect(leaf(passed, "main", "a")).toMatchObject({ own: "running", output: ["step OK"] });
+    const failed = results(
+      zigParser(),
+      "1/2 main.test.a...FAIL (Boom)\n/work/main.zig:3:5: 0x1041bb083 in test.a (test)",
+    );
+    expect(leaf(failed, "main", "a")).toMatchObject({ own: "failed", location: { line: 3 } });
+  });
+
+  it("keeps a traced failure when stdout or a C source line ending in OK comes after it", () => {
+    const late = results(
+      zigParser(),
+      `1/1 main.test.a...FAIL (Boom)
+/work/main.zig:3:5: 0x1041bb083 in test.a (test)
+    return error.Boom;
+    ^
+step OK
+0 passed; 0 skipped; 1 failed.
+`,
+    );
+    expect(leaf(late, "main", "a")).toMatchObject({ own: "failed", location: { line: 3 } });
+    const c = results(
+      zigParser(),
+      `1/1 main.test.a...FAIL (Boom)
+[SafeAllocator] (err): leaked [addr: 10a800010, len: 3 (0x3) align: 1] allocated at: 
+/work/lib.c:12:5: 0x1041bb083 in cb (lib.c)
+    return alloc(n); // OK
+    ^
+/work/main.zig:11:57: 0x1041ba35b in test.a (test)
+    call();
+    ^
+0 passed; 0 skipped; 1 failed.
+`,
+    );
+    expect(leaf(c, "main", "a")?.own).toBe("failed");
+    // The allocation is not where the test failed.
+    expect(leaf(c, "main", "a")?.location).toBeUndefined();
+  });
+
+  it("links a failure that follows a leak message the test logged itself", () => {
+    const r = results(
+      zigParser(),
+      `1/1 main.test.a...step OK
+[pool] (err): leaked 3 items
+FAIL (Boom)
+/work/main.zig:3:5: 0x1041bb083 in test.a (test)
+    return error.Boom;
+    ^
+0 passed; 0 skipped; 1 failed.
+`,
+    );
+    expect(leaf(r, "main", "a")).toMatchObject({ own: "failed", location: { line: 3 } });
+  });
+
+  it("does not take printed counts for the end of the run", () => {
+    const r = results(
+      zigParser(),
+      `1/2 main.test.a...case OK
+1 passed; 0 skipped; 0 failed.
+FAIL (Boom)
+2/2 main.test.b...case OK
+All 1 tests passed.
+FAIL (Boom)
+0 passed; 0 skipped; 2 failed.
+`,
+    );
+    expect(leaf(r, "main", "a")?.own).toBe("failed");
+    expect(leaf(r, "main", "b")?.own).toBe("failed");
+    expect(r.summary).toEqual({ passed: 0, skipped: 0, failed: 2 });
+  });
+
+  it("gives no result to a crashed test when another binary or the build summary follows", () => {
+    const r = results(
+      zigParser(),
+      `1/2 a.test.x...step OK
+thread 1 panic: bad
+1/1 b.test.y...step OK
+thread 1 panic: bad
+Build Summary: 1/3 steps succeeded (1 failed); 4/5 tests passed (1 failed)
+`,
+    );
+    expect(leaf(r, "a", "x")?.own).toBe("running");
+    expect(leaf(r, "b", "y")?.own).toBe("running");
+    expect(r.summary).toEqual({ passed: 4, failed: 1 });
+  });
+
+  it("does not fail a stopped test that printed a line ending in FAIL", () => {
+    const r = results(zigParser(), "1/1 main.test.a...expected FAIL (Old)\nwaiting for server");
+    expect(leaf(r, "main", "a")).toMatchObject({
+      own: "running",
+      output: ["expected FAIL (Old)", "waiting for server"],
+    });
+  });
+
   it("parses zig build test failure blocks (the build runner's captured output)", () => {
     const r = results(
       zigParser(),
@@ -156,7 +363,8 @@ describe("zig framework selection", () => {
   it("selects the zig parser for zig test configurations", () => {
     expect(frameworkFor(test(["build", "test"]))).toBe("zig");
     expect(frameworkFor(test(["test", "src/calc.zig", "--test-filter", "adds"]))).toBe("zig");
-    const events = createTestParser(test(["test", "calc.zig"])).feed("1/1 calc.test.adds two numbers...OK");
+    const parser = createTestParser(test(["test", "calc.zig"]));
+    const events = parseAll(parser, "1/1 calc.test.adds two numbers...OK\nAll 1 tests passed.\n");
     expect(events).toEqual([
       { type: "start", path: ["calc", "adds two numbers"] },
       { type: "result", path: ["calc", "adds two numbers"], status: "passed" },

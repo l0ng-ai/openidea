@@ -137,7 +137,8 @@ pub(crate) fn dormant_tab_from_path_with_name(
             .unwrap_or(&remote.path)
             .to_owned();
         let remote_host = match &remote.target {
-            crate::remote_dev::RemoteTarget::Ssh { config } => Some(config.clone()),
+            crate::remote_dev::RemoteTarget::Ssh { config }
+            | crate::remote_dev::RemoteTarget::SshDevContainer { ssh: config, .. } => Some(config.clone()),
             crate::remote_dev::RemoteTarget::Wsl { distro } => Some(distro.clone()),
             crate::remote_dev::RemoteTarget::DevContainer { .. } | crate::remote_dev::RemoteTarget::Iroh { .. } => None,
         };
@@ -1014,6 +1015,12 @@ async fn wake_next_dormant(app: AppHandle, first: String, _guard: SuccessorWakeG
 /// instead of waking one; File -> Close Project detaches normally so a dormant sibling wakes.
 pub fn leave_on_project_close(app: &AppHandle, caller: &str) {
     let state = app.state::<WindowsState>();
+    // The window closes right after its project (`window_group_keep_until_close`): it stays a tab, as
+    // with Close Tab. Destroying a full-screen window while AppKit still moves it into a Space of its
+    // own crashes WebKit's display link or leaves the native window behind.
+    if state.is_single_tab_close(caller) && !state.is_closing(caller) {
+        return;
+    }
     if !state.quitting() && state.is_whole_window_close(caller) {
         let mut groups = state.groups.lock();
         if let Some(group) = groups.group(caller).cloned() {

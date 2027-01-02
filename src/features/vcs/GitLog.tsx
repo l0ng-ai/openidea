@@ -1,5 +1,8 @@
 import { tx } from "@/platform/i18n";
+import { isOpenable } from "@/platform/openUrl";
+import { findOutputLinks } from "@/platform/outputLinks";
 import { executeAction } from "@/platform/actions";
+import { useFormFactor } from "@/platform/formFactor";
 import { call, commands } from "@/platform/ipc";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import {
@@ -10,19 +13,19 @@ import {
   SplitHandle,
   SplitPanel,
   T,
+  lazyComponent,
   Tabs,
   useFrozenWhileWindowResizes,
 } from "@/ui";
 import { copySelectionOnKeyDown } from "@/ui/selectableText";
 import { useSelectionVisibility } from "@/ui/useSelectionBoundary";
 import { spanStyle } from "@/ui/ansi";
+import { segmentSpans } from "@/ui/spanSegments";
+import { usePaneShown } from "@/workbench/contributions";
 import clsx from "clsx";
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { LocalChangesView, StashContent, tabItems, useStashTabCounts } from "./CommitView";
+import { memo, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { tabItems, useStashTabCounts } from "./contentTabs";
 import styles from "./GitLog.module.css";
-import { WorktreesPanel } from "./WorktreesPanel";
-import { SvnIncomingPanel } from "./svnIncoming";
-import { SvnWorkingCopiesPanel } from "./svnWorkingCopies";
 import { closeSvnUpdate, isSvnUpdateTab, SvnUpdateInfo, useSvnUpdates } from "./svnUpdateInfo";
 
 /** Closes a Subversion update's Update Info tab, showing the Log if it was shown. */
@@ -45,6 +48,7 @@ import { LogScope } from "./LogScope";
 import {
   closeLogTab,
   initLogBranchFilter,
+  logBranchFilterPending,
   isLogTab,
   logState,
   refsSignature,
@@ -54,9 +58,17 @@ import {
 } from "./logStore";
 import { branchesByRepo } from "./multiRoot";
 import { stripSlash } from "./model";
-import { clearConsole, useVcsConsole } from "./ops";
+import { VcsLink } from "./issueLinks";
+import { clearConsole, useVcsConsole, type ConsoleLine } from "./ops";
 import { loadBranches, refreshNow, useAnyGit, useVcs, vcsKindOf } from "./store";
 import { UnavailableReposBanner } from "./UnavailableReposBanner";
+
+// Panels of the tabs beside the log: each loads when its tab is first selected.
+const LocalChangesView = lazyComponent(() => import("./CommitView").then((m) => m.LocalChangesView));
+const StashContent = lazyComponent(() => import("./CommitView").then((m) => m.StashContent));
+const WorktreesPanel = lazyComponent(() => import("./WorktreesPanel").then((m) => m.WorktreesPanel));
+const SvnIncomingPanel = lazyComponent(() => import("./svnIncoming").then((m) => m.SvnIncomingPanel));
+const SvnWorkingCopiesPanel = lazyComponent(() => import("./svnWorkingCopies").then((m) => m.SvnWorkingCopiesPanel));
 
 /** Tab between the log's main widgets. Fields, toolbars and the ends keep native traversal. */
 function onLogTab(e: KeyboardEvent<HTMLDivElement>) {
@@ -97,14 +109,15 @@ function useGitTabs() {
     hasSvn,
     svnUpdates,
   });
-  return { tabs, shown: shownTab(tab, tabs, combine) };
+  const shown = shownTab(tab, tabs, combine);
+  return { tabs, shown, canOpenLog: available && anyGit && isLogTab(shown, logTabs) };
 }
 
 /** Tool window header: [Local Changes / Stash…] Log, log tabs, Console and Worktrees content tabs. */
 export function GitTabs() {
   const available = useVcs((s) => s.available);
   const external = useGitLog((s) => s.logTabs.some((t) => t.id === s.tab && t.readOnly));
-  const { tabs, shown } = useGitTabs();
+  const { tabs, shown, canOpenLog } = useGitTabs();
   const system = useConsoleSystem();
   if (!available && !external) return null;
   return (
@@ -117,6 +130,7 @@ export function GitTabs() {
       aria-label={system === "git" ? "Git" : system === "subversion" ? "Subversion" : tx("Version Control")}
       panelIdPrefix="openidea-git"
       items={tabItems(tabs)}
+      trailing={canOpenLog && <IconButton icon="plus" size="small" action="vcs.log.newTab" actionArg={shown} />}
     />
   );
 }
@@ -190,7 +204,8 @@ export function GitToolWindow() {
 export function LogView() {
   const scope = useContext(LogIdContext);
   const shown = useGitLog((s) => s.shownLog);
-  const active = !scope || scope === shown;
+  const paneShown = usePaneShown();
+  const active = (!scope || scope === shown) && paneShown;
   const version = useVcs((s) => s.version);
   const refsVersion = useVcs((s) => s.refsVersion);
   const commits = useGitLog((s) => s.commits);
@@ -213,9 +228,11 @@ export function LogView() {
     const tab = s.logTabs.find((t) => t.id === (scope ?? s.shownLog));
     return tab?.kind === "history" && stripSlash(tab.target) !== tab.repo ? tab.target : null;
   });
+  // History Up to Here is a file's, whatever is at its path now.
+  const upToCommit = useGitLog((s) => !!s.logTabs.find((t) => t.id === (scope ?? s.shownLog))?.revision);
   const [filePath, setFilePath] = useState<string | null>(null);
   useEffect(() => {
-    if (!historyPath) return;
+    if (!historyPath || upToCommit) return;
     let live = true;
     void call(commands.fsEntryKind(historyPath))
       .catch(() => null)
@@ -225,7 +242,7 @@ export function LogView() {
     return () => {
       live = false;
     };
-  }, [historyPath]);
+  }, [historyPath, upToCommit]);
   const branchesLoaded = useVcs((s) => s.branchesLoaded);
   const statusLoaded = useVcs((s) => s.statusLoaded);
   const storeLoading = useVcs((s) => s.loading);
@@ -290,7 +307,7 @@ export function LogView() {
     };
   }, [repo, repoKey, refsVersion, serverRefsToken, readOnly, scope, statusLoaded, storeLoading]);
   useEffect(() => {
-    if (!readOnly) return;
+    if (!readOnly || !active) return;
     let live = true;
     let externalVersion: string | null = null;
     let refsVersionSupported = typeof commands.vcsRefsVersion === "function";
@@ -335,7 +352,7 @@ export function LogView() {
       live = false;
       clearInterval(timer);
     };
-  }, [repo, readOnly, scope]);
+  }, [repo, readOnly, scope, active]);
 
   // On mount, when the window switches to another project and when another of its
   // repositories is selected (its branches are needed to notice its refs moving).
@@ -347,7 +364,9 @@ export function LogView() {
     const state = logState(scope ?? undefined);
     if (mounted.current || !state.loading) void reloadLog({ preserve: state.commits.length > 0 }, scope ?? undefined);
     mounted.current = true;
-    if (!readOnly) void loadBranches(false).catch(() => undefined);
+    // On a phone only a remembered branch needs the list, to confirm it exists; the Branches panel reads its own.
+    const needed = useFormFactor.getState().formFactor !== "phone" || logBranchFilterPending();
+    if (!readOnly && needed) void loadBranches(false).catch(() => undefined);
   }, [root, repo, readOnly, scope]);
 
   // Once the repository's branches are known, settle the branch filter (the
@@ -376,7 +395,7 @@ export function LogView() {
       void reloadLog({ preserve: true });
   }, [version, active, serverRefsToken]);
 
-  if (historyPath && historyPath === filePath)
+  if (historyPath && (upToCommit || historyPath === filePath))
     return (
       // Its own layout per preview location, so each keeps its sizes (IDEA: vcs.history.diff.splitter.proportion).
       <SplitGroup
@@ -412,7 +431,7 @@ export function LogView() {
         {historyDiff && (
           <>
             <SplitHandle aria-label={tx("Diff")} />
-            <SplitPanel id="diff" style={PANE_STYLE} defaultSize="30%" minSize="15%">
+            <SplitPanel id="diff" lazy style={PANE_STYLE} defaultSize="30%" minSize="15%">
               <FileHistoryDiffPreview commits={commits} target={historyPath} />
             </SplitPanel>
           </>
@@ -432,13 +451,13 @@ export function LogView() {
     >
       {showBranches && (
         <>
-          <SplitPanel id="branches" style={PANE_STYLE} defaultSize="18%" minSize="120px">
+          <SplitPanel id="branches" lazy style={PANE_STYLE} defaultSize="18%" minSize="120px">
             <BranchesPanel />
           </SplitPanel>
           <SplitHandle />
         </>
       )}
-      <SplitPanel id="commits" style={PANE_STYLE} defaultSize="54%" minSize="25%">
+      <SplitPanel id="commits" first style={PANE_STYLE} defaultSize="54%" minSize="25%">
         <div className={styles.log}>
           <FilterBar />
           {!readOnly && repo.length > 0 && <UnavailableReposBanner />}
@@ -512,6 +531,33 @@ function useConsoleSystem(): "git" | "subversion" | "mixed" {
   });
 }
 
+/** Console lines are immutable. Only scan newly appended output for web links. */
+const ConsoleText = memo(function ConsoleText({ line }: { line: ConsoleLine }) {
+  const { text, spans } = line;
+  const links = text.includes("://")
+    ? findOutputLinks(text).filter((link) => link.kind === "url" && isOpenable(link.url))
+    : [];
+  if (!spans && !links.length) return text;
+  const parts = segmentSpans(spans ?? [{ text }], links);
+  return parts.map(({ text: part, style, link }, i) => {
+    if (link?.kind === "url") {
+      // An ANSI colour change inside a URL must not create a second focus or click target.
+      if (parts[i - 1]?.link === link) return null;
+      return <VcsLink key={link.start} url={link.url} text={link.url} />;
+    }
+    // A background alone keeps the default foreground even on an error line.
+    return (
+      <span
+        // oxlint-disable-next-line react/no-array-index-key -- positions in an immutable line are stable
+        key={`text-${i}`}
+        style={style.bg && !style.fg ? { ...spanStyle(style), color: "var(--fg)" } : spanStyle(style)}
+      >
+        {part}
+      </span>
+    );
+  });
+});
+
 function ConsoleView() {
   const lines = useVcsConsole((s) => s.lines);
   const system = useConsoleSystem();
@@ -560,19 +606,7 @@ function ConsoleView() {
             {l.kind === "cmd" && (
               <span className={styles.time}>{new Date(l.time).toLocaleTimeString(undefined, { hour12: false })} </span>
             )}
-            {l.spans
-              ? l.spans.map((s, i) => (
-                  // A background without a colour of its own keeps the default text colour, as in
-                  // a terminal, not the red of an error line.
-                  <span
-                    // oxlint-disable-next-line react/no-array-index-key -- ANSI spans repeat; position in an immutable line is stable
-                    key={i}
-                    style={s.bg && !s.fg ? { ...spanStyle(s), color: "var(--fg)" } : spanStyle(s)}
-                  >
-                    {s.text}
-                  </span>
-                ))
-              : l.text}
+            <ConsoleText line={l} />
           </div>
         ))}
       </div>

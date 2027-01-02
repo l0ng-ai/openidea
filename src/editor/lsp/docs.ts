@@ -4,7 +4,8 @@
  * walk the history, Edit Source (F4) jumps to the declaration, and F1 on a
  * focused popup moves it to the Documentation tool window, which then shows
  * F1's documentation instead of a popup while it is open. The hover's
- * documentation is the same view with its own history.
+ * documentation is the same view with its own history. Pinning ("Keep This
+ * Documentation") keeps the window's content until the pin is released.
  */
 import { openCodeLocation } from "@/editor/api";
 import { create, createStore, type StoreApi } from "zustand";
@@ -47,6 +48,21 @@ interface DocWindowState extends DocHistory {
 
 export const useDocWindow = create<DocWindowState>(() => ({ entries: [], index: 0, themeClasses: "" }));
 
+interface DocWindowOptions {
+  /** Keep This Documentation: F1 and auto-update requests do not replace the shown content. */
+  pinned: boolean;
+}
+
+export const useDocWindowOptions = create<DocWindowOptions>(() => ({ pinned: false }));
+
+export function docWindowPinned(): boolean {
+  return useDocWindowOptions.getState().pinned;
+}
+
+export function setDocWindowPinned(pinned: boolean) {
+  useDocWindowOptions.setState({ pinned });
+}
+
 export function docWindowVisible(): boolean {
   try {
     return toolWindowService().isVisible(DOCUMENTATION_WINDOW);
@@ -55,10 +71,15 @@ export function docWindowVisible(): boolean {
   }
 }
 
-/** Shows `entry` in the Documentation tool window (a new history step). */
+/**
+ * Shows `entry` in the Documentation tool window (a new history step) unless pinned.
+ * An already visible window only gets the new content: showing it again would make it
+ * the last-used tool window and persist the layout on every auto-update.
+ */
 export function showInDocWindow(entry: DocEntry, themeClasses: string) {
+  if (docWindowPinned()) return;
   useDocWindow.setState((s) => ({ ...pushHistory(s, entry), themeClasses: themeClasses || s.themeClasses }));
-  toolWindowService().show(DOCUMENTATION_WINDOW, false);
+  if (!docWindowVisible()) toolWindowService().show(DOCUMENTATION_WINDOW, false);
 }
 
 /** F1 on a focused documentation popup: the popup's (or the hover's) history moves to the tool window. */
@@ -195,11 +216,35 @@ async function docAt(target: { path: string; line: number; col: number }): Promi
   });
 }
 
-/** Shows `target`'s documentation as the next history step; without any, opens its source. */
+function normalizeDocPath(path: string): string {
+  const slashed = path.replaceAll("\\", "/");
+  return /^[A-Za-z]:\//.test(slashed) ? `${slashed[0]!.toLowerCase()}${slashed.slice(1)}` : slashed;
+}
+
+function sameDocTarget(loc: Location | null, target: DocTarget): boolean {
+  return (
+    loc !== null && normalizeDocPath(loc.path) === normalizeDocPath(target.path) && loc.range.start.line === target.line
+  );
+}
+
+function sameDocMarkup(a: DocEntry, b: DocEntry): boolean {
+  return a.markup.kind === b.markup.kind && a.markup.value === b.markup.value;
+}
+
+/** Shows `target`'s documentation as the next history step; without distinct documentation, opens its source. */
 async function followTo(host: DocHost, target: DocTarget) {
+  const before = history(host);
+  const currentBefore = before?.entries[before.index];
+  const currentLoc = (await currentBefore?.source?.().catch(() => null)) ?? null;
+  if (!before || sameDocTarget(currentLoc, target)) {
+    closeHost(host);
+    void openCodeLocation(target.path, { line: target.line, col: target.col });
+    return;
+  }
   const entry = await docAt(target).catch(() => null);
   const h = history(host);
-  if (!entry || !h) {
+  const current = h?.entries[h.index];
+  if (!entry || !h || (current && sameDocMarkup(current, entry))) {
     closeHost(host);
     void openCodeLocation(target.path, { line: target.line, col: target.col });
     return;

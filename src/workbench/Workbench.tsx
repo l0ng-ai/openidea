@@ -6,7 +6,7 @@
  */
 import { useSyncExternalStore } from "react";
 import { useEditorRegistry } from "@/editor/api";
-import { Breadcrumbs } from "@/editor/core";
+import { lazyComponent } from "@/ui/lazy";
 import { basename, useProject } from "@/platform/project";
 import {
   cancelRemoteConnect,
@@ -24,6 +24,7 @@ import { useT, useTx } from "@/platform/i18n";
 import { Button, ProgressBar, T } from "@/ui";
 import { useAppIcon } from "@/platform/appIcon";
 import { useDistractionFree } from "./distractionFree";
+import { usePresentationMode } from "./presentationMode";
 import { useFormFactor } from "@/platform/formFactor";
 import { MobileShell } from "./mobile/MobileShell";
 import { EditorArea } from "./EditorArea";
@@ -39,6 +40,8 @@ import { WindowResizeHandles } from "./WindowResizeHandles";
 import { useContributions, useStandaloneEditor } from "./contributions";
 import styles from "./Workbench.module.css";
 
+const Breadcrumbs = lazyComponent(() => import("@/editor/core/view/StatusItems").then((m) => m.Breadcrumbs));
+
 /** View › Appearance switches (`appearance.showMainToolbar`, `appearance.showStatusBar`), shown by default. */
 function useAppearanceFlag(key: "showMainToolbar" | "showStatusBar"): boolean {
   return useProject((s) => s.settings?.appearance?.[key] !== false);
@@ -52,21 +55,28 @@ function useNavigationBarPosition(): NavigationBarPosition {
   return position === "top" || position === "statusBar" || position === "hidden" ? position : "statusBar";
 }
 
+/** Distraction Free Mode and Presentation Mode hide the toolbar, navigation bar, project tabs and status bar. */
+function useEditorOnly(): boolean {
+  const distractionFree = useDistractionFree((s) => s.active);
+  const presentation = usePresentationMode((s) => s.active);
+  return distractionFree || presentation;
+}
+
 /** LightEdit: editor tabs only; no tool windows, toolbar widgets or project status items. */
 function LightEditFrame({ title }: { title?: string }) {
   const path = useEditorRegistry((s) => s.active?.ctx.path);
-  const distractionFree = useDistractionFree((s) => s.active);
+  const editorOnly = useEditorOnly();
   const statusBar = useAppearanceFlag("showStatusBar");
   const name = path ? (isUntitledUri(path) ? untitledTitle(path) : basename(path)) : "LightEdit";
   return (
     <>
-      <TitleBar lightEdit compact={distractionFree} title={title ?? name} />
+      <TitleBar lightEdit compact={editorOnly} title={title ?? name} />
       <main className={styles.lightEdit} data-light-edit>
         <div className={styles.lightEditIsland}>
           <EditorArea />
         </div>
       </main>
-      {!distractionFree && statusBar && <StatusBar lightEdit />}
+      {!editorOnly && statusBar && <StatusBar lightEdit />}
     </>
   );
 }
@@ -76,6 +86,7 @@ function ProjectOpening({ path }: { path: string }) {
   const t = useT();
   const tx = useTx();
   const remoteProgress = useRemoteProgress((s) => (s.location === path ? s.progress : null));
+  const previews = useContributions((s) => s.openingPreviews);
   const label = t("app.project.opening", { name: openingDisplayName(path) });
   const displayPath = openingDisplayPath(path);
   const stageText = remoteProgress
@@ -93,30 +104,35 @@ function ProjectOpening({ path }: { path: string }) {
     <div className={styles.opening} data-project-opening>
       <TitleBar />
       <WindowGroupTabs />
-      <div className={styles.openingBody} role="status" aria-label={label}>
-        <div className={styles.openingBrand} aria-hidden="true">
-          <img className={styles.openingLogo} src={logo} alt="" draggable={false} />
-          <span>OpenIDEA</span>
+      <div className={styles.openingMain}>
+        {[...previews.values()].map(({ id, component: Preview }) => (
+          <Preview key={id} location={path} />
+        ))}
+        <div className={styles.openingBody} role="status" aria-label={label}>
+          <div className={styles.openingBrand} aria-hidden="true">
+            <img className={styles.openingLogo} src={logo} alt="" draggable={false} />
+            <span>OpenIDEA</span>
+          </div>
+          {remoteProgress ? (
+            <ProgressBar
+              value={remoteProgress.fraction}
+              className={styles.openingRemoteProgress}
+              aria-label={stageText ?? label}
+            />
+          ) : (
+            <ProgressBar className={styles.openingProgress} aria-label={label} />
+          )}
+          <div className={styles.openingTitle}>{label}</div>
+          {stageText && <div className={styles.openingStage}>{stageText}</div>}
+          <div className={styles.openingPath} title={displayPath}>
+            {displayPath}
+          </div>
+          {remoteProgress && (
+            <Button size="small" onClick={onCancel}>
+              <T>Cancel</T>
+            </Button>
+          )}
         </div>
-        {remoteProgress ? (
-          <ProgressBar
-            value={remoteProgress.fraction}
-            className={styles.openingRemoteProgress}
-            aria-label={stageText ?? label}
-          />
-        ) : (
-          <ProgressBar className={styles.openingProgress} aria-label={label} />
-        )}
-        <div className={styles.openingTitle}>{label}</div>
-        {stageText && <div className={styles.openingStage}>{stageText}</div>}
-        <div className={styles.openingPath} title={displayPath}>
-          {displayPath}
-        </div>
-        {remoteProgress && (
-          <Button size="small" onClick={onCancel}>
-            <T>Cancel</T>
-          </Button>
-        )}
       </div>
     </div>
   );
@@ -132,7 +148,7 @@ export function Workbench() {
   const openingPath = useProject((s) => s.openingPath);
   const remoteTarget = useRemote((s) => s.session?.target ?? null);
   const root = project?.root ?? null;
-  const distractionFree = useDistractionFree((s) => s.active);
+  const editorOnly = useEditorOnly();
   const mainToolbar = useAppearanceFlag("showMainToolbar");
   const statusBar = useAppearanceFlag("showStatusBar");
   const navBarPosition = useNavigationBarPosition();
@@ -152,14 +168,14 @@ export function Workbench() {
           <MobileShell />
         ) : project ? (
           <>
-            <TitleBar compact={distractionFree || !mainToolbar} />
-            {!distractionFree && navBarPosition === "top" && <Breadcrumbs className={styles.navigationBar} />}
-            {!distractionFree && <WindowGroupTabs />}
+            <TitleBar compact={editorOnly || !mainToolbar} />
+            {!editorOnly && navBarPosition === "top" && <Breadcrumbs className={styles.navigationBar} />}
+            {!editorOnly && <WindowGroupTabs />}
             {[...banners.values()].map(({ id, component: Banner }) => (
               <Banner key={id} />
             ))}
             <ToolWindowLayout key={root} editor={<EditorArea />} />
-            {!distractionFree && statusBar && <StatusBar />}
+            {!editorOnly && statusBar && <StatusBar />}
           </>
         ) : lightEdit || standaloneTitle ? (
           <LightEditFrame title={standaloneTitle ?? undefined} />

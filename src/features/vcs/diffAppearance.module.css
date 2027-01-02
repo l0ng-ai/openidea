@@ -1,0 +1,28 @@
+.appearance :global(.cm-diffBreadcrumbs) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow: auto;
+  padding-inline: var(--space-2);
+  color: var(--fg-muted);
+  background: var(--bg-editor);
+}
+.appearance :global(.cm-diffBreadcrumbs:empty) {
+  display: none;
+}
+.appearance :global(.cm-diffBreadcrumbs button) {
+  white-space: nowrap;
+  padding: var(--space-1);
+  font: inherit;
+  border-radius: var(--radius-small);
+}
+.appearance :global(.cm-diffBreadcrumbs button:hover) {
+  background: var(--bg-toolbar-hover);
+}
+/* CodeMirror forces display: flex !important on each gutter. */
+.appearance :global(.cm-diffHideLineNumbers .cm-lineNumbers),
+.appearance :global(.cm-diffHideLineNumbers .cm-diffNumbers-original),
+.appearance :global(.cm-diffHideLineNumbers .cm-diffNumbers-modified) {
+  display: none !important;
+}

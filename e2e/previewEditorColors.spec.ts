@@ -63,6 +63,24 @@ const minContrast = (scope: Element) => {
   return Math.min(...ratios);
 };
 
+// Painted as a background image, so read the colour the hit uses rather than its background-color.
+const searchResultContrast = (el: Element) => {
+  const probe = document.createElement("span");
+  probe.style.backgroundColor = getComputedStyle(el).getPropertyValue("--bg-search-result");
+  probe.style.color = getComputedStyle(el.querySelector("[class*='tok-']") ?? el).color;
+  el.append(probe);
+  const rgb = (c: string) => (/(\d+), (\d+), (\d+)/.exec(c) ?? []).slice(1).map(Number);
+  const lum = (c: number[]) =>
+    [0.2126, 0.7152, 0.0722].reduce((sum, w, i) => {
+      const x = c[i]! / 255;
+      return sum + w * (x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4);
+    }, 0);
+  const style = getComputedStyle(probe);
+  const [a, b] = [lum(rgb(style.backgroundColor)) + 0.05, lum(rgb(style.color)) + 0.05];
+  probe.remove();
+  return Math.max(a, b) / Math.min(a, b);
+};
+
 for (const [theme, scheme] of COMBOS) {
   test(`${theme} theme, ${scheme} scheme: the Problems preview paints with the editor's colours`, async ({
     workbench: page,
@@ -120,6 +138,9 @@ for (const [theme, scheme] of COMBOS) {
       const lines = Array.from({ length: 12 }, () => "");
       lines[3] = "  record(orderTotal);";
       lines[7] = "  return orderTotal;";
+      const backend = "/src/editor/core/backend.ts";
+      const { docBackend } = await import(/* @vite-ignore */ backend);
+      docBackend().files.set("/dev/acme-api/src/orderTotals.ts", lines.join("\n"));
       window.__ipc.handlers.fs_read_text = () => lines.join("\n");
       const actionsModule = "/src/platform/actions.ts";
       const { executeAction } = await import(/* @vite-ignore */ actionsModule);
@@ -133,10 +154,10 @@ for (const [theme, scheme] of COMBOS) {
     });
     const view = page.getByRole("region", { name: "Find Usages", exact: true });
     await view.getByRole("treeitem").filter({ hasText: "record(orderTotal)" }).click();
-    const marks = view.getByRole("region", { name: "Preview", exact: true }).locator("mark");
+    const marks = view.getByRole("region", { name: "Preview", exact: true }).locator(".cm-openidea-searchResult");
     await expect(marks).toHaveCount(2);
     // The selected row's hit and the other one.
-    for (const mark of await marks.all()) expect(await mark.evaluate(minContrast)).toBeGreaterThan(4.5);
+    for (const mark of await marks.all()) expect(await mark.evaluate(searchResultContrast)).toBeGreaterThan(4.5);
   });
 
   test(`${theme} theme, ${scheme} scheme: the Replace in Files preview paints with the editor's colours`, async ({
@@ -183,24 +204,7 @@ for (const [theme, scheme] of COMBOS) {
     // The file's preview: the hit takes the scheme's search result colour under the scheme's text.
     const hit = popup.locator(".cm-openidea-searchResult").first();
     await expect(hit).toHaveText("OrderService");
-    // Painted as a background image, so read the colour the hit uses rather than its background-color.
-    const hitContrast = await hit.evaluate((el) => {
-      const probe = document.createElement("span");
-      probe.style.backgroundColor = getComputedStyle(el).getPropertyValue("--bg-search-result");
-      probe.style.color = getComputedStyle(el.querySelector("[class*='tok-']") ?? el).color;
-      el.append(probe);
-      const rgb = (c: string) => (/(\d+), (\d+), (\d+)/.exec(c) ?? []).slice(1).map(Number);
-      const lum = (c: number[]) =>
-        [0.2126, 0.7152, 0.0722].reduce((sum, w, i) => {
-          const x = c[i]! / 255;
-          return sum + w * (x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4);
-        }, 0);
-      const style = getComputedStyle(probe);
-      const [a, b] = [lum(rgb(style.backgroundColor)) + 0.05, lum(rgb(style.color)) + 0.05];
-      probe.remove();
-      return Math.max(a, b) / Math.min(a, b);
-    });
-    expect(hitContrast).toBeGreaterThan(4.5);
+    expect(await hit.evaluate(searchResultContrast)).toBeGreaterThan(4.5);
     await popup.getByRole("checkbox", { name: "Preview", exact: true }).check();
     const preview = popup.getByRole("region", { name: "Replace preview", exact: true });
     await expect(preview.locator('[data-kind="add"]')).toHaveCount(1);

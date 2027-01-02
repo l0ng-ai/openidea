@@ -4,6 +4,7 @@ import { formatMessage, tx } from "@/platform/i18n";
 import { occurrenceNavigator, showStatusInfo, useContributions } from "../contributions";
 import { scrollFocusedTreeToCenter } from "@/ui/Tree";
 import { isDistractionFree, setDistractionFree } from "../distractionFree";
+import { setPresentationMode } from "../presentationMode";
 import { focusEditor } from "../focus";
 import { chooseItem, promptInput } from "../inputDialogs";
 import { toggleMaximizeActiveView } from "../maximizeActiveView";
@@ -35,9 +36,11 @@ import {
   resizeActiveToolWindow,
   setToolWindowOpenIn,
   setToolWindowViewMode,
+  TOGGLE_TOOL_WINDOW,
   toolWindowsRestorable,
   useToolWindowLayout,
   toggleMaximizeToolWindow,
+  toggleToolWindow,
   viewModeOf,
   type ToolWindowSlot,
 } from "./store";
@@ -63,6 +66,7 @@ export function goToOccurrence(dir: 1 | -1): boolean {
 /** Window › Tool Window Layouts. */
 function layoutActions(): Action[] {
   const exitDistractionFree = () => {
+    void setPresentationMode(false);
     if (isDistractionFree()) setDistractionFree(false);
   };
   const pick = (title: string) =>
@@ -203,7 +207,7 @@ export function installToolWindowActions(): () => void {
         category: "Tool Windows",
         icon: tw.icon,
         keywords: ["tool window", "show", "hide"],
-        run: () => activateToolWindow(id),
+        run: ({ arg }) => (arg === TOGGLE_TOOL_WINDOW ? toggleToolWindow(id) : activateToolWindow(id)),
       });
       perWindow.set(id, { title: tw.title, icon: tw.icon, dispose });
     }

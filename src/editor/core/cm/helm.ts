@@ -2,6 +2,7 @@
 // next template delimiter so the action never breaks YAML key/value tokenization.
 import { LanguageSupport, StreamLanguage, StringStream, type StreamParser } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
+import { goTemplateBlockEnter, goTemplateBlocks } from "./goTemplateBlocks";
 
 type TemplateState<Y> = {
   yaml: Y;
@@ -297,9 +298,9 @@ function templateParser<Y>(yaml?: StreamParser<Y>): StreamParser<TemplateState<Y
 
 export async function helmTemplate(): Promise<LanguageSupport> {
   const { yaml } = await import("@codemirror/legacy-modes/mode/yaml");
-  return new LanguageSupport(StreamLanguage.define(templateParser(yaml)));
+  return new LanguageSupport(StreamLanguage.define(templateParser(yaml)), [goTemplateBlocks, goTemplateBlockEnter]);
 }
 
 export function goTemplate(): LanguageSupport {
-  return new LanguageSupport(StreamLanguage.define(templateParser()));
+  return new LanguageSupport(StreamLanguage.define(templateParser()), [goTemplateBlocks, goTemplateBlockEnter]);
 }

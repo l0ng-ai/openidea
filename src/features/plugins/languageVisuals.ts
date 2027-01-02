@@ -40,6 +40,9 @@ import { withGutterButton } from "./gutterAnchor";
 import { hoverActionLayer, type HoverActionLayer, type PlacedHoverAction } from "./hoverActions";
 import styles from "@/editor/navigation/LineMarkers.module.css";
 
+/** Text of the embedded language without a colour of its own, instead of the host string's colour. */
+const plain = Decoration.mark({ class: "cm-injected-text" });
+
 export async function injectedHighlights(state: EditorState, injections: readonly Injection[]): Promise<DecorationSet> {
   const ranges = await Promise.all(
     injections.map(async (i) => {
@@ -49,11 +52,20 @@ export async function injectedHighlights(state: EditorState, injections: readonl
       const support = desc ? await loadSupport(desc) : null;
       if (!support) return [];
       const marks = [] as ReturnType<Decoration["range"]>[];
+      let end = from;
+      const plainTo = (pos: number) => {
+        if (end < pos) marks.push(plain.range(end, pos));
+      };
       highlightTree(
         support.language.parser.parse(state.sliceDoc(from, to)),
         { style: (tags) => highlightingFor(state, tags) },
-        (a, b, cls) => marks.push(Decoration.mark({ class: cls }).range(from + a, from + b)),
+        (a, b, cls) => {
+          plainTo(from + a);
+          marks.push(Decoration.mark({ class: cls }).range(from + a, from + b));
+          end = from + b;
+        },
       );
+      plainTo(to);
       return marks;
     }),
   );
@@ -66,7 +78,11 @@ const highlights = StateField.define<DecorationSet>({
     for (const e of tr.effects) if (e.is(setHighlight)) return e.value;
     return tr.docChanged ? Decoration.none : value;
   },
-  provide: (f) => Prec.high(EditorView.decorations.from(f)),
+  // Above the host language's own highlighting (`Prec.high`), which colours the whole string.
+  provide: (f) => [
+    Prec.highest(EditorView.decorations.from(f)),
+    EditorView.baseTheme({ ".cm-injected-text": { color: "var(--fg-editor, var(--fg))" } }),
+  ],
 });
 class ActionMarker extends GutterMarker {
   constructor(

@@ -98,7 +98,7 @@ export function transportOf(w: Workspace) {
 }
 
 export function transportName(kind: RemoteTarget["kind"]) {
-  if (kind === "devContainer") return tx("Dev Container");
+  if (kind === "devContainer" || kind === "sshDevContainer") return tx("Dev Container");
   return kind === "iroh" ? "P2P" : kind.toUpperCase();
 }
 
@@ -439,7 +439,10 @@ export function ProjectRow({
           swipeClose.onClose();
         }}
       >
-        <T>Close</T>
+        <Icon name="close" size={16} />
+        <span>
+          <T>Close</T>
+        </span>
       </button>
     </div>
   );

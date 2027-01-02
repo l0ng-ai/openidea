@@ -23,7 +23,8 @@ export interface ConflictBlock {
 
 const START = "<<<<<<<";
 const BASE = "|||||||";
-const SEP = "=======";
+// Unlike the start, base and end markers, Git's separator never carries a label.
+const SEP = /^=======\r?\n?$/;
 const END = ">>>>>>>";
 
 const isMarker = (line: string, marker: string) =>
@@ -50,7 +51,7 @@ export function parseConflicts(text: string): ConflictBlock[] {
       const t = lines[j]!.text;
       if (isMarker(t, START)) break;
       if (sepAt < 0 && baseAt < 0 && isMarker(t, BASE)) baseAt = j;
-      else if (sepAt < 0 && isMarker(t, SEP)) sepAt = j;
+      else if (sepAt < 0 && SEP.test(t)) sepAt = j;
       else if (sepAt >= 0 && isMarker(t, END)) {
         endAt = j;
         break;

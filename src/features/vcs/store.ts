@@ -1,7 +1,7 @@
 /**
  * Repository state shared by all VCS views: working tree status, HEAD /
  * upstream info, branches and stashes. Refreshed (debounced) on `vcsChanged`
- * and `fsChanged` events and after every operation.
+ * and `fsChanged` events, when the editor saves a file and after every operation.
  *
  * A project may hold several repositories (IDEA's VCS roots: nested clones,
  * submodules). Status covers all of them; branch info, branches and stashes are
@@ -11,13 +11,23 @@
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { create } from "zustand";
 import type { Branch, BranchInfo, FileStatus, Stash, TrackedTip, UnfetchedBranch, VcsKind } from "@/bindings";
-import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
+import { onEditorEvent } from "@/editor/api";
+import { call, commands, isErrorKind, isTauri, onIdeEvent } from "@/platform/ipc";
 import { setContext } from "@/platform/context";
 import { setOtherVcsRoots } from "@/platform/gitEnabled";
 import { useProject } from "@/platform/project";
 import { setFileDecorations } from "@/workbench/contributions";
 import { renamedFromPath } from "./changes";
-import { effectiveKind, repoLabel, rootOf, setIndexless, statusDecorations, stripSlash } from "./model";
+import {
+  baseName,
+  effectiveKind,
+  KIND_COLOR,
+  repoLabel,
+  rootOf,
+  setIndexless,
+  statusDecorations,
+  stripSlash,
+} from "./model";
 
 /** Keep consumers of the ref list idle while fresh IPC results describe the same branches. */
 export function sameBranches(previous: Branch[] | undefined, branches: Branch[]): boolean {
@@ -46,6 +56,8 @@ export interface VcsState {
   roots: string[];
   /** Repository roots whose worktree or git directory is currently missing / unmounted. */
   unavailableRoots: string[];
+  /** Those of `unavailableRoots` that are worktrees someone deleted: no warning is shown for them. */
+  deletedRoots: string[];
   /** Whether any repository has a configured remote, or null until known. */
   hasRemotes: boolean | null;
   unfetched: ReadonlyMap<string, ReadonlyMap<string, UnfetchedBranch>>;
@@ -63,6 +75,16 @@ export interface VcsState {
   resolvedConflicts: ReadonlySet<string>;
   /** `status` reflects the repository (false until the first refresh). */
   statusLoaded: boolean;
+  /**
+   * Why the last read of the changes failed: `status` is older than that read and unverified, so
+   * nothing may be committed from it. Unlike `error`, a failed branch or stash lookup leaves it null.
+   */
+  statusError: string | null;
+  /**
+   * `status` covers every repository of the project: the search for nested ones has ended and none
+   * joined or left since the refresh before.
+   */
+  rootsSettled: boolean;
   /** Absolute path (no trailing slash) → status. */
   byPath: Map<string, FileStatus>;
   branch: BranchInfo | null;
@@ -93,6 +115,7 @@ const initial: VcsState = {
   root: null,
   roots: [],
   unavailableRoots: [],
+  deletedRoots: [],
   hasRemotes: null,
   unfetched: new Map(),
   branchRoots: {},
@@ -103,6 +126,8 @@ const initial: VcsState = {
   status: [],
   resolvedConflicts: new Set(),
   statusLoaded: false,
+  statusError: null,
+  rootsSettled: false,
   byPath: new Map(),
   branch: null,
   branchRoot: null,
@@ -140,6 +165,10 @@ setIndexless((path) => {
 export function currentRepo(): string | null {
   return useVcs.getState().repo;
 }
+
+/** Commits for a list that draws no graph, read without waiting for a Git Log that is loading. */
+export const logOf = (branch: string, limit: number, range: string | null = null, repo = currentRepo()) =>
+  call(commands.vcsLog(repo, { branch, path: null, author: null, text: null, range, skip: 0, limit, listOnly: true }));
 
 /**
  * Hook: the version control system of `root`, or of the selected repository (the `vcsKind`
@@ -193,6 +222,11 @@ export function trackOtherVcsRoots(): () => void {
     off();
     setOtherVcsRoots(false);
   };
+}
+
+/** The unavailable repositories to warn about. */
+export function lostRoots(s: Pick<VcsState, "unavailableRoots" | "deletedRoots">): string[] {
+  return s.unavailableRoots.filter((r) => !s.deletedRoots.includes(r));
 }
 
 function kindOf(s: Pick<VcsState, "kinds">, root: string | null | undefined): VcsKind {
@@ -252,13 +286,34 @@ export function attentionRepo(
 }
 
 let gitWork = 0;
+const gitWorkListeners = new Set<(active: boolean) => void>();
+
+/** Called when IDE-initiated Git work starts and when the last such operation ends. */
+export function onGitWorkChange(listener: (active: boolean) => void): () => void {
+  gitWorkListeners.add(listener);
+  return () => gitWorkListeners.delete(listener);
+}
+
+function notifyGitWork(active: boolean) {
+  for (const listener of gitWorkListeners) {
+    try {
+      listener(active);
+    } catch (error) {
+      console.warn("Git work listener failed", error);
+    }
+  }
+}
 
 /** Marks a git command as running until the returned function is called. */
 export function beginGitWork(): () => void {
+  if (gitWork === 0) notifyGitWork(true);
   gitWork++;
   let ended = false;
   return () => {
-    if (!ended) gitWork--;
+    if (!ended) {
+      gitWork--;
+      if (gitWork === 0) notifyGitWork(false);
+    }
     ended = true;
   };
 }
@@ -330,18 +385,18 @@ export function onConflictsCleared(fn: (files: FileStatus[]) => void) {
  */
 const MAX_REFRESH_WAIT = 1000;
 let refreshDue = 0;
+/** When the armed timer fires. */
+let timerDue = 0;
 
 function armTimer(delay: number) {
   const now = Date.now();
   if (timer === undefined) refreshDue = now + MAX_REFRESH_WAIT;
   clearTimeout(timer);
-  timer = setTimeout(
-    () => {
-      timer = undefined;
-      void runScheduled();
-    },
-    Math.max(0, Math.min(delay, refreshDue - now)),
-  );
+  timerDue = Math.max(now, Math.min(now + delay, refreshDue));
+  timer = setTimeout(() => {
+    timer = undefined;
+    void runScheduled();
+  }, timerDue - now);
 }
 
 export function scheduleRefresh(delay = 200, checkRefs = true) {
@@ -368,7 +423,7 @@ export function scheduleRepoRefresh(root: string, delay = 200) {
   }
   const norm = stripSlash(root);
   const matched = s.roots.find((r) => stripSlash(r) === norm);
-  if (matched && s.statusLoaded && s.roots.length > 1 && s.unavailableRoots.length === 0) {
+  if (matched && s.statusLoaded && s.roots.length > 1 && !lostRoots(s).length) {
     pendingRepoRoots.add(matched);
     pendingRefs = true;
     if (pendingRepoRoots.size >= s.roots.length) {
@@ -390,6 +445,41 @@ export function schedulePathsRefresh(paths: readonly string[], delay = 250) {
   if (!useVcs.getState().available || pendingFull) return;
   for (const path of paths) pendingPaths.add(path);
   armTimer(delay);
+}
+
+/** What the watcher counts as an ignore-rule change (`EventFilter::batch_with_folders` in ide-vfs). */
+const isIgnoreRules = (path: string) =>
+  [".gitignore", ".ignore"].includes(baseName(path)) || path.endsWith("/.git/info/exclude");
+
+function scheduleFilesRefresh(paths: readonly string[], ignoreRules: boolean, delay: number) {
+  // Ignore-rule changes re-filter every path: only a full status answers for them.
+  if (ignoreRules) return scheduleRefresh(delay, false);
+  // `.git/**` internals show up through other watchers too; refreshing status
+  // on those alone rewrites `.git/index` and re-triggers the `fsChanged` handler.
+  const changed = paths.filter((path) => !/(^|[/\\])\.git([/\\]|$)/.test(path));
+  if (changed.length) schedulePathsRefresh(changed, delay);
+}
+
+/** Long enough for the watcher to report the same save first, so both end in one status read. */
+const SAVE_REFRESH_DELAY = 500;
+
+function scheduleSavedRefresh(path: string) {
+  const { statusLoaded, roots, unavailableRoots } = useVcs.getState();
+  // Before the first read the roots are unknown; an unavailable one may be back.
+  if (statusLoaded && !repoOf(path, [...roots, ...unavailableRoots])) return;
+  // Joins a refresh that is already queued, without putting it off.
+  const delay = timer === undefined ? SAVE_REFRESH_DELAY : Math.min(SAVE_REFRESH_DELAY, timerDue - Date.now());
+  scheduleFilesRefresh([path], isIgnoreRules(path), delay);
+}
+
+/** A save must reach the status without the watcher, which can miss a change or report it late. */
+async function refreshSaved(path: string, signal: AbortSignal) {
+  if (!useVcs.getState().available) return;
+  scheduleSavedRefresh(path);
+  // Git lists a file opened through a linked folder under its real path.
+  const generation = projectGeneration;
+  const real = await call(commands.fsCanonicalize(path)).catch(() => path);
+  if (real !== path && !signal.aborted && generation === projectGeneration) scheduleSavedRefresh(real);
 }
 
 let frozen = 0;
@@ -449,7 +539,13 @@ async function runScheduled(): Promise<void> {
       const owner = repoOf(root, s.roots);
       return !owner || (owner !== root && (s.kinds[root] !== "git" || s.kinds[owner] !== "git"));
     });
-    if (!s.statusLoaded || s.unavailableRoots.length > 0 || repos.length >= s.roots.length || needsFull) {
+    if (
+      !s.statusLoaded ||
+      s.statusError !== null ||
+      lostRoots(s).length > 0 ||
+      repos.length >= s.roots.length ||
+      needsFull
+    ) {
       return refreshStatus(pendingRefs);
     }
     return refreshStatus(pendingRefs, repos);
@@ -497,17 +593,15 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
   const scopedList = scopedRepos?.length ? [...scopedRepos] : null;
   let bumpRefsVersion = false;
   let changedRefRepos: string[] = [];
-  inflight = (async () => {
+  let published = false;
+  let readAgain = false;
+  const run = (async () => {
     useVcs.setState({ loading: true });
     try {
       const s = useVcs.getState();
-      // Git's branches are local refs. Another system's lines are on its server: they are read
-      // when the branches popup opens (`loadBranches`), never in a background refresh, so an
-      // offline server or a login prompt cannot hold up the Changes view.
-      const remoteLines = kindOf(s, s.repo ?? s.roots[0]) !== "git";
       const scoped = Promise.all([
         call(commands.vcsBranchInfo(s.repo)),
-        s.stashesLoaded ? call(commands.vcsStashes(s.repo)) : Promise.resolve(s.stashes),
+        s.stashesLoaded ? call(commands.vcsStashes(s.repo)) : null,
       ]).then(
         (values) => ({ values }),
         (error: unknown) => ({ error }),
@@ -539,10 +633,14 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
       const sameRoots = roots.join("\n") === s.roots.join("\n");
       const sameUnavailable = unavailableRoots.join("\n") === s.unavailableRoots.join("\n");
       const nextUnavailable = sameUnavailable ? s.unavailableRoots : unavailableRoots;
+      const deleted = vcsRoots.filter((r) => r.deleted).map((r) => r.root);
+      const deletedRoots = deleted.join("\n") === s.deletedRoots.join("\n") ? s.deletedRoots : deleted;
       if (!roots.length) {
         useVcs.setState({
           roots: s.roots.length ? [] : s.roots,
+          rootsSettled: false,
           unavailableRoots: nextUnavailable,
+          deletedRoots,
           repo: null,
           hasRemotes: null,
           operations: Object.keys(s.operations).length ? {} : s.operations,
@@ -555,6 +653,7 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
           branchesLoaded: false,
           stashes: s.stashes.length ? [] : s.stashes,
           stashesLoaded: false,
+          statusError: null,
           error: null,
         });
         setContext("vcsAvailable", true);
@@ -570,13 +669,14 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
         useVcs.setState({
           roots: sameRoots ? s.roots : roots,
           unavailableRoots: nextUnavailable,
+          deletedRoots,
           repo: roots[0]!,
           branchRoot: null,
           branch: null,
           branches: [],
           stashes: [],
         });
-        void refreshNow();
+        readAgain = true;
         return;
       }
       if ("error" in status) throw status.error;
@@ -588,9 +688,10 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
       useVcs.setState({ hasRemotes });
       const currentState = useVcs.getState();
       if (scopedList && (!sameRoots || !currentState.statusLoaded)) {
-        void refreshNow();
+        readAgain = true;
         return;
       }
+      published = true;
       const nextStatus = scopedList
         ? mergeRepoStatus(currentState.status, roots, scopedList, status.files)
         : status.files;
@@ -632,7 +733,10 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
             }
           : currentState.repoRefsVersion;
       const ownership = {
+        statusError: null,
+        rootsSettled: sameRoots && !vcsRoots.some((r) => r.searching),
         unavailableRoots: nextUnavailable,
+        deletedRoots,
         kinds:
           Object.keys(s.kinds).length === vcsRoots.length && vcsRoots.every((r) => s.kinds[r.root] === r.kind)
             ? s.kinds
@@ -651,7 +755,7 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
       const [branch, stashes] = selected.values;
       const operations = Object.fromEntries(activeRoots.filter((r) => r.operation).map((r) => [r.root, r.operation!]));
       // `null` (before the first refresh) is the primary repository, listed first.
-      const shown = s.repo && roots.includes(s.repo) ? s.repo : (roots[0] ?? null);
+      const shown = currentState.repo && roots.includes(currentState.repo) ? currentState.repo : roots[0]!;
       const repo = attentionRepo(shown, s.operations, operations) ?? shown;
       const heads = Object.fromEntries(
         activeRoots.map((r) => [
@@ -669,11 +773,14 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
       const resolvedConflicts = new Set(activeRoots.flatMap((r) => r.resolvedConflicts ?? []));
       useVcs.setState({
         ...ownership,
+        ...(!sameRoots && { roots }),
         operations,
         heads,
         resolvedConflicts,
       });
-      if (repo !== s.repo || !sameRoots) useVcs.setState({ roots: sameRoots ? s.roots : roots, repo });
+      // A new operation can switch repositories just like a selection in the branch popup.
+      if (repo !== shown) void selectRepo(repo);
+      else if (repo !== currentState.repo) useVcs.setState({ repo });
       // The root selected now: another may have been selected while this refresh ran.
       setContext("vcsKind", kindOf({ kinds }, useVcs.getState().repo ?? repo));
       setContext(
@@ -702,32 +809,31 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
       applyStatus(nextStatus, branch, s.repo ?? roots[0] ?? null);
       const liveState = useVcs.getState();
       const selectedRepo = liveState.repo ?? roots[0] ?? null;
+      // Git's branches are local refs. Another system's lines are on its server: they are read
+      // when the branches popup opens (`loadBranches`), never in a background refresh, so an
+      // offline server or a login prompt cannot hold up the Changes view.
       const needBranches =
         liveState.branchesLoaded &&
-        !remoteLines &&
         selectedRepo !== null &&
-        (changedSet.has(selectedRepo) ||
-          nextServerRefsKeys[selectedRepo] === undefined ||
-          cachedGitBranches(selectedRepo) === undefined);
-      if (needBranches) {
-        const branches = await branchLines(selectedRepo, false);
-        if (generation !== projectGeneration) return;
-        useVcs.setState({
-          branches: sameBranches(useVcs.getState().branches, branches) ? useVcs.getState().branches : branches,
-          stashes,
-          error: null,
-        });
-      } else {
-        useVcs.setState({ stashes, error: null });
-      }
-      // Branch info and branches above are of another repository: load the selected one's.
-      if (repo !== shown || (s.repo && repo !== s.repo)) {
-        useVcs.setState({ branchesLoaded: false, stashesLoaded: false });
-        void refreshNow();
-      }
+        kindOf(liveState, selectedRepo) === "git" &&
+        // Without a refs token, don't repeat a lookup first made during this scan.
+        (nextServerRefsKeys[selectedRepo] === undefined
+          ? selectedRepo === queriedRepo && s.branchesLoaded
+          : changedSet.has(selectedRepo) || cachedGitBranches(selectedRepo) === undefined);
+      const branches = needBranches ? await branchLines(selectedRepo, false) : null;
+      if (generation !== projectGeneration) return;
+      // Stashes were requested before the status scan, branches after it. Each needs its own root check.
+      const current = currentRepoRoot();
+      useVcs.setState((state) => ({
+        ...(current === selectedRepo &&
+          branches && { branches: sameBranches(state.branches, branches) ? state.branches : branches }),
+        ...(current === queriedRepo && stashes && { stashes }),
+        error: null,
+      }));
     } catch (e) {
       if (generation === projectGeneration) {
-        useVcs.setState({ error: e instanceof Error ? e.message : String(e) });
+        const error = e instanceof Error ? e.message : String(e);
+        useVcs.setState(published ? { error } : { error, statusError: error });
       }
     } finally {
       if (generation === projectGeneration) {
@@ -737,9 +843,13 @@ function refreshStatus(checkRefs: boolean, scopedRepos?: readonly string[]): Pro
           refsVersion: bumpRefsVersion ? st.refsVersion + 1 : st.refsVersion,
         }));
       }
-      inflight = null;
     }
   })();
+  // Callers act on what this read found, so they also wait for the read that replaces it.
+  inflight = run.then(() => {
+    inflight = null;
+    return readAgain ? refreshNow() : undefined;
+  });
   return inflight;
 }
 
@@ -753,9 +863,13 @@ export function refreshPathsNow(paths: readonly string[]): Promise<void> {
   if (
     !state.available ||
     !state.statusLoaded ||
+    // The answer for a few paths cannot verify the other rows.
+    state.statusError !== null ||
     paths.length === 0 ||
     paths.length > PATH_BATCH_LIMIT ||
-    state.unavailableRoots.length > 0
+    lostRoots(state).length > 0 ||
+    // It may be back.
+    paths.some((path) => repoOf(path, state.deletedRoots))
   ) {
     return refreshStatus(false);
   }
@@ -893,6 +1007,83 @@ function outsideUnlessRenamed(
   return pairs ? null : outside;
 }
 
+// Only remember links confirmed by the editor in this project. They are decorations,
+// never Commit entries. While a document is open its buffer owns the result.
+const linkedFiles = new Map<string, { changed: boolean; closed: boolean }>();
+const pendingLinks = new Set<string>();
+let refreshingLinks = false;
+
+function decorateLinks() {
+  const propagate = workflowSettings().vcs.showDirtyDirectories;
+  const decoration = { color: KIND_COLOR.modified, propagate };
+  const entries = new Map<string, typeof decoration>();
+  for (const [path, link] of linkedFiles) if (link.changed) entries.set(path, decoration);
+  setFileDecorations("vcs-linked", entries);
+}
+
+export function setLinkedFileChanged(path: string, changed: boolean | null) {
+  const previous = linkedFiles.get(path);
+  if (changed === null) linkedFiles.delete(path);
+  else linkedFiles.set(path, { changed, closed: false });
+  if (!!previous?.changed !== !!changed) decorateLinks();
+}
+
+// A close can beat the editor's debounced diff. Read the file on disk, then recheck
+// on focus because a commit in the external repository need not send a VCS event.
+async function refreshClosedLinks(paths: Iterable<string>) {
+  for (const path of paths) if (linkedFiles.get(path)?.closed) pendingLinks.add(path);
+  if (refreshingLinks) return;
+  refreshingLinks = true;
+  try {
+    for (const path of pendingLinks) {
+      pendingLinks.delete(path);
+      // oxlint-disable-next-line no-await-in-loop -- bound external Git work across all closed tabs.
+      await refreshClosedLink(path);
+    }
+  } finally {
+    refreshingLinks = false;
+  }
+}
+
+export async function linkedFileHasHistory(path: string) {
+  const linked = await call(commands.vcsLinkedFileHasHistory(path));
+  if (!linked && linkedFiles.get(path)?.changed) {
+    // The history probe also returns false when it cannot resolve the target.
+    // A missing file is definitive; a temporary access failure is not.
+    try {
+      await call(commands.fsEntryKind(path));
+    } catch (error) {
+      if (!isErrorKind(error, "notFound") && !isErrorKind(error, "invalidInput")) throw error;
+    }
+  }
+  return linked;
+}
+
+async function refreshClosedLink(path: string) {
+  const link = linkedFiles.get(path);
+  if (!link?.closed) return;
+  const current = () => linkedFiles.get(path) === link && link.closed && !pendingLinks.has(path);
+  let changed: boolean;
+  try {
+    const linked = await linkedFileHasHistory(path);
+    if (!current()) return;
+    changed = linked && (await call(commands.vcsLineHunks(path))).length > 0;
+  } catch {
+    // A failed read says nothing about whether the last known change was reverted.
+    return;
+  }
+  if (!current() || link.changed === changed) return;
+  link.changed = changed;
+  decorateLinks();
+}
+
+function clearChangedLinks() {
+  pendingLinks.clear();
+  if (!linkedFiles.size) return;
+  linkedFiles.clear();
+  decorateLinks();
+}
+
 export function applyStatus(
   status: FileStatus[],
   branch: BranchInfo | null,
@@ -908,6 +1099,28 @@ export function applyStatus(
   } else if (before.length !== conflicts.length || before.some((f, i) => f.path !== conflicts[i]?.path)) {
     conflictListener?.(conflicts);
   }
+}
+
+/**
+ * Takes `paths` out of the conflicted files once their conflicts are resolved. The refresh that
+ * follows reads the whole repository, which can take a while, and corrects their kind.
+ */
+export function markConflictsResolved(paths: readonly string[]) {
+  const s = useVcs.getState();
+  const done = new Set(paths.map(stripSlash));
+  const resolved = conflictedFiles(s.status).filter((f) => done.has(stripSlash(f.path)));
+  if (!resolved.length) return;
+  // Git keeps what is needed to reopen a conflict only during an operation such as a merge.
+  const reopenable = resolved.filter((f) => s.operations[repoOf(f.path, s.roots) ?? ""]);
+  if (reopenable.length)
+    useVcs.setState({
+      resolvedConflicts: new Set([...s.resolvedConflicts, ...reopenable.map((f) => stripSlash(f.path))]),
+    });
+  const rows = new Set(resolved);
+  applyStatus(
+    s.status.map((f) => (rows.has(f) ? { ...f, staged: "modified" as const, unstaged: null } : f)),
+    s.branch,
+  );
 }
 
 /**
@@ -1139,6 +1352,7 @@ export function installVcsStore(): () => void {
     const root = project?.root ?? null;
     if (useVcs.getState().root === root && useVcs.getState().available === available) return;
     projectGeneration++;
+    clearChangedLinks();
     pendingRefs = false;
     pendingFull = false;
     clearTimeout(timer);
@@ -1166,24 +1380,30 @@ export function installVcsStore(): () => void {
     if (useVcs.getState().available) scheduleRepoRefresh(e.root, 200);
     else void discoverRoots();
   });
-  // `.git/**` internals show up through other watchers too; refreshing status
-  // on those alone rewrites `.git/index` and re-triggers this handler.
   const offFs = onIdeEvent("fsChanged", (e) => {
-    // Ignore-rule changes re-filter every path: only a full status answers for them.
-    if (e.ignoreRules?.length) {
-      scheduleRefresh(250, false);
-      return;
-    }
-    const changed = [...e.created, ...e.modified, ...e.removed].filter((p) => !/(^|[/\\])\.git([/\\]|$)/.test(p));
-    if (changed.length) schedulePathsRefresh(changed, 250);
+    const paths = [...e.created, ...e.modified, ...e.removed];
+    if (linkedFiles.size && paths.length) void refreshClosedLinks([...linkedFiles.keys()].filter(coveredBy(paths)));
+    scheduleFilesRefresh(paths, !!e.ignoreRules?.length, 250);
   });
+  const saves = new AbortController();
+  const offEditor = onEditorEvent((e) => {
+    if (e.type === "docSaved") void refreshSaved(e.path, saves.signal);
+    if (e.type !== "docOpened" && e.type !== "docClosed") return;
+    const link = linkedFiles.get(e.path);
+    if (!link) return;
+    link.closed = e.type === "docClosed";
+    if (link.closed) void refreshClosedLinks([e.path]);
+  });
+  const offLinks = onWorkflowSettingsChange((s) => [s.vcs.git.enabled, s.vcs.mappings], clearChangedLinks);
   const offSettings = onWorkflowSettingsChange(
     (s) => s.vcs.showDirtyDirectories,
     (show) => {
+      if (linkedFiles.size) decorateLinks();
       if (useVcs.getState().available) setFileDecorations("vcs", statusDecorations(useVcs.getState().status, show));
     },
   );
   const onWindowFocus = () => {
+    void refreshClosedLinks(linkedFiles.keys());
     const s = useVcs.getState();
     if (s.available && s.unavailableRoots.length > 0) scheduleRefresh(200);
   };
@@ -1197,6 +1417,10 @@ export function installVcsStore(): () => void {
     unsubProject();
     offVcs();
     offFs();
+    offEditor();
+    offLinks();
+    clearChangedLinks();
+    saves.abort();
     setContext("vcsAvailable", false);
     setContext("vcsFetchDisabled", false);
     setContext("vcsShallowRepositories", "");

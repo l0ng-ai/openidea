@@ -1,10 +1,35 @@
 import type { Tree } from "@lezer/common";
 import type { Text } from "@codemirror/state";
 import { registerLanguageSemantics, type LanguageSemantics, type SemanticRange } from "../languages";
+import { numberLiteralIntentions } from "../numberLiterals";
+import { javaBreakStringIntentions } from "./breakString";
+import { javaCStyleArrayDeclarationFixes, javaCStyleArrayDeclarationIntentions } from "./cStyleArrayDeclaration";
 import { javaCopyStringIntentions } from "./copyString";
 import { javaDeclarationRanges, javaFieldClass } from "./declarations";
+import {
+  javaDefaultNotLastCaseInSwitchFixes,
+  javaDefaultNotLastCaseInSwitchIntentions,
+} from "./defaultNotLastCaseInSwitch";
 import { javaEscapeRanges } from "./escapes";
+import { forLoopReplaceableByWhileFixes, forLoopReplaceableByWhileIntentions } from "./forLoopReplaceableByWhile";
+import { javaLongLiteralLowercaseLFixes, javaLongLiteralLowercaseLIntentions } from "./longLiteralLowercaseL";
+import { javaMissortedModifiersFixes, javaMissortedModifiersIntentions } from "./missortedModifiers";
+import {
+  javaMultipleVariablesInDeclarationFixes,
+  javaMultipleVariablesInDeclarationIntentions,
+} from "./multipleVariablesInDeclaration";
 import { reassignedAt } from "./reassigned";
+import { javaSwapIfStatementsIntentions } from "./swapIfStatements";
+import { javaTextBlockIntentions } from "./textBlock";
+import {
+  javaUnnecessaryBlockStatementFixes,
+  javaUnnecessaryBlockStatementIntentions,
+} from "./unnecessaryBlockStatement";
+import {
+  javaUnnecessaryLabelOnBreakStatementFixes,
+  javaUnnecessaryLabelOnBreakStatementIntentions,
+} from "./unnecessaryLabelOnBreakStatement";
+import { javaUnnecessarySemicolonFixes, javaUnnecessarySemicolonIntentions } from "./unnecessarySemicolon";
 import { javaUnterminatedLiteralRanges } from "./unterminated";
 
 const TYPE_TOKENS = new Set(["class", "interface", "enum", "record", "annotation", "type", "typeParameter"]);
@@ -116,7 +141,34 @@ const javaSemantics: LanguageSemantics = {
     const reassigned = tree && reassignedAt(tree, doc, from);
     if (reassigned) classes.push(`cm-sem-java-reassigned-${reassigned}`);
   },
-  intentions: javaCopyStringIntentions,
+  intentions: (view) => [
+    ...javaBreakStringIntentions(view),
+    ...javaTextBlockIntentions(view),
+    ...javaCopyStringIntentions(view),
+    ...numberLiteralIntentions(view, "java"),
+    ...javaUnnecessaryLabelOnBreakStatementIntentions(view),
+    ...forLoopReplaceableByWhileIntentions(view),
+    ...javaLongLiteralLowercaseLIntentions(view),
+    ...javaUnnecessaryBlockStatementIntentions(view),
+    ...javaSwapIfStatementsIntentions(view),
+    ...javaCStyleArrayDeclarationIntentions(view),
+    ...javaMultipleVariablesInDeclarationIntentions(view),
+    ...javaDefaultNotLastCaseInSwitchIntentions(view),
+    ...javaMissortedModifiersIntentions(view),
+    ...javaUnnecessarySemicolonIntentions(view),
+  ],
+  quickFixes: (view, from, to, problem) => [
+    ...javaUnnecessaryLabelOnBreakStatementFixes(view, from, to),
+    ...forLoopReplaceableByWhileFixes(view, from, to),
+    ...javaLongLiteralLowercaseLFixes(view, from, to, problem),
+    ...javaUnnecessaryBlockStatementFixes(view, from, to),
+    // Before the split of the same declaration: Apply Quick Fix on the brackets takes the first.
+    ...javaCStyleArrayDeclarationFixes(view, from, to),
+    ...javaMultipleVariablesInDeclarationFixes(view, from, to),
+    ...javaDefaultNotLastCaseInSwitchFixes(view, from, to),
+    ...javaMissortedModifiersFixes(view, from, to),
+    ...javaUnnecessarySemicolonFixes(view, from, to, problem),
+  ],
 };
 
 registerLanguageSemantics("java", javaSemantics);

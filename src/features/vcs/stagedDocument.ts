@@ -46,7 +46,7 @@ export class StagedDocument {
   private readonly listeners = new Set<(changes: ChangeSet) => void>();
   private readonly closing = new Set<string>();
   private read?: Promise<void>;
-  private write?: Promise<void>;
+  private write?: Promise<boolean>;
   private disposed = false;
   private readonly unsubscribe = useVcs.subscribe((state, prev) => {
     if (state.version !== prev.version && !this.dirty && !this.write) void this.reload();
@@ -121,16 +121,18 @@ export class StagedDocument {
     return this.read;
   }
 
-  save(): Promise<void> {
+  /** Saves the staged version when dirty; resolves with whether it wrote. */
+  save(): Promise<boolean> {
     if (this.write) return this.write.then(() => this.save());
     const { base, text } = this.status.getState();
-    if (!base || !this.dirty) return Promise.resolve();
+    if (!base || !this.dirty) return Promise.resolve(false);
     if (projectRoot() !== this.project) return Promise.reject(new Error(tx("The open project has changed")));
     this.write = call(commands.vcsSaveStagedText(this.path, base.version, text))
       .then((version) => {
         this.status.setState({ base: { version, text }, error: "" });
         notifyEditorDocumentChanged();
         void refreshNow();
+        return true;
       })
       .catch((error) => {
         this.status.setState({
@@ -340,9 +342,13 @@ export function useStagedDiffDocument(path: string | null, owner: string, transi
   return path && doc?.path === stripSlash(path) && doc.project === project ? doc : null;
 }
 
-export function saveStagedDocuments(): Promise<void> {
+export function saveStagedDocuments(written?: Set<string>): Promise<void> {
   return Promise.all(
-    [...documents.values()].filter((doc) => doc.project === projectRoot()).map((doc) => doc.save()),
+    [...documents.values()]
+      .filter((doc) => doc.project === projectRoot())
+      .map(async (doc) => {
+        if (await doc.save()) written?.add(doc.path);
+      }),
   ).then(() => {});
 }
 

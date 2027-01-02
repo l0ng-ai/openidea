@@ -174,7 +174,7 @@ layout = "tab"                  # "tab"、"split"、"preview"，或 "tabs"（API
   **作为文本打开** 会打开文本编辑器；插件自己的“查看源码”可以用 `host::open_editor_as_text(path, selection)`
   （`editor.open-as-text`，API 1.19）做同样的事：像 `host::open_editor` 一样打开文件，但总是用文本编辑器。
 - `layout = "split"` 或 `"preview"` 时，文件在文本编辑器中打开，插件编辑器显示在旁边，标签栏中出现
-  **仅编辑器** / **编辑器和预览** / **仅预览** 切换，和 Markdown 一样；取值决定文件打开时的初始布局。
+  **仅编辑器** / **编辑器和预览** / **仅预览** 切换，和 Markdown 一样；取值决定文件打开时的初始布局；用户切换后，之后打开的文件使用上次选择的布局。
   `"tabs"`（API 1.24）在文本编辑器底部显示 `Text` | `<标题>` 切换标签栏，默认停留在 **Text** 页，点击底部标签（或调用
   `host::reveal_view`）即可切换到插件视图，同时保持文本文档打开；调用 `openLocation` 会切回 **Text**。
   在 `priority = "default"` 时，这些包裹文本编辑器的布局会优先于 OpenIDEA 内置的文本预览（如 HTML、Markdown、SVG、reStructuredText 和 CSV）；用户仍可通过 **打开方式** 切回内置预览。`"tab"`（默认）是独立的标签页。
@@ -251,6 +251,7 @@ web = "web/index.html"   # 页面；它所在的目录就是它能加载的范�
 | `document.get()`                     | 自定义编辑器文档的 `{ version, text, readOnly, name }`（工具窗口中没有）                                                                                                              |
 | `document.size()`                    | 当前二进制文件的字节数                                                                                                                                                                |
 | `document.readRange(offset, length)` | 从当前二进制文件的字节偏移处读取最多 1 MiB，返回 `Uint8Array`；到达文件末尾时可能更短                                                                                                 |
+| `document.resolveLanguage()`         | API 1.26：文本编辑器会为当前二进制文件使用的语言 ID，例如 `xml`；无法识别时为 `plaintext`                                                                                             |
 | `document.edit(version, edits)`      | 把 `[{ from, to, insert }]`（UTF-16 偏移）作为一次可撤销修改应用；版本不符时以 `stale` 拒绝                                                                                           |
 | `document.replace(version, text)`    | 同上，但替换整个文本                                                                                                                                                                  |
 | `document.onChange(fn)`              | 其他地方（文本编辑器、撤销、另一个窗口）修改后收到 `{ version, text }`                                                                                                                |
@@ -355,6 +356,8 @@ title = "Game Hall"
 web = "web/index.html"
 frames = ["https://play.example.com"]   # 最多 16 个来源
 ```
+
+本地服务器使用动态端口时，可以声明 `http://localhost:*` 或 `http://127.0.0.1:*`，并申请对应的 `net:<host>` 权限。
 
 该目录下的页面获得的 `frame-src` 只包含用户已授权的声明来源；权限被拒绝或撤销的来源会被去掉，不声明 `frames`
 的页面不能嵌入任何内容。被嵌入的页面保留框架的沙箱（可运行脚本、不透明源、没有 cookie 和存储），拿不到

@@ -49,7 +49,7 @@ fn compute_search_path(dir: Option<&Path>) -> OsString {
     // The Windows user `PATH` may not reach a process started before it was set; append its
     // entries after the inherited ones so missing user tools still resolve.
     let user_path = crate::process::user_path();
-    let dirs = search_dirs(
+    let dirs = search_dirs_with(
         match dir {
             Some(dir) => host_var_os_in(dir, "PATH"),
             None => host_var_os("PATH"),
@@ -59,6 +59,7 @@ fn compute_search_path(dir: Option<&Path>) -> OsString {
         user_path.as_deref(),
         home.as_deref(),
         &shims,
+        |d| d.is_dir(),
     );
     std::env::join_paths(dirs).unwrap_or_default()
 }
@@ -132,6 +133,7 @@ fn is_executable(path: &Path) -> bool {
 /// relative entry (`.`, `node_modules/.bin`) resolves against the project, which
 /// could then supply the tools the IDE runs. One that can't be joined (a `:` in a
 /// directory name) is left out rather than failing the whole path.
+#[cfg(test)]
 fn search_dirs(
     process_path: Option<&OsStr>,
     shell_path: Option<&OsStr>,
@@ -139,18 +141,29 @@ fn search_dirs(
     home: Option<&Path>,
     shims: &[PathBuf],
 ) -> Vec<PathBuf> {
+    search_dirs_with(process_path, shell_path, user_path, home, shims, |_| true)
+}
+
+fn search_dirs_with(
+    process_path: Option<&OsStr>,
+    shell_path: Option<&OsStr>,
+    user_path: Option<&OsStr>,
+    home: Option<&Path>,
+    shims: &[PathBuf],
+    fallback_exists: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> =
         process_path.into_iter().chain(shell_path).chain(user_path).flat_map(std::env::split_paths).collect();
     if let Some(home) = home {
-        dirs.extend(USER_DIRS.iter().map(|d| home.join(d)));
+        dirs.extend(USER_DIRS.iter().map(|d| home.join(d)).filter(|d| fallback_exists(d)));
         dirs.extend(nvm_bins(&home.join(".nvm/versions/node")));
     }
-    dirs.extend(RUSTUP_PROXY_DIRS.iter().map(PathBuf::from));
+    dirs.extend(RUSTUP_PROXY_DIRS.iter().map(PathBuf::from).filter(|d| fallback_exists(d)));
     // Version managers' shims after real tool directories: a shim exists for a command any
     // installed version has, and fails when the selected one lacks it. Before the system's,
     // as the managers' shell setup puts them.
-    dirs.extend(home.map(|h| h.join(".pyenv/shims")));
-    dirs.extend(shims.iter().cloned());
+    dirs.extend(home.map(|h| h.join(".pyenv/shims")).filter(|d| fallback_exists(d)));
+    dirs.extend(shims.iter().filter(|d| fallback_exists(d)).cloned());
     dirs.extend(SYSTEM_DIRS.iter().map(PathBuf::from));
     let mut seen = HashSet::new();
     dirs.retain(|d| d.is_absolute() && std::env::join_paths([d]).is_ok() && seen.insert(d.clone()));
@@ -296,6 +309,33 @@ mod tests {
         // And before this platform's home/system fallbacks.
         let fallback = dirs.iter().position(|d| d == &home.join(USER_DIRS[0])).unwrap();
         assert!(at(usertool) < fallback);
+    }
+
+    #[test]
+    fn search_dirs_with_skips_missing_fallback_dirs_while_keeping_inherited_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let cargo_bin = home.join(".cargo/bin");
+        let existing_shim = home.join("shims-present");
+        let missing_shim = home.join("shims-missing");
+        std::fs::create_dir_all(&cargo_bin).unwrap();
+        std::fs::create_dir_all(&existing_shim).unwrap();
+        let inherited_missing = home.join("from-user-path");
+        let inherited = std::env::join_paths([&inherited_missing]).unwrap();
+
+        let dirs = search_dirs_with(
+            Some(inherited.as_os_str()),
+            None,
+            None,
+            Some(home),
+            &[existing_shim.clone(), missing_shim.clone()],
+            |d| d.is_dir(),
+        );
+        assert!(dirs.contains(&inherited_missing), "inherited PATH entries stay untouched");
+        assert!(dirs.contains(&cargo_bin), "existing fallback user dir is kept");
+        assert!(dirs.contains(&existing_shim), "existing shim dir is kept");
+        assert!(!dirs.contains(&missing_shim), "missing shim dir is skipped");
+        assert!(!dirs.contains(&home.join(".bun/bin")), "missing fallback user dir is skipped");
     }
 
     #[test]

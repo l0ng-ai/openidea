@@ -123,7 +123,7 @@ export function ServerStatus() {
                         aria-hidden
                       />
                       <span className={styles.name}>{name}</span>
-                      <span className={styles.status}>{install ? <T>Installing…</T> : STATUS_LABEL[s.status]}</span>
+                      <span className={styles.status}>{install ? <T>Installing…</T> : tx(STATUS_LABEL[s.status])}</span>
                       <span className={styles.spacer} />
                       {install ? null : jdkFix ? (
                         <Button

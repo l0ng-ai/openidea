@@ -87,7 +87,8 @@ fn spring_select(meta: &Value, key: &str, id: &str, label: &str, segmented: bool
     Some(choice(id, label, options, default, segmented))
 }
 
-const SPRING_ACCEPT: &str = "application/vnd.initializr.v2.2+json";
+// 2.3 adds the configuration format. Older Initializr servers can still serve 2.2.
+const SPRING_ACCEPT: &str = "application/vnd.initializr.v2.3+json, application/vnd.initializr.v2.2+json;q=0.9";
 
 fn spring_fields(meta: &Value) -> Vec<Field> {
     let mut out: Vec<Field> = [
@@ -254,6 +255,7 @@ pub(crate) fn fields(provider: Provider, values: &Values, cancel: &CancellationT
             Ok(quarkus_fields(&streams, &extensions))
         }
         Provider::DotnetNew => crate::dotnet_new::fields(values, cancel),
+        Provider::MavenArchetype => crate::maven_archetype::fields(values, cancel),
         Provider::Micronaut => {
             let options = get_json(&format!("{MICRONAUT}/select-options"), "application/json", cancel)?;
             let features =
@@ -295,6 +297,8 @@ pub(crate) fn download_url(provider: Provider, values: &Values) -> String {
     match provider {
         // Created by the generator's `dotnet new` step; nothing to download.
         Provider::DotnetNew => String::new(),
+        // Created by the generator's `mvn archetype:generate` step; nothing to download.
+        Provider::MavenArchetype => String::new(),
         Provider::SpringInitializr => {
             let deps = selected(values).join(",");
             format!(

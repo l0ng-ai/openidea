@@ -12,10 +12,25 @@
   height: 100%;
 }
 
+.sessionHeader {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
 .sessionTabs {
+  flex: 1;
   min-width: 0;
   border: 0;
   background: none;
+}
+
+.sessionChildren {
+  flex: none;
+  max-width: 220px;
+  font-size: var(--fs-ui);
 }
 
 .toolbar {
@@ -31,6 +46,7 @@
 }
 
 .actions {
+  composes: toolWindowToolbar from "../../../ui/Toolbar.module.css";
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -47,7 +63,7 @@
 .sep {
   flex: none;
   width: 1px;
-  height: 16px;
+  height: var(--toolbar-separator-size, 16px);
   background: var(--border);
   margin: 0 5px;
 }

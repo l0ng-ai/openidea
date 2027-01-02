@@ -235,7 +235,7 @@ pub async fn window_drag_remote_files(
     source: RemoteDragSource,
     items: Vec<RemoteDragItem>,
 ) -> IdeResult<bool> {
-    let items = dedupe_remote_items(items);
+    let mut items = dedupe_remote_items(items);
     let promised: Vec<ide_drag_out::PromiseItem> =
         items.iter().map(|item| ide_drag_out::PromiseItem { name: item.name.clone(), is_dir: item.is_dir }).collect();
     let promised = ide_drag_out::validate_promise_items(promised)?;
@@ -246,6 +246,9 @@ pub async fn window_drag_remote_files(
             let conn =
                 state.remote_dev.get(label).ok_or_else(|| IdeError::unavailable("Remote project is disconnected"))?;
             if let Some(session) = conn.ssh_session() {
+                for item in &mut items {
+                    item.path = crate::remote_dev::sftp_path(&item.path, &conn.os);
+                }
                 ResolvedRemoteDrag::SshSession(session)
             } else if let Some(iroh) = conn.iroh_connection() {
                 ResolvedRemoteDrag::IrohConnection(iroh)

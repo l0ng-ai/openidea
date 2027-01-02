@@ -12,5 +12,14 @@ const replaced = (a: string) =>
 
 /** `args` running only the tests `pattern` selects (Surefire syntax), replacing an earlier selection. */
 export function withMavenTests(args: readonly string[], pattern: string): string[] {
-  return [...args.filter((a) => !replaced(a)), `-Dtest=${pattern}`, ...OWN];
+  // Maven treats everything after -- as a goal, even a -D property.
+  const end = args.indexOf("--");
+  const before = end < 0 ? args : args.slice(0, end);
+  return [...before.filter((a) => !replaced(a)), `-Dtest=${pattern}`, ...OWN, ...(end < 0 ? [] : args.slice(end))];
 }
+
+/**
+ * The tests of the package `pkg` and its subpackages, and of a package ending in the same path (`x.a.b`).
+ * With slashes: Surefire 2.22 and later don't look into subpackages for `a.b.**.*`, nor 2.12 for `a.b.**`.
+ */
+export const mavenPackagePattern = (pkg: string) => `${pkg.replace(/\./g, "/")}/**/*`;

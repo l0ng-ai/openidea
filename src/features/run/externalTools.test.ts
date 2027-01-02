@@ -6,7 +6,7 @@ import { commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { DEFAULT_EXTERNAL_TOOL } from "@/platform/workflowSettings";
 import { clearProjectViewLead, menuGroupItems, setProjectViewLead } from "@/workbench/contributions";
-import { externalToolConfig, externalToolMenuItems, registerExternalTools } from "./externalTools";
+import { externalToolConfig, externalToolMenuItems, registerExternalTools, toolOutputFilters } from "./externalTools";
 
 const editor = vi.hoisted(() => ({ current: null as unknown }));
 const startRun = vi.hoisted(() => vi.fn());
@@ -136,6 +136,32 @@ describe("external tool macros", () => {
     }));
     const config = await externalToolConfig({ ...tool, arguments: "$ModuleFileDir$ $FilePathRelativeToProjectRoot$" });
     expect(config?.args).toEqual(["/p/mod", ""]);
+  });
+
+  it.each([
+    ["/tmp/logs/server.log", "/tmp/logs"],
+    ["/p2/a.txt", "/p2"],
+  ])("gives the relative macros the full path of a file outside the project: %s", async (path, dir) => {
+    setProjectViewLead({ path, dir: false });
+    const config = await externalToolConfig({
+      ...tool,
+      arguments: "$FilePathRelativeToProjectRoot$ $FileRelativePath$ $FileRelativeDir$",
+    });
+    expect(config?.args).toEqual([path, path, dir]);
+  });
+
+  it("finds a file inside a Windows project whatever the case of the drive letter", async () => {
+    useProject.setState({ project: { root: "C:/proj", name: "demo" } as never });
+    setProjectViewLead({ path: "c:/proj/src/a.ts", dir: false });
+    vi.spyOn(commands, "fsReadTexts").mockImplementation(async (paths) => ({
+      status: "ok",
+      data: paths.map(() => null),
+    }));
+    const config = await externalToolConfig({
+      ...tool,
+      arguments: "$FilePathRelativeToProjectRoot$ $FileRelativeDir$",
+    });
+    expect(config?.args).toEqual(["src/a.ts", "src"]);
   });
 
   it("gives a selected folder no caret macros and no file text (#12137)", async () => {
@@ -322,4 +348,19 @@ describe("external tools in context menus", () => {
     expect(startRun).toHaveBeenCalledOnce();
     expect(startRun.mock.calls[0]?.[0]).toMatchObject(expected);
   });
+});
+
+it("finds the output filters of the tool a configuration runs", async () => {
+  useProject.setState({ project: { root: "/p", name: "demo" } as never });
+  openA();
+  const config = (await externalToolConfig(tool))!;
+  useProject.setState({ project: null });
+  const tools = [
+    { ...tool, id: "t2", outputFilters: ["other"] },
+    { ...tool, outputFilters: ["$FILE_PATH$"] },
+  ];
+  expect(toolOutputFilters(config, tools)).toEqual(["$FILE_PATH$"]);
+  expect(toolOutputFilters({ ...config, id: `${config.id}:before:app` }, tools)).toEqual(["$FILE_PATH$"]);
+  expect(toolOutputFilters({ ...config, kind: "shell" }, tools)).toBeUndefined();
+  expect(toolOutputFilters(config, [])).toBeUndefined();
 });

@@ -61,5 +61,15 @@ public class FormatterSample {
             System.out.println(values.length);
         };
     }
-    // A comment which intentionally exceeds the right margin and should remain unwrapped with the built-in profile even when it contains many ordinary words and spaces to split on.
+// A comment which intentionally exceeds the right margin and should remain unwrapped with the built-in profile even when it contains many ordinary words and spaces to split on.
+
+    void firstColumn() {
+//        firstColumn( 1 );
+//firstColumn();
+/*
+  kept   as it is
+*/
+        firstColumn();
+        // indented
+    }
 }

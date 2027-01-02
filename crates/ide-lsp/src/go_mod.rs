@@ -78,7 +78,7 @@ impl LspManager {
             if attempt > 0 {
                 tokio::time::sleep(RETRY).await;
             }
-            if !self.docs.lock().contains_key(&doc) {
+            if self.background_requests_blocked() || !self.docs.lock().contains_key(&doc) {
                 break;
             }
             let Ok(lenses) = self.code_lens(doc, false).await else { continue };
@@ -91,7 +91,7 @@ impl LspManager {
             }
             return;
         }
-        // Not checked after all (closed, or gopls never offered the lens): a later open retries.
+        // Not checked after all (closed, blocked, or gopls never offered the lens): a later open retries.
         self.go_mod_checked.lock().remove(path);
     }
 
@@ -114,7 +114,10 @@ impl LspManager {
     }
 
     async fn report_deprecated_modules_query(&self, doc: DocId, server: &Server, cancel: &CancellationToken) {
-        if self.shutting_down.load(Ordering::Acquire) || !self.execution_allowed.load(Ordering::Acquire) {
+        if self.shutting_down.load(Ordering::Acquire)
+            || !self.execution_allowed.load(Ordering::Acquire)
+            || self.background_requests_blocked()
+        {
             return;
         }
         let Some((path, text)) = self.docs.lock().get(&doc).map(|d| (d.path.clone(), d.text.as_str().to_owned()))

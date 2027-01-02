@@ -39,6 +39,7 @@ export const DEPLOYMENT_PAGES: PageSpec[] = [
             label: "Deployment servers",
             keywords: [
               "Connection",
+              "Visible only for this project",
               "Mappings",
               "Excluded Paths",
               "Root path",
@@ -89,6 +90,18 @@ export const DEPLOYMENT_PAGES: PageSpec[] = [
             ],
           },
           { kind: "toggle", key: "deployment.deleteRemote", label: "Delete remote files when local are deleted" },
+          {
+            kind: "toggle",
+            key: "deployment.overwriteUpToDate",
+            label: "Overwrite up-to-date files",
+            hint: "When off, files that have the same size and modification time on the server are skipped. Every file is sent over FTP, with the overwrite warning on, or without “Preserve files timestamps”.",
+          },
+          {
+            kind: "toggle",
+            key: "deployment.warnOnOverwrite",
+            label: "Warn before overwriting a modified remote file",
+            hint: "After the first upload or download, check the remote contents before each upload, including automatic uploads.",
+          },
           { kind: "toggle", key: "deployment.preserveTimestamps", label: "Preserve files timestamps" },
         ],
       },

@@ -5,6 +5,7 @@
  * Record / Value / Aggregates side panel following the selection.
  */
 import { writeClipboardText } from "@/platform/clipboard";
+import { notifications } from "@/workbench/contributions";
 import {
   useCallback,
   useEffect,
@@ -13,6 +14,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
@@ -36,10 +38,32 @@ import {
   Tabs,
   T,
   type MenuItem,
+  type SelectOption,
 } from "@/ui";
-import { EXPORT_FORMATS, SQL_FORMATS, exportData, selectionWhere, type ExportData, type ExportFormat } from "./export";
-import { boundRange, Grid, rangeRows, type CopyFormat, type GridColumn, type GridProps, type GridRange } from "./Grid";
+import { useFloatingPager } from "./floatingPager";
+import {
+  SQL_FORMATS,
+  availableFormat,
+  exportData,
+  exportFormats,
+  exportOrReport,
+  selectionWhere,
+  type ExportData,
+  type ExportFormat,
+} from "./export";
+import {
+  boundRange,
+  Grid,
+  rangeRows,
+  useEditingReport,
+  type CopyFormat,
+  type GridColumn,
+  type GridProps,
+  type SelectionFormatter,
+  type GridRange,
+} from "./Grid";
 import type { Cell } from "./model";
+import { columnIcon } from "./nodes";
 import {
   AGGREGATE_ROWS,
   aggregateText,
@@ -54,8 +78,16 @@ import {
   type LocalSort,
   type SearchOptions,
 } from "./resultView";
-import { openDialog, TABLE_COLOR_MAPPING_SCOPES, TABLE_COLOR_MAPPINGS } from "./store";
+import {
+  COLUMN_SKIPS,
+  openDialog,
+  skippedColumns,
+  TABLE_COLOR_MAPPING_SCOPES,
+  TABLE_COLOR_MAPPINGS,
+  toggleSkippedColumns,
+} from "./store";
 import { hasLineBreak } from "./cellPreview";
+import { cellFormat, displayedCell, writtenCell } from "./cellEditors";
 import {
   initialJsonText,
   isJsonColumn,
@@ -66,70 +98,148 @@ import {
 } from "./jsonValue";
 import { JsonValueEditor, JsonValueWindow, type JsonEditorApi } from "./JsonValueEditor";
 import styles from "./Database.module.css";
-import { tx, txPart } from "@/platform/i18n";
+import { tx, txNumber, txPart } from "@/platform/i18n";
+import type { CsvFormat_Serialize as CsvFormat } from "@/platform/ipc";
 import { formatBinding } from "@/platform/keymap";
+import { useProject } from "@/platform/project";
 
 export type DataPanel = "record" | "value" | "aggregates";
 
+/** Header variants are for direct copies. File exports use the separate column headers option. */
+export type ExtractorFormat = ExportFormat | "csvHeader" | "tsvHeader";
+
+interface ExtractorGroup {
+  label: string;
+  items: ReadonlyArray<{ id: ExtractorFormat; label: string; own?: CsvFormat }>;
+  switches?: typeof COLUMN_SKIPS;
+  /** Ends with the row that opens the dialog of the user's own formats. */
+  configure?: true;
+}
+const CONFIGURE_CSV = { label: "Configure CSV Formats…", run: () => openDialog({ kind: "csvFormats" }) };
+
+/** Share groups so the toolbar and context menu list the same formats in the same order. */
+export function extractorGroups(settings?: unknown): ExtractorGroup[] {
+  const formats = exportFormats(settings);
+  return [
+    { label: "SQL", items: formats.filter((format) => format.sql), switches: COLUMN_SKIPS },
+    {
+      label: "Delimited text",
+      items: formats.flatMap((format): ExtractorGroup["items"] => {
+        if (format.id === "csv") return [format, { id: "csvHeader", label: "CSV with header" }];
+        if (format.id === "tsv") return [format, { id: "tsvHeader", label: "TSV with header" }];
+        return format.separator ? [format] : [];
+      }),
+      configure: true,
+    },
+    { label: "Other formats", items: formats.filter(({ sql, separator }) => !sql && !separator) },
+  ];
+}
+
+/** A tab's extractor: CSV until another is chosen, and again once the chosen format is deleted. */
+export function useExtractor() {
+  const [chosen, setExtractor] = useState<ExtractorFormat>("csv");
+  return [useProject((s) => availableFormat(chosen, s.settings)), setExtractor] as const;
+}
+
+/** The export dialog treats CSV and TSV as file types and controls headers separately. */
+function fileFormat(format: ExtractorFormat): ExportFormat {
+  if (format === "csvHeader") return "csv";
+  if (format === "tsvHeader") return "tsv";
+  return format;
+}
+
 /** The Export button's menu: the Export Data dialog (with the toolbar's extractor), then IDEA's quick Copy as… extractors. */
-export function exportMenu(data: ExportData, source: string, format?: ExportFormat): MenuItem[] {
+export function exportMenu(data: ExportData, source: string, extractor: ExtractorFormat = "csv"): MenuItem[] {
+  const format = fileFormat(extractor);
   return [
     { label: "Export Data…", icon: "export", run: () => openDialog({ kind: "export", data, source, format }) },
     { kind: "separator" },
-    ...EXPORT_FORMATS.map((f): MenuItem => ({
-      label: tx`Copy as ${txPart(f.label)}`,
+    ...exportFormats().map((f): MenuItem => ({
+      label: tx`Copy as ${f.own ? f.label : txPart(f.label)}`,
+      verbatim: !!f.own,
       icon: "copy",
-      run: () => void writeClipboardText(exportData(f.id, data)),
+      run: () => void exportOrReport(() => writeClipboardText(exportData(f.id, data))),
     })),
   ];
 }
 
 /** IDEA's extractor drop-down at the right of a data toolbar ("CSV ▾"). */
-export function ExtractorSelect({ value, onChange }: { value: ExportFormat; onChange: (f: ExportFormat) => void }) {
+export function ExtractorSelect({
+  value,
+  onChange,
+}: {
+  value: ExtractorFormat;
+  onChange: (f: ExtractorFormat) => void;
+}) {
+  const settings = useProject((s) => s.settings);
+  const skipped = skippedColumns(settings);
+  const switchOf = (option: string) => COLUMN_SKIPS.find(({ setting }) => setting === option);
   return (
     <Select
       variant="ghost"
       aria-label="Data extractor"
+      listClassName={styles.extractorList}
       value={value}
-      options={EXPORT_FORMATS.map((f) => ({ value: f.id, label: f.label }))}
-      onChange={(v) => onChange(v as ExportFormat)}
+      options={extractorGroups(settings).flatMap(({ label, items, switches = [], configure }): SelectOption[] => [
+        { value: label, label, section: true },
+        ...items.map((item) => ({ value: item.id, label: item.label, verbatim: !!item.own })),
+        ...(switches.length ? [{ value: `${label} switches`, label: "", section: true }] : []),
+        ...switches.map((s) => ({ value: s.setting, label: s.label, checked: skipped.includes(s.generation) })),
+        ...(configure
+          ? [
+              { value: `${label} settings`, label: "", section: true },
+              { value: CONFIGURE_CSV.label, label: CONFIGURE_CSV.label },
+            ]
+          : []),
+      ])}
+      keepOpen={(v) => !!switchOf(v)}
+      onChange={(v) => {
+        const columns = switchOf(v);
+        if (columns) void toggleSkippedColumns(columns);
+        else if (v === CONFIGURE_CSV.label) CONFIGURE_CSV.run();
+        else onChange(v as ExtractorFormat);
+      }}
     />
   );
 }
 
-/** The copy format plain ⌘C uses under a toolbar extractor (cell copies stay cell-shaped). */
-export const copyFormatOf = (extractor: ExportFormat): CopyFormat =>
-  extractor === "csv" ? "csv" : extractor === "onerow" ? "onerow" : "tsv";
+/** Only SQL actions need full rows and key metadata. Other formats use the grid selection. */
+function isSqlExtractor(format: ExtractorFormat): format is Exclude<ExportFormat, CopyFormat> {
+  return SQL_FORMATS.has(fileFormat(format));
+}
 
 /** The toolbar's extractor; `table` is the whole table to export (`null`: nothing, already reported). */
 export interface ExtractorMenu {
-  value: ExportFormat;
-  onChange: (f: ExportFormat) => void;
+  value: ExtractorFormat;
+  onChange: (f: ExtractorFormat) => void;
   table: () => ExportData | null | Promise<ExportData | null>;
 }
 
-async function copyRowsAs(extractor: ExtractorMenu, rows: readonly number[], format: ExportFormat) {
-  const data = await Promise.resolve(extractor.table());
-  if (!data) return;
-  const picked = rows.flatMap((row) => (data.rows[row] ? [data.rows[row]] : []));
-  if (picked.length) await writeClipboardText(exportData(format, { ...data, rows: picked }));
-}
-
-async function copySelectionAs(
+async function formatSelectionAs(
   extractor: ExtractorMenu,
   rows: readonly number[],
   cols: readonly number[],
   format: ExportFormat,
+  value: GridProps["value"],
 ) {
-  const data = await Promise.resolve(extractor.table());
-  if (!data) return;
-  if (format === "where") {
-    const text = selectionWhere(data, rows, cols);
-    if (text) await writeClipboardText(text);
-    return;
+  const data = await extractor.table();
+  if (!data) return null;
+  // The exported page has no pending inserts. Read the selected rows through the same view as Copy.
+  const picked = rows.map((row) => data.columns.map((_, col) => value(row, col)));
+  const selection = { ...data, rows: picked };
+  if (format === "where" || format === "sqlUpdates" || format === "sqlDeletes") {
+    // Only persisted rows have an identity to target. Never guess a pending insert's WHERE.
+    if (rows.some((row) => !data.rows[row])) {
+      notifications().notify({
+        level: "warning",
+        title: tx("Cannot copy UPDATE, DELETE or WHERE for unsaved new rows."),
+      });
+      return null;
+    }
+    if (format === "where") return selectionWhere(data, rows, cols);
+    return exportData(format, { ...selection, originalRows: rows.map((row) => data.rows[row]!) });
   }
-  const picked = rows.flatMap((row) => (data.rows[row] ? [data.rows[row]] : []));
-  if (picked.length) await writeClipboardText(exportData(format, { ...data, rows: picked }));
+  return exportData(format, selection);
 }
 
 const PANEL_ENTRIES: ReadonlyArray<{ panel: DataPanel; label: string }> = [
@@ -153,35 +263,50 @@ export function viewMenu(
     run: () => onPanelChange(panel === p ? null : p),
   }));
   if (!extractor) return items;
+  const skipped = skippedColumns();
   return [
     ...items,
     { kind: "separator" },
     {
       label: "Data Extractor",
-      submenu: EXPORT_FORMATS.map((f) => ({
-        label: f.label,
-        checked: f.id === extractor.value,
-        run: () => extractor.onChange(f.id),
-      })),
+      submenu: extractorGroups().flatMap(({ label, items, switches = [], configure }): MenuItem[] => [
+        { kind: "header", label },
+        ...items.map((item) => ({
+          label: item.label,
+          verbatim: !!item.own,
+          checked: item.id === extractor.value,
+          run: () => extractor.onChange(item.id),
+        })),
+        ...(switches.length ? [{ kind: "separator" } as const] : []),
+        ...switches.map((s) => ({
+          label: s.label,
+          checked: skipped.includes(s.generation),
+          run: () => void toggleSkippedColumns(s),
+        })),
+        ...(configure ? [{ kind: "separator" } as const, CONFIGURE_CSV] : []),
+      ]),
     },
     {
       label: "Export Table to Clipboard",
       icon: "copy",
       run: () =>
-        void Promise.resolve(extractor.table()).then(
-          (data) => data && writeClipboardText(exportData(extractor.value, data)),
-        ),
+        void exportOrReport(async () => {
+          const data = await extractor.table();
+          if (data) await writeClipboardText(exportData(fileFormat(extractor.value), data));
+        }),
     },
   ];
 }
 
-/** Copy as › SQL INSERT / UPDATE / DELETE of the whole selected rows, in the selected order. */
-function sqlCopies(rows: readonly number[], extractor: ExtractorMenu): MenuItem[] {
-  const copy = (format: ExportFormat) => () => void copyRowsAs(extractor, rows, format);
+/** SQL writes copy whole rows. WHERE uses selected columns. Both follow the displayed row order. */
+function sqlCopies(run: (format: ExportFormat) => void): MenuItem[] {
+  const copy = (format: ExportFormat) => () => run(format);
   return [
     { label: "SQL INSERT", run: copy("sql") },
+    { label: "SQL-Insert-Multirow", run: copy("sqlMultirow") },
     { label: "SQL UPDATE", run: copy("sqlUpdates") },
     { label: "SQL DELETE", run: copy("sqlDeletes") },
+    { label: "Where Clause", run: copy("where") },
   ];
 }
 
@@ -269,15 +394,21 @@ export interface DataViewProps extends Pick<
   | "editable"
   | "plainText"
   | "onEdit"
+  | "onPasteRows"
+  | "onEditingChange"
   | "onResetCell"
   | "driver"
+  | "pasteInsertTarget"
+  | "pasteInsertColumns"
   | "sort"
   | "onSort"
   | "rowMenu"
+  | "columnReference"
   | "truncated"
   | "loadFull"
   | "initialScrollLeft"
   | "onHorizontalScroll"
+  | "onReachEnd"
 > {
   columns: readonly GridColumn[];
   rowCount: number;
@@ -294,16 +425,14 @@ export interface DataViewProps extends Pick<
    * they change or a new callback comes, and with none when the grid unmounts.
    */
   onSelectedRowsChange?: (rows: number[]) => void;
-  /** Plain ⌘C's copy format (the toolbar's extractor; TSV by default). */
-  copyFormat?: CopyFormat;
   /** The toolbar's extractor, also offered in the grid's context menu with the whole table to copy. */
   extractor?: ExtractorMenu;
   /** The search bar is shown (the toolbar's search button, ⌘F in the grid). */
   searchOpen?: boolean;
   onSearchOpenChange?: (open: boolean) => void;
   revealColumn?: GridProps["revealColumn"];
-  /** A header dragged onto another column (IDEA's CSV table editor reorders the file's columns). */
-  onMoveColumn?: GridProps["onMoveColumn"];
+  /** Each new position maps to a column in the current display order. */
+  onReorderColumns?: (indices: readonly number[]) => void;
   /** A new object selects that cell of the loaded rows, wherever sorting put it; nothing when a filter hides it. */
   revealCell?: { row: number; col: number } | null;
   /** A new object opens and focuses the search bar, or moves to the next or previous match. */
@@ -328,6 +457,7 @@ export interface DataSearch {
 
 export function DataView(props: DataViewProps) {
   const { columns, rowCount, value, fixedRows = rowCount, panel, onPanelChange } = props;
+  const [pagerRef, pagerRoom] = useFloatingPager();
   const columnKey = columns.map((c) => c.name).join("\u0000");
   // Filter and sort belong to a column set: another one (a re-run query) starts without them.
   const [shaping, setShaping] = useState<Shaping>({ key: columnKey, filter: new Map(), sort: null });
@@ -340,6 +470,17 @@ export function DataView(props: DataViewProps) {
   const [range, setRange] = useState<GridRange | null>(null);
   const [filterAt, setFilterAt] = useState<{ col: number; anchor: HTMLElement } | null>(null);
 
+  // Filters and sorting use column indices, so remap them when columns move.
+  const moveColumn = (from: number, to: number) => {
+    const indices = columns.map((_, i) => i);
+    indices.splice(to, 0, ...indices.splice(from, 1));
+    setShaping({
+      key: indices.map((i) => columns[i]!.name).join("\u0000"),
+      filter: new Map([...filter].map(([i, values]) => [indices.indexOf(i), values])),
+      sort: localSort && { ...localSort, column: indices.indexOf(localSort.column) },
+    });
+    props.onReorderColumns?.(indices);
+  };
   const local = !props.onSort;
   // Display row → loaded row; `null` keeps the identity (no filter, no local sort).
   const shaped = useMemo(
@@ -348,6 +489,18 @@ export function DataView(props: DataViewProps) {
         ? visibleRows(rowCount, value, filter, local ? localSort : null, fixedRows)
         : null,
     [rowCount, value, filter, local, localSort, fixedRows],
+  );
+
+  // The search bar and the side panel read a cell as the grid shows it.
+  const { driver } = props;
+  // Decided once per column: a search reads every loaded cell.
+  const formats = useMemo(() => columns.map((c) => cellFormat(c.type, driver)), [columns, driver]);
+  const shownValue = useCallback(
+    (row: number, col: number) => {
+      const cell = value(row, col);
+      return cell === null ? cell : (formats[col]?.(cell) ?? cell);
+    },
+    [value, formats],
   );
 
   // Search covers the loaded rows only (the page shown).
@@ -368,9 +521,10 @@ export function DataView(props: DataViewProps) {
   const order = useMemo(() => {
     if (!test || !search.filterRows) return shaped;
     const base = shaped ?? Array.from({ length: rowCount }, (_, i) => i);
-    return base.filter((r) => rowMatches(r, columns.length, value, test));
-  }, [shaped, test, search.filterRows, rowCount, columns.length, value]);
+    return base.filter((r) => rowMatches(r, columns.length, shownValue, test));
+  }, [shaped, test, search.filterRows, rowCount, columns.length, shownValue]);
   const at = (r: number) => (order ? order[r]! : r);
+  const displayedValue = useCallback((r: number, c: number) => value(order ? order[r]! : r, c), [value, order]);
   const { revealCell } = props;
   const gridReveal = useMemo(() => {
     if (!revealCell) return null;
@@ -393,13 +547,15 @@ export function DataView(props: DataViewProps) {
   const clearSelectedRows = useEffectEvent(() => onSelectedRowsChange?.([]));
   useEffect(() => () => clearSelectedRows(), []);
   const extractor = props.extractor;
-  const copySelectedCells =
-    extractor && SQL_FORMATS.has(extractor.value)
-      ? (rows: number[], cols: number[]) => void copySelectionAs(extractor, rows.map(at), cols, extractor.value)
-      : undefined;
+  const format = extractor?.value ?? "tsv";
+  const sqlFormatter =
+    (sql: ExportFormat): SelectionFormatter =>
+    (rows, cols) =>
+      formatSelectionAs(extractor!, rows.map(at), cols, sql, value);
   const matches = useMemo(
-    () => (test ? findCells(order ?? Array.from({ length: rowCount }, (_, i) => i), columns.length, value, test) : []),
-    [test, order, rowCount, columns.length, value],
+    () =>
+      test ? findCells(order ?? Array.from({ length: rowCount }, (_, i) => i), columns.length, shownValue, test) : [],
+    [test, order, rowCount, columns.length, shownValue],
   );
   const matchSet = useMemo(() => new Set(matches.map((m) => `${m.row}:${m.col}`)), [matches]);
   const currentMatch = matches.length ? matches[Math.min(search.current, matches.length - 1)]! : null;
@@ -503,18 +659,21 @@ export function DataView(props: DataViewProps) {
             onClose={() => onSearchOpenChange?.(false)}
           />
         )}
-        <div className={clsx(styles.fill, styles.gridHost)}>
+        <div
+          className={clsx(styles.fill, styles.gridHost)}
+          style={pagerRoom ? ({ "--grid-end-room": `${pagerRoom}px` } as CSSProperties) : undefined}
+        >
           <Grid
             isMatch={test ? (r, c) => matchSet.has(`${r}:${c}`) : undefined}
             currentMatch={currentMatch}
             onFind={onSearchOpenChange && openSearch}
             revealColumn={props.revealColumn}
-            onMoveColumn={props.onMoveColumn}
+            onMoveColumn={props.onReorderColumns && moveColumn}
             revealCell={gridReveal}
             aria-label={props["aria-label"]}
             columns={columns}
             rowCount={shown}
-            value={(r, c) => value(at(r), c)}
+            value={displayedValue}
             loadedValue={value}
             loadedRowCount={rowCount}
             truncated={props.truncated && ((r, c) => props.truncated!(at(r), c))}
@@ -527,11 +686,26 @@ export function DataView(props: DataViewProps) {
             plainText={props.plainText}
             onResetCell={props.onResetCell && ((r, c) => props.onResetCell!(at(r), c))}
             onEdit={props.onEdit && ((r, c, v) => props.onEdit!(at(r), c, v))}
+            onPasteRows={
+              props.onPasteRows &&
+              ((left, rows) => {
+                // Append after all loaded and pending rows, never over a filtered-out row.
+                const mapped = rows.map(({ row, values }) => ({
+                  row: row < shown ? at(row) : rowCount + row - shown,
+                  values,
+                }));
+                props.onPasteRows!(left, mapped);
+              })
+            }
+            onEditingChange={props.onEditingChange}
             driver={props.driver}
+            pasteInsertTarget={props.pasteInsertTarget}
+            pasteInsertColumns={props.pasteInsertColumns}
             sort={sort}
             onSort={onSort}
-            copySelectedCells={copySelectedCells}
-            copyAs={extractor && ((rows) => sqlCopies(rows.map(at), extractor))}
+            copyFormat={isSqlExtractor(format) ? sqlFormatter(format) : format}
+            columnReference={props.columnReference}
+            copyAs={extractor && ((copy) => sqlCopies((sql) => copy(sqlFormatter(sql))))}
             rowMenu={(rows, cols) => {
               const own = props.rowMenu?.(rows.map(at), cols) ?? [];
               const view = viewMenu(panel, onPanelChange, props.extractor);
@@ -539,29 +713,36 @@ export function DataView(props: DataViewProps) {
             }}
             rowNumber={(r) => (props.firstRowNumber ?? 1) + at(r)}
             loadedRow={at}
-            copyFormat={props.copyFormat}
             onSelectionChange={setRange}
+            onShowAggregates={() => onPanelChange("aggregates")}
             onFilter={(col, anchor) => setFilterAt({ col, anchor })}
             filtered={(col) => filter.has(col)}
             initialScrollLeft={props.initialScrollLeft}
             onHorizontalScroll={props.onHorizontalScroll}
+            onReachEnd={!order ? props.onReachEnd : undefined}
+            endRoom={pagerRoom}
           />
           {filter.size > 0 && (
             <div className={styles.filterPill} role="status">
-              {tx`${shown} of ${rowCount} rows`}
+              {tx`${txNumber(shown)} of ${txNumber(rowCount)} rows`}
               <button type="button" className={styles.filterPillClear} onClick={() => setFilter(new Map())}>
                 <T>Clear local filter</T>
               </button>
             </div>
           )}
         </div>
-        {props.pager && <div className={styles.pagerDock}>{props.pager}</div>}
+        {props.pager && (
+          <div ref={pagerRef} className={styles.pagerFloat}>
+            {props.pager}
+          </div>
+        )}
       </SplitPanel>
       {filterAt && (
         <FilterPopup
           anchor={filterAt.anchor}
           column={columns[filterAt.col]?.name ?? ""}
           values={distinctValues(Math.min(rowCount, fixedRows), value, filterAt.col)}
+          shown={(v) => displayedCell(v, columns[filterAt.col]?.type ?? "", driver)}
           checked={filter.get(filterAt.col) ?? null}
           onToggle={(v, on) => setFilter((f) => toggleFilterValue(f, filterAt.col, v, on))}
           onClear={() =>
@@ -595,8 +776,9 @@ export function DataView(props: DataViewProps) {
               panel={panel}
               onPanelChange={onPanelChange}
               columns={columns}
+              driver={driver}
               range={activeRange}
-              value={(r, c) => value(at(r), c)}
+              value={(r, c) => shownValue(at(r), c)}
               truncated={props.truncated && ((r, c) => props.truncated!(at(r), c))}
               loadFull={
                 props.loadFull && ((cells) => props.loadFull!(cells.map(({ row, col }) => ({ row: at(row), col }))))
@@ -607,7 +789,8 @@ export function DataView(props: DataViewProps) {
                 !!activeRange &&
                 props.rowState?.(at(activeRange.lead.row)) !== "deleted"
               }
-              onEdit={(r, c, v) => props.onEdit?.(at(r), c, v)}
+              onEdit={(r, c, v) => props.onEdit?.(at(r), c, writtenCell(v, columns[c]?.type ?? "", driver))}
+              onEditingChange={props.onEditingChange}
             />
           </SplitPanel>
         </>
@@ -723,6 +906,8 @@ function FilterPopup(props: {
   anchor: HTMLElement;
   column: string;
   values: Array<{ value: Cell; count: number }>;
+  /** A value as its cells show it: the list names it so, the filter keeps the value itself. */
+  shown: (v: Cell) => Cell;
   checked: ReadonlySet<Cell> | null;
   onToggle: (v: Cell, on: boolean) => void;
   onClear: () => void;
@@ -731,7 +916,9 @@ function FilterPopup(props: {
 }) {
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
-  const list = q ? props.values.filter((v) => (v.value ?? "<null>").toLowerCase().includes(q)) : props.values;
+  const list = q
+    ? props.values.filter((v) => (props.shown(v.value) ?? "<null>").toLowerCase().includes(q))
+    : props.values;
   return (
     <Popup
       open
@@ -755,7 +942,7 @@ function FilterPopup(props: {
             <Checkbox
               checked={props.checked?.has(v) ?? false}
               onChange={(on) => props.onToggle(v, on)}
-              label={v === null ? <span className={styles.null}>&lt;null&gt;</span> : v}
+              label={v === null ? <span className={styles.null}>&lt;null&gt;</span> : props.shown(v)}
             />
             <span className={styles.filterCount}>{count}</span>
           </div>
@@ -782,12 +969,14 @@ function SidePanel(props: {
   panel: DataPanel;
   onPanelChange: (p: DataPanel | null) => void;
   columns: readonly GridColumn[];
+  driver?: GridProps["driver"];
   range: GridRange | null;
   value: (row: number, col: number) => Cell;
   truncated?: GridProps["truncated"];
   loadFull?: GridProps["loadFull"];
   editable: boolean;
   onEdit: (row: number, col: number, v: Cell) => void;
+  onEditingChange?: GridProps["onEditingChange"];
 }) {
   const { range, value, columns } = props;
   const bottom = usePanelPosition((s) => s.position === "bottom");
@@ -831,6 +1020,7 @@ function SidePanel(props: {
             onLoad={() => void props.loadFull?.([{ row: range.lead.row, col: range.lead.col }])}
             editable={props.editable}
             onCommit={(v) => props.onEdit(range.lead.row, range.lead.col, v)}
+            onEditingChange={props.onEditingChange}
           />
         ) : (
           <AggregatesView range={range} value={value} />
@@ -843,12 +1033,14 @@ function SidePanel(props: {
 /** One field per column of the lead row; edits apply on Enter / leaving the field. */
 function RecordView(props: {
   columns: readonly GridColumn[];
+  driver?: GridProps["driver"];
   row: number;
   value: (row: number, col: number) => Cell;
   truncated?: GridProps["truncated"];
   loadFull?: GridProps["loadFull"];
   editable: boolean;
   onEdit: (row: number, col: number, v: Cell) => void;
+  onEditingChange?: GridProps["onEditingChange"];
 }) {
   return (
     <div className={styles.recordFields}>
@@ -857,11 +1049,13 @@ function RecordView(props: {
           // A new value (another row, an edit elsewhere) starts the field over.
           key={`${c.name}\u0000${props.value(props.row, i) ?? "\u0001"}`}
           column={c}
+          driver={props.driver}
           cell={props.value(props.row, i)}
           cut={props.truncated?.(props.row, i) ?? null}
           onLoad={() => void props.loadFull?.([{ row: props.row, col: i }])}
           editable={props.editable}
           onCommit={(v) => props.onEdit(props.row, i, v)}
+          onEditingChange={props.onEditingChange}
         />
       ))}
     </div>
@@ -883,23 +1077,29 @@ function CutNotice(props: { shown: number; total: number; onLoad: () => void }) 
 
 function RecordField(props: {
   column: GridColumn;
+  driver?: GridProps["driver"];
   cell: Cell;
   cut: number | null;
   onLoad: () => void;
   editable: boolean;
   onCommit: (v: Cell) => void;
+  onEditingChange?: GridProps["onEditingChange"];
 }) {
   const [text, setText] = useState(props.cell ?? "");
-  const commit = () => {
-    if (text !== (props.cell ?? "") || (props.cell === null && text !== "")) props.onCommit(text);
-  };
   const c = props.column;
+  const commit = () => {
+    // A boolean spelled another way (`t`, `TRUE`) then reads as its cell does, also when it is the value already there.
+    const shown = displayedCell(writtenCell(text, c.type, props.driver), c.type, props.driver);
+    setText(shown);
+    if (shown !== (props.cell ?? "") || (props.cell === null && shown !== "")) props.onCommit(shown);
+  };
   const editable = props.editable && props.cut === null;
+  useEditingReport(editable && text !== (props.cell ?? ""), props.onEditingChange);
   return (
     <>
       <label className={styles.recordField}>
         <span className={styles.recordLabel}>
-          <Icon name={c.primaryKey ? "db-column-key" : c.foreignKey ? "db-column-fk" : "db-column"} size={16} />
+          <Icon name={columnIcon(c)} size={16} />
           {c.name}
           {c.type && c.type !== "NULL" && <span className={styles.treeType}>{c.type}</span>}
         </span>
@@ -941,6 +1141,7 @@ function ValueView(props: {
   onLoad: () => void;
   editable: boolean;
   onCommit: (v: Cell) => void;
+  onEditingChange?: GridProps["onEditingChange"];
 }) {
   const name = props.column.name;
   const editable = props.editable && props.cut === null;
@@ -961,6 +1162,7 @@ function ValueView(props: {
     if (editable && dirty && !error && !pending) props.onCommit(text);
   };
   const [windowOpen, setWindowOpen] = useState(false);
+  useEditingReport(editable && (dirty || windowOpen), props.onEditingChange);
   return (
     <div className={styles.valueView}>
       {props.cut !== null && <CutNotice shown={props.cell?.length ?? 0} total={props.cut} onLoad={props.onLoad} />}

@@ -1,9 +1,10 @@
-import { syntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree } from "@codemirror/language";
 import { StandardSQL } from "@codemirror/lang-sql";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it } from "vitest";
 import { CONTRIBUTED_FORMAT, type ContributedFormatter, type EditorDocContext } from "@/editor/api";
+import { formatDocument } from "@/editor/lsp/format";
 import { useProject } from "@/platform/project";
 import { registerProjectViewRoot } from "@/workbench/contributions";
 import { consoleExtension } from "./console";
@@ -16,7 +17,8 @@ const postgres = "DO $block$\nBEGIN\n  RAISE NOTICE 'ok'::text;\nEND;\n$block$;"
 const ctx = (path: string): EditorDocContext => ({ doc: 1, path, language: "sql", uiMode: "SQL", readOnly: false });
 const strings = (state: EditorState) => {
   const tokens: string[] = [];
-  syntaxTree(state).iterate({
+  // Creating a state parses for 20 ms only, which a busy machine can use up.
+  ensureSyntaxTree(state, state.doc.length, 10_000)!.iterate({
     enter(node) {
       if (node.name === "String") tokens.push(state.sliceDoc(node.from, node.to));
     },
@@ -55,6 +57,54 @@ describe("SQL dialects in standalone editors", () => {
       expect(consoleSource(path)).toBe("sqlite");
     },
   );
+
+  it.each([false, true])("uses SQL wrapping and case for Reformat Code and save (onSave=%s)", async (onSave) => {
+    const sql = { keywordCase: "lower", wrapColumns: true, wrapValues: true, alignColumns: false };
+    useProject.setState({
+      settings: { editor: { formatOnSave: true, codeStyle: { hardWrapAt: 22, languages: { sql } } } } as never,
+    });
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "INSERT INTO t(alpha,beta) VALUES ('alpha','beta');",
+        extensions: [StandardSQL.extension, consoleExtension(ctx("/repo/test.sql"))],
+      }),
+    });
+    try {
+      await formatDocument(view, { explicit: !onSave, onSave });
+      expect(view.state.doc.toString()).toBe("insert into t (alpha,\n    beta)\nvalues ('alpha',\n    'beta');");
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it.each([false, true])("applies the SQL query scheme for manual formatting and save (onSave=%s)", async (onSave) => {
+    const sql = {
+      indent: 2,
+      subqueryIndentation: "indent",
+      cteIndentation: "indent",
+      closingParenthesis: "parent",
+      joinIndentation: "from",
+      selectColumnsWrapping: "ifLong",
+      blankLinesAroundUnion: "preserve",
+    };
+    useProject.setState({
+      settings: { editor: { formatOnSave: true, codeStyle: { hardWrapAt: 40, languages: { sql } } } } as never,
+    });
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "with q as (select a,b from t join u on t.id=u.id) select a from q where b in (select b from t)\n\nunion all\n\nselect 1;",
+        extensions: [StandardSQL.extension, consoleExtension(ctx("/repo/test.sql"))],
+      }),
+    });
+    try {
+      await formatDocument(view, { explicit: !onSave, onSave });
+      expect(view.state.doc.toString()).toBe(
+        "WITH q AS (\n  SELECT a, b\n  FROM t\n  JOIN u ON t.id = u.id\n)\nSELECT a\nFROM q\nWHERE b IN (\n  SELECT b\n  FROM t\n)\n\nUNION ALL\n\nSELECT 1;",
+      );
+    } finally {
+      view.destroy();
+    }
+  });
 
   it("applies explicit dialect rules to ordinary console.sql files inside the project", () => {
     const path = "/repo/consoles/db/reports/console.sql";

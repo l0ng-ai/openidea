@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import type { AppMetrics, HostMetrics, ProcessMemory } from "@/platform/ipc";
-import { provideEditorService, type EditorService } from "@/workbench/contributions";
+import { provideEditorService, registerEndpointProvider, type EditorService } from "@/workbench/contributions";
 import { formatBytes, formatCount, formatMs, formatSize, formatUptime } from "../format";
 import {
   applyPinnedOrder,
@@ -364,6 +364,21 @@ describe("memory breakdown", () => {
 });
 
 describe("clearCaches", () => {
+  it("releases registered endpoint caches without requesting endpoints", async () => {
+    const releaseCaches = vi.fn();
+    const endpoints = vi.fn(async () => []);
+    const unregister = registerEndpointProvider({ id: "test.routes", endpoints, releaseCaches });
+    try {
+      await clearCaches();
+      expect(releaseCaches).toHaveBeenCalledOnce();
+      expect(endpoints).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
+    await clearCaches();
+    expect(releaseCaches).toHaveBeenCalledOnce();
+  });
+
   it("releases frontend editor caches even outside Tauri", async () => {
     const releaseCaches = vi.fn();
     provideEditorService({ releaseCaches } as unknown as EditorService);

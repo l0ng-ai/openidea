@@ -237,8 +237,12 @@ def kill(jvms, pids):
 
 def debug_session(lsp, client_id):
     """A new java-debug DAP session, initialized."""
-    port = lsp.command('vscode.java.startDebugSession', timeout=60)
+    # java-debug 0.60.1+ answers version 2 with a token the connection presents first; older ones with the port.
+    started = lsp.command('vscode.java.startDebugSession', json.dumps({'protocolVersion': 2}), timeout=60)
+    port, token = (started['port'], started['authToken']) if isinstance(started, dict) else (started, None)
     sock = socket.create_connection(('127.0.0.1', port))
+    if token:
+        sock.sendall(f'JavaDebug-Auth: {token}\r\n\r\n'.encode())
     reader = sock.makefile('rb', buffering=0)
     d = Dap(reader.read, sock.sendall)
     d.request('initialize', {'clientID': client_id, 'adapterID': 'java', 'linesStartAt1': True,

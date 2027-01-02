@@ -9,8 +9,7 @@ import { docOf } from "@/editor/lsp/lsp";
 import { useProject } from "@/platform/project";
 import { searchEndpoints, type EndpointEntry } from "@/workbench/contributions";
 import { HTTP_LANGUAGE } from "./editor";
-import { METHODS } from "./language";
-import { INLINE_SCRIPT, scriptEnd } from "./scriptScan";
+import { INLINE_SCRIPT, METHODS, scriptEnd } from "./scriptScan";
 
 const STANDARD_METHODS = new Set<string>(METHODS);
 const PRIOR_REQUEST = new RegExp(
@@ -62,6 +61,27 @@ export function requestPathAt(
 
 const segments = (p: string) => p.split("/").filter(Boolean);
 
+/** `decodeURIComponent`, or `s` as written when it isn't valid percent-encoding (`/discounts/50%`). */
+function decodeLenient(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
+/** `{var}` (Spring's `{var:\d{4}}` too) or `*` in a mapping segment. */
+const WILDCARD = /(\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|\*)/;
+
+/** Whether `segment` fits the mapping segment `pattern`, which may have text around its variables: `{name}.json`. */
+function segmentMatches(segment: string, pattern: string): boolean {
+  const source = pattern
+    .split(WILDCARD)
+    .map((part, i) => (i % 2 ? (part === "*" ? ".*" : ".+") : part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
+    .join("");
+  return new RegExp(`^${source}$`, "s").test(segment);
+}
+
 /** How `request` segments match mapping `pattern` segments: `{var}`, `*` and `**` in the mapping, `{{var}}` in the request. */
 function matches(request: string[], pattern: string[]): boolean {
   if (!pattern.length) return !request.length;
@@ -69,8 +89,8 @@ function matches(request: string[], pattern: string[]): boolean {
   if (p === "**") return request.some((_, i) => matches(request.slice(i), rest)) || matches([], rest);
   if (!request.length) return false;
   const [r, ...more] = request;
-  const variable = /^\{[^}]*\}$/.test(p!) || p === "*" || /^\{\{[^}]+\}\}$/.test(r!);
-  return (variable || decodeURIComponent(r!) === p) && matches(more, rest);
+  const variable = /^\{[^}]*\}$/.test(p!) || /^\{\{[^}]+\}\}$/.test(r!);
+  return (variable || segmentMatches(decodeLenient(r!), p!)) && matches(more, rest);
 }
 
 /** Endpoints `method` `path` reaches: the exact path, else after a context path (`/app` + mapping). */
@@ -80,10 +100,10 @@ export function endpointsFor(endpoints: readonly EndpointEntry[], method: string
   const sameMethod = endpoints.filter((e) =>
     isCustom ? e.method === method : e.method === method || e.method === "*",
   );
-  const exact = sameMethod.filter((e) => matches(request, segments(e.url)));
+  const exact = sameMethod.filter((e) => matches(request, segments(e.matchUrl ?? e.url)));
   if (exact.length) return exact;
   for (let skip = 1; skip < request.length; skip++) {
-    const found = sameMethod.filter((e) => matches(request.slice(skip), segments(e.url)));
+    const found = sameMethod.filter((e) => matches(request.slice(skip), segments(e.matchUrl ?? e.url)));
     if (found.length) return found;
   }
   return [];
@@ -92,7 +112,12 @@ export function endpointsFor(endpoints: readonly EndpointEntry[], method: string
 export async function urlTargets(doc: Text, offset: number): Promise<NavigationMatch | null> {
   const at = requestPathAt(doc, offset);
   if (!at) return null;
-  const endpoints = await searchEndpoints(useProject.getState().project?.root ?? null);
+  const project = useProject.getState().project;
+  if (!project) return null;
+  const endpoints = await searchEndpoints(project.root);
+  const current = useProject.getState().project;
+  if (current?.root !== project.root || current.trusted !== project.trusted || current.workspace !== project.workspace)
+    return null;
   const found = endpointsFor(endpoints, at.method, at.path);
   if (!found.length) return null;
   return {
@@ -100,7 +125,10 @@ export async function urlTargets(doc: Text, offset: number): Promise<NavigationM
     to: at.to,
     targets: found.map((e) => ({
       path: e.path,
-      range: { start: { line: e.line, col: e.col }, end: { line: e.line, col: e.col + e.methodName.length } },
+      range: {
+        start: { line: e.line, col: e.col },
+        end: { line: e.line, col: e.col + (e.declarationLength ?? e.methodName.length) },
+      },
       name: e.handler ?? `${e.controller}.${e.methodName}`,
     })),
   };

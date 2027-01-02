@@ -5,9 +5,11 @@ import { act, renderHook } from "@testing-library/react";
 import type { PythonRequirements } from "@/bindings";
 
 const pythonRequirements = vi.fn();
+const dependencyVersions = vi.fn();
 const sdkPythonInstallRequirements = vi.fn();
 const cancelRequest = vi.fn(async () => {});
 const notify = vi.fn();
+const reloadLibraries = vi.fn();
 vi.mock("@tauri-apps/api/core", async (orig) => ({
   ...(await orig<object>()),
   Channel: class {
@@ -19,7 +21,13 @@ vi.mock("@/platform/ipc", async (orig) => {
   return {
     ...actual,
     isTauri: () => true,
-    commands: { ...actual.commands, pythonRequirements, sdkPythonInstallRequirements, cancelRequest },
+    commands: {
+      ...actual.commands,
+      pythonRequirements,
+      dependencyVersions,
+      sdkPythonInstallRequirements,
+      cancelRequest,
+    },
   };
 });
 vi.mock("@/workbench/contributions", async (orig) => ({
@@ -27,10 +35,11 @@ vi.mock("@/workbench/contributions", async (orig) => ({
   notifications: () => ({ notify }),
 }));
 const { activate } = await import("./index");
-const { useRequirements } = await import("./python");
+const { useRequirements, isPythonManifest } = await import("./python");
 const { editorContributions, contributedIntentions } = await import("@/editor/api");
 const { diagnosticsFor } = await import("@/editor/lsp/diagnostics");
 const { lspDoc } = await import("@/editor/lsp/lsp");
+const { registerAction } = await import("@/platform/actions");
 const { useProject } = await import("@/platform/project");
 const { useEditorBanners } = await import("@/workbench/contributions");
 
@@ -55,17 +64,25 @@ const result: PythonRequirements = {
   ],
 };
 let deactivate: () => void;
+let unregisterLibraries: () => void;
 const views: EditorView[] = [];
 beforeEach(() => {
   vi.useFakeTimers();
   pythonRequirements.mockResolvedValue({ status: "ok", data: result });
+  dependencyVersions.mockResolvedValue({ status: "ok", data: [] });
   sdkPythonInstallRequirements.mockResolvedValue({ status: "ok", data: null });
   useProject.setState({ project: { root: "/p" } as never, settings: {} as never });
   deactivate = activate();
+  unregisterLibraries = registerAction({
+    id: "libraries.reload",
+    title: "Reload External Libraries",
+    run: reloadLibraries,
+  });
 });
 afterEach(() => {
   views.splice(0).forEach((view) => view.destroy());
   deactivate();
+  unregisterLibraries();
   useProject.setState({ project: null, settings: null });
   vi.clearAllMocks();
   vi.useRealTimers();
@@ -96,7 +113,14 @@ function banner(path: string) {
 }
 
 describe("Python requirements", () => {
-  it.each(["/p/requirements.txt", "/p/requirements-dev.txt", "/p/pyproject.toml"])("checks %s", async (path) => {
+  it.each([
+    "/p/requirements.txt",
+    "/p/requirements-dev.txt",
+    "/p/dev-requirements.txt",
+    "/p/requirements/base.txt",
+    "/p/pyproject.toml",
+    "/p/Pipfile",
+  ])("checks %s", async (path) => {
     editor(path);
     await settle();
     expect(pythonRequirements).toHaveBeenCalledWith(3, expect.any(Number));
@@ -111,10 +135,50 @@ describe("Python requirements", () => {
     ]);
   });
 
-  it("leaves other files alone", async () => {
+  it("leaves other files alone, also in a workspace member called requirements", async () => {
+    useProject.setState({
+      project: { root: "/w", workspace: { projects: ["/p", "/w/requirements"] } } as never,
+    });
     editor("/p/constraints.txt");
+    editor("/w/requirements/notes.txt");
     await settle();
     expect(pythonRequirements).not.toHaveBeenCalled();
+  });
+
+  it("recognizes a Pipfile as a Python manifest, not a Pipfile.lock", () => {
+    for (const path of ["/p/Pipfile", "/p/sub/Pipfile", "C:\\p\\Pipfile", "Pipfile"])
+      expect(isPythonManifest(path)).toBe(true);
+    for (const path of ["/p/Pipfile.lock", "/p/MyPipfile", "C:\\p\\Pipfile.lock"])
+      expect(isPythonManifest(path)).toBe(false);
+    expect(isPythonManifest("/p/sub/pyproject.toml")).toBe(true);
+  });
+
+  it("checks a Pipfile and offers only Ignore for its entries", async () => {
+    pythonRequirements.mockResolvedValue({
+      status: "ok",
+      data: {
+        python: "/p/.venv/bin/python",
+        options: [],
+        unsatisfied: [
+          {
+            dependency: { package: "requests", requirement: "requests>=2.31", ...span("requests") },
+            installed: "2.20.0",
+            install: null,
+          },
+        ],
+      },
+    });
+    editor("/p/Pipfile");
+    await settle();
+    expect(pythonRequirements).toHaveBeenCalledWith(3, expect.any(Number));
+    expect(diagnosticsFor("/p/Pipfile")).toMatchObject([
+      {
+        severity: "warning",
+        message: "Requirement requests>=2.31 is not satisfied: 2.20.0 is installed",
+        range: { start: { line: 2, col: 0 }, end: { line: 2, col: 8 } },
+      },
+    ]);
+    expect(banner("/p/Pipfile")?.actions?.map((a) => a.label)).toEqual(["Ignore"]);
   });
 
   it("installs one or all requirements with the manifest's options, then checks again", async () => {
@@ -135,6 +199,7 @@ describe("Python requirements", () => {
     expect(pythonRequirements).toHaveBeenCalledTimes(2);
     expect(diagnosticsFor("/p/requirements.txt")).toEqual([]);
     expect(notify).not.toHaveBeenCalled();
+    expect(reloadLibraries).toHaveBeenCalledTimes(1);
   });
 
   it("offers no install for a requirement pip can't install faithfully", async () => {
@@ -174,6 +239,21 @@ describe("Python requirements", () => {
       level: "error",
       body: expect.stringContaining("no matching distribution"),
     });
+    expect(reloadLibraries).not.toHaveBeenCalled();
+  });
+
+  it("does not reload external libraries after a cancelled install", async () => {
+    sdkPythonInstallRequirements.mockResolvedValue({
+      status: "error",
+      error: { kind: "cancelled", message: "cancelled" },
+    });
+    const view = editor();
+    await settle();
+    await contributedIntentions(view)[0]!.run();
+    await vi.waitFor(() => expect(useRequirements.getState().installs).toBe(1));
+    expect(useRequirements.getState().installing.size).toBe(0);
+    expect(notify).not.toHaveBeenCalled();
+    expect(reloadLibraries).not.toHaveBeenCalled();
   });
 
   it("checks again when the interpreter changes, not for other settings", async () => {

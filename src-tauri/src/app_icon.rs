@@ -208,10 +208,15 @@ mod native {
 }
 
 #[cfg(windows)]
+pub use native::create_icon;
+
+#[cfg(windows)]
 mod native {
     use super::{Icon, SIZES};
     use windows_sys::Win32::UI::Shell::ExtractIconExW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateIcon, ICON_BIG, ICON_SMALL, SendMessageW, WM_SETICON};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateIcon, HICON, ICON_BIG, ICON_SMALL, SendMessageW, WM_SETICON,
+    };
 
     pub fn show_in_app(_icon: Option<&Icon>) {}
 
@@ -237,19 +242,21 @@ mod native {
             return *handle;
         }
         let Some(image) = icon.image(size) else { return 0 };
-        let mut pixels = image.rgba().to_vec();
+        let handle = create_icon(image.rgba().to_vec(), size as i32) as isize;
+        if handle != 0 {
+            handles.insert(size, handle);
+        }
+        handle
+    }
+
+    /// An icon from RGBA pixels, `edge` wide and high. Null when Windows can't make it.
+    pub fn create_icon(mut pixels: Vec<u8>, edge: i32) -> HICON {
         for pixel in pixels.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
         // Unused with an alpha channel, but required.
         let mask = vec![0u8; pixels.len()];
-        let edge = size as i32;
-        let handle =
-            unsafe { CreateIcon(std::ptr::null_mut(), edge, edge, 1, 32, mask.as_ptr(), pixels.as_ptr()) } as isize;
-        if handle != 0 {
-            handles.insert(size, handle);
-        }
-        handle
+        unsafe { CreateIcon(std::ptr::null_mut(), edge, edge, 1, 32, mask.as_ptr(), pixels.as_ptr()) }
     }
 
     fn installed(big: bool) -> isize {
@@ -281,6 +288,13 @@ mod native {
             let _ = window.set_icon(icon);
         }
     }
+}
+
+/// The file name of this install's launcher entry; `None` where `launcher::locate` has none.
+#[cfg(target_os = "linux")]
+pub fn launcher_entry(product: &str) -> Option<String> {
+    let entry = launcher::locate(|key| std::env::var_os(key), product, &std::env::current_exe().ok()?)?;
+    launcher::installed(&entry).map(str::to_owned)
 }
 
 /// The launcher entry (`.desktop` file) of a package install, copied to the user's applications folder
@@ -377,6 +391,12 @@ mod launcher {
             }
         }
         out
+    }
+
+    /// The file name of the installed launcher entry, when there is one.
+    pub fn installed(entry: &Entry) -> Option<&str> {
+        let installed = entry.system.iter().any(|dir| dir.join(&entry.name).is_file());
+        installed.then(|| entry.name.to_str()).flatten()
     }
 
     /// Brings the launcher entry in line with `icon`, saving its image beside `file`. Failures are
@@ -503,6 +523,14 @@ mod launcher {
             std::fs::remove_file(dir.path().join("usr/applications/OpenIDEA.desktop")).unwrap();
             apply(&entry, Some(Path::new("/i.png"))).unwrap();
             assert!(user_copy(dir.path()).is_none());
+        }
+
+        #[test]
+        fn only_an_installed_entry_has_a_name() {
+            let dir = tempfile::tempdir().unwrap();
+            assert_eq!(installed(&entry(dir.path())), None);
+            install(dir.path(), "[Desktop Entry]\n");
+            assert_eq!(installed(&entry(dir.path())), Some("OpenIDEA.desktop"));
         }
 
         #[test]

@@ -1,8 +1,8 @@
 //! The API 1.4 fixture exercises every kind through the real component runtime and editor ops.
 use crate::common;
 
-use ide_core::{CancellationToken, Pos, Range, RequestId};
-use ide_host::plugins::{Consent, HostWorkspace, PluginHost, set_editor_providers};
+use ide_core::{CancellationToken, LanguageId, Pos, Range, RequestId};
+use ide_host::plugins::{Consent, HostWorkspace, PluginHost, ProviderKind, set_editor_providers};
 use ide_host::{Host, HostConfig, ops};
 use ide_plugin::{Invocation, Limits, ProviderDocument};
 use std::{path::Path, sync::Arc, time::Duration};
@@ -22,6 +22,260 @@ fn plugins(base: &Path) -> Arc<PluginHost> {
     p.install_from_dir(&fixture(), &Consent::all()).unwrap();
     p
 }
+fn plugin_with_manifest(base: &Path, manifest: &str) -> Arc<PluginHost> {
+    let package = base.join("package");
+    std::fs::create_dir_all(package.join("dist")).unwrap();
+    std::fs::copy(fixture().join("dist/plugin.wasm"), package.join("dist/plugin.wasm")).unwrap();
+    std::fs::write(package.join("plugin.toml"), manifest).unwrap();
+    let p = Arc::new(
+        PluginHost::new(
+            base.join("plugins"),
+            Arc::new(|_: Option<&str>, _| {}),
+            Limits { edit_soft: Duration::from_secs(3), edit_hard: Duration::from_secs(5), ..Default::default() },
+        )
+        .unwrap(),
+    );
+    p.install_from_dir(&package, &Consent::all()).unwrap();
+    p
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn completion_triggers_include_plugin_declarations_without_a_language_server() {
+    let _providers = common::editor_providers_guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let host =
+        Arc::new(Host::new(HostConfig { local_data_dir: tmp.path().join("local"), ..common::host_config(tmp.path()) }));
+    host.open_project("main", &root).unwrap();
+    ops::project::project_trust_set(&host, root.clone(), true, false).await.unwrap();
+    let p = plugin_with_manifest(
+        tmp.path(),
+        r#"id = 'test.language-features'
+name = 'Language features fixture'
+version = '0.1.0'
+engines.openidea = '^1.28'
+wasm = 'dist/plugin.wasm'
+capabilities.optional = ['project.read']
+
+[[contributes.providers]]
+kinds = ['completion']
+languages = ['plaintext']
+triggerCharacters = ['"']
+"#,
+    );
+    set_editor_providers(Some(&p));
+    let path = root.join("a.txt");
+    std::fs::write(&path, "include {\n  \"\"\n}\n").unwrap();
+    let doc = ops::doc::doc_open(&host, "main", path).await.unwrap();
+    assert_eq!(ops::lsp::lsp_completion_triggers(&host, "main", doc.id).await.unwrap(), vec!["\"".to_string()]);
+}
+#[test]
+fn provides_for_accounts_for_injections_only_for_feature_document_kinds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = plugin_with_manifest(
+        tmp.path(),
+        r#"id = 'other'
+name = 'Other fixture'
+version = '0.1.0'
+engines.openidea = '^1.14'
+wasm = 'dist/plugin.wasm'
+capabilities.optional = ['project.read']
+
+[[contributes.providers]]
+kinds = ['injections']
+languages = ['text']
+
+[[contributes.providers]]
+kinds = ['colors']
+languages = ['sql']
+
+[[contributes.providers]]
+kinds = ['line-markers']
+languages = ['sql']
+"#,
+    );
+    assert!(p.provides_for(ProviderKind::Injections, "text"));
+    assert!(!p.provides_for(ProviderKind::Injections, "sql"));
+    assert!(p.provides_for(ProviderKind::Colors, "sql"));
+    assert!(!p.provides_for(ProviderKind::Colors, "rust"));
+    assert!(!p.provides_for(ProviderKind::HoverActions, "text"));
+    // `text` gets colors only through its injected documents.
+    assert!(p.provides_for(ProviderKind::Colors, "text"));
+    // Completion counts an injection-capable document as covered without any completion provider.
+    assert!(p.provides_for(ProviderKind::Completion, "text"));
+    assert!(!p.provides_for(ProviderKind::Completion, "rust"));
+    // Line markers never read injected documents.
+    assert!(!p.provides_for(ProviderKind::LineMarkers, "text"));
+}
+
+#[test]
+fn language_feature_kinds_without_providers_skip_injections_and_feature_documents() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = plugin_with_manifest(
+        tmp.path(),
+        r#"id = 'test.language-features'
+name = 'Language features fixture'
+version = '0.1.0'
+engines.openidea = '^1.14'
+wasm = 'dist/plugin.wasm'
+capabilities.optional = ['project.read']
+
+[[contributes.providers]]
+kinds = ['injections']
+languages = ['log']
+"#,
+    );
+    let doc =
+        ProviderDocument { path: tmp.path().join("a.log"), language: "log".into(), version: 1, text: "line\n".into() };
+    assert!(p.provides_for(ProviderKind::Injections, "log"));
+    assert!(!p.provides_for(ProviderKind::Colors, "log"));
+    assert!(!p.provides_for(ProviderKind::GutterActions, "log"));
+    assert!(!p.provides_for(ProviderKind::HoverActions, "log"));
+    assert!(p.language_colors(&doc).is_empty());
+    assert!(p.language_gutter_actions(&doc, None).0.is_empty());
+    assert!(p.language_hover_actions(&doc, None).is_empty());
+    // No colors/gutter/hover provider exists anywhere, so even the injections provider is not asked.
+    assert_eq!(p.info_of(ID).unwrap().stats.calls, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn language_visuals_keep_injections_from_a_matching_provider() {
+    let _providers = crate::common::editor_providers_guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let host =
+        Arc::new(Host::new(HostConfig { local_data_dir: tmp.path().join("local"), ..common::host_config(tmp.path()) }));
+    host.open_project("main", &root).unwrap();
+    ops::project::project_trust_set(&host, root.clone(), true, false).await.unwrap();
+    let p = plugin_with_manifest(
+        tmp.path(),
+        r#"id = 'test.language-features'
+name = 'Language features fixture'
+version = '0.1.0'
+engines.openidea = '^1.14'
+wasm = 'dist/plugin.wasm'
+capabilities.optional = ['project.read']
+
+[[contributes.providers]]
+kinds = ['injections']
+languages = ['log']
+"#,
+    );
+    p.set_workspace(Some(Arc::new(HostWorkspace(Arc::downgrade(&host)))));
+    set_editor_providers(Some(&p));
+    let path = root.join("a.log");
+    std::fs::write(&path, "xx[[sql]]zz").unwrap();
+    let doc = ops::doc::doc_open(&host, "main", path).await.unwrap();
+    // Avoid launching a SQL server for the injected range.
+    host.project("main").unwrap().lsp.set_servers_hook(Box::new(|_, _| Vec::new()));
+    let visuals = ops::lsp::plugin_language_visuals(&host, "main", doc.id).await.unwrap();
+    assert_eq!(visuals.injections.len(), 1);
+    assert_eq!(visuals.injections[0].language.as_str(), "sql");
+    assert!(visuals.colors.is_empty());
+    assert!(visuals.gutter_actions.is_empty());
+    assert!(visuals.hover_actions.is_empty());
+    assert!(p.info_of(ID).unwrap().stats.calls >= 1);
+    set_editor_providers(None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn language_visuals_skip_undeclared_languages_and_clear_injections() {
+    let _providers = crate::common::editor_providers_guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let host =
+        Arc::new(Host::new(HostConfig { local_data_dir: tmp.path().join("local"), ..common::host_config(tmp.path()) }));
+    host.open_project("main", &root).unwrap();
+    ops::project::project_trust_set(&host, root.clone(), true, false).await.unwrap();
+    let p = plugin_with_manifest(
+        tmp.path(),
+        r#"id = 'test.language-features'
+name = 'Language features fixture'
+version = '0.1.0'
+engines.openidea = '^1.14'
+wasm = 'dist/plugin.wasm'
+capabilities.optional = ['project.read']
+
+[[contributes.providers]]
+kinds = ['injections', 'colors', 'gutter-actions', 'hover-actions']
+languages = ['x-other']
+"#,
+    );
+    p.set_workspace(Some(Arc::new(HostWorkspace(Arc::downgrade(&host)))));
+    set_editor_providers(Some(&p));
+    // The plugin serves x-other, not log.
+    assert!(p.provides_for(ProviderKind::Colors, "x-other"));
+    assert!(!p.provides_for(ProviderKind::Injections, "log"));
+    assert!(!p.provides_for(ProviderKind::Colors, "log"));
+    assert!(!p.provides_for(ProviderKind::GutterActions, "log"));
+    assert!(!p.provides_for(ProviderKind::HoverActions, "log"));
+    assert!(!p.provides_for(ProviderKind::LineMarkers, "log"));
+    let path = root.join("a.log");
+    std::fs::write(&path, "line\n").unwrap();
+    let doc = ops::doc::doc_open(&host, "main", path).await.unwrap();
+    let project = host.project("main").unwrap();
+    let cfg: ide_language::LanguageServerConfig =
+        toml::from_str("name='missing-sql'\ncommand='openidea-test-missing-sql'").unwrap();
+    project.lsp.set_servers_hook(Box::new(
+        move |language, _| if language.as_str() == "sql" { vec![cfg.clone()] } else { Vec::new() },
+    ));
+    let version = project.documents.version(doc.id).unwrap();
+    project.lsp.set_injections(
+        doc.id,
+        version,
+        vec![ide_lsp::InjectedRange {
+            range: Range::new(Pos::new(0, 0), Pos::new(0, 2)),
+            language: LanguageId::new("sql"),
+        }],
+    );
+    assert_ne!(project.lsp.injected_document(doc.id, Pos::new(0, 1)), doc.id);
+    let visuals = ops::lsp::plugin_language_visuals(&host, "main", doc.id).await.unwrap();
+    assert_eq!(visuals.version, u64::from(version));
+    assert!(visuals.injections.is_empty());
+    assert!(visuals.colors.is_empty());
+    assert!(visuals.gutter_actions.is_empty());
+    assert!(visuals.hover_actions.is_empty());
+    assert!(visuals.late_gutter_actions.is_empty());
+    assert_eq!(project.lsp.injected_document(doc.id, Pos::new(0, 1)), doc.id);
+    // Provider queries for the same undeclared language ask no plugin either.
+    let markers = ops::lsp::plugin_line_markers(&host, "main", doc.id).await.unwrap();
+    assert!(markers.markers.is_empty());
+    assert!(markers.late.is_empty());
+    let actions = ops::lsp::plugin_gutter_actions(&host, "main", doc.id).await.unwrap();
+    assert!(actions.actions.is_empty());
+    assert!(actions.late.is_empty());
+    assert_eq!(p.info_of(ID).unwrap().stats.calls, 0);
+    set_editor_providers(None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn language_visuals_serve_declared_language_providers() {
+    let _providers = crate::common::editor_providers_guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let host =
+        Arc::new(Host::new(HostConfig { local_data_dir: tmp.path().join("local"), ..common::host_config(tmp.path()) }));
+    host.open_project("main", &root).unwrap();
+    ops::project::project_trust_set(&host, root.clone(), true, false).await.unwrap();
+    let p = plugins(tmp.path());
+    p.set_workspace(Some(Arc::new(HostWorkspace(Arc::downgrade(&host)))));
+    set_editor_providers(Some(&p));
+    let path = root.join("a.txt");
+    std::fs::write(&path, "build\nnext\nend").unwrap();
+    let doc = ops::doc::doc_open(&host, "main", path).await.unwrap();
+    let visuals = ops::lsp::plugin_language_visuals(&host, "main", doc.id).await.unwrap();
+    assert!(visuals.injections.is_empty());
+    assert_eq!(visuals.colors.len(), 1);
+    assert_eq!(visuals.gutter_actions.len(), 1);
+    assert_eq!(visuals.hover_actions.len(), 1);
+    assert!(visuals.late_gutter_actions.is_empty());
+    assert!(p.info_of(ID).unwrap().stats.calls > 0);
+    set_editor_providers(None);
+}
+
 #[test]
 fn injections_route_only_declared_embedded_providers_and_filter_diagnostics() {
     let tmp = tempfile::tempdir().unwrap();
@@ -98,16 +352,36 @@ async fn editor_ops_merge_the_fixture_format_selection_and_execute_owned_command
     std::fs::write(&toml_path, "k = 1\n").unwrap();
     let toml_doc = ops::doc::doc_open(&host, "main", toml_path).await.unwrap();
     assert_eq!(
-        ops::lsp::lsp_completion(&host, "main", RequestId(89), toml_doc.id, Pos::default(), None)
-            .await
-            .unwrap_err()
-            .kind,
+        ops::lsp::lsp_completion(
+            &host,
+            "main",
+            RequestId(89),
+            toml_doc.id,
+            Pos::default(),
+            None,
+            ops::Channel::new(|_| {})
+        )
+        .await
+        .unwrap_err()
+        .kind,
         ide_core::error::ErrorKind::Unavailable
     );
     let sql_path = root.join("q.sql");
     std::fs::write(&sql_path, "SELECT 1;").unwrap();
     let sql_doc = ops::doc::doc_open(&host, "main", sql_path).await.unwrap();
-    assert!(ops::lsp::lsp_completion(&host, "main", RequestId(90), sql_doc.id, Pos::default(), None).await.is_ok());
+    assert!(
+        ops::lsp::lsp_completion(
+            &host,
+            "main",
+            RequestId(90),
+            sql_doc.id,
+            Pos::default(),
+            None,
+            ops::Channel::new(|_| {})
+        )
+        .await
+        .is_ok()
+    );
     assert_eq!(
         ops::lsp::lsp_signature_help(&host, "main", doc.id, Pos::default()).await.unwrap().unwrap().signatures[0]
             .parameters,
@@ -164,8 +438,14 @@ async fn editor_ops_merge_the_fixture_format_selection_and_execute_owned_command
             serde_json::json!({doc.language.as_str():ID}),
         )
         .unwrap();
-    let options =
-        ide_lsp::types::FormatOptions { tab_size: 2, insert_spaces: true, on_save: false, tool: None, lsp_only: false };
+    let options = ide_lsp::types::FormatOptions {
+        tab_size: 2,
+        insert_spaces: true,
+        on_save: false,
+        tool: None,
+        lsp_only: false,
+        indent_chosen: false,
+    };
     let formatted =
         ops::lsp::lsp_format(&host, "main", doc.id, Some(Range::new(Pos::default(), Pos::new(0, 5))), options.clone())
             .await
@@ -259,6 +539,10 @@ fn formatting_uses_the_command_budget_while_editor_calls_can_expire() {
     );
     assert!(p.language_signature_help(&doc, Pos::default()).is_none());
     assert!(p.info_of(ID).unwrap().stats.slow_calls > 0);
+    // Navigation the user waits for isn't dropped with them; the gutter markers' requests are.
+    assert!(!p.language_implementation(&doc, Pos::default()).is_empty());
+    assert!(!p.language_type_definition(&doc, Pos::default()).is_empty());
+    assert!(p.language_implementation_markers(&doc, Pos::default()).is_empty());
 }
 
 // Same TCP fake-server pattern as plugin_refactoring; the real Wasm export supplies the range.
@@ -333,9 +617,12 @@ async fn injected_lsp(host: &Host, plugins: &PluginHost, root: &Path, remote: &i
     let path = root.join("injection.txt");
     std::fs::write(&path, "😀[[sql]] tail").unwrap();
     let doc = step("open", ops::doc::doc_open(host, "main", path.clone())).await.unwrap();
-    let items = step("completion", ops::lsp::lsp_completion(host, "main", RequestId(91), doc.id, Pos::new(0, 5), None))
-        .await
-        .unwrap();
+    let items = step(
+        "completion",
+        ops::lsp::lsp_completion(host, "main", RequestId(91), doc.id, Pos::new(0, 5), None, ops::Channel::new(|_| {})),
+    )
+    .await
+    .unwrap();
     let item = items.items.into_iter().find(|i| i.label == "embedded-server").unwrap();
     assert_eq!(
         step("completion resolve", ops::lsp::lsp_resolve_completion(host, "main", doc.id, item))
@@ -353,7 +640,7 @@ async fn injected_lsp(host: &Host, plugins: &PluginHost, root: &Path, remote: &i
     let before = fake.requests.lock().iter().filter(|(m, _)| m == "textDocument/completion").count();
     step(
         "completion outside the injection",
-        ops::lsp::lsp_completion(host, "main", RequestId(92), doc.id, Pos::new(0, 2), None),
+        ops::lsp::lsp_completion(host, "main", RequestId(92), doc.id, Pos::new(0, 2), None, ops::Channel::new(|_| {})),
     )
     .await
     .unwrap();
@@ -398,7 +685,7 @@ async fn injected_lsp(host: &Host, plugins: &PluginHost, root: &Path, remote: &i
     .unwrap();
     step(
         "completion after the edit",
-        ops::lsp::lsp_completion(host, "main", RequestId(94), doc.id, Pos::new(0, 5), None),
+        ops::lsp::lsp_completion(host, "main", RequestId(94), doc.id, Pos::new(0, 5), None, ops::Channel::new(|_| {})),
     )
     .await
     .unwrap();
@@ -421,6 +708,157 @@ async fn injected_lsp(host: &Host, plugins: &PluginHost, root: &Path, remote: &i
     for peer in peers.lock().drain(..) {
         peer.kill();
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn host_language_for_path_resolves_builtins_user_types_and_plugin_languages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let host =
+        Arc::new(Host::new(HostConfig { local_data_dir: tmp.path().join("local"), ..common::host_config(tmp.path()) }));
+
+    let query_pkg = tmp.path().join("query");
+    std::fs::create_dir_all(query_pkg.join("dist")).unwrap();
+    std::fs::copy(fixture().join("dist/plugin.wasm"), query_pkg.join("dist/plugin.wasm")).unwrap();
+    std::fs::write(
+        query_pkg.join("plugin.toml"),
+        r#"id = 'test.language-features'
+name = 'Language features fixture'
+version = '0.1.0'
+engines.openidea = '^1.28'
+wasm = 'dist/plugin.wasm'
+capabilities.optional = []
+
+[[contributes.commands]]
+id = 'language-for-path'
+title = 'Language for path'
+"#,
+    )
+    .unwrap();
+
+    let language_pkg = tmp.path().join("ansible-language");
+    std::fs::create_dir_all(language_pkg.join("languages")).unwrap();
+    std::fs::write(
+        language_pkg.join("languages/ansible.toml"),
+        r#"id = "ansible-sources"
+name = "Ansible sources"
+extensions = ["sources"]
+filenames = ["hosts", "inventory"]
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        language_pkg.join("plugin.toml"),
+        r#"id = 'test.ansible-language'
+name = 'Ansible language'
+version = '0.1.0'
+engines.openidea = '^1.28'
+
+[[contributes.languages]]
+path = 'languages/ansible.toml'
+"#,
+    )
+    .unwrap();
+
+    let p = Arc::new(
+        PluginHost::new(
+            tmp.path().join("plugins"),
+            Arc::new(|_: Option<&str>, _| {}),
+            Limits { edit_soft: Duration::from_secs(3), edit_hard: Duration::from_secs(5), ..Default::default() },
+        )
+        .unwrap(),
+    );
+    p.install_from_dir(&query_pkg, &Consent::all()).unwrap();
+    p.install_from_dir(&language_pkg, &Consent::all()).unwrap();
+    host.languages.attach_plugins(p.language_store().clone());
+    p.set_workspace(Some(Arc::new(HostWorkspace(Arc::downgrade(&host)))));
+    host.set_plugin_host(&p);
+    let second = ide_core::canonicalize(tmp.path()).unwrap().join("second");
+    std::fs::create_dir(&second).unwrap();
+    host.open_project("main", &root).unwrap();
+    host.open_project("second", &second).unwrap();
+
+    let project = host.project("main").unwrap();
+    let types = ide_language::FileTypes {
+        associations: [(
+            "ansible-sources".to_owned(),
+            ide_core::settings::FileTypeAssociation { patterns: vec!["*.ansible".into()], ..Default::default() },
+        )]
+        .into(),
+        ..Default::default()
+    };
+    project.languages.set_file_types(types);
+
+    let inv = Invocation { client: Some("main".into()), workspace_root: Some(root.clone()), ..Default::default() };
+    let language = |path: &str| p.run_command(ID, "language-for-path", Some(path), inv.clone()).unwrap();
+    for (path, expected) in [
+        ("site.yml", Some("yaml")),
+        ("SITE.YML", Some("yaml")),
+        ("daemon.json", Some("json")),
+        ("app.service", Some("ini")),
+        ("config.toml", Some("toml")),
+        ("index.d.ts", Some("typescript")),
+        ("page.html.tmpl", Some("html")),
+        ("Cargo.lock", Some("toml")),
+        (".gitconfig", Some("ini")),
+        ("foo.sources", Some("ansible-sources")),
+        ("hosts", Some("ansible-sources")),
+        ("inventory", Some("ansible-sources")),
+        ("foo.ansible", Some("ansible-sources")),
+        ("foo.unknown", None),
+        ("notes.txt", None),
+        ("", None),
+        ("/", None),
+        ("foo/..", None),
+    ] {
+        assert_eq!(language(path), expected.map(str::to_owned), "{path}");
+    }
+
+    // Works without a project (activation/timer context), including plugin languages.
+    let windowless = |path: &str| p.run_command(ID, "language-for-path", Some(path), Invocation::default()).unwrap();
+    assert_eq!(windowless("app.service"), Some("ini".into()));
+    assert_eq!(windowless("foo.sources"), Some("ansible-sources".into()));
+
+    // A project override that disables the language plugin hides its language there only.
+    let key = ide_host::plugins::local_project_key(&root);
+    let second_inv =
+        Invocation { client: Some("second".into()), workspace_root: Some(second.clone()), ..Default::default() };
+    p.set_enabled_for_project("test.ansible-language", &key, Some(false), false).unwrap();
+    assert_eq!(language("foo.sources"), None);
+    assert_eq!(language("site.yml"), Some("yaml".into()));
+    assert_eq!(windowless("foo.sources"), Some("ansible-sources".into()));
+    assert_eq!(
+        p.run_command(ID, "language-for-path", Some("foo.sources"), second_inv.clone()).unwrap(),
+        Some("ansible-sources".into())
+    );
+    p.set_enabled_for_project("test.ansible-language", &key, None, false).unwrap();
+    assert_eq!(language("foo.sources"), Some("ansible-sources".into()));
+
+    // Disabled globally: absent from the windowless/global registry too.
+    p.set_enabled("test.ansible-language", false).unwrap();
+    assert_eq!(windowless("foo.sources"), None);
+    assert_eq!(windowless("site.yml"), Some("yaml".into()));
+}
+
+#[test]
+fn language_for_path_requires_api_1_28_in_the_manifest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = plugin_with_manifest(
+        tmp.path(),
+        r#"id = 'test.language-features'
+name = 'Language features fixture'
+version = '0.1.0'
+engines.openidea = '^1.27'
+wasm = 'dist/plugin.wasm'
+capabilities.optional = []
+
+[[contributes.commands]]
+id = 'language-for-path'
+title = 'Language for path'
+"#,
+    );
+    assert_eq!(p.run_command(ID, "language-for-path", Some("site.yml"), Invocation::default()).unwrap(), None);
 }
 
 /// Two open projects, one inside the other.

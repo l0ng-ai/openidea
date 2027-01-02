@@ -13,6 +13,7 @@ import {
 import { BEHAVIOR_PAGES } from "../pages/behavior";
 import { EDITOR_PAGES } from "../pages/editor";
 import { specLabels } from "../pages/spec";
+import { VCS_PAGES } from "../pages/vcs";
 
 const C = () => null;
 const page = (p: Partial<SettingsPageContribution> & { id: string; title: string }): SettingsPageContribution => ({
@@ -76,12 +77,14 @@ describe("page tree", () => {
     );
     const completion = EDITOR_PAGES.find((p) => p.id === "editor.general.codeCompletion")!;
     expect(completion.dynamicLabels!()).toEqual(
-      expect.arrayContaining(["Show suggestions as you type", "First letter only"]),
+      expect.arrayContaining(["Show suggestions as you type", "First letter only", "Show full method signatures"]),
     );
     const appearance = BEHAVIOR_PAGES.find((p) => p.id === "appearance")!;
     expect(specLabels(appearance)).toEqual(
       expect.arrayContaining(["Accent color", "High Contrast", "UI font size", "Zoom", "Compact mode", "Antialiasing"]),
     );
+    const git = VCS_PAGES.find((p) => p.id === "vcs.git")!;
+    expect(specLabels(git)).toContain("Include untracked files in the local changes count in the Project view");
   });
 });
 

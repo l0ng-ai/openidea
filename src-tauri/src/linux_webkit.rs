@@ -4,6 +4,10 @@
 //! renderer, so that is done before the first web view is created. Turning the DMA-BUF
 //! renderer off also avoids it, but then WebKit paints on the CPU and a tool window drag
 //! stalls the UI for seconds; setting `WEBKIT_DISABLE_DMABUF_RENDERER=1` still does that.
+//! Without explicit sync the driver waits for each frame to finish before handing it to
+//! the compositor, so a full-window repaint (a tool window drag) is slow too. Driver 620
+//! with WebKitGTK 2.54.3 starts without Error 71; which of the two fixed it is unknown, so
+//! the workaround is skipped only when both are at least those versions.
 //!
 //! On Wayland, GTK's default input method goes through the compositor (text-input-v3).
 //! With IBus behind it, a dead key waiting for its second key makes WebKit collapse every
@@ -53,7 +57,7 @@ pub fn configure() {
         unsafe { std::env::set_var("GDK_BACKEND", "x11") };
     }
     let nvidia = ["/proc/driver/nvidia/version", "/sys/module/nvidia"].iter().any(|p| std::path::Path::new(p).exists());
-    if disable_explicit_sync(|k| std::env::var(k).ok(), nvidia) {
+    if disable_explicit_sync(|k| std::env::var(k).ok(), nvidia, nvidia_driver_major(), version()) {
         tracing::info!("Wayland with the NVIDIA driver: {DISABLE_EXPLICIT_SYNC}=1");
         unsafe { std::env::set_var(DISABLE_EXPLICIT_SYNC, "1") };
     }
@@ -116,7 +120,8 @@ fn use_ibus_module(var: impl Fn(&str) -> Option<String>, module_installed: impl 
     ibus && module_installed()
 }
 
-/// Applies Appearance › Smooth scrolling to every new web view
+/// Applies Appearance › Smooth scrolling to every new web view and lets it keep up with its
+/// monitor (`linux_frame_rate`)
 #[cfg(target_os = "linux")]
 pub fn smooth_scrolling_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     use tauri::Manager;
@@ -125,7 +130,10 @@ pub fn smooth_scrolling_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
             let enabled = webview
                 .try_state::<crate::state::AppState>()
                 .is_some_and(|s| s.global_settings.effective().appearance.smooth_scrolling);
-            let _ = webview.with_webview(move |platform| set_smooth_scrolling(&platform, enabled));
+            let _ = webview.with_webview(move |platform| {
+                set_smooth_scrolling(&platform, enabled);
+                crate::linux_frame_rate::follow_monitor(&platform.inner());
+            });
         })
         .build()
 }
@@ -138,10 +146,34 @@ pub fn set_smooth_scrolling(platform: &tauri::webview::PlatformWebview, enabled:
     }
 }
 
-/// A Wayland session on the NVIDIA driver, unless the user already chose a workaround
-/// (either variable set keeps their setting).
-fn disable_explicit_sync(var: impl Fn(&str) -> Option<String>, nvidia: bool) -> bool {
+/// The first NVIDIA driver series and WebKitGTK release seen starting on Wayland without
+/// Error 71 (together).
+const EXPLICIT_SYNC_DRIVER: u32 = 620;
+const EXPLICIT_SYNC_WEBKIT: (u32, u32, u32) = (2, 54, 3);
+
+/// The loaded NVIDIA kernel module's major version (`620` for `620.73.04`).
+#[cfg(target_os = "linux")]
+fn nvidia_driver_major() -> Option<u32> {
+    parse_driver_major(&std::fs::read_to_string("/sys/module/nvidia/version").ok()?)
+}
+
+fn parse_driver_major(version: &str) -> Option<u32> {
+    version.trim().split('.').next()?.parse().ok()
+}
+
+/// A Wayland session on the NVIDIA driver, unless both the driver and WebKitGTK are at least
+/// [`EXPLICIT_SYNC_DRIVER`] and [`EXPLICIT_SYNC_WEBKIT`] (an unknown driver version keeps the
+/// workaround) or the user already chose a workaround (either variable set keeps their setting).
+fn disable_explicit_sync(
+    var: impl Fn(&str) -> Option<String>,
+    nvidia: bool,
+    driver: Option<u32>,
+    webkit: (u32, u32, u32),
+) -> bool {
     if !nvidia || var(DISABLE_DMABUF).is_some() || var(DISABLE_EXPLICIT_SYNC).is_some() {
+        return false;
+    }
+    if driver.is_some_and(|major| major >= EXPLICIT_SYNC_DRIVER) && webkit >= EXPLICIT_SYNC_WEBKIT {
         return false;
     }
     gdk_wayland(&var)
@@ -192,6 +224,13 @@ fn is_vmwgfx_driver_path(target: &std::path::Path) -> bool {
     target.file_name().and_then(|n| n.to_str()) == Some("vmwgfx")
 }
 
+/// A Wayland session where neither the user nor [`configure`] turned WebKit's GPU painting off.
+pub fn paints_on_gpu_on_wayland(var: impl Fn(&str) -> Option<String>) -> bool {
+    // WebKit reads "0" as not set.
+    let off = |k: &str| var(k).is_some_and(|v| v != "0");
+    !off(DISABLE_DMABUF) && !off(DISABLE_COMPOSITING) && gdk_wayland(&var)
+}
+
 /// GDK will open a Wayland display (it tries the backends of `GDK_BACKEND` in order).
 fn gdk_wayland(var: &impl Fn(&str) -> Option<String>) -> bool {
     let wayland_display = var("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
@@ -205,7 +244,51 @@ mod tests {
     use super::*;
 
     fn decide(vars: &[(&str, &str)], nvidia: bool) -> bool {
-        disable_explicit_sync(|k| vars.iter().find(|(name, _)| *name == k).map(|(_, v)| v.to_string()), nvidia)
+        decide_driver(vars, nvidia, Some(615))
+    }
+
+    fn decide_driver(vars: &[(&str, &str)], nvidia: bool, driver: Option<u32>) -> bool {
+        decide_versions(vars, nvidia, driver, (2, 54, 3))
+    }
+
+    fn decide_versions(vars: &[(&str, &str)], nvidia: bool, driver: Option<u32>, webkit: (u32, u32, u32)) -> bool {
+        let var = |k: &str| vars.iter().find(|(name, _)| *name == k).map(|(_, v)| v.to_string());
+        disable_explicit_sync(var, nvidia, driver, webkit)
+    }
+
+    #[test]
+    fn paints_on_the_gpu_unless_it_is_turned_off() {
+        let on = |vars: &[(&str, &str)]| {
+            paints_on_gpu_on_wayland(|k| vars.iter().find(|(name, _)| *name == k).map(|(_, v)| v.to_string()))
+        };
+        let wayland = ("WAYLAND_DISPLAY", "wayland-0");
+        assert!(on(&[wayland]));
+        assert!(on(&[wayland, (DISABLE_DMABUF, "0")]));
+        assert!(!on(&[wayland, (DISABLE_DMABUF, "1")]));
+        assert!(!on(&[wayland, (DISABLE_COMPOSITING, "1")]));
+        assert!(!on(&[wayland, ("GDK_BACKEND", "x11")]));
+        assert!(!on(&[("DISPLAY", ":0")]));
+    }
+
+    #[test]
+    fn keeps_explicit_sync_on_only_with_newer_driver_and_webkit() {
+        let wayland = [("WAYLAND_DISPLAY", "wayland-0")];
+        assert!(decide_driver(&wayland, true, Some(615)));
+        assert!(decide_driver(&wayland, true, None), "unknown version: keep the workaround");
+        assert!(!decide_driver(&wayland, true, Some(620)));
+        assert!(!decide_driver(&wayland, true, Some(625)));
+        assert!(!decide_versions(&wayland, true, Some(620), (2, 56, 0)));
+        assert!(decide_versions(&wayland, true, Some(620), (2, 54, 1)), "older WebKitGTK: keep the workaround");
+        assert!(decide_versions(&wayland, true, Some(625), (2, 52, 9)));
+        assert!(decide_versions(&wayland, true, None, (2, 56, 0)));
+    }
+
+    #[test]
+    fn reads_the_driver_major_version() {
+        assert_eq!(parse_driver_major("620.73.04\n"), Some(620));
+        assert_eq!(parse_driver_major("615.78.08"), Some(615));
+        assert_eq!(parse_driver_major(""), None);
+        assert_eq!(parse_driver_major("garbage"), None);
     }
 
     #[test]

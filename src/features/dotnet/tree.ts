@@ -21,7 +21,9 @@ import {
   type ProjectViewRootContribution,
   type ProjectViewRootEntry,
 } from "@/workbench/contributions";
-import { ensureDotnetModel, useDotnet } from "./store";
+import { pageGate } from "@/workbench/mobile/pageGate";
+import { solutionFolderItems } from "./edit";
+import { ensureDotnetModel, rereadSolution, useDotnet } from "./store";
 import { isDotnetProjectPath, isDotnetSolutionPath } from "./target";
 
 const ICON = "project-dotnet";
@@ -198,7 +200,13 @@ export function solutionChildren(
       if (!children) {
         children = [];
         foldersByPath.set(id, children);
-        const node: ProjectViewRootEntry = { id: `folder:${id}`, label: name, icon: SOLUTION_FOLDER_ICON, children };
+        const node: ProjectViewRootEntry = {
+          id: `folder:${id}`,
+          label: name,
+          icon: SOLUTION_FOLDER_ICON,
+          children,
+          menuItems: solutionFolderItems(solution.path, folder.path.slice(0, index + 1)),
+        };
         siblings.push(node);
         counted.set(id, { node, projects: new Set() });
       }
@@ -372,22 +380,31 @@ export function activateTree(): () => void {
       // No index to ask yet: the armed retry asks again once it settles.
     }
   };
+  const gate = pageGate("project", () => void scanIfDotnet());
   const subscriptions = [
+    () => gate.dispose(),
     useDotnet.subscribe(sync),
     useProject.subscribe((s, prev) => {
       if (s.project?.root === prev.project?.root) return;
       // Another project's solutions must not show while this one is scanned.
       clear();
-      if (s.project) void scanIfDotnet();
+      if (s.project) gate.request();
+      else gate.cancel();
+    }),
+    // An undone edit, or one of another program.
+    onIdeEvent("fsChanged", (event) => {
+      const changed = new Set([...event.created, ...event.modified]);
+      for (const { path } of useDotnet.getState().model.solutions)
+        if (changed.has(path)) void rereadSolution(path).catch(() => {});
     }),
     // A fresh open raced the index: candidates may be there once indexing ends.
     onIdeEvent("indexState", (event) => {
       if (event.indexing || !retryWhenIndexed) return;
       retryWhenIndexed = false;
-      void scanIfDotnet();
+      gate.request();
     }),
   ];
-  if (useProject.getState().project) void scanIfDotnet();
+  if (useProject.getState().project) gate.request();
   return () => {
     clear();
     subscriptions.forEach((d) => d());

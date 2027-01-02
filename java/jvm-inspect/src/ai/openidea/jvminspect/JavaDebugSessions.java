@@ -3,14 +3,18 @@ package ai.openidea.jvminspect;
 import com.sun.jdi.VirtualMachine;
 import com.sun.jdi.event.Event;
 import com.sun.jdi.event.EventSet;
+import java.io.ByteArrayInputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import org.eclipse.core.resources.IFile;
 import org.eclipse.core.resources.ResourcesPlugin;
 
 /**
@@ -42,13 +46,58 @@ final class JavaDebugSessions {
      * its {@code hotCodeReplace} setting is not {@code never}.
      */
     static Optional<Hub> of(VirtualMachine vm) throws ConnectedVms.Unsupported {
-        Object workspace;
+        return find(workspace(), vm, InspectCommand::loadJavaDebug);
+    }
+
+    private static Object workspace() throws ConnectedVms.Unsupported {
         try {
-            workspace = ResourcesPlugin.getWorkspace();
+            return ResourcesPlugin.getWorkspace();
         } catch (RuntimeException e) {
             throw new ConnectedVms.Unsupported(e.toString());
         }
-        return find(workspace, vm, InspectCommand::loadJavaDebug);
+    }
+
+    /** The loaded classes among those given, and why java-debug refused them or what it warns about. */
+    record Reloaded(List<String> classes, String error) {}
+
+    /**
+     * Has java-debug reload {@code classes} as it does the classes of a JDT build: it drops the frames
+     * running them and sets their breakpoints again. Empty when it has no session of {@code vm}.
+     */
+    static Optional<Reloaded> reload(VirtualMachine vm, List<String> names, List<byte[]> classes) throws ConnectedVms.Unsupported {
+        Object provider = provider(workspace(), vm, InspectCommand::loadJavaDebug);
+        if (provider == null) return Optional.empty();
+        try {
+            Method replace = provider.getClass().getDeclaredMethod("doHotCodeReplace", List.class, List.class);
+            replace.setAccessible(true);
+            List<Object> files = new ArrayList<>();
+            for (byte[] bytes : classes) files.add(classFile(bytes));
+            // java-debug removes the classes that are not loaded from both lists.
+            List<String> loaded = new ArrayList<>(names);
+            // The lock its own redefineClasses holds.
+            synchronized (provider) {
+                String error = (String) replace.invoke(provider, files, loaded);
+                return Optional.of(new Reloaded(loaded, error));
+            }
+        } catch (InvocationTargetException e) {
+            if (e.getCause() instanceof RuntimeException cause) throw cause;
+            throw new ConnectedVms.Unsupported(e.getCause().toString());
+        } catch (ReflectiveOperationException e) {
+            throw new ConnectedVms.Unsupported(e.toString());
+        }
+    }
+
+    /** java-debug only reads the contents of the files it reloads. */
+    private static IFile classFile(byte[] bytes) {
+        return (IFile) Proxy.newProxyInstance(IFile.class.getClassLoader(), new Class<?>[] {IFile.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getContents" -> new ByteArrayInputStream(bytes);
+                    case "readAllBytes" -> bytes.clone();
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    case "equals" -> proxy == args[0];
+                    case "toString" -> "openidea class file";
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
     }
 
     /**
@@ -58,6 +107,18 @@ final class JavaDebugSessions {
      * @param loader loads a class of the java-debug bundle by name; {@code null} when it is not there
      */
     static Optional<Hub> find(Object workspace, Object vm, Function<String, Class<?>> loader) throws ConnectedVms.Unsupported {
+        Object provider = provider(workspace, vm, loader);
+        if (provider == null) return Optional.empty();
+        try {
+            Object hub = load(loader, SESSION).getMethod("getEventHub").invoke(get(provider, "currentDebugSession"));
+            return Optional.of(new Hub(load(loader, EVENT_HUB).getMethod("events").invoke(hub), loader));
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            throw new ConnectedVms.Unsupported(e.toString());
+        }
+    }
+
+    /** {@code null} when no session of {@code vm} is registered. */
+    private static Object provider(Object workspace, Object vm, Function<String, Class<?>> loader) throws ConnectedVms.Unsupported {
         Class<?> provider = load(loader, HCR_PROVIDER);
         Class<?> session = load(loader, SESSION);
         try {
@@ -69,12 +130,9 @@ final class JavaDebugSessions {
                 Object listener = get(entry, "listener");
                 if (!provider.isInstance(listener)) continue;
                 Object s = get(listener, "currentDebugSession");
-                if (s != null && getVm.invoke(s) == vm) {
-                    Object hub = session.getMethod("getEventHub").invoke(s);
-                    return Optional.of(new Hub(load(loader, EVENT_HUB).getMethod("events").invoke(hub), loader));
-                }
+                if (s != null && getVm.invoke(s) == vm) return listener;
             }
-            return Optional.empty();
+            return null;
         } catch (ReflectiveOperationException | RuntimeException e) {
             throw new ConnectedVms.Unsupported(e.toString());
         }

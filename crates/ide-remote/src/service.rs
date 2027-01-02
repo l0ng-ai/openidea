@@ -2,11 +2,14 @@
 //! Shared by IPC commands and project save/delete hooks.
 
 use crate::deploy::{Deployment, FileStamp, SyncEntry, SyncStatus, SyncStep, TransferError, TransferReport, status};
+use crate::local_writes::LocalWrites;
 use crate::mapping::{Excludes, Mappings, ResolvedMapping, posix};
 use crate::target::{
     DEBUG_PARAM, PROBE_NO_FOLDER, RemoteDebug, RemoteRuns, RemoteStart, SyncFn, debug_interpreter, debugpy_probe,
     remote_command, rewrite_external_classpath, ssh_debug_command, ssh_node_debug_command,
 };
+use crate::versions::Versions;
+use ide_core::event::DeploymentConflict;
 use ide_core::remote_settings::{AutoUpload, DeploymentServer, DeploymentType, RunTarget};
 use ide_core::settings::Settings;
 use ide_core::{CancellationToken, IdeError, IdeResult, SharedSink};
@@ -57,6 +60,8 @@ pub struct RemoteService {
     /// Local copies of remote files, separated by filesystem connection.
     cache: PathBuf,
     edits: Mutex<HashMap<PathBuf, RemoteEdit>>,
+    writes: LocalWrites,
+    version_locks: [tokio::sync::Mutex<()>; 64],
     pub runs: RemoteRuns,
 }
 
@@ -96,6 +101,7 @@ fn merge_reports(reports: Vec<(String, IdeResult<TransferReport>)>) -> IdeResult
             Ok(r) => {
                 out.files += r.files;
                 out.skipped += r.skipped;
+                out.conflicts.extend(r.conflicts);
                 out.errors.extend(
                     r.errors.into_iter().map(|e| TransferError { message: format!("{server}: {}", e.message), ..e }),
                 );
@@ -119,7 +125,15 @@ pub fn run_target(settings: &Settings, id: &str) -> IdeResult<RunTarget> {
 
 impl RemoteService {
     pub fn new(ssh: Arc<SshManager>, cache: PathBuf) -> Self {
-        Self { ssh, iroh_fs: OnceLock::new(), cache, edits: Mutex::default(), runs: RemoteRuns::new() }
+        Self {
+            ssh,
+            iroh_fs: OnceLock::new(),
+            cache,
+            edits: Mutex::default(),
+            writes: LocalWrites::default(),
+            version_locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
+            runs: RemoteRuns::new(),
+        }
     }
 
     /// Registers the desktop iroh P2P filesystem opener for [`FsConnection::Iroh`].
@@ -193,12 +207,22 @@ impl RemoteService {
             }
         };
         let map = Mappings::new(server, root, &remote_root);
-        let exclude = Excludes::new(&settings.deployment, server, &remote_root);
+        let exclude = Excludes::new(&settings.deployment, server, &remote_root).with_project(root);
         let d = Deployment {
             fs: &fs,
             map: &map,
             exclude: &exclude,
             preserve_time: settings.deployment.preserve_timestamps,
+            // The overwrite warning compares contents, so it has to see every file.
+            skip_unchanged: settings.deployment.preserve_timestamps
+                && !settings.deployment.overwrite_up_to_date
+                && !settings.deployment.warn_on_overwrite,
+            versions: settings.deployment.warn_on_overwrite.then(|| Versions {
+                cache: &self.cache,
+                server: &server.id,
+                locks: &self.version_locks,
+            }),
+            writes: Some(&self.writes),
             cancel,
         };
         let out = f(&d).await;
@@ -217,6 +241,39 @@ impl RemoteService {
     ) -> IdeResult<TransferReport> {
         let server = server(settings, server_id)?;
         self.with_deployment(settings, root, &server, cancel, async |d| d.upload(paths, progress).await).await
+    }
+
+    /// Retry only the conflicting file, checking that the reviewed version is still current.
+    pub async fn overwrite(
+        &self,
+        settings: &Settings,
+        root: &Path,
+        conflict: &DeploymentConflict,
+        content: &Path,
+        cancel: CancellationToken,
+    ) -> IdeResult<TransferReport> {
+        let server = server(settings, Some(&conflict.server))?;
+        self.with_deployment(settings, root, &server, cancel, async |d| d.overwrite(conflict, content).await).await?
+    }
+
+    /// [`Self::upload`] of files whose content is read from another place: `(project file, content)`.
+    /// `report` holds what the caller already left out.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upload_contents(
+        &self,
+        settings: &Settings,
+        root: &Path,
+        server_id: Option<&str>,
+        files: &[(PathBuf, PathBuf)],
+        report: TransferReport,
+        cancel: CancellationToken,
+        progress: Progress<'_>,
+    ) -> IdeResult<TransferReport> {
+        let server = server(settings, server_id)?;
+        self.with_deployment(settings, root, &server, cancel, async |d| {
+            d.upload_contents(files, report, progress).await
+        })
+        .await
     }
 
     pub async fn download(
@@ -446,13 +503,62 @@ impl RemoteService {
         if settings.deployment.auto_upload == AutoUpload::Never || targets.is_empty() || !path.starts_with(root) {
             return None;
         }
+        Some(self.upload_to_defaults(settings, root, targets, &[path.to_path_buf()]).await)
+    }
+
+    async fn upload_to_defaults(
+        &self,
+        settings: &Settings,
+        root: &Path,
+        targets: Vec<String>,
+        paths: &[PathBuf],
+    ) -> IdeResult<TransferReport> {
         let mut reports = Vec::new();
         for id in targets {
-            let paths = [path.to_path_buf()];
-            let r = self.upload(settings, root, Some(&id), &paths, CancellationToken::new(), &mut |_, _, _| {}).await;
+            let r = self.upload(settings, root, Some(&id), paths, CancellationToken::new(), &mut |_, _, _| {}).await;
             reports.push((id, r));
         }
-        Some(merge_reports(reports))
+        merge_reports(reports)
+    }
+
+    /// The IDE just saved `path`: the watcher's report of that write is not an external change.
+    pub fn note_saved(&self, path: &Path) {
+        self.writes.finish(path);
+    }
+
+    /// Whether changes made outside the IDE are uploaded (automatic upload set to Always).
+    pub fn uploads_external(settings: &Settings) -> bool {
+        settings.deployment.auto_upload == AutoUpload::Always && !default_targets(settings).is_empty()
+    }
+
+    /// After the files `paths` changed on disk: uploads those the IDE did not write itself. Files
+    /// that change during an upload go together in the next one. `None` when nothing applies.
+    pub async fn on_external(
+        &self,
+        settings: &Settings,
+        root: &Path,
+        paths: &[PathBuf],
+    ) -> Option<IdeResult<TransferReport>> {
+        if !Self::uploads_external(settings) {
+            return None;
+        }
+        // A local deployment folder inside the project: its files are uploads themselves.
+        let deployed: Vec<PathBuf> = default_targets(settings)
+            .iter()
+            .filter_map(|id| server(settings, Some(id)).ok())
+            .filter(|server| server.kind == DeploymentType::Local && !server.root_path.is_empty())
+            .map(|server| PathBuf::from(&server.root_path))
+            .filter(|folder| folder != root && folder.starts_with(root))
+            .collect();
+        let changed: Vec<PathBuf> =
+            paths.iter().filter(|path| !deployed.iter().any(|folder| path.starts_with(folder))).cloned().collect();
+        self.writes.add_pending(root, &changed);
+        let _uploading = self.writes.uploading.lock().await;
+        let paths = self.writes.take_pending(root);
+        if paths.is_empty() {
+            return None;
+        }
+        Some(self.upload_to_defaults(settings, root, default_targets(settings), &paths).await)
     }
 
     /// After files were deleted locally: their remote copies too (automatic upload + Delete remote files).
@@ -550,12 +656,15 @@ impl RemoteService {
                 Box::pin(async move {
                     let server = DeploymentServer { root_path: remote_root.clone(), ..Default::default() };
                     let map = Mappings::new(&server, &root, &remote_root);
-                    let exclude = Excludes::new(&deployment, &server, &remote_root);
+                    let exclude = Excludes::new(&deployment, &server, &remote_root).with_project(&root);
                     let d = Deployment {
                         fs: &fs,
                         map: &map,
                         exclude: &exclude,
                         preserve_time: true,
+                        skip_unchanged: false,
+                        writes: None,
+                        versions: None,
                         cancel: CancellationToken::new(),
                     };
                     let started = std::time::Instant::now();

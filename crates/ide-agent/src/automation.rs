@@ -710,6 +710,9 @@ fn parse_field(
             if sunday_seven && s == 7 && e == 7 {
                 s = 0;
                 e = 0;
+            } else if sunday_seven && s > 0 && e == 0 {
+                // Sunday also ends the week, so `FRI-SUN` runs up to 7, not down to 0.
+                e = 7;
             }
             if s > e {
                 return Err(IdeError::invalid(format!("descending range '{base}' is not allowed in {label}")));
@@ -1137,6 +1140,23 @@ mod tests {
         let dec_sun = CronSchedule::parse("15 10 * DEC 7", "UTC").unwrap();
         let next_sun = dec_sun.next_after_ms(start).unwrap();
         assert_eq!(fmt_in_tz(next_sun, "UTC"), "2026-12-06 10:15 +0000");
+
+        // Sunday closes a range by name as it does as 7
+        for weekend in ["FRI-SUN", "5-7"] {
+            let sched = CronSchedule::parse(&format!("0 9 * * {weekend}"), "UTC").unwrap();
+            let days: Vec<_> = sched.preview(start, 4).iter().map(|&ms| fmt_in_tz(ms, "UTC")).collect();
+            assert_eq!(
+                days,
+                [
+                    "2026-12-04 09:00 +0000",
+                    "2026-12-05 09:00 +0000",
+                    "2026-12-06 09:00 +0000",
+                    "2026-12-11 09:00 +0000"
+                ],
+                "{weekend}"
+            );
+        }
+        assert!(CronSchedule::parse("0 9 * * FRI-MON", "UTC").is_err());
 
         // Range with step
         let stepped = CronSchedule::parse("0-30/15 9 * * *", "UTC").unwrap();

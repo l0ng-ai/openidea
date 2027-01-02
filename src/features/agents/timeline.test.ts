@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { AgentEntry } from "@/bindings";
-import { summarizeWork, thoughtDurations, toolDuration, toolRun, workParts } from "./timeline";
+import { conversationRows } from "./session/conversationRows";
+import {
+  computeTimeDividers,
+  lastTurnActivityMs,
+  runTimeRange,
+  summarizeWork,
+  thoughtDurations,
+  toolDuration,
+  toolRun,
+  workParts,
+} from "./timeline";
 
 const user = (text: string, extra: Partial<Extract<AgentEntry, { type: "user" }>> = {}): AgentEntry => ({
   type: "user",
@@ -96,5 +106,73 @@ describe("Hermes tool calls", () => {
       [1, 1500],
       [3, 3000],
     ]);
+  });
+});
+
+describe("long-run timing helpers", () => {
+  const local = (day: number, h: number, m: number, s = 0) => new Date(2026, 11, day, h, m, s).getTime();
+
+  it("extracts earliest start and latest end across a process run", () => {
+    expect(
+      runTimeRange([
+        { type: "thought", text: "plan", startedMs: 1000 },
+        tool("read", { startedMs: 1500, endedMs: 2200 }),
+        tool("execute", { startedMs: 2300, endedMs: 5000 }),
+      ]),
+    ).toEqual({ startMs: 1000, endMs: 5000 });
+    expect(runTimeRange([tool("read")])).toBeNull();
+    expect(runTimeRange([tool("read", { endedMs: 3000 })])).toEqual({ startMs: 3000, endMs: 3000 });
+  });
+
+  it("emits mid-turn time-gap and midnight dividers and stays stable across partial history windows", () => {
+    const entries: AgentEntry[] = [
+      user("migrate", { sentMs: local(22, 23, 24), doneMs: local(23, 2, 40) }),
+      tool("read", { id: "t1", startedMs: local(22, 23, 24, 5), endedMs: local(22, 23, 24, 20) }),
+      tool("execute", { id: "t2", startedMs: local(22, 23, 24, 21), endedMs: local(22, 23, 24, 25) }),
+      { type: "agent", text: "early update", sentMs: local(22, 23, 24, 30) },
+      tool("execute", { id: "t3", startedMs: local(22, 23, 25, 0), endedMs: local(22, 23, 44, 0) }),
+      tool("read", { id: "t4", startedMs: local(22, 23, 44, 2), endedMs: local(22, 23, 44, 10) }),
+      { type: "agent", text: "after 20m gap", sentMs: local(22, 23, 44, 15) },
+      tool("execute", { id: "t5", startedMs: local(22, 23, 55, 0), endedMs: local(23, 0, 2, 0) }),
+      { type: "agent", text: "crossed midnight (short gap)", sentMs: local(23, 0, 2, 5) },
+      user("follow up", { sentMs: local(23, 9, 0), doneMs: local(23, 9, 1) }),
+      { type: "agent", text: "quick answer", sentMs: local(23, 9, 0, 30) },
+    ];
+    const fullRows = conversationRows(entries, 0, true);
+    const full = computeTimeDividers(entries, fullRows, true);
+    expect([...full.entries()]).toEqual([
+      [6, { atMs: local(22, 23, 44, 15), prevMs: local(22, 23, 24) }],
+      [8, { atMs: local(23, 0, 2, 5), prevMs: local(22, 23, 44, 15) }],
+    ]);
+
+    // Prepending earlier history must not shift dividers for tail rows.
+    const tailRows = conversationRows(entries, 6, true);
+    const tail = computeTimeDividers(entries, tailRows, true);
+    expect([...tail.entries()]).toEqual([...full.entries()]);
+  });
+
+  it("still emits dividers on legacy conversations whose agent entries lack sentMs", () => {
+    const entries: AgentEntry[] = [
+      user("legacy", { sentMs: local(22, 10, 0), doneMs: local(22, 10, 30) }),
+      tool("read", { id: "t1", startedMs: local(22, 10, 0, 5), endedMs: local(22, 10, 1, 0) }),
+      { type: "agent", text: "no timestamp saved" },
+      tool("execute", { id: "t2", startedMs: local(22, 10, 22, 0), endedMs: local(22, 10, 25, 0) }),
+    ];
+    const rows = conversationRows(entries, 0, true);
+    const dividers = computeTimeDividers(entries, rows, true);
+    expect([...dividers.keys()]).toEqual([3]);
+  });
+
+  it("finds the latest activity timestamp within the current turn", () => {
+    const entries: AgentEntry[] = [
+      user("turn 1", { sentMs: 100, doneMs: 500 }),
+      { type: "agent", text: "old", sentMs: 450 },
+      user("turn 2", { sentMs: 1000, doneMs: null }),
+      tool("execute", { startedMs: 1200, endedMs: 1800 }),
+      { type: "agent", text: "progress", sentMs: 2500 },
+      tool("execute", { startedMs: 3100, endedMs: null }),
+    ];
+    expect(lastTurnActivityMs(entries, 2)).toBe(3100);
+    expect(lastTurnActivityMs(entries.slice(0, 3), 2)).toBeNull();
   });
 });

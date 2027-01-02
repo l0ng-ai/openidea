@@ -29,6 +29,7 @@ import {
 import { commitLineTarget, EXCLUDE_COMMIT_LINES, INCLUDE_COMMIT_LINES, setCommitLineInclusion } from "./hunkInclusion";
 export { compareFilesData, displayPath } from "./compareData";
 import { openDiff, openVcsDiff, type DiffData } from "./diffInput";
+import type { FragmentRange } from "./fragmentSide";
 import { baseName, dirName } from "./model";
 import { tx } from "@/platform/i18n";
 import { readClipboardPlainText } from "@/platform/clipboard";
@@ -50,8 +51,9 @@ function argPaths(arg: unknown): string[] {
 }
 
 /** Clipboard ↔ the file (editable) or ↔ the editor selection. */
-export function clipboardDiffData(path: string, clipboard: string, selection: string | null): DiffData {
+export function clipboardDiffData(path: string, clipboard: string, range: FragmentRange | null): DiffData {
   const file = baseName(path);
+  const selection = range && range.document.slice(range.from, range.to);
   const label = selection !== null ? tx`Selection from ${file}` : file;
   const labelDetail = dirName(displayPath(path));
   return {
@@ -63,6 +65,7 @@ export function clipboardDiffData(path: string, clipboard: string, selection: st
       selection !== null
         ? { type: "text", text: selection, label, labelDetail }
         : { type: "worktree", label, labelDetail },
+    ...(range && { selection: range }),
   };
 }
 
@@ -198,7 +201,6 @@ export function registerCompareActions(): () => void {
       run: ({ arg }) => {
         const data = arg as (DiffData & { preview?: boolean; focus?: boolean }) | undefined;
         if (!data || typeof data.path !== "string" || !data.left || !data.right) return;
-        if (data.preview !== true) return openDiff(data);
         const { preview, focus, ...diff } = data;
         return openDiff(diff, { preview, focus });
       },
@@ -338,7 +340,7 @@ export function registerCompareActions(): () => void {
       id: "diff.jumpToSource",
       title: "Jump to Source",
       category: "Diff",
-      icon: "external-link",
+      icon: "edit-source",
       when: "diffEditorFocus || vcsCompareFocus || directoryCompareFocus",
       run: async ({ ctx }) => {
         if (ctx.directoryCompareFocus && !ctx.diffEditorFocus) focusedDirectoryCompare()?.jumpToSource();
@@ -489,7 +491,6 @@ export function registerCompareActions(): () => void {
       id: "diff.compareFileWithEditor",
       title: "Compare File with Editor",
       category: "Diff",
-      icon: "diff",
       when: "projectOpen",
       run: async ({ arg, ctx }) => {
         // Over the editor the selected file is the editor's own, as in IDEA: nothing to compare.
@@ -520,7 +521,7 @@ export function registerCompareActions(): () => void {
       id: "diff.compareWithClipboard",
       title: "Compare with Clipboard",
       category: "Diff",
-      icon: "diff",
+      icon: "diff-with-clipboard",
       when: "projectOpen",
       run: async ({ arg }) => {
         const path = contextPath(arg);
@@ -532,9 +533,11 @@ export function registerCompareActions(): () => void {
           return info("The clipboard could not be read");
         }
         const ed = activeEditor();
-        const sel = ed && ed.ctx.path === path ? ed.view.state.selection.main : null;
-        const selection = sel && !sel.empty ? ed!.view.state.sliceDoc(sel.from, sel.to) : null;
-        await openVcsDiff(clipboardDiffData(path, clipboard, selection));
+        const state = ed?.ctx.path === path ? ed.view.state : null;
+        const sel = state?.selection.main;
+        const range =
+          state && sel && !sel.empty ? { from: sel.from, to: sel.to, document: state.doc.toString() } : null;
+        await openVcsDiff(clipboardDiffData(path, clipboard, range));
       },
     },
     {

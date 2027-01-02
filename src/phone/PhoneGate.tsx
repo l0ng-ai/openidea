@@ -29,7 +29,7 @@ import {
 } from "./catalog";
 import { AddConnection, FolderBrowser, PhoneBrand } from "./connections";
 import type { AndroidNetworkChangeDetail } from "./androidEvents";
-import { triggerHaptic } from "./haptics";
+import { triggerHaptic } from "@/platform/haptics";
 import { forgetPhoneProject, onPhoneProjectsChanged, registerPhoneOpener, rememberPhoneProject } from "./project";
 import { recoverPhone } from "./recovery";
 import {
@@ -41,6 +41,7 @@ import {
   phoneConnect,
   phoneError,
   phoneForget,
+  phoneNetworkChange,
   phoneStatus,
   routeToDesktop,
   serverStopped,
@@ -56,6 +57,9 @@ import {
   type TaskTarget,
   type Workspace,
 } from "@/platform/phoneWorkspace";
+import { remoteIconKey } from "@/platform/remote";
+import { setProjectIconSource } from "@/workbench/projectIcon";
+import { phoneIconSource } from "./projectIcons";
 import {
   badgeLocation,
   badgeVia,
@@ -128,7 +132,15 @@ export function PhoneGate({
     if (showing || picker) clearLongPress();
   }, [showing, picker]);
 
+  useEffect(() => {
+    setProjectIconSource((root) => phoneIconSource(root, history.current.entries, sessions.current, windows.live));
+    return () => setProjectIconSource(() => null);
+  }, [windows]);
+
   function update(next: Catalog) {
+    for (const gone of history.current.entries)
+      if (!next.entries.some((e) => badgeLocation(e) === badgeLocation(gone)))
+        localStorage.removeItem(remoteIconKey(badgeLocation(gone)));
     history.current = next;
     setCatalog(next);
     try {
@@ -621,8 +633,10 @@ export function PhoneGate({
     );
   });
   const resumeConnection = useEffectEvent(async () => {
-    if (document.hidden || usePhoneRecovery.getState().current) return;
+    if (document.hidden) return;
     if (!navigator.onLine) return disconnected();
+    await phoneNetworkChange().catch(() => {});
+    if (usePhoneRecovery.getState().current) return;
     const id = attempt.current;
     const status = await syncStatus();
     if (id !== attempt.current) return;

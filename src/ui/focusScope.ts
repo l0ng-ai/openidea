@@ -19,15 +19,17 @@ export function syncFocusScope(target: Element | null) {
 
 /** Marks the scopes holding focus. Returns an uninstaller that clears the marks. */
 export function installFocusScopeTracking(): () => void {
-  let active: Element[] = [];
   const mark = (target: Element | null) => {
     const chain: Element[] = [];
     for (let el = target?.closest(`[${FOCUS_SCOPE_ATTR}]`); el; el = el.parentElement?.closest(`[${FOCUS_SCOPE_ATTR}]`))
       chain.push(el);
     if (!chain.length) return;
-    for (const el of active) if (!chain.includes(el)) el.removeAttribute(FOCUS_ACTIVE_ATTR);
+    // Read the marked scopes from the document instead of keeping an array of elements: a pane
+    // that closes unmounts its scope, and a remembered element would keep that whole DOM tree
+    // (React props, editor views) alive.
+    for (const el of document.querySelectorAll(`[${FOCUS_SCOPE_ATTR}][${FOCUS_ACTIVE_ATTR}]`))
+      if (!chain.includes(el)) el.removeAttribute(FOCUS_ACTIVE_ATTR);
     for (const el of chain) el.setAttribute(FOCUS_ACTIVE_ATTR, "");
-    active = chain;
   };
   markCurrent = mark;
   const onFocusIn = (e: FocusEvent) => mark(e.target instanceof Element ? e.target : null);
@@ -46,7 +48,7 @@ export function installFocusScopeTracking(): () => void {
     if (markCurrent === mark) markCurrent = null;
     document.removeEventListener("focusin", onFocusIn);
     window.removeEventListener("blur", onWindowBlur);
-    for (const el of active) el.removeAttribute(FOCUS_ACTIVE_ATTR);
-    active = [];
+    for (const el of document.querySelectorAll(`[${FOCUS_SCOPE_ATTR}][${FOCUS_ACTIVE_ATTR}]`))
+      el.removeAttribute(FOCUS_ACTIVE_ATTR);
   };
 }

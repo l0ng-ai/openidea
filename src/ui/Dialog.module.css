@@ -454,12 +454,12 @@
   background: var(--bg-app);
 }
 .sheetBackdrop:not(.bottomBackdrop) {
-  animation: presentPage 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: presentPage var(--dur) var(--ease);
 }
 @keyframes presentPage {
   from {
     opacity: 0;
-    transform: translateY(var(--space-3));
+    transform: translateY(var(--space-2));
   }
 }
 :global(:root[data-form-factor="phone"]) .dialog:not(.sheet) {
@@ -479,7 +479,7 @@
   border: 0;
   border-radius: 0;
   box-shadow: none;
-  padding: var(--safe-area-top) var(--safe-area-right) env(safe-area-inset-bottom) var(--safe-area-left);
+  padding: var(--safe-area-top) var(--safe-area-right) var(--safe-area-bottom, 0px) var(--safe-area-left);
 }
 .sheetHeader {
   flex: none;

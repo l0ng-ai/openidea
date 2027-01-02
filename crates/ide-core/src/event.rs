@@ -11,6 +11,16 @@ use specta::Type;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// Identifies the exact version the user can choose to overwrite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DeploymentConflict {
+    pub server: String,
+    pub path: crate::IpcPath,
+    pub remote_path: String,
+    pub version: String,
+}
+
 /// The file-parsing pass that the user can pause or resume.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, Type)]
 pub struct IndexScan {
@@ -91,12 +101,18 @@ pub enum McpUiRequest {
         #[specta(type = specta_typescript::Unknown)]
         config: serde_json::Value,
     },
+    /// The run points of a file (the gutter's Run icons), or the one at `line` (1-based), answered
+    /// with a JSON array of `{ line, elementText, config }`.
+    RunPoints { path: crate::IpcPath, text: String, line: Option<u32> },
     /// Sets one line breakpoint in the window's own list, by absolute editor path. The window
     /// applies the edit to its current list, so a user's pending edit is not overwritten.
     SetBreakpoint { path: String, breakpoint: McpBreakpoint },
     /// Removes breakpoints from the window's own list. With no path, removes every line
     /// breakpoint; with a path but no line, removes all of that file's breakpoints.
     RemoveBreakpoints { path: Option<String>, line: Option<u32> },
+    /// Shows an edit an agent wants to make in the diff viewer, with Accept and Reject. The agent
+    /// writes the file itself. `old_text` is `None` for a new file.
+    ReviewEdit { path: crate::IpcPath, old_text: Option<String>, new_text: String },
     /// Flushes the editor's pending breakpoint syncs before an agent reads the backend list.
     FlushBreakpoints,
 }
@@ -134,6 +150,8 @@ pub enum IdeEvent {
     McpBackgroundProjectsChanged,
     /// A phone paired with this desktop, connected, disconnected or was removed.
     MobileDevicesChanged,
+    /// The user signed in to or out of their OpenIDEA account.
+    AccountChanged,
     /// The list of remote hosts paired with this desktop over iroh P2P changed.
     IrohHostsChanged,
     /// The embedded web server started or stopped (any window may show its state).
@@ -344,6 +362,11 @@ pub enum IdeEvent {
         status: ServerStatus,
         message: Option<String>,
     },
+    /// The desktop can inspect the current grant and offer a review if the file changed.
+    PluginServerLaunchFailed {
+        plugin_id: String,
+        program: String,
+    },
     /// A running server lacks a capability; the UI offers the managed tool as a replacement.
     LanguageServerWarning {
         name: String,
@@ -400,6 +423,9 @@ pub enum IdeEvent {
         session: DebugSessionId,
         event: DebugEvent,
     },
+    DeploymentConflicts {
+        conflicts: Vec<DeploymentConflict>,
+    },
     Notify {
         level: NotifyLevel,
         title: String,
@@ -431,6 +457,21 @@ pub enum IdeEvent {
     },
     /// Prompt `id` was answered (in any window) or gave up.
     AskpassDone {
+        id: u64,
+    },
+    /// Ask each project for matching handlers without running plugin code.
+    UrlApiProbe {
+        id: u64,
+        root: crate::IpcPath,
+        url: String,
+    },
+    /// Choose one (project root, handler) pair for this link, or cancel.
+    UrlApiConfirm {
+        id: u64,
+        url: String,
+        choices: Vec<(crate::IpcPath, String)>,
+    },
+    UrlApiConfirmDone {
         id: u64,
     },
     /// An external `/api/file` request asks the target project window to confirm opening a file;
@@ -466,6 +507,8 @@ pub enum AskpassKind {
     Text,
     /// Yes / no (an unknown host key); answered with `yes` or `no`.
     Confirm,
+    /// Allow / Don't Allow (a dev container's use of Git logins); answered with `yes` or `no`.
+    Allow,
 }
 
 /// A target `flutter run -d <id>` can name, or an Android device adb sees but Flutter can't use yet.
@@ -800,6 +843,21 @@ pub enum DebugEvent {
     ProgramInput,
     BreakpointsChanged {
         path: crate::IpcPath,
+    },
+    /// The debugger set (or lost) a method breakpoint, e.g. java-debug when its class loads.
+    /// `index` is its place in the list last sent.
+    FunctionBreakpointChanged {
+        index: u32,
+        name: String,
+        verified: bool,
+        message: Option<String>,
+    },
+    /// The same for a field watchpoint.
+    DataBreakpointChanged {
+        index: u32,
+        data_id: String,
+        verified: bool,
+        message: Option<String>,
     },
     Terminated,
     Exited {

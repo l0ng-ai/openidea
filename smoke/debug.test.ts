@@ -18,12 +18,14 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
 import { get } from "node:http";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, delimiter, join } from "node:path";
+import { blake3 } from "@noble/hashes/blake3.js";
 import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
 import { Channel } from "@tauri-apps/api/core";
 import { commands, type HeapProgress, type InstallEvent, type TraceProgress } from "@/bindings";
@@ -204,14 +206,12 @@ const CASES: Record<string, Case> = {
       { execute: "args[0] = args[1]; book.size();", observe: ["args[0]", /^"after"$/] },
     ],
   },
+  // The pinned kotlin-lsp opens a debug server but refuses to debug.
   kotlin: {
     ...kotlin,
-    tools: ["kotlin-lsp"],
-    adapter: "kotlin-lsp",
-    // kotlin-lsp evaluates for itself after each stop, which the inspector's link waits out.
-    retryTimedOut: true,
-    // First "Collecting data…", then the `toString` kotlin-lsp invokes.
-    filledValue: /Library@/,
+    tools: ["kotlin-lsp", "kotlin-debug-adapter"],
+    adapter: "kotlin-debug-adapter",
+    notice: "Debugging Kotlin with kotlin-debug-adapter",
   },
   "kotlin-fwcd": {
     ...kotlin,
@@ -343,7 +343,7 @@ async function open(c: Case): Promise<string> {
 }
 
 async function install(tool: string) {
-  const tools = await call(commands.toolsList());
+  const tools = await call(commands.toolsList(null));
   // CI puts its pinned kotlin-lsp on `PATH`: that one is tested, not the latest release.
   const status = tools.find((t) => t.name === tool)?.status;
   if (status === "installed" || status === "onPath") return;
@@ -428,7 +428,7 @@ async function smoke(language: string, c = CASES[language]!) {
   const started = Date.now();
   const begun = events.length;
   if (c.configId) {
-    const config = (await call(commands.runConfigs())).find((cfg) => cfg.id === c.configId);
+    const config = (await call(commands.runConfigs(null))).find((cfg) => cfg.id === c.configId);
     expect(config, c.configId).toBeTruthy();
     if (c.runOutput) {
       const run = await startRun(config!);
@@ -771,8 +771,46 @@ async function javaLibraryBreakpoint() {
   await executeAction("debug.stop");
 }
 
+/**
+ * Reload Changed Classes of a method body in a class with lambdas: the JVM takes the new class
+ * only from the compiler of the one it runs (#8773).
+ */
+async function javaHotSwap(delegateBuild: boolean) {
+  const c = CASES.java!;
+  const root = await open({
+    ...c,
+    settings: { ...c.settings, "languages.java.maven.delegateBuild": delegateBuild },
+  });
+  for (const tool of c.tools)
+    // oxlint-disable-next-line no-await-in-loop -- installs share the tools directory and reconfigure language servers; keep them ordered.
+    await install(tool);
+  const path = join(root, c.file);
+  addBreakpoint(path, lineOf(path, "Set a breakpoint here") + 1);
+  await executeAction("run.debugContext", { path, content: readFileSync(path, "utf8") });
+  const s = await until("the breakpoint", pausedOrEnded, 5 * 60_000);
+  const size = async () => (await evaluate("book.size()", "repl", paused() ?? s)).value;
+  expect(await size(), shown()).toBe("3");
+
+  const book = join(root, "src/main/java/com/example/orders/OrderBook.java");
+  const reload = async (from: string, to: string) => {
+    writeFileSync(book, readFileSync(book, "utf8").replace(from, to));
+    const since = Date.now();
+    await executeAction("debug.reloadChangedClasses");
+    const note = useNotifications.getState().items.find((n) => /reload|Hot Swap/i.test(n.title));
+    console.info(`java: ${note?.title} in ${Date.now() - since} ms (Maven delegation ${delegateBuild})`);
+    return note?.title;
+  };
+  expect(await reload("orders.size();", "orders.size() + 40;"), shown()).toBe("1 class reloaded");
+  expect(await size(), shown()).toBe("43");
+  expect(await reload("+ 40;", "+ 50;"), shown()).toBe("1 class reloaded");
+  expect(await size(), shown()).toBe("53");
+  await executeAction("debug.stop");
+  await until("the end", () => Object.values(useDebug.getState().sessions).every((d) => d.status === "terminated"));
+}
+
 /** More of a language's debugging, each with a project of its own (CI runs one test per language). */
 const MORE: Record<string, Array<() => Promise<void>>> = {
+  java: [() => javaHotSwap(false), () => javaHotSwap(true)],
   "java-analyzer": [javaLibraryBreakpoint],
   typescript: [() => nodeReconnect(true), () => nodeReconnect(false)],
   csharp: [
@@ -849,7 +887,7 @@ async function dotnetExceptionTypes() {
   };
   setExceptionFilter("netcoredbg", "all", true);
   await send("System.ArgumentException");
-  const config = (await call(commands.runConfigs())).find((cfg) => cfg.id === c.configId);
+  const config = (await call(commands.runConfigs(null))).find((cfg) => cfg.id === c.configId);
   await executeAction("debug.startConfig", config);
   const first = await until("the listed exception", pausedOrEnded, 5 * 60_000);
   expect([first.stopReason, first.frames[0]?.line], shown()).toEqual(["exception", lineOf(path, "// Listed")]);
@@ -892,7 +930,7 @@ async function dotnetExternalCode(justMyCode: boolean) {
     const lambda = lineOf(path, "Called from the framework's sort");
     addBreakpoint(path, entry);
     addBreakpoint(path, lambda);
-    const config = (await call(commands.runConfigs())).find((cfg) => cfg.id === c.configId);
+    const config = (await call(commands.runConfigs(null))).find((cfg) => cfg.id === c.configId);
     expect(config, c.configId).toBeTruthy();
     await executeAction("debug.startConfig", config);
     const s = await until("the breakpoint", pausedOrEnded, 5 * 60_000);
@@ -1048,3 +1086,111 @@ async function nodeReconnect(restart: boolean) {
     node.kill();
   }
 }
+
+// Optional real native-plugin smoke: OPENIDEA_C3_SMOKE=/absolute/path/to/c3c
+// pnpm smoke smoke/debug.test.ts -t "plugin launch-built C3"
+test.skipIf(!process.env.OPENIDEA_C3_SMOKE || process.platform !== "linux")("plugin launch-built C3", async () => {
+  base = realpathSync(mkdtempSync(join(tmpdir(), "openidea-plugin-built-")));
+  const root = join(base, "c3");
+  const bin = join(base, "bin");
+  mkdirSync(root);
+  mkdirSync(bin);
+  // The existing real Wasm plugin fixture declares execution-tool run/build app.
+  symlinkSync(realpathSync(process.env.OPENIDEA_C3_SMOKE!), join(bin, "execution-tool"));
+  writeFileSync(join(root, "execution.marker"), "");
+  writeFileSync(
+    join(root, "project.json"),
+    JSON.stringify({
+      langrev: "1",
+      version: "0.1.0",
+      sources: ["main.c3"],
+      output: "build",
+      targets: { app: { type: "executable" } },
+    }),
+  );
+  const file = join(root, "main.c3");
+  writeFileSync(file, 'module app;\nimport std::io;\nfn void main() {\n    io::printfn("C3 launch-built smoke");\n}\n');
+  server = await Server.start(join(base, "home"), {
+    PATH: [bin, process.env.PATH ?? ""].join(delimiter),
+    OPENIDEA_TRUSTED_ROOT: root,
+  });
+  disconnect = connectDesktop(server);
+  await openProject(root);
+  const trusted = await commands.projectTrustSet(root, true, false);
+  expect(trusted.status).toBe("ok");
+  useProject.setState({ project: { ...useProject.getState().project!, trusted: true } });
+  const plugin = join(repoRoot, "crates/ide-plugin/tests/fixtures/execution");
+  const hash = blake3.create();
+  const payload = ["dist/plugin.wasm", "plugin.toml"].map((path) => {
+    const bytes = readFileSync(join(plugin, path));
+    // Node Buffers belong to a different realm under jsdom; noble requires Uint8Arrays.
+    hash.update(Uint8Array.from(Buffer.from(path + "\0")));
+    hash.update(Uint8Array.from(bytes));
+    hash.update(Uint8Array.of(0));
+    return { path, data: bytes.toString("base64") };
+  });
+  expect(
+    await server.invoke("plugin_sync_packages", {
+      packages: [
+        {
+          id: "execution",
+          enabled: true,
+          digest: Buffer.from(hash.digest()).toString("hex"),
+          granted: ["storage", "project.read", "process:execution-tool"],
+        },
+      ],
+      files: { execution: payload },
+    }),
+  ).toMatchObject({ installed: ["execution"], failed: [] });
+  await install("codelldb");
+  let config: import("@/bindings").RunConfig | undefined;
+  await expect
+    .poll(
+      async () => {
+        config = (await call(commands.runConfigs(null))).find((c) => c.id === "plugin:execution:built");
+        return !!config;
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true);
+  if (!config) throw new Error("missing plugin native configuration");
+  expect(config).toMatchObject({ command: "execution-tool", args: ["run", "app"], debugAdapter: "codelldb" });
+  const run = await startRun(config);
+  expect(run, shown()).toBeTruthy();
+  const finished = await until("Run to finish", () =>
+    useRun.getState().sessions.find((s) => s.id === run!.id && s.status === "finished"),
+  );
+  expect(finished.exitCode).toBe(0);
+  expect(
+    runtime(finished.id)
+      ?.console.lines.map((line) => line.text)
+      .join(""),
+  ).toContain("C3 launch-built smoke");
+  rmSync(join(root, "build"), { recursive: true, force: true });
+  addBreakpoint(file, 3);
+  await flushBreakpoints();
+  await executeAction("run.debugConfig", config);
+  const stopped = await until("the first C3 executable line", pausedOrEnded);
+  expect(stopped.stopReason, shown()).toBe("breakpoint");
+  expect([stopped.frames[0]?.path, stopped.frames[0]?.line]).toEqual([file, 3]);
+  const build = useRun.getState().sessions.find((s) => s.config.id.endsWith(":launch-built-build"));
+  expect(build, shown()).toMatchObject({ status: "finished", exitCode: 0 });
+  console.info("C3 launch-built: Run succeeded; Debug rebuilt the missing executable and hit its first line.");
+  await executeAction("debug.resume");
+  await until(
+    "the short-lived debuggee to exit",
+    () => useDebug.getState().sessions[stopped.id]?.status === "terminated",
+  );
+  // A stale, previously built executable must not start when the next build fails.
+  writeFileSync(file, "invalid C3 source");
+  const debugCount = Object.keys(useDebug.getState().sessions).length;
+  await executeAction("run.debugConfig", config);
+  const failed = await until("failed rebuild", () =>
+    useRun
+      .getState()
+      .sessions.find((s) => s.config.id.endsWith(":launch-built-build") && s.status === "finished" && s.exitCode !== 0),
+  );
+  expect(failed.exitCode, shown()).not.toBe(0);
+  expect(Object.keys(useDebug.getState().sessions)).toHaveLength(debugCount);
+  console.info("C3 launch-built: a failed compilation did not start the stale executable.");
+});

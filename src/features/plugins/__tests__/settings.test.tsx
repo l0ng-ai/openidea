@@ -94,11 +94,11 @@ function Harness({
   apply,
   scope = "global",
 }: {
-  page: string;
+  page?: string;
   apply?: () => Promise<boolean>;
   scope?: "global" | "project";
 }) {
-  const id = `plugins.example-helper.settings:${page}`;
+  const id = page ? `plugins.example-helper.settings:${page}` : "plugins.example-helper";
   const form = useSettingsFormFor(id, scope);
   const Component = useSettingsPages.getState().pages.get(id)!.component as ComponentType;
   return (
@@ -116,6 +116,42 @@ it("registers searchable child pages and removes all of them on unload", () => {
   expect(page.keywords).toEqual(expect.arrayContaining(["Provider", "Name", "Token limit", "Test"]));
   dispose();
   expect([...useSettingsPages.getState().pages.keys()].some((k) => k.startsWith("plugins.example-helper"))).toBe(false);
+});
+
+it("runs single-schema field and footer actions on the plugin node in project scope", async () => {
+  dispose();
+  dispose = projectSettings("example.helper", {
+    title: "Helper",
+    properties: [
+      { key: "enabled", title: "Enabled", type: "boolean", default: false },
+      { key: "server", title: "Server", type: "string", default: "", when: { key: "enabled", equals: true } },
+    ],
+    actions: [
+      { title: "Connect", command: "connect", key: "server" },
+      { title: "Reset credentials", command: "reset" },
+    ],
+  });
+  const pages = useSettingsPages.getState().pages;
+  expect([...pages.keys()].filter((id) => id.startsWith("plugins.example-helper"))).toEqual(["plugins.example-helper"]);
+  expect(pages.get("plugins.example-helper")!.keywords).toEqual(
+    expect.arrayContaining(["Connect", "Reset credentials"]),
+  );
+  const apply = vi.fn(async () => true);
+  render(<Harness scope="project" apply={apply} />);
+  expect(screen.queryByRole("button", { name: "Connect" })).not.toBeInTheDocument();
+  const reset = screen.getByRole("button", { name: "Reset credentials" });
+  fireEvent.click(screen.getByRole("checkbox", { name: "Enabled" }));
+  const field = screen.getByRole("textbox", { name: "Server" }).closest("[data-setting-key]");
+  const connect = screen.getByRole("button", { name: "Connect" });
+  expect(field).toContainElement(connect);
+  expect(field).not.toContainElement(reset);
+  run.mockRejectedValueOnce(new Error("Offline"));
+  fireEvent.click(connect);
+  expect(field).toContainElement(await screen.findByRole("alert"));
+  expect(apply).toHaveBeenCalledBefore(run);
+  expect(run).toHaveBeenCalledWith("example.helper", "connect", null, null, [], "project");
+  fireEvent.click(reset);
+  await waitFor(() => expect(run).toHaveBeenCalledWith("example.helper", "reset", null, null, [], "project"));
 });
 
 it("orders child pages as the manifest lists them, not by title", () => {
@@ -367,6 +403,47 @@ it("asks about the host when a net:setting value is applied; deny leaves it unap
   });
 });
 
+it("asks once for distinct pending hosts and keeps an existing approval", async () => {
+  const user = userEvent.setup();
+  const approveNetSetting = vi.fn(async () => ({}) as never);
+  const forgetNetSetting = vi.fn(async () => ({}) as never);
+  setPluginsBackend({ ...createMemoryPluginsBackend([]), approveNetSetting, forgetNetSetting });
+  const { usePlugins } = await import("../store");
+  const plugin = {
+    id: "example.helper",
+    name: "Helper",
+    netSettings: [{ setting: "server", http: false, host: "kept.example", pending: null }],
+    capabilities: [{ id: "net:setting:server", risk: "medium", description: "Connect", optional: true, granted: true }],
+  };
+  act(() => {
+    usePlugins.setState({ plugins: [plugin as never] });
+  });
+  render(
+    <>
+      <MessagesHost />
+      <Harness page="server" />
+    </>,
+  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Server" }), {
+    target: { value: "kept.example https://A.example/path b.example a.example" },
+  });
+  await waitFor(() =>
+    expect(stagedValue(useSettingsDialog.getState(), "global", "plugins")).toMatchObject({
+      "example.helper": { server: "kept.example https://A.example/path b.example a.example" },
+    }),
+  );
+  const applying = applySettings();
+  const allow = await screen.findByRole("button", { name: "Allow" });
+  expect(screen.getByText(/a\.example.*b\.example/)).toBeInTheDocument();
+  await user.click(allow);
+  await act(() => applying);
+  expect(approveNetSetting.mock.calls).toEqual([
+    ["example.helper", "server", false, "a.example"],
+    ["example.helper", "server", false, "b.example"],
+  ]);
+  expect(forgetNetSetting).not.toHaveBeenCalled();
+});
+
 it("records the approval when the applied host is allowed, and forgets it when cleared", async () => {
   const user = userEvent.setup();
   const approveNetSetting = vi.fn(async () => ({}) as never);
@@ -401,6 +478,18 @@ it("records the approval when the applied host is allowed, and forgets it when c
     expect(approveNetSetting).toHaveBeenCalledWith("example.helper", "server", false, "jira.corp.example"),
   );
 
+  // Denying another host drops the approval of the earlier one.
+  fireEvent.change(screen.getByRole("textbox", { name: "Server" }), { target: { value: "other.corp.example" } });
+  await waitFor(() =>
+    expect(stagedValue(useSettingsDialog.getState(), "global", "plugins")).toMatchObject({
+      "example.helper": { server: "other.corp.example" },
+    }),
+  );
+  const denying = applySettings();
+  await user.click(await screen.findByRole("button", { name: "Deny" }));
+  await act(() => denying);
+  expect(forgetNetSetting).toHaveBeenCalledTimes(1);
+
   // Clearing the value forgets the approval without a dialog.
   fireEvent.change(screen.getByRole("textbox", { name: "Server" }), { target: { value: "" } });
   await waitFor(() =>
@@ -409,8 +498,150 @@ it("records the approval when the applied host is allowed, and forgets it when c
     }),
   );
   await act(() => applySettings());
-  await waitFor(() => expect(forgetNetSetting).toHaveBeenCalledWith("example.helper", "server", false));
+  await waitFor(() => expect(forgetNetSetting).toHaveBeenCalledTimes(2));
+  expect(forgetNetSetting).toHaveBeenLastCalledWith("example.helper", "server", false);
   expect(screen.queryByText(/Allow Helper to connect/)).toBeNull();
+});
+
+it("asks about URI-column hosts when a net:setting table is applied", async () => {
+  const user = userEvent.setup();
+  const approveNetSetting = vi.fn(async () => ({}) as never);
+  setPluginsBackend({ ...createMemoryPluginsBackend([]), approveNetSetting });
+  dispose();
+  dispose = projectSettings("example.helper", {
+    title: "Helper",
+    properties: [
+      {
+        key: "servers",
+        title: "Servers",
+        type: "array",
+        default: [],
+        items: {
+          key: "item",
+          title: "item",
+          type: "object",
+          default: { url: "", username: "", password: "" },
+          properties: [
+            { key: "url", title: "URL", type: "string", default: "", format: "uri" },
+            { key: "username", title: "Username", type: "string", default: "" },
+            { key: "password", title: "Password", type: "string", default: "" },
+          ],
+        },
+      },
+    ],
+  });
+  const { usePlugins } = await import("../store");
+  act(() => {
+    usePlugins.setState({
+      plugins: [
+        {
+          id: "example.helper",
+          name: "Helper",
+          netSettings: [],
+          capabilities: [
+            { id: "net:setting:servers", risk: "medium", description: "Connect", optional: true, granted: true },
+          ],
+        } as never,
+      ],
+    });
+  });
+  render(
+    <>
+      <MessagesHost />
+      <Harness />
+    </>,
+  );
+  await user.click(screen.getByRole("button", { name: "Add" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Servers: URL 1" }), {
+    target: { value: "https://jira.corp.example/" },
+  });
+  fireEvent.change(screen.getByRole("textbox", { name: "Servers: Username 1" }), {
+    target: { value: "alice.example" },
+  });
+  await waitFor(() =>
+    expect(stagedValue(useSettingsDialog.getState(), "global", "plugins")).toMatchObject({
+      "example.helper": {
+        servers: [{ url: "https://jira.corp.example/", username: "alice.example", password: "" }],
+      },
+    }),
+  );
+  const applying = applySettings();
+  await user.click(await screen.findByRole("button", { name: "Allow" }));
+  await act(() => applying);
+  expect(approveNetSetting).toHaveBeenCalledWith("example.helper", "servers", false, "jira.corp.example");
+  expect(approveNetSetting).not.toHaveBeenCalledWith("example.helper", "servers", false, "alice.example");
+});
+
+it("approves a fs.read:setting folder when applied and forgets it when cleared", async () => {
+  const user = userEvent.setup();
+  const approveFsReadSetting = vi.fn(async () => ({}) as never);
+  const forgetFsReadSetting = vi.fn(async () => ({}) as never);
+  setPluginsBackend({ ...createMemoryPluginsBackend([]), approveFsReadSetting, forgetFsReadSetting });
+  const { usePlugins } = await import("../store");
+  const plugin = {
+    id: "example.helper",
+    name: "Helper",
+    netSettings: [],
+    fsReadSettings: [],
+    capabilities: [
+      {
+        id: "fs.read:setting:server",
+        risk: "high",
+        description: "Read files under the folder set in the `server` setting, outside the project",
+        optional: true,
+        granted: true,
+      },
+    ],
+  };
+  act(() => {
+    usePlugins.setState({ plugins: [plugin as never] });
+  });
+  render(
+    <>
+      <MessagesHost />
+      <Harness page="server" />
+    </>,
+  );
+  // Folder picker button is offered next to the setting input.
+  expect(screen.getByRole("button", { name: "Browse…" })).toBeInTheDocument();
+
+  fireEvent.change(screen.getByRole("textbox", { name: "Server" }), { target: { value: "/Users/me/uploads" } });
+  await waitFor(() =>
+    expect(stagedValue(useSettingsDialog.getState(), "global", "plugins")).toMatchObject({
+      "example.helper": { server: "/Users/me/uploads" },
+    }),
+  );
+  const applying = applySettings();
+  await user.click(await screen.findByRole("button", { name: "Allow" }));
+  await act(() => applying);
+  await waitFor(() =>
+    expect(approveFsReadSetting).toHaveBeenCalledWith("example.helper", "server", "/Users/me/uploads"),
+  );
+
+  // Denying another folder drops the approval of the earlier one.
+  fireEvent.change(screen.getByRole("textbox", { name: "Server" }), { target: { value: "/Users/me/other" } });
+  await waitFor(() =>
+    expect(stagedValue(useSettingsDialog.getState(), "global", "plugins")).toMatchObject({
+      "example.helper": { server: "/Users/me/other" },
+    }),
+  );
+  const denying = applySettings();
+  await user.click(await screen.findByRole("button", { name: "Deny" }));
+  await act(() => denying);
+  expect(forgetFsReadSetting).toHaveBeenCalledTimes(1);
+  expect(approveFsReadSetting).toHaveBeenCalledTimes(1);
+
+  // Clearing the value forgets the approval without a dialog.
+  fireEvent.change(screen.getByRole("textbox", { name: "Server" }), { target: { value: "" } });
+  await waitFor(() =>
+    expect(stagedValue(useSettingsDialog.getState(), "global", "plugins")).toMatchObject({
+      "example.helper": { server: "" },
+    }),
+  );
+  await act(() => applySettings());
+  await waitFor(() => expect(forgetFsReadSetting).toHaveBeenCalledTimes(2));
+  expect(forgetFsReadSetting).toHaveBeenLastCalledWith("example.helper", "server");
+  expect(screen.queryByText(/Allow Helper to read files under/)).toBeNull();
 });
 
 it("lists the plugin's declared secrets on its settings page", async () => {

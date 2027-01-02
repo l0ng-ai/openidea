@@ -72,7 +72,11 @@ fn update(root: &Path, remove: impl Fn(&DataSource) -> bool, add: Option<&DataSo
     }
     let mut ranges = vec![];
     if let Some(tables) = doc.get("data-source").and_then(toml_edit::Item::as_array_of_tables) {
-        for (table, source) in tables.iter().zip(&old) {
+        // `old` has no entry for a table with a driver of a newer version.
+        let read = tables
+            .iter()
+            .filter(|table| table.get("driver").and_then(toml_edit::Item::as_str).is_none_or(source::is_known_driver));
+        for (table, source) in read.zip(&old) {
             if remove(source) {
                 spans(table, &text, &mut ranges);
             }
@@ -138,7 +142,7 @@ impl DbManager {
             .find(|s| owned(s, plugin, id))
             .ok_or_else(|| IdeError::not_found("no owned data source with this id"))
     }
-    /// Replaces only an owned source and disconnects its old pools.
+    /// Replaces only an owned source and disconnects its old pools. The user's virtual foreign keys stay.
     pub async fn upsert_plugin_source(&self, plugin: &str, id: &str, mut source: DataSource) -> IdeResult<()> {
         source.id = source_id(plugin, id);
         source.plugin_owner = Some(plugin.into());
@@ -152,6 +156,9 @@ impl DbManager {
             }
             if !all.iter().any(|s| owned(s, plugin, id)) && self.plugin_sources(plugin)?.len() >= 64 {
                 return Err(IdeError::invalid("at most 64 sources per plugin and project"));
+            }
+            if let Some(old) = all.into_iter().find(|s| owned(s, plugin, id)) {
+                source.virtual_foreign_keys = old.virtual_foreign_keys;
             }
             update(&self.root, |s| owned(s, plugin, id), Some(&source))?;
         }
@@ -211,7 +218,13 @@ mod tests {
         db.set_password(&source.id, Some("top-secret".into()), true).await.unwrap();
         let store = SecretStore::new(secrets, &root);
         assert_eq!(store.get(&source.id).as_deref(), Some("top-secret"));
+        let mut declared = db.sources().unwrap();
+        let key = crate::DbVirtualForeignKey { table: "audit".into(), ..Default::default() };
+        declared.iter_mut().find(|s| s.id == source.id).unwrap().virtual_foreign_keys = vec![key.clone()];
+        update(&root, |s| s.id == source.id, declared.iter().find(|s| s.id == source.id)).unwrap();
         db.upsert_plugin_source("a", "local", DataSource { name: "Updated".into(), ..settings }).await.unwrap();
+        let updated = db.plugin_source("a", "local").unwrap();
+        assert_eq!((updated.name.as_str(), updated.virtual_foreign_keys), ("Updated", vec![key]));
         assert_eq!(store.get(&source.id).as_deref(), Some("top-secret"));
         db.remove_plugin_source("a", "local").await.unwrap();
         assert!(store.get(&source.id).is_none());
@@ -267,5 +280,39 @@ mod tests {
         db.save_sources(vec![source.clone()]).await.unwrap();
         assert!(db.upsert_plugin_source("plugin", "x", source.clone()).await.is_err());
         assert_eq!(db.sources().unwrap(), [source]);
+    }
+    #[tokio::test]
+    async fn an_entry_of_a_newer_version_does_not_shift_a_plugins_edit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        let db = DbManager::new(
+            root.clone(),
+            tmp.path().join("passwords.json"),
+            tmp.path().join("history.json"),
+            std::sync::Arc::new(ide_ssh::SshManager::new(tmp.path().join("ssh.json"))),
+        );
+        let user = DataSource { id: "user".into(), name: "User".into(), ..Default::default() };
+        db.save_sources(vec![user.clone()]).await.unwrap();
+        let file = project_dir::path(&root, "data-sources.toml");
+        let newer = "[[data-source]]\nid = \"n\"\nname = \"New\"\ndriver = \"futuredb\"\n\n";
+        let original = format!("{newer}{}", std::fs::read_to_string(&file).unwrap());
+        std::fs::write(&file, &original).unwrap();
+
+        db.upsert_plugin_source("a", "x", DataSource { name: "Owned".into(), ..Default::default() }).await.unwrap();
+        assert_eq!(db.sources().unwrap().len(), 2);
+        db.remove_plugin_source("a", "x").await.unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+
+        // Saving keeps the entry in its folder too.
+        let folder = source::DbSourceFolder {
+            id: "f".into(),
+            name: "F".into(),
+            sources: vec!["n".into(), "gone".into()],
+            ..Default::default()
+        };
+        source::save_folders(&root, &[folder]).unwrap();
+        db.save_sources(vec![user]).await.unwrap();
+        assert_eq!(source::load_folders(&root).unwrap()[0].sources, ["n"]);
+        assert_eq!(db.skipped_sources().len(), 1);
     }
 }

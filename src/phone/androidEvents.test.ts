@@ -1,27 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { installAndroidNetworkBridge, installAndroidPredictiveBack } from "./androidEvents";
-
-const invokeRuntime = vi.hoisted(() => vi.fn().mockResolvedValue(null));
-
-vi.mock("@/platform/tauriCore", () => ({
-  invokeRuntime,
-}));
-
-describe("installAndroidNetworkBridge", () => {
-  afterEach(() => {
-    invokeRuntime.mockClear();
-  });
-
-  it("notifies Rust iroh endpoint immediately when Android reports a network change", () => {
-    const off = installAndroidNetworkBridge();
-    try {
-      window.dispatchEvent(new CustomEvent("openidea:network-change", { detail: { online: true, changed: true } }));
-      expect(invokeRuntime).toHaveBeenCalledWith("phone_network_changed");
-    } finally {
-      off();
-    }
-  });
-});
+import { installAndroidPredictiveBack } from "./androidEvents";
 
 describe("installAndroidPredictiveBack", () => {
   afterEach(() => {

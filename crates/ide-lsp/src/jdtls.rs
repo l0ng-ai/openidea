@@ -20,6 +20,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(crate) const SERVER: &str = "jdtls";
+/// How the JVM exits with `-XX:+ExitOnOutOfMemoryError`, one of our defaults for jdtls.
+pub(crate) const OUT_OF_MEMORY_EXIT: i32 = 3;
+/// Shown once per session; the UI adds a button that opens the Java settings.
+pub(crate) const OUT_OF_MEMORY: &str = "The Java language server stopped because it reached its memory limit and is restarted, so code intelligence may pause. If this happens again, raise the limit in its JVM options, for example -Xmx4g.";
 pub(crate) const STATIC_METHODS: &str = "openidea.java.staticMethods";
 
 // Avoid an extra server round trip for ordinary expressions and qualified names.
@@ -31,6 +35,7 @@ pub(crate) fn type_receiver(before: &str) -> bool {
 }
 
 const GENERATED_SOURCES: &str = "openidea.java.generatedSources";
+const COMPILER_OUTPUTS: &str = "openidea.java.compilerOutputs";
 const METHOD_REFERENCE_DEFINITION: &str = "openidea.java.methodReferenceDefinition";
 
 pub(crate) mod configuration;
@@ -43,10 +48,12 @@ pub(crate) use generated::is_processor_output;
 mod hierarchy;
 pub(crate) mod jvm_inspect;
 mod move_refactoring;
+pub(crate) mod redefine;
 pub(crate) mod reserved_names;
 mod signature;
 pub(crate) mod stream_trace;
-pub use formatter::configure_formatter;
+pub use formatter::{configure_formatter, configure_java_analyzer_profile};
+pub(crate) use formatter::{format_request_options, keep_first_column_comments};
 /// First start imports the Maven / Gradle model, which can take minutes.
 const READY_TIMEOUT: Duration = Duration::from_secs(240);
 
@@ -226,6 +233,20 @@ pub(crate) fn source_paths_removed(
         && crate::handler::all_settings(next).pointer("/java/project/sourcePaths").is_none()
 }
 
+pub(crate) fn maven_settings_changed(
+    current: &ide_language::LanguageServerConfig,
+    next: &ide_language::LanguageServerConfig,
+) -> bool {
+    if current.name != SERVER {
+        return false;
+    }
+    let before = crate::handler::all_settings(current);
+    let after = crate::handler::all_settings(next);
+    ["/java/maven/updateSnapshots", "/java/maven/downloadSources", "/java/configuration/maven/userSettings"]
+        .iter()
+        .any(|path| before.pointer(path) != after.pointer(path))
+}
+
 pub(crate) fn source_trigger(root: &Path, paths: &[Value]) -> Option<PathBuf> {
     for path in paths.iter().filter_map(Value::as_str) {
         // Runs can start jdtls without an editor. Invisible-project import still
@@ -283,15 +304,6 @@ fn cache_owned_maven_settings(root: &Path) -> bool {
     root.join("pom.xml").is_file() && matches!(root.join(".settings").try_exists(), Ok(false))
 }
 
-pub(crate) fn project_path(uri: &str) -> Option<PathBuf> {
-    // jdtls commands use Java's `file:/p` as well as LSP's `file:///p`.
-    let normalized = match uri.strip_prefix("file:") {
-        Some(rest) if !rest.starts_with("//") => format!("file://{rest}"),
-        _ => uri.to_owned(),
-    };
-    crate::uri::uri_to_path(&normalized)
-}
-
 /// Result of `java/buildWorkspace` (jdtls `BuildWorkspaceStatus`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -333,9 +345,9 @@ pub struct JavaLaunchInfo {
     pub project_root: Option<ide_core::IpcPath>,
     pub class_paths: Vec<String>,
     pub module_paths: Vec<String>,
-    /// Class directories the IDE's Java build wrote for this launch (empty when it built
-    /// nothing and none were recorded). java-analyzer's `redefineClasses` reloads the changed
-    /// `.class` files under them, since unlike java-debug it has no build deltas to follow.
+    /// Class directories the IDE's Java build or the build tool wrote for this launch (empty when
+    /// jdtls compiled it, or nothing was built and none were recorded). HotSwap reloads the changed
+    /// `.class` files under them.
     pub output_dirs: Vec<String>,
     /// Class files javac wrote in this build (empty when jdtls or a build tool compiled):
     /// java-analyzer's `redefineClasses` reloads exactly these instead of scanning for changes.
@@ -458,7 +470,7 @@ impl LaunchScope {
             let mut has_output = false;
             let mut projects = std::collections::HashMap::<PathBuf, Option<PathBuf>>::new();
             for entry in cp.class_paths.iter().chain(&cp.module_paths) {
-                let path = project_path(entry).unwrap_or_else(|| PathBuf::from(entry));
+                let path = crate::uri::uri_to_path(entry).unwrap_or_else(|| PathBuf::from(entry));
                 if path
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("jar") || ext.eq_ignore_ascii_case("zip"))
@@ -533,9 +545,8 @@ impl LaunchScope {
 /// `java/buildWorkspace`. In an incremental IDE build the reactor jars are not
 /// packaged, so the plugin fails with MDEP-187 (copy) or MDEP-98 (unpack). That is
 /// not a Java compile error, and a main-class launch does not need the copied jars.
-/// Debug uses this workspace build (so java-debug can HotSwap the classes jdtls
-/// compiled); Run uses the IDE's Java build and never hits the mojo. Ignoring the
-/// marker keeps the two consistent when the Java sources compiled.
+/// The IDE's Java build never runs the mojo; ignoring the marker gives a launch jdtls
+/// compiles the same result when the Java sources compiled.
 fn is_reactor_packaging_mojo_error(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     lower.contains("has not been packaged yet") && lower.contains("executed after packaging")
@@ -572,7 +583,7 @@ pub fn parse_classpaths(v: &Value) -> JavaClasspath {
         project_root: v
             .get("projectRoot")
             .and_then(Value::as_str)
-            .map(|r| project_path(r).unwrap_or_else(|| PathBuf::from(r)).into()),
+            .map(|r| crate::uri::uri_to_path(r).unwrap_or_else(|| PathBuf::from(r)).into()),
         class_paths: strings("classpaths"),
         module_paths: strings("modulepaths"),
     }
@@ -587,6 +598,12 @@ fn missing_outputs(cp: &JavaClasspath, project_root: &Path) -> Vec<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.starts_with(project_root) && p.extension().is_none() && !p.exists())
         .collect()
+}
+
+/// Puts each folder jdtls compiled into before the Maven output folder it stands for in `paths`,
+/// which keeps the resources.
+fn insert_compiler_outputs(paths: &mut Vec<String>, outputs: &HashMap<String, String>) {
+    *paths = std::mem::take(paths).into_iter().flat_map(|p| [outputs.get(&p).cloned(), Some(p)]).flatten().collect();
 }
 
 /// `vscode.java.startDebugSession` answers the port as a number (or numeric string); asked for
@@ -712,7 +729,7 @@ impl LspManager {
         let projects = command("java.project.getAll", json!([])).await?;
         let mut changed = false;
         for uri in projects.as_array().into_iter().flatten().filter_map(Value::as_str) {
-            let Some(root) = project_path(uri) else { continue };
+            let Some(root) = crate::uri::uri_to_path(uri) else { continue };
             // An existing .settings is owned by the project, even if it currently
             // contains preferences for another Eclipse plugin.
             if !cache_owned_maven_settings(&root) {
@@ -1418,6 +1435,26 @@ impl LspManager {
         result
     }
 
+    /// Drops the sources jdtls decompiled: it keeps them by path, also when the class file is built
+    /// again.
+    pub(crate) async fn clear_decompiled(&self, target: &Target) {
+        // Any archive makes the command drop them.
+        let params = json!({ "command": "openidea.java.refreshArchives", "arguments": ["recompiled.class"] });
+        let cancel = CancellationToken::new();
+        let request = Self::jdtls_instance_request(
+            &target.server,
+            &target.run,
+            "workspace/executeCommand",
+            params,
+            COMMAND_TIMEOUT,
+            &cancel,
+            0,
+        );
+        if let Err(e) = request.await {
+            tracing::debug!("openidea.java.refreshArchives: {e}");
+        }
+    }
+
     /// Pause autobuild before resolving the launch classpath. That query takes the
     /// Java project's workspace scheduling rule, draining the interrupted autobuild.
     /// Keep this guard until Maven outputs have been copied out of JDT's reach.
@@ -1481,6 +1518,22 @@ impl LspManager {
         Ok(parse_classpaths(&v))
     }
 
+    /// Maven's output folder → the folder jdtls compiles those sources into. Classpaths name the
+    /// former (which this creates when missing, or they would leave it out), so only a launch of
+    /// the classes jdtls compiled needs the latter.
+    async fn java_compiler_outputs(
+        &self,
+        module: &Path,
+        cancel: &CancellationToken,
+    ) -> IdeResult<HashMap<String, String>> {
+        let (_, run) = self.jdtls(module, cancel).await?;
+        if !run.caps.read().commands().iter().any(|command| command == COMPILER_OUTPUTS) {
+            return Ok(HashMap::new());
+        }
+        let v = self.jdtls_project_command(module, COMPILER_OUTPUTS, Vec::new(), cancel).await?;
+        serde_json::from_value(v).map_err(|e| IdeError::internal(format!("{COMPILER_OUTPUTS}: {e}")))
+    }
+
     /// The JDK home jdtls uses for the project containing `path`.
     pub async fn java_vm_location(&self, path: &Path, cancel: &CancellationToken) -> IdeResult<Option<PathBuf>> {
         let uri = crate::uri::path_to_uri_string(path);
@@ -1512,13 +1565,16 @@ impl LspManager {
         if build == Some(JavaBuildStatus::Cancelled) {
             return Err(IdeError::cancelled());
         }
-        let (cp, java_home) = {
+        let (outputs, cp, java_home) = {
             let (server, _) = self.jdtls(module, cancel).await?;
             let _lock = if build_lock_held {
                 None
             } else {
                 Some(cancellable_wait(cancel, server.java_build_lock.lock()).await?)
             };
+            // Maven writes its own output in a delegated build.
+            let outputs =
+                if build_lock_held { HashMap::new() } else { self.java_compiler_outputs(module, cancel).await? };
             let cp = match self.java_classpath(module, test, cancel).await {
                 Ok(cp) => Some(cp),
                 Err(e)
@@ -1545,7 +1601,7 @@ impl LspManager {
                     None
                 }
             };
-            (cp, java_home)
+            (outputs, cp, java_home)
         };
         // An output folder deleted outside the IDE (`mvn clean` in a terminal) leaves JDT's
         // incremental state current: the build compiles nothing and the launch fails with
@@ -1554,7 +1610,10 @@ impl LspManager {
             (Some(_), Some(found)) if !full_build && !build_lock_held => {
                 let (server, _) = self.jdtls(module, cancel).await?;
                 let absent = server.java_absent_outputs.lock();
-                missing_outputs(found, &self.project_root).into_iter().filter(|p| !absent.contains(p)).collect()
+                missing_outputs(found, &self.project_root)
+                    .into_iter()
+                    .filter(|p| !absent.contains(p) && !outputs.contains_key(&*p.to_string_lossy()))
+                    .collect()
             }
             _ => Vec::new(),
         };
@@ -1604,7 +1663,11 @@ impl LspManager {
         } else {
             build
         };
-        let cp = cp.unwrap_or_default();
+        let mut cp = cp.unwrap_or_default();
+        if build.is_some() {
+            insert_compiler_outputs(&mut cp.class_paths, &outputs);
+            insert_compiler_outputs(&mut cp.module_paths, &outputs);
+        }
         Ok(JavaLaunchInfo {
             build,
             project_root: cp.project_root,
@@ -1740,6 +1803,16 @@ impl LspManager {
     /// The module path whose jdtls started the debug server on `port`.
     pub fn java_debug_server_module(&self, port: u16) -> Option<PathBuf> {
         self.debug_servers.lock().get(&port).map(|(module, _)| module.clone())
+    }
+
+    /// The Auto mode's proxy for a program that the debug server on `port` launches with the
+    /// variables `own` names: java-debug adds them to the environment of its jdtls, which runs
+    /// without that proxy but may have the user's.
+    pub fn java_debug_auto_proxy(&self, port: u16, own: &[String]) -> Vec<(String, String)> {
+        let Some(module) = self.java_debug_server_module(port) else { return Vec::new() };
+        let Some(server) = self.jdtls_server(&module) else { return Vec::new() };
+        let names = server.instance_config().env.into_keys().chain(own.iter().cloned());
+        ide_core::process::auto_proxy_vars_in(&server.root, names)
     }
 
     /// The token a connection to the debug server on `port` presents first (java-debug 0.60.1+).
@@ -2032,6 +2105,36 @@ mod tests {
     }
 
     #[test]
+    fn maven_settings_change_requires_restart() {
+        let mut current = java_config();
+        current.settings = Some(json!({
+            "java": {
+                "maven": { "downloadSources": false, "updateSnapshots": false },
+                "configuration": { "maven": { "userSettings": "/a/settings.xml" } }
+            }
+        }));
+        let unchanged = current.clone();
+        assert!(!maven_settings_changed(&current, &unchanged));
+
+        let mut snapshots = current.clone();
+        snapshots.settings.as_mut().unwrap()["java"]["maven"]["updateSnapshots"] = json!(true);
+        assert!(maven_settings_changed(&current, &snapshots));
+
+        let mut sources = current.clone();
+        sources.settings.as_mut().unwrap()["java"]["maven"]["downloadSources"] = json!(true);
+        assert!(maven_settings_changed(&current, &sources));
+
+        let mut user_settings = current.clone();
+        user_settings.settings.as_mut().unwrap()["java"]["configuration"]["maven"]["userSettings"] =
+            json!("/b/settings.xml");
+        assert!(maven_settings_changed(&current, &user_settings));
+
+        current.name = "other".into();
+        snapshots.name = "other".into();
+        assert!(!maven_settings_changed(&current, &snapshots));
+    }
+
+    #[test]
     fn explicit_java_protocol_settings_override_defaults_in_either_shape() {
         for wrapped in [false, true] {
             let mut cfg = java_config();
@@ -2158,8 +2261,8 @@ mod tests {
         let lsp_uri = crate::uri::path_to_uri_string(root);
         let java_uri = lsp_uri.replacen("file://", "file:", 1);
         for uri in [lsp_uri, java_uri] {
-            assert_eq!(project_path(&uri).as_deref(), Some(root));
-            assert!(cache_owned_maven_settings(&project_path(&uri).unwrap()));
+            assert_eq!(crate::uri::uri_to_path(&uri).as_deref(), Some(root));
+            assert!(cache_owned_maven_settings(&crate::uri::uri_to_path(&uri).unwrap()));
         }
         std::fs::create_dir(root.join(".settings")).unwrap();
         assert!(!cache_owned_maven_settings(root), "even unrelated Eclipse settings belong to the project");
@@ -2356,6 +2459,14 @@ mod tests {
         assert_eq!(parse_classpaths(&Value::Null), JavaClasspath::default());
         let java_style = parse_classpaths(&json!({ "projectRoot": "file:/p/my%20demo" }));
         assert_eq!(java_style.project_root, Some("/p/my demo".into()));
+    }
+
+    #[test]
+    fn compiler_outputs_come_before_the_maven_folder_with_the_resources() {
+        let outputs = HashMap::from([("/p/app/target/classes".to_owned(), "/ws/app/target/classes".to_owned())]);
+        let mut paths = vec!["/p/app/target/classes".to_owned(), "/m2/a.jar".to_owned()];
+        insert_compiler_outputs(&mut paths, &outputs);
+        assert_eq!(paths, ["/ws/app/target/classes", "/p/app/target/classes", "/m2/a.jar"]);
     }
 
     #[test]
@@ -2665,9 +2776,12 @@ mod tests {
             generation,
             peer: client,
             caps: Arc::new(parking_lot::RwLock::new(crate::caps::ServerCaps::parse(json!({})))),
+            version: None,
             watchers: Default::default(),
             documents: Default::default(),
             opened_projects: Default::default(),
+            workspace_projects: Default::default(),
+            roslyn_projects_loaded: Default::default(),
         };
         assert!(server.mark_ready(generation, run.clone()));
         RefreshHarness { _dir: dir, mgr, server, generation, run, recorder, _server_peer: server_peer }

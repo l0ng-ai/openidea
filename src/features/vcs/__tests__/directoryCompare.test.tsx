@@ -4,7 +4,7 @@ import type { DirectoryCompareEntry } from "@/bindings";
 
 const mocks = vi.hoisted(() => ({
   compare: vi.fn(),
-  cancel: vi.fn(),
+  cancel: vi.fn(async () => {}),
   sync: vi.fn(),
   kind: vi.fn(),
   choose: vi.fn(),

@@ -116,15 +116,16 @@ pub fn prepare(root: &Path, config: &RunConfig, out: &Path) -> CoveragePrepared 
         "cargo" => cargo(config, &dir, out),
         "dotnet" => crate::dotnet::prepare(config, &dir, out),
         "go" if first == "test" => go(config, &dir, out),
-        "go" => unsupported("Go coverage is collected by `go test`; run a test configuration with coverage."),
+        "go" if is_go_program(config) => go_app(root, config, &dir, out),
+        "go" => unsupported("Coverage runs `go test`, `go run` or Go Build configurations that run the program."),
         "mvn" | "mvnw" => maven(config, &dir),
         "gradle" | "gradlew" => gradle(config, &dir, out),
         "npm" | "pnpm" | "yarn" | "bun" => npm(root, config, &dir, out),
         "node" | "npx" | "tsx" | "ts-node" => c8(root, config, &dir, out),
         "ruby" | "bundle" | "rake" | "rspec" | "rails" => ruby(root, config, &dir, out),
-        "deno" => unsupported("Coverage of Deno tasks is not supported yet."),
+        "deno" => crate::deno::prepare(root, config, &dir, out),
         "java" => unsupported(
-            "Coverage of Java applications needs the JaCoCo agent; run a Maven or Gradle test configuration with coverage.",
+            "Coverage runs Java Application and Spring Boot configurations, and Maven or Gradle configurations that run tests.",
         ),
         _ => match wrap::python_command(config) {
             Some(py) => python(config, &dir, out, py),
@@ -191,6 +192,80 @@ fn go(config: &RunConfig, dir: &Path, out: &Path) -> CoveragePrepared {
     let (module, module_dir) = wrap::go_module(dir).unwrap_or_else(|| (String::new(), dir.to_path_buf()));
     let report = CoverageReportSpec::GoProfile { path: profile.into(), module, module_dir: module_dir.into() };
     ready("go test -cover", config, config.command.clone(), args, report)
+}
+
+/// Whether this is `go run`, or a Go Build configuration that starts what it built.
+pub fn is_go_program(config: &RunConfig) -> bool {
+    let params = &config.extras.params;
+    program_name(&config.command) == "go"
+        && match config.args.first().map(String::as_str) {
+            Some("run") => true,
+            Some("build") => {
+                params.get("goKind").is_some_and(|k| k == "build")
+                    && params.get("runAfterBuild").is_some_and(|v| v == "true")
+            }
+            _ => false,
+        }
+}
+
+fn go_app(root: &Path, config: &RunConfig, dir: &Path, out: &Path) -> CoveragePrepared {
+    // Go Build builds in its module; `cwd` is where the program runs.
+    let mut dir = match ide_run::go::plan(root, config) {
+        Ok(Some(ide_run::go::Plan { build: RunConfig { cwd: Some(cwd), .. }, .. })) => cwd.0,
+        _ => dir.to_path_buf(),
+    };
+    // Go wants `-C <dir>` in front of every other flag.
+    let at = match config.args.get(1).map(String::as_str) {
+        Some("-C") if config.args.len() > 2 => 3,
+        Some(arg) if arg.starts_with("-C=") => 2,
+        _ => 1,
+    };
+    if at > 1 {
+        dir.push(config.args[at - 1].trim_start_matches("-C="));
+    }
+    // The same Go and workspace as the run's: a `.env` file may choose either.
+    let env = match ide_run::configured_env(root, config) {
+        Ok(env) => env,
+        Err(e) => return unsupported(e.message),
+    };
+    let tool = RunConfig { env, ..config.clone() };
+    let go = |args: &[&str]| -> Vec<String> {
+        std::iter::once(&*config.command).chain(args.iter().copied()).map(s).collect()
+    };
+    // Without a Go at all, the run itself says so.
+    let version = wrap::capture(&go(&["env", "GOVERSION"]), &dir, &tool);
+    let minor = version.as_deref().and_then(|v| v.trim().strip_prefix("go1.")).and_then(|v| {
+        let digits = v.find(|c: char| !c.is_ascii_digit()).unwrap_or(v.len());
+        v[..digits].parse::<u32>().ok()
+    });
+    if let Some(version) = version.as_deref().filter(|_| minor.is_some_and(|m| m < 20)) {
+        return unsupported(format!("Coverage of Go programs needs Go 1.20 or later; this is {}.", version.trim()));
+    }
+    // Every main module is covered: with a go.work, all of its modules.
+    let modules = wrap::capture(&go(&["list", "-m", "-f", "{{.Path}}\t{{.Dir}}"]), &dir, &tool);
+    if version.is_some() && modules.is_none() {
+        return unsupported(format!("`go list -m` cannot list the Go modules of {}.", dir.display()));
+    }
+    let modules = modules
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter(|(_, dir)| !dir.is_empty())
+        .map(|(module, dir)| (s(module), Path::new(dir).into()))
+        .collect();
+    let profile = out.join("cover.out");
+    let report = CoverageReportSpec::GoCovData {
+        dir: out.into(),
+        argv: go(&["tool", "covdata", "textfmt", &format!("-i={}", path(out)), &format!("-o={}", path(&profile))]),
+        cwd: dir.into(),
+        env: tool.env,
+        profile: profile.into(),
+        modules,
+    };
+    let mut config = config.clone();
+    config.args.insert(at, s("-cover"));
+    config.env.insert(s("GOCOVERDIR"), path(out));
+    ready("go build -cover", &config, config.command.clone(), config.args.clone(), report)
 }
 
 fn runs_tests(args: &[String]) -> bool {
@@ -377,10 +452,10 @@ fn python(config: &RunConfig, dir: &Path, out: &Path, py: wrap::PythonCommand) -
         return unsupported("Coverage needs a Python script or module to run.");
     }
     let mut config = config.clone();
-    let data = out.join(".coverage");
-    config.env.insert(s("COVERAGE_FILE"), path(&data));
     let with =
         |extra: &[&str]| -> Vec<String> { py.interpreter.iter().cloned().chain(extra.iter().map(|e| s(e))).collect() };
+    // Probes run before `COVERAGE_FILE` is set: its path is new for every run (`out` changes),
+    // and the probe cache is keyed by the environment.
     if !wrap::probe(&with(&["-m", "coverage", "--version"]), dir, &config) {
         let install = match py.manager.as_deref() {
             Some("uv") => vec![s("uv"), s("add"), s("--dev"), s("coverage")],
@@ -394,6 +469,20 @@ fn python(config: &RunConfig, dir: &Path, out: &Path, py: wrap::PythonCommand) -
             Some((install, dir)),
         );
     }
+    // `coverage lcov` arrived in coverage.py 6.3; older ones would only fail after the tests ran.
+    if !wrap::probe(&with(&["-m", "coverage", "lcov", "--help"]), dir, &config) {
+        let install = match py.manager.as_deref() {
+            Some("uv") => vec![s("uv"), s("add"), s("--upgrade"), s("--dev"), s("coverage")],
+            _ => with(&["-m", "pip", "install", "--upgrade", "coverage"]),
+        };
+        return missing(
+            "coverage",
+            "Python coverage needs coverage.py 6.3 or newer for the lcov report. Upgrade coverage.py to enable it.",
+            Some((install, dir)),
+        );
+    }
+    let data = out.join(".coverage");
+    config.env.insert(s("COVERAGE_FILE"), path(&data));
     let lcov = out.join("lcov.info");
     let mut argv = with(&["-m", "coverage", "run", "--branch"]);
     argv.extend(py.target.iter().cloned());
@@ -450,6 +539,28 @@ mod tests {
             CoveragePrepared::Ready { launch, report, .. } => (launch, report),
             other => panic!("not ready: {other:?}"),
         }
+    }
+
+    /// A fake Python interpreter answering coverage.py's probes with exit status 0 (`version`,
+    /// `lcov` say whether that probe succeeds).
+    fn fake_python(dir: &Path, version: bool, lcov: bool) -> String {
+        let file = dir.join(if cfg!(windows) { "python.cmd" } else { "python" });
+        let script = if cfg!(windows) {
+            let version_fail = if version { "" } else { "if \"%~3\"==\"--version\" exit /b 1\r\n" };
+            let lcov_fail = if lcov { "" } else { "if \"%~3\"==\"lcov\" exit /b 1\r\n" };
+            format!("@echo off\r\n{version_fail}{lcov_fail}exit /b 0\r\n")
+        } else {
+            let version_fail = if version { "" } else { "[ \"$3\" = --version ] && exit 1\n" };
+            let lcov_fail = if lcov { "" } else { "[ \"$3\" = lcov ] && exit 1\n" };
+            format!("#!/bin/sh\n{version_fail}{lcov_fail}exit 0\n")
+        };
+        std::fs::write(&file, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path(&file)
     }
 
     #[test]
@@ -554,10 +665,156 @@ mod tests {
         assert!(l.args[1].starts_with("-coverprofile=") && l.args[1].ends_with("cover.out"));
         assert_eq!(&l.args[2..], ["./...", "-run", "X"]);
         assert!(matches!(report, CoverageReportSpec::GoProfile { module, .. } if module == "example.com/m"));
-        assert!(matches!(
-            prepare(dir.path(), &cfg("go", "go", &["run", "."]), &out),
-            CoveragePrepared::Unsupported { .. }
-        ));
+    }
+
+    #[test]
+    fn go_builds_that_run_nothing_are_unsupported() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut build = cfg("go", "go", &["build", "."]);
+        assert!(matches!(prepare(dir.path(), &build, dir.path()), CoveragePrepared::Unsupported { .. }));
+        build.extras.params = BTreeMap::from([(s("goKind"), s("build")), (s("runAfterBuild"), s("false"))]);
+        assert!(matches!(prepare(dir.path(), &build, dir.path()), CoveragePrepared::Unsupported { .. }));
+        for args in [&["vet", "."][..], &[]] {
+            let plan = prepare(dir.path(), &cfg("go", "go", args), dir.path());
+            assert!(matches!(plan, CoveragePrepared::Unsupported { .. }));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn go_programs_need_go_1_20() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let go = dir.path().join("go");
+        for (version, supported) in
+            [("go1.19.13", false), ("go1.9", false), ("go1.20", true), ("go1.21rc2", true), ("devel go1.28-abc", true)]
+        {
+            std::fs::write(&go, format!("#!/bin/sh\n[ \"$1\" = list ] || echo '{version}'\n")).unwrap();
+            std::fs::set_permissions(&go, std::fs::Permissions::from_mode(0o755)).unwrap();
+            match prepare(dir.path(), &cfg("go", &path(&go), &["run", "."]), dir.path()) {
+                CoveragePrepared::Ready { .. } => assert!(supported, "{version}"),
+                CoveragePrepared::Unsupported { reason } => assert!(!supported && reason.contains(version), "{reason}"),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn go_programs_need_their_module_list() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let go = dir.path().join("go");
+        // GO111MODULE=off: the program runs, but nothing maps its import paths to files.
+        std::fs::write(&go, "#!/bin/sh\n[ \"$1\" = env ] && echo go1.27.5\n").unwrap();
+        std::fs::set_permissions(&go, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let plan = prepare(dir.path(), &cfg("go", &path(&go), &["run", "."]), dir.path());
+        assert!(matches!(plan, CoveragePrepared::Unsupported { reason } if reason.contains("go list -m")));
+        // No Go at all: launch, and let the run say so.
+        let plan = prepare(dir.path(), &cfg("go", &path(&dir.path().join("none/go")), &["run", "."]), dir.path());
+        assert!(matches!(plan, CoveragePrepared::Ready { .. }));
+    }
+
+    /// Runs real programs of a two-module workspace; skipped without Go.
+    #[test]
+    fn go_programs_report_every_module_of_the_workspace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = &dunce::canonicalize(tmp.path()).unwrap().join("my work");
+        for (rel, text) in [
+            ("go.work", "go 1.20\nuse (\n\t./app\n\t./lib\n)\n"),
+            ("app/go.mod", "module example.com/app\ngo 1.20\n"),
+            (
+                "app/cmd/srv/main.go",
+                "package main\n\nimport (\n\t\"example.com/lib\"\n\t\"os\"\n)\n\nfunc main() {\n\tif lib.Pick(os.Args[1]) {\n\t\tos.Exit(3)\n\t}\n\tpanic(\"boom\")\n}\n",
+            ),
+            ("lib/go.mod", "module example.com/lib\ngo 1.20\n"),
+            (
+                "lib/lib.go",
+                "package lib\n\nfunc Pick(s string) bool {\n\tif s == \"exit\" {\n\t\treturn true\n\t}\n\treturn false\n}\n",
+            ),
+        ] {
+            let file = root.join(rel);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        if !wrap::probe(&[s("go"), s("version")], root, &cfg("go", "go", &[])) {
+            eprintln!("skipped: no Go toolchain");
+            return;
+        }
+        let main = (root.join("app/cmd/srv/main.go"), vec![(9, true), (10, true), (12, false)]);
+        let lib = (root.join("lib/lib.go"), vec![(4, true), (5, true), (7, false)]);
+
+        let mut package = cfg("go", "go", &["run", "./cmd/srv", "exit"]);
+        package.cwd = Some(Path::new("app").into());
+        let mut file = cfg("go", "go", &["run", "main.go", "exit"]);
+        file.cwd = Some(Path::new("app/cmd/srv").into());
+        let moved = cfg("go", "go", &["run", "-C", "app", "./cmd/srv", "exit"]);
+        std::fs::write(root.join("run.env"), format!("GOWORK={}\n", path(&root.join("work/go.work")))).unwrap();
+        let mut env_file = package.clone();
+        env_file.extras.env_files = vec![s("run.env")];
+        let mut panics = package.clone();
+        panics.args[2] = s("panic");
+        let mut typed = cfg("go", "go", &["build", "./cmd/srv"]);
+        typed.extras.params = [
+            ("goKind", "build"),
+            ("scope", "package"),
+            ("target", "./cmd/srv"),
+            ("module", "app"),
+            ("runAfterBuild", "true"),
+            ("programArgv", r#"["exit"]"#),
+        ]
+        .map(|(k, v)| (s(k), s(v)))
+        .into();
+        let mut directory = typed.clone();
+        directory.extras.params.insert(s("scope"), s("directory"));
+        for (name, config) in [
+            ("package", package),
+            ("file", file),
+            ("moved", moved),
+            ("typed", typed),
+            ("directory", directory),
+            ("panics", panics),
+            ("env file", env_file),
+        ] {
+            if name == "env file" {
+                // Only the `.env` file names the workspace now.
+                std::fs::remove_file(root.join("go.work")).unwrap();
+                std::fs::create_dir(root.join("work")).unwrap();
+                std::fs::write(root.join("work/go.work"), "go 1.20\nuse (\n\t../app\n\t../lib\n)\n").unwrap();
+            }
+            let out = root.join("coverage data").join(name);
+            std::fs::create_dir_all(&out).unwrap();
+            let plan = prepare(root, &config, &out);
+            let (run, report) = launch(&plan);
+            assert!(run.args.contains(&s("-cover")));
+            let steps = match ide_run::go::plan(root, run).unwrap() {
+                Some(plan) => vec![plan.build, plan.run.unwrap()],
+                None => vec![run.clone()],
+            };
+            for mut step in steps {
+                step.env = ide_run::configured_env(root, &step).unwrap();
+                let _ = std::process::Command::new(&step.command)
+                    .args(&step.args)
+                    .current_dir(wrap::run_dir(root, &step))
+                    .envs(&step.env)
+                    .output()
+                    .unwrap();
+            }
+            if name == "panics" {
+                let error = crate::collect(report).unwrap_err();
+                assert!(error.message.contains("left no coverage data"), "{}", error.message);
+            } else {
+                let suite = crate::collect(report).unwrap();
+                assert_eq!(suite.files.len(), 2, "{name}");
+                for (file, (path, lines)) in suite.files.iter().zip([&main, &lib]) {
+                    assert_eq!(&file.path.0, path, "{name}");
+                    for (line, hit) in lines {
+                        let found = file.lines.iter().find(|l| l.line + 1 == *line).unwrap();
+                        assert_eq!(found.hits > 0, *hit, "{name} {} line {line}", path.display());
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -643,6 +900,82 @@ mod tests {
             prepare(dir.path(), &cfg("cargo", "cargo", &["build"]), dir.path()),
             CoveragePrepared::Unsupported { .. }
         ));
+    }
+
+    #[test]
+    fn python_without_lcov_exporter_suggests_upgrading_coverage() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let out = root.join("out");
+        let python = fake_python(root, true, false);
+        let config = cfg("pytest", &python, &["-m", "pytest"]);
+        match prepare(root, &config, &out) {
+            CoveragePrepared::MissingTool { tool, message, install: Some(i) } => {
+                assert_eq!(tool, "coverage");
+                assert!(message.contains("coverage.py 6.3 or newer for the lcov report"), "{message}");
+                assert!(message.contains("Upgrade coverage.py to enable it"), "{message}");
+                assert_eq!(i.command, python);
+                assert_eq!(i.args, ["-m", "pip", "install", "--upgrade", "coverage"]);
+                assert_eq!(i.cwd.unwrap().0, root.to_path_buf());
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn python_with_lcov_exporter_plans_the_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let out = root.join("out dir");
+        let lcov = out.join("lcov.info");
+        let python = fake_python(root, true, true);
+        let config = cfg("pytest", &python, &["-m", "pytest", "tests"]);
+        match prepare(root, &config, &out) {
+            CoveragePrepared::Ready { runner, launch, report } => {
+                assert_eq!(runner, "coverage.py");
+                assert_eq!(launch.command, python);
+                assert_eq!(launch.args, ["-m", "coverage", "run", "--branch", "-m", "pytest", "tests"]);
+                assert_eq!(launch.env["COVERAGE_FILE"], path(&out.join(".coverage")));
+                match report {
+                    CoverageReportSpec::Exported { runner, argv, cwd, env, lcov: report_path } => {
+                        assert_eq!(runner, "coverage.py");
+                        assert_eq!(
+                            argv,
+                            [
+                                python.clone(),
+                                s("-m"),
+                                s("coverage"),
+                                s("lcov"),
+                                s("--fail-under=0"),
+                                s("-o"),
+                                path(&lcov),
+                            ]
+                        );
+                        assert_eq!(cwd.0, root.to_path_buf());
+                        assert_eq!(env["COVERAGE_FILE"], path(&out.join(".coverage")));
+                        assert_eq!(report_path.0, lcov);
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn python_without_coverage_keeps_its_install_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let python = fake_python(root, false, false);
+        match prepare(root, &cfg("pytest", &python, &["-m", "pytest"]), root) {
+            CoveragePrepared::MissingTool { tool, message, install: Some(i) } => {
+                assert_eq!(tool, "coverage");
+                assert_eq!(message, "Python coverage needs coverage.py in the project's interpreter.");
+                assert_eq!(i.command, python);
+                assert_eq!(i.args, ["-m", "pip", "install", "coverage"]);
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     /// `bundle exec` loads the preload before Bundler sets up the project's gems: without SimpleCov

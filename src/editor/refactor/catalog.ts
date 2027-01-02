@@ -13,6 +13,7 @@ export type RefactoringId =
   | "changeSignature"
   | "move"
   | "safeDelete"
+  | "invertBoolean"
   | "extractMethod"
   | "extractVariable"
   | "extractConstant"
@@ -135,6 +136,16 @@ export const REFACTORINGS: readonly Refactoring[] = [
     reason: () => "Caret should be on a symbol",
   },
   {
+    id: "invertBoolean",
+    action: "refactor.invertBoolean",
+    label: "Invert Boolean…",
+    kind: null,
+    reason: (selection) =>
+      selection
+        ? "Selected code should contain a boolean variable, parameter, attribute or method"
+        : "Caret should be on a boolean variable, parameter, attribute or method",
+  },
+  {
     id: "pullMembersUp",
     action: "refactor.pullMembersUp",
     label: "Pull Members Up…",
@@ -190,6 +201,8 @@ export function classifyAction(action: Pick<CodeAction, "kind" | "title"> & { da
     if (id) return id;
   }
   const generic = kind === "refactor" || kindIs(kind, "refactor.rewrite");
+  // pylsp-rope's "Convert local variable to field" (kind refactor.rewrite) is IDEA's Introduce Field.
+  if (/\blocal variable to field\b/i.test(title)) return "extractField";
   if (kindIs(kind, "refactor.extract") || (generic && /^(extract|introduce)\b/i.test(title))) {
     const sub = kind.slice("refactor.extract".length);
     const is = (re: RegExp) => re.test(sub) || re.test(title);

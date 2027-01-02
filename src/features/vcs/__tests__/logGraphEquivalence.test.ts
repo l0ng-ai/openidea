@@ -158,6 +158,28 @@ describe("computeGraph lane slots", () => {
     // Reading the given state costs once per call; each further row may only scan its live lanes.
     expect((scanned(400) - scanned(100)) / 300).toBeLessThan(100);
   });
+
+  it("does not read the remote branch names again for every comparison of two branches", () => {
+    let reads = 0;
+    const names = Array.from({ length: 200 }, (_, i) => `origin/topic-${i}`);
+    const remoteNames = new Proxy(names, {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver) as unknown;
+      },
+    });
+    const commits: GraphCommit[] = Array.from({ length: 50 }, (_, i) => ({
+      id: `n${i}`,
+      parents: i < 49 ? [`n${i + 1}`] : [],
+      refs: i === 0 ? ["main"] : [],
+      remoteNames,
+      containingBranches: ["main", "topic-0", "topic-1", "origin/topic-0"],
+    }));
+    const { rows } = real(commits);
+    // One pass over the 200 names is enough; a walk per comparison reads them 70,150 times.
+    expect(reads).toBeLessThan(1000);
+    expect(rows).toEqual(referenceComputeGraph(commits).rows);
+  });
 });
 
 /**

@@ -10,6 +10,8 @@ serde.workspace = true
 serde_json.workspace = true
 dirs.workspace = true
 tracing.workspace = true
+url = "2"
+percent-encoding = "2"
 
 [target.'cfg(windows)'.dependencies]
 tokio = { workspace = true, features = ["net"] }

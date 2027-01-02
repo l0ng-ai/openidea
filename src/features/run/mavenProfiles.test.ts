@@ -28,7 +28,7 @@ import {
   type ToolWindowService,
 } from "@/workbench/contributions";
 import { activate } from "./index";
-import { adoptTemporary, rerunSession, resetRuns, useRun } from "./store";
+import { adoptTemporary, closeSession, rerunSession, resetRuns, useRun } from "./store";
 
 const saved: RunConfig = {
   id: "maven:goal:shop-server/pom.xml:install",
@@ -119,4 +119,60 @@ describe("profiles on Maven tool-window launches", () => {
       expect(useRun.getState().configs).toEqual([named]);
     },
   );
+
+  it("stops a run when its caller's signal is aborted, but not a later run in its tab", async () => {
+    const caller = new AbortController();
+    const onExit = vi.fn();
+    const show = vi.fn();
+    provideToolWindowService({ show, isVisible: () => false } as unknown as ToolWindowService);
+    await executeAction("run.runConfig", { config: saved, onExit, show: false, signal: caller.signal });
+    expect(show).not.toHaveBeenCalled();
+    caller.abort();
+    await vi.waitFor(() => expect(ipc.runStop).toHaveBeenCalledWith(7));
+
+    ipc.runStop.mockClear();
+    const late = new AbortController();
+    finished();
+    await executeAction("run.runConfig", { config: saved, onExit, show: false, signal: late.signal });
+    rerunSession(finished());
+    await vi.waitFor(() => expect(onExit).toHaveBeenLastCalledWith(null, true));
+    await vi.waitFor(() => expect(ipc.runStart).toHaveBeenCalledTimes(3));
+    late.abort();
+    await Promise.resolve();
+    expect(ipc.runStop).not.toHaveBeenCalled();
+
+    finished();
+    await executeAction("run.runConfig", { config: saved, onExit, signal: AbortSignal.abort() });
+    await vi.waitFor(() => expect(ipc.runStop).toHaveBeenCalledWith(7));
+  });
+
+  it("tells the caller when a running tab is closed or rerun, once", async () => {
+    const onExit = vi.fn();
+    await executeAction("run.runConfig", { config: saved, onExit, show: false });
+    expect(onExit).not.toHaveBeenCalled();
+    closeSession(useRun.getState().sessions.at(-1)!.id);
+    expect(onExit.mock.calls).toEqual([[null, true]]);
+
+    onExit.mockClear();
+    await executeAction("run.runConfig", { config: saved, onExit, show: false });
+    // The rerun has the same run id here, and never tells the first caller of its own end.
+    rerunSession(finished());
+    await vi.waitFor(() => expect(onExit.mock.calls).toEqual([[null, true]]));
+  });
+
+  it("keeps the output of runs with the same launch in their own tabs", async () => {
+    const run = (id: string, launch?: string) =>
+      executeAction("run.runConfig", { config: { ...saved, id, name: id }, onExit: vi.fn(), show: false, launch });
+    const finishAll = () =>
+      useRun.setState((s) => ({ sessions: s.sessions.map((x) => ({ ...x, status: "finished" as const })) }));
+    await run("validate", "build-goals");
+    finishAll();
+    await run("generate", "build-goals");
+    finishAll();
+    await run("validate", "build-goals");
+    finishAll();
+    expect(useRun.getState().sessions.map((s) => s.config.id)).toEqual(["validate", "generate"]);
+    await run("other");
+    expect(useRun.getState().sessions).toHaveLength(2);
+  });
 });

@@ -52,6 +52,8 @@ describe("unambiguousImport", () => {
     const fix = action("导入 lombok.extern.slf4j.Slf4j");
     expect(unambiguousImport([fix, action("创建类 Slf4j")])).toBe(fix);
     expect(unambiguousImport([fix, action("导入 org.example.Slf4j")])).toBeNull();
+    const traditional = action("匯入 lombok.extern.slf4j.Slf4j");
+    expect(unambiguousImport([traditional, action("建立類別 Slf4j")])).toBe(traditional);
   });
 
   it("leaves ambiguous, disabled and non-import fixes alone", () => {

@@ -26,7 +26,7 @@ import { cssVars, setVars, substitutedColor, varLocationsOf, varSwatches, varVar
 import styles from "./ColorPreview.module.css";
 
 /** Longer lines (minified style sheets) are not scanned. */
-const MAX_LINE = 2000;
+export const MAX_LINE = 2000;
 /** Swatches per line: fallback chains are a few names; longer lists would stretch the gutter. */
 const MAX_SWATCHES = 4;
 /** How long parsing a markup document for its colors may take (when a server reports colors, or it opens). */
@@ -35,7 +35,7 @@ export const PARSE_BUDGET_MS = 200;
 const MAX_PARSED_DOC = 100_000;
 
 const names = new Map<string, boolean>();
-function isColorName(word: string): boolean {
+export function isColorName(word: string): boolean {
   let known = names.get(word);
   if (known === undefined) {
     known = typeof CSS !== "undefined" && CSS.supports("color", word);

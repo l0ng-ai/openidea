@@ -265,6 +265,7 @@ fn driver_name(driver: DbDriver) -> &'static str {
         DbDriver::Clickhouse => "clickhouse",
         DbDriver::Oracle => "oracle",
         DbDriver::Snowflake => "snowflake",
+        DbDriver::Mongodb => "mongodb",
         DbDriver::Jdbc => "jdbc",
     }
 }
@@ -272,6 +273,7 @@ fn driver_name(driver: DbDriver) -> &'static str {
 fn table_kind_name(kind: DbTableKind) -> &'static str {
     match kind {
         DbTableKind::Table => "table",
+        DbTableKind::ForeignTable => "foreignTable",
         DbTableKind::View => "view",
         DbTableKind::MaterializedView => "materializedView",
     }

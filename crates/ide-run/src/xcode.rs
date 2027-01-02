@@ -413,10 +413,30 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
+/// The shell of the scripts that `wait` for the app. macOS's `/bin/sh` is bash 3.2, whose `wait`
+/// sleeps on when a signal lands just before it blocks: the trap ran only once the app ended, and a
+/// Stop did nothing. dash checks for pending signals and starts waiting in one step
+/// (`sigsuspend`); macOS ships it.
+const SCRIPT_SHELL: &str = if cfg!(target_os = "macos") { "/bin/dash" } else { "/bin/sh" };
+
+/// Script line before a Stop's SIGTERM: a child forked at that very moment still has the shell's
+/// signal handler until it runs its program, and would drop the signal.
+const SETTLE: &str = "sleep 0.1\n";
+
+/// `env` and the variables of `env` that dash drops from its environment (names like
+/// `com.example.mode`, which a scheme can set), to put before a launch command.
+fn launch_env(env: &BTreeMap<String, String>) -> String {
+    let dropped = |k: &str| !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let vars: String =
+        env.iter().filter(|(k, _)| dropped(k)).map(|(k, v)| sh_quote(&format!("{k}={v}")) + " ").collect();
+    if vars.is_empty() { vars } else { format!("env {vars}") }
+}
+
 /// The script a run executes: build, boot the simulator and show it (Xcode 27 replaced the
 /// Simulator app with DeviceHub), install, then launch with the app's output on the console.
 /// The app's arguments follow the script as `$@`. `simctl` passes SIGTERM on to the app but not
-/// the SIGINT a Stop sends, so the script turns that into a SIGTERM. A SIGTERM the app never acts
+/// the SIGINT a Stop sends, so the script turns that into a SIGTERM. The trap ends the script itself
+/// and is set before the launch, so that no Stop falls between the two. A SIGTERM the app never acts
 /// on (a debugger held it) would leave `simctl` waiting for it forever, and the simulator would
 /// keep the next launch or test waiting too: after 3 s the app is terminated through the
 /// simulator (in the background: that waits too while a debugger holds the app), and after 5 s
@@ -432,6 +452,7 @@ pub fn launch_script(
     app: &Path,
     bundle_id: &str,
     wait_for_debugger: bool,
+    env: &BTreeMap<String, String>,
 ) -> String {
     let build: Vec<String> = build_args.iter().map(|a| sh_quote(a)).collect();
     let (udid, app, bundle_id) = (sh_quote(udid), sh_quote(&app.to_string_lossy()), sh_quote(bundle_id));
@@ -447,24 +468,34 @@ pub fn launch_script(
          tries=0\n\
          while [ ! -s \"$exits\" ] && [ $tries -lt 10 ]; do sleep 0.2; tries=$((tries + 1)); done\n\
          touch \"$launched\"; tracked=$(grep -cF \"Now tracking process: [app<\"{bundle_id}\"(\" \"$exits\")\n\
-         xcrun simctl launch --console-pty --terminate-running-process{wait} {udid} {bundle_id} \"$@\" &\n\
+         status=\n\
+         stop() {{\n\
+         s=$?; [ -n \"$status\" ] || status=$s\n\
+         trap : INT TERM\n\
          launch=$!\n\
-         trap 'stopped=1; kill -TERM $launch 2>/dev/null' INT TERM\n\
-         {announce}\
-         wait $launch; status=$?\n\
+         [ \"$launch\" != \"$watcher\" ] || exit 130\n\
+         {SETTLE}\
+         kill -TERM $launch 2>/dev/null\n\
          tries=0\n\
          while kill -0 $launch 2>/dev/null; do\n\
-         if [ -z \"$stopped\" ]; then wait $launch; status=$?; continue; fi\n\
          tries=$((tries + 1))\n\
          if [ $tries -eq 15 ]; then xcrun simctl terminate {udid} {bundle_id} >/dev/null 2>&1 & fi\n\
          if [ $tries -ge 25 ]; then kill -KILL $launch 2>/dev/null; fi\n\
          sleep 0.2\n\
          done\n\
-         if [ -n \"$stopped\" ]; then wait $launch 2>/dev/null; s=$?; [ $s -eq 127 ] || status=$s; fi\n\
+         wait $launch 2>/dev/null; s=$?; [ $s -eq 127 ] || status=$s\n\
+         exit $status\n\
+         }}\n\
+         trap stop INT TERM\n\
+         {env}xcrun simctl launch --console-pty --terminate-running-process{wait} {udid} {bundle_id} \"$@\" &\n\
+         launch=$!\n\
+         {announce}\
+         wait $launch; status=$?\n\
          {report}\
          exit $status\n",
         xcodebuild(),
         build.join(" "),
+        env = launch_env(env),
         watch = watch_exits(&udid),
         report = report_exit(&bundle_id),
         wait = if wait_for_debugger { " --wait-for-debugger" } else { "" },
@@ -482,13 +513,14 @@ pub fn launch_script(
 /// signal ends it).
 fn watch_exits(udid: &str) -> String {
     format!(
-        "exits=$(mktemp); launched=$(mktemp)\n\
-         watch() {{ xcrun simctl spawn {udid} log stream --style compact --predicate 'process == \"runningboardd\" AND (eventMessage CONTAINS \"termination reported by launchd\" OR eventMessage BEGINSWITH \"Now tracking process\")' >\"$exits\" 2>/dev/null & watcher=$!; }}\n\
-         watch\n\
-         unwatch() {{ kill $watcher 2>/dev/null; rm -f \"$exits\" \"$launched\"; }}\n\
+        "watcher= exits= launched=\n\
+         unwatch() {{ kill ${{watcher:-$!}} 2>/dev/null || true; rm -f \"$exits\" \"$launched\"; }}\n\
          trap unwatch EXIT\n\
-         trap 'unwatch; trap - INT; kill -INT $$' INT\n\
-         trap 'unwatch; trap - TERM; kill -TERM $$' TERM\n"
+         trap '{SETTLE}unwatch; trap - INT; kill -INT $$' INT\n\
+         trap '{SETTLE}unwatch; trap - TERM; kill -TERM $$' TERM\n\
+         exits=$(mktemp); launched=$(mktemp)\n\
+         watch() {{ watcher=; xcrun simctl spawn {udid} log stream --style compact --predicate 'process == \"runningboardd\" AND (eventMessage CONTAINS \"termination reported by launchd\" OR eventMessage BEGINSWITH \"Now tracking process\")' >\"$exits\" 2>/dev/null & watcher=$!; }}\n\
+         watch\n"
     )
 }
 
@@ -501,27 +533,27 @@ fn watch_exits(udid: &str) -> String {
 /// the crash report for that pid.
 fn report_exit(bundle_id: &str) -> String {
     format!(
-        "if [ \"$status\" -eq 0 ] && [ -z \"$stopped\" ]; then\n\
+        "if [ \"$status\" -eq 0 ]; then\n\
          tries=0\n\
-         while [ \"$(grep -cF \"Now tracking process: [app<\"{bundle_id}\"(\" \"$exits\")\" -le \"$tracked\" ] && [ $tries -lt 25 ] && [ -z \"$stopped\" ]; do sleep 0.2; tries=$((tries + 1)); done\n\
+         while [ \"$(grep -cF \"Now tracking process: [app<\"{bundle_id}\"(\" \"$exits\")\" -le \"$tracked\" ] && [ $tries -lt 25 ]; do sleep 0.2; tries=$((tries + 1)); done\n\
          pid=$(grep -F \"Now tracking process: [app<\"{bundle_id}\"(\" \"$exits\" | sed -n \"$((tracked + 1))p\" | sed -n 's/.*>:\\([0-9][0-9]*\\)].*/\\1/p')\n\
-         while [ -n \"$pid\" ] && ! grep -qF \">:$pid] termination reported by launchd\" \"$exits\" && [ $tries -lt 25 ] && [ -z \"$stopped\" ]; do sleep 0.2; tries=$((tries + 1)); done\n\
+         while [ -n \"$pid\" ] && ! grep -qF \">:$pid] termination reported by launchd\" \"$exits\" && [ $tries -lt 25 ]; do sleep 0.2; tries=$((tries + 1)); done\n\
          w=\n\
          [ -z \"$pid\" ] || w=$(grep -F \">:$pid] termination reported by launchd\" \"$exits\" | tail -n 1 | sed -n 's/.*, \\([0-9][0-9]*\\))$/\\1/p')\n\
-         if [ -z \"$stopped\" ] && [ -n \"$w\" ] && [ $((w & 127)) -ne 0 ]; then\n\
+         if [ -n \"$w\" ] && [ $((w & 127)) -ne 0 ]; then\n\
          sig=$((w & 127)); status=$((128 + sig))\n\
          case $sig in\n\
          1|2|9|15) echo \"App terminated (SIG$(kill -l $sig))\" >&2 ;;\n\
          *) echo \"App crashed (SIG$(kill -l $sig))\" >&2\n\
          tries=0; report=\n\
-         while [ -z \"$report\" ] && [ $tries -lt 50 ] && [ -z \"$stopped\" ]; do\n\
+         while [ -z \"$report\" ] && [ $tries -lt 50 ]; do\n\
          report=$(find \"$HOME/Library/Logs/DiagnosticReports\" -name '*.ips' -newer \"$launched\" -exec grep -lE \"\\\"pid\\\" *: *$pid[^0-9]\" {{}} + 2>/dev/null | head -n 1)\n\
          [ -n \"$report\" ] || {{ sleep 0.2; tries=$((tries + 1)); }}\n\
          done\n\
          if [ -n \"$report\" ]; then echo \"Crash report: $report:1\" >&2\n\
-         elif [ -z \"$stopped\" ]; then echo 'No crash report yet: the simulator writes it to ~/Library/Logs/DiagnosticReports later' >&2; fi ;;\n\
+         else echo 'No crash report yet: the simulator writes it to ~/Library/Logs/DiagnosticReports later' >&2; fi ;;\n\
          esac\n\
-         elif [ -z \"$stopped\" ] && [ -n \"$w\" ]; then status=$((w >> 8 & 255))\n\
+         elif [ -n \"$w\" ]; then status=$((w >> 8 & 255))\n\
          fi\n\
          fi\n"
     )
@@ -547,26 +579,47 @@ fn announce_suspended(udid: &str, bundle_id: &str) -> String {
 /// to the app. When `devicectl` itself fails to launch the app
 /// (its JSON outcome is not `success`) and no Stop was asked for, a hint about a locked device
 /// follows its error.
-pub fn device_launch_script(build_args: &[String], udid: &str, name: &str, app: &Path, bundle_id: &str) -> String {
+pub fn device_launch_script(
+    build_args: &[String],
+    udid: &str,
+    name: &str,
+    app: &Path,
+    bundle_id: &str,
+    env: &BTreeMap<String, String>,
+) -> String {
     let build: Vec<String> = build_args.iter().map(|a| sh_quote(a)).collect();
     let (udid, app, bundle_id) = (sh_quote(udid), sh_quote(&app.to_string_lossy()), sh_quote(bundle_id));
     let hint = sh_quote(&format!("Could not launch the app on {name}. If it is locked, unlock it and run again."));
     format!(
-        "set -e\n\
+        "trap 'trap - INT; kill -INT $$' INT\n\
+         set -e\n\
          {} {} -allowProvisioningUpdates build\n\
          xcrun devicectl device install app --device {udid} {app}\n\
          set +e\n\
          result=$(mktemp)\n\
-         xcrun devicectl device process launch --console --terminate-existing --json-output \"$result\" --device {udid} {bundle_id} -- \"$@\" &\n\
+         status=\n\
+         stop() {{\n\
+         s=$?; [ -n \"$status\" ] || status=$s\n\
+         trap : INT TERM\n\
          launch=$!\n\
-         trap 'stopped=1; kill -TERM $launch 2>/dev/null' INT TERM\n\
-         wait $launch; status=$?\n\
+         if [ -n \"$launch\" ]; then\n\
+         {SETTLE}\
+         kill -TERM $launch 2>/dev/null\n\
          while kill -0 $launch 2>/dev/null; do wait $launch; status=$?; done\n\
-         if [ -z \"$stopped\" ] && ! grep -q '\"outcome\" *: *\"success\"' \"$result\" 2>/dev/null; then echo {hint} >&2; fi\n\
+         wait $launch 2>/dev/null; s=$?; [ $s -eq 127 ] || status=$s\n\
+         else status=130; fi\n\
+         rm -f \"$result\"\n\
+         exit $status\n\
+         }}\n\
+         trap stop INT TERM\n\
+         {env}xcrun devicectl device process launch --console --terminate-existing --json-output \"$result\" --device {udid} {bundle_id} -- \"$@\" &\n\
+         wait $!; status=$?\n\
+         if ! grep -q '\"outcome\" *: *\"success\"' \"$result\" 2>/dev/null; then printf '%s\\n' {hint} >&2; fi\n\
          rm -f \"$result\"\n\
          exit $status\n",
         xcodebuild(),
         build.join(" "),
+        env = launch_env(env),
     )
 }
 
@@ -825,10 +878,12 @@ pub fn prepare(dir: &Path, config: &mut crate::RunConfig, progress: Progress) ->
         if wait {
             return Err(IdeError::unavailable("Debugging an app on a physical device is not supported yet"));
         }
-        config.command = "/bin/sh".into();
+        let env = std::mem::take(&mut config.env);
+        config.env = env.into_iter().map(|(k, v)| (format!("DEVICECTL_CHILD_{k}"), v)).collect();
+        config.command = SCRIPT_SHELL.into();
         config.args = [
             "-c".to_owned(),
-            device_launch_script(&args, &udid, &device.name, &app, &bundle_id),
+            device_launch_script(&args, &udid, &device.name, &app, &bundle_id, &config.env),
             "xcode-run".to_owned(),
         ]
         .into_iter()
@@ -836,16 +891,15 @@ pub fn prepare(dir: &Path, config: &mut crate::RunConfig, progress: Progress) ->
         .collect();
         let then = format!("install & launch {bundle_id} on {}", device.name);
         config.extras.display = Some(command_line(&args, " -allowProvisioningUpdates", &then));
-        let env = std::mem::take(&mut config.env);
-        config.env = env.into_iter().map(|(k, v)| (format!("DEVICECTL_CHILD_{k}"), v)).collect();
         return Ok(());
     }
-    config.command = "/bin/sh".into();
-    config.args = ["-c".to_owned(), launch_script(&args, &udid, &app, &bundle_id, wait), "xcode-run".to_owned()]
-        .into_iter()
-        .chain(app_args)
-        .collect();
     config.env = std::mem::take(&mut config.env).into_iter().map(|(k, v)| (format!("SIMCTL_CHILD_{k}"), v)).collect();
+    config.command = SCRIPT_SHELL.into();
+    config.args =
+        ["-c".to_owned(), launch_script(&args, &udid, &app, &bundle_id, wait, &config.env), "xcode-run".to_owned()]
+            .into_iter()
+            .chain(app_args)
+            .collect();
     let simulators = output(dir, "xcrun", &["simctl", "list", "devices", "available", "-j"].map(String::from), None)
         .and_then(|json| crate::simulator::parse_list(&json))
         .unwrap_or_default();
@@ -1644,6 +1698,41 @@ mod tests {
         );
     }
 
+    /// A Stop that lands just as the build succeeds (here the stub `xcodebuild` ignores the group's
+    /// SIGINT and exits 0) ends the run instead of launching the app.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_as_the_build_ends_launches_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
+        let dir = tempfile::tempdir().unwrap();
+        let launched = dir.path().join("launched");
+        let stub = |tool: &str, body: &str| {
+            let path = dir.path().join(tool);
+            fs::write(&path, format!("#!{SCRIPT_SHELL}\n{body}")).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        stub("xcodebuild", "trap '' INT; kill -INT 0\n");
+        stub("open", "");
+        stub("xcrun", "case \"$*\" in *' launch '*) touch \"$LAUNCHED\" ;; esac\n");
+        let app = Path::new("/dd/A.app");
+        let none = BTreeMap::new();
+        for script in [
+            device_launch_script(&[], "D1", "Test iPhone", app, "dev.example.App", &none),
+            launch_script(&[], "U1", app, "dev.example.App", false, &none),
+        ] {
+            let status = std::process::Command::new(SCRIPT_SHELL)
+                .args(["-c", &script, "xcode-run"])
+                .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+                .env("LAUNCHED", &launched)
+                .process_group(0)
+                .status()
+                .unwrap();
+            assert_eq!(status.signal(), Some(libc::SIGINT), "{script}");
+            assert!(!launched.exists(), "{script}");
+        }
+    }
+
     /// Runs the script against stub `xcodebuild`, `xcrun` and `open` that log their arguments; the
     /// stub `simctl launch` runs until it gets SIGTERM, which a Stop's SIGINT must turn into.
     #[cfg(unix)]
@@ -1655,7 +1744,7 @@ mod tests {
         let stub = |tool: &str, then: &str| {
             let path = dir.path().join(tool);
             let body = format!(
-                "#!/bin/sh\nprintf '{tool}' >> \"$LOG\"; printf ' [%s]' \"$@\" >> \"$LOG\"; echo >> \"$LOG\"\n{then}"
+                "#!{SCRIPT_SHELL}\nprintf '{tool}' >> \"$LOG\"; printf ' [%s]' \"$@\" >> \"$LOG\"; echo >> \"$LOG\"\n{then}"
             );
             fs::write(&path, body).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1669,15 +1758,19 @@ mod tests {
         // The log stream runs alongside the other calls: it logs its arguments to its own file.
         let xcrun = dir.path().join("xcrun");
         let body = fs::read_to_string(&xcrun).unwrap().replacen(
-            "#!/bin/sh\n",
-            "#!/bin/sh\n[ \"$2\" != spawn ] || { printf ' [%s]' \"$@\" > \"$LOG.spawn\"; echo 'Filtering the log data'; \
+            '\n',
+            "\n[ \"$2\" != spawn ] || { printf ' [%s]' \"$@\" > \"$LOG.spawn\"; echo 'Filtering the log data'; \
              while :; do sleep 0.05; done; }\n",
             1,
         );
         fs::write(&xcrun, body).unwrap();
         let build = ["-project".to_owned(), "My App.xcodeproj".to_owned(), "-scheme".to_owned(), "It's".to_owned()];
-        let script = launch_script(&build, "U1", Path::new("/dd/My App.app"), "dev.example.App", false);
-        let mut child = std::process::Command::new("/bin/sh")
+        // dash drops a variable whose name has a dot, so the launch gets it from `env`.
+        let env = ["SIMCTL_CHILD_com.example.mode", "SIMCTL_CHILD_GREETING"].map(|k| (k.to_owned(), "it's".to_owned()));
+        let script =
+            launch_script(&build, "U1", Path::new("/dd/My App.app"), "dev.example.App", false, &BTreeMap::from(env));
+        assert!(script.contains("\nenv 'SIMCTL_CHILD_com.example.mode=it'\\''s' xcrun simctl launch "), "{script}");
+        let mut child = std::process::Command::new(SCRIPT_SHELL)
             .args(["-c", &script, "xcode-run", "--greeting", "hi there"])
             .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
             .env("LOG", &log)
@@ -1721,7 +1814,7 @@ mod tests {
         let stub = |tool: &str, then: &str| {
             let path = dir.path().join(tool);
             let body = format!(
-                "#!/bin/sh\nprintf '{tool}' >> \"$LOG\"; printf ' [%s]' \"$@\" >> \"$LOG\"; echo >> \"$LOG\"\n{then}"
+                "#!{SCRIPT_SHELL}\nprintf '{tool}' >> \"$LOG\"; printf ' [%s]' \"$@\" >> \"$LOG\"; echo >> \"$LOG\"\n{then}"
             );
             fs::write(&path, body).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1729,8 +1822,8 @@ mod tests {
         stub("xcodebuild", "");
         stub("open", "");
         stub("xcrun", "[ \"$2\" = launch ] || exit 0\ntrap '' TERM\nwhile :; do sleep 0.05; done\n");
-        let script = launch_script(&[], "U1", Path::new("/dd/A.app"), "dev.example.App", false);
-        let mut child = std::process::Command::new("/bin/sh")
+        let script = launch_script(&[], "U1", Path::new("/dd/A.app"), "dev.example.App", false, &BTreeMap::new());
+        let mut child = std::process::Command::new(SCRIPT_SHELL)
             .args(["-c", &script, "xcode-run"])
             .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
             .env("LOG", &log)
@@ -1774,7 +1867,7 @@ mod tests {
         let stub = |tool: &str, then: &str| {
             let path = dir.path().join(tool);
             let body = format!(
-                "#!/bin/sh\nprintf '{tool}' >> \"$LOG\"; printf ' [%s]' \"$@\" >> \"$LOG\"; echo >> \"$LOG\"\n{then}"
+                "#!{SCRIPT_SHELL}\nprintf '{tool}' >> \"$LOG\"; printf ' [%s]' \"$@\" >> \"$LOG\"; echo >> \"$LOG\"\n{then}"
             );
             fs::write(&path, body).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1791,11 +1884,17 @@ mod tests {
              while :; do sleep 0.05; done\n",
         );
         let build = ["-project".to_owned(), "App.xcodeproj".to_owned()];
-        let script =
-            device_launch_script(&build, "00008110-AAA", "Test iPhone", Path::new("/dd/My App.app"), "dev.example.App");
+        let script = device_launch_script(
+            &build,
+            "00008110-AAA",
+            "Test iPhone",
+            Path::new("/dd/My App.app"),
+            "dev.example.App",
+            &BTreeMap::new(),
+        );
         let run = |outcome: &str| {
             let _ = fs::remove_file(&log);
-            std::process::Command::new("/bin/sh")
+            std::process::Command::new(SCRIPT_SHELL)
                 .args(["-c", &script, "xcode-run", "--greeting", "hi there"])
                 .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
                 .env("LOG", &log)
@@ -1849,7 +1948,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let stub = |tool: &str, body: &str| {
             let path = dir.path().join(tool);
-            fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+            fs::write(&path, format!("#!{SCRIPT_SHELL}\n{body}")).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         };
         stub("xcodebuild", "");
@@ -1862,9 +1961,9 @@ mod tests {
              esac\n",
         );
         stub("ps", "printf ' 41 S /apps/A.app/A\\n 42 Ts /apps/B.app/B\\n 43 Ts /apps/A.app/A\\n'\n");
-        let script = launch_script(&[], "U1", Path::new("/dd/A.app"), "dev.example.App", true);
+        let script = launch_script(&[], "U1", Path::new("/dd/A.app"), "dev.example.App", true, &BTreeMap::new());
         let log = dir.path().join("log");
-        let mut child = std::process::Command::new("/bin/sh")
+        let mut child = std::process::Command::new(SCRIPT_SHELL)
             .args(["-c", &script, "xcode-run"])
             .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
             .env("LOG", &log)
@@ -1880,7 +1979,10 @@ mod tests {
         );
         unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
         assert!(child.wait().unwrap().success());
-        assert!(!launch_script(&[], "U1", Path::new("/A.app"), "a.b", false).contains("--wait-for-debugger"));
+        assert!(
+            !launch_script(&[], "U1", Path::new("/A.app"), "a.b", false, &BTreeMap::new())
+                .contains("--wait-for-debugger")
+        );
     }
 
     /// `simctl launch` exits 0 however the app ended: the run takes the app's wait status from the
@@ -1896,7 +1998,7 @@ mod tests {
         fs::create_dir_all(&reports).unwrap();
         let stub = |tool: &str, body: &str| {
             let path = dir.path().join(tool);
-            fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+            fs::write(&path, format!("#!{SCRIPT_SHELL}\n{body}")).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         };
         stub("xcodebuild", "");
@@ -1922,13 +2024,13 @@ mod tests {
              exit \"$SIMCTL_STATUS\" ;;\n\
              esac\n",
         );
-        let script = launch_script(&[], "U1", Path::new("/dd/A.app"), "dev.example.App", false);
+        let script = launch_script(&[], "U1", Path::new("/dd/A.app"), "dev.example.App", false, &BTreeMap::new());
         let run = |exit_line: &str, report: &str, simctl_status: i32| {
             let _ = fs::remove_file(dir.path().join("launched"));
             for entry in fs::read_dir(&reports).unwrap() {
                 fs::remove_file(entry.unwrap().path()).unwrap();
             }
-            let out = std::process::Command::new("/bin/sh")
+            let out = std::process::Command::new(SCRIPT_SHELL)
                 .args(["-c", &script, "xcode-run"])
                 .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
                 .env("HOME", dir.path())
@@ -1988,7 +2090,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let stub = |tool: &str, body: &str| {
             let path = dir.path().join(tool);
-            fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+            fs::write(&path, format!("#!{SCRIPT_SHELL}\n{body}")).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         };
         stub("xcrun", "[ \"$2\" = spawn ] || exit 0\necho $$ > \"$HOME/watcher\"\nwhile :; do sleep 0.05; done\n");
@@ -1996,11 +2098,11 @@ mod tests {
             "xcodebuild",
             "while [ ! -f \"$HOME/watcher\" ]; do sleep 0.02; done\ntouch \"$HOME/building\"\n[ -z \"$FAIL\" ] || exit 65\nwhile :; do sleep 0.05; done\n",
         );
-        let script = launch_script(&[], "U1", Path::new("/dd/A.app"), "dev.example.App", false);
+        let script = launch_script(&[], "U1", Path::new("/dd/A.app"), "dev.example.App", false, &BTreeMap::new());
         let run = |fail: &str| {
             let _ = fs::remove_file(dir.path().join("building"));
             let _ = fs::remove_file(dir.path().join("watcher"));
-            std::process::Command::new("/bin/sh")
+            std::process::Command::new(SCRIPT_SHELL)
                 .args(["-c", &script, "xcode-run"])
                 .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
                 .env("HOME", dir.path())

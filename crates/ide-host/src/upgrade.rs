@@ -6,7 +6,8 @@
 //! `upload_apply`), smoke-tested with `--version`, atomically installed under
 //! `<base>/server/<version>/<build>/openidea-server`, and activated by `exec`ing into the new
 //! executable after the current daemon cleanly flushes peers, closes its iroh endpoint, and
-//! removes its Unix socket.
+//! removes its socket. Windows cannot replace a running process's image, so there the new
+//! executable starts as another process.
 
 use crate::Host;
 use base64::Engine as _;
@@ -16,8 +17,6 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -266,7 +265,7 @@ impl HostUpgrade {
 
 /// Replaces the current `openidea-server` process in-place with the newly staged binary.
 /// Must only be called after the tokio runtime has shut down, the iroh endpoint is closed,
-/// and the previous Unix socket has been removed.
+/// and the previous socket has been removed.
 pub fn exec_replacement(upgrade: &UpgradeExec) -> ! {
     let apply_args = |cmd: &mut Command| {
         if upgrade.serve_mode {
@@ -277,7 +276,7 @@ pub fn exec_replacement(upgrade: &UpgradeExec) -> ! {
     };
     let mut cmd = Command::new(&upgrade.bin);
     apply_args(&mut cmd);
-    let err = cmd.exec();
+    let err = replace_process(&mut cmd, upgrade.serve_mode);
     eprintln!("openidea-server upgrade exec {} failed: {err}; restoring previous executable", upgrade.bin.display());
     if let Ok(current) = std::env::current_exe() {
         let mut fallback = Command::new(&current);
@@ -286,10 +285,33 @@ pub fn exec_replacement(upgrade: &UpgradeExec) -> ! {
         } else if let Ok((_, build)) = crate::daemon::current_build_id() {
             fallback.arg("--daemon").arg(&upgrade.socket_path).arg(build);
         }
-        let fallback_err = fallback.exec();
+        let fallback_err = replace_process(&mut fallback, upgrade.serve_mode);
         eprintln!("openidea-server fallback exec {} failed: {fallback_err}", current.display());
     }
     std::process::exit(1);
+}
+
+/// Returns only when `cmd` cannot start.
+#[cfg(unix)]
+fn replace_process(cmd: &mut Command, _foreground: bool) -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+    cmd.exec()
+}
+
+/// Returns only when `cmd` cannot start. In the `foreground` this process stays to hold the
+/// console until the new one ends.
+#[cfg(windows)]
+fn replace_process(cmd: &mut Command, foreground: bool) -> std::io::Error {
+    if !foreground {
+        ide_core::process::prepare(cmd);
+    }
+    match cmd.spawn() {
+        Ok(mut child) if foreground => {
+            std::process::exit(child.wait().ok().and_then(|status| status.code()).unwrap_or(1))
+        }
+        Ok(_) => std::process::exit(0),
+        Err(e) => e,
+    }
 }
 
 fn validate_version(version: &str) -> IdeResult<()> {
@@ -339,12 +361,21 @@ fn install_from_file(
             )));
         }
         let build_16 = full_str[..16].to_owned();
-        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))?;
+        }
         smoke_test_binary(&staged)?;
         let dest_dir = version_dir.join(&build_16);
         std::fs::create_dir_all(&dest_dir)?;
-        let dest = dest_dir.join("openidea-server");
-        std::fs::rename(&staged, &dest)?;
+        let dest = dest_dir.join(format!("openidea-server{}", std::env::consts::EXE_SUFFIX));
+        if cfg!(windows) && dest.is_file() && crate::daemon::build_id_of(&dest).is_ok_and(|id| id == build_16) {
+            // This very build, which Windows doesn't let anyone replace while it runs.
+            std::fs::remove_file(&staged)?;
+        } else {
+            std::fs::rename(&staged, &dest)?;
+        }
         prune_other_builds(&version_dir, &build_16);
         Ok((dest, build_16))
     })();
@@ -447,9 +478,10 @@ fn prune_other_builds(version_dir: &Path, keep_build: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flate2::Compression;
-    use flate2::write::GzEncoder;
+    #[cfg(unix)]
+    use flate2::{Compression, write::GzEncoder};
 
+    #[cfg(unix)]
     fn fake_server_script(version: &str) -> Vec<u8> {
         format!("#!/bin/sh\necho 'openidea-server {version} (protocol 5)'\n").into_bytes()
     }
@@ -470,6 +502,7 @@ mod tests {
         assert!(validate_build("zzzzzzzzzzzzzzzz").is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn install_verifies_gzip_hash_smoke_tests_and_prunes_older_builds() {
         let tmp = tempfile::tempdir().unwrap();
@@ -497,6 +530,7 @@ mod tests {
         assert!(!old_dir.exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn install_rejects_binaries_that_fail_version_smoke_test() {
         let tmp = tempfile::tempdir().unwrap();

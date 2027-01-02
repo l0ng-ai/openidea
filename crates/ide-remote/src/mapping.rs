@@ -4,9 +4,28 @@ use globset::{Glob, GlobSet, GlobSetBuilder};
 use ide_core::IpcPath;
 use ide_core::remote_settings::{DeploymentServer, DeploymentSettings};
 use ide_ssh::sftp::join;
+use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::{Component, Path, PathBuf};
+
+/// What a file name may hold but a URL path may not: `a#1.html` must not become a fragment.
+const URL_PATH: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'%')
+    .add(b'<')
+    .add(b'>')
+    .add(b'?')
+    .add(b'[')
+    .add(b'\\')
+    .add(b']')
+    .add(b'^')
+    .add(b'`')
+    .add(b'{')
+    .add(b'|')
+    .add(b'}');
 
 /// A server's mappings resolved against the project and the server root.
 #[derive(Debug, Clone)]
@@ -163,7 +182,7 @@ impl Mappings {
             return None;
         }
         self.entries.iter().find_map(|(l, _, web)| {
-            let rel = posix(local.strip_prefix(l).ok()?);
+            let rel = utf8_percent_encode(&posix(local.strip_prefix(l).ok()?), URL_PATH).to_string();
             let path =
                 [web.as_str(), rel.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("/");
             Some(if path.is_empty() { format!("{}/", self.web_url) } else { format!("{}/{path}", self.web_url) })
@@ -174,6 +193,7 @@ impl Mappings {
 /// Settings › Deployment › Options "Exclude items by name".
 #[derive(Debug, Clone)]
 pub struct Excludes {
+    rules: ignore::gitignore::Gitignore,
     names: GlobSet,
     /// The name patterns `find -name` matches the same way (no `/`, braces, classes or `**`).
     plain: Vec<String>,
@@ -203,7 +223,48 @@ impl Excludes {
             .filter(|p| !p.is_empty())
             .map(|p| join(remote_root, p.trim_start_matches('/')).trim_end_matches('/').to_owned())
             .collect();
-        Self { names: b.build().unwrap_or_else(|_| GlobSet::empty()), plain, remote }
+        Self {
+            rules: ignore::gitignore::Gitignore::empty(),
+            names: b.build().unwrap_or_else(|_| GlobSet::empty()),
+            plain,
+            remote,
+        }
+    }
+
+    /// Adds the rules of the project's `.openidea/deployignore` (`.gitignore` syntax).
+    pub fn with_project(mut self, root: &Path) -> Self {
+        let file = root.join(".openidea/deployignore");
+        let mut builder = ignore::gitignore::GitignoreBuilder::new("");
+        match std::fs::read(&file) {
+            Ok(bytes) => {
+                let text = String::from_utf8_lossy(&bytes);
+                for line in text.trim_start_matches('\u{feff}').lines() {
+                    if let Err(e) = builder.add_line(None, line) {
+                        tracing::warn!("deployment ignore rule: {e}");
+                    }
+                }
+                match builder.build() {
+                    Ok(rules) => self.rules = rules,
+                    Err(e) => tracing::warn!("deployment ignore rules: {e}"),
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => tracing::warn!("cannot read deployment ignore rules: {e}"),
+        }
+        self
+    }
+
+    pub fn has_rules(&self) -> bool {
+        !self.rules.is_empty()
+    }
+
+    /// Test every ancestor too: a negated child cannot reopen a pruned directory.
+    pub fn ignored(&self, rel: &Path, is_dir: bool) -> bool {
+        self.has_rules()
+            && rel
+                .ancestors()
+                .take_while(|p| !p.as_os_str().is_empty())
+                .any(|p| self.rules.matched(p, is_dir || p != rel).is_ignore())
     }
 
     /// Name patterns a remote `find` can skip whole folders by; the rest is filtered afterwards.
@@ -260,6 +321,16 @@ mod tests {
         assert_eq!(m.local("/var/other"), None);
         assert_eq!(m.web_url(Path::new("/p/static/x.css")).as_deref(), Some("https://example.com/app/s/x.css"));
         assert_eq!(m.web_url(Path::new("/p/index.html")).as_deref(), Some("https://example.com/app/index.html"));
+    }
+
+    #[test]
+    fn web_urls_escape_file_names() {
+        let m = Mappings::new(&server(vec![("", "www", "a%20b")]), Path::new("/p"), "/home/me");
+        let url = |rel: &str| m.web_url(&Path::new("/p").join(rel)).unwrap();
+        assert_eq!(url("docs/C#.html"), "https://example.com/app/a%20b/docs/C%23.html");
+        assert_eq!(url("what?.html"), "https://example.com/app/a%20b/what%3F.html");
+        assert_eq!(url("100% done.html"), "https://example.com/app/a%20b/100%25%20done.html");
+        assert_eq!(url("é/~x-y_z@2x.png"), "https://example.com/app/a%20b/%C3%A9/~x-y_z@2x.png");
     }
 
     #[test]
@@ -395,5 +466,27 @@ mod tests {
         assert!(x.remote("/srv/logs/today.log"));
         assert!(x.remote("/srv/logs"));
         assert!(!x.remote("/srv/logsx"));
+    }
+
+    #[test]
+    fn deployignore_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join(".openidea")).unwrap();
+        std::fs::write(root.join(".gitignore"), "public/").unwrap();
+        let settings = DeploymentSettings::default();
+        let server = DeploymentServer::default();
+        let load = || Excludes::new(&settings, &server, "/").with_project(root);
+        assert!(!load().ignored(Path::new("cache/a"), false));
+        std::fs::write(root.join(".openidea/deployignore"), "# comment\n/cache/\n!cache/a\n**/*.tmp\n!keep.tmp\n")
+            .unwrap();
+        let rules = load();
+        assert!(rules.ignored(Path::new("cache/a"), false));
+        assert!(rules.ignored(Path::new("cache"), true));
+        assert!(!rules.ignored(Path::new("cache"), false));
+        assert!(!rules.ignored(Path::new("sub/cache/a"), false));
+        assert!(rules.ignored(Path::new("sub/a.tmp"), false));
+        assert!(!rules.ignored(Path::new("sub/keep.tmp"), false));
+        assert!(!rules.ignored(Path::new("public/a"), false));
     }
 }

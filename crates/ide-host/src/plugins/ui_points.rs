@@ -23,10 +23,16 @@
 //! icon = "icons/branch.svg"        # API 1.21: built-in name or package SVG (`iconDark` for dark themes); optional if `text` is given
 //! text = "…"                       # optional when `icon` is given (API 1.21); code replaces it with `set-status-item("branch", …)`
 //! command = "show"
+//! when = "workspaceContains:pom.xml" # API 1.26: optional; while false the item is hidden
 //!
 //! [contributes.settings]
 //! schema = "settings.schema.json"  # {"properties": {"key": {"type": "boolean", "default": true, …}}}
 //! # group = "languages"            # API 1.26: "plugins" (default), "languages" (Languages & Frameworks), or "tools" (Tools)
+//!
+//! [[contributes.settings.actions]] # API 1.28
+//! title = "Check"
+//! command = "check"
+//! key = "key"                      # optional: place the button beside this field
 //!
 //! [[contributes.views]]
 //! id = "jobs"
@@ -97,7 +103,9 @@
 //! path = "templates/drawing.excalidraw"
 //! ```
 
-use ide_extension::{LOCALES_DIR, Package, UiDecl, decode, validate_item_id, validate_when};
+use ide_extension::{
+    Capability, LOCALES_DIR, Package, UiDecl, decode, valid_url_handler_host, validate_item_id, validate_when,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -146,6 +154,8 @@ pub const COMMIT_CHECKS: &str = "commitChecks";
 pub const SERVER_COMMANDS: &str = "serverCommands";
 /// A merge editor the user can choose instead of the built-in one (API 1.26).
 pub const MERGE_EDITOR: &str = "mergeEditor";
+/// URL handlers letting an enabled plugin open matching `http:`/`https:` links inside the IDE (API 1.26).
+pub const URL_HANDLERS: &str = "urlHandlers";
 
 const VIEW_ITEM_MENU: &str = "viewItem.context";
 /// The toolbar above the commit message (Commit tool window and dialog).
@@ -161,6 +171,8 @@ const DATABASE_TABLE_MENU: &str = "database.table.context";
 const DATABASE_SOURCE_MENU: &str = "database.source.context";
 const DATABASE_SCHEMA_MENU: &str = "database.schema.context";
 const DATABASE_COLUMN_MENU: &str = "database.column.context";
+/// Toolbar of the Database tool window: the command gets the selected nodes (API 1.28).
+const DATABASE_TOOLBAR_MENU: &str = "database.toolbar";
 /// Toolbar of the Run and Debug consoles (API 1.21).
 const RUN_CONSOLE_TOOLBAR_MENU: &str = "runConsole.toolbar";
 /// Toolbar above the text editor of a split/preview custom editor (API 1.21).
@@ -168,8 +180,17 @@ const CUSTOM_EDITOR_TOOLBAR_MENU: &str = "customEditor.toolbar";
 pub(super) const GIT_BRANCHES_POPUP_MENU: &str = "git.branches.popup";
 pub(super) const GIT_BRANCH_CONTEXT_MENU: &str = "git.branch.context";
 pub(super) const GIT_LOG_CONTEXT_MENU: &str = "git.log.context";
+/// Context menu of changed files in the Commit tool window, Commit dialog and Local Changes (API 1.26).
+const CHANGES_CONTEXT_MENU: &str = "changes.context";
+/// Context menu of the changed files list in Git Log and File History (API 1.26).
+const GIT_LOG_CHANGES_CONTEXT_MENU: &str = "git.log.changes.context";
 const RENDERED_DOC_MENU: &str = "renderedDoc.context";
-const MENU_IDS: [&str; 23] = [
+/// The Maven and Gradle tool windows' context menus and toolbars: the command gets the selected
+/// nodes and their projects (API 1.26).
+const BUILD_TOOL_MENUS: [&str; 4] = ["maven.context", "maven.toolbar", "gradle.context", "gradle.toolbar"];
+/// Action buttons on fenced code blocks rendered in Markdown Live Preview and Preview Only (API 1.28).
+const MARKDOWN_CODE_BLOCK_MENU: &str = "markdown.codeBlock";
+const MENU_IDS: [&str; 31] = [
     "editor.context",
     "projectView.context",
     "editorTab.context",
@@ -187,12 +208,20 @@ const MENU_IDS: [&str; 23] = [
     DATABASE_SOURCE_MENU,
     DATABASE_SCHEMA_MENU,
     DATABASE_COLUMN_MENU,
+    DATABASE_TOOLBAR_MENU,
     RUN_CONSOLE_TOOLBAR_MENU,
     CUSTOM_EDITOR_TOOLBAR_MENU,
     GIT_BRANCHES_POPUP_MENU,
     GIT_BRANCH_CONTEXT_MENU,
     GIT_LOG_CONTEXT_MENU,
+    CHANGES_CONTEXT_MENU,
+    GIT_LOG_CHANGES_CONTEXT_MENU,
     RENDERED_DOC_MENU,
+    BUILD_TOOL_MENUS[0],
+    BUILD_TOOL_MENUS[1],
+    BUILD_TOOL_MENUS[2],
+    BUILD_TOOL_MENUS[3],
+    MARKDOWN_CODE_BLOCK_MENU,
 ];
 const MAX_TITLE: usize = 256;
 const MAX_SETTINGS: usize = 200;
@@ -308,6 +337,10 @@ struct MenuDecl {
     submenu: Option<String>,
     #[serde(rename = "projectViewContext", default, skip_serializing_if = "Option::is_none")]
     project_view_context: Option<bool>,
+    /// For `markdown.codeBlock` (API 1.28): double-clicking the rendered block runs this
+    /// command while `when` holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    primary: Option<bool>,
 }
 
 pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
@@ -320,6 +353,9 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
             return Err("contributes.menus: projectViewContext only applies to projectView.context".into());
         }
         pkg.manifest.needs_api("contributes.menus.projectViewContext", 21)?;
+    }
+    if d.primary.is_some() && d.menu != MARKDOWN_CODE_BLOCK_MENU {
+        return Err("contributes.menus: `primary` only applies to markdown.codeBlock".into());
     }
     declared_command(pkg, MENUS, &d.command)?;
     if d.menu == RENDERED_DOC_MENU {
@@ -346,6 +382,11 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     if d.menu == GIT_LOG_CONTEXT_MENU {
         pkg.manifest.needs_api(&format!("contributes.menus: {GIT_LOG_CONTEXT_MENU}"), 26)?;
     }
+    if [CHANGES_CONTEXT_MENU, GIT_LOG_CHANGES_CONTEXT_MENU].contains(&d.menu.as_str())
+        || BUILD_TOOL_MENUS.contains(&d.menu.as_str())
+    {
+        pkg.manifest.needs_api(&format!("contributes.menus: {}", d.menu), 26)?;
+    }
     if [DATABASE_SOURCE_MENU, DATABASE_SCHEMA_MENU, DATABASE_COLUMN_MENU].contains(&d.menu.as_str()) {
         pkg.manifest.needs_api(&format!("contributes.menus: {}", d.menu), 21)?;
     }
@@ -357,6 +398,17 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     }
     if d.menu == CUSTOM_EDITOR_TOOLBAR_MENU {
         pkg.manifest.needs_api(&format!("contributes.menus: {CUSTOM_EDITOR_TOOLBAR_MENU}"), 21)?;
+    }
+    if d.menu == DATABASE_TOOLBAR_MENU {
+        pkg.manifest.needs_api(&format!("contributes.menus: {DATABASE_TOOLBAR_MENU}"), 28)?;
+    }
+    if d.menu == MARKDOWN_CODE_BLOCK_MENU {
+        pkg.manifest.needs_api(&format!("contributes.menus: {MARKDOWN_CODE_BLOCK_MENU}"), 28)?;
+        if !pkg.manifest.capabilities.all().any(|c| *c == ide_extension::Capability::EditorRead) {
+            return Err(format!(
+                "contributes.menus: {MARKDOWN_CODE_BLOCK_MENU} needs the `editor.read` capability (the command gets the block's text)"
+            ));
+        }
     }
     if let Some(w) = &d.when {
         validate_when(w).map_err(|e| format!("contributes.menus: {e}"))?;
@@ -526,6 +578,8 @@ struct StatusDecl {
     align: String,
     #[serde(default)]
     priority: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    when: Option<String>,
 }
 
 fn right() -> String {
@@ -558,6 +612,10 @@ pub(super) fn status_item(pkg: &Package, decl: toml::Value) -> Result<UiDecl, St
     if let Some(c) = &d.command {
         declared_command(pkg, STATUS_BAR, c)?;
     }
+    if let Some(when) = &d.when {
+        pkg.manifest.needs_api("contributes.statusBar.when", 26)?;
+        validate_when(when).map_err(|e| format!("contributes.statusBar: {e}"))?;
+    }
     let mut files = Vec::new();
     let mut assets = Vec::new();
     if let Some(icon) = &d.icon {
@@ -588,6 +646,7 @@ pub(super) fn status_item(pkg: &Package, decl: toml::Value) -> Result<UiDecl, St
 
 /// The plugin API minor that adds `[contributes.settings].group`.
 const SETTINGS_GROUP_API: u64 = 26;
+const SETTINGS_ACTIONS_API: u64 = 28;
 const SETTINGS_GROUPS: [&str; 3] = ["plugins", "languages", "tools"];
 
 #[derive(Debug, Deserialize)]
@@ -598,6 +657,7 @@ struct SettingsDecl {
     #[serde(default)]
     group: Option<String>,
     schema: Option<PathBuf>,
+    actions: Option<Vec<SettingsAction>>,
     #[serde(default)]
     pages: Vec<SettingsPage>,
 }
@@ -617,6 +677,8 @@ struct SettingsPage {
 struct SettingsAction {
     title: String,
     command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -703,10 +765,15 @@ pub struct SettingSchema {
     /// API 1.21: shown only while another setting of the page has one of some values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<SettingWhen>,
+    /// API 1.28: `"uri"` marks a string column as a `net:setting:` host source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
 }
 
 /// The plugin API minor that adds `presentation`, `enumOptions`, `when` and number bounds.
 const SETTING_CONTROLS_API: u64 = 21;
+/// The plugin API minor that adds `format`, and array settings as the source of a `net:setting:` grant.
+pub(super) const SETTING_FORMAT_API: u64 = 28;
 const RADIO: &str = "radio";
 const SEGMENTED: &str = "segmented";
 const SLIDER: &str = "slider";
@@ -934,6 +1001,17 @@ fn setting_at(
             Some(w)
         }
     };
+    let format = match o.get("format") {
+        None => None,
+        Some(Value::String(f)) if f == "uri" && kind == "string" => {
+            needs(&format!("setting {key:?}: `format`"), SETTING_FORMAT_API)?;
+            Some(f.clone())
+        }
+        Some(Value::String(_)) if kind != "string" => {
+            return Err(format!("setting {key:?}: `format` is for a string setting"));
+        }
+        Some(_) => return Err(format!("setting {key:?}: `format` is \"uri\"")),
+    };
     let s = SettingSchema {
         key: key.to_owned(),
         kind: kind.to_owned(),
@@ -952,6 +1030,7 @@ fn setting_at(
         maximum,
         step,
         when,
+        format,
     };
     if let Some(p) = &s.presentation {
         check_presentation(&s, p, depth)?;
@@ -1094,6 +1173,23 @@ fn setting_icons(pkg: &Package, settings: &[SettingSchema], out: &mut UiDecl) ->
     Ok(())
 }
 
+fn check_settings_actions(pkg: &Package, actions: &[SettingsAction], fields: &[SettingSchema]) -> Result<(), String> {
+    if actions.len() > 32 {
+        return Err("settings: at most 32 actions per page".into());
+    }
+    for action in actions {
+        title_ok(&action.title)?;
+        declared_command(pkg, SETTINGS, &action.command)?;
+        if let Some(key) = &action.key {
+            pkg.manifest.needs_api("settings action key", SETTINGS_ACTIONS_API)?;
+            if !fields.iter().any(|field| &field.key == key) {
+                return Err(format!("settings: action {:?} references unknown key {key:?} on this page", action.title));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn settings(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     let d: SettingsDecl = decode(SETTINGS, decl)?;
     let group = match d.group.as_deref() {
@@ -1137,7 +1233,14 @@ pub(super) fn settings(pkg: &Package, decl: toml::Value) -> Result<UiDecl, Strin
     let mut pages = Vec::new();
     if let Some(path) = d.schema {
         properties = load(&path)?;
+        if let Some(actions) = &d.actions {
+            pkg.manifest.needs_api("contributes.settings.actions", SETTINGS_ACTIONS_API)?;
+            check_settings_actions(pkg, actions, &properties)?;
+        }
     } else {
+        if d.actions.is_some() {
+            return Err("settings: use `pages.actions` for actions on child pages".into());
+        }
         pkg.manifest.needs_api("contributes.settings.pages", 3)?;
         let mut ids = BTreeSet::new();
         for p in d.pages {
@@ -1146,14 +1249,8 @@ pub(super) fn settings(pkg: &Package, decl: toml::Value) -> Result<UiDecl, Strin
                 return Err(format!("settings: page id {:?} must be unique and contain no dots", p.id));
             }
             title_ok(&p.title)?;
-            if p.actions.len() > 32 {
-                return Err("settings: at most 32 actions per page".into());
-            }
-            for a in &p.actions {
-                title_ok(&a.title)?;
-                declared_command(pkg, SETTINGS, &a.command)?;
-            }
             let fields = load(&p.schema)?;
+            check_settings_actions(pkg, &p.actions, &fields)?;
             properties.extend(fields.clone());
             pages.push(serde_json::json!({
                 "id": p.id, "title": p.title, "properties": fields, "actions": p.actions,
@@ -1167,6 +1264,9 @@ pub(super) fn settings(pkg: &Package, decl: toml::Value) -> Result<UiDecl, Strin
             "title": title, "properties": properties, "pages": pages,
         }),
     );
+    if let Some(actions) = d.actions {
+        decl.json["actions"] = serde_json::json!(actions);
+    }
     if let Some(group) = group {
         decl.json["group"] = Value::String(group);
     }
@@ -1240,7 +1340,7 @@ fn frame_origins(pkg: &Package, frames: &[String], web: bool, what: &str) -> Res
     let mut origins = Vec::new();
     for frame in frames {
         let origin = frame_origin(frame).map_err(|e| format!("{what}: frames: {frame:?}: {e}"))?;
-        let cap = ide_plugin::net_capability(&origin).map_err(|e| format!("{what}: frames: {frame:?}: {e}"))?;
+        let cap = frame_net_capability(&origin).map_err(|e| format!("{what}: frames: {frame:?}: {e}"))?;
         if !pkg.manifest.capabilities.all().any(|c| c.covers(&cap)) {
             return Err(format!("{what}: frames: {frame:?} needs the `{cap}` capability (required or optional)"));
         }
@@ -1251,8 +1351,27 @@ fn frame_origins(pkg: &Package, frames: &[String], web: bool, what: &str) -> Res
     Ok(origins)
 }
 
-/// `https://host[:port]` (or `http://` to a loopback host) with nothing after it.
+// A CSP port wildcard is not a URL port. Accept only these literal sources.
+fn wildcard_frame_host(frame: &str) -> Option<&str> {
+    match frame {
+        "http://localhost:*" => Some("localhost"),
+        "http://127.0.0.1:*" => Some("127.0.0.1"),
+        _ => None,
+    }
+}
+
+pub(super) fn frame_net_capability(origin: &str) -> Result<ide_extension::Capability, String> {
+    if let Some(host) = wildcard_frame_host(origin) {
+        return Ok(ide_extension::Capability::Net(host.into()));
+    }
+    ide_plugin::net_capability(origin)
+}
+
+/// One HTTP(S) origin, or a supported CSP source with a loopback port wildcard.
 fn frame_origin(frame: &str) -> Result<String, String> {
+    if wildcard_frame_host(frame).is_some() {
+        return Ok(frame.to_owned());
+    }
     let url = url::Url::parse(frame).map_err(|e| format!("not a URL ({e})"))?;
     let loopback = matches!(
         url.host(),
@@ -1480,7 +1599,7 @@ fn default_layout() -> String {
 }
 
 /// File name globs (`*.csv`, `{a,b}.json`): no directories.
-fn file_patterns(patterns: &[String], what: &str) -> Result<(), String> {
+pub(super) fn file_patterns(patterns: &[String], what: &str) -> Result<(), String> {
     if patterns.is_empty() || patterns.len() > MAX_PATTERNS {
         return Err(format!("{what}: 1–{MAX_PATTERNS} file name `patterns`"));
     }
@@ -1728,6 +1847,10 @@ struct DialogDecl {
     /// API 1.24: a persistent dialog that leaves the workbench interactive.
     #[serde(default, skip_serializing_if = "is_false")]
     modeless: bool,
+    /// API 1.28: closes the modal dialog when clicking outside it in the IDE window,
+    /// without closing when the application window loses focus (unlike `popup = true`).
+    #[serde(rename = "dismissOnOutsideClick", default, skip_serializing_if = "is_false")]
+    dismiss_on_outside_click: bool,
 }
 
 const DIALOG_WIDTH: std::ops::RangeInclusive<u32> = 320..=1600;
@@ -1749,6 +1872,12 @@ pub(super) fn dialog(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String>
         pkg.manifest.needs_api(&format!("{what}: `modeless`"), 24)?;
         if d.popup {
             return Err(format!("{what}: `modeless` cannot be combined with `popup`"));
+        }
+    }
+    if d.dismiss_on_outside_click {
+        pkg.manifest.needs_api(&format!("{what}: `dismissOnOutsideClick`"), 28)?;
+        if d.modeless {
+            return Err(format!("{what}: `dismissOnOutsideClick` cannot be combined with `modeless`"));
         }
     }
     // `views.reveal(id)` opens it, so it can't share an id with a tool window.
@@ -2371,6 +2500,85 @@ pub(super) fn merge_editor(pkg: &Package, decl: toml::Value) -> Result<UiDecl, S
     Ok(UiDecl::new(d.command.clone(), d.command.clone(), json(&d)?))
 }
 
+const MAX_URL_HANDLERS: usize = 16;
+const MAX_URL_HANDLER_HOSTS: usize = 32;
+const MAX_URL_HANDLER_PREFIXES: usize = 32;
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UrlHandlerDecl {
+    /// Hostnames or leading-subdomain wildcards (`"slack.com"`, `"*.slack.com"`).
+    hosts: Vec<String>,
+    /// Optional URL path prefixes starting with `'/'` (`"/archives/"`, `"/docs/"`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    path_prefixes: Vec<String>,
+    /// The plugin's command (`[[contributes.commands]]`); receives the clicked URL as its argument.
+    command: String,
+    /// Optional context-key guard evaluated before invoking `command`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    when: Option<String>,
+}
+
+fn valid_url_handler_path_prefix(raw: &str) -> Result<String, String> {
+    if raw.is_empty() || raw.len() > 256 {
+        return Err(format!("pathPrefix {raw:?} must be 1–256 bytes"));
+    }
+    if !raw.starts_with('/') {
+        return Err(format!("pathPrefix {raw:?} must start with '/'"));
+    }
+    if raw.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control() || b == b'?' || b == b'#') {
+        return Err(format!("pathPrefix {raw:?} must not contain whitespace, '?' or '#'"));
+    }
+    Ok(raw.to_owned())
+}
+
+/// `[[contributes.urlHandlers]]` (API 1.26): routes clicks on matching `http:`/`https:` URLs to
+/// one of the plugin's commands instead of launching the external browser. Returning `"unhandled"`
+/// (or failing) falls back to the browser.
+pub(super) fn url_handler(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
+    let mut d: UrlHandlerDecl = decode(URL_HANDLERS, decl)?;
+    pkg.manifest.needs_api(&format!("contributes.{URL_HANDLERS}"), 26)?;
+    if pkg.manifest.declarations(URL_HANDLERS).len() > MAX_URL_HANDLERS {
+        return Err(format!("contributes.{URL_HANDLERS}: at most {MAX_URL_HANDLERS} URL handlers per plugin"));
+    }
+    if pkg.manifest.wasm.is_none() {
+        return Err(format!("contributes.{URL_HANDLERS}: needs `wasm` (the command runs in the plugin's code)"));
+    }
+    if d.hosts.is_empty() || d.hosts.len() > MAX_URL_HANDLER_HOSTS {
+        return Err(format!("contributes.{URL_HANDLERS}: expected 1–{MAX_URL_HANDLER_HOSTS} hosts"));
+    }
+    if d.path_prefixes.len() > MAX_URL_HANDLER_PREFIXES {
+        return Err(format!("contributes.{URL_HANDLERS}: at most {MAX_URL_HANDLER_PREFIXES} pathPrefixes"));
+    }
+    let mut normalized_hosts = Vec::with_capacity(d.hosts.len());
+    let mut seen_hosts = BTreeSet::new();
+    for raw in &d.hosts {
+        let host = valid_url_handler_host(raw).map_err(|e| format!("contributes.{URL_HANDLERS}: {e}"))?;
+        if seen_hosts.insert(host.clone()) {
+            normalized_hosts.push(host);
+        }
+    }
+    d.hosts = normalized_hosts;
+    let mut normalized_prefixes = Vec::with_capacity(d.path_prefixes.len());
+    let mut seen_prefixes = BTreeSet::new();
+    for raw in &d.path_prefixes {
+        let p = valid_url_handler_path_prefix(raw).map_err(|e| format!("contributes.{URL_HANDLERS}: {e}"))?;
+        if seen_prefixes.insert(p.clone()) {
+            normalized_prefixes.push(p);
+        }
+    }
+    d.path_prefixes = normalized_prefixes;
+    declared_command(pkg, URL_HANDLERS, &d.command)?;
+    if let Some(when) = &d.when {
+        validate_when(when).map_err(|e| format!("contributes.{URL_HANDLERS}: {e}"))?;
+    }
+    let label = d.hosts.join(", ");
+    let key = format!("{}:{}:{}", d.command, d.hosts.join(","), d.path_prefixes.join(","));
+    let mut out = UiDecl::new(key, label, json(&d)?);
+    out.capabilities = d.hosts.iter().cloned().map(Capability::UrlHandle).collect();
+    Ok(out)
+}
+
 const MAX_CATALOG_ENTRIES: usize = 20_000;
 
 pub fn locale_asset(tag: &str) -> String {
@@ -2554,6 +2762,48 @@ command='picker'"#;
     }
 
     #[test]
+    fn changes_context_menus_require_api26_and_declared_commands() {
+        for location in [CHANGES_CONTEXT_MENU, GIT_LOG_CHANGES_CONTEXT_MENU] {
+            for (api, valid) in [("^1.25", false), ("^1.26", true)] {
+                let source = format!(
+                    "id='exporter'\nname='Exporter'\nversion='1.0.0'\nengines.openidea='{api}'\n[[contributes.commands]]\nid='export'\ntitle='Export Files'"
+                );
+                let pkg = Package::new(ide_extension::Manifest::parse(&source).unwrap(), PathBuf::from("/unused"));
+                let decl = format!("menu='{location}'\ncommand='export'\nwhen='projectOpen'");
+                assert_eq!(menu(&pkg, toml::from_str(&decl).unwrap()).is_ok(), valid, "{api}:{location}");
+                assert_eq!(
+                    menu(&pkg, toml::from_str(&format!("{decl}\nsubmenu='Export'")).unwrap()).is_ok(),
+                    valid,
+                    "{api}:{location} submenu"
+                );
+                assert!(
+                    menu(&pkg, toml::from_str(&format!("menu='{location}'\ncommand='undeclared'")).unwrap()).is_err(),
+                    "{api}:{location} undeclared"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tool_window_menus_require_api26_and_group_only_context_entries() {
+        let menus = BUILD_TOOL_MENUS.map(|location| (location, ["^1.25", "^1.26"]));
+        for (location, [before, since]) in menus.into_iter().chain([(DATABASE_TOOLBAR_MENU, ["^1.27", "^1.28"])]) {
+            for (api, valid) in [(before, false), (since, true)] {
+                let source = format!(
+                    "id='checks'\nname='Checks'\nversion='1.0.0'\nengines.openidea='{api}'\n[[contributes.commands]]\nid='check'\ntitle='Check'"
+                );
+                let pkg = Package::new(ide_extension::Manifest::parse(&source).unwrap(), PathBuf::from("/unused"));
+                let decl = format!("menu='{location}'\ncommand='check'\nwhen=\"buildNodeKind == 'project'\"");
+                let parsed = |decl: &str| menu(&pkg, toml::from_str(decl).unwrap()).is_ok();
+                assert_eq!(parsed(&decl), valid, "{api}:{location}");
+                let grouped = valid && location.ends_with(".context");
+                assert_eq!(parsed(&format!("{decl}\nsubmenu='Checks'")), grouped, "{api}:{location} submenu");
+                assert!(!parsed(&format!("menu='{location}'\ncommand='undeclared'")), "{api}:{location} undeclared");
+            }
+        }
+    }
+
+    #[test]
     fn database_table_menu_requires_api20_and_a_declared_command() {
         use ide_extension::{Manifest, Package};
         for (api, valid) in [("^1.19", false), ("^1.20", true)] {
@@ -2633,6 +2883,40 @@ command='picker'"#;
         assert!(menu(&pkg("^1.19"), decl()).is_ok());
         let grouped = toml::from_str("menu='openIn'\ncommand='show'\nsubmenu='BPMN'").unwrap();
         assert!(menu(&pkg("^1.19"), grouped).unwrap_err().contains("only for context menus"));
+    }
+
+    #[test]
+    fn markdown_code_block_menu_requires_api_1_28_and_editor_read_and_takes_no_submenu_or_view() {
+        let pkg_with = |api: &str, capabilities: &str| {
+            let manifest = ide_extension::Manifest::parse(&format!(
+                "id='mermaid'\nname='Mermaid'\nversion='1.0.0'\nengines.openidea='{api}'\n[capabilities]\nrequired=[{capabilities}]\n[[contributes.commands]]\nid='edit'\ntitle='Edit diagram'"
+            ))
+            .unwrap();
+            Package::new(manifest, std::path::PathBuf::from("/unused"))
+        };
+        let pkg = |api: &str| pkg_with(api, "'editor.read'");
+        let decl = || {
+            toml::from_str(
+                "menu='markdown.codeBlock'\ncommand='edit'\nwhen=\"markdownCodeBlockLang == 'mermaid' && !markdownCodeBlockReadOnly\"",
+            )
+            .unwrap()
+        };
+        assert!(menu(&pkg("^1.27"), decl()).unwrap_err().contains("1.28"));
+        assert!(menu(&pkg("^1.28"), decl()).is_ok());
+        assert!(menu(&pkg_with("^1.28", ""), decl()).unwrap_err().contains("editor.read"));
+        let primary = toml::from_str(
+            "menu='markdown.codeBlock'\ncommand='edit'\nprimary=true\nwhen=\"markdownCodeBlockLang == 'mermaid'\"",
+        )
+        .unwrap();
+        assert!(menu(&pkg("^1.28"), primary).is_ok());
+        let primary_elsewhere = toml::from_str("menu='editor.title'\ncommand='edit'\nprimary=true").unwrap();
+        assert!(menu(&pkg("^1.28"), primary_elsewhere).unwrap_err().contains("markdown.codeBlock"));
+        let grouped = toml::from_str("menu='markdown.codeBlock'\ncommand='edit'\nsubmenu='Diagrams'").unwrap();
+        assert!(menu(&pkg("^1.28"), grouped).unwrap_err().contains("only for context menus"));
+        let with_view = toml::from_str("menu='markdown.codeBlock'\ncommand='edit'\nview='preview'").unwrap();
+        assert!(menu(&pkg("^1.28"), with_view).is_err());
+        let undeclared = toml::from_str("menu='markdown.codeBlock'\ncommand='missing'").unwrap();
+        assert!(menu(&pkg("^1.28"), undeclared).is_err());
     }
 
     #[test]
@@ -2751,16 +3035,18 @@ command='picker'"#;
         }
     }
 
+    fn check_settings_fixture(name: &str, source: &str) -> Result<UiDecl, String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures").join(name);
+        let manifest = ide_extension::Manifest::parse(source)?;
+        let decl = manifest.declarations(SETTINGS).into_iter().next().unwrap();
+        settings(&Package::new(manifest, root), decl)
+    }
+
     #[test]
     fn settings_pages_validate_manifest_files_commands_and_api() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/settings-pages");
-        let full = std::fs::read_to_string(root.join("plugin.toml")).unwrap();
-        let check = |source: &str| {
-            let manifest = ide_extension::Manifest::parse(source)?;
-            let decl = manifest.declarations(SETTINGS).into_iter().next().unwrap();
-            settings(&Package::new(manifest, root.clone()), decl)
-        };
-        check(&full).unwrap();
+        let full = include_str!("../../../ide-plugin/tests/fixtures/settings-pages/plugin.toml");
+        let check = |s: &str| check_settings_fixture("settings-pages", s);
+        check(full).unwrap();
         // Pages need API 1.3: without the fixture's 1.19 `[capabilities]`, that is the gate.
         let (start, end) = (full.find("[capabilities]").unwrap(), full.find("[[contributes.commands]]").unwrap());
         let source = format!("{}{}", &full[..start], &full[end..]).replace("^1.19", "^1.3");
@@ -2768,7 +3054,15 @@ command='picker'"#;
         assert_eq!(valid.json["pages"].as_array().unwrap().len(), 2);
         assert_eq!(valid.json["properties"].as_array().unwrap().len(), 3);
         assert_eq!(valid.files.len(), 2);
+        assert_eq!(valid.json["pages"][1]["actions"][0], serde_json::json!({"title":"Test","command":"test"}));
+        assert!(valid.json.get("actions").is_none());
+        let keyed = format!("{source}\nkey = \"profiles\"\n");
+        let current = keyed.replace("^1.3", "^1.28");
+        assert_eq!(check(&current).unwrap().json["pages"][1]["actions"][0]["key"], "profiles");
         for bad in [
+            keyed,
+            current.replace("key = \"profiles\"", "key = \"types\""),
+            format!("{current}\n[[contributes.settings.actions]]\ntitle = \"Test\"\ncommand = \"test\""),
             source.replace("^1.3", "^1.2"),
             source.replace(r#"id = "llm""#, r#"id = "templates""#),
             source.replace(r#"command = "test""#, r#"command = "missing""#),
@@ -2793,6 +3087,32 @@ command='picker'"#;
                 let decl = manifest.declarations(SETTINGS).into_iter().next().unwrap();
                 assert_eq!(settings(&Package::new(manifest, dir.path().to_path_buf()), decl).is_ok(), valid);
             }
+        }
+    }
+
+    #[test]
+    fn settings_actions_validate_single_schema_and_require_api_1_28() {
+        let source = include_str!("../../../ide-plugin/tests/fixtures/mcp-visibility/plugin.toml");
+        let check = |s: &str| check_settings_fixture("mcp-visibility", s);
+        let action = "[[contributes.settings.actions]]\ntitle = \"Toggle\"\ncommand = \"toggle\"\n";
+        let decl = check(&format!("{source}\n{action}")).unwrap();
+        assert_eq!(decl.json["pages"], serde_json::json!([]));
+        assert_eq!(
+            decl.json["actions"],
+            serde_json::json!([
+                {"title":"Toggle MCP tools", "command":"toggle", "key":"mode"},
+                {"title":"Toggle", "command":"toggle"}
+            ])
+        );
+        let footer = source.replace("key = \"mode\"", "");
+        for bad in [
+            footer.replace("^1.28", "^1.27"),
+            source.replace("key = \"mode\"", "key = \"missing\""),
+            source.replace("command = \"toggle\"", "command = \"missing\""),
+            source.replacen("title = \"Toggle MCP tools\"", "title = \"\"", 1),
+            format!("{source}\n{}", action.repeat(32)),
+        ] {
+            assert!(check(&bad).is_err(), "{bad}");
         }
     }
 
@@ -2978,6 +3298,26 @@ schema = "settings.json"
         let table = one(r#"{"type":"array","items":{"type":"object","properties":{"t":{"type":"number","minimum":0,"maximum":2}}}}"#).unwrap();
         assert!(table.accepts(&serde_json::json!([{"t": 1}])));
         assert!(!table.accepts(&serde_json::json!([{"t": 3}])));
+    }
+
+    #[test]
+    fn uri_format_marks_a_string_column() {
+        let table = one(
+            r#"{"type":"array","items":{"type":"object","properties":{"url":{"type":"string","format":"uri"},"user":{"type":"string"}}}}"#,
+        )
+        .unwrap();
+        let url = table.items.as_ref().unwrap().properties.iter().find(|p| p.key == "url").unwrap();
+        assert_eq!(url.format.as_deref(), Some("uri"));
+        let user = table.items.as_ref().unwrap().properties.iter().find(|p| p.key == "user").unwrap();
+        assert_eq!(user.format, None);
+        for (field, error) in [
+            (r#"{"type":"string","format":"url"}"#, "`format` is \"uri\""),
+            (r#"{"type":"integer","format":"uri"}"#, "`format` is for a string setting"),
+            (r#"{"type":"string","format":1}"#, "`format` is \"uri\""),
+        ] {
+            let err = one(field).unwrap_err();
+            assert!(err.contains(error), "{field}\n→ {err}");
+        }
     }
 
     #[test]
@@ -3233,6 +3573,23 @@ web = "web/view.html"
     }
 
     #[test]
+    fn wildcard_frame_ports_are_only_for_exact_http_loopback_hosts() {
+        for origin in ["http://localhost:*", "http://127.0.0.1:*"] {
+            assert_eq!(frame_origin(origin).as_deref(), Ok(origin));
+        }
+        for origin in [
+            "https://example.com:*",
+            "https://localhost:*",
+            "http://127.0.0.2:*",
+            "http://*.localhost:*",
+            "http://localhost.example.com:*",
+            "http://localhost:*/path",
+        ] {
+            assert!(frame_origin(origin).is_err(), "{origin}");
+        }
+    }
+
+    #[test]
     fn web_pages_declare_frames_their_net_capabilities_cover() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("web")).unwrap();
@@ -3281,6 +3638,7 @@ web = "web/view.html"
 
         for (frames, error) in [
             (r#"["https://other.com"]"#, "`net:other.com` capability"),
+            (r#"["http://127.0.0.1:*"]"#, "`net:127.0.0.1` capability"),
             (r#"["https://games.test"]"#, "`net:games.test` capability"),
             (r#"["http://example.com"]"#, "https://, or http:// to localhost"),
             (r#"["ftp://example.com"]"#, "https://, or http:// to localhost"),
@@ -3458,6 +3816,87 @@ web = "web/view.html"
     }
 
     #[test]
+    fn url_handlers_validate_api_hosts_path_prefixes_command_when_and_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = r#"id = "acme.links"
+name = "Acme Links"
+version = "0.1.0"
+engines.openidea = "^1.26"
+wasm = "dist/plugin.wasm"
+[[contributes.commands]]
+id = "open-url"
+title = "Open Link"
+hidden = true
+[[contributes.urlHandlers]]
+hosts = ["Slack.com", "*.slack.com", "files.slack.com"]
+pathPrefixes = ["/archives/", "/docs/", "/canvas/"]
+command = "open-url"
+"#;
+        let check = |source: &str| {
+            let manifest = ide_extension::Manifest::parse(source)?;
+            let decl = manifest.declarations(URL_HANDLERS).into_iter().next().unwrap();
+            url_handler(&Package::new(manifest, dir.path().to_path_buf()), decl)
+        };
+        let valid = check(base).unwrap();
+        assert_eq!(valid.label, "slack.com, *.slack.com, files.slack.com");
+        assert_eq!(valid.json["hosts"], serde_json::json!(["slack.com", "*.slack.com", "files.slack.com"]));
+        assert_eq!(valid.json["pathPrefixes"], serde_json::json!(["/archives/", "/docs/", "/canvas/"]));
+        assert_eq!(valid.json["command"], "open-url");
+        assert_eq!(
+            valid.capabilities,
+            vec![
+                Capability::UrlHandle("slack.com".into()),
+                Capability::UrlHandle("*.slack.com".into()),
+                Capability::UrlHandle("files.slack.com".into()),
+            ]
+        );
+
+        let with_when = format!("{base}when = \"plugin.acme.links.ready\"\n");
+        assert_eq!(check(&with_when).unwrap().json["when"], "plugin.acme.links.ready");
+
+        for (bad, error) in [
+            (base.replace("^1.26", "^1.25"), "1.26"),
+            (base.replace("wasm = \"dist/plugin.wasm\"\n", ""), "needs `wasm`"),
+            (base.replace("command = \"open-url\"", "command = \"missing\""), "\"missing\" is not declared"),
+            (base.replace(r#"hosts = ["Slack.com", "*.slack.com", "files.slack.com"]"#, "hosts = []"), "1–32 hosts"),
+            (
+                base.replace(r#"hosts = ["Slack.com", "*.slack.com", "files.slack.com"]"#, r#"hosts = ["*.com"]"#),
+                "wildcard host",
+            ),
+            (
+                base.replace(r#"hosts = ["Slack.com", "*.slack.com", "files.slack.com"]"#, r#"hosts = ["*"]"#),
+                "leading subdomain wildcard",
+            ),
+            (
+                base.replace(
+                    r#"hosts = ["Slack.com", "*.slack.com", "files.slack.com"]"#,
+                    r#"hosts = ["https://slack.com"]"#,
+                ),
+                "valid domain name",
+            ),
+            (
+                base.replace(
+                    r#"pathPrefixes = ["/archives/", "/docs/", "/canvas/"]"#,
+                    r#"pathPrefixes = ["archives/"]"#,
+                ),
+                "start with '/'",
+            ),
+            (
+                base.replace(
+                    r#"pathPrefixes = ["/archives/", "/docs/", "/canvas/"]"#,
+                    r#"pathPrefixes = ["/docs?a=1"]"#,
+                ),
+                "must not contain whitespace",
+            ),
+            (format!("{base}when = \"a &&\"\n"), "when"),
+            (format!("{base}extra = true\n"), "extra"),
+        ] {
+            let err = check(&bad).unwrap_err();
+            assert!(err.contains(error), "{bad}\n→ {err}");
+        }
+    }
+
+    #[test]
     fn dialogs_validate_api_title_size_id_and_page() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("web")).unwrap();
@@ -3489,8 +3928,22 @@ height = 600
         // API 1.21: a popup dialog.
         let popup = source.replace("^1.18", "^1.21").replace("height = 600", "height = 600\npopup = true");
         assert_eq!(check(&popup).unwrap().json["popup"], true);
+        // API 1.28: modal dialog dismissed by clicking outside without closing on window blur.
+        let outside =
+            source.replace("^1.18", "^1.28").replace("height = 600", "height = 600\ndismissOnOutsideClick = true");
+        assert_eq!(check(&outside).unwrap().json["dismissOnOutsideClick"], true);
         for (bad, error) in [
             (source.replace("height = 600", "height = 600\npopup = true"), "1.21"),
+            (
+                source.replace("^1.18", "^1.27").replace("height = 600", "height = 600\ndismissOnOutsideClick = true"),
+                "1.28",
+            ),
+            (
+                source
+                    .replace("^1.18", "^1.28")
+                    .replace("height = 600", "height = 600\nmodeless = true\ndismissOnOutsideClick = true"),
+                "modeless",
+            ),
             (source.replace("^1.18", "^1.17"), "1.18"),
             (source.replace("width = 900", "width = 319"), "320–1600"),
             (source.replace("height = 600", "height = 1201"), "`height`"),
@@ -3795,6 +4248,17 @@ title = \"Prepare\"\n"
         let builtin_out = check(builtin).unwrap();
         assert_eq!(builtin_out.label, "s");
         assert!(builtin_out.assets.is_empty());
+
+        // API 1.26: `when` hides the declared item while the clause is false.
+        let gated = "id = \"p\"\nname = \"P\"\nversion = \"0.1.0\"\nengines.openidea = \"^1.26\"\n\n[[contributes.statusBar]]\nid = \"s\"\nicon = \"terminal\"\nwhen = \"workspaceContains:pom.xml\"\n";
+        let gated_out = check(gated).unwrap();
+        assert_eq!(gated_out.json["when"], "workspaceContains:pom.xml");
+        assert!(check(&gated.replace("^1.26", "^1.25")).unwrap_err().contains("new in plugin API 1.26"));
+        assert!(
+            check(&gated.replace("workspaceContains:pom.xml", "workspaceContains:../x"))
+                .unwrap_err()
+                .contains("workspaceContains")
+        );
 
         for (bad, error) in [
             (svg_only.replace("^1.21", "^1.20"), "1.21"),

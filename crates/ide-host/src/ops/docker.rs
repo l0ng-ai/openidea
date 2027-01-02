@@ -4,11 +4,12 @@
 use super::Channel;
 use crate::Host;
 use ide_command::command;
+use ide_core::settings::{ContainerEngine, DockerCliSettings};
 use ide_core::{CancellationToken, IdeError, IdeResult, RequestId};
 use ide_docker::{
-    ComposeOp, ContainerOp, DockerContainer, DockerContainerStats, DockerContainerStatsSample, DockerEndpoint,
-    DockerEvent, DockerImageLayer, DockerLogLine, DockerObject, DockerProcessList, DockerRegistry, DockerSettings,
-    DockerSnapshot, PruneTarget, RegistryAuth,
+    ComposeOp, ComposeService, ContainerOp, DockerContainer, DockerContainerStats, DockerContainerStatsSample,
+    DockerEndpoint, DockerEvent, DockerImageLayer, DockerLogLine, DockerObject, DockerProcessList, DockerRegistry,
+    DockerSettings, DockerSnapshot, PruneTarget,
 };
 use ide_ssh::Tunnel;
 use std::collections::{BTreeMap, HashMap};
@@ -151,6 +152,13 @@ pub async fn docker_remove(
 ) -> IdeResult<()> {
     let endpoint = resolve(host, endpoint).await?;
     host.blocking(move || ide_docker::remove(&endpoint, object, &ids, force)).await
+}
+
+/// Creates a network or volume.
+#[command(trust = trusted)]
+pub async fn docker_create(host: &Host, endpoint: DockerEndpoint, object: DockerObject, name: String) -> IdeResult<()> {
+    let endpoint = resolve(host, endpoint).await?;
+    host.blocking(move || ide_docker::create(&endpoint, object, &name)).await
 }
 
 /// Pretty-printed `docker inspect` JSON.
@@ -318,13 +326,14 @@ pub async fn docker_pull(
     request: RequestId,
     endpoint: DockerEndpoint,
     reference: String,
+    platform: Option<String>,
     on_output: Channel<String>,
 ) -> IdeResult<()> {
     let endpoint = resolve(host, endpoint).await?;
     let data_dir = host.data_dir.clone();
     cancellable(host, request, move |cancel| {
         let auth = ide_docker::auth_for(&data_dir, &reference);
-        ide_docker::pull(&endpoint, &reference, auth.as_ref(), cancel, &|line| {
+        ide_docker::pull(&endpoint, &reference, platform.as_deref(), auth.as_ref(), cancel, &|line| {
             let _ = on_output.send(line);
         })
     })
@@ -392,6 +401,39 @@ pub async fn docker_compose_op(
     .await
 }
 
+/// Runs a Compose service in `replicas` containers.
+#[command(trust = trusted)]
+pub async fn docker_compose_scale(
+    host: &Host,
+    request: RequestId,
+    endpoint: DockerEndpoint,
+    service: ComposeService,
+    replicas: u32,
+    on_output: Channel<String>,
+) -> IdeResult<()> {
+    let endpoint = resolve(host, endpoint).await?;
+    cancellable(host, request, move |cancel| {
+        ide_docker::compose_scale(&endpoint, &service, replicas, cancel, &|line| {
+            let _ = on_output.send(line);
+        })
+    })
+    .await
+}
+
+/// Settings › Docker, on this host. Starts no program.
+#[command(trust = always)]
+pub async fn docker_detect(host: &Host, engine: ContainerEngine) -> IdeResult<ide_docker::DockerDetection> {
+    let saved = host.global_settings.read_effective(|s| s.docker.clone());
+    host.blocking(move || Ok(ide_docker::detect(engine, &saved))).await
+}
+
+/// Settings › Docker › Test, on a choice that is not saved yet.
+#[command(trust = outside_restricted)]
+pub async fn docker_test(host: &Host, window: &str, settings: DockerCliSettings) -> IdeResult<String> {
+    host.require_trust_if_project(window)?;
+    host.blocking(move || ide_docker::test_cli(&settings)).await
+}
+
 /// Docker connections and registries of the project host.
 #[command(trust = always)]
 pub async fn docker_settings(host: &Host) -> IdeResult<DockerSettings> {
@@ -412,22 +454,37 @@ pub async fn docker_set_registry_password(host: &Host, id: String, password: Opt
     host.blocking(move || ide_docker::set_registry_password(&data_dir, &id, password.as_deref())).await
 }
 
-/// Test login to `registry` (`password`, else the saved one) through `endpoint`'s daemon.
+/// Tests `registry`: with a username, logs in with `password` (else the saved one) through
+/// `endpoint`'s daemon; with an empty username, checks anonymous `/v2/` access and otherwise
+/// runs `docker login <registry>` with the Docker CLI's own configuration through the selected
+/// connection. Cancellable via `request`.
 #[command(trust = trusted)]
 pub async fn docker_registry_login(
     host: &Host,
+    request: RequestId,
     endpoint: DockerEndpoint,
     registry: DockerRegistry,
     password: Option<String>,
 ) -> IdeResult<String> {
     let endpoint = resolve(host, endpoint).await?;
+    if registry.username.trim().is_empty() {
+        return cancellable(host, request, move |cancel| {
+            ide_docker::test_registry_connection_cancellable(&endpoint, &registry.address, "", None, cancel)
+        })
+        .await;
+    }
     let data_dir = host.data_dir.clone();
-    host.blocking(move || {
+    cancellable(host, request, move |cancel| {
         let password = password
             .or_else(|| ide_docker::registry_password(&data_dir, &registry.id))
             .ok_or_else(|| IdeError::invalid("enter the registry password"))?;
-        let auth = RegistryAuth { address: registry.address, username: registry.username, password };
-        ide_docker::login(&endpoint, &auth)
+        ide_docker::test_registry_connection_cancellable(
+            &endpoint,
+            &registry.address,
+            &registry.username,
+            Some(&password),
+            cancel,
+        )
     })
     .await
 }
@@ -439,18 +496,21 @@ pub async fn docker_run_env(host: &Host, endpoint: DockerEndpoint) -> IdeResult<
     // A remote project gets them from the server, since its run configurations start on the remote host.
     endpoint.validate()?;
     let endpoint = resolve(host, endpoint).await?;
-    host.blocking(move || Ok(ide_docker::run_env(&endpoint))).await
+    host.blocking(move || ide_docker::run_env(&endpoint)).await
 }
 
 ide_command::domain!(
     docker:
     docker_compose_op,
+    docker_compose_scale,
     docker_container_op,
     docker_container_stats,
     docker_container_stats_stream,
     docker_container_top,
+    docker_create,
     docker_devcontainer_set_limits,
     docker_devcontainer_status,
+    docker_detect,
     docker_disconnect,
     docker_events,
     docker_image_history,
@@ -466,5 +526,6 @@ ide_command::domain!(
     docker_set_registry_password,
     docker_settings,
     docker_snapshot,
+    docker_test,
     docker_volume_sizes,
 );

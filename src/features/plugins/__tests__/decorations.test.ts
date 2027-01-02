@@ -16,6 +16,7 @@ import { handleRuntimeEvent } from "../runtimeUi";
 import { defineCoreUiPoints } from "../corePoints";
 import { syncUiContributions } from "../projection";
 import { projectMarkerIcon } from "../markerIcons";
+import { hideContextMenu, useContextMenuStore } from "@/ui/Menu";
 
 const { openUrl } = vi.hoisted(() => ({ openUrl: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl }));
@@ -79,6 +80,20 @@ it("renders plain annotations, maps them through edits, and withdraws them", () 
   expect(editor.view.dom.querySelector('[title="hover"]')?.textContent).toBe("te");
   setPluginDecorations("test", []);
   expect(editor.view.dom.textContent).not.toContain("<plain>");
+});
+
+it("keeps mapped marks when a notice with the same set id is published or dismissed", () => {
+  setPluginDecorations("test", [set()]);
+  editor.view.dispatch({ changes: { from: 0, insert: "x" } });
+  const banner = {
+    ...set(),
+    items: [],
+    notice: { token: "1", source: "Build", content: { level: "info", text: "Ready", icon: null, actions: [] } },
+  };
+  setPluginDecorations("test", [set(), banner]);
+  expect(editor.view.dom.querySelector('[title="hover"]')?.textContent).toBe("te");
+  setPluginDecorations("test", [set()]);
+  expect(editor.view.dom.querySelector('[title="hover"]')?.textContent).toBe("te");
 });
 
 it("draws inline labels over the character they mark without adding text, and maps them through edits", async () => {
@@ -272,7 +287,7 @@ it("draws a label that would cross the text's right edge leftwards from its char
   });
   const styles = vi
     .spyOn(window, "getComputedStyle")
-    .mockImplementation(() => ({ width: "auto" }) as CSSStyleDeclaration);
+    .mockImplementation(() => ({ width: "auto", getPropertyValue: () => "" }) as unknown as CSSStyleDeclaration);
   const boxes = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement,
   ) {
@@ -1008,6 +1023,57 @@ it("does not run a card action after the document changed", async () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(run).not.toHaveBeenCalled();
   } finally {
+    cleanup();
+  }
+});
+
+it("shows up to four card actions as buttons and no More Actions button", async () => {
+  const card = await openActionHover(Array.from({ length: 4 }, (_, i) => cardAction({ label: `A${i}` })));
+  const buttons = [...card.querySelectorAll<HTMLButtonElement>("button.cm-plugin-card-action")];
+  expect(buttons.map((b) => b.textContent)).toEqual(["A0", "A1", "A2", "A3"]);
+  expect(card.querySelector("button.cm-plugin-card-more")).toBeNull();
+});
+
+it("puts the actions past the third in a More Actions menu that runs them and closes the card", async () => {
+  const actions = Array.from({ length: 8 }, (_, i) =>
+    cardAction({ label: `A${i}`, argument: `token-${i}`, icon: i === 5 ? "run" : null }),
+  );
+  const { card, run, cleanup } = await openCardWithCommand(actions);
+  try {
+    const buttons = [...card.querySelectorAll<HTMLButtonElement>("button.cm-plugin-card-action")];
+    expect(buttons.map((b) => b.textContent)).toEqual(["A0", "A1", "A2"]);
+    const more = card.querySelector<HTMLButtonElement>("button.cm-plugin-card-more")!;
+    expect(more.parentElement).toBe(buttons[0]!.parentElement);
+    expect(more.previousElementSibling).toBe(buttons[2]);
+    expect(more.type).toBe("button");
+    expect(more.getAttribute("aria-label")).toBe("More Actions");
+    expect(more.title).toBe("More Actions");
+    expect(more.getAttribute("aria-haspopup")).toBe("menu");
+    expect(more.querySelector("svg")).not.toBeNull();
+    more.click();
+    const menu = useContextMenuStore.getState().menu!;
+    expect(menu.owner).toBe(more);
+    const items = menu.items as Array<{ label: string; icon?: string; run: () => void }>;
+    expect(items.map((item) => item.label)).toEqual(["A3", "A4", "A5", "A6", "A7"]);
+    expect(items.map((item) => item.icon)).toEqual([undefined, undefined, "run", undefined, undefined]);
+
+    // The menu is drawn outside the card: pointing at it, or Escape in it, keeps the card open.
+    more.setAttribute("data-context-menu-open", "");
+    const outside = document.createElement("div");
+    outside.setAttribute("role", "menu");
+    document.body.append(outside);
+    outside.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 5000, clientY: 5000 }));
+    outside.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(card.isConnected).toBe(true);
+    outside.remove();
+
+    items[2]!.run();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0]!.slice(0, 3)).toEqual(["test", "open-decoration", "token-5"]);
+    expect(card.isConnected).toBe(false);
+  } finally {
+    hideContextMenu();
     cleanup();
   }
 });

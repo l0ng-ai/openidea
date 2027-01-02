@@ -23,7 +23,7 @@ import {
 import { intentionControls } from "@/platform/inspectionControls";
 import type { Settings, SpellScope, TypoContext } from "@/bindings";
 import type { MenuItem } from "@/ui";
-import { setFileDiagnostics } from "./diagnostics";
+import { holdFileDiagnostics, setFileDiagnostics } from "./diagnostics";
 import { docOf } from "./lsp";
 import { rangeToOffsets } from "./positions";
 import { showHint } from "./hint";
@@ -232,7 +232,9 @@ export function spellingIntentions(view: EditorView): ListPopupItem[] {
         {
           id: "spelling.change",
           label: typo.context === "code" ? "Typo: Rename to…" : "Typo: Change to…",
-          icon: "bulb-fix",
+          icon: "bulb",
+          quickFix: true,
+          errorFix: false,
           emphasis: true,
           run: () => changeTo(view, typo),
           submenu: saveSubmenu,
@@ -243,7 +245,9 @@ export function spellingIntentions(view: EditorView): ListPopupItem[] {
     {
       id: "spelling.save",
       label: tx`Save '${typo.word}' to dictionary`,
-      icon: "bulb-fix",
+      icon: "bulb",
+      quickFix: true,
+      errorFix: false,
       run: defaultSaveTarget(view, typo.word),
       submenu: saveSubmenu,
     },
@@ -255,6 +259,7 @@ export function spellingExtension(): Extension {
   const plugin = ViewPlugin.define((view: EditorView) => {
     const doc = docOf(view);
     if (!doc || doc.virtual || !isTauri()) return {};
+    const release = holdFileDiagnostics(doc.path, SPELLING_PRODUCER);
     let timer: ReturnType<typeof setTimeout> | undefined;
     let request: RequestId | null = null;
     let seq = 0;
@@ -335,7 +340,7 @@ export function spellingExtension(): Extension {
         offLibraries();
         seq++;
         cancel();
-        setFileDiagnostics(doc.path, SPELLING_PRODUCER, []);
+        release();
       },
     };
   });

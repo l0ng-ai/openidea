@@ -37,6 +37,7 @@ import {
   T,
   type MenuItem,
 } from "@/ui";
+import { useAgentErrorText } from "./agentErrorText";
 import {
   AgentMasterDetailShell,
   MasterGroup,
@@ -98,6 +99,7 @@ function scopeOf(state: AgentPluginState): McpScope {
 
 export function AgentPluginsPage({ backend = defaultPluginsBackend }: { backend?: PluginsBackend }) {
   const tx = useTx();
+  const errorText = useAgentErrorText();
   const hasTrustedProject = useProject((s) => !!s.project?.root && !!s.project?.trusted);
   const settingsScope = useSettingsMcpScope();
   const defaultInstallScope: McpScope = hasTrustedProject && settingsScope === "workspace" ? "workspace" : "user";
@@ -248,6 +250,7 @@ export function AgentPluginsPage({ backend = defaultPluginsBackend }: { backend?
   const marketLoading = !!marketKey && !!backend.browseMarketplace && marketFetch?.key !== marketKey;
   const marketResult = marketKey && marketFetch?.key === marketKey ? marketFetch.result : null;
   const marketError = marketKey && marketFetch?.key === marketKey ? marketFetch.error : null;
+  const pluginsError = marketError ?? error;
 
   useEffect(() => {
     if (!marketKey || !activeMarketSource || !backend.browseMarketplace) return;
@@ -342,7 +345,7 @@ export function AgentPluginsPage({ backend = defaultPluginsBackend }: { backend?
         <AgentMasterDetailShell
           id="agent-plugins-installed"
           headerControls={headerControls}
-          error={error}
+          error={error && errorText(error)}
           footerNote={tx("Plugin changes apply immediately.")}
           listToolbar={
             <>
@@ -473,7 +476,7 @@ export function AgentPluginsPage({ backend = defaultPluginsBackend }: { backend?
         <AgentMasterDetailShell
           id="agent-plugins-marketplace"
           headerControls={headerControls}
-          error={marketError ?? error}
+          error={pluginsError && errorText(pluginsError)}
           footerNote={tx("Install target follows the selected Global / This project scope.")}
           listToolbar={
             <>
@@ -986,6 +989,7 @@ function CapabilityConsentDialog({
   onClose: () => void;
 }) {
   const tx = useTx();
+  const errorText = useAgentErrorText();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const cap = state.plugin.capabilities;
@@ -1023,8 +1027,8 @@ function CapabilityConsentDialog({
       <div className={styles.dialogBody}>
         <span className={styles.hint}>
           <T>
-            This agent plugin declares local MCP processes, language servers or lifecycle hooks that execute commands
-            when active. Review its capabilities before enabling:
+            This agent plugin declares local MCP processes, language servers, background monitors, extensions or
+            lifecycle hooks that execute commands when active. Review its capabilities before enabling:
           </T>
         </span>
 
@@ -1049,6 +1053,26 @@ function CapabilityConsentDialog({
               <div className={styles.codeLine}>{cmd}</div>
             </div>
           ))}
+          {(cap.monitorCommands ?? []).map((cmd) => (
+            <div key={`monitor:${cmd}`}>
+              <div>
+                <strong>
+                  <T>Background Monitor</T>
+                </strong>
+              </div>
+              <div className={styles.codeLine}>{cmd}</div>
+            </div>
+          ))}
+          {(cap.extensions ?? []).map((path) => (
+            <div key={`extension:${path}`}>
+              <div>
+                <strong>
+                  <T>Copilot Extension</T>
+                </strong>
+              </div>
+              <div className={styles.codeLine}>{path}</div>
+            </div>
+          ))}
           {(cap.hookFiles ?? []).map((hf) => (
             <div key={hf}>
               <div>
@@ -1064,7 +1088,7 @@ function CapabilityConsentDialog({
         {error && (
           <div className={styles.errorBox} role="alert">
             <Icon name="error" size={14} />
-            <span>{error}</span>
+            <span>{errorText(error)}</span>
           </div>
         )}
       </div>
@@ -1090,6 +1114,7 @@ function MarketplacesDialog({
   onClose: () => void;
 }) {
   const tx = useTx();
+  const errorText = useAgentErrorText();
   const [scope, setScope] = useState<McpScope>(defaultScope);
   const [source, setSource] = useState("");
   const [busy, setBusy] = useState(false);
@@ -1221,7 +1246,7 @@ function MarketplacesDialog({
         {error && (
           <div className={styles.errorBox} role="alert">
             <Icon name="error" size={14} />
-            <span>{error}</span>
+            <span>{errorText(error)}</span>
           </div>
         )}
       </div>
@@ -1249,6 +1274,7 @@ function InstallPluginDialog({
   onClose: () => void;
 }) {
   const tx = useTx();
+  const errorText = useAgentErrorText();
   const [source, setSource] = useState(initialSource);
   const [browsing, setBrowsing] = useState(() =>
     Boolean(initialCandidate || (initialSource.trim() && backend.browseMarketplace)),
@@ -1544,7 +1570,9 @@ function InstallPluginDialog({
                   const t = pluginTarget(preview, h.id);
                   return {
                     value: h.id,
-                    label: t?.supported ? tx(h.label) : `${tx(h.label)} — ${t?.reason ?? tx("unsupported manifest")}`,
+                    label: t?.supported
+                      ? tx(h.label)
+                      : `${tx(h.label)} — ${t?.reason ? errorText(t.reason) : tx("unsupported manifest")}`,
                     disabled: !t?.supported,
                   };
                 })}
@@ -1582,6 +1610,16 @@ function InstallPluginDialog({
                   LSP: {cmd}
                 </div>
               ))}
+              {(preview.capabilities.monitorCommands ?? []).map((cmd) => (
+                <div key={`monitor:${cmd}`} className={styles.codeLine}>
+                  Monitor: {cmd}
+                </div>
+              ))}
+              {(preview.capabilities.extensions ?? []).map((path) => (
+                <div key={`extension:${path}`} className={styles.codeLine}>
+                  Extension: {path}
+                </div>
+              ))}
               {(preview.capabilities.hookFiles ?? []).map((hf) => (
                 <div key={hf} className={styles.codeLine}>
                   Hook: {hf}
@@ -1598,7 +1636,9 @@ function InstallPluginDialog({
               <Checkbox
                 checked={approveCaps}
                 onChange={setApproveCaps}
-                label={tx("Approve bundled MCP server, language server and lifecycle hook execution")}
+                label={tx(
+                  "Approve bundled MCP server, language server, monitor, extension and lifecycle hook execution",
+                )}
               />
             )}
             {hasScanWarnings && (
@@ -1621,7 +1661,7 @@ function InstallPluginDialog({
         {error && (
           <div className={styles.errorBox} role="alert">
             <Icon name="error" size={14} />
-            <span>{error}</span>
+            <span>{errorText(error)}</span>
           </div>
         )}
       </div>

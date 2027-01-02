@@ -5,7 +5,7 @@ import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { buildToolRecovery } from "@/platform/buildToolRecovery";
 import { tx, txTemplate } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
-import { playTone } from "@/platform/sound";
+import { playSound } from "@/platform/sound";
 import type { NotificationService } from "./contributions";
 
 export type NotificationLevel = "info" | "warning" | "error";
@@ -13,6 +13,8 @@ export type NotificationLevel = "info" | "warning" | "error";
 export interface IdeNotification {
   id: number;
   key?: string;
+  /** What "Don't Show Again" mutes instead of the key or title (see `NotificationService.notify`). */
+  muteId?: string;
   level: NotificationLevel;
   icon?: string;
   title: string;
@@ -26,6 +28,8 @@ export interface IdeNotification {
   balloon: boolean;
   sticky: boolean;
   suppressGroupAction?: boolean;
+  /** The answer to a command the user ran. */
+  userInitiated?: boolean;
   group: string;
   /** Listed in the Notifications tool window (the group's "Show in tool window"). */
   logged: boolean;
@@ -64,8 +68,8 @@ export function notificationPrefs(group: string): NotificationPrefs {
 }
 
 /** Stable identifier used when muting a single notification with "Don't Show Again". */
-export function notificationSuppressionId(n: { key?: string; title?: string }): string {
-  return n.key ?? n.title ?? "";
+export function notificationSuppressionId(n: { muteId?: string; key?: string; title?: string }): string {
+  return n.muteId ?? n.key ?? n.title ?? "";
 }
 
 /** A notification muted with "Don't Show Again": matched by `id`, listed by `title` (a catalog key unless `verbatim`). */
@@ -118,19 +122,24 @@ export function restoreInProject(root: string, ids: ReadonlySet<string>): MutedN
 }
 
 /** Muted everywhere or in the open project. */
-export function isMuted(n: { key?: string; title?: string }): boolean {
+export function isMuted(n: Parameters<typeof notificationSuppressionId>[0]): boolean {
   const id = notificationSuppressionId(n);
   if (!id) return false;
   const root = useProject.getState().project?.root;
   return [...mutedNotifications(), ...projectMutedNotifications(root)].some((m) => m.id === id);
 }
 
-/** Errors always show; other notifications offer Don't Show Again, which mutes this notification only (Settings › Notifications lists muted ones). */
+/**
+ * Errors and results of the user's own commands always show; other notifications offer Don't Show Again, which
+ * mutes this notification only (Settings › Notifications lists muted ones).
+ */
 export function canSuppress(
-  n: Pick<IdeNotification, "level" | "group" | "key" | "suppressGroupAction"> & Partial<Pick<IdeNotification, "title">>,
+  n: Pick<IdeNotification, "level" | "group" | "muteId" | "key" | "suppressGroupAction"> &
+    Partial<Pick<IdeNotification, "title" | "userInitiated">>,
 ): boolean {
   return (
     n.suppressGroupAction !== false &&
+    !n.userInitiated &&
     n.level !== "error" &&
     notificationPrefs(n.group).display !== "none" &&
     !isMuted(n)
@@ -143,7 +152,10 @@ export function canSuppressInProject(n: Parameters<typeof canSuppress>[0]): bool
 }
 
 /** `muted` with `n` added, replacing an earlier entry. */
-function withMuted(muted: MutedNotification[], n: { key?: string; title?: string; verbatim?: boolean }) {
+function withMuted(
+  muted: MutedNotification[],
+  n: { muteId?: string; key?: string; title?: string; verbatim?: boolean },
+) {
   const id = notificationSuppressionId(n);
   // The title is kept for Settings: a muted notification never shows again to name itself.
   const entry: MutedNotification = { id, title: n.title || id, verbatim: n.verbatim === true };
@@ -151,10 +163,15 @@ function withMuted(muted: MutedNotification[], n: { key?: string; title?: string
 }
 
 /**
- * "Don't Show Again": mutes this notification by key (or title when it has no
- * key) without changing its group setting (Settings › Notifications lists muted ones).
+ * "Don't Show Again": mutes this notification by its mute id (or key, or title when it has
+ * neither) without changing its group setting (Settings › Notifications lists muted ones).
  */
-export async function suppressKey(n: { key?: string; title?: string; verbatim?: boolean }): Promise<void> {
+export async function suppressKey(n: {
+  muteId?: string;
+  key?: string;
+  title?: string;
+  verbatim?: boolean;
+}): Promise<void> {
   const id = notificationSuppressionId(n);
   if (!id) return;
   const muted = withMuted(mutedNotifications(), n);
@@ -164,7 +181,7 @@ export async function suppressKey(n: { key?: string; title?: string; verbatim?: 
 }
 
 /** "Don't Show Again for This Project": as `suppressKey`, in the open project only. */
-export function suppressKeyInProject(n: { key?: string; title?: string; verbatim?: boolean }): void {
+export function suppressKeyInProject(n: { muteId?: string; key?: string; title?: string; verbatim?: boolean }): void {
   const id = notificationSuppressionId(n);
   const root = useProject.getState().project?.root;
   if (!id || !root) return;
@@ -188,11 +205,6 @@ function groupOf(n: { group?: string; key?: string }): string {
   return "system";
 }
 
-/** Short notification chime ("Play sound"). */
-function playSound() {
-  playTone({ fadeSec: 0.25 });
-}
-
 interface NotificationState {
   items: IdeNotification[];
 }
@@ -214,7 +226,57 @@ export function balloonTimeout(n: Pick<IdeNotification, "level" | "sticky" | "lo
   return BALLOON_TIMEOUT[n.level] ?? BALLOON_TIMEOUT.info;
 }
 const MAX_HISTORY = 200;
+/** Balloons on screen at once; extras are dropped from the queue. */
+const MAX_BALLOONS = 3;
 let seq = 0;
+/** Logged balloons defer to the Notifications tool window while it is open. */
+let balloonListOpen = false;
+
+/** Errors and sticky balloons with an action yield only to another sticky balloon. */
+function holdsBalloonSlot(n: Pick<IdeNotification, "level" | "sticky" | "actions">): boolean {
+  return n.level === "error" || (n.sticky && (n.actions?.length ?? 0) > 0);
+}
+
+function balloonCandidates(items: IdeNotification[], listOpen: boolean): IdeNotification[] {
+  return items.filter((n) => n.balloon && (!listOpen || !n.logged));
+}
+
+/** Newest balloons that fit on screen; a later info never pushes out a held slot. */
+export function visibleBalloons(items: IdeNotification[], listOpen: boolean): IdeNotification[] {
+  const candidates = balloonCandidates(items, listOpen);
+  if (candidates.length <= MAX_BALLOONS) return candidates;
+  const visible = candidates.slice(0, MAX_BALLOONS);
+  const visibleIds = new Set(visible.map((n) => n.id));
+  for (const n of candidates) {
+    if (visibleIds.has(n.id) || !holdsBalloonSlot(n)) continue;
+    const victim = [...visible].reverse().find((v) => !v.sticky && v.level !== "error");
+    if (!victim) break;
+    visibleIds.delete(victim.id);
+    visibleIds.add(n.id);
+    visible[visible.findIndex((v) => v.id === victim.id)] = n;
+  }
+  return candidates.filter((n) => visibleIds.has(n.id));
+}
+
+function dropBalloon(items: IdeNotification[], id: number): IdeNotification[] {
+  return items.flatMap((x) => (x.id !== id ? [x] : x.logged ? [{ ...x, balloon: false }] : []));
+}
+
+/** Drops balloons that do not fit among the visible three, as `dismissBalloon` does. */
+function dropOverflowBalloons() {
+  const { items } = useNotifications.getState();
+  const keep = new Set(visibleBalloons(items, balloonListOpen).map((n) => n.id));
+  const drop = balloonCandidates(items, balloonListOpen).filter((n) => !keep.has(n.id));
+  if (!drop.length) return;
+  useNotifications.setState((s) => ({
+    items: drop.reduce((next, n) => dropBalloon(next, n.id), s.items),
+  }));
+}
+
+export function setBalloonListOpen(open: boolean) {
+  balloonListOpen = open;
+  dropOverflowBalloons();
+}
 
 /**
  * OS toasts for a burst of balloons (an external agent editing files while OpenIDEA
@@ -226,11 +288,11 @@ const SYSTEM_TOAST_QUIET_MS = 3000;
 /** A steady stream still raises a summary this often. */
 const SYSTEM_TOAST_MAX_WAIT_MS = 30_000;
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
-let toastBatch: Array<{ title: string; body: string }> = [];
+let toastBatch: Array<{ title: string; body: string; silent: boolean }> = [];
 let toastBatchStart = 0;
 
-function showToast(title: string, body: string) {
-  void call(commands.showSystemNotification(title, body)).catch(() => {});
+function showToast(title: string, body: string, silent: boolean) {
+  void call(commands.showSystemNotification(title, body, silent)).catch(() => {});
 }
 
 /** Ends a quiet period: the toasts held back during it, as one. */
@@ -244,19 +306,23 @@ function flushToasts() {
   const last = batch[batch.length - 1]!;
   const more = batch.length - 1;
   const count = more === 1 ? tx`${more} more notification` : tx`${more} more notifications`;
-  showToast(last.title, more === 0 ? last.body : [last.body, count].filter(Boolean).join("\n"));
+  showToast(
+    last.title,
+    more === 0 ? last.body : [last.body, count].filter(Boolean).join("\n"),
+    batch.every((toast) => toast.silent),
+  );
   // What arrives right after the summary joins the next one.
   toastTimer = setTimeout(flushToasts, SYSTEM_TOAST_QUIET_MS);
 }
 
-function systemToast(title: string, body: string) {
+function systemToast(title: string, body: string, silent: boolean) {
   if (toastTimer === undefined) {
-    showToast(title, body);
+    showToast(title, body, silent);
     toastTimer = setTimeout(flushToasts, SYSTEM_TOAST_QUIET_MS);
     return;
   }
   if (!toastBatch.length) toastBatchStart = Date.now();
-  toastBatch.push({ title, body });
+  toastBatch.push({ title, body, silent });
   clearTimeout(toastTimer);
   const waited = Date.now() - toastBatchStart;
   toastTimer = setTimeout(flushToasts, Math.max(0, Math.min(SYSTEM_TOAST_QUIET_MS, SYSTEM_TOAST_MAX_WAIT_MS - waited)));
@@ -276,6 +342,7 @@ export function notify(n: Parameters<NotificationService["notify"]>[0]): number 
   const item: IdeNotification = {
     id,
     key: n.key,
+    muteId: n.muteId,
     level: n.level,
     icon: n.icon,
     title: n.title,
@@ -287,6 +354,7 @@ export function notify(n: Parameters<NotificationService["notify"]>[0]): number 
     balloon,
     sticky,
     suppressGroupAction: n.suppressGroupAction,
+    userInitiated: n.userInitiated,
     group,
     logged: prefs.log,
   };
@@ -294,16 +362,18 @@ export function notify(n: Parameters<NotificationService["notify"]>[0]): number 
     const rest = n.key ? s.items.filter((x) => x.key !== n.key) : s.items;
     return { items: [item, ...rest].slice(0, MAX_HISTORY) };
   });
+  if (balloon) dropOverflowBalloons();
   // OS toast owns the chime when system notifications are on and the app is backgrounded.
   const systemOn = useProject.getState().settings?.notifications?.systemNotifications !== false;
   const backgrounded = typeof document !== "undefined" && !document.hasFocus();
   const system = n.system !== false;
-  if (balloon && prefs.sound && !n.silent && !(backgrounded && (systemOn || !system))) playSound();
+  if (balloon && prefs.sound && !n.silent && !(backgrounded && (systemOn || !system)))
+    playSound("chime", useProject.getState().settings?.notifications?.volume ?? 50);
   if (balloon && system && isTauri()) {
     // In the UI language, as the balloon shows it; a plugin's own text stays as written.
     const shown = (text: string) => (n.verbatim ? text : txTemplate(text));
     const plain = typeof n.body === "string" ? shown(n.body) : "";
-    systemToast(shown(n.title), plain);
+    systemToast(shown(n.title), plain, n.silent === true);
   }
   return id;
 }
@@ -320,6 +390,7 @@ export function recordNotification(n: {
   body?: string;
   group?: string;
   key?: string;
+  muteId?: string;
   icon?: string;
   verbatim?: boolean;
   suppressGroupAction?: boolean;
@@ -331,6 +402,7 @@ export function recordNotification(n: {
   const item: IdeNotification = {
     id,
     key: n.key,
+    muteId: n.muteId,
     level: n.level,
     icon: n.icon,
     title: n.title,
@@ -354,7 +426,7 @@ export function recordNotification(n: {
 export function dismissBalloon(id: number) {
   useNotifications.setState((s) => ({
     // Unlogged notifications only existed for their balloon.
-    items: s.items.flatMap((x) => (x.id !== id ? [x] : x.logged ? [{ ...x, balloon: false }] : [])),
+    items: dropBalloon(s.items, id),
   }));
 }
 

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { Branch, DefaultPushTarget, LogQuery, RemoteOp } from "@/bindings";
+import type { Branch, DefaultPushTarget, LogQuery, PushSelection, RemoteOp } from "@/bindings";
 
 const mocks = vi.hoisted(() => ({
   ops: [] as Array<{ repo: string | null; op: RemoteOp }>,
@@ -11,12 +11,14 @@ const mocks = vi.hoisted(() => ({
   destinations: new Map<string, DefaultPushTarget>(),
   alternatives: new Map<string, DefaultPushTarget[]>(),
   unconfigured: new Set<string>(),
+  newBranch: new Set<string>(),
   editRemote: vi.fn(),
   defaultTarget: vi.fn(),
   log: vi.fn(),
   changes: vi.fn(),
   logGate: undefined as Promise<void> | undefined,
   ask: vi.fn(),
+  inspect: vi.fn(),
   secondRemote: "fork",
 }));
 
@@ -45,7 +47,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
         return ok({
           head: detached ? null : "feat-x",
           headCommit: detached ?? "c1",
-          upstream: detached ? null : "origin/feat-x",
+          upstream: detached || mocks.newBranch.has(repo) ? null : "origin/feat-x",
           ahead: 1,
           behind: 0,
           operation: null,
@@ -105,6 +107,8 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
         return ok([{ path: `${repo.slice(3)}.txt`, oldPath: null, kind: "modified", before: "c0", after: "c1" }]);
       },
       vcsHasHook: () => ok(false),
+      vcsInspectPush: (repo: string | null, _request: number, selection: PushSelection, live: boolean) =>
+        ok(mocks.inspect(repo, selection, live)),
       vcsRemote: (repo: string | null, _request: number, op: RemoteOp) => {
         mocks.ops.push({ repo, op });
         return repo && mocks.failing.has(repo)
@@ -141,6 +145,7 @@ beforeEach(() => {
   mocks.destinations = new Map();
   mocks.alternatives.clear();
   mocks.unconfigured.clear();
+  mocks.newBranch.clear();
   mocks.editRemote.mockReset();
   mocks.defaultTarget.mockClear();
   mocks.log.mockClear();
@@ -148,6 +153,7 @@ beforeEach(() => {
   mocks.logGate = undefined;
   mocks.ask.mockReset();
   mocks.ask.mockResolvedValue({ button: "force", checked: false });
+  mocks.inspect.mockReset().mockReturnValue(null);
   mocks.secondRemote = "fork";
   notes = [];
   useVcs.setState({ root: "/p", roots: ["/p/a", "/p/b", "/p/c"], repo: "/p/a", remoteBusy: null, available: false });
@@ -420,6 +426,47 @@ it("lists every repository on Push all, checks those with commits, expands none 
   expect(mocks.ops[0]?.repo).toBe("/p/a");
 });
 
+it("keeps Push as the default action for unfetched remote commits and pushes without fetching", async () => {
+  mocks.inspect.mockReturnValue({
+    state: "fetchRequired",
+    localTip: "c1",
+    remoteTip: "r1",
+    remoteCommits: 0,
+  });
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog({ repositories: ["/p/a", "/p/b"] }));
+
+  const push = await screen.findByRole("button", { name: /^Push$/ });
+  expect(push).toBeEnabled();
+  expect(screen.getByText("The selected destinations have new commits that were not fetched.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Fetch$/ })).toBeInTheDocument();
+  expect(screen.getByRole("checkbox", { name: "Force (with lease)" })).toBeDisabled();
+  fireEvent.click(push);
+  await waitFor(() => expect(mocks.ops).toHaveLength(2));
+  expect(mocks.ops.map(({ repo, op }) => [repo, op.op])).toEqual([
+    ["/p/a", "pushSelected"],
+    ["/p/b", "pushSelected"],
+  ]);
+});
+
+it("fetches every unfetched repository from the banner link", async () => {
+  mocks.inspect.mockReturnValue({
+    state: "fetchRequired",
+    localTip: "c1",
+    remoteTip: "r1",
+    remoteCommits: 0,
+  });
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog({ repositories: ["/p/a", "/p/b"] }));
+
+  fireEvent.click(await screen.findByRole("button", { name: /^Fetch$/ }));
+  await waitFor(() => expect(mocks.ops).toHaveLength(2));
+  expect(mocks.ops.map(({ repo, op }) => [repo, op.op])).toEqual([
+    ["/p/a", "fetchPushTarget"],
+    ["/p/b", "fetchPushTarget"],
+  ]);
+});
+
 it("focuses Push once the repositories resolve, not the pane splitter", async () => {
   render(<VcsDialogHost />);
   await act(() => showPushDialog());
@@ -450,6 +497,31 @@ it("selects the current repository on Push for the whole project", async () => {
   expect(await screen.findByText("b.txt")).toBeInTheDocument();
   expect(within(tree).getByRole("treeitem", { selected: true })).toHaveTextContent(/^b/);
   expect(screen.queryByText("a.txt")).toBeNull();
+});
+
+it("leaves a current repository without a remote out of Push for the whole project", async () => {
+  mocks.unconfigured.add("/p/a");
+  mocks.newBranch.add("/p/a");
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog());
+  expect(await screen.findByRole("button", { name: "Define Remote in a" })).toBeInTheDocument();
+  expect(screen.getByRole("checkbox", { name: "a" })).not.toBeChecked();
+  const push = screen.getByRole("button", { name: "Push" });
+  expect(push).toBeEnabled();
+  fireEvent.click(push);
+  await waitFor(() => expect(mocks.ops.map(({ repo }) => repo)).toEqual(["/p/b", "/p/c"]));
+});
+
+it("checks a current repository without a remote when there is nothing else to push", async () => {
+  mocks.unconfigured.add("/p/a");
+  mocks.newBranch.add("/p/a");
+  mocks.upToDate.add("/p/b").add("/p/c");
+  render(<VcsDialogHost />);
+  await act(() => showPushDialog());
+  expect(await screen.findByRole("button", { name: "Define Remote in a" })).toBeInTheDocument();
+  expect(screen.getByRole("checkbox", { name: "a" })).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "b" })).not.toBeChecked();
+  expect(screen.getByRole("button", { name: "Push" })).toBeDisabled();
 });
 
 it("selects another repository when the selected one leaves the reloaded list", async () => {
@@ -735,6 +807,27 @@ it("does not ask about a protected target, which is never forced", async () => {
     ["/p/b", true],
     ["/p/c", true],
   ]);
+});
+
+it("cannot force when every target is protected", async () => {
+  await openPushDialog();
+  const force = screen.getByRole("checkbox", { name: "Force (with lease)" });
+  for (const repo of ["a", "b"])
+    fireEvent.change(screen.getByRole("combobox", { name: `Target branch of ${repo}` }), { target: { value: "main" } });
+  fireEvent.click(force);
+  expect(screen.getByRole("button", { name: "Force Push" })).toBeInTheDocument();
+
+  check("c");
+  expect(force).toBeDisabled();
+  expect(force).not.toBeChecked();
+  expect(screen.getByTitle("Force push to protected branch 'main' is prohibited")).toContainElement(force);
+  fireEvent.click(screen.getByRole("button", { name: "Push" }));
+  await waitFor(() => expect(mocks.ops).toHaveLength(2));
+  expect(forceOf(mocks.ops)).toEqual([
+    ["/p/a", false],
+    ["/p/b", false],
+  ]);
+  expect(mocks.ask).not.toHaveBeenCalled();
 });
 
 it("does not ask without Force", async () => {

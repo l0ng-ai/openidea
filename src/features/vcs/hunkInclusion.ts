@@ -21,10 +21,10 @@ import { tx } from "@/platform/i18n";
 import { commands } from "@/platform/ipc";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { checkOf, hunkIncluded } from "./changes";
-import { useChangelists, withListDefaults } from "./changelists";
+import { inDialogList, useChangelists, withListDefaults } from "./changelists";
 import { stagingAreaOn } from "./staging";
 import { useCommit, type ExcludedHunkLines } from "./commitStore";
-import { hunkKeys } from "./hunks";
+import { hunkKeys, resolveHunkExclusions } from "./hunks";
 import { repoOf, statusOf, useVcs, vcsKindOf } from "./store";
 
 interface Block extends LineHunk {
@@ -73,17 +73,24 @@ const shownField = StateField.define<Block[]>({
   },
 });
 
-/** The effective inclusion of `path` (change list defaults applied). */
-function inclusionOf(path: string) {
+/** The effective inclusion of `path` (the defaults of its change list, or of the Commit dialog's, applied). */
+function inclusionOf(path: string, keys: readonly string[] = []) {
   const fs = statusOf(path);
   // With the staging area, blocks go into the commit by staging them, not by checkboxes. A
   // working copy of another system commits whole files only.
   if (!fs || stagingAreaOn() || vcsKindOf(repoOf(path)) !== "git") return null;
   const { status, root } = useVcs.getState();
-  const { checks, excludedHunks, excludedHunkLines } = useCommit.getState();
-  const effective = withListDefaults(status, root ?? "", useChangelists.getState().state, checks);
+  const { checks, dialogList, excludedHunks, excludedHunkLines } = useCommit.getState();
+  const lists = useChangelists.getState().state;
+  // Another list's file, still shown after the dialog's list changed, is not in this commit.
+  if (dialogList && !inDialogList(fs, root ?? "", lists, dialogList)) return null;
+  const effective = dialogList ? checks : withListDefaults(status, root ?? "", lists, checks);
   const check = checkOf(fs, effective, workflowSettings().vcs.commit.includeChangesByDefault);
-  return { key: fs.path, check, excluded: excludedHunks.get(fs.path), lines: excludedHunkLines.get(fs.path) };
+  return {
+    key: fs.path,
+    check,
+    ...resolveHunkExclusions(keys, excludedHunks.get(fs.path), excludedHunkLines.get(fs.path)),
+  };
 }
 
 export type FileInclusion = {
@@ -119,7 +126,7 @@ function editInclusion(
   all: readonly string[],
   edit: (excluded: Set<string>, lines: Map<string, ExcludedHunkLines>) => void,
 ) {
-  const cur = inclusionOf(path);
+  const cur = inclusionOf(path, all);
   if (!cur) return;
   const excluded = new Set(
     cur.check === "none" ? all : cur.check === "hunks" ? all.filter((key) => cur.excluded?.has(key)) : [],
@@ -171,7 +178,10 @@ export function commitLineTarget(arg: unknown, include?: boolean): CommitLineTar
     !sides.some((side) => Array.isArray(selection[side]))
   )
     return null;
-  const current = inclusionOf(path);
+  const current = inclusionOf(
+    path,
+    view.state.field(blocksField, false)?.map((block) => block.key),
+  );
   if (!current) return null;
   const changes = selectedCommitLines(view, selection);
   const canChange = changes.some(({ block, offsets }) => {
@@ -282,7 +292,8 @@ class InclusionSpacer extends GutterMarker {
 
 const emptySpacer = new InclusionSpacer("");
 const checkboxSpacer = new InclusionSpacer("cm-include-spacer");
-const spacer = (state: EditorState) => (state.field(shownField).length ? checkboxSpacer : emptySpacer);
+export const hasInclusionColumn = (state: EditorState) => !!state.field(shownField, false)?.length;
+const spacer = (state: EditorState) => (hasInclusionColumn(state) ? checkboxSpacer : emptySpacer);
 
 const theme = EditorView.baseTheme({
   ".cm-include-spacer": { minWidth: "var(--h-control-small)" },
@@ -313,7 +324,7 @@ export function inclusionGutter(
 ): Extension {
   let keys: string[] = [];
   function reportInclusion(view: EditorView) {
-    const cur = inclusionOf(path);
+    const cur = inclusionOf(path, keys);
     const blocks = view.state.field(blocksField);
     if (!cur || !blocks.length) return report(null);
     const original = base(view);
@@ -367,6 +378,7 @@ export function inclusionGutter(
         this.unsubscribe = useCommit.subscribe((s, p) => {
           if (
             s.checks !== p.checks ||
+            s.dialogList !== p.dialogList ||
             s.excludedHunks !== p.excludedHunks ||
             s.excludedHunkLines !== p.excludedHunkLines
           )
@@ -414,7 +426,7 @@ export function inclusionGutter(
         const lines = this.view.state.doc.lines;
         const blocks = hunks.map((h, i) => ({ ...h, line: Math.min(h.start, lines - 1), key: keys[i]! }));
         const { state } = this.view;
-        const columnChanges = state.field(shownField).length > 0 !== blocks.length > 0;
+        const columnChanges = hasInclusionColumn(state) !== !!blocks.length;
         this.view.dispatch({ effects: setBlocks.of(blocks), ...(columnChanges ? redrawCaret(state) : {}) });
       }
       destroy() {
@@ -430,7 +442,7 @@ export function inclusionGutter(
   const markers = (view: EditorView) => {
     const blocks = view.state.field(shownField);
     const stale = blocks !== view.state.field(blocksField);
-    const cur = inclusionOf(path);
+    const cur = inclusionOf(path, keys);
     if (!cur || !blocks.length) return RangeSet.empty;
     const doc = view.state.doc;
     const seen = new Set<number>();

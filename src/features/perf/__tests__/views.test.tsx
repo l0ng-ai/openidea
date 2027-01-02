@@ -354,7 +354,7 @@ describe("perf views", () => {
     // Local view omits remote-specific Network card, RTT badge and remote control buttons.
     expect(screen.queryByRole("group", { name: "Network" })).toBeNull();
     expect(screen.queryByText(/RTT/)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Stop Backend" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Stop Project" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Reload Environment" })).toBeNull();
   });
 

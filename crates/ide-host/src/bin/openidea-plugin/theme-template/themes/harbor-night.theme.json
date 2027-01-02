@@ -27,6 +27,7 @@
     "--border-popup": "#2a333f",
     "--border-strong": "#36414f",
     "--border-window": "#36414f",
+    "--border-island": "transparent",
     "--control-off": "#515f72",
 
     // Text
@@ -57,6 +58,8 @@
     "--danger": "#f57e84",
     "--warning": "#d59637",
     "--success": "#6db083",
+    "--bg-run-active": "#338555",
+    "--bg-run-stop": "#c54e58",
     "--db-connected": "#2fe02f",
     "--db-connected-ring": "#1d6b1d",
     "--info": "#4fb0d0",
@@ -136,6 +139,8 @@
     "--border-tab-selected": "#2b9e93",
     "--bg-tab-selected-inactive": "#1f252e",
     "--border-tab-selected-inactive": "#36414f",
+    "--tab-underline-selected": "transparent",
+    "--tab-underline-selected-inactive": "transparent",
     "--bg-tab-hover": "#ffffff17",
     "--border-editor-tabs": "#1f252e",
     "--bg-tree-selected": "#22484b",

@@ -15,19 +15,27 @@ import {
   type CSSProperties,
   type MouseEvent,
 } from "react";
-import { EditorContent, useEditor } from "@tiptap/react";
-import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import type { EditorView } from "@codemirror/view";
 import clsx from "clsx";
 import { editorsFor } from "@/editor/api";
+import { WINDOWS_TEXT_CURSOR } from "@/editor/core/cm/theme";
 import { imageName, saveImage } from "@/editor/core/cm/markdownImages";
+import { usePlatform } from "@/platform/platformInfo";
 import { editorPrefs, useEditorPrefs } from "@/platform/editorSettings";
 import { call, commands } from "@/platform/ipc";
 import { openExternalUrl as openPlatformExternalUrl } from "@/platform/openUrl";
 import { useMarkdownPreviewFontSize } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
-import { setContext } from "@/platform/context";
+import { setContext, useContextKeys } from "@/platform/context";
 import { tx } from "@/platform/i18n";
+import {
+  bindingsFor,
+  keyboardDispatchSuspended,
+  normalizeBinding,
+  registerKeyClaim,
+  strokeOf,
+} from "@/platform/keymap";
 import { wheelZoomStep } from "@/platform/wheelZoom";
 import { maybeEditorService, notifications, registerFontZoomSurface, usePaneShown } from "@/workbench/contributions";
 import { Scrollbar, hideNativeScrollbar, selectableText } from "@/ui";
@@ -40,14 +48,28 @@ import {
   usePreviewHighlights,
 } from "../highlight";
 import { forwardDraftFocus, publishPreviewTop, type LiveMarkdown, useLiveMarkdown } from "../live";
+import { patchSingleCodeBlock, type RenderedCodeBlock, resolveCodeBlockRange } from "../codeBlockRange";
+import { trackMarkdownCopy } from "../markdownCopy";
 import { MarkdownFontZoomIndicator, useMarkdownFontZoomIndicator } from "../MarkdownFontZoomIndicator";
+import { PreviewFind } from "../PreviewFind";
 import { headingLine, resolveLink } from "../render";
+import { syncBalancedTableColumns } from "../tableAutoBalance";
+import { useTableColumnResize } from "../tableColumnWidths";
+import { LinkPopover } from "./LinkPopover";
 import {
-  draftSpacing,
-  markdownToTipTapDoc,
+  findAnchorElementAtPos,
+  findPreviewLinkRange,
+  getLinkRangeForAnchor,
+  resolveLinkEditTarget,
+  type ActiveLinkRange,
+} from "./linkUtils";
+import {
+  matchSourceBlocks,
   minimalTextDiff,
+  parseWithLayout,
   tipTapDocToMarkdown,
   type MarkdownBlockLineRange,
+  type SourceLayout,
 } from "./markdownCodec";
 import { RichEditorHostContext } from "./NodeViews";
 import { anchorOfRichScroll, offsetForRichAnchor } from "./richScroll";
@@ -65,7 +87,7 @@ interface MarkdownRichEditorProps {
 }
 
 function openExternalUrl(url: string) {
-  void openPlatformExternalUrl(url).catch(() => {});
+  void openPlatformExternalUrl(url, { allowHandlers: true }).catch(() => {});
 }
 
 function allowedRootsFor(filePath: string): string[] {
@@ -115,26 +137,41 @@ function richEditorSelectionOf(root: HTMLElement): { text: string; range: Range 
   return { text, range: range.cloneRange() };
 }
 
+/** The nodes as loaded into the editor, with their source if every one of them has it. */
+function loadedSource(editor: Editor, layout: SourceLayout | undefined) {
+  const nodes = editor.state.doc.children;
+  return { editor, nodes, layout: layout?.blocks.length === nodes.length ? layout : undefined };
+}
+
 export function MarkdownRichEditor({ path, filePath, tabId, draftView }: MarkdownRichEditorProps) {
   const shown = usePaneShown();
   const highlightSelection = useEditorPrefs().codeEditing.highlightSelection;
   const setPreviewHighlight = usePreviewHighlights();
+  const editorPaneRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const proseHostRef = useRef<HTMLDivElement>(null);
   const liveText = useLiveMarkdown((s) => s[path]?.text);
   const fontZoom = useLiveMarkdown((s) => s[path]?.fontZoom ?? 0);
   const fontSize = useMarkdownPreviewFontSize();
   const zoomScale = Number((Math.max(4, fontSize + fontZoom) / fontSize).toFixed(4));
+  const focusEditorSurface = useCallback(() => {
+    const editable = proseHostRef.current?.querySelector<HTMLElement>("[contenteditable='true'], .ProseMirror");
+    (editable ?? scrollRef.current)?.focus({ preventScroll: true });
+  }, []);
   const { stepZoom, indicator: zoomIndicator } = useMarkdownFontZoomIndicator(
     path,
     scrollRef,
     fontSize,
     fontZoom,
-    () => {
-      const editable = proseHostRef.current?.querySelector<HTMLElement>("[contenteditable='true']");
-      (editable ?? scrollRef.current)?.focus();
-    },
+    focusEditorSurface,
   );
+  const shortcutFocus = useRef(false);
+  const setShortcutFocus = useCallback((focused: boolean) => {
+    if (shortcutFocus.current === focused) return;
+    shortcutFocus.current = focused;
+    setContext("markdownPreviewShortcutFocus", focused);
+  }, []);
+  useLayoutEffect(() => () => setShortcutFocus(false), [shown, setShortcutFocus]);
 
   const findBackingEditor = useCallback(() => {
     if (draftView) return { view: draftView, readOnly: false };
@@ -155,19 +192,11 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
   const readOnlyRef = useRef<boolean>(readOnly);
 
   const extensions = useMemo(() => createMarkdownTipTapExtensions(), []);
-  const [initial] = useState(() => {
-    const blocks: string[] | undefined = draftView ? [] : undefined;
-    const blockLines: MarkdownBlockLineRange[] = [];
-    const doc = markdownToTipTapDoc(currentSource, blocks, blockLines);
-    return {
-      doc,
-      blocks,
-      blockLines,
-      spacing: blocks && draftSpacing(currentSource, blocks, doc),
-      originals: draftView ? new WeakMap<ProseMirrorNode, string>() : undefined,
-    };
-  });
-  const blockLinesRef = useRef<MarkdownBlockLineRange[]>(initial.blockLines);
+  const [initial] = useState(() => parseWithLayout(currentSource));
+  const blockLinesRef = useRef<MarkdownBlockLineRange[]>(initial.lines);
+  // The nodes as loaded, with their source: unchanged blocks are written back verbatim (e.g. /my_skill in a
+  // draft, or a table in a file) instead of being escaped or reformatted when the user edits a different block.
+  const loadedRef = useRef<ReturnType<typeof loadedSource>>(undefined);
   const scrolledTo = useRef<number | null>(null);
   const restoreRetry = useRef<number | null>(null);
   const restoreAnchor = useRef<LiveMarkdown["previewAnchor"]>(undefined);
@@ -232,6 +261,20 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
           "aria-label": tx("Rich Markdown editor"),
           "aria-readonly": readOnly ? "true" : "false",
           spellcheck: "false",
+          // On Windows use the editor's drawn I-beam like the code editor (#14301); the inline
+          // cursor beats the class rules, while links and controls keep their own cursors.
+          ...(usePlatform.getState().os === "windows" ? { style: `cursor: ${WINDOWS_TEXT_CURSOR}` } : {}),
+        },
+        handleDOMEvents: {
+          // Mod+Click opens the link and leaves the caret alone. ProseMirror would select the whole block, and
+          // a caret entering a table shows its toolbar, which moves the link away before the click.
+          mousedown(pmView, event) {
+            if (event.button !== 0 || !(event.metaKey || event.ctrlKey)) return false;
+            if (!(event.target as HTMLElement | null)?.closest("a[href]")) return false;
+            event.preventDefault();
+            pmView.focus();
+            return true;
+          },
         },
         handlePaste(pmView, event) {
           if (readOnlyRef.current || draftView) return false;
@@ -250,34 +293,60 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
           return false;
         },
       },
-      onCreate({ editor: ed }) {
-        // ProseMirror reuses unchanged nodes. Preserve their literal instructions (e.g. /my_skill)
-        // instead of escaping or reformatting them when the user edits a different block.
-        const { blocks, originals } = initial;
-        if (!blocks || !originals) return;
-        ed.state.doc.forEach((node, _offset, i) => {
-          const raw = blocks[i];
-          if (raw !== undefined) originals.set(node, raw);
-        });
-      },
       onUpdate({ editor: ed }) {
         if (suppressEmitRef.current) return;
-        const { originals } = initial;
+        const loaded = loadedRef.current;
         const nextBlockLines: MarkdownBlockLineRange[] = [];
         const nextMd = tipTapDocToMarkdown(
           ed.getJSON(),
           trailingNewlineRef.current,
-          originals ? (i) => originals.get(ed.state.doc.child(i)) : undefined,
-          initial.spacing,
+          loaded && {
+            layout: loaded.layout,
+            matches: matchSourceBlocks(ed.state.doc.children, loaded.nodes),
+            draft: Boolean(draftView),
+          },
           nextBlockLines,
         );
         blockLinesRef.current = nextBlockLines;
         dirtyAnchorRef.current = true;
         syncToBackingEditorRef.current(nextMd);
+        syncTableColsRef.current();
+        if (scrollRef.current) syncBalancedTableColumns(scrollRef.current);
       },
     },
     [extensions],
   );
+
+  const {
+    handleRef: tableColHandleRef,
+    handleProps: tableColHandleProps,
+    sync: syncTableCols,
+  } = useTableColumnResize(editorPaneRef, scrollRef, filePath, editor);
+  const syncTableColsRef = useRef(syncTableCols);
+  useLayoutEffect(() => {
+    syncTableColsRef.current = syncTableCols;
+  }, [syncTableCols]);
+
+  useLayoutEffect(() => {
+    const root = scrollRef.current;
+    if (!root || !editor) return;
+    syncBalancedTableColumns(root);
+    if (!window.ResizeObserver) return;
+    let lastWidth = root.clientWidth;
+    const observer = new ResizeObserver(() => {
+      const nextWidth = root.clientWidth;
+      if (nextWidth === lastWidth) return;
+      lastWidth = nextWidth;
+      syncBalancedTableColumns(root);
+    });
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [editor, fontSize, fontZoom]);
+
+  useLayoutEffect(() => {
+    if (!editor || loadedRef.current?.editor === editor) return;
+    loadedRef.current = loadedSource(editor, initial.layout);
+  }, [editor, initial]);
 
   useEffect(() => {
     if (editor && draftView && shown) return forwardDraftFocus(editor.view.dom, () => editor.view.focus());
@@ -299,16 +368,33 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
     if (latest === lastSyncedRef.current) return;
     lastSyncedRef.current = latest;
     trailingNewlineRef.current = latest.length === 0 || latest.endsWith("\n");
-    const nextBlockLines: MarkdownBlockLineRange[] = [];
-    const nextDoc = markdownToTipTapDoc(latest, undefined, nextBlockLines);
-    blockLinesRef.current = nextBlockLines;
+    const next = parseWithLayout(latest);
+    blockLinesRef.current = next.lines;
+    const prevScrollTop = scrollRef.current?.scrollTop;
     suppressEmitRef.current = true;
     try {
-      editor.commands.setContent(nextDoc, { emitUpdate: false });
+      if (!patchSingleCodeBlock(editor, next.doc)) {
+        editor.commands.setContent(next.doc, { emitUpdate: false });
+      }
+      loadedRef.current = loadedSource(editor, next.layout);
+      syncTableCols();
+      if (scrollRef.current) {
+        syncBalancedTableColumns(scrollRef.current);
+        if (prevScrollTop !== undefined) scrollRef.current.scrollTop = prevScrollTop;
+      }
     } finally {
       suppressEmitRef.current = false;
     }
-  }, [editor, liveText, findBackingEditor]);
+  }, [editor, liveText, findBackingEditor, syncTableCols]);
+
+  useEffect(() => {
+    if (!editor || draftView) return;
+    const current = () => {
+      const doc = findBackingEditor()?.view.state.doc;
+      return doc?.toString() === lastSyncedRef.current ? doc : undefined;
+    };
+    return trackMarkdownCopy(editor.view.dom, path, current, { editor, lines: blockLinesRef });
+  }, [editor, draftView, path, findBackingEditor]);
 
   const publishCurrentScroll = useCallback(() => {
     const root = scrollRef.current;
@@ -405,16 +491,21 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
     return () => observer.disconnect();
   }, [editor, path, shown, fontZoom, fontSize]);
 
-  const handleLinkClick = useCallback(
-    (e: MouseEvent<HTMLDivElement>) => {
-      const anchor = (e.target as HTMLElement | null)?.closest("a");
-      if (!anchor) return;
-      if (!(e.metaKey || e.ctrlKey) && !readOnly) return;
-      const rawHref = anchor.getAttribute("href") ?? "";
+  const [linkPopover, setLinkPopover] = useState<{
+    mode: "preview" | "edit";
+    target: ActiveLinkRange;
+    anchorEl: HTMLAnchorElement | null;
+  } | null>(null);
+  const dismissedPreviewKeyRef = useRef<string | null>(null);
+  const linkPopoverRef = useRef(linkPopover);
+  useLayoutEffect(() => {
+    linkPopoverRef.current = linkPopover;
+  }, [linkPopover]);
+
+  const openLinkTarget = useCallback(
+    (rawHref: string) => {
       const target = resolveLink(filePath, rawHref);
       if (!target) return;
-      e.preventDefault();
-      e.stopPropagation();
 
       if (target.kind === "external") {
         openExternalUrl(target.url);
@@ -422,7 +513,7 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
       }
       if (target.kind === "anchor" || (target.path === filePath && target.anchor)) {
         const id = target.kind === "anchor" ? target.id : target.anchor!;
-        const headings = e.currentTarget.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6");
+        const headings = scrollRef.current?.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6") ?? [];
         const want = id.toLowerCase().replace(/\s+/g, "-");
         for (const h of headings) {
           const slug = (h.textContent ?? "")
@@ -450,8 +541,127 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
         });
       })();
     },
-    [filePath, readOnly],
+    [filePath],
   );
+
+  const openLinkEditor = useCallback(() => {
+    if (!editor || readOnlyRef.current) return;
+    const current = linkPopoverRef.current;
+    if (current?.mode === "edit") {
+      setLinkPopover(null);
+      editor.commands.focus();
+      return;
+    }
+    if (current?.mode === "preview") {
+      setLinkPopover({ mode: "edit", target: current.target, anchorEl: current.anchorEl });
+      return;
+    }
+    const target = resolveLinkEditTarget(editor.state);
+    const anchorEl = target.isExistingLink ? findAnchorElementAtPos(editor.view, target.from) : null;
+    setLinkPopover({ mode: "edit", target, anchorEl });
+  }, [editor]);
+
+  const closeLinkPopover = useCallback(
+    (focusEditor: boolean) => {
+      setLinkPopover(null);
+      if (focusEditor && editor && !editor.isDestroyed) {
+        editor.commands.focus();
+      }
+    },
+    [editor],
+  );
+
+  const handleLinkClick = useCallback(
+    (e: MouseEvent<HTMLDivElement>) => {
+      const anchor = (e.target as HTMLElement | null)?.closest<HTMLAnchorElement>("a[href]");
+      if (!anchor) return;
+      e.preventDefault();
+      const rawHref = anchor.getAttribute("href") ?? "";
+      if (e.metaKey || e.ctrlKey || readOnly) {
+        e.stopPropagation();
+        openLinkTarget(rawHref);
+        return;
+      }
+      if (!editor) return;
+      const clicked = getLinkRangeForAnchor(editor.view, anchor);
+      if (!clicked) return;
+      dismissedPreviewKeyRef.current = null;
+      setLinkPopover({ mode: "preview", target: clicked, anchorEl: anchor });
+    },
+    [editor, openLinkTarget, readOnly],
+  );
+
+  useEffect(() => {
+    if (!editor || readOnly) return;
+    const linkKey = (range: ActiveLinkRange) => `${range.from}:${range.to}:${range.href}`;
+    const syncPreview = () => {
+      setLinkPopover((cur) => {
+        if (cur?.mode === "edit") return cur;
+        const preview = findPreviewLinkRange(editor.state);
+        if (!preview) {
+          dismissedPreviewKeyRef.current = null;
+          return null;
+        }
+        const key = linkKey(preview);
+        if (dismissedPreviewKeyRef.current === key) return null;
+        if (
+          cur?.mode === "preview" &&
+          cur.anchorEl?.isConnected &&
+          cur.target.from === preview.from &&
+          cur.target.to === preview.to &&
+          cur.target.href === preview.href &&
+          cur.target.text === preview.text
+        ) {
+          return cur;
+        }
+        const anchorEl = findAnchorElementAtPos(editor.view, preview.from);
+        return { mode: "preview", target: preview, anchorEl };
+      });
+    };
+    editor.on("selectionUpdate", syncPreview);
+    editor.on("transaction", syncPreview);
+    return () => {
+      editor.off("selectionUpdate", syncPreview);
+      editor.off("transaction", syncPreview);
+    };
+  }, [editor, readOnly]);
+
+  useEffect(() => {
+    if (!shown || !editor || readOnly) return;
+    // The source editor's Create Link: the same keys do the same thing in both views.
+    const isLinkStroke = (stroke: string | null) =>
+      bindingsFor("markdown.createLink").some((binding) => normalizeBinding(binding) === stroke);
+    const isOwnEvent = (event: KeyboardEvent) => {
+      if (editorPaneRef.current?.closest("[inert]") || useContextKeys.getState().popupOpen) return false;
+      const target = event.target;
+      return target instanceof Node && editor.view.dom.contains(target);
+    };
+    const releaseClaim = registerKeyClaim((event, stroke) => {
+      if (isLinkStroke(stroke) && isOwnEvent(event)) return true;
+      if (event.key === "Escape" && linkPopoverRef.current?.mode === "preview" && isOwnEvent(event)) return true;
+      return false;
+    });
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (keyboardDispatchSuspended() || event.defaultPrevented || event.isComposing) return;
+      if (!isOwnEvent(event)) return;
+      if (isLinkStroke(strokeOf(event))) {
+        event.preventDefault();
+        event.stopPropagation();
+        openLinkEditor();
+      } else if (event.key === "Escape" && linkPopoverRef.current?.mode === "preview") {
+        event.preventDefault();
+        event.stopPropagation();
+        const cur = linkPopoverRef.current.target;
+        dismissedPreviewKeyRef.current = `${cur.from}:${cur.to}:${cur.href}`;
+        setLinkPopover(null);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      releaseClaim();
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [editor, openLinkEditor, readOnly, shown]);
 
   useEffect(() => {
     const root = proseHostRef.current;
@@ -509,31 +719,90 @@ export function MarkdownRichEditor({ path, filePath, tabId, draftView }: Markdow
     };
   }, [path, stepZoom]);
 
-  const hostContext = useMemo(() => ({ filePath, readOnly }), [filePath, readOnly]);
+  const resolveBlockRange = useCallback(
+    (pos: number | undefined) => {
+      if (!editor || pos === undefined) return null;
+      const doc = findBackingEditor()?.view.state.doc ?? useLiveMarkdown.getState()[path]?.text;
+      const rendered: RenderedCodeBlock[] = [];
+      let index = -1;
+      editor.state.doc.descendants((node, at) => {
+        if (node.type.name !== "codeBlock") return;
+        if (at === pos) index = rendered.length;
+        rendered.push({ language: String(node.attrs.language ?? ""), text: node.textContent });
+      });
+      return resolveCodeBlockRange(doc, rendered, index);
+    },
+    [editor, findBackingEditor, path],
+  );
+
+  const hostContext = useMemo(
+    () => ({ filePath, readOnly, resolveCodeBlockRange: resolveBlockRange }),
+    [filePath, readOnly, resolveBlockRange],
+  );
   const surfaceStyle = {
     "--markdown-preview-font-size": `${fontSize}px`,
     "--markdown-font-zoom": `${fontZoom}px`,
     "--markdown-zoom-scale": zoomScale,
   } as CSSProperties;
 
+  const activeLinkPopover = readOnly ? null : linkPopover;
+
   return (
     <RichEditorHostContext.Provider value={hostContext}>
-      <div className={styles.root} style={surfaceStyle} data-markdown-rich-editor="">
-        {editor && <RichToolbar editor={editor} readOnly={readOnly} />}
-        <div className={styles.editorPane}>
+      <div
+        className={styles.root}
+        style={surfaceStyle}
+        data-markdown-rich-editor=""
+        onFocus={() => setShortcutFocus(true)}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setShortcutFocus(false);
+        }}
+      >
+        {editor && (
+          <RichToolbar
+            editor={editor}
+            readOnly={readOnly}
+            linkEditorOpen={activeLinkPopover?.mode === "edit"}
+            onOpenLinkEditor={openLinkEditor}
+          />
+        )}
+        <PreviewFind root={scrollRef} shown={shown} previewOnly onCloseFocus={focusEditorSurface} />
+        <div ref={editorPaneRef} className={styles.editorPane}>
           <div
             ref={scrollRef}
             className={clsx(styles.scroll, hideNativeScrollbar)}
+            tabIndex={-1}
             onClick={handleLinkClick}
             onFocus={() => setContext("markdownPreviewFocus", true)}
             onBlur={(e) => {
-              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("markdownPreviewFocus", false);
+              const related = e.relatedTarget as Element | null;
+              if (!e.currentTarget.contains(related)) {
+                setContext("markdownPreviewFocus", false);
+                if (!related?.closest?.("[data-link-preview-pill]")) {
+                  setLinkPopover((cur) => (cur?.mode === "preview" ? null : cur));
+                }
+              }
             }}
           >
             <div ref={proseHostRef} className={styles.canvas}>
               <EditorContent editor={editor} />
             </div>
           </div>
+          {editor && (
+            <LinkPopover
+              editor={editor}
+              filePath={filePath}
+              readOnly={readOnly}
+              scrollRef={scrollRef}
+              mode={activeLinkPopover?.mode ?? "closed"}
+              target={activeLinkPopover?.target ?? null}
+              anchorEl={activeLinkPopover?.anchorEl ?? null}
+              onOpenEdit={openLinkEditor}
+              onClose={closeLinkPopover}
+              onOpenLink={openLinkTarget}
+            />
+          )}
+          <div ref={tableColHandleRef} {...tableColHandleProps} />
           <Scrollbar target={scrollRef} />
           <MarkdownFontZoomIndicator indicator={zoomIndicator} />
         </div>

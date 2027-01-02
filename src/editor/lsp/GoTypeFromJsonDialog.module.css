@@ -1,0 +1,58 @@
+.dialog {
+  height: 440px;
+}
+
+.dialog > [data-dialog-body] {
+  display: flex;
+  flex-direction: column;
+}
+
+.body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  padding: var(--space-2) var(--space-4);
+  font-size: var(--fs-ui);
+  color: var(--fg);
+}
+
+.field,
+.json {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.json {
+  flex: 1;
+  min-height: 0;
+}
+
+.json > textarea {
+  flex: 1;
+  min-height: 0;
+  resize: none;
+  padding: var(--space-1-5) var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-editor);
+  color: var(--fg-editor);
+  font-family: var(--font-mono);
+  font-size: var(--fs-code);
+  line-height: var(--lh-code);
+}
+
+.json > textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.error {
+  flex: none;
+  color: var(--danger);
+  font-size: var(--fs-small);
+  overflow-wrap: anywhere;
+}

@@ -24,6 +24,7 @@ import { isImeKey } from "@/platform/ime";
 import { usePlatform } from "@/platform/platformInfo";
 
 const RUN_COMMAND = "terminal.runHighlightedCommand";
+const BASIC_COMPLETION = "code.completion";
 
 export type TerminalKeyResult =
   | { kind: "send"; data: string }
@@ -134,6 +135,7 @@ const ALLOWED_ACTION_IDS = new Set([
   "terminal.new",
   "terminal.newInEditor",
   "terminal.find",
+  "tool.pasteFromHistory",
   "terminal.clear",
   "terminal.closeSession",
   "terminal.splitRight",
@@ -196,8 +198,18 @@ export function installTerminalKeys(target: Window = window): () => void {
     // Run Highlighted Command takes its key (⌘↩) only with a recognised command typed; otherwise
     // the key reaches the shell or program as before. Set here, just before the keymap looks.
     const stroke = strokeOf(e);
-    if (stroke && effectiveBindings().some(([b, id]) => id === RUN_COMMAND && b === stroke))
-      setContext("terminalCommandRecognised", session.hasRecognisedCommand);
+    const boundTo = (action: string) => effectiveBindings().some(([b, id]) => id === action && b === stroke);
+    if (stroke && boundTo(RUN_COMMAND)) setContext("terminalCommandRecognised", session.hasRecognisedCommand);
+    // The completion popup's keys, while it is open; the shell's otherwise.
+    const plainKey = !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey;
+    if (
+      (plainKey && session.completion.key(e.key)) ||
+      (stroke && boundTo(BASIC_COMPLETION) && session.completion.open())
+    ) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
     const action = terminalKeyAction(e, session.hasSelection, session.tracksMouse);
     // "Override IDE shortcuts" off: Ctrl+key and Escape reach the IDE keymap first;
     // keys it doesn't bind still get to xterm through its own key handling.

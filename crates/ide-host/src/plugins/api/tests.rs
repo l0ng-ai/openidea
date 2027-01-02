@@ -48,6 +48,17 @@ fn api_with_version(dir: &Path, pins: Arc<RwLock<HashMap<(String, String), Progr
     PluginApi { pkg: Package::new(manifest, dir.to_path_buf()), shared }
 }
 
+fn pending_prompt(api: &PluginApi) -> u64 {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(id) = api.shared.prompts.lock().keys().next().copied() {
+            return id;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn net_questions_are_exclusive_throttled_and_cancelled() {
     let dir = tempfile::tempdir().unwrap();
@@ -67,6 +78,7 @@ fn net_questions_are_exclusive_throttled_and_cancelled() {
             package_hash: "h",
             required: vec![Capability::NetAsk],
             optional: vec![],
+            apis: BTreeMap::new(),
         },
         &[],
         BTreeMap::new(),
@@ -76,14 +88,7 @@ fn net_questions_are_exclusive_throttled_and_cancelled() {
         let cancel = CancellationToken::new();
         std::thread::scope(|scope| {
             let run = scope.spawn(|| api.net_ask(&subject, Some("main"), "::1", &cancel));
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let id = loop {
-                if let Some(id) = api.shared.prompts.lock().keys().next().copied() {
-                    break id;
-                }
-                assert!(Instant::now() < deadline);
-                std::thread::sleep(Duration::from_millis(10));
-            };
+            let id = pending_prompt(&api);
             assert_eq!(api.net_ask(&subject, Some("other"), "other.example", &cancel).unwrap(), None);
             if let Some(answer) = answer {
                 assert!(api.shared.answer_prompt(id, Some(answer)));
@@ -323,6 +328,133 @@ fn storage_quota_counts_utf8_keys_and_values_and_preserves_data_on_failure() {
     api.storage_set(key, Some("small".into())).unwrap();
     api.storage_set("other", Some("value".into())).unwrap();
     assert_eq!(api.storage_get("other").unwrap().as_deref(), Some("value"));
+}
+
+#[test]
+fn storage_get_caches_small_entries_and_updates_on_write_delete_and_invalidate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let api = api(tmp.path(), Arc::default());
+
+    // Missing key is cached as None; writing a small value updates the cache immediately.
+    assert_eq!(api.storage_get("missing").unwrap(), None);
+    api.storage_set("lang", Some("en".into())).unwrap();
+    let storage_dir = api.shared.storage_dir(api.id());
+    assert_eq!(api.storage_get("lang").unwrap().as_deref(), Some("en"));
+
+    // Remove the on-disk file behind the cache's back to prove cached reads skip the filesystem.
+    for entry in std::fs::read_dir(&storage_dir).unwrap().flatten() {
+        std::fs::remove_file(entry.path()).unwrap();
+    }
+    assert_eq!(api.storage_get("lang").unwrap().as_deref(), Some("en"));
+
+    // Updating a small key refreshes both disk and cache; deleting caches None.
+    api.storage_set("lang", Some("fr".into())).unwrap();
+    assert_eq!(api.storage_get("lang").unwrap().as_deref(), Some("fr"));
+    api.storage_set("lang", None).unwrap();
+    assert_eq!(api.storage_get("lang").unwrap(), None);
+
+    // Entries larger than MAX_CACHED_STORAGE_VALUE_BYTES bypass the cache and evict prior small values.
+    api.storage_set("blob", Some("small".into())).unwrap();
+    assert_eq!(api.storage_get("blob").unwrap().as_deref(), Some("small"));
+    let large = "x".repeat(MAX_CACHED_STORAGE_VALUE_BYTES + 1);
+    api.storage_set("blob", Some(large.clone())).unwrap();
+    assert!(!api.shared.storage_cache.lock().get(api.id()).unwrap().entries.contains_key("blob"));
+    assert_eq!(api.storage_get("blob").unwrap().as_deref(), Some(large.as_str()));
+
+    // Invalidation clears cached entries (used on plugin uninstall).
+    api.storage_set("lang", Some("de".into())).unwrap();
+    api.shared.invalidate_plugin_caches(api.id());
+    assert!(api.shared.storage_cache.lock().get(api.id()).unwrap().entries.is_empty());
+    assert_eq!(api.storage_get("lang").unwrap().as_deref(), Some("de"));
+}
+
+#[test]
+fn settings_get_caches_schema_by_ui_revision_and_uses_single_key_lookup() {
+    use std::sync::atomic::AtomicUsize;
+
+    struct CountingWorkspace {
+        full_map_calls: AtomicUsize,
+        single_key_calls: AtomicUsize,
+        value: Mutex<serde_json::Value>,
+    }
+
+    impl PluginWorkspace for CountingWorkspace {
+        fn projects(&self) -> Vec<PathBuf> {
+            Vec::new()
+        }
+        fn buffer_text(&self, _: &Path) -> Option<String> {
+            None
+        }
+        fn document(&self, _: &Path) -> Option<(u64, String)> {
+            None
+        }
+        fn apply_edits(&self, _: &Path, _: u64, _: &[TextEdit], _: bool) -> Result<u64, HostError> {
+            Err(HostError::NotFound("unused".into()))
+        }
+        fn trusted(&self, _: &Path) -> bool {
+            true
+        }
+        fn project_of(&self, _: &str) -> Option<PathBuf> {
+            None
+        }
+        fn publish_diagnostics(&self, _: &str, _: &Path, _: Vec<ide_core::Diagnostic>) -> Result<(), HostError> {
+            Ok(())
+        }
+        fn plugin_settings(&self, _: &str, _: Option<&Path>) -> serde_json::Map<String, serde_json::Value> {
+            self.full_map_calls.fetch_add(1, Ordering::Relaxed);
+            serde_json::Map::new()
+        }
+        fn plugin_setting(&self, _: &str, _: Option<&Path>, key: &str) -> Option<serde_json::Value> {
+            self.single_key_calls.fetch_add(1, Ordering::Relaxed);
+            (key == "enabled").then(|| self.value.lock().clone())
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let api = api(tmp.path(), Arc::default());
+    let workspace = Arc::new(CountingWorkspace {
+        full_map_calls: AtomicUsize::new(0),
+        single_key_calls: AtomicUsize::new(0),
+        value: Mutex::new(serde_json::json!(true)),
+    });
+    *api.shared.workspace.write() = Some(workspace.clone());
+
+    let decl = |default_val: bool| ide_extension::UiContribution {
+        plugin_id: api.id().into(),
+        point: super::super::ui_points::SETTINGS.into(),
+        key: "settings".into(),
+        decl: serde_json::json!({
+            "properties": [
+                {
+                    "key": "enabled",
+                    "type": "boolean",
+                    "title": "Enabled",
+                    "default": default_val
+                },
+                {
+                    "key": "fallback",
+                    "type": "boolean",
+                    "title": "Fallback",
+                    "default": default_val
+                }
+            ]
+        }),
+    };
+
+    let first_guard = api.shared.ui.insert(decl(false));
+    assert_eq!(api.setting(None, "enabled").as_deref(), Some("true"));
+    assert_eq!(api.setting(None, "fallback").as_deref(), Some("false"));
+    assert_eq!(workspace.full_map_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(workspace.single_key_calls.load(Ordering::Relaxed), 2);
+    let rev1 = api.shared.setting_schemas.read().get(api.id()).unwrap().0;
+    assert_eq!(rev1, api.shared.ui.revision());
+
+    // Dropping and re-registering bumps UiStore revision and refreshes the cached schema.
+    drop(first_guard);
+    let _second_guard = api.shared.ui.insert(decl(true));
+    assert_eq!(api.setting(None, "fallback").as_deref(), Some("true"));
+    let rev2 = api.shared.setting_schemas.read().get(api.id()).unwrap().0;
+    assert_ne!(rev1, rev2);
 }
 
 #[test]
@@ -716,6 +848,29 @@ fn run_process_returns_output_when_descendant_holds_pipe() {
     assert!(started.elapsed() < Duration::from_secs(4));
 }
 
+/// Only new variables may be added: the IDE's own PAC proxy must not take a proxy's name.
+#[cfg(unix)]
+#[test]
+fn a_process_call_may_name_a_proxy_over_the_pac_forwarder() {
+    use ide_core::proxy_settings::{ProxyMode, ProxySettings, set_proxy};
+    let _alone = crate::shell_env::tests::PROXY.lock();
+    crate::shell_env::tests::use_forwarder();
+    let tmp = tempfile::tempdir().unwrap();
+    let run = || {
+        let mut cmd = shell("echo $HTTPS_PROXY $https_proxy");
+        cmd.env = vec![("HTTPS_PROXY".into(), "http://mine:1".into())];
+        shell_api(tmp.path()).run_process(cmd, None, None, &CancellationToken::new(), Duration::from_secs(5))
+    };
+    // The user's manual proxy is not the plugin's to replace.
+    set_proxy(ProxySettings { mode: ProxyMode::Manual, host: "manual".into(), ..Default::default() });
+    let refused = run();
+    set_proxy(ProxySettings::default());
+    assert!(matches!(&refused, Err(HostError::Invalid(why)) if why.contains("already exists")), "{refused:?}");
+    if !ide_core::proxy_settings::PROXY_ENV.iter().any(|n| ide_core::process::host_var_os(n).is_some()) {
+        assert_eq!(run().unwrap().stdout, "http://mine:1\n");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn process_output_is_drained_and_retention_is_bounded() {
@@ -802,7 +957,7 @@ fn start_stream_lossless_backpressure_fast_producer() {
     let (api, make_cmd) = test_proc_api(tmp.path());
     let cmd = make_cmd("head -c 65536 /dev/zero | tr '\\0' 'A'", "[Console]::Out.Write('A' * 65536)");
     let options = ProcessOptions { buffer_bytes: Some(4096), max_output_bytes: Some(1 << 20) };
-    let id = api.start_process_stream(cmd, None, None, Some(options)).unwrap();
+    let id = api.start_process_stream(cmd, None, None, Some(options), None).unwrap();
     let mut total_out = String::new();
     let deadline = Instant::now() + Duration::from_secs(10);
     let status = loop {
@@ -829,7 +984,7 @@ fn start_stream_dual_stream_concurrency() {
         "[Console]::Out.Write('O' * 10000); [Console]::Error.Write('E' * 10000)",
     );
     let options = ProcessOptions { buffer_bytes: Some(4096), max_output_bytes: Some(1 << 20) };
-    let id = api.start_process_stream(cmd, None, None, Some(options)).unwrap();
+    let id = api.start_process_stream(cmd, None, None, Some(options), None).unwrap();
     let mut total_stdout = String::new();
     let mut total_stderr = String::new();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -857,7 +1012,7 @@ fn start_stream_total_limit_overflow() {
     let (api, make_cmd) = test_proc_api(tmp.path());
     let cmd = make_cmd("head -c 2097152 /dev/zero | tr '\\0' 'X'", "[Console]::Out.Write('X' * 2097152)");
     let options = ProcessOptions { buffer_bytes: Some(4096), max_output_bytes: Some(1 << 20) };
-    let id = api.start_process_stream(cmd, None, None, Some(options)).unwrap();
+    let id = api.start_process_stream(cmd, None, None, Some(options), None).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut err = None;
     while Instant::now() < deadline {
@@ -886,20 +1041,22 @@ fn run_captured_configurable_limits() {
     let token = CancellationToken::new();
     let cmd = make_cmd("head -c 2097152 /dev/zero | tr '\\0' 'Z'", "[Console]::Out.Write('Z' * 2097152)");
     let opts_ok = ProcessOptions { max_output_bytes: Some(4 << 20), buffer_bytes: None };
-    let out =
-        api.run_process_with_options(cmd.clone(), None, None, &token, Duration::from_secs(10), Some(opts_ok)).unwrap();
+    let out = api
+        .run_process_with_options(cmd.clone(), None, None, &token, Duration::from_secs(10), Some(opts_ok), None)
+        .unwrap();
     assert_eq!(out.status, Some(0));
     assert_eq!(out.stdout.len(), 2097152);
 
     let opts_fail = ProcessOptions { max_output_bytes: Some(1 << 20), buffer_bytes: None };
-    let err =
-        api.run_process_with_options(cmd, None, None, &token, Duration::from_secs(10), Some(opts_fail)).unwrap_err();
+    let err = api
+        .run_process_with_options(cmd, None, None, &token, Duration::from_secs(10), Some(opts_fail), None)
+        .unwrap_err();
     assert!(matches!(err, HostError::Failed(ref msg) if msg.contains("stdout exceeded 1 MiB limit")), "{err}");
 
     // Stderr overflow in run_captured also fails explicitly
     let cmd_err = make_cmd("head -c 2097152 /dev/zero >&2", "[Console]::Error.Write('E' * 2097152)");
     let err = api
-        .run_process_with_options(cmd_err, None, None, &token, Duration::from_secs(10), Some(opts_fail))
+        .run_process_with_options(cmd_err, None, None, &token, Duration::from_secs(10), Some(opts_fail), None)
         .unwrap_err();
     assert!(matches!(err, HostError::Failed(ref msg) if msg.contains("stderr exceeded 1 MiB limit")), "{err}");
 }
@@ -912,7 +1069,7 @@ fn start_stream_wait_drains_producer_larger_than_buffer() {
     // Emits 64 KiB, which is 16x larger than the 4 KiB buffer. Calling wait drains without blocking on pipe.
     let cmd = make_cmd("head -c 65536 /dev/zero | tr '\\0' 'W'", "[Console]::Out.Write('W' * 65536)");
     let options = ProcessOptions { buffer_bytes: Some(4096), max_output_bytes: Some(1 << 20) };
-    let id = api.start_process_stream(cmd, None, None, Some(options)).unwrap();
+    let id = api.start_process_stream(cmd, None, None, Some(options), None).unwrap();
     let chunk = api.wait_process(id, 100_000, Duration::from_secs(10), &token).unwrap();
     assert_eq!(chunk.status, Some(0));
     assert_eq!(chunk.stdout.len(), 65536);
@@ -925,10 +1082,59 @@ fn start_stream_cancellation_terminates_child() {
     let tmp = tempfile::tempdir().unwrap();
     let (api, make_cmd) = test_proc_api(tmp.path());
     let cmd = make_cmd("sleep 60", "Start-Sleep -Seconds 60");
-    let id = api.start_process_stream(cmd, None, None, None).unwrap();
+    let id = api.start_process_stream(cmd, None, None, None, None).unwrap();
     let proc = api.process(id).unwrap();
     api.kill_process(id).unwrap();
     assert!(proc.state.lock().child.try_wait().unwrap().is_some());
+    api.release_process(id);
+}
+
+fn grant_process(api: &PluginApi, subject: &Subject, cap: &Capability) {
+    api.shared.ledger.lock().confirm(
+        &ide_extension::ledger::Request {
+            subject: subject.clone(),
+            plugin_id: api.id(),
+            version: "1.0.0",
+            package_hash: "h",
+            required: vec![cap.clone()],
+            optional: vec![],
+            apis: BTreeMap::new(),
+        },
+        &[],
+        BTreeMap::new(),
+    );
+}
+
+#[test]
+fn program_state_approval_rechecks_consent_and_enables_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (api, make) = test_proc_api(tmp.path());
+    let cmd = make("exit 0", "exit 0");
+    let cap = Capability::Process(cmd.program.clone());
+    let subject = Subject::Installed(api.id().into());
+    let path = api.shared.pins.write().remove(&(api.id().into(), cap.to_string())).unwrap().path;
+    *api.shared.path_var.write() = Arc::new(move || Some(path.parent().unwrap().as_os_str().to_owned()));
+    let cancel = CancellationToken::new();
+    let approve = || api.approve_program(&subject, &cmd.program, "main", &cancel);
+    let confirm = |revoke: bool| {
+        std::thread::scope(|scope| {
+            let call = scope.spawn(approve);
+            let prompt = pending_prompt(&api);
+            if revoke {
+                api.shared.ledger.lock().set(&subject, &cap, false);
+            }
+            assert!(api.shared.answer_prompt(prompt, Some(vec!["allow".into()])));
+            call.join().unwrap()
+        })
+    };
+    grant_process(&api, &subject, &cap);
+    assert!(matches!(confirm(true), Err(HostError::Denied(_))));
+    assert!(api.approved_program(&cmd.program).is_err());
+    grant_process(&api, &subject, &cap);
+    confirm(false).unwrap();
+    assert_eq!(api.program_state(&subject, &cmd.program, None).unwrap(), ProgramState::Ready);
+    assert!(matches!(approve(), Err(HostError::Invalid(_))));
+    let id = api.start_process(cmd, None, Some("main")).unwrap();
     api.release_process(id);
 }
 
@@ -943,8 +1149,7 @@ fn programs_run_only_as_approved() {
     // Allowed while the program was missing: say how to fix it rather than "not granted".
     let err = api.approved_program("lint").unwrap_err().to_string();
     assert!(
-        err.contains("was not found on PATH when this permission was allowed")
-            && err.contains("clear process:lint in Settings › Plugins and select it again"),
+        err.contains("was not found on PATH when this permission was allowed") && err.contains("Reset executable"),
         "{err}"
     );
 
@@ -985,6 +1190,7 @@ fn redirects_check_grants_before_connecting_and_downgrades_require_http() {
             body: None,
             timeout: Duration::from_secs(2),
             grants: vec![Capability::Net("localhost".into())],
+            follow_redirects: true,
         },
         &CancellationToken::new(),
     );
@@ -1033,6 +1239,7 @@ fn fetch_accepts_responses_up_to_16_mib_and_rejects_larger_bodies() {
                 body: None,
                 timeout: Duration::from_secs(10),
                 grants: vec![Capability::Net("127.0.0.1".into())],
+                follow_redirects: true,
             },
             &CancellationToken::new(),
         )
@@ -1051,6 +1258,7 @@ fn fetch_accepts_responses_up_to_16_mib_and_rejects_larger_bodies() {
                 body: None,
                 timeout: Duration::from_secs(10),
                 grants: vec![Capability::Net("127.0.0.1".into())],
+                follow_redirects: true,
             },
             &CancellationToken::new(),
         )
@@ -1125,6 +1333,7 @@ fn fetch_expands_secrets_in_utf8_request_bodies_and_form_encodes_values() {
                 body: Some(form_body),
                 timeout: Duration::from_secs(5),
                 grants: vec![Capability::Net("127.0.0.1".into())],
+                follow_redirects: true,
             },
             &CancellationToken::new(),
         )
@@ -1145,6 +1354,7 @@ fn fetch_expands_secrets_in_utf8_request_bodies_and_form_encodes_values() {
                 body: Some(br#"{"token":"{{secret:raw_tok}}"}"#.to_vec()),
                 timeout: Duration::from_secs(5),
                 grants: vec![Capability::Net("127.0.0.1".into())],
+                follow_redirects: true,
             },
             &CancellationToken::new(),
         )
@@ -1165,6 +1375,7 @@ fn fetch_expands_secrets_in_utf8_request_bodies_and_form_encodes_values() {
                 body: Some(bin.clone()),
                 timeout: Duration::from_secs(5),
                 grants: vec![Capability::Net("127.0.0.1".into())],
+                follow_redirects: true,
             },
             &CancellationToken::new(),
         )
@@ -1183,6 +1394,7 @@ fn fetch_expands_secrets_in_utf8_request_bodies_and_form_encodes_values() {
         body: Some(b"{{secret:refresh}}".to_vec()),
         timeout: Duration::from_secs(1),
         grants: Vec::new(),
+        follow_redirects: true,
     };
     assert!(matches!(api.fetch(request.clone(), &CancellationToken::new()), Err(HostError::Denied(_))));
     assert_eq!(forbidden.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
@@ -1201,6 +1413,7 @@ fn fetch_expands_secrets_in_utf8_request_bodies_and_form_encodes_values() {
             body: Some(b"refresh_token={{secret:unset}}".to_vec()),
             timeout: Duration::from_secs(1),
             grants: vec![Capability::Net("127.0.0.1".into())],
+            follow_redirects: true,
         },
         &CancellationToken::new(),
     );
@@ -1217,6 +1430,7 @@ fn fetch_expands_secrets_in_utf8_request_bodies_and_form_encodes_values() {
             body: Some(bomb),
             timeout: Duration::from_secs(1),
             grants: vec![Capability::Net("127.0.0.1".into())],
+            follow_redirects: true,
         },
         &CancellationToken::new(),
     );
@@ -1320,6 +1534,89 @@ mod workbench_tests {
         }
     }
     #[test]
+    fn program_state_follows_the_effective_pin_and_live_grant() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let api = api(root, true, None);
+        let subject = Subject::Installed(api.id().into());
+        let cap = Capability::Process("lint".into());
+        let state = |cwd| api.program_state(&subject, "lint", cwd).unwrap();
+        assert_eq!(state(None), ProgramState::NotGranted);
+        assert!(matches!(
+            api.approve_program(&subject, "lint", "main", &CancellationToken::new()),
+            Err(HostError::Denied(_))
+        ));
+        grant_process(&api, &subject, &cap);
+        let tool = root.join("lint");
+        assert_eq!(state(None), ProgramState::NotApproved);
+        std::fs::write(&tool, "installed").unwrap();
+        assert_eq!(state(None), ProgramState::NotApproved);
+        let key = (api.id().into(), cap.to_string(), root.to_owned());
+        api.shared.project_pins.write().insert(key, ProgramPin::approve(&tool).unwrap());
+        assert_eq!(state(Some(root)), ProgramState::Ready);
+        assert_eq!(state(None), ProgramState::NotApproved);
+        std::fs::write(&tool, "replaced").unwrap();
+        api.shared.pins.write().insert((api.id().into(), cap.to_string()), ProgramPin::approve(&tool).unwrap());
+        assert_eq!(state(Some(root)), ProgramState::Changed);
+        assert_eq!(state(None), ProgramState::Ready);
+        std::fs::remove_file(&tool).unwrap();
+        assert_eq!(state(None), ProgramState::Changed);
+        api.shared.ledger.lock().set(&subject, &cap, false);
+        assert_eq!(state(Some(root)), ProgramState::NotGranted);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_starts_review_only_the_project_override_and_recheck_revocation() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let api = api(&root, true, None);
+        let subject = Subject::Installed(api.id().into());
+        let cap = Capability::Process("lint".into());
+        grant_process(&api, &subject, &cap);
+        let path = root.join("chosen");
+        std::fs::write(&path, "one").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let original = ide_extension::ledger::approve_program(&path).unwrap();
+        {
+            let mut ledger = api.shared.ledger.lock();
+            ledger.set_binary(&subject, &cap, original.clone());
+            ledger.set_project_binary(&subject, &cap, &root, Some(original));
+        }
+        let pin = ProgramPin::approve(&path).unwrap();
+        api.shared.pins.write().insert((api.id().into(), cap.to_string()), pin.clone());
+        api.shared.project_pins.write().insert((api.id().into(), cap.to_string(), root.clone()), pin);
+        let start = || {
+            let review = ide_plugin::ProcessReview {
+                subject: &subject,
+                client: "main",
+                cancel: &CancellationToken::new(),
+                waited: Default::default(),
+            };
+            api.program_for_start("lint", Some(&root), Some(&review))
+        };
+        std::fs::write(&path, "two").unwrap();
+        std::thread::scope(|scope| {
+            let a = scope.spawn(start);
+            let prompt = pending_prompt(&api);
+            let b = scope.spawn(start);
+            assert!(api.shared.answer_prompt(prompt, Some(vec!["allow".into()])));
+            assert_eq!(a.join().unwrap().unwrap(), path);
+            assert_eq!(b.join().unwrap().unwrap(), path);
+        });
+        assert!(api.approved_program("lint").is_err());
+        std::fs::write(&path, "three").unwrap();
+        std::thread::scope(|scope| {
+            let a = scope.spawn(start);
+            let prompt = pending_prompt(&api);
+            api.shared.ledger.lock().set(&subject, &cap, false);
+            assert!(api.shared.answer_prompt(prompt, Some(vec!["allow".into()])));
+            assert!(matches!(a.join().unwrap(), Err(HostError::Denied(_))));
+        });
+    }
+
+    #[test]
     fn restricted_invocation_denies_process_even_without_a_project_cwd() {
         let tmp = tempfile::tempdir().unwrap();
         let api = api(tmp.path(), false, None);
@@ -1384,6 +1681,52 @@ mod workbench_tests {
         assert!(api.editor_ranges("main", &path, vec![range(1)], true).is_err());
         assert!(api.editor_ranges("other", &path, vec![range(2)], false).is_err());
     }
+    #[test]
+    fn editor_notices_validate_before_replacement_and_dismiss_only_the_seen_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = api(dir.path(), true, None);
+        let path = dir.path().join("a.txt");
+        let notice =
+            ide_plugin::EditorNotice { level: "info".into(), text: "文".repeat(256), icon: None, actions: vec![] };
+        let set = |id: &str, n| api.editor_notice(Some(&path), id, Some(n));
+        let snapshot = || api.shared.decoration_sets()["test"].clone();
+        set("sync", notice.clone()).unwrap();
+        let first = snapshot();
+        let action = ide_plugin::CardAction {
+            icon: None,
+            label: "Go".into(),
+            tooltip: None,
+            command: "unknown".into(),
+            argument: None,
+        };
+        for invalid in [
+            ide_plugin::EditorNotice { text: "文".repeat(257), ..notice.clone() },
+            ide_plugin::EditorNotice { text: "a\u{2028}b".into(), ..notice.clone() },
+            ide_plugin::EditorNotice { actions: vec![action.clone(); 4], ..notice.clone() },
+            ide_plugin::EditorNotice { actions: vec![action], ..notice.clone() },
+            ide_plugin::EditorNotice { icon: Some("x".repeat(4 << 20)), ..notice.clone() },
+        ] {
+            assert!(matches!(set("sync", invalid), Err(HostError::Invalid(_))));
+            assert_eq!(snapshot(), first);
+        }
+        set("sync", notice.clone()).unwrap();
+        let latest = snapshot();
+        assert_eq!(latest.len(), 1);
+        api.shared.dismiss_editor_notice("test", &first[0].notice.as_ref().unwrap().token);
+        assert_eq!(snapshot(), latest);
+        set("other", notice.clone()).unwrap();
+        set("third", notice.clone()).unwrap();
+        assert!(set("fourth", notice.clone()).is_err());
+        api.shared.dismiss_editor_notice("test", &latest[0].notice.as_ref().unwrap().token);
+        assert_eq!(snapshot().len(), 2);
+        set("sync", notice.clone()).unwrap();
+        for i in 3..16 {
+            api.editor_notice(Some(&dir.path().join(i.to_string())), &i.to_string(), Some(notice.clone())).unwrap();
+        }
+        assert!(api.editor_notice(Some(&dir.path().join("b.txt")), "extra", Some(notice)).is_err());
+        assert_eq!(snapshot().len(), 16);
+    }
+
     #[test]
     fn decoration_sets_validate_paths_limits_and_cleanup() {
         let dir = tempfile::tempdir().unwrap();
@@ -1733,6 +2076,7 @@ fn fetch_does_not_redirect_credential_bodies_or_expose_reflected_locations() {
             body: Some(b"refresh_token={{secret:refresh}}".to_vec()),
             timeout: Duration::from_secs(2),
             grants: vec![Capability::Net("localhost".into()), Capability::Net("127.0.0.1".into())],
+            follow_redirects: true,
         };
         let (builder, _) = api.http_request(request.clone()).unwrap();
         assert!(!format!("{builder:?}").contains(secret));
@@ -1805,6 +2149,7 @@ fn fetch_allows_a_granted_follow_up_after_a_redirect_discards_the_secret_body() 
                 body: Some(b"{{secret:refresh}}".to_vec()),
                 timeout: Duration::from_secs(5),
                 grants: vec![Capability::Net("localhost".into()), Capability::Net("127.0.0.1".into())],
+                follow_redirects: true,
             },
             &CancellationToken::new(),
         )
@@ -2041,4 +2386,447 @@ fn refresh_run_configurations_enforces_api_trust_dev_root_markers_and_throttling
     assert!(matches!(api.refresh_run_configurations(None, Some(&trusted_other), None), Err(HostError::Denied(_))));
     api.refresh_run_configurations(None, None, None).unwrap();
     assert_eq!(*ws.invalidated.lock(), vec![trusted_matching.clone()]);
+}
+
+#[test]
+fn a_process_call_is_slow_by_its_start_or_its_run() {
+    let mut stages = ProcessStages::new("a", "git");
+    assert!(!stages.slow(Duration::ZERO));
+    stages.run = Duration::from_secs(4);
+    assert!(!stages.slow(Duration::ZERO), "a few seconds of running are ordinary");
+    assert!(stages.slow(Duration::from_secs(1)));
+    stages.run = Duration::ZERO;
+    stages.spawn = Duration::from_secs(1);
+    assert!(stages.slow(Duration::ZERO), "starting a process takes far less");
+}
+
+mod commit_draft_tests {
+    use super::*;
+    use crate::plugins::{CommitSelection, CommitSelectionRepo};
+    use crate::{Host, HostConfig};
+    use ide_core::ipc_path::to_ipc;
+    use ide_vcs::{CommitOptions, VcsKind};
+    use ide_workspace::SettingsScope;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    fn have(tool: &str) -> bool {
+        Command::new(tool).arg("--version").output().is_ok_and(|out| out.status.success())
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "init.defaultBranch=main", "-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    fn file_url(path: &Path) -> String {
+        let text = path.to_string_lossy().replace('\\', "/");
+        if text.starts_with('/') { format!("file://{text}") } else { format!("file:///{text}") }
+    }
+
+    struct SvnFixture {
+        _tmp: tempfile::TempDir,
+        base: PathBuf,
+        url: String,
+        config: PathBuf,
+    }
+
+    impl SvnFixture {
+        fn new() -> Option<Self> {
+            if !have("svn") || !have("svnadmin") {
+                return None;
+            }
+            let tmp = tempfile::tempdir().unwrap();
+            let base = ide_core::canonicalize(tmp.path()).unwrap();
+            let config = base.join("svn-config");
+            std::fs::create_dir_all(&config).unwrap();
+            std::fs::write(config.join("config"), "[auth]\npassword-stores =\n").unwrap();
+            std::fs::write(config.join("servers"), "[global]\nstore-passwords = no\nstore-auth-creds = no\n").unwrap();
+            std::fs::create_dir_all(base.join("config")).unwrap();
+            std::fs::write(
+                base.join("config/settings.toml"),
+                format!("[vcs.svn]\nuseCustomConfigDir = true\nconfigDir = {:?}\n", config.to_string_lossy()),
+            )
+            .unwrap();
+            assert!(Command::new("svnadmin").arg("create").arg(base.join("repo")).status().unwrap().success());
+            let url = file_url(&base.join("repo"));
+            let fixture = Self { _tmp: tmp, base, url, config };
+            fixture.svn(
+                &fixture.base,
+                &[
+                    "mkdir",
+                    "-q",
+                    "-m",
+                    "layout",
+                    &format!("{}/trunk", fixture.url),
+                    &format!("{}/branches", fixture.url),
+                ],
+            );
+            Some(fixture)
+        }
+
+        fn svn(&self, cwd: &Path, args: &[&str]) -> String {
+            let out = Command::new("svn")
+                .args(args)
+                .args(["--non-interactive", "--config-dir"])
+                .arg(&self.config)
+                .current_dir(cwd)
+                .env_remove("LC_ALL")
+                .env("LC_MESSAGES", "C")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "svn {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        }
+
+        fn checkout(&self, dest: &Path) {
+            self.svn(&self.base, &["checkout", "-q", &format!("{}/trunk", self.url), dest.to_str().unwrap()]);
+        }
+    }
+
+    fn open_host(base: &Path, root: &Path) -> Arc<Host> {
+        let host = Arc::new(Host::new(HostConfig::for_test(base)).with_subversion(false));
+        host.trust.decide(root, true, false).unwrap();
+        let project = host.open_project("main", root).unwrap();
+        project.refresh_backends();
+        host
+    }
+
+    /// A committed `s.txt` in a fresh checkout, modified with `changed`.
+    fn modified_checkout(fx: &SvnFixture, root: &Path, changed: &str) -> PathBuf {
+        fx.checkout(root);
+        let file = root.join("s.txt");
+        std::fs::write(&file, "base\n").unwrap();
+        fx.svn(root, &["add", "-q", "s.txt"]);
+        fx.svn(root, &["commit", "-q", "-m", "base"]);
+        std::fs::write(&file, changed).unwrap();
+        file
+    }
+
+    fn selection(repositories: Vec<(PathBuf, Vec<PathBuf>)>, revision: u64, message: &str) -> CommitSelection {
+        CommitSelection {
+            revision,
+            message: message.into(),
+            amend: false,
+            repositories: repositories
+                .into_iter()
+                .map(|(root, stage)| CommitSelectionRepo {
+                    root: root.into(),
+                    options: CommitOptions { stage: stage.into_iter().map(Into::into).collect(), ..Default::default() },
+                })
+                .collect(),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn commit_draft_reads_an_svn_working_copy_from_the_configured_backend() {
+        let Some(fx) = SvnFixture::new() else { return };
+        let root = fx.base.join("wc");
+        fx.checkout(&root);
+        std::fs::write(root.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        std::fs::write(root.join("b.txt"), "base b\n").unwrap();
+        fx.svn(&root, &["add", "-q", "a.txt", "b.txt"]);
+        fx.svn(&root, &["commit", "-q", "-m", "base"]);
+        let a = root.join("a.txt");
+        let b = root.join("b.txt");
+        std::fs::write(&a, "one\nDO NOT COMMIT\nthree\n").unwrap();
+        std::fs::write(&b, "changed b\n").unwrap();
+
+        let host = open_host(&fx.base, &root);
+        let workspace = HostWorkspace(Arc::downgrade(&host));
+        let draft = commit_draft(
+            &workspace,
+            Some("main"),
+            selection(vec![(root.clone(), vec![a.clone()])], 9, "fix: svn"),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!((draft.revision, draft.message.as_str(), draft.amend), (9, "fix: svn", false));
+        assert_eq!(draft.changes.len(), 1);
+        let change = &draft.changes[0];
+        assert_eq!(change.repository, to_ipc(&root));
+        assert_eq!(change.path, to_ipc(&a));
+        assert_eq!((change.status.as_str(), change.old_path.as_deref(), change.truncated), ("modified", None, false));
+        let diff = change.diff.as_deref().unwrap();
+        assert!(diff.contains("diff --git a/a.txt b/a.txt"), "{diff}");
+        assert!(diff.contains("-two\n+DO NOT COMMIT\n"), "{diff}");
+        assert!(!diff.contains("b.txt"), "only the selected file is in the draft: {diff}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn commit_draft_combines_git_and_svn_roots_and_keeps_svn_working_when_git_is_disabled() {
+        let Some(fx) = SvnFixture::new() else { return };
+        let project = fx.base.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        git(&project, &["init", "-q"]);
+        let g = project.join("g.txt");
+        std::fs::write(&g, "git base\n").unwrap();
+        git(&project, &["add", "."]);
+        git(&project, &["commit", "-qm", "base"]);
+        std::fs::write(&g, "git changed\n").unwrap();
+
+        let parts = project.join("parts");
+        fx.checkout(&parts);
+        let s = parts.join("s.txt");
+        std::fs::write(&s, "svn base\n").unwrap();
+        fx.svn(&parts, &["add", "-q", "s.txt"]);
+        fx.svn(&parts, &["commit", "-q", "-m", "base"]);
+        std::fs::write(&s, "svn changed\n").unwrap();
+
+        let host = open_host(&fx.base, &project);
+        let project_handle = host.project("main").unwrap();
+        assert!(project_handle.backends().iter().any(|b| b.root() == parts && b.kind() == VcsKind::Subversion));
+        let workspace = HostWorkspace(Arc::downgrade(&host));
+        let draft = commit_draft(
+            &workspace,
+            Some("main"),
+            selection(vec![(project.clone(), vec![g.clone()]), (parts.clone(), vec![s.clone()])], 4, "fix: mixed"),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(draft.changes.len(), 2);
+        let git_change = draft.changes.iter().find(|c| c.path == to_ipc(&g)).unwrap();
+        assert_eq!(git_change.repository, to_ipc(&project));
+        assert!(git_change.diff.as_deref().unwrap().contains("+git changed\n"));
+        let svn_change = draft.changes.iter().find(|c| c.path == to_ipc(&s)).unwrap();
+        assert_eq!(svn_change.repository, to_ipc(&parts));
+        assert!(svn_change.diff.as_deref().unwrap().contains("+svn changed\n"));
+
+        project_handle.settings.set(SettingsScope::Project, "vcs.git.enabled", serde_json::json!(false)).unwrap();
+        let svn_only = commit_draft(
+            &workspace,
+            Some("main"),
+            selection(vec![(parts.clone(), vec![s.clone()])], 5, "fix: svn"),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(svn_only.changes.len(), 1);
+        assert_eq!(svn_only.changes[0].path, to_ipc(&s));
+        let err = commit_draft(
+            &workspace,
+            Some("main"),
+            selection(vec![(project.clone(), vec![g.clone()])], 6, "fix: git"),
+            &CancellationToken::new(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, HostError::Failed(ref message) if message.contains("Git integration is disabled")),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn commit_draft_truncates_a_large_svn_diff_at_the_shared_budget() {
+        let Some(fx) = SvnFixture::new() else { return };
+        let root = fx.base.join("big-wc");
+        fx.checkout(&root);
+        let big = root.join("big.txt");
+        std::fs::write(&big, "old\n").unwrap();
+        fx.svn(&root, &["add", "-q", "big.txt"]);
+        fx.svn(&root, &["commit", "-q", "-m", "base"]);
+        std::fs::write(&big, format!("new\n{}\n", "x".repeat(MAX_COMMIT_DIFF + 1024))).unwrap();
+
+        let host = open_host(&fx.base, &root);
+        let workspace = HostWorkspace(Arc::downgrade(&host));
+        let draft = commit_draft(
+            &workspace,
+            Some("main"),
+            selection(vec![(root.clone(), vec![big.clone()])], 1, "fix: big"),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(draft.changes.len(), 1);
+        let change = &draft.changes[0];
+        assert!(change.truncated, "the diff exceeds the shared budget");
+        let diff = change.diff.as_deref().unwrap();
+        assert!(diff.len() <= MAX_COMMIT_DIFF, "{} > {MAX_COMMIT_DIFF}", diff.len());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn commit_draft_finds_a_working_copy_in_an_external_content_root() {
+        let Some(fx) = SvnFixture::new() else { return };
+        let project = fx.base.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let external = fx.base.join("external");
+        let s = modified_checkout(&fx, &external, "external changed\n");
+        let host = open_host(&fx.base, &project);
+        assert!(host.project("main").unwrap().content_roots().is_empty());
+        // An actual projectStructure.contentRoots setting, not a workspace member.
+        let value = serde_json::to_string(&[&external]).unwrap();
+        crate::ops::project::set_settings(
+            &host,
+            "main",
+            SettingsScope::Project,
+            "projectStructure.contentRoots",
+            &value,
+        )
+        .unwrap();
+        let project_handle = host.project("main").unwrap();
+        project_handle.refresh_backends();
+        assert!(project_handle.content_roots().contains(&external));
+        assert!(crate::project::workspace_member_roots(&project_handle.root).is_empty());
+        assert!(project_handle.backends().iter().any(|b| b.root() == external));
+
+        let workspace = HostWorkspace(Arc::downgrade(&host));
+        let draft = commit_draft(
+            &workspace,
+            Some("main"),
+            selection(vec![(external.clone(), vec![s.clone()])], 1, "fix: external"),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(draft.changes.len(), 1);
+        assert_eq!(draft.changes[0].repository, to_ipc(&external));
+        assert_eq!(draft.changes[0].path, to_ipc(&s));
+        assert!(draft.changes[0].diff.as_deref().unwrap().contains("+external changed\n"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn commit_draft_finds_a_checkout_rooted_above_the_project_folder() {
+        let Some(fx) = SvnFixture::new() else { return };
+        let wc = fx.base.join("wc");
+        fx.checkout(&wc);
+        let tracked = wc.join("tracked.txt");
+        std::fs::write(&tracked, "base\n").unwrap();
+        fx.svn(&wc, &["add", "-q", "tracked.txt"]);
+        fx.svn(&wc, &["commit", "-q", "-m", "base"]);
+        std::fs::write(&tracked, "checkout changed\n").unwrap();
+        // An unversioned folder inside the checkout: the working copy root is above the project.
+        let project = wc.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+
+        let host = open_host(&fx.base, &project);
+        let project_handle = host.project("main").unwrap();
+        let backend = project_handle.backends().into_iter().next().expect("the checkout holding the project folder");
+        assert_eq!(backend.root(), wc, "the working copy is rooted above the project");
+
+        let workspace = HostWorkspace(Arc::downgrade(&host));
+        let draft = commit_draft(
+            &workspace,
+            Some("main"),
+            selection(vec![(wc.clone(), vec![tracked.clone()])], 1, "fix: above"),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(draft.changes.len(), 1);
+        assert_eq!(draft.changes[0].repository, to_ipc(&wc));
+        assert_eq!(draft.changes[0].path, to_ipc(&tracked));
+        assert!(draft.changes[0].diff.as_deref().unwrap().contains("+checkout changed\n"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn commit_draft_does_not_read_another_projects_exclusive_svn_backend() {
+        let Some(fx) = SvnFixture::new() else { return };
+        let project_a = fx.base.join("project-a");
+        std::fs::create_dir_all(&project_a).unwrap();
+        let project_b = fx.base.join("project-b");
+        let s = modified_checkout(&fx, &project_b, "b changed\n");
+
+        let host = Arc::new(Host::new(HostConfig::for_test(&fx.base)).with_subversion(false));
+        host.trust.decide(&project_a, true, false).unwrap();
+        host.trust.decide(&project_b, true, false).unwrap();
+        let a = host.open_project("main", &project_a).unwrap();
+        a.refresh_backends();
+        let b = host.open_project("other", &project_b).unwrap();
+        b.refresh_backends();
+        assert!(a.backends().is_empty());
+        assert!(b.backends().iter().any(|backend| backend.root() == project_b));
+
+        let workspace = HostWorkspace(Arc::downgrade(&host));
+        assert!(workspace.vcs_backend_at(Some("main"), &project_b).is_none());
+        assert!(workspace.vcs_backend_at(Some("other"), &project_b).is_some());
+        let err = commit_draft(
+            &workspace,
+            Some("main"),
+            selection(vec![(project_b.clone(), vec![s])], 1, "fix: other"),
+            &CancellationToken::new(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, HostError::NotFound(_)), "not another project's SVN backend: {err:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn commit_draft_prefers_the_calling_project_over_an_inner_restricted_checkout() {
+        let Some(fx) = SvnFixture::new() else { return };
+        let parent = fx.base.join("parent");
+        std::fs::create_dir_all(&parent).unwrap();
+        let inner = parent.join("inner");
+        let s = modified_checkout(&fx, &inner, "inner changed\n");
+
+        // A separate Restricted project opened at the nested checkout must not shadow the
+        // trusted parent window whose scan found that checkout as a nested root.
+        let host = Arc::new(Host::new(HostConfig::for_test(&fx.base)).with_subversion(false));
+        host.trust.decide(&parent, true, false).unwrap();
+        host.trust.decide(&inner, false, false).unwrap();
+        let parent_project = host.open_project("main", &parent).unwrap();
+        parent_project.refresh_backends();
+        let inner_project = host.open_project("inner", &inner).unwrap();
+        inner_project.refresh_backends();
+        assert!(
+            parent_project.backends().iter().any(|b| b.root() == inner),
+            "parent sees the nested working copy; backends={:?}",
+            parent_project.backends().iter().map(|b| b.root().to_path_buf()).collect::<Vec<_>>(),
+        );
+        assert!(inner_project.backends().is_empty(), "the inner project is Restricted");
+        assert!(!inner_project.is_trusted());
+
+        let workspace = HostWorkspace(Arc::downgrade(&host));
+        // The inner project's root is longer and is Restricted; the caller project still owns
+        // the nested checkout it scanned.
+        let draft = commit_draft(
+            &workspace,
+            Some("main"),
+            selection(vec![(inner.clone(), vec![s.clone()])], 1, "fix: overlap"),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(draft.changes.len(), 1);
+        assert_eq!(draft.changes[0].repository, to_ipc(&inner));
+        assert_eq!(draft.changes[0].path, to_ipc(&s));
+        assert!(workspace.vcs_backend_at(Some("main"), &inner).is_some());
+        assert!(workspace.vcs_backend_at(Some("inner"), &inner).is_none());
+    }
+
+    #[test]
+    fn a_cancelled_commit_draft_stops_before_reading_repositories() {
+        struct NoWorkspace;
+        impl PluginWorkspace for NoWorkspace {
+            fn projects(&self) -> Vec<PathBuf> {
+                Vec::new()
+            }
+            fn buffer_text(&self, _: &Path) -> Option<String> {
+                None
+            }
+            fn document(&self, _: &Path) -> Option<(u64, String)> {
+                None
+            }
+            fn apply_edits(&self, _: &Path, _: u64, _: &[ide_core::TextEdit], _: bool) -> Result<u64, HostError> {
+                Err(HostError::NotFound("unused".into()))
+            }
+            fn trusted(&self, _: &Path) -> bool {
+                true
+            }
+            fn project_of(&self, _: &str) -> Option<PathBuf> {
+                None
+            }
+            fn publish_diagnostics(&self, _: &str, _: &Path, _: Vec<ide_core::Diagnostic>) -> Result<(), HostError> {
+                Ok(())
+            }
+        }
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let err = commit_draft(
+            &NoWorkspace,
+            None,
+            selection(vec![(PathBuf::from("/nonexistent"), Vec::new())], 1, "fix: cancelled"),
+            &cancel,
+        )
+        .unwrap_err();
+        assert!(matches!(err, HostError::Cancelled), "{err:?}");
+    }
 }

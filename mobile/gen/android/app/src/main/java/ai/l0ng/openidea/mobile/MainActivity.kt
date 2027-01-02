@@ -19,8 +19,10 @@ class MainActivity : TauriActivity() {
   private var topInsetDp: Float = 0f
   private var connectivityManager: ConnectivityManager? = null
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
-  private var lastNetworkKey: String? = null
+  private var lastNetwork: Network? = null
+  private var lastAddresses: Set<String>? = null
   private var lastOnline: Boolean? = null
+  private var keyboardVisible = false
 
   fun applyTopInset() {
     val webView = webViewRef ?: return
@@ -43,6 +45,18 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  /** The page can't tell from its height: a bubble or split screen is shorter than the display too. */
+  private fun applyKeyboard() {
+    val webView = webViewRef ?: return
+    val visible = keyboardVisible
+    webView.post {
+      webView.evaluateJavascript(
+        "window.dispatchEvent(new CustomEvent('openidea:android-keyboard', { detail: ${visible} }))",
+        null,
+      )
+    }
+  }
+
   private fun isCurrentlyOnline(cm: ConnectivityManager): Boolean {
     val active = cm.activeNetwork ?: return false
     val caps = cm.getNetworkCapabilities(active) ?: return false
@@ -54,26 +68,20 @@ class MainActivity : TauriActivity() {
     connectivityManager = cm
     val callback = object : ConnectivityManager.NetworkCallback() {
       override fun onAvailable(network: Network) {
-        val key = network.toString()
-        val changed = lastNetworkKey != null && lastNetworkKey != key
+        val changed = lastNetwork != null && lastNetwork != network
         val wasOffline = lastOnline == false
-        lastNetworkKey = key
+        lastNetwork = network
+        lastAddresses = null
         lastOnline = true
-        if (changed || wasOffline) {
-          dispatchNetworkChange(online = true, changed = true)
-        }
+        if (changed || wasOffline) dispatchNetworkChange(online = true, changed = true)
       }
 
       override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-        val key = "${network}:${linkProperties.interfaceName}:${linkProperties.linkAddresses.size}"
-        if (lastNetworkKey != null && lastNetworkKey != key) {
-          lastNetworkKey = key
-          lastOnline = true
-          dispatchNetworkChange(online = true, changed = true)
-        } else if (lastNetworkKey == null) {
-          lastNetworkKey = key
-          lastOnline = true
-        }
+        // Also follows every onAvailable. Only losing an address breaks open sockets; gaining one does not.
+        val addresses = linkProperties.linkAddresses.map { it.toString() }.toSet()
+        val changed = lastAddresses?.let { !addresses.containsAll(it) } ?: false
+        lastAddresses = addresses
+        if (changed) dispatchNetworkChange(online = true, changed = true)
       }
 
       override fun onLost(network: Network) {
@@ -160,6 +168,11 @@ class MainActivity : TauriActivity() {
       topInsetDp = safe.top / density
       view.setPadding(safe.left, 0, safe.right, safe.bottom)
       applyTopInset()
+      val visible = insets.isVisible(WindowInsetsCompat.Type.ime())
+      if (visible != keyboardVisible) {
+        keyboardVisible = visible
+        applyKeyboard()
+      }
       WindowInsetsCompat.CONSUMED
     }
     ViewCompat.requestApplyInsets(content)

@@ -1,5 +1,6 @@
 use crate::Host;
 use ide_command::command;
+use ide_core::event::DeploymentConflict;
 use ide_core::{CancellationToken, IdeEvent, IdeResult, IpcPath, RequestId, SharedSink, TaskId};
 use ide_remote::{DeployedPath, DeploymentCoverage, DeploymentRoot, SyncEntry, SyncStep, TransferReport};
 use ide_ssh::{FsConnection, RemoteEntry};
@@ -58,6 +59,131 @@ pub async fn deploy_upload(
     done();
     host.end_request(request);
     r
+}
+
+#[command(trust = trusted)]
+pub async fn deploy_overwrite(
+    window: &str,
+    host: &Host,
+    conflict: DeploymentConflict,
+    revision: Option<String>,
+    request: RequestId,
+) -> IdeResult<TransferReport> {
+    let project = host.project(window)?;
+    let token = host.begin_request(request);
+    let (mut report, done) = progress(project.sink.clone(), "Uploading", token.clone());
+    report(&conflict.remote_path, 0, 1);
+    let result = async {
+        let temp;
+        let content = if let Some(revision) = revision {
+            temp = tempfile::tempdir()?;
+            let file = RevisionFile { path: conflict.path.clone(), revision: Some(revision) };
+            let (source, dir, cancel) = (project.clone(), temp.path().to_path_buf(), token.clone());
+            let (mut files, report) =
+                tokio::task::spawn_blocking(move || revision_contents(&source, vec![file], &dir, &cancel))
+                    .await
+                    .map_err(|e| ide_core::IdeError::internal(e.to_string()))??;
+            let Some((_, content)) = files.pop() else { return Ok(report) };
+            content
+        } else {
+            conflict.path.to_path_buf()
+        };
+        host.remote.overwrite(&project.settings.effective(), &project.root, &conflict, &content, token).await
+    }
+    .await;
+    done();
+    host.end_request(request);
+    result
+}
+
+/// A file as it was in a commit.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RevisionFile {
+    pub path: IpcPath,
+    /// `None`: the commit deleted the file.
+    pub revision: Option<String>,
+}
+
+#[command(trust = trusted)]
+pub async fn deploy_upload_revisions(
+    window: &str,
+    host: &Host,
+    files: Vec<RevisionFile>,
+    server: Option<String>,
+    request: RequestId,
+) -> IdeResult<TransferReport> {
+    // Git Log › Deployment › Upload to…: files as they were in a commit, whatever the working tree has now.
+    let project = host.project(window)?;
+    let token = host.begin_request(request);
+    let (mut report, done) = progress(project.sink.clone(), "Uploading", token.clone());
+    let r = async {
+        let contents = tempfile::tempdir()?;
+        let (source, dir, cancel) = (project.clone(), contents.path().to_path_buf(), token.clone());
+        let (files, left_out) = tokio::task::spawn_blocking(move || revision_contents(&source, files, &dir, &cancel))
+            .await
+            .map_err(|e| ide_core::IdeError::internal(e.to_string()))??;
+        host.remote
+            .upload_contents(
+                &project.settings.effective(),
+                &project.root,
+                server.as_deref(),
+                &files,
+                left_out,
+                token,
+                &mut report,
+            )
+            .await
+    }
+    .await;
+    done();
+    host.end_request(request);
+    r
+}
+
+/// Writes the content of each file into `dir`: `(project file, content)`, and a report of the files
+/// left out (deleted in the commit, a symbolic link) or unreadable.
+fn revision_contents(
+    project: &crate::Project,
+    files: Vec<RevisionFile>,
+    dir: &std::path::Path,
+    cancel: &CancellationToken,
+) -> IdeResult<(Vec<(PathBuf, PathBuf)>, TransferReport)> {
+    let mut report = TransferReport::default();
+    let mut out = Vec::new();
+    for (i, file) in files.into_iter().enumerate() {
+        if cancel.is_cancelled() {
+            return Err(ide_core::IdeError::cancelled());
+        }
+        let path = file.path.to_path_buf();
+        let Some(revision) = file.revision else {
+            report.skipped += 1;
+            continue;
+        };
+        let content = match project.backend_of(&path) {
+            Some(backend) => backend.file_bytes_at(&path, Some(&revision)),
+            None => project.with_log_repo_of(&path, |repo| {
+                if repo.file_mode_at(&path, Some(&revision))?.as_deref() == Some("120000") {
+                    return Ok(None);
+                }
+                // With the content an LFS pointer stands for.
+                repo.file_bytes_at_bounded(&path, &revision, i32::MAX as usize)
+            }),
+        };
+        match content {
+            Ok(Some(bytes)) => {
+                let content = dir.join(i.to_string());
+                std::fs::write(&content, bytes)?;
+                out.push((path, content));
+            }
+            Ok(None) => report.skipped += 1,
+            Err(e) => report.errors.push(ide_remote::TransferError {
+                path: path.strip_prefix(&project.root).unwrap_or(&path).to_string_lossy().replace('\\', "/"),
+                message: e.message,
+            }),
+        }
+    }
+    Ok((out, report))
 }
 
 #[command(trust = trusted)]
@@ -125,6 +251,12 @@ pub async fn deploy_sync(
         .remote
         .sync(&project.settings.effective(), &project.root, server.as_deref(), &steps, token, &mut report)
         .await;
+    // The standalone comparison can close immediately. Keep the decision in the project window.
+    if let Ok(report) = &r
+        && !report.conflicts.is_empty()
+    {
+        project.sink.emit(IdeEvent::DeploymentConflicts { conflicts: report.conflicts.clone() });
+    }
     done();
     host.end_request(request);
     r
@@ -262,10 +394,12 @@ ide_command::domain!(
     deploy_delete_remote,
     deploy_download,
     deploy_info,
+    deploy_overwrite,
     deploy_server_root,
     deploy_sync,
     deploy_test_connection,
     deploy_upload,
+    deploy_upload_revisions,
     remote_delete,
     remote_download_into,
     remote_upload_into,

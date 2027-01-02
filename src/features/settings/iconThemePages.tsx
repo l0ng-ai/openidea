@@ -5,7 +5,9 @@ import {
   type IconThemePreviews,
 } from "@/platform/themes";
 import { registerSettingsPage } from "@/workbench/contributions";
-import { IconThemeSettings } from "./pages/IconThemeSettings";
+import { lazyComponent } from "@/ui/lazy";
+
+const IconThemeSettings = lazyComponent(() => import("./pages/IconThemeSettings").then((m) => m.IconThemeSettings));
 
 function keywords(theme: IconThemeChoice, details: IconThemeDetails): string[] {
   const words = details.settings.flatMap((s) => [

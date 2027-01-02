@@ -1,5 +1,6 @@
 /** ⌘L: "Go to Line:Column" (1-based `line[:col]`). */
 import { useId, useState, type FormEvent } from "react";
+import { revealDiffPosition } from "@/editor/api";
 import { Dialog, Input, T } from "@/ui";
 import { editorController, useEditorStatus, useGotoLine } from "../controller";
 import styles from "./EditorArea.module.css";
@@ -20,16 +21,30 @@ export function GotoLineDialog() {
 }
 
 function GotoLineInner() {
+  const pane = useGotoLine((s) => s.pane);
   const status = useEditorStatus((s) => s.status);
+  const available = !!pane || !!status;
   const coordinatesId = useId();
-  const [value, setValue] = useState(() => (status ? `${status.line + 1}:${status.col + 1}` : ""));
+  const [value, setValue] = useState(() => {
+    if (!pane) return status ? `${status.line + 1}:${status.col + 1}` : "";
+    const head = pane.state.selection.main.head;
+    const line = pane.state.doc.lineAt(head);
+    return `${line.number}:${head - line.from + 1}`;
+  });
   const parsed = parseLineCol(value);
-  const close = () => useGotoLine.setState({ open: false });
+  const close = () => useGotoLine.setState({ open: false, pane: undefined });
   const submit = (e?: FormEvent) => {
     e?.preventDefault();
-    if (!parsed || !status) return;
+    if (!parsed || !available) return;
     close();
-    void editorController().openFile(status.path, { selection: parsed, focus: true });
+    if (pane) {
+      if (!pane.dom.isConnected) return;
+      const line = pane.state.doc.line(Math.min(parsed.line + 1, pane.state.doc.lines));
+      pane.focus();
+      pane.state.facet(revealDiffPosition)?.(pane, line.from + Math.min(parsed.col, line.length));
+    } else if (status) {
+      void editorController().openFile(status.path, { selection: parsed, focus: true });
+    }
   };
   return (
     <Dialog
@@ -38,7 +53,7 @@ function GotoLineInner() {
       title="Go to Line:Column"
       width={340}
       buttons={[
-        { label: "OK", role: "default", disabled: !parsed || !status, onClick: () => submit() },
+        { label: "OK", role: "default", disabled: !parsed || !available, onClick: () => submit() },
         { label: "Cancel", role: "cancel" },
       ]}
     >
@@ -53,10 +68,10 @@ function GotoLineInner() {
           invalid={!!value && !parsed}
           onChange={(e) => setValue(e.target.value)}
           onFocus={(e) => e.currentTarget.select()}
-          aria-describedby={status ? undefined : `${coordinatesId}-hint`}
+          aria-describedby={available ? undefined : `${coordinatesId}-hint`}
           placeholder="line[:column]"
         />
-        {!status && (
+        {!available && (
           <span className={styles.gotoHint} id={`${coordinatesId}-hint`}>
             <T>No active editor</T>
           </span>

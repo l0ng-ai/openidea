@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import clsx from "clsx";
 import { reducedMotion } from "@/platform/motion";
 import { Icon, Spinner } from "@/ui";
-import { triggerHaptic } from "./haptics";
+import { triggerHaptic } from "@/platform/haptics";
 import styles from "./PullToRefresh.module.css";
 
 const PULL_SLOP = 8;
@@ -34,13 +34,14 @@ export function PullToRefresh({
   const [armed, setArmed] = useState(false);
   const refreshingRef = useRef(false);
   const onRefreshRef = useRef(onRefresh);
+  const enabled = !disabled && !!onRefresh;
   useLayoutEffect(() => {
     onRefreshRef.current = onRefresh;
   }, [onRefresh]);
 
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el || disabled || !onRefresh) return;
+    if (!el || !enabled) return;
 
     let start: { id: number; x: number; y: number } | null = null;
     let pulling = false;
@@ -145,8 +146,12 @@ export function PullToRefresh({
       el.removeEventListener("touchmove", onTouchMove);
       el.removeEventListener("touchend", finish);
       el.removeEventListener("touchcancel", finish);
+      if (pulling) {
+        applyTransform(0, true, false);
+        setArmed(false);
+      }
     };
-  }, [disabled, onRefresh]);
+  }, [enabled]);
 
   return (
     <div ref={scrollRef} className={clsx(styles.scroller, className)} onScroll={onScroll}>

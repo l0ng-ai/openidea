@@ -80,6 +80,15 @@ pub async fn window_group_close_tabs(window: WebviewWindow, keep: String, labels
     groups::close_tabs(window.app_handle(), window.label(), &keep, labels)
 }
 
+/// The caller closes its project and then itself (File › Close Project with other windows open):
+/// closing the project leaves it in its tab group. `window_group_cancel_close` takes it back.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn window_group_keep_until_close(window: WebviewWindow) {
+    window.state::<WindowsState>().mark_single_tab_close(window.label());
+}
+
 /// This window kept its project open (unsaved-changes prompt cancelled); stops a batch close.
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -114,6 +123,7 @@ ide_command::desktop_domain!(
     window_group_detach,
     window_group_hibernate,
     window_group_join,
+    window_group_keep_until_close,
     window_group_merge,
     window_group_reorder,
     window_group_restore,

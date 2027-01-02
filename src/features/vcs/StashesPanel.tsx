@@ -10,6 +10,7 @@ import { formatTime, stashLabel } from "./model";
 import { RepoColor } from "./RepoColor";
 import { StashChanges, type StashEntry } from "./StashChanges";
 import { repoName, selectRepo, useVcs } from "./store";
+import toolbarStyles from "@/ui/Toolbar.module.css";
 import styles from "./CommitView.module.css";
 
 const stashIdentity = (stash: StashEntry) => JSON.stringify([stash.repo, stash.id, stash.message, stash.timeMs]);
@@ -177,7 +178,7 @@ export function StashesPanel({ orientation = "vertical" }: { orientation?: "vert
 
   return (
     <div className={styles.changes}>
-      <div className={styles.toolbar} role="toolbar" aria-label={tx("Stashes")}>
+      <div className={clsx(styles.toolbar, toolbarStyles.toolWindowToolbar)} role="toolbar" aria-label={tx("Stashes")}>
         {repos.length > 1 && (
           <Select
             aria-label="Repository"

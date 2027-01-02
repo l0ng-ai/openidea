@@ -173,6 +173,7 @@ async fn roslyn_navigates_into_decompiled_libraries() {
         true,
         true,
         true,
+        false,
         ops::Channel::new(|_| {}),
     )
     .await

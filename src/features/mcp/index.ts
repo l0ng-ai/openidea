@@ -1,12 +1,13 @@
 /** Window snapshots used by the built-in MCP tools. */
 import { activeEditor, onEditorEvent, openEditorPaths, useEditorRegistry } from "@/editor/api";
-import { commands, call, onIdeEvent, ideEventsReady } from "@/platform/ipc";
+import { commands, call, ideEventsReady, isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
 
 import { editorService, registerOverlay, registerStatusItem } from "@/workbench/contributions";
 import { BackgroundStatus } from "./BackgroundStatus";
 import { McpConfirmHost } from "./ConfirmDialog";
+import { dropProposedEdit } from "@/workbench/review/proposedEdit";
 import { denyAll, dropConfirm, handleMcpRequest } from "./requests";
 
 export function activate(): () => void {
@@ -20,8 +21,12 @@ export function activate(): () => void {
     lightEdit: true,
   });
   const offRequests = onIdeEvent("mcpRequest", (e) => void handleMcpRequest(e.id, e.request));
-  const offClosed = onIdeEvent("mcpRequestClosed", (e) => dropConfirm(e.id));
+  const offClosed = onIdeEvent("mcpRequestClosed", (e) => {
+    dropConfirm(e.id);
+    dropProposedEdit(e.id);
+  });
   const ready = () => {
+    if (!isTauri()) return;
     const project = useProject.getState().project;
     if (project && project.trusted !== false)
       void ideEventsReady()
@@ -30,6 +35,7 @@ export function activate(): () => void {
   };
   const unload = () => {
     denyAll();
+    if (!isTauri()) return;
     const project = useProject.getState().project;
     if (project && project.trusted !== false) void call(commands.mcpUiReady(false)).catch(() => {});
   };
@@ -43,6 +49,7 @@ export function activate(): () => void {
   const report = () => {
     if (timer) clearTimeout(timer);
     timer = null;
+    if (!isTauri()) return;
     const project = useProject.getState().project;
     // Restricted Mode refuses these commands; the trust change below reschedules the report.
     if (!project || project.trusted === false) return;
@@ -91,6 +98,7 @@ export function activate(): () => void {
     }
   };
   const schedule = () => {
+    if (!isTauri()) return;
     if (timer) clearTimeout(timer);
     timer = setTimeout(report, 300);
   };

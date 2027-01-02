@@ -13,12 +13,21 @@ import { shortcutLabel } from "@/platform/keymap";
 import { usePlatform, webkitGtkAtLeast } from "@/platform/platformInfo";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
 import type { LocalDataInfo } from "@/bindings";
 import { notifications } from "@/workbench/contributions";
-import { ZOOM_LIMITS } from "@/platform/zoom";
+import {
+  applyPhoneZoom,
+  isPhoneZoomClient,
+  loadPhoneZoom,
+  PHONE_ZOOM_STEPS,
+  savePhoneZoom,
+  ZOOM_LIMITS,
+} from "@/platform/zoom";
 import { customSchemes } from "@/platform/colorScheme";
 import { formatTimestamp } from "@/platform/dateFormat";
-import { Button, Checkbox, IconButton, Input, List, Popup, type SelectOption, T } from "@/ui";
+import { isSoundId, playSound } from "@/platform/sound";
+import { Button, Checkbox, IconButton, Input, List, Popup, type SelectOption, Slider, T } from "@/ui";
 import { NOTIFICATION_GROUPS, projectMutedNotifications, restoreInProject } from "@/workbench/notificationStore";
 import {
   ColorSwatches,
@@ -32,8 +41,11 @@ import {
 } from "../components/Form";
 import { useLabelMatch, usePageContext, useSearchQuery, useSetting, useSettingsFormFor } from "../components/context";
 import {
+  type AgentSound,
+  type AgentSoundsValid,
   HIBERNATE_TAB_MINUTES_LIMITS,
   IDLE_LIMITS,
+  MOUSE_WHEEL_SPEED,
   PROJECT_COLOR_STRENGTH,
   RECENT_PROJECTS_LIMIT,
   TREE_STICKY_MAX_ROWS,
@@ -56,7 +68,7 @@ import { readAppIcon } from "../appIcon";
 import { appIconChanged, bundledLogo, useCustomAppIcon } from "@/platform/appIcon";
 import { labelMatches } from "../model/pages";
 import { ACCENT_PRESETS, LIMITS, type ThemeId } from "../model/schema";
-import type { PageSpec } from "./spec";
+import type { OptionSpec, PageSpec } from "./spec";
 import { HTTP_PROXY_PAGE } from "./httpProxy";
 import styles from "./Behavior.module.css";
 import { LOCALES, SUPPORTED_LOCALES, tx, txPart, useT, useTx } from "@/platform/i18n";
@@ -78,7 +90,7 @@ import {
   useThemeChoices,
 } from "@/workbench/theme";
 import { themePreview } from "@/workbench/quickSwitch";
-import { selectPage } from "../model/staging";
+import { selectPage, setQuery, stagedOnly, stageInProject, useSettingsDialog } from "../model/staging";
 import {
   effectiveBackgroundImage,
   effectiveGlass,
@@ -277,7 +289,38 @@ const ZOOMS = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300].filte
   (z) => z >= ZOOM_LIMITS.min && z <= ZOOM_LIMITS.max,
 );
 
+function PhoneZoomRow() {
+  const { pageId, scope } = usePageContext();
+  const phoneZoom = useSettingsFormFor(pageId, scope).useExternal<number>(
+    "phone.zoom",
+    loadPhoneZoom(),
+    async (value) => applyPhoneZoom(savePhoneZoom(value)),
+  );
+  const zoom = phoneZoom.value;
+  const options = (
+    PHONE_ZOOM_STEPS.includes(zoom as (typeof PHONE_ZOOM_STEPS)[number])
+      ? [...PHONE_ZOOM_STEPS]
+      : [...PHONE_ZOOM_STEPS, zoom].sort((a, b) => a - b)
+  ).map((z) => ({
+    value: String(z),
+    label: `${z}%`,
+  }));
+  return (
+    <Row label="Zoom">
+      <Select value={String(zoom)} options={options} onChange={(v) => phoneZoom.set(Number(v))} aria-label="Zoom" />
+      <span className={styles.note}>
+        <T>Applies to this device only.</T>
+      </span>
+    </Row>
+  );
+}
+
 function ZoomRow() {
+  if (isPhoneZoomClient()) return <PhoneZoomRow />;
+  return <DesktopZoomRow />;
+}
+
+function DesktopZoomRow() {
   const [zoom, setZoom] = useSetting<number>("appearance.zoom");
   const options = (ZOOMS.includes(zoom) ? ZOOMS : [...ZOOMS, zoom].sort((a, b) => a - b)).map((z) => ({
     value: String(z),
@@ -539,6 +582,41 @@ function SmoothScrollingRow() {
   );
 }
 
+const APP_BADGE_LABEL = "Show the number of agent tasks waiting for you on the taskbar or Dock icon";
+
+/** Only where the app's icon can show the number. */
+function AppBadgeRow() {
+  const supported = usePlatform((s) => s.appBadge);
+  if (!supported) return null;
+  return <BoundToggle k="notifications.showAgentTasksOnAppIcon" label={APP_BADGE_LABEL} />;
+}
+
+/** macOS desktop only: the native side scales the wheel steps before the page sees them. */
+export function MouseWheelSpeedRow() {
+  const macos = usePlatform((s) => s.os === "macos");
+  const [speed, setSpeed] = useSetting<number>("appearance.mouseWheelSpeed");
+  const id = useId();
+  if (!isTauri() || !macos) return null;
+  return (
+    <Row
+      label="Mouse wheel scrolling speed"
+      hint="How far each wheel step scrolls. Trackpad and Magic Mouse scrolling doesn't change"
+      htmlFor={id}
+    >
+      <NumberInput
+        id={id}
+        value={speed}
+        min={MOUSE_WHEEL_SPEED.min}
+        max={MOUSE_WHEEL_SPEED.max}
+        integer
+        unit="%"
+        aria-label="Mouse wheel scrolling speed"
+        onChange={setSpeed}
+      />
+    </Row>
+  );
+}
+
 /** Desktop only: the browser build always shows Settings in the page. */
 function SettingsWindowRow() {
   if (!isTauri()) return null;
@@ -603,10 +681,62 @@ const SCOPE_OPTIONS: readonly { value: BackgroundImageValid["scope"]; label: str
 
 const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"];
 
+const BACKGROUND_IMAGE = "appearance.backgroundImage";
+
+/** Whether the project's settings file has its own background image: `null` if it can't be read, `undefined` until then. */
+function useProjectHasImage(enabled: boolean): boolean | null | undefined {
+  // Replaced when another window writes settings.
+  const base = useSettingsDialog((s) => s.base);
+  useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    const know = (has: boolean | null) =>
+      live && useSettingsDialog.setState((s) => ({ projectHas: { ...s.projectHas, [BACKGROUND_IMAGE]: has } }));
+    call(commands.settingsProjectHas(BACKGROUND_IMAGE)).then(know, (e: unknown) => {
+      console.warn("cannot read the project's settings", e);
+      know(null);
+    });
+    return () => {
+      live = false;
+    };
+  }, [enabled, base]);
+  return useSettingsDialog((s) => s.projectHas[BACKGROUND_IMAGE]);
+}
+
+/** The background image being edited: this project's own while "This project only" is on, else the global one. */
+function useBackgroundImageSetting() {
+  const { pageId } = usePageContext();
+  const [global, setGlobal] = useSetting<BackgroundImageValid>(BACKGROUND_IMAGE, "global");
+  const [project, setProject] = useSetting<BackgroundImageValid>(BACKGROUND_IMAGE, "project");
+  const staged = useSettingsDialog((s) => stagedOnly(s, "project", BACKGROUND_IMAGE));
+  const newProjects = useSettingsDialog((s) => s.newProjects);
+  const hasProject = useProject((s) => !!s.project);
+  // A remote window keeps Appearance in this computer's global settings (CLIENT_SETTINGS_KEYS).
+  const remote = useRemote((s) => s.session !== null);
+  const available = hasProject && !newProjects && !remote && isTauri();
+  const saved = useProjectHasImage(available);
+  const loading = available && saved === undefined;
+  const projectOnly = available && (staged === undefined ? saved === true : staged !== null);
+  const bg = projectOnly || loading ? project : global;
+  return {
+    bg,
+    set: (patch: Partial<BackgroundImageValid>) => {
+      // Not known yet which of the two an edit belongs to.
+      if (!loading) (projectOnly ? setProject : setGlobal)({ ...bg, ...patch });
+    },
+    projectOnly,
+    /** `undefined` where a project can't have its own image; `null` while its settings aren't known. */
+    setProjectOnly: !available
+      ? undefined
+      : saved == null
+        ? null
+        : (on: boolean) => stageInProject(pageId, BACKGROUND_IMAGE, on, saved),
+  };
+}
+
 /** Appearance › Background Image: an image shown through the project window. */
 function BackgroundImageRows() {
-  const [bg, setBg] = useSetting<BackgroundImageValid>("appearance.backgroundImage");
-  const set = (patch: Partial<BackgroundImageValid>) => setBg({ ...bg, ...patch });
+  const { bg, set, projectOnly, setProjectOnly } = useBackgroundImageSetting();
   // Without an image of the user's own, the selected theme's shows, with its own opacity, fill and anchor.
   const themeId = useStagedThemeChoice();
   const theme = useContributedThemes((s) => s.themes.find((t) => t.id === themeId));
@@ -666,6 +796,15 @@ function BackgroundImageRows() {
         />
         {shown?.url && <img className={styles.backgroundPreview} src={shown.url} alt="" />}
       </Row>
+      {setProjectOnly !== undefined && (
+        <Toggle
+          label="This project only"
+          hint="Kept in the project's .openidea/settings.toml. Other projects show the global image."
+          checked={projectOnly}
+          disabled={setProjectOnly === null}
+          onChange={(on) => setProjectOnly?.(on)}
+        />
+      )}
       <Indented>
         <Row label="Opacity">
           <NumberInput
@@ -1207,6 +1346,78 @@ const DISPLAY_OPTIONS: SelectOption<NotificationDisplay>[] = [
   { value: "none", label: "No popup" },
 ];
 
+const AGENT_SOUNDS: readonly SelectOption<AgentSound>[] = [
+  { value: "none", label: "None" },
+  { value: "chime", label: "Chime" },
+  { value: "doubleChime", label: "Double chime" },
+  { value: "rising", label: "Rising" },
+  { value: "falling", label: "Falling" },
+];
+
+/** An agent event's tone; picking one previews it at the notification volume being edited. */
+function AgentSoundRow({ event, label }: { event: keyof AgentSoundsValid; label: string }) {
+  const [sound, setSound] = useSetting<AgentSound>(`notifications.agentSounds.${event}`);
+  const [volume] = useSetting<number>("notifications.volume");
+  return (
+    <Row label={label}>
+      <Select<AgentSound>
+        value={sound}
+        options={AGENT_SOUNDS}
+        onChange={(next) => {
+          setSound(next);
+          if (isSoundId(next)) playSound(next, volume);
+        }}
+        aria-label={label}
+      />
+    </Row>
+  );
+}
+
+const agentSound = (event: keyof AgentSoundsValid, label: string): OptionSpec => {
+  const SoundRow = () => <AgentSoundRow event={event} label={label} />;
+  return { kind: "custom", label, keywords: AGENT_SOUNDS.map((o) => o.label), component: SoundRow };
+};
+
+/** "Play sound" with the notification volume slider and its preview. */
+function NotificationSoundOption() {
+  const [sound, setSound] = useSetting<boolean>("notifications.sound");
+  const [volume, setVolume] = useSetting<number>("notifications.volume");
+  const soundMatch = useLabelMatch("Play sound");
+  const volumeMatch = useLabelMatch("Notification volume");
+  const previewMatch = useLabelMatch("Preview notification sound");
+  const matched = soundMatch || volumeMatch || previewMatch;
+  return (
+    <div className={clsx(styles.inlineRow, matched && styles.matched)} data-search-match={matched || undefined}>
+      <Checkbox checked={!!sound} onChange={setSound} label={<SearchLabel text="Play sound" />} />
+      <span className={styles.soundControls}>
+        <Slider aria-label="Notification volume" min={0} max={100} value={volume} unit="%" onChange={setVolume} />
+        <IconButton
+          icon="speaker"
+          title="Preview notification sound"
+          disabled={volume === 0}
+          onClick={() => playSound("chime", volume)}
+        />
+      </span>
+    </div>
+  );
+}
+
+/** The terminal bell keeps its own volume in Tools › Terminal. */
+function AudibleBellLink() {
+  return (
+    <button
+      type="button"
+      className={styles.link}
+      onClick={() => {
+        selectPage("tools.terminal");
+        setQuery("Audible bell");
+      }}
+    >
+      <T>Audible bell in Tools › Terminal</T>
+    </button>
+  );
+}
+
 /** Notifications muted in the open project: kept outside the settings files, restored on Apply like the rest. */
 function useProjectMuted() {
   const { pageId, scope } = usePageContext();
@@ -1371,6 +1582,7 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             keywords: [
               "Background image",
               "wallpaper",
+              "This project only",
               "Opacity",
               "Fill",
               "Anchor",
@@ -1445,6 +1657,12 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             label: "Smooth scrolling",
             keywords: ["mouse wheel", "scroll animation"],
             component: SmoothScrollingRow,
+          },
+          {
+            kind: "custom",
+            label: "Mouse wheel scrolling speed",
+            keywords: ["scroll speed", "scroll sensitivity"],
+            component: MouseWheelSpeedRow,
           },
           {
             kind: "custom",
@@ -1541,6 +1759,9 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
       "editor tabs",
       "hibernate",
       "memory",
+      "network",
+      "privacy",
+      "offline",
     ],
     sections: [
       {
@@ -1589,6 +1810,17 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             label: "Synchronization",
             keywords: ["Synchronize external changes when switching to the IDE window"],
             component: FileSynchronizationRow,
+          },
+        ],
+      },
+      {
+        title: "Network",
+        options: [
+          {
+            kind: "toggle",
+            key: "general.blockBackgroundRequests",
+            label: "Block background network requests",
+            hint: "OpenIDEA stops looking on its own for new versions of the IDE, language servers, plugins, agents and dependencies, and for incoming commits and pull requests. What you open or start still connects. Agents, language servers, build tools, plugins, Settings Sync and paired devices connect as before.",
           },
         ],
       },
@@ -1661,6 +1893,22 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
               },
             ],
           },
+          {
+            kind: "toggle",
+            key: "general.stopIdleLanguageServers",
+            label: "Stop unused web language servers",
+            hint: "Stops the TypeScript, Angular, Vue, ESLint, HTML, CSS and similar servers of a project after its last file they serve is closed. Opening a file starts them again, which can take a moment.",
+            children: [
+              {
+                kind: "number",
+                key: "general.stopIdleLanguageServersMinutes",
+                label: "After no file was open for",
+                ...HIBERNATE_TAB_MINUTES_LIMITS,
+                integer: true,
+                unit: "minutes",
+              },
+            ],
+          },
         ],
       },
     ],
@@ -1708,12 +1956,20 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
     title: "Notifications",
     group: APPEARANCE_GROUP,
     order: 2,
-    keywords: ["balloon", "popup", "sound", "alerts", "system", "os", "terminal", "command"],
+    keywords: ["balloon", "popup", "sound", "volume", "alerts", "system", "os", "terminal", "command"],
     sections: [
       {
         options: [
           { kind: "toggle", key: "notifications.balloons", label: "Display balloon notifications" },
-          { kind: "toggle", key: "notifications.sound", label: "Play sound" },
+          {
+            kind: "custom",
+            label: "Play sound",
+            keywords: ["Notification volume", "Preview notification sound"],
+            component: NotificationSoundOption,
+          },
+          agentSound("finished", "Sound when an agent finishes"),
+          agentSound("input", "Sound when an agent waits for an answer"),
+          agentSound("failed", "Sound when an agent stops with an error"),
           {
             kind: "toggle",
             key: "notifications.systemNotifications",
@@ -1723,6 +1979,12 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "notifications.flashTaskbarOnAgentRequest",
             label: "Flash the taskbar or Dock icon when an agent waits for an answer",
+          },
+          {
+            kind: "custom",
+            label: APP_BADGE_LABEL,
+            keywords: ["badge", "unread", "agents"],
+            component: AppBadgeRow,
           },
         ],
       },
@@ -1759,6 +2021,12 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             max: 86_400,
             integer: true,
             unit: "seconds",
+          },
+          {
+            kind: "custom",
+            label: "Audible bell",
+            keywords: ["Bell volume", "Preview bell", "Terminal bell", "Tools Terminal"],
+            component: AudibleBellLink,
           },
         ],
       },

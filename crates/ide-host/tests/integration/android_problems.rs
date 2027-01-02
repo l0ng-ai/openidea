@@ -95,10 +95,11 @@ impl Project {
     async fn sync(&self) {
         let (request, channel) = (RequestId(1), ops::Channel::new(|_| {}));
         let tool = ide_build::BuildTool::Gradle;
-        let model = ops::build::build_sync(&self.host, WINDOW, tool, request, false, vec![], None, channel, false)
-            .await
-            .unwrap()
-            .unwrap();
+        let model =
+            ops::build::build_sync(&self.host, WINDOW, tool, request, false, vec![], None, channel, false, false)
+                .await
+                .unwrap()
+                .unwrap();
         assert_eq!(model.gradle[0].sync_error, None);
     }
 
@@ -140,7 +141,7 @@ impl Project {
     /// Build › Build Artifacts (`assemble`).
     async fn build(&self) -> ide_build::compile::BuildResult {
         let (request, channel) = (RequestId(2), ops::Channel::new(|_| {}));
-        ops::build::build_run(&self.host, WINDOW, BuildKind::Artifacts, None, None, request, vec![], channel)
+        ops::build::build_run(&self.host, WINDOW, BuildKind::Artifacts, None, None, false, request, vec![], channel)
             .await
             .unwrap()
     }
@@ -234,8 +235,18 @@ async fn building_another_workspace_member_keeps_the_android_problems() {
     assert_eq!(p.problems(), manifest_problems());
     let (request, channel) = (RequestId(3), ops::Channel::new(|_| {}));
     let plain = p.root.with_file_name("plain");
-    let built =
-        ops::build::build_run(&p.host, WINDOW, BuildKind::Artifacts, Some(plain), None, request, vec![], channel).await;
+    let built = ops::build::build_run(
+        &p.host,
+        WINDOW,
+        BuildKind::Artifacts,
+        Some(plain),
+        None,
+        false,
+        request,
+        vec![],
+        channel,
+    )
+    .await;
     assert!(built.unwrap().success);
     assert_eq!(p.problems(), manifest_problems());
     p.host.shutdown().await;

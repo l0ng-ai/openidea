@@ -518,6 +518,7 @@ impl Handler for FakeCopilotServer {
                 "totalNanoAiu": 4_211_400_000_000.0,
                 "totalPremiumRequestCost": 12.0,
             })),
+            "auth.getStatus" => Ok(json!({ "isAuthenticated": true, "authType": "user", "login": "octocat" })),
             "session.metadata.getContextAttribution" => Ok(json!({
                 "contextAttribution": {
                     "totalTokens": 405_200,
@@ -546,6 +547,11 @@ impl Handler for FakeCopilotServer {
                     "conversationTokens": 35_200
                 }
             })),
+            "session.send"
+                if self.background_shell && params.get("mode").and_then(Value::as_str) == Some("immediate") =>
+            {
+                Ok(json!({ "messageId": "msg-steer" }))
+            }
             "session.send" if self.background_shell => {
                 if let Some(peer) = self.peer.get().cloned() {
                     let sid = params["sessionId"].as_str().unwrap_or("cop-sess-1").to_owned();
@@ -867,7 +873,7 @@ async fn shim_forwards_disabled_mcp_servers_on_create_and_resume() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stop_spares_background_shells_but_aborts_an_autonomous_turn() {
+async fn assistant_idle_ends_turn_with_background_shells_and_autonomous_turns_steer_and_abort() {
     let server =
         Arc::new(FakeCopilotServer { peer: OnceLock::new(), calls: Mutex::new(Vec::new()), background_shell: true });
     let updates = Arc::new(CollectUpdates(Mutex::new(Vec::new())));
@@ -885,18 +891,22 @@ async fn stop_spares_background_shells_but_aborts_an_autonomous_turn() {
     assert_eq!(init["agentCapabilities"]["_meta"]["openidea"]["backgroundTasks"], true);
     let _: Value = client.request("session/new", json!({ "cwd": "/tmp", "mcpServers": [] }), None).await.unwrap();
 
-    let prompt_client = client.clone();
-    let turn = tokio::spawn(async move {
-        prompt_client
-            .request::<_, Value>(
-                "session/prompt",
-                json!({ "sessionId": "cop-sess-1", "prompt": [{ "type": "text", "text": "watch CI" }] }),
-                None,
-            )
-            .await
-    });
+    // `assistant.idle` finishes the turn even though `session.idle` is deferred while `shell-1` runs.
+    let res: Value = tokio::time::timeout(
+        Duration::from_secs(5),
+        client.request(
+            "session/prompt",
+            json!({ "sessionId": "cop-sess-1", "prompt": [{ "type": "text", "text": "watch CI" }] }),
+            None,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(res["stopReason"], "end_turn");
+    assert!(!server.calls.lock().iter().any(|(m, _)| m == "session.abort"));
 
-    // The running shell shows as a background task.
+    // The running shell still shows as a background task on the Ready session and can be stopped.
     let mut shown = None;
     for _ in 0..500 {
         shown = updates.0.lock().iter().find(|u| u["sessionUpdate"] == crate::BACKGROUND_TASKS_UPDATE).cloned();
@@ -922,14 +932,7 @@ async fn stop_spares_background_shells_but_aborts_an_autonomous_turn() {
             .any(|(m, p)| m == "session.tasks.cancel" && p["sessionId"] == "cop-sess-1" && p["id"] == "shell-1")
     );
 
-    // The main loop is idle, so Stop ends the turn even though `session.idle` never comes.
-    assert!(!turn.is_finished());
-    client.notify("session/cancel", json!({ "sessionId": "cop-sess-1" })).unwrap();
-    let res = tokio::time::timeout(Duration::from_secs(5), turn).await.unwrap().unwrap().unwrap();
-    assert_eq!(res["stopReason"], "cancelled");
-    assert!(!server.calls.lock().iter().any(|(m, _)| m == "session.abort"));
-
-    // When the shell wakes the main loop, there is no prompt left to cancel.
+    // When the shell wakes the main loop autonomously, steering joins it and Stop aborts it.
     let peer = server.peer.get().unwrap();
     let event = |kind: &str| {
         peer.notify("session.event", copilot_event("cop-sess-1", json!({"type": kind, "data": {}}))).unwrap();
@@ -950,6 +953,21 @@ async fn stop_spares_background_shells_but_aborts_an_autonomous_turn() {
     };
     event("assistant.turn_start");
     wait("running").await;
+    let _: Value = client
+        .request(
+            "_openidea/steer",
+            json!({ "sessionId": "cop-sess-1", "prompt": [{ "type": "text", "text": "check logs too" }] }),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        server
+            .calls
+            .lock()
+            .iter()
+            .any(|(m, p)| { m == "session.send" && p["prompt"] == "check logs too" && p["mode"] == "immediate" })
+    );
     client.notify("session/cancel", json!({ "sessionId": "cop-sess-1" })).unwrap();
     tokio::time::timeout(Duration::from_secs(3), async {
         while !server.calls.lock().iter().any(|(m, p)| m == "session.abort" && p["sessionId"] == "cop-sess-1") {
@@ -960,6 +978,155 @@ async fn stop_spares_background_shells_but_aborts_an_autonomous_turn() {
     .expect("Stop must abort the autonomous turn");
     event("session.idle");
     wait("idle").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn autopilot_ignores_intermediate_assistant_idle_and_cancel_marks_assistant_idle_aborted() {
+    struct ManualCopilotServer {
+        peer: OnceLock<Peer>,
+        calls: Mutex<Vec<(String, Value)>>,
+    }
+    impl Handler for ManualCopilotServer {
+        fn on_notification(&self, _: &str, _: Value) {}
+        fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
+            self.calls.lock().push((method.to_owned(), params));
+            match method {
+                "ping" => Ok(json!({ "protocolVersion": 3, "serverVersion": "1.0.129" })),
+                "models.list" => Ok(json!({
+                    "models": [{
+                        "id": "gemini-4-neon",
+                        "name": "Gemini 4 Neon",
+                        "capabilities": { "limits": { "max_context_window_tokens": 200_000 } }
+                    }]
+                })),
+                "models.listTokenPriceUnits" => Ok(json!({ "units": {} })),
+                "user.settings.get" => Ok(json!({})),
+                "session.create" => Ok(json!({ "sessionId": "cop-manual-1" })),
+                "session.mode.set" | "session.permissions.setApproveAll" | "session.abort" => Ok(json!({})),
+                "session.send" => Ok(json!({ "messageId": "msg-1" })),
+                "commands.list" => Ok(json!({ "commands": [] })),
+                "skills.discover" => Ok(json!({ "skills": [] })),
+                _ => Err((codes::METHOD_NOT_FOUND, format!("unexpected {method}"))),
+            }
+        }
+    }
+
+    let server = Arc::new(ManualCopilotServer { peer: OnceLock::new(), calls: Mutex::new(Vec::new()) });
+    let updates = Arc::new(CollectUpdates(Mutex::new(Vec::new())));
+    let server_clone = server.clone();
+    let client = attach(updates, move |events| {
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let (ar, aw) = tokio::io::split(a);
+        let (br, bw) = tokio::io::split(b);
+        let srv_peer = Peer::connect_framed(br, bw, server_clone.clone(), Framing::ContentLength);
+        let _ = server_clone.peer.set(srv_peer);
+        Ok(Peer::connect_framed(ar, aw, events, Framing::ContentLength))
+    })
+    .unwrap();
+    let _: Value = client.request("initialize", json!({}), None).await.unwrap();
+    let _: Value = client.request("session/new", json!({ "cwd": "/tmp", "mcpServers": [] }), None).await.unwrap();
+
+    // 1) In interactive mode, cancelling before `assistant.idle` reports `cancelled` even if `data` omits `aborted`.
+    let prompt_client = client.clone();
+    let interactive_turn = tokio::spawn(async move {
+        prompt_client
+            .request::<_, Value>(
+                "session/prompt",
+                json!({ "sessionId": "cop-manual-1", "prompt": [{ "type": "text", "text": "work" }] }),
+                None,
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !server.calls.lock().iter().any(|(m, _)| m == "session.send") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    client.notify("session/cancel", json!({ "sessionId": "cop-manual-1" })).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !server.calls.lock().iter().any(|(m, _)| m == "session.abort") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let peer = server.peer.get().unwrap();
+    peer.notify("session.event", copilot_event("cop-manual-1", json!({ "type": "assistant.idle", "data": {} })))
+        .unwrap();
+    let res = tokio::time::timeout(Duration::from_secs(3), interactive_turn).await.unwrap().unwrap().unwrap();
+    assert_eq!(res["stopReason"], "cancelled");
+
+    // 2) The `session.idle` of that turn may come after the next prompt: it must not end the new turn.
+    let prompt_client = client.clone();
+    let next_turn = tokio::spawn(async move {
+        prompt_client
+            .request::<_, Value>(
+                "session/prompt",
+                json!({ "sessionId": "cop-manual-1", "prompt": [{ "type": "text", "text": "next" }] }),
+                None,
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while server.calls.lock().iter().filter(|(m, _)| m == "session.send").count() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let event = |kind: &str| {
+        peer.notify("session.event", copilot_event("cop-manual-1", json!({ "type": kind, "data": {} }))).unwrap();
+    };
+    event("session.idle");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!next_turn.is_finished(), "the previous turn's session.idle must not end the new turn");
+    event("assistant.turn_start");
+    event("session.idle");
+    let res = tokio::time::timeout(Duration::from_secs(3), next_turn).await.unwrap().unwrap().unwrap();
+    assert_eq!(res["stopReason"], "end_turn");
+
+    // 3) In autopilot mode, intermediate `assistant.idle` must NOT terminate the turn early.
+    let _: Value = client
+        .request(
+            "session/set_config_option",
+            json!({ "sessionId": "cop-manual-1", "configId": "mode", "value": "autopilot" }),
+            None,
+        )
+        .await
+        .unwrap();
+    let prompt_client = client.clone();
+    let autopilot_turn = tokio::spawn(async move {
+        prompt_client
+            .request::<_, Value>(
+                "session/prompt",
+                json!({ "sessionId": "cop-manual-1", "prompt": [{ "type": "text", "text": "auto" }] }),
+                None,
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while server.calls.lock().iter().filter(|(m, _)| m == "session.send").count() < 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    peer.notify("session.event", copilot_event("cop-manual-1", json!({ "type": "assistant.idle", "data": {} })))
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!autopilot_turn.is_finished(), "autopilot turn must survive intermediate assistant.idle");
+    peer.notify(
+        "session.event",
+        copilot_event(
+            "cop-manual-1",
+            json!({ "type": "session.autopilot_stopped", "data": { "reason": "task_complete" } }),
+        ),
+    )
+    .unwrap();
+    let res = tokio::time::timeout(Duration::from_secs(3), autopilot_turn).await.unwrap().unwrap().unwrap();
+    assert_eq!(res["stopReason"], "end_turn");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1194,6 +1361,8 @@ async fn context_usage_rpc_and_compact_command_work_end_to_end() {
     assert_eq!(ctx.total_tokens, 405_200);
     assert_eq!(ctx.max_tokens, 1_000_000);
     assert_eq!(ctx.reserved_tokens, Some(64_000));
+    let account: Value = client.request("_openidea/account", json!({ "sessionId": "cop-sess-1" }), None).await.unwrap();
+    assert_eq!(account, "octocat");
     assert!(ctx.categories.iter().any(|c| c.name == "System prompt" && c.group.as_deref() == Some("System")));
     assert!(ctx.categories.iter().any(|c| c.name == "Tool Definitions" && c.group.as_deref() == Some("System")));
     assert!(ctx.categories.iter().any(|c| c.name == "Tool Results" && c.group.as_deref() == Some("User Context")));
@@ -1848,6 +2017,218 @@ fn copilot_task_subagents_get_a_card_with_their_task_answer_and_outcome() {
     );
 }
 
+fn apply_copilot_event(
+    tr: &mut EventTranslator,
+    conversation: &mut crate::conversation::Conversation,
+    event: Value,
+    now: f64,
+) {
+    for (session, update) in tr.translate("s1", &event, None).updates {
+        conversation.apply(Some(session.as_str()), &update, now);
+    }
+}
+
+#[test]
+fn copilot_subagent_events_route_to_their_card() {
+    use crate::conversation::Conversation;
+    use crate::model::{AgentEntry, AgentSubagentStatus, AgentToolStatus};
+    let mut tr = EventTranslator::default();
+    let mut conversation = Conversation::default();
+    let mut apply = |tr: &mut EventTranslator, event: Value, now: f64| {
+        apply_copilot_event(tr, &mut conversation, event, now);
+    };
+    apply(
+        &mut tr,
+        json!({ "type": "tool.execution_start", "data": { "toolName": "task", "toolCallId": "c1",
+            "arguments": { "name": "explore", "description": "Find the parser", "prompt": "Look for it" } } }),
+        1.0,
+    );
+    // The subagent's own events carry its agentId and the parent `task` call.
+    apply(
+        &mut tr,
+        json!({ "type": "assistant.message_delta", "agentId": "a1",
+            "data": { "parentToolCallId": "c1", "deltaContent": "Looking for parser.rs" } }),
+        2.0,
+    );
+    apply(
+        &mut tr,
+        json!({ "type": "tool.execution_start", "agentId": "a1",
+            "data": { "parentToolCallId": "c1", "toolName": "view", "toolCallId": "t1",
+                "arguments": { "path": "/repo/parser.rs" } } }),
+        3.0,
+    );
+    apply(
+        &mut tr,
+        json!({ "type": "tool.execution_complete", "agentId": "a1",
+            "data": { "parentToolCallId": "c1", "toolCallId": "t1", "success": true,
+                "result": { "content": "fn main() {}" } } }),
+        4.0,
+    );
+
+    let main_content: Vec<String> = conversation
+        .main
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            AgentEntry::Agent { text, .. } => Some(text.clone()),
+            AgentEntry::Tool { title, .. } => Some(title.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(main_content.is_empty(), "child content leaked into the task timeline: {main_content:?}");
+
+    let child = conversation.timeline(&Some("s1:task:c1".into())).expect("subagent card session");
+    let tools: Vec<(String, AgentToolStatus)> = child
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            AgentEntry::Tool { title, status, .. } => Some((title.clone(), *status)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tools, vec![("Read parser.rs".to_owned(), AgentToolStatus::Completed)]);
+    assert!(
+        child
+            .entries
+            .iter()
+            .any(|e| matches!(e, AgentEntry::Agent { text, .. } if text.contains("Looking for parser.rs"))),
+        "child message missing from its timeline: {:?}",
+        child.entries
+    );
+
+    let links = conversation.agent_links(usize::MAX);
+    assert!(
+        links.iter().any(|l| l["sessionId"] == "s1:task:c1" && l["agentId"] == "a1"),
+        "agent id not linked to the card: {links:?}"
+    );
+    let status = conversation.main.entries.iter().find_map(|e| match e {
+        AgentEntry::Subagent { status, .. } => Some(*status),
+        _ => None,
+    });
+    assert_eq!(status, Some(AgentSubagentStatus::Running));
+}
+
+#[test]
+fn copilot_background_task_stays_running_until_subagent_completes() {
+    use crate::conversation::Conversation;
+    use crate::model::{AgentEntry, AgentSubagentStatus};
+    let mut tr = EventTranslator::default();
+    let mut conversation = Conversation::default();
+    apply_copilot_event(
+        &mut tr,
+        &mut conversation,
+        json!({ "type": "tool.execution_start", "data": { "toolName": "task", "toolCallId": "c1",
+            "arguments": { "name": "explore", "description": "Find the parser", "prompt": "Look for it",
+                "mode": "background" } } }),
+        1.0,
+    );
+    // The launch tool call returns right away with the running agent's id.
+    apply_copilot_event(
+        &mut tr,
+        &mut conversation,
+        json!({ "type": "tool.execution_complete", "data": { "toolCallId": "c1", "success": true,
+            "result": { "content": "Background agent started (agent_id: bg-1)" } } }),
+        2.0,
+    );
+    let card = |conversation: &Conversation| {
+        conversation.main.entries.iter().find_map(|e| match e {
+            AgentEntry::Subagent { status, reply, .. } => Some((*status, reply.clone())),
+            _ => None,
+        })
+    };
+    assert_eq!(card(&conversation), Some((AgentSubagentStatus::Running, None)));
+
+    // Child events without `parentToolCallId` still route by the linked agent id.
+    apply_copilot_event(
+        &mut tr,
+        &mut conversation,
+        json!({ "type": "tool.execution_start", "agentId": "bg-1",
+            "data": { "toolName": "bash", "toolCallId": "b1", "arguments": { "command": "cargo test" } } }),
+        3.0,
+    );
+    let child = conversation.timeline(&Some("s1:task:c1".into())).expect("subagent card session");
+    assert!(
+        child.entries.iter().any(|e| matches!(e, AgentEntry::Tool { title, .. } if title == "cargo test")),
+        "child tool missing from its timeline: {:?}",
+        child.entries
+    );
+
+    // `subagent.completed` ends the card with the subagent's answer.
+    apply_copilot_event(
+        &mut tr,
+        &mut conversation,
+        json!({ "type": "subagent.completed", "data": { "toolCallId": "c1",
+            "result": { "content": "Found it in parser.rs" } } }),
+        4.0,
+    );
+    assert_eq!(card(&conversation), Some((AgentSubagentStatus::Done, Some("Found it in parser.rs".into()))));
+
+    // A repeated completion adds nothing.
+    let duplicate = tr.translate(
+        "s1",
+        &json!({ "type": "subagent.completed", "data": { "toolCallId": "c1", "result": { "content": "Found it" } } }),
+        None,
+    );
+    assert!(duplicate.updates.is_empty(), "{:?}", duplicate.updates);
+}
+
+#[test]
+fn copilot_background_task_that_fails_to_launch_or_runs_again_still_ends() {
+    use crate::conversation::Conversation;
+    use crate::model::{AgentEntry, AgentSubagentStatus};
+    let mut tr = EventTranslator::default();
+    let mut conversation = Conversation::default();
+    let mut at = 0.0;
+    let mut after = |event: Value| {
+        at += 1.0;
+        apply_copilot_event(&mut tr, &mut conversation, event, at);
+        let mut statuses = conversation.main.entries.iter().filter_map(|e| match e {
+            AgentEntry::Subagent { status, .. } => Some(*status),
+            _ => None,
+        });
+        statuses.next_back()
+    };
+    let launch = |id: &str| {
+        json!({ "type": "tool.execution_start", "data": { "toolName": "task", "toolCallId": id,
+            "arguments": { "name": "explore", "prompt": "Look for it", "mode": "background" } } })
+    };
+    after(launch("c1"));
+    let failed = json!({ "type": "tool.execution_complete", "data": { "toolCallId": "c1", "success": false,
+        "error": { "message": "Too many agents" } } });
+    assert_eq!(after(failed), Some(AgentSubagentStatus::Failed));
+
+    after(launch("c2"));
+    let completed = json!({ "type": "subagent.completed", "data": { "toolCallId": "c2" } });
+    assert_eq!(after(completed.clone()), Some(AgentSubagentStatus::Done));
+    let started = json!({ "type": "subagent.started", "data": { "toolCallId": "c2" } });
+    assert_eq!(after(started), Some(AgentSubagentStatus::Running));
+    assert_eq!(after(completed), Some(AgentSubagentStatus::Done));
+}
+
+#[test]
+fn copilot_coordination_tools_are_subagent_steps() {
+    let mut tr = EventTranslator::default();
+    let mut start = |id: &str, name: &str, args: Value| {
+        tr.translate(
+            "s1",
+            &json!({ "type": "tool.execution_start",
+                "data": { "toolName": name, "toolCallId": id, "arguments": args } }),
+            None,
+        )
+        .updates
+    };
+    for (id, name, args, title) in [
+        ("c1", "read_agent", json!({ "agent_id": "bg-1" }), "Read agent bg-1"),
+        ("c2", "write_agent", json!({ "agent_id": "bg-1", "message": "wrap up" }), "Message agent bg-1"),
+        ("c3", "list_agents", json!({}), "List agents"),
+    ] {
+        let updates = start(id, name, args);
+        assert_eq!(updates[0].1["title"], title);
+        assert_eq!(updates[0].1["kind"], "other");
+        assert_eq!(updates[0].1["_meta"]["openidea"]["attribution"]["category"], "subagent");
+    }
+}
+
 #[test]
 fn native_copilot_passes_the_editor_context_block_as_text() {
     let (text, attachments, _) = build_prompt_payload(
@@ -1961,9 +2342,14 @@ fn autopilot_task_complete_emits_agent_message_instead_of_tool_call() {
     assert_eq!(tool_titles, vec!["Read a.rs"]);
 
     // The final entry must be the assistant's completion summary.
-    assert_eq!(
-        conversation.main.entries.last(),
-        Some(&AgentEntry::Agent { text: "### Recommendation\nUse a Markdown editor tab.".into() })
+    assert!(
+        matches!(
+            conversation.main.entries.last(),
+            Some(AgentEntry::Agent { text, sent_ms: Some(_) })
+                if text == "### Recommendation\nUse a Markdown editor tab."
+        ),
+        "{:?}",
+        conversation.main.entries.last()
     );
 }
 
@@ -2147,7 +2533,14 @@ fn autopilot_task_complete_replays_cleanly_in_session_history() {
             .iter()
             .any(|e| matches!(e, AgentEntry::Thought { text, .. } if text == "Weighing options."))
     );
-    assert_eq!(conversation.main.entries.last(), Some(&AgentEntry::Agent { text: "Use a hybrid editor.".into() }));
+    assert!(
+        matches!(
+            conversation.main.entries.last(),
+            Some(AgentEntry::Agent { text, sent_ms: Some(_) }) if text == "Use a hybrid editor."
+        ),
+        "{:?}",
+        conversation.main.entries.last()
+    );
 }
 
 #[test]

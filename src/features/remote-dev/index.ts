@@ -10,13 +10,14 @@ import {
   connectRemote,
   disconnectRemote,
   provideBackendBusyPrompt,
+  provideDevContainerPrompt,
   provideRemoteRetryPrompt,
   stopRemoteBackend,
   switchRemoteTransport,
   upgradeRemoteServer,
   useRemote,
 } from "@/platform/remote";
-import { lazyComponent } from "@/ui";
+import { lazyWhen, lazyComponent } from "@/ui";
 import {
   maybeEditorService,
   notifications,
@@ -29,18 +30,31 @@ import { isStatusItemVisible, setStatusWidgetAvailable, setStatusWidgetVisible }
 import { ask, confirm } from "@/workbench/messages";
 import { tx } from "@/platform/i18n";
 import { confirmLeaveProject, useProject } from "@/platform/project";
-import { ConnectHost } from "./ConnectDialog";
 import { closeChangeLimitsDialog, DevContainerLimitsDialogHost } from "./ChangeLimitsDialog";
-import { installConnectHandoff, showConnect } from "./connectWindow";
-import { installDevContainerNotifications, registerDevContainerBanner, reopenInContainer } from "./container";
+import { installConnectHandoff, showConnect } from "./connectHandoff";
+import {
+  askDevContainerRebuild,
+  installDevContainerNotifications,
+  registerDevContainerBanner,
+  reopenInContainer,
+} from "./container";
 import { installDirenvNotifications, reloadEnvironment } from "./environment";
-import { REMOTE_RESOURCES_WIDGET, RemoteResources } from "./RemoteResources";
+import { REMOTE_RESOURCES_WIDGET, canMonitorRemoteHost, refreshRemoteResources, useRemoteResources } from "./resources";
 import { RemoteStatus } from "./RemoteStatus";
 import { ServerMismatchBanner } from "./ServerMismatchBanner";
-import { closeConnectDialog } from "./model";
+import { closeConnectDialog, useConnectDialog } from "./model";
 import { restorePorts, usePorts } from "./ports";
 import { installReconnect, reconnectNow } from "./reconnect";
-import { canMonitorRemoteHost, refreshRemoteResources, useRemoteResources } from "./resources";
+
+const RemoteResources = lazyWhen(
+  () => useRemote((s) => s.session !== null),
+  () => import("./RemoteResources").then((m) => m.RemoteResources),
+);
+
+const ConnectHost = lazyWhen(
+  () => useConnectDialog((s) => s.open),
+  () => import("./ConnectDialog").then((m) => m.ConnectHost),
+);
 
 /** Polls active iroh P2P transport diagnostics into `useRemote.irohLink` while connected. */
 function trackIrohLinkStatus(): () => void {
@@ -111,6 +125,7 @@ function trackPortsWindow(): () => void {
       next?.target.kind === "ssh" ||
       next?.target.kind === "wsl" ||
       next?.target.kind === "devContainer" ||
+      next?.target.kind === "sshDevContainer" ||
       next?.target.kind === "iroh";
     if (connected && (next !== session || !off)) {
       usePorts.setState({ ports: [] });
@@ -193,6 +208,7 @@ export function activate(): () => void {
         icon: "warning",
       }),
     ),
+    provideDevContainerPrompt((target, signal) => askDevContainerRebuild(target.folder, target.config, signal)),
     trackPortsWindow(),
     trackIrohLinkStatus(),
     installReconnect(),
@@ -513,7 +529,7 @@ export function activate(): () => void {
       },
       {
         id: "remote.stopBackend",
-        title: "Stop Remote Backend",
+        title: "Stop Project",
         description:
           "Stops this project on the remote host with its terminals, runs and agent sessions, then closes it. The IDE backend exits once it serves nothing else.",
         category: "File",
@@ -522,11 +538,15 @@ export function activate(): () => void {
         run: async () => {
           const host = useRemote.getState().session?.host;
           if (!host) return;
+          const question = tx`Stop this project on ${host} and terminate its running terminals, runs and agent sessions?`;
+          const shared = await commands.projectShared().catch(() => false);
           if (
             !(await confirm({
-              title: tx("Stop Remote Backend"),
-              message: tx`Stop this project on ${host} and terminate its running terminals, runs and agent sessions?`,
-              ok: tx("Stop Backend"),
+              title: tx("Stop Project"),
+              message: shared
+                ? `${question}\n\n${tx("This project is also open in another window or on another device. Stopping it ends it there too.")}`
+                : question,
+              ok: tx("Stop Project"),
               icon: "warning",
             }))
           )

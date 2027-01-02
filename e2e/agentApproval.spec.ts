@@ -50,6 +50,7 @@ const entries: AgentEntry[] = [
     id: 1,
     title: `Run ${command}`,
     command,
+    reason: "Ask before running a script",
     options: [
       { id: "once", kind: "allow_once", name: "Allow once" },
       { id: "always", kind: "allow_always", name: `Always allow \`${command}\`` },
@@ -148,6 +149,7 @@ for (const theme of ["dark", "light"] as const) {
       const card = page.getByRole("region", { name: "codex wants to run a command" });
       await expect(card).toHaveCount(1);
       await expect(card.locator("pre")).toHaveText(command);
+      await expect(card.getByText("Ask before running a script")).toBeVisible();
       await expect(card.getByRole("button")).toHaveText(["Allow Once", "Always Allow", "Decline", "Decline and Stop"]);
       const geometry = await card.evaluate((el) => {
         // Asked above the composer, below the conversation.

@@ -11,15 +11,18 @@ const config: KnipConfig = {
     "!src/editor/core/cm/astro/parser.terms.ts",
     "!src/editor/core/cm/django/parser.terms.ts",
     "!src/editor/core/cm/freemarker/parser.terms.ts",
+    "!src/editor/core/cm/go/parser.terms.ts",
+    "!src/editor/core/cm/gohtml/parser.terms.ts",
+    "!src/editor/core/cm/gsp/parser.terms.ts",
+    "!src/editor/core/cm/twig/parser.terms.ts",
     "scripts/**/*.ts",
     "perf/**/*.ts",
-    "evals/**/*.ts",
     "e2e/**/*.ts",
     "smoke/**/*.ts",
   ],
   ignoreExportsUsedInFile: true,
   // System tools used by formatting and language smoke fixtures.
-  ignoreBinaries: ["rustfmt", "rustup", "composer", "make", "svn", "svnadmin", "p4"],
+  ignoreBinaries: ["rustfmt", "rustup", "composer", "make", "mvn", "svn", "svnadmin", "p4"],
   // Referenced from src/styles/fonts.css by @font-face url(), which the CSS compiler below
   // does not see.
   ignoreDependencies: ["@fontsource-variable/inter", "@fontsource-variable/jetbrains-mono"],

@@ -33,6 +33,7 @@ import {
   selectableText,
   T,
 } from "@/ui";
+import { isJumpToSourceKey, shortcutLabel } from "@/platform/keymap";
 import { basename, relativeDir, relativePath, useProject } from "@/platform/project";
 import {
   closePopup,
@@ -49,13 +50,14 @@ import { DocView, DomContent } from "./DocView";
 import { renderCode } from "./markdown";
 import { describeSummary, type WorkspaceEditFileSummary } from "./workspaceEdit";
 import { searchInComments, setSearchInComments } from "./renameOptions";
-import { useUsagesStatus } from "./navigation";
 import { useFileColors } from "@/workbench/fileColors";
 import styles from "./Popups.module.css";
 import fieldsetStyles from "@/ui/DialogFieldset.module.css";
 import { tx } from "@/platform/i18n";
 import { executeAction } from "@/platform/actions";
+import { isImeKey } from "@/platform/ime";
 import { useRowHeight } from "@/ui/density";
+import { topPopupElement } from "@/ui/popupState";
 import { screenInsets } from "@/ui/screenInsets";
 import { FilePreviewPopup } from "./FilePreviewPopup";
 
@@ -154,6 +156,8 @@ const PREVIEW_MAX_HEIGHT = 300;
 const PREVIEW_GAP = 4;
 const MIN_SIDE_BY_SIDE_WIDTH = 660;
 const MAX_LIST_ROWS = 12;
+/** Generate and other short menus: in a low window they scroll instead. */
+const MAX_COMPACT_LIST_ROWS = 20;
 /** The popup's header, the space under its rows and its border. */
 const LIST_CHROME_HEIGHT = 34;
 /** `Popup`'s distance from its anchor and from the window's edges. */
@@ -379,8 +383,9 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
   };
 
   const rowHeight = useRowHeight();
+  const maxRows = popup.compact ? MAX_COMPACT_LIST_ROWS : MAX_LIST_ROWS;
   const height = Math.min(
-    MAX_LIST_ROWS * rowHeight,
+    maxRows * rowHeight,
     rows.reduce((sum, row) => sum + (dividerHeight(row) ?? rowHeight), 0) || rowHeight,
   );
   // Rows are virtualized (absolutely positioned), so size the popup from the content.
@@ -407,7 +412,7 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
     previewLayout(viewport, popup.anchor === "center" ? { x: (viewport.width - boxWidth) / 2, y: 0 } : popup.anchor, {
       width: boxWidth,
       height: height + LIST_CHROME_HEIGHT,
-      maxHeight: MAX_LIST_ROWS * rowHeight + LIST_CHROME_HEIGHT,
+      maxHeight: maxRows * rowHeight + LIST_CHROME_HEIGHT,
     });
   const leadingDetailChars = Math.max(0, ...popup.items.map((item) => item.leadingDetail?.length ?? 0));
   const popupSize = {
@@ -420,7 +425,7 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
   return (
     <Popup
       open
-      anchor={popup.anchor}
+      anchor={copyPath && popup.anchor === "center" ? "top-center" : popup.anchor}
       placement={layout?.above ? "top-start" : undefined}
       onClose={closePopup}
       aria-label={popup.title}
@@ -667,6 +672,28 @@ function SymbolRenameDialog({ popup }: { popup: Extract<LspPopup, { kind: "symbo
   const [comments, setComments] = useState(searchInComments);
   const field = useId();
   const name = value.trim();
+  const [validation, setValidation] = useState<{ name: string; reason: string | null } | null>(null);
+  const validate = popup.validate;
+  const pending = !!validate && !!name && validation?.name !== name;
+  const reason = validation?.name === name ? validation.reason : null;
+  useEffect(() => {
+    if (!validate || !name) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      void validate(name).then(
+        (reason) => {
+          if (current) setValidation({ name, reason });
+        },
+        (error: unknown) => {
+          if (current) setValidation({ name, reason: error instanceof Error ? error.message : String(error) });
+        },
+      );
+    }, 150);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [validate, name]);
   return (
     <Dialog
       open
@@ -679,8 +706,9 @@ function SymbolRenameDialog({ popup }: { popup: Extract<LspPopup, { kind: "symbo
         {
           label: "Rename",
           role: "default",
-          disabled: !name,
+          disabled: !name || pending || !!reason,
           onClick: () => {
+            if (!name || pending || reason) return;
             closePopup();
             if (popup.commentsOption) setSearchInComments(comments);
             popup.onSubmit(name);
@@ -702,9 +730,22 @@ function SymbolRenameDialog({ popup }: { popup: Extract<LspPopup, { kind: "symbo
             data-autofocus
             autoSelect
             value={value}
-            onChange={(e) => setValue(e.target.value)}
-            invalid={!name}
+            onChange={(e) => {
+              if (e.target.value.trim() !== name) setValidation(null);
+              setValue(e.target.value);
+            }}
+            invalid={!name || !!reason}
+            aria-describedby={validate ? `${field}-validation` : undefined}
           />
+          {validate && (
+            <div
+              id={`${field}-validation`}
+              className={clsx(styles.symbolRenameNote, reason && styles.symbolRenameError)}
+              aria-live="polite"
+            >
+              {pending ? tx("Checking…") : reason}
+            </div>
+          )}
           {popup.commentsOption && (
             <div className={styles.symbolRenameOption}>
               <Checkbox checked={comments} onChange={setComments} label="Search in comments and strings" />
@@ -738,6 +779,29 @@ function DocPopup({ popup }: { popup: Extract<LspPopup, { kind: "doc" }> }) {
     if (focusSeq !== opened.current)
       scope.current?.querySelector<HTMLElement>("[data-lsp-doc]")?.focus({ preventScroll: true });
   }, [focusSeq]);
+  useEffect(() => {
+    // Vim stops Escape at the editor when leaving Insert or Visual mode, before Popup's document listener.
+    const doc = scope.current?.ownerDocument;
+    if (!doc) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== "Escape" || !e.cancelBubble || isImeKey(e)) return;
+      if (topPopupElement()?.contains(scope.current)) closePopup();
+    };
+    let editor: HTMLElement | null = null;
+    const syncEditor = () => {
+      const next = doc.activeElement?.closest<HTMLElement>("[data-openidea-vim] .cm-content") ?? null;
+      if (next === editor) return;
+      editor?.removeEventListener("keydown", onKey);
+      editor = next;
+      editor?.addEventListener("keydown", onKey);
+    };
+    syncEditor();
+    doc.addEventListener("focusin", syncEditor);
+    return () => {
+      doc.removeEventListener("focusin", syncEditor);
+      editor?.removeEventListener("keydown", onKey);
+    };
+  }, []);
   const [initialSize] = useState(loadDocSize);
   return (
     <Popup
@@ -788,13 +852,15 @@ function DefinitionPopup({ popup }: { popup: Extract<LspPopup, { kind: "definiti
   const select = (index: number) =>
     updatePopup("definition", { index: (index + popup.targets.length) % popup.targets.length });
   const onKeyDown = (e: KeyboardEvent) => {
+    if (isJumpToSourceKey(e)) {
+      e.preventDefault();
+      open();
+      return;
+    }
     if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
     if (many && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
       e.preventDefault();
       select(popup.index + (e.key === "ArrowLeft" ? -1 : 1));
-    } else if (e.key === "F4") {
-      e.preventDefault();
-      open();
     }
   };
   return (
@@ -854,7 +920,13 @@ function DefinitionPopup({ popup }: { popup: Extract<LspPopup, { kind: "definiti
                 />
               </>
             )}
-            <IconButton icon="edit" size="small" title="Edit Source" shortcut="F4" onClick={open} />
+            <IconButton
+              icon="edit"
+              size="small"
+              title="Edit Source"
+              shortcut={shortcutLabel("view.jumpToSource", "F4")}
+              onClick={open}
+            />
           </div>
         </div>
         <div
@@ -1175,7 +1247,7 @@ function ImportsOnPasteDialog({ popup }: { popup: Extract<LspPopup, { kind: "imp
           {popup.imports.map(({ title }, i) => (
             <Checkbox
               key={title}
-              label={title}
+              label={<span>{title}</span>}
               checked={selected.includes(i)}
               onChange={(checked) => toggle(i, checked)}
             />
@@ -1183,17 +1255,6 @@ function ImportsOnPasteDialog({ popup }: { popup: Extract<LspPopup, { kind: "imp
         </div>
       </div>
     </Dialog>
-  );
-}
-
-/** Status bar text while ⌘⇧F7 usages are highlighted ("3 usages of 'x' found…"). */
-export function UsagesStatus() {
-  const text = useUsagesStatus((s) => s.text);
-  if (!text) return null;
-  return (
-    <span className={styles.statusMessage} role="status" title={text}>
-      {text}
-    </span>
   );
 }
 

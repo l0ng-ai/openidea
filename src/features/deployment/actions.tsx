@@ -8,12 +8,15 @@ import {
   isCancelled,
   isTauri,
   nextRequestId,
+  type DeploymentConflict,
   type TransferReport,
   type SyncEntry,
   type SyncStep,
 } from "@/platform/ipc";
 import { tx, txTemplate, useTxTemplate } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
+import type { ChangedFile } from "@/bindings";
+import { repositoryPath } from "@/platform/paths";
 import { relativePath, useProject } from "@/platform/project";
 import { deploymentSecretKey, type AutoUploadValid, type DeploymentServerValid } from "@/platform/remoteSettings";
 import { workflowSettings } from "@/platform/workflowSettings";
@@ -22,6 +25,7 @@ import {
   notifications,
   projectViewSelection,
   toolWindowService,
+  type RevisionFile,
 } from "@/workbench/contributions";
 import { chooseItem } from "@/workbench/inputDialogs";
 import { confirm } from "@/workbench/messages";
@@ -38,6 +42,7 @@ import {
   targetSecretKey,
   toRemoteHostTarget,
   type RemoteHostLike,
+  revisionsFromArg,
 } from "./model";
 import { withSsh } from "./ssh";
 import { REMOTE_HOST_WINDOW, patchSync, useDeployment } from "./store";
@@ -157,7 +162,7 @@ async function pickServer(title: string, paths: string[]): Promise<DeploymentSer
 }
 
 /** Upload to…: a server covering the selection, or a group with such a server (all its servers). */
-async function pickUploadTargets(paths: string[]): Promise<DeploymentServerValid[] | null> {
+async function pickUploadTargets(paths: string[], title = "Upload to"): Promise<DeploymentServerValid[] | null> {
   const servers = await coveringServers(paths);
   if (!servers) return null;
   const { servers: configured, groups } = deployment();
@@ -170,7 +175,7 @@ async function pickUploadTargets(paths: string[]): Promise<DeploymentServerValid
     const label = tx`${name} (group)`;
     if (!choices.has(label)) choices.set(label, members);
   }
-  const picked = await chooseItem({ title: "Upload to", items: [...choices.keys()] });
+  const picked = await chooseItem({ title, items: [...choices.keys()] });
   return picked === null ? null : (choices.get(picked) ?? null);
 }
 
@@ -178,13 +183,90 @@ async function defaultServer(title: string, paths: string[]): Promise<Deployment
   return resolveServer(deployment(), null) ?? pickServer(title, paths);
 }
 
+/** The commit in a Git Log action's argument. */
+function commitTarget(arg: unknown): { id: string; repo: string } | null {
+  const { id, repo } = (arg ?? {}) as { id?: unknown; repo?: unknown };
+  return typeof id === "string" && id && typeof repo === "string" && repo ? { id, repo } : null;
+}
+
+/** Deploys every file changed in a commit, with the content it has in that commit. */
+async function deployCommit(arg: unknown) {
+  const target = commitTarget(arg);
+  if (!target) return;
+  if (!deployment().servers.length) return notifyNoServers();
+  const { id, repo } = target;
+  let changes: ChangedFile[];
+  try {
+    changes = await call(commands.vcsCommitFiles(repo, id));
+  } catch (e) {
+    notifications().notify({
+      level: "error",
+      title: "Cannot read the files of the commit",
+      body: errorText(e),
+      group: GROUP,
+    });
+    return;
+  }
+  const revisions: RevisionFile[] = changes.map((change) => ({
+    path: repositoryPath(repo, change.path),
+    revision: change.kind === "deleted" ? null : id,
+  }));
+  if (!revisions.length) {
+    notifications().notify({ level: "info", title: "No files in the commit to deploy", group: GROUP });
+    return;
+  }
+  const paths = revisions.map((file) => file.path);
+  // A group deploys to each server in turn; each reports on its own, and a failure doesn't stop the rest.
+  for (const server of (await pickUploadTargets(paths, "Deploy Commit to")) ?? []) {
+    // oxlint-disable-next-line no-await-in-loop -- group servers deploy in turn so each reports independently.
+    await transfer("upload", server, paths, revisions);
+  }
+}
+
+/** Files listed in a report; more would slow the window down. */
+const LISTED = 1000;
+
+function FileList({ title, files }: { title: string; files: string[] }) {
+  const txt = useTxTemplate();
+  return (
+    <details className={styles.uploads} open={files.length <= 5}>
+      <summary>{title}</summary>
+      <ul className={styles.uploadNames} tabIndex={0} aria-label={title}>
+        {[...files]
+          .sort((a, b) => a.localeCompare(b))
+          .slice(0, LISTED)
+          .map((file) => (
+            <li key={file} className={styles.mono}>
+              {file}
+            </li>
+          ))}
+        {files.length > LISTED && <li>{txt(`and ${files.length - LISTED} more`)}</li>}
+      </ul>
+    </details>
+  );
+}
+
 function ReportBody({ report }: { report: TransferReport }) {
   const txt = useTxTemplate();
   const root = projectRoot();
   const shown = report.errors.slice(0, 10);
+  const { uploaded = [], unchanged = [] } = report;
   return (
     <div className={styles.report}>
-      {report.skipped > 0 && <div>{txt(`Skipped: ${report.skipped}`)}</div>}
+      {uploaded.length > 0 && <FileList title={txt(`Uploaded: ${uploaded.length}`)} files={uploaded} />}
+      {unchanged.length > 0 && (
+        <>
+          <FileList title={txt(`Skipped (unchanged): ${unchanged.length}`)} files={unchanged} />
+          <div>
+            {txt("To send unchanged files too, turn on “Overwrite up-to-date files” in the Deployment options.")}
+          </div>
+        </>
+      )}
+      {report.skipped > 0 && (
+        <div>
+          {txt(unchanged.length ? `Skipped for other reasons: ${report.skipped}` : `Skipped: ${report.skipped}`)}
+        </div>
+      )}
       {shown.length > 0 && (
         <ul className={styles.reportErrors}>
           {shown.map((e, i) => (
@@ -204,17 +286,85 @@ export function showReport(
   report: TransferReport,
   verb: "upload" | "download" | "delete" | "sync",
   target: RemoteHostLike,
+  revisions?: readonly RevisionFile[],
 ) {
+  if (report.conflicts?.length) {
+    if (verb === "upload") showConflicts(report.conflicts, revisions, true);
+    const rest = report.files || report.unchanged?.length || report.errors.length;
+    if (!rest && report.skipped === report.conflicts.length) return;
+  }
   const resolved = toRemoteHostTarget(target);
   const s = summarizeReport(report, verb, targetLabel(resolved));
   notifications().notify({
     level: s.level,
     title: s.title.replace("{n}", String(s.params.n)).replace("{server}", s.params.server),
-    body: report.errors.length || report.skipped ? <ReportBody report={report} /> : undefined,
+    body:
+      report.errors.length || report.skipped || report.uploaded?.length || report.unchanged?.length ? (
+        <ReportBody report={report} />
+      ) : undefined,
     group: GROUP,
     // One per server, so each server of a group reports on its own.
     key: `deployment.${verb}.${resolved.id}`,
   });
+}
+
+export function showConflicts(
+  conflicts: DeploymentConflict[],
+  revisions?: readonly RevisionFile[],
+  userInitiated = false,
+) {
+  const root = projectRoot();
+  if (!root) return;
+  for (const conflict of conflicts) {
+    const server = resolveServer(deployment(), conflict.server);
+    if (!server) continue;
+    const revision = revisions?.find((file) => file.path === conflict.path)?.revision ?? null;
+    if (revisions && !revision) continue;
+    const key = `deployment.conflict.${conflict.server}.${conflict.path}`;
+    let answered = false;
+    const skip = () => {
+      answered = true;
+      notifications().expire?.(key);
+    };
+    notifications().notify({
+      group: GROUP,
+      key,
+      sticky: true,
+      userInitiated,
+      suppressGroupAction: false,
+      system: false,
+      level: "warning",
+      title: "Upload paused because the remote file changed",
+      body: `${serverLabel(server)}: ${conflict.remotePath}${revision ? ` (${revision})` : ""}`,
+      actions: [
+        {
+          label: "Compare",
+          run: async () => {
+            if (answered || projectRoot() !== root) return;
+            await compareWithServer(server, root, conflict.path, revision);
+            // Invoking a balloon action dismisses it. Leave the decision available beside the diff.
+            if (!answered && projectRoot() === root) showConflicts([conflict], revisions, true);
+          },
+        },
+        { label: "Skip", run: skip },
+        {
+          label: "Overwrite Remote",
+          run: async () => {
+            if (answered || projectRoot() !== root) return;
+            skip();
+            try {
+              const report = await withSsh(deploymentSecretKey(server), () =>
+                call(commands.deployOverwrite(conflict, revision, nextRequestId())),
+              );
+              if (projectRoot() === root) showReport(report, "upload", server, revisions);
+            } catch (error) {
+              showFailure("Cannot upload to {server}", server, error);
+            }
+          },
+        },
+      ],
+    });
+  }
 }
 
 function showFailure(title: string, target: RemoteHostLike, e: unknown) {
@@ -229,7 +379,12 @@ function showFailure(title: string, target: RemoteHostLike, e: unknown) {
   });
 }
 
-async function transfer(direction: "upload" | "download", server: DeploymentServerValid | null, paths: string[]) {
+async function transfer(
+  direction: "upload" | "download",
+  server: DeploymentServerValid | null,
+  paths: string[],
+  revisions?: readonly RevisionFile[],
+) {
   if (!server) return;
   const coverage = (await serverCoverage(paths))?.find((c) => c.server === server.id);
   if (!coverage) return;
@@ -239,11 +394,13 @@ async function transfer(direction: "upload" | "download", server: DeploymentServ
     const report = await withSsh(deploymentSecretKey(server), () =>
       call(
         direction === "upload"
-          ? commands.deployUpload(paths, server.id, request)
+          ? revisions
+            ? commands.deployUploadRevisions([...revisions], server.id, request)
+            : commands.deployUpload(paths, server.id, request)
           : commands.deployDownload(paths, server.id, request),
       ),
     );
-    showReport(report, direction, server);
+    showReport(report, direction, server, revisions);
   } catch (e) {
     showFailure(direction === "upload" ? "Cannot upload to {server}" : "Cannot download from {server}", server, e);
   }
@@ -319,13 +476,17 @@ async function compareFile(arg: unknown, chooseServer: boolean) {
   const title = "Compare with Deployed Version on…";
   const server = chooseServer ? await pickServer(title, paths) : await defaultServer(title, paths);
   if (!server || projectRoot() !== root) return;
+  await compareWithServer(server, root, path, null);
+}
+
+async function compareWithServer(server: DeploymentServerValid, root: string, path: string, revision: string | null) {
   try {
     const entries = await withSsh(deploymentSecretKey(server), () =>
       call(commands.deployCompare(path, server.id, nextRequestId())),
     );
-    const entry = entries.find((item) => item.path === relativePath(root, path) && item.local);
+    const entry = entries.find((item) => item.path === relativePath(root, path) && (item.local || revision));
     if (!entry) return notifyNoCoverage(server);
-    await openPreview(server, root, entry);
+    await openPreview(server, root, entry, revision);
   } catch (error) {
     showFailure("Cannot open comparison for {server}", server, error);
   }
@@ -367,10 +528,22 @@ export async function compareRemoteFile(
   }
 }
 
-async function openPreview(server: DeploymentServerValid, root: string, entry: SyncEntry) {
-  const preview = await createDeploymentComparison(server, root).preview(entry, new AbortController().signal);
+async function openPreview(server: DeploymentServerValid, root: string, entry: SyncEntry, revision?: string | null) {
+  const preview = await createDeploymentComparison(server, root).preview(
+    revision ? { ...entry, local: null } : entry,
+    new AbortController().signal,
+  );
   if (projectRoot() !== root) return;
   if (preview.kind === "text") {
+    if (revision) {
+      const text = await call(commands.vcsFileAt(preview.data.path, revision));
+      if (projectRoot() !== root) return;
+      if (text == null) {
+        notifications().notify({ group: GROUP, level: "warning", title: "Cannot compare", body: entry.path });
+        return;
+      }
+      preview.data.left = { type: "text", text, label: revision };
+    }
     await executeAction("vcs.openDiff", preview.data);
   } else {
     notifications().notify({
@@ -568,11 +741,12 @@ async function setAutoUpload(value: AutoUploadValid) {
 }
 
 /** Runs `fn` with the targets, or explains how to pick some. */
-const withTargets = (fn: (paths: string[]) => unknown) => (c: { arg?: unknown }) => {
-  const paths = actionTargets(c.arg);
-  if (!paths.length) return notifyNoTargets();
-  void fn(paths);
-};
+const withTargets =
+  (fn: (paths: string[], revisions?: readonly RevisionFile[]) => unknown) => (c: { arg?: unknown }) => {
+    const paths = actionTargets(c.arg);
+    if (!paths.length) return notifyNoTargets();
+    void fn(paths, revisionsFromArg(c.arg));
+  };
 
 export function registerDeploymentActions(): () => void {
   const when = "projectOpen";
@@ -662,15 +836,15 @@ export function registerDeploymentActions(): () => void {
       icon: "export",
       when,
       keywords: ["deploy", "sftp", "upload", "remote"],
-      run: withTargets(async (paths) => {
+      run: withTargets(async (paths, revisions) => {
         // The default server group: each of its servers in turn, as Upload to… on the group does.
         const group = defaultGroup(deployment());
         if (group) {
           // oxlint-disable-next-line no-await-in-loop -- group servers upload in turn, as Upload to… does; each transfer reports its own result.
-          for (const server of group.servers) await transfer("upload", server, paths);
+          for (const server of group.servers) await transfer("upload", server, paths, revisions);
           return;
         }
-        await transfer("upload", await defaultServer("Upload to", paths), paths);
+        await transfer("upload", await defaultServer("Upload to", paths), paths, revisions);
       }),
     },
     {
@@ -681,11 +855,21 @@ export function registerDeploymentActions(): () => void {
       icon: "export",
       when,
       keywords: ["deploy", "sftp", "upload", "remote"],
-      run: withTargets(async (paths) => {
+      run: withTargets(async (paths, revisions) => {
         // A group uploads to each server in turn; each reports on its own, and a failure doesn't stop the rest.
         // oxlint-disable-next-line no-await-in-loop -- chosen servers upload in turn so each reports independently; a failure must not stop the rest.
-        for (const server of (await pickUploadTargets(paths)) ?? []) await transfer("upload", server, paths);
+        for (const server of (await pickUploadTargets(paths)) ?? []) await transfer("upload", server, paths, revisions);
       }),
+    },
+    {
+      id: "deployment.deployCommit",
+      title: "Deploy Commit to…",
+      description: "Deploy the files changed in a commit to a deployment server",
+      category: CATEGORY,
+      hidden: true,
+      when,
+      keywords: ["deploy", "sftp", "upload", "remote", "commit"],
+      run: ({ arg }) => deployCommit(arg),
     },
     {
       id: "deployment.downloadRemoteInto",
