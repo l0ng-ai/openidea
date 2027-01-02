@@ -410,6 +410,15 @@ test("a long host label leaves room for the project and Git branch", async ({ pa
     .tap();
   const project = widget(page, /checkout-api.*Studio Mac/);
   await expect(project).toBeVisible();
+  const initialViewport = page.viewportSize()!;
+  await page.setViewportSize({ width: 320, height: 688 });
+  const fallback = page.locator("[data-vcs-fallback]");
+  await expect(fallback).toHaveAccessibleName("Version Control");
+  await expect(fallback.locator("[data-vcs-symbol]")).toBeVisible();
+  const projectName = page.locator("[data-phone-project-text] strong span");
+  await expect(projectName).toHaveText("checkout-api");
+  expect(await projectName.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await page.setViewportSize(initialViewport);
   await page.evaluate(async () => {
     const phone = "/src/platform/phoneWorkspace.ts";
     const vcs = "/src/features/vcs/store.ts";

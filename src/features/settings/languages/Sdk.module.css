@@ -32,7 +32,7 @@
 .alignedField {
   display: grid;
   /* Reserve the refresh and browse columns even on rows with fewer actions. */
-  grid-template-columns: minmax(0, 1fr) repeat(2, 20px);
+  grid-template-columns: minmax(0, 1fr) repeat(2, var(--size-icon-button-small));
   align-items: center;
   gap: var(--space-1);
   width: 100%;
@@ -345,7 +345,7 @@
 }
 
 .localDistribution {
-  grid-template-columns: minmax(0, 180px) minmax(0, 1fr) repeat(2, 20px);
+  grid-template-columns: minmax(0, 180px) minmax(0, 1fr) repeat(2, var(--size-icon-button-small));
 }
 .localDistribution > .pathRow {
   grid-column: 2 / -1;
@@ -353,7 +353,7 @@
 }
 @container settings-content (max-width: 600px) {
   .localDistribution {
-    grid-template-columns: minmax(0, 1fr) repeat(2, 20px);
+    grid-template-columns: minmax(0, 1fr) repeat(2, var(--size-icon-button-small));
   }
   .localDistribution > .pathRow {
     grid-column: 1 / -1;

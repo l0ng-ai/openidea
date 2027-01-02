@@ -3923,3 +3923,14 @@
     flex-shrink: 0;
   }
 }
+:global(:root[data-form-factor="phone"][data-keyboard]) {
+  .permissionBody {
+    gap: var(--space-1);
+  }
+  .permissionAnswers {
+    position: sticky;
+    bottom: 0;
+    background: var(--bg-feedback-warning);
+    padding-block: var(--space-1);
+  }
+}

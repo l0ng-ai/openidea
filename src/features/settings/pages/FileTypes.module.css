@@ -12,6 +12,15 @@
   height: 100%;
 }
 
+:global(:root[data-form-factor="phone"]) {
+  .fileTypes {
+    min-height: 620px;
+  }
+  .type {
+    min-height: 44px;
+  }
+}
+
 .types {
   display: flex;
   flex-direction: column;

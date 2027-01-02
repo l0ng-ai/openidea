@@ -94,6 +94,46 @@
 .disabled {
   color: var(--fg-subtle);
 }
+:global(:root[data-form-factor="phone"]) {
+  .themeSelect {
+    flex-basis: 100%;
+    max-width: 100%;
+  }
+  .themeSync {
+    width: 100%;
+  }
+  .themeSync > label {
+    flex: 1;
+    min-height: 44px;
+  }
+  .link,
+  .appIconGroup button {
+    min-height: 44px;
+  }
+  .customFontRow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .fontSize {
+    grid-column: 1;
+  }
+  .fontCheck > label {
+    width: 100%;
+    min-height: 44px;
+  }
+  .fontLabel {
+    min-height: auto;
+    padding-top: var(--space-2);
+  }
+  .pathInput {
+    flex: 1 1 120px;
+    min-width: 0;
+  }
+  .pathInput + button,
+  .directoryBrowse button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
 .pathInput {
   width: 320px;
 }

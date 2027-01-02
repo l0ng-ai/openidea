@@ -301,7 +301,8 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
             className={styles.search}
             value={query}
             onChange={setQuery}
-            placeholder="Search tasks, agents or branches"
+            placeholder="Search tasks"
+            title={tx("Search tasks, agents or branches")}
             aria-label="Search tasks"
           />
           {toggleFilter && (
