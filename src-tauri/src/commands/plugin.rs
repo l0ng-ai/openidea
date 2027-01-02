@@ -395,6 +395,15 @@ pub async fn plugin_revoke_net_host(state: State<'_, AppState>, id: String, host
     blocking(move || plugins.revoke_net_host(&id, &host)).await
 }
 
+/// Revokes one saved SSH host allowed for this plugin.
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_revoke_ssh_host(state: State<'_, AppState>, id: String, host_id: String) -> IdeResult<PluginInfo> {
+    let plugins = state.plugins.clone();
+    blocking(move || plugins.revoke_ssh_host(&id, &host_id)).await
+}
+
 /// The host a `net:setting:` grant derives from `value` (a bare host or a
 /// URL), validated with the manifest host rules; an error refuses the value.
 #[desktop_command(trust = always)]
@@ -1065,6 +1074,7 @@ ide_command::desktop_domain!(
     plugin_reload,
     plugin_release_package_preview,
     plugin_revoke_net_host,
+    plugin_revoke_ssh_host,
     plugin_roll_back,
     plugin_screenshots,
     plugin_secrets,

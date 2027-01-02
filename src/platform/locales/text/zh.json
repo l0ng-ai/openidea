@@ -17817,5 +17817,16 @@
   "Tap the checkmark to save. Closing discards your changes.": "点右上角的对勾保存。关闭设置将放弃更改。",
   "Change the app icon in the desktop IDE.": "请在桌面端 IDE 中更改应用图标。",
   "Menu and window options apply to the desktop IDE.": "菜单和窗口选项适用于桌面端 IDE。",
-  "Configure external MCP servers for agents and OpenIDEA's built-in IDE MCP server.": "配置智能体使用的外部 MCP 服务器和 OpenIDEA 内置的 MCP 服务器。"
+  "Configure external MCP servers for agents and OpenIDEA's built-in IDE MCP server.": "配置智能体使用的外部 MCP 服务器和 OpenIDEA 内置的 MCP 服务器。",
+  "This SSH configuration was removed or changed in Settings. Remove this entry to revoke it.": "该 SSH 配置已从设置中移除或已修改。移除此条目以撤销授权。",
+  "Allowed when the plugin asked to use this SSH host. Remove it to be asked again.": "在插件请求使用该 SSH 主机时允许。移除后下次会再次询问。",
+  "See the names, addresses and user names of your saved SSH configurations in trusted projects, without passwords or keys": "在受信任项目中查看已保存 SSH 配置的名称、地址和用户名（不含密码或私钥）",
+  "Transfer and manage files over SFTP on saved SSH hosts you allow per host, in trusted projects": "在受信任项目中，在您按主机单独允许的已保存 SSH 主机上通过 SFTP 传输和管理文件",
+  "Run commands on saved SSH hosts you allow per host, in trusted projects": "在受信任项目中，在您按主机单独允许的已保存 SSH 主机上执行命令",
+  "This allows the plugin to run commands and transfer files over SFTP on this host.": "这将允许插件在此主机上执行命令并通过 SFTP 传输文件。",
+  "This allows the plugin to run commands on this host.": "这将允许插件在此主机上执行命令。",
+  "This allows the plugin to transfer and manage files over SFTP on this host.": "这将允许插件在此主机上通过 SFTP 传输和管理文件。",
+  "Allow {name} to use SSH host {target}?": "允许 {name} 使用 SSH 主机 {target}？",
+  "OpenIDEA uses your saved SSH configuration and keychain without sharing passwords or private keys with the plugin.": "OpenIDEA 会使用您已保存的 SSH 配置与系统钥匙串，不会向插件透露密码或私钥。",
+  "Could not revoke SSH host {target} for {name}": "无法为 {name} 撤销 SSH 主机 {target} 的授权"
 }

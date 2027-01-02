@@ -78,6 +78,7 @@ import {
   setAllInstalledEnabled,
   setPluginCapability,
   revokePluginNetHost,
+  revokePluginSshHost,
   approvePluginNetSetting,
   forgetPluginNetSetting,
   approvePluginFsReadSetting,
@@ -688,7 +689,12 @@ function ProgramPermission({ plugin, cap, disabled }: { plugin: PluginInfo; cap:
 
 function CapabilityList({ plugin, busy }: { plugin: PluginInfo; busy: boolean }) {
   const root = useProject((s) => s.project?.root);
-  if (plugin.capabilities.length === 0 && plugin.netHosts.length === 0 && plugin.netSettings.length === 0) {
+  if (
+    plugin.capabilities.length === 0 &&
+    plugin.netHosts.length === 0 &&
+    plugin.netSettings.length === 0 &&
+    (plugin.sshHosts ?? []).length === 0
+  ) {
     return (
       <div className={styles.muted}>
         <T>No special permissions.</T>
@@ -731,6 +737,9 @@ function CapabilityList({ plugin, busy }: { plugin: PluginInfo; busy: boolean })
       ))}
       {(plugin.fsReadSettings ?? []).map((entry) => (
         <FsReadSettingRow key={entry.setting} plugin={plugin} entry={entry} disabled={busy || !confirmed} />
+      ))}
+      {(plugin.sshHosts ?? []).map((entry) => (
+        <SshHostRow key={entry.id} plugin={plugin} entry={entry} disabled={busy || !confirmed} />
       ))}
     </ul>
   );
@@ -892,6 +901,37 @@ function NetHostRow({ plugin, host, disabled }: { plugin: PluginInfo; host: stri
       </p>
       <div className={styles.programPermission}>
         <Button disabled={disabled} onClick={() => void revokePluginNetHost(plugin.id, host)}>
+          {tx("Remove")}
+        </Button>
+      </div>
+    </li>
+  );
+}
+
+/** A saved SSH host the user allowed for this plugin; removing it asks again next time. */
+function SshHostRow({
+  plugin,
+  entry,
+  disabled,
+}: {
+  plugin: PluginInfo;
+  entry: NonNullable<PluginInfo["sshHosts"]>[number];
+  disabled: boolean;
+}) {
+  const title = entry.label && entry.label !== entry.name ? `${entry.name} (${entry.label})` : entry.name;
+  return (
+    <li className={styles.capabilityItem}>
+      <div className={styles.capabilityHeader}>
+        <span className={styles.mono}>{`ssh:${title}`}</span>
+        <RiskBadge risk="high" />
+      </div>
+      <p className={styles.capabilityDescription}>
+        {entry.missing
+          ? tx("This SSH configuration was removed or changed in Settings. Remove this entry to revoke it.")
+          : tx("Allowed when the plugin asked to use this SSH host. Remove it to be asked again.")}
+      </p>
+      <div className={styles.programPermission}>
+        <Button disabled={disabled} onClick={() => void revokePluginSshHost(plugin.id, entry.id, title)}>
           {tx("Remove")}
         </Button>
       </div>

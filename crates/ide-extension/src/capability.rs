@@ -92,6 +92,12 @@ pub enum Capability {
     RunOutput,
     /// Query running IDE language servers for symbol types, definitions, references and outlines (API 1.21).
     CodeSemantics,
+    /// See the names, addresses and user names of saved SSH configurations in trusted projects without credentials (API 1.28).
+    SshRead,
+    /// Transfer and manage files over SFTP on per-host approved saved SSH hosts in trusted projects (API 1.28).
+    SshSftp,
+    /// Execute commands on per-host approved saved SSH hosts in trusted projects (API 1.28).
+    SshExec,
     /// Call an API another plugin exposes (API 1.27). Never declared directly: it comes from
     /// `apis` in `[[depends]]`. Its risk is what that plugin's export says, not [`risk`](Self::risk).
     PluginApi(String),
@@ -134,7 +140,8 @@ impl Capability {
             | Self::ClipboardRead
             | Self::UrlHandle(_)
             | Self::Agents
-            | Self::RunOutput => Risk::Medium,
+            | Self::RunOutput
+            | Self::SshRead => Risk::Medium,
             // A trusted project's own files name the programs the IDE starts (its settings, its
             // build scripts), so writing them is running code.
             Self::ProjectWrite
@@ -142,6 +149,8 @@ impl Capability {
             // Libraries reach the run classpath: as much as editing the project's settings.
             | Self::ProjectStructure
             | Self::DatabaseQuery
+            | Self::SshSftp
+            | Self::SshExec
             | Self::IdeCommands
             | Self::Ipc(_)
             | Self::Process(_)
@@ -218,6 +227,16 @@ impl Capability {
             Self::RunOutput => "Read stdout and stderr output from Run and Debug consoles in trusted projects".into(),
             Self::CodeSemantics => {
                 "Query language server symbol definitions, types, references and outlines in trusted projects".into()
+            }
+            Self::SshRead => {
+                "See the names, addresses and user names of your saved SSH configurations in trusted projects, without passwords or keys"
+                    .into()
+            }
+            Self::SshSftp => {
+                "Transfer and manage files over SFTP on saved SSH hosts you allow per host, in trusted projects".into()
+            }
+            Self::SshExec => {
+                "Run commands on saved SSH hosts you allow per host, in trusted projects".into()
             }
             Self::PluginApi(api) => format!("Use the {api} API of another plugin"),
         }
@@ -454,6 +473,9 @@ impl fmt::Display for Capability {
             Self::AgentsLimits => f.write_str("agents.limits"),
             Self::RunOutput => f.write_str("run.output"),
             Self::CodeSemantics => f.write_str("code.semantics"),
+            Self::SshRead => f.write_str("ssh.read"),
+            Self::SshSftp => f.write_str("ssh.sftp"),
+            Self::SshExec => f.write_str("ssh.exec"),
             Self::PluginApi(api) => write!(f, "plugin:{api}"),
         }
     }
@@ -576,6 +598,9 @@ impl FromStr for Capability {
             "agents.limits" => Self::AgentsLimits,
             "run.output" => Self::RunOutput,
             "code.semantics" => Self::CodeSemantics,
+            "ssh.read" => Self::SshRead,
+            "ssh.sftp" => Self::SshSftp,
+            "ssh.exec" => Self::SshExec,
             _ => return Err(format!("unknown capability {s:?}")),
         })
     }

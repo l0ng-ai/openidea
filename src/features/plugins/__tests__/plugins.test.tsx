@@ -1316,6 +1316,50 @@ describe("plugin prompts", () => {
     await waitFor(() => expect(answerPrompt).toHaveBeenCalledWith("denied-session-net", null));
   });
 
+  it("asks about an SSH host with allow once, always allow and deny", async () => {
+    const user = userEvent.setup();
+    const answerPrompt = vi.fn().mockResolvedValue(undefined);
+    setPluginsBackend({ ...createMemoryPluginsBackend(), answerPrompt });
+    usePlugins.setState({ plugins: [plugin({ id: "p", name: "Deploy" })] });
+    render(<MessagesHost />);
+
+    const ask = (promptId: string, sessionOnly = false) =>
+      act(() => {
+        handlePluginEvent({
+          type: "promptRequested",
+          pluginId: "p",
+          promptId,
+          prompt: {
+            kind: "sshPermission",
+            hostId: "srv-1",
+            name: "Staging",
+            label: "dev@10.0.0.5:22",
+            allowSftp: true,
+            allowExec: true,
+            sessionOnly,
+          },
+        });
+      });
+
+    ask("ssh-1");
+    expect(screen.getByText("Allow Deploy to use SSH host Staging (dev@10.0.0.5:22)?")).toBeDefined();
+    expect(
+      screen.getByText(/This allows the plugin to run commands and transfer files over SFTP on this host\./),
+    ).toBeDefined();
+    expect(screen.getByRole("button", { name: "Deny" })).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Always allow" }));
+    await waitFor(() => expect(answerPrompt).toHaveBeenCalledWith("ssh-1", ["always"]));
+
+    ask("ssh-2", true);
+    expect(screen.queryByRole("button", { name: "Always allow" })).toBeNull();
+    await user.click(await screen.findByRole("button", { name: "Allow for this session" }));
+    await waitFor(() => expect(answerPrompt).toHaveBeenCalledWith("ssh-2", ["session"]));
+
+    ask("ssh-3");
+    await user.click(await screen.findByRole("button", { name: "Deny" }));
+    await waitFor(() => expect(answerPrompt).toHaveBeenCalledWith("ssh-3", null));
+  });
+
   it("refuses network prompts in a hidden window and closes them when hidden", async () => {
     const answerPrompt = vi.fn().mockResolvedValue(undefined);
     setPluginsBackend({ ...createMemoryPluginsBackend(), answerPrompt });
@@ -2524,6 +2568,33 @@ describe("marketplace", () => {
       expect(screen.getByText("net:relay.example.org")).toBeInTheDocument();
     },
   );
+
+  it("revokes remembered SSH hosts separately from capabilities", async () => {
+    const user = userEvent.setup();
+    const base = createMemoryPluginsBackend([
+      plugin({
+        id: "p",
+        name: "Deploy",
+        sshHosts: [
+          { id: "srv-1", name: "Staging", label: "dev@10.0.0.5", missing: false },
+          { id: "srv-2", name: "srv-2", label: "", missing: true },
+        ],
+        capabilities: [
+          { id: "ssh.exec", risk: "high", description: "Run commands on SSH hosts", optional: true, granted: true },
+        ],
+      }),
+    ]);
+    const revokeSshHost = vi.fn((id: string, hostId: string) => base.revokeSshHost(id, hostId));
+    setPluginsBackend({ ...base, revokeSshHost });
+    render(<PluginsPage initialTab="installed" />);
+    await screen.findByText("ssh:Staging (dev@10.0.0.5)");
+    expect(screen.getByText("ssh:srv-2")).toBeInTheDocument();
+    const rows = screen.getAllByRole("button", { name: "Remove" });
+    await user.click(rows[0]!);
+    await waitFor(() => expect(revokeSshHost).toHaveBeenCalledWith("p", "srv-1"));
+    await waitFor(() => expect(screen.queryByText("ssh:Staging (dev@10.0.0.5)")).toBeNull());
+    expect(screen.getByText("ssh:srv-2")).toBeInTheDocument();
+  });
 
   it("lists the host of a net:setting grant with revoke and a pending one with approve", async () => {
     const user = userEvent.setup();

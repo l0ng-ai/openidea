@@ -334,6 +334,18 @@ pub enum Prompt {
         host: String,
         session_only: bool,
     },
+    /// The host's own per-host question for `ssh.sftp` / `ssh.exec` (never
+    /// plugin-initiated): the plugin asked to use a saved SSH configuration
+    /// that the user has not yet allowed for this plugin (API 1.28).
+    #[serde(rename_all = "camelCase")]
+    SshPermission {
+        host_id: String,
+        name: String,
+        label: String,
+        allow_sftp: bool,
+        allow_exec: bool,
+        session_only: bool,
+    },
     ReadKey,
 }
 
@@ -2025,6 +2037,74 @@ pub struct PluginDatabaseQueryResult {
     pub rows: Vec<Vec<Option<String>>>,
     pub affected: Option<u64>,
     pub has_more: bool,
+    pub elapsed_ms: u64,
+}
+
+/// Authentication method of a saved SSH configuration exposed to plugins (API 1.28).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PluginSshAuthKind {
+    Password,
+    KeyPair,
+    #[default]
+    OpenSsh,
+}
+
+/// Non-secret summary of a saved SSH configuration (API 1.28).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginSshHostInfo {
+    pub id: String,
+    pub name: String,
+    pub label: String,
+    pub host: String,
+    pub port: Option<u16>,
+    pub user: String,
+    pub auth: PluginSshAuthKind,
+    pub start_directory: String,
+    pub has_proxy: bool,
+}
+
+/// Metadata of a remote SFTP entry (API 1.28).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginSshRemoteEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub is_symlink: bool,
+    pub size: u64,
+    pub mtime: Option<u32>,
+    pub permissions: String,
+}
+
+/// Result of an SFTP file upload or download (API 1.28).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginSshTransferResult {
+    pub remote_path: String,
+    pub bytes: u64,
+    pub elapsed_ms: u64,
+}
+
+/// Request to execute a command on a saved SSH host (API 1.28).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PluginSshExecRequest {
+    pub host_id: String,
+    pub command: String,
+    pub cwd: Option<String>,
+    pub stdin: Option<Vec<u8>>,
+    pub raw: bool,
+}
+
+/// Bounded result of executing a command on a saved SSH host (API 1.28).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginSshExecResult {
+    pub exit_code: Option<u32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub truncated: bool,
     pub elapsed_ms: u64,
 }
 

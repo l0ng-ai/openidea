@@ -11103,5 +11103,16 @@
   "Tap the checkmark to save. Closing discards your changes.": "Tap the checkmark to save. Closing discards your changes.",
   "Change the app icon in the desktop IDE.": "Change the app icon in the desktop IDE.",
   "Menu and window options apply to the desktop IDE.": "Menu and window options apply to the desktop IDE.",
-  "Configure external MCP servers for agents and OpenIDEA's built-in IDE MCP server.": "Configure external MCP servers for agents and OpenIDEA's built-in IDE MCP server."
+  "Configure external MCP servers for agents and OpenIDEA's built-in IDE MCP server.": "Configure external MCP servers for agents and OpenIDEA's built-in IDE MCP server.",
+  "This SSH configuration was removed or changed in Settings. Remove this entry to revoke it.": "This SSH configuration was removed or changed in Settings. Remove this entry to revoke it.",
+  "Allowed when the plugin asked to use this SSH host. Remove it to be asked again.": "Allowed when the plugin asked to use this SSH host. Remove it to be asked again.",
+  "See the names, addresses and user names of your saved SSH configurations in trusted projects, without passwords or keys": "See the names, addresses and user names of your saved SSH configurations in trusted projects, without passwords or keys",
+  "Transfer and manage files over SFTP on saved SSH hosts you allow per host, in trusted projects": "Transfer and manage files over SFTP on saved SSH hosts you allow per host, in trusted projects",
+  "Run commands on saved SSH hosts you allow per host, in trusted projects": "Run commands on saved SSH hosts you allow per host, in trusted projects",
+  "This allows the plugin to run commands and transfer files over SFTP on this host.": "This allows the plugin to run commands and transfer files over SFTP on this host.",
+  "This allows the plugin to run commands on this host.": "This allows the plugin to run commands on this host.",
+  "This allows the plugin to transfer and manage files over SFTP on this host.": "This allows the plugin to transfer and manage files over SFTP on this host.",
+  "Allow {name} to use SSH host {target}?": "Allow {name} to use SSH host {target}?",
+  "OpenIDEA uses your saved SSH configuration and keychain without sharing passwords or private keys with the plugin.": "OpenIDEA uses your saved SSH configuration and keychain without sharing passwords or private keys with the plugin.",
+  "Could not revoke SSH host {target} for {name}": "Could not revoke SSH host {target} for {name}"
 }

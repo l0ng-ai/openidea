@@ -102,6 +102,7 @@ mod plugin_run_refresh;
 mod plugin_script_libraries;
 mod plugin_semantic_tokens;
 mod plugin_server_commands;
+mod plugin_ssh;
 mod plugin_symbols;
 mod plugin_syntax_decorations;
 mod plugin_timers;

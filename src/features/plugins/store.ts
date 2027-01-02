@@ -308,6 +308,14 @@ export function revokePluginNetHost(id: string, host: string): Promise<boolean> 
   return withBusy(id, tx`Could not revoke ${host} for ${name}`, () => pluginsBackend().revokeNetHost(id, host));
 }
 
+export function revokePluginSshHost(id: string, hostId: string, label?: string): Promise<boolean> {
+  const name = nameOf(id);
+  const target = label || hostId;
+  return withBusy(id, tx`Could not revoke SSH host ${target} for ${name}`, () =>
+    pluginsBackend().revokeSshHost(id, hostId),
+  );
+}
+
 export function approvePluginNetSetting(id: string, setting: string, http: boolean, host: string): Promise<boolean> {
   const name = nameOf(id);
   return withBusy(id, tx`Could not approve the host of the ${setting} setting for ${name}`, () =>

@@ -78,6 +78,7 @@ pub mod search;
 mod semantic_tokens;
 mod skills;
 mod snippets;
+mod ssh;
 mod theme;
 mod types;
 pub mod ui_points;
@@ -1728,6 +1729,46 @@ impl PluginHost {
             let _ = self.start(&plugin);
         }
         // Plugins that need this one follow it: running again, or blocked while it can't run.
+        self.settle_dependents(id);
+        self.changed();
+        self.info_of(id)
+    }
+
+    /// Revokes one saved SSH host allowed for this plugin (`ssh.sftp` / `ssh.exec`).
+    pub fn revoke_ssh_host(&self, id: &str, host_id: &str) -> IdeResult<PluginInfo> {
+        let _guard = self.lifecycle.lock();
+        let plugin = self.get(id)?;
+        self.check_not_uninstalling(&plugin)?;
+        let mut removed = {
+            let mut ledger = self.ledger.lock();
+            let forgot = ledger.forget_ssh_host(&plugin.subject(), host_id);
+            if forgot {
+                self.save_ledger(&ledger);
+            }
+            forgot
+        };
+        let mut remaining_session = None;
+        {
+            let mut session = self.shared.session_ssh_hosts.lock();
+            if let Some(hosts) = session.get_mut(id) {
+                removed |= hosts.remove(host_id).is_some();
+                if hosts.is_empty() {
+                    session.remove(id);
+                } else {
+                    remaining_session = Some(hosts.clone());
+                }
+            }
+        }
+        if !removed {
+            return Err(IdeError::invalid("SSH host is not remembered for this plugin"));
+        }
+        self.stop(&plugin);
+        if let Some(hosts) = remaining_session {
+            self.shared.session_ssh_hosts.lock().insert(id.to_owned(), hosts);
+        }
+        if self.should_start_in_host(&plugin) {
+            let _ = self.start(&plugin);
+        }
         self.settle_dependents(id);
         self.changed();
         self.info_of(id)
@@ -4888,6 +4929,44 @@ impl PluginHost {
         } else {
             Vec::new()
         };
+        let ssh_hosts = {
+            let has_ssh_cap = grant.as_ref().is_some_and(|g| {
+                g.confirmed
+                    && ((g.has(&Capability::SshSftp) && m.declares(&Capability::SshSftp))
+                        || (g.has(&Capability::SshExec) && m.declares(&Capability::SshExec)))
+            });
+            let mut granted: std::collections::BTreeMap<String, ide_extension::ledger::SshHostGrant> = if has_ssh_cap {
+                grant.as_ref().map(|g| g.ssh_hosts.clone()).unwrap_or_default()
+            } else {
+                std::collections::BTreeMap::new()
+            };
+            if has_ssh_cap && let Some(session_hosts) = self.shared.session_ssh_hosts.lock().get(&m.id) {
+                for (host_id, target) in session_hosts {
+                    granted.insert(host_id.clone(), target.clone());
+                }
+            }
+            let ssh_mgr = self.shared.workspace().and_then(|w| w.database_host()).map(|h| h.ssh.clone());
+            granted
+                .into_iter()
+                .map(|(host_id, target)| match ssh_mgr.as_ref().and_then(|mgr| mgr.config(&host_id).ok()) {
+                    Some(cfg) if target.matches(&cfg.host, cfg.port, &cfg.user) => types::PluginSshHostGrant {
+                        id: host_id,
+                        name: if cfg.name.trim().is_empty() { cfg.label() } else { cfg.name.clone() },
+                        label: cfg.label(),
+                        missing: false,
+                    },
+                    _ => {
+                        let label = target.label();
+                        types::PluginSshHostGrant {
+                            id: host_id.clone(),
+                            name: if label.is_empty() { host_id } else { label.clone() },
+                            label,
+                            missing: true,
+                        }
+                    }
+                })
+                .collect()
+        };
         PluginInfo {
             id: m.id.clone(),
             name: m.name.clone(),
@@ -4936,6 +5015,7 @@ impl PluginHost {
             net_hosts,
             net_settings,
             fs_read_settings,
+            ssh_hosts,
             contributions: if status.is_live() { self.registry.contributions(&m.id) } else { Vec::new() },
             activation: m.activation.iter().map(ToString::to_string).collect(),
             warnings,

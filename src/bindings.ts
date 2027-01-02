@@ -2694,6 +2694,8 @@ export const commands = {
 	pluginReviews: (plugin: string, sort: ReviewSort, cursor: string | null) => typedError<ReviewPage, IdeError>(__TAURI_INVOKE("plugin_reviews", { plugin, sort, cursor })),
 	/**  Revokes one host remembered through net:ask. */
 	pluginRevokeNetHost: (id: string, host: string) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_revoke_net_host", { id, host })),
+	/**  Revokes one saved SSH host allowed for this plugin. */
+	pluginRevokeSshHost: (id: string, hostId: string) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_revoke_ssh_host", { id, hostId })),
 	/**  Goes back to the version the last update of `id` replaced. */
 	pluginRollBack: (id: string) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_roll_back", { id })),
 	/**
@@ -20765,6 +20767,8 @@ export type PluginInfo = {
 	netSettings: PluginNetSetting[],
 	/**  Setting-derived readable folders (`fs.read:setting:`), approved in Settings. */
 	fsReadSettings?: PluginFsReadSetting[],
+	/**  Saved SSH hosts the user allowed per host for `ssh.sftp` / `ssh.exec`. */
+	sshHosts?: PluginSshHostGrant[],
 	/**  What it contributes while live (point + label). */
 	contributions: ContributionInfo[],
 	/**  `activation` events of the manifest. */
@@ -20937,6 +20941,15 @@ export type PluginSource =
 "dev" | 
 /**  A development plugin linked from any folder (`openidea-plugin link`). */
 "linked";
+
+/**  A saved SSH configuration allowed per host for this plugin (`ssh.sftp` / `ssh.exec`, API 1.28). */
+export type PluginSshHostGrant = {
+	id: string,
+	name: string,
+	label: string,
+	/**  True if the SSH configuration has since been deleted or its host/port/user changed. */
+	missing: boolean,
+};
 
 export type PluginStats = {
 	activations: number,
@@ -21753,7 +21766,13 @@ export type Prompt = { kind: "quickPick"; title: string; items: PickItem[]; mult
  *  The host's own question under `net:ask` (never plugin-initiated): the
  *  plugin reached an HTTPS host its manifest does not list.
  */
-{ kind: "netPermission"; host: string; sessionOnly: boolean } | { kind: "readKey" };
+{ kind: "netPermission"; host: string; sessionOnly: boolean } | 
+/**
+ *  The host's own per-host question for `ssh.sftp` / `ssh.exec` (never
+ *  plugin-initiated): the plugin asked to use a saved SSH configuration
+ *  that the user has not yet allowed for this plugin (API 1.28).
+ */
+{ kind: "sshPermission"; hostId: string; name: string; label: string; allowSftp: boolean; allowExec: boolean; sessionOnly: boolean } | { kind: "readKey" };
 
 export type ProxyKind = "http" | "socks";
 

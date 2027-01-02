@@ -1,0 +1,143 @@
+package openidea:plugin@1.28.0;
+
+/// Reuse IDE-managed SSH configurations (Settings › Tools › SSH Configurations)
+/// and system keychain credentials in trusted projects (API 1.28).
+///
+/// Plugins never receive passwords, key passphrases, private keys or proxy
+/// credentials. Every host used by `ssh.sftp` or `ssh.exec` must also be
+/// allowed for this plugin by the user.
+interface ssh {
+    use types.{error};
+    use workspace.{project};
+
+    /// Authentication method configured for a saved SSH host.
+    enum auth-kind {
+        password,
+        key-pair,
+        open-ssh,
+    }
+
+    /// Non-secret summary of a saved SSH configuration.
+    record host-info {
+        id: string,
+        name: string,
+        /// `user@host:port` display label (or `name` when host is empty).
+        label: string,
+        host: string,
+        port: option<u16>,
+        user: string,
+        auth: auth-kind,
+        start-directory: string,
+        has-proxy: bool,
+    }
+
+    /// Metadata of a remote file or directory over SFTP.
+    record remote-entry {
+        name: string,
+        path: string,
+        is-dir: bool,
+        is-symlink: bool,
+        size: u64,
+        /// Seconds since the Unix epoch, when reported by the server.
+        mtime: option<u32>,
+        /// POSIX mode string such as `rwxr-xr-x`, or empty.
+        permissions: string,
+    }
+
+    /// Request to upload a local file over SFTP to a saved SSH host.
+    record upload-request {
+        host-id: string,
+        /// Project-relative path, absolute path inside the project or
+        /// `plugin-dir`, or an absolute/`~/` path covered by `fs.read:`.
+        local-path: string,
+        /// Remote POSIX path (`~` / `~/` and relative paths resolve from the
+        /// remote login directory).
+        remote-path: string,
+        preserve-mtime: bool,
+        /// Timeout in milliseconds (default 60 000, clamped to 1..=300 000).
+        timeout-ms: option<u32>,
+    }
+
+    record transfer-result {
+        /// Resolved remote path.
+        remote-path: string,
+        bytes: u64,
+        elapsed-ms: u64,
+    }
+
+    /// Request to download a remote file over SFTP to a local path.
+    record download-request {
+        host-id: string,
+        remote-path: string,
+        /// Project-relative path, absolute path inside the project (requires
+        /// `project.write`) or `plugin-dir`, or an absolute/`~/` path covered
+        /// by `fs.write:`.
+        local-path: string,
+        /// Timeout in milliseconds (default 60 000, clamped to 1..=300 000).
+        timeout-ms: option<u32>,
+    }
+
+    /// Request to execute a command on a saved SSH host.
+    record exec-request {
+        host-id: string,
+        /// Command executed on the remote host (non-empty, at most 64 KiB).
+        command: string,
+        /// Optional remote working directory (`cd <cwd> || exit $?` before the command in POSIX mode).
+        cwd: option<string>,
+        /// Optional stdin bytes (at most 1 MiB).
+        stdin: option<list<u8>>,
+        /// Timeout in milliseconds (default 30 000, clamped to 1..=300 000).
+        timeout-ms: option<u32>,
+        /// When true, pass `command` to the login shell as-is (e.g. Windows
+        /// OpenSSH) instead of wrapping in POSIX `sh -c`. `cwd` is rejected
+        /// when `raw` is true.
+        raw: bool,
+    }
+
+    record exec-result {
+        /// Exit code reported by the server, or `none` if terminated by signal.
+        exit-code: option<u32>,
+        /// Captured stdout (UTF-8 lossy, capped at 512 KiB).
+        stdout: string,
+        /// Captured stderr (UTF-8 lossy, capped at 512 KiB).
+        stderr: string,
+        /// True if stdout or stderr exceeded the 512 KiB capture limit.
+        truncated: bool,
+        elapsed-ms: u64,
+    }
+
+    /// Lists saved SSH configurations (non-secret metadata only).
+    /// Requires `ssh.read` and a trusted project.
+    list-hosts: func(project: borrow<project>) -> result<list<host-info>, error>;
+
+    /// Uploads a local file atomically to `remote-path` via SFTP.
+    /// Requires `ssh.sftp`, per-host user approval, a trusted project, and
+    /// read access to `local-path` (`project.read`, `plugin-dir`, or `fs.read:`).
+    upload-file: func(project: borrow<project>, req: upload-request) -> result<transfer-result, error>;
+
+    /// Downloads a remote file atomically to `local-path` via SFTP.
+    /// Requires `ssh.sftp`, per-host user approval, a trusted project, and
+    /// write access to `local-path` (`project.write`, `plugin-dir`, or `fs.write:`).
+    download-file: func(project: borrow<project>, req: download-request) -> result<transfer-result, error>;
+
+    /// Inspects metadata of a remote path (`none` if not found).
+    /// Requires `ssh.sftp`, per-host user approval, and a trusted project.
+    stat: func(project: borrow<project>, host-id: string, remote-path: string) -> result<option<remote-entry>, error>;
+
+    /// Lists entries of a remote directory (at most 4096 entries).
+    /// Requires `ssh.sftp`, per-host user approval, and a trusted project.
+    list-dir: func(project: borrow<project>, host-id: string, remote-path: string) -> result<list<remote-entry>, error>;
+
+    /// Creates a remote directory and missing parents (`mkdir -p`).
+    /// Requires `ssh.sftp`, per-host user approval, and a trusted project.
+    mkdir: func(project: borrow<project>, host-id: string, remote-path: string) -> result<_, error>;
+
+    /// Removes a remote file or directory (refuses `/`).
+    /// Requires `ssh.sftp`, per-host user approval, and a trusted project.
+    remove: func(project: borrow<project>, host-id: string, remote-path: string) -> result<_, error>;
+
+    /// Executes a command on a saved SSH host with timeout, cancellation and
+    /// bounded output (512 KiB per stream).
+    /// Requires `ssh.exec`, per-host user approval, and a trusted project.
+    exec: func(project: borrow<project>, req: exec-request) -> result<exec-result, error>;
+}

@@ -181,6 +181,118 @@ pub trait HostApi: Send + Sync {
     ) -> Result<(), HostError> {
         Err(HostError::Invalid("Database table grid opening is unavailable on this host".into()))
     }
+    /// Lists saved SSH configurations without credentials; `ssh.read` was checked (API 1.28).
+    fn ssh_list_hosts(&self, _root: &Path, _client: Option<&str>) -> Result<Vec<crate::PluginSshHostInfo>, HostError> {
+        Err(HostError::Invalid("SSH host access is unavailable on this host".into()))
+    }
+    /// Checks whether `host_id` is allowed for this plugin under `cap` (`ssh.sftp` / `ssh.exec`),
+    /// prompting the user when invoked interactively from a window (API 1.28).
+    /// Returns `Ok(Some(remembered))` when allowed, `Ok(None)` when refused or unattended.
+    #[allow(clippy::too_many_arguments)]
+    fn ssh_ask_host(
+        &self,
+        _subject: &ide_extension::ledger::Subject,
+        _root: &Path,
+        _client: Option<&str>,
+        _host_id: &str,
+        _cap: Capability,
+        _cancel: &CancellationToken,
+    ) -> Result<Option<bool>, HostError> {
+        Err(HostError::Invalid("SSH host access is unavailable on this host".into()))
+    }
+    /// Uploads `local_path` (already sandbox-verified) to `remote_path` on `host_id` over SFTP (API 1.28).
+    #[allow(clippy::too_many_arguments)]
+    fn ssh_upload_file(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+        _host_id: &str,
+        _local_path: &Path,
+        _remote_path: &str,
+        _preserve_mtime: bool,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<crate::PluginSshTransferResult, HostError> {
+        Err(HostError::Invalid("SSH SFTP access is unavailable on this host".into()))
+    }
+    /// Downloads `remote_path` on `host_id` over SFTP to `local_path` (already sandbox-verified, API 1.28).
+    #[allow(clippy::too_many_arguments)]
+    fn ssh_download_file(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+        _host_id: &str,
+        _remote_path: &str,
+        _local_path: &Path,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<crate::PluginSshTransferResult, HostError> {
+        Err(HostError::Invalid("SSH SFTP access is unavailable on this host".into()))
+    }
+    /// Inspects metadata of `remote_path` on `host_id` over SFTP (API 1.28).
+    #[allow(clippy::too_many_arguments)]
+    fn ssh_stat(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+        _host_id: &str,
+        _remote_path: &str,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Option<crate::PluginSshRemoteEntry>, HostError> {
+        Err(HostError::Invalid("SSH SFTP access is unavailable on this host".into()))
+    }
+    /// Lists entries of `remote_path` on `host_id` over SFTP (API 1.28).
+    #[allow(clippy::too_many_arguments)]
+    fn ssh_list_dir(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+        _host_id: &str,
+        _remote_path: &str,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Vec<crate::PluginSshRemoteEntry>, HostError> {
+        Err(HostError::Invalid("SSH SFTP access is unavailable on this host".into()))
+    }
+    /// Creates `remote_path` and missing parents on `host_id` over SFTP (API 1.28).
+    #[allow(clippy::too_many_arguments)]
+    fn ssh_mkdir(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+        _host_id: &str,
+        _remote_path: &str,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<(), HostError> {
+        Err(HostError::Invalid("SSH SFTP access is unavailable on this host".into()))
+    }
+    /// Removes `remote_path` on `host_id` over SFTP (API 1.28).
+    #[allow(clippy::too_many_arguments)]
+    fn ssh_remove(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+        _host_id: &str,
+        _remote_path: &str,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<(), HostError> {
+        Err(HostError::Invalid("SSH SFTP access is unavailable on this host".into()))
+    }
+    /// Executes a command on `host_id` with bounded output (API 1.28).
+    #[allow(clippy::too_many_arguments)]
+    fn ssh_exec(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+        _req: &crate::PluginSshExecRequest,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<crate::PluginSshExecResult, HostError> {
+        Err(HostError::Invalid("SSH command execution is unavailable on this host".into()))
+    }
     /// Creates/replaces this plugin's non-secret project connection settings.
     fn database_upsert(&self, root: &Path, source: crate::PluginDataSource) -> Result<(), HostError>;
     /// Removes only an owned data source and its credentials.

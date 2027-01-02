@@ -1,0 +1,40 @@
+id = "test.ssh-ops"
+name = "SSH operations fixture"
+version = "0.1.0"
+engines.openidea = "^1.28"
+wasm = "dist/plugin.wasm"
+
+[capabilities]
+optional = ["project.read", "project.write", "ssh.read", "ssh.sftp", "ssh.exec"]
+
+[[contributes.commands]]
+id = "list-hosts"
+title = "List SSH hosts"
+
+[[contributes.commands]]
+id = "upload"
+title = "Upload file over SFTP"
+
+[[contributes.commands]]
+id = "download"
+title = "Download file over SFTP"
+
+[[contributes.commands]]
+id = "stat"
+title = "Stat remote path"
+
+[[contributes.commands]]
+id = "list-dir"
+title = "List remote directory"
+
+[[contributes.commands]]
+id = "mkdir"
+title = "Make remote directory"
+
+[[contributes.commands]]
+id = "remove"
+title = "Remove remote path"
+
+[[contributes.commands]]
+id = "exec"
+title = "Run remote command"
