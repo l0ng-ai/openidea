@@ -112,6 +112,23 @@ describe("file highlighting levels", () => {
     expect(compartments.highlighting.get(second.state)).not.toEqual([]);
   });
 
+  it("keeps and follows the levels another window of the project saves", async () => {
+    const editor = start();
+    await editor.openFile(path);
+    const slot = editor.activeSlot!;
+    localStorage.setItem(LEVELS, JSON.stringify({ [other]: "none" }));
+    slot.setHighlightingLevel("syntax");
+    expect(JSON.parse(localStorage.getItem(LEVELS)!)).toEqual({ [other]: "none", [path]: "syntax" });
+
+    localStorage.setItem(LEVELS, JSON.stringify({ [path]: "none" }));
+    window.dispatchEvent(new StorageEvent("storage", { key: LEVELS }));
+    expect(slot.highlightingLevel()).toBe("none");
+    expect(compartments.highlighting.get(slot.state)).toEqual([]);
+    expect(JSON.parse(localStorage.getItem(LEVELS)!)).toEqual({ [path]: "none" });
+    await editor.openFile(other);
+    expect(editor.activeSlot!.highlightingLevel()).toBe("inspections");
+  });
+
   it("moves a closed file's override with its directory and releases the old path", async () => {
     const editor = start();
     await editor.openFile(path);

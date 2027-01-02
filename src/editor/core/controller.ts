@@ -11,7 +11,11 @@ import { setContext } from "@/platform/context";
 import { insideAnyOf, ipcPath, isSameOrInside } from "@/platform/paths";
 import { movedPath, onFilesMoved, pendingFileMoves } from "@/platform/fileOps";
 import { basename, dirname, provideProjectDraftFlush, useProject } from "@/platform/project";
-import { loadHighlightingLevels, moveHighlightingLevels } from "@/platform/highlightingLevels";
+import {
+  installHighlightingLevelsSync,
+  loadHighlightingLevels,
+  moveHighlightingLevels,
+} from "@/platform/highlightingLevels";
 import { editorPrefs } from "@/platform/editorSettings";
 import {
   _emitEditorEvent,
@@ -633,6 +637,11 @@ export class EditorController implements SlotHost {
         this.edits.movePaths(moved);
         moveTextEditorWrapperOverrides(moved);
         moveHighlightingLevels(moved);
+      }),
+    );
+    this.disposers.push(
+      installHighlightingLevelsSync((path, level) => {
+        for (const slot of this.manager.get(path)?.slots ?? []) slot.applyHighlightingLevel(level);
       }),
     );
     if (this.manager.backend.onDiskConflict)

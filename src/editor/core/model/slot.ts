@@ -268,12 +268,15 @@ export class EditorSlot {
   setHighlightingLevel(level: HighlightingLevel): void {
     if (this.disposed) return;
     if (!this.model.virtual && !isVirtualUri(this.model.path)) setFileHighlightingLevel(this.model.path, level);
-    for (const slot of this.model.slots) {
-      slot.reconfigure([
-        setHighlightingLevel.of(level),
-        compartments.highlighting.reconfigure(level === "none" ? [] : boundedSyntaxHighlighting()),
-      ]);
-    }
+    for (const slot of this.model.slots) slot.applyHighlightingLevel(level);
+  }
+
+  /** Shows a level without saving it. */
+  applyHighlightingLevel(level: HighlightingLevel): void {
+    this.reconfigure([
+      setHighlightingLevel.of(level),
+      compartments.highlighting.reconfigure(level === "none" ? [] : boundedSyntaxHighlighting()),
+    ]);
   }
 
   get state(): EditorState {

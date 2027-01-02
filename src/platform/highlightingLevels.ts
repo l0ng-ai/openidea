@@ -24,22 +24,38 @@ function replace(next: Map<string, Override>) {
   }
 }
 
+/** The saved overrides; null when storage is unavailable or unreadable. */
+function stored(): Map<string, Override> | null {
+  if (!storageKey) return null;
+  const next = new Map<string, Override>();
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(storageKey) ?? "{}");
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      for (const [path, level] of Object.entries(value)) {
+        if (level === "syntax" || level === "none") next.set(path, level);
+      }
+    }
+  } catch {
+    return null;
+  }
+  return next;
+}
+
 export function loadHighlightingLevels(scope: string | null) {
   storageKey = scope && PREFIX + scope;
-  const next = new Map<string, Override>();
-  if (storageKey) {
-    try {
-      const stored: unknown = JSON.parse(localStorage.getItem(storageKey) ?? "{}");
-      if (stored && typeof stored === "object" && !Array.isArray(stored)) {
-        for (const [path, level] of Object.entries(stored)) {
-          if (level === "syntax" || level === "none") next.set(path, level);
-        }
-      }
-    } catch {
-      // Missing or unreadable view state defaults to All Problems.
-    }
-  }
-  replace(next);
+  replace(stored() ?? new Map());
+}
+
+/** Follows the project's other windows; `apply` gets each path whose level one of them changed. */
+export function installHighlightingLevelsSync(apply: (path: string, level: HighlightingLevel) => void): () => void {
+  const onStorage = (event: StorageEvent) => {
+    if (!storageKey || (event.key !== null && event.key !== storageKey)) return;
+    const off = onHighlightingLevelChanged((path) => apply(path, fileHighlightingLevel(path)));
+    replace(stored() ?? levels);
+    off();
+  };
+  window.addEventListener("storage", onStorage);
+  return () => window.removeEventListener("storage", onStorage);
 }
 
 function save() {
@@ -53,6 +69,8 @@ function save() {
 }
 
 export function setFileHighlightingLevel(path: string, level: HighlightingLevel) {
+  // Another window of the project may have saved its own changes since.
+  replace(stored() ?? levels);
   if (fileHighlightingLevel(path) === level) return;
   if (level === "inspections") levels.delete(path);
   else levels.set(path, level);
@@ -61,6 +79,7 @@ export function setFileHighlightingLevel(path: string, level: HighlightingLevel)
 }
 
 export function moveHighlightingLevels(moved: (path: string) => string) {
+  replace(stored() ?? levels);
   const changes: [string, string, Override][] = [];
   for (const [path, level] of levels) {
     const to = moved(path);
