@@ -1636,7 +1636,7 @@ fn sync_gradle_model_locked(
         }
         let command = options.gradle_command.as_deref().unwrap_or(&model.command);
         progress(SyncProgress::line(command_line(command, &args)));
-        match run(command, &args, &build_dir, &options.env, cancel, |line| {
+        match process::run_for_project(root, command, &args, &build_dir, &options.env, cancel, |_, line| {
             // The model the init script reports is data for the parser, not something to read.
             if !line.starts_with(gradle::MODEL_LINE) {
                 progress(SyncProgress::line(line));

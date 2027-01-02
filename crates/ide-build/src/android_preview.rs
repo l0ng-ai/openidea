@@ -349,11 +349,19 @@ pub fn compile_preview_module(
             }
             args.push(task_path.clone());
 
-            let out = process::run_bounded(req.gradle_command, &args, req.build_dir, req.env, cancel, |_, line| {
-                if let Some(task) = line.trim().strip_prefix("> Task ") {
-                    on_progress(&format!("Running {}", task.split_whitespace().next().unwrap_or(task)));
-                }
-            })?;
+            let out = process::run_bounded_for_project(
+                req.project_root,
+                req.gradle_command,
+                &args,
+                req.build_dir,
+                req.env,
+                cancel,
+                |_, line| {
+                    if let Some(task) = line.trim().strip_prefix("> Task ") {
+                        on_progress(&format!("Running {}", task.split_whitespace().next().unwrap_or(task)));
+                    }
+                },
+            )?;
             if cancel.is_cancelled() {
                 return Err(IdeError::cancelled());
             }
@@ -807,15 +815,23 @@ fn extract_preview_model_locked(
         args.push(task_path.clone());
 
         let mut parsed: Option<PreviewGradleModel> = None;
-        let out = process::run_bounded(req.gradle_command, &args, req.build_dir, req.env, cancel, |_, line| {
-            if let Some(json) = line.strip_prefix(PREVIEW_MODEL_LINE) {
-                if let Ok(model) = serde_json::from_str::<PreviewGradleModel>(json) {
-                    parsed = Some(model);
+        let out = process::run_bounded_for_project(
+            req.project_root,
+            req.gradle_command,
+            &args,
+            req.build_dir,
+            req.env,
+            cancel,
+            |_, line| {
+                if let Some(json) = line.strip_prefix(PREVIEW_MODEL_LINE) {
+                    if let Ok(model) = serde_json::from_str::<PreviewGradleModel>(json) {
+                        parsed = Some(model);
+                    }
+                } else if let Some(task) = line.trim().strip_prefix("> Task ") {
+                    on_progress(&format!("Running {}", task.split_whitespace().next().unwrap_or(task)));
                 }
-            } else if let Some(task) = line.trim().strip_prefix("> Task ") {
-                on_progress(&format!("Running {}", task.split_whitespace().next().unwrap_or(task)));
-            }
-        })?;
+            },
+        )?;
         Ok((out, parsed))
     };
 

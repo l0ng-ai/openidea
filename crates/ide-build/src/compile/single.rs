@@ -773,11 +773,19 @@ fn gradle_compile_cp(
             if per_project { "openideaCompileCp" } else { "help" }.into(),
         ]);
         let mut reported: Option<String> = None;
-        let out = process::run_bounded(&gradle.command, &args, &gradle_dir, &gradle.env, cancel, |_, line| {
-            if let Some(json) = line.strip_prefix("@openidea-compile-cp\t") {
-                reported = Some(json.to_owned());
-            }
-        })
+        let out = process::run_bounded_for_project(
+            root,
+            &gradle.command,
+            &args,
+            &gradle_dir,
+            &gradle.env,
+            cancel,
+            |_, line| {
+                if let Some(json) = line.strip_prefix("@openidea-compile-cp\t") {
+                    reported = Some(json.to_owned());
+                }
+            },
+        )
         .map_err(|e| {
             if e.kind == ide_core::error::ErrorKind::Cancelled {
                 e

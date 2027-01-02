@@ -147,7 +147,8 @@ pub fn gradle_dependencies(
     if options.offline {
         args.push("--offline".into());
     }
-    let out = process::run(
+    let out = process::run_for_project(
+        root,
         options.gradle_command.as_deref().unwrap_or(&model.command),
         &args,
         &root.join(&model.dir),

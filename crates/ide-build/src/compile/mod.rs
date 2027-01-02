@@ -1303,29 +1303,37 @@ pub(crate) fn run_sharing_outputs(
             }
         };
         let mut guarded = step.engine_guard.as_ref().map(unreal::EngineGuard::read);
-        let out = process::run_bounded(&step.program, &step.args, &step.cwd, &step.env, cancel, |stream, line| {
-            if let Some(guarded) = &mut guarded {
-                guarded.feed(line);
-            }
-            let parsed = parsers[usize::from(stream == Stream::Stderr && step.android.is_some())].feed(line);
-            match parsed.console {
-                Some(text) if text.is_empty() => {}
-                Some(text) => on_event(BuildEvent::Output { text, stderr: stream == Stream::Stderr }),
-                None => {
-                    on_event(BuildEvent::Output { text: format!("{line}\n"), stderr: stream == Stream::Stderr });
-                    let progress =
-                        if step.format == Format::Unreal { unreal::progress_of(line) } else { progress_of(line) };
-                    if let Some((message, fraction)) = progress {
-                        on_event(BuildEvent::Progress { message, fraction });
+        let out = process::run_bounded_for_project(
+            root,
+            &step.program,
+            &step.args,
+            &step.cwd,
+            &step.env,
+            cancel,
+            |stream, line| {
+                if let Some(guarded) = &mut guarded {
+                    guarded.feed(line);
+                }
+                let parsed = parsers[usize::from(stream == Stream::Stderr && step.android.is_some())].feed(line);
+                match parsed.console {
+                    Some(text) if text.is_empty() => {}
+                    Some(text) => on_event(BuildEvent::Output { text, stderr: stream == Stream::Stderr }),
+                    None => {
+                        on_event(BuildEvent::Output { text: format!("{line}\n"), stderr: stream == Stream::Stderr });
+                        let progress =
+                            if step.format == Format::Unreal { unreal::progress_of(line) } else { progress_of(line) };
+                        if let Some((message, fraction)) = progress {
+                            on_event(BuildEvent::Progress { message, fraction });
+                        }
                     }
                 }
-            }
-            let stripped = parse::strip_ansi(line);
-            if !stripped.trim().is_empty() && !stripped.starts_with('{') {
-                last_error_line = stripped;
-            }
-            emit(parsed.messages, &mut messages);
-        });
+                let stripped = parse::strip_ansi(line);
+                if !stripped.trim().is_empty() && !stripped.starts_with('{') {
+                    last_error_line = stripped;
+                }
+                emit(parsed.messages, &mut messages);
+            },
+        );
         let out = match out {
             Ok(out) => out,
             Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled => {
