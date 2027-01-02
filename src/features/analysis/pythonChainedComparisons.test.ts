@@ -8,7 +8,7 @@ import { lspDoc } from "@/editor/lsp/lsp";
 import { PYTHON_CHAINED_COMPARISONS_INSPECTION } from "@/platform/inspections";
 import type { commands, Diagnostic, PythonFacts, Settings } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { completedSyntaxState } from "@/test/syntax";
+import { completedSyntaxState, completedSyntaxTree } from "@/test/syntax";
 import {
   chainedComparisonFindings,
   pythonChainedComparisonsExtension,
@@ -179,6 +179,18 @@ describe("complex chained comparisons", () => {
 
   it("keeps a comment trailing the expression", () => {
     expect(check("a < b and b < c  # comment")).toEqual([{ text: "a < b and b < c", replacement: "a < b < c" }]);
+  });
+
+  it("does not slice the document for an and chain without comparisons", () => {
+    const state = stateOf("x and y and z and w");
+    const tree = completedSyntaxTree(state);
+    const slice = vi.spyOn(EditorState.prototype, "sliceDoc");
+    try {
+      expect(chainedComparisonFindings(state, {}, tree)).toEqual([]);
+      expect(slice).not.toHaveBeenCalled();
+    } finally {
+      slice.mockRestore();
+    }
   });
 
   it("reports a constant in the middle unless the option ignores it", () => {
