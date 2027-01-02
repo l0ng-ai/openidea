@@ -17797,5 +17797,6 @@
   "Uploaded: {n}": "已上传：{n}",
   "Skipped (unchanged): {n}": "已跳过（未变更）：{n}",
   "Skipped for other reasons: {n}": "因其他原因跳过：{n}",
-  "To send unchanged files too, turn on “Overwrite up-to-date files” in the Deployment options.": "要同时发送未变更的文件，请在“部署”选项中开启“覆盖最新文件”。"
+  "To send unchanged files too, turn on “Overwrite up-to-date files” in the Deployment options.": "要同时发送未变更的文件，请在“部署”选项中开启“覆盖最新文件”。",
+  "Worktree of {name}": "{name} 的工作树"
 }

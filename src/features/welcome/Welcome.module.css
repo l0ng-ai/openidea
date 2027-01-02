@@ -595,6 +595,9 @@
   min-width: 0;
 }
 .recentName {
+  flex: none;
+  max-width: 60%;
+  white-space: nowrap;
   color: var(--fg-strong);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -613,7 +616,23 @@
   align-items: center;
   gap: 3px;
   min-width: 0;
+  white-space: nowrap;
+  font-size: var(--fs-small);
+  color: var(--fg-subtle);
+}
+.branch > svg {
+  flex: none;
+}
+.branchName {
   overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The repository's name stays readable; the branch beside it gives way first. */
+.worktree {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  white-space: nowrap;
   text-overflow: ellipsis;
   font-size: var(--fs-small);
   color: var(--fg-subtle);

@@ -355,9 +355,10 @@ function RecentRow({
           {m.project.branch && (
             <span className={styles.branch}>
               <Icon name="branch" size={11} />
-              {m.project.branch}
+              <span className={styles.branchName}>{m.project.branch}</span>
             </span>
           )}
+          {m.project.worktreeOf && <span className={styles.worktree}>{tx`Worktree of ${m.project.worktreeOf}`}</span>}
         </span>
         <HighlightedText className={styles.recentPath} text={m.displayPath} indices={m.pathMatch} />
       </span>

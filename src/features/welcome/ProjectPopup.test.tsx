@@ -144,6 +144,24 @@ describe("ProjectPopup", () => {
     expect(remoteRow.textContent).toContain("Ubuntu-24.04:/root/projetos/FastAPIProject");
   });
 
+  it("names the repository a worktree belongs to, next to its branch", async () => {
+    open = [{ name: "tmp-a1b2", root: "/Users/me/tmp-a1b2", current: true, remote: null }];
+    recent = [
+      { path: "/Users/me/tmp-a1b2", name: "tmp-a1b2", openedAtMs: 2, branch: "fix", worktreeOf: "shop" },
+      { path: "/Users/me/shop", name: "shop", openedAtMs: 1, branch: "main", worktreeOf: null },
+    ];
+    const anchor = createRef<HTMLButtonElement>();
+    render(
+      <>
+        <button ref={anchor} />
+        <ProjectPopup anchor={anchor} onClose={() => {}} />
+      </>,
+    );
+    const worktree = (await screen.findByText("tmp-a1b2")).closest('[role="option"]')!;
+    expect(worktree.textContent).toContain("fixWorktree of shop");
+    expect(screen.getByText("main").closest('[role="option"]')!.textContent).not.toContain("Worktree of");
+  });
+
   it("leaves local project avatars and rows free of remote badges", async () => {
     open = [
       { name: "same-name", root: "/home/me/same-name", current: false, remote: { kind: "ssh", config: "devbox" } },

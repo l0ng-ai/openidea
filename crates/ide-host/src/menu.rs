@@ -1403,6 +1403,7 @@ fn served_model_has_no_update_check_and_lists_recent_projects() {
         name: "app".into(),
         opened_at_ms: 1.0,
         branch: None,
+        worktree_of: None,
         missing: false,
     };
     let model = serde_json::to_string(&served_model(&[recent], &[])).unwrap();

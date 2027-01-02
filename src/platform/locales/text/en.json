@@ -11083,5 +11083,6 @@
   "Uploaded: {n}": "Uploaded: {n}",
   "Skipped (unchanged): {n}": "Skipped (unchanged): {n}",
   "Skipped for other reasons: {n}": "Skipped for other reasons: {n}",
-  "To send unchanged files too, turn on “Overwrite up-to-date files” in the Deployment options.": "To send unchanged files too, turn on “Overwrite up-to-date files” in the Deployment options."
+  "To send unchanged files too, turn on “Overwrite up-to-date files” in the Deployment options.": "To send unchanged files too, turn on “Overwrite up-to-date files” in the Deployment options.",
+  "Worktree of {name}": "Worktree of {name}"
 }

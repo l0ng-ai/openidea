@@ -180,6 +180,7 @@ async fn serve(app: AppHandle, session: Session) {
                     name: remote.name.clone(),
                     opened_at_ms: remote.opened_at_ms,
                     branch: None,
+                    worktree_of: None,
                     missing: false,
                 }));
                 projects.sort_by(|a, b| b.opened_at_ms.total_cmp(&a.opened_at_ms));

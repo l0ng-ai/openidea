@@ -114,6 +114,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* The repository's name stays readable; the branch beside it gives way first. */
+.worktree {
+  flex: none;
+  max-width: 60%;
+  margin-inline-start: var(--space-1-5);
+}
 .empty {
   padding: 6px 16px;
   color: var(--fg-faint);
