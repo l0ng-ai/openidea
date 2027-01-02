@@ -182,7 +182,8 @@ export function applySyncProgress(id: number, p: SyncProgress) {
     updateRun(id, (run) => ({ ...run, ...snapshot(builds, (dir) => dir !== build.dir) }));
   }
   if (p.line != null) {
-    append(p.build, p.line);
+    // The backend batches lines into one message.
+    for (const text of p.line.split("\n")) append(p.build, text);
     flushTimer ??= setTimeout(() => flush(id), FLUSH_MS);
   }
   if (p.build == null || !event || event.kind === "started") return;
