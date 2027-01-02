@@ -331,7 +331,7 @@ const ICONS = {
   "toolwindow-inspection": "toolwindows/toolWindowInspection",
   "toolwindow-duplicates": "toolwindows/toolWindowDuplicates",
   "toolwindow-changes": "toolwindows/changes",
-  "toolwindow-documentation": "openidea/toolwindows/documentation",
+  "toolwindow-documentation": "toolwindows/documentation",
   "toolwindow-database": "openidea/toolwindows/database",
   "toolwindow-agents": "openidea/toolwindows/agents",
   "toolwindow-graphql": "openidea/toolwindows/graphql",
@@ -362,6 +362,7 @@ const ICONS = {
   "agent-omp": "openidea/agents/omp",
   "agent-hermes": "openidea/agents/hermes",
   "agent-deepseek-harness": "brands/deepseek",
+  "agent-deepcode": "openidea/agents/deepcode",
   "agent-agoragentic-acp": "openidea/agents/agoragentic-acp",
   "agent-amp-acp": "openidea/agents/amp-acp",
   "agent-antigravity-acp": "openidea/agents/antigravity-acp",
@@ -431,14 +432,14 @@ const ICONS = {
   "new-line": "inline/newLine",
   "search-history": "inline/searchHistory",
   filter: "general/filter",
-  "group-by": "actions/groupBy",
+  "group-by": "general/show",
   refresh: "general/refresh",
   quote: "openidea/general/quote",
   settings: "general/settings",
   "project-structure": "openidea/general/projectStructure",
   "module-outline": "openidea/general/moduleOutline",
   "library-outline": "openidea/general/libraryOutline",
-  help: "openidea/general/help",
+  help: "general/help",
   "page-first": "openidea/general/pageFirst",
   "page-last": "openidea/general/pageLast",
   sliders: "openidea/general/sliders",
@@ -469,13 +470,13 @@ const ICONS = {
   "preview-only": "general/previewOnly",
   maximize: "image/fitContent",
   fullscreen: "openidea/general/fullscreen",
-  download: "openidea/general/download",
+  download: "general/download",
   "update-available": "openidea/general/updateAvailable",
-  "zoom-in": "openidea/general/zoomIn",
-  "zoom-out": "openidea/general/zoomOut",
-  "actual-size": "openidea/general/actualZoom",
+  "zoom-in": "image/zoomIn",
+  "zoom-out": "image/zoomOut",
+  "actual-size": "image/actualZoom",
   chessboard: "openidea/general/chessboard",
-  grid: "openidea/general/grid",
+  grid: "image/grid",
   eyedropper: "openidea/general/eyedropper",
   archive: "openidea/general/archive",
   cookie: "openidea/general/cookie",
@@ -493,20 +494,25 @@ const ICONS = {
   "show-write-access": "actions/showWriteAccess",
   "show-import-statements": "actions/showImportStatements",
   lock: "general/locked",
-  unlock: "openidea/general/unlocked",
+  unlock: "general/unlocked",
   scratches: "fileTypes/scratches",
   "external-link": "ide/externalLink",
+  "synchronize-scrolling": "actions/synchronizeScrolling",
+  "move-to-window": "actions/moveToWindow",
   "collapse-all": "general/collapseAll",
   "expand-all": "general/expandAll",
   locate: "general/locate",
   "autoscroll-to-source": "general/autoscrollToSource",
   "autoscroll-from-source": "general/autoscrollFromSource",
   sort: "objectBrowser/sortAlphabetically",
+  open: "general/open",
+  save: "general/save",
   copy: "general/copy",
   paste: "general/paste",
   cut: "general/cut",
   trash: "general/delete",
   edit: "general/edit",
+  "reformat-code": "actions/reformatCode",
   "arrow-left": "general/left",
   "arrow-right": "general/right",
   "arrow-up": "general/up",
@@ -519,6 +525,7 @@ const ICONS = {
   list: "general/listFiles",
   keyboard: "general/keyboard",
   bulb: "codeInsight/intentionBulb",
+  "bulb-grey": "codeInsight/intentionBulbGrey",
   "bulb-fix": "codeInsight/quickfixBulb",
   skills: "openidea/agents/skills",
   memory: "openidea/agents/memory",
@@ -538,9 +545,12 @@ const ICONS = {
   "db-table-outline": "openidea/database/tableOutline",
   "db-view": "openidea/database/view",
   "db-column": "openidea/database/column",
+  "db-column-not-null": "openidea/database/columnNotNull",
   "db-columns": "openidea/database/columns",
   "db-column-key": "openidea/database/columnKey",
+  "db-column-key-not-null": "openidea/database/columnKeyNotNull",
   "db-column-fk": "openidea/database/columnForeignKey",
+  "db-column-fk-not-null": "openidea/database/columnForeignKeyNotNull",
   "db-key": "openidea/database/key",
   "db-foreign-key": "openidea/database/foreignKey",
   "db-index": "openidea/database/index",
@@ -556,11 +566,16 @@ const ICONS = {
   "db-plan": "openidea/database/plan",
   "db-chart": "openidea/database/chart",
   "db-in-editor-results": "openidea/database/inEditorResults",
+  "db-preview-changes": "openidea/database/previewChanges",
   "db-table-coloring": "grid/tableHeatmap",
   "db-sort": "openidea/database/sort",
   "db-sort-dropdown": "openidea/database/sortDropdown",
   "db-filter-dropdown": "openidea/database/filterDropdown",
   "db-folder": "openidea/database/folder",
+  "db-virtual-folder": "openidea/database/virtualFolder",
+  "db-prefix-group": "openidea/database/prefixGroup",
+  "db-server-objects": "openidea/database/serverObjects",
+  "db-database-objects": "openidea/database/databaseObjects",
   "db-add": "openidea/database/addDropdown",
   "db-properties": "openidea/database/dataSourceProperties",
   "db-disconnect": "openidea/database/disconnect",
@@ -585,10 +600,10 @@ const ICONS = {
   "db-tidb": "openidea/database/tidb",
   "db-timescale": "openidea/database/timescale",
   "db-yugabyte": "openidea/database/yugabyte",
-  export: "openidea/general/export",
+  export: "general/export",
   "general-import": "general/import",
   artifact: "openidea/general/artifact",
-  web: "openidea/general/web",
+  web: "toolwindows/web",
   remote: "openidea/general/remote",
   "remote-hop": "openidea/general/remoteHop",
   p2p: "openidea/general/p2p",
@@ -671,9 +686,9 @@ const ICONS = {
   "unity-refresh": "unity/refreshInUnity",
   "unity-connected": "unity/connected",
   "unity-disconnected": "unity/disconnected",
-  "thread-running": "openidea/debugger/threadRunning",
-  "thread-suspended": "openidea/debugger/threadSuspended",
-  "thread-breakpoint": "openidea/debugger/threadBreakpoint",
+  "thread-running": "debugger/threadRunning",
+  "thread-suspended": "debugger/threads",
+  "thread-breakpoint": "debugger/threadAtBreakpoint",
   "debug-listen": "openidea/debugger/listen",
   "debug-listening": "openidea/debugger/listening",
   "thread-dump": "openidea/debugger/threadDump",
@@ -734,6 +749,7 @@ const ICONS = {
   "vcs-incoming": "vcs/changesUpdate@12x12",
   "vcs-outgoing": "vcs/changesPush@12x12",
   diff: "vcs/diff",
+  "diff-with-clipboard": "actions/diffWithClipboard",
   revert: "vcs/revert",
   patch: "vcs/patch",
   "cherry-pick": "vcs/cherryPick",
@@ -797,7 +813,7 @@ const ICONS = {
   "review-branch-current": "github/review/branchCurrent",
   "inline-add": "inline/inlineAdd",
   "inline-add-hover": "inline/inlineAddHover",
-  "edit-source": "actions/editSource",
+  "edit-source": "general/edit",
   "green-checkmark": "general/greenCheckmark",
   // CI / code review status (`CIBuildStatusIcons`)
   "ci-pending": "run/testNotRunYet",
@@ -892,12 +908,15 @@ export type IconName = BaseName | `symbol-${SymbolKind}`;
 export const ICON_NAMES = Object.keys(ICONS) as BaseName[];
 
 /**
- * Specific icon names that fall back to a more general one: they look the same by default, and a
- * theme that overrides only the general name still restyles both. Overriding the specific name wins.
+ * Specific icon names that fall back to a more general one: a theme that overrides only the general
+ * name still restyles both. Overriding the specific name wins.
  */
 const ICON_FALLBACKS = {
   "spring-config-yaml": "spring-config",
   "spring-config-properties": "spring-config",
+  "db-column-not-null": "db-column",
+  "db-column-key-not-null": "db-column-key",
+  "db-column-fk-not-null": "db-column-fk",
 } as const satisfies Partial<Record<BaseName, BaseName>>;
 
 function themedIcon(name: string): string | null | undefined {
@@ -997,6 +1016,11 @@ export interface FileIconTheme {
 }
 
 let fileIconTheme: FileIconTheme | null = null;
+
+/** True while the icon theme draws this icon itself. */
+export function isThemedIcon(name: IconName): boolean {
+  return !!themedIcon(name);
+}
 
 /** True while an icon theme is applied and its user asked for file icons on JVM source files. */
 export function fileIconsForCode(): boolean {
@@ -1557,7 +1581,7 @@ const NAME_PATTERNS: readonly (readonly [RegExp, IconName])[] = [
 const EXT_ICONS = table({
   "file-python": "py pyi pyw pyx pxd",
   "file-jupyter": "ipynb",
-  "file-js": "js mjs cjs",
+  "file-js": "js mjs cjs ejs",
   "file-jsx": "jsx",
   "file-ts": "ts mts cts",
   "file-tsx": "tsx",

@@ -2,6 +2,7 @@
 import { Fragment, useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef } from "react";
 import clsx from "clsx";
 import { useShallow } from "zustand/react/shallow";
+import { sourceOriginArchiveName, sourceOriginArchiveRoot, useLibrarySourceOrigin } from "@/platform/libraryOrigin";
 import { executeAction } from "@/platform/actions";
 import { shortcutLabel } from "@/platform/keymap";
 import { basename, dirname, projectFolder, relativePath, useProject } from "@/platform/project";
@@ -17,10 +18,17 @@ import {
   showContextMenu,
   badgeKind,
   fileIconName,
+  lazyComponent,
   revealHorizontally,
   type MenuItem,
 } from "@/ui";
-import { notifications, projectItemMenu, useEditorNavigation, useProjectViewLead } from "@/workbench/contributions";
+import {
+  notifications,
+  projectItemMenu,
+  useEditorNavigation,
+  useProjectViewLead,
+  useProjectViewRoots,
+} from "@/workbench/contributions";
 import { useDistractionFree } from "@/workbench/distractionFree";
 import { useFilePresentation } from "@/ui/filePresentation";
 import { ENCODING_CHOICES, editorPrefs, useEditorPrefs } from "@/platform/editorSettings";
@@ -44,10 +52,14 @@ import { languageInfo } from "../cm/languages";
 import { useDocMeta, useOutline, type DocMeta } from "../model/document";
 import { symbolChain } from "./outline";
 import { siblingSegment } from "./navBar";
-import { NavChildrenPopup, revealNavFolder } from "./NavBarPopup";
+import { revealNavFolder } from "./navBarState";
 import type { NavSegment } from "./navBar";
 import styles from "./EditorArea.module.css";
 import { tx, useTx } from "@/platform/i18n";
+
+const NavChildrenPopup = lazyComponent(() => import("./NavBarPopup").then((m) => m.NavChildrenPopup), {
+  prefetch: true,
+});
 
 function useActiveMeta() {
   const path = useEditorStatus((s) => s.status?.path ?? null);
@@ -364,11 +376,28 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
   // The file crumb shows the icon the project tree and editor tabs show: a Java or Kotlin
   // file's code element (class, interface, …) once it resolves, the plain file icon before.
   const filePresentation = useFilePresentation(path && !isDir ? path : "");
+  const origin = useLibrarySourceOrigin(path, visible && !isDir);
+  const root = origin && sourceOriginArchiveRoot(origin);
+  const libraries = useProjectViewRoots((s) => (root ? s.roots.get("externalLibraries") : undefined));
   if (!visible) return null;
   const segments: Crumb[] = [];
   if (!lead && trail && trail.inputKey === active?.key) {
     segments.push(...trail.segments.map((segment) => ({ ...segment, title: segment.label })));
   } else if (path) {
+    if (origin && root) {
+      const label = sourceOriginArchiveName(origin);
+      const archive = root.slice(0, -1);
+      const group = libraries?.children?.find((g) =>
+        g.children?.some((r) => r.path === root || r.path === `${root}/` || r.path === `${origin.archive}!`),
+      );
+      const target = root.endsWith(".zip!") && origin.entry.startsWith(`${label}/`) ? `${root}/${label}` : root;
+      segments.push({
+        label,
+        icon: "file-archive",
+        title: `${group?.label ?? label} · ${archive}`,
+        run: () => void executeAction("navigate.selectInProjectView", target),
+      });
+    }
     segments.push(...pathCrumbs(project, path, isDir, filePresentation.icon));
     const file = basename(path);
     const stem = file.includes(".") ? file.slice(0, file.lastIndexOf(".")) || file : file;

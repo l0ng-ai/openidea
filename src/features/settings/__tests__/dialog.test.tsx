@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { DEFAULT_SSH_CONFIG } from "@/platform/remoteSettings";
 import { commands, type Settings } from "@/platform/ipc";
+import * as sound from "@/platform/sound";
 
 const settingsSet = vi.fn();
 const settingsGet = vi.fn();
@@ -45,6 +46,7 @@ import dialogStyles from "../dialog/SettingsDialog.module.css";
 import { activate } from "..";
 import { copySettingsPath } from "../actions";
 import { MessagesHost } from "@/workbench/messages";
+import { registerRunConfigType } from "@/workbench/contributions";
 import { resolveActionId } from "@/features/vim/rc";
 
 let current: Settings;
@@ -87,6 +89,138 @@ async function openDialog(page?: string) {
 }
 
 describe("Settings dialog", () => {
+  it("previews the staged terminal bell volume and only saves it on Apply", async () => {
+    const play = vi.spyOn(sound, "playTerminalBell").mockImplementation(() => {});
+    try {
+      const dialog = within(await openDialog("tools.terminal"));
+      fireEvent.change(dialog.getByRole("slider", { name: "Bell volume" }), { target: { value: "75" } });
+      fireEvent.click(dialog.getByRole("button", { name: "Preview bell" }));
+      expect(play).toHaveBeenCalledExactlyOnceWith(75);
+      expect(settingsSet).not.toHaveBeenCalled();
+      await act(async () => fireEvent.click(dialog.getByRole("button", { name: "Apply" })));
+      expect(settingsSet).toHaveBeenCalledExactlyOnceWith("global", "terminal.bellVolume", "75");
+    } finally {
+      play.mockRestore();
+    }
+  });
+
+  it("previews the staged notification volume and only saves it on Apply", async () => {
+    const play = vi.spyOn(sound, "playSound").mockImplementation(() => {});
+    try {
+      const dialog = within(await openDialog("notifications"));
+      const slider = dialog.getByRole("slider", { name: "Notification volume" });
+      expect(slider).toHaveValue("50");
+      // Play sound stays off: the volume can still be adjusted and previewed.
+      expect(dialog.getByRole("checkbox", { name: "Play sound" })).not.toBeChecked();
+      fireEvent.change(slider, { target: { value: "75" } });
+      fireEvent.click(dialog.getByRole("button", { name: "Preview notification sound" }));
+      expect(play).toHaveBeenCalledExactlyOnceWith("chime", 75);
+      fireEvent.change(slider, { target: { value: "0" } });
+      expect(dialog.getByRole("button", { name: "Preview notification sound" })).toBeDisabled();
+      expect(settingsSet).not.toHaveBeenCalled();
+      fireEvent.change(slider, { target: { value: "75" } });
+      await act(async () => fireEvent.click(dialog.getByRole("button", { name: "Apply" })));
+      expect(settingsSet).toHaveBeenCalledExactlyOnceWith("global", "notifications.volume", "75");
+    } finally {
+      play.mockRestore();
+    }
+  });
+
+  it("links from Notifications to the separate audible bell in Tools › Terminal", async () => {
+    const dialog = await openDialog("notifications");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Audible bell in Tools › Terminal" }));
+    expect(useSettingsDialog.getState().pageId).toBe("tools.terminal");
+    expect(useSettingsDialog.getState().query).toBe("Audible bell");
+  });
+
+  it("previews an agent tone at the draft notification volume", async () => {
+    const play = vi.spyOn(sound, "playSound").mockImplementation(() => {});
+    try {
+      const dialog = within(await openDialog("notifications"));
+      fireEvent.change(dialog.getByRole("slider", { name: "Notification volume" }), { target: { value: "60" } });
+      fireEvent.click(dialog.getByRole("button", { name: "Sound when an agent finishes" }));
+      fireEvent.click(screen.getByRole("option", { name: "Chime" }));
+      expect(play).toHaveBeenCalledExactlyOnceWith("chime", 60);
+      expect(settingsSet).not.toHaveBeenCalled();
+    } finally {
+      play.mockRestore();
+    }
+  });
+
+  it("keeps automatic run configuration detection on by default and stages the global switch", async () => {
+    const dialog = await openDialog("build.run");
+    const toggle = within(dialog).getByRole("checkbox", { name: "Automatically detect run configurations" });
+    expect(toggle).toBeChecked();
+    fireEvent.click(toggle);
+    expect(settingsSet).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply" })));
+    expect(settingsSet).toHaveBeenCalledExactlyOnceWith("global", "run.autoDetectConfigurations", "false");
+  });
+
+  it("offers detector kinds even without a configuration form", async () => {
+    const dialog = await openDialog("build.run");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Excluded types" }));
+    for (const name of [
+      "Make",
+      "Just",
+      "Plugin",
+      "Zig",
+      "Zig Application",
+      "SwiftPM",
+      "Rebar3",
+      "Mix",
+      "Gleam",
+      "sbt",
+      "Deno",
+      "Composer",
+      "PHP",
+      "Xcode Test",
+    ])
+      expect(screen.getByRole("option", { name })).toBeVisible();
+  });
+
+  it("edits run detection exclusions by name without losing unavailable types or changing the other scope", async () => {
+    const register = (id: string, label: string) =>
+      registerRunConfigType({ id, label, icon: "file-python", fields: [], commandLine: () => null });
+    const dispose = [register("pytest", "pytest"), register("unittest", "Python unittest")];
+    settingsGetGlobal.mockResolvedValue(current);
+    current = setAt(current, "run.excludedConfigurationTypes", ["missing-plugin"]);
+    useProject.setState({
+      settings: current,
+      project: { root: "/synthetic", name: "synthetic", settings: current } as never,
+    });
+    try {
+      const dialog = await openDialog("build.run");
+      const button = (name: string) => within(dialog).getByRole("button", { name });
+      fireEvent.click(within(dialog).getByRole("radio", { name: "This project" }));
+      for (const name of ["pytest", "Python unittest"]) {
+        fireEvent.click(button("Excluded types"));
+        fireEvent.click(screen.getByRole("option", { name }));
+      }
+      const toggle = within(dialog).getByRole("checkbox", { name: "Automatically detect run configurations" });
+      fireEvent.click(toggle);
+      expect(button("Remove pytest")).toBeDisabled();
+      fireEvent.click(toggle);
+      expect(button("Remove pytest")).toBeEnabled();
+      fireEvent.click(within(dialog).getByRole("radio", { name: "Global" }));
+      expect(within(dialog).queryByText("Python unittest")).not.toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole("radio", { name: "This project" }));
+      await act(async () => fireEvent.click(button("Apply")));
+      expect(settingsSet).toHaveBeenCalledExactlyOnceWith(
+        "project",
+        "run.excludedConfigurationTypes",
+        '["missing-plugin","pytest","unittest"]',
+      );
+      fireEvent.click(button("Remove pytest"));
+      expect(button("Remove Python unittest")).toBeInTheDocument();
+      fireEvent.click(button("Clear"));
+      await act(async () => fireEvent.click(button("Apply")));
+      expect(settingsSet).toHaveBeenLastCalledWith("project", "run.excludedConfigurationTypes", "[]");
+    } finally {
+      act(() => dispose.forEach((off) => off()));
+    }
+  });
+
   it("rejects partial heap values and applies or clears a javac limit", async () => {
     const dialog = await openDialog("build.compiler");
     const heap = within(dialog).getByLabelText("Java build process heap size (MB)");

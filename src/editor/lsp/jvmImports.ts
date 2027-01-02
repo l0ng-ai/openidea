@@ -132,3 +132,42 @@ export function matchImports<T>(
   }
   return [];
 }
+
+const RECEIVER = /(?:^|[^\p{L}\p{N}_$.\s]|\bthis\s*\.)\s*([\p{L}_$][\p{L}\p{N}_$]*)\s*(?:\?|!!)?\.\s*$/u;
+/** Words that stand where a type would: `return service;`, `val service = …`. */
+const NOT_TYPES =
+  /^(?:return|throw|new|else|case|assert|yield|in|is|as|do|package|import|instanceof|goto|extends|implements)$/;
+const INFERRED = /^(?:var|val|def|final|lateinit|lazy)$/;
+
+/**
+ * Simple names of the classes that the variable before `.` at `offset` is declared with anywhere in
+ * the file (`service.` → `Service`), or the class itself (`Service.`). Null when the file doesn't tell.
+ */
+export function receiverTypes(language: string, text: string, offset: number): string[] | null {
+  const receiver = RECEIVER.exec(text.slice(Math.max(0, offset - 300), offset))?.[1];
+  if (!receiver || receiver === "this" || receiver === "super") return null;
+  const code = text.replace(COMMENT_OR_STRING, (m) => m.replace(/[^\n]/g, " "));
+  const name = receiver.replaceAll("$", "\\$");
+  const types = new Set<string>();
+  const before = new RegExp(
+    `(?:^|[^\\p{L}\\p{N}_$.])((?:[\\p{L}_$][\\p{L}\\p{N}_$]*\\.)*[\\p{L}_$][\\p{L}\\p{N}_$]*)(?:<[^;(){}=]*>)?\\s+${name}\\s*(?=[;=,):])`,
+    "gu",
+  );
+  for (const m of code.matchAll(before)) {
+    const type = simpleName(m[1]!);
+    if (NOT_TYPES.test(type)) continue;
+    // `val service: Service` says it below; `var service = …` doesn't.
+    if (INFERRED.test(type)) {
+      if (/^\s*:/.test(code.slice(m.index + m[0].length))) continue;
+      return null;
+    }
+    types.add(type);
+  }
+  // Java's `for (Order o : orders)` names no type there.
+  if (language !== "java") {
+    const after = new RegExp(`(?:^|[^\\p{L}\\p{N}_$.])${name}\\s*:\\s*([\\p{L}_$][\\p{L}\\p{N}_$.]*)`, "gu");
+    for (const m of code.matchAll(after)) types.add(simpleName(m[1]!));
+  }
+  if (types.size) return [...types];
+  return /^\p{Lu}/u.test(receiver) ? [receiver] : null;
+}

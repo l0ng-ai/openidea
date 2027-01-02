@@ -541,9 +541,10 @@ export function DumpDialog({
     (v: DumpForm[K]) =>
       setOptions((o) => ({ ...o, [k]: v }));
   const plain = options.format === "plain";
-  const runTarget = targetOf(target, database);
+  const restricted = source?.auth === "pgpass";
+  const runTarget = restricted ? splitTarget(target).id : targetOf(target, database);
   const databases = useDatabaseNames(target);
-  const shown = database || (databases?.current ?? "");
+  const shown = restricted ? (source.database ?? "") : database || (databases?.current ?? "");
   const schemaNames = useSchemaNames(runTarget);
   const typedSchemas = nameList(options.schemas)
     .map(unquoteName)
@@ -612,7 +613,11 @@ export function DumpDialog({
           <span className={styles.formLabel}>
             <T>Database:</T>
           </span>
-          <DatabaseField value={shown} onChange={setDatabase} names={databases?.names ?? null} />
+          {restricted ? (
+            <Input aria-label="Database" value={shown} readOnly />
+          ) : (
+            <DatabaseField value={shown} onChange={setDatabase} names={databases?.names ?? null} />
+          )}
           <span className={styles.formLabel}>
             <T>Output result to:</T>
           </span>
@@ -738,12 +743,13 @@ export function RestoreDialog({
   const [runKey, setRunKey] = useState<number | null>(null);
   const running = useToolRuns((s) => (runKey !== null ? s.runs[runKey]?.status === "running" : false));
   const info = useDumpInfo(file);
-  const tool = picked ?? restoreToolFor(file, info?.kind ?? null);
+  const restricted = source?.auth === "pgpass";
+  const tool = restricted ? "psql" : (picked ?? restoreToolFor(file, info?.kind ?? null));
   const mismatch = dumpMismatch(tool, info?.kind ?? null);
   const executable = executables[tool];
   const readOnly = !!source?.readOnly;
   const databases = useDatabaseNames(target);
-  const shown = database || (databases?.current ?? "");
+  const shown = restricted ? (source.database ?? "") : database || (databases?.current ?? "");
   const problem = restoreTargetProblem(shown, databases?.names ?? null, false, false);
   const creates = tool === "pgRestore" ? restore.create : !!info?.createsDatabase;
 
@@ -758,7 +764,7 @@ export function RestoreDialog({
     }
   };
 
-  const runTarget = targetOf(target, database);
+  const runTarget = restricted ? splitTarget(target).id : targetOf(target, database);
   const job: DbToolJob =
     tool === "psql" ? { tool, file, options: psql } : { tool, file, options: restoreOptions(restore) };
   const preview = useToolPreview(runTarget, executable || PROGRAM[tool], job);
@@ -798,7 +804,8 @@ export function RestoreDialog({
           {
             label: "Run",
             role: "default",
-            disabled: readOnly || !!mismatch || !!problem || !executable.trim() || !file.trim(),
+            disabled:
+              readOnly || !!mismatch || !!problem || (restricted && creates) || !executable.trim() || !file.trim(),
             title: readOnly ? tx`The data source is read-only` : undefined,
             onClick: () => void run(),
           },
@@ -816,16 +823,25 @@ export function RestoreDialog({
         <RunOutput runKey={runKey} />
       ) : (
         <>
-          <Tabs
-            variant="compact"
-            aria-label="Restore tool"
-            items={[
-              { id: "pgRestore", label: "pg_restore" },
-              { id: "psql", label: "psql" },
-            ]}
-            activeId={tool}
-            onSelect={(id) => setPicked(id as "pgRestore" | "psql")}
-          />
+          {restricted ? (
+            <p className={styles.formHint}>
+              <T>
+                Use psql with restricted mode and a plain SQL dump for this database. Dumps that create or switch
+                databases are unsupported.
+              </T>
+            </p>
+          ) : (
+            <Tabs
+              variant="compact"
+              aria-label="Restore tool"
+              items={[
+                { id: "pgRestore", label: "pg_restore" },
+                { id: "psql", label: "psql" },
+              ]}
+              activeId={tool}
+              onSelect={(id) => setPicked(id as "pgRestore" | "psql")}
+            />
+          )}
           <div className={styles.form}>
             <ExecutableField
               key={tool}
@@ -837,12 +853,16 @@ export function RestoreDialog({
             <span className={styles.formLabel}>
               <T>Database:</T>
             </span>
-            <DatabaseField value={shown} onChange={setDatabase} names={databases?.names ?? null} />
+            {restricted ? (
+              <Input aria-label="Database" value={source.database ?? ""} readOnly />
+            ) : (
+              <DatabaseField value={shown} onChange={setDatabase} names={databases?.names ?? null} />
+            )}
             <TargetHint
               problem={problem}
               database={shown}
               note={
-                !creates
+                !creates || restricted
                   ? undefined
                   : tool === "pgRestore"
                     ? tx`pg_restore connects to ${shown} and creates the database the archive names.`
@@ -960,7 +980,12 @@ export function RestoreDialog({
                     onChange={setP("singleTransaction")}
                     label="Wrap the restore in BEGIN … COMMIT"
                   />
-                  <Checkbox checked={psql.stopOnError} onChange={setP("stopOnError")} label="Stop on the first error" />
+                  <Checkbox
+                    checked={restricted || psql.stopOnError}
+                    disabled={restricted}
+                    onChange={setP("stopOnError")}
+                    label="Stop on the first error"
+                  />
                 </div>
               </>
             )}

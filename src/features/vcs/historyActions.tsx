@@ -27,11 +27,11 @@ import {
   goToRef,
   goToRefRepositories,
   openLogTab,
+  openNewLogTab,
   selectedCommits,
   toggleCommitBookmark,
   useGitLog,
 } from "./logStore";
-import { openCommitMessages } from "./log/CommitMessage";
 import { chooseRepositoryRevision } from "./RevisionChooser";
 import {
   cherryPick,
@@ -53,6 +53,7 @@ import type { PatchDiffRequest } from "./patchDiff";
 import { loadShelves } from "./shelfLoading";
 import { lazyFunction } from "@/platform/lazyFunction";
 
+const openCommitMessages = lazyFunction(() => import("./log/CommitMessage"), "openCommitMessages");
 const changelistsUiModule = () => import("./changelistsUi");
 const commitChangelist = lazyFunction(changelistsUiModule, "commitChangelist");
 const deleteChangelist = lazyFunction(changelistsUiModule, "deleteChangelist");
@@ -380,6 +381,17 @@ export function registerHistoryActions(): () => void {
     },
 
     // --- Git Log toolbar ---
+    {
+      id: "vcs.log.newTab",
+      title: "Open New Git Log Tab",
+      category: "Git Log",
+      icon: "plus",
+      when: "(vcsAvailable && vcsAnyGit != false) || vcsLogFocus",
+      run: ({ arg }) => {
+        openNewLogTab("toolWindow", typeof arg === "string" ? arg : undefined);
+        toolWindowService().show("git", true);
+      },
+    },
     {
       id: "vcs.log.openExternal",
       title: "Open External Git Log…",

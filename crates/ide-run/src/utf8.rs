@@ -22,10 +22,14 @@ impl OutputDecoder {
     /// [`Self::for_label`] for output read from pipes. On Windows a UTF-8 console also decodes
     /// what Windows' own programs write: the lines that are not UTF-8 in the system's console
     /// code page (`ping`, `dir`, `cmd`'s messages), whatever the system's language, and UTF-16
-    /// (`wsl.exe`, `cmd /u`).
+    /// (`wsl.exe`, `cmd /u`). With Windows' UTF-8 option on, those lines come from older JVMs,
+    /// which keep the locale's code page.
     pub fn for_pipes(label: Option<&str>) -> Self {
         match Self::for_label(label) {
-            Self::Utf8(_) if cfg!(windows) => Self::mixed(ide_core::output_encoding::console_code_page()),
+            Self::Utf8(_) if cfg!(windows) => {
+                use ide_core::output_encoding::{console_code_page, locale_code_page};
+                Self::mixed(console_code_page().or_else(locale_code_page))
+            }
             other => other,
         }
     }

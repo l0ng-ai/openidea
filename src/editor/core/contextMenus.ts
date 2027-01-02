@@ -95,7 +95,7 @@ export function showEditorContextMenu(slot: EditorSlot, e: MouseEvent): void {
   });
   const groupContext = { paths: [slot.model.path], text: view.state.doc.toString(), line: caretLine };
   const items: MenuItem[] = [
-    { kind: "action", action: "code.showIntentions", label: "Show Context Actions", icon: "bulb" },
+    { kind: "action", action: "code.showIntentions", label: "Show Context Actions", icon: "bulb-grey" },
     ...menuGroupItems("editor", groupContext, "top"),
     ...(renderedDocItems.length ? ([{ kind: "separator" }, ...renderedDocItems] as MenuItem[]) : []),
     ...(hoverItems.length ? ([{ kind: "separator" }, ...hoverItems] as MenuItem[]) : []),
@@ -239,7 +239,13 @@ export function showEditorContextMenu(slot: EditorSlot, e: MouseEvent): void {
           localHistoryMenu(slot.model.path, true),
           {
             label: vcsMenuLabel([slot.model.path]),
-            submenu: gitMenuItems({ paths: [slot.model.path], file: true, ignore: true, editorSelection: true }),
+            submenu: gitMenuItems({
+              paths: [slot.model.path],
+              file: true,
+              ignore: true,
+              editorSelection: true,
+              caretLine,
+            }),
           },
           { kind: "separator" },
           {
@@ -311,7 +317,6 @@ export function buildTabContextMenu(host: TabMenuHost, paneId: string, tab: Tab)
       ? ([
           {
             label: "Rename…",
-            icon: "edit",
             run: () => {
               // Show the session without moving focus into it: the name field takes the keyboard.
               host.activate(paneId, tab.id, false);
@@ -361,7 +366,7 @@ export function buildTabContextMenu(host: TabMenuHost, paneId: string, tab: Tab)
         ] as MenuItem[])
       : []),
     { kind: "separator" },
-    { label: tab.pinned ? "Unpin Tab" : "Pin Tab", icon: "pin", run: () => host.togglePin(paneId, tab.id) },
+    { label: tab.pinned ? "Unpin Tab" : "Pin Tab", run: () => host.togglePin(paneId, tab.id) },
     ...(tab.preview ? ([{ label: "Keep Tab Open", run: () => host.keepTab(paneId, tab.id) }] as MenuItem[]) : []),
     ...(!phone &&
     (useContributions.getState().editorKinds.get(tab.input.kind)?.openInWindow ||
@@ -373,7 +378,13 @@ export function buildTabContextMenu(host: TabMenuHost, paneId: string, tab: Tab)
       ? ([{ label: "Move Tab to Main Window", run: () => void host.returnTab(paneId, tab.id) }] as MenuItem[])
       : []),
     { kind: "action", action: "bookmarks.bookmarkOpenTabs" },
-    { kind: "action", action: "file.settings", arg: "editor.general.editorTabs", label: "Configure Editor Tabs…" },
+    {
+      kind: "action",
+      action: "file.settings",
+      arg: "editor.general.editorTabs",
+      label: "Configure Editor Tabs…",
+      icon: null,
+    },
     { kind: "separator" },
     { kind: "action", action: "editor.reopenClosedTab", disabled: !reopenClosed(state) },
     { kind: "separator" },
@@ -514,7 +525,7 @@ function phoneEditorMenu(
   const hasSel = !view.state.selection.main.empty;
   const editing = !view.state.readOnly;
   return [
-    { kind: "action", action: "code.showIntentions", label: "Show Context Actions", icon: "bulb" },
+    { kind: "action", action: "code.showIntentions", label: "Show Context Actions", icon: "bulb-grey" },
     { kind: "action", action: "code.quickDocumentation" },
     ...(hoverItems.length ? ([{ kind: "separator" }, ...hoverItems] as MenuItem[]) : []),
     { kind: "separator" },
@@ -542,7 +553,13 @@ function phoneEditorMenu(
           { kind: "separator" },
           {
             label: vcsMenuLabel([slot.model.path]),
-            submenu: gitMenuItems({ paths: [slot.model.path], file: true, ignore: true, editorSelection: true }),
+            submenu: gitMenuItems({
+              paths: [slot.model.path],
+              file: true,
+              ignore: true,
+              editorSelection: true,
+              caretLine,
+            }),
           },
         ] as MenuItem[])),
   ];

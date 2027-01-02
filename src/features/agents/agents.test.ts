@@ -28,14 +28,17 @@ import {
   recall,
   toPrompt,
   mergeMatches,
+  matchSubagents,
   messageTokens,
   fenced,
   fencedBlocks,
   fenceLabel,
+  parseMention,
   pastedPaths,
   looksLikeTrace,
   placesInText,
   retryParts,
+  subagentMention,
   usageLabel,
   limitLabel,
   costLabel,
@@ -161,6 +164,7 @@ describe("providerIcon", () => {
     expect(providerIcon("claude-acp")).toBe("agent-claude");
     expect(providerIcon("codebuddy")).toBe("agent-codebuddy-code");
     expect(providerIcon("codex-acp")).toBe("agent-codex");
+    expect(providerIcon("deepcode")).toBe("agent-deepcode");
     expect(providerIcon("kimi-code")).toBe("agent-kimi");
     expect(providerIcon("opencode-v2")).toBe("agent-opencode");
     expect(providerIcon("hermes-work")).toBe("agent-hermes");
@@ -287,6 +291,50 @@ describe("agent composer", () => {
       { kind: "text", value: "（见附件） 和 " },
       { kind: "file", value: "@报告（终稿）" },
     ]);
+  });
+
+  it("names a subagent the way Claude Code reads it", () => {
+    const names = ["code-reviewer", "review-toolkit:api-reviewer", "Release Notes Writer"];
+    expect([...names, "réviseur", "best(api)", "c++", "审查员", 'the "best" one'].map(subagentMention)).toEqual([
+      "@agent-code-reviewer",
+      "@agent-review-toolkit:api-reviewer",
+      '@"Release Notes Writer (agent)"',
+      '@"réviseur (agent)"',
+      '@"best(api) (agent)"',
+      '@"c++ (agent)"',
+      '@"审查员 (agent)"',
+      null,
+    ]);
+  });
+
+  it.each(["@agent-code-reviewer@acme-api", '@"réviseur (agent)"', '@"best(api) (agent)"', '@"审查员 (agent)"'])(
+    "reads %s as one reference",
+    (mention) => {
+      expect(messageTokens(`ask ${mention}, please`)).toEqual([
+        { kind: "text", value: "ask " },
+        { kind: "file", value: mention },
+        { kind: "text", value: ", please" },
+      ]);
+    },
+  );
+
+  it("reads a quoted subagent as one reference that names no file", () => {
+    expect(messageTokens('ask @"Release Notes Writer (agent)", then @"a.ts')).toEqual([
+      { kind: "text", value: "ask " },
+      { kind: "file", value: '@"Release Notes Writer (agent)"' },
+      { kind: "text", value: ", then " },
+      { kind: "file", value: '@"a.ts' },
+    ]);
+    expect(parseMention('@"Release Notes Writer (agent)"')).toBeNull();
+  });
+
+  it("offers the subagents that hold the query, those that start with it first", () => {
+    const subagents = ["test-reviewer", "Review Planner", "code-reviewer", "test-runner"].map((name) => ({ name }));
+    const names = (q: string, max = 5) => matchSubagents(subagents, q, max).map((s) => s.name);
+    expect(names("rev")).toEqual(["Review Planner", "code-reviewer", "test-reviewer"]);
+    expect(names("rev", 2)).toEqual(["Review Planner", "code-reviewer"]);
+    expect(names("xyz")).toEqual([]);
+    expect(names("")).toEqual([]);
   });
 
   it("completes @files and /commands anywhere at a word boundary", () => {
@@ -478,6 +526,17 @@ describe("agent composer", () => {
     expect(commandArgHintAt("run /review ", 12, cmds)).toBeNull();
   });
 
+  it("keeps a file mention before a sentence-ending period", () => {
+    const files = [{ path: "/w/a.ts", rel: "a.ts" }];
+    const paths = (text: string) => toPrompt({ text, files, images: [] }).files;
+    expect(paths("Check @a.ts.")).toEqual(["/w/a.ts"]);
+    expect(paths("Check @a.ts. Then report back.")).toEqual(["/w/a.ts"]);
+    expect(paths("(Check @a.ts.) Or @b")).toEqual(["/w/a.ts"]);
+    expect(paths("Check @a.ts…")).toEqual(["/w/a.ts"]);
+    expect(paths("Check @a.ts:3-5.")).toEqual(["/w/a.ts"]);
+    expect(paths("Check @a.ts.bak.")).toEqual([]);
+  });
+
   it("sends only the files still mentioned", () => {
     const prompt = toPrompt({
       text: " look at @src/a.rs:3-5 and @b.rs ",
@@ -568,6 +627,39 @@ describe("agent composer", () => {
       mode: "auto",
       "openidea.cursor.approval": "ask",
     });
+  });
+
+  it("starts in the auto mode of an agent that has one, else asking", () => {
+    const claude = option("mode", ["default", "acceptEdits", "plan", "auto", "bypassPermissions"], "default");
+    const noAuto = option("mode", ["default", "plan", "bypassPermissions"], "bypassPermissions");
+    const codex = {
+      ...option("mode", ["read-only", "ask", "auto", "auto-review", "full-access"], "full-access"),
+      defaultValue: "auto",
+    };
+    const copilot = [
+      option("mode", ["agent", "plan", "autopilot"], "agent"),
+      { ...option("allow_all", ["off", "on"], "on"), category: "permissions" },
+    ];
+    expect(approvalDefaults([claude], "auto", "claude")).toEqual({ mode: "auto" });
+    expect(approvalDefaults([noAuto], "auto", "claude")).toEqual({ mode: "default" });
+    expect(approvalDefaults([codex], "auto", "codex")).toEqual({ mode: "auto-review" });
+    // Another agent's `auto` may mean anything.
+    expect(approvalDefaults([codex], "auto", "other")).toEqual({ mode: "auto" });
+    expect(approvalDefaults([{ ...claude, current: "bypassPermissions" }], "auto", "other")).toEqual({
+      mode: "default",
+    });
+    expect(approvalDefaults(copilot, "auto", "copilot")).toEqual({ allow_all: "off" });
+  });
+
+  it("defaults to asking rather than inheriting a provider's native auto approval mode", () => {
+    const claude = option("mode", ["default", "auto", "bypassPermissions"], "auto");
+    const codex = option("mode", ["read-only", "ask", "auto", "auto-review", "full-access"], "auto-review");
+    expect(approvalDefaults([claude], undefined, "claude")).toEqual({ mode: "default" });
+    expect(approvalDefaults([codex], "ask", "codex")).toEqual({ mode: "ask" });
+    expect(approvalDefaults([{ ...codex, current: "auto" }], "ask", "codex")).toEqual({});
+    expect(approvalDefaults([claude], "auto", "claude")).toEqual({ mode: "auto" });
+    expect(approvalDefaults([codex], "bypass", "codex")).toEqual({ mode: "full-access" });
+    expect(approvalDefaults([claude], "ask", "other")).toEqual({});
   });
 
   it("does not apply the global bypass default to task-only client approvals", () => {

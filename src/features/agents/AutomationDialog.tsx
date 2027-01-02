@@ -1192,6 +1192,15 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
                   </div>
                 )}
 
+                {agentSettings.newTaskApprovals === "auto" && permissions === "allowAll" && (
+                  <div className={styles.fieldHint}>
+                    <T>
+                      Your interactive New Tasks setting is Auto, so scheduled turns are capped to the agent's auto
+                      mode, or to asking before edits and commands if it has none.
+                    </T>
+                  </div>
+                )}
+
                 {permissions === "allowAll" && workspaceMode === "project" && isolation === "local" && (
                   <div className={styles.fieldHint} style={{ color: "var(--warning)" }}>
                     <T>

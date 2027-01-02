@@ -110,6 +110,9 @@ pub enum McpUiRequest {
     /// Removes breakpoints from the window's own list. With no path, removes every line
     /// breakpoint; with a path but no line, removes all of that file's breakpoints.
     RemoveBreakpoints { path: Option<String>, line: Option<u32> },
+    /// Shows an edit an agent wants to make in the diff viewer, with Accept and Reject. The agent
+    /// writes the file itself. `old_text` is `None` for a new file.
+    ReviewEdit { path: crate::IpcPath, old_text: Option<String>, new_text: String },
     /// Flushes the editor's pending breakpoint syncs before an agent reads the backend list.
     FlushBreakpoints,
 }
@@ -456,6 +459,21 @@ pub enum IdeEvent {
     AskpassDone {
         id: u64,
     },
+    /// Ask each project for matching handlers without running plugin code.
+    UrlApiProbe {
+        id: u64,
+        root: crate::IpcPath,
+        url: String,
+    },
+    /// Choose one (project root, handler) pair for this link, or cancel.
+    UrlApiConfirm {
+        id: u64,
+        url: String,
+        choices: Vec<(crate::IpcPath, String)>,
+    },
+    UrlApiConfirmDone {
+        id: u64,
+    },
     /// An external `/api/file` request asks the target project window to confirm opening a file;
     /// answered with `web_file_api_confirm`.
     FileApiConfirm {
@@ -489,6 +507,8 @@ pub enum AskpassKind {
     Text,
     /// Yes / no (an unknown host key); answered with `yes` or `no`.
     Confirm,
+    /// Allow / Don't Allow (a dev container's use of Git logins); answered with `yes` or `no`.
+    Allow,
 }
 
 /// A target `flutter run -d <id>` can name, or an Android device adb sees but Flutter can't use yet.

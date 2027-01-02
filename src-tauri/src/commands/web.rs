@@ -6,8 +6,8 @@ use ide_command::desktop_command;
 use ide_core::settings::WebServerStatus;
 use ide_core::{IdeError, IdeEvent, IdeResult};
 use ide_host::ops::blocking;
-use ide_web::Browser;
-use tauri::{AppHandle, State};
+use ide_web::{Browser, BrowserTarget, OpenBrowserResult};
+use tauri::{AppHandle, State, WebviewWindow};
 
 /// The browsers installed on this machine.
 #[desktop_command(trust = always)]
@@ -26,6 +26,40 @@ pub fn web_file_api_confirm(state: State<'_, AppState>, id: u64, allowed: bool) 
     state.sink.emit(IdeEvent::FileApiConfirmDone { id });
 }
 
+/// Only a matching window selected by the user receives its local handler index and the full URL.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn web_url_api_offer(
+    state: State<'_, AppState>,
+    window: WebviewWindow,
+    id: u64,
+    handlers: Vec<String>,
+) -> IdeResult<Option<(u32, String, u64)>> {
+    Ok(state.built_in_server.urls.respond(id, window.label(), handlers).await)
+}
+
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub fn web_url_api_confirm(
+    state: State<'_, AppState>,
+    window: WebviewWindow,
+    id: u64,
+    choice: Option<u32>,
+) -> IdeResult<()> {
+    state.built_in_server.urls.confirm(id, window.label(), choice);
+    Ok(())
+}
+
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub fn web_url_api_result(state: State<'_, AppState>, window: WebviewWindow, id: u64, handled: bool) -> IdeResult<()> {
+    state.built_in_server.urls.finish(id, window.label(), handled);
+    Ok(())
+}
+
 /// Whether `url` (a server on this machine) answers with an HTML document, i.e. has a page to open.
 #[desktop_command(trust = trusted)]
 #[tauri::command]
@@ -42,6 +76,15 @@ pub async fn web_open(url: String, browser: Option<String>) -> IdeResult<()> {
     blocking(move || ide_web::open(&url, browser.as_deref())).await
 }
 
+/// Opens `url` in `target` (system default, a detected browser id, or a custom executable path),
+/// falling back to the system default browser when the configured browser is unavailable.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn web_open_in(url: String, target: BrowserTarget) -> IdeResult<OpenBrowserResult> {
+    blocking(move || ide_web::open_target(&url, &target)).await
+}
+
 /// Opens `html`, a page that is no file (an HTTP response), in the default browser.
 #[desktop_command(trust = trusted)]
 #[tauri::command]
@@ -54,8 +97,12 @@ pub async fn web_open_html(state: State<'_, AppState>, html: String) -> IdeResul
 ide_command::desktop_domain!(
     web_browsers,
     web_file_api_confirm,
+    web_url_api_offer,
+    web_url_api_confirm,
+    web_url_api_result,
     web_open,
     web_open_html,
+    web_open_in,
     web_serves_page,
     web_server_open,
     web_server_start,

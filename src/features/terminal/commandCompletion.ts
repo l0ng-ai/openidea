@@ -1,5 +1,5 @@
 /**
- * Command completion at a shell prompt (bash, zsh, fish and PowerShell with shell integration, which marks
+ * Command completion at a shell prompt (bash, zsh, fish, PowerShell and cmd with shell integration, which marks
  * the prompt's end). The popup opens by itself while a word is typed, as Settings › Tools ›
  * Terminal says, or on Basic Completion. Typing runs nothing but fish's own completions: the
  * project's host lists folders. Past commands only show on Basic Completion, as they may hold

@@ -45,23 +45,49 @@
   user-select: none;
   cursor: grab;
 }
-.headerDrag[data-movable] {
-  opacity: 0.45;
+.columnDragging,
+.columnDragging * {
   cursor: grabbing;
+  user-select: none;
 }
-/* The column being dragged over shows where it lands: an accent line on its leading edge. */
-.headerDrop[data-movable],
-.headerDrop[data-movable] * {
-  cursor: grabbing;
+.columnDragging .rowNumber {
+  z-index: 3;
 }
-.headerDrop::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: 2px;
-  background: var(--accent);
+.columnDragging .headerCell,
+.columnDragging .cell {
+  transition: transform var(--dur-fast) var(--ease);
+}
+.columnLeft {
+  transform: translateX(calc(-1 * var(--column-width)));
+}
+.columnRight {
+  transform: translateX(var(--column-width));
+}
+/* Lift the real cells so selection, formatting and virtualization stay in sync. */
+.columnDragging .columnLifted {
+  z-index: 2;
+  transform: translate3d(var(--column-offset, 0px), 0, 0);
+  transition: none;
+  box-shadow:
+    -5px 0 8px -5px var(--border-button),
+    5px 0 8px -5px var(--border-button);
+}
+.headerCell.columnLifted {
+  background: var(--bg-hover);
+  box-shadow: inset 0 -2px var(--accent);
+}
+/* A dragged column covers the ones it passes: a cell's fill and its row's colour can be translucent, and the
+   color scheme can clear them, so both lie over the editor's background. */
+.cell.columnLifted {
+  background:
+    linear-gradient(var(--cell-fill, transparent), var(--cell-fill, transparent)),
+    linear-gradient(var(--row-fill, transparent), var(--row-fill, transparent)), var(--bg-editor);
+}
+:where(.rowStripe) {
+  --row-fill: var(--bg-grid-row-stripe);
+}
+:where(.rowCurrent) {
+  --row-fill: var(--bg-current-line);
 }
 
 .sortable:hover {
@@ -116,6 +142,8 @@
   padding: 0 6px;
   border-right: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
+  /* What the rules below give a cell of its own, over its row's background. */
+  background-color: var(--cell-fill, transparent);
   overflow: hidden;
   white-space: pre;
   text-overflow: ellipsis;
@@ -127,10 +155,10 @@
    theme's strongest wash, and the cell takes the share of it set in --heat, from 0 to 1. The grid gives
    no wash to a selected, matched or edited cell. */
 .cellHeatLow {
-  background-color: color-mix(in srgb, var(--db-heatmap-low) calc(var(--heat) * 100%), transparent);
+  --cell-fill: color-mix(in srgb, var(--db-heatmap-low) calc(var(--heat) * 100%), transparent);
 }
 .cellHeatHigh {
-  background-color: color-mix(in srgb, var(--db-heatmap-high) calc(var(--heat) * 100%), transparent);
+  --cell-fill: color-mix(in srgb, var(--db-heatmap-high) calc(var(--heat) * 100%), transparent);
 }
 /* Pending changes fill their cells, as IDEA's MutationsColorLayer does under its selection layer. The cell
    selectors have the specificity of one class (:where() adds none), like .cellSelected and .cellMatch,
@@ -142,23 +170,23 @@
    too (the rule after .null). */
 /* IDEA TDIFF_MODIFIED (DIFF_MODIFIED) */
 .cellModified {
-  background-color: var(--diff-modified);
+  --cell-fill: var(--diff-modified);
 }
 /* IDEA TDIFF_INSERTED (DIFF_INSERTED) */
 :where(.rowInserted) .cell {
-  background-color: var(--diff-inserted);
+  --cell-fill: var(--diff-inserted);
 }
 /* IDEA TDIFF_DELETED (DIFF_DELETED) */
 :where(.rowDeleted) .cell {
-  background-color: var(--diff-deleted);
+  --cell-fill: var(--diff-deleted);
 }
 .cellSelected {
-  background: var(--bg-editor-selection);
+  --cell-fill: var(--bg-editor-selection);
 }
-/* Alternate row colors. IDEA's GRID_STRIPE_COLOR: the Light scheme sets it to the caret row colour and
-   every other scheme falls back to that colour. A striped grid draws no horizontal lines, as in IDEA. */
+/* Alternate row colors. IDEA's GRID_STRIPE_COLOR (Color Scheme › Database): the caret row colour until the
+   scheme sets it, as in IDEA. A striped grid draws no horizontal lines, as in IDEA. */
 .rowStripe {
-  background: var(--bg-current-line);
+  background: var(--bg-grid-row-stripe);
 }
 .gridStriped .cell,
 .gridStriped .gridRow:not(.gridHeader) .rowNumber {
@@ -166,9 +194,9 @@
 }
 /* Every row that holds a selected cell and its row number, as IDEA's SelectionColorLayer paints them
    (getCellBackground, getRowHeaderBackground): GRID_CURRENT_ROW (the caret row colour) in a plain grid, and
-   Table.hoverBackground in a striped grid, whose stripes already use the caret row colour. Each rule is more
-   specific than the ones it overrides (.rowStripe, .rowNumber and the plain grid's rules here). Selected and
-   matched cells paint their own background above this. The header row is never a current row. */
+   Table.hoverBackground in a striped grid, whose stripes have the caret row colour by default. Each rule is
+   more specific than the ones it overrides (.rowStripe, .rowNumber and the plain grid's rules here). Selected
+   and matched cells paint their own background above this. The header row is never a current row. */
 .rowCurrent,
 .rowCurrent .rowNumber {
   background-color: var(--bg-current-line);
@@ -192,6 +220,20 @@
 .null {
   color: var(--fg-muted);
   font-style: italic;
+}
+/* Null data (Color Scheme › Database). The grid leaves the class off a selected, matched or edited cell, which
+   keeps its own colours and the plain NULL text above, as IDEA draws no NULL attributes on a selected cell. */
+.cellNull {
+  --cell-fill: var(--syn-db-null-bg, transparent);
+}
+.cellNull .null {
+  color: var(--syn-db-null);
+  font-weight: var(--syn-db-null-bold, inherit);
+  font-style: var(--syn-db-null-italic, italic);
+  text-decoration: var(--syn-db-null-effect, none);
+  /* WebKit takes a decoration with a style or colour only through the prefixed property. */
+  -webkit-text-decoration: var(--syn-db-null-effect, none);
+  text-decoration-thickness: var(--syn-db-null-effect-thickness, auto);
 }
 /* On a pending-change fill the muted grey of NULL falls to about 2.4:1 (Islands Dark, changed cell), and
    High Contrast's falls under the 7:1 it keeps for muted text; the gutter grey of a row number falls to
@@ -350,6 +392,10 @@
   color: var(--fg-secondary);
   white-space: nowrap;
 }
+.unusedKey {
+  color: var(--fg-faint);
+  text-decoration: line-through;
+}
 .treeError {
   color: var(--danger);
 }
@@ -369,6 +415,10 @@
   border-radius: 50%;
   background: var(--db-connected);
   border: 0.5px solid var(--db-connected-ring);
+}
+.treeWarning {
+  display: inline-flex;
+  flex: none;
 }
 /* The schema count of a data source (IDEA draws it in a small frame). */
 .treeBadge {
@@ -427,7 +477,7 @@
 }
 .textTool {
   flex: none;
-  height: 20px;
+  height: var(--size-icon-button-small);
   padding: 0 3px;
   border-radius: var(--radius-small);
   font-size: var(--fs-small);
@@ -453,7 +503,7 @@
   flex-direction: column;
 }
 .dbToolbar {
-  composes: toolWindowActions from "../../ui/Toolbar.module.css";
+  composes: toolWindowActions toolWindowToolbar from "../../ui/Toolbar.module.css";
   min-height: 32px;
   flex: none;
   display: flex;
@@ -466,11 +516,23 @@
   min-width: var(--size-icon-button-small);
   height: var(--size-icon-button-small);
 }
+/* Plugin buttons need the room of the group spacing to stay on the first row at the default width. */
+.dbToolbarWithPlugins {
+  composes: dbToolbar;
+  composes: toolWindowToolbarTight from "../../ui/Toolbar.module.css";
+}
+.dbToolbarPlugins {
+  display: flex;
+  gap: inherit;
+}
+.dbToolbarPlugins:empty {
+  display: none;
+}
 .dbToolbarSep {
   flex: none;
   width: 1px;
-  height: 16px;
-  margin: 0 4px;
+  height: var(--toolbar-separator-size, 16px);
+  margin: 0 var(--toolbar-separator-margin, 4px);
   background: var(--border);
 }
 .treeHost {
@@ -498,6 +560,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.leftOutLabel {
+  composes: nodeLabel;
+  color: var(--fg-muted);
+}
+.boldLabel {
+  composes: nodeLabel;
+  font-weight: 600;
 }
 .sourceFolderDrop {
   background: var(--accent-soft);
@@ -969,8 +1039,8 @@
 /* The range the console's next run would submit (DataGrip's current-statement border). */
 :global(.cm-openidea-db-preview) {
   box-sizing: border-box;
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-  border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--bg-sql-statement, var(--accent)) 8%, transparent);
+  border: 1px solid var(--border-sql-statement, var(--accent));
   border-radius: 3px;
 }
 :global(.cm-openidea-db-elapsed) {
@@ -1087,6 +1157,24 @@
   overflow-y: auto;
   overflow-wrap: anywhere;
 }
+.virtualKeyForm {
+  display: grid;
+  grid-template-columns: minmax(0, 30%) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+.virtualKeyTable {
+  overflow-wrap: anywhere;
+}
+.virtualKeyPairs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+}
+.virtualKeyPair {
+  display: contents;
+}
 .formLabelLeft {
   color: var(--fg-secondary);
 }
@@ -1147,6 +1235,10 @@
   flex-direction: column;
   gap: var(--space-2);
   min-height: 0;
+}
+/* Three rows and the line after them; the fields take the rest. */
+.modifyPreview.csvPreview {
+  flex-basis: 128px;
 }
 .modifyPreview > .previewBlock {
   flex: 1 0 56px;
@@ -1337,6 +1429,11 @@
   justify-content: flex-start;
 }
 
+/* Allow room for all three groups. The popup shrinks and scrolls in smaller windows. */
+.extractorList.extractorList {
+  max-height: calc(28 * var(--h-list-row));
+}
+
 /* Result views: grid + Record / Value / Aggregates panel. */
 .dataView {
   display: flex;
@@ -1362,10 +1459,18 @@
 .headerFilterOn {
   color: var(--accent);
 }
+/* A status bar item without an action: a BarButton's text. */
+.gridPosition {
+  padding: 0 4px;
+  color: var(--fg-secondary);
+  font-size: var(--fs-chrome);
+  white-space: pre;
+}
 .filterPill {
   position: absolute;
   right: 12px;
-  bottom: 12px;
+  /* Above the floating pager, where there is one. */
+  bottom: calc(12px + var(--grid-end-room, 0px));
   display: flex;
   gap: var(--space-2);
   align-items: center;
@@ -1791,6 +1896,23 @@
   white-space: pre;
   user-select: text;
 }
+.statementPopup {
+  display: flex;
+  flex-direction: column;
+  min-width: 240px;
+}
+.statementText {
+  min-height: 0;
+  max-width: min(720px, 100vw - 32px);
+  max-height: min(320px, 50vh);
+  border-color: transparent;
+  border-radius: 0;
+}
+/* On the border: the line numbers paint over anything inside it. */
+.statementText:focus-visible {
+  outline: 1px solid var(--focus-ring);
+  outline-offset: -1px;
+}
 .historyDialog {
   display: flex;
   gap: var(--space-3);
@@ -1931,6 +2053,7 @@
 
 /* The grid beside the Record / Value / Aggregates panel, under its search bar. */
 .dataMain {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -1964,18 +2087,22 @@
   color: var(--danger);
 }
 .cellMatch {
-  background: var(--bg-text-search-result);
+  --cell-fill: var(--bg-text-search-result);
 }
 .cellMatchCurrent {
-  background: var(--bg-text-search-result-current);
+  --cell-fill: var(--bg-text-search-result-current);
 }
 
-.pagerDock {
-  flex: none;
+/* IDEA's floating pager: over the bottom of the grid, which leaves room for it after its last row
+   (`useFloatingPager`). Above the grid's header, which a very short grid would otherwise draw over it. */
+.pagerFloat {
+  position: absolute;
+  inset: auto 0 var(--space-3);
+  z-index: 2;
   display: flex;
   justify-content: center;
-  padding: var(--space-1) var(--space-2) var(--space-2);
-  background: var(--bg-editor);
+  padding: 0 var(--space-2);
+  pointer-events: none;
 }
 .resultPager {
   display: flex;
@@ -1992,6 +2119,7 @@
   font-size: var(--fs-small);
   box-shadow: var(--shadow-popup, none);
   white-space: nowrap;
+  pointer-events: auto;
 }
 .resultPagerRange {
   padding: 0 6px;

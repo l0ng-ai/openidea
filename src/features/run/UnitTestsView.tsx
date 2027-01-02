@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
+import { shortcutLabel } from "@/platform/keymap";
 import { tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import {
@@ -92,8 +93,8 @@ export function UnitTestsView() {
       { kind: "separator" },
       {
         label: "Jump to Source",
-        icon: "external-link",
-        shortcut: "F4",
+        icon: "edit-source",
+        shortcut: shortcutLabel("view.jumpToSource", "F4"),
         disabled: node.path.length < 3,
         run: () => void jumpToTest(node),
       },

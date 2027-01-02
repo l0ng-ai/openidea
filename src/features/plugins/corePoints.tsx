@@ -27,7 +27,7 @@ import { SecretGroupDetails, SecretsDetails, type SecretDecl, type SecretGroupDe
 import { pluginSettingsPageId } from "./settings";
 import { pluginsBackend } from "./backend";
 import { isLive, runPluginCommand, usePlugins } from "./store";
-import { focusedViewItem } from "./views/PluginView";
+import { focusedViewItem } from "./views/focusedItem";
 import styles from "./PluginsPage.module.css";
 
 /** Only commands contributed to the Project view accept its resource selection. */

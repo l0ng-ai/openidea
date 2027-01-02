@@ -118,6 +118,7 @@ pub(crate) async fn tables(pool: &SnowflakePool, schema: &str) -> IdeResult<Vec<
                 kind: table_kind(r.get("kind").unwrap_or("TABLE")),
                 comment: r.get("comment").filter(|comment| !comment.is_empty()).map(str::to_owned),
                 parent: None,
+                generated: false,
             })
         })
         .collect())
@@ -138,7 +139,7 @@ pub(crate) async fn table_details(pool: &SnowflakePool, schema: &str, table: &st
                 default: r.get("default").filter(|d| !d.is_empty()).map(str::to_owned),
                 primary_key: yes(r.get("primary key")),
                 comment: r.get("comment").filter(|c| !c.is_empty()).map(str::to_owned),
-                default_constraint: None,
+                ..Default::default()
             })
         })
         .collect();
@@ -252,6 +253,7 @@ pub(crate) async fn catalog(pool: &SnowflakePool, database: &str) -> IdeResult<V
             kind: table_kind(r.get("kind").unwrap_or("TABLE")),
             comment: r.get("comment").filter(|comment| !comment.is_empty()).map(str::to_owned),
             parent: None,
+            generated: false,
         });
     }
     for schema in &mut out {

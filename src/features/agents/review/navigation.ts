@@ -9,7 +9,7 @@ import { activeEditor } from "@/editor/api";
 import { NAVIGATE_EVENT } from "@/editor/core/model/navHistory";
 import { editorService, notifications } from "@/workbench/contributions";
 import { hunkAtCaret, reviewField, reviewHunks, type ReviewHunk } from "./hunks";
-import { queuePath, useReview } from "./store";
+import { queueFiles, queuePath, useReview } from "./store";
 import { watchUser, type Watch } from "./userActed";
 import { hunkWords } from "./words";
 
@@ -96,19 +96,15 @@ async function openAt(path: string, end: End) {
   if (editor && queuePath(editor.ctx.path) === path) arriveKept(editor.view, editor.ctx.path);
 }
 
-/** The files of the queue that have something to show, in the order they are walked. */
-export const queueFiles = (files = useReview.getState().files) =>
-  [...files.values()]
-    .filter((f) => f.hunks > 0)
-    .map((f) => f.path)
-    .sort();
-
-/** The file after or before `path` in the queue, going round; `path` need not be in it. */
+/**
+ * The file after or before `path` in the queue, going round. From outside the queue, its first or
+ * last one: a file without changes has no place in it.
+ */
 function adjacent(path: string | undefined, direction: 1 | -1): string | undefined {
-  const files = queueFiles().filter((f) => f !== path);
-  const after = files.findIndex((f) => !path || f > path);
-  const at = after < 0 ? files.length : after;
-  return files.at((direction > 0 ? at : at - 1) % (files.length || 1));
+  const files = queueFiles();
+  const at = path ? files.indexOf(path) : -1;
+  if (at < 0) return files.at(direction > 0 ? 0 : -1);
+  return files.length > 1 ? files.at((at + direction) % files.length) : undefined;
 }
 
 /** The next or previous pending hunk, from the caret of `editor`. */

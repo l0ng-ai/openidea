@@ -6,6 +6,7 @@ import {
   removeAllBreakpoints,
   useBreakpoints,
 } from "../breakpoints/store";
+import { loadExceptionClasses } from "../breakpoints/exceptionClasses";
 import { addMethodBreakpoint, loadSpecialBreakpoints } from "../breakpoints/special";
 import {
   handleDebugEvent,
@@ -29,6 +30,7 @@ const ipc = vi.hoisted(() => ({
   debugReplaceBreakpoints: vi.fn(async () => ({ status: "ok", data: null })),
   debugSetFunctionBreakpoints: vi.fn(async () => ({ status: "ok", data: [] })),
   debugSetDataBreakpoints: vi.fn(async () => ({ status: "ok", data: [] })),
+  debugSetExceptionClassBreakpoints: vi.fn(async (): Promise<unknown> => ({ status: "ok", data: null })),
   debugStart: vi.fn(async () => ({ status: "ok", data: 42 })),
   debugStop: vi.fn(async () => ({ status: "ok", data: null })),
   debugCapabilities: vi.fn(async () => ({ status: "ok", data: {} })),
@@ -120,6 +122,49 @@ it("reveals a session started elsewhere in the Debug tool window on suspend", as
     allThreadsStopped: true,
   });
   expect(show).toHaveBeenCalledExactlyOnceWith("debug");
+});
+
+// The backend may still hold the list of a closed window that had the same label.
+it("sends the exception classes before a start, also an empty list", async () => {
+  loadExceptionClasses("/p");
+  await startSession(config("launch"));
+  expect(ipc.debugSetExceptionClassBreakpoints).toHaveBeenCalledExactlyOnceWith([]);
+  const sent = ipc.debugSetExceptionClassBreakpoints.mock.invocationCallOrder[0]!;
+  expect(sent).toBeLessThan(ipc.debugStart.mock.invocationCallOrder[0]!);
+  await vi.advanceTimersByTimeAsync(120);
+  expect(ipc.debugSetExceptionClassBreakpoints).toHaveBeenCalledOnce();
+});
+
+it("waits for exception classes that are on their way", async () => {
+  let release = () => {};
+  ipc.debugSetExceptionClassBreakpoints.mockImplementationOnce(
+    () => new Promise((resolve) => (release = () => resolve({ status: "ok", data: null }))),
+  );
+  loadExceptionClasses("/p");
+  await vi.advanceTimersByTimeAsync(120);
+  expect(ipc.debugSetExceptionClassBreakpoints).toHaveBeenCalledOnce();
+  const starting = startSession(config("launch"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(ipc.debugStart).not.toHaveBeenCalled();
+  release();
+  await starting;
+  expect(ipc.debugStart).toHaveBeenCalledOnce();
+});
+
+it("sends the exception classes of a project trusted after it was opened", async () => {
+  const project = (trusted: boolean) => useProject.setState({ project: { root: "/p", trusted } as never });
+  project(false);
+  loadExceptionClasses("/p");
+  await vi.advanceTimersByTimeAsync(120);
+  expect(ipc.debugSetExceptionClassBreakpoints).not.toHaveBeenCalled();
+  // The debugger loads them again when the trust changes.
+  project(true);
+  loadExceptionClasses("/p");
+  await startSession(config("launch"));
+  useProject.setState({ project: null });
+  expect(ipc.debugSetExceptionClassBreakpoints).toHaveBeenCalledExactlyOnceWith([]);
+  const sent = ipc.debugSetExceptionClassBreakpoints.mock.invocationCallOrder[0]!;
+  expect(sent).toBeLessThan(ipc.debugStart.mock.invocationCallOrder[0]!);
 });
 
 it.each(["launch", "attach"])("awaits every file before %s can send configurationDone", async (request) => {

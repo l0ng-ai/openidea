@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { Profile, ProfileMode } from "@/platform/ipc";
 import { useI18n } from "@/platform/i18n";
 import { ProfilerTabs, ProfilerView } from "./ProfilerView";
-import { addSnapshot, resetProfiler, setSnapshotThread, useProfiler } from "./store";
+import { addSnapshot, closeSnapshot, compareSnapshot, resetProfiler, setSnapshotThread, useProfiler } from "./store";
 import { hideContextMenu, useContextMenuStore } from "@/ui";
 
 // The method list is virtualized; jsdom has no layout, so render its rows as the real window would.
@@ -350,5 +350,109 @@ describe("ProfilerView", () => {
     act(() => setSnapshotThread(snapshot.id, profile("cpu", 50), 1));
     expect(screen.queryByText(/^Focused on/)).toBeNull();
     expect(screen.getByText("Main.run")).toBeInTheDocument();
+  });
+});
+
+describe("comparing two snapshots", () => {
+  const code = (name: string) => ({ name, file: `/p/${name}.py`, line: 4, kind: "code" as const });
+  const run = (weights: Record<string, number>): Profile => {
+    const names = Object.keys(weights);
+    return {
+      ...profile("cpu", 100),
+      frames: names.map(code),
+      nodes: names.map((name, frame) => ({ frame, total: weights[name]!, selfWeight: weights[name]!, children: [] })),
+      methods: names.map((name, frame) => ({
+        frame,
+        selfWeight: weights[name]!,
+        total: weights[name]!,
+        calls: null,
+        primitiveCalls: null,
+      })),
+    };
+  };
+  const names = () =>
+    within(screen.getByRole("table", { name: "Method list" }))
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => row.querySelector("td span")!.textContent);
+  const row = (name: string) => screen.getByText(name).closest("tr")!;
+  const select = () => screen.queryByRole("button", { name: "Compare with…" });
+  const compareWithFirst = () => {
+    fireEvent.click(select()!);
+    fireEvent.click(screen.getAllByRole("option")[1]!);
+  };
+
+  beforeEach(() => useProfiler.setState({ tab: "methods" }));
+
+  it("shows the change of every method, the gone ones included, and sorts by it both ways", () => {
+    const before = addSnapshot("App", run({ gone: 40, parse: 30, main: 5 }));
+    addSnapshot("App", run({ parse: 20, main: 9 }));
+    render(<ProfilerView />);
+    expect(screen.queryByText("Self Diff")).toBeNull();
+    compareWithFirst();
+
+    expect(names()).toEqual(["parse", "main", "gone"]);
+    expect(within(row("parse")).getAllByText("−10.0 ms")).toHaveLength(2);
+    expect(within(row("gone")).getByText("not in this snapshot")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("Self Diff"));
+    expect(names()).toEqual(["main", "parse", "gone"]);
+    expect(screen.getByRole("columnheader", { name: "Self Diff" })).toHaveAttribute("aria-sort", "descending");
+    fireEvent.click(screen.getByText("Self Diff"));
+    expect(names()).toEqual(["gone", "parse", "main"]);
+    expect(screen.getByRole("columnheader", { name: "Self Diff" })).toHaveAttribute("aria-sort", "ascending");
+
+    // Closing the compared snapshot ends the comparison, and its sort with it.
+    act(() => closeSnapshot(before.id));
+    expect(names()).toEqual(["parse", "main"]);
+    expect(screen.queryByText("Self Diff")).toBeNull();
+    expect(screen.getByRole("columnheader", { name: "Self" })).toHaveAttribute("aria-sort", "descending");
+  });
+
+  it("keeps the comparison across views and searches the gone methods by their own names", () => {
+    addSnapshot("App", run({ gone: 40, parse: 30 }));
+    addSnapshot("App", run({ parse: 20, main: 9 }));
+    render(<ProfilerView />);
+    compareWithFirst();
+    act(() => useProfiler.setState({ tab: "flame" }));
+    expect(select()).toBeNull();
+    act(() => useProfiler.setState({ tab: "methods", query: "gon" }));
+    expect(names()).toEqual(["gone"]);
+    // `gone` has the frame number `parse` has in the other snapshot: it must not select that one.
+    fireEvent.click(row("gone"));
+    expect(screen.queryByText("Callers")).toBeNull();
+    act(() => useProfiler.setState({ query: "" }));
+    fireEvent.click(row("parse"));
+    expect(row("parse")).toHaveAttribute("aria-selected", "true");
+    expect(row("gone")).toHaveAttribute("aria-selected", "false");
+  });
+
+  it("lists a gone method after more methods than the list shows without a comparison", () => {
+    const many = Object.fromEntries(Array.from({ length: 2001 }, (_, i) => [`m${i}`, 1]));
+    addSnapshot("App", run({ gone: 40 }));
+    addSnapshot("App", run(many));
+    render(<ProfilerView />);
+    expect(names()).toHaveLength(2000);
+    compareWithFirst();
+    expect(names().at(-1)).toBe("gone");
+  });
+
+  it("offers only snapshots that measure the same", () => {
+    addSnapshot("App", profile("allocations", 100));
+    addSnapshot("App", run({ main: 9 }));
+    render(<ProfilerView />);
+    expect(select()).toBeNull();
+    act(() => useProfiler.setState((s) => ({ snapshots: [...s.snapshots, { ...s.snapshots[0]!, id: "other" }] })));
+    fireEvent.click(select()!);
+    expect(screen.getAllByRole("option")).toHaveLength(2);
+  });
+
+  it("keeps the comparison when the file is opened again", () => {
+    const base = addSnapshot("before", run({ main: 5 }), null, "/p/before.cpuprofile");
+    const now = addSnapshot("after", run({ main: 9 }), null, "/p/after.cpuprofile");
+    compareSnapshot(now.id, base.id);
+    addSnapshot("after", run({ main: 12 }), null, "/p/after.cpuprofile");
+    render(<ProfilerView />);
+    expect(within(row("main")).getAllByText("+7.0 ms")).toHaveLength(2);
   });
 });

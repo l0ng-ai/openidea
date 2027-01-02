@@ -5,6 +5,9 @@
 //! above the project says a repository is, it doesn't hide it, and below it the rules are those of any
 //! other repository. A rule for a name in any folder (`build/`, `**/vcpkg/`) hides a repository too, and
 //! an ordinary folder is governed by the outer repository, as in Git.
+//!
+//! The same holds for a project that is a repository itself: its own `/lib/` doesn't hide the repository
+//! `lib`. Only the repositories such a rule matches are shown, not those deeper in an ignored folder.
 
 use ide_core::ignored::inside_git_repo;
 use ide_core::project_roots::{is_linked_worktree, repository_git_dir};
@@ -33,6 +36,8 @@ pub struct WalkRules {
     /// Those of the repositories as built, for the clones of this: each thread of a walk has one.
     built: Arc<Mutex<HashMap<PathBuf, IncrementalIgnore>>>,
     above: Option<RulesAbove>,
+    /// The repositories the project, a repository itself, ignores by their path only.
+    ignored_by_path: Arc<[PathBuf]>,
     folders: HashMap<PathBuf, Folder>,
 }
 
@@ -40,8 +45,13 @@ impl WalkRules {
     /// For a walk from `start`, which is `project` or a folder in it. It leaves the content roots
     /// `walked_apart` to walks of their own when rules above the project matter.
     pub fn new(project: &Path, start: &Path, walked_apart: &[PathBuf]) -> Self {
-        let above = start.starts_with(project).then(|| RulesAbove::read(project, walked_apart)).flatten();
-        Self { above, ..Self::with_parents(start, true) }
+        let mut rules = Self::with_parents(start, true);
+        if start.starts_with(project) {
+            rules.above = RulesAbove::read(project, walked_apart);
+            rules.ignored_by_path =
+                ignored_by_path(project).into_iter().filter(|dir| !walked_apart.contains(dir)).collect();
+        }
+        rules
     }
 
     /// For a walk that reads no ignore files above `start`.
@@ -56,14 +66,15 @@ impl WalkRules {
             matchers: vec![(start.to_owned(), matcher(&walk))],
             built: Arc::default(),
             above: None,
+            ignored_by_path: Arc::default(),
             folders: HashMap::new(),
         }
     }
 
-    /// Whether rules above the project may match a repository in it. If not, a walk with the
-    /// `ignore` crate's own filters finds the same.
+    /// Whether rules may match a repository in the project that they don't hide. If not, a walk
+    /// with the `ignore` crate's own filters finds the same.
     pub fn has_outer(&self) -> bool {
-        self.above.is_some()
+        self.above.is_some() || !self.ignored_by_path.is_empty()
     }
 
     /// Whether the walk lists the files of `dir`.
@@ -92,6 +103,9 @@ impl WalkRules {
         match self.folder(parent) {
             Folder::Closed => return Folder::Closed,
             Folder::Shown(at) if !self.matches(at, dir, true) => return Folder::Shown(at),
+            Folder::Shown(0) if self.ignored_by_path.iter().any(|repository| repository == dir) => {
+                return self.repository(dir);
+            }
             // The rules above the project end where a repository in it begins.
             Folder::Shown(at) if at > 0 || self.above.as_ref().is_some_and(|above| above.ends_at(parent)) => {
                 return Folder::Closed;
@@ -99,20 +113,23 @@ impl WalkRules {
             Folder::Shown(_) | Folder::Through => {}
         }
         match self.above.as_mut().map(|above| above.enter(dir)) {
-            Some(Entry::Repository) => {
-                let mut built = self.built.lock().unwrap();
-                let rules = built.entry(dir.to_owned()).or_insert_with(|| matcher(WalkBuilder::new(dir).hidden(false)));
-                self.matchers.push((dir.to_owned(), rules.clone()));
-                Folder::Shown(self.matchers.len() - 1)
-            }
+            Some(Entry::Repository) => self.repository(dir),
             Some(Entry::Folder) => Folder::Through,
             Some(Entry::Hidden) | None => Folder::Closed,
         }
     }
 
+    /// Shows the repository `dir` with its own rules.
+    fn repository(&mut self, dir: &Path) -> Folder {
+        let mut built = self.built.lock().unwrap();
+        let rules = built.entry(dir.to_owned()).or_insert_with(|| matcher(WalkBuilder::new(dir).hidden(false)));
+        self.matchers.push((dir.to_owned(), rules.clone()));
+        Folder::Shown(self.matchers.len() - 1)
+    }
+
     /// Whether an ignore file matches `file` or a folder it is in.
     pub fn ignores(&mut self, file: &Path) -> bool {
-        if self.above.is_none() {
+        if !self.has_outer() {
             return self.matches(0, file, false);
         }
         match file.parent().map(|dir| self.folder(dir)) {
@@ -293,6 +310,78 @@ impl RulesAbove {
             (_, false) => Entry::Folder,
         }
     }
+}
+
+/// The repositories in `project` that its own Git ignore files match only by path. Empty when it is
+/// not a repository itself.
+fn ignored_by_path(project: &Path) -> Vec<PathBuf> {
+    if !is_repository(project) {
+        return Vec::new();
+    }
+    let exclude = repository_git_dir(project).map(|git_dir| git_dir.join("info/exclude"));
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut texts = Vec::new();
+    for file in std::iter::once(project.join(".gitignore")).chain(exclude) {
+        let Ok(text) = std::fs::read(file) else { continue };
+        let text = String::from_utf8_lossy(&text).trim_start_matches('\u{feff}').to_owned();
+        for rule in text.lines().map(Rule::of) {
+            if !rule.is_exception && !rule.is_name && !rule.text.is_empty() && !rule.text.starts_with('#') {
+                found.extend(matched_repositories(project, rule.text));
+            }
+        }
+        texts.push(text);
+    }
+    if found.is_empty() {
+        return found;
+    }
+    found.sort();
+    found.dedup();
+    let git: Vec<GitRules> = texts.iter().filter_map(|text| GitRules::new(project, text)).collect();
+    // `.ignore` files are for search tools and the user's global rules for any repository: both hide these.
+    let mut others = WalkBuilder::new(project);
+    others.hidden(false).parents(false).git_ignore(false).git_exclude(false);
+    let mut others = matcher(&others);
+    let mut all = matcher(WalkBuilder::new(project).hidden(false).parents(false));
+    found.retain(|dir| {
+        let Ok(rel) = dir.strip_prefix(project) else { return false };
+        let by_name = git.iter().find_map(|rules| match rules.repositories.matched(dir, true) {
+            Match::Ignore(_) => Some(true),
+            Match::Whitelist(_) => Some(false),
+            Match::None => None,
+        });
+        by_name != Some(true)
+            && !is_linked_worktree(dir)
+            && !others.matched(rel, true).is_ignore()
+            // In a folder that is ignored itself, it stays hidden.
+            && !rel.ancestors().skip(1).any(|dir| !dir.as_os_str().is_empty() && all.matched(dir, true).is_ignore())
+    });
+    found
+}
+
+/// The repositories that `rule` of an ignore file in `project` names, or matches with a wildcard in its
+/// last part. A wildcard before that would take a search through the folders.
+fn matched_repositories(project: &Path, rule: &str) -> Vec<PathBuf> {
+    let rule = rule.trim_start_matches('/');
+    let (folder, name) = rule.rsplit_once('/').unwrap_or(("", rule));
+    let is_wildcard = |part: &str| part.contains(['*', '?', '[', '\\']);
+    if is_wildcard(folder) {
+        return Vec::new();
+    }
+    let folder = project.join(folder);
+    if !is_wildcard(name) {
+        return Some(folder.join(name)).filter(|dir| is_repository(dir)).into_iter().collect();
+    }
+    let mut pattern = GitignoreBuilder::new(&folder);
+    if pattern.add_line(None, &format!("/{name}")).is_err() {
+        return Vec::new();
+    }
+    let Ok(pattern) = pattern.build() else { return Vec::new() };
+    let entries = std::fs::read_dir(&folder).into_iter().flatten().flatten();
+    entries
+        .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|entry| entry.path())
+        .filter(|dir| pattern.matched(dir, true).is_ignore() && is_repository(dir))
+        .collect()
 }
 
 fn is_repository(dir: &Path) -> bool {
@@ -500,6 +589,55 @@ mod tests {
         let (dir, root) = project("/proj/*\n", &["lib", "mod"]);
         write(dir.path(), ".ignore", "/proj/lib/\n");
         assert_eq!(walk(&root, &root, &[]), ["mod/a"]);
+    }
+
+    /// The files a walk finds in a repository with the ignore rules `rules`.
+    fn walked_in_repository(file: &str, rules: &str, files: &[(&str, &str)]) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), ".git/HEAD", "ref: refs/heads/main\n");
+        for (rel, text) in files.iter().copied().chain([(file, rules)]) {
+            write(dir.path(), rel, text);
+        }
+        walk(dir.path(), dir.path(), &[])
+    }
+
+    #[test]
+    fn a_repository_shows_those_it_ignores_by_path() {
+        let files = [
+            ("a", ""),
+            ("api/.git/HEAD", ""),
+            ("api/.gitignore", "gen/\n"),
+            ("api/b", ""),
+            ("api/gen/c", ""),
+            ("apps/plain/d", ""),
+            ("apps/web/.git/HEAD", ""),
+            ("apps/web/e", ""),
+        ];
+        for (rules, shown) in [
+            ("/api/\n", &["a", "api/b", "apps/plain/d", "apps/web/e"][..]),
+            ("/ap**/\n", &["a", "api/b"]),
+            ("/api/\n/apps/*\n", &["a", "api/b", "apps/web/e"]),
+            ("/api/\n/apps/\n", &["a", "api/b"]),
+            ("api/\n", &["a", "apps/plain/d", "apps/web/e"]),
+            ("/api/\n**/api/\n", &["a", "apps/plain/d", "apps/web/e"]),
+            ("#/api/\napi\n", &["a", "apps/plain/d", "apps/web/e"]),
+        ] {
+            assert_eq!(walked_in_repository(".gitignore", rules, &files), shown, "{rules}");
+        }
+        let excluded = walked_in_repository(".git/info/exclude", "/api/\n/apps/\n", &files);
+        assert_eq!(excluded, ["a", "api/b"]);
+        let mut hidden = files.to_vec();
+        hidden.push((".ignore", "/api/\n"));
+        assert_eq!(walked_in_repository(".gitignore", "/api/\n/apps/\n", &hidden), ["a"]);
+    }
+
+    #[test]
+    fn a_repository_without_ignored_repositories_keeps_the_plain_walk() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), ".git/HEAD", "");
+        write(dir.path(), "target/debug/x", "");
+        write(dir.path(), ".gitignore", "/target\n/dist/*\n/node_modules/\n");
+        assert!(!WalkRules::new(dir.path(), dir.path(), &[]).has_outer());
     }
 
     #[test]

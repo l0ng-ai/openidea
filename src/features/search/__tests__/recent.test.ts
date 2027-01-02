@@ -88,6 +88,15 @@ describe("recent locations", () => {
     expect(list[0]!.changed).toBe(true);
   });
 
+  it("keeps a change when the caret merges two locations and the newest was only visited", () => {
+    const edited = loc("/a", 10, { changed: true });
+    const visited = loc("/a", 18);
+    const middle = loc("/a", 14, { time: 20 });
+    const list = recordLocation([visited, edited], middle);
+    expect(list).toEqual([{ ...middle, changed: true }]);
+    expect(filterLocations(list, "", { changedOnly: true, root: "/" })).toHaveLength(1);
+  });
+
   it("drops removed files", () => {
     expect(dropLocations([loc("/d/a", 1), loc("/e", 1)], ["/d"]).map((l) => l.path)).toEqual(["/e"]);
   });

@@ -175,6 +175,7 @@ const SQL_WRAPPING = {
   ...WRAPPING,
   keywords: [
     ...WRAPPING.keywords,
+    "SQL style preset",
     "SELECT columns wrapping",
     "Blank lines around UNION",
     "Keep existing line breaks",
@@ -385,6 +386,17 @@ function LanguageStyle({ lang }: { lang: LanguageInfo }) {
           </Row>
           {sql && (
             <>
+              <Row label="SQL style preset">
+                <Select
+                  aria-label="SQL style preset"
+                  value={own.preset ?? "default"}
+                  options={[
+                    { value: "default", label: "Default" },
+                    { value: "intellij", label: "IntelliJ IDEA" },
+                  ]}
+                  onChange={(value) => set({ preset: value === "intellij" ? "intellij" : "default" })}
+                />
+              </Row>
               <Toggle
                 label="Keep existing line breaks"
                 checked={sql.keepExistingLineBreaks}
@@ -679,7 +691,16 @@ function JavaFormatter({
     <section aria-label={tx("Formatting profile")}>
       <Row
         label="Formatting profile"
-        hint="Changes take effect after Apply without restarting the Java language server."
+        hint={
+          <>
+            <T>Changes take effect after Apply without restarting the Java language server.</T>
+            <br />
+            <T>
+              java-analyzer uses only indentation and line width from profiles. It ignores mixed indentation and other
+              options, including Javadoc rules.
+            </T>
+          </>
+        }
       >
         <Select
           value={style.formatter ?? "default"}

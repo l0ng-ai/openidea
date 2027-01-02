@@ -157,7 +157,10 @@ async fn read_source(
     }
     let open = async {
         let password = db.password(source).await;
-        let (mut target, route) = db.endpoint(source, None, RouteUse::Connect).await?;
+        let mut pgpass =
+            db.authorized_pgpass(source, (!request.database.is_empty()).then_some(request.database.as_str())).await?;
+        let (mut target, route) = db.endpoint(source, None, RouteUse::Connect, pgpass.as_deref()).await?;
+        crate::pgpass::PgLogin::bind_route(&mut pgpass, &route);
         if !request.database.is_empty() {
             target.select_database(Some(&request.database));
         }
@@ -171,8 +174,10 @@ async fn read_source(
             // Do not retain a server session for a workspace that only issues qualified SELECTs.
             target.properties.push(crate::DbProperty { name: "use_http_session".into(), value: "false".into() });
         }
-        let pool =
-            db.open_pool(&target, password.as_deref(), false).await.map_err(|e| db.connection_error(e, source))?;
+        let pool = db
+            .open_pool(&target, password.as_deref(), false, pgpass)
+            .await
+            .map_err(|e| db.connection_error(e, source))?;
         Ok::<_, IdeError>((pool, route))
     };
     let (pool, _route) = tokio::select! {
@@ -1164,7 +1169,7 @@ mod tests {
             url: format!("jdbc:duckdb:{}", duck_file.display()),
             ..Default::default()
         };
-        let Pool::Jdbc(duck_writer) = db.open_pool(&duck_source, None, true).await? else {
+        let Pool::Jdbc(duck_writer) = db.open_pool(&duck_source, None, true, None).await? else {
             unreachable!();
         };
         duck_writer
@@ -1397,8 +1402,11 @@ mod tests {
             false
         };
         use sqlx::{Connection, postgres::PgConnectOptions};
-        let options =
-            PgConnectOptions::new().host("127.0.0.1").port(postgres).database("postgres").username("postgres");
+        let options = PgConnectOptions::new_without_pgpass()
+            .host("127.0.0.1")
+            .port(postgres)
+            .database("postgres")
+            .username("postgres");
         let mut lock = PgConnection::connect_with(&options).await.map_err(db_err)?;
         let mut observer = PgConnection::connect_with(&options).await.map_err(db_err)?;
         sqlx::raw_sql("BEGIN; LOCK TABLE public.\"exact data\" IN ACCESS EXCLUSIVE MODE")

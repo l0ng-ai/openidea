@@ -65,6 +65,7 @@ html[data-os="windows"] {
      them, and the line height of message text. Themes may override them (plugins/themes.md);
      these are the built-in values. */
   --agent-conversation-width: 900px;
+  --agent-conversation-width-wide: 1300px;
   --agent-chat-line-height: 1.4;
   --agent-chat-line-height-phone: 1.55;
   --agent-chat-stream-padding: var(--space-3);
@@ -142,6 +143,9 @@ html[data-os="windows"] {
   --danger: #f57e84;
   --warning: #d59637;
   --success: #6db083;
+  /* The Run and Stop buttons of a running configuration: darker than the text colours above. */
+  --bg-run-active: #338555;
+  --bg-run-stop: #c54e58;
   /* Database tree: the dot on a connected data source (IDEA paints it vivid green with a thin ring). */
   --db-connected: #2fe02f;
   --db-connected-ring: #1d6b1d;
@@ -168,8 +172,8 @@ html[data-os="windows"] {
   --diff-inserted-stripe: #447152;
   --diff-deleted-stripe: #656e76;
   --diff-conflict-stripe: #8f5247;
-  /* diff folded-unchanged separator wave (IDEA DIFF_SEPARATOR_WAVE): follows the theme's subtle text. */
-  --diff-separator-wave: var(--fg-subtle);
+  /* diff folded-unchanged separator wave (IDEA DIFF_SEPARATOR_WAVE). */
+  --diff-separator-wave: #555555;
 
   /* coverage (IDEA LINE_FULL / PARTIAL / NONE_COVERAGE), following the theme's status colours */
   --coverage-covered: var(--gutter-added);
@@ -187,6 +191,7 @@ html[data-os="windows"] {
   /* syntax (Islands Dark scheme) */
   --syn-keyword: #cf8e6d;
   --syn-string: #6aab73;
+  --syn-yaml-value: var(--fg-editor);
   --syn-type: #bcbec4;
   --syn-function: #56a8f5;
   --syn-function-call: #bcbec4;
@@ -340,6 +345,10 @@ html[data-os="windows"] {
   --git-master-with-remote: var(--fg-muted);
   --git-master-without-remote: var(--fg-muted);
   --git-tracking-branch: var(--fg-muted);
+
+  /* data grids (Color Scheme › Database): NULL cells and alternate rows */
+  --syn-db-null: var(--fg-muted);
+  --bg-grid-row-stripe: var(--bg-current-line);
 
   /* terminal / console ANSI palette */
   --ansi-black: #000000;
@@ -728,6 +737,8 @@ html[data-os="windows"] {
   --danger: #c54e58;
   --warning: #a56906;
   --success: #338555;
+  --bg-run-active: var(--success);
+  --bg-run-stop: var(--danger);
   --db-connected: #00ff00;
   --db-connected-ring: #5b995b;
   --info: #3871e1;
@@ -751,7 +762,7 @@ html[data-os="windows"] {
   --diff-inserted-stripe: #aadeaa;
   --diff-deleted-stripe: #c8c8c8;
   --diff-conflict-stripe: #ffc8bd;
-  --diff-separator-wave: var(--fg-subtle);
+  --diff-separator-wave: #d0d0d0;
   --bg-log-current-branch: color-mix(in srgb, var(--accent) 8%, var(--bg-app));
   /* Repository colours (RepositoryColors.NEW_UI_REPOSITORY_COLORS, light values). */
   --repo-color-1: #ff6285;
@@ -772,6 +783,7 @@ html[data-os="windows"] {
   /* syntax (Light scheme + Default / Python defaults) */
   --syn-keyword: #0033b3;
   --syn-string: #067d17;
+  --syn-yaml-value: var(--fg-editor);
   --syn-type: #000000;
   --syn-function: #00627a;
   --syn-function-call: #080808;
@@ -1088,6 +1100,8 @@ html[data-os="windows"] {
   --danger: #ff9b9f;
   --warning: #f2c55c;
   --success: #8ec39d;
+  --bg-run-active: var(--success);
+  --bg-run-stop: var(--danger);
   --db-connected: #5cf05c;
   --db-connected-ring: #2b7a2b;
   --info: #92b7ff;
@@ -1129,6 +1143,7 @@ html[data-os="windows"] {
 
   --syn-keyword: #e8a885;
   --syn-string: #8ccc94;
+  --syn-yaml-value: var(--fg-editor);
   --syn-type: #e3e4e8;
   --syn-function: #7cc0ff;
   --syn-function-call: #e3e4e8;
@@ -1497,6 +1512,7 @@ html[data-os="windows"] {
   --syn-link: var(--palette-blue);
   --link-hover: var(--palette-cyan);
   --danger: var(--palette-red);
+  --bg-run-stop: var(--palette-red);
   --vcs-untracked: var(--palette-red);
   --vcs-conflict: var(--palette-red);
   --gutter-deleted: var(--palette-red);
@@ -1511,6 +1527,7 @@ html[data-os="windows"] {
   --fg-bulb: var(--palette-yellow);
   --vcs-ignored: var(--palette-yellow);
   --success: var(--palette-green);
+  --bg-run-active: var(--palette-green);
   --vcs-added: var(--palette-green);
   --vcs-log-ref-remote: var(--palette-violet);
   --gutter-added: var(--palette-green);
@@ -1562,6 +1579,7 @@ html[data-os="windows"] {
   --traffic-glyph: #4d0000;
   --syn-keyword: var(--palette-keyword);
   --syn-string: var(--palette-green);
+  --syn-yaml-value: var(--fg-editor);
   --syn-type: var(--palette-type);
   --syn-function: var(--palette-blue);
   --syn-function-call: var(--palette-blue);
@@ -1880,6 +1898,7 @@ html[data-os="windows"] {
   --gutter-added: #3f7fd0;
   --gutter-modified: #a37a2c;
   --success: #6aa6f0;
+  --bg-run-active: #366acf;
   --db-connected: var(--success);
   --db-connected-ring: var(--success);
   /* The low end in the blue of IDEA's earlier gradients (54,106,207; light 88,140,243), apart from the red high end. */
@@ -1891,6 +1910,7 @@ html[data-os="windows"] {
   --gutter-added: #7aaaf2;
   --gutter-modified: #e0b45a;
   --success: #1f66cc;
+  --bg-run-active: var(--success);
   --db-connected: var(--success);
   --db-connected-ring: var(--success);
   --db-heatmap-low: #588cf399;

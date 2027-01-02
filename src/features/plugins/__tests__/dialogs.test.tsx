@@ -19,6 +19,9 @@ import {
   type DialogDecl,
 } from "../views/dialog";
 
+const webview = vi.hoisted(() => ({ setFocus: vi.fn(async () => {}) }));
+vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => webview }));
+
 afterEach(() => {
   setPluginsBackend(null);
   usePlugins.setState({ plugins: [] });
@@ -200,6 +203,40 @@ describe("plugin dialogs", () => {
     dispose();
   });
 
+  it("takes the page's focus again when the frame finishes loading", async () => {
+    const { frame, dispose } = await opened();
+    await waitFor(() => expect(document.activeElement).toBe(frame));
+    // WebView2 drops the focus to the host document when the frame's navigation commits.
+    const dialog = screen.getByRole("dialog");
+    dialog.focus();
+    expect(document.activeElement).toBe(dialog);
+    fireEvent.load(frame);
+    expect(document.activeElement).toBe(frame);
+    dispose();
+  });
+
+  it.each([
+    ["Windows NT 10.0; Win64; x64", 1],
+    ["Macintosh; Intel Mac OS X 10_15_7", 0],
+  ])("hands the system focus to the webview only on Windows (%s)", async (platform, calls) => {
+    const { frame, dispose } = await opened();
+    webview.setFocus.mockClear();
+    const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue(`Mozilla/5.0 (${platform})`);
+    // In a browser there is no webview to ask.
+    fireEvent.load(frame);
+    expect(webview.setFocus).not.toHaveBeenCalled();
+    vi.stubGlobal("__TAURI_INTERNALS__", {
+      metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
+      invoke: async () => 0,
+      transformCallback: () => 0,
+    });
+    fireEvent.load(frame);
+    expect(webview.setFocus).toHaveBeenCalledTimes(calls);
+    vi.unstubAllGlobals();
+    agent.mockRestore();
+    dispose();
+  });
+
   it("opens on views.reveal with its title and page, and tells the plugin when it closes", async () => {
     const { events, frame, dispose } = await opened();
     expect(screen.getByRole("dialog", { name: "SQL Preview" })).toBeInTheDocument();
@@ -372,6 +409,41 @@ describe("plugin dialogs", () => {
       rightSplit.view.destroy();
       rightSplit.view.dom.remove();
       vi.restoreAllMocks();
+    }
+  });
+
+  it("closes a modal dialog with dismissOnOutsideClick on backdrop click without closing on window blur", async () => {
+    const events: ViewEvent[] = [];
+    const base = createMemoryPluginsBackend();
+    const backend: PluginsBackend = {
+      ...base,
+      viewEvent: async (_plugin, _view, event) => {
+        events.push(event);
+      },
+    };
+    setPluginsBackend(backend);
+
+    const dispose = projectDialog("acme.sql", { ...decl, dismissOnOutsideClick: true });
+    try {
+      const Overlay = registered()!.component;
+      render(<Overlay />);
+      act(() => {
+        openPluginDialog("acme.sql", "preview");
+      });
+      await waitFor(() => expect(screen.getByRole("dialog")).toBeTruthy());
+
+      // Window blur (e.g. Cmd+Tab to another app) must NOT dismiss the dialog.
+      fireEvent.blur(window);
+      expect(screen.getByRole("dialog")).toBeTruthy();
+      expect(events).toEqual([]);
+
+      // Clicking outside the dialog inside the IDE window closes it and emits `closed`.
+      const backdrop = document.querySelector<HTMLElement>("[data-dialog-backdrop]")!;
+      fireEvent.pointerDown(backdrop);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(events).toEqual([{ kind: "closed" }]));
+    } finally {
+      dispose();
     }
   });
 });

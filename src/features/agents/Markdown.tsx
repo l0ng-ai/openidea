@@ -481,6 +481,32 @@ function markPath(element: HTMLElement, link: PathLink, cwd = "", showIcon = tru
   }
 }
 
+/** Commits already found, by repository and abbreviated id: a streaming reply repaints its last block on every chunk. */
+const knownCommits = new Map<string, string>();
+const commitLookups = new Map<string, Promise<string | null>>();
+
+/** The full id of `sha` in `repo`; null when it is missing or ambiguous there. */
+function findCommit(repo: string, sha: string): Promise<string | null> {
+  const key = `${repo}\0${sha}`;
+  const pending = commitLookups.get(key);
+  if (pending) return pending;
+  const lookup = call(
+    commands.vcsLog(repo, { branch: sha, path: null, author: null, text: null, skip: 0, limit: 1 }),
+  ).then(
+    ([commit]) => {
+      if (!commit?.id.startsWith(sha)) return null;
+      if (knownCommits.size >= 1000) knownCommits.clear();
+      knownCommits.set(key, commit.id);
+      return commit.id;
+    },
+    () => null,
+  );
+  commitLookups.set(key, lookup);
+  // The commit may be made, or fetched, later.
+  void lookup.then(() => setTimeout(() => commitLookups.delete(key), 5000));
+  return lookup;
+}
+
 /** Matches a 7–40 char lowercase hex commit SHA containing both digits and a–f letters. */
 function isCommitSha(text: string): boolean {
   return /^[0-9a-f]{7,40}$/.test(text) && /[0-9]/.test(text) && /[a-f]/.test(text);
@@ -672,7 +698,7 @@ function paintGithubPill(anchor: HTMLAnchorElement, item: ParsedGithubItemUrl, m
 }
 
 /** Highlighting, Copy buttons and file links over freshly rendered `root`. */
-function enhance(root: HTMLElement, cwd: string, home: string | null, images: MessageImages): () => void {
+function enhance(root: HTMLElement, repo: string, cwd: string, home: string | null, images: MessageImages): () => void {
   let alive = true;
   const disposeImages = loadImages(root, cwd, images);
   root.querySelectorAll<HTMLElement>("code").forEach((code) => {
@@ -750,13 +776,24 @@ function enhance(root: HTMLElement, cwd: string, home: string | null, images: Me
       });
       return;
     }
-    if (isCommitSha(text.trim())) {
-      const sha = text.trim();
+    const sha = text.trim();
+    if (!repo || !isCommitSha(sha)) return;
+    const linkTo = (id: string) => {
       code.classList.add(styles.commitChip!);
-      code.dataset.commitSha = sha;
+      code.dataset.commitSha = id;
+      code.dataset.commitRepo = repo;
       code.title = tx("Show Commit in Git Log");
+      code.tabIndex = 0;
+      code.setAttribute("role", "link");
+      code.onkeydown = (event) => {
+        if (event.key === "Enter") code.click();
+      };
       setLeadingIcon(code, "commit", 12);
-    }
+    };
+    // The worktree may be gone. Resolve from the owning project, not the active editor.
+    const known = knownCommits.get(`${repo}\0${sha}`);
+    if (known) linkTo(known);
+    else void findCommit(repo, sha).then((id) => alive && id && linkTo(id));
   });
   return () => {
     alive = false;
@@ -820,6 +857,7 @@ function paintBlocks(
   home: string | null,
   images: MessageImages,
   boardSeq: number,
+  repo: string,
 ) {
   let same = 0;
   while (same < painted.length && same < sources.length && painted[same]!.source === sources[same]) same++;
@@ -829,7 +867,7 @@ function paintBlocks(
     // A streaming reply changes its last block on every frame: kept, those would push
     // the finished blocks of other messages out of the cache.
     holder.innerHTML = i === rest.length - 1 && !rendered.has(source) ? renderHtml(source) : markdownHtml(source);
-    const dispose = enhance(holder, cwd, home, images);
+    const dispose = enhance(holder, repo, cwd, home, images);
     if (boardSeq) linkPostNumbers(holder, boardSeq);
     const nodes = [...holder.childNodes];
     root.append(...nodes);
@@ -872,7 +910,9 @@ export function Markdown({
   /** The blocks on screen, so a streamed chunk repaints only the blocks it changed. */
   const painted = useRef<PaintedBlock[]>([]);
   const boardSeq = boardPost?.seq ?? 0;
-  const paintedScope = useRef(`${cwd}\0${home ?? ""}\0${boardSeq}\0${projectRoot ?? ""}\0${isolation ?? ""}`);
+  const project = useProject((s) => s.project);
+  const repo = projectRoot ?? attachedProjectOf(cwd)?.root ?? project?.root ?? cwd;
+  const paintedScope = useRef(`${repo}\0${cwd}\0${home ?? ""}\0${boardSeq}\0${projectRoot ?? ""}\0${isolation ?? ""}`);
   /** The last drawing of each mermaid block, stood in while a changed one renders. */
   const diagrams = useRef<Node[]>([]);
   // Only diagrams need redrawing on theme changes. Reading computed styles while
@@ -889,7 +929,7 @@ export function Markdown({
   useLayoutEffect(() => {
     const root = ref.current;
     if (!root) return;
-    const scope = `${cwd}\0${home ?? ""}\0${boardSeq}\0${projectRoot ?? ""}\0${isolation ?? ""}`;
+    const scope = `${repo}\0${cwd}\0${home ?? ""}\0${boardSeq}\0${projectRoot ?? ""}\0${isolation ?? ""}`;
     if (paintedScope.current !== scope) {
       clearBlocks(painted.current, 0);
       paintedScope.current = scope;
@@ -898,8 +938,8 @@ export function Markdown({
       text,
       painted.current.map((b) => b.source),
     );
-    paintBlocks(root, painted.current, sources, cwd, home, images.current, boardSeq);
-  }, [text, cwd, home, boardSeq, projectRoot, isolation]);
+    paintBlocks(root, painted.current, sources, cwd, home, images.current, boardSeq, repo);
+  }, [text, cwd, home, boardSeq, projectRoot, isolation, repo]);
   useLayoutEffect(() => {
     const blocks = painted.current;
     return () => clearBlocks(blocks, 0);
@@ -925,7 +965,6 @@ export function Markdown({
   useEffect(() => (ref.current ? referenceHover(ref.current) : undefined), []);
   /** Symbol spans resolved using the last set of reply and session hints. */
   const looked = useRef(new WeakSet<Element>());
-  const project = useProject((s) => s.project);
   const projectStructure = useProject((s) => s.settings?.projectStructure);
   const detectedRoots = useProjectRoots((s) => s.detected);
   const attachedRoots = useProjectRoots((s) => s.attached);
@@ -1033,7 +1072,7 @@ export function Markdown({
         }
         const commitEl = target.closest<HTMLElement>("code[data-commit-sha]");
         if (commitEl && !window.getSelection()?.toString()) {
-          void executeAction("vcs.showCommit", commitEl.dataset.commitSha!);
+          void executeAction("vcs.showCommit", { id: commitEl.dataset.commitSha, repo: commitEl.dataset.commitRepo });
           return;
         }
         const a = target.closest("a");

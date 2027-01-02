@@ -4,18 +4,21 @@
 //!
 //! Every function blocks; callers run them off the UI / command threads.
 
+mod chosen;
 mod connection;
 mod engine;
+mod machine;
 mod model;
 mod podman;
 mod process;
 mod registry;
 
+pub use chosen::{DockerDetection, detect, start, test_cli};
 pub use connection::*;
 pub use model::*;
 pub use registry::*;
 
-use ide_core::container::is_podman;
+use ide_core::container::{chosen as chosen_kind, is_podman};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use process::Stream;
 use serde::{Deserialize, Serialize};
@@ -40,6 +43,22 @@ pub fn docker_executable() -> Option<PathBuf> {
 struct ResolvedEndpoint<'a> {
     endpoint: &'a DockerEndpoint,
     cli: Option<PathBuf>,
+    /// Why the engine chosen in Settings cannot be used: another one never takes its place.
+    failure: Option<IdeError>,
+}
+
+impl ResolvedEndpoint<'_> {
+    fn cli(&self) -> IdeResult<&Path> {
+        self.failure.clone().map_or_else(|| self.cli.as_deref().ok_or_else(missing_cli), Err)
+    }
+
+    /// Whether the Engine API's answer says it all. A daemon that is not there says less than why the
+    /// chosen program was not used, or than what was looked for where nobody named an address.
+    fn settles(&self, answer: &DockerAvailability) -> bool {
+        let named = || *self.endpoint != DockerEndpoint::Default || address_set();
+        matches!(answer, DockerAvailability::Ready { .. })
+            || self.failure.is_none() && (named() || Path::new("/var/run/docker.sock").exists())
+    }
 }
 
 impl std::ops::Deref for ResolvedEndpoint<'_> {
@@ -50,23 +69,43 @@ impl std::ops::Deref for ResolvedEndpoint<'_> {
     }
 }
 
+/// The choice in Settings is for the default connection: a saved one names a Docker daemon.
 fn resolve(endpoint: &DockerEndpoint) -> ResolvedEndpoint<'_> {
-    let cli = docker_cli().map(|path| podman::alias(&path).unwrap_or(path)).or_else(|| {
+    if *endpoint == DockerEndpoint::Default
+        && explicit_cli().is_none()
+        && let Some(chosen) = chosen::chosen()
+    {
+        let (cli, failure) = chosen.map_or_else(|(cli, e)| (cli, Some(e)), |cli| (Some(cli), None));
+        return ResolvedEndpoint { endpoint, cli, failure };
+    }
+    ResolvedEndpoint { endpoint, cli: auto(endpoint), failure: None }
+}
+
+fn address_set() -> bool {
+    ["DOCKER_HOST", "DOCKER_CONTEXT"]
+        .iter()
+        .any(|key| ide_core::process::host_var_os(key).is_some_and(|s| !s.is_empty()))
+}
+
+fn auto(endpoint: &DockerEndpoint) -> Option<PathBuf> {
+    docker_cli().map(|path| podman::alias(&path).unwrap_or(path)).or_else(|| {
         // Preserve the direct Engine API for configured connections.
-        let configured = |key| ide_core::process::host_var_os(key).is_some_and(|s| !s.is_empty());
-        if *endpoint != DockerEndpoint::Default || configured("DOCKER_HOST") || configured("DOCKER_CONTEXT") {
+        if *endpoint != DockerEndpoint::Default || address_set() {
             return None;
         }
         podman::find()
-    });
-    ResolvedEndpoint { endpoint, cli }
+    })
+}
+
+fn explicit_cli() -> Option<PathBuf> {
+    std::env::var_os("OPENIDEA_DOCKER").map(PathBuf::from).filter(|p| p.is_file())
 }
 
 /// Locates the docker executable. GUI apps on macOS start with a minimal `PATH`, so
 /// the login/reloaded `PATH` and usual install locations are probed after the lookup.
 /// Only a found path is cached, so installing Docker while the backend runs is picked up.
 fn docker_cli() -> Option<PathBuf> {
-    if let Some(explicit) = std::env::var_os("OPENIDEA_DOCKER").map(PathBuf::from).filter(|p| p.is_file()) {
+    if let Some(explicit) = explicit_cli() {
         return Some(explicit);
     }
     static DOCKER: OnceLock<PathBuf> = OnceLock::new();
@@ -110,11 +149,16 @@ fn docker_cli() -> Option<PathBuf> {
 
 /// Environment for docker command lines a run configuration launches: the endpoint's
 /// variables plus a `PATH` that starts with docker's directory (GUI apps on macOS
-/// lack the usual install locations), so `docker` / `docker compose` resolve.
-pub fn run_env(ep: &DockerEndpoint) -> std::collections::BTreeMap<String, String> {
+/// lack the usual install locations), so `docker` / `docker compose` resolve. Podman and the
+/// engine chosen in Settings are also named by their path. An error only when that one cannot be used.
+pub fn run_env(ep: &DockerEndpoint) -> IdeResult<std::collections::BTreeMap<String, String>> {
     let mut env = ep.env_vars();
-    let Some(cli) = resolve(ep).cli else { return env };
-    if is_podman(&cli) {
+    let selected = resolve(ep);
+    if let Some(e) = selected.failure {
+        return Err(e);
+    }
+    let Some(cli) = selected.cli else { return Ok(env) };
+    if is_podman(&cli) || (*ep == DockerEndpoint::Default && chosen_kind(&cli).is_some()) {
         env.insert("OPENIDEA_DOCKER".into(), cli.to_string_lossy().into_owned());
     }
     if let Some(dir) = cli.parent() {
@@ -125,32 +169,32 @@ pub fn run_env(ep: &DockerEndpoint) -> std::collections::BTreeMap<String, String
             env.insert("PATH".into(), path.to_string_lossy().into_owned());
         }
     }
-    env
+    Ok(env)
 }
 
 /// The selected CLI and whether a dev container can bind-mount this workspace.
 pub fn devcontainer_cli() -> IdeResult<(PathBuf, bool)> {
     let backend = resolve(&DockerEndpoint::Default);
     let local = is_local(&backend)?;
-    Ok((backend.cli.ok_or_else(missing_cli)?, local))
+    Ok((backend.cli()?.to_owned(), local))
 }
 
 /// The CLI required for a run or a dev container.
 pub fn binary(ep: &DockerEndpoint) -> IdeResult<PathBuf> {
-    resolve(ep).cli.ok_or_else(missing_cli)
+    resolve(ep).cli().map(Path::to_owned)
 }
 
 fn missing_cli() -> IdeError {
     IdeError::unavailable(match podman::installed() {
         None => "Docker or Podman executable not found on PATH",
         Some(_) => {
-            "docker executable not found. Podman is installed, but the chosen connection, DOCKER_HOST, DOCKER_CONTEXT or a Docker socket comes first. Set OPENIDEA_DOCKER to Podman's full path to use it here"
+            "docker executable not found. Podman is installed, but the chosen connection, DOCKER_HOST, DOCKER_CONTEXT or a Docker socket comes first. To use Podman, choose it in Settings › Docker, with the Docker CLI default connection"
         }
     })
 }
 
 fn command(ep: &ResolvedEndpoint<'_>, args: &[&str]) -> IdeResult<Command> {
-    let cli = ep.cli.as_deref().ok_or_else(missing_cli)?;
+    let cli = ep.cli()?;
     let mut cmd = Command::new(cli);
     ep.apply(&mut cmd);
     let template = if is_podman(cli) { podman::template(args) } else { None };
@@ -166,10 +210,18 @@ fn command(ep: &ResolvedEndpoint<'_>, args: &[&str]) -> IdeResult<Command> {
 /// Runs a docker command, mapping a non-zero exit to an error with docker's message.
 fn run(ep: &ResolvedEndpoint<'_>, args: &[&str], timeout: Duration) -> IdeResult<String> {
     let out = process::run(command(ep, args)?, timeout, None)?;
-    if out.success { Ok(out.stdout) } else { Err(failure(args, &out.stderr, &out.stdout)) }
+    if out.success { Ok(out.stdout) } else { Err(failure(ep, args, &out.stderr, &out.stdout)) }
 }
 
-fn failure(args: &[&str], stderr: &str, stdout: &str) -> IdeError {
+/// The Podman machine that is not up, when it is why `ep` could not be reached.
+fn off(ep: &ResolvedEndpoint<'_>, said: &str) -> Option<IdeError> {
+    machine::off(ep.cli.as_deref()?, said).map(IdeError::unavailable)
+}
+
+fn failure(ep: &ResolvedEndpoint<'_>, args: &[&str], stderr: &str, stdout: &str) -> IdeError {
+    if let Some(off) = off(ep, stderr) {
+        return off;
+    }
     let msg = [stderr, stdout].iter().map(|s| s.trim()).find(|s| !s.is_empty()).unwrap_or_default();
     let msg = msg.strip_prefix("Error response from daemon: ").unwrap_or(msg).to_owned();
     let msg = if msg.is_empty() { format!("docker {} failed", args.first().copied().unwrap_or_default()) } else { msg };
@@ -202,14 +254,23 @@ pub fn availability(ep: &DockerEndpoint) -> DockerAvailability {
 fn availability_for(ep: &ResolvedEndpoint<'_>) -> DockerAvailability {
     if ep.cli.is_none()
         && let Some(available) = engine::availability(ep, Duration::from_secs(15))
+        && ep.settles(&available)
     {
         return available;
+    }
+    if let Some(e) = &ep.failure {
+        return DockerAvailability::Unusable { message: e.message.clone() };
     }
     let Ok(cmd) = command(ep, &["version", "--format", "{{json .}}"]) else {
         return DockerAvailability::NotInstalled;
     };
     match process::run(cmd, Duration::from_secs(15), None) {
-        Ok(out) => parse_version(&out.stdout, &out.stderr, out.success),
+        Ok(out) => match parse_version(&out.stdout, &out.stderr, out.success) {
+            down @ DockerAvailability::DaemonDown { .. } => {
+                off(ep, &out.stderr).map_or(down, |e| DockerAvailability::Unusable { message: e.message })
+            }
+            answer => answer,
+        },
         Err(e) => DockerAvailability::DaemonDown { message: e.message, context: None },
     }
 }
@@ -219,6 +280,7 @@ pub fn snapshot(ep: &DockerEndpoint) -> DockerSnapshot {
     let ep = &resolve(ep);
     if ep.cli.is_none()
         && let Some(listed) = engine::snapshot(ep, QUICK)
+        && ep.settles(&listed.availability)
     {
         return listed;
     }
@@ -374,6 +436,25 @@ pub fn remove(ep: &DockerEndpoint, object: DockerObject, ids: &[String], force: 
     run(ep, &args, LIFECYCLE).map(drop)
 }
 
+/// `docker <object> create` of a network or volume with Docker's default driver.
+pub fn create(ep: &DockerEndpoint, object: DockerObject, name: &str) -> IdeResult<()> {
+    if !matches!(object, DockerObject::Network | DockerObject::Volume) {
+        return Err(IdeError::invalid(format!("cannot create a Docker {} by name", object.noun())));
+    }
+    let name = check_id(name)?;
+    // Docker reports success for the name of an existing volume.
+    if object == DockerObject::Volume && inspect(ep, object, name).is_ok() {
+        return Err(IdeError::invalid(format!("volume with name {name} already exists")));
+    }
+    let ep = &resolve(ep);
+    if ep.cli.is_none()
+        && let Some(created) = engine::create(ep, object, name, LIFECYCLE)
+    {
+        return created;
+    }
+    run(ep, &[object.noun(), "create", name], LIFECYCLE).map(drop)
+}
+
 /// `docker inspect` of one object, pretty-printed.
 pub fn inspect(ep: &DockerEndpoint, object: DockerObject, id: &str) -> IdeResult<String> {
     let ep = &resolve(ep);
@@ -499,7 +580,7 @@ pub fn stream_container_stats(
             on_sample(sample);
         }
     })?;
-    if ok { Ok(()) } else { Err(failure(&args, &stderr.join("\n"), "")) }
+    if ok { Ok(()) } else { Err(failure(ep, &args, &stderr.join("\n"), "")) }
 }
 
 /// CPU and memory capacity of the Docker daemon / VM (`docker info`).
@@ -666,7 +747,7 @@ fn stream_logs(
     let (ok, stderr) = process::stream(command(ep, &args)?, cancel, &mut |stream, text| {
         on_line(DockerLogLine { stderr: stream == Stream::Stderr, text })
     })?;
-    if ok { Ok(()) } else { Err(failure(&args, &stderr.join("\n"), "")) }
+    if ok { Ok(()) } else { Err(failure(ep, &args, &stderr.join("\n"), "")) }
 }
 
 /// Follows `docker events` until it ends (daemon gone) or `cancel` fires.
@@ -680,7 +761,7 @@ pub fn watch_events(ep: &DockerEndpoint, cancel: &CancellationToken, on_event: &
             on_event(e);
         }
     })?;
-    if ok { Ok(()) } else { Err(failure(&args, &stderr.join("\n"), "")) }
+    if ok { Ok(()) } else { Err(failure(ep, &args, &stderr.join("\n"), "")) }
 }
 
 // Services resolves short references to Docker Hub. Podman's registry search list can differ.
@@ -721,7 +802,7 @@ fn run_streaming(
             on_output(line);
         }
     })?;
-    if ok { Ok(()) } else { Err(failure(args, &stderr.join("\n"), "")) }
+    if ok { Ok(()) } else { Err(failure(ep, args, &stderr.join("\n"), "")) }
 }
 
 /// `docker pull <reference>`; with `auth` it logs in to the registry first, in a
@@ -754,7 +835,7 @@ pub fn pull(
     };
     let config = TempConfig::new()?;
     on_output(format!("Logging in to {} as {}", auth.address, auth.username));
-    login_answer(login_in(ep, Some(&config.dir), &auth.address, Some(auth), Some(cancel))?)?;
+    login_answer(ep, login_in(ep, Some(&config.dir), &auth.address, Some(auth), Some(cancel))?)?;
     run(Some(&config.dir), qualified.as_deref().unwrap_or(reference))
 }
 
@@ -783,7 +864,7 @@ pub fn push(
     let Some(auth) = auth else { return run_streaming(ep, None, &["push", target], cancel, on_output) };
     let config = TempConfig::new()?;
     on_output(format!("Logging in to {} as {}", auth.address, auth.username));
-    login_answer(login_in(ep, Some(&config.dir), &auth.address, Some(auth), Some(cancel))?)?;
+    login_answer(ep, login_in(ep, Some(&config.dir), &auth.address, Some(auth), Some(cancel))?)?;
     run_streaming(ep, Some(&config.dir), &["push", target], cancel, on_output)
 }
 
@@ -792,21 +873,21 @@ pub fn push(
 pub fn login(ep: &DockerEndpoint, auth: &RegistryAuth) -> IdeResult<String> {
     let config = TempConfig::new()?;
     let ep = &resolve(ep);
-    login_answer(login_in(ep, Some(&config.dir), &auth.address, Some(auth), None)?)
+    login_answer(ep, login_in(ep, Some(&config.dir), &auth.address, Some(auth), None)?)
 }
 
 /// [`login`] with a cancellation signal (stops the docker CLI child when cancelled).
 pub fn login_cancellable(ep: &DockerEndpoint, auth: &RegistryAuth, cancel: &CancellationToken) -> IdeResult<String> {
     let config = TempConfig::new()?;
     let ep = &resolve(ep);
-    login_answer(login_in(ep, Some(&config.dir), &auth.address, Some(auth), Some(cancel))?)
+    login_answer(ep, login_in(ep, Some(&config.dir), &auth.address, Some(auth), Some(cancel))?)
 }
 
-fn login_answer(out: process::Output) -> IdeResult<String> {
+fn login_answer(ep: &ResolvedEndpoint<'_>, out: process::Output) -> IdeResult<String> {
     if out.success {
         Ok(out.stdout.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("Login Succeeded").to_owned())
     } else {
-        Err(failure(&["login"], &out.stderr, &out.stdout))
+        Err(failure(ep, &["login"], &out.stderr, &out.stdout))
     }
 }
 
@@ -1034,7 +1115,8 @@ fn context_host(ep: &ResolvedEndpoint<'_>, name: Option<&str>) -> IdeResult<Stri
     let mut args = vec!["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"];
     args.extend(name);
     // Inspect by name without adding a global --context flag to the command.
-    let default = ResolvedEndpoint { endpoint: &DockerEndpoint::Default, cli: ep.cli.clone() };
+    let default =
+        ResolvedEndpoint { endpoint: &DockerEndpoint::Default, cli: ep.cli.clone(), failure: ep.failure.clone() };
     Ok(run(&default, &args, QUICK)?.trim().to_owned())
 }
 
@@ -1069,7 +1151,7 @@ pub fn compose_config(ep: &DockerEndpoint, dir: &Path, files: &[String]) -> IdeR
     let mut cmd = command(ep, &args)?;
     cmd.current_dir(dir);
     let out = process::run(cmd, QUICK, None)?;
-    if out.success { Ok(out.stdout) } else { Err(failure(&args, &out.stderr, &out.stdout)) }
+    if out.success { Ok(out.stdout) } else { Err(failure(ep, &args, &out.stderr, &out.stdout)) }
 }
 
 /// Runs the docker CLI with `args` in `dir` and returns its standard output; a non-zero
@@ -1088,7 +1170,7 @@ pub fn cli(
         cmd.current_dir(dir);
     }
     let out = process::run(cmd, timeout, cancel)?;
-    if out.success { Ok(out.stdout) } else { Err(failure(&args, &out.stderr, &out.stdout)) }
+    if out.success { Ok(out.stdout) } else { Err(failure(ep, &args, &out.stderr, &out.stdout)) }
 }
 
 #[cfg(test)]

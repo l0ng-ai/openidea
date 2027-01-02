@@ -23,7 +23,7 @@ import { ConfigForm, memberRows } from "./ConfigForm";
 import { compoundChildren, compoundCycle, formatEnv, parseEnv, parsePastedEnv, validateConfig } from "./configs";
 import { contextConfig } from "./context";
 import { EditConfigsOverlay, moveConfig, treeRows } from "./EditConfigsDialog";
-import { EnvDialog, pasteRows, rowsText } from "./EnvDialog";
+import { EnvDialog, pasteRows, rowsText } from "@/ui/EnvDialog";
 import {
   CURRENT_FILE,
   prepareLaunch,

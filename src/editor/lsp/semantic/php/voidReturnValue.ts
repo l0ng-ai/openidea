@@ -96,9 +96,19 @@ function typeOf(expr: SyntaxNode, doc: Text): string | null {
     case "UnaryExpression":
       return text(doc, expr).startsWith("!") ? "bool" : null;
     case "BinaryExpression": {
-      if (expr.getChild("CompareOp") || expr.getChild("LogicOp")) return "bool";
-      const op = expr.firstChild?.nextSibling;
-      return op && text(doc, op) === "." ? "string" : null;
+      const operator = expr.getChild("CompareOp") ?? expr.getChild("LogicOp") ?? expr.getChild("ConcatOp");
+      if (!operator) return null;
+      switch (text(doc, operator)) {
+        case ".":
+          return "string";
+        case "<=>":
+          return "int";
+        // The value of either operand.
+        case "??":
+          return null;
+        default:
+          return "bool";
+      }
     }
     case "NewExpression": {
       const name = expr.getChild("Name") ?? expr.getChild("QualifiedName");
@@ -107,11 +117,16 @@ function typeOf(expr: SyntaxNode, doc: Text): string | null {
     case "VariableName": {
       if (text(doc, expr) !== "$this") return null;
       for (let node = expr.parent; node; node = node.parent) {
+        // A named function has no `$this`, even inside a method. A closure with an attribute, which
+        // the parser reads as a function with an error in place of the name, keeps it.
+        if (node.name === "FunctionDefinition" && !node.getChild("function")?.nextSibling?.type.isError) return null;
         if (node.name === "ClassDeclaration" || node.name === "EnumDeclaration") {
           const name = node.getChild("Name");
           return name ? text(doc, name) : null;
         }
         if (node.name === "TraitDeclaration" || node.name === "InterfaceDeclaration") return null;
+        // The body of an anonymous class, which has no name to write.
+        if (node.name === "DeclarationList" && node.parent?.name === "NewExpression") return null;
       }
       return null;
     }
@@ -142,8 +157,8 @@ export function voidReturnValues(state: EditorState, tree: Tree = syntaxTree(sta
       const semicolon = expr?.nextSibling;
       if (keyword?.name !== "return" || !expr || semicolon?.name !== ";" || hasError(ref.node)) return;
       let fn = ref.node.parent;
-      while (fn && !FUNCTIONS.has(fn.name) && fn.name !== "ArrowFunction") fn = fn.parent;
-      if (!fn || fn.name === "ArrowFunction") return;
+      while (fn && !FUNCTIONS.has(fn.name) && fn.name !== "ArrowFunction" && fn.name !== "PropertyHook") fn = fn.parent;
+      if (!fn || fn.name === "ArrowFunction" || fn.name === "PropertyHook") return;
       const type = voidType(fn, doc);
       if (!type) return;
       out.push({
@@ -213,7 +228,8 @@ export function phpVoidReturnValueIntentions(view: EditorView): ContributedInten
   const { state } = view;
   if (state.readOnly || docOf(view)?.readOnly || !state.selection.main.empty) return [];
   const pos = state.selection.main.head;
-  const found = voidReturnValues(state).find((f) => pos >= f.statementFrom && pos <= f.statementTo);
+  // The innermost one: a returned closure can have a return of its own.
+  const found = voidReturnValues(state).findLast((f) => pos >= f.statementFrom && pos <= f.statementTo);
   return found ? fixesFor(view, found) : [];
 }
 
@@ -222,8 +238,11 @@ export function phpVoidReturnValueFixes(view: EditorView, from: number, to: numb
   const { state } = view;
   // Also for Intelephense's own error on the statement, when the inspection is off.
   if (state.readOnly || docOf(view)?.readOnly) return [];
-  return voidReturnValues(state)
-    .filter((f) => f.statementFrom <= to && f.statementTo >= from)
+  const found = voidReturnValues(state).filter((f) => f.statementFrom <= to && f.statementTo >= from);
+  // In a return of a returned closure, only the closure's own one.
+  const inner = found.findLast((f) => f.statementFrom <= from && f.statementTo >= to);
+  return found
+    .filter((f) => !inner || f === inner || f.statementFrom > inner.statementFrom)
     .flatMap((f) => fixesFor(view, f));
 }
 

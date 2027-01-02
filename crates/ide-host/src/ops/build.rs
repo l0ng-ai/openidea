@@ -10,6 +10,8 @@ mod starters;
 pub use starters::SpringStarters;
 pub(crate) use starters::StarterSession;
 pub(crate) mod workspace;
+pub(super) mod workspace_links;
+mod workspace_maven;
 
 use super::dependencies::{
     GoogleMavenArtifacts, GoogleMavenGroups, MavenCentralArtifacts, MavenCentralArtifactsByName, MavenCentralGroups,
@@ -116,9 +118,13 @@ fn scope_maven_modules(scope: &workspace::Scope) -> Vec<ide_build::maven::Module
 /// The build model with the launch settings applied: the JDK (`JAVA_HOME`), and
 /// the Maven home and options from Settings › Maven.
 pub(crate) fn load(scope: &workspace::Scope) -> BuildModel {
+    apply_build_settings(scope, load_synced(scope))
+}
+
+/// Finalize a model already read in this request, with no second POM scan.
+fn apply_build_settings(scope: &workspace::Scope, mut model: BuildModel) -> BuildModel {
     let (root, settings) = (&*scope.root, &scope.settings);
     let jdk = ide_sdk::apply::project_jdk(root, settings);
-    let mut model = load_synced(scope);
     if let Some(m) = &mut model.maven {
         let mvn = ide_sdk::apply::maven_command(root, settings);
         let options = ide_sdk::apply::maven_options(root, settings);
@@ -265,8 +271,18 @@ pub(super) fn junit_report_modules(scope: &workspace::Scope, cwd: &Path, tool: B
 }
 
 /// The JDK `<activation><jdk>` profiles are matched against.
-pub(super) fn maven_jdk_version(root: &Path, settings: &Settings) -> Option<u32> {
-    ide_sdk::apply::maven_jdk(root, settings, None).map(|jdk| jdk.major)
+pub(super) fn maven_jdk_version(root: &Path, settings: &Settings) -> Option<String> {
+    let jdk = ide_sdk::apply::maven_jdk(root, settings, None)?;
+    let release = std::fs::read_to_string(jdk.home.join("release")).unwrap_or_default();
+    if let Some(version) = release.lines().find_map(|line| line.trim().strip_prefix("JAVA_VERSION=")) {
+        let version = version.trim().trim_matches('"');
+        if !version.is_empty() {
+            return Some(version.to_owned());
+        }
+    }
+
+    // Older JDKs may expose only the specification version in `rt.jar`.
+    Some(if jdk.major <= 8 { format!("1.{}", jdk.major) } else { jdk.major.to_string() })
 }
 
 fn sync_options(scope: &workspace::Scope, current: &BuildModel, offline: bool, profiles: &[String]) -> SyncOptions {
@@ -2403,7 +2419,7 @@ fn remote_catalog_options(
 /// How long completion waits for Maven Central before answering from the local repository.
 const CENTRAL_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
-type PomContextCacheKey = (PathBuf, [u8; 32], Option<PathBuf>, Vec<String>, Option<u32>);
+type PomContextCacheKey = (PathBuf, [u8; 32], Option<PathBuf>, Vec<String>, Option<String>);
 type PomContextCacheEntry = (PomContextCacheKey, Instant, Arc<ide_build::maven::PomCompletionContext>);
 
 /// Caches the most recent POM parent/BOM completion context briefly so consecutive keystrokes
@@ -2417,7 +2433,7 @@ fn cached_pom_completion_context(
     const TTL: Duration = Duration::from_secs(10);
     let canonical = ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let stamp = ide_build::maven::completion_context_stamp(text);
-    let key = (canonical, stamp, options.local_repo.clone(), options.profiles.clone(), options.jdk_version);
+    let key = (canonical, stamp, options.local_repo.clone(), options.profiles.clone(), options.jdk_version.clone());
     if let Some((cached_key, at, ctx)) = CACHE.lock().unwrap_or_else(|p| p.into_inner()).as_ref()
         && *cached_key == key
         && at.elapsed() < TTL
@@ -2540,7 +2556,9 @@ pub async fn maven_dependency_completion(
             // lookup finishes in the background and fills the cache for the next request.
             // Offline, behind a proxy or rate-limited, a failed fetch never fails completion.
             // Only the configured package registries: the local repository alone.
-            let remote = if !central {
+            let remote = if !central
+                || !super::dependencies::maven_public_lookup_allowed(&project, snap.path.as_ref(), &snap.text)
+            {
                 Vec::new()
             } else {
                 let (cache, target) = (cache.clone(), target.clone());
@@ -2686,9 +2704,9 @@ pub async fn maven_exclude_dependency(
     blocking(move || {
         let (path, text, range) = declaring_pom(&project, &config, &pom, &dependency)?;
         match ide_build::pom_edit::add_exclusion(&text, &dependency, &exclusion) {
-            Some(Exclusion::Edit(edit)) => {
+            Some(Exclusion::Edit(edits)) => {
                 let edit = WorkspaceEdit {
-                    files: vec![FileEdit::Edit { path: path.clone().into(), edits: vec![edit], version: None }],
+                    files: vec![FileEdit::Edit { path: path.clone().into(), edits, version: None }],
                     ..Default::default()
                 };
                 project.documents.apply_workspace_edit(&edit)?;
@@ -2771,7 +2789,7 @@ pub(crate) fn structure_inputs(
 
 /// A launch build of a Java project without a build tool: the IDE's Java build compiles its
 /// Project Structure, as Build Project does, and the launch runs from the module's outputs.
-/// `None` when the project has no Java sources or no JDK to compile them.
+/// `None` when the project has no Java sources.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn structure_launch_build(
     root: &Path,
@@ -2785,28 +2803,51 @@ pub(crate) fn structure_launch_build(
     cancel: &CancellationToken,
     on_event: &(dyn Fn(BuildEvent) + Sync),
 ) -> Option<IdeResult<compile::LaunchBuild>> {
-    let (ps, roots, jdk) = structure_inputs(root, settings, detected);
-    let jdk = jdk?;
-    let jar = ide_sdk::java::java_build_jar(data_dir)?;
-    let ctx = compile::StructureBuildContext {
-        root,
-        ps: &ps,
-        roots: &roots,
-        jdk: &jdk,
-        language_level: &settings.languages.java.language_level,
-        javac_heap_mb: settings.build.javac_heap_mb,
-        javac_vm_options: &ide_run::import::split_args(&settings.build.javac_vm_options),
-        cache,
-        jar: &jar,
-        service,
+    let (mut ps, mut roots, jdk) = structure_inputs(root, settings, detected);
+    ps.libraries = super::java::unmanaged_libraries(root, &ps);
+    super::java::unmanaged_roots(root, &ps, &mut roots);
+    let language_level = &settings.languages.java.language_level;
+    let incremental = match (jdk.as_ref(), ide_sdk::java::java_build_jar(data_dir)) {
+        (Some(jdk), Some(jar)) => compile::structure_build(
+            &compile::StructureBuildContext {
+                root,
+                ps: &ps,
+                roots: &roots,
+                jdk,
+                language_level,
+                javac_heap_mb: settings.build.javac_heap_mb,
+                javac_vm_options: &ide_run::import::split_args(&settings.build.javac_vm_options),
+                cache,
+                jar: &jar,
+                service,
+            },
+            kind,
+            cancel,
+            on_event,
+        )
+        .inspect_err(|e| tracing::warn!("Incremental Project Structure build failed: {}", e.message))
+        .ok()
+        .flatten(),
+        _ => None,
     };
-    let result = match compile::structure_build(&ctx, kind, cancel, on_event) {
-        Ok(Some(result)) => result,
-        Ok(None) => return None,
-        Err(e) => return Some(Err(e)),
+    if cancel.is_cancelled() {
+        return Some(Err(IdeError::cancelled()));
+    }
+    // Without the incremental build, plain javac.
+    let result = match incremental {
+        Some(result) => result,
+        None => match compile::structure_plan(root, &ps, &roots, jdk.as_ref(), language_level, kind, cache) {
+            Ok(Some(plan)) => match compile::run(root, &plan, cancel, on_event) {
+                Ok(result) => result,
+                Err(e) => return Some(Err(e)),
+            },
+            Ok(None) => return None,
+            Err(e) => return Some(Err(e)),
+        },
     };
     let (main, tests) = compile::structure_outputs(root, &ps);
-    let class_dirs = if test { vec![tests, main] } else { vec![main] };
+    let mut class_dirs = if test { vec![tests, main] } else { vec![main] };
+    class_dirs.retain(|d| d.is_dir());
     // HotSwap scans these outputs for the classes that changed.
     Some(Ok(compile::LaunchBuild {
         class_dirs,
@@ -2871,6 +2912,8 @@ fn cmake_plan(
 /// with `cancel_request(request)`. Diagnostics of `clear` (the files of the previous build)
 /// and of earlier builds are cleared first, except in the Maven modules that Build Project leaves
 /// out as unchanged; the new messages are published as `build` diagnostics.
+/// A build that would change the Unreal Engine stops and returns what it would change, unless
+/// `allow_engine_changes`.
 #[allow(clippy::too_many_arguments)]
 #[command(trust = trusted)]
 pub async fn build_run(
@@ -2879,11 +2922,12 @@ pub async fn build_run(
     kind: BuildKind,
     file: Option<std::path::PathBuf>,
     cmake: Option<String>,
+    allow_engine_changes: bool,
     request: RequestId,
     clear: Vec<std::path::PathBuf>,
     on_event: Channel<BuildEvent>,
 ) -> IdeResult<BuildResult> {
-    run_menu_build(host, window, kind, file, cmake, request, Some(clear), on_event).await
+    run_menu_build(host, window, kind, file, cmake, allow_engine_changes, request, Some(clear), on_event).await
 }
 
 /// [`build_run`]; without `clear` the earlier diagnostics stay until the next build that clears them.
@@ -2894,6 +2938,7 @@ pub(crate) async fn run_menu_build(
     kind: BuildKind,
     file: Option<std::path::PathBuf>,
     cmake: Option<String>,
+    allow_engine_changes: bool,
     request: RequestId,
     clear: Option<Vec<std::path::PathBuf>>,
     on_event: Channel<BuildEvent>,
@@ -2955,7 +3000,7 @@ pub(crate) async fn run_menu_build(
                     None => Target::Project,
                 };
                 if let Some(result) =
-                    service_build_result(&service, target, kind, &clear_all, &sink, &token, &on_event)?
+                    service_build_result(&service, target, kind, &clear_all, reported, &sink, &token, &on_event)?
                 {
                     return Ok(result);
                 }
@@ -2999,6 +3044,7 @@ pub(crate) async fn run_menu_build(
                     duration_ms: started.elapsed().as_secs_f64() * 1000.0,
                     messages: Vec::new(),
                     output_dirs: Vec::new(),
+                    engine_changes: None,
                 });
             }
         }
@@ -3026,8 +3072,6 @@ pub(crate) async fn run_menu_build(
             }
         } else if let Some(workspace) = ide_workspace::workspace::Workspace::load(&root)? {
             let mut combined: Option<compile::BuildPlan> = None;
-            let mut reader = ide_workspace::ProjectSettingsReader::new(&config_dir);
-            let others = workspace::open_parents(&root, &cache, ide_workspace::ProjectSettingsReader::new(&config_dir));
             // An attached project's folder stands for that whole project, and for no other.
             let whole = file.as_ref().filter(|f| **f != root && workspace.projects.contains(f));
             let module = file.as_deref().filter(|_| whole.is_none());
@@ -3035,14 +3079,23 @@ pub(crate) async fn run_menu_build(
                 Some(whole) => p == whole,
                 None => module.is_none_or(|f| f.starts_with(p)),
             };
-            for member in workspace.projects.iter().filter(|p| built(p)) {
-                let scope = workspace::Scope {
-                    root: member.clone(),
-                    cache: workspace::cache_at(&root, &cache, member),
-                    settings: reader.effective(member),
-                    others: others.clone(),
-                };
-                let model = with_maven_sync_options(load(&scope), &scope.cache);
+            let members = workspace_links::menu_members(&launch_project, &workspace.projects, kind, built);
+            if let Some(result) = workspace_maven::try_build(
+                &workspace.name,
+                &members,
+                module,
+                kind,
+                &service,
+                &data_dir,
+                &docker_dir,
+                &launch_project,
+                &token,
+                &on_event,
+            )? {
+                return Ok(result);
+            }
+            for (scope, model) in members {
+                let member = &scope.root;
                 let workspace::Scope { cache: member_cache, settings, .. } = scope;
                 launch_caches.push(member_cache);
                 let plan = prepare_plan(
@@ -3148,6 +3201,11 @@ pub(crate) async fn run_menu_build(
                                     }
                                 }
                                 for (path, items) in compile::diagnostics(&res.messages) {
+                                    let holds = res.success
+                                        && file.is_none()
+                                        && kind == BuildKind::Build
+                                        && items.iter().all(|item| item.severity != ide_core::Severity::Error);
+                                    reported.insert(path.clone(), holds);
                                     sink.emit(IdeEvent::Diagnostics {
                                         path: path.into(),
                                         source: compile::DIAGNOSTICS_SOURCE.into(),
@@ -3191,6 +3249,10 @@ pub(crate) async fn run_menu_build(
         // Replaces what a Gradle run of these modules reported, too.
         let android = plan.is_android().then(|| problems.begin(GRADLE_PROBLEMS, compile::DIAGNOSTICS_SOURCE, &sink));
         let started = std::time::SystemTime::now();
+        let mut plan = plan;
+        if allow_engine_changes {
+            plan.allow_engine_changes();
+        }
         let (mut left, mut compiled, mut stopped) = (HashSet::new(), Default::default(), None);
         let result = if let Some((model, keys, unchanged)) = beside {
             let service = super::java::ServiceBuild {
@@ -3328,6 +3390,7 @@ fn run_beside_service(
         duration_ms: 0.0,
         messages: Vec::new(),
         output_dirs: Vec::new(),
+        engine_changes: None,
     };
     let mut done = BesideService { result, left: HashSet::new(), compiled: Default::default(), stopped: None };
     let run = |steps: Vec<compile::BuildStep>, messages: &mut Vec<_>| -> IdeResult<bool> {
@@ -3389,13 +3452,15 @@ fn run_beside_service(
 }
 
 /// A menu build by the IDE's Java build, as the Build window shows it; `None` when Maven builds.
-/// `clear` clears earlier diagnostics once the service builds; its messages are published.
+/// `clear` clears earlier diagnostics once the service builds; its messages are published and
+/// recorded in `reported`.
 #[allow(clippy::too_many_arguments)]
 fn service_build_result(
     service: &super::java::ServiceBuild,
     target: Target,
     kind: BuildKind,
     clear: &dyn Fn(),
+    reported: &crate::build_problems::ReportedFiles,
     sink: &ide_core::SharedSink,
     token: &CancellationToken,
     on_event: &Channel<BuildEvent>,
@@ -3412,6 +3477,11 @@ fn service_build_result(
     let Some(outputs) = built else { return Ok(None) };
     clear();
     for (path, items) in compile::diagnostics(&outputs.messages) {
+        let holds = outputs.failure.is_none()
+            && matches!(target, Target::Project)
+            && kind == BuildKind::Build
+            && items.iter().all(|item| item.severity != ide_core::Severity::Error);
+        reported.insert(path.clone(), holds);
         sink.emit(IdeEvent::Diagnostics { path: path.into(), source: compile::DIAGNOSTICS_SOURCE.into(), items });
     }
     let count =
@@ -3425,6 +3495,7 @@ fn service_build_result(
         duration_ms: started.elapsed().as_secs_f64() * 1000.0,
         messages: outputs.messages,
         output_dirs: outputs.class_paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(),
+        engine_changes: None,
     }))
 }
 
@@ -3482,9 +3553,9 @@ pub async fn build_compile_file(
     host.require_trust(window)?;
     let project = host.project(window)?;
     let file = ide_core::project_roots::resolve(&project.root, &file);
-    let scope = {
+    let (scope, model) = {
         let (project, file) = (project.clone(), file.clone());
-        blocking(move || workspace::scope_for(&project, &file)).await?
+        blocking(move || workspace_links::scope_and_model(&project, &file, false)).await?
     };
     let scope_root = scope.root.clone();
     let detected = if scope.root == project.root {
@@ -3500,17 +3571,12 @@ pub async fn build_compile_file(
     let compiled = project.clone();
     let result = blocking(move || {
         let clear = || {
+            compiled.reported_files.merge(clear.clone());
             compiled.reported_files.insert(file.clone(), false);
-            for path in clear.iter().chain([&file]) {
-                sink.emit(IdeEvent::Diagnostics {
-                    path: path.clone().into(),
-                    source: compile::DIAGNOSTICS_SOURCE.into(),
-                    items: Vec::new(),
-                });
-            }
+            let targets: HashSet<&Path> = clear.iter().map(PathBuf::as_path).chain([file.as_path()]).collect();
+            compiled.reported_files.clear_where(|path| targets.contains(path), compile::DIAGNOSTICS_SOURCE, &sink);
         };
         {
-            let model = with_maven_sync_options(load(&scope), &scope.cache);
             if super::java::served_by_service(&scope.root, &model, &scope.settings, &file) {
                 let service = super::java::ServiceBuild {
                     service: &service,
@@ -3522,7 +3588,16 @@ pub async fn build_compile_file(
                 };
                 let target = Target::File(&file);
                 let kind = BuildKind::Build;
-                if let Some(result) = service_build_result(&service, target, kind, &clear, &sink, &token, &on_event)? {
+                if let Some(result) = service_build_result(
+                    &service,
+                    target,
+                    kind,
+                    &clear,
+                    &compiled.reported_files,
+                    &sink,
+                    &token,
+                    &on_event,
+                )? {
                     return Ok(result);
                 }
             }
@@ -3535,6 +3610,7 @@ pub async fn build_compile_file(
             let _ = on_event.send(e);
         })?;
         for (path, items) in compile::diagnostics(&result.messages) {
+            compiled.reported_files.insert(path.clone(), false);
             sink.emit(IdeEvent::Diagnostics { path: path.into(), source: compile::DIAGNOSTICS_SOURCE.into(), items });
         }
         Ok::<_, IdeError>(result)
@@ -3562,7 +3638,7 @@ pub async fn build_dotnet_format(
     on_event: Channel<BuildEvent>,
 ) -> IdeResult<BuildResult> {
     let plan = move |file: &Path| compile::dotnet_format_plan(file, verify);
-    run_dotnet_plan(host, window, file, plan, request, clear, on_event).await
+    run_file_plan(host, window, file, plan, request, clear, on_event).await
 }
 
 /// Publish a .NET project: `dotnet publish <file> <options>`, streaming like a build;
@@ -3578,7 +3654,7 @@ pub async fn build_dotnet_publish(
     on_event: Channel<BuildEvent>,
 ) -> IdeResult<BuildResult> {
     let plan = move |file: &Path| compile::dotnet_publish_plan(file, &options);
-    run_dotnet_plan(host, window, file, plan, request, clear, on_event).await
+    run_file_plan(host, window, file, plan, request, clear, on_event).await
 }
 
 /// EF Core migrations: builds `startup`, then `dotnet ef <args>` on `file`, streaming like a build;
@@ -3598,7 +3674,7 @@ pub async fn build_dotnet_ef(
 ) -> IdeResult<BuildResult> {
     let startup = ide_core::project_roots::resolve(&host.project(window)?.root, &startup);
     let plan = move |file: &Path| compile::dotnet_ef_plan(file, &startup, &framework, &args);
-    run_dotnet_plan(host, window, file, plan, request, clear, on_event).await
+    run_file_plan(host, window, file, plan, request, clear, on_event).await
 }
 
 /// Render a T4 template with `t4` (dotnet-t4), streaming like a build; cancellable with
@@ -3622,7 +3698,7 @@ pub async fn build_dotnet_t4(
     })
     .await?;
     let plan = move |file: &Path| compile::t4_plan(&program, file);
-    run_dotnet_plan(host, window, file, plan, request, clear, on_event).await
+    run_file_plan(host, window, file, plan, request, clear, on_event).await
 }
 
 /// `dotnet build` / `clean` / `restore` of a solution or project from the .NET tool window,
@@ -3640,10 +3716,32 @@ pub async fn build_dotnet_command(
     on_event: Channel<BuildEvent>,
 ) -> IdeResult<BuildResult> {
     let plan = move |file: &Path| compile::dotnet_command_plan(file, command, &options);
-    run_dotnet_plan(host, window, file, plan, request, clear, on_event).await
+    run_file_plan(host, window, file, plan, request, clear, on_event).await
 }
 
-async fn run_dotnet_plan(
+/// Cleans the Unreal Engine project in the folder `dir`, streaming like a build; cancellable with
+/// `cancel_request(request)`. As in [`build_run`], the engine's own files need `allow_engine_changes`.
+#[command(trust = trusted)]
+pub async fn build_unreal_clean(
+    host: &Host,
+    window: &str,
+    dir: std::path::PathBuf,
+    allow_engine_changes: bool,
+    request: RequestId,
+    clear: Vec<std::path::PathBuf>,
+    on_event: Channel<BuildEvent>,
+) -> IdeResult<BuildResult> {
+    let plan = move |dir: &Path| {
+        let mut plan = compile::unreal_clean_plan(dir)?;
+        if allow_engine_changes {
+            plan.allow_engine_changes();
+        }
+        Ok(plan)
+    };
+    run_file_plan(host, window, dir, plan, request, clear, on_event).await
+}
+
+async fn run_file_plan(
     host: &Host,
     window: &str,
     file: std::path::PathBuf,
@@ -3934,6 +4032,8 @@ mod junit_report_module_tests {
             profile("native", &format!("<activation><os><family>{family}</family></os></activation>")),
             profile("docs", "<activation><file><exists>${basedir}/docs-src</exists></file></activation>"),
             profile("modern", "<activation><jdk>[17,)</jdk></activation>"),
+            profile("current", "<activation><jdk>[21.0.4,21.0.5)</jdk></activation>"),
+            profile("future", "<activation><jdk>21.0.5</jdk></activation>"),
             profile("it", ""),
         ];
         std::fs::create_dir_all(root.join("docs-src")).unwrap();
@@ -3945,7 +4045,7 @@ mod junit_report_module_tests {
             ),
         )
         .unwrap();
-        for module in ["core", "extras", "native", "docs", "modern", "it"] {
+        for module in ["core", "extras", "native", "docs", "modern", "current", "future", "it"] {
             std::fs::create_dir_all(root.join(module)).unwrap();
             std::fs::write(root.join(module).join("pom.xml"), "<project><artifactId>m</artifactId></project>").unwrap();
         }
@@ -3955,7 +4055,7 @@ mod junit_report_module_tests {
         let mut modules = junit_report_modules(&scope, &root, BuildTool::Maven);
         modules.sort();
         let mut expected: Vec<PathBuf> =
-            ["core", "docs", "extras", "it", "modern", "native"].iter().map(|m| root.join(m)).collect();
+            ["core", "current", "docs", "extras", "it", "modern", "native"].iter().map(|m| root.join(m)).collect();
         expected.push(root);
         expected.sort();
         assert_eq!(modules, expected);
@@ -4106,7 +4206,8 @@ mod build_tool_settings_tests {
                 sink.lock().unwrap().push(PathBuf::from(cwd));
             }
         });
-        let built = build_run(&host, "main", BuildKind::Build, None, None, RequestId::next(), vec![], events).await;
+        let built =
+            build_run(&host, "main", BuildKind::Build, None, None, false, RequestId::next(), vec![], events).await;
         host.shutdown().await;
         let built = built.unwrap();
         assert_eq!(built.system, compile::BuildSystem::Go);
@@ -4548,6 +4649,64 @@ mod maven_completion_tests {
     const VERSIONS: &str = "maven-central-versions";
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn maven_private_settings_keep_coordinate_completion_local() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let (root, repo) = (base.join("project"), base.join("repository"));
+        std::fs::create_dir_all(root.join(".mvn")).unwrap();
+        std::fs::create_dir_all(base.join("config")).unwrap();
+        std::fs::write(
+            base.join("config/settings.toml"),
+            format!("[languages.java.maven]\nlocalRepository = \"{}\"\n", repo.to_string_lossy().replace('\\', "/")),
+        )
+        .unwrap();
+        let local = repo.join("org/synthetic/local/3.0/local-3.0.jar");
+        std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+        std::fs::write(&local, b"").unwrap();
+        std::fs::write(root.join(".mvn/maven.config"), "--settings=.mvn/settings.xml\n").unwrap();
+        std::fs::write(root.join(".mvn/settings.xml"), "<settings><mirrors><mirror><id>corp</id><mirrorOf>*</mirrorOf><url>https://example.invalid/</url></mirror></mirrors></settings>").unwrap();
+        let text = "<project><dependencies><dependency><groupId>org.synthetic</groupId><artifactId>local</artifactId><version></version></dependency><dependency><artifactId>synthetic</artifactId></dependency><dependency><groupId>org.synthetic</groupId><artifactId></artifactId></dependency></dependencies></project>";
+        let path = root.join("pom.xml");
+        std::fs::write(&path, text).unwrap();
+        let host =
+            Host::new(crate::HostConfig { local_data_dir: base.join("local"), ..crate::HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        let info = project.documents.open(&path).unwrap();
+        let token = CancellationToken::new();
+        host.dependency_versions
+            .versions(&FakeSource(GROUPS, vec!["org.synthetic.remote"]), "org.synthetic", &token)
+            .unwrap();
+        host.dependency_versions
+            .versions(&FakeSource(ARTIFACTS, vec!["remote"]), "org.synthetic\u{1}", &token)
+            .unwrap();
+        host.dependency_versions.versions(&FakeSource(VERSIONS, vec!["9.9"]), "org.synthetic:local", &token).unwrap();
+        host.dependency_versions
+            .versions(
+                &FakeSource("maven-central-artifacts-by-name", vec!["org.synthetic\tremote\t9.9"]),
+                "synthetic",
+                &token,
+            )
+            .unwrap();
+        let at = |needle: &str| (text.find(needle).unwrap() + needle.len()) as u32;
+        for (request, needle, forbidden) in [
+            (530, "<groupId>org.synthetic", "org.synthetic.remote"),
+            (531, "<artifactId>", "remote"),
+            (532, "<version>", "9.9"),
+            (533, "<artifactId>synthetic", "remote"),
+        ] {
+            let result = maven_dependency_completion(&host, "main", info.id, at(needle), RequestId(request))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!result.options.iter().any(|option| option.label == forbidden));
+            if request == 532 {
+                assert!(result.options.iter().any(|option| option.label == "3.0"));
+            }
+        }
+        host.close_project("main");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn completes_dependency_coordinates_from_the_local_repository_then_central() {
         let temp = tempfile::tempdir().unwrap();
         let base = ide_core::canonicalize(temp.path()).unwrap();
@@ -4938,6 +5097,7 @@ ide_command::domain!(
     build_model,
     build_run,
     build_sync,
+    build_unreal_clean,
     cmake_cache,
     cmake_profiles,
     cmake_reset_cache,

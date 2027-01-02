@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { registerAction } from "@/platform/actions";
+import { onActionExecuted, registerAction } from "@/platform/actions";
 import { IconButton } from "./Button";
 
 afterEach(cleanup);
@@ -67,5 +67,35 @@ describe("IconButton bound to an action that indicates running", () => {
     const button = screen.getByRole("button", { name: "End Process rustc" });
     expect(button.getAttribute("title")).toBe("");
     expect(button.getAttribute("data-tooltip")).toBe("End Process rustc (PID 42)");
+  });
+});
+
+describe("IconButton click source", () => {
+  const listener = vi.fn();
+  let disposers: (() => void)[] = [];
+  beforeEach(() => {
+    listener.mockReset();
+    disposers = [registerAction({ id: "test.sourced", title: "Sourced", run: () => {} }), onActionExecuted(listener)];
+  });
+  afterEach(() => disposers.forEach((dispose) => dispose()));
+
+  it("reports a click on its action as a toolbar click", () => {
+    render(<IconButton icon="plugin" action="test.sourced" actionArg="row" />);
+    fireEvent.click(screen.getByRole("button", { name: "Sourced" }));
+    expect(listener.mock.calls).toEqual([["test.sourced", "row", "toolbar"]]);
+  });
+
+  it("runs only its own handler without an action", () => {
+    const onClick = vi.fn();
+    render(<IconButton icon="plugin" title="Plain" onClick={onClick} />);
+    fireEvent.click(screen.getByRole("button", { name: "Plain" }));
+    expect(onClick).toHaveBeenCalledOnce();
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it("leaves the action alone when its own handler prevents it", () => {
+    render(<IconButton icon="plugin" action="test.sourced" onClick={(e) => e.preventDefault()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Sourced" }));
+    expect(listener).not.toHaveBeenCalled();
   });
 });

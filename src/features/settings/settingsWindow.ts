@@ -177,6 +177,8 @@ export function activateSettingsWindow(parent: string): () => void {
       const [init] = await Promise.all([commands.windowTakeSettingsInit(), preloadBuiltinRegistry().catch(() => null)]);
       if (init.remote) enableRemote(init.remote);
       const globalBase = validateSettings(init.globalSettings);
+      // Until the host answers, what is shown as global is this computer's.
+      if (init.remote) useSettingsDialog.setState({ desktopBase: globalBase, globalLoad: "pending" });
       if (init.project) {
         useProject.setState({ project: init.project, settings: init.project.settings });
       } else {
@@ -195,7 +197,6 @@ export function activateSettingsWindow(parent: string): () => void {
       rebaseSettings(globalBase);
       if (init.remote) {
         waitForRemote = true;
-        useSettingsDialog.setState({ globalLoad: "pending" });
         // Reconcile remote-host settings asynchronously without blocking first paint on SSH.
         // `rebaseSettings` updates only `base` / `globalBase` and leaves any staged edits intact.
         const remoteGlobalPromise = init.remote.commands.includes("settings_get_global")

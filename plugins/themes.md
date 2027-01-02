@@ -76,8 +76,9 @@ manifest fields are described in [`plugins/README.md`](README.md).
   so that compact mode and the user's font settings keep working.
 - The conversation's layout is themeable through `--agent-conversation-width`
   and the `--agent-chat-*` variables of the `:root` block in `tokens.css`:
-  `--agent-conversation-width` sets the message column width (ignored while the
-  **Fit conversation to the window width** setting is on),
+  `--agent-conversation-width` and `--agent-conversation-width-wide` set the
+  message column while the **Conversation width** setting is Normal and Wide
+  (Wide is never narrower than Normal; Full ignores both),
   `--agent-chat-line-height` and `--agent-chat-line-height-phone` set the line
   height of message text, and `--agent-chat-row-gap`, `--agent-chat-process-gap`,
   `--agent-chat-block-gap`, `--agent-chat-list-gap`, `--agent-chat-head-gap`,
@@ -393,7 +394,7 @@ a token.
 
 <!-- BEGIN GENERATED TOKEN REFERENCE: pnpm gen:theme-docs -->
 
-322 themeable tokens: 155 in the UI theme file, 167 in the editor colour scheme file.
+325 themeable tokens: 157 in the UI theme file, 168 in the editor colour scheme file.
 
 ### Surfaces (UI theme)
 
@@ -467,6 +468,8 @@ a token.
 | `--danger` | `#f57e84` | `#c54e58` |
 | `--warning` | `#d59637` | `#a56906` |
 | `--success` | `#6db083` | `#338555` |
+| `--bg-run-active` | `#338555` | `var(--success)` |
+| `--bg-run-stop` | `#c54e58` | `var(--danger)` |
 | `--db-connected` | `#2fe02f` | `#00ff00` |
 | `--db-connected-ring` | `#1d6b1d` | `#5b995b` |
 | `--info` | `#548af7` | `#3871e1` |
@@ -493,7 +496,7 @@ a token.
 | `--diff-inserted-stripe` | `#447152` | `#aadeaa` |
 | `--diff-deleted-stripe` | `#656e76` | `#c8c8c8` |
 | `--diff-conflict-stripe` | `#8f5247` | `#ffc8bd` |
-| `--diff-separator-wave` | `var(--fg-subtle)` | `var(--fg-subtle)` |
+| `--diff-separator-wave` | `#555555` | `#d0d0d0` |
 | `--bg-log-current-branch` | `color-mix(in srgb, var(--accent) 8%, var(--bg-app))` | `color-mix(in srgb, var(--accent) 8%, var(--bg-app))` |
 
 ### Repository colours (UI theme)
@@ -521,6 +524,7 @@ a token.
 |---|---|---|
 | `--syn-keyword` | `#cf8e6d` | `#0033b3` |
 | `--syn-string` | `#6aab73` | `#067d17` |
+| `--syn-yaml-value` | `var(--fg-editor)` | `var(--fg-editor)` |
 | `--syn-type` | `#bcbec4` | `#000000` |
 | `--syn-function` | `#56a8f5` | `#00627a` |
 | `--syn-function-call` | `#bcbec4` | `#080808` |

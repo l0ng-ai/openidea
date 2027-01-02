@@ -21,6 +21,14 @@
 .count {
   font-variant-numeric: tabular-nums;
 }
+.late {
+  animation: appear 0s 400ms backwards;
+}
+@keyframes appear {
+  from {
+    visibility: hidden;
+  }
+}
 .short {
   display: none;
 }
@@ -41,7 +49,8 @@
   font: inherit;
   opacity: 0.8;
 }
-.more {
+.more,
+.tight {
   display: none;
 }
 @container (max-width: 719.98px) {
@@ -54,12 +63,16 @@
 }
 @container (max-width: 479.98px) {
   .long,
+  .roomy,
   .undoFile,
   .key {
     display: none;
   }
   .short {
     display: inline;
+  }
+  .tight {
+    display: inline-flex;
   }
   .row {
     gap: var(--space-0-5);

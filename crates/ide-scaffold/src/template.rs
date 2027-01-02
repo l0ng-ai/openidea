@@ -110,7 +110,20 @@ pub fn filters(template: &str) -> Vec<String> {
 }
 
 #[cfg(test)]
-pub const FILTERS: &[&str] = &["path", "ident", "kebab", "snake", "pascal", "lower", "json", "c99", "bundle"];
+pub const FILTERS: &[&str] = &[
+    "path",
+    "ident",
+    "java-package",
+    "kotlin-package",
+    "kebab",
+    "snake",
+    "pascal",
+    "lower",
+    "json",
+    "c99",
+    "cname",
+    "bundle",
+];
 
 /// Whether `name` is a filter the templates may use: a [`FILTERS`] entry, or `part:<n>`.
 #[cfg(test)]
@@ -154,6 +167,37 @@ fn words(s: &str) -> Vec<String> {
     words
 }
 
+const JAVA_KEYWORDS: &str = "\
+    _ abstract assert boolean break byte case catch char class const continue default do double else enum extends \
+    false final finally float for goto if implements import instanceof int interface long native new null package \
+    private protected public return short static strictfp super switch synchronized this throw throws transient \
+    true try void volatile while";
+
+/// Kotlin's hard keywords: the others are fine in a package name.
+const KOTLIN_KEYWORDS: &str = "\
+    as break class continue do else false for fun if in interface is null object package return super this throw \
+    true try typealias typeof val var when while";
+
+/// With the GNU ones: CMake builds as `gnu++` by default, where `linux` and `unix` are macros.
+const CPP_KEYWORDS: &str = "\
+    alignas alignof and and_eq asm auto bitand bitor bool break case catch char char16_t char32_t char8_t class \
+    co_await co_return co_yield compl concept const const_cast consteval constexpr constinit continue decltype \
+    default delete do double dynamic_cast else enum explicit export extern false float for friend goto if inline \
+    int linux long mutable namespace new noexcept not not_eq nullptr operator or or_eq private protected public \
+    register reinterpret_cast requires return short signed sizeof static static_assert static_cast struct switch \
+    template this thread_local throw true try typedef typeid typename typeof union unix unsigned using virtual \
+    void volatile wchar_t while xor xor_eq";
+
+fn is_one_of(word: &str, list: &str) -> bool {
+    list.split(' ').any(|w| w == word)
+}
+
+/// `package` with an underscore after each segment that is one of `keywords` (JLS 6.1).
+fn package_name(package: &str, keywords: &str) -> String {
+    let segment = |s| if is_one_of(s, keywords) { format!("{s}_") } else { s.to_owned() };
+    package.split('.').map(segment).collect::<Vec<_>>().join(".")
+}
+
 fn apply(filter: &str, value: &str) -> String {
     match filter {
         // `com.example.app` → `com/example/app`
@@ -163,6 +207,9 @@ fn apply(filter: &str, value: &str) -> String {
             let s: String = value.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
             if s.starts_with(|c: char| c.is_ascii_digit()) { format!("_{s}") } else { s }
         }
+        // `com.new.app` → `com.new_.app`
+        "java-package" => package_name(value, JAVA_KEYWORDS),
+        "kotlin-package" => package_name(value, KOTLIN_KEYWORDS),
         "kebab" => words(value).iter().map(|w| w.to_lowercase()).collect::<Vec<_>>().join("-"),
         "snake" => words(value).iter().map(|w| w.to_lowercase()).collect::<Vec<_>>().join("_"),
         "pascal" => words(value)
@@ -180,6 +227,15 @@ fn apply(filter: &str, value: &str) -> String {
         "c99" => {
             let s: String = value.chars().map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' }).collect();
             if s.starts_with(|c: char| c.is_ascii_digit()) { format!("_{s}") } else { s }
+        }
+        // A C or C++ name out of `snake`: `3d_engine` → `lib3d_engine`, `new` → `libnew`. No leading
+        // underscore: C and C++ reserve those at file scope.
+        "cname" => {
+            if value.starts_with(|c: char| c.is_numeric()) || is_one_of(value, CPP_KEYWORDS) {
+                format!("lib{value}")
+            } else {
+                value.to_owned()
+            }
         }
         // Xcode's `rfc1034identifier`, a bundle identifier part: `My App` → `My-App`.
         "bundle" => {
@@ -225,6 +281,20 @@ mod tests {
         assert_eq!(render("a {{ unclosed", &v), "a {{ unclosed");
         assert_eq!(render("{{name|ident}}", &values(&[("name", "1app")])), "_1app");
         assert_eq!(render("{{name|kebab}}", &values(&[("name", "myApp2")])), "my-app2");
+    }
+
+    #[test]
+    fn keywords_and_leading_digits_become_identifiers() {
+        let v = values(&[("java", "com.new.in._"), ("kotlin", "in.co.switch.object"), ("fine", "com.news.record")]);
+        assert_eq!(render("{{java|java-package}}", &v), "com.new_.in.__");
+        assert_eq!(render("{{kotlin|kotlin-package}}", &v), "in_.co.switch.object_");
+        assert_eq!(render("{{fine|java-package|kotlin-package}}", &v), "com.news.record");
+        let cname = |name: &str| render("{{name|snake|cname}}", &values(&[("name", name)]));
+        assert_eq!(
+            ["3d-engine", "new", "Co Await", "linux"].map(cname),
+            ["lib3d_engine", "libnew", "libco_await", "liblinux"]
+        );
+        assert_eq!(["engine-3d", "news", "New App"].map(cname), ["engine_3d", "news", "new_app"]);
     }
 
     #[test]

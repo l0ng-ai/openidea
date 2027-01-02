@@ -96,12 +96,15 @@ fn a_failing_update_rolls_back_automatically() {
     let info = f.host.info_of("misbehave").unwrap();
     assert_eq!((info.version.as_str(), info.status), ("1.0.0", PluginStatus::Inactive));
     assert!(!root.join("2.0.0-broken").exists(), "the failed version is removed");
-    assert!(
-        f.events
-            .lock()
-            .iter()
-            .any(|e| matches!(e, PluginEvent::Notification { title, .. } if title.contains("rolled back")))
-    );
+    assert!(f.events.lock().iter().any(|e| matches!(
+        e,
+        PluginEvent::FailureNotice {
+            disabled: false,
+            restored_version: Some(restored),
+            failure: PluginFailure { kind: PluginFailureKind::UpdateRollback, version, reportable: true, .. },
+            ..
+        } if restored == "1.0.0" && version == "2.0.0-broken"
+    )));
     assert_eq!(f.host.run_command("misbehave", "echo", Some("ok"), inv()).unwrap().as_deref(), Some("ok"));
 
     // A working update is confirmed by its first start; the user can still roll it back.
@@ -223,12 +226,7 @@ fn a_rollback_pointer_write_failure_reaches_the_caller() {
     let activation = f.host.run_command("misbehave", "echo", None, inv()).unwrap_err();
     assert!(activation.message.contains("this build is broken"), "{}", activation.message);
     assert!(activation.message.contains("could not roll back"), "{}", activation.message);
-    assert!(
-        f.events
-            .lock()
-            .iter()
-            .all(|e| !matches!(e, PluginEvent::Notification { title, .. } if title.contains("rolled back")))
-    );
+    assert!(f.events.lock().iter().all(|e| !matches!(e, PluginEvent::FailureNotice { restored_version: Some(_), .. })));
     assert!(root.join("0.0.2/plugin.toml").is_file());
 
     std::fs::remove_dir(&active).unwrap();
@@ -297,6 +295,7 @@ fn signed(
         categories: vec!["tools".into()],
         icon: None,
         homepage: None,
+        repository: None,
         notes: None,
         notes_locales: Default::default(),
         downloads: None,

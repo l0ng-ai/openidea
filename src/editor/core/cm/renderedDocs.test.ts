@@ -314,6 +314,33 @@ describe("languages", () => {
     ]);
   });
 
+  it.each(["<script setup>", '<script setup lang="ts">'])(
+    "keeps an unfinished Vue doc comment from hiding code in %s",
+    async (script) => {
+      const language = (await loadSupport(findLanguageDescription("Vue", "/p/Example.vue")!))!;
+      const rest = "\nconst count = 1;\n\n/** Existing docs. */\nconst other = 2;\n</script>";
+      const editing = state(script + "\n/**" + rest, { language });
+      expect(replaced(editing)).toEqual([]);
+
+      const completed = state(script + "\n/** New docs. */" + rest, { language });
+      expect(replaced(completed)).toEqual([
+        [2, 2],
+        [5, 5],
+      ]);
+    },
+  );
+
+  it("renders JavaScript docs that mention the opener in their text", () => {
+    const doc = "/**\n * The opener is /**.\n */\nconst a = 1;";
+    expect(replaced(state(doc, { language: javascript() }))).toEqual([[1, 3]]);
+  });
+
+  it("renders a Rust doc comment containing a balanced nested doc comment", async () => {
+    const language = (await loadSupport(findLanguageDescription("Rust", "/p/a.rs")!))!;
+    const doc = "/** Outer docs.\n  /** Nested docs. */\n */\nfn a() {}";
+    expect(replaced(state(doc, { language }))).toEqual([[1, 3]]);
+  });
+
   it("drops a line-based comment that is never closed", async () => {
     const support = await loadSupport(findLanguageDescription("Kotlin", "/p/A.kt")!);
     const s = EditorState.create({ doc: "/**\n * Hello.\nclass A\n", extensions: support! });

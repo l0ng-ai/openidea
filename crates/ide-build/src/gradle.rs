@@ -853,13 +853,15 @@ pub(crate) fn state_path(base: &Path, path: &str) -> PathBuf {
 /// `JavaLanguageVersion.of(21)` / `sourceCompatibility = JavaVersion.VERSION_17` in a build script.
 pub fn script_java_version(text: &str) -> Option<u32> {
     let number = |s: &str| -> Option<u32> {
-        let s = s.trim_start_matches([' ', '=', '\t', '(', '"', '\'']);
+        let s = s.trim_start_matches([' ', '\t']);
+        let s = s.strip_prefix('=').map_or(s, str::trim_start);
+        let s = s.trim_start_matches([' ', '\t', '(', '"', '\'']);
         let s = s.strip_prefix("JavaVersion.VERSION_").unwrap_or(s);
         let s = s.strip_prefix("1_").or_else(|| s.strip_prefix("1.")).unwrap_or(s);
         s.chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()
     };
     for key in ["JavaLanguageVersion.of(", "sourceCompatibility", "jvmToolchain("] {
-        if let Some(v) = text.find(key).and_then(|i| number(&text[i + key.len()..])) {
+        if let Some(v) = text.match_indices(key).find_map(|(i, _)| number(&text[i + key.len()..])) {
             return Some(v);
         }
     }
@@ -2702,9 +2704,17 @@ Pattern: clean<TaskName>: Cleans the output files of a task.
         assert_eq!(script_java_version("sourceCompatibility = JavaVersion.VERSION_1_8"), Some(8));
         assert_eq!(script_java_version("kotlin { jvmToolchain(17) }"), Some(17));
         assert_eq!(script_java_version("sourceCompatibility = '11'"), Some(11));
+        assert_eq!(script_java_version("sourceCompatibility =\n    JavaVersion.VERSION_17"), Some(17));
+        assert_eq!(script_java_version("sourceCompatibility\r\n21"), None);
 
         let none = tempfile::tempdir().unwrap();
         assert!(load(none.path()).is_none());
+    }
+
+    #[test]
+    fn java_version_after_a_gradle_property_read() {
+        let script = "val previous = java.sourceCompatibility\njava { sourceCompatibility = JavaVersion.VERSION_17 }";
+        assert_eq!(script_java_version(script), Some(17));
     }
 
     #[test]

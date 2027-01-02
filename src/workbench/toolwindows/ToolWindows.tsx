@@ -15,6 +15,7 @@ import {
 import clsx from "clsx";
 import { create } from "zustand";
 import { toolWindowApplies, useToolWindowAvailability } from "./availability";
+import { executeActionFrom } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
 import { shortcutLabel } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
@@ -54,12 +55,11 @@ import {
   removeFromStripe,
   setToolWindowSize,
   setToolWindowSplit,
-  showToolWindow,
   SLOTS,
   slotAnchor,
   slotOf,
+  TOGGLE_TOOL_WINDOW,
   toggleMaximizeToolWindow,
-  toggleToolWindow,
   useToolWindowLayout,
   viewModeOf,
   type SlotRecord,
@@ -165,6 +165,32 @@ async function setShowToolWindowNames(on: boolean) {
 }
 
 /**
+ * Coalesces a drag's DOM writes to at most one per animation frame.
+ * `cancel` drops a pending write; release then writes the committed size.
+ */
+function frameCoalescer(write: () => void) {
+  let frame = 0;
+  let pending = false;
+  const run = () => {
+    frame = 0;
+    if (!pending) return;
+    pending = false;
+    write();
+  };
+  return {
+    schedule() {
+      pending = true;
+      if (!frame) frame = requestAnimationFrame(run);
+    },
+    cancel() {
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      pending = false;
+    },
+  };
+}
+
+/**
  * Resize handle on a stripe's inner edge. Dragging sets the stripe's button width;
  * narrower than halfway to the named minimum shows icons only.
  */
@@ -201,14 +227,21 @@ function StripeHandle({
     const start = names ? width : icons;
     const releaseCursor = lockDragCursor("col-resize");
     let next = { names, width, px: start };
+    let written = -1;
+    const frame = frameCoalescer(() => {
+      if (next.px === written) return;
+      written = next.px;
+      stripe.style.setProperty("--stripe-drag", `${next.px}px`);
+    });
     const move = (ev: globalThis.PointerEvent) => {
       if (!(ev.buttons & 1)) return end();
       const r = resolve(start + sign * (ev.clientX - origin), icons);
       if (r.names !== next.names) onPreview(r.names);
       next = r;
-      stripe.style.setProperty("--stripe-drag", `${r.px}px`);
+      frame.schedule();
     };
     const end = () => {
+      frame.cancel();
       el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerup", end);
       el.removeEventListener("pointercancel", end);
@@ -409,7 +442,7 @@ function StripeButton({
       onPointerEnter={() => preloadLazy(tw.component)}
       onPointerDown={(e) => startStripeDrag(e, tw.id)}
       onClick={() => {
-        if (!dragEnded) toggleToolWindow(tw.id);
+        if (!dragEnded) void executeActionFrom("toolbar", `toolwindow.${tw.id}`, TOGGLE_TOOL_WINDOW);
       }}
       onKeyDown={(e) => {
         if (!openInEnabled() || !(e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) return;
@@ -448,12 +481,11 @@ function StripeMore({ side, windows }: { side: StripeSide; windows: ToolWindowCo
       [...windows]
         .sort((a, b) => a.title.localeCompare(b.title))
         .map((w) => ({
-          id: w.id,
+          kind: "action",
+          action: `toolwindow.${w.id}`,
           label: w.title,
           verbatim: w.verbatim,
           icon: w.icon,
-          shortcut: shortcutLabel(`toolwindow.${w.id}`),
-          run: () => showToolWindow(w.id, true),
         })),
     [windows],
   );
@@ -1020,12 +1052,19 @@ function SplitHandle({ anchor, hidden }: { anchor: ToolWindowAnchor; hidden: boo
     const origin = stacked ? e.clientY : e.clientX;
     const releaseCursor = lockDragCursor(stacked ? "row-resize" : "col-resize");
     let ratio: number | null = null;
+    let written: number | null = null;
+    const frame = frameCoalescer(() => {
+      if (ratio === null || ratio === written) return;
+      written = ratio;
+      apply(m.areas, ratio);
+    });
     const move = (ev: globalThis.PointerEvent) => {
       if (!(ev.buttons & 1)) return end();
       ratio = ratioOf(m.clamp(m.first + (stacked ? ev.clientY : ev.clientX) - origin), m.total);
-      apply(m.areas, ratio);
+      frame.schedule();
     };
     const end = () => {
+      frame.cancel();
       el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerup", end);
       el.removeEventListener("pointercancel", end);
@@ -1093,12 +1132,19 @@ function UndockEdge({ anchor }: { anchor: ToolWindowAnchor }) {
     const origin = vertical ? e.clientX : e.clientY;
     const releaseCursor = lockDragCursor(vertical ? "col-resize" : "row-resize");
     let next = m.size;
+    let written = m.size;
+    const frame = frameCoalescer(() => {
+      if (next === written) return;
+      written = next;
+      m.area.style.setProperty("--undock-size", `${next}px`);
+    });
     const move = (ev: globalThis.PointerEvent) => {
       if (!(ev.buttons & 1)) return end();
       next = clamp(m.size + sign * ((vertical ? ev.clientX : ev.clientY) - origin), m.max);
-      m.area.style.setProperty("--undock-size", `${next}px`);
+      frame.schedule();
     };
     const end = () => {
+      frame.cancel();
       el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerup", end);
       el.removeEventListener("pointercancel", end);
@@ -1270,6 +1316,7 @@ function GapHandle({
       side,
       size,
       next: size,
+      written: size,
       sign: side === "left" ? 1 : -1,
       clamp: (raw: number) => Math.min(max, Math.max(MIN[side], raw)),
     };
@@ -1295,8 +1342,16 @@ function GapHandle({
     const { clientX, clientY } = e;
     const releaseCursor = lockDragCursor(corner ? "move" : vertical ? "col-resize" : "row-resize");
     if (corner) el.dataset.separator = "active";
+    const frame = frameCoalescer(() => {
+      for (const axis of axes) {
+        if (axis.next === axis.written) continue;
+        axis.written = axis.next;
+        grid.style.setProperty(`--tw-${axis.side}`, `${axis.next}px`);
+      }
+    });
     const move = (ev: globalThis.PointerEvent) => {
       if (!(ev.buttons & 1)) return end();
+      let changed = false;
       for (const axis of axes) {
         const delta = axis.side === "bottom" ? ev.clientY - clientY : ev.clientX - clientX;
         const raw = axis.size + axis.sign * delta;
@@ -1304,10 +1359,12 @@ function GapHandle({
         const next = delta === 0 ? axis.size : raw < MIN[axis.side] / 2 ? 0 : axis.clamp(raw);
         if (next === axis.next) continue;
         axis.next = next;
-        grid.style.setProperty(`--tw-${axis.side}`, `${next}px`);
+        changed = true;
       }
+      if (changed) frame.schedule();
     };
     const end = () => {
+      frame.cancel();
       el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerup", end);
       el.removeEventListener("pointercancel", end);

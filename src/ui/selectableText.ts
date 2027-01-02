@@ -181,16 +181,21 @@ export async function copyText(
   doc: Document = document,
   renderedSource: CopySource | null = null,
 ): Promise<void> {
+  let failure: unknown;
   try {
     if (isTauri() || typeof navigator.clipboard?.writeText === "function") {
       await writeClipboardText(text);
       noteCopySource(text, renderedSource, true);
       return;
     }
-  } catch {
+  } catch (error) {
     // Clipboard API refused (permissions): the selection is still there.
+    failure = error;
   }
-  doc.execCommand("copy");
+  const selection = doc.getSelection();
+  // execCommand only copies a live DOM selection; without one it would silently copy nothing.
+  if (selection && !selection.isCollapsed && selection.toString() && doc.execCommand("copy")) return;
+  throw failure ?? new Error("Clipboard is unavailable");
 }
 
 /** Copy a DOM output selection locally, leaving editable children and other views alone. */

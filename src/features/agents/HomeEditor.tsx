@@ -57,6 +57,7 @@ import { useGitEnabled } from "@/platform/gitEnabled";
 import { useAgentSettings } from "@/platform/agentSettings";
 import { openAutomationDialog } from "./automationsModel";
 import styles from "./Home.module.css";
+import { useSubagentMentions } from "./subagentMentions";
 import { useSwarmMentions } from "./swarmMentions";
 
 const NO_WORKTREES: Worktree[] = [];
@@ -235,7 +236,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const catalog = useAgents((s) => s.modelCatalogs.get(provider?.id ?? ""));
   const requestingModels = useAgents((s) => s.modelRequests.has(provider?.id ?? ""));
   const requestTarget = useAgents((s) => s.modelRequestTargets.get(provider?.id ?? ""));
-  const { defaults, fitWindowWidth, newTaskApprovals } = useAgentSettings();
+  const { defaults, conversationWidth, newTaskApprovals } = useAgentSettings();
   const providerDefaults = (provider && defaults[provider.id]) || {};
   const config = draftConfig(provider, draft, providerDefaults, newTaskApprovals);
   const model = config.find((o) => o.category === "model");
@@ -351,7 +352,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const createInWorktree = () => updateDraft({ isolation: "worktree", isolationChosen: true, worktreePath: null });
   const swarmPrompt = remote || compareActive ? null : stripSwarmCommand(composer.text);
   const swarmOn = !remote && !compareActive && (!!draft.swarm || swarmPrompt !== null);
-  const mentions = useSwarmMentions(swarmOn);
+  const mentions = useSubagentMentions(useSwarmMentions(swarmOn), provider);
   const swarmAvailable = useSwarmAvailable(!remote);
   const setSwarm = (on: boolean) => {
     if (on && compareActive) clearCompareTargets();
@@ -411,7 +412,12 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   return (
     <div
       ref={homeRoot}
-      className={clsx(styles.home, docked && styles.docked, fitWindowWidth && styles.fitWidth)}
+      className={clsx(
+        styles.home,
+        docked && styles.docked,
+        conversationWidth === "wide" && styles.wideWidth,
+        conversationWidth === "full" && styles.fitWidth,
+      )}
       style={zoomStyle}
       data-agent-custom-chat={customChat ? "" : undefined}
     >

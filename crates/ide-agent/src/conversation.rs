@@ -6,11 +6,14 @@
 //! `session_message`s carry what it was asked and what it answered. The parent's
 //! timeline shows a card per subagent; each subagent keeps its own timeline.
 
-use crate::model::{AgentEntry, AgentSubagentStatus, AgentToolStatus};
+use crate::model::{AgentEntry, AgentSubagentStatus, AgentSubagentSummary, AgentToolStatus};
 use crate::timeline::{Timeline, blocks_text, content_text};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+
+/// More than this many subagents in one task is a runaway coordinator, not a list to render.
+pub(crate) const MAX_SUBAGENT_SUMMARIES: usize = 200;
 
 /// Where an entry lives: the task's own conversation (`None`) or a subagent's session.
 pub(crate) type Session = Option<String>;
@@ -58,6 +61,138 @@ impl ReplayInput {
             *digest = hash.finalize().to_hex().to_string();
         }
         consistent
+    }
+}
+
+fn is_local_only_entry(saved: &AgentEntry, next: Option<&AgentEntry>) -> bool {
+    match saved {
+        // A slash command such as `/goal` is not recorded as a user message by OpenCode.
+        AgentEntry::User { .. } => !matches!(next, Some(AgentEntry::User { .. })),
+        AgentEntry::Permission { .. }
+        | AgentEntry::Notice { .. }
+        | AgentEntry::Error { .. }
+        | AgentEntry::Question { .. }
+        | AgentEntry::Plan { .. } => true,
+        AgentEntry::Tool { id, .. } => id.starts_with("shell-"),
+        _ => false,
+    }
+}
+
+fn shared_entry_matches(saved: &AgentEntry, replay: &AgentEntry, last: bool) -> bool {
+    match (saved, replay) {
+        (
+            AgentEntry::User { text: saved, images: saved_images, .. },
+            AgentEntry::User { text: replayed, images: replayed_images, .. },
+        ) => saved == replayed && saved_images == replayed_images,
+        (AgentEntry::Agent { text: saved, .. }, AgentEntry::Agent { text: replayed, .. })
+        | (AgentEntry::Thought { text: saved, .. }, AgentEntry::Thought { text: replayed, .. }) => {
+            saved == replayed || (last && replayed.starts_with(saved))
+        }
+        (
+            AgentEntry::Tool {
+                id: saved_id,
+                title: saved_title,
+                kind: saved_kind,
+                status: saved_status,
+                locations: saved_locations,
+                images: saved_images,
+                output: saved_output,
+                diffs: saved_diffs,
+                command: saved_command,
+                raw_command: saved_raw_command,
+                description: saved_description,
+                compaction: saved_compaction,
+                ..
+            },
+            AgentEntry::Tool {
+                id: replayed_id,
+                title: replayed_title,
+                kind: replayed_kind,
+                status: replayed_status,
+                locations: replayed_locations,
+                images: replayed_images,
+                output: replayed_output,
+                diffs: replayed_diffs,
+                command: replayed_command,
+                raw_command: replayed_raw_command,
+                description: replayed_description,
+                compaction: replayed_compaction,
+                ..
+            },
+        ) => {
+            saved_id == replayed_id
+                && saved_title == replayed_title
+                && saved_kind == replayed_kind
+                && saved_locations == replayed_locations
+                && saved_images == replayed_images
+                && saved_diffs == replayed_diffs
+                && saved_command == replayed_command
+                && saved_raw_command == replayed_raw_command
+                && saved_description == replayed_description
+                && saved_compaction == replayed_compaction
+                && shared_tool_state_matches(saved_status, saved_output, replayed_status, replayed_output, last)
+        }
+        (
+            AgentEntry::Plan { items: saved, explanation: saved_explanation },
+            AgentEntry::Plan { items: replayed, explanation: replayed_explanation },
+        ) => saved == replayed && saved_explanation == replayed_explanation,
+        _ => false,
+    }
+}
+
+fn shared_tool_state_matches(
+    saved_status: &AgentToolStatus,
+    saved_output: &Option<String>,
+    replayed_status: &AgentToolStatus,
+    replayed_output: &Option<String>,
+    last: bool,
+) -> bool {
+    let output_matches = saved_output == replayed_output
+        || (last
+            && match (saved_output, replayed_output) {
+                (Some(saved), Some(replayed)) => replayed.starts_with(saved),
+                (None, Some(_)) => true,
+                _ => false,
+            });
+    output_matches
+        && (saved_status == replayed_status
+            || (last
+                && matches!(saved_status, AgentToolStatus::Pending | AgentToolStatus::Running)
+                && matches!(replayed_status, AgentToolStatus::Completed | AgentToolStatus::Failed)))
+}
+
+fn merge_shared_entry(saved: &AgentEntry, replay: &AgentEntry, last: bool) -> AgentEntry {
+    match (saved, replay) {
+        (AgentEntry::Agent { text: saved_text, sent_ms }, AgentEntry::Agent { text: replayed_text, .. })
+            if last && replayed_text != saved_text && replayed_text.starts_with(saved_text) =>
+        {
+            AgentEntry::Agent { text: replayed_text.clone(), sent_ms: *sent_ms }
+        }
+        (AgentEntry::Thought { text: saved_text, started_ms }, AgentEntry::Thought { text: replayed_text, .. })
+            if last && replayed_text != saved_text && replayed_text.starts_with(saved_text) =>
+        {
+            AgentEntry::Thought { text: replayed_text.clone(), started_ms: *started_ms }
+        }
+        (AgentEntry::Tool { started_ms, ended_ms, attribution, .. }, AgentEntry::Tool { .. }) if saved != replay => {
+            let mut merged = replay.clone();
+            if let AgentEntry::Tool {
+                started_ms: replayed_started,
+                ended_ms: replayed_ended,
+                attribution: replayed_attribution,
+                ..
+            } = &mut merged
+            {
+                *replayed_started = *started_ms;
+                if ended_ms.is_some() {
+                    *replayed_ended = *ended_ms;
+                }
+                if attribution.is_some() {
+                    *replayed_attribution = attribution.clone();
+                }
+            }
+            merged
+        }
+        _ => saved.clone(),
     }
 }
 
@@ -302,6 +437,105 @@ impl Conversation {
         Some(changed)
     }
 
+    /// One row per subagent, as the task tree lists them, oldest first. Built from the cards the
+    /// parent timelines show, so it costs a lookup per subagent and no scan of the entries.
+    pub fn subagent_summaries(&self) -> Vec<AgentSubagentSummary> {
+        let visible = self.reachable_subagents(self.main.entries.len());
+        let mut out: Vec<AgentSubagentSummary> = self
+            .subagents
+            .iter()
+            .filter(|sub| visible.contains(&sub.id))
+            .filter_map(|sub| {
+                let AgentEntry::Subagent {
+                    title,
+                    description,
+                    status,
+                    error,
+                    activity,
+                    model,
+                    started_ms,
+                    ended_ms,
+                    cancellable,
+                    ..
+                } = self.timeline(&sub.parent)?.subagent_card(&sub.id)?
+                else {
+                    return None;
+                };
+                Some(AgentSubagentSummary {
+                    id: sub.id.clone(),
+                    parent: sub.parent.clone(),
+                    title: title.clone(),
+                    description: description.clone(),
+                    status: *status,
+                    error: error.clone(),
+                    activity: activity.clone(),
+                    model: model.clone(),
+                    started_ms: *started_ms,
+                    ended_ms: *ended_ms,
+                    cancellable: *cancellable,
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| a.started_ms.total_cmp(&b.started_ms));
+        // Keep the latest: those are the ones that may still be working.
+        out.drain(..out.len().saturating_sub(MAX_SUBAGENT_SUMMARIES));
+        out
+    }
+
+    /// Merges a full replay of a shared session (OpenCode) into the saved conversation. Such a
+    /// replay may omit local prompts (a `/goal` command) and shell commands, and may extend a
+    /// reply or thought that was still streaming when the task last saved. Matched entries keep
+    /// their local timestamps and local-only entries stay where they were; a conflict keeps the
+    /// saved conversation untouched.
+    pub fn sync_shared_replay(&mut self, replay: &Conversation) -> Option<Vec<(Session, usize)>> {
+        if !self.subagents.is_empty() || !replay.subagents.is_empty() || replay.main.entries.is_empty() {
+            return None;
+        }
+        let old = &self.main.entries;
+        let mut merged = Vec::with_capacity(old.len().max(replay.main.entries.len()));
+        let mut changed = Vec::new();
+        let (mut i, mut j) = (0, 0);
+        while j < replay.main.entries.len() {
+            let next = &replay.main.entries[j];
+            if i < old.len() {
+                let last = i + 1 == old.len();
+                if shared_entry_matches(&old[i], next, last) {
+                    let index = merged.len();
+                    let entry = merge_shared_entry(&old[i], next, last);
+                    if entry != old[i] {
+                        changed.push((None, index));
+                    }
+                    merged.push(entry);
+                    i += 1;
+                    j += 1;
+                    continue;
+                }
+                if is_local_only_entry(&old[i], Some(next)) {
+                    merged.push(old[i].clone());
+                    i += 1;
+                    continue;
+                }
+                return None;
+            }
+            let index = merged.len();
+            merged.push(next.clone());
+            changed.push((None, index));
+            j += 1;
+        }
+        while i < old.len() {
+            if !is_local_only_entry(&old[i], None) {
+                return None;
+            }
+            merged.push(old[i].clone());
+            i += 1;
+        }
+        if !changed.is_empty() {
+            self.main = Timeline::from_entries(merged);
+            self.expected_tools.clear();
+        }
+        Some(changed)
+    }
+
     pub fn saved_subagents(&self) -> Vec<SavedSubagent> {
         self.subagents
             .iter()
@@ -316,31 +550,50 @@ impl Conversation {
             .collect()
     }
 
+    /// Every reachable subagent's session id, in start order: parents precede their children.
+    /// Deleting the task's own session must delete these too, children first, or the agent keeps
+    /// them as sessions with no parent.
+    pub fn subagent_session_ids(&self) -> Vec<String> {
+        let visible = self.reachable_subagents(self.main.entries.len());
+        self.subagents.iter().filter(|sub| visible.contains(&sub.id)).map(|sub| sub.id.clone()).collect()
+    }
+
     /// Links for restoring the driver's subagents. A fork or rollback keeps only the first
     /// `len` main entries, so children of discarded cards have no session to return to.
     pub fn agent_links(&self, len: usize) -> Vec<Value> {
-        let mut visible: HashSet<&str> = self
-            .main
-            .entries
-            .iter()
-            .take(len)
-            .filter_map(|entry| match entry {
-                AgentEntry::Subagent { id, .. } => Some(id.as_str()),
-                _ => None,
-            })
-            .collect();
+        let visible = self.reachable_subagents(len);
         let mut links = Vec::new();
         // Parents precede their children, including parents that have no agent id.
         for sub in &self.subagents {
-            if !visible.contains(sub.parent.as_deref().unwrap_or(&sub.id)) {
+            if !visible.contains(&sub.id) {
                 continue;
             }
-            visible.insert(&sub.id);
             if let Some(agent) = &sub.agent_id {
                 links.push(serde_json::json!({"sessionId": sub.id, "agentId": agent, "parent": sub.parent}));
             }
         }
         links
+    }
+
+    /// The subagents still reachable from the first `len` entries of the task's own timeline: a
+    /// subagent of a dropped card is dropped too, however deep it sits.
+    fn reachable_subagents(&self, len: usize) -> HashSet<String> {
+        let mut visible: HashSet<String> = self
+            .main
+            .entries
+            .iter()
+            .take(len)
+            .filter_map(|entry| match entry {
+                AgentEntry::Subagent { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        for sub in &self.subagents {
+            if visible.contains(sub.parent.as_deref().unwrap_or(&sub.id)) {
+                visible.insert(sub.id.clone());
+            }
+        }
+        visible
     }
 
     /// Subagent cards, with the session whose timeline holds each one.
@@ -754,6 +1007,47 @@ mod tests {
     }
 
     #[test]
+    fn subagent_summaries_follow_the_cards() {
+        let mut c = Conversation::default();
+        c.apply(None, &json!({"sessionUpdate": "subagent_update", "sessionId": "outer", "title": "Explore"}), 1.0);
+        c.apply(
+            Some("outer"),
+            &json!({"sessionUpdate": "subagent_update", "sessionId": "inner", "description": "nested work"}),
+            2.0,
+        );
+        c.apply(
+            None,
+            &json!({"sessionUpdate": "subagent_update", "sessionId": "outer", "state": {"state": "idle"}}),
+            3.0,
+        );
+        let summaries = c.subagent_summaries();
+        assert_eq!(summaries.len(), 2);
+        assert_eq!(summaries[0].id, "outer");
+        assert_eq!(summaries[0].title.as_deref(), Some("Explore"));
+        assert_eq!(summaries[0].parent, None);
+        assert_eq!(summaries[0].started_ms, 1.0);
+        assert_eq!(summaries[1].id, "inner");
+        assert_eq!(summaries[1].parent.as_deref(), Some("outer"));
+        assert_eq!(summaries[1].description.as_deref(), Some("nested work"));
+        // Dropping the card drops its row, and the row of everything it started.
+        c.truncate(0);
+        assert!(c.subagent_summaries().is_empty());
+    }
+
+    #[test]
+    fn a_long_subagent_list_keeps_the_latest() {
+        let mut c = Conversation::default();
+        for i in 0..MAX_SUBAGENT_SUMMARIES + 5 {
+            let update = json!({"sessionUpdate": "subagent_update", "sessionId": format!("s{i}"), "title": "Explore"});
+            c.apply(None, &update, i as f64);
+        }
+        let summaries = c.subagent_summaries();
+        assert_eq!(summaries.len(), MAX_SUBAGENT_SUMMARIES);
+        assert_eq!(summaries[0].id, "s5");
+        assert_eq!(summaries.last().unwrap().id, format!("s{}", MAX_SUBAGENT_SUMMARIES + 4));
+    }
+
+    #[test]
     fn recording_an_agent_id_preserves_the_finished_card() {
         let mut c = Conversation::default();
         c.apply(
@@ -1005,5 +1299,48 @@ mod tests {
         assert_eq!(settled, vec![(None, 0), (a.clone(), 1)]);
         assert!(matches!(c.main.entries[0], AgentEntry::Subagent { status: AgentSubagentStatus::Cancelled, .. }));
         assert!(matches!(card(&c, &a, 1), AgentEntry::Tool { status: AgentToolStatus::Failed, .. }));
+    }
+
+    #[test]
+    fn shared_replay_keeps_local_prompts_and_extends_the_last_thought() {
+        let thought =
+            |text: &str| json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": text}});
+        let mut old = Conversation::default();
+        old.apply_replayed(
+            None,
+            &json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "/goal ship"}}),
+            1.0,
+        );
+        old.apply_replayed(None, &thought("Great."), 2.0);
+        if let AgentEntry::User { sent_ms, .. } = &mut old.main.entries[0] {
+            *sent_ms = Some(100.0);
+        }
+        if let AgentEntry::Thought { started_ms, .. } = &mut old.main.entries[1] {
+            *started_ms = Some(200.0);
+        }
+        let mut replay = Conversation::default();
+        replay.apply_replayed(None, &thought("Great. More"), 3.0);
+        replay.apply_replayed(
+            None,
+            &json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Done"}}),
+            4.0,
+        );
+        let changed = old.sync_shared_replay(&replay).unwrap();
+        assert_eq!(changed, vec![(None, 1), (None, 2)]);
+        assert!(matches!(
+            &old.main.entries[0],
+            AgentEntry::User { text, sent_ms: Some(100.0), .. } if text == "/goal ship"
+        ));
+        assert!(matches!(
+            &old.main.entries[1],
+            AgentEntry::Thought { text, started_ms: Some(200.0) } if text == "Great. More"
+        ));
+        assert!(matches!(&old.main.entries[2], AgentEntry::Agent { text, .. } if text == "Done"));
+
+        let before = old.main.entries.clone();
+        let mut conflicting = Conversation::default();
+        conflicting.apply_replayed(None, &thought("Something else"), 5.0);
+        assert!(old.sync_shared_replay(&conflicting).is_none());
+        assert_eq!(old.main.entries, before);
     }
 }

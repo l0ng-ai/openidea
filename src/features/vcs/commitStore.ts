@@ -6,7 +6,7 @@ import { call, commands, isTauri, nextRequestId } from "@/platform/ipc";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { useRemote } from "@/platform/remote";
 import type { ChangedFile, Commit, CommitMessages } from "@/bindings";
-import { checkOf, type CheckState } from "./changes";
+import { checkOf, setStagedByUndo, type CheckState } from "./changes";
 import type { CommitCheckRun } from "./commitChecks";
 import type { EarlierAmend } from "./amendTargets";
 import {
@@ -23,6 +23,7 @@ import { stagingAreaOn } from "./staging";
 import { currentPlan } from "./commitSelection";
 import { loadCommitInclusion, saveCommitInclusion } from "./commitInclusionStorage";
 import { logOf, useVcs, vcsKindOf } from "./store";
+import { isUndone, stillUndone, type UndoneFiles } from "./undoneFiles";
 
 export type AmendPreview =
   | { root: string; status: "loading" }
@@ -76,6 +77,8 @@ export interface CommitState extends CommitAuthorDetails {
   checks: Map<string, CheckState>;
   /** Staged repositories the user unchecked for this commit. */
   excludedStagedRepos: ReadonlySet<string>;
+  /** Files Undo Commit brought back, committed whole after further edits. Not kept across projects or restarts. */
+  undone: UndoneFiles;
   /** The changelist the Commit Changes dialog shows and commits (its Changelist chooser); null outside it. */
   dialogList: string | null;
   /** Changed blocks left out of the commit (absolute path → `hunkKeys`) of `hunks` files. */
@@ -137,6 +140,7 @@ export const useCommit = create<CommitState>(() => ({
   dialogDiffPreview: readBool("openidea.vcs.commitDialogDiffPreview", true),
   checks: new Map(),
   excludedStagedRepos: new Set(),
+  undone: new Map(),
   dialogList: null,
   excludedHunks: new Map(),
   excludedHunkLines: new Map(),
@@ -154,6 +158,8 @@ export const useCommit = create<CommitState>(() => ({
   selectedShelf: null,
   fixupTarget: null,
 }));
+
+setStagedByUndo((fs) => isUndone(useCommit.getState().undone, fs));
 
 /** Fields that can change the checks or what is about to be committed. */
 export function sameCommitDraft(a: CommitState, b: CommitState): boolean {
@@ -807,7 +813,8 @@ export function installCommitMessages(): () => void {
     latestMessages = NO_COMMIT_MESSAGES;
     applyCommitMessages();
     const repo = repoFor(s);
-    if (!repo || !isTauri()) return;
+    // Only project windows show the commit message.
+    if (!repo || !isTauri() || auxiliaryWindow()) return;
     let active = true;
     let pending = true;
     const request = nextRequestId();
@@ -923,6 +930,7 @@ export function installCommitMessages(): () => void {
         fixupTarget: null,
         checks: inclusion.checks,
         excludedStagedRepos: inclusion.excludedStagedRepos,
+        undone: new Map(),
         excludedHunks: inclusion.excludedHunks,
         excludedHunkLines: inclusion.excludedHunkLines,
         selection: [],
@@ -934,6 +942,10 @@ export function installCommitMessages(): () => void {
       });
       watchMessages(s);
       return;
+    }
+    if (s.status !== prev.status && s.statusLoaded) {
+      const undone = stillUndone(useCommit.getState().undone, s.status);
+      if (undone !== useCommit.getState().undone) useCommit.setState({ undone });
     }
     if (repoFor(s) !== repoFor(prev)) watchMessages(s);
     // Amend is Git's: a root of another system selected turns it off, so a hidden checkbox

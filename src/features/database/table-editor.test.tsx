@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { DbDriver, DbTablePage } from "@/platform/ipc";
 import { MessagesHost } from "@/workbench/messages";
 import { executeAction, getAction, isActionEnabled, registerAction } from "@/platform/actions";
@@ -34,6 +34,7 @@ const backend = vi.hoisted(() => ({
   releaseCursor: vi.fn(),
   cancel: vi.fn(),
   applyEdits: vi.fn(),
+  editStatements: vi.fn(),
   openDdl: vi.fn(),
   completion: {} as Record<string, unknown>,
   loadSources: vi.fn(async () => {}),
@@ -51,6 +52,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       dbTablePage: backend.page,
       dbCatalogTablePage: backend.catalogPage,
       dbApplyEdits: backend.applyEdits,
+      dbEditStatements: backend.editStatements,
     },
   };
 });
@@ -159,7 +161,39 @@ describe("table editor capabilities", () => {
       500,
     );
     expect(backend.page).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: "Add Row" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Add Row" })).toBeDisabled();
+  });
+
+  it("keeps the edit buttons in the toolbar, disabled, when the table cannot be read", async () => {
+    backend.driver = "postgres";
+    backend.page.mockResolvedValue({ status: "error", error: { kind: "other", message: "connection refused" } });
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "shop", "orders")} />);
+    });
+    const toolbar = within(await screen.findByRole("toolbar", { name: "Table actions" }));
+    const names = ["Add Row", "Delete Rows", "Revert", "Submit", "Search"];
+    const buttons = toolbar.getAllByRole("button").filter((b) => names.includes(b.getAttribute("aria-label") ?? ""));
+    expect(buttons.map((b) => [b.getAttribute("aria-label"), b.hasAttribute("disabled")])).toEqual([
+      ["Add Row", true],
+      ["Delete Rows", true],
+      ["Revert", true],
+      ["Submit", true],
+      ["Search", false],
+    ]);
+  });
+
+  it("adds no row while the error of a failed reload is in place of the rows", async () => {
+    backend.driver = "postgres";
+    await act(async () => {
+      render(<TableEditor input={tableInput("source", "shop", "orders")} />);
+    });
+    await screen.findByRole("gridcell", { name: "Ann" });
+    const add = screen.getByRole("button", { name: "Add Row" });
+    expect(add).toBeEnabled();
+    backend.page.mockResolvedValue({ status: "error", error: { kind: "other", message: "connection refused" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Reload Page" })));
+    expect(screen.queryByRole("grid")).toBeNull();
+    expect(add).toBeDisabled();
   });
 
   it.each(["clickhouse", "jdbc"] as const)(
@@ -172,8 +206,8 @@ describe("table editor capabilities", () => {
       const cell = await screen.findByRole("gridcell", { name: "Ann" });
       fireEvent.doubleClick(cell);
       expect(screen.queryByRole("textbox", { name: "Edit name" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "Add Row" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "Submit" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Add Row" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Submit" })).toBeDisabled();
       expect(
         screen.getByText(
           driver === "jdbc"
@@ -223,6 +257,8 @@ describe("table editor capabilities", () => {
       render(<TableEditor input={tableInput("source", "public", "users")} />);
     });
     const button = await screen.findByRole("button", { name: "DDL" });
+    // SQL, the statement behind the rows, is only for query results.
+    expect(screen.queryByRole("button", { name: "SQL" })).toBeNull();
     fireEvent.click(button);
     expect(backend.openDdl).toHaveBeenCalledWith("source", "public", "users", undefined);
   });
@@ -585,6 +621,59 @@ describe("table editor capabilities", () => {
   });
 });
 
+it("leaves the computed column of its table out of a duplicated row and of a pasted block", async () => {
+  onTestFinished(installTableEditorFocus());
+  const column = { dataType: "INT", nullable: true, default: null, primaryKey: false };
+  const columns: DbTablePage["details"]["columns"] = [
+    { ...column, name: "id", primaryKey: true },
+    { ...column, name: "price" },
+    { ...column, name: "doubled", generation: "computed" },
+    { ...column, name: "note", dataType: "TEXT" },
+  ];
+  backend.driver = "sqlite";
+  backend.applyEdits.mockResolvedValue({ status: "ok", data: 1 });
+  backend.page.mockResolvedValue({
+    status: "ok",
+    data: {
+      ...page,
+      result: {
+        ...page.result,
+        columns: columns.map((c) => ({ name: c.name, typeName: c.dataType })),
+        rows: [
+          ["1", "5", "10", "new"],
+          ["2", "6", "12", "paid"],
+        ],
+      },
+      details: { ...page.details, columns },
+    },
+  });
+  await act(async () => {
+    render(<TableEditor input={tableInput("shop", "main", "orders")} />);
+  });
+  fireEvent.mouseDown(screen.getAllByRole("gridcell")[1]!, { button: 0 });
+  fireEvent.paste(screen.getByRole("grid"), { clipboardData: { getData: () => "7\t99\tsent" } });
+  act(() => screen.getByRole("grid").focus());
+  await act(async () => activeTableEditor()!.commands!.duplicateRows!.run([1]));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Submit" })));
+  expect(backend.applyEdits.mock.lastCall?.[3]).toEqual([
+    {
+      kind: "update",
+      key: [{ column: "id", value: "1" }],
+      values: [
+        { column: "price", value: "7" },
+        { column: "note", value: "sent" },
+      ],
+    },
+    {
+      kind: "insert",
+      values: [
+        { column: "price", value: "6" },
+        { column: "note", value: "paid" },
+      ],
+    },
+  ]);
+});
+
 describe("pasting Copy as INSERT into a new row", () => {
   const columns = [
     { name: "id", type: "BIGINT", primaryKey: true, nullable: false },
@@ -625,6 +714,55 @@ describe("pasting Copy as INSERT into a new row", () => {
     });
   };
 
+  it("fills the selected cells of a new row before submission", async () => {
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells.at(-2)!, { button: 0 });
+    fireEvent.mouseEnter(cells.at(-1)!);
+    fireEvent.mouseUp(window);
+    paste("same");
+    expect(backend.applyEdits).not.toHaveBeenCalled();
+    await submit();
+    expect(backend.applyEdits.mock.calls[0]?.[3]).toEqual([
+      {
+        kind: "insert",
+        values: [
+          { column: "name", value: "same" },
+          { column: "note", value: "same" },
+        ],
+      },
+    ]);
+  });
+
+  it("stages overflow from a multi-row paste in the table editor", async () => {
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[cells.length - 3]!, { button: 0 });
+    fireEvent.mouseEnter(cells[cells.length - 2]!);
+    fireEvent.mouseUp(window);
+    paste("2,Bea\r\n3,Cam");
+    expect(backend.applyEdits).not.toHaveBeenCalled();
+    await submit();
+    expect(backend.applyEdits.mock.calls[0]?.[3]).toEqual([
+      {
+        kind: "insert",
+        values: [
+          { column: "id", value: "2" },
+          { column: "name", value: "Bea" },
+        ],
+      },
+      {
+        kind: "insert",
+        values: [
+          { column: "id", value: "3" },
+          { column: "name", value: "Cam" },
+        ],
+      },
+    ]);
+  });
+
   it("maps columns by name without executing SQL or submitting the row", async () => {
     await open();
     fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
@@ -652,6 +790,31 @@ describe("pasting Copy as INSERT into a new row", () => {
         ],
       },
     ]);
+  });
+
+  it("previews the statements the backend writes for the changes, or says why it has none", async () => {
+    const previousNotifications = notifications();
+    const notify = vi.fn();
+    provideNotificationService({ notify });
+    await open();
+    const preview = screen.getByRole("button", { name: "Preview Pending Changes" });
+    expect(preview).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
+    const message = "Oracle needs at least one column value to insert";
+    backend.editStatements.mockResolvedValue({ status: "error", error: { kind: "invalid", message } });
+    await act(async () => fireEvent.click(preview));
+    expect(backend.editStatements).toHaveBeenLastCalledWith("source", "public", "users", [
+      { kind: "insert", values: [] },
+    ]);
+    expect(useDatabase.getState().dialog).toBeNull();
+    expect(notify.mock.calls.map(([n]) => [n.title, n.body])).toEqual([["Cannot preview the changes", message]]);
+    provideNotificationService(previousNotifications);
+
+    const statements = [`INSERT INTO "public"."users" DEFAULT VALUES`];
+    backend.editStatements.mockResolvedValue({ status: "ok", data: statements });
+    await act(async () => fireEvent.click(preview));
+    expect(useDatabase.getState().dialog).toEqual({ kind: "pendingChanges", statements });
+    expect(backend.applyEdits).not.toHaveBeenCalled();
   });
 
   it("keeps omitted columns out of Submit and preserves empty strings apart from NULL", async () => {
@@ -1700,6 +1863,13 @@ describe("All rows", () => {
     });
     await screen.findByRole("gridcell", { name: "Ann" });
     fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "100",
+      "500",
+      "1,000",
+      "5,000",
+      "All",
+    ]);
     await act(async () => fireEvent.click(screen.getByRole("option", { name: "All" })));
     expect(await screen.findByRole("gridcell", { name: "Cat" })).toBeVisible();
     const allCalls = backend.page.mock.calls.map((call) => [call[6], call[7], call[8]]);

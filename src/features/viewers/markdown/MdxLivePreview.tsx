@@ -49,8 +49,9 @@ h2{font-size:1.5em;padding-bottom:0.3em;border-bottom:1px solid var(--openidea-b
 h3{font-size:1.25em}
 #mdx-mount > :first-child{margin-top:0}
 p,ul,ol,blockquote,pre,table{margin:0 0 1em}
-a{color:var(--openidea-link);text-decoration:none;cursor:pointer}
-a:hover{text-decoration:underline}
+a{color:var(--openidea-link);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:0.18em;text-decoration-skip-ink:auto;text-decoration-color:color-mix(in srgb,currentColor 40%,transparent);cursor:pointer}
+a:hover,a:focus-visible{text-decoration-color:currentColor}
+a:has(> img:only-child){text-decoration:none}
 code{font-family:var(--openidea-font-mono,monospace);font-size:0.9em;padding:0.1em 0.35em;border-radius:4px;background:var(--openidea-bg-elevated)}
 pre{padding:10px 12px;border-radius:6px;background:var(--openidea-bg-elevated);overflow:auto;line-height:1.45}
 pre code{padding:0;background:none;font-size:0.93em}

@@ -816,6 +816,7 @@ impl ProcessManager {
         {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
+            deliver_interrupt(&mut cmd);
         }
         #[cfg(windows)]
         {
@@ -1386,6 +1387,16 @@ impl ProcessManager {
         Ok(Some(*entry.code.lock()))
     }
 
+    /// A completed build must be this configuration's run in this project, not an unrelated process.
+    pub fn successful_run_of(&self, id: RunId, root: &Path, config_id: &str) -> bool {
+        self.entry(id).is_ok_and(|entry| {
+            entry.project_root == root
+                && entry.config_id == config_id
+                && entry.exited.load(Ordering::Acquire)
+                && *entry.code.lock() == Some(0)
+        })
+    }
+
     pub fn list(&self) -> Vec<RunInfo> {
         self.runs.lock().values().map(|e| e.info()).collect()
     }
@@ -1607,6 +1618,7 @@ fn run_followup(
     {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
+        deliver_interrupt(&mut cmd);
     }
     #[cfg(windows)]
     {
@@ -1998,6 +2010,28 @@ fn unix_kill(pid: libc::pid_t, sig: libc::c_int) -> libc::c_int {
     tests::record_kill(pid, sig);
     // SAFETY: plain syscall; a stale pid yields ESRCH rather than affecting this process.
     unsafe { libc::kill(pid, sig) }
+}
+
+/// Lets the SIGINT of a first Stop reach the program although the IDE was started with it ignored
+/// (in the background of a script, say): programs inherit that, and a JVM leaves it so.
+#[cfg(unix)]
+fn deliver_interrupt(cmd: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    let mut current = std::mem::MaybeUninit::<libc::sigaction>::uninit();
+    // SAFETY: a null new action only reads the current one into `current`.
+    let ignored = unsafe {
+        libc::sigaction(libc::SIGINT, std::ptr::null(), current.as_mut_ptr()) == 0
+            && current.assume_init().sa_sigaction == libc::SIG_IGN
+    };
+    if ignored {
+        // SAFETY: `signal` is async-signal-safe.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::signal(libc::SIGINT, libc::SIG_DFL);
+                Ok(())
+            });
+        }
+    }
 }
 
 #[cfg(unix)]

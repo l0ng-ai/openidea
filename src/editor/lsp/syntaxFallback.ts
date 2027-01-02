@@ -9,7 +9,15 @@ import type { Location, Pos, Range, SymbolKind, SymbolMatch } from "@/bindings";
 import { call, commands } from "@/platform/ipc";
 import { structure, type Locals, type LocalSymbol, type NodeAt } from "@/editor/structure";
 import { comparePos, posToOffset, rangeContains, rangeToOffsets } from "./positions";
-import { declaredNames, importedNames, isJvmLanguage, matchImports, narrowByImports, packageOf } from "./jvmImports";
+import {
+  declaredNames,
+  importedNames,
+  isJvmLanguage,
+  matchImports,
+  narrowByImports,
+  packageOf,
+  receiverTypes,
+} from "./jvmImports";
 import { tx } from "@/platform/i18n";
 import { charAround } from "@/platform/codePoints";
 
@@ -255,7 +263,15 @@ async function jvmDefinitions(
     // The file's own `name` may hide the imported one.
     if (renamed.length) return inImport ? renamed : [...targets.filter((t) => t.path === doc.path), ...renamed];
   }
-  if (targets.length < 2 || targets.length > MAX_PACKAGE_READS) return targets;
+  if (targets.length < 2) return targets;
+  if (member) {
+    const start = at ? posToOffset(text, at.node.range.start) : posToOffset(text, pos);
+    const types = receiverTypes(doc.language, source, start);
+    // An inherited member is declared in another class: then all of them stay.
+    const own = types && targets.filter((t) => t.container && types.includes(t.container.split(/[.$]/).pop()!));
+    if (own?.length) return own;
+  }
+  if (targets.length > MAX_PACKAGE_READS) return targets;
   return narrowByImports(doc.language, source, name, targets, await qualifiedNames(name, targets), imported);
 }
 

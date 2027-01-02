@@ -9,6 +9,7 @@ import type {
   DbDriver,
   DbForeignKey,
   DbIndexInfo,
+  DbKeyKind,
   DbPersistence,
   DbReferentialAction,
   DbTableDetails,
@@ -117,6 +118,9 @@ const oracleSchema = (user: string) => {
 
 /** MongoDB data sources can only be browsed so far: no console, table data, DDL or changes. */
 export const runsSql = (driver: DbDriver | undefined) => driver !== "mongodb";
+
+/** Whether Compare Structure can read the schemas of the driver's data sources. */
+export const hasComparableSchemas = (driver: DbDriver | undefined) => runsSql(driver) && driver !== "jdbc";
 
 /** `user` is the data source's: Oracle renames a view only in the connected user's own schema. */
 export const canRename = (driver: DbDriver, o: DbObjectRef, user = "") =>
@@ -241,7 +245,7 @@ export function truncateSql(
   return `truncate table ${q}${opts.restartIdentity ? " restart identity" : ""}${opts.cascade ? " cascade" : ""};`;
 }
 
-const literal = (value: string) => `'${value.replace(/'/g, "''")}'`;
+export const literal = (value: string) => `'${value.replace(/'/g, "''")}'`;
 
 /** Options of New › Database / New › Schema; an empty or absent one is left to the server. */
 export interface CreateOptions {
@@ -324,6 +328,8 @@ export function scriptSql(
 ): string {
   const q = qualifiedName(driver, schema, table);
   const names = columns.map((c) => ident(driver, c.name));
+  const written = columns.filter((c) => c.generation !== "computed");
+  const values = written.map((c) => ident(driver, c.name));
   const keys = columns.filter((c) => c.primaryKey).map((c) => ident(driver, c.name));
   const where = (keys.length ? keys : names.slice(0, 1)).map((k) => `${k} = ?`).join(" and ") || "1 = 0";
   switch (kind) {
@@ -334,14 +340,14 @@ export function scriptSql(
         ? `select *\nfrom ${q}\nfetch first 10 rows only;\n`
         : `select *\nfrom ${q}\nlimit 10;\n`;
     case "insert":
-      return `insert into ${q} (${names.join(", ")})\nvalues (${names.map(() => "?").join(", ")});\n`;
+      return `insert into ${q} (${values.join(", ")})\nvalues (${values.map(() => "?").join(", ")});\n`;
     case "update": {
-      const set = columns.filter((c) => !c.primaryKey).map((c) => `${ident(driver, c.name)} = ?`);
+      const set = written.filter((c) => !c.primaryKey).map((c) => `${ident(driver, c.name)} = ?`);
       if (driver === "clickhouse") {
         if (!set.length) throw new Error("ClickHouse sorting key columns cannot be updated.");
         return `alter table ${q}\nupdate ${set.join(",\n       ")}\nwhere 1 = 0;\n`;
       }
-      return `update ${q}\nset ${(set.length ? set : names.map((n) => `${n} = ?`)).join(",\n    ")}\nwhere ${where};\n`;
+      return `update ${q}\nset ${(set.length ? set : values.map((n) => `${n} = ?`)).join(",\n    ")}\nwhere ${where};\n`;
     }
     case "delete":
       if (driver === "clickhouse") return `alter table ${q}\ndelete\nwhere 1 = 0;\n`;
@@ -364,6 +370,13 @@ export interface ColumnDraft {
   /** Empty for none. */
   comment: string;
   dropped: boolean;
+  /**
+   * Set by Compare Structure for a column the database fills: its definition (see `filledDefinition`), or
+   * `null` to write it as a plain one. The dialogs leave it out: MySQL's statement then keeps what the column has.
+   */
+  filled?: string | null;
+  /** What the script says about a new or dropped column: a comment on its line in `create table`, else on the line above its statement. */
+  note?: string;
 }
 
 export function draftOf(c: DbColumnInfo, key: number): ColumnDraft {
@@ -380,6 +393,88 @@ export function draftOf(c: DbColumnInfo, key: number): ColumnDraft {
   };
 }
 
+/**
+ * The definition, after its name, of a column the database fills: a computed one or an identity, with the
+ * clauses of the DDL action. `undefined` for any other column; `null` when it can't be written, because its
+ * expression is not known or `driver` has no such column. `added`: the column joins an existing table.
+ */
+export function filledDefinition(driver: DbDriver, c: DbColumnInfo, added = false): string | null | undefined {
+  const { generationKind: kind, generationExpression: expression } = c;
+  const type = driver === "mysql" ? collatedType(c.dataType, c.collation) : c.dataType;
+  const notNull = c.nullable ? "" : " not null";
+  if (c.generation === "computed") {
+    if (!expression) return null;
+    switch (driver) {
+      case "postgres":
+      case "mysql":
+      case "sqlite":
+        return `${type} generated always as (${expression}) ${kind === "virtual" ? "virtual" : "stored"}${notNull}`;
+      // The expression gives the type: the catalog's has no length.
+      case "oracle":
+        return `generated always as (${expression}) virtual${notNull}`;
+      // The expression gives the type, and only a stored column takes `not null`.
+      case "sqlServer":
+        return `as ${expression}${kind === "stored" ? ` persisted${notNull}` : ""}`;
+      default:
+        return null;
+    }
+  }
+  // PostgreSQL's serial is a column with a default.
+  if (!c.generation || (!kind && c.default)) return undefined;
+  if (!kind) return null;
+  switch (driver) {
+    case "postgres":
+    case "oracle":
+      return `${type} ${identitySql(c)}`;
+    case "sqlServer":
+      return `${type} identity(${c.identitySeed ?? "1, 1"})${notNull}`;
+    // MySQL takes an auto-increment only with its key, which an added column brings along.
+    case "mysql":
+      if (added && !c.primaryKey) return null;
+      return `${type}${notNull} auto_increment${added ? " primary key" : ""}`;
+    case "sqlite":
+      return !added && c.primaryKey && /^integer$/i.test(type) ? `${type} primary key autoincrement` : null;
+    default:
+      return null;
+  }
+}
+
+/** MySQL resets what a column's new definition leaves out, so its collation is written with a type that takes one. */
+function collatedType(type: string, collation?: string | null): string {
+  const text = /^\s*((tiny|medium|long)?text|(n|national )?(var)?char|enum|set|character|nvarchar)\b/i.test(type);
+  return collation && text && !/\b(collate|character set|charset)\b/i.test(type)
+    ? `${type.trim()} collate ${collation}`
+    : type;
+}
+
+/** The other clauses of a MySQL column that its new definition has to repeat, as far as `type` takes them. */
+function keptAttributes(type: string, attributes?: string | null): string {
+  if (!attributes) return "";
+  const time = /^\s*(datetime|timestamp)\s*(\(\s*\d+\s*\))?/i.exec(type);
+  // Its precision has to be the type's.
+  const kept = attributes.replace(/\s*on update (\w+)(\(\d*\))?/i, (_, now: string) =>
+    time ? ` on update ${now}${time[2] ?? ""}` : "",
+  );
+  return kept.trim() && ` ${kept.trim()}`;
+}
+
+/** The kind of an identity column, in the words of PostgreSQL and Oracle. */
+export const identityKindSql = (c: DbColumnInfo) =>
+  c.generationKind === "always" ? "generated always" : "generated by default";
+
+/** Where an identity starts and its step: 1 and 1 when the engine doesn't tell. */
+export function identityStart(c: DbColumnInfo): [start: string, step: string] {
+  const [start = "1", step = "1"] = c.identitySeed?.split(", ") ?? [];
+  return [start, step];
+}
+
+/** An identity column's definition after its type (PostgreSQL, Oracle). */
+export function identitySql(c: DbColumnInfo): string {
+  const [start, step] = identityStart(c);
+  const options = start === "1" && step === "1" ? "" : ` (start with ${start} increment by ${step})`;
+  return `${identityKindSql(c)} as identity${options}`;
+}
+
 function columnDefinition(driver: DbDriver, c: ColumnDraft): string {
   const fallback =
     driver === "clickhouse"
@@ -391,11 +486,14 @@ function columnDefinition(driver: DbDriver, c: ColumnDraft): string {
           : driver === "snowflake"
             ? "VARCHAR"
             : "text";
-  let s = `${ident(driver, c.name)} ${c.dataType.trim() || fallback}`;
-  if (c.default.trim()) s += ` default ${c.default.trim()}`;
-  if (c.notNull && driver !== "clickhouse") s += " not null";
+  const mysql = driver === "mysql";
+  const type = c.dataType.trim() || fallback;
+  let s = `${ident(driver, c.name)} ${c.filled || (mysql ? collatedType(type, c.original?.collation) : type)}`;
+  if (!c.filled && c.default.trim()) s += ` default ${c.default.trim()}`;
+  if (!c.filled && c.notNull && driver !== "clickhouse") s += " not null";
+  if (mysql) s += keptAttributes(type, c.original?.attributes);
   // MySQL keeps a column's comment in its definition: `change column` without it drops the comment.
-  if (driver === "mysql" && c.comment) s += ` comment ${commentLiteral(driver, c.comment)}`;
+  if (mysql && c.comment) s += ` comment ${commentLiteral(driver, c.comment)}`;
   return s;
 }
 
@@ -466,15 +564,20 @@ export function createTableSql(
 ): string {
   const live = columns.filter((c) => !c.dropped && c.name.trim());
   const keys = live.filter((c) => c.primaryKey).map((c) => ident(driver, c.name));
-  const items = live.map((c) => `    ${columnDefinition(driver, c)}`);
-  if (keys.length && driver !== "clickhouse") items.push(`    primary key (${keys.join(", ")})`);
+  const items: [definition: string, note?: string][] = live.map((c) => [columnDefinition(driver, c), c.note]);
+  // SQLite's auto-increment names the key in the column.
+  const keyed = driver === "sqlite" && live.some((c) => c.filled?.endsWith(" primary key autoincrement"));
+  if (keys.length && !keyed && driver !== "clickhouse") items.push([`primary key (${keys.join(", ")})`]);
+  const lines = items.map(
+    ([definition, note], i) => `    ${definition}${i < items.length - 1 ? "," : ""}${note ? ` -- ${note}` : ""}`,
+  );
   const options =
     driver === "clickhouse"
       ? "\nengine = MergeTree\norder by tuple()"
       : driver === "mysql" && comment
         ? `\ncomment = ${commentLiteral(driver, comment)}`
         : "";
-  return `create table ${qualifiedName(driver, schema, name)}\n(\n${items.join(",\n")}\n)${options};\n`;
+  return `create table ${qualifiedName(driver, schema, name)}\n(\n${lines.join("\n")}\n)${options};\n`;
 }
 
 /** The `comment on` statements following New › Table's `create table` (MySQL takes them inline). */
@@ -602,6 +705,36 @@ export function createIndexSql(
 /** `drop index` of `table`'s index `name`. */
 export function dropIndexSql(driver: DbDriver, schema: string, table: string, name: string): string {
   return dropSql(driver, { kind: "index", schema, name, table }, { ifExists: false, cascade: false });
+}
+
+/** `alter table … add` of a key-enforcing index (Compare Structure's migration). */
+export function addKeySql(
+  driver: DbDriver,
+  schema: string,
+  table: string,
+  key: DbKeyKind,
+  name: string,
+  columns: readonly string[],
+): string {
+  const q = qualifiedName(driver, schema, table);
+  if (key === "primary" && driver === "mysql")
+    return `alter table ${q} add primary key (${columnList(driver, columns)});`;
+  const constraint = ident(driver, name || keyName(driver, table, key === "primary" ? "pk" : "uk"));
+  return key === "primary"
+    ? `alter table ${q} add constraint ${constraint} primary key (${columnList(driver, columns)});`
+    : `alter table ${q} add constraint ${constraint} unique (${columnList(driver, columns)});`;
+}
+
+/** `alter table … drop` of the constraint behind a key-enforcing index (`name` is its constraint's). */
+export function dropKeySql(driver: DbDriver, schema: string, table: string, key: DbKeyKind, name: string): string {
+  const q = qualifiedName(driver, schema, table);
+  if (key === "primary")
+    return dropsKeyByName(driver)
+      ? `alter table ${q} drop constraint ${ident(driver, name)};`
+      : `alter table ${q} drop primary key;`;
+  return driver === "mysql"
+    ? `alter table ${q} drop index ${ident(driver, name)};`
+    : `alter table ${q} drop constraint ${ident(driver, name)};`;
 }
 
 function primaryKeyChanged(columns: readonly ColumnDraft[]): boolean {
@@ -1108,23 +1241,24 @@ export function alterTableSql(
   const q = () => qualifiedName(driver, schema, table);
   for (const c of columns) {
     const o = c.original;
+    const note = c.note ? [`-- ${c.note}`] : [];
     if (!o) {
       if (!c.dropped && c.name.trim()) {
         // Oracle takes the added column's definition in parentheses.
-        out.push(
+        const add =
           driver === "oracle"
             ? `alter table ${q()} add (${columnDefinition(driver, c)});`
             : // T-SQL's ALTER TABLE ADD takes the definition without the COLUMN keyword.
               driver === "sqlServer"
               ? `alter table ${q()} add ${columnDefinition(driver, c)};`
-              : `alter table ${q()} add column ${columnDefinition(driver, c)};`,
-        );
+              : `alter table ${q()} add column ${columnDefinition(driver, c)};`;
+        out.push(...note, add);
       }
       continue;
     }
     if (c.dropped) {
       if (o.defaultConstraint) out.push(`alter table ${q()} drop constraint ${ident(driver, o.defaultConstraint)};`);
-      out.push(`alter table ${q()} drop column ${ident(driver, o.name)};`);
+      out.push(...note, `alter table ${q()} drop column ${ident(driver, o.name)};`);
       continue;
     }
     const renamed = c.name.trim() && c.name !== o.name;
@@ -1132,9 +1266,24 @@ export function alterTableSql(
       c.dataType.trim() !== o.dataType ||
       c.notNull !== !o.nullable ||
       c.default.trim() !== (o.default ?? "").trim() ||
-      (driver === "mysql" && c.comment !== (o.comment ?? ""));
+      (driver === "mysql" && (c.comment !== (o.comment ?? "") || c.filled !== undefined));
     if (driver === "mysql" && (renamed || changed)) {
-      out.push(`alter table ${q()} change column ${ident(driver, o.name)} ${columnDefinition(driver, c)};`);
+      let draft = c;
+      if (c.filled === undefined && o.generation) {
+        const filled = filledDefinition(driver, {
+          ...o,
+          dataType: c.dataType.trim() || o.dataType,
+          nullable: !c.notNull,
+        });
+        if (filled === null) {
+          out.push(
+            `-- ${ident(driver, o.name)} is left as it is: the expression of this generated column is not known`,
+          );
+          continue;
+        }
+        draft = { ...c, filled };
+      }
+      out.push(`alter table ${q()} change column ${ident(driver, o.name)} ${columnDefinition(driver, draft)};`);
       continue;
     }
     if (driver === "oracle") {

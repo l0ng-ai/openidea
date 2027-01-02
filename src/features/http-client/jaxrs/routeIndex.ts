@@ -6,7 +6,7 @@
 import { onEditorEvent } from "@/editor/api";
 import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { ipcPath, isSameOrInside } from "@/platform/paths";
-import { projectFolder, relativePath, useProject } from "@/platform/project";
+import { relativePath, useProject } from "@/platform/project";
 import { endpointsChanged, registerEndpointProvider, type EndpointEntry } from "@/workbench/contributions";
 import { constantPool, resetConstantPool, type ConstantPool } from "../spring/constants";
 import type { Controller, ExternalConstant } from "../spring/endpoints";
@@ -18,6 +18,7 @@ import {
   scanJavaRouteSources,
 } from "../spring/routeIndex";
 import { indexKey } from "../indexKey";
+import { routeFolder } from "../routeSources";
 import { parseSource, type SourceFile } from "../spring/source";
 import {
   customHttpMethodNames,
@@ -271,7 +272,7 @@ function moduleOf(path: string, base: string): { module: string; isTest: boolean
 }
 
 export function sourceAt(root: string, project: ProjectInfo | null, path: string, text: string): JaxrsSource | null {
-  const folder = project ? projectFolder(project, path)?.root : root;
+  const folder = project ? routeFolder(project, path)?.root : root;
   if (!folder) return null;
   const base = ipcPath(folder).replace(/\/$/, "");
   if (!isSameOrInside(path, base)) return null;

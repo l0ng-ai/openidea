@@ -55,9 +55,10 @@ import { iconNode } from "@/ui/iconNode";
 import { editorPrefs } from "@/platform/editorSettings";
 import { spellingIntentions } from "./spelling";
 import { inspectionsAt, type EditorDiagnostic } from "./diagnostics";
-import { SPELLING_INSPECTION, type InspectionRef } from "@/platform/inspections";
+import { SPELLING_INSPECTION, inspectionProfile, areReplaced, type InspectionRef } from "@/platform/inspections";
 import { editInspectionSettings, intentionControls } from "@/platform/inspectionControls";
 import { runInteractiveCodeAction } from "./interactiveCommand";
+import { applyCreateTypeQuickFix } from "./javaCreateClass";
 import { tx, txPart } from "@/platform/i18n";
 
 const codeActionBackoff = featureBackoff();
@@ -124,7 +125,8 @@ const isFixItem = (item: ListPopupItem) => item.quickFix ?? item.icon === "bulb-
 
 /** Local and language-server fixes share icons and are grouped separately from other actions. */
 export function listedIntentions(view: EditorView, items: ListPopupItem[]): ListPopupItem[] {
-  const rank = (item: ListPopupItem) => (item.disabled ? 4 : 0) + (isFixItem(item) ? 0 : 2) + (item.emphasis ? 0 : 1);
+  const rank = (item: ListPopupItem) =>
+    (item.disabled ? 8 : 0) + (item.gutter ? 4 : 0) + (isFixItem(item) ? 0 : 2) + (item.emphasis ? 0 : 1);
   const lineIcon = quickFixIcon(view);
   const icon = (item: ListPopupItem) => (item.errorFix === undefined ? lineIcon : item.errorFix ? "bulb-fix" : "bulb");
   return items
@@ -133,7 +135,9 @@ export function listedIntentions(view: EditorView, items: ListPopupItem[]): List
       return {
         ...item,
         ...(fix && { quickFix: true, icon: icon(item) }),
-        section: item.section ?? { id: item.disabled ? "unavailable" : fix ? "quick-fixes" : "intentions" },
+        section: item.section ?? {
+          id: item.disabled ? "unavailable" : item.gutter ? "gutter" : fix ? "quick-fixes" : "intentions",
+        },
       };
     })
     .sort((a, b) => rank(a) - rank(b));
@@ -186,7 +190,9 @@ async function queryCodeActions(
       () => !signal?.aborted,
     );
     if (signal?.aborted) throw cancelled();
-    return result.actions;
+    const profile = inspectionProfile();
+    // The built-in inspection offers its own fix.
+    return result.actions.filter((a) => !areReplaced(profile, a.diagnostics ?? []));
   } finally {
     signal?.removeEventListener("abort", cancel);
   }
@@ -286,7 +292,7 @@ export async function quickFixesAt(
   to: number,
   problem?: Diagnostic,
 ): Promise<EditorQuickFix[]> {
-  const local = contributedQuickFixes(view, from, to).map((fix) => ({ title: fix.label, run: fix.run }));
+  const local = contributedQuickFixes(view, from, to, problem).map((fix) => ({ title: fix.label, run: fix.run }));
   const doc = docOf(view);
   if (!doc) return local;
   try {
@@ -362,6 +368,7 @@ export async function applyCodeAction(view: EditorView, action: EditorQuickFix) 
     showHint(view, action.disabledReason);
     return;
   }
+  if (await applyCreateTypeQuickFix(view, doc, action)) return;
   const client = !action.edit && action.command ? clientCommands.get(action.command.command) : undefined;
   if (client && (await client(view, action.command!.arguments.map(parseArgument), action))) return;
   const before = view.state.doc;
@@ -650,8 +657,9 @@ export function withInspectionControls(view: EditorView, items: ListPopupItem[])
     const submenu = controls(inspections[0]!);
     return items.map((i) => (fixes.includes(i) ? { ...i, submenu } : i));
   }
+  const others = items.filter((i) => !i.gutter);
   return [
-    ...items,
+    ...others,
     ...inspections.map((inspection) => ({
       id: `inspection:${inspection.id}`,
       label: tx`Inspection '${txPart(inspection.name)}' options`,
@@ -660,6 +668,7 @@ export function withInspectionControls(view: EditorView, items: ListPopupItem[])
       run: () => editInspectionSettings(inspection.id),
       submenu: controls(inspection),
     })),
+    ...items.filter((i) => i.gutter),
   ];
 }
 
@@ -732,7 +741,11 @@ export async function showIntentions(view: EditorView) {
 
   const timer = setTimeout(() => {
     // IDEA shows the list while it is still being filled; the rows found locally come first.
-    display(itemsFor([]), true);
+    // Without the gutter mark's, one of which would be selected: Enter meant for a fix must not remove a breakpoint.
+    display(
+      itemsFor([]).filter((i) => !i.gutter),
+      true,
+    );
   }, INTENTIONS_POPUP_DELAY_MS);
 
   const asked = new AbortController();
@@ -1059,7 +1072,8 @@ export function intentionsExtension(): Extension {
     floatingBulb,
     intentionProviders.of((view) => languageSemantics(docOf(view)?.language)?.intentions?.(view) ?? []),
     quickFixProviders.of(
-      (view, from, to) => languageSemantics(docOf(view)?.language)?.quickFixes?.(view, from, to) ?? [],
+      (view, from, to, problem) =>
+        languageSemantics(docOf(view)?.language)?.quickFixes?.(view, from, to, problem) ?? [],
     ),
     asyncIntentionProviders.of(
       async (view, signal) => (await languageSemantics(docOf(view)?.language)?.asyncIntentions?.(view, signal)) ?? [],

@@ -132,6 +132,13 @@ describe("reformatCommitMessage", () => {
     );
   });
 
+  it("keeps author trailers without a space after the colon on their own lines", () => {
+    const message =
+      "Subject\n\nCo-authored-by:Alice Example <alice@example.org>\nacked-by:Bea Example <bea@example.org>";
+    expect(reformatCommitMessage(message, 30)).toBe(message);
+    expect(reformatCommitMessage(message, 120)).toBe(message);
+  });
+
   it("keeps git trailers, including BREAKING CHANGE and Closes #n, in their footer block", () => {
     const trailers = [
       "BREAKING CHANGE: the order book no longer accepts negative quantities at all",
@@ -152,12 +159,14 @@ describe("reformatCommitMessage", () => {
   it.each([
     ["numbered links", ["[1] https://example.com/issues/1", "[2] https://example.com/issues/2"]],
     ["link definitions", ["[1]: https://example.com/a", "[design doc]: <https://example.com/b>"]],
+    ["relative link definitions", ["[guide]: ./docs/guide.md", '[api]: <../api/index.md> "API"']],
     ["short numbered notes", ["[1] The first note", "[2] The second note"]],
     ["footnotes", ["[^1]: The first footnote", "[^2]: The second footnote"]],
     [
       "link definitions with titles",
       ['[1]: https://example.com/a "The first page"', "[2]: https://example.com/b (Second)"],
     ],
+    ["table without outer pipes", ["Case | After", "--- | ---:", "warm | 10 ms", "cold | 20 ms"]],
     ["table rows", ["| Case | Before | After |", "| --- | ---: | ---: |", "| cold start | 1.2 s | 0.4 s |"]],
     [
       "cherry-pick lines",
@@ -172,6 +181,13 @@ describe("reformatCommitMessage", () => {
       ["Subject", "", "A paragraph that needs", "wrapping above the block", "", ...block].join("\n"),
     );
     expect(reformatCommitMessage(["Subject", "", ...block].join("\n"), 200)).toBe(["Subject", "", ...block].join("\n"));
+  });
+
+  it("still reflows prose containing pipes outside a table", () => {
+    const text = "Subject\n\nRun a | b\nthen c | d\nName | Count\n:--- | ---:\nmain | 2\nMore\ntext";
+    expect(reformatCommitMessage(text, 72)).toBe(
+      "Subject\n\nRun a | b then c | d\nName | Count\n:--- | ---:\nmain | 2\nMore text",
+    );
   });
 
   it("leaves links and table rows right below a paragraph alone", () => {
@@ -253,6 +269,34 @@ describe("reformatCommitMessage", () => {
         "(cherry picked from commit list) by hand",
       ].join("\n"),
     );
+  });
+
+  it.each([
+    ["an issue number", "The parser drops the last row, see #1234 for the full report", 35],
+    ["several issue numbers", "This covers the crashes from #12 #345 #6789 and the slow start", 34],
+    ["a quote mark", "The check now accepts values that are > 10 and rejects the others", 38],
+    ["a dash", "The cache is dropped on every save - it was stale after a rebase", 34],
+    ["a year at the end of a sentence", "This has been broken since the summer of 2019. Nobody noticed it", 41],
+  ])("never starts a wrapped line with %s", (_name, body, limit) => {
+    const once = reformatCommitMessage(`Subject\n\n${body}`, limit);
+    const lines = once.split("\n").slice(2);
+    expect(lines.length).toBeGreaterThan(1);
+    for (const line of lines) {
+      expect(line).not.toMatch(/^(?:[#>]|- |\d+\. )/);
+      expect(line.length).toBeLessThanOrEqual(limit);
+    }
+    expect(lines.join(" ")).toBe(body);
+    expect(reformatCommitMessage(once, limit)).toBe(once);
+    expect(reformatCommitMessage(once, 200)).toBe(`Subject\n\n${body}`);
+  });
+
+  it("goes over the limit rather than start a line with an issue number", () => {
+    const url = "https://example.com/a/long/path/to/a/page";
+    expect(reformatCommitMessage(`Subject\n\nSee ${url} #1234 for details`, 30)).toBe(
+      `Subject\n\nSee\n${url} #1234\nfor details`,
+    );
+    // A line that merely looks like a trailer is fine when nothing else fits.
+    expect(reformatCommitMessage(`Subject\n\n${url} issue #1234`, 45)).toBe(`Subject\n\n${url}\nissue #1234`);
   });
 
   it("returns single-line messages unchanged", () => {

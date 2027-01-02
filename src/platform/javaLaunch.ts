@@ -29,8 +29,11 @@ export const JUNIT_RUNNER_MAIN = "ai.openidea.junit.Runner";
 /** Run configuration kinds launched as a JVM main class. */
 export const JVM_APPLICATION_KINDS = ["application", "spring-boot"];
 
-export function isJvmApplication(config: Pick<RunConfig, "kind">): boolean {
-  return JVM_APPLICATION_KINDS.includes(config.kind);
+export function isJvmApplication(config: Pick<RunConfig, "kind" | "args">): boolean {
+  // A JUnit configuration of a project without a build tool starts OpenIDEA's runner itself.
+  return (
+    JVM_APPLICATION_KINDS.includes(config.kind) || (config.kind === "junit" && config.args.includes(JUNIT_RUNNER_MAIN))
+  );
 }
 
 /** Run configuration kinds whose JVM gets the plugins' Java agents (`[[contributes.javaAgents]]`). */
@@ -215,6 +218,7 @@ export function jvmModuleDir(
 /** Recover the classpath module of configurations saved before it was stored separately. */
 export async function findJavaModule(config: RunConfig): Promise<string | null> {
   if (config.module != null) return config.module;
+  if (config.kind === "junit") return config.params?.module && config.params.module !== "." ? config.params.module : "";
   const main = parseJavaArgs(config.args).mainClass;
   if (!main) return null;
   const modules = await classModules(main);
@@ -231,7 +235,7 @@ export async function classModules(binaryName: string): Promise<string[]> {
   const matches = (await Promise.all(names.map((name) => call(commands.findFiles(name, 1000)))))
     .flat()
     .filter((file) => names.includes(file.relPath.split("/").pop()!));
-  const configs = await call(commands.runConfigs());
+  const configs = await call(commands.runConfigs(null));
   const modules = new Set<string>();
   for (const file of matches) {
     // oxlint-disable-next-line no-await-in-loop -- keep read errors in candidate order and hold only one source text at a time

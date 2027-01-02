@@ -4,6 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileStatus } from "@/bindings";
 
 const stage = vi.hoisted(() => vi.fn(async () => ({ status: "ok", data: null })));
+const stageForced = vi.hoisted(() => vi.fn(async () => ({ status: "ok", data: null })));
+const ignoredFiles = vi.hoisted(() =>
+  vi.fn(async (): Promise<{ status: "ok"; data: FileStatus[] }> => ({ status: "ok", data: [] })),
+);
+const confirmDialog = vi.hoisted(() => vi.fn(async () => true));
 const ignore = vi.hoisted(() => vi.fn(async () => ({ status: "ok", data: [] })));
 const notify = vi.hoisted(() => vi.fn());
 const project = vi.hoisted(() => ({ paths: [] as string[] }));
@@ -15,6 +20,8 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     commands: {
       ...real.commands,
       vcsStage: stage,
+      vcsStageForced: stageForced,
+      vcsIgnoredFiles: ignoredFiles,
       vcsAddToIgnore: ignore,
       vcsStatus: async () => ({ status: "ok", data: [] }),
       vcsBranchInfo: async () => ({ status: "ok", data: null }),
@@ -22,6 +29,10 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     },
   };
 });
+vi.mock("../dialogs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../dialogs")>()),
+  confirmDialog,
+}));
 vi.mock("@/workbench/contributions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/workbench/contributions")>()),
   projectViewSelection: () => project.paths,
@@ -50,10 +61,17 @@ const fs = (relPath: string, unstaged: FileStatus["unstaged"]): FileStatus => ({
   renamedFrom: null,
 });
 
+const ignored = (rel: string): FileStatus => ({ ...fs(rel, "ignored"), dir: rel.endsWith("/") });
+
 let unregister: () => void;
 
 beforeEach(() => {
   stage.mockClear();
+  stageForced.mockClear();
+  ignoredFiles.mockReset();
+  ignoredFiles.mockResolvedValue({ status: "ok", data: [] });
+  confirmDialog.mockReset();
+  confirmDialog.mockResolvedValue(true);
   ignore.mockClear();
   notify.mockClear();
   project.paths = [];
@@ -132,6 +150,49 @@ describe("Add to VCS", () => {
     expect(notify).toHaveBeenCalledWith(
       expect.objectContaining({ title: "Nothing to add: the files are already under version control" }),
     );
+  });
+});
+
+describe("Add to VCS of git-ignored paths", () => {
+  it("force-adds a file inside an ignored directory once the user confirms", async () => {
+    ignoredFiles.mockResolvedValueOnce({ status: "ok", data: [ignored("build/")] });
+    project.paths = ["/repo/build/sub/app.js"];
+    await addToVcs().run({ arg: undefined, ctx: { vcsAvailable: true, projectViewFocus: true } });
+    expect(confirmDialog).toHaveBeenCalledWith(expect.objectContaining({ title: "Add Ignored Files to Git" }));
+    expect(stageForced).toHaveBeenCalledWith(["/repo/build/sub/app.js"]);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("adds the unversioned files and skips the ignored ones when the confirmation is declined", async () => {
+    confirmDialog.mockResolvedValueOnce(false);
+    ignoredFiles.mockResolvedValueOnce({ status: "ok", data: [ignored("server.log")] });
+    project.paths = ["/repo/dir", "/repo/server.log"];
+    await addToVcs().run({ arg: undefined, ctx: { vcsAvailable: true, projectViewFocus: true } });
+    expect(confirmDialog).toHaveBeenCalledWith(expect.objectContaining({ title: "Add Ignored Files to Git" }));
+    expect(stage).toHaveBeenCalledWith(["/repo/dir/new.ts", "/repo/dir/sub/n2.ts"]);
+    expect(stageForced).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("keeps a folder's ignored children out of an Add of the folder", async () => {
+    ignoredFiles.mockResolvedValueOnce({ status: "ok", data: [ignored("dir/cache/")] });
+    project.paths = ["/repo/dir"];
+    await addToVcs().run({ arg: undefined, ctx: { vcsAvailable: true, projectViewFocus: true } });
+    expect(ignoredFiles).not.toHaveBeenCalled();
+    expect(stage).toHaveBeenCalledWith(["/repo/dir/new.ts", "/repo/dir/sub/n2.ts"]);
+    expect(stageForced).not.toHaveBeenCalled();
+  });
+
+  it("adds normally when the host cannot report ignored paths", async () => {
+    ignoredFiles.mockResolvedValueOnce({
+      status: "error",
+      error: { kind: "unavailable", message: "vcs_ignored_files is not supported" },
+    } as never);
+    project.paths = ["/repo/dir", "/repo/server.log"];
+    await addToVcs().run({ arg: undefined, ctx: { vcsAvailable: true, projectViewFocus: true } });
+    expect(confirmDialog).not.toHaveBeenCalled();
+    expect(stage).toHaveBeenCalledWith(["/repo/dir/new.ts", "/repo/dir/sub/n2.ts"]);
+    expect(stageForced).not.toHaveBeenCalled();
   });
 });
 

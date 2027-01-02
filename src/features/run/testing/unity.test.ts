@@ -25,6 +25,24 @@ describe("Unity test paths and filters", () => {
     expect(unityTestPath("PlayerMoves")).toEqual(["PlayerMoves"]);
   });
 
+  it.each([
+    ['Game.LevelTests("a.b").Loads', 'Game.LevelTests("a.b")', "Loads"],
+    ['Game.LevelTests("a.b").Loads("c.d",1.5f)', 'Game.LevelTests("a.b")', 'Loads("c.d",1.5f)'],
+    ['LevelTests("a) \\"b.c").Loads', 'LevelTests("a) \\"b.c")', "Loads"],
+    ['Game.LevelTests("C:\\").Loads("x.y")', 'Game.LevelTests("C:\\")', 'Loads("x.y")'],
+    ['Game.LevelTests("a"b.c",2).Loads', 'Game.LevelTests("a"b.c",2)', "Loads"],
+    ["Game.LevelTests('(').Loads", "Game.LevelTests('(')", "Loads"],
+    ["Game.LevelTests(1.5f)+Boss(2).Loads", "Game.LevelTests(1.5f)+Boss(2)", "Loads"],
+    ["Game.LevelTests<Int32>(1).Loads", "Game.LevelTests<Int32>(1)", "Loads"],
+    // Arguments and names of a test alone.
+    ['Game.LevelTests.Loads("a.b")', "Game.LevelTests", 'Loads("a.b")'],
+    ['Game.LevelTests.Loads(").x")', "Game.LevelTests", 'Loads(").x")'],
+    ["Game.LevelTests.adds (1.5) to 2.5", "Game.LevelTests", "adds (1.5) to 2.5"],
+    ["Game.LevelTests.it's (a.b", "Game.LevelTests", "it's (a.b"],
+  ])("keeps the arguments of a parameterized class with the class: %s", (name, cls, method) => {
+    expect(unityTestPath(name)).toEqual([cls, method]);
+  });
+
   it("derives the Unity testName filter for one test, a class or several tests", () => {
     expect(unityTestFilterForPaths([["Game.Tests.PlayerTests", "PlayerDies"]])).toBe(
       "Game.Tests.PlayerTests.PlayerDies",
@@ -37,6 +55,27 @@ describe("Unity test paths and filters", () => {
       ]),
     ).toBe("Game.Tests.PlayerTests");
     expect(unityTestFilterForPaths([])).toBeNull();
+  });
+
+  it("never leaves out a selected test", () => {
+    const filter = (names: string[], current?: string) => unityTestFilterForPaths(names.map(unityTestPath), current);
+    expect(filter(["Game.HitTests.Miss", "Game.BagTests.Full"])).toBe("Game.");
+    expect(filter(["PlayerTests.Dies", "PlatformTests.Falls"])).toBe("Pla");
+    expect(filter(["LevelTests(1).Loads", "LevelTests(2).Loads"])).toBe("LevelTests(");
+    expect(filter(["Game.Outer.Runs", "Game.Outer+Inner.Runs"])).toBe("Game.Outer");
+    expect(unityTestFilterForPaths([["Game.HitTests"], ["Game.HitTests", "Miss"]])).toBe("Game.HitTests");
+    // One filter can't name both: the whole suite runs, or what the configuration's own filter selects.
+    const apart = ["Combat.HitTests.Miss", "Items.BagTests.Full"];
+    expect(filter(apart)).toBe("");
+    expect(filter(apart, " tests. ")).toBe("tests.");
+    expect(filter(apart, "Combat")).toBe("");
+    expect(filter(["Alpha.UI.Menu.Opens", "Assets.UI.Hud.Draws"], ".UI.")).toBe(".UI.");
+    expect(filter(['L("\u{1f600}").Loads', 'L("\u{1f603}").Loads'])).toBe('L("');
+    expect(filter(["MenuTests.Opens", "MenuTests.Closes"], "Tests")).toBe("MenuTests");
+    // A longer filter isn't a narrower one, unless it has the shared part in it.
+    expect(filter(["UI.MenuTests.Opens", "UI.HudTests.Draws"], "Tests")).toBe("UI.");
+    expect(filter(["UI.MenuTests.Opens", "UI.MenuBarTests.Draws"], "Game.UI.Menu")).toBe("UI.Menu");
+    expect(filter(["Game.UI.HudTests.Draws", "Game.Up.HudTests.Draws"], "game.u")).toBe("game.u");
   });
 });
 
@@ -133,5 +172,24 @@ describe("UnityTestRunEvents", () => {
       "Expected: True",
       "Game.Tests.PlayerTests.PlayerDies () (at Assets/Tests/PlayerTests.cs:42)",
     ]);
+  });
+
+  it("prints lines that a failure repeats, once per run", () => {
+    const events = new UnityTestRunEvents(null);
+    const failed = (message: string, stackTrace: string) =>
+      run({
+        results: [{ fullName: "A.B", status: "failed", durationMs: 1, message, stackTrace, location: null }],
+      });
+    const lines = (snapshot: UnityTestRun) =>
+      events.apply(snapshot).flatMap((e) => (e.type === "output" ? e.line : []));
+    expect(lines(failed("- a\n- b\n- a", "at Walk ()\nat Walk ()"))).toEqual([
+      "- a",
+      "- b",
+      "- a",
+      "at Walk ()",
+      "at Walk ()",
+    ]);
+    expect(lines(failed("- a\n- b\n- a", "at Walk ()\nat Walk ()"))).toEqual([]);
+    expect(lines(failed("- a\n- b\n- a", "at Walk ()\nat Walk ()\nat Walk ()"))).toEqual(["at Walk ()"]);
   });
 });

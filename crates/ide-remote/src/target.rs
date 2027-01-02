@@ -398,6 +398,9 @@ fn target_command(
     RemoteCommand { program, args, cwd, env, shell_line: None }
 }
 
+/// What a run says that its target could not run, before the reason.
+pub const CANNOT_RUN: &str = "Cannot run on the target: ";
+
 /// How long Stop waits for the channel to close after `KILL`.
 const KILL_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -488,7 +491,7 @@ impl RemoteRuns {
                 Ok(None) if run.stopping.load(Ordering::Acquire) => "Process finished (stopped)".to_owned(),
                 Ok(None) => "Process finished".to_owned(),
                 Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled => "Process finished (stopped)".to_owned(),
-                Err(e) => format!("Cannot run on the target: {}", e.message),
+                Err(e) => format!("{CANNOT_RUN}{}", e.message),
             };
             on_output(OutputChunk::System { text: format!("\n{message}\n") });
             run.info.lock().running = false;

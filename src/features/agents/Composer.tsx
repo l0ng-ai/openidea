@@ -14,6 +14,8 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -125,6 +127,7 @@ import {
   placesInText,
   imageFromDataUrl,
   matchCommands,
+  matchSubagents,
   mentionOf,
   modeOption,
   nextValue,
@@ -145,6 +148,7 @@ import {
   setReferences,
   touchSuggestion,
 } from "./composerEditor";
+import { formatExtensions } from "./composerFormat";
 import {
   composerImageFiles,
   highestImageNumber,
@@ -188,6 +192,17 @@ const MAX_ITEMS = 12;
 const MAX_OPEN_EDITORS = 5;
 const NO_IMAGES: AgentImage[] = [];
 
+/** The field's own minimum height (mirrors the CSS fallback) and the expanded editor's cap. */
+const MIN_COMPOSER_FIELD_HEIGHT = 44;
+const MAX_COMPOSER_FIELD_HEIGHT = 560;
+const COMPOSER_MAX_VIEWPORT_FRACTION = 0.65;
+const COMPOSER_RESIZE_STEP = 16;
+const COMPOSER_RESIZE_LARGE_STEP = 64;
+
+function clampComposerFieldHeight(height: number, min: number, max: number) {
+  return Math.round(Math.min(max, Math.max(min, height)));
+}
+
 type Section =
   | "command"
   | "skill"
@@ -199,11 +214,12 @@ type Section =
   | "prs"
   | ComposerMention["group"];
 
-/** Who or where `@` can name besides files (a swarm's members, agents, machines): inserted as `@name`. */
+/** Who or where `@` can name besides files (a swarm's members, agents, machines; the agent's subagents). */
 export interface ComposerMention {
-  group: "members" | "agents" | "machines";
-  /** What follows `@`. */
+  group: "members" | "agents" | "machines" | "subagents";
   name: string;
+  /** What choosing it writes, when that isn't `@name`. */
+  insert?: string;
   detail?: string;
   icon?: string;
 }
@@ -253,9 +269,12 @@ const SECTION_TITLES: Record<Section, string> = {
   members: "Members",
   agents: "Agents",
   machines: "Machines",
+  subagents: "Subagents",
 };
 
 const MAX_SESSION_ITEMS = 4;
+/** Someone can have dozens of subagents: the files stay in sight beside them. */
+const MAX_SUBAGENT_ITEMS = 5;
 
 function prIconName(pr: PullRequestSummary) {
   if (pr.state === "merged") return "github-pr-merged" as const;
@@ -491,6 +510,114 @@ export function Composer(props: ComposerProps) {
   const stashes = useAgents((s) => s.stashes);
   const [stashOpen, setStashOpen] = useState(false);
   const stashAnchor = useRef<HTMLButtonElement>(null);
+  const fieldWrapRef = useRef<HTMLDivElement>(null);
+  /** The field height the user dragged out of auto sizing; null means auto height. */
+  const [userHeight, setUserHeight] = useState<number | null>(null);
+  const resizeDrag = useRef<{
+    pointerId: number;
+    startY: number;
+    startHeight: number;
+    lastHeight: number;
+    minHeight: number;
+    maxHeight: number;
+    moved: boolean;
+  } | null>(null);
+
+  const composerFieldMinHeight = () => {
+    const el = fieldWrapRef.current;
+    const min = el ? parseFloat(getComputedStyle(el).minHeight) : Number.NaN;
+    return Number.isFinite(min) && min > 0 ? min : MIN_COMPOSER_FIELD_HEIGHT;
+  };
+
+  const composerFieldMaxHeight = () => {
+    const viewport =
+      window.innerHeight > 0 ? window.innerHeight * COMPOSER_MAX_VIEWPORT_FRACTION : MAX_COMPOSER_FIELD_HEIGHT;
+    return Math.max(MIN_COMPOSER_FIELD_HEIGHT, Math.min(viewport, MAX_COMPOSER_FIELD_HEIGHT));
+  };
+
+  const currentComposerFieldHeight = (minHeight: number) => {
+    if (userHeight != null) return userHeight;
+    const rect = fieldWrapRef.current?.getBoundingClientRect();
+    return rect && rect.height > 0 ? rect.height : minHeight;
+  };
+
+  const applyComposerFieldHeight = (height: number) => {
+    const box = boxRef.current;
+    if (!box) return;
+    box.style.setProperty("--composer-user-height", `${height}px`);
+    box.dataset.resized = "";
+  };
+
+  const resetComposerFieldHeight = () => {
+    const box = boxRef.current;
+    box?.style.removeProperty("--composer-user-height");
+    delete box?.dataset.resized;
+    setUserHeight(null);
+  };
+
+  const nudgeComposerFieldHeight = (delta: number) => {
+    const minHeight = composerFieldMinHeight();
+    const maxHeight = composerFieldMaxHeight();
+    const next = clampComposerFieldHeight(currentComposerFieldHeight(minHeight) + delta, minHeight, maxHeight);
+    applyComposerFieldHeight(next);
+    setUserHeight(next);
+  };
+
+  const startComposerResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const minHeight = composerFieldMinHeight();
+    const maxHeight = composerFieldMaxHeight();
+    const startHeight = clampComposerFieldHeight(currentComposerFieldHeight(minHeight), minHeight, maxHeight);
+    if (expanded) setExpanded(false);
+    resizeDrag.current = {
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      startHeight,
+      lastHeight: startHeight,
+      minHeight,
+      maxHeight,
+      moved: false,
+    };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+
+  const moveComposerResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = resizeDrag.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    // The handle is on the top edge, so dragging up grows the field.
+    const next = clampComposerFieldHeight(drag.startHeight + (drag.startY - e.clientY), drag.minHeight, drag.maxHeight);
+    if (next === drag.lastHeight) return;
+    drag.lastHeight = next;
+    drag.moved = true;
+    applyComposerFieldHeight(next);
+  };
+
+  const finishComposerResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = resizeDrag.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    resizeDrag.current = null;
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+    }
+    if (drag.moved) {
+      applyComposerFieldHeight(drag.lastHeight);
+      setUserHeight(drag.lastHeight);
+    } else {
+      if (userHeight == null) resetComposerFieldHeight();
+      // A plain click is one on the text area, as it is below the grip.
+      if (e.type === "pointerup") viewRef.current?.focus();
+    }
+  };
+
+  const onComposerResizeKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+    e.preventDefault();
+    e.stopPropagation();
+    const step = e.shiftKey ? COMPOSER_RESIZE_LARGE_STEP : COMPOSER_RESIZE_STEP;
+    nudgeComposerFieldHeight(e.key === "ArrowUp" ? step : -step);
+  };
 
   /** Replaces `from`–`to` with `insert` and puts the caret at `caret` (after the insert by default). */
   const replace = useCallback((from: number, to: number, insert: string, caret = from + insert.length) => {
@@ -588,6 +715,7 @@ export function Composer(props: ComposerProps) {
             }),
           ),
           referenceExtensions(),
+          formatExtensions(),
           lineDirectionExtensions(),
           composerImageExtensions(),
           keymap.of([
@@ -757,7 +885,8 @@ export function Composer(props: ComposerProps) {
   };
 
   useEffect(() => {
-    if (props.autoFocus) viewRef.current?.focus();
+    // Arrowing onto New Task should leave focus on the tab, ready for the next arrow.
+    if (props.autoFocus && !document.activeElement?.closest('[data-agent-tabs] [role="tab"]')) viewRef.current?.focus();
   }, [props.autoFocus, id]);
 
   const focus = useAgents((s) => (s.focus?.key === id ? s.focus.seq : 0));
@@ -972,19 +1101,23 @@ export function Composer(props: ComposerProps) {
             .slice(0, MAX_SESSION_ITEMS)
             .map((task) => ({ kind: "session" as const, task }))
         : [];
-      const mentioned: Item[] = [];
-      for (const group of ["members", "agents", "machines"] as const) {
-        const inGroup = (props.mentions ?? []).filter(
-          (m) => m.group === group && (!q || m.name.toLowerCase().includes(q)),
-        );
-        if (inGroup.length)
-          mentioned.push(
-            { kind: "section", source: group },
-            ...inGroup.map((mention) => ({ kind: "mention" as const, mention })),
-          );
-      }
-      if (!sources.length && !matchedSessions.length && !mentioned.length) return files;
-      const out: Item[] = [...mentioned];
+      const offered = (group: ComposerMention["group"]) => (props.mentions ?? []).filter((m) => m.group === group);
+      const sectionOf = (source: ComposerMention["group"], mentions: ComposerMention[]): Item[] =>
+        mentions.length
+          ? [{ kind: "section", source }, ...mentions.map((mention) => ({ kind: "mention" as const, mention }))]
+          : [];
+      const mentioned = (["members", "agents", "machines"] as const).flatMap((group) =>
+        sectionOf(
+          group,
+          offered(group).filter((m) => !q || m.name.toLowerCase().includes(q)),
+        ),
+      );
+      const matchedSubagents = matchSubagents(offered("subagents"), q, MAX_SUBAGENT_ITEMS);
+      const subagents = sectionOf("subagents", matchedSubagents);
+      // Enter keeps choosing the file, unless a subagent's name starts with what was typed.
+      const subagentsFirst = !!matchedSubagents[0]?.name.toLowerCase().startsWith(q);
+      if (!sources.length && !matchedSessions.length && !mentioned.length && !subagents.length) return files;
+      const out: Item[] = subagentsFirst ? [...mentioned, ...subagents] : mentioned;
       if (sources.length) {
         out.push(
           { kind: "section", source: "context" },
@@ -995,6 +1128,7 @@ export function Composer(props: ComposerProps) {
         if (files[0]?.kind === "section") out.push(...files);
         else out.push({ kind: "section", source: "files" }, ...files);
       }
+      if (!subagentsFirst) out.push(...subagents);
       if (matchedSessions.length) {
         out.push({ kind: "section", source: "sessions" }, ...matchedSessions);
       }
@@ -1137,7 +1271,7 @@ export function Composer(props: ComposerProps) {
       return;
     }
     if (item.kind === "mention") {
-      const next = applyCompletion(current, completion, `@${item.mention.name}`);
+      const next = applyCompletion(current, completion, item.mention.insert ?? `@${item.mention.name}`);
       setText(next.text, next.caret);
       setCompletion(null);
       return;
@@ -2026,6 +2160,7 @@ export function Composer(props: ComposerProps) {
     if (!open && expanded && e.key === "Escape") {
       e.stopPropagation();
       setExpanded(false);
+      resetComposerFieldHeight();
       return handled();
     }
     if (!open && !expanded && e.key === "Escape" && props.onEscape) {
@@ -2191,7 +2326,9 @@ export function Composer(props: ComposerProps) {
         fileOver && styles.fileOver,
         props.className,
       )}
+      style={userHeight != null ? ({ "--composer-user-height": `${userHeight}px` } as CSSProperties) : undefined}
       data-agent-composer=""
+      data-resized={userHeight != null ? "" : undefined}
       data-completing={open ? "" : undefined}
       data-expanded={expanded ? "" : undefined}
       data-escape-owner={props.onEscape ? "" : undefined}
@@ -2224,6 +2361,27 @@ export function Composer(props: ComposerProps) {
         }
       }}
     >
+      {!touch && (
+        <div
+          className={styles.resizeHandle}
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label={tx("Resize input")}
+          title={tx("Drag to resize; double-click to reset")}
+          tabIndex={0}
+          onPointerDown={startComposerResize}
+          onPointerMove={moveComposerResize}
+          onPointerUp={finishComposerResize}
+          onPointerCancel={finishComposerResize}
+          onDoubleClick={resetComposerFieldHeight}
+          onKeyDown={onComposerResizeKeyDown}
+          onMouseDown={(e) => {
+            // Dragging leaves the focus where it was.
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+        />
+      )}
       {open && completionAnchor && (
         <Popup
           open
@@ -2295,7 +2453,9 @@ export function Composer(props: ComposerProps) {
                 return (
                   <>
                     <Icon name={item.mention.icon ?? "swarm"} size={16} />
-                    <span className={styles.itemName}>@{item.mention.name}</span>
+                    <span className={styles.itemName}>
+                      {item.mention.insert ? item.mention.name : `@${item.mention.name}`}
+                    </span>
                     {item.mention.detail && <span className={styles.itemDetail}>{item.mention.detail}</span>}
                   </>
                 );
@@ -2490,7 +2650,7 @@ export function Composer(props: ComposerProps) {
           <ImagePreview image={preview} anchor={previewAnchor} onClose={() => setPreview(null)} />
         </div>
       )}
-      <div className={styles.fieldWrap}>
+      <div ref={fieldWrapRef} className={styles.fieldWrap}>
         <div ref={hostRef} className={styles.field} />
         {showExpand && (
           <IconButton
@@ -2504,6 +2664,7 @@ export function Composer(props: ComposerProps) {
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
               setExpanded((v) => !v);
+              resetComposerFieldHeight();
               viewRef.current?.focus();
             }}
           />

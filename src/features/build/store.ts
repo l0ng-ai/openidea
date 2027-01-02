@@ -18,6 +18,7 @@ import { tx } from "@/platform/i18n";
 import {
   call,
   commands,
+  IpcError,
   isCancelled,
   nextRequestId,
   type BuildEvent,
@@ -30,7 +31,15 @@ import {
 } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { workflowSettings, type BuildToolWindowWhen } from "@/platform/workflowSettings";
-import { maybeEditorService, notifications, notifyBuildCompleted, toolWindowService } from "@/workbench/contributions";
+import {
+  maybeEditorService,
+  notifications,
+  notifyBuildCompleted,
+  runBuildStep,
+  toolWindowService,
+  type BuildStep,
+} from "@/workbench/contributions";
+import { confirmEngineChanges } from "./engineChanges";
 import { cancelTask, removeTask, upsertTask, useTasks } from "@/workbench/tasks";
 import {
   appendConsoleLines,
@@ -80,6 +89,7 @@ export interface BuildBackend {
     clear: string[],
     onEvent: (e: BuildEvent) => void,
     cmake: string | null,
+    allowEngineChanges: boolean,
   ): Promise<BuildResult>;
   compileFile(
     file: string,
@@ -119,14 +129,21 @@ export interface BuildBackend {
     clear: string[],
     onEvent: (e: BuildEvent) => void,
   ): Promise<BuildResult>;
+  unrealClean(
+    dir: string,
+    allowEngineChanges: boolean,
+    request: RequestId,
+    clear: string[],
+    onEvent: (e: BuildEvent) => void,
+  ): Promise<BuildResult>;
   cancel(request: RequestId): void;
 }
 
 const tauriBackend: BuildBackend = {
-  run(kind, file, request, clear, onEvent, cmake) {
+  run(kind, file, request, clear, onEvent, cmake, allowEngineChanges) {
     const channel = new Channel<BuildEvent>();
     channel.onmessage = onEvent;
-    return call(commands.buildRun(kind, file, cmake, request, clear, channel));
+    return call(commands.buildRun(kind, file, cmake, allowEngineChanges, request, clear, channel));
   },
   compileFile(file, request, clear, onEvent) {
     const channel = new Channel<BuildEvent>();
@@ -157,6 +174,11 @@ const tauriBackend: BuildBackend = {
     const channel = new Channel<BuildEvent>();
     channel.onmessage = onEvent;
     return call(commands.buildDotnetCommand(file, command, options, request, clear, channel));
+  },
+  unrealClean(dir, allowEngineChanges, request, clear, onEvent) {
+    const channel = new Channel<BuildEvent>();
+    channel.onmessage = onEvent;
+    return call(commands.buildUnrealClean(dir, allowEngineChanges, request, clear, channel));
   },
   cancel(request) {
     void commands.cancelRequest(request);
@@ -312,12 +334,17 @@ export async function startBuild(
   activate = true,
   cmake: string | null = null,
   initialTitle: string | null = null,
+  allowEngineChanges = false,
 ): Promise<BuildResult | null> {
   if (isBuilding() || !useProject.getState().project) return null;
   const request = nextRequestId();
   const taskTitle = initialTitle?.trim() || TITLES[kind];
   const preparing = tx("Preparing build…");
-  const cancel = () => backend.cancel(request);
+  const steps = new AbortController();
+  const cancel = () => {
+    steps.abort();
+    backend.cancel(request);
+  };
   const previous = useBuildRun.getState().files;
   useBuildRun.setState({
     ...INITIAL,
@@ -334,13 +361,19 @@ export async function startBuild(
   setContext(BUILD_RUNNING, true);
   showBuildWindow("start", activate);
   upsertTask({ id: BUILD_TASK_ID, title: taskTitle, message: preparing, fraction: null, done: false, cancel });
-  return executeBuild(
+  const result = await executeBuild(
     request,
     taskTitle,
     { kind, file, userInitiated: activate },
-    (files, onEvent) => backend.run(kind, file, request, files, onEvent, cmake),
+    (files, onEvent) => backend.run(kind, file, request, files, onEvent, cmake, allowEngineChanges),
     cancel,
+    // A CMake target is not a build of the project.
+    cmake === null
+      ? (when, onProgress) => runBuildStep({ when, kind, file, signal: steps.signal, onProgress })
+      : undefined,
   );
+  if (!result?.engineChanges || !(await confirmEngineChanges(result.engineChanges, kind))) return result;
+  return startBuild(kind, file, activate, cmake, initialTitle, true);
 }
 
 /**
@@ -367,9 +400,9 @@ export async function startCompileFile(file: string, activate = true): Promise<B
   );
 }
 
-/** A `dotnet` command on one solution or project file, shown as a build. */
-async function startDotnetTask(
-  kind: DotnetTask,
+/** A command on one solution, project file or folder, shown as a build. */
+async function startCommandTask(
+  kind: CommandTask,
   taskTitle: string,
   file: string,
   state: Pick<Partial<BuildState>, "formatVerify" | "publishOptions" | "dotnetCommand" | "rerunAction">,
@@ -395,14 +428,14 @@ async function startDotnetTask(
 
 /** Run dotnet format on a solution or project. */
 export function startDotnetFormat(file: string, verify: boolean): Promise<BuildResult | null> {
-  return startDotnetTask("dotnetFormat", "dotnet format", file, { formatVerify: verify }, (request, files, onEvent) =>
+  return startCommandTask("dotnetFormat", "dotnet format", file, { formatVerify: verify }, (request, files, onEvent) =>
     backend.dotnetFormat(file, verify, request, files, onEvent),
   );
 }
 
 /** Run dotnet publish on a project. */
 export function startDotnetPublish(file: string, options: string[]): Promise<BuildResult | null> {
-  return startDotnetTask(
+  return startCommandTask(
     "dotnetPublish",
     "dotnet publish",
     file,
@@ -419,14 +452,14 @@ export function startDotnetEf(
   args: string[],
   rerun: string,
 ): Promise<BuildResult | null> {
-  return startDotnetTask("dotnetEf", "dotnet ef", file, { rerunAction: rerun }, (request, files, onEvent) =>
+  return startCommandTask("dotnetEf", "dotnet ef", file, { rerunAction: rerun }, (request, files, onEvent) =>
     backend.dotnetEf(file, startup, framework, args, request, files, onEvent),
   );
 }
 
 /** Render the T4 template `file` with `t4`; `rerun` is the action the Build window's rerun button runs. */
 export function startDotnetT4(file: string, rerun: string): Promise<BuildResult | null> {
-  return startDotnetTask("dotnetT4", "t4", file, { rerunAction: rerun }, (request, files, onEvent) =>
+  return startCommandTask("dotnetT4", "t4", file, { rerunAction: rerun }, (request, files, onEvent) =>
     backend.dotnetT4(file, request, files, onEvent),
   );
 }
@@ -437,7 +470,7 @@ export function startDotnetCommand(
   command: DotnetCommand,
   options: string[],
 ): Promise<BuildResult | null> {
-  return startDotnetTask(
+  return startCommandTask(
     command === "build" ? "dotnetBuild" : command === "clean" ? "dotnetClean" : "dotnetRestore",
     `dotnet ${command}`,
     file,
@@ -446,8 +479,21 @@ export function startDotnetCommand(
   );
 }
 
-/** Notification titles of the dotnet tasks; `null` reports errors and warnings like a build. */
-const DOTNET_SUMMARIES = {
+/** Clean the Unreal Engine project in `dir`. */
+export async function startUnrealClean(dir: string, allowEngineChanges = false): Promise<BuildResult | null> {
+  const result = await startCommandTask(
+    "unrealClean",
+    "Clean",
+    dir,
+    { rerunAction: "build.cleanProject" },
+    (request, files, onEvent) => backend.unrealClean(dir, allowEngineChanges, request, files, onEvent),
+  );
+  if (!result?.engineChanges || !(await confirmEngineChanges(result.engineChanges, "clean"))) return result;
+  return startUnrealClean(dir, true);
+}
+
+/** Notification titles of the command tasks; `null` reports errors and warnings like a build. */
+const TASK_SUMMARIES = {
   dotnetFormat: ["dotnet format completed", "dotnet format failed"],
   dotnetPublish: ["dotnet publish completed", "dotnet publish failed"],
   dotnetBuild: null,
@@ -455,9 +501,10 @@ const DOTNET_SUMMARIES = {
   dotnetRestore: ["dotnet restore completed", "dotnet restore failed"],
   dotnetEf: ["dotnet ef completed", "dotnet ef failed"],
   dotnetT4: ["t4 completed", "t4 failed"],
+  unrealClean: ["Clean completed", "Clean failed"],
 } as const;
-type DotnetTask = keyof typeof DOTNET_SUMMARIES;
-const isDotnetTask = (kind: string): kind is DotnetTask => kind in DOTNET_SUMMARIES;
+type CommandTask = keyof typeof TASK_SUMMARIES;
+const isCommandTask = (kind: string): kind is CommandTask => kind in TASK_SUMMARIES;
 
 /** The latest build: its channel may still deliver output after its result (see `executeBuild`). */
 let currentBuild: RequestId | null = null;
@@ -466,9 +513,10 @@ let currentBuild: RequestId | null = null;
 async function executeBuild(
   request: RequestId,
   taskTitle: string,
-  meta: { kind: "compileFile" | DotnetTask | BuildKind; file: string | null; userInitiated: boolean },
+  meta: { kind: "compileFile" | CommandTask | BuildKind; file: string | null; userInitiated: boolean },
   invoke: (previous: string[], onEvent: (e: BuildEvent) => void) => Promise<BuildResult>,
   cancel: () => void,
+  runStep?: (when: BuildStep["when"], onProgress: BuildStep["onProgress"]) => Promise<boolean> | undefined,
 ): Promise<BuildResult | null> {
   const ownsBuild = () => useBuildRun.getState().request === request;
   currentBuild = request;
@@ -506,13 +554,35 @@ async function executeBuild(
     timer ??= setTimeout(flush, 16);
   };
 
+  const step = (when: BuildStep["when"]) =>
+    runStep?.(when, (message) => onEvent({ kind: "progress", message, fraction: null }))?.then((ok) => {
+      if (!ok) throw new IpcError({ kind: "cancelled", message: "Build cancelled" });
+    });
+
   let result: BuildResult | null = null;
+  // Files that still have diagnostics if a step ends the build: the next build clears them.
+  let diagnosed = useBuildRun.getState().files;
   try {
-    result = await invoke(useBuildRun.getState().files, onEvent);
+    const before = step("before");
+    if (before) {
+      await before;
+      if (!ownsBuild()) return null;
+    }
+    const clear = diagnosed;
+    diagnosed = [];
+    const built = await invoke(clear, onEvent);
     if (!ownsBuild()) return null;
+    if (built.success) {
+      diagnosed = messageFiles(built.messages);
+      await step("after");
+      if (!ownsBuild()) return null;
+    }
+    result = built;
     flush();
     finished = true;
-    const status: BuildStatus = result.success ? "success" : "failed";
+    // It waits for the user's answer: not a failure.
+    const stopped = !!result.engineChanges;
+    const status: BuildStatus = result.success ? "success" : stopped ? "cancelled" : "failed";
     useBuildRun.setState({
       status,
       title: result.title,
@@ -522,7 +592,8 @@ async function executeBuild(
       files: messageFiles(result.messages),
       message: null,
     });
-    const fixed = isDotnetTask(meta.kind) ? DOTNET_SUMMARIES[meta.kind] : null;
+    if (stopped) return result;
+    const fixed = isCommandTask(meta.kind) ? TASK_SUMMARIES[meta.kind] : null;
     const summary = fixed ? fixed[result.success ? 0 : 1] : finishSummary(result);
     const offerOutput =
       !result.success || result.warnings > 0 || (meta.userInitiated && !getContext()["toolWindow.build.visible"]);
@@ -539,7 +610,7 @@ async function executeBuild(
     if (result.success) {
       // The .NET tool window's other commands leave nothing for listeners (HotSwap, deployment,
       // the Unit Tests window) to pick up; its Build does.
-      if (!isDotnetTask(meta.kind) || meta.kind === "dotnetBuild")
+      if (!isCommandTask(meta.kind) || meta.kind === "dotnetBuild")
         notifyBuildCompleted({
           kind: meta.kind === "dotnetBuild" ? "build" : meta.kind,
           file: meta.file,
@@ -555,13 +626,13 @@ async function executeBuild(
     flush();
     finished = true;
     if (isCancelled(e)) {
-      useBuildRun.setState({ status: "cancelled", files: [], message: null });
+      useBuildRun.setState({ status: "cancelled", files: diagnosed, message: null });
     } else {
       const recovery = goSdkRecovery(e);
       const text = recovery?.body ?? (e instanceof Error ? e.message : String(e));
       useBuildRun.setState((s) => ({
         status: "failed",
-        files: [],
+        files: diagnosed,
         message: null,
         ...withOutput(s, `${text}\n`, "err"),
         messages: [...s.messages, { severity: "error", text, path: null, range: null, code: null }],

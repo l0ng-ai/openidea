@@ -25,7 +25,7 @@ import { findChangedRanges, setFindOpen } from "@/editor/core/cm/find";
 import { ensureSyntaxTree, foldedRanges, foldState, highlightingFor, syntaxTree } from "@codemirror/language";
 import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
 import { syntaxHighlightField } from "@/editor/core/cm/syntaxHighlight";
-import { LINE_INSET } from "@/editor/core/cm/lineInset";
+import { columnWidth, LINE_INSET } from "@/editor/core/cm/lineInset";
 import {
   closeHoverTooltips,
   Decoration,
@@ -126,8 +126,8 @@ import {
 import { featureBackoff } from "./availability";
 import { foregroundStarted } from "./foreground";
 import { currentGesture, lastGesture, nextGesture } from "./gesture";
-import { requestHover, showPhpConstructDocumentation } from "./hover";
 import { declarationSummary, renderCode } from "./markdown";
+import { languageSemantics } from "./semantic/languages";
 import { enclosingType } from "@/editor/navigation/lineMarkers";
 import { isPythonPath, projectPythonHierarchy, pythonImplementationTargets } from "@/editor/navigation/pythonHierarchy";
 import { importBindings } from "@/editor/navigation/inheritanceGraph";
@@ -141,6 +141,7 @@ import {
   isNavigationHoverGesture,
   onNavigationModifier,
   navigationModifierHeld,
+  pointerTarget,
 } from "@/platform/navigationModifier";
 import { create } from "zustand";
 import { tx } from "@/platform/i18n";
@@ -155,9 +156,13 @@ import {
   invalidateConfigurationNavigation,
   isConfigurationDocument,
   requestNavigation,
+  definitionOriginAt,
 } from "./configurationNavigation";
 
 const highlightsBackoff = featureBackoff();
+
+/** Quick documentation brings completion and the intentions along: a window without them loads it on demand. */
+const loadHover = () => import("./hover");
 
 export async function navigateTo(loc: Location) {
   await openCodeLocation(loc.path, { line: loc.range.start.line, col: loc.range.start.col });
@@ -1004,7 +1009,11 @@ async function gotoResolved(
       return (await own[index]!(view, offset, superseded)) || (!superseded() && anyHandled(index + 1));
     };
     if (await anyHandled(0)) return;
-    if (showPhpConstructDocumentation(view, offset)) return;
+    if (languageSemantics(docOf(view)?.language)?.constructAt?.(view.state, offset)) {
+      const { showPhpConstructDocumentation } = await loadHover();
+      if (!superseded()) showPhpConstructDocumentation(view, offset);
+      return;
+    }
     const before = view.state.doc;
     const plugin = await contributedNavigation(view, offset).catch(() => null);
     if (view.state.doc !== before || superseded()) return;
@@ -1612,6 +1621,8 @@ function linkAt(view: EditorView, x: number, y: number): { from: number; to: num
   const text =
     (doc && !doc.virtual && workflowUsesAt(view.state.doc, pos, doc.path)) || textReference(view.state.doc, pos);
   if (text) return { from: text.from, to: text.to, link: true };
+  const origin = definitionOriginAt(view, pos);
+  if (origin) return { from: origin.from, to: origin.to, link: false };
   const word = navigationWord(view, pos);
   return word && word.from < word.to ? { from: word.from, to: word.to, link: false } : null;
 }
@@ -1713,8 +1724,14 @@ const linkPlugin = ViewPlugin.fromClass(
     constructor(readonly view: EditorView) {
       // Window-wide, so ⌘/Ctrl over an unfocused editor underlines too; released anywhere clears it.
       const offModifier = onNavigationModifier((held) => {
+        if (held && this.last && !view.dom.contains(pointerTarget())) this.last = null;
         if (!held || this.last) this.show(held);
       });
+      // Switching apps can skip mouseleave, even when no modifier was held.
+      const onBlur = () => {
+        this.last = null;
+      };
+      window.addEventListener("blur", onBlur);
       this.offProviders = onNavigationProvidersChanged(() => {
         if (this.disposed) return;
         this.probeVersion++;
@@ -1734,6 +1751,7 @@ const linkPlugin = ViewPlugin.fromClass(
       view.contentDOM.addEventListener("webkitmouseforcedown", onForceDown);
       this.off = () => {
         offModifier();
+        window.removeEventListener("blur", onBlur);
         view.contentDOM.removeEventListener("webkitmouseforcedown", onForceDown);
       };
     }
@@ -1881,9 +1899,14 @@ const linkPlugin = ViewPlugin.fromClass(
         (!hit.result || !config || hasConfigurationNavigation(view, target.from))
       ) {
         const found = hit.result;
+        const origin = definitionOriginAt(view, target.from);
         this.set(
           found
-            ? { from: found.plugin?.from ?? target.from, to: found.plugin?.to ?? target.to, info: found.info }
+            ? {
+                from: origin?.from ?? found.plugin?.from ?? target.from,
+                to: origin?.to ?? found.plugin?.to ?? target.to,
+                info: found.info,
+              }
             : null,
         );
         return;
@@ -1920,21 +1943,33 @@ const linkPlugin = ViewPlugin.fromClass(
           clearTimeout(this.probeTimer);
           if (this.probed.size >= 128) this.probed.delete(this.probed.keys().next().value!);
           this.probed.set(key, { result, at: Date.now() });
+          const origin = definitionOriginAt(view, target.from);
+          if (origin) this.probed.set(`${origin.from}:${origin.to}`, { result, at: Date.now() });
           if (this.probing !== key) return;
           this.probing = null;
           if (!result) this.set(null);
           if (result) {
-            this.set({ from: result.plugin?.from ?? target.from, to: result.plugin?.to ?? target.to, info: null });
+            const from = origin?.from ?? result.plugin?.from ?? target.from;
+            const to = origin?.to ?? result.plugin?.to ?? target.to;
+            if (origin) this.hovered = `${from}:${to}`;
+            this.set({ from, to, info: null });
             // Configuration navigation is a link gesture. Plain hover still
             // shows schema/type documentation; do not cover the key with it here.
             if (result.plugin || isConfigurationDocument(view)) return;
             // Documentation must never delay the link cursor or underline.
-            void requestHover(view, target.from)
+            const stale = () => this.disposed || view.state.doc !== docAt || this.probeVersion !== version;
+            void loadHover()
+              .then(({ requestHover }) => (stale() ? null : requestHover(view, target.from)))
               .then((hover) => {
-                if (this.disposed || view.state.doc !== docAt || this.probeVersion !== version || !hover) return;
+                if (stale() || !hover) return;
                 const info = declarationSummary(hover.contents);
                 this.probed.set(key, { result: { info }, at: Date.now() });
-                this.set({ from: target.from, to: target.to, info });
+                const origin = definitionOriginAt(view, target.from);
+                this.set({
+                  from: origin?.from ?? target.from,
+                  to: origin?.to ?? target.to,
+                  info,
+                });
               })
               .catch(() => {});
           }
@@ -2076,7 +2111,7 @@ function highlightDeco(doc: Text, tabSize: number, items: readonly HighlightItem
     const col = countColumn(first.text.slice(0, i.from - first.from), tabSize);
     const tail = Decoration.line({
       class: i.kind === "write" ? "cm-lsp-occurrence-tail cm-lsp-occurrence-tail-write" : "cm-lsp-occurrence-tail",
-      attributes: { style: `--lsp-occurrence-from: calc(${LINE_INSET}px + ${col}ch)` },
+      attributes: { style: `--lsp-occurrence-from: calc(${LINE_INSET}px + ${columnWidth(col)})` },
     });
     out.push(tail.range(first.from), lineText[i.kind].range(i.from, last.from));
     for (let n = first.number + 1; n < last.number; n++) out.push(fullLines[i.kind].range(doc.line(n).from));

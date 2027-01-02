@@ -92,7 +92,9 @@ impl PluginWorkspace for TestWorkspace {
     }
 
     fn run_configuration(&self, _client: &str, plugin: &str, id: &str) -> Result<ide_run::RunConfig, HostError> {
-        if !(plugin == "execution" && matches!(id, "detected" | "dynamic") || plugin == "api14" && id == "tests") {
+        if !(plugin == "execution" && matches!(id, "detected" | "dynamic" | "built")
+            || plugin == "api14" && id == "tests")
+        {
             return Err(HostError::NotFound(id.into()));
         }
         Ok(ide_run::RunConfig {
@@ -2090,7 +2092,14 @@ fn crashes_restart_with_backoff_until_the_circuit_opens() {
     assert!(!info.contributions.is_empty(), "contributions stay while it can restart");
     let events = f.take_events();
     assert!(events.iter().any(|(client, e)| client.as_deref() == Some("main")
-        && matches!(e, PluginEvent::Notification { level: NotificationLevel::Warning, title, .. } if title.contains("crashed"))));
+        && matches!(
+            e,
+            PluginEvent::FailureNotice {
+                disabled: false,
+                failure: PluginFailure { kind: PluginFailureKind::Crash, reportable: true, .. },
+                ..
+            }
+        )));
 
     // Backing off, then a fresh instance; a call that returns resets the count.
     assert!(f.run("misbehave", "echo", Some("x")).unwrap_err().contains("restarts in"));
@@ -2121,13 +2130,16 @@ fn crashes_restart_with_backoff_until_the_circuit_opens() {
     assert!(info.enabled, "failure is per session, not persisted");
     assert!(info.contributions.is_empty(), "a failed plugin's contributions are withdrawn");
     let events = f.take_events();
-    assert!(events.iter().any(|(_, e)| matches!(e,
-        PluginEvent::Notification { level: NotificationLevel::Error, title, .. } if title.contains("was disabled"))));
+    assert!(events.iter().any(|(_, e)| matches!(
+        e,
+        PluginEvent::FailureNotice {
+            disabled: true,
+            failure: PluginFailure { kind: PluginFailureKind::Crash, reportable: true, .. },
+            ..
+        }
+    )));
     assert_eq!(
-        events
-            .iter()
-            .filter(|(_, e)| matches!(e, PluginEvent::Notification { level: NotificationLevel::Warning, .. }))
-            .count(),
+        events.iter().filter(|(_, e)| matches!(e, PluginEvent::FailureNotice { disabled: false, .. })).count(),
         1,
         "one crash notice per streak"
     );
@@ -5407,13 +5419,13 @@ version = "1.0.0"
 engines.openidea = "^1.16"
 
 [capabilities]
-optional = ["net:example.com", "net:*.games.test"]
+optional = ["net:example.com", "net:*.games.test", "net:localhost", "net:127.0.0.1"]
 
 [[contributes.views]]
 id = "hall"
 title = "Hall"
 web = "hall/index.html"
-frames = ["https://example.com/", "https://play.games.test:8443", "https://example.com"]
+frames = ["https://example.com/", "https://play.games.test:8443", "https://example.com", "http://localhost:*", "http://127.0.0.1:*"]
 
 [[contributes.views]]
 id = "panel"
@@ -5426,19 +5438,34 @@ web = "panel/index.html"
     assert_eq!(info.status, PluginStatus::Static, "{:?}", info.error);
     assert_eq!(
         f.host.ui_items("views").iter().find(|v| v.decl["id"] == "hall").unwrap().decl["frames"],
-        serde_json::json!(["https://example.com", "https://play.games.test:8443"])
+        serde_json::json!([
+            "https://example.com",
+            "https://play.games.test:8443",
+            "http://localhost:*",
+            "http://127.0.0.1:*"
+        ])
     );
     let page = f.host.web_page("frame-demo", "hall").unwrap();
     let rev = page.path.strip_prefix("frame-demo/").unwrap().split_once('/').unwrap().0.to_owned();
     let frames = |path: &str| f.host.web_file("frame-demo", &format!("{rev}/{path}")).unwrap().frames;
-    let both = Some(vec!["https://example.com".to_owned(), "https://play.games.test:8443".to_owned()]);
+    let all = Some(
+        ["https://example.com", "https://play.games.test:8443", "http://localhost:*", "http://127.0.0.1:*"]
+            .map(str::to_owned)
+            .to_vec(),
+    );
     // Every page in the declaring view's directory, not its other files nor another view's pages.
-    assert_eq!(frames("hall/index.html"), both);
-    assert_eq!(frames("hall/rules.html"), both);
+    assert_eq!(frames("hall/index.html"), all);
+    assert_eq!(frames("hall/rules.html"), all);
     assert_eq!(frames("hall/app.js"), None);
     assert_eq!(frames("panel/index.html"), None);
 
     // Only what the user granted: declining a host takes it out of the policy.
+    f.host.set_capability("frame-demo", "net:localhost", false).unwrap();
+    assert_eq!(
+        frames("hall/index.html"),
+        Some(["https://example.com", "https://play.games.test:8443", "http://127.0.0.1:*"].map(str::to_owned).to_vec())
+    );
+    f.host.set_capability("frame-demo", "net:127.0.0.1", false).unwrap();
     f.host.set_capability("frame-demo", "net:example.com", false).unwrap();
     assert_eq!(frames("hall/index.html"), Some(vec!["https://play.games.test:8443".to_owned()]));
     f.host.set_capability("frame-demo", "net:*.games.test", false).unwrap();
@@ -8189,9 +8216,37 @@ fn net_ask_session_hosts_are_ephemeral_and_cleared_with_plugin_grants() {
 
 /// Sets a plugin's global setting value in the test workspace.
 fn set_setting(f: &Fixture, plugin: &str, value: &str) {
-    let mut map = serde_json::Map::new();
-    map.insert("server".into(), serde_json::Value::String(value.into()));
-    f.workspace.global_settings.lock().insert(plugin.to_owned(), map);
+    set_setting_value(f, plugin, "server", serde_json::Value::String(value.into()));
+}
+
+fn set_setting_value(f: &Fixture, plugin: &str, key: &str, value: serde_json::Value) {
+    f.workspace.global_settings.lock().entry(plugin.to_owned()).or_default().insert(key.to_owned(), value);
+}
+
+fn approved_setting_hosts(f: &Fixture, id: &str) -> Vec<String> {
+    f.host.info_of(id).unwrap().net_settings.into_iter().filter(|row| !row.http).filter_map(|row| row.host).collect()
+}
+
+fn pending_setting_hosts(f: &Fixture, id: &str) -> Vec<String> {
+    f.host.info_of(id).unwrap().net_settings.into_iter().filter(|row| !row.http).filter_map(|row| row.pending).collect()
+}
+
+/// A copy of `net-setting` whose `net:setting:` grant names `key` and whose
+/// schema is `settings`.
+fn net_setting_package(dir: &Path, name: &str, key: &str, settings: &str) -> PathBuf {
+    let pkg = dir.join(name);
+    copy_dir(&sample("net-setting"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replace("net:setting:server", &format!("net:setting:{key}"))
+            .replace("net.http:setting:server", &format!("net.http:setting:{key}"))
+            .replace("^1.18", "^1.28"),
+    )
+    .unwrap();
+    std::fs::write(pkg.join("settings.json"), settings).unwrap();
+    pkg
 }
 
 fn net_setting_of<'a>(info: &'a PluginInfo, setting: &str) -> Option<&'a PluginNetSetting> {
@@ -8230,6 +8285,44 @@ fn listing_plugins_while_grants_change_does_not_deadlock() {
     done_rx.recv_timeout(Duration::from_secs(60)).expect("plugin listing deadlocked");
     changer.join().unwrap();
     lister.join().unwrap();
+}
+
+#[test]
+fn setting_hosts_are_independent_and_removed_hosts_need_fresh_consent() {
+    for remote in [false, true] {
+        let f = fixture(Limits::default());
+        if remote {
+            f.host.set_net_hosts_session_only();
+        }
+        let id = "netsetting";
+        f.install(&sample("net-setting"));
+        let approved = || {
+            f.host
+                .info_of(id)
+                .unwrap()
+                .net_settings
+                .into_iter()
+                .filter(|row| !row.http)
+                .filter_map(|row| row.host)
+                .collect::<Vec<_>>()
+        };
+        let list = "https://A.example/path\nb.example a.example";
+        set_setting(&f, id, list);
+        assert_eq!(f.host.net_setting_host(id, "server", list).unwrap(), "a.example b.example");
+        assert!(f.host.net_setting_host(id, "server", "a.example *").unwrap_err().message.contains("item 2"));
+        for host in ["a.example", "b.example"] {
+            f.host.approve_net_setting(id, "server", false, host).unwrap();
+        }
+        set_setting(&f, id, "b.example https://a.example/changed c.example");
+        assert_eq!(approved(), ["a.example", "b.example"]);
+        assert!(f.host.approve_net_setting(id, "server", false, "d.example").is_err());
+        f.host.forget_net_setting(id, "server:a.example", false).unwrap();
+        assert_eq!(approved(), ["b.example"]);
+        set_setting(&f, id, "c.example");
+        assert!(approved().is_empty());
+        set_setting(&f, id, list);
+        assert!(approved().is_empty());
+    }
 }
 
 /// `net:setting:` grants: the host is approved in Settings, materializes while
@@ -8272,7 +8365,13 @@ fn net_setting_grants_approve_replace_and_clear_with_the_setting() {
     assert_eq!(seen.lock().len(), 2);
     assert!(!f.take_events().iter().any(|(_, e)| matches!(e, PluginEvent::PromptRequested { .. })));
     assert_eq!(
-        Ledger::load(&f.plugins_dir).get(&subject).unwrap().setting_hosts.get("net:setting:server").map(String::as_str),
+        Ledger::load(&f.plugins_dir)
+            .get(&subject)
+            .unwrap()
+            .setting_hosts
+            .get("net:setting:server")
+            .and_then(|set| set.first())
+            .map(String::as_str),
         Some("127.0.0.1")
     );
 
@@ -8293,6 +8392,9 @@ fn net_setting_grants_approve_replace_and_clear_with_the_setting() {
     assert!(!f.take_events().iter().any(|(_, e)| matches!(e, PluginEvent::PromptRequested { .. })));
     assert_eq!(seen.lock().len(), 2);
 
+    // The running actor must not retain a stale setting-derived host.
+    let err = f.run("netsetting", "fetch", Some(&url)).unwrap_err();
+    assert!(err.contains("not granted"), "{err}");
     // The old host no longer materializes either: it is not the setting's value.
     f.host.set_enabled("netsetting", false).unwrap();
     f.host.set_enabled("netsetting", true).unwrap();
@@ -8307,7 +8409,13 @@ fn net_setting_grants_approve_replace_and_clear_with_the_setting() {
     assert_eq!(entry.host.as_deref(), Some("jira.corp.example"));
     assert_eq!(entry.pending, None);
     assert_eq!(
-        Ledger::load(&f.plugins_dir).get(&subject).unwrap().setting_hosts.get("net:setting:server").map(String::as_str),
+        Ledger::load(&f.plugins_dir)
+            .get(&subject)
+            .unwrap()
+            .setting_hosts
+            .get("net:setting:server")
+            .and_then(|set| set.first())
+            .map(String::as_str),
         Some("jira.corp.example")
     );
     // And the old loopback host stays denied now.
@@ -8482,6 +8590,103 @@ fn a_setting_grant_needs_a_string_setting_in_the_own_schema() {
     .unwrap();
     let err = f.host.install_from_dir(&pkg, &Consent::all()).unwrap_err();
     assert!(err.message.contains("net:setting:server") && err.message.contains("string"), "{err:?}");
+}
+
+/// `net:setting:` may name a string array: each item is one host (#15245).
+#[test]
+fn net_setting_reads_hosts_from_a_string_array() {
+    let f = fixture(Limits::default());
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = net_setting_package(
+        dir.path(),
+        "net-setting-array",
+        "servers",
+        r#"{"properties":{"servers":{"type":"array","title":"Servers","default":[],"items":{"type":"string"}}}}"#,
+    );
+    f.install(&pkg);
+    let list = serde_json::json!(["https://A.example/path", "b.example", "a.example", ""]);
+    set_setting_value(&f, "netsetting", "servers", list.clone());
+    assert_eq!(f.host.net_setting_host("netsetting", "servers", &list.to_string()).unwrap(), "a.example b.example");
+    assert!(
+        f.host
+            .net_setting_host("netsetting", "servers", r#"["a.example","*"]"#)
+            .unwrap_err()
+            .message
+            .contains("item 2")
+    );
+    for host in ["a.example", "b.example"] {
+        f.host.approve_net_setting("netsetting", "servers", false, host).unwrap();
+    }
+    assert_eq!(approved_setting_hosts(&f, "netsetting"), ["a.example", "b.example"]);
+}
+
+/// Older IDEs refuse an array source, so a plugin that uses one says which API it needs.
+#[test]
+fn a_setting_grant_from_an_array_needs_api_1_28() {
+    let f = fixture(Limits::default());
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = net_setting_package(
+        dir.path(),
+        "net-setting-old",
+        "servers",
+        r#"{"properties":{"servers":{"type":"array","title":"Servers","default":[],"items":{"type":"string"}}}}"#,
+    );
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap().replace("^1.28", "^1.27");
+    std::fs::write(&manifest, text).unwrap();
+    let err = f.host.install_from_dir(&pkg, &Consent::all()).unwrap_err();
+    assert!(err.message.contains("1.28"), "{err:?}");
+}
+
+/// Object tables take hosts only from `"format": "uri"` columns; username and
+/// password are never hosts, and editing them or reordering rows keeps approvals.
+#[test]
+fn net_setting_reads_uri_columns_and_keeps_approvals_across_other_edits() {
+    let f = fixture(Limits::default());
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = net_setting_package(
+        dir.path(),
+        "net-setting-table",
+        "servers",
+        r#"{"properties":{"servers":{"type":"array","title":"Servers","default":[],"items":{"type":"object","properties":{"url":{"type":"string","title":"URL","format":"uri","default":""},"username":{"type":"string","title":"Username","default":""},"password":{"type":"string","title":"Password","default":""}}}}}}"#,
+    );
+    f.install(&pkg);
+    let rows = serde_json::json!([
+        {"url": "https://A.example/path", "username": "alice.example", "password": "https://secret.example/"},
+        {"url": "b.example", "username": "bob", "password": "p"},
+        {"url": "", "username": "empty.example", "password": ""}
+    ]);
+    set_setting_value(&f, "netsetting", "servers", rows.clone());
+    assert_eq!(f.host.net_setting_host("netsetting", "servers", &rows.to_string()).unwrap(), "a.example b.example");
+    assert_eq!(pending_setting_hosts(&f, "netsetting"), ["a.example", "b.example"]);
+    for host in ["a.example", "b.example"] {
+        f.host.approve_net_setting("netsetting", "servers", false, host).unwrap();
+    }
+    assert_eq!(approved_setting_hosts(&f, "netsetting"), ["a.example", "b.example"]);
+
+    let edited = serde_json::json!([
+        {"url": "b.example", "username": "robert", "password": "changed"},
+        {"url": "https://a.example/other", "username": "alice.example", "password": "n3w"},
+        {"url": "", "username": "empty.example", "password": "x"}
+    ]);
+    set_setting_value(&f, "netsetting", "servers", edited);
+    assert_eq!(approved_setting_hosts(&f, "netsetting"), ["a.example", "b.example"]);
+    assert!(pending_setting_hosts(&f, "netsetting").is_empty());
+}
+
+/// An object table without a `uri` column cannot supply `net:setting:` hosts.
+#[test]
+fn a_setting_grant_array_table_needs_a_uri_column() {
+    let f = fixture(Limits::default());
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = net_setting_package(
+        dir.path(),
+        "net-setting-no-uri",
+        "servers",
+        r#"{"properties":{"servers":{"type":"array","title":"Servers","default":[],"items":{"type":"object","properties":{"url":{"type":"string","title":"URL","default":""},"username":{"type":"string","default":""}}}}}}"#,
+    );
+    let err = f.host.install_from_dir(&pkg, &Consent::all()).unwrap_err();
+    assert!(err.message.contains("net:setting:servers") && err.message.contains("uri"), "{err:?}");
 }
 
 /// `fs.read:setting:<key>` grants: require a `string` setting in the plugin's own schema,
@@ -9098,6 +9303,17 @@ fn api14_stage3_configurations_test_results_and_content_actions_use_real_exports
     assert_eq!(worker.extras.params.get("debugAttach").map(String::as_str), Some("dotnet"));
     assert_eq!(worker.extras.params.get("debugAttachContains").map(String::as_str), Some("Worker.dll"));
     assert!(worker.env.is_empty() && !worker.is_test);
+    let built = configs.iter().find(|c| c.id == "plugin:execution:built").unwrap();
+    assert_eq!(built.command, "execution-tool");
+    assert_eq!(built.args, ["run", "app"]);
+    assert_eq!(built.debug_adapter.as_deref(), Some("codelldb"));
+    let prepared = f.host.prepare_debug_run("main", built.clone()).unwrap();
+    assert_eq!(prepared.command, f.project.join("build/app").to_string_lossy());
+    let plan: serde_json::Value = serde_json::from_str(&prepared.extras.params["plugin.launchBuilt"]).unwrap();
+    assert_eq!(plan["program"], "execution-tool");
+    assert_eq!(plan["args"], serde_json::json!(["build", "app"]));
+    assert!(prepared.args.is_empty());
+
     assert_eq!(
         f.host.parse_test_results("main", "plugin:execution:dynamic", "batch".into()).unwrap().unwrap().len(),
         3

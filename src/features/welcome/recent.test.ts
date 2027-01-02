@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { RecentProject } from "@/bindings";
 import { useProject } from "@/platform/project";
+import { remoteLocation } from "@/platform/remote";
 import {
   createGroup,
   filterRecent,
@@ -34,6 +35,20 @@ describe("filterRecent", () => {
     expect(all.map((m) => m.project.name)).toEqual(["acme-api", "openidea-ide", "tokio", "notes"]);
     expect(all[0]!.displayPath).toBe("~/dev/acme");
     expect(all[3]!.displayPath).toBe("/Volumes/data/acme-notes");
+  });
+
+  it("shows the folder and configuration of an SSH dev container, not the path containers share", () => {
+    const at = (folder: string, config: string) =>
+      p("api", remoteLocation({ kind: "sshDevContainer", ssh: "box", folder, config }, "/workspaces/api"));
+    const shown = filterRecent(
+      [at("/srv/api", ""), at("/srv/api", ".devcontainer/db/devcontainer.json"), at("/other/api", "")],
+      "",
+    );
+    expect(shown.map((m) => m.displayPath)).toEqual([
+      "box:/srv/api",
+      "box:/srv/api (.devcontainer/db/devcontainer.json)",
+      "box:/other/api",
+    ]);
   });
 
   it("puts name matches first, then path matches, with highlight indices", () => {

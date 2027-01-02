@@ -27,6 +27,18 @@ afterEach(() => {
   retainSyncBuilds(null);
 });
 
+it("splits the output lines the backend sends in one message", () => {
+  const id = startSyncRun("mod");
+  applySyncProgress(id, event("app", { kind: "started", name: "app", startedAtMs: 1 }));
+  applySyncProgress(id, line("app", "> Task :tasks\n\nBUILD SUCCESSFUL in 1s"));
+  applySyncProgress(id, line("app", "1 actionable task: 1 executed"));
+  finishSyncRun(id);
+  const run = useBuildSync.getState().run!;
+  const lines = ["> Task :tasks", "", "BUILD SUCCESSFUL in 1s", "1 actionable task: 1 executed"];
+  expect(run.lines).toEqual(lines);
+  expect(run.builds[0]!.lines).toEqual(lines);
+});
+
 it("keeps each linked build's steps, output and failures apart", () => {
   const id = startSyncRun("mod");
   applySyncProgress(id, line(null, "a line before any build"));

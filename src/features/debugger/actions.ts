@@ -1,5 +1,6 @@
 /** Debugger actions (ids match `keymaps/intellij-macos.ts`). */
-import { executeAction, getAction, registerActions, type Action } from "@/platform/actions";
+import { closeHoverTooltips } from "@codemirror/view";
+import { executeAction, executeActionOrThrow, getAction, registerActions, type Action } from "@/platform/actions";
 import {
   call,
   commands,
@@ -18,6 +19,7 @@ import { followLaunchBuild } from "@/workbench/contributions";
 import { androidDebuggerReason, debugAndroidApp, type AndroidDebugRequest } from "./android";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
+import { setUnmuteOnFinish, workflowSettings } from "@/platform/workflowSettings";
 import { openExternalUrl } from "@/platform/openUrl";
 import { activeEditor } from "@/editor/api";
 import type { EditorView } from "@codemirror/view";
@@ -29,6 +31,7 @@ import { canPlaceBreakpoint, templateBreakpoints } from "./breakpoints/languages
 import {
   breakpointsOf,
   flushBreakpoints,
+  isWaiting,
   removeAllBreakpoints,
   removeBreakpoint,
   removeFileBreakpoints,
@@ -111,6 +114,7 @@ import {
   type DebugSession,
 } from "./state";
 import { addInlineWatch } from "./inlineWatches";
+import { clearExpressionUnderline, underlineExpression } from "./editor/expressionHighlight";
 import { focusedDebugView } from "./ui/focusedView";
 import { browseFocusedConsoleHistory } from "./ui/expressionHistory";
 import { expressionAt, showQuickValue } from "./editor/valueTooltip";
@@ -162,8 +166,22 @@ function withExtra(launch: LaunchConfig, more: Record<string, unknown> | undefin
   return { ...launch, extraJson: JSON.stringify({ ...extra, ...more }) };
 }
 
-function withPluginRun(launch: LaunchConfig, config: RunConfig, program: string): LaunchConfig {
-  return withExtra(launch, { __openideaPluginRun: { config, program } });
+/** The host supplies a build plan only for the launch-built debugger kind. */
+async function buildPluginDebugTarget(config: RunConfig, show?: boolean) {
+  if (!config.params?.["plugin.launchBuilt"]) return;
+  await maybeEditorService()?.saveAll();
+  let buildRun: RunId | undefined;
+  await executeActionOrThrow("run.pluginBuildBeforeDebug", {
+    config,
+    show,
+    onBuilt: (id: RunId) => (buildRun = id),
+  });
+  if (buildRun === undefined) throw new Error("Plugin build did not start");
+  return buildRun;
+}
+
+function withPluginRun(launch: LaunchConfig, config: RunConfig, program: string, buildRun?: RunId): LaunchConfig {
+  return withExtra(launch, { __openideaPluginRun: { config, program, buildRun } });
 }
 
 function errorText(e: unknown) {
@@ -318,7 +336,13 @@ async function quickEvaluate(arg?: unknown) {
   if (!view) return;
   const { doc, selection } = view.state;
   const pos = target?.pos ?? selection.main.from;
-  const expression = evaluateSeed(view, target?.pos).trim();
+  // IDEA underlines what it evaluates: keep the range, not just the text.
+  const sel = selection.main;
+  const inSelection = !sel.empty && (pos == null || (sel.from <= pos && pos <= sel.to));
+  const expr = inSelection
+    ? { from: sel.from, to: sel.to, text: doc.sliceString(sel.from, sel.to) }
+    : expressionAt(view, pos ?? sel.head, { calls: true });
+  const expression = (expr?.text ?? "").trim();
   if (!expression) return showHint(view, "Nothing to evaluate at the caret");
   const session = activeSession();
   const stop = useDebug.getState().stopSeq;
@@ -337,8 +361,14 @@ async function quickEvaluate(arg?: unknown) {
   try {
     // Unlike a plain hover, an explicit Quick Evaluate may call methods (adapters refuse that for "hover").
     const value = await evaluate(expression, "watch", session);
-    if (session && stillCurrent()) showQuickValue(view, pos, expression, value, session.id);
+    if (session && stillCurrent()) {
+      // The mouse rests on the expression: close the hover value tooltip so it cannot cover this popup.
+      view.dispatch({ effects: closeHoverTooltips });
+      underlineExpression(view, expr!.from, expr!.to);
+      showQuickValue(view, pos, expression, value, session.id);
+    }
   } catch (e) {
+    clearExpressionUnderline(view);
     if (stillCurrent()) showHint(view, e instanceof Error ? e.message : String(e), { pos, tone: "error" });
   }
 }
@@ -471,7 +501,12 @@ async function startConfig(arg: unknown) {
       notifications().notify({ group: "run", level: "warning", title: "Debugging needs the desktop app" });
       return;
     }
-    const configs = (await call(commands.runConfigs())).filter((c) => c.debugAdapter);
+    const { autoDetectConfigurations, excludedConfigurationTypes } = workflowSettings().run;
+    if ((!autoDetectConfigurations || excludedConfigurationTypes.length) && getAction("run.chooseDebugConfig")) {
+      await executeAction("run.chooseDebugConfig");
+      return;
+    }
+    const configs = (await call(commands.runConfigs([]))).filter((c) => c.debugAdapter);
     if (!configs.length) {
       notifications().notify({
         group: "run",
@@ -509,8 +544,10 @@ async function startConfig(arg: unknown) {
     return;
   }
   const sessionOrigin = origin ?? config;
+  let buildRun: RunId | undefined;
   if (pluginConfig) {
     config = await call(commands.pluginPrepareDebugRun(pluginConfig));
+    buildRun = await buildPluginDebugTarget(config, show);
   }
   const dotnet = config.kind === "dotnet" && config.debugAdapter === "netcoredbg";
   const prepared = dotnet ? await call(commands.runDotnetResolve(config, true)) : config;
@@ -533,7 +570,7 @@ async function startConfig(arg: unknown) {
   await maybeEditorService()
     ?.saveAll()
     .catch(() => undefined);
-  await startSession(pluginConfig ? withPluginRun(launch, pluginConfig, config.command) : launch, {
+  await startSession(pluginConfig ? withPluginRun(launch, pluginConfig, config.command, buildRun) : launch, {
     // `aspireHost` comes from resolving the project: the session needs it to offer the dashboard.
     runConfig: prepared.params?.aspireHost
       ? { ...sessionOrigin, params: { ...sessionOrigin.params, aspireHost: "true" } }
@@ -643,6 +680,7 @@ export function registerDebugActions(): () => void {
       run: async ({ arg }) => {
         const a = arg as { config: RunConfig; onExit: (code: number | null, stopped: boolean) => void };
         const config = await call(commands.pluginPrepareDebugRun(a.config));
+        const buildRun = await buildPluginDebugTarget(config);
         const root = useProject.getState().project?.root;
         if (!root) throw new Error("No project");
         const templates = config.debugAdapter === "debugpy" ? await templateBreakpoints() : undefined;
@@ -662,7 +700,7 @@ export function registerDebugActions(): () => void {
         const off = useDebug.subscribe(observe);
         try {
           await maybeEditorService()?.saveAll();
-          id = await startSession(withPluginRun(launch, a.config, config.command), { runConfig: a.config });
+          id = await startSession(withPluginRun(launch, a.config, config.command, buildRun), { runConfig: a.config });
           if (id === null) {
             off();
             throw new Error("Debug session did not start");
@@ -762,19 +800,26 @@ export function registerDebugActions(): () => void {
         const line = Math.max(0, breakpoint.line - 1);
         const current = breakpointsOf(path);
         const list = current.filter((b) => b.line !== line);
+        const replaced = current.find((b) => b.line === line);
         setFileBreakpoints(
           path,
           sortByLine([
             ...list,
             makeBreakpoint(line, {
-              enabled: breakpoint.enabled !== false,
+              // The agent's edit starts from the backend's list, where a waiting breakpoint is disabled.
+              enabled: breakpoint.enabled !== false || (!!replaced?.enabled && isWaiting(replaced)),
               condition: breakpoint.condition ?? null,
               hitCondition: breakpoint.hitCondition ?? null,
               logMessage: breakpoint.logMessage ?? null,
               // A log message makes a logpoint (DAP never suspends for it).
               suspend: breakpoint.logMessage ? false : undefined,
-              // The user's note about the line isn't part of the agent's edit.
-              description: current.find((b) => b.line === line)?.description,
+              // The user's note about the line and its group aren't part of the agent's edit.
+              description: replaced?.description,
+              group: replaced?.group,
+              dependsOn: replaced?.dependsOn,
+              leaveEnabled: replaced?.leaveEnabled,
+              // Others may depend on it.
+              id: replaced?.id,
             }),
           ]),
         );
@@ -1603,6 +1648,13 @@ export function registerDebugActions(): () => void {
       keywords: ["unmute", "disable all"],
       toggled: () => useBreakpoints.getState().muted,
       run: () => setMuted(!useBreakpoints.getState().muted),
+    },
+    {
+      id: "debug.unmuteOnFinish",
+      title: "Unmute Breakpoints on Session Finish",
+      category: "Debug",
+      toggled: () => workflowSettings().debugger.unmuteOnFinish,
+      run: () => report("Could not save settings", setUnmuteOnFinish(!workflowSettings().debugger.unmuteOnFinish)),
     },
     {
       id: "debug.removeAllBreakpoints",

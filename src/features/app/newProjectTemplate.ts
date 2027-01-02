@@ -29,6 +29,26 @@ function words(s: string): string[] {
   return out;
 }
 
+const JAVA_KEYWORDS =
+  "_ abstract assert boolean break byte case catch char class const continue default do double else enum extends false final finally float for goto if implements import instanceof int interface long native new null package private protected public return short static strictfp super switch synchronized this throw throws transient true try void volatile while";
+
+/** Kotlin's hard keywords: the others are fine in a package name. */
+const KOTLIN_KEYWORDS =
+  "as break class continue do else false for fun if in interface is null object package return super this throw true try typealias typeof val var when while";
+
+/** With the GNU ones: CMake builds as `gnu++` by default, where `linux` and `unix` are macros. */
+const CPP_KEYWORDS =
+  "alignas alignof and and_eq asm auto bitand bitor bool break case catch char char16_t char32_t char8_t class co_await co_return co_yield compl concept const const_cast consteval constexpr constinit continue decltype default delete do double dynamic_cast else enum explicit export extern false float for friend goto if inline int linux long mutable namespace new noexcept not not_eq nullptr operator or or_eq private protected public register reinterpret_cast requires return short signed sizeof static static_assert static_cast struct switch template this thread_local throw true try typedef typeid typename typeof union unix unsigned using virtual void volatile wchar_t while xor xor_eq";
+
+const isOneOf = (word: string, list: string) => list.split(" ").includes(word);
+
+/** `value` with an underscore after each segment that is one of `keywords` (JLS 6.1). */
+const packageName = (value: string, keywords: string) =>
+  value
+    .split(".")
+    .map((s) => (isOneOf(s, keywords) ? `${s}_` : s))
+    .join(".");
+
 function apply(filter: string, value: string): string {
   switch (filter) {
     case "path":
@@ -37,6 +57,10 @@ function apply(filter: string, value: string): string {
       const s = value.toLowerCase().replace(/[^a-z0-9_]/g, "");
       return /^\d/.test(s) ? `_${s}` : s;
     }
+    case "java-package":
+      return packageName(value, JAVA_KEYWORDS);
+    case "kotlin-package":
+      return packageName(value, KOTLIN_KEYWORDS);
     case "kebab":
       return words(value)
         .map((w) => w.toLowerCase())
@@ -55,6 +79,8 @@ function apply(filter: string, value: string): string {
       const s = value.replace(/[^\p{L}\p{N}_]/gu, "_");
       return /^\d/.test(s) ? `_${s}` : s;
     }
+    case "cname":
+      return /^\p{N}/u.test(value) || isOneOf(value, CPP_KEYWORDS) ? `lib${value}` : value;
     case "bundle":
       return value.replace(/[^A-Za-z0-9.-]/g, "-");
     case "json":

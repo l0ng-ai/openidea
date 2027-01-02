@@ -140,6 +140,60 @@ describe("independent log views", () => {
     expect(useGitLog.getState().logTabs).toHaveLength(2);
   });
 
+  it("keeps the history up to a commit apart from the file's whole history", async () => {
+    const log = vi.spyOn(commands, "vcsLog");
+    const upTo = (revision: string) =>
+      openLogTab("history", "/repo/src/a.ts", "toolWindow", undefined, undefined, revision);
+    const labels = () => useGitLog.getState().logTabs.map(logTabLabel);
+    const older = "a".repeat(40);
+    const newer = "b".repeat(40);
+
+    const whole = openLogTab("history", "/repo/src/a.ts");
+    const first = upTo(older);
+    await reloadLog();
+    expect(log.mock.lastCall![1]).toMatchObject({ path: "/repo/src/a.ts", branches: [older], follow: true });
+    // A SHA-256 repository's commit is not taken for a branch it lacks.
+    const sha256 = upTo("c".repeat(64));
+    await reloadLog();
+    expect(log.mock.lastCall![1].branches).toEqual(["c".repeat(64)]);
+    closeLogTab(sha256);
+    log.mockRestore();
+    const second = upTo(newer);
+    expect(new Set([whole, first, second]).size).toBe(3);
+    expect(labels()).toEqual(["History: a.ts", "History: a.ts (aaaaaaaa)", "History: a.ts (bbbbbbbb)"]);
+    expect(upTo(older)).toBe(first);
+    expect(openLogTab("history", "/repo/src/a.ts")).toBe(whole);
+
+    // Other filters narrow the same history; another Branch filter is no longer the one up to the commit.
+    selectGitTab(first);
+    setLogFilters({ text: "docs" });
+    expect(labels()[1]).toBe("History: a.ts (aaaaaaaa)");
+    setLogBranches(["HEAD"]);
+    expect(labels()[1]).toBe("History: a.ts");
+    const again = upTo(older);
+    expect(again).not.toBe(first);
+    setLogBranches([older, "main..feature"]);
+    expect(labels().at(-1)).toBe("History: a.ts");
+    expect(upTo(older)).not.toBe(again);
+    setLogFilters({ branches: [] });
+    expect(labels().at(-1)).toBe("History: a.ts");
+  });
+
+  it("restores the history up to a commit with the project", () => {
+    const revision = "a".repeat(40);
+    const dispose = installGitLog();
+    try {
+      const id = openLogTab("history", "/repo/src/a.ts", "toolWindow", undefined, undefined, revision);
+      useVcs.setState({ root: "/other", repo: "/other", roots: ["/other"] });
+      expect(useGitLog.getState().logTabs).toEqual([]);
+      useVcs.setState({ root: "/repo", repo: "/repo", roots: ["/repo"] });
+      expect(useGitLog.getState().logTabs.map(logTabLabel)).toEqual(["History: a.ts (aaaaaaaa)"]);
+      expect(useGitLog.getState()).toMatchObject({ tab: id, filters: { branches: [revision] } });
+    } finally {
+      dispose();
+    }
+  });
+
   it("opens a history again after its tab was filtered by another path, and keeps that tab", () => {
     const narrowed = openLogTab("history", "/repo/src");
     setLogFilters({ path: null, paths: ["/repo/src/a.ts"] });

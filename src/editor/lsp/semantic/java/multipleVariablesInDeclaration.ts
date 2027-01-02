@@ -13,11 +13,11 @@
  * declarations are left alone. The fix keeps modifiers and annotations on every declaration, moves
  * C-style array brackets into the type, and keeps comments between declarators with the declarator
  * they precede; when a comment sits in the type or a declaration is incomplete, the fix is skipped.
- * A `for` initializer keeps its first variable in the header, or its last when a later variable's
- * initializer mentions an earlier one, moving the rest before the loop; a loop that is not directly
- * in a statement list (a block, constructor body, switch block or top-level snippet) is wrapped in
- * a block first. A labeled `for` loop gets no fix, since wrapping it would move the label off the
- * loop and break `continue label`.
+ * A `for` initializer keeps its first variable in the header, or its last when the initializers have to
+ * run in their order, moving the rest before the loop. A loop that is not directly in a statement list
+ * (a block, constructor body, switch block or top-level snippet) is wrapped in a block first, and so is
+ * one followed by code that uses the name of a moved variable. A labeled `for` loop gets no fix, since
+ * wrapping it would move the label off the loop and break `continue label`.
  */
 import { ensureSyntaxTree, indentUnit, syntaxTree } from "@codemirror/language";
 import type { EditorState, Extension, Text } from "@codemirror/state";
@@ -46,6 +46,8 @@ const INSPECT_DELAY = 300;
 const DECLARATIONS = new Set(["LocalVariableDeclaration", "FieldDeclaration", "ConstantDeclaration"]);
 /** Parents whose statement lists can take a declaration before a `for` without wrapping it. */
 const STATEMENT_LISTS = new Set(["Program", "Block", "ConstructorBody", "SwitchBlock"]);
+/** Expressions that can change what another initializer reads. */
+const EFFECTS = new Set(["MethodInvocation", "ObjectCreationExpression", "AssignmentExpression", "UpdateExpression"]);
 const IDENTIFIER_START = /[A-Za-z_$\u0080-\uffff]/;
 const IDENTIFIER_PART = /[A-Za-z0-9_$\u0080-\uffff]/;
 
@@ -238,9 +240,17 @@ function declaratorParts(doc: Text, node: SyntaxNode): DeclaratorParts | null {
   };
 }
 
-function typeWithDims(baseType: string, dims: string): string {
+/** The end of the element type of `type`: each annotated pair of brackets nests another `ArrayType`. */
+export function elementTypeEnd(type: SyntaxNode): number {
+  let element = type;
+  while (element.name === "ArrayType" && element.firstChild) element = element.firstChild;
+  return element.to;
+}
+
+/** `baseType` with the brackets of a name, which are the outer ones, before its own from `at` on. */
+function typeWithDims(baseType: string, at: number, dims: string): string {
   if (!dims) return baseType;
-  return dims.startsWith("@") ? `${baseType} ${dims}` : `${baseType}${dims}`;
+  return `${baseType.slice(0, at)}${dims.startsWith("@") ? " " : ""}${dims}${baseType.slice(at)}`;
 }
 
 function withLeading(comments: readonly string[], text: string, indent: string): string {
@@ -276,6 +286,45 @@ function dependsOnEarlier(doc: Text, node: SyntaxNode, earlier: ReadonlySet<stri
   return false;
 }
 
+function contains(node: SyntaxNode, matches: (name: string) => boolean): boolean {
+  let found = false;
+  node.cursor().iterate(({ name }) => {
+    if (matches(name)) found = true;
+  });
+  return found;
+}
+
+/** Whether running the initializer of `first` after those of `later` could give other values. */
+function orderMatters(first: SyntaxNode, later: readonly SyntaxNode[]): boolean {
+  const hasEffects = (node: SyntaxNode) => contains(node, (name) => EFFECTS.has(name));
+  const reads = (node: SyntaxNode) =>
+    contains(node, (name) => EFFECTS.has(name) || name === "Identifier" || name === "this");
+  return (hasEffects(first) && later.some(reads)) || (reads(first) && later.some(hasEffects));
+}
+
+/** Whether the code after `statement` in its statement list has, or may have, a variable called one of `names`. */
+function usedAfter(doc: Text, statement: SyntaxNode, names: ReadonlySet<string>): boolean {
+  let root = statement;
+  while (root.parent) root = root.parent;
+  // The rest of a long file may not be parsed yet.
+  if (root.to < doc.length && statement.parent!.to >= root.to) return true;
+  let found = false;
+  for (let next = statement.nextSibling; next && !found; next = next.nextSibling) {
+    // The grammar has no patterns in `case String n ->`.
+    if (hasError(next)) {
+      for (const id of identifiersIn(doc.sliceString(next.from, next.to))) if (names.has(id)) found = true;
+      continue;
+    }
+    next.cursor().iterate(({ name, from, to, node }) => {
+      if (found || !["Identifier", "Definition", "TypeName"].includes(name)) return;
+      // `a.n` and `n()` don't name a variable.
+      if (node.prevSibling?.name === "." || node.parent?.name === "MethodName") return;
+      found = names.has(doc.sliceString(from, to));
+    });
+  }
+  return found;
+}
+
 function changeOf(
   doc: Text,
   node: SyntaxNode,
@@ -301,9 +350,11 @@ function changeOf(
   if (scanComments(head).comments.length) return undefined;
   const baseType = head.trimEnd();
   if (!baseType.trim()) return undefined;
+  const arrayType = node.getChild("ArrayType");
+  const dimsAt = arrayType ? elementTypeEnd(arrayType) - node.from : baseType.length;
   const lastIndex = parts.length - 1;
   const declarationText = (part: DeclaratorParts, tailComment: string) =>
-    `${typeWithDims(baseType, part.dims)} ${part.name}${part.rest}${tailComment}`;
+    `${typeWithDims(baseType, dimsAt, part.dims)} ${part.name}${part.rest}${tailComment}`;
 
   if (kind !== "for") {
     const indent = lineIndentOf(doc, node.from);
@@ -319,7 +370,10 @@ function changeOf(
   // Wrapping a labeled loop in a block would put the label on the block, where `continue label` no longer compiles.
   if (forNode.parent?.name === "LabeledStatement") return undefined;
 
-  let dependent = false;
+  const [first, ...later] = declaratorNodes;
+  // Moved in front of the first variable, a later one would also hide a field its initializer reads.
+  let dependent =
+    orderMatters(first!, later) || dependsOnEarlier(doc, first!, new Set(parts.slice(1).map((part) => part.name)));
   const earlier = new Set<string>();
   for (let i = 0; i < declaratorNodes.length; i++) {
     const part = parts[i]!;
@@ -341,7 +395,8 @@ function changeOf(
       .join(`\n${indent}`);
 
   const forIndent = lineIndentOf(doc, forNode.from);
-  if (STATEMENT_LISTS.has(forNode.parent?.name ?? "")) {
+  const movedNames = new Set(moved.map(({ part }) => part.name));
+  if (STATEMENT_LISTS.has(forNode.parent?.name ?? "") && !usedAfter(doc, forNode, movedNames)) {
     return { from: forNode.from, to: forNode.to, insert: `${movedText(forIndent)}\n${forIndent}${newForText}` };
   }
 

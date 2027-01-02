@@ -95,6 +95,7 @@ export async function fileReferenceUsages(
             false,
             false,
             false,
+            false,
             new Channel(),
           ),
         );

@@ -70,6 +70,16 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 ./OpenIDEA_<version>_amd64.AppImage
 
 这样页面不再用 GPU 绘制，拖动较大的面板可能变慢。使用 deb 或 rpm 包时，如果希望从应用菜单启动也带上其中一个设置，把 `/usr/share/applications/OpenIDEA.desktop` 复制到 `~/.local/share/applications/`，并修改其中的 `Exec=` 一行，例如改成 `Exec=env GDK_BACKEND=x11 openidea`。
 
+## 在 Linux 旧显卡上，菜单和悬停反应迟缓
+
+在一些旧显卡（如 Intel HD Graphics 4600）上，WebKitGTK 用 GPU 绘制比用 CPU 还慢，菜单会跟不上指针。可以关闭 GPU 绘制再启动 OpenIDEA：
+
+```sh
+WEBKIT_DISABLE_COMPOSITING_MODE=1 ./OpenIDEA_<version>_amd64.AppImage
+```
+
+要让从应用菜单启动时也生效，按上一节的方法修改 `Exec=`。
+
 ## 启动时提示数据目录错误并退出
 
 `OPENIDEA_LOCAL_DATA_DIR` 被设成了相对路径或不可写的文件夹。修正或删除这个变量即可。参见[数据目录与日志](/zh/reference/data-directories)。

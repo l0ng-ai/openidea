@@ -150,6 +150,8 @@ describe("webBridge", () => {
   });
 
   it("installs Tauri internals over WebSocket, handles invoke, channels, events, and plugin shims", async () => {
+    // The dropped socket at the end schedules a reconnect, which must not open a socket in a later test.
+    vi.useFakeTimers();
     const meta = document.createElement("meta");
     meta.name = "openidea-web";
     meta.content = "1";
@@ -158,7 +160,7 @@ describe("webBridge", () => {
     globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
 
     const boot = initWebRuntime();
-    await new Promise((r) => setTimeout(r, 0));
+    await Promise.resolve();
     const ws = FakeWebSocket.instances[0]!;
     expect(ws.sent[0]).toEqual({ type: "hello", window: "main" });
 
@@ -441,6 +443,29 @@ describe("webBridge", () => {
 
     FakeWebSocket.instances[2]!.receive({ type: "ready", window: "main", instance: "a", server });
     await expect(boot).resolves.toBe(true);
+  });
+
+  it("uses the page address and a separate server session for a project tab", async () => {
+    vi.useFakeTimers();
+    activateWeb();
+    const base = document.createElement("base");
+    base.href = "https://host.example/ide/";
+    document.head.append(base);
+    const frame = Object.assign(document.createElement("iframe"), {
+      openIdeaTab: { label: "web-2", root: "/second project" },
+    });
+    vi.spyOn(window, "frameElement", "get").mockReturnValue(frame);
+    globalThis.fetch = vi.fn(async () => new Response("unauthorized", { status: 401 })) as unknown as typeof fetch;
+
+    void initWebRuntime();
+    await Promise.resolve();
+    const socket = FakeWebSocket.instances[0]!;
+    expect(socket.url).toBe("wss://host.example/ide/api/ws");
+    expect(socket.sent[0]).toEqual({ type: "hello", window: "web-2", project: "/second project" });
+    socket.fail();
+    const page = await waitForConnectPage();
+    await flushUntil(() => Boolean(page.textContent?.includes("refused")), "refused page did not appear", 20);
+    expect(globalThis.fetch).toHaveBeenCalledWith(new URL(base.href), expect.anything());
   });
 
   it("stops retrying when the server refuses the connection", async () => {

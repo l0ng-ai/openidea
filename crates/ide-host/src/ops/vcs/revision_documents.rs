@@ -13,7 +13,7 @@
 //! always one made after the last change; events that keep coming during a long burst (a rebase)
 //! keep starting one pass after another, each reading every open document once.
 
-use super::commands::{RevisionTarget, read_revision, revision_target};
+use super::commands::{RevisionTarget, is_class_path, read_revision, revision_target};
 use crate::Project;
 use ide_core::{DocId, EventSink, IdeEvent, IdeResult, SharedSink};
 use ide_workspace::documents::DocumentObserver;
@@ -144,6 +144,7 @@ impl DocumentObserver for RevisionDocuments {
             && uri.starts_with("git-revision:")
             && let Ok(target) = revision_target(uri)
             && !is_object_id(&target.revision)
+            && !is_class_path(&target.path)
         {
             self.passes.lock().moving.insert(info.id, Arc::new(target));
         }
@@ -171,6 +172,10 @@ fn refresh_open(project: &Project, moving: HashMap<DocId, Arc<RevisionTarget>>) 
 
 /// Reads `doc`'s revision again and replaces its text when that changed.
 fn refresh_document(project: &Project, doc: DocId, target: &RevisionTarget) -> IdeResult<()> {
+    // A class document is decompiled Java; refresh passes read raw blobs and must not replace it.
+    if is_class_path(&target.path) {
+        return Ok(());
+    }
     let path = target.repo.join(&target.path);
     // An encoding the user chose decodes the new blob too; otherwise it is detected, as when the
     // document opened: a commit may have converted the file.

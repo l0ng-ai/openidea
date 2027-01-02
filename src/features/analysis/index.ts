@@ -14,7 +14,14 @@ import { promptInput } from "@/workbench/inputDialogs";
 import { registerOverlay, registerToolWindow } from "@/workbench/contributions";
 import { useDialogs } from "./dialogStack";
 import { resetDuplicates, showDuplicatesDiff } from "./duplicates";
-import { installInspectionProfileSync, installInspectionReports, resetInspection, runInspection } from "./inspect";
+import {
+  canExportInspection,
+  installInspectionProfileSync,
+  installInspectionReports,
+  resetInspection,
+  runInspection,
+  useInspection,
+} from "./inspect";
 import { defaultScope } from "./scope";
 import { useInspectionHeaderMenu } from "./inspectionOptions";
 
@@ -24,6 +31,7 @@ const showRunInspectionByNameDialog = lazyFunction(dialogs, "showRunInspectionBy
 const showCodeCleanupDialog = lazyFunction(dialogs, "showCodeCleanupDialog");
 const showReformatCodeDialog = lazyFunction(dialogs, "showReformatCodeDialog");
 const showDuplicatesDialog = lazyFunction(dialogs, "showDuplicatesDialog");
+const exportInspection = lazyFunction(() => import("./inspectionExport"), "exportInspection");
 const showStructuralDialog = lazyFunction(dialogs, "showStructuralDialog");
 
 const DialogHost = lazyWhen(
@@ -36,6 +44,11 @@ export function activate(): () => void {
   const disposers = [
     activateForLanguages("analysis.python", ["python"], () => import("./pythonInspections")),
     activateForLanguages("analysis.markup", ["html", "xml", "yaml", "properties"], () => import("./markupInspections")),
+    activateForLanguages(
+      "analysis.styles",
+      ["css", "scss", "sass", "less", "html", "vue", "svelte"],
+      () => import("./styleInspections"),
+    ),
     installInspectionProfileSync(),
     installInspectionReports(),
     provideRulePrompt(promptInput),
@@ -97,6 +110,26 @@ export function activate(): () => void {
         when: "projectOpen",
         keywords: ["inspection by name", "run inspection", "analyze"],
         run: () => showRunInspectionByNameDialog(),
+      },
+      {
+        id: "inspection.exportToHtml",
+        title: "Export Inspection Results to HTML…",
+        category: "Code",
+        icon: "export",
+        when: "projectOpen",
+        keywords: ["inspection", "problems", "save", "report"],
+        enabled: () => canExportInspection(useInspection.getState()),
+        run: () => exportInspection("html"),
+      },
+      {
+        id: "inspection.exportToXml",
+        title: "Export Inspection Results to XML…",
+        category: "Code",
+        icon: "export",
+        when: "projectOpen",
+        keywords: ["inspection", "problems", "save", "report"],
+        enabled: () => canExportInspection(useInspection.getState()),
+        run: () => exportInspection("xml"),
       },
       {
         id: "code.cleanup",

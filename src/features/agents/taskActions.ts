@@ -37,6 +37,7 @@ import {
   forkTask,
   loadEntries,
   openComparison,
+  openSubagent,
   openTask,
   openTaskInEditorLocation,
   renameTask,
@@ -53,6 +54,7 @@ import { focusedSession, inputSession, onSessionFocusChange } from "./sessionFoc
 import { confirmDeleteTasks } from "./deleteTasksDialog";
 import { focusedTaskListSelection, lastFocusedTaskListSelection, onTaskListSelectionChange } from "./taskListFocus";
 import { clearContext, setContext } from "@/platform/context";
+import { useProject } from "@/platform/project";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { collectBatchTasks, comparisonBatchIdFromKey } from "./compareModel";
 import {
@@ -163,13 +165,42 @@ async function runTasks(tasks: AgentTask[], run: (task: AgentTask) => Promise<un
 
 async function confirmDelete(tasks: AgentTask[]) {
   if (!tasks.length) return;
-  const r = await confirmDeleteTasks(tasks);
-  if (r)
-    await runTasks(
-      tasks,
-      (t) => deleteTask(t.id, t.isolation === "worktree" && r.removeWorktree, r.deleteSession),
-      tx("Cannot delete agent tasks"),
-    );
+  // `ask` is the shipped default: without settings (before they load) the dialog still asks.
+  const policy = useProject.getState().settings?.agents?.deleteAgentSessions ?? "ask";
+  // Without the question nothing removes a worktree: only the dialog offers that.
+  const r =
+    policy === "ask"
+      ? await confirmDeleteTasks(tasks)
+      : { removeWorktree: false, deleteSession: policy === "recordAndHistory" };
+  if (!r) return;
+  const errors: string[] = [];
+  const left: string[] = [];
+  for (const t of tasks) {
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- records go one at a time, in selection order
+      const outcome = await deleteTask(t.id, t.isolation === "worktree" && r.removeWorktree, r.deleteSession);
+      // A host of an earlier version answers without one.
+      const history = (outcome as typeof outcome | null)?.history;
+      // One notice for the whole selection: what the agent kept, and why, is the same reason often.
+      if (history?.kind === "left") {
+        left.push(
+          history.sessions > 0
+            ? tx`${t.title}: ${history.sessions} session records were kept — ${history.reason}`
+            : tx`${t.title}: the agent's session records were kept — ${history.reason}`,
+        );
+      }
+    } catch (error) {
+      errors.push(`${t.title}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  if (errors.length) await showError(tx("Cannot delete agent tasks"), errors.join("\n"));
+  if (left.length) {
+    notifications().notify({
+      level: "warning",
+      title: tx("Some session records were kept"),
+      body: left.join("\n"),
+    });
+  }
 }
 
 /** Asks for a name, then adds a group with `tasks` in it. */
@@ -484,7 +515,7 @@ export const taskActions: Action[] = [
   },
   {
     id: "agents.refreshSession",
-    title: "Refresh Imported Session",
+    title: "Refresh Session",
     category: "Agents",
     icon: "refresh",
     enabled: ({ ctx, arg }) => canRefreshSession(resolveSingleTask(arg, ctx)),
@@ -545,6 +576,34 @@ export const taskActions: Action[] = [
         okLabel: "Rename",
       });
       if (title !== null) await commitSessionTitle(task.id, title);
+    },
+  },
+  {
+    id: "agents.openSubagent",
+    title: "Open Subagent",
+    category: "Agents",
+    when: "projectOpen && aiEnabled",
+    run: async ({ arg }) => {
+      const { task, subagent, focus } = (arg ?? {}) as { task?: string; subagent?: string; focus?: boolean };
+      if (task && subagent) openSubagent(task, subagent, { focus: focus ?? true });
+    },
+  },
+  {
+    id: "agents.backToTask",
+    title: "Back to Task",
+    category: "Agents",
+    icon: "arrow-left",
+    enabled: () => {
+      const input = maybeEditorService()?.activeInput?.();
+      return input?.kind === SESSION_KIND && !!(input.data as { subagent?: string }).subagent;
+    },
+    run: async () => {
+      const input = maybeEditorService()?.activeInput?.();
+      if (input?.kind !== SESSION_KIND) return;
+      const { task, subagent } = input.data as { task: string; subagent?: string };
+      if (!subagent) return;
+      await maybeEditorService()?.closeInput?.(input.key);
+      openTask(task);
     },
   },
   {
@@ -736,7 +795,11 @@ export const taskActions: Action[] = [
 ];
 
 function canRefreshSession(task: AgentTask | null): task is AgentTask {
-  if (!task?.imported || task.status !== "ready") return false;
+  if (!task || task.status !== "ready") return false;
+  const imported = !!task.imported;
+  const base = useAgents.getState().providers.find((p) => p.id === task.provider)?.base ?? task.provider;
+  if (!imported && base !== "opencode") return false;
+  if (!imported) return true;
   // The local prompt can reach the transcript before the task update.
   return !useAgents
     .getState()

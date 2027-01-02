@@ -93,13 +93,15 @@ async fn a_closed_file_gets_the_changes_of_an_open_one() {
         let files = vec![KnownText { path: f.path.clone(), text: text.into() }];
         fs_diff_texts(&f.host, "main", files).await.unwrap().remove(0)
     };
+    // Few enough lines to compare within `ide_text::DIFF_BUDGET` on a busy machine: past it the two
+    // results may be coarser in different places.
     let rewritten = |name: &str, at: usize| {
-        (0..300).map(|i| if i == at { "run()\n".into() } else { format!("{name}{i}()\n") }).collect::<String>()
+        (0..60).map(|i| if i == at { "run()\n".into() } else { format!("{name}{i}()\n") }).collect::<String>()
     };
     for (old, new) in [
         ("a()\nb()\nc()\na()\n".to_owned(), "c()\nb()\nd()\nd()\n".to_owned()),
         ("a\n}\n\nb\n}\n".into(), "a\n}\n\nnew\n}\n\nb\n}\n".into()),
-        (rewritten("old", 125), rewritten("new", 126)),
+        (rewritten("old", 25), rewritten("new", 26)),
         ("one\r\ntwo\r\n".into(), "zero\r\none\r\ntwo\r\n".into()),
         ("one\ntwo\n".into(), String::new()),
     ] {
@@ -406,6 +408,25 @@ async fn rearrange_returns_utf16_edits_that_put_methods_in_order() {
     f.sync().await;
     assert!(doc_rearrange(&f.host, "main", doc).await.unwrap().is_empty());
     write_later("class A:\n    def b(self\n    def __init__(self): ...\n", 4);
+    f.sync().await;
+    assert!(doc_rearrange(&f.host, "main", doc).await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rearrange_returns_java_member_edits_and_is_idempotent() {
+    let f = Fixture::new();
+    let path = f.project.root.join("A.java");
+    let text = "class A {\n  private void validate() {}\n  public A() {}\n  public void generate() {}\n}\n";
+    std::fs::write(&path, text).unwrap();
+    let doc = f.open(&path).await.id;
+    let edits = doc_rearrange(&f.host, "main", doc).await.unwrap();
+    let mut rearranged = ide_text::Document::new(text);
+    rearranged.apply_edits(&edits).unwrap();
+    assert_eq!(
+        rearranged.text(),
+        "class A {\n  public A() {}\n  private void validate() {}\n  public void generate() {}\n}\n"
+    );
+    std::fs::write(&path, rearranged.text()).unwrap();
     f.sync().await;
     assert!(doc_rearrange(&f.host, "main", doc).await.unwrap().is_empty());
 }

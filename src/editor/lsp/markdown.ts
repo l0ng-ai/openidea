@@ -10,7 +10,7 @@ import { openCodeLocation } from "@/editor/api";
 import { useMemo, useSyncExternalStore } from "react";
 import { LanguageDescription, type Language } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
-import { classHighlighter, highlightTree, tagHighlighter, tags } from "@lezer/highlight";
+import { classHighlighter, highlightTree, tagHighlighter, tags, type Tag } from "@lezer/highlight";
 import type { Markup } from "@/bindings";
 import { ownModes } from "@/editor/core/cm/languages";
 import { openExternalUrl } from "@/platform/openUrl";
@@ -151,6 +151,10 @@ export async function highlightTokens(text: string, language: string | null): Pr
 
 /** `classHighlighter` has no class for markup tags; the editor colours them apart from types. */
 const tagNames = tagHighlighter([{ tag: [tags.tagName, tags.angleBracket], class: "tok-tagName" }]);
+
+/** The `CodeToken` classes of a syntax tag. */
+export const tagClasses = (tag: Tag) =>
+  [classHighlighter, tagNames].flatMap((highlighter) => highlighter.style([tag]) ?? []).join(" ");
 
 /**
  * Parses `text` once; the result gives the highlighted ranges (positions in

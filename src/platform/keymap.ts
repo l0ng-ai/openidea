@@ -649,6 +649,19 @@ export function hasShortcutOverride(actionId: string): boolean {
   return shortcutOverride(actionId, useKeymap.getState().overrides) !== undefined;
 }
 
+/** Jump to Source pressed in a view that runs it itself: the user's shortcuts for it, else F4 and ⌘↓. */
+export function isJumpToSourceKey(
+  e: Pick<KeyboardEvent, "code" | "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">,
+  action = "view.jumpToSource",
+): boolean {
+  if (hasShortcutOverride(action)) {
+    const stroke = strokeOf(e);
+    return bindingsFor(action).some((b) => normalizeBinding(b) === stroke);
+  }
+  if (e.ctrlKey || e.altKey || e.shiftKey) return false;
+  return e.metaKey ? e.key === "ArrowDown" : e.key === "F4";
+}
+
 export function shortcutLabel(actionId: string, fallback?: string): string | undefined {
   const b = primaryKeyBinding(actionId) ?? (fallback && !hasShortcutOverride(actionId) ? fallback : undefined);
   return b ? formatBinding(b) : undefined;
@@ -772,12 +785,16 @@ const NAVIGATION_KEYS: Readonly<Record<string, { key: string; shift: boolean }>>
   "editor.right": { key: "ArrowRight", shift: false },
   "editor.lineStart": { key: "Home", shift: false },
   "editor.lineEnd": { key: "End", shift: false },
+  "editor.pageUp": { key: "PageUp", shift: false },
+  "editor.pageDown": { key: "PageDown", shift: false },
   "editor.upWithSelection": { key: "ArrowUp", shift: true },
   "editor.downWithSelection": { key: "ArrowDown", shift: true },
   "editor.leftWithSelection": { key: "ArrowLeft", shift: true },
   "editor.rightWithSelection": { key: "ArrowRight", shift: true },
   "editor.lineStartWithSelection": { key: "Home", shift: true },
   "editor.lineEndWithSelection": { key: "End", shift: true },
+  "editor.pageUpWithSelection": { key: "PageUp", shift: true },
+  "editor.pageDownWithSelection": { key: "PageDown", shift: true },
 };
 /** The navigation keys the dispatcher sends in place of a caret action's own key. */
 const translatedKeys = new WeakSet<Event>();
@@ -805,6 +822,7 @@ function pressNavigationKey(target: HTMLElement, { key, shift }: { key: string; 
 
 /** A text field's caret moved as its own key would: by a character, or to the start / end of its text. */
 function moveFieldCaret(field: HTMLInputElement | HTMLTextAreaElement, key: string, shift: boolean): boolean {
+  if (key === "PageUp" || key === "PageDown") return false;
   let start: number | null, end: number | null;
   try {
     ({ selectionStart: start, selectionEnd: end } = field);
@@ -1059,6 +1077,7 @@ export const FORWARDABLE_ACTIONS: ReadonlySet<string> = new Set([
   "file.save",
   "file.settings",
   "editor.closeTab",
+  "editor.maximizeInSplit",
   "navigate.back",
   "navigate.forward",
   "navigate.lastEditLocation",

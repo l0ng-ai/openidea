@@ -144,6 +144,7 @@ import {
 } from "../svnUpdateInfo";
 import { formatVersion, newerFormats, SvnWorkingCopiesPanel } from "../svnWorkingCopies";
 import { installSvnToolWindow } from "../svnDetection";
+import { installSvnOnFirstUse } from "../svnOnFirstUse";
 
 const A = "/w/app";
 const B = "/w/lib";
@@ -236,6 +237,26 @@ describe("the tool window and its tabs", () => {
       }).map((t) => t.id);
     expect(ids(true)).toContain("svnUpdate:9");
     expect(ids(false)).not.toContain("svnUpdate:9");
+  });
+
+  it("detects the working copies of a project once it has the first one", async () => {
+    mocks.svnWorkingCopyInfo.mockReset();
+    mocks.svnWorkingCopyInfo.mockResolvedValue({ status: "error", error: { kind: "internal", message: "E155036" } });
+    useVcs.setState({ roots: [A], kinds: { [A]: "git" } });
+    const off = installSvnOnFirstUse();
+    try {
+      useVcs.setState({ roots: [A, B] });
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(mocks.svnWorkingCopyInfo).not.toHaveBeenCalled();
+      useVcs.setState({ kinds: { [A]: "git", [B]: "subversion" } });
+      await waitFor(() => expect(mocks.svnWorkingCopyInfo).toHaveBeenCalledOnce());
+      await waitFor(() => expect(mocks.notify).toHaveBeenCalled());
+    } finally {
+      off();
+    }
+    useVcs.setState({ roots: [A], kinds: { [A]: "subversion" } });
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(mocks.svnWorkingCopyInfo).toHaveBeenCalledOnce();
   });
 
   it("H11, M7: another project starts without the last one's Update Info tabs, Incoming or balloon", async () => {

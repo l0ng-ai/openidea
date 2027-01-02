@@ -239,4 +239,60 @@ test("Agent Changes review supports diff navigation, scrollbar markers, tree con
   await configTreeItem.focus();
   await page.keyboard.press("F4");
   await expect(page.getByRole("tab", { name: "config.ts" })).toBeVisible();
+
+  await page.evaluate(() => {
+    window.__ipc.handlers.fs_diff_texts = () => [{ kind: "changes", changes: [] }];
+  });
+  // Keep in a file's header folds it and leads to the next file; a held Enter answers one (#11595).
+  await page.getByRole("tab", { name: /^Changes:/ }).click();
+  await tree.getByRole("treeitem", { name: /service\.ts/ }).click();
+  const file = (name: string) => changesSection.locator(`[data-combined-block$="/${name}"]`);
+  await file("service.ts").getByRole("button", { name: "Keep", exact: true }).focus();
+  // Pressed again while down, a key repeats.
+  for (let i = 0; i < 5; i++) await page.keyboard.down("Enter");
+  await expect(file("config.ts").getByRole("button", { name: "Keep", exact: true })).toBeFocused();
+  for (let i = 0; i < 5; i++) await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(tree.getByRole("img", { name: "Kept" })).toHaveCount(1);
+  await expect(file("service.ts")).toHaveAttribute("data-collapsed", "true");
+  // Selected in the tree, the kept file is shown again.
+  await tree.getByRole("treeitem", { name: /service\.ts/ }).click();
+  await expect(file("service.ts")).not.toHaveAttribute("data-collapsed");
+  await file("service.ts").getByRole("button", { name: "Undo Keep" }).click();
+  await expect(file("service.ts").getByRole("button", { name: "Keep", exact: true })).toBeFocused();
+
+  // Accept… of a worktree task asks first; Enter still held from opening the question doesn't answer it.
+  await page.evaluate(async () => {
+    const storePath = "/src/features/agents/store.ts";
+    const { useAgents, refreshChanges } = await import(/* @vite-ignore */ storePath);
+    window.__ipc.handlers.vcs_file_at = window.__ipc.handlers.agent_base_text!;
+    const accepted: string[] = [];
+    window.__ipc.handlers.agent_accept_changes = (args) => {
+      accepted.push(...(args.paths as string[]));
+      return { accepted: args.paths, skipped: [] };
+    };
+    const { agent_changes: list } = window.__ipc.handlers;
+    window.__ipc.handlers.agent_grouped_changes = () => ({
+      uncommitted: (list!({}) as { relPath: string }[]).map((row) => ({
+        ...row,
+        accept: { version: "1", accepted: accepted.includes(row.relPath), whole: true },
+      })),
+      commits: [],
+    });
+    const [task] = useAgents.getState().tasks.values();
+    useAgents.setState({ tasks: new Map([[task.id, { ...task, isolation: "worktree", branch: "agent/timeouts" }]]) });
+    await refreshChanges(task.id);
+  });
+  const accept = (name: string) => file(name).getByRole("button", { name: "Accept…", exact: true });
+  await tree.getByRole("treeitem", { name: /service\.ts/ }).click();
+  await accept("service.ts").focus();
+  for (let i = 0; i < 5; i++) await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  const question = page.getByRole("dialog", { name: "Accept Changes" });
+  await expect(question).toContainText("service.ts");
+  await page.keyboard.press("Enter");
+  await expect(question).toBeHidden();
+  await expect(accept("config.ts")).toBeFocused();
+  await expect(file("service.ts")).toHaveAttribute("data-collapsed", "true");
+  await expect(tree.getByRole("img", { name: "Accepted" })).toHaveCount(1);
 });

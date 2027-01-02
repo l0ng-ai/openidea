@@ -39,6 +39,7 @@ export interface DiagramColumn {
   type: string;
   primaryKey: boolean;
   foreignKey: boolean;
+  nullable: boolean;
   /** Member of a unique key other than the primary key. */
   unique: boolean;
   /** Member of an index that isn't unique. */
@@ -114,6 +115,7 @@ export function diagramModel(tables: readonly DiagramTable[]): { nodes: DiagramN
           type: c.dataType,
           primaryKey: c.primaryKey,
           foreignKey: fk.has(c.name),
+          nullable: c.nullable,
           unique: own.some((x) => x.unique),
           indexed: own.some((x) => !x.unique),
           indexes: own.map((x) => x.name),

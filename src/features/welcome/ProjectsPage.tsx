@@ -42,7 +42,7 @@ function HeaderButtons() {
     {
       id: "file.openProject",
       label: "Open",
-      icon: "folder-open",
+      icon: "open",
       title: openKey ? tx`Open (${openKey})` : undefined,
       available: true,
       disabled: opening,

@@ -2,6 +2,7 @@ import { history, redo, undo } from "@codemirror/commands";
 import { EditorState, Transaction, type TransactionSpec } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
 import { resultMarks } from "../mergeGutters";
+import type { MergeIgnore } from "../mergeOptions";
 import {
   applyNonConflicting,
   applyTo,
@@ -24,8 +25,8 @@ import {
 const lines = (...l: string[]) => l.map((x) => `${x}\n`).join("");
 
 /** A merge editor's model on a plain editor state, with the history the real one has. */
-function merge(left: string, base: string, right: string) {
-  const start = startMerge(left, base, right);
+function merge(left: string, base: string, right: string, ignore: MergeIgnore = "none") {
+  const start = startMerge(left, base, right, ignore);
   let state = EditorState.create({
     doc: start.text,
     extensions: [history(), mergeHistory, mergeField.init(() => start.changes), resultMarks(null)],
@@ -425,5 +426,162 @@ describe("summary", () => {
       simple: false,
       revert: true,
     });
+  });
+});
+
+describe("whitespace ignored by the merge policy", () => {
+  const python = lines("def f():", "    run()", "    stop()", "    log(1)", "end");
+  const wrapped = lines("def f():", "    if ok:", "        run()", "        stop()", "        log(1)", "end");
+
+  it("keeps the indentation of a block one side wrapped", () => {
+    for (const ignore of ["trim", "whitespace"] as const) {
+      const m = merge(wrapped, python, python, ignore);
+      m.run(applyNonConflicting(m.view.state, "base"));
+      expect(m.text).toBe(wrapped);
+      expect(unresolved(m.view.state)).toEqual([]);
+      m.undo();
+      expect(m.text).toBe(python);
+      m.redo();
+      m.run(revertResolved(m.view.state));
+      expect(m.text).toBe(python);
+    }
+  });
+
+  it("keeps it on the lines the other side edited", () => {
+    const m = merge(wrapped, python, python.replace("log(1)", "log(2)"), "whitespace");
+    m.run(applyNonConflicting(m.view.state, "base"));
+    expect(m.text).toBe(wrapped.replace("log(1)", "log(2)"));
+  });
+
+  it("keeps both sides' whitespace on a line both changed", () => {
+    const m = merge("a\nrun()\n", "a\nrun() \n", "a\n    run() \n", "trim");
+    m.run(applyNonConflicting(m.view.state, "base"));
+    expect(m.text).toBe("a\n    run()\n");
+  });
+
+  it("applies a side's own text when asked for that side", () => {
+    const [l, b, r] = ["  call(b)\n", "call(a)\n", "    call(b)\n"];
+    for (const [side, text] of [
+      ["left", l],
+      ["right", r],
+    ] as const) {
+      const m = merge(l, b, r, "trim");
+      m.run(applyNonConflicting(m.view.state, side));
+      expect(m.text).toBe(text);
+    }
+  });
+
+  it("puts touching changes back where they were when an edit is undone", () => {
+    for (const lineCount of [1, 3]) {
+      const m = merge(wrapped, python, python, "trim");
+      const before = m.changes;
+      const { from } = before[1]!;
+      const to = m.view.state.doc.line(m.view.state.doc.lineAt(from).number + lineCount).from;
+      m.view.dispatch({ changes: { from, to }, userEvent: "delete.selection" });
+      m.undo();
+      expect(m.text).toBe(python);
+      expect(m.changes).toEqual(before);
+      m.redo();
+      m.undo();
+      m.run(applyNonConflicting(m.view.state, "base"));
+      expect(m.text).toBe(wrapped);
+    }
+  });
+
+  it("takes touching changes one at a time, in any order", () => {
+    // An insertion, then the lines below it.
+    const accept = { type: "accept", side: "left", resolve: false } as const;
+    for (const order of [
+      [0, 1],
+      [1, 0],
+    ]) {
+      const m = merge(wrapped, python, python, "whitespace");
+      const before = m.changes;
+      expect(before[0]!.to).toBe(before[1]!.from);
+      for (const i of order) m.act([i], accept);
+      expect(m.text).toBe(wrapped);
+      const [first, second] = m.changes;
+      expect(m.text.slice(first!.from, first!.to)).toBe(first!.left);
+      expect(m.text.slice(second!.from, second!.to)).toBe(second!.left);
+      m.undo();
+      m.undo();
+      expect(m.text).toBe(python);
+      expect(m.changes).toEqual(before);
+    }
+  });
+
+  it("places every change exactly, however they are resolved, undone and reverted", () => {
+    let seed = 41;
+    const rnd = (n: number) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return Math.floor((seed / 0x100000000) * n);
+    };
+    const words = ["a", "b", "c", "d"];
+    for (let round = 0; round < 300; round++) {
+      const baseLines = Array.from({ length: 1 + rnd(8) }, () => words[rnd(4)]!);
+      const side = () =>
+        lines(
+          ...baseLines.flatMap((line) => {
+            const kept = rnd(3) === 0 ? `  ${line}` : line;
+            const roll = rnd(6);
+            return roll === 0 ? [] : roll === 1 ? [`new${rnd(3)}`, kept] : [kept];
+          }),
+        );
+      const [l, r] = [side(), side()];
+      const m = merge(l, lines(...baseLines), r, "whitespace");
+      const start = m.text;
+      const initial = m.changes;
+      const indexes = initial.map((_, i) => i).sort(() => rnd(2) - 0.5);
+      // Everything from one side gives that side's version, but for changes only the other made.
+      const expected = (from: "left" | "right") => {
+        let out = "";
+        let pos = 0;
+        for (const c of initial) {
+          const text = c.kind === "both" || c.kind === "conflict" || c.kind === from ? c[from] : c.base;
+          out += start.slice(pos, c.from) + text;
+          pos = c.to;
+        }
+        return out + start.slice(pos);
+      };
+      const from = rnd(2) ? "left" : "right";
+      for (const i of indexes) m.act([i], { type: "accept", side: from, resolve: true });
+      expect(m.text, `round ${round}`).toBe(expected(from));
+      const resolved = m.text;
+      while (m.undo());
+      expect(m.text).toBe(start);
+      expect(m.changes).toEqual(initial);
+      while (m.redo());
+      expect(m.text).toBe(resolved);
+      const revert = revertResolved(m.view.state);
+      if (revert) m.run(revert);
+      expect(m.text).toBe(start);
+      expect(m.changes).toEqual(initial);
+    }
+  });
+});
+
+describe("typing where two changes touch", () => {
+  // `if ok:` is inserted above the line it indents.
+  const [l, b] = [lines("if ok:", "    run()", "end"), lines("run()", "end")];
+
+  it("edits the later change", () => {
+    const m = merge(l, b, b, "trim");
+    m.view.dispatch({ changes: { from: 0, insert: "    " } });
+    expect(m.changes.map((c) => [c.from, c.to])).toEqual([
+      [0, 0],
+      [0, 10],
+    ]);
+    m.run(applyNonConflicting(m.view.state, "base"));
+    expect(m.text).toBe(l);
+    // The line the user indented is not indented again, and still waits to be settled.
+    expect(m.changes.map(isResolved)).toEqual([true, false]);
+  });
+
+  it("does so after the first one was accepted", () => {
+    const m = merge(l, b, b, "trim");
+    m.act([0], { type: "accept", side: "left", resolve: false });
+    m.view.dispatch({ changes: { from: 7, insert: "    " } });
+    expect(applyNonConflicting(m.view.state, "base")).toBeNull();
+    expect(m.text).toBe(l);
   });
 });
