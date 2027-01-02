@@ -5205,7 +5205,6 @@
   "Docker VM: {vmMemText}": "Docker 虛擬機器：{vmMemText}",
   "Docker Connection…": "Docker 連線…",
   "Address:": "位址：",
-  "Adds selected SDK directories to the start of PATH unless you set PATH above. Python virtualenv activation is configured separately.": "將選中的 SDK 目錄新增到 PATH 開頭。若已在上方設定 PATH，則保留該值。Python 虛擬環境的啟用由單獨的設定控制。",
   "Adds Open In to a stripe button's menu; off, a tool window opens where its button is": "在工具列按鈕的選單中加入「開啟於」；關閉時，工具視窗在其按鈕所在區域開啟",
   "Username:": "使用者名稱：",
   "Uses": "呼叫次數",

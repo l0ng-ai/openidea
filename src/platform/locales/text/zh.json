@@ -891,7 +891,7 @@
   "Address or expression": "地址或表达式",
   "Address or expression, such as &buffer[0]": "地址或表达式，例如 &buffer[0]",
   "Address:": "地址：",
-  "Adds selected SDK directories to the start of PATH unless you set PATH above. Python virtualenv activation is configured separately.": "将选中的 SDK 目录添加到 PATH 开头。若已在上方设置 PATH，则保留该值。Python 虚拟环境的激活由单独的设置控制。",
+  "Adds the directories of the project's SDKs to the start of PATH unless you set PATH above. With the project JDK on Auto, that is the JDK the build runs on. Python virtualenv activation is configured separately.": "将项目 SDK 的目录添加到 PATH 开头。若已在上方设置 PATH，则保留该值。项目 JDK 为“自动”时，使用构建所用的 JDK。Python 虚拟环境的激活由单独的设置控制。",
   "Adds Open In to a stripe button's menu; off, a tool window opens where its button is": "在工具栏按钮的菜单中加入“打开于”；关闭时，工具窗口在其按钮所在区域打开",
   "Adds Twig, Doctrine, forms, security and the other web packages (symfony/webapp-pack).": "加入 Twig、Doctrine、表单、安全等 Web 相关包 (symfony/webapp-pack)。",
   "Adds a Signed-off-by trailer by default; it can still be switched per commit in Commit Options.": "默认添加 Signed-off-by 尾注；仍可在“提交选项”中针对每次提交切换。",

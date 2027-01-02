@@ -1,4 +1,7 @@
-use super::{conda_env_prefix, configured_maven, flutter_sdk_tool, project_jdk, rust_bin, setting_path, zig_bin};
+use super::{
+    conda_env_prefix, configured_maven, flutter_sdk_tool, gradle_build_env, gradle_command, maven_build_env,
+    project_jdk, rust_bin, setting_path, zig_bin,
+};
 use crate::{exe, venv_of};
 use ide_core::settings::Settings;
 use std::collections::BTreeMap;
@@ -16,8 +19,29 @@ fn set_home(env: &mut Env, name: &str, home: &Path) {
     }
 }
 
-/// Add only explicitly selected local installations. An interactive shell may be
-/// starting in a subdirectory with its own inherited environment (e.g. direnv).
+/// The JDK the IDE runs the build in `root` on while the project JDK is Auto, so that `./gradlew` in a
+/// terminal runs as it does in the IDE. A `JAVA_HOME` of the terminal settings or the project's own
+/// environment (direnv) is a choice already made.
+fn build_jdk(root: &Path, cwd: &Path, env: &Env, s: &Settings) -> Option<PathBuf> {
+    let chosen = explicit(env, "JAVA_HOME")
+        || ide_core::project_env::for_dir(cwd).iter().any(|(name, _)| name.eq_ignore_ascii_case("JAVA_HOME"));
+    if chosen {
+        return None;
+    }
+    let has = |names: &[&str]| names.iter().any(|name| root.join(name).is_file());
+    let env = if has(&["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"]) {
+        let command = gradle_command(root, root, s);
+        gradle_build_env(root, root, &command.to_string_lossy(), s, None)
+    } else if has(&["pom.xml"]) {
+        maven_build_env(root, s, crate::java::project_java_version(root))
+    } else {
+        return None;
+    };
+    env.get("JAVA_HOME").map(PathBuf::from).filter(|home| home.is_dir())
+}
+
+/// Adds the selected local installations, and the JDK the build runs on when none is selected. An
+/// interactive shell may be starting in a subdirectory with its own inherited environment (e.g. direnv).
 pub fn apply_terminal_sdks(root: &Path, cwd: &Path, tools: &Path, s: &Settings, shell: &str, env: &mut Env) {
     let name = Path::new(shell).file_stem().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
     if !matches!(
@@ -72,11 +96,14 @@ pub fn apply_terminal_sdks(root: &Path, cwd: &Path, tools: &Path, s: &Settings, 
     {
         add(dir);
     }
-    if !langs.java.jdk.trim().is_empty()
-        && let Some(jdk) = project_jdk(root, s)
-    {
-        set_home(env, "JAVA_HOME", &jdk.home);
-        add(&jdk.home.join("bin"));
+    let jdk = if langs.java.jdk.trim().is_empty() {
+        build_jdk(root, cwd, env, s)
+    } else {
+        project_jdk(root, s).map(|j| j.home)
+    };
+    if let Some(home) = jdk {
+        set_home(env, "JAVA_HOME", &home);
+        add(&home.join("bin"));
     }
     if let Some(mvn) = setting_path(root, &langs.java.maven.home).and_then(configured_maven)
         && let Some(bin) = mvn.parent()
@@ -211,6 +238,38 @@ mod tests {
         assert_eq!(overrides[path], "mine");
         assert_eq!(overrides["GOROOT"], "custom");
         assert_eq!(overrides.keys().filter(|k| k.eq_ignore_ascii_case("PATH")).count(), 1);
+    }
+
+    #[test]
+    fn auto_project_jdk_gives_shells_the_jdk_of_the_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let apply = |s: &Settings, mut env: Env| {
+            apply_terminal_sdks(root, root, &root.join("tools"), s, "zsh", &mut env);
+            env
+        };
+        let home = |env: &Env| env.get("JAVA_HOME").map(|home| Path::new(home).file_name().unwrap().to_owned());
+        let mut s = Settings::default();
+        for (name, version) in [("gradle-jdk", "1.8.0_402"), ("maven-jdk", "17.0.1"), ("project-jdk", "21.0.1")] {
+            file(&root.join(name).join("bin"), &exe("java"));
+            fs::write(root.join(name).join("release"), format!("JAVA_VERSION=\"{version}\"\n")).unwrap();
+        }
+        s.languages.java.gradle.jvm = "gradle-jdk".into();
+        s.languages.java.maven.runner_jre = "maven-jdk".into();
+        assert!(apply(&s, Env::new()).is_empty(), "no build, no JDK");
+
+        file(root, "pom.xml");
+        assert_eq!(home(&apply(&s, Env::new())).unwrap(), "maven-jdk");
+        file(root, "build.gradle.kts");
+        let env = apply(&s, Env::new());
+        assert_eq!(home(&env).unwrap(), "gradle-jdk");
+        assert_eq!(std::env::split_paths(&env["PATH"]).next().unwrap(), root.join("gradle-jdk/bin"));
+
+        // A JDK the user chose: in the terminal settings, or as the project JDK.
+        let own = Env::from([("JAVA_HOME".into(), "/my/jdk".into())]);
+        assert_eq!(apply(&s, own.clone()), own);
+        s.languages.java.jdk = "project-jdk".into();
+        assert_eq!(home(&apply(&s, Env::new())).unwrap(), "project-jdk");
     }
 
     #[test]

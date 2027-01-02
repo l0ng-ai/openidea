@@ -1159,7 +1159,7 @@ export const TOOLS_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "terminal.useProjectSdks",
             label: "Use project SDKs in new terminals",
-            hint: "Adds selected SDK directories to the start of PATH unless you set PATH above. Python virtualenv activation is configured separately.",
+            hint: "Adds the directories of the project's SDKs to the start of PATH unless you set PATH above. With the project JDK on Auto, that is the JDK the build runs on. Python virtualenv activation is configured separately.",
           },
         ],
       },
