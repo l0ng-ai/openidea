@@ -34,11 +34,11 @@ async fn on_doc<T: Send + 'static>(
     let project: Arc<Project> = host.project(window)?;
     let cancel = request.map_or_else(CancellationToken::new, |id| host.begin_request(id));
     let result = blocking(move || {
-        let snap = project.documents.text_snapshot(doc)?;
-        if snap.large {
+        let view = project.documents.text_view(doc)?;
+        if view.large {
             return Err(IdeError::unavailable("file is too large for syntax analysis"));
         }
-        let s = Snapshot::doc(doc, snap.version, &snap.language, &snap.text);
+        let s = Snapshot::doc(doc, view.version, &view.language, view.text.as_str());
         Ok(f(&project.structure, &s, &cancel)?)
     })
     .await;
@@ -172,9 +172,12 @@ pub async fn syntax_functions(host: &Host, window: &str, path: PathBuf) -> IdeRe
     blocking(move || {
         let mut found = Vec::new();
         if let Some(doc) = project.documents.by_path(&path) {
-            let snap = project.documents.text_snapshot(doc)?;
-            if !snap.large {
-                push_functions(&project.syntax.outline(doc, &snap.language, snap.version, &snap.text), &mut found);
+            let view = project.documents.text_view(doc)?;
+            if !view.large {
+                push_functions(
+                    &project.syntax.outline(doc, &view.language, view.version, view.text.as_str()),
+                    &mut found,
+                );
             }
             return Ok(found);
         }

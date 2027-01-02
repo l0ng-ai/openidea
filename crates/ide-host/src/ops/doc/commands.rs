@@ -466,10 +466,10 @@ pub async fn doc_python_outline_at(host: &Host, window: &str, path: PathBuf) -> 
 pub async fn doc_rearrange(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<TextEdit>> {
     let project = host.project(window)?;
     let syntax = host.syntax();
-    let snap = project.documents.text_snapshot(doc)?;
+    let view = project.documents.text_view(doc)?;
     blocking(move || {
-        let Some(rearranged) = syntax.rearranged(&snap.language, &snap.text) else { return Ok(Vec::new()) };
-        let text = ide_text::Document::new(&snap.text);
+        let Some(rearranged) = syntax.rearranged(&view.language, view.text.as_str()) else { return Ok(Vec::new()) };
+        let text = ide_text::Document::new(view.text.as_str());
         Ok(text
             .diff(&rearranged)
             .changes
@@ -489,24 +489,24 @@ pub async fn doc_rearrange(host: &Host, window: &str, doc: DocId) -> IdeResult<V
 pub async fn doc_selection_ranges(host: &Host, window: &str, doc: DocId, offset: u32) -> IdeResult<Vec<Range>> {
     let project = host.project(window)?;
     blocking(move || {
-        let snap = project.documents.text_snapshot(doc)?;
-        if !snap.large
+        let view = project.documents.text_view(doc)?;
+        if !view.large
             && let Some(plugins) = crate::plugins::editor_providers_for(crate::plugins::ProviderKind::SelectionRanges)
         {
-            let at = ide_text::Document::new(&snap.text).offset_to_pos(offset);
+            let at = ide_text::Document::new(view.text.as_str()).offset_to_pos(offset);
             let d = ide_plugin::ProviderDocument {
                 path: project.documents.identity(doc)?.0,
-                language: snap.language.0.clone(),
-                version: u64::from(snap.version),
-                text: snap.text.clone(),
+                language: view.language.0.clone(),
+                version: u64::from(view.version),
+                text: view.text.to_string(),
             };
             let ranges = plugins.language_selection_ranges(&d, at);
             if !ranges.is_empty() {
                 return Ok(ranges);
             }
         }
-        let language = if snap.large { ide_core::LanguageId::plain_text() } else { snap.language };
-        Ok(project.syntax.selection_ranges(doc, &language, snap.version, &snap.text, offset))
+        let language = if view.large { ide_core::LanguageId::plain_text() } else { view.language.clone() };
+        Ok(project.syntax.selection_ranges(doc, &language, view.version, view.text.as_str(), offset))
     })
     .await
 }
