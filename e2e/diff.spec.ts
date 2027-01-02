@@ -19,7 +19,7 @@ interface Opts {
   alignChanges?: boolean;
   syncScroll?: boolean;
   collapse?: boolean;
-  softWrap?: boolean;
+  softWrap?: "follow-editor" | "wrap" | "no-wrap";
   ignore?: "none" | "trim" | "whitespace" | "whitespaceAndLines";
 }
 
@@ -388,7 +388,7 @@ test.describe("soft wrapping", () => {
     test(`toggles in place, retains the visible line and routes the editor action (${mode})`, async ({
       workbench: page,
     }) => {
-      await openCase(page, "src/soft-wrap.ts", { ...opts, softWrap: false });
+      await openCase(page, "src/soft-wrap.ts", { ...opts, softWrap: "no-wrap" });
       const editors = page.locator(".cm-editor.cm-merge-a, .cm-editor.cm-merge-b");
       const count = mode === "unified" ? 1 : 2;
       await expect(editors).toHaveCount(count);
@@ -416,7 +416,12 @@ test.describe("soft wrapping", () => {
       await expect.poll(topLine).toBeGreaterThan(80);
       const before = await topLine();
       await toolbar(page).getByRole("button", { name: "Settings", exact: true }).click();
-      const checkbox = page.getByRole("menuitemcheckbox", { name: "Soft-Wrap", exact: true });
+      await page.getByRole("menuitem", { name: "Soft-Wrap", exact: true }).click();
+      await expect(page.getByRole("menuitemcheckbox", { name: "Don't Wrap", exact: true })).toHaveAttribute(
+        "aria-checked",
+        "true",
+      );
+      const checkbox = page.getByRole("menuitemcheckbox", { name: "Wrap", exact: true });
       await expect(checkbox).toHaveAttribute("aria-checked", "false");
       await checkbox.click();
       await expect(page.locator(".cm-lineWrapping")).toHaveCount(count);
@@ -497,7 +502,7 @@ test.describe("soft wrapping", () => {
       const persisted = await page.evaluate(
         () => JSON.parse(localStorage.getItem("openidea.vcs.diffOptions")!).softWrap,
       );
-      expect(persisted).toBe(count === 2);
+      expect(persisted).toBe(count === 2 ? "wrap" : "no-wrap");
     });
   }
 });

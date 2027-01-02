@@ -13,6 +13,7 @@ import { stripSpaces } from "@/editor/comparison/text";
 export type DiffMode = "split" | "unified";
 export type IgnorePolicy = "none" | "trim" | "whitespace" | "whitespaceAndLines";
 export type HighlightPolicy = "lines" | "words" | "split" | "characters" | "none";
+export type DiffSoftWrapMode = "follow-editor" | "wrap" | "no-wrap";
 /**
  * How the image diff compares revisions: side by side, a swipe divider over both,
  * the after revision faded over the before one, or the two plus a changed-pixels pane.
@@ -31,8 +32,8 @@ export interface DiffViewOptions {
    * keeps its own height and a curved divider joins the changes (IDEA's default).
    */
   alignChanges: boolean;
-  /** Long lines wrap in the comparison, independently of the text editor. */
-  softWrap: boolean;
+  /** Whether long lines wrap, follow editor file patterns, or never wrap. */
+  softWrap: DiffSoftWrapMode;
   showWhitespaces: boolean;
   showLineNumbers: boolean;
   showIndentGuides: boolean;
@@ -65,6 +66,12 @@ export const IMAGE_DIFF_MODES: ReadonlyArray<{ value: ImageDiffMode; label: stri
   { value: "difference", label: "Difference" },
 ];
 
+export const SOFT_WRAP_MODES: ReadonlyArray<{ value: DiffSoftWrapMode; label: string }> = [
+  { value: "follow-editor", label: "Follow Editor Settings" },
+  { value: "wrap", label: "Wrap" },
+  { value: "no-wrap", label: "Don't Wrap" },
+];
+
 export const DEFAULT_DIFF_OPTIONS: DiffViewOptions = {
   mode: "split",
   ignore: "none",
@@ -72,7 +79,7 @@ export const DEFAULT_DIFF_OPTIONS: DiffViewOptions = {
   collapse: true,
   syncScroll: true,
   alignChanges: false,
-  softWrap: false,
+  softWrap: "follow-editor",
   showWhitespaces: false,
   showLineNumbers: true,
   showIndentGuides: false,
@@ -110,7 +117,7 @@ export function parseDiffOptions(raw: unknown): DiffViewOptions {
     collapse: typeof o.collapse === "boolean" ? o.collapse : d.collapse,
     syncScroll: typeof o.syncScroll === "boolean" ? o.syncScroll : d.syncScroll,
     alignChanges: typeof o.alignChanges === "boolean" ? o.alignChanges : d.alignChanges,
-    softWrap: typeof o.softWrap === "boolean" ? o.softWrap : d.softWrap,
+    softWrap: oneOf(o.softWrap, SOFT_WRAP_MODES, d.softWrap),
     showWhitespaces: typeof o.showWhitespaces === "boolean" ? o.showWhitespaces : d.showWhitespaces,
     showLineNumbers: typeof o.showLineNumbers === "boolean" ? o.showLineNumbers : d.showLineNumbers,
     showIndentGuides: typeof o.showIndentGuides === "boolean" ? o.showIndentGuides : d.showIndentGuides,

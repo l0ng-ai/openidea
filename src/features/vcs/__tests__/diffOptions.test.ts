@@ -44,7 +44,7 @@ describe("diff options", () => {
         collapse: false,
         syncScroll: false,
         alignChanges: false,
-        softWrap: true,
+        softWrap: "wrap",
       }),
     ).toEqual({
       mode: "split",
@@ -53,7 +53,7 @@ describe("diff options", () => {
       collapse: false,
       syncScroll: false,
       alignChanges: false,
-      softWrap: true,
+      softWrap: "wrap",
       showWhitespaces: false,
       showLineNumbers: true,
       showIndentGuides: false,
@@ -63,9 +63,9 @@ describe("diff options", () => {
     expect(parseDiffOptions({ ignore: "bogus", highlight: 3, collapse: "x", softWrap: "yes" })).toEqual(
       DEFAULT_DIFF_OPTIONS,
     );
-    // Unset and legacy null values use the comparison default.
-    expect(parseDiffOptions({ mode: "unified" }).softWrap).toBe(false);
-    expect(parseDiffOptions({ softWrap: null }).softWrap).toBe(false);
+    // Options saved before the soft-wrap mode existed follow the editor's setting.
+    expect(parseDiffOptions({ mode: "unified" }).softWrap).toBe("follow-editor");
+    expect(parseDiffOptions({ softWrap: null }).softWrap).toBe("follow-editor");
   });
 
   it.each(["sideBySide", "swipe", "onion", "difference"] as const)(
@@ -91,9 +91,20 @@ describe("diff options", () => {
     expect(parseDiffOptions({ imageHighlight: true, imageMode: "swipe" }).imageMode).toBe("swipe");
   });
 
-  it.each([true, false])("round-trips the soft-wrap setting %s", (softWrap) => {
+  it.each(["follow-editor", "wrap", "no-wrap"] as const)("round-trips the soft-wrap mode %s", (softWrap) => {
     const options = { ...DEFAULT_DIFF_OPTIONS, softWrap };
     expect(parseDiffOptions(JSON.parse(JSON.stringify(options)))).toEqual(options);
+  });
+
+  it.each([true, false, null, "always", "never"])(
+    "uses the follow-editor default for an unrecognized soft-wrap value %s",
+    (softWrap) => {
+      expect(parseDiffOptions({ softWrap }).softWrap).toBe("follow-editor");
+    },
+  );
+
+  it("uses the follow-editor default when the soft-wrap value is absent", () => {
+    expect(parseDiffOptions({}).softWrap).toBe("follow-editor");
   });
 
   it("highlights character differences inside a changed word, including UTF-16 offsets", () => {

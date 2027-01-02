@@ -43,7 +43,7 @@ import {
 } from "@/editor/api";
 import { findChangedRanges } from "@/editor/core/cm/find";
 import { openExternalUrl } from "@/platform/openUrl";
-import { codeSoftWraps } from "@/editor/core/cm/prefs";
+import { codeSoftWraps, softWrapActive } from "@/editor/core/cm/prefs";
 import { useDocMeta } from "@/editor/core/model/document";
 import { unifiedChunkRows } from "./chunkRows";
 import { smoothScrollIntoView } from "@/editor/core/cm/smoothScroll";
@@ -104,6 +104,7 @@ import {
 } from "./diffControls";
 import {
   HIGHLIGHT_OPTIONS,
+  SOFT_WRAP_MODES,
   IGNORE_OPTIONS,
   ideaDiffConfig,
   chunkLines,
@@ -1149,7 +1150,9 @@ function TwoPaneDiff({
   const canRevert = editableB && (indexSide ? canStageIndex : true);
   const ready = !!attached && !!statics && lang !== null && binary !== null;
 
-  const softWrap = opts.softWrap;
+  // Soft wraps follow the editor's (Settings › Editor › General) unless toggled in the viewer settings.
+  const editorSoftWrap = useProject((s) => softWrapActive(s.settings?.editor?.softWrap, editorPrefs(s.settings), path));
+  const softWrap = opts.softWrap === "follow-editor" ? editorSoftWrap : opts.softWrap === "wrap";
   // Wrapped parts hang at the line's indent, as in the editor ("Use original line's indent for wrapped parts").
   const softWrapIndent = useProject((s) => editorPrefs(s.settings).general.softWrapIndent);
   const wrapSlot = useMemo(() => new Compartment(), []);
@@ -1166,7 +1169,7 @@ function TwoPaneDiff({
   const softWrapIndentRef = useRef(softWrapIndent);
   softWrapIndentRef.current = softWrapIndent;
   const toggleSoftWrapRef = useRef(() => {});
-  toggleSoftWrapRef.current = () => setOpts({ softWrap: !softWrapRef.current });
+  toggleSoftWrapRef.current = () => setOpts({ softWrap: softWrapRef.current ? "no-wrap" : "wrap" });
 
   useEffect(() => {
     const host = hostRef.current;
@@ -2484,7 +2487,16 @@ function TwoPaneDiff({
         checked: opts.showIndentGuides,
         run: () => setOpts({ showIndentGuides: !opts.showIndentGuides }),
       },
-      { id: "softWrap", label: "Soft-Wrap", checked: softWrap, run: () => setOpts({ softWrap: !softWrap }) },
+      {
+        id: "softWrap",
+        label: "Soft-Wrap",
+        submenu: SOFT_WRAP_MODES.map(({ value, label }) => ({
+          id: `softWrap-${value}`,
+          label,
+          checked: opts.softWrap === value,
+          run: () => setOpts({ softWrap: value }),
+        })),
+      },
       {
         id: "breadcrumbs",
         label: "Breadcrumbs",
