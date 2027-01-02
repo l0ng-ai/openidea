@@ -58,6 +58,7 @@ fn plan_settings(root: &Path, settings: &Settings) -> compile::PlanSettings {
     compile::PlanSettings {
         cmake: ide_run::cmake_profiles(root, &settings.cmake, &settings.toolchains).and_then(|p| p.into_iter().next()),
         auto_discover_maven: settings.languages.java.maven.auto_discover,
+        unreal: settings.unreal.clone(),
     }
 }
 
@@ -788,6 +789,18 @@ pub async fn cmake_profiles(host: &Host, window: &str) -> IdeResult<CMakeProfile
         Ok(CMakeProfileList { profiles: ide_run::cmake_listed_profiles(&root, &settings.cmake), presets_error })
     })
     .await
+}
+
+/// The targets of the Unreal Engine project in the open folder and what is built; `None` without
+/// C++ code or an engine. Reading them runs nothing; `query` asks UnrealBuildTool, which also
+/// knows the other platforms, and is ignored until the project is trusted.
+#[command(trust = always)]
+pub async fn unreal_targets(host: &Host, window: &str, query: bool) -> IdeResult<Option<compile::UnrealTargets>> {
+    let project = host.project(window)?;
+    let (root, settings) = (project.root.clone(), project.settings.effective());
+    let cache = (query && host.require_trust(window).is_ok()).then(|| project.build_cache_dir());
+    let token = project.closed.clone();
+    blocking(move || compile::unreal_targets(&root, &settings.unreal, cache.as_deref(), &token)).await
 }
 
 /// Settings › CMake › Cache variables: the `CMakeCache.txt` of `build_dir` (relative to the
@@ -3731,8 +3744,9 @@ pub async fn build_unreal_clean(
     clear: Vec<std::path::PathBuf>,
     on_event: Channel<BuildEvent>,
 ) -> IdeResult<BuildResult> {
+    let settings = host.project(window)?.settings.effective();
     let plan = move |dir: &Path| {
-        let mut plan = compile::unreal_clean_plan(dir)?;
+        let mut plan = compile::unreal_clean_plan(dir, &settings.unreal)?;
         if allow_engine_changes {
             plan.allow_engine_changes();
         }
@@ -5125,6 +5139,7 @@ ide_command::domain!(
     sbt_unlink_projects,
     toolchain_check,
     toolchains_detect,
+    unreal_targets,
 );
 
 #[cfg(test)]

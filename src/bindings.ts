@@ -3987,6 +3987,18 @@ export const commands = {
 	 *  through Editor reloads, publishes failed tests to Problems and returns the completed run.
 	 */
 	unityRunTests: (mode: UnityTestMode, filter: string | null, request: RequestId) => typedError<UnityTestRun, IdeError>(__TAURI_INVOKE("unity_run_tests", { mode, filter, request })),
+	/**
+	 *  The targets of the Unreal Engine project in the open folder and what is built; `None` without
+	 *  C++ code or an engine. Reading them runs nothing; `query` asks UnrealBuildTool, which also
+	 *  knows the other platforms, and is ignored until the project is trusted.
+	 */
+	unrealTargets: (query: boolean) => typedError<{
+	targets: UnrealTarget[],
+	/**  The chosen target, platform and configuration, or what replaces a choice that can't be built. */
+	target: string,
+	platform: string,
+	configuration: Configuration,
+} | null, IdeError>(__TAURI_INVOKE("unreal_targets", { query })),
 	vcsAcceptConflictSide: (paths: string[], side: ConflictSide) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_accept_conflict_side", { paths, side })),
 	vcsAddToIgnore: (paths: string[], destination: IgnoreDestination) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("vcs_add_to_ignore", { paths, destination })),
 	vcsAddWorktree: (repo: string | null, path: string, commitish: string, newBranch: string | null, copyConfig: boolean | null, setup: {
@@ -8772,7 +8784,8 @@ export type BeforeLaunchTask_Deserialize = {
 	 *  `tool` (external tool id) |
 	 *  `command` (a shell command line) | `toolWindow` (tool window id) |
 	 *  `maven` / `gradle` (goals or tasks command line) |
-	 *  `dotnetBuild` / `unrealBuild` (the configuration's own project).
+	 *  `dotnetBuild` (the configuration's own project) |
+	 *  `unrealBuild` / `unrealCook` (the name of a build target; empty = the editor's).
 	 */
 	kind: string,
 	target?: string,
@@ -8787,7 +8800,8 @@ export type BeforeLaunchTask_Serialize = {
 	 *  `tool` (external tool id) |
 	 *  `command` (a shell command line) | `toolWindow` (tool window id) |
 	 *  `maven` / `gradle` (goals or tasks command line) |
-	 *  `dotnetBuild` / `unrealBuild` (the configuration's own project).
+	 *  `dotnetBuild` (the configuration's own project) |
+	 *  `unrealBuild` / `unrealCook` (the name of a build target; empty = the editor's).
 	 */
 	kind: string,
 	target?: string,
@@ -10296,6 +10310,8 @@ export type ComposerInstallState = {
 	root: IpcPath,
 	reason: ComposerInstall,
 };
+
+export type Configuration = "Debug" | "DebugGame" | "Development" | "Test" | "Shipping";
 
 /**  Read-only CPU / memory limits read from `devcontainer.json` (`runArgs`) or Compose. */
 export type ConfiguredResourceLimits = {
@@ -13687,6 +13703,11 @@ export type EngineChanges = {
 	files: string[],
 	/**  The Unreal Editor itself is one of them. */
 	editor: boolean,
+	/**
+	 *  The engine was never built for this target, configuration and platform, so the build
+	 *  compiles a large part of it. No file is listed.
+	 */
+	firstBuild: boolean,
 };
 
 export type EntryKind = "file" | "dir" | "symlink";
@@ -24218,6 +24239,8 @@ export type Settings_Deserialize = {
 	/**  Build, Execution, Deployment › Run Targets. */
 	runTargets?: RunTarget[],
 	cmake?: CMakeSettings_Deserialize,
+	/**  What an Unreal Engine project builds. */
+	unreal?: UnrealSettings,
 	/**  Build, Execution, Deployment › Toolchains; the first is the default. */
 	toolchains?: Toolchain[],
 	/**  Settings › Agents. */
@@ -24314,6 +24337,8 @@ export type Settings_Serialize = {
 	/**  Build, Execution, Deployment › Run Targets. */
 	runTargets: RunTarget[],
 	cmake: CMakeSettings_Serialize,
+	/**  What an Unreal Engine project builds. */
+	unreal: UnrealSettings,
 	/**  Build, Execution, Deployment › Toolchains; the first is the default. */
 	toolchains: Toolchain[],
 	/**  Settings › Agents. */
@@ -25779,6 +25804,8 @@ export type TableSort = {
 	descending: boolean,
 };
 
+export type TargetKind = "game" | "editor" | "client" | "server" | "program";
+
 /**  A long-running background task shown in the status bar. */
 export type TaskId = number;
 
@@ -26940,12 +26967,47 @@ export type UnrealEngine = {
 	root: string,
 };
 
+/**  A platform and the configurations a kind of target can be built in for it. */
+export type UnrealPlatform = {
+	name: string,
+	configurations: Configuration[],
+};
+
 export type UnrealProjectInfo = {
 	/**
 	 *  The engine the project builds against. `None` means none could be located, which is the
 	 *  only reason such a project offers no run configuration at all.
 	 */
 	engine: UnrealEngine | null,
+};
+
+/**
+ *  What an Unreal Engine project builds and runs. Empty or no longer possible = the editor
+ *  target, in Development, for this computer's platform.
+ */
+export type UnrealSettings = {
+	/**  The name of a `Source/<name>.Target.cs`. */
+	target?: string,
+	/**  `Debug`, `DebugGame`, `Development`, `Test` or `Shipping`. */
+	configuration?: string,
+	/**  The name UnrealBuildTool uses (`Win64`, `Android`). */
+	platform?: string,
+};
+
+export type UnrealTarget = {
+	name: string,
+	kind: TargetKind,
+	/**  What the engine can build it for. */
+	platforms: UnrealPlatform[],
+};
+
+/**  The targets of an Unreal Engine project, and what is built. */
+export type UnrealTargets = {
+	targets: UnrealTarget[],
+	/**  The chosen target, platform and configuration, or what replaces a choice that can't be built. */
+	target: string,
+	platform: string,
+	configuration: Configuration,
 };
 
 /**  A file waiting for `p4 resolve`. */

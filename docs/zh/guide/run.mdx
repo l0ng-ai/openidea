@@ -32,6 +32,7 @@ description: "创建、编辑和启动运行配置，从装订区运行代码，
 | `.csproj` / `.sln`                                                                              | .NET 项目和测试                                                                                                                                        |
 | `Makefile`、`justfile`                                                                          | Make、just 目标                                                                                                                                        |
 | `project.godot`                                                                                 | Godot                                                                                                                                                  |
+| `.uproject`                                                                                     | Unreal Editor、游戏和专用服务器，以及 C++ 项目的游戏、客户端和服务器程序                                                                               |
 
 插件也可以提供检测器。构建文件变化时检测到的配置会自动重新加载；需要手动刷新时，在“查找操作”里运行 **重新加载运行配置**。
 
@@ -93,25 +94,26 @@ description: "创建、编辑和启动运行配置，从装订区运行代码，
 
 ### 配置类型
 
-| 类型                                                  | 运行的内容                                                      |
-| ----------------------------------------------------- | --------------------------------------------------------------- |
-| **Shell 脚本**                                        | 脚本文件、脚本文本或命令行                                      |
-| **程序**                                              | 带参数的可执行文件                                              |
-| **npm**                                               | 用 npm、pnpm、yarn 或 bun 运行 `package.json` 脚本              |
-| **Gradle** / **Maven**                                | Gradle 任务或 Maven 目标，可选择通过 wrapper 运行               |
-| **应用程序** / **JAR 应用程序** / **Spring Boot**     | Java 主类、可执行 JAR、Spring Boot 应用                         |
-| **Tomcat 服务器**                                     | 在本地 Tomcat 里运行 WAR 应用                                   |
-| **Python**                                            | Python 脚本或 `-m` 模块                                         |
-| **pytest** / **Django 测试**                          | pytest 测试、`manage.py test`                                   |
-| **Flask 服务器** / **FastAPI**                        | `flask run`、`uvicorn module:app`                               |
-| **Celery**                                            | Celery worker（可带 Beat），或用 `celery call` 发送一个任务     |
-| **Ruby 语言** / **Rake 任务** / **RSpec 测试**        | Ruby 脚本、Rake 任务、RSpec 用例                                |
-| **PHPUnit**                                           | PHPUnit 测试                                                    |
-| **Go 构建** / **Go 测试**                             | Go 应用、Go 测试                                                |
-| **.NET 项目** / **dotnet test**                       | 按启动配置文件运行 .NET 项目、.NET 测试                         |
-| **Godot**                                             | Godot 项目的主场景或指定场景                                    |
-| **Dockerfile** / **Docker 镜像** / **Docker Compose** | 从 Dockerfile 构建并运行容器、从镜像启动容器、启动 Compose 服务 |
-| **复合**                                              | 同时运行多个配置                                                |
+| 类型                                                  | 运行的内容                                                       |
+| ----------------------------------------------------- | ---------------------------------------------------------------- |
+| **Shell 脚本**                                        | 脚本文件、脚本文本或命令行                                       |
+| **程序**                                              | 带参数的可执行文件                                               |
+| **npm**                                               | 用 npm、pnpm、yarn 或 bun 运行 `package.json` 脚本               |
+| **Gradle** / **Maven**                                | Gradle 任务或 Maven 目标，可选择通过 wrapper 运行                |
+| **应用程序** / **JAR 应用程序** / **Spring Boot**     | Java 主类、可执行 JAR、Spring Boot 应用                          |
+| **Tomcat 服务器**                                     | 在本地 Tomcat 里运行 WAR 应用                                    |
+| **Python**                                            | Python 脚本或 `-m` 模块                                          |
+| **pytest** / **Django 测试**                          | pytest 测试、`manage.py test`                                    |
+| **Flask 服务器** / **FastAPI**                        | `flask run`、`uvicorn module:app`                                |
+| **Celery**                                            | Celery worker（可带 Beat），或用 `celery call` 发送一个任务      |
+| **Ruby 语言** / **Rake 任务** / **RSpec 测试**        | Ruby 脚本、Rake 任务、RSpec 用例                                 |
+| **PHPUnit**                                           | PHPUnit 测试                                                     |
+| **Go 构建** / **Go 测试**                             | Go 应用、Go 测试                                                 |
+| **.NET 项目** / **dotnet test**                       | 按启动配置文件运行 .NET 项目、.NET 测试                          |
+| **Godot**                                             | Godot 项目的主场景或指定场景                                     |
+| **Unreal Engine** / **Unreal Program**                | 在编辑器程序中打开的 Unreal 项目，或其构建的游戏、客户端或服务器 |
+| **Dockerfile** / **Docker 镜像** / **Docker Compose** | 从 Dockerfile 构建并运行容器、从镜像启动容器、启动 Compose 服务  |
+| **复合**                                              | 同时运行多个配置                                                 |
 
 调试器另外提供只用于附加的类型，如 **远程 JVM 调试**、**Go 远程**、**Python 远程调试 (debugpy)**、**附加到 Node.js**、**PHP 远程调试 (Xdebug)**，详见[调试](/zh/guide/debugging)。插件也可以注册自己的类型。
 

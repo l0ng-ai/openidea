@@ -121,7 +121,7 @@ describe("selectedBuildTarget", () => {
     });
 
     const unreal = cfg({ name: "Game (Editor)", kind: "unreal", args: ["/repo/Game.uproject", "-log"] });
-    expect(selectedBuildTarget(unreal, [unreal], "/repo").target).toBe("/repo/Game.uproject");
+    expect(selectedBuildTarget(unreal, [unreal], "/repo")).toEqual({ cmake: null, target: "/repo", name: null });
 
     const cargo = cfg({ name: "cargo run", kind: "cargo", cwd: "crates/cli" });
     expect(selectedBuildTarget(cargo, [cargo], "/repo")).toEqual({

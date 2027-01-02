@@ -4,7 +4,7 @@ import { parseJavaArgs } from "@/platform/javaLaunch";
 import type { AttachedModule } from "@/workbench/contributions";
 import { cmakeBuildId } from "./cmake";
 import { joinPath } from "./links";
-import { isUProject } from "./unreal";
+import { UNREAL_PROGRAM, unrealProject, unrealProjectDir } from "./unreal";
 
 export interface SelectedBuildTarget {
   /** CMake build configuration ID when the selected configuration builds through CMake. */
@@ -109,9 +109,11 @@ function targetPathFor(config: RunConfig, root: string | null, gradleModels: rea
       const raw = project || config.module || config.cwd || "";
       return resolvePath(raw, root);
     }
-    case "unreal": {
-      const project = config.args.find(isUProject);
-      return project ? resolvePath(project, root) : null;
+    case "unreal":
+    case UNREAL_PROGRAM: {
+      const project = unrealProject(config);
+      // Not the file itself, which builds what the editor needs to open it.
+      return project ? unrealProjectDir(resolvePath(project, root)!) : null;
     }
     case "cargo": {
       return resolvePath(config.module ?? config.cwd ?? "", root);
@@ -182,6 +184,8 @@ export function selectedBuildTarget(
   const cmake = cmakeBuildId(selected, configs);
   if (cmake) return { cmake, target: null, name: selected.name };
   const target = targetPathFor(selected, projectRoot, gradleModels);
+  // The title bar's Unreal target is built, whichever configuration is selected.
+  if (target && ["unreal", UNREAL_PROGRAM].includes(selected.kind)) return { cmake: null, target, name: null };
   if (target) return { cmake: null, target, name: selected.name };
   return { cmake: null, target: null, name: null };
 }

@@ -34,14 +34,14 @@ pub use structure::{
     structure_war_plan, structure_web_artifacts,
 };
 pub use tsc_watch::{tsc_watch, tsc_watch_roots};
-pub use unreal::{EngineChanges, unreal_clean_plan};
+pub use unreal::{EngineChanges, UnrealTarget, UnrealTargets, unreal_clean_plan, unreal_targets};
 pub use up_to_date::{class_files_stamp, forget_menu_builds, menu_up_to_date, record_menu_build};
 
 use crate::process::{self, Stream};
 use crate::{BuildModel, maven};
 use ide_core::build_jobs::append_default_jobs;
 use ide_core::maven_config::MavenConfig;
-use ide_core::settings::{CMakeProfile, split_build_args};
+use ide_core::settings::{CMakeProfile, UnrealSettings, split_build_args};
 use ide_core::{CancellationToken, Diagnostic, IdeError, IdeResult, Pos, Range, Severity};
 use parse::{ColUnit, Format, OutputParser, RawMessage};
 use serde::{Deserialize, Serialize};
@@ -120,6 +120,8 @@ pub struct BuildStep {
     android: Option<AndroidSources>,
     /// Stops the build after this step when it would change the Unreal Engine.
     engine_guard: Option<unreal::EngineGuard>,
+    /// Stops the build before this step, which would build the Unreal Engine for the first time.
+    first_engine_build: bool,
 }
 
 impl BuildStep {
@@ -139,6 +141,7 @@ impl BuildStep {
             narrowed: Vec::new(),
             android: None,
             engine_guard: None,
+            first_engine_build: false,
         }
     }
 
@@ -328,6 +331,8 @@ pub struct PlanSettings {
     pub cmake: Option<CMakeProfile>,
     /// Whether a POM outside the loaded model can select Maven.
     pub auto_discover_maven: bool,
+    /// The target an Unreal Engine project builds.
+    pub unreal: UnrealSettings,
 }
 
 /// Narrows a Maven `Build` of the project to the modules changed since the last one.
@@ -355,7 +360,7 @@ pub fn plan(
 ) -> IdeResult<BuildPlan> {
     let project_name = root.file_name().map_or_else(|| "project".to_owned(), |n| n.to_string_lossy().into_owned());
     let auto_discover_maven = settings.as_ref().is_none_or(|s| s.auto_discover_maven);
-    let cmake = settings.and_then(|s| s.cmake);
+    let (cmake, unreal) = settings.map_or_else(Default::default, |s| (s.cmake, s.unreal));
     let module_dir = match file {
         Some(f) => {
             let maven_dirs = model.maven.iter().flat_map(|m| m.projects.iter().map(|p| normalize(&root.join(&p.dir))));
@@ -437,7 +442,7 @@ pub fn plan(
             BuildSystem::TypeScript => ts_steps(&dir, kind),
             BuildSystem::CMake => cmake_steps(&dir, kind, cmake.as_ref()),
             BuildSystem::Dotnet => dotnet_steps(&dir, kind, file)?,
-            BuildSystem::Unreal => unreal::steps(&dir, kind)?,
+            BuildSystem::Unreal => unreal::steps(&dir, kind, file, &unreal)?,
             // Never detected from a folder: it comes from the Project Structure (`structure_plan`).
             BuildSystem::Javac => return Err(IdeError::invalid("no build tool to run")),
         }
@@ -1255,6 +1260,16 @@ pub(crate) fn run_sharing_outputs(
             Some(rel) => format!("{command}  (in {})", rel.to_string_lossy().replace('\\', "/")),
             None => command.clone(),
         };
+        if step.first_engine_build {
+            let changes = EngineChanges::first();
+            let text = changes.message();
+            let m = BuildMessage { severity: Severity::Error, text, path: None, range: None, code: None };
+            on_event(BuildEvent::Message { message: m.clone() });
+            messages.push(m);
+            engine_changes = Some(changes);
+            success = false;
+            break;
+        }
         on_event(BuildEvent::Step { command: step_command, cwd: step.cwd.clone().into() });
         on_event(BuildEvent::Progress { message: step.progress_message(), fraction: None });
         if let Some((action, _)) = &step.action {
@@ -1980,7 +1995,7 @@ fn launch_plan(
 ) -> IdeResult<BuildPlan> {
     // A POM the model leaves out doesn't take a module over from the Gradle build that has it.
     let auto_discover_maven = model.maven.is_some() || model.gradle_for_module(root, module).is_none();
-    let settings = PlanSettings { cmake: None, auto_discover_maven };
+    let settings = PlanSettings { cmake: None, auto_discover_maven, unreal: Default::default() };
     let mut plan = plan(root, model, kind, Some(module), Some(settings), None, cancel)?;
     // Up to the phase after compiling: goals bound to `process-classes` (bytecode enhancers) are
     // why a module is left to Maven at all.
@@ -3196,7 +3211,7 @@ mod tests {
             &BuildModel::default(),
             BuildKind::Build,
             None,
-            Some(PlanSettings { cmake: Some(profile), auto_discover_maven: true }),
+            Some(PlanSettings { cmake: Some(profile), auto_discover_maven: true, unreal: Default::default() }),
             None,
             &CancellationToken::new(),
         )
@@ -3215,7 +3230,7 @@ mod tests {
             &BuildModel::default(),
             BuildKind::Build,
             None,
-            Some(PlanSettings { cmake: Some(clion.clone()), auto_discover_maven: true }),
+            Some(PlanSettings { cmake: Some(clion.clone()), auto_discover_maven: true, unreal: Default::default() }),
             None,
             &CancellationToken::new(),
         )
@@ -3237,7 +3252,7 @@ mod tests {
             &BuildModel::default(),
             BuildKind::Build,
             None,
-            Some(PlanSettings { cmake: Some(clion.clone()), auto_discover_maven: true }),
+            Some(PlanSettings { cmake: Some(clion.clone()), auto_discover_maven: true, unreal: Default::default() }),
             None,
             &CancellationToken::new(),
         )
@@ -3253,7 +3268,7 @@ mod tests {
             &BuildModel::default(),
             BuildKind::Build,
             None,
-            Some(PlanSettings { cmake: Some(changed), auto_discover_maven: true }),
+            Some(PlanSettings { cmake: Some(changed), auto_discover_maven: true, unreal: Default::default() }),
             None,
             &CancellationToken::new(),
         )
@@ -3268,7 +3283,11 @@ mod tests {
             &BuildModel::default(),
             BuildKind::Build,
             None,
-            Some(PlanSettings { cmake: Some(CMakeProfile::default()), auto_discover_maven: true }),
+            Some(PlanSettings {
+                cmake: Some(CMakeProfile::default()),
+                auto_discover_maven: true,
+                unreal: Default::default(),
+            }),
             None,
             &CancellationToken::new(),
         )
@@ -3288,7 +3307,7 @@ mod tests {
             &BuildModel::default(),
             BuildKind::Build,
             None,
-            Some(PlanSettings { cmake: Some(preset), auto_discover_maven: true }),
+            Some(PlanSettings { cmake: Some(preset), auto_discover_maven: true, unreal: Default::default() }),
             None,
             &CancellationToken::new(),
         )

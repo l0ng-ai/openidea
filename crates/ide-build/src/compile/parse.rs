@@ -330,8 +330,24 @@ fn msbuild_line(line: &str) -> Option<RawMessage> {
     Some(m)
 }
 
+/// Text after the `[2027.01.02-12.58.08:644][  0]` of an Unreal Editor log line.
+fn unreal_log(line: &str) -> Option<&str> {
+    let (time, rest) = line.strip_prefix('[')?.split_once("][")?;
+    let (frame, text) = rest.split_once(']')?;
+    (time.starts_with(|c: char| c.is_ascii_digit()) && frame.trim().parse::<u32>().is_ok()).then_some(text)
+}
+
 fn unreal_line(line: &str) -> Option<RawMessage> {
     let line = line.trim();
+    if let Some(log) = unreal_log(line) {
+        let (category, rest) = log.split_once(": ")?;
+        let (severity, text) = match rest.split_once(": ")? {
+            ("Error", text) => (Severity::Error, text),
+            ("Warning", text) => (Severity::Warning, text),
+            _ => return None,
+        };
+        return Some(RawMessage::new(severity, format!("{category}: {}", text.trim()), ColUnit::Utf16));
+    }
     let words = [
         (": fatal error ", Severity::Error),
         (": error ", Severity::Error),
@@ -834,6 +850,22 @@ mod tests {
         assert_eq!((out[2].path.as_deref(), out[2].line), (Some("/p/App/App.csproj"), None));
         assert_eq!(out[2].text, "Unable to find package Foo.");
         assert_eq!((out[3].path.as_deref(), out[3].code.as_deref()), (None, Some("MSB1009")));
+    }
+
+    #[test]
+    fn unreal_cook_messages_are_listed_once() {
+        let out = parse(
+            Format::Unreal,
+            "[2027.01.02-12.58.08:644][  0]LogTemp: Error: Cook problem: 42\n\
+             [2027.01.02-12.58.09:001][ 12]LogCook: Warning: Unable to find package /Game/Map\n\
+             [2027.01.02-12.58.17:803][  0]LogInit: Display: Warning/Error Summary (Unique only)\n\
+             [2027.01.02-12.58.17:803][  0]LogInit: Display: LogTemp: Error: Cook problem: 42\n\
+             [2027.01.02-12.58.17:803][  0]LogInit: Display: Failure - 1 error(s), 1 warning(s)\n\
+             [2027.01.02-12.58.18:253][  0]LogShaderCompilers: Display: Exiting\n",
+        );
+        let found: Vec<_> = out.iter().map(|m| (m.severity, m.text.as_str(), m.path.as_deref())).collect();
+        let warning = "LogCook: Unable to find package /Game/Map";
+        assert_eq!(found, [(Severity::Error, "LogTemp: Cook problem: 42", None), (Severity::Warning, warning, None)]);
     }
 
     #[test]

@@ -76,6 +76,8 @@ pub struct Settings {
     /// Build, Execution, Deployment › Run Targets.
     pub run_targets: Vec<RunTarget>,
     pub cmake: CMakeSettings,
+    /// What an Unreal Engine project builds.
+    pub unreal: UnrealSettings,
     /// Build, Execution, Deployment › Toolchains; the first is the default.
     pub toolchains: Vec<Toolchain>,
     /// Settings › Agents.
@@ -1076,6 +1078,19 @@ pub struct CMakeSettings {
     pub active_profile: String,
 }
 
+/// What an Unreal Engine project builds and runs. Empty or no longer possible = the editor
+/// target, in Development, for this computer's platform.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UnrealSettings {
+    /// The name of a `Source/<name>.Target.cs`.
+    pub target: String,
+    /// `Debug`, `DebugGame`, `Development`, `Test` or `Shipping`.
+    pub configuration: String,
+    /// The name UnrealBuildTool uses (`Win64`, `Android`).
+    pub platform: String,
+}
+
 /// The presets a profile made from `CMakePresets.json` runs with.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
@@ -1360,6 +1375,7 @@ impl Default for Settings {
             deployment: DeploymentSettings::default(),
             run_targets: Vec::new(),
             cmake: CMakeSettings::default(),
+            unreal: UnrealSettings::default(),
             toolchains: Vec::new(),
             agents: AgentSettings::default(),
             mcp_server: McpServerSettings::default(),

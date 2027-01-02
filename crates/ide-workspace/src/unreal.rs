@@ -4,6 +4,7 @@
 //! content, generated output, or engine code, and must never be walked.
 
 pub mod engine;
+pub mod targets;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -87,11 +88,8 @@ pub fn targets(root: &Path) -> Vec<String> {
 /// are several.
 pub fn editor_target(root: &Path) -> Option<String> {
     let project = project_file(root)?.file_stem()?.to_string_lossy().into_owned();
-    let is_editor = |name: &String| {
-        std::fs::read_to_string(root.join("Source").join(format!("{name}.Target.cs")))
-            .is_ok_and(|text| text.contains("TargetType.Editor"))
-    };
-    let editors: Vec<String> = targets(root).into_iter().filter(is_editor).collect();
+    let declared = targets::declared(root).into_iter();
+    let editors: Vec<String> = declared.filter(|t| t.kind == targets::TargetKind::Editor).map(|t| t.name).collect();
     editors.iter().find(|name| **name == format!("{project}Editor")).or(editors.first()).cloned()
 }
 

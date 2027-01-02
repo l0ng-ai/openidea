@@ -140,6 +140,7 @@ import {
 } from "./androidDevices";
 import { openAndroidPairDialog } from "./AndroidPairDialog";
 import { selectCMakeProfile, toggleCMakeProfiles } from "./CMakeProfileChooser";
+import { selectUnrealTarget, toggleUnrealTargets, type UnrealChoice } from "./UnrealTargetChooser";
 import { cmakeConfigureConfigs, cmakeDebugUnavailable, reloadCMakeProject, reloadCMakeProjects } from "./cmake";
 import { registerXcodeCleanActions } from "./xcodeClean";
 import { makeGutter } from "./makeGutter";
@@ -698,7 +699,7 @@ function useRunningCount(): number | null {
 }
 
 const CONFIG_FILES =
-  /(?:^|\/)(?:\.openidea\/run(?:\.local)?\.toml|package\.json|deno\.jsonc?|Cargo\.toml|gleam\.toml|build\.gradle(?:\.kts)?|pom\.xml|go\.(?:mod|work)|pyproject\.toml|setup\.cfg|pytest\.ini|manage\.py|Makefile|justfile|CMakeLists\.txt|CMakeCache\.txt|index-[^/]+\.json)$/;
+  /(?:^|\/)(?:\.openidea\/run(?:\.local)?\.toml|package\.json|deno\.jsonc?|Cargo\.toml|gleam\.toml|build\.gradle(?:\.kts)?|pom\.xml|go\.(?:mod|work)|pyproject\.toml|setup\.cfg|pytest\.ini|manage\.py|Makefile|justfile|CMakeLists\.txt|CMakeCache\.txt|[^/]+\.uproject|[^/]+\.Target\.cs|index-[^/]+\.json)$/;
 
 const RELOAD_DEBOUNCE_MS = 300;
 const RELOAD_MAX_WAIT_MS = 1000;
@@ -1101,6 +1102,28 @@ export function activate(): () => void {
             await selectCMakeProfile(arg);
           } catch (e) {
             notifications().notify({ level: "error", title: "Cannot select the CMake profile", body: String(e) });
+          }
+        },
+      },
+      {
+        id: "run.unrealChooseTarget",
+        title: "Select Unreal Target…",
+        description: "Chooses the target, configuration and platform that are built and run",
+        category: "Build",
+        keywords: ["unreal", "target", "configuration", "platform", "development", "shipping", "debuggame"],
+        when: "projectOpen && unrealProject",
+        run: () => void toggleUnrealTargets(),
+      },
+      {
+        id: "run.unrealSelectTarget",
+        title: "Use Unreal Target",
+        category: "Build",
+        hidden: true,
+        run: async ({ arg }) => {
+          try {
+            await selectUnrealTarget(arg as UnrealChoice);
+          } catch (e) {
+            notifications().notify({ level: "error", title: tx("Cannot select the Unreal target"), body: String(e) });
           }
         },
       },
@@ -1910,6 +1933,8 @@ export function activate(): () => void {
         e.key.startsWith("languages.") ||
         e.key === "cmake" ||
         e.key.startsWith("cmake.") ||
+        e.key === "unreal" ||
+        e.key.startsWith("unreal.") ||
         e.key === "toolchains" ||
         e.key.startsWith("toolchains.")
       )

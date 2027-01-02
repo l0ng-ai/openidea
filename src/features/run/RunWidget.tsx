@@ -11,6 +11,7 @@ import { cmakeConfigName, cmakeDebugUnavailable } from "./cmake";
 import { AndroidVariantChooser } from "./AndroidVariantChooser";
 import { currentFlutterDevice, useFlutterDevices } from "@/workbench/flutterDevices";
 import { CMakeProfileChooser } from "./CMakeProfileChooser";
+import { UnrealTargetChooser } from "./UnrealTargetChooser";
 import { FlutterDeviceChooser } from "./FlutterDeviceChooser";
 import { IosSimulatorChooser } from "./IosSimulatorChooser";
 import { DeviceChooser } from "./DeviceChooser";
@@ -84,6 +85,7 @@ export function RunWidget() {
   return (
     <div className={styles.widget}>
       <CMakeProfileChooser />
+      <UnrealTargetChooser />
       <AndroidVariantChooser />
       <FlutterDeviceChooser />
       <IosSimulatorChooser />

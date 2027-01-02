@@ -12,6 +12,8 @@ mod zig;
 
 use crate::RunConfig;
 use ide_core::project_roots::expand_members;
+use ide_core::settings::UnrealSettings;
+use ide_workspace::unreal::targets::{self, TargetKind};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -22,11 +24,16 @@ pub(crate) struct Search<'a> {
     skip_dir: &'a dyn Fn(&Path) -> bool,
     linked: &'a [PathBuf],
     linked_only: bool,
+    unreal: UnrealSettings,
 }
 
 impl<'a> Search<'a> {
     pub(crate) fn new(skip_dir: &'a dyn Fn(&Path) -> bool, linked: &'a [PathBuf]) -> Self {
-        Self { skip_dir, linked, linked_only: false }
+        Self { skip_dir, linked, linked_only: false, unreal: UnrealSettings::default() }
+    }
+
+    pub(crate) fn with_unreal(self, unreal: &UnrealSettings) -> Self {
+        Self { unreal: unreal.clone(), ..self }
     }
 
     fn projects(&self, root: &Path, stop_at_match: bool, marked: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
@@ -57,7 +64,7 @@ pub(crate) fn detect_linkable(
     toolchains: &[ide_core::settings::Toolchain],
 ) -> Vec<RunConfig> {
     let linked = [dir.to_path_buf()];
-    let search = Search { skip_dir: &|_| false, linked: &linked, linked_only: true };
+    let search = Search { skip_dir: &|_| false, linked: &linked, linked_only: true, unreal: UnrealSettings::default() };
     let mut out = detect_with_cmake_settings(root, None, None, Some((settings, toolchains)), &search);
     let below = |names: &[&str]| {
         dir.ancestors().skip(1).take_while(|a| a.starts_with(root)).any(|a| first_existing(a, names).is_some())
@@ -2185,15 +2192,19 @@ pub(crate) fn just_recipes(src: &str) -> Vec<String> {
 
 // ---------------------------------------------------------------- unreal
 
+/// The kind of a configuration that runs a program built by an Unreal Engine project.
+const UNREAL_PROGRAM: &str = "unreal-program";
+
 /// Unreal Engine projects (`.uproject`) run through the engine's editor executable, which reads
 /// its start-up mode from the command line: no flag is the editor, `-game` the game and `-server`
 /// a dedicated server. All three exist for every project, blueprint-only ones included, because
-/// the mode is decided at start-up rather than built.
+/// the mode is decided at start-up rather than built. A project with C++ code can also run the
+/// game, client and server programs it builds.
 fn detect_unreal(root: &Path, search: &Search, out: &mut Vec<RunConfig>) {
     detect_projects_matching(
         root,
         |dir| ide_workspace::unreal::project_file(dir).is_some(),
-        detect_one_unreal,
+        |dir, out| detect_one_unreal(dir, &search.unreal, out),
         search,
         out,
     );
@@ -2201,7 +2212,7 @@ fn detect_unreal(root: &Path, search: &Search, out: &mut Vec<RunConfig>) {
 
 /// One Unreal project: the editor, the game and a dedicated server, all run by the same
 /// `UnrealEditor.exe` and differing only in the flag.
-fn detect_one_unreal(root: &Path, out: &mut Vec<RunConfig>) {
+fn detect_one_unreal(root: &Path, settings: &UnrealSettings, out: &mut Vec<RunConfig>) {
     let Some(info) = ide_workspace::unreal::detect(root) else { return };
     // Detection already resolved the engine; a project without one offers nothing to run.
     let Some(found) = info.engine.as_ref() else {
@@ -2211,15 +2222,67 @@ fn detect_one_unreal(root: &Path, out: &mut Vec<RunConfig>) {
     let engine =
         ide_workspace::unreal::engine::EngineInstall { id: found.id.clone(), root: PathBuf::from(&found.root) };
     let Some(project) = ide_workspace::unreal::project_file(root) else { return };
-    let editor = engine.editor();
+    let declared = targets::declared(root);
+    let editor_target = ide_workspace::unreal::editor_target(root)
+        .and_then(|name| declared.iter().find(|t| t.name == name))
+        .map(|target| targets::startable(&engine.root, target.clone(), settings));
+    let program = |choice: &targets::Choice| targets::program(root, &engine.root, choice);
+    // A Blueprint project has nothing to compile before it starts.
+    let editor = editor_target.as_ref().map_or_else(|| engine.editor(), program);
     // The editor's path is the Windows one: an engine found elsewhere has no such file.
     if !cfg!(windows) && !editor.is_file() {
         return;
     }
-    let editor = editor.to_string_lossy().into_owned();
-    // A Blueprint project has nothing to compile before it starts.
-    let builds = !ide_workspace::unreal::targets(root).is_empty();
-    out.extend(unreal_configs(&project, &editor, builds));
+    out.extend(unreal_configs(&project, &editor.to_string_lossy(), !declared.is_empty()));
+    let platform = [targets::HOST_PLATFORM.to_owned()];
+    let runs = |t: &targets::Target| {
+        !matches!(t.kind, TargetKind::Editor | TargetKind::Program)
+            && !targets::buildable(&engine.root, t.kind, &platform).is_empty()
+    };
+    for target in declared.into_iter().filter(runs) {
+        let choice = targets::startable(&engine.root, target, settings);
+        out.push(unreal_program(&project, &choice.target.name, &program(&choice)));
+    }
+}
+
+/// A game, client or server program of the project. It only loads cooked content.
+fn unreal_program(project: &Path, target: &str, program: &Path) -> RunConfig {
+    let program = program.to_string_lossy();
+    let mut config = config(format!("unreal:target:{target}"), target, UNREAL_PROGRAM, &program, &[]).debug("lldb-dap");
+    let task =
+        |kind: &str| crate::BeforeLaunchTask { kind: kind.into(), target: target.to_owned(), ..Default::default() };
+    config.extras.before_launch = vec![task("unrealBuild"), task("unrealCook")];
+    config.extras.params.insert("project".into(), project.to_string_lossy().into_owned());
+    config.extras.params.insert("target".into(), target.to_owned());
+    config
+}
+
+/// Starts saved Unreal Engine configurations with the program of the configuration chosen now
+/// (`UnrealEditor-Win64-DebugGame.exe`), unless they name one of their own.
+pub(crate) fn refresh_saved_unreal(saved: &mut [RunConfig], detected: &[RunConfig]) {
+    let project = |c: &RunConfig| match c.kind.as_str() {
+        "unreal" => c.args.iter().find(|a| ide_workspace::unreal::is_project_file(Path::new(a))).cloned(),
+        UNREAL_PROGRAM => c.extras.params.get("project").cloned(),
+        _ => None,
+    };
+    let split = |command: &str| {
+        let at = command.rfind(['/', '\\']).map_or(0, |i| i + 1);
+        let name = command[at..].trim_end_matches(".exe").to_owned();
+        let base = name.split(&format!("-{}-", targets::HOST_PLATFORM)).next().unwrap_or_default().to_owned();
+        (command[..at].replace('\\', "/").to_lowercase(), name.ends_with("-Cmd"), base)
+    };
+    for config in saved {
+        let Some(path) = project(config) else { continue };
+        let same = |d: &&RunConfig| {
+            d.kind == config.kind
+                && project(d).as_ref() == Some(&path)
+                && d.extras.params.get("target") == config.extras.params.get("target")
+                && split(&d.command) == split(&config.command)
+        };
+        if let Some(fresh) = detected.iter().find(same) {
+            config.command.clone_from(&fresh.command);
+        }
+    }
 }
 
 /// The editor, the game and a dedicated server: the three start-up modes the engine documents,
@@ -2376,6 +2439,53 @@ mod tests {
         assert_eq!(configs[2].args, ["/p/Game.uproject", "-server"]);
         assert!(configs.iter().all(|c| c.command == "UE/UnrealEditor.exe" && c.cwd.is_none()));
         assert!(configs.iter().all(|c| c.debug_adapter.as_deref() == Some("lldb-dap") && c.kind == "unreal"));
+    }
+
+    #[test]
+    fn an_unreal_project_runs_the_programs_its_engine_can_build() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = temp.path().join("UE");
+        let root = engine.join("Probe");
+        let write = |path: PathBuf, text: &str| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        write(engine.join("Engine/Build/Build.version"), "{}");
+        write(engine.join("Engine/Binaries/Win64/UnrealEditor.exe"), "");
+        write(engine.join("Engine/Binaries/Win64/UnrealEditor-Win64-DebugGame.exe"), "");
+        write(root.join("Probe.uproject"), "{}");
+        for (name, kind) in [("Probe", "Game"), ("ProbeEditor", "Editor"), ("ProbeServer", "Server")] {
+            write(root.join(format!("Source/{name}.Target.cs")), &format!("Type = TargetType.{kind};"));
+        }
+        let detect = |configuration: &str| {
+            let mut out = Vec::new();
+            let settings = UnrealSettings { configuration: configuration.into(), ..Default::default() };
+            detect_one_unreal(&root, &settings, &mut out);
+            out
+        };
+        let name = |c: &RunConfig| c.command.rsplit(['/', '\\']).next().unwrap().to_owned();
+        let listed =
+            |configs: &[RunConfig]| configs.iter().map(|c| format!("{}={}", c.id, name(c))).collect::<Vec<_>>();
+        let game = detect("DebugGame");
+        assert_eq!(listed(&game)[0], "unreal:editor=UnrealEditor-Win64-DebugGame.exe");
+        assert_eq!(listed(&game)[3], "unreal:target:Probe=Probe-Win64-DebugGame.exe");
+        assert_eq!(listed(&game)[4], "unreal:target:ProbeServer=ProbeServer-Win64-DebugGame.exe");
+        let shipping = detect("Shipping");
+        assert_eq!(listed(&shipping)[0], "unreal:editor=UnrealEditor.exe");
+        assert_eq!(listed(&shipping)[3], "unreal:target:Probe=Probe-Win64-Shipping.exe");
+        let tasks = shipping[3].extras.before_launch.iter().map(|t| (t.kind.as_str(), t.target.as_str()));
+        assert!(tasks.eq([("unrealBuild", "Probe"), ("unrealCook", "Probe")]));
+
+        let mut saved = [shipping[0].clone(), shipping[3].clone(), shipping[0].clone()];
+        saved[2].command = saved[2].command.replace("UnrealEditor.exe", "UnrealEditor-Cmd.exe");
+        refresh_saved_unreal(&mut saved, &game);
+        assert_eq!(
+            saved.each_ref().map(name),
+            ["UnrealEditor-Win64-DebugGame.exe", "Probe-Win64-DebugGame.exe", "UnrealEditor-Cmd.exe"]
+        );
+
+        write(engine.join("Engine/Build/InstalledBuild.txt"), "");
+        assert_eq!(detect("").len(), 3);
     }
 
     #[test]
