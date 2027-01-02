@@ -24,16 +24,23 @@ import {
 const PATTERNS = "urlpatterns";
 const ROUTE_CALL = /\b(?:path|re_path|url)\s*\(/;
 const REGISTER_CALL = /\.register[ \t]*\(/;
-const CLASS_HEADER = /^class[ \t]+\w+/m;
-const CLASS_METHOD = /^[ \t]+(?:async[ \t]+)?def[ \t]+\w+[ \t]*\(/m;
+const ACTION_DECORATOR = /^[ \t]*@[ \t]*(?:[\w.]+\.)?action\b/m;
+const ACTION_METHOD = /^[ \t]+(?:async[ \t]+)?def[ \t]+(?:list|create|retrieve|update|partial_update|destroy)[ \t]*\(/m;
 
 /** Whether `file` might hold a Django or DRF route attributed to it. */
 export function mayOwnDjangoRoute(file: PythonFile): boolean {
   const { code, imports } = file;
-  if (ROUTE_CALL.test(code) || REGISTER_CALL.test(code)) return true;
-  if (CLASS_HEADER.test(code) && CLASS_METHOD.test(code)) return true;
+  if (
+    ROUTE_CALL.test(code) ||
+    REGISTER_CALL.test(code) ||
+    code.includes(PATTERNS) ||
+    ACTION_DECORATOR.test(code) ||
+    ACTION_METHOD.test(code)
+  )
+    return true;
   for (const bound of imports.values()) {
-    if (bound.name === "path" || bound.name === "re_path" || bound.name === "url") return true;
+    if (bound.name === "path" || bound.name === "re_path" || bound.name === "url" || bound.name === "action")
+      return true;
   }
   return false;
 }

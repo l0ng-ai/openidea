@@ -96,6 +96,25 @@ describe("watch mode cycles", () => {
   it("keeps a single run's results without watch", () => {
     expect(parseAll(jsParser(), JEST_CYCLES).some((e) => e.type === "reset")).toBe(false);
   });
+
+  it("gives a test a fresh revision after a reset recreates it with the same id", () => {
+    const tests = new TestResults();
+    tests.apply([
+      { type: "output", path: ["a", "t"], line: "first cycle" },
+      { type: "result", path: ["a", "t"], status: "failed" },
+    ]);
+    const before = tests.revision("a\u0000t");
+    expect(before).toBeGreaterThan(0);
+
+    tests.apply([{ type: "reset" }]);
+    expect(tests.revision("a\u0000t")).toBe(0);
+
+    tests.apply([
+      { type: "output", path: ["a", "t"], line: "second cycle" },
+      { type: "result", path: ["a", "t"], status: "failed" },
+    ]);
+    expect(tests.revision("a\u0000t")).toBeGreaterThan(before);
+  });
 });
 
 const script = (text: string, pre = false) => ({ text, pre });

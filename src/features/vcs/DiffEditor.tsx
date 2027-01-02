@@ -20,7 +20,7 @@ import {
 import clsx from "clsx";
 import { closeHoverTooltips, EditorView, hasHoverTooltips, keymap } from "@codemirror/view";
 import { Compartment, Prec, Text, type ChangeSet, type EditorSelection, type Extension } from "@codemirror/state";
-import { history, historyKeymap } from "@codemirror/commands";
+import { history, historyKeymap, isolateHistory } from "@codemirror/commands";
 import {
   MergeView,
   getChunks,
@@ -41,6 +41,7 @@ import {
   type DocumentAttachment,
   type WorkingCopyTarget,
 } from "@/editor/api";
+import { minimalChanges } from "@/editor/core/sync/diff";
 import { findChangedRanges } from "@/editor/core/cm/find";
 import { openExternalUrl } from "@/platform/openUrl";
 import { codeSoftWraps } from "@/editor/core/cm/prefs";
@@ -129,7 +130,8 @@ import {
   isWorktree,
   loadSide,
   loadSideMode,
-  isReviewDiff,
+  canOpenDiffWindow,
+  isClipboardDiff,
   oneSided,
   openDiff,
   readDiffSide,
@@ -322,6 +324,13 @@ function displayedDoc(views: Views, side: Side): Text {
   return side === mainSide(views) ? views.b.state.doc : getOriginalDoc(views.b.state);
 }
 
+/** The file's side and what Apply All turns it into: the clipboard side as it is now. Null if they are equal. */
+function clipboardChange(views: Views, source: Side) {
+  const target = source === "b" && views.a ? views.a : views.b;
+  const text = displayedDoc(views, source);
+  return target.state.readOnly || text.eq(target.state.doc) ? null : { target, text };
+}
+
 /** Selects `pos` and scrolls it to the middle, first expanding the collapsed unchanged lines holding it. */
 function revealPos(v: EditorView, pos: number) {
   const block = v.lineBlockAt(pos);
@@ -467,11 +476,14 @@ function isStrokeOf(e: KeyboardEvent, actionId: string): boolean {
   return !!stroke && bindingsFor(actionId).some((b) => normalizeBinding(b) === stroke);
 }
 
+const fragmentLostMessage = () =>
+  tx("The compared selection no longer exists in the file. Select the text and compare again.");
+
 function warnFragmentLost() {
   notifications().notify({
     group: "vcs",
     level: "warning",
-    title: tx("The compared selection no longer exists in the file. Select the text and compare again."),
+    title: fragmentLostMessage(),
   });
 }
 
@@ -731,12 +743,12 @@ function TwoPaneDiff({
   const indexState = useStore(indexDoc?.status ?? emptyStagedStatus);
   const indexReady = !!indexState.base;
   const edited = typedSidesOf(input_);
-  // A selection compared with the clipboard: the request's right side, edited in its file.
-  const { fragment, readOnly: fragmentReadOnly } = useFragment(
-    path,
-    isClassFile(path) ? undefined : input_.selection,
-    warnFragmentLost,
-  );
+  const clipboardSide = isClipboardDiff(data) ? (swapped ? "b" : "a") : null;
+  const {
+    fragment,
+    readOnly: fragmentReadOnly,
+    lost: fragmentLost,
+  } = useFragment(path, isClassFile(path) ? undefined : input_.selection, warnFragmentLost);
   const fragmentSide = !fragment ? null : swapped ? "a" : "b";
   const needsAttach = !gitlink && (!!sideFile(left, path) || !!sideFile(right, path));
   const emptyAttached = useMemo<Attached>(() => ({ key: sidesKey, a: null, b: null }), [sidesKey]);
@@ -1141,12 +1153,14 @@ function TwoPaneDiff({
         : fragmentSide === "b"
           ? !fragmentReadOnly
           : isEditableText(right));
-  const unifiedOnLeft = viewMode === "unified" && indexSide === "a" && editableA && !editableB;
+  // The unified viewer has one editable document. Keep the file's undo history there after Swap Sides.
+  const unifiedOnLeft =
+    viewMode === "unified" && (clipboardSide === "b" || (indexSide === "a" && editableA && !editableB));
   flippedKindsRef.current = deletedOneSided || unifiedOnLeft;
   const canStageIndex = indexReady && !binary && indexSide === "a" && !!attached?.b;
   const canUnstage = indexReady && !binary && indexSide === "b" && left.type === "rev" && left.rev === "HEAD";
   const canReplaceA = !indexSide && editableA;
-  const canRevert = editableB && (indexSide ? canStageIndex : true);
+  const canRevert = unifiedOnLeft && clipboardSide ? editableA : editableB && (indexSide ? canStageIndex : true);
   const ready = !!attached && !!statics && lang !== null && binary !== null;
 
   const softWrap = opts.softWrap;
@@ -1220,6 +1234,7 @@ function TwoPaneDiff({
       EditorView.updateListener.of((u) => {
         if (primary && (u.selectionSet || u.docChanged)) updateChunkInfo(u.docChanged);
         else if (primary && (u.heightChanged || u.geometryChanged)) reportChunks(u.view);
+        else if (clipboardSide && u.docChanged) queueMicrotask(() => updateChunkInfo(true));
         else if (side === indexSide && u.docChanged) queueMicrotask(() => updateChunkInfo());
         if (u.selectionSet && u.view.hasFocus) {
           const head = u.state.selection.main.head;
@@ -1496,6 +1511,7 @@ function TwoPaneDiff({
         });
     } else {
       const main = unifiedOnLeft ? "a" : "b";
+      const original = unifiedOnLeft ? textB : textA;
       const revert = canRevert
         ? (chunk: Chunk) => {
             if (indexSide) applyIndexChange(chunk, "a");
@@ -1529,7 +1545,7 @@ function TwoPaneDiff({
           highlightChanges ? diffWords : [],
           unifiedChunkRows(unifiedOnLeft, highlightChanges),
           unifiedMergeView({
-            original: unifiedOnLeft ? textB : textA,
+            original: clipboardSide ? diffDocument(original) : original,
             highlightChanges,
             // `unifiedChunkRows` draws the other side's rows and the change gutter.
             gutter: false,
@@ -1659,6 +1675,7 @@ function TwoPaneDiff({
     editableB,
     fragment,
     fragmentSide,
+    clipboardSide,
     canRevert,
     canReplaceA,
     canStageIndex,
@@ -2351,6 +2368,35 @@ function TwoPaneDiff({
     applyChunk(merge, index, source);
     return true;
   };
+  const clipboardEdit = () => {
+    const views = viewsRef.current;
+    if (!clipboardSide || !ready || error || !views || views.key !== input.key) return null;
+    return clipboardChange(views, clipboardSide);
+  };
+  const clipboardDisabledReason = () => {
+    if (!clipboardSide) return;
+    if (fragmentLost) return fragmentLostMessage();
+    if (ready && !editableSide(opposite(clipboardSide))) return tx("File is read-only");
+    if (!clipboardEdit()) return tx("Nothing to apply");
+  };
+  const applyDisabled = clipboardDisabledReason();
+  const applyAllClipboard = () => {
+    if (!clipboardSide || applyDisabled) return;
+    const edit = clipboardEdit();
+    if (!edit) return;
+    const { target, text } = edit;
+    const file = attached?.[opposite(clipboardSide)];
+    if (fragment ? fragment.readOnly : !file || file.readOnly) return;
+    const current = fragment?.text ?? file?.contents();
+    if (!current?.eq(target.state.doc)) return;
+    // Only what differs is replaced, so bookmarks and breakpoints on other lines keep their place.
+    target.dispatch({
+      changes: minimalChanges(target.state.doc.toString(), text.toString()),
+      userEvent: "revert",
+      annotations: isolateHistory.of("full"),
+    });
+    target.focus();
+  };
   const file = (dir: 1 | -1) => {
     void openNeighbour(dir);
   };
@@ -2395,7 +2441,7 @@ function TwoPaneDiff({
     actions.push(...placementItems);
     if (
       !placementItems.length &&
-      !isReviewDiff(data) &&
+      canOpenDiffWindow(data) &&
       getAction("vcs.showDiffInNewWindow") &&
       auxiliaryWindow()?.kind !== "diff"
     ) {
@@ -2680,6 +2726,7 @@ function TwoPaneDiff({
       prev: () => (onStepDifferenceRef.current ? onStepDifferenceRef.current(-1) : step(-1)),
       jumpToSource,
       applyChange,
+      applyAllClipboard: clipboardSide && !applyDisabled ? applyAllClipboard : undefined,
       file: (dir: 1 | -1) => (onStepFileRef.current ? onStepFileRef.current(dir) : file(dir)),
       showSettings,
       focusOpposite,
@@ -2932,6 +2979,19 @@ function TwoPaneDiff({
           </div>
           <div className={styles.group}>
             {canSwap && <IconButton icon="swap-panels" title="Swap Sides" onClick={() => void swapSides()} />}
+            {clipboardSide && (
+              <Button
+                variant="ghost"
+                size="small"
+                icon="diff-apply-all"
+                data-tooltip={applyDisabled ?? tx("Apply All")}
+                aria-description={applyDisabled}
+                disabled={!!applyDisabled}
+                onClick={applyAllClipboard}
+              >
+                Apply All
+              </Button>
+            )}
             {toolbarActions}
           </div>
           {contribs.map((c, i) => {
