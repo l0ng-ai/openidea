@@ -17676,5 +17676,11 @@
   "Clean failed": "清理失败",
   "Build Unreal project": "构建 Unreal 项目",
   "Select an Unreal Engine project": "选择 Unreal Engine 项目",
-  "Deletes the build output of the Unreal Engine project": "删除 Unreal Engine 项目的构建输出"
+  "Deletes the build output of the Unreal Engine project": "删除 Unreal Engine 项目的构建输出",
+  "Overwrite up-to-date files": "覆盖最新文件",
+  "When off, files that have the same size and modification time on the server are skipped. Every file is sent over FTP, with the overwrite warning on, or without “Preserve files timestamps”.": "关闭时，会跳过在服务器上大小和修改时间均相同的文件。通过 FTP 上传、已开启覆盖警告或未开启“保留文件时间戳”时，会发送所有文件。",
+  "Uploaded: {n}": "已上传：{n}",
+  "Skipped (unchanged): {n}": "已跳过（未变更）：{n}",
+  "Skipped for other reasons: {n}": "因其他原因跳过：{n}",
+  "To send unchanged files too, turn on “Overwrite up-to-date files” in the Deployment options.": "要同时发送未变更的文件，请在“部署”选项中开启“覆盖最新文件”。"
 }

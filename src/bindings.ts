@@ -12344,6 +12344,8 @@ export type DeploymentSettings_Deserialize = {
 	/**  Absent in older files: use only targets the old whole-list merge could reach. */
 	defaultScope?: DeploymentScope | null,
 	autoUpload?: AutoUpload,
+	/**  Upload every file, also those the server has with the same size and time. */
+	overwriteUpToDate?: boolean,
 	/**  Stop uploads when the deployed content changed since the last transfer. */
 	warnOnOverwrite?: boolean,
 	/**  Delete remote files when their local file is deleted (automatic upload). */
@@ -12365,6 +12367,8 @@ export type DeploymentSettings_Serialize = {
 	/**  Absent in older files: use only targets the old whole-list merge could reach. */
 	defaultScope: DeploymentScope | null,
 	autoUpload: AutoUpload,
+	/**  Upload every file, also those the server has with the same size and time. */
+	overwriteUpToDate: boolean,
 	/**  Stop uploads when the deployed content changed since the last transfer. */
 	warnOnOverwrite: boolean,
 	/**  Delete remote files when their local file is deleted (automatic upload). */
@@ -26418,6 +26422,10 @@ export type TransferReport_Deserialize = {
 	skipped: number,
 	errors: TransferError[],
 	conflicts?: DeploymentConflict[],
+	/**  The files an upload sent, project-relative. */
+	uploaded?: string[],
+	/**  The files it left alone because the server has them with the same size and time. */
+	unchanged?: string[],
 };
 
 export type TransferReport_Serialize = {
@@ -26426,6 +26434,10 @@ export type TransferReport_Serialize = {
 	skipped: number,
 	errors: TransferError[],
 	conflicts?: DeploymentConflict[],
+	/**  The files an upload sent, project-relative. */
+	uploaded?: string[],
+	/**  The files it left alone because the server has them with the same size and time. */
+	unchanged?: string[],
 };
 
 export type TrustDecisions = {
