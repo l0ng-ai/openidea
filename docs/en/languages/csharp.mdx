@@ -32,6 +32,8 @@ When you go to the definition of a symbol from a NuGet package or the .NET frame
 
 You need the [.NET SDK](https://dotnet.microsoft.com/download) with `dotnet` on your `PATH`. The IDE runs every build, test and package command through it, and installs the language servers with it.
 
+For project SDK settings, builds and runs, OpenIDEA also checks `~/.dotnet` (`%USERPROFILE%\.dotnet` on Windows) if `dotnet` is missing from `PATH` or cannot resolve the project's `global.json`. It uses the local installation only if `dotnet --version` succeeds there for the project. This does not change your system `PATH`.
+
 When no server is installed, opening a C# or F# file shows a "Roslyn (C#) is not installed" (or FsAutoComplete) notification with **Install**. If your SDK is older than .NET 10, the install says so and suggests csharp-ls instead. You can also install the tools from **Settings › Languages & Frameworks › Language Servers**.
 
 | Tool           | How it is installed                                                                                                       |
@@ -117,6 +119,8 @@ The **NuGet Packages** tool window (bottom) manages the packages of one .NET pro
 - The **Output** section shows the command output.
 
 ## Run
+
+For ASP.NET Core, a `Project` profile named after the project with an `applicationUrl` comes before the plain run. On Windows, classic ASP.NET Framework 4.x web applications with `UseIISExpress` and an HTTP localhost root URL get an **IIS Express** run configuration. A saved configuration with the same name takes precedence. For .NET Framework 4.5, install Visual Studio 2019 with ASP.NET web tools and the targeting pack.
 
 OpenIDEA creates run configurations for C#, F# and Visual Basic projects (`.csproj`, `.fsproj`, `.vbproj`) it finds, including through `.sln` / `.slnx`:
 

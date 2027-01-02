@@ -116,7 +116,14 @@ pub(crate) fn program_path(program: &str, env: &BTreeMap<String, String>, cwd: &
         .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
         .map(|(_, v)| std::ffi::OsString::from(v))
         .unwrap_or_else(|| ide_core::tool_path::search_path_in(cwd));
-    ide_core::process::find_executable(program, &search).unwrap_or_else(|| path.to_path_buf())
+    let primary = ide_core::process::find_executable(program, &search);
+    if program == "dotnet"
+        && !env.keys().any(|k| k.eq_ignore_ascii_case("PATH"))
+        && let Some(local) = ide_core::tool_path::local_dotnet(cwd, primary.as_deref())
+    {
+        return local;
+    }
+    primary.unwrap_or_else(|| path.to_path_buf())
 }
 
 /// Runs `program args` in `cwd`, feeding each output line to `on_line`; kills

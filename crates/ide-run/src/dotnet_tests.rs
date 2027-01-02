@@ -53,7 +53,8 @@ pub struct DiscoveredTest {
 
 fn dotnet(dir: &Path) -> Command {
     let search = ide_core::tool_path::search_path_in(dir);
-    let program = ide_core::tool_path::find_command("dotnet", &search, dir);
+    let primary = ide_core::tool_path::find_command("dotnet", &search, dir);
+    let program = ide_core::tool_path::local_dotnet(dir, primary.as_deref()).or(primary);
     let mut command = Command::new(program.as_deref().unwrap_or(Path::new("dotnet")));
     command.current_dir(dir).envs(ide_core::process::shell_env_in(dir)).envs([
         ("DOTNET_CLI_UI_LANGUAGE", "en"),

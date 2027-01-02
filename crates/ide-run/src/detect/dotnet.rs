@@ -71,6 +71,26 @@ pub(crate) fn detect(root: &Path, out: &mut Vec<RunConfig>) {
         let Some(project) = parse_project_file(&path, &root) else { continue };
         let rel = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        if cfg!(windows)
+            && let Some(port) = project.iis_express_port
+            && path.starts_with(&root)
+        {
+            let title = format!("{name} (IIS Express)");
+            // A project's saved IIS launcher may have its own restore, port or browser steps.
+            if !crate::load_user_configs(&root).is_ok_and(|saved| saved.iter().any(|c| c.name == title)) {
+                let mut run = super::config(
+                    format!("iis:run:{rel}"),
+                    title,
+                    "shell",
+                    "powershell.exe",
+                    &["-NoProfile", "-NonInteractive", "-Command", include_str!("iis_express.ps1")],
+                );
+                run.cwd = path.parent().map(|dir| dir.to_owned().into());
+                run.env.insert("OPENIDEA_WEB_PROJECT".into(), path.to_string_lossy().into_owned());
+                run.env.insert("OPENIDEA_IIS_PORT".into(), port.to_string());
+                out.push(run);
+            }
+        }
         let profiles = profiles(&path);
         let mut params = BTreeMap::from([
             ("project".into(), rel.clone()),
@@ -80,10 +100,21 @@ pub(crate) fn detect(root: &Path, out: &mut Vec<RunConfig>) {
             ("launchProfile".into(), String::new()),
             ("programArgs".into(), String::new()),
         ]);
+        let preferred = profiles
+            .get(name.as_ref())
+            .is_some_and(|profile| profile.command_name == "Project" && !profile.application_url.is_empty());
         if project.executable && !project.test {
+            if preferred {
+                params.insert("launchProfile".into(), name.to_string());
+                out.push(detected(&rel, &name, &name, params.clone(), false));
+                params.insert("launchProfile".into(), String::new());
+            }
             out.push(detected(&rel, &name, "", params.clone(), false));
         }
         for (name_of_profile, profile) in &profiles {
+            if preferred && name_of_profile == name.as_ref() {
+                continue;
+            }
             if (project.executable && !project.test) || profile.is_executable() {
                 params.insert("launchProfile".into(), name_of_profile.clone());
                 out.push(detected(&rel, &name, name_of_profile, params.clone(), false));
