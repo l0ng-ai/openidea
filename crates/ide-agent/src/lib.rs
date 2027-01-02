@@ -13365,6 +13365,7 @@ impl Task {
             && let Some(child) = update.get("sessionId").and_then(Value::as_str)
         {
             self.cancel_requests_of(&Some(child.to_owned()));
+            self.shared.review_changed(&[], true);
         }
         // A subagent can start or finish after the turn that started it: nothing else saves it then.
         if kind == "subagent_update" {
@@ -13914,7 +13915,11 @@ impl Task {
     /// Detaches the live session; its subagents end here.
     fn take_live(&self) -> Option<Live> {
         let live = self.live.lock().take()?;
+        let working = has_active_subagent(&self.state.lock().history.conversation);
         live.peer.end_children();
+        if working {
+            self.shared.review_changed(&[], true);
+        }
         Some(live)
     }
 

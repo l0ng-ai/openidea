@@ -282,6 +282,15 @@ The export button offers **Export Data…** and quick copies: **Copy as CSV**, *
 
 **Pretty** is an aligned text table, **Python-DataFrame** a pandas script, **SQL-Insert-Multirow** one `INSERT` for all rows and **XML** a document with one `<row>` element per row. **Pipe-separated** and **Semicolon-separated** have no header unless you turn on **Add column header** in the **Export Data** dialog.
 
+**Configure CSV Formats…**, under the delimited formats in the extractor list of the toolbar, is for delimited formats of your own. Add one or copy a built-in one, then set:
+
+- the value and the row separator. Type `\t`, `\n` or `\r` for a tab, a line feed or a carriage return.
+- the text that stands for `NULL`, and a prefix and suffix for every row.
+- which values are quoted, with which character, and how that character is written inside a value. **When needed** quotes the values that would not read back as they are, such as one that holds a separator or equals the text for `NULL`. **Never** writes every value as it is.
+- whether the first row holds the column names and the first column the row numbers.
+
+Your formats apply to every data grid. They are in the extractor list, in **Copy as** and in the **Export Data** dialog. With **Add row header**, a format of your own numbers the rows as the grid shows them (from 501 on the second page of 500), while the built-in formats count from 1.
+
 Two switches decide which columns **SQL Inserts**, **SQL-Insert-Multirow** and the `SET` of **SQL Updates** leave out. They are in the extractor list of the toolbar, under the SQL formats, and in the **Export Data** dialog, and apply to every data grid:
 
 - **Skip Computed Columns**, on by default, leaves out the columns the database computes from an expression. Databases refuse a written value there.

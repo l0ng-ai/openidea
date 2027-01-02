@@ -3462,6 +3462,30 @@ mod tests {
     }
 
     #[test]
+    fn csv_formats_are_none_in_older_settings_and_round_trip() {
+        let old: Settings = serde_json::from_str(r#"{"database":{"skipComputedColumns":false}}"#).unwrap();
+        assert_eq!(serde_json::to_value(&old).unwrap()["database"]["csvFormats"], serde_json::json!([]));
+
+        let format = serde_json::json!({
+            "id": "f1", "name": "Orders", "valueSeparator": "\t", "rowSeparator": "\r\n", "nullText": "NULL",
+            "rowPrefix": "<", "rowSuffix": ">", "quote": "'", "quoteEscape": "backslash", "quoting": "always",
+            "columnHeader": true, "rowHeader": true
+        });
+        let set: Settings = serde_json::from_value(serde_json::json!({"database": {"csvFormats": [format]}})).unwrap();
+        assert_eq!(serde_json::to_value(&set).unwrap()["database"]["csvFormats"], serde_json::json!([format]));
+
+        // A value this version does not know reads as the default and leaves the rest of the file readable.
+        let newer: Settings = serde_json::from_str(
+            r#"{"database":{"csvFormats":[{"id":"f1","quoting":"textOnly"}],"alternateRowColors":true}}"#,
+        )
+        .unwrap();
+        let newer = serde_json::to_value(&newer).unwrap();
+        assert_eq!(newer["database"]["csvFormats"][0]["quoting"], "whenNeeded");
+        assert_eq!(newer["database"]["csvFormats"][0]["valueSeparator"], ",");
+        assert_eq!(newer["database"]["alternateRowColors"], true);
+    }
+
+    #[test]
     fn database_output_destination_defaults_and_round_trips() {
         let old: Settings = serde_json::from_str(r#"{"database":{"inEditorResults":true}}"#).unwrap();
         assert_eq!(old.database.output_destination, DatabaseOutputDestination::DatabaseOutput);

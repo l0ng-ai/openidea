@@ -1009,3 +1009,65 @@ async fn tells_computed_and_generated_columns() -> IdeResult<()> {
     assert_eq!(crate::common::computed_and_generated(&orders), (vec!["doubled", "total"], vec!["id"]));
     Ok(())
 }
+
+#[tokio::test]
+async fn tells_expressions_and_identity_kinds() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for stmt in [
+        "DROP DATABASE IF EXISTS oi_expression",
+        "CREATE DATABASE oi_expression",
+        "CREATE TABLE oi_expression.orders (id INT AUTO_INCREMENT PRIMARY KEY, price INT, \
+         total INT AS (price * 3) STORED, label VARCHAR(40) AS (CONCAT('it''s é ', price)) VIRTUAL)",
+    ] {
+        db.execute("m", stmt, 10, &c).await?;
+    }
+    let orders = db.table_details("m", "oi_expression", "orders").await?;
+    let filled = crate::common::filled_columns(&orders);
+    let expected = match orders.columns[2].generation_expression.as_deref() {
+        // MariaDB has neither the parentheses nor the character set.
+        Some("`price` * 3") => {
+            ["id ByDefault", "total Stored `price` * 3", r"label Virtual concat('it\'s é ',`price`)"]
+        }
+        _ => ["id ByDefault", "total Stored (`price` * 3)", r"label Virtual concat(_utf8mb4'it\'s é ',`price`)"],
+    };
+    assert_eq!(filled, expected);
+    db.execute("m", "DROP DATABASE oi_expression", 1, &c).await?;
+    Ok(())
+}
+
+/// A default is what `DEFAULT` takes: a table written with the defaults of another has the same ones.
+#[tokio::test]
+async fn column_defaults_are_written_back_as_they_were() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for stmt in [
+        "DROP DATABASE IF EXISTS oi_defaults",
+        "CREATE DATABASE oi_defaults",
+        r"CREATE TABLE oi_defaults.source (plain VARCHAR(20) DEFAULT 'new', bracket VARCHAR(20) DEFAULT '(none)',
+          quote VARCHAR(20) DEFAULT '''q', backslash VARCHAR(20) DEFAULT 'a\\b', blank VARCHAR(20) DEFAULT '',
+          word VARCHAR(20) DEFAULT 'current_timestamp', day DATE DEFAULT '2020-01-02', clock TIME DEFAULT '10:00',
+          made DATETIME DEFAULT CURRENT_TIMESTAMP, state ENUM('x', 'y') DEFAULT 'x', raw BINARY(2) DEFAULT 'ab',
+          bits BIT(2) DEFAULT b'10', price DECIMAL(4, 1) DEFAULT 1.5, missing INT, added INT DEFAULT (1 + 2),
+          id CHAR(36) DEFAULT (UUID()), joined VARCHAR(40) DEFAULT (CONCAT('it''s', '\\')))",
+    ] {
+        db.execute("m", stmt, 10, &c).await?;
+    }
+    let source = db.table_details("m", "oi_defaults", "source").await?.columns;
+    let default = |name: &str| source.iter().find(|c| c.name == name).unwrap().default.as_deref();
+    assert_eq!((default("plain"), default("day")), (Some("'new'"), Some("'2020-01-02'")));
+    assert_eq!((default("bracket"), default("missing").filter(|d| *d != "NULL")), (Some("'(none)'"), None));
+    let columns: Vec<_> = source
+        .iter()
+        .map(|c| match &c.default {
+            Some(default) => format!("`{}` {} DEFAULT {default}", c.name, c.data_type),
+            None => format!("`{}` {}", c.name, c.data_type),
+        })
+        .collect();
+    db.execute("m", &format!("CREATE TABLE oi_defaults.copy ({})", columns.join(", ")), 10, &c).await?;
+    assert_eq!(db.table_details("m", "oi_defaults", "copy").await?.columns, source);
+    db.execute("m", "DROP DATABASE oi_defaults", 1, &c).await?;
+    Ok(())
+}
