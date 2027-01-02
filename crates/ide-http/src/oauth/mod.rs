@@ -9,6 +9,7 @@ pub use callback::Callback;
 use crate::client::describe;
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -29,7 +30,7 @@ pub fn challenge(verifier: &str) -> String {
 }
 
 /// Where a client's id and secret go in a request to the token endpoint.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ClientAuth {
     /// A public client: only its id, in the body.
@@ -39,7 +40,7 @@ pub enum ClientAuth {
 }
 
 /// The app, as the authorization server knows it.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Client {
     pub id: String,
@@ -51,6 +52,8 @@ pub struct Client {
 /// What a token endpoint gave.
 pub struct Tokens {
     pub access: String,
+    /// OpenID Connect's `id_token`.
+    pub id: Option<String>,
     pub refresh: Option<String>,
     pub lifetime: Option<Duration>,
 }
@@ -61,49 +64,61 @@ pub struct TokenError {
     /// The server's error code (RFC 6749, 5.2), such as `invalid_grant`; `None` when it gave none
     /// or did not answer.
     pub code: Option<String>,
+    /// The server answered and said no; asking the same again is useless.
+    pub refused: bool,
     /// For the user: holds no secret of the request.
     pub message: String,
 }
 
 impl TokenError {
-    fn other(message: String) -> Self {
-        Self { code: None, message }
+    pub(crate) fn other(message: String) -> Self {
+        Self { code: None, refused: false, message }
     }
 }
 
-/// Posts `form` to the token endpoint `url`. `http` must not follow redirects: the form holds secrets.
+/// Posts `form` to the token endpoint `url`, with `headers` in place of the usual ones of the same
+/// name. `http` must not follow redirects: the form holds secrets.
 pub async fn request_tokens(
     http: &reqwest::Client,
     url: &str,
     client: &Client,
     form: &[(&str, &str)],
+    headers: HeaderMap,
 ) -> Result<Tokens, TokenError> {
     let from = display_url(url);
-    let answer = post_form(http, url, client, form).await.map_err(|e| TokenError::other(format!("{e} ({from})")))?;
-    let place = format!("({} from {from})", answer.status);
+    let answer =
+        post_form(http, url, client, form, headers).await.map_err(|e| TokenError::other(format!("{e} ({from})")))?;
+    let status = answer.status;
+    let place = format!("({} from {from})", status.as_u16());
+    if status.is_redirection() {
+        let message = format!("the token request was redirected, and redirects are not followed {place}");
+        return Err(TokenError::other(message));
+    }
+    let refused = !status.is_server_error();
     let text = |name: &str| answer.body.get(name).and_then(Value::as_str).filter(|text| !text.is_empty());
     // Some servers report an error with status 200.
     if let Some(code) = text("error") {
-        let mut message = code.to_owned();
+        let mut message = brief(code);
         if let Some(description) = text("error_description") {
             message = format!("{message}: {}", brief(description));
         }
-        for (_, value) in form.iter().filter(|(name, _)| matches!(*name, "code" | "code_verifier" | "refresh_token")) {
-            message = message.replace(value, "…");
-        }
-        if let Some(secret) = client.secret.as_deref().filter(|secret| !secret.is_empty()) {
+        let of_the_form = form.iter().filter(|(name, _)| matches!(*name, "code" | "code_verifier" | "refresh_token"));
+        let secrets = of_the_form.map(|(_, value)| *value).chain(client.secret.as_deref());
+        for secret in secrets.filter(|secret| !secret.is_empty()) {
             message = message.replace(secret, "…");
         }
-        return Err(TokenError { code: Some(code.to_owned()), message: format!("{message} {place}") });
+        return Err(TokenError { code: Some(code.to_owned()), refused, message: format!("{message} {place}") });
     }
-    if !(200..300).contains(&answer.status) {
-        return Err(TokenError::other(format!("the server refused the token request {place}")));
+    if !status.is_success() {
+        let message = format!("the server refused the token request {place}");
+        return Err(TokenError { code: None, refused, message });
     }
     let access =
         text("access_token").ok_or_else(|| TokenError::other(format!("no access_token in the response {place}")))?;
     let seconds = answer.body.get("expires_in").and_then(|v| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok()));
     Ok(Tokens {
         access: access.to_owned(),
+        id: text("id_token").map(str::to_owned),
         refresh: text("refresh_token").map(str::to_owned),
         lifetime: seconds.and_then(|seconds: f64| Duration::try_from_secs_f64(seconds).ok()),
     })
@@ -111,12 +126,12 @@ pub async fn request_tokens(
 
 /// Asks the revocation endpoint `url` (RFC 7009) to end `token`.
 pub async fn revoke(http: &reqwest::Client, url: &str, client: &Client, token: &str) -> Result<(), String> {
-    let answer = post_form(http, url, client, &[("token", token)]).await?;
-    if (200..300).contains(&answer.status) { Ok(()) } else { Err(format!("HTTP {}", answer.status)) }
+    let answer = post_form(http, url, client, &[("token", token)], HeaderMap::new()).await?;
+    if answer.status.is_success() { Ok(()) } else { Err(format!("HTTP {}", answer.status.as_u16())) }
 }
 
 struct Answer {
-    status: u16,
+    status: reqwest::StatusCode,
     /// `Null` when it is not JSON.
     body: Value,
 }
@@ -126,31 +141,36 @@ async fn post_form(
     url: &str,
     client: &Client,
     form: &[(&str, &str)],
+    custom: HeaderMap,
 ) -> Result<Answer, String> {
     let mut pairs = form.to_vec();
-    // GitHub answers with a form unless asked for JSON.
-    let mut request = http.post(url).header(reqwest::header::ACCEPT, "application/json").timeout(TIMEOUT);
+    let mut headers = HeaderMap::new();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/x-www-form-urlencoded"));
+    // GitHub answers with a form otherwise.
+    headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
     match (client.auth, client.secret.as_deref()) {
         (ClientAuth::Basic, secret) => {
             // Both are form-encoded first (RFC 6749, 2.3.1).
             let credentials = format!("{}:{}", form_value(&client.id), form_value(secret.unwrap_or_default()));
-            request = request
-                .header(reqwest::header::AUTHORIZATION, format!("Basic {}", STANDARD.encode(credentials.as_bytes())));
+            let mut value = HeaderValue::try_from(format!("Basic {}", STANDARD.encode(credentials)))
+                .map_err(|_| "invalid client credentials".to_owned())?;
+            value.set_sensitive(true);
+            headers.insert(AUTHORIZATION, value);
         }
         (ClientAuth::Body, Some(secret)) => {
             pairs.extend([("client_id", client.id.as_str()), ("client_secret", secret)])
         }
         (ClientAuth::Body | ClientAuth::None, _) => pairs.push(("client_id", &client.id)),
     }
+    for name in custom.keys() {
+        headers.remove(name);
+    }
+    headers.extend(custom);
     let body: Vec<String> = pairs.iter().map(|(k, v)| format!("{}={}", form_value(k), form_value(v))).collect();
     let transport = |e: reqwest::Error| describe(&e.without_url());
-    let mut response = request
-        .header(reqwest::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(body.join("&"))
-        .send()
-        .await
-        .map_err(transport)?;
-    let status = response.status().as_u16();
+    let mut response =
+        http.post(url).headers(headers).body(body.join("&")).timeout(TIMEOUT).send().await.map_err(transport)?;
+    let status = response.status();
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(transport)? {
         if bytes.len() + chunk.len() > MAX_ANSWER {
@@ -209,6 +229,11 @@ mod tests {
         assert_ne!(random(), random());
     }
 
+    #[test]
+    fn form_values_are_encoded() {
+        assert_eq!(form_value("a b:é&="), "a+b%3A%C3%A9%26%3D");
+    }
+
     /// Answers one request with `reply`; returns what it got.
     async fn serve(reply: &'static str) -> (String, tokio::task::JoinHandle<String>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -243,7 +268,7 @@ mod tests {
         )
         .unwrap();
         let form = [("grant_type", "refresh_token"), ("refresh_token", "r&1")];
-        let answer = request_tokens(&http, &url, client, &form).await;
+        let answer = request_tokens(&http, &url, client, &form, HeaderMap::new()).await;
         (answer, served.await.unwrap())
     }
 
@@ -286,6 +311,6 @@ mod tests {
         let redirect = "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:9/\r\nConnection: close\r\n\r\n";
         let (answer, _) = request(&client, redirect).await;
         let error = answer.err().unwrap();
-        assert!(error.code.is_none() && error.message.contains("refused the token request (307"), "{error:?}");
+        assert!(error.code.is_none() && error.message.contains("redirects are not followed (307"), "{error:?}");
     }
 }

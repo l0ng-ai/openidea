@@ -6,7 +6,7 @@
  */
 import { lazyComponent } from "@/ui";
 import type { DotnetCommand } from "@/bindings";
-import { getContext, type ContextKeys } from "@/platform/context";
+import { getContext, setContext, type ContextKeys } from "@/platform/context";
 import { registerActions } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
@@ -15,6 +15,7 @@ import {
   maybeEditorService,
   registerLaunchBuildFollower,
   registerMenuGroup,
+  registerMenuSlotItem,
   registerTitleItem,
   registerToolWindow,
   toolWindowService,
@@ -32,6 +33,7 @@ import {
   startDotnetT4,
   startDotnetFormat,
   startDotnetPublish,
+  startUnrealClean,
   stopBuild,
   useBuildRun,
   useBuildTab,
@@ -76,8 +78,30 @@ function useErrorBadge(): number | null {
   );
 }
 
+/** Build › Clean Project shows only in an Unreal Engine project. */
+function followUnrealProject(): () => void {
+  let inMenu: (() => void) | null = null;
+  const sync = () => {
+    const unreal = !!useProject.getState().project?.unreal;
+    setContext("unrealProject", unreal);
+    if (unreal === !!inMenu) return;
+    inMenu?.();
+    inMenu = unreal
+      ? registerMenuSlotItem("unrealBuild", { action: "build.cleanProject", label: "Clean Project" })
+      : null;
+  };
+  sync();
+  const off = useProject.subscribe(sync);
+  return () => {
+    off();
+    inMenu?.();
+    setContext("unrealProject", false);
+  };
+}
+
 export function activate(): () => void {
   const disposers = [
+    followUnrealProject(),
     registerLaunchBuildFollower(followLaunchBuild),
     registerToolWindow({
       id: "build",
@@ -164,6 +188,18 @@ export function activate(): () => void {
         run: () => {
           const cmake = getContext()["run.cmakeBuild"];
           void startBuild("rebuild", null, true, typeof cmake === "string" ? cmake : null);
+        },
+      },
+      {
+        id: "build.cleanProject",
+        title: "Clean Project",
+        description: "Deletes the build output of the Unreal Engine project",
+        category: "Build",
+        when: `${WHEN} && unrealProject`,
+        keywords: ["unreal", "clean", "delete", "binaries", "intermediate"],
+        run: () => {
+          const root = useProject.getState().project?.root;
+          if (root) void startUnrealClean(root);
         },
       },
       {

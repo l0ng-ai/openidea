@@ -60,6 +60,12 @@
   vertical-align: 1px;
   white-space: nowrap;
 }
+.icon {
+  display: inline-block;
+  margin-inline-end: var(--space-1);
+  color: var(--fg-secondary);
+  vertical-align: middle;
+}
 @container settings-content (max-width: 440px) {
   .split {
     grid-template-columns: minmax(0, 1fr);

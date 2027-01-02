@@ -18,9 +18,11 @@ import {
   emitLocalIdeEvent,
   isCancelled,
   nextRequestId,
+  type CsvFormat_Serialize as CsvFormat,
   type DataSource,
   type DatabaseSettings,
   type DbCatalogSchema,
+  type DbColumnGeneration,
   type DbCompletion,
   type DbDatabases,
   type DbDriver,
@@ -202,12 +204,13 @@ export async function setAlternateRowColors(on: boolean): Promise<void> {
 }
 
 /**
- * Writes one Table Color Mapping setting, the global `database.<key>`, and shows it at once. The key and
- * its value are checked against the `DatabaseSettings` the bindings generate from `ide-core`.
+ * Writes one data grid setting, the global `database.<key>`, and shows it at once. The key and its value
+ * are checked against the `DatabaseSettings` the bindings generate from `ide-core`.
  */
-async function writeTableColoring<
-  K extends keyof Pick<DatabaseSettings, "tableColorMapping" | "tableColorMappingScope" | "colorBooleanColumns">,
->(key: K, value: NonNullable<DatabaseSettings[K]>): Promise<void> {
+async function writeDatabaseSetting<K extends keyof DatabaseSettings>(
+  key: K,
+  value: NonNullable<DatabaseSettings[K]>,
+): Promise<void> {
   const settings = await call(commands.settingsSet("global", `database.${key}`, JSON.stringify(value)));
   useProject.setState({ settings });
 }
@@ -269,7 +272,7 @@ export function tableColorMapping(settings: unknown = useProject.getState().sett
 }
 
 export async function setTableColorMapping(mapping: ColorMapping): Promise<void> {
-  await writeTableColoring("tableColorMapping", mapping);
+  await writeDatabaseSetting("tableColorMapping", mapping);
 }
 
 /** Table Coloring Options › Options: the range a value is placed in. The whole table unless set, as in IDEA. */
@@ -279,7 +282,7 @@ export function tableColorMappingScope(settings: unknown = useProject.getState()
 }
 
 export async function setTableColorMappingScope(scope: ColorMappingScope): Promise<void> {
-  await writeTableColoring("tableColorMappingScope", scope);
+  await writeDatabaseSetting("tableColorMappingScope", scope);
 }
 
 /** Table Coloring Options › Color Boolean Columns: a mapping also shades boolean cells. On unless switched off, as in IDEA. */
@@ -289,7 +292,65 @@ export function colorBooleanColumns(settings: unknown = useProject.getState().se
 }
 
 export async function setColorBooleanColumns(on: boolean): Promise<void> {
-  await writeTableColoring("colorBooleanColumns", on);
+  await writeDatabaseSetting("colorBooleanColumns", on);
+}
+
+/**
+ * The two switches of IDEA's SQL extractors, in menu order: which columns an INSERT and the SET of an
+ * UPDATE leave out. `initial` is IDEA's default, which `ide-core`'s `DatabaseSettings` holds too.
+ */
+export const COLUMN_SKIPS = [
+  {
+    generation: "computed",
+    setting: "skipComputedColumns",
+    action: "db.toggleSkipComputedColumns",
+    label: "Skip Computed Columns",
+    description: "SQL Inserts and SQL Updates leave out the columns the database computes",
+    initial: true,
+  },
+  {
+    generation: "generated",
+    setting: "skipGeneratedColumns",
+    action: "db.toggleSkipGeneratedColumns",
+    label: "Skip Generated Columns",
+    description: "SQL Inserts and SQL Updates leave out identity and auto-increment columns",
+    initial: false,
+  },
+] as const satisfies ReadonlyArray<{
+  generation: DbColumnGeneration;
+  setting: keyof DatabaseSettings;
+  action: string;
+  label: string;
+  description: string;
+  initial: boolean;
+}>;
+
+/** The columns the switches leave out, by how the database fills them. */
+export function skippedColumns(settings: unknown = useProject.getState().settings): DbColumnGeneration[] {
+  const stored = (settings as { database?: Record<string, unknown> } | null)?.database;
+  return COLUMN_SKIPS.flatMap(({ generation, setting, initial }) => {
+    const on = stored?.[setting];
+    return (typeof on === "boolean" ? on : initial) ? [generation] : [];
+  });
+}
+
+export async function toggleSkippedColumns({ generation, setting }: (typeof COLUMN_SKIPS)[number]): Promise<void> {
+  try {
+    await writeDatabaseSetting(setting, !skippedColumns().includes(generation));
+  } catch (e) {
+    notifications().notify({ level: "error", title: "Cannot change the setting", body: message(e) });
+  }
+}
+
+const NO_FORMATS: readonly CsvFormat[] = [];
+
+/** The delimited formats of the user's own, in the order of the extractor lists. `exportFormats` has them all. */
+export function csvFormats(settings: unknown = useProject.getState().settings): readonly CsvFormat[] {
+  return (settings as { database?: { csvFormats?: CsvFormat[] } } | null)?.database?.csvFormats ?? NO_FORMATS;
+}
+
+export async function setCsvFormats(formats: CsvFormat[]): Promise<void> {
+  await writeDatabaseSetting("csvFormats", formats);
 }
 
 /** One line of the consoles' Output log (IDEA's Database Console output). */
@@ -348,6 +409,8 @@ export type DialogState =
   | { kind: "params"; names: string[]; resolve: (values: Record<string, string> | null) => void }
   /** Export Data of a result or table page; `source` names it (`main.customers`). */
   | { kind: "export"; data: ExportData; source: string; format?: ExportFormat }
+  /** Configure CSV Formats: the delimited formats of the user's own. */
+  | { kind: "csvFormats" }
   | { kind: "ddlPreview"; text: string }
   /** Preview Pending Changes: the statements Submit would run. */
   | { kind: "pendingChanges"; statements: string[] }

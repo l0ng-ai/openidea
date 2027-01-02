@@ -22,6 +22,7 @@ use crate::types::{
 use crate::wit_host::api_provider_bindings::exports::openidea::plugin::api_provider as wit_api_provider;
 use crate::wit_host::completion_list_bindings::exports::openidea::plugin::completion_list_provider as wit_cl;
 use crate::wit_host::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider as wit_cr;
+use crate::wit_host::definition_origin_bindings::exports::openidea::plugin::definition_origin_provider as wit_dor;
 use crate::wit_host::hover_actions_bindings::exports::openidea::plugin::hover_actions as wit_hia;
 use crate::wit_host::injections_bindings::exports::openidea::plugin::injections as wit_inj;
 use crate::wit_host::inline_suggestions_bindings::exports::openidea::plugin::inline_suggestions_provider as wit_is;
@@ -483,6 +484,11 @@ pub trait HostApi: Send + Sync {
     fn reply_content_tab(&self, client: &str, request: &str, reply: crate::ContentTabReply) -> Result<(), HostError>;
     /// The invoking window's editors.
     fn open_editors(&self, client: &str) -> Result<Vec<crate::OpenEditor>, HostError>;
+    /// The language id the IDE assigns to `path` by file name and extension only (API 1.28),
+    /// or `None` for plain text and unknown paths.
+    fn language_for_path(&self, _invocation: &Invocation, _path: &str) -> Option<String> {
+        None
+    }
     /// Opens a validated file and optionally selects a range; `as_text` skips custom editors.
     fn editor_open(
         &self,
@@ -1684,6 +1690,7 @@ struct Exports {
     search: Option<wit_search::Guest>,
     hover_actions: Option<wit_hia::Guest>,
     completion_list: Option<wit_cl::Guest>,
+    definition_origin: Option<wit_dor::Guest>,
     inline_suggestions: Option<wit_is::Guest>,
     completion_resolve: Option<wit_cr::Guest>,
     rename: Option<wit_rename::Guest>,
@@ -1835,6 +1842,45 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
     }
 }
 
+/// Keep unknown debugger extension kinds compatible with older plugins.
+fn decode_debugger_extension(kind: &str, data: &str) -> Option<crate::PluginDebugger> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LaunchBuilt {
+        build: crate::DebugBuildCommand,
+        program: String,
+        args: Vec<String>,
+        debugger: String,
+    }
+    if kind != "launch-built" || data.len() > 1 << 20 {
+        return None;
+    }
+    let launch: LaunchBuilt = serde_json::from_str(data).ok()?;
+    if launch.debugger != "native" {
+        return None;
+    }
+    Some(crate::PluginDebugger::LaunchBuilt { build: launch.build, program: launch.program, args: launch.args })
+}
+
+#[cfg(test)]
+#[test]
+fn launch_built_extension_decodes_without_changing_wit() {
+    let data =
+        r#"{"build":{"program":"c3c","args":["build","app"]},"program":"build/app","args":[],"debugger":"native"}"#;
+    let parsed = decode_debugger_extension("launch-built", data).unwrap();
+    assert_eq!(
+        parsed,
+        crate::PluginDebugger::LaunchBuilt {
+            build: crate::DebugBuildCommand { program: "c3c".into(), args: vec!["build".into(), "app".into()] },
+            program: "build/app".into(),
+            args: vec![],
+        }
+    );
+    assert!(decode_debugger_extension("future-kind", data).is_none());
+    assert!(decode_debugger_extension("launch-built", "{}").is_none());
+    assert!(decode_debugger_extension("launch-built", &data.replace("native", "python")).is_none());
+}
+
 impl Runtime {
     pub fn instantiate(engine: &PluginEngine, component: &Component, setup: RuntimeSetup) -> Result<Self, String> {
         let stderr = PluginStderr::new();
@@ -1930,6 +1976,7 @@ impl Runtime {
         let project_view_inline_indices = wit_pvi::GuestIndices::new(&pre).ok();
         let hover_actions_indices = wit_hia::GuestIndices::new(&pre).ok();
         let completion_list_indices = wit_cl::GuestIndices::new(&pre).ok();
+        let definition_origin_indices = wit_dor::GuestIndices::new(&pre).ok();
         let inline_suggestions_indices = wit_is::GuestIndices::new(&pre).ok();
         let completion_resolve_indices = wit_cr::GuestIndices::new(&pre).ok();
         let rename_indices = wit_rename::GuestIndices::new(&pre).ok();
@@ -2029,6 +2076,8 @@ impl Runtime {
             hover_actions_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let completion_list =
             completion_list_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let definition_origin =
+            definition_origin_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let inline_suggestions =
             inline_suggestions_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let completion_resolve =
@@ -2073,6 +2122,7 @@ impl Runtime {
                 search,
                 hover_actions,
                 completion_list,
+                definition_origin,
                 inline_suggestions,
                 completion_resolve,
                 rename,
@@ -2253,7 +2303,8 @@ impl Runtime {
                             kind: a.kind,
                             command_contains: a.command_contains,
                         }),
-                        Some(wit_exec_launch::Debugger::Other(_)) | None => None,
+                        Some(wit_exec_launch::Debugger::Other(e)) => decode_debugger_extension(&e.kind, &e.data),
+                        None => None,
                     },
                     output_mode: match c.output_mode {
                         wit_run::OutputMode::Pipes => crate::PluginOutputMode::Pipes,
@@ -2287,7 +2338,8 @@ impl Runtime {
                             kind: a.kind,
                             command_contains: a.command_contains,
                         }),
-                        Some(wit_launch::Debugger::Other(_)) | None => None,
+                        Some(wit_launch::Debugger::Other(e)) => decode_debugger_extension(&e.kind, &e.data),
+                        None => None,
                     },
                     output_mode: crate::PluginOutputMode::Pipes,
                 })
@@ -2775,10 +2827,36 @@ impl Runtime {
         at: ide_core::Pos,
         timeout: Duration,
     ) -> Result<Vec<Location>, CallError> {
+        Ok(self.provide_definition_with_origin(doc, at, timeout)?.0)
+    }
+
+    /// Definition targets and the optional source range. Uses
+    /// `definition-origin-provider` when the plugin exports it, else
+    /// `providers.definition` with no origin.
+    pub fn provide_definition_with_origin(
+        &mut self,
+        doc: &ProviderDocument,
+        at: ide_core::Pos,
+        timeout: Duration,
+    ) -> Result<(Vec<Location>, Option<ide_core::Range>), CallError> {
+        if self.exports.definition_origin.is_some() {
+            let d = wit_dor::Document {
+                path: to_ipc(&doc.path),
+                language: doc.language.clone(),
+                version: doc.version,
+                text: doc.text.clone(),
+            };
+            let invocation = self.invocation_for_path(&doc.path);
+            let found = self.call("definition", invocation, timeout, |exports, store| {
+                exports.definition_origin.as_ref().expect("checked").call_definition(store, &d, pos_to_wit(at))
+            })?;
+            let locations = found.targets.into_iter().take(MAX_PROVIDER_ITEMS).map(location_from_wit).collect();
+            return Ok((locations, found.origin.map(range_from_wit)));
+        }
         let d = doc_to_wit(doc);
         let locations =
             self.provider_call("definition", &doc.path, timeout, |p, s| p.call_definition(s, &d, pos_to_wit(at)))?;
-        Ok(locations.into_iter().take(MAX_PROVIDER_ITEMS).map(location_from_wit).collect())
+        Ok((locations.into_iter().take(MAX_PROVIDER_ITEMS).map(location_from_wit).collect(), None))
     }
 
     pub fn provide_line_markers(

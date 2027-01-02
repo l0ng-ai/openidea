@@ -71,7 +71,7 @@ import {
   type TreeHandle,
   T,
 } from "@/ui";
-import { useFilePresentation } from "@/ui/filePresentation";
+import { ChangedFileIcon } from "@/ui/ChangedFileIcon";
 import { directoryIconName } from "@/ui/folderPresentation";
 import {
   editorService,
@@ -457,11 +457,6 @@ function onDiskFilePath(node: ChangeNode): string | null {
     return null;
   if (node.files[0] && !onDisk(node.files[0])) return null;
   return node.path;
-}
-
-function ChangeFileIcon({ path }: { path: string }) {
-  const { icon } = useFilePresentation(path);
-  return <Icon name={icon} size={16} className={styles.icon} />;
 }
 
 export function deletableFiles(nodes: ChangeNode[]): string[] {
@@ -1700,7 +1695,7 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
                     className={styles.icon}
                   />
                 ) : iconPath ? (
-                  <ChangeFileIcon path={iconPath} />
+                  <ChangedFileIcon path={iconPath} className={styles.icon} />
                 ) : (
                   <Icon name={fileIconName(n.label, n.path ?? null)} size={16} className={styles.icon} />
                 )}
@@ -1853,6 +1848,7 @@ export function CommitMessageField({
   runner,
   chooseAmendTarget,
   onOpenToolWindow,
+  selectOnOpen,
   focusOnRequest,
   legend,
 }: {
@@ -1861,6 +1857,8 @@ export function CommitMessageField({
   legend?: readonly LegendChunk[];
   chooseAmendTarget?: boolean;
   onOpenToolWindow?: () => void;
+  /** Select the saved message when the field first shows, so typing replaces it. */
+  selectOnOpen?: boolean;
   /** Take the activation focus only when Commit… asked for the message (the Commit window focuses its tree). */
   focusOnRequest?: boolean;
 }) {
@@ -1878,6 +1876,13 @@ export function CommitMessageField({
   const { emptyError } = runner;
   const amendRoot = useVcs((s) => (s.roots.length === 1 ? s.roots[0] : null));
   const hasAvailableRepo = useVcs((s) => s.roots.length > 0 || s.unavailableRoots.length === 0);
+
+  useLayoutEffect(() => {
+    if (!selectOnOpen) return;
+    // Only then: coming back to the field keeps the caret where it was.
+    const view = field.current?.view();
+    if (view?.state.doc.length) view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+  }, [selectOnOpen]);
 
   useEffect(() => {
     if (focusTick) field.current?.focus();

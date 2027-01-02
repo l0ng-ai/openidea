@@ -14,6 +14,13 @@ describe("findColors", () => {
     expect(formatColor([0, 0, 255, 1], colors[1]!)).toBe("HsL(240 100% 50%)");
   });
 
+  it("keeps enough hue precision for a picked color to read back (#16124)", () => {
+    const hsl = findColors("color: hsl(0 100% 50%);", "css", isName)[0]!;
+    expect(formatColor([255, 0, 1, 1], hsl)).toBe("hsl(359.76 100% 50%)");
+    const commas = findColors("color: hsl(0, 100%, 50%);", "css", isName)[0]!;
+    expect(formatColor([255, 0, 0, 1], commas)).toBe("hsl(0, 100%, 50%)");
+  });
+
   it("accepts hue angles in turns, radians and gradians", () => {
     const hsl = ["hsl(.5turn 100% 50%)", "hsla(3.14rad, 100%, 50%, .5)", "hsl(200grad 100% 50%)"];
     expect(texts(hsl.join("; "), "css")).toEqual(hsl);

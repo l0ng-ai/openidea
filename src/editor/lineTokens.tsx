@@ -6,7 +6,9 @@
 import { useEffect, useState } from "react";
 import { Text } from "@codemirror/state";
 import { editorsFor } from "@/editor/api";
-import { codeHighlighter, highlightTokens, languageForPath, type CodeToken } from "@/editor/lsp/markdown";
+import { languagesForPath } from "@/editor/core/cm/languages";
+import { SYNTAX_TAGS } from "@/editor/core/cm/syntaxHighlight";
+import { codeHighlighter, languageForPath, tagClasses, type CodeToken } from "@/editor/lsp/markdown";
 import { call, commands } from "@/platform/ipc";
 import { isVirtualUri, virtualDocument } from "@/platform/virtualDocs";
 import type { SourceColorizer } from "@/ui/SourcePreview";
@@ -46,9 +48,38 @@ export function clearLineTokens() {
 /** Bigger files aren't parsed whole: their result lines are coloured on their own. */
 const MAX_PARSE = 500_000;
 
+type Highlight = (from: number, to: number) => CodeToken[];
+
 interface Parsed {
   doc: Text;
-  highlight: (from: number, to: number) => CodeToken[];
+  highlight: Highlight;
+}
+
+/**
+ * Parses a text of `path` for its colours: with its CodeMirror mode, or in the backend for a
+ * language without one, as in its editor. Null when it stays plain.
+ */
+function parserFor(path: string): ((text: string) => Promise<Highlight | null>) | null {
+  const mode = languageForPath(path);
+  if (mode) return (text) => codeHighlighter(text, mode);
+  const language = languagesForPath(path)?.[0];
+  if (!language || language.uiMode || language.id === "plaintext") return null;
+  return (text) => backendHighlighter(path, text);
+}
+
+async function backendHighlighter(path: string, text: string): Promise<Highlight | null> {
+  const highlights = await call(commands.textHighlights(path, text)).catch(() => null);
+  if (!highlights) return null;
+  const { kinds, data } = highlights;
+  const classes = kinds.map((kind) => tagClasses(SYNTAX_TAGS[kind]));
+  return (from, to) => {
+    const out: CodeToken[] = [];
+    for (let i = 0; i < data.length && data[i]! < to; i += 3) {
+      const cls = classes[data[i + 2]!];
+      if (cls && data[i + 1]! > from) out.push({ from: Math.max(data[i]!, from), to: Math.min(data[i + 1]!, to), cls });
+    }
+    return out;
+  };
 }
 
 /**
@@ -78,13 +109,14 @@ export function peekLineTokens({ path, line, col }: LineSource, text: string): C
  * parsed on its own.
  */
 export async function lineTokens({ path, line, col }: LineSource, text: string): Promise<CodeToken[]> {
-  const language = languageForPath(path);
-  if (!language || !text) return [];
+  const parse = parserFor(path);
+  if (!parse || !text) return [];
+  const alone = async () => (await parse(text))?.(0, text.length) ?? [];
   const source = editorsFor(path)[0]?.view.state.doc ?? (await readFileText(path).catch(() => null));
-  if (source == null) return highlightTokens(text, language);
+  if (source == null) return alone();
   let h = highlighted.get(path);
   if (h?.source !== source) {
-    h = { source, parsed: parseWhole(source, language), lines: new Map() };
+    h = { source, parsed: parseWhole(source, parse), lines: new Map() };
     highlighted.delete(path);
     highlighted.set(path, h);
     if (highlighted.size > 40) highlighted.delete(highlighted.keys().next().value!);
@@ -101,15 +133,18 @@ export async function lineTokens({ path, line, col }: LineSource, text: string):
       tokens = parsed.highlight(from, from + text.length).map((t) => ({ ...t, from: t.from - from, to: t.to - from }));
     }
   }
-  tokens ??= await highlightTokens(text, language);
+  tokens ??= await alone();
   h.lines.set(key, tokens);
   return tokens;
 }
 
-async function parseWhole(source: Text | string, language: string): Promise<Parsed | null> {
+async function parseWhole(
+  source: Text | string,
+  parse: (text: string) => Promise<Highlight | null>,
+): Promise<Parsed | null> {
   if (source.length > MAX_PARSE) return null;
   const text = typeof source === "string" ? source : source.toString();
-  const highlight = await codeHighlighter(text, language);
+  const highlight = await parse(text);
   if (!highlight) return null;
   // Splitting on "\n" alone keeps a "\r" in its line, so offsets match `text`.
   return { doc: typeof source === "string" ? Text.of(text.split("\n")) : source, highlight };
@@ -139,4 +174,4 @@ export function useLineTokens(source: LineSource | undefined, text: string): Cod
 export { tokenSpans } from "@/ui/tokenSpans";
 
 /** Whole-file syntax colours for `SourcePreview` (its `colorize` prop). */
-export const previewColors: SourceColorizer = (text, path) => codeHighlighter(text, languageForPath(path));
+export const previewColors: SourceColorizer = async (text, path) => (await parserFor(path)?.(text)) ?? null;

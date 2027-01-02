@@ -341,13 +341,15 @@ export function activate(): () => void {
         ? callDesktop<TrustStatus>("project_trust_status", { path })
         : call(commands.projectTrustStatus(path)));
       if (isCurrent?.() === false) return false;
-      if (requireTrust) return status.trusted || promptForTrust(status, scope, true, isCurrent);
       if (scope === "current" && isRemoteRoot(path)) {
         // The server's answer covers what runs there; commands run here need this machine's own.
         const desktop = await call(commands.remoteTrustStatus());
+        if (isCurrent?.() === false) return false;
+        if (requireTrust) return (status.trusted && desktop.trusted) || promptForTrust(status, scope, true, isCurrent);
         if (status.decided && desktop.decided && status.trusted === desktop.trusted) return true;
         return promptForTrust(status, scope, false, isCurrent);
       }
+      if (requireTrust) return status.trusted || promptForTrust(status, scope, true, isCurrent);
       if (status.decided) return true;
       return promptForTrust(status, scope, false, isCurrent);
     }),

@@ -265,6 +265,8 @@ pub enum HttpStreamEvent {
         /// Milliseconds elapsed since the request started.
         elapsed_ms: f64,
     },
+    /// Before the request: the user has to sign in in the web browser for its token.
+    SignIn(crate::auth::HttpSignIn),
 }
 
 /// Outcome of a streamed HTTP execution after headers have arrived.
@@ -335,7 +337,7 @@ pub(crate) fn prepare_with(
         let names: Vec<_> = missing.into_iter().collect();
         let hint = if names.iter().any(|name| crate::auth::reference(name).is_some()) {
             // `auth::plan` finds every reference but those a script makes.
-            " ($auth.token works in the request and in environment files, not in variables a script sets)"
+            " ($auth.token and $auth.idToken work in the request and in environment files, not in variables a script sets)"
         } else if sub.env.is_none() {
             " (no environment selected)"
         } else {

@@ -192,6 +192,7 @@ async fn maven_launch_compiles_with_the_ides_java_build() {
         ide_build::compile::BuildKind::Build,
         None,
         None,
+        false,
         RequestId::next(),
         Vec::new(),
         ops::Channel::new(|_: BuildEvent| {}),
@@ -399,6 +400,7 @@ async fn gradle_launch_compiles_with_the_ides_java_build() {
         ide_build::compile::BuildKind::Build,
         None,
         None,
+        false,
         RequestId::next(),
         Vec::new(),
         ops::Channel::new(|_: BuildEvent| {}),
@@ -519,7 +521,8 @@ async fn build_project_keeps_the_warnings_of_projects_it_leaves_out() {
         async move {
             let kind = ide_build::compile::BuildKind::Build;
             let clear = std::mem::take(&mut *previous.lock().unwrap());
-            let built = ops::build::build_run(host, "main", kind, file, None, RequestId::next(), clear, events).await;
+            let built =
+                ops::build::build_run(host, "main", kind, file, None, false, RequestId::next(), clear, events).await;
             let built = built.unwrap();
             assert!(built.success);
             *previous.lock().unwrap() = built.messages.into_iter().filter_map(|m| m.path.map(Into::into)).collect();
@@ -754,7 +757,7 @@ impl Mixed {
             sink.lock().unwrap().push(step);
         });
         let clear = std::mem::take(&mut *self.previous.lock().unwrap());
-        let result = ops::build::build_run(&self.host, "main", kind, None, None, request, clear, events).await;
+        let result = ops::build::build_run(&self.host, "main", kind, None, None, false, request, clear, events).await;
         if let Ok(built) = &result {
             *self.previous.lock().unwrap() =
                 built.messages.iter().filter_map(|m| m.path.clone().map(Into::into)).collect();
@@ -1198,6 +1201,7 @@ async fn launch_build_clears_stale_build_diagnostics_and_tracks_service_reports(
         BuildKind::Build,
         None,
         None,
+        false,
         RequestId::next(),
         vec![],
         ops::Channel::new(|_: BuildEvent| {}),
@@ -1233,6 +1237,7 @@ async fn launch_build_clears_stale_build_diagnostics_and_tracks_service_reports(
         BuildKind::Build,
         None,
         None,
+        false,
         RequestId::next(),
         vec![],
         ops::Channel::new(|_: BuildEvent| {}),
@@ -1293,6 +1298,7 @@ async fn launch_build_clears_stale_build_diagnostics_and_tracks_service_reports(
         BuildKind::Build,
         None,
         None,
+        false,
         RequestId::next(),
         vec![],
         ops::Channel::new(|_: BuildEvent| {}),

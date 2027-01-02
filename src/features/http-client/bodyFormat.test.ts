@@ -112,6 +112,12 @@ describe("Reformat Code in .http files (#4727)", () => {
     );
   });
 
+  it("leaves a body whose words merely start with a digit alone (#16121)", () => {
+    const text = "POST https://example.com/timings\n\n[10ms,20ms]";
+    expect(format(text)).toBe(text);
+    expect(formatJsonBody("[10ms,20ms]", "  ")).toBeNull();
+  });
+
   it("formats only the bodies a selection touches", () => {
     const one = 'POST https://example.com/a\n\n{"a":1}';
     const two = 'POST https://example.com/b\n\n{"b":2}';

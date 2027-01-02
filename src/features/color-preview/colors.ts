@@ -228,7 +228,7 @@ export function formatColor(rgba: Rgba, original: ColorMatch): string {
   const parts =
     original.format === "rgb"
       ? rgba.slice(0, 3).map((v) => String(Math.round(clamp(v, 0, 255))))
-      : toHsl(rgba).map((v, i) => (i === 0 ? round(v, 0) : `${round(v, 1)}%`));
+      : toHsl(rgba).map((v, i) => (i === 0 ? `${Number(round(v, 2)) % 360}` : `${round(v, 1)}%`));
   // Three decimals keep every 8-bit alpha from the picker's hex field distinct.
   const a = round(alpha, 3);
   if (commas) return `${name}(${parts.join(", ")}${withAlpha ? `, ${a}` : ""})`;

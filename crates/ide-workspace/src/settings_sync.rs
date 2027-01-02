@@ -82,6 +82,7 @@ const NEVER: &[&[&str]] = &[
     &["notifications", "showAgentTasksOnAppIcon"],
     &["projectStructure"],
     &["plugins"],
+    &["vcs", "git", "containerLogins"],
 ];
 
 pub fn enabled(config: &SettingsSyncSettings, category: &str) -> bool {

@@ -175,6 +175,7 @@ import {
 } from "./hunkInclusion";
 import { unifiedCommitLines, unifiedCommitSelection } from "./unifiedCommitLines";
 import { boundaryLine, unifiedLineNumbers } from "./unifiedLineNumbers";
+import { useFragment } from "./fragmentSide";
 import { hunksOverlapping } from "./hunks";
 import { requireDisplayedText, staleDiff, writeIndexChunk } from "./stagingDiffEdits";
 import {
@@ -280,6 +281,33 @@ export function mapToWorkingCopy(pane: Text, working: string, offset: number): {
     }
   }
   return best;
+}
+
+/** Reads the pane alignment geometry for one diff editor and returns its CSS write. */
+type AlignStep = () => (() => void) | null;
+const pendingAligns = new Set<AlignStep>();
+let alignQueued = false;
+/**
+ * Batches the alignment of every diff editor that mounted or resized in one task: all
+ * geometry is read first, then all custom properties are written. Interleaving those across
+ * editors forces a synchronous layout per editor, which dominates a multi-file diff. A
+ * microtask runs after every editor's effect/observer callback and before the next paint.
+ */
+function scheduleAlign(step: AlignStep) {
+  pendingAligns.add(step);
+  if (alignQueued) return;
+  alignQueued = true;
+  queueMicrotask(() => {
+    alignQueued = false;
+    const steps = [...pendingAligns];
+    pendingAligns.clear();
+    const writes: Array<() => void> = [];
+    for (const run of steps) {
+      const write = run();
+      if (write) writes.push(write);
+    }
+    for (const write of writes) write();
+  });
 }
 
 /** `chunks` seen from the right side (B ↔ A swapped), for `mapLine` from right to left. */
@@ -437,6 +465,14 @@ export const plainEscape = (e: KeyboardEvent) =>
 function isStrokeOf(e: KeyboardEvent, actionId: string): boolean {
   const stroke = strokeOf(e.nativeEvent);
   return !!stroke && bindingsFor(actionId).some((b) => normalizeBinding(b) === stroke);
+}
+
+function warnFragmentLost() {
+  notifications().notify({
+    group: "vcs",
+    level: "warning",
+    title: tx("The compared selection no longer exists in the file. Select the text and compare again."),
+  });
 }
 
 /**
@@ -695,6 +731,13 @@ function TwoPaneDiff({
   const indexState = useStore(indexDoc?.status ?? emptyStagedStatus);
   const indexReady = !!indexState.base;
   const edited = typedSidesOf(input_);
+  // A selection compared with the clipboard: the request's right side, edited in its file.
+  const { fragment, readOnly: fragmentReadOnly } = useFragment(
+    path,
+    isClassFile(path) ? undefined : input_.selection,
+    warnFragmentLost,
+  );
+  const fragmentSide = !fragment ? null : swapped ? "a" : "b";
   const needsAttach = !gitlink && (!!sideFile(left, path) || !!sideFile(right, path));
   const emptyAttached = useMemo<Attached>(() => ({ key: sidesKey, a: null, b: null }), [sidesKey]);
   const [attachedFor, setAttached] = useState<Attached | null>(null);
@@ -1080,8 +1123,24 @@ function TwoPaneDiff({
     left.rev === "HEAD" &&
     !left.path &&
     isWorktree(right);
-  const editableA = !binary && (indexSide === "a" ? indexReady : attached?.a ? !readOnlyA : isEditableText(left));
-  const editableB = !binary && (indexSide === "b" ? indexReady : attached?.b ? !readOnlyB : isEditableText(right));
+  const editableA =
+    !binary &&
+    (indexSide === "a"
+      ? indexReady
+      : attached?.a
+        ? !readOnlyA
+        : fragmentSide === "a"
+          ? !fragmentReadOnly
+          : isEditableText(left));
+  const editableB =
+    !binary &&
+    (indexSide === "b"
+      ? indexReady
+      : attached?.b
+        ? !readOnlyB
+        : fragmentSide === "b"
+          ? !fragmentReadOnly
+          : isEditableText(right));
   const unifiedOnLeft = viewMode === "unified" && indexSide === "a" && editableA && !editableB;
   flippedKindsRef.current = deletedOneSided || unifiedOnLeft;
   const canStageIndex = indexReady && !binary && indexSide === "a" && !!attached?.b;
@@ -1128,7 +1187,7 @@ function TwoPaneDiff({
     const host = hostRef.current;
     if (!host || !attached || staticA === undefined || staticB === undefined || lang === null) return;
     const builtKey = inputKey.current;
-    const typed = (s: Side) => edited[originOf(s, swapped)]?.toString();
+    const typed = (s: Side) => (s === fragmentSide ? fragment?.text : edited[originOf(s, swapped)])?.toString();
     const stage = indexReady ? indexDoc : null;
     const stagedText = stage?.status.getState().text;
     const textA = typed("a") ?? attached.a?.text() ?? (indexSide === "a" ? stagedText : undefined) ?? staticA ?? "";
@@ -1236,6 +1295,7 @@ function TwoPaneDiff({
       lang,
       blameSlot(),
       att?.extension ?? [],
+      (key === fragmentSide && fragment?.extension) || [],
       // The file's open document: quick docs and ⌘/Ctrl-click navigation, as in its editor.
       att ? [diffSideExtensions(att.context()), documentTooltips] : [],
       // Editable panes edit the document as its editor does: completion, live templates…
@@ -1488,7 +1548,9 @@ function TwoPaneDiff({
         ? attached.b?.subscribeExternalChanges(updateOriginal)
         : indexSide === "a"
           ? stage?.subscribeChanges(updateOriginal)
-          : attached.a?.subscribeExternalChanges(updateOriginal);
+          : fragmentSide === "a"
+            ? fragment?.subscribeChanges(updateOriginal)
+            : attached.a?.subscribeExternalChanges(updateOriginal);
       views = {
         key: builtKey,
         unifiedOnLeft,
@@ -1521,13 +1583,20 @@ function TwoPaneDiff({
     if (root && typeof ResizeObserver !== "undefined") {
       const paneB = views.b.dom;
       const align = () => {
-        const icons = paneB.querySelector<HTMLElement>(".cm-include-gutter");
-        const scale = root.getBoundingClientRect().width / root.offsetWidth || 1;
-        const paneLeft = paneB.getBoundingClientRect().left;
-        if (views.a)
-          root.style.setProperty("--diff-b-start", `${(paneLeft - root.getBoundingClientRect().left) / scale}px`);
-        if (icons)
-          root.style.setProperty("--diff-icon-start", `${(icons.getBoundingClientRect().left - paneLeft) / scale}px`);
+        scheduleAlign(() => {
+          if (!root.isConnected) return null;
+          const icons = paneB.querySelector<HTMLElement>(".cm-include-gutter");
+          const rootRect = root.getBoundingClientRect();
+          const scale = rootRect.width / root.offsetWidth || 1;
+          const paneLeft = paneB.getBoundingClientRect().left;
+          const iconLeft = icons?.getBoundingClientRect().left;
+          return () => {
+            if (!root.isConnected) return;
+            if (views.a) root.style.setProperty("--diff-b-start", `${(paneLeft - rootRect.left) / scale}px`);
+            if (icons && iconLeft !== undefined)
+              root.style.setProperty("--diff-icon-start", `${(iconLeft - paneLeft) / scale}px`);
+          };
+        });
       };
       const observer = new ResizeObserver(align);
       observer.observe(root);
@@ -1588,6 +1657,8 @@ function TwoPaneDiff({
     breadcrumbsSlot,
     editableA,
     editableB,
+    fragment,
+    fragmentSide,
     canRevert,
     canReplaceA,
     canStageIndex,
@@ -2634,8 +2705,8 @@ function TwoPaneDiff({
   // Each keystroke and selection used to re-derive both whole texts. A live document's Text
   // snapshot changes identity with each edit, so it versions these memos: an unchanged side is
   // not rebuilt, rescanned or compared again.
-  const editedA = edited[originOf("a", swapped)];
-  const editedB = edited[originOf("b", swapped)];
+  const editedA = fragmentSide === "a" ? fragment?.text : edited[originOf("a", swapped)];
+  const editedB = fragmentSide === "b" ? fragment?.text : edited[originOf("b", swapped)];
   const contentsA = attached?.a?.contents();
   const contentsB = attached?.b?.contents();
   // Through the documents' store: a side's line separator can change without its text (the host

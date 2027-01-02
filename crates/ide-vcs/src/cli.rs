@@ -801,16 +801,21 @@ pub(crate) fn run_with_saved_credentials_raw(
     run_capture(root, args, None, cancel, 1 << 20, Credentials::Saved, &[])
 }
 
+/// The askpass program of a dev container, which asks the desktop.
+pub const LOGIN_PROGRAM: &str = "openidea-git-askpass";
+
 fn suppress_credential_prompts(cmd: &mut Command) {
     cmd.env("GCM_INTERACTIVE", "never");
     let ide_askpass = cmd.get_envs().any(|(key, value)| key == ide_core::process::ASKPASS_PORT_ENV && value.is_some());
-    if ide_askpass {
+    let program = cmd.get_envs().find(|(key, _)| *key == "GIT_ASKPASS");
+    let program = program.map_or_else(|| std::env::var_os("GIT_ASKPASS"), |(_, value)| value.map(Into::into));
+    if ide_askpass || program.is_some_and(|program| Path::new(&program).ends_with(LOGIN_PROGRAM)) {
         cmd.env(ide_core::process::ASKPASS_SILENT_ENV, "1");
     } else {
-        cmd.args(["-c", "credential.interactive=false"])
-            .env("GIT_ASKPASS", no_program())
-            .env("SSH_ASKPASS", no_program())
-            .env("SSH_ASKPASS_REQUIRE", "never");
+        cmd.args(["-c", "credential.interactive=false"]).env("GIT_ASKPASS", no_program());
+    }
+    if !ide_askpass {
+        cmd.env("SSH_ASKPASS", no_program()).env("SSH_ASKPASS_REQUIRE", "never");
     }
 }
 
@@ -824,13 +829,13 @@ pub(crate) fn settings_transport(
     run_capture(root, args, None, cancel, max, Credentials::SettingsSync { prompts }, &[])
 }
 
-enum Credentials {
+pub(crate) enum Credentials {
     SettingsSync { prompts: bool },
     Interactive,
     Saved,
 }
 
-fn run_capture(
+pub(crate) fn run_capture(
     root: &Path,
     args: &[&str],
     stdin: Option<&[u8]>,

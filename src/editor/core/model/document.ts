@@ -76,6 +76,7 @@ import {
   readOnlyExtension,
   stickyExtension,
   wrapExtension,
+  type EffectiveIndent,
 } from "../cm/setup";
 import { localAppearanceField, setMethodLines, softWrapActive } from "../cm/prefs";
 import type { EditorSlot } from "./slot";
@@ -837,8 +838,9 @@ export class DocModel {
    * Code Style reformats to its own indent and other files to the Code Style's.
    * An indent chosen for this file in the status bar still applies.
    */
-  formatIndent() {
-    return this.indentOverride ?? effectiveIndent(this.settings(), this.info, this.editorconfig, null);
+  formatIndent(): EffectiveIndent {
+    if (this.indentOverride) return { ...this.indentOverride, chosen: true };
+    return effectiveIndent(this.settings(), this.info, this.editorconfig, null);
   }
 
   /**

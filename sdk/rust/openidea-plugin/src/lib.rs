@@ -92,7 +92,7 @@ pub mod change_review {
 pub use api_provider::ApiProvider;
 pub use host::{Invocation, Project, Task, TextEditor};
 pub use language_features::{HoverAction, HoverActions};
-pub use providers::{CompletionResolveProvider, ResolvableCompletionItem, ResolvableCompletionList};
+pub use providers::{CompletionResolveProvider, DefinitionOrigin, ResolvableCompletionItem, ResolvableCompletionList};
 pub use providers::{PrepareRename, RenamePolicyDecision, RenamePolicyProvider, RenameProvider};
 pub use types::*;
 
@@ -172,6 +172,23 @@ pub mod hover_actions_bindings {
         pub_export_macro: true,
         export_macro_name: "__export_hover_actions_world",
         default_bindings_module: "openidea_plugin::hover_actions_bindings",
+    });
+}
+
+/// The optional `definition-origin-provider` export (API 1.28): definition
+/// that can name the hover source range.
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod definition_origin_bindings {
+    wit_bindgen::generate!({
+        world: "definition-origin-exports",
+        path: "wit",
+        pub_export_macro: true,
+        export_macro_name: "__export_definition_origin_world",
+        default_bindings_module: "openidea_plugin::definition_origin_bindings",
+        with: {
+            "openidea:plugin/types@1.28.0": crate::bindings::openidea::plugin::types,
+        },
     });
 }
 
@@ -551,6 +568,9 @@ macro_rules! __optional_exports {
     (completion_list, $plugin:ty, $component:ident) => {
         $crate::__completion_list_exports!($plugin, $component);
     };
+    (definition_origin, $plugin:ty, $component:ident) => {
+        $crate::__definition_origin_exports!($plugin, $component);
+    };
     (inline_completions, $plugin:ty, $component:ident) => {
         $crate::__inline_suggestions_exports!($plugin, $component);
     };
@@ -627,6 +647,33 @@ macro_rules! __optional_exports {
         }
 
     $crate::syntax_bindings::__export_syntax_world!($component with_types_in $crate::syntax_bindings);
+    };
+}
+
+/// `register_plugin!(T, providers, definition_origin)`: `T` also exports
+/// [`Providers::definition_origin`](crate::providers::Providers::definition_origin).
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __definition_origin_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::definition_origin_bindings::exports::openidea::plugin::definition_origin_provider::Guest
+            for $component
+        {
+            fn definition(
+                doc: $crate::definition_origin_bindings::exports::openidea::plugin::definition_origin_provider::Document,
+                at: $crate::bindings::openidea::plugin::types::Position,
+            ) -> $crate::definition_origin_bindings::exports::openidea::plugin::definition_origin_provider::DefinitionOrigin
+            {
+                $crate::__rt::definition_origin::<$plugin>(doc, at)
+            }
+        }
+        #[allow(dead_code)]
+        fn __z_export_definition_origin() {
+            $crate::definition_origin_bindings::__export_definition_origin_world!(
+                $component with_types_in $crate::definition_origin_bindings
+            );
+        }
     };
 }
 
@@ -1571,6 +1618,23 @@ pub mod __rt {
         with::<T, _>(|x| x.definition(&d, at(pos))).into_iter().map(loc).collect()
     }
 
+    pub fn definition_origin<T: Plugin + p::Providers + Default>(
+        d: crate::definition_origin_bindings::exports::openidea::plugin::definition_origin_provider::Document,
+        pos: b::types::Position,
+    ) -> crate::definition_origin_bindings::exports::openidea::plugin::definition_origin_provider::DefinitionOrigin
+    {
+        use crate::definition_origin_bindings::exports::openidea::plugin::definition_origin_provider as dor;
+        let d = p::Document { path: d.path, language: d.language, version: d.version, text: d.text };
+        let found = with::<T, _>(|x| x.definition_origin(&d, at(pos)));
+        dor::DefinitionOrigin {
+            targets: found.targets.into_iter().map(loc).collect(),
+            origin: found.origin.map(|r| b::types::Range {
+                start: b::types::Position { line: r.start.line, character: r.start.character },
+                end: b::types::Position { line: r.end.line, character: r.end.character },
+            }),
+        }
+    }
+
     pub fn line_markers<T: Plugin + p::Providers + Default>(d: w::Document) -> Vec<w::LineMarker> {
         let d = doc(d);
         with::<T, _>(|x| x.line_markers(&d))
@@ -2032,6 +2096,12 @@ pub mod __rt {
                     crate::Debugger::AttachChild { kind, command_contains } => {
                         w::Debugger::AttachChild(w::AttachChild { kind, command_contains })
                     }
+                    crate::Debugger::LaunchBuilt { build, program, args } => {
+                        w::Debugger::Other(w::Extension {
+                            kind: "launch-built".into(),
+                            data: serde_json::json!({ "build": build, "program": program, "args": args, "debugger": "native" }).to_string(),
+                        })
+                    }
                 }),
             })
             .collect()
@@ -2058,6 +2128,12 @@ pub mod __rt {
                     crate::Debugger::Launch { language } => w_launch::Debugger::Launch(language),
                     crate::Debugger::AttachChild { kind, command_contains } => {
                         w_launch::Debugger::AttachChild(w_launch::AttachChild { kind, command_contains })
+                    }
+                    crate::Debugger::LaunchBuilt { build, program, args } => {
+                        w_launch::Debugger::Other(w_launch::Extension {
+                            kind: "launch-built".into(),
+                            data: serde_json::json!({ "build": build, "program": program, "args": args, "debugger": "native" }).to_string(),
+                        })
                     }
                 }),
                 output_mode: match e.output_mode {

@@ -25,6 +25,7 @@ export const CLIENT_SETTINGS_KEYS = [
   "general.blockBackgroundRequests",
   "general.showWhatsNewAfterUpdate",
   "general.lastRunVersion",
+  "vcs.git.shareWithContainers",
   "general.dateFormat",
   "editor.fontFamily",
   "editor.fontSize",

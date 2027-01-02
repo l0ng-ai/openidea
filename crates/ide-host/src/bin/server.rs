@@ -36,7 +36,8 @@ usage:
   openidea-server --attach <project-path>
   openidea-server --scheduler
   openidea-server --mcp-stdio [--project <path>]
-  openidea-server --connect <host> <port>
+  openidea-server --devcontainer <request>
+  openidea-server --connect <host> <port> | <socket>
   openidea-server --version
 
 web mode options:
@@ -194,6 +195,10 @@ fn parse_web_args(args: &[String], default_home: &Path) -> Result<ParsedWebArgs,
 }
 
 fn main() {
+    #[cfg(unix)]
+    if let Some(code) = ide_host::git_logins::run_askpass() {
+        std::process::exit(code);
+    }
     if let Some(code) = ide_core::elevated::run_helper() {
         std::process::exit(code);
     }
@@ -220,6 +225,15 @@ fn main() {
         print_usage();
         return;
     }
+    #[cfg(target_os = "linux")]
+    if let [mode, socket] = args.as_slice()
+        && mode == "--connect"
+    {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
+        let joined = runtime.block_on(ide_host::forward_socket::join(socket));
+        // Not waiting for a read of stdin that may never return.
+        std::process::exit(i32::from(joined.is_err()));
+    }
     if args.first().is_some_and(|a| a == "--connect") {
         // One forwarded connection (see `ide_host::relay`): stdout carries its bytes.
         let code = match ide_host::relay::parse_args(&args[1..]).and_then(|(host, port)| {
@@ -236,6 +250,13 @@ fn main() {
     }
 
     let base = server_home();
+    if let [mode, request] = args.as_slice()
+        && mode == ide_host::devcontainer_ssh::MODE
+    {
+        init_process_env(&base);
+        ide_host::devcontainer_ssh::run(&base, request);
+        std::process::exit(1);
+    }
     if args.first().is_some_and(|a| a == "--mobile-stdio") {
         let ok = args.len() == 1 && mobile_stdio(&base).is_ok();
         std::process::exit(if ok { 0 } else { 1 });
@@ -383,6 +404,8 @@ fn init_process_env(base: &std::path::Path) {
     ide_tools::extend_process_path(&data_dir);
     ide_dap::adapter::set_tools_root(ide_tools::tools_dir(&data_dir));
     ide_sdk::java::add_jdk_root(&ide_tools::jdk::jdks_dir(&data_dir));
+    #[cfg(unix)]
+    ide_host::git_logins::set_up(base);
 }
 
 fn server_home() -> PathBuf {
@@ -430,6 +453,8 @@ async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
             .shared();
             start_mcp(&host, &base);
             ide_host::client_secrets::keep_on_desktop(peer.clone());
+            #[cfg(unix)]
+            ide_host::git_logins::serve(&base, host.clone(), peer.clone());
             let plugins = start_plugins(&plugins_data, &host, peer.clone());
             inherit_trust(&host);
             tracing::info!("openidea-server {} ready", env!("CARGO_PKG_VERSION"));
@@ -524,6 +549,8 @@ async fn run(base: PathBuf, mode: Mode) -> RunOutcome {
             .shared();
             start_mcp(&host, &base);
             ide_host::client_secrets::keep_on_desktop(clients.clone());
+            #[cfg(unix)]
+            ide_host::git_logins::serve(&base, host.clone(), clients.clone());
             let plugins = start_plugins(&plugins_data, &host, clients.clone());
             inherit_trust(&host);
             tracing::info!("openidea-server {} daemon ready at {}", env!("CARGO_PKG_VERSION"), socket.display());

@@ -42,6 +42,7 @@ fn components() -> Vec<PathBuf> {
         repo().join("crates/ide-plugin/tests/fixtures/language-features/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/hover-actions/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/completion-list/dist/plugin.wasm"),
+        repo().join("crates/ide-plugin/tests/fixtures/definition-origin/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/symbols/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/api14/dist/plugin.wasm"),
         repo().join("crates/ide-plugin/tests/fixtures/execution/dist/plugin.wasm"),
@@ -234,6 +235,21 @@ fn the_completion_list_component_exports_the_optional_completion_list_world() {
     // A plugin that does not export the optional world stays valid.
     let old = exports_of("crates/ide-plugin/tests/fixtures/checkstyle/dist/plugin.wasm");
     assert!(!old.iter().any(|name| name.starts_with("openidea:plugin/completion-list-provider")));
+}
+
+#[test]
+fn the_definition_origin_component_exports_the_optional_definition_origin_world() {
+    let engine = PluginEngine::new().unwrap();
+    let exports_of = |path: &str| -> Vec<String> {
+        let component = engine.compile(&repo().join(path)).unwrap();
+        component.component_type().exports(engine.engine()).map(|(name, _)| name.to_owned()).collect()
+    };
+    let exports = exports_of("crates/ide-plugin/tests/fixtures/definition-origin/dist/plugin.wasm");
+    let origin = format!("openidea:plugin/definition-origin-provider@{API_VERSION}.0");
+    assert!(exports.iter().any(|name| name.starts_with(&origin)), "{exports:?}");
+    assert!(exports.iter().any(|name| name.starts_with("openidea:plugin/providers@")), "{exports:?}");
+    let old = exports_of("crates/ide-plugin/tests/fixtures/symbols/dist/plugin.wasm");
+    assert!(!old.iter().any(|name| name.starts_with("openidea:plugin/definition-origin-provider")));
 }
 
 #[test]

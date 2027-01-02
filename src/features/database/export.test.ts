@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DbDriver } from "@/platform/ipc";
+import { useProject } from "@/platform/project";
 import { exportData, selectionWhere, type ExportData, type ExportFormat } from "./export";
 
 const data = (value: string, type = "NUMERIC", driver: DbDriver = "postgres"): ExportData => ({
@@ -33,6 +34,13 @@ it.each(["ENUM", "enum('001','1')"])("keeps numeric-looking %s labels as text in
   expect(exportData("sql", codes)).toBe(
     "INSERT INTO codes (code) VALUES ('001');\nINSERT INTO codes (code) VALUES ('1');",
   );
+});
+
+it("keeps numeric-looking labels of wrapped ClickHouse enums as text (#16123)", () => {
+  const wrapped = data("001", "Nullable(Enum8('001' = 1, '002' = 2))", "clickhouse");
+  expect(JSON.parse(exportData("json", wrapped))).toEqual([{ value: "001" }]);
+  expect(exportData("sql", wrapped)).toBe("INSERT INTO numbers (value) VALUES ('001');");
+  expect(JSON.parse(exportData("json", data("42", "Nullable(UInt32)", "clickhouse")))).toEqual([{ value: 42 }]);
 });
 
 it("exports PostgreSQL booleans as true and false, and as the stored literals in SQL", () => {
@@ -402,6 +410,116 @@ describe("SQL statements of rows (#6143)", () => {
     const keys = { ...rows, columns: rows.columns.map((c) => ({ ...c, primaryKey: true })), rows: [["1", "a", "b"]] };
     expect(exportData("sqlUpdates", keys)).toBe(
       "UPDATE people SET id = 1, name = 'a', note = 'b' WHERE id = 1 AND name = 'a' AND note = 'b';",
+    );
+  });
+});
+
+describe("columns the database fills", () => {
+  const orders: ExportData = {
+    columns: [
+      { name: "id", type: "INTEGER", primaryKey: true, generation: "generated" },
+      { name: "state", type: "TEXT" },
+      { name: "total", type: "NUMERIC", generation: "computed" },
+    ],
+    rows: [
+      ["1", "new", "19.90"],
+      ["2", "paid", "5"],
+    ],
+    table: "orders",
+    target: "public.orders",
+    driver: "postgres",
+  };
+  const only = (...names: string[]): ExportData => {
+    const cols = orders.columns.flatMap((c, i) => (names.includes(c.name) ? [i] : []));
+    return {
+      ...orders,
+      columns: cols.map((i) => orders.columns[i]!),
+      rows: orders.rows.map((r) => cols.map((i) => r[i]!)),
+    };
+  };
+
+  it.each([
+    [
+      [],
+      "INSERT INTO public.orders (id, state, total) VALUES (1, 'new', 19.90);\nINSERT INTO public.orders (id, state, total) VALUES (2, 'paid', 5);",
+      "INSERT INTO public.orders (id, state, total)\nVALUES  (1, 'new', 19.90),\n        (2, 'paid', 5);",
+      "UPDATE public.orders SET state = 'new', total = 19.90 WHERE id = 1;\nUPDATE public.orders SET state = 'paid', total = 5 WHERE id = 2;",
+    ],
+    [
+      ["computed"],
+      "INSERT INTO public.orders (id, state) VALUES (1, 'new');\nINSERT INTO public.orders (id, state) VALUES (2, 'paid');",
+      "INSERT INTO public.orders (id, state)\nVALUES  (1, 'new'),\n        (2, 'paid');",
+      "UPDATE public.orders SET state = 'new' WHERE id = 1;\nUPDATE public.orders SET state = 'paid' WHERE id = 2;",
+    ],
+    [
+      ["generated"],
+      "INSERT INTO public.orders (state, total) VALUES ('new', 19.90);\nINSERT INTO public.orders (state, total) VALUES ('paid', 5);",
+      "INSERT INTO public.orders (state, total)\nVALUES  ('new', 19.90),\n        ('paid', 5);",
+      "UPDATE public.orders SET state = 'new', total = 19.90 WHERE id = 1;\nUPDATE public.orders SET state = 'paid', total = 5 WHERE id = 2;",
+    ],
+    [
+      ["computed", "generated"],
+      "INSERT INTO public.orders (state) VALUES ('new');\nINSERT INTO public.orders (state) VALUES ('paid');",
+      "INSERT INTO public.orders (state)\nVALUES  ('new'),\n        ('paid');",
+      "UPDATE public.orders SET state = 'new' WHERE id = 1;\nUPDATE public.orders SET state = 'paid' WHERE id = 2;",
+    ],
+  ] as const)("leaves out %j", (skipped, inserts, multirow, updates) => {
+    expect(exportData("sql", orders, undefined, skipped)).toBe(inserts);
+    expect(exportData("sqlMultirow", orders, undefined, skipped)).toBe(multirow);
+    expect(exportData("sqlUpdates", orders, undefined, skipped)).toBe(updates);
+  });
+
+  it("follows the settings: computed columns are left out and generated ones kept unless changed", () => {
+    const insert = () => exportData("sql", { ...orders, rows: [["1", "new", "19.90"]] });
+    expect(insert()).toBe("INSERT INTO public.orders (id, state) VALUES (1, 'new');");
+    useProject.setState({ settings: { database: { skipComputedColumns: false, skipGeneratedColumns: true } } });
+    try {
+      expect(insert()).toBe("INSERT INTO public.orders (state, total) VALUES ('new', 19.90);");
+    } finally {
+      useProject.setState({ settings: null });
+    }
+  });
+
+  it("keeps every column in a WHERE, a DELETE and the formats that are not SQL", () => {
+    const all = ["computed", "generated"] as const;
+    const keyless = { ...only("state", "total"), rows: [["new", "19.90"]] };
+    const where = "-- No primary key is known: rows are matched on every column.\n";
+    expect(exportData("where", orders, undefined, all)).toBe("WHERE (id = 1) OR (id = 2)");
+    expect(exportData("where", keyless, undefined, all)).toBe(`${where}WHERE state = 'new' AND total = 19.90`);
+    expect(exportData("sqlDeletes", keyless, undefined, all)).toBe(
+      `${where}DELETE FROM public.orders WHERE state = 'new' AND total = 19.90;`,
+    );
+    expect(exportData("sqlUpdates", keyless, undefined, all)).toBe(
+      `${where}UPDATE public.orders SET state = 'new' WHERE state = 'new' AND total = 19.90;`,
+    );
+    expect(exportData("csv", orders, undefined, all)).toBe("id,state,total\r\n1,new,19.90\r\n2,paid,5");
+  });
+
+  it.each([
+    ["sql", ["total"], "No column is left to write. Skipped by: Skip Computed Columns.", ""],
+    [
+      "sqlMultirow",
+      ["id", "total"],
+      "No column is left to write. Skipped by: Skip Computed Columns, Skip Generated Columns.",
+      ";",
+    ],
+    // The key is not among the columns an UPDATE sets, so only one switch left a column out.
+    ["sqlUpdates", ["id", "total"], "No column is left to write. Skipped by: Skip Computed Columns.", ""],
+  ] as const)("refuses rows of %s with no column left to write in %j", (format, names, refusal, withoutRows) => {
+    const data = only(...names);
+    const skipped = ["computed", "generated"] as const;
+    expect(() => exportData(format, data, undefined, skipped)).toThrow(new Error(refusal));
+    expect(exportData(format, { ...data, rows: [] }, undefined, skipped)).toBe(withoutRows);
+  });
+
+  it("skips nothing in a result that does not know how its columns are filled", () => {
+    const unknown = {
+      ...orders,
+      columns: orders.columns.map(({ name, type }) => ({ name, type })),
+      rows: [["1", "new", "5"]],
+    };
+    expect(exportData("sql", unknown, undefined, ["computed", "generated"])).toBe(
+      "INSERT INTO public.orders (id, state, total) VALUES (1, 'new', 5);",
     );
   });
 });

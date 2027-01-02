@@ -1,7 +1,10 @@
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentReviewHunks, LineHunk } from "@/bindings";
-import { scrollbarMarks } from "@/editor/api";
+import { registerEditorContribution, scrollbarMarks } from "@/editor/api";
+import { createMemoryBackend } from "@/editor/core/backend";
+import { DocumentManager } from "@/editor/core/model/document";
+import { EditorSlot, releaseKeptViews } from "@/editor/core/model/slot";
 import { deferred } from "@/test/deferred";
 import { reviewExtension } from "./editor";
 import { reviewHunks } from "./hunks";
@@ -220,5 +223,100 @@ describe("an editor while there is nothing to review", () => {
     option(true);
     await vi.advanceTimersByTimeAsync(400);
     expect(fsCanonicalize).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("an editor shown again after its view was released", () => {
+  const OTHER = "/p/b.ts";
+  const entry = (path: string, revision: number) => ({
+    path,
+    revision,
+    hunks: 1,
+    newFile: false,
+    pending: false,
+    unconfirmed: false,
+  });
+  const option = (reviewEdits: boolean) => useProject.setState({ settings: { agents: { reviewEdits } } as never });
+  const answer = (revision: number, hunks: LineHunk[]) =>
+    agentReviewHunks.mockResolvedValue({ revision, path: PATH, pending: false, text: "", exact: true, hunks });
+  const bar = () => view.dom.querySelector("[data-agent-review-bar]")?.textContent ?? null;
+
+  let manager: DocumentManager;
+  let slot: EditorSlot;
+  let unregister: () => void;
+
+  /** Shows the file while its first line waits for an answer. */
+  beforeEach(async () => {
+    option(true);
+    unregister = registerEditorContribution({ id: "test.review", extensions: reviewExtension });
+    manager = new DocumentManager(
+      createMemoryBackend({ [PATH]: "a\nb\n" }),
+      { settings: () => ({}), notify: vi.fn() },
+      (fn) => fn(),
+    );
+    manager.start();
+    const host = {
+      onFocus: () => {},
+      onBlur: () => {},
+      onSelection: () => {},
+      onUserEdit: () => {},
+      onContextMenu: () => {},
+    };
+    slot = new EditorSlot(await manager.acquire(PATH), "t1", host);
+    answer(1, [hunk(0, 1, "z\n")]);
+    receiveReview([entry(PATH, 1)]);
+    await show();
+    expect(lineTexts()).toEqual(["a"]);
+    expect(bar()).toContain("1 of 1 File");
+  });
+
+  afterEach(() => {
+    slot.dispose();
+    manager.stop();
+    unregister();
+    useProject.setState({ settings: null });
+  });
+
+  async function show() {
+    slot.mount(document.body);
+    view = slot.view!;
+    await vi.advanceTimersByTimeAsync(400);
+  }
+
+  /** As when other tabs push a hidden one out of the kept views: only its state stays. */
+  function release() {
+    slot.unmount();
+    releaseKeptViews();
+    expect(slot.view).toBeNull();
+  }
+
+  it("has no highlight and no bar when its file left the queue meanwhile", async () => {
+    release();
+    receiveReview([]);
+    await show();
+    expect(reviewHunks(view.state)).toEqual([]);
+    expect(lineTexts()).toEqual([]);
+    expect(bar()).toBeNull();
+  });
+
+  it("only leads to the next file when another one waits, also with the option switched off", async () => {
+    release();
+    option(false);
+    receiveReview([entry(OTHER, 2)]);
+    await show();
+    expect(reviewHunks(view.state)).toEqual([]);
+    expect(lineTexts()).toEqual([]);
+    expect(bar()).toContain("1 file");
+    expect(bar()).not.toContain("Keep File");
+  });
+
+  it("shows the new hunks of a file that left the queue and came back", async () => {
+    release();
+    receiveReview([]);
+    answer(2, [hunk(1, 1, "y\n")]);
+    receiveReview([entry(PATH, 2)]);
+    await show();
+    expect(lineTexts()).toEqual(["b"]);
+    expect(texts(".cm-openidea-reviewRemovedRow")).toEqual(["y"]);
   });
 });
