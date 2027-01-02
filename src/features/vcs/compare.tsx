@@ -59,6 +59,7 @@ export function clipboardDiffData(path: string, clipboard: string, range: Fragme
   return {
     path,
     swappable: true,
+    context: { kind: "vcs.clipboard" },
     title: selection !== null ? tx`Clipboard ↔ ${file} (selection)` : tx`Clipboard ↔ ${file}`,
     left: { type: "text", text: clipboard, label: tx("From Clipboard"), editable: true },
     right:
@@ -317,6 +318,15 @@ export function registerCompareActions(): () => void {
       icon: "arrow-left",
       when: "diffEditorFocus",
       run: () => focusedDiffNavigator()?.file(-1),
+    },
+    {
+      id: "diff.applyAllClipboard",
+      title: "Apply All",
+      category: "Diff",
+      icon: "diff-apply-all",
+      when: "diffEditorFocus",
+      enabled: () => !!focusedDiffNavigator()?.applyAllClipboard,
+      run: () => focusedDiffNavigator()?.applyAllClipboard?.(),
     },
     {
       id: "diff.applyLeftSide",

@@ -10207,6 +10207,8 @@
   "Clipboard ↔ {file} (selection)": "Буфер обмена ↔ {file} (выделение)",
   "Clipboard ↔ {file}": "Буфер обмена ↔ {file}",
   "From Clipboard": "Из буфера обмена",
+  "Apply All": "Применить всё",
+  "The compared selection no longer exists in the file. Select the text and compare again.": "Сравниваемого выделения больше нет в файле. Выделите текст и повторите сравнение.",
   "Selection from {file}": "Выделение из {file}",
   "Pull to {head}": "Pull в {head}",
   "Merge into {head}": "Слияние в {head}",
