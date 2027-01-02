@@ -19,6 +19,7 @@
   "bundle": {
     "windows": {
       "wix": {
+        "template": "windows/main.wxs",
         "fragmentPaths": ["windows/update-relaunch.wxs"],
         "componentGroupRefs": ["OpenIdeaUpdateRelaunch"]
       },
