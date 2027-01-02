@@ -27,7 +27,7 @@ import {
 import { customSchemes } from "@/platform/colorScheme";
 import { formatTimestamp } from "@/platform/dateFormat";
 import { isSoundId, playSound } from "@/platform/sound";
-import { Button, Checkbox, IconButton, Input, List, Popup, type SelectOption, T } from "@/ui";
+import { Button, Checkbox, IconButton, Input, List, Popup, type SelectOption, Slider, T } from "@/ui";
 import { NOTIFICATION_GROUPS, projectMutedNotifications, restoreInProject } from "@/workbench/notificationStore";
 import {
   ColorSwatches,
@@ -90,7 +90,7 @@ import {
   useThemeChoices,
 } from "@/workbench/theme";
 import { themePreview } from "@/workbench/quickSwitch";
-import { selectPage, stagedOnly, stageInProject, useSettingsDialog } from "../model/staging";
+import { selectPage, setQuery, stagedOnly, stageInProject, useSettingsDialog } from "../model/staging";
 import {
   effectiveBackgroundImage,
   effectiveGlass,
@@ -1354,15 +1354,69 @@ const AGENT_SOUNDS: readonly SelectOption<AgentSound>[] = [
   { value: "falling", label: "Falling" },
 ];
 
-const agentSound = (event: keyof AgentSoundsValid, label: string): OptionSpec => ({
-  kind: "select",
-  key: `notifications.agentSounds.${event}`,
-  label,
-  options: AGENT_SOUNDS,
-  onPick: (sound) => {
-    if (isSoundId(sound)) playSound(sound);
-  },
-});
+/** An agent event's tone; picking one previews it at the notification volume being edited. */
+function AgentSoundRow({ event, label }: { event: keyof AgentSoundsValid; label: string }) {
+  const [sound, setSound] = useSetting<AgentSound>(`notifications.agentSounds.${event}`);
+  const [volume] = useSetting<number>("notifications.volume");
+  return (
+    <Row label={label}>
+      <Select<AgentSound>
+        value={sound}
+        options={AGENT_SOUNDS}
+        onChange={(next) => {
+          setSound(next);
+          if (isSoundId(next)) playSound(next, volume);
+        }}
+        aria-label={label}
+      />
+    </Row>
+  );
+}
+
+const agentSound = (event: keyof AgentSoundsValid, label: string): OptionSpec => {
+  const SoundRow = () => <AgentSoundRow event={event} label={label} />;
+  return { kind: "custom", label, keywords: AGENT_SOUNDS.map((o) => o.label), component: SoundRow };
+};
+
+/** "Play sound" with the notification volume slider and its preview. */
+function NotificationSoundOption() {
+  const [sound, setSound] = useSetting<boolean>("notifications.sound");
+  const [volume, setVolume] = useSetting<number>("notifications.volume");
+  const soundMatch = useLabelMatch("Play sound");
+  const volumeMatch = useLabelMatch("Notification volume");
+  const previewMatch = useLabelMatch("Preview notification sound");
+  const matched = soundMatch || volumeMatch || previewMatch;
+  return (
+    <div className={clsx(styles.inlineRow, matched && styles.matched)} data-search-match={matched || undefined}>
+      <Checkbox checked={!!sound} onChange={setSound} label={<SearchLabel text="Play sound" />} />
+      <span className={styles.soundControls}>
+        <Slider aria-label="Notification volume" min={0} max={100} value={volume} unit="%" onChange={setVolume} />
+        <IconButton
+          icon="speaker"
+          title="Preview notification sound"
+          disabled={volume === 0}
+          onClick={() => playSound("chime", volume)}
+        />
+      </span>
+    </div>
+  );
+}
+
+/** The terminal bell keeps its own volume in Tools › Terminal. */
+function AudibleBellLink() {
+  return (
+    <button
+      type="button"
+      className={styles.link}
+      onClick={() => {
+        selectPage("tools.terminal");
+        setQuery("Audible bell");
+      }}
+    >
+      <T>Audible bell in Tools › Terminal</T>
+    </button>
+  );
+}
 
 /** Notifications muted in the open project: kept outside the settings files, restored on Apply like the rest. */
 function useProjectMuted() {
@@ -1902,12 +1956,17 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
     title: "Notifications",
     group: APPEARANCE_GROUP,
     order: 2,
-    keywords: ["balloon", "popup", "sound", "alerts", "system", "os", "terminal", "command"],
+    keywords: ["balloon", "popup", "sound", "volume", "alerts", "system", "os", "terminal", "command"],
     sections: [
       {
         options: [
           { kind: "toggle", key: "notifications.balloons", label: "Display balloon notifications" },
-          { kind: "toggle", key: "notifications.sound", label: "Play sound" },
+          {
+            kind: "custom",
+            label: "Play sound",
+            keywords: ["Notification volume", "Preview notification sound"],
+            component: NotificationSoundOption,
+          },
           agentSound("finished", "Sound when an agent finishes"),
           agentSound("input", "Sound when an agent waits for an answer"),
           agentSound("failed", "Sound when an agent stops with an error"),
@@ -1962,6 +2021,12 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             max: 86_400,
             integer: true,
             unit: "seconds",
+          },
+          {
+            kind: "custom",
+            label: "Audible bell",
+            keywords: ["Bell volume", "Preview bell", "Terminal bell", "Tools Terminal"],
+            component: AudibleBellLink,
           },
         ],
       },

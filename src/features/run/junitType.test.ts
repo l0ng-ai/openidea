@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { RunConfig } from "@/platform/ipc";
 import { frameworkFor } from "./testing";
 import { jdwpLaunch } from "./javaDebug";
-import { junitCommandLine } from "./junitType";
+import { junitCommandLine, junitType } from "./junitType";
+import { useRun } from "./store";
 
 const cfg = (over: Partial<RunConfig> & { id: string; kind: string }): RunConfig => ({
   name: over.id,
@@ -94,11 +95,52 @@ describe("JUnit configurations", () => {
     expect(junitCommandLine({ module: ".", testKind: "all" }, root).args).toEqual(["test"]);
   });
 
-  it("run nothing without a Maven or Gradle build, and debug and report like build runs", () => {
-    expect(junitCommandLine({ testKind: "all" }, []).command).toBe("");
+  it("start the runner without a build tool, and debug and report like build runs", () => {
+    expect(junitCommandLine({ testKind: "all" }, []).command).toBe("java");
+    // A Gradle or Maven project without a test task for the module runs nothing.
+    const other = [cfg({ id: "sbt:test", kind: "sbt" })];
+    expect(junitCommandLine({ testKind: "all" }, other).command).toBe("");
     const line = junitCommandLine({ testKind: "class", className: "a.OrderTest" }, maven);
     const config = cfg({ id: "j", kind: "junit", isTest: true, ...line });
     expect(frameworkFor(config)).toBe("jvm");
     expect(jdwpLaunch(config)?.args.join(" ")).toMatch(/-Dmaven\.surefire\.debug=/);
+  });
+
+  it("complete imported JetBrains JUnit configurations with the build's test command line", async () => {
+    const previous = useRun.getState().configs;
+    useRun.setState({ configs: maven });
+    try {
+      const imported = cfg({
+        id: "user:OrderTest.ships",
+        name: "OrderTest.ships",
+        kind: "junit",
+        isTest: true,
+        params: {
+          module: ".",
+          testKind: "method",
+          className: "a.OrderTest",
+          methodName: "ships",
+          vmOptions: "-Xmx1g -Da=b",
+        },
+      });
+      const { config } = await junitType.prepareImport!(imported);
+      expect(config).toMatchObject({
+        kind: "junit",
+        isTest: true,
+        command: "./mvnw",
+        args: [
+          "test",
+          "-Dtest=a.OrderTest#ships",
+          "-Dsurefire.failIfNoSpecifiedTests=false",
+          "-DskipTests=false",
+          "-Dmaven.test.skip=false",
+          "-DargLine=-Xmx1g -Da=b",
+        ],
+        cwd: null,
+        params: imported.params,
+      });
+    } finally {
+      useRun.setState({ configs: previous });
+    }
   });
 });

@@ -147,8 +147,12 @@ export const commands = {
 	 *  its logo in dark themes; `None` clears it.
 	 */
 	agentCustomSetIcon: (id: string, dark: boolean, icon: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_custom_set_icon", { id, dark, icon })),
-	/**  `delete_session`: also move the agent CLI's own record of the session to the trash. */
-	agentDelete: (task: string, removeWorktree: boolean, deleteSession: boolean | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_delete", { task, removeWorktree, deleteSession })),
+	/**
+	 *  `delete_session`: also delete the agent's own record of the session and of its subagents.
+	 *  Absent, it follows the `agents.deleteAgentSessions` setting: only `recordAndHistory` removes
+	 *  history; `ask` and `record` leave it, since `ask` can never destroy history without an answer.
+	 */
+	agentDelete: (task: string, removeWorktree: boolean, deleteSession: boolean | null) => typedError<AgentDeleteOutcome, IdeError>(__TAURI_INVOKE("agent_delete", { task, removeWorktree, deleteSession })),
 	/**  Clears a task's interrupted state without sending a continuation prompt. */
 	agentDismissInterrupted: (task: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_dismiss_interrupted", { task })),
 	/**
@@ -727,8 +731,10 @@ export const commands = {
 	 *  with `cancel_request(request)`. Diagnostics of `clear` (the files of the previous build)
 	 *  and of earlier builds are cleared first, except in the Maven modules that Build Project leaves
 	 *  out as unchanged; the new messages are published as `build` diagnostics.
+	 *  A build that would change the Unreal Engine stops and returns what it would change, unless
+	 *  `allow_engine_changes`.
 	 */
-	buildRun: (kind: BuildKind, file: string | null, cmake: string | null, request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_run", { kind, file, cmake, request, clear, onEvent })),
+	buildRun: (kind: BuildKind, file: string | null, cmake: string | null, allowEngineChanges: boolean, request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_run", { kind, file, cmake, allowEngineChanges, request, clear, onEvent })),
 	/**
 	 *  Runs Maven (`help:effective-pom dependency:tree`) or Gradle (`tasks --all`) in the
 	 *  background, reporting progress on `on_progress`; cancellable with `cancel_request(request)`.
@@ -742,6 +748,11 @@ export const commands = {
 	/**  sbt builds, read from their `build.sbt` (sbt is not started). */
 	sbt?: SbtBuild[],
 } | null, IdeError>(__TAURI_INVOKE("build_sync", { tool, request, offline, profiles, buildDir, onProgress, skipModel, changedOnly })),
+	/**
+	 *  Cleans the Unreal Engine project in the folder `dir`, streaming like a build; cancellable with
+	 *  `cancel_request(request)`. As in [`build_run`], the engine's own files need `allow_engine_changes`.
+	 */
+	buildUnrealClean: (dir: string, allowEngineChanges: boolean, request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_unreal_clean", { dir, allowEngineChanges, request, clear, onEvent })),
 	/**  Read-only, and the welcome window shows it too: no project needed. */
 	cachesLocalDataInfo: () => typedError<LocalDataInfo, IdeError>(__TAURI_INVOKE("caches_local_data_info")),
 	/**  Schedules the invalidation for the next start (`None` cancels a pending one). */
@@ -990,10 +1001,10 @@ export const commands = {
 	debugEvaluateIn: (session: DebugSessionId, frameId: number | null, expression: string, context: string | null) => typedError<Variable_Serialize, IdeError>(__TAURI_INVOKE("debug_evaluate_in", { session, frameId, expression, context })),
 	debugExceptionFilters: () => typedError<SessionExceptionFilters[], IdeError>(__TAURI_INVOKE("debug_exception_filters")),
 	/**
-	 *  Downloads a frame's Source Link file into the source cache (once) and returns its path;
+	 *  Gets the file of a frame's `sourceUrl` (once) and returns its path;
 	 *  cancellable with `cancel_request(request)`.
 	 */
-	debugFetchSource: (request: RequestId, url: string) => typedError<string, IdeError>(__TAURI_INVOKE("debug_fetch_source", { request, url })),
+	debugFetchSource: (request: RequestId, url: string) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("debug_fetch_source", { request, url })),
 	/**  Force Step Over: step over with every breakpoint suspended until the step ends. */
 	debugForceStepOver: (session: DebugSessionId, threadId: number) => typedError<null, IdeError>(__TAURI_INVOKE("debug_force_step_over", { session, threadId })),
 	/**  A loopback port that is free right now, for a debug agent the launch line starts. */
@@ -1534,6 +1545,8 @@ export const commands = {
 	gitCredentialForget: (key: string) => __TAURI_INVOKE<void>("git_credential_forget", { key }),
 	/**  Settings › Git › Saved credentials: `scheme://host` of every saved entry. */
 	gitCredentials: () => __TAURI_INVOKE<string[]>("git_credentials"),
+	/**  Settings › Git: whether the dev container of `project` may use the Git logins (`None`: asks again). */
+	gitLoginSet: (project: string, allow: boolean | null) => typedError<null, IdeError>(__TAURI_INVOKE("git_login_set", { project, allow })),
 	/**  The edits `go fix` makes to a Go text snapshot, without writing the file. */
 	goFixText: (path: string, text: string, request: RequestId) => typedError<TextEdit[], IdeError>(__TAURI_INVOKE("go_fix_text", { path, text, request })),
 	/**
@@ -1625,6 +1638,8 @@ export const commands = {
 	 *  Returns the number of bytes written.
 	 */
 	httpSaveResponse: (id: string, target: IpcPath) => typedError<number | null, IdeError>(__TAURI_INVOKE("http_save_response", { id, target })),
+	/**  What came of the sign-in `state` that [`HttpStreamEvent::SignIn`] asked the window for. */
+	httpSignInAnswer: (state: string, answer: HttpSignInAnswer) => typedError<null, IdeError>(__TAURI_INVOKE("http_sign_in_answer", { state, answer })),
 	/**
 	 *  Where `{{name}}` is defined in the environment files that apply to request file `path`
 	 *  (Navigate › Declaration on a variable), private file first. With `env`, only the key a request
@@ -1719,7 +1734,7 @@ export const commands = {
 	/**
 	 *  The JVM of OpenIDEA's JUnit runner for the module at `module`, given its resolved test classpath:
 	 *  the classpath with the runner and `junit-platform-launcher` of the engine's version (unless the
-	 *  classpath has one, or has JUnit 4 alone; from the engine's repository, else downloaded once from
+	 *  classpath has one, or has JUnit 4 or TestNG alone; from the engine's repository, else downloaded once from
 	 *  Maven Central unless only the configured package registries are allowed), and,
 	 *  for a Maven module, what its Surefire configuration gives the forked test JVM.
 	 */
@@ -1805,8 +1820,8 @@ export const commands = {
 	 */
 	lspCompletion: (request: RequestId, doc: DocId, pos: Pos, trigger: string | null, onEarly: Channel<CompletionList_Deserialize>) => typedError<CompletionList_Serialize, IdeError>(__TAURI_INVOKE("lsp_completion", { request, doc, pos, trigger, onEarly })),
 	/**
-	 *  Trigger characters the language servers for `doc` support, so the completion popup follows
-	 *  what a server declares (for example Lua's `:`), not only the editor's fixed set.
+	 *  Trigger characters the language servers and completion plugins for `doc` declare, so the
+	 *  completion popup follows them (for example Lua's `:` or XIDL's quote), not only the editor's fixed set.
 	 */
 	lspCompletionTriggers: (doc: DocId) => typedError<string[], IdeError>(__TAURI_INVOKE("lsp_completion_triggers", { doc })),
 	/**  The XML documentation comment stub for the `///` typed just before `pos` (Roslyn). */
@@ -1861,6 +1876,8 @@ export const commands = {
 } | null, options: FormatOptions) => typedError<TextEdit[], IdeError>(__TAURI_INVOKE("lsp_format", { doc, range, options })),
 	lspFormatText: (path: string, text: string, options: FormatOptions) => typedError<TextEdit[], IdeError>(__TAURI_INVOKE("lsp_format_text", { path, text, options })),
 	lspGoto: (doc: DocId, pos: Pos, kind: GotoKind, exact: boolean | null) => typedError<Location[], IdeError>(__TAURI_INVOKE("lsp_goto", { doc, pos, kind, exact })),
+	/**  Like [`lsp_goto`] for definition, and the plugin origin range when one was returned. */
+	lspGotoDefinition: (doc: DocId, pos: Pos, exact: boolean | null) => typedError<DefinitionGoto, IdeError>(__TAURI_INVOKE("lsp_goto_definition", { doc, pos, exact })),
 	/**
 	 *  Go to Implementation of the symbol at `pos`. Implementations found before a
 	 *  slower search for the rest arrive on `on_partial`; the result has them all.
@@ -3110,6 +3127,23 @@ export const commands = {
 	remoteStopBackend: () => typedError<null, IdeError>(__TAURI_INVOKE("remote_stop_backend")),
 	/**  Stops forwarding `remote_port` of `host` (`None`: the remote host itself). */
 	remoteStopForwarding: (remotePort: number, host: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("remote_stop_forwarding", { remotePort, host })),
+	/**  Removes the caches of `locations` (missing ones are fine). */
+	remoteTreeCacheDelete: (locations: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("remote_tree_cache_delete", { locations })),
+	/**  The cache of `location`; `None` when there is none, or it is unreadable or of another version. */
+	remoteTreeCacheRead: (location: string) => typedError<{
+	version: number,
+	/**  The location the window opened (`remoteLocation(target, path)`), the key of the file. */
+	location: string,
+	/**  The project root the server resolved it to. */
+	root: string,
+	/**  Milliseconds since the Unix epoch. */
+	savedAtMs: number | null,
+	expanded: string[],
+	/**  In the order the frontend gives them (the root and expanded folders first). */
+	listings: RemoteTreeListing[],
+} | null, IdeError>(__TAURI_INVOKE("remote_tree_cache_read", { location })),
+	/**  Replaces the cache of `cache.location`, keeping at most `MAX_FOLDERS` folders. */
+	remoteTreeCacheWrite: (cache: RemoteTreeCache) => typedError<null, IdeError>(__TAURI_INVOKE("remote_tree_cache_write", { cache })),
 	/**  Forgets a trusted folder of the window's remote host on this machine. */
 	remoteTrustRemoveLocation: (folder: string) => typedError<null, IdeError>(__TAURI_INVOKE("remote_trust_remove_location", { folder })),
 	/**  Records the user's trust decision for the window's remote project on this machine. */
@@ -4241,6 +4275,8 @@ export const commands = {
 	/**  Lists SSH public keys from ssh-agent and `~/.ssh` for SSH commit signing. */
 	vcsSshSigningKeys: (repo: string, request: RequestId) => typedError<SshSigningKey[], IdeError>(__TAURI_INVOKE("vcs_ssh_signing_keys", { repo, request })),
 	vcsStage: (paths: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_stage", { paths })),
+	/**  Adds paths `.gitignore` hides: an explicit Add names them, so git's refusal is not the answer. */
+	vcsStageForced: (paths: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_stage_forced", { paths })),
 	vcsStageFormattedText: (path: string, before: string, after: string) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_stage_formatted_text", { path, before, after })),
 	/**
 	 *  Stages only the selected hunks of a file's working-tree changes.
@@ -4634,6 +4670,11 @@ export const commands = {
 	 */
 	xcodeIndexBuild: () => typedError<XcodeIndexBuild, IdeError>(__TAURI_INVOKE("xcode_index_build")),
 };
+
+/* Constants */
+export const REMOTE_TREE_CACHE_MAX_FOLDERS = 3000 as const;
+
+export const REMOTE_TREE_CACHE_VERSION = 1 as const;
 
 /* Types */
 export type AbortState = { kind: "interrupted" } | { kind: "stopped" } | 
@@ -5302,6 +5343,25 @@ export type AgentCost = {
 	amount: number | null,
 	/**  ISO 4217 code (e.g. `USD`), or `"credits"` for AI-credit billing. */
 	currency: string,
+};
+
+/**  What deleting a task did with the agent's own session records. */
+export type AgentDeleteHistory = 
+/**  The agent keeps no session records OpenIDEA knows about. */
+{ kind: "notApplicable" } | 
+/**  Removed the task's session and its subagents'. */
+{ kind: "removed"; 
+/**  Sessions removed, the task's own included when it had one. */
+sessions: number } | 
+/**
+ *  Removed what it could; what is left, and why (an agent that refuses, is gone, or does not
+ *  advertise `session/delete`).
+ */
+{ kind: "left"; reason: string; sessions: number };
+
+/**  What [`crate::AgentManager::delete`] did, so the caller can say it instead of guessing. */
+export type AgentDeleteOutcome = {
+	history: AgentDeleteHistory,
 };
 
 export type AgentDiffPreview = {
@@ -6552,6 +6612,8 @@ export type AgentProvider_Deserialize = {
 	/**  The subagents it could start last time, when the agent reports them. */
 	subagentTypes?: AgentSubagentType[],
 	source: AgentSource,
+	/**  What deleting a task can do to the sessions OpenIDEA lists for it. */
+	sessionHistory?: SessionHistory,
 };
 
 export type AgentProvider_Serialize = {
@@ -6597,6 +6659,8 @@ export type AgentProvider_Serialize = {
 	/**  The subagents it could start last time, when the agent reports them. */
 	subagentTypes?: AgentSubagentType[],
 	source: AgentSource,
+	/**  What deleting a task can do to the sessions OpenIDEA lists for it. */
+	sessionHistory: SessionHistory,
 };
 
 /**  A question the agent asks with `AskUserQuestion`, answered by picking options or typing. */
@@ -6870,6 +6934,11 @@ export type AgentSettings_Deserialize = {
 	 */
 	resumeInterrupted?: ResumeInterruptedPolicy,
 	/**
+	 *  What deleting an agent task does with the agent's own session records (the task's session
+	 *  and every subagent's). User settings only.
+	 */
+	deleteAgentSessions?: DeleteAgentSessions,
+	/**
 	 *  Warn before closing a local window whose project still has running agent tasks.
 	 *  User settings only.
 	 */
@@ -6988,6 +7057,11 @@ export type AgentSettings_Serialize = {
 	 *  User settings only.
 	 */
 	resumeInterrupted: ResumeInterruptedPolicy,
+	/**
+	 *  What deleting an agent task does with the agent's own session records (the task's session
+	 *  and every subagent's). User settings only.
+	 */
+	deleteAgentSessions: DeleteAgentSessions,
 	/**
 	 *  Warn before closing a local window whose project still has running agent tasks.
 	 *  User settings only.
@@ -8412,7 +8486,9 @@ export type AskpassKind =
 /**  User name: visible input. */
 "text" | 
 /**  Yes / no (an unknown host key); answered with `yes` or `no`. */
-"confirm";
+"confirm" | 
+/**  Allow / Don't Allow (a dev container's use of Git logins); answered with `yes` or `no`. */
+"allow";
 
 export type AssemblyMember = {
 	/**  The metadata name; constructors are `.ctor` / `.cctor`. */
@@ -8676,7 +8752,8 @@ export type BeforeLaunchTask_Deserialize = {
 	 *  `run` (another configuration id) | `build` (project, or `target` = CMake build id) |
 	 *  `tool` (external tool id) |
 	 *  `command` (a shell command line) | `toolWindow` (tool window id) |
-	 *  `maven` / `gradle` (goals or tasks command line).
+	 *  `maven` / `gradle` (goals or tasks command line) |
+	 *  `dotnetBuild` / `unrealBuild` (the configuration's own project).
 	 */
 	kind: string,
 	target?: string,
@@ -8690,7 +8767,8 @@ export type BeforeLaunchTask_Serialize = {
 	 *  `run` (another configuration id) | `build` (project, or `target` = CMake build id) |
 	 *  `tool` (external tool id) |
 	 *  `command` (a shell command line) | `toolWindow` (tool window id) |
-	 *  `maven` / `gradle` (goals or tasks command line).
+	 *  `maven` / `gradle` (goals or tasks command line) |
+	 *  `dotnetBuild` / `unrealBuild` (the configuration's own project).
 	 */
 	kind: string,
 	target?: string,
@@ -9029,6 +9107,8 @@ export type BuildResult = {
 	 *  tool's; empty for other builds.
 	 */
 	outputDirs: string[],
+	/**  The build stopped before changing the Unreal Engine; see [`BuildPlan::allow_engine_changes`]. */
+	engineChanges?: EngineChanges | null,
 };
 
 /**  Build, Execution, Deployment › Compiler. */
@@ -9080,7 +9160,7 @@ export type BuildSyncOutcome = { status: "succeeded" } |
 /**  At least one failure, in the order the build tool reported them. */
 { status: "failed"; failures: BuildSyncFailure[] } | { status: "cancelled" };
 
-export type BuildSystem = "maven" | "gradle" | "cargo" | "go" | "typescript" | "cmake" | "dotnet" | "sbt" | 
+export type BuildSystem = "maven" | "gradle" | "cargo" | "go" | "typescript" | "cmake" | "dotnet" | "sbt" | "unreal" | 
 /**  A Java project without a build tool, compiled from its Project Structure. */
 "javac";
 
@@ -10554,6 +10634,62 @@ export type CssVariable = {
 	location: Location,
 };
 
+/**  A delimited format that data grids copy and export rows in. */
+export type CsvFormat = CsvFormat_Serialize | CsvFormat_Deserialize;
+
+/**  A delimited format that data grids copy and export rows in. */
+export type CsvFormat_Deserialize = {
+	/**  What a data grid remembers the format by, so that renaming it does not lose the choice. */
+	id?: string,
+	name?: string,
+	valueSeparator?: string,
+	/**  Ends every row, the last one too. */
+	rowSeparator?: string,
+	/**  Stands for NULL, never quoted. */
+	nullText?: string,
+	rowPrefix?: string,
+	rowSuffix?: string,
+	quote?: CsvQuote,
+	quoteEscape?: CsvQuoteEscape,
+	quoting?: CsvQuoting,
+	/**  The first row holds the column names. */
+	columnHeader?: boolean,
+	/**  The first column holds the row numbers. */
+	rowHeader?: boolean,
+};
+
+/**  A delimited format that data grids copy and export rows in. */
+export type CsvFormat_Serialize = {
+	/**  What a data grid remembers the format by, so that renaming it does not lose the choice. */
+	id: string,
+	name: string,
+	valueSeparator: string,
+	/**  Ends every row, the last one too. */
+	rowSeparator: string,
+	/**  Stands for NULL, never quoted. */
+	nullText: string,
+	rowPrefix: string,
+	rowSuffix: string,
+	quote: CsvQuote,
+	quoteEscape: CsvQuoteEscape,
+	quoting: CsvQuoting,
+	/**  The first row holds the column names. */
+	columnHeader: boolean,
+	/**  The first column holds the row numbers. */
+	rowHeader: boolean,
+};
+
+/**  The character around a quoted value. */
+export type CsvQuote = "\"" | "'";
+
+/**  How a quote inside a quoted value is written. */
+export type CsvQuoteEscape = "doubled" | "backslash";
+
+/**  Which values are quoted. */
+export type CsvQuoting = "never" | 
+/**  Those that would not read back as written. */
+"whenNeeded" | "always";
+
 /**
  *  Payload for creating a custom ACP agent, or an instance of built-in `base` (which
  *  launches as its base does when `command` is empty); the id becomes the
@@ -10777,6 +10913,18 @@ export type DatabaseSettings_Deserialize = {
 	/**  Table Color Mapping also shades the cells of boolean columns (IDEA's Color Boolean Columns). */
 	colorBooleanColumns?: boolean,
 	/**
+	 *  SQL INSERT and UPDATE exports leave out the columns the database computes from an expression
+	 *  (IDEA's Skip Computed Columns).
+	 */
+	skipComputedColumns?: boolean,
+	/**
+	 *  They also leave out the columns the database fills when no value is given, such as an identity
+	 *  (IDEA's Skip Generated Columns).
+	 */
+	skipGeneratedColumns?: boolean,
+	/**  The delimited formats of the user's own, in menu order (IDEA's Configure CSV Formats). */
+	csvFormats?: CsvFormat_Deserialize[],
+	/**
 	 *  A console's result sets show under the statements that produced them, in the editor,
 	 *  instead of in the output window's result tabs.
 	 */
@@ -10803,6 +10951,18 @@ export type DatabaseSettings_Serialize = {
 	tableColorMappingScope: TableColorMappingScope,
 	/**  Table Color Mapping also shades the cells of boolean columns (IDEA's Color Boolean Columns). */
 	colorBooleanColumns: boolean,
+	/**
+	 *  SQL INSERT and UPDATE exports leave out the columns the database computes from an expression
+	 *  (IDEA's Skip Computed Columns).
+	 */
+	skipComputedColumns: boolean,
+	/**
+	 *  They also leave out the columns the database fills when no value is given, such as an identity
+	 *  (IDEA's Skip Generated Columns).
+	 */
+	skipGeneratedColumns: boolean,
+	/**  The delimited formats of the user's own, in menu order (IDEA's Configure CSV Formats). */
+	csvFormats: CsvFormat_Serialize[],
 	/**
 	 *  A console's result sets show under the statements that produced them, in the editor,
 	 *  instead of in the output window's result tabs.
@@ -10866,6 +11026,17 @@ export type DbCheckInfo = {
 /**  IDEA's data source colours (tree node and console tab tint), e.g. red for production. */
 export type DbColor = "red" | "orange" | "yellow" | "green" | "blue" | "violet";
 
+/**  A column whose value the database makes. */
+export type DbColumnGeneration = 
+/**  Computed from an expression; the database refuses a written value. */
+"computed" | 
+/**
+ *  Filled when no value is given: an identity, an auto-increment or, on PostgreSQL only, a default
+ *  of a sequence's next number (`nextval(`). Oracle's `seq.nextval` and SQL Server's
+ *  `NEXT VALUE FOR` defaults are not marked.
+ */
+"generated";
+
 export type DbColumnInfo = {
 	name: string,
 	dataType: string,
@@ -10876,6 +11047,24 @@ export type DbColumnInfo = {
 	comment?: string | null,
 	/**  The constraint that holds the default, which SQL Server drops by name. `None` on the other engines. */
 	defaultConstraint?: string | null,
+	/**  How the database fills the column by itself; `None` when it doesn't, and on engines that don't tell. */
+	generation?: DbColumnGeneration | null,
+	/**  How a computed column is kept, or which kind of identity it is; `None` for a sequence's default. */
+	generationKind?: DbGenerationKind | null,
+	/**
+	 *  A computed column's expression as the database prints it; `None` where it can't be read (SQLite).
+	 *  Oracle has it in `default` too.
+	 */
+	generationExpression?: string | null,
+	/**
+	 *  Where an identity starts and its step, as SQL Server's `IDENTITY(…)` takes them (`1, 1`); `None` on
+	 *  the engines that don't tell (MySQL, SQLite).
+	 */
+	identitySeed?: string | null,
+	/**  MySQL: the column's collation, when it isn't the table's. */
+	collation?: string | null,
+	/**  MySQL: what else its definition says, as SQL (`on update CURRENT_TIMESTAMP`, `invisible`). */
+	attributes?: string | null,
 };
 
 /**  The schema model SQL completion and resolution work from. */
@@ -11007,6 +11196,17 @@ export type DbForeignKey = {
 	onDelete?: DbReferentialAction | null,
 	onUpdate?: DbReferentialAction | null,
 };
+
+/**  More about a [`DbColumnGeneration`]: the first two are of a computed column, the last two of an identity. */
+export type DbGenerationKind = 
+/**  The value is kept in the table. */
+"stored" | 
+/**  The value is computed when it is read. */
+"virtual" | 
+/**  The database refuses a written value. */
+"always" | 
+/**  A written value is kept: also MySQL's and SQLite's auto-increment. */
+"byDefault";
 
 export type DbHistoryEntry = {
 	text: string,
@@ -11950,6 +12150,28 @@ export type DefaultPushTarget = {
 	setUpstream: boolean,
 };
 
+/**  Go to Declaration with an optional plugin source range for the hover underline. */
+export type DefinitionGoto = {
+	targets: Location[],
+	/**  Source range in the queried document when a plugin named one. */
+	origin: Range | null,
+};
+
+/**  What deleting an agent task does with the agent's own session records. */
+export type DeleteAgentSessions = 
+/**
+ *  Ask in the delete dialog: the history option starts unticked, so the task alone goes unless
+ *  the user says otherwise, and the branch, the worktree and the files are the dialog's own.
+ */
+"ask" | 
+/**  Delete the record only; keep the agent's sessions. */
+"record" | 
+/**
+ *  Delete the record and the agent's session records for the task and every subagent, with no
+ *  question asked.
+ */
+"recordAndHistory";
+
 /**  A deleted local branch, enough to restore it (IDEA's "Restore" notification action). */
 export type DeletedBranch = DeletedBranch_Serialize | DeletedBranch_Deserialize;
 
@@ -12152,6 +12374,8 @@ export type DeploymentSettings_Deserialize = {
 	/**  Absent in older files: use only targets the old whole-list merge could reach. */
 	defaultScope?: DeploymentScope | null,
 	autoUpload?: AutoUpload,
+	/**  Upload every file, also those the server has with the same size and time. */
+	overwriteUpToDate?: boolean,
 	/**  Stop uploads when the deployed content changed since the last transfer. */
 	warnOnOverwrite?: boolean,
 	/**  Delete remote files when their local file is deleted (automatic upload). */
@@ -12173,6 +12397,8 @@ export type DeploymentSettings_Serialize = {
 	/**  Absent in older files: use only targets the old whole-list merge could reach. */
 	defaultScope: DeploymentScope | null,
 	autoUpload: AutoUpload,
+	/**  Upload every file, also those the server has with the same size and time. */
+	overwriteUpToDate: boolean,
 	/**  Stop uploads when the deployed content changed since the last transfer. */
 	warnOnOverwrite: boolean,
 	/**  Delete remote files when their local file is deleted (automatic upload). */
@@ -13433,6 +13659,17 @@ export type EncodingSettings_Serialize = {
 	mappings: { [key in string]: string },
 };
 
+/**  What a build or clean would do to the engine the project builds against. Nothing was done yet. */
+export type EngineChanges = {
+	/**  The engine's files would be deleted, not only rebuilt. */
+	deletes: boolean,
+	/**  Files and folders of the engine; `files` holds the first ones. */
+	count: number,
+	files: string[],
+	/**  The Unreal Editor itself is one of them. */
+	editor: boolean,
+};
+
 export type EntryKind = "file" | "dir" | "symlink";
 
 /**  The entries a `lazyEnum` form field offers for `query` (`interactive/listEnum`). */
@@ -13683,6 +13920,11 @@ export type ExternalSession = {
 	 *  (`session/list`) can only be imported.
 	 */
 	forkable: boolean,
+	/**
+	 *  The session that started this one, when the agent records it: a subagent's session. Import
+	 *  lists it under its parent; importing pulls only the parent, as the tree shows.
+	 */
+	parentSessionId: string | null,
 	/**  Set by [`SessionScope::Repository`] only. */
 	worktree: SessionWorktree | null,
 };
@@ -14237,6 +14479,8 @@ export type FormatOptions = {
 	tool?: ExternalFormatter | null,
 	/**  Run only the language server (skip external and plugin formatters), without waiting for startup. */
 	lspOnly?: boolean,
+	/**  The indent was chosen for the file in the status bar: a formatting profile doesn't replace it. */
+	indentChosen?: boolean,
 };
 
 export type FormatterChoice = {
@@ -14657,6 +14901,10 @@ export type GitSettings = {
 	 *  the system git reads correctly) instead of in process.
 	 */
 	cliStatus?: boolean,
+	/**  Dev containers may ask this computer for Git logins, name and email. The desktop's own setting. */
+	shareWithContainers?: boolean,
+	/**  Project folder → whether its dev container may use this computer's Git logins, as the user answered. */
+	containerLogins?: { [key in string]: boolean },
 };
 
 export type GitSigningConfig = {
@@ -15480,14 +15728,36 @@ export type HttpScriptTest = {
 	message: string | null,
 };
 
+/**  A sign-in for the window to do. It adds `redirect_uri` to `url`: the port may only be known there. */
+export type HttpSignIn = {
+	/**
+	 *  Tells the browser's answer from anything else that reaches the port, and names the sign-in
+	 *  in [`super::TokenStore::answer`].
+	 */
+	state: string,
+	url: string,
+	/**  Where to listen; 0: any free port. */
+	port: number,
+	path: string,
+	/**  The configured address; `None`: that of the listener. */
+	redirectUri: string | null,
+};
+
+/**  What came of a sign-in. */
+export type HttpSignInAnswer = 
+/**  The browser came back to `redirect_uri` with `query`. */
+{ type: "returned"; redirectUri: string; query: string } | 
+/**  The window could not listen, or nobody signed in. */
+{ type: "failed"; message: string };
+
 /**  Live progress of a single HTTP request, emitted as response headers and body chunks arrive. */
 export type HttpStreamEvent = 
 /**  Response headers arrived (after any followed redirects). */
-{ type: "head"; request: PreparedRequest; status: number; statusText: string; version: string; headers: ([string, string])[]; contentType: string | null; redirects: RedirectHop[]; ttfbMs: number | null; 
+({ type: "head"; request: PreparedRequest; status: number; statusText: string; version: string; headers: ([string, string])[]; contentType: string | null; redirects: RedirectHop[]; ttfbMs: number | null; 
 /**  True when the response `Content-Type` identifies a binary payload. */
-binary: boolean } | 
+binary: boolean }) & { elapsedMs?: never; size?: never; text?: never; truncated?: never } | 
 /**  One or more body bytes arrived. */
-{ type: "chunk"; 
+({ type: "chunk"; 
 /**
  *  Incrementally decoded text received since the last chunk event; `None` when the
  *  response is binary or once `MAX_BODY` has been reached.
@@ -15498,7 +15768,11 @@ size: number | null;
 /**  True once received bytes exceed `MAX_BODY`. */
 truncated: boolean; 
 /**  Milliseconds elapsed since the request started. */
-elapsedMs: number | null };
+elapsedMs: number | null }) & { binary?: never; contentType?: never; headers?: never; redirects?: never; request?: never; status?: never; statusText?: never; ttfbMs?: never; version?: never } | 
+/**  Before the request: the user has to sign in in the web browser for its token. */
+{
+	type: "signIn",
+} & HttpSignIn;
 
 export type HunkKind = "added" | "modified" | "deleted";
 
@@ -16203,6 +16477,8 @@ export type InlayHintsSettings = {
 	other?: boolean,
 	/**  The Dart server's closing labels (`// Column` after a widget's closing bracket). */
 	closingLabels?: boolean,
+	/**  The globe before the URL path of a request mapping, with the actions for it. */
+	urlPaths?: boolean,
 	disabledLanguages?: string[],
 	/**  Code vision as a whole (usages, author and language-server lenses); the switches below apply while it is on. */
 	codeVision?: boolean,
@@ -19434,6 +19710,11 @@ export type NotificationLevel = "info" | "warning" | "error";
 export type NotificationSettings = {
 	balloons?: boolean,
 	sound?: boolean,
+	/**
+	 *  Volume of the IDE chime and the agent sounds, in percent. 50 preserves the original sound
+	 *  level (the same curve as the terminal bell's volume).
+	 */
+	volume?: number,
 	/**  Sounds of agent events, whatever `sound` and the popup type of their group say. */
 	agentSounds?: AgentSoundSettings,
 	/**  Mirror balloon notifications to the OS when no OpenIDEA window is focused. */
@@ -22281,8 +22562,43 @@ export type RemoteTarget =
  *  `config` is its `devcontainer.json`, relative to the folder (empty = the default one).
  */
 { kind: "devContainer"; folder: string; config: string } | 
+/**
+ *  A dev container built from `folder` on SSH configuration `ssh`. Its in-container
+ *  workspace path is learned from the Dev Containers CLI, just like a local one.
+ */
+{ kind: "sshDevContainer"; ssh: string; folder: string; config: string } | 
 /**  A paired remote `openidea-server` host reachable over iroh P2P (`host`: its EndpointId). */
 { kind: "iroh"; host: string };
+
+export type RemoteTreeCache = {
+	version: number,
+	/**  The location the window opened (`remoteLocation(target, path)`), the key of the file. */
+	location: string,
+	/**  The project root the server resolved it to. */
+	root: string,
+	/**  Milliseconds since the Unix epoch. */
+	savedAtMs: number | null,
+	expanded: string[],
+	/**  In the order the frontend gives them (the root and expanded folders first). */
+	listings: RemoteTreeListing[],
+};
+
+export type RemoteTreeEntry = {
+	name: string,
+	path: string,
+	kind: EntryKind,
+	size: number | null,
+	mtimeMs: number | null,
+	ignored: boolean,
+	excluded: boolean,
+	hidden: boolean,
+	targetKind?: EntryKind | null,
+};
+
+export type RemoteTreeListing = {
+	path: string,
+	entries: RemoteTreeEntry[],
+};
 
 /**  How an active P2P host's `openidea-server` was updated. */
 export type RemoteUpgradeMethod = 
@@ -23478,6 +23794,15 @@ export type SessionExceptionFilters = {
 	classes: ExceptionClassSupport | null,
 };
 
+/**  How the agent keeps the sessions OpenIDEA lists, so the UI knows what deleting can remove. */
+export type SessionHistory = 
+/**  Nothing to delete. */
+"none" | 
+/**  Transcripts on disk, moved to the Trash. */
+"files" | 
+/**  Sessions the agent owns, deleted over ACP `session/delete` when it advertises it. */
+"protocol";
+
 /**  A live session, as listed by [`DebugManager::sessions`]. */
 export type SessionInfo = {
 	id: DebugSessionId,
@@ -24396,7 +24721,10 @@ export type StackFrame_Deserialize = {
 	presentationHint: string | null,
 	/**  The frame's program counter, for [`DebugManager::disassemble`] (DAP `instructionPointerReference`). */
 	instructionPointerReference?: string | null,
-	/**  `path` is a cache file to download from this Source Link URL first (`debug_fetch_source`). */
+	/**
+	 *  Where `debug_fetch_source` gets the source: a Source Link URL to download into `path`, or a Java
+	 *  library caller's source in the debug adapter (no `path`).
+	 */
 	sourceUrl?: string | null,
 	/**
 	 *  Why the frame has no source to show: `symbols` (none loaded for its module) or
@@ -24422,7 +24750,10 @@ export type StackFrame_Serialize = {
 	presentationHint: string | null,
 	/**  The frame's program counter, for [`DebugManager::disassemble`] (DAP `instructionPointerReference`). */
 	instructionPointerReference?: string | null,
-	/**  `path` is a cache file to download from this Source Link URL first (`debug_fetch_source`). */
+	/**
+	 *  Where `debug_fetch_source` gets the source: a Source Link URL to download into `path`, or a Java
+	 *  library caller's source in the debug adapter (no `path`).
+	 */
 	sourceUrl?: string | null,
 	/**
 	 *  Why the frame has no source to show: `symbols` (none loaded for its module) or
@@ -26160,6 +26491,10 @@ export type TransferReport_Deserialize = {
 	skipped: number,
 	errors: TransferError[],
 	conflicts?: DeploymentConflict[],
+	/**  The files an upload sent, project-relative. */
+	uploaded?: string[],
+	/**  The files it left alone because the server has them with the same size and time. */
+	unchanged?: string[],
 };
 
 export type TransferReport_Serialize = {
@@ -26168,6 +26503,10 @@ export type TransferReport_Serialize = {
 	skipped: number,
 	errors: TransferError[],
 	conflicts?: DeploymentConflict[],
+	/**  The files an upload sent, project-relative. */
+	uploaded?: string[],
+	/**  The files it left alone because the server has them with the same size and time. */
+	unchanged?: string[],
 };
 
 export type TrustDecisions = {

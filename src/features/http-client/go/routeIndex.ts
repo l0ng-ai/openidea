@@ -3,6 +3,7 @@
  * by file. The routes are put together from all of them, as a router's prefix often comes from
  * another file.
  */
+import { invalidateNavigationProviders, onEditorEvent } from "@/editor/api";
 import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { insideAnyOf, ipcPath, isSameOrInside } from "@/platform/paths";
 import { relativePath, useProject } from "@/platform/project";
@@ -40,12 +41,38 @@ interface Index {
 }
 
 let cached: Index | null = null;
+// A scan reads disk, whereas fsReadText includes changes committed to the document model.
+const drafts = new Set<string>();
 
 export function registerGoEndpointProvider(): () => void {
   reset();
   const unregister = registerEndpointProvider({ id: GO_ENDPOINTS, endpoints: goRouteIndex, releaseCaches });
   const offProject = useProject.subscribe((state, previous) => {
-    if (state.project?.root !== previous.project?.root || state.project?.trusted !== previous.project?.trusted) reset();
+    const changed =
+      state.project?.root !== previous.project?.root || state.project?.trusted !== previous.project?.trusted;
+    if (changed || state.project?.workspace !== previous.project?.workspace) invalidateNavigationProviders();
+    if (changed) {
+      drafts.clear();
+      reset();
+    }
+  });
+  let refresh: ReturnType<typeof setTimeout> | undefined;
+  const offEditor = onEditorEvent((e) => {
+    if (e.type !== "docChanged" && e.type !== "docSaved" && e.type !== "docClosed") return;
+    const path = ipcPath(e.path);
+    const root = cached?.root ?? useProject.getState().project?.root;
+    if (!root || sourcePath(root, path) === null) return;
+    if (e.type === "docChanged") drafts.add(path);
+    else if (!drafts.delete(path)) return;
+    if (cached) invalidateNavigationProviders();
+    if (cached?.files) {
+      cached.pending.set(path, "read");
+      cached.routes = null;
+      cached.edited = null;
+    }
+    // Navigation sees the edit at once. Refresh open lists and gutters after a burst of typing.
+    clearTimeout(refresh);
+    refresh = setTimeout(() => endpointsChanged(), 300);
   });
   const unsubscribe = onIdeEvent("fsChanged", (e) => {
     const index = cached;
@@ -59,6 +86,12 @@ export function registerGoEndpointProvider(): () => void {
     const inNewPath = insideAnyOf(maybeFolders);
     const added = maybeFolders.filter((path) => !inNewPath(path.slice(0, path.lastIndexOf("/"))));
     if (!changes.size && !gone.length && !added.length) return;
+    invalidateNavigationProviders();
+    for (const [path, change] of changes) if (change === "gone") drafts.delete(path);
+    if (gone.length) {
+      const removed = insideAnyOf(gone);
+      for (const path of drafts) if (removed(path)) drafts.delete(path);
+    }
     if (!index.files) {
       // There is no graph to update. A listener that still needs it can request a fresh scan.
       endpointsChanged();
@@ -74,6 +107,9 @@ export function registerGoEndpointProvider(): () => void {
     endpointsChanged();
   });
   return () => {
+    clearTimeout(refresh);
+    drafts.clear();
+    offEditor();
     offProject();
     unsubscribe();
     unregister();
@@ -180,6 +216,7 @@ function current(root: string): Index {
       goneFolders: [],
       newPaths: [],
     };
+    for (const path of drafts) if (sourcePath(root, path) !== null) index.pending.set(path, "read");
     index.files = scan(index).catch((error: unknown) => {
       if (cached === index && index.files) cached = null;
       throw error;
@@ -260,6 +297,8 @@ async function scan(index: Index): Promise<Map<string, GoFile>> {
 const entry = (r: GoRoute): EndpointEntry => ({
   method: r.method,
   url: r.url,
+  matchUrl: r.matchUrl,
+  declarationLength: r.declarationLength,
   framework: r.framework,
   controller: r.controller,
   methodName: r.handler,

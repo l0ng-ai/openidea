@@ -1,8 +1,9 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setMachineRoute } from "@/platform/tauriCore";
 import { writeClipboardText } from "@/platform/clipboard";
 import { commands } from "@/platform/ipc";
+import { useProject } from "@/platform/project";
 import { ExportDialog } from "./ExportDialog";
 import { cellPreview } from "./cellPreview";
 import type { ExportData } from "./export";
@@ -10,7 +11,10 @@ import { closeDialog } from "./store";
 
 const notify = vi.hoisted(() => vi.fn());
 vi.mock("@/platform/clipboard", () => ({ writeClipboardText: vi.fn(async () => {}) }));
-vi.mock("./store", () => ({ closeDialog: vi.fn() }));
+vi.mock("./store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./store")>()),
+  closeDialog: vi.fn(),
+}));
 vi.mock("@/workbench/contributions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/workbench/contributions")>()),
   notifications: () => ({ notify }),
@@ -178,6 +182,40 @@ it.each(["SQL Inserts", "SQL-Insert-Multirow"])(
   },
 );
 
+it("offers the two column switches for an INSERT and writes what they leave", async () => {
+  const settingsSet = vi
+    .spyOn(commands, "settingsSet")
+    .mockResolvedValue({ status: "ok", data: { database: { skipComputedColumns: false } } as never });
+  const data: ExportData = {
+    columns: [
+      { name: "id", type: "integer", primaryKey: true, generation: "generated" },
+      { name: "total", type: "integer", generation: "computed" },
+    ],
+    rows: [["1", "5"]],
+    table: "orders",
+    driver: "postgres",
+  };
+  render(<ExportDialog data={data} source="public.orders" initialFormat="sql" />);
+  const computed = screen.getByRole("checkbox", { name: "Skip Computed Columns" });
+  const generated = screen.getByRole("checkbox", { name: "Skip Generated Columns" });
+  const preview = () => screen.getByLabelText("Export preview").textContent;
+  expect(computed).toBeChecked();
+  expect(generated).not.toBeChecked();
+  expect(preview()).toBe("INSERT INTO orders (id) VALUES (1);");
+
+  fireEvent.click(computed);
+  await waitFor(() => expect(preview()).toBe("INSERT INTO orders (id, total) VALUES (1, 5);"));
+  expect(computed).not.toBeChecked();
+  expect(settingsSet).toHaveBeenCalledWith("global", "database.skipComputedColumns", "false");
+
+  // A WHERE names every column it needs, so the switches do not apply.
+  fireEvent.click(screen.getByRole("button", { name: "Extractor" }));
+  fireEvent.click(screen.getByRole("option", { name: "Where Clause" }));
+  expect(computed).toBeDisabled();
+  expect(generated).toBeDisabled();
+  useProject.setState({ settings: null });
+});
+
 describe("large value export", () => {
   it("bounds preview values while exporting every row in full", async () => {
     const full = JSON.stringify({ text: "\u4e2d text ".repeat(200_000), tail: "complete" });
@@ -271,3 +309,53 @@ it.each(["Copy to Clipboard", "Export to File"])(
     expect(text).toContain(`"id": ${rows[100]![0]}`);
   },
 );
+
+/** The dialog with a format of the user's own chosen. */
+function renderOwnFormat() {
+  const csvFormats = [
+    {
+      id: "f1",
+      name: "Orders",
+      valueSeparator: ";",
+      rowSeparator: "\n",
+      nullText: "NULL",
+      rowPrefix: "",
+      rowSuffix: "",
+      quote: '"' as const,
+      quoteEscape: "doubled" as const,
+      quoting: "always" as const,
+      columnHeader: true,
+      rowHeader: false,
+    },
+  ];
+  useProject.setState({ settings: { database: { csvFormats } } });
+  render(
+    <ExportDialog
+      data={{ columns: [{ name: "id", type: "integer" }], rows: [["1"], [null]], table: "orders", driver: "postgres" }}
+      source="public.orders"
+      initialFormat="own:f1"
+    />,
+  );
+}
+
+it("starts a format of the user's own with its two header switches, which can be changed for one export", () => {
+  renderOwnFormat();
+  const header = screen.getByRole("checkbox", { name: "Add column header" });
+  const preview = () => screen.getByLabelText("Export preview").textContent;
+  expect(screen.getByRole("button", { name: "Extractor" })).toHaveTextContent("Orders");
+  expect(header).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "Add row header" })).not.toBeChecked();
+  expect(preview()).toBe('"id"\n"1"\nNULL\n');
+
+  fireEvent.click(header);
+  expect(preview()).toBe('"1"\nNULL\n');
+  fireEvent.click(screen.getByRole("checkbox", { name: "Transpose" }));
+  expect(preview()).toBe('"1";NULL\n');
+});
+
+it("is back at CSV when the chosen format of the user's own is deleted", () => {
+  renderOwnFormat();
+  act(() => useProject.setState({ settings: { database: { csvFormats: [] } } }));
+  expect(screen.getByRole("button", { name: "Extractor" })).toHaveTextContent("CSV");
+  expect(screen.getByLabelText("Export preview").textContent).toBe('id\r\n1\r\n""');
+});

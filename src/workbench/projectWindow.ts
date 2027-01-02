@@ -136,6 +136,7 @@ export async function openRemoteProject(
     !!session &&
     connected() &&
     target.kind !== "devContainer" &&
+    target.kind !== "sshDevContainer" &&
     folder.startsWith("/") &&
     sameTarget(session.target, target) &&
     session.commands.includes("workspace_attach");

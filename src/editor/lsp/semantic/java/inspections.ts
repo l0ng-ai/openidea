@@ -9,6 +9,7 @@ import { textLabelInSwitchStatementExtension } from "./textLabelInSwitchStatemen
 import { unnecessaryLabelOnBreakStatementExtension } from "./unnecessaryLabelOnBreakStatement";
 import { forLoopReplaceableByWhileExtension } from "./forLoopReplaceableByWhile";
 import { cStyleArrayDeclarationExtension } from "./cStyleArrayDeclaration";
+import { unnecessarySemicolonExtension } from "./unnecessarySemicolon";
 
 export const javaInspections = (): Extension => [
   unnecessaryBlockStatementExtension(),
@@ -20,4 +21,5 @@ export const javaInspections = (): Extension => [
   unnecessaryLabelOnBreakStatementExtension(),
   forLoopReplaceableByWhileExtension(),
   cStyleArrayDeclarationExtension(),
+  unnecessarySemicolonExtension(),
 ];

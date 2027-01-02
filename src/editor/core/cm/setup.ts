@@ -62,6 +62,7 @@ import { jsxCodeComments } from "./comments";
 import { bracketSyntax, commentTokens } from "./languages";
 import { multiCaretMouse } from "./multiCaret";
 import { columnModeExtension } from "./columnMode";
+import { statementSelect } from "./statementSelect";
 import { bracketBlockSelect } from "./bracketBlockSelect";
 import { visibleGoalColumns } from "./verticalMotion";
 import { deletePairBackward, tabKeymap } from "./smartKeys";
@@ -112,6 +113,8 @@ export interface EffectiveIndent {
   insertSpaces: boolean;
   /** Indent width when it differs from the tab size (Code Style › Indent). */
   indentSize?: number;
+  /** Chosen in the status bar, not taken from settings (`formatIndentFacet` only). */
+  chosen?: boolean;
 }
 
 /** Indentation found in a file's text (Detect and use existing file indents for editing). */
@@ -458,6 +461,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     multiCaretMouse,
     columnModeExtension,
     bracketBlockSelect,
+    statementSelect,
     visibleGoalColumns,
     occurrenceSearch,
     overwriteField,

@@ -19,6 +19,7 @@ const TASK_ICONS: Readonly<Partial<Record<string, string>>> = {
   buildModule: "build-project",
   buildArtifacts: "build-rebuild",
   dotnetBuild: "build-project",
+  unrealBuild: "build-project",
   [TOMCAT_BUILD_TASK]: "build-project",
   run: "run",
   tool: "settings",
@@ -157,6 +158,9 @@ export function BeforeLaunchTasks({
     { label: TASK_LABELS.buildArtifacts, icon: TASK_ICONS.buildArtifacts, run: () => addTask("buildArtifacts") },
     ...(config.kind === "dotnet"
       ? [{ label: TASK_LABELS.dotnetBuild, icon: TASK_ICONS.dotnetBuild, run: () => addTask("dotnetBuild") }]
+      : []),
+    ...(config.kind === "unreal"
+      ? [{ label: TASK_LABELS.unrealBuild, icon: TASK_ICONS.unrealBuild, run: () => addTask("unrealBuild") }]
       : []),
     {
       label: TASK_LABELS.tool,

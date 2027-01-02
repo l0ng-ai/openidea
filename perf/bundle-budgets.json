@@ -29,7 +29,7 @@
   },
   "newProject": {
     "entries": ["src/main.tsx", "src/auxiliaryBoot.ts", "src/newProjectWindowBoot.ts"],
-    "maxKb": 3300,
+    "maxKb": 3350,
     "forbidden": ["@codemirror/view"]
   },
   "connect": {

@@ -169,6 +169,8 @@ struct State {
     capabilities: Vec<String>,
     root: Option<String>,
     other_projects: Vec<String>,
+    /// File name → language id, for `host::language_for_path`.
+    language_for_path: BTreeMap<String, String>,
     symbols: BTreeMap<String, Vec<SymbolInfo>>,
     files: BTreeMap<String, String>,
     /// The same, for what `read_bytes` returns (binary content included).
@@ -1126,6 +1128,18 @@ impl MockHost {
         Some(provider.completion_list(&document, at, trigger))
     }
 
+    /// Asks a provider for definition at `at` in the mock editor's document, as the host
+    /// does: [`Providers::definition_origin`](crate::providers::Providers::definition_origin).
+    /// `None` without an editor.
+    pub fn definition_origin(
+        &self,
+        provider: &mut impl crate::providers::Providers,
+        at: crate::Position,
+    ) -> Option<crate::providers::DefinitionOrigin> {
+        let document = self.provider_document()?;
+        Some(provider.definition_origin(&document, at))
+    }
+
     /// Asks a provider for ghost text at `at` in the mock editor's document, as the host
     /// does: [`Providers::inline_completions`](crate::providers::Providers::inline_completions),
     /// keeping the first 8. `None` without an editor.
@@ -1418,6 +1432,17 @@ impl MockHost {
     /// The UI language [`crate::host::locale`] reports (`en` by default).
     pub fn set_locale(&self, tag: &str) {
         self.state.borrow_mut().locale = Some(tag.into());
+    }
+
+    /// The language id [`crate::host::language_for_path`] returns for files with this name;
+    /// `None` by default. Folders in `path` are ignored, as on the host.
+    pub fn set_language_for_path(&self, path: &str, language: Option<&str>) {
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
+        let languages = &mut self.state.borrow_mut().language_for_path;
+        match language {
+            Some(language) => languages.insert(name, language.to_owned()),
+            None => languages.remove(&name),
+        };
     }
 
     /// Input source returned by the mock desktop; `None` by default.
@@ -2525,6 +2550,11 @@ pub mod current {
 
     pub fn editor_language(_: &EditorRes) -> String {
         editor(|_, e| e.language.clone())
+    }
+
+    pub fn language_for_path(path: &str) -> Option<String> {
+        let name = path.rsplit(['/', '\\']).next()?;
+        with(|s| s.language_for_path.get(name).cloned())
     }
 
     pub fn editor_document(_: &EditorRes) -> Result<Document, Error> {

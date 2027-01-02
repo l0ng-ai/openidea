@@ -13,6 +13,7 @@ const BADGE: Record<RemoteSession["target"]["kind"], string> = {
   ssh: "SSH",
   wsl: "WSL",
   devContainer: "Dev Container",
+  sshDevContainer: "Dev Container",
   iroh: "P2P",
 };
 

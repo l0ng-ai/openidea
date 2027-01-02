@@ -15,7 +15,7 @@ patchedDependencies:
   '@lezer/common@1.5.6': 46ef89f4c9fd69c873fec2433b45dd9ed737a7d2c4c0681661c05f3c50bb040d
   '@lezer/lr': 1561ac9e9bbbc302f48ea274ae33602e598a7833edaadd7031559c893c7853b8
   '@lezer/sass@1.1.0': 8ec47e9d603febfd2606127c2e255b6638c37b85ce74fc0229e1d79305256462
-  '@replit/codemirror-vim-core@0.1.0': 4234c2f33762d07547be1baa829b487cdc50fa0f0f3effb5e2ea21984b712d76
+  '@replit/codemirror-vim-core@0.1.0': a3bccaf4df2266714ae3e3dbcb93611c86d69c9c53f64d52e7db390e6b271dbb
   '@replit/codemirror-vim@6.4.0': ef993754427e9dbcda7cfa743196602d686ede20ce1a2557f1379942485fda6a
 
 importers:
@@ -4016,7 +4016,7 @@ snapshots:
       '@lezer/highlight': 1.2.5
       '@lezer/lr': 1.4.11(patch_hash=1561ac9e9bbbc302f48ea274ae33602e598a7833edaadd7031559c893c7853b8)
 
-  '@replit/codemirror-vim-core@0.1.0(patch_hash=4234c2f33762d07547be1baa829b487cdc50fa0f0f3effb5e2ea21984b712d76)': {}
+  '@replit/codemirror-vim-core@0.1.0(patch_hash=a3bccaf4df2266714ae3e3dbcb93611c86d69c9c53f64d52e7db390e6b271dbb)': {}
 
   '@replit/codemirror-vim@6.4.0(patch_hash=ef993754427e9dbcda7cfa743196602d686ede20ce1a2557f1379942485fda6a)(@codemirror/commands@6.11.1)(@codemirror/language@6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc))(@codemirror/search@6.7.2)(@codemirror/state@6.7.6(patch_hash=f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496))(@codemirror/view@6.44.2(patch_hash=53276e731fc0c89b83c92cc1f90f66fdd2195f4c97fdd065cbdb0b17be5e5711))':
     dependencies:
@@ -4025,7 +4025,7 @@ snapshots:
       '@codemirror/search': 6.7.2
       '@codemirror/state': 6.7.6(patch_hash=f4a48151b4e3c7e91e681cceeae8ef7786ef1b93b03fc845006ba87dbb314496)
       '@codemirror/view': 6.44.2(patch_hash=53276e731fc0c89b83c92cc1f90f66fdd2195f4c97fdd065cbdb0b17be5e5711)
-      '@replit/codemirror-vim-core': 0.1.0(patch_hash=4234c2f33762d07547be1baa829b487cdc50fa0f0f3effb5e2ea21984b712d76)
+      '@replit/codemirror-vim-core': 0.1.0(patch_hash=a3bccaf4df2266714ae3e3dbcb93611c86d69c9c53f64d52e7db390e6b271dbb)
 
   '@rolldown/binding-android-arm-eabi@1.2.14':
     optional: true

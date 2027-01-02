@@ -67,6 +67,7 @@ export interface GitSettingsValid {
   stashDiffTarget: StashDiffTarget;
   stagingArea: boolean;
   cliStatus: boolean;
+  shareWithContainers: boolean;
 }
 
 export interface CommitSettingsValid {
@@ -400,6 +401,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
       stashDiffTarget: "local",
       stagingArea: false,
       cliStatus: false,
+      shareWithContainers: true,
     },
     commit: {
       nonModal: true,
@@ -616,6 +618,7 @@ export function validateVcs(raw: unknown): VcsSettingsValid {
       stashDiffTarget: oneOf(g.stashDiffTarget, ["local", "parent"] as const, d.git.stashDiffTarget),
       stagingArea: bool(g.stagingArea, d.git.stagingArea),
       cliStatus: bool(g.cliStatus, d.git.cliStatus),
+      shareWithContainers: bool(g.shareWithContainers, d.git.shareWithContainers),
     },
     commit: {
       nonModal: bool(c.nonModal, d.commit.nonModal),

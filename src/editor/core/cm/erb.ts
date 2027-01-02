@@ -5,6 +5,7 @@
  */
 import { LanguageSupport, StreamLanguage, StringStream, type StreamParser } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
+import { erbBlocks } from "./erbBlocks";
 
 type State<H, R> = {
   html: H;
@@ -109,5 +110,5 @@ export async function erb(): Promise<LanguageSupport> {
     import("@codemirror/legacy-modes/mode/xml"),
     import("@codemirror/legacy-modes/mode/ruby"),
   ]);
-  return new LanguageSupport(StreamLanguage.define(erbParser(html, ruby)));
+  return new LanguageSupport(StreamLanguage.define(erbParser(html, ruby)), erbBlocks);
 }

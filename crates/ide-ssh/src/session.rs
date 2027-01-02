@@ -16,7 +16,7 @@ use ide_core::{IdeError, IdeResult, error::ErrorKind};
 use parking_lot::Mutex;
 use russh::client::{self, Handle, Msg};
 use russh::keys::{self, HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate, known_hosts};
-use russh::{ChannelMsg, ChannelStream, ChannelWriteHalf, Sig};
+use russh::{Channel, ChannelMsg, ChannelStream, ChannelWriteHalf, Sig};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -168,7 +168,7 @@ impl ExecOutput {
 
 /// An open SSH connection; dropping it closes the sessions.
 pub struct Session {
-    handle: Handle<Client>,
+    handle: Arc<Handle<Client>>,
     /// Sessions of the `ProxyJump` hosts, kept alive under `handle`.
     _jumps: Vec<Handle<Client>>,
     label: String,
@@ -181,6 +181,32 @@ pub struct Session {
     /// The `RemoteForward`s the client accepts connections for, the config's and those added
     /// by [`Session::forward_remote`].
     remote_forwards: Arc<Mutex<Vec<PortForward>>>,
+    /// Channels that forwarded connections may take for a command each, of all windows together: a
+    /// server allows ten by default for everything on the connection.
+    pub relays: tokio::sync::Semaphore,
+}
+
+/// Forwarded connections that may run a command each at the same time.
+pub const RELAYS: usize = 4;
+
+/// An open channel, closed when it is dropped before somebody took it over.
+struct Opened(Option<Channel<Msg>>);
+
+impl Opened {
+    fn get(&mut self) -> &mut Channel<Msg> {
+        self.0.as_mut().expect("not taken over")
+    }
+
+    fn take(mut self) -> Channel<Msg> {
+        self.0.take().expect("not taken over")
+    }
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        // As a stream it closes when dropped.
+        drop(self.0.take().map(Channel::into_stream));
+    }
 }
 
 /// A dynamically forwarded loopback port. Drop removes the route before releasing its listener.
@@ -322,13 +348,14 @@ impl Session {
         }
         let handle = sessions.pop().expect("at least one hop");
         Ok(Session {
-            handle,
+            handle: Arc::new(handle),
             _jumps: sessions,
             label: last.label(),
             forwards: last.forwards.clone(),
             listeners: Mutex::default(),
             stopping_forwards: tokio::sync::Mutex::new(false),
             remote_forwards,
+            relays: tokio::sync::Semaphore::new(RELAYS),
         })
     }
 
@@ -421,10 +448,34 @@ impl Session {
         self.handle.is_closed()
     }
 
+    async fn open_session(&self) -> Result<Opened, russh::Error> {
+        self.open(|ssh| async move { ssh.channel_open_session().await }).await
+    }
+
+    /// Opens a channel in a task of its own, which goes on when the caller is gone: the server counts
+    /// the channel from the request on, and one that arrives for nobody has to be closed.
+    async fn open<F>(&self, open: impl FnOnce(Arc<Handle<Client>>) -> F) -> Result<Opened, russh::Error>
+    where
+        F: Future<Output = Result<Channel<Msg>, russh::Error>> + Send + 'static,
+    {
+        let open = open(self.handle.clone());
+        let opened = tokio::spawn(async move { open.await.map(|channel| Opened(Some(channel))) });
+        opened.await.unwrap_or(Err(russh::Error::Disconnect))
+    }
+
     /// A TCP connection to `host:port` as seen from the SSH host.
     pub async fn direct_tcpip(&self, host: &str, port: u16) -> Result<ChannelStream<Msg>, russh::Error> {
-        let channel = self.handle.channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0).await?;
-        Ok(channel.into_stream())
+        let (host, port) = (host.to_owned(), u32::from(port));
+        let open =
+            |ssh: Arc<Handle<Client>>| async move { ssh.channel_open_direct_tcpip(host, port, "127.0.0.1", 0).await };
+        Ok(self.open(open).await?.take().into_stream())
+    }
+
+    /// A connection to the Unix socket at `path` on the SSH host.
+    pub async fn direct_streamlocal(&self, path: &str) -> IdeResult<ChannelStream<Msg>> {
+        let path = path.to_owned();
+        let channel = self.open(|ssh| async move { ssh.channel_open_direct_streamlocal(path).await }).await;
+        Ok(channel.map_err(|e| self.failed(e))?.take().into_stream())
     }
 
     /// Starts `command` and returns its stdin / stdout as one byte stream (stderr is dropped).
@@ -435,9 +486,9 @@ impl Session {
 
     /// [`Self::exec_stream`] with `command` handed to the login shell as it is (a Windows host).
     pub async fn exec_stream_raw(&self, command: &str) -> Result<ChannelStream<Msg>, russh::Error> {
-        let channel = self.handle.channel_open_session().await?;
-        channel.exec(true, command).await?;
-        Ok(channel.into_stream())
+        let mut channel = self.open_session().await?;
+        channel.get().exec(true, command).await?;
+        Ok(channel.take().into_stream())
     }
 
     /// Runs `command` (POSIX shell, run by `sh` whatever the login shell) and collects its output.
@@ -447,19 +498,19 @@ impl Session {
 
     /// [`Self::exec`] with `command` handed to the login shell as it is (a Windows host).
     pub async fn exec_raw(&self, command: &str, stdin: Option<&[u8]>) -> IdeResult<ExecOutput> {
-        let mut channel = self.handle.channel_open_session().await.map_err(|e| self.failed(e))?;
-        channel.exec(true, command).await.map_err(|e| self.failed(e))?;
+        let mut channel = self.open_session().await.map_err(|e| self.failed(e))?;
+        channel.get().exec(true, command).await.map_err(|e| self.failed(e))?;
         if let Some(input) = stdin {
-            channel.data(input).await.map_err(|e| self.failed(e))?;
+            channel.get().data(input).await.map_err(|e| self.failed(e))?;
         }
-        channel.eof().await.map_err(|e| self.failed(e))?;
+        channel.get().eof().await.map_err(|e| self.failed(e))?;
         let mut out = ExecOutput::default();
         loop {
             // After the exit status, output still in flight is read until the channel goes quiet: a
             // background child that inherited stdout keeps the channel open past the exit (as in `spawn`).
             let msg = match out.code {
-                None => channel.wait().await,
-                Some(_) => tokio::time::timeout(EXIT_DRAIN, channel.wait()).await.ok().flatten(),
+                None => channel.get().wait().await,
+                Some(_) => tokio::time::timeout(EXIT_DRAIN, channel.get().wait()).await.ok().flatten(),
             };
             match msg {
                 Some(ChannelMsg::Data { data }) => out.stdout.extend_from_slice(&data),
@@ -469,8 +520,7 @@ impl Session {
                 None => break,
             }
         }
-        // Closed here, the channel doesn't stay open on the server for that child.
-        let _ = channel.close().await;
+        // The channel closes here: it doesn't stay open on the server for that child.
         Ok(out)
     }
 
@@ -483,19 +533,20 @@ impl Session {
         pty: Option<(u16, u16)>,
         on_output: Box<dyn FnMut(Output<'_>) + Send>,
     ) -> IdeResult<RemoteProcess> {
-        let channel = self.handle.channel_open_session().await.map_err(|e| self.failed(e))?;
+        let mut channel = self.open_session().await.map_err(|e| self.failed(e))?;
         if let Some((cols, rows)) = pty {
             channel
+                .get()
                 .request_pty(true, "xterm-256color", u32::from(cols), u32::from(rows), 0, 0, &[])
                 .await
                 .map_err(|e| self.failed(e))?;
         }
         if command.is_empty() {
-            channel.request_shell(true).await.map_err(|e| self.failed(e))?;
+            channel.get().request_shell(true).await.map_err(|e| self.failed(e))?;
         } else {
-            channel.exec(true, crate::shell::posix_command(command)).await.map_err(|e| self.failed(e))?;
+            channel.get().exec(true, crate::shell::posix_command(command)).await.map_err(|e| self.failed(e))?;
         }
-        let (mut read, write) = channel.split();
+        let (mut read, write) = channel.take().split();
         let (tx, rx) = oneshot::channel();
         let hangup = Arc::new(tokio::sync::Notify::new());
         let hung_up = hangup.clone();
@@ -670,9 +721,9 @@ impl Session {
     }
 
     pub(crate) async fn sftp_stream(&self) -> IdeResult<ChannelStream<Msg>> {
-        let channel = self.handle.channel_open_session().await.map_err(|e| self.failed(e))?;
-        channel.request_subsystem(true, "sftp").await.map_err(|e| self.failed(e))?;
-        Ok(channel.into_stream())
+        let mut channel = self.open_session().await.map_err(|e| self.failed(e))?;
+        channel.get().request_subsystem(true, "sftp").await.map_err(|e| self.failed(e))?;
+        Ok(channel.take().into_stream())
     }
 
     fn failed(&self, e: russh::Error) -> IdeError {

@@ -271,6 +271,10 @@ export function absolutePath(rel: string, root = currentRepoRoot()): string {
   return repositoryPath(root, rel);
 }
 
+/** Where a changed file is in the working tree, for its icon; null for a deleted one. */
+export const worktreePathOf = (change: LogChange): string | null =>
+  change.kind === "deleted" ? null : absolutePath(change.path, change.repo ?? undefined);
+
 /** Pane state the changed-files actions work on when they get no argument. */
 export interface LogChangesState {
   /** The selected commits, newest first. */

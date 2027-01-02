@@ -779,6 +779,12 @@ impl Handler for ServerHandler {
                 serde_json::to_value(server_info(self.daemon.as_ref().map(|d| d.idle_policy))).map_err(internal)
             }
             "commands" => serde_json::to_value(self.dispatcher.commands()).map_err(internal),
+            #[cfg(unix)]
+            crate::git_logins::GIT_IDENTITY => {
+                let identity = serde_json::from_value(params).map_err(|e| (codes::INVALID_PARAMS, e.to_string()))?;
+                crate::git_logins::add_identity(&identity).map_err(|e| (codes::INTERNAL_ERROR, e.message))?;
+                Ok(Value::Null)
+            }
             "shutdown" => {
                 if let Some((daemon, generation)) = daemon {
                     self.stop.store(daemon.shutdown(&self.host, generation), std::sync::atomic::Ordering::Release);

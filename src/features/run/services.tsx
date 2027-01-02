@@ -1020,7 +1020,7 @@ function menu(item: ServiceTreeItem): MenuItem[] {
       {
         label: "Jump to Source",
         icon: "edit-source",
-        shortcut: "F4",
+        shortcut: shortcutLabel("view.jumpToSource", "F4"),
         disabled: !hasSource(config),
         run: () => void jumpToConfigSource(config),
       },

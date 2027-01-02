@@ -10,7 +10,7 @@ import type { SyntaxNode } from "@lezer/common";
 import { tx } from "@/platform/i18n";
 import { CSS_OVERWRITTEN_PROPERTY_INSPECTION, CSS_OVERWRITTEN_PROPERTY_PRODUCER } from "@/platform/inspections";
 import { isKnownValue, shorthandsOf } from "./cssPropertyValues";
-import { iterateStyles, MAX_LENGTH, styleInspection } from "./styleInspection";
+import { iterateStyles, MAX_LENGTH, removeStatement, styleInspection } from "./styleInspection";
 
 interface Declaration {
   from: number;
@@ -176,18 +176,6 @@ export function overwrittenFindings(state: EditorState): OverwrittenFinding[] {
   return findings.filter(together).sort((a, b) => a.from - b.from);
 }
 
-/** The change that deletes a declaration, with its line when nothing else is on it. */
-function removal({ doc }: EditorState, { from, to }: OverwrittenFinding) {
-  const line = doc.lineAt(from);
-  const last = doc.lineAt(to);
-  const rest = doc.sliceString(to, last.to);
-  const tail = /^\s*;?[^\S\r\n]*/.exec(rest)![0];
-  if (tail.length < rest.length || doc.sliceString(line.from, from).trim()) return { from, to: to + tail.length };
-  return last.to < doc.length
-    ? { from: line.from, to: last.to + 1 }
-    : { from: Math.max(0, line.from - 1), to: last.to };
-}
-
 /** Reports declarations without effect as local diagnostics, with a quick fix that removes them. */
 export const cssOverwrittenPropertyExtension = styleInspection<OverwrittenFinding>({
   id: CSS_OVERWRITTEN_PROPERTY_INSPECTION,
@@ -197,6 +185,6 @@ export const cssOverwrittenPropertyExtension = styleInspection<OverwrittenFindin
   quickFix: {
     id: "css.overwrittenProperty",
     label: () => tx`Remove overwritten declaration`,
-    changes: removal,
+    changes: removeStatement,
   },
 });

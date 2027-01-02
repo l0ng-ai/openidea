@@ -38,7 +38,10 @@ async fn receive(listener: &TcpListener) -> Received {
         if body.len() < header("content-length").map_or(0, |l| l.parse().unwrap()) {
             continue;
         }
-        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+        // The answer to HEAD has the length of the body it leaves out.
+        let length = if request_line.starts_with("HEAD ") { 5 } else { 0 };
+        let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n");
+        socket.write_all(response.as_bytes()).await.unwrap();
         // The boundary is up to the sender, and so is the line break after the last one.
         let boundary = header("content-type").and_then(|v| Some(v.split_once("boundary=")?.1.to_owned()));
         let unify = |s: &str| boundary.as_ref().map_or(s.to_owned(), |b| s.replace(b, "B").trim_end().to_owned());
@@ -192,6 +195,40 @@ async fn a_copied_command_sends_the_url_the_client_sends() {
     }
 }
 
+#[tokio::test]
+async fn a_copied_command_sends_what_the_client_sends() {
+    if missing("curl") || missing("bash") {
+        eprintln!("skipped: no curl or bash on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.png"), b"\0png").unwrap();
+    for request in [
+        "GET {url}/a\n",
+        "HEAD {url}/a\n",
+        "HEAD {url}/a\nX-Id: 7\n",
+        // Headers without a value.
+        "GET {url}/a\nX-Empty:\nX-Id: 7\n",
+        "POST {url}/a\nContent-Type:\n\ntext\n",
+        // No Content-Type.
+        "POST {url}/a\n\ntext\n",
+        "POST {url}/a\n\n< ./a.png\n",
+        "POST {url}/a\n\ntext\n< ./a.png\n",
+        "POST {url}/a\n",
+        // Content-Type written, in another case, or added by the client.
+        "POST {url}/a\nContent-Type: text/plain\n\ntext\n",
+        "POST {url}/a\ncontent-type: text/plain\n\ntext\n",
+        "POST {url}/a\n\n{\"a\": 1}\n",
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let text = request.replace("{url}", &format!("http://{}", listener.local_addr().unwrap()));
+        let expected = sent_by_the_client(dir.path(), &text, &listener).await.expect(&text);
+        let command =
+            ide_http::curl(&RunInput::new(&text, 0, None, Some(dir.path()), None), &Default::default()).unwrap();
+        assert_eq!(sent_by_curl(dir.path(), &command, &listener).await, Some(expected), "{command}");
+    }
+}
+
 /// What a request file can't express stays as pasted.
 #[test]
 fn commands_that_cannot_be_expressed_are_not_converted() {
@@ -208,6 +245,7 @@ fn commands_that_cannot_be_expressed_are_not_converted() {
         "curl -d $'# Notes\\n\\n### Fixed\\n- a' http://h",
         "curl -d $'a\\r\\n  #### b' http://h",
         "curl --data-raw '< f.json' http://h",
+        "curl --data-raw '<@ f.json' http://h",
         "curl --data-raw $'a\\n> quoted' http://h",
         "curl --data-raw $'a\\n>> b' http://h",
         "curl --json $'<>\\n</>' http://h",

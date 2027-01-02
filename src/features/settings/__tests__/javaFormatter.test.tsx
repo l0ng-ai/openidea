@@ -49,6 +49,7 @@ const value = () => stagedValue(useSettingsDialog.getState(), "global", "editor.
 describe("Java formatting profile", () => {
   it("stages profile and relative XML paths, browses for XML, and resets language defaults", async () => {
     await page("java");
+    expect(screen.getByText(/java-analyzer uses only indentation and line width/)).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Formatting profile" }));
     fireEvent.click(screen.getByRole("option", { name: "Custom Eclipse formatter XML" }));
     fireEvent.change(screen.getByLabelText("Eclipse formatter XML"), { target: { value: "config/style.xml" } });

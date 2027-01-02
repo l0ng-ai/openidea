@@ -471,6 +471,10 @@ mod imp {
         e.language()
     }
 
+    pub fn language_for_path(path: &str) -> Option<String> {
+        wit::editor::language_for_path(path)
+    }
+
     pub fn editor_document(e: &EditorRes) -> Result<Document, Error> {
         e.document().map(|d| Document { version: d.version, text: d.text }).map_err(error)
     }
@@ -3701,6 +3705,15 @@ pub fn output_reveal(channel: &str) -> Result<(), Error> {
 /// The invoking window's open editors. Requires editor.read; commands/events only.
 pub fn open_editors() -> Result<Vec<OpenEditor>, Error> {
     imp::open_editors()
+}
+/// The language id the IDE assigns to `path` by file name and extension only
+/// (API 1.28), or `None` for unknown paths and plain text. Uses the invoking
+/// project's language registry, or the global one outside a project, including
+/// the user's file type associations and languages from enabled plugins. Does not
+/// read the file, touch the filesystem or require project trust; available from
+/// providers, commands, activation and background/timer calls.
+pub fn language_for_path(path: &str) -> Option<String> {
+    imp::language_for_path(path)
 }
 /// Opens a project file (project.read), a plugin-dir file, or a file in the
 /// plugin's install directory, optionally selecting a range.

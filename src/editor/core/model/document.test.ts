@@ -554,6 +554,16 @@ describe("DocumentManager + slots", () => {
     expect(three.effectiveIndent()).toEqual({ tabSize: 4, insertSpaces: true });
   });
 
+  it("marks an indent chosen in the status bar in format requests, so a Java profile doesn't replace it", async () => {
+    const settings = { editor: { codeStyle: { languages: { java: { formatter: "intellij" } } } } };
+    const { manager } = setup({ "/p/A.java": "class A {\n  int x;\n}\n" }, settings);
+    const model = await manager.acquire("/p/A.java");
+    const slot = new EditorSlot(model, "t1", host);
+    expect(formatOptionsOf(slot.currentState())).toEqual({ tabSize: 4, insertSpaces: true });
+    manager.setIndent("/p/A.java", { tabSize: 2, insertSpaces: true });
+    expect(formatOptionsOf(slot.currentState())).toEqual({ tabSize: 2, insertSpaces: true, indentChosen: true });
+  });
+
   it("converts indents to tabs with the Code Style tab size, not the detected indent (#5702)", async () => {
     const settings = { editor: { codeStyle: { languages: {}, detectIndents: true, editorconfig: false } } };
     const { manager } = setup({ "/p/A.java": "class A {\n  void f() {\n    g();\n  }\n}\n" }, settings);

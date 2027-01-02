@@ -834,7 +834,9 @@ impl WorkingCopy {
         let out = self.remote(&argv, Some(cancel))?;
         let mut revs: Vec<u64> = String::from_utf8_lossy(&out)
             .lines()
-            .filter_map(|line| line.trim().trim_start_matches(['r', 'R']).parse::<u64>().ok())
+            // `r7*`: merged into a part of the target only (from a sparse checkout), so the rest of it
+            // is still to be merged.
+            .filter_map(|line| line.trim().trim_start_matches(['r', 'R']).trim_end_matches('*').parse::<u64>().ok())
             .filter(|&r| r > 0)
             .collect();
         revs.sort_unstable_by(|a, b| b.cmp(a));
@@ -2152,6 +2154,9 @@ fn validate_revision(revision: Option<&str>) -> IdeResult<&str> {
     Err(IdeError::invalid("Revision must be HEAD, a number, or {YYYY-MM-DD}"))
 }
 
+/// The commit message of a command that changes the repository itself, in a file. Commands name
+/// its encoding (`--encoding UTF-8`): svn otherwise reads it in the system's (the ANSI code page
+/// on Windows) or the configured `log-encoding`, and commits other characters.
 fn write_message_file(message: &str, fallback: &str) -> IdeResult<tempfile::NamedTempFile> {
     let mut file = tempfile::NamedTempFile::new()?;
     let text = if message.trim().is_empty() { fallback } else { message };
@@ -2184,7 +2189,7 @@ fn truncate_summary(summary: &str, max_bytes: usize) -> String {
 pub fn repository_root_url(url: &str, ctx: Arc<SvnContext>, cancel: &CancellationToken) -> IdeResult<String> {
     let url = validate_url(url)?;
     let svn = Svn::new(ctx, &std::env::temp_dir())?;
-    let argv = [args(["info", "--show-item", "repos-root-url", "--"]), vec![url.into()]].concat();
+    let argv = [args(["info", "--show-item", "repos-root-url", "--"]), vec![url_target(url)]].concat();
     let out = svn.run(&argv, REMOTE, Some(cancel))?;
     let root = String::from_utf8_lossy(&out).trim().to_owned();
     if root.is_empty() {
@@ -2355,10 +2360,10 @@ pub fn remote_mkdir(
     let url = validate_url(url)?;
     let msg_file = write_message_file(message, "Create directory")?;
     let svn = Svn::new(ctx, &std::env::temp_dir())?;
-    let mut argv = args(["mkdir", "--parents", "-F"]);
+    let mut argv = args(["mkdir", "--parents", "--encoding", "UTF-8", "-F"]);
     argv.push(msg_file.path().into());
     argv.push("--".into());
-    argv.push(url.into());
+    argv.push(url_target(url));
     let out = svn.run(&argv, REMOTE, Some(cancel))?;
     Ok(committed_revision(&String::from_utf8_lossy(&out)))
 }
@@ -2381,11 +2386,11 @@ pub fn remote_copy(
     if rev != "HEAD" {
         argv.extend(args(["-r", rev]));
     }
-    argv.push("-F".into());
+    argv.extend(args(["--encoding", "UTF-8", "-F"]));
     argv.push(msg_file.path().into());
     argv.push("--".into());
     argv.push(url_at_revision(source_url, rev));
-    argv.push(dest_url.into());
+    argv.push(url_target(dest_url));
     let out = svn.run(&argv, REMOTE, Some(cancel))?;
     Ok(committed_revision(&String::from_utf8_lossy(&out)))
 }
@@ -2400,10 +2405,10 @@ pub fn remote_delete(
     let url = validate_url(url)?;
     let msg_file = write_message_file(message, "Delete")?;
     let svn = Svn::new(ctx, &std::env::temp_dir())?;
-    let mut argv = args(["delete", "-F"]);
+    let mut argv = args(["delete", "--encoding", "UTF-8", "-F"]);
     argv.push(msg_file.path().into());
     argv.push("--".into());
-    argv.push(url.into());
+    argv.push(url_target(url));
     let out = svn.run(&argv, REMOTE, Some(cancel))?;
     Ok(committed_revision(&String::from_utf8_lossy(&out)))
 }

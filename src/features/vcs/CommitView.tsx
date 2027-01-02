@@ -71,7 +71,7 @@ import {
   type TreeHandle,
   T,
 } from "@/ui";
-import { useFilePresentation } from "@/ui/filePresentation";
+import { ChangedFileIcon } from "@/ui/ChangedFileIcon";
 import { directoryIconName } from "@/ui/folderPresentation";
 import {
   editorService,
@@ -459,11 +459,6 @@ function onDiskFilePath(node: ChangeNode): string | null {
   return node.path;
 }
 
-function ChangeFileIcon({ path }: { path: string }) {
-  const { icon } = useFilePresentation(path);
-  return <Icon name={icon} size={16} className={styles.icon} />;
-}
-
 export function deletableFiles(nodes: ChangeNode[]): string[] {
   const files = filesOf(nodes);
   return files.length && files.every(onDisk) ? files.map((f) => f.path) : [];
@@ -704,7 +699,7 @@ export function nodeMenu(
     {
       label: "Jump to Source",
       icon: "edit-source",
-      shortcut: "F4",
+      shortcut: shortcutLabel("view.jumpToSource", "F4"),
       disabled: jumpTargetsFor(nodes).length === 0,
       run: () => void jumpToChangeSources(nodes),
     },
@@ -1700,7 +1695,7 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
                     className={styles.icon}
                   />
                 ) : iconPath ? (
-                  <ChangeFileIcon path={iconPath} />
+                  <ChangedFileIcon path={iconPath} className={styles.icon} />
                 ) : (
                   <Icon name={fileIconName(n.label, n.path ?? null)} size={16} className={styles.icon} />
                 )}
@@ -1713,11 +1708,17 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
                       : fileCount(n.historicalFileCount ?? n.files.length)}
                   </span>
                 )}
-                {!staging && n.type === "file" && n.files[0] && commitsStagedPart(n.files[0]) && (
-                  <span className={styles.partial} title={tx("Partially staged: only staged hunks are committed")}>
-                    <T>partial</T>
-                  </span>
-                )}
+                {!staging &&
+                  n.type === "file" &&
+                  n.files[0] &&
+                  // Local Changes has no checkboxes: Commit there starts from the default.
+                  (mode === "local"
+                    ? commitsStagedPart(n.files[0])
+                    : checkOf(n.files[0], checks, includeByDefault) === "staged") && (
+                    <span className={styles.partial} title={tx("Partially staged: only staged hunks are committed")}>
+                      <T>partial</T>
+                    </span>
+                  )}
                 {n.detail && n.detailIcon && <Icon name={n.detailIcon} size={14} className={styles.detailIcon} />}
                 {n.detail && <span className={styles.detail}>{n.detail}</span>}
                 {staging && <StageButton node={n} leadSelected={st.selected && st.lead} />}
@@ -1847,6 +1848,7 @@ export function CommitMessageField({
   runner,
   chooseAmendTarget,
   onOpenToolWindow,
+  selectOnOpen,
   focusOnRequest,
   legend,
 }: {
@@ -1855,6 +1857,8 @@ export function CommitMessageField({
   legend?: readonly LegendChunk[];
   chooseAmendTarget?: boolean;
   onOpenToolWindow?: () => void;
+  /** Select the saved message when the field first shows, so typing replaces it. */
+  selectOnOpen?: boolean;
   /** Take the activation focus only when Commit… asked for the message (the Commit window focuses its tree). */
   focusOnRequest?: boolean;
 }) {
@@ -1872,6 +1876,13 @@ export function CommitMessageField({
   const { emptyError } = runner;
   const amendRoot = useVcs((s) => (s.roots.length === 1 ? s.roots[0] : null));
   const hasAvailableRepo = useVcs((s) => s.roots.length > 0 || s.unavailableRoots.length === 0);
+
+  useLayoutEffect(() => {
+    if (!selectOnOpen) return;
+    // Only then: coming back to the field keeps the caret where it was.
+    const view = field.current?.view();
+    if (view?.state.doc.length) view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+  }, [selectOnOpen]);
 
   useEffect(() => {
     if (focusTick) field.current?.focus();

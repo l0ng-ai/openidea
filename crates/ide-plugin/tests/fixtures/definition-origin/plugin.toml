@@ -1,0 +1,9 @@
+id = "test.definition-origin"
+name = "Definition origin fixture"
+version = "0.1.0"
+engines.openidea = "^1.28"
+wasm = "dist/plugin.wasm"
+
+[[contributes.providers]]
+kinds = ["definition"]
+languages = ["xml"]

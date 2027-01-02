@@ -20,7 +20,23 @@ vi.mock("@/platform/ipc", async (orig) => {
   return {
     ...real,
     isTauri: () => true,
-    commands: { ...real.commands, lspWorkspaceSymbols, fsFindPackageDir, fsReadText, fsProbe, lspGoto },
+    commands: {
+      ...real.commands,
+      lspWorkspaceSymbols,
+      fsFindPackageDir,
+      fsReadText,
+      fsProbe,
+      lspGoto,
+      lspGotoDefinition: async (
+        doc: Parameters<typeof lspGoto>[0],
+        pos: Parameters<typeof lspGoto>[1],
+        exact: Parameters<typeof lspGoto>[3],
+      ) => {
+        const answer = await lspGoto(doc, pos, "definition", exact);
+        if (answer.status !== "ok") return answer;
+        return { status: "ok" as const, data: { targets: answer.data, origin: null } };
+      },
+    },
   };
 });
 vi.mock("./syntaxFallback", async (orig) => ({ ...(await orig<object>()), indexDefinitions }));

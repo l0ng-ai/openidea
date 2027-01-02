@@ -24,7 +24,17 @@ import {
   signatureNames,
 } from "./members";
 
-const ipc = vi.hoisted(() => ({ lspGoto: vi.fn() }));
+const ipc = vi.hoisted(() => {
+  const lspGoto = vi.fn();
+  return {
+    lspGoto,
+    lspGotoDefinition: async () => {
+      const answer = await lspGoto();
+      if (answer.status !== "ok") return answer;
+      return { status: "ok" as const, data: { targets: answer.data, origin: null } };
+    },
+  };
+});
 vi.mock("@/platform/ipc", async (orig) => {
   const real = await orig<typeof import("@/platform/ipc")>();
   return { ...real, isTauri: () => true, commands: { ...real.commands, ...ipc } };

@@ -31,6 +31,14 @@ struct Sshd {
     key_accepted: bool,
     forwards: std::collections::HashMap<u32, tokio::task::AbortHandle>,
     exec_log: Arc<Mutex<Vec<String>>>,
+    opening: Arc<Opening>,
+}
+
+/// How the server answers requests for a session channel, and how many of those it has open.
+#[derive(Default)]
+struct Opening {
+    allowed: tokio::sync::RwLock<()>,
+    open: std::sync::atomic::AtomicIsize,
 }
 
 impl server::Server for Sshd {
@@ -84,7 +92,14 @@ impl server::Handler for Sshd {
         reply: ChannelOpenHandle,
         _session: &mut ServerSession,
     ) -> Result<(), Self::Error> {
+        let _allowed = self.opening.allowed.read().await;
+        self.opening.open.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         reply.accept().await;
+        Ok(())
+    }
+
+    async fn channel_close(&mut self, _: ChannelId, _: &mut ServerSession) -> Result<(), Self::Error> {
+        self.opening.open.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
 
@@ -182,7 +197,7 @@ async fn echo() -> u16 {
     port
 }
 
-async fn sshd(exec_log: Arc<Mutex<Vec<String>>>) -> u16 {
+async fn sshd(exec_log: Arc<Mutex<Vec<String>>>, opening: Arc<Opening>) -> u16 {
     let config = Arc::new(server::Config {
         keys: vec![key("host", None)],
         auth_rejection_time: std::time::Duration::from_millis(10),
@@ -197,6 +212,7 @@ async fn sshd(exec_log: Arc<Mutex<Vec<String>>>) -> u16 {
         key_accepted: false,
         forwards: Default::default(),
         exec_log,
+        opening,
     };
     tokio::spawn(async move {
         let _ = server.run_on_socket(config, &listener).await;
@@ -210,13 +226,16 @@ struct Env {
     ssh_port: u16,
     echo_port: u16,
     exec_log: Arc<Mutex<Vec<String>>>,
+    opening: Arc<Opening>,
 }
 
 async fn env() -> Env {
     let tmp = tempfile::tempdir().unwrap();
     let files = SshFiles { known_hosts: tmp.path().join("known_hosts"), config: None };
     let exec_log = Arc::new(Mutex::new(Vec::new()));
-    Env { files, _tmp: tmp, ssh_port: sshd(exec_log.clone()).await, echo_port: echo().await, exec_log }
+    let opening = Arc::<Opening>::default();
+    let ssh_port = sshd(exec_log.clone(), opening.clone()).await;
+    Env { files, _tmp: tmp, ssh_port, echo_port: echo().await, exec_log, opening }
 }
 
 impl Env {
@@ -636,7 +655,7 @@ async fn retrying_second_factor_keeps_the_key_passphrase() {
 #[tokio::test]
 async fn a_shared_session_keeps_its_address_when_its_alias_changes() {
     let env = env().await;
-    let other_port = sshd(Arc::default()).await;
+    let other_port = sshd(Arc::default(), Arc::default()).await;
     let alias = env._tmp.path().join("config");
     let point_to = |port: u16| {
         let text = format!(
@@ -1016,8 +1035,8 @@ async fn forwarded_reply(port: u16, expect: &[u8]) {
 #[tokio::test]
 async fn changing_ssh_config_stops_stale_local_forwards() {
     let tmp = tempfile::tempdir().unwrap();
-    let old_ssh = sshd(Arc::new(Mutex::new(Vec::new()))).await;
-    let new_ssh = sshd(Arc::new(Mutex::new(Vec::new()))).await;
+    let old_ssh = sshd(Arc::default(), Arc::default()).await;
+    let new_ssh = sshd(Arc::default(), Arc::default()).await;
     let old_echo = echo_reply(b"OLD!").await;
     let new_echo = echo_reply(b"NEW!").await;
     let local = free_port();
@@ -1092,6 +1111,7 @@ async fn legacy_sshd() -> u16 {
         key_accepted: false,
         forwards: Default::default(),
         exec_log: Arc::new(Mutex::new(Vec::new())),
+        opening: Arc::default(),
     };
     tokio::spawn(async move {
         let _ = server.run_on_socket(config, &listener).await;
@@ -1335,4 +1355,27 @@ async fn a_missing_proxy_password_is_asked_for_once() {
     changed.proxy.kind = SshProxyKind::None;
     manager.set_configs(vec![changed]);
     assert!(!Arc::ptr_eq(&first, &manager.session("box").await.unwrap()));
+}
+
+#[tokio::test]
+async fn a_channel_that_opens_for_nobody_is_closed() {
+    let env = env().await;
+    let session = env.connect_trusted(&env.target(SshAuth::Password), Some("secret")).await.ok().unwrap();
+    let held = env.opening.allowed.write().await;
+    for _ in 0..5 {
+        let given_up = tokio::time::timeout(std::time::Duration::from_millis(50), session.exec_stream("true")).await;
+        assert!(given_up.is_err());
+    }
+    drop(held);
+    // The server answers in order: this one comes after the five, and is left to the client to close.
+    session.exec("linger", None).await.unwrap();
+    let open = || env.opening.open.load(std::sync::atomic::Ordering::SeqCst);
+    for _ in 0..100 {
+        if open() == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(open(), 0);
+    assert_eq!(env.exec_log.lock().len(), 1, "no command ran for nobody");
 }

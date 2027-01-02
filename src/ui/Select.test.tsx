@@ -143,6 +143,18 @@ describe("Select", () => {
     key("Enter");
     expect(changed).toHaveBeenCalledExactlyOnceWith("other/BlueMoon");
   });
+  it("takes a space within a typed name as a letter, where a switch would otherwise flip", () => {
+    const changed = setup(false, [
+      { value: "csv", label: "CSV" },
+      { value: "", label: "", section: true },
+      { value: "computed", label: "Skip Computed", checked: true },
+      { value: "generated", label: "Skip Generated", checked: false },
+    ]);
+    for (const letter of "skip g") key(letter);
+    expect(changed).not.toHaveBeenCalled();
+    key("Enter");
+    expect(changed).toHaveBeenCalledExactlyOnceWith("generated");
+  });
   it("reaches an option by typing its keywords when its label is written another way", () => {
     const changed = setup(false, [
       { value: "100", label: "100", keywords: "100" },

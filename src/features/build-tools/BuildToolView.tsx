@@ -1,4 +1,5 @@
 /** The Maven and Gradle tool windows: toolbar, status banner and the project tree. */
+import { shortcutLabel } from "@/platform/keymap";
 import { writeClipboardText } from "@/platform/clipboard";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
@@ -567,7 +568,7 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
           id: "jumpToSource",
           label: "Jump to Source",
           icon: "edit-source",
-          shortcut: "F4",
+          shortcut: shortcutLabel("view.jumpToSource", "F4"),
           run: () => void jumpToDependencyDeclaration(node.pom, node.direct),
         },
         { label: "Copy Coordinates", icon: "copy", run: () => void writeClipboardText(coords) },

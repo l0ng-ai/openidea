@@ -16,6 +16,7 @@ import {
   HTML_EXTRA_CLOSING_TAG_INSPECTION,
   HTML_REQUIRED_TITLE_ELEMENT_INSPECTION,
   CSS_GENERIC_FONT_FAMILY_INSPECTION,
+  CSS_MISPLACED_IMPORT_INSPECTION,
   CSS_OVERWRITTEN_PROPERTY_INSPECTION,
   CSS_REDUNDANT_UNIT_INSPECTION,
   HTML_DEPRECATED_TAG_INSPECTION,
@@ -25,6 +26,7 @@ import {
   JAVA_SERIAL_VERSION_INSPECTION,
   JAVA_TEXT_LABEL_IN_SWITCH_STATEMENT_INSPECTION,
   JAVA_UNNECESSARY_BLOCK_STATEMENT_INSPECTION,
+  JAVA_UNNECESSARY_SEMICOLON_INSPECTION,
   JS_ARROW_FUNCTION_BRACES_INSPECTION,
   JS_OPERATOR_ASSIGNMENT_INSPECTION,
   JS_STRING_CONCATENATION_INSPECTION,
@@ -78,6 +80,7 @@ const BY_SHORT_NAME = new Map<string, string>([
   // The short name does not end in "Inspection", so the `${suppressId}Inspection` mapping below misses it.
   ["TextLabelInSwitchStatement", JAVA_TEXT_LABEL_IN_SWITCH_STATEMENT_INSPECTION],
   ["CStyleArrayDeclaration", JAVA_C_STYLE_ARRAY_DECLARATION_INSPECTION],
+  ["UnnecessarySemicolon", JAVA_UNNECESSARY_SEMICOLON_INSPECTION],
   // Its suppressId is UnnecessaryCodeBlock while the profile names the class UnnecessaryBlockStatementInspection
   // (shortName UnnecessaryBlockStatement), so the `${suppressId}Inspection` mapping below does not match it.
   ["UnnecessaryBlockStatementInspection", JAVA_UNNECESSARY_BLOCK_STATEMENT_INSPECTION],
@@ -121,6 +124,7 @@ const BY_SHORT_NAME = new Map<string, string>([
   ["HtmlDeprecatedTag", HTML_DEPRECATED_TAG_INSPECTION],
   ["HtmlMissingClosingTag", HTML_MISSING_CLOSING_TAG_INSPECTION],
   ["CssRedundantUnit", CSS_REDUNDANT_UNIT_INSPECTION],
+  ["CssInvalidImport", CSS_MISPLACED_IMPORT_INSPECTION],
   ["CssOverwrittenProperties", CSS_OVERWRITTEN_PROPERTY_INSPECTION],
   ["CssNoGenericFontName", CSS_GENERIC_FONT_FAMILY_INSPECTION],
   // The short name already ends in "Inspection": the suppressId rule below would append a second one.
