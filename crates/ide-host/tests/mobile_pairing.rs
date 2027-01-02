@@ -78,7 +78,7 @@ async fn a_paired_phone_opens_a_project_on_the_desktop_and_gets_its_events() {
         handler,
         Arc::new(|| {}),
     );
-    let ticket = listener.ticket(Duration::from_secs(60)).await.0;
+    let ticket = listener.ticket(Duration::from_secs(60)).await.unwrap().0;
 
     // The phone scans the ticket.
     let scanned = ide_pair::Ticket::decode(&ticket.encode()).unwrap();

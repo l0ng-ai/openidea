@@ -23,6 +23,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 #[cfg(any(target_os = "ios", test))]
 mod dns;
+mod relay_config;
 mod ssh;
 mod unpair;
 
@@ -187,6 +188,7 @@ impl Connection {
 struct CachedEndpoint {
     endpoint: iroh::Endpoint,
     generation: u64,
+    custom_only: bool,
 }
 
 struct Phone {
@@ -263,12 +265,13 @@ impl Phone {
         }
     }
 
-    /// The relay URLs the user configured, parsed; invalid ones are skipped. With no
-    /// `relays.json` (or nothing usable in it), pairs through the built-in relay.
-    fn relays(&self) -> Vec<iroh::RelayUrl> {
-        let urls: Vec<String> =
-            std::fs::read(&self.relays_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        ide_pair::configured_relays(&urls.join(","))
+    /// The local endpoint relay policy. Legacy lists retain their prior fallback;
+    /// explicit modes are validated and never silently fall back on invalid URLs.
+    fn relays(&self) -> Reply<ide_pair::RelaySettings> {
+        relay_config::load(&self.relays_file).map_err(|err| match err {
+            ide_pair::PairError::Io(_) => failure("io", err),
+            _ => failure("unavailable", err),
+        })
     }
 
     fn identity_key(&self) -> Reply<iroh::SecretKey> {
@@ -294,21 +297,24 @@ impl Phone {
         Ok(suggested_name(id.as_bytes()))
     }
 
-    async fn bind_endpoint(&self) -> Reply<iroh::Endpoint> {
+    async fn bind_endpoint(&self) -> Reply<(iroh::Endpoint, bool)> {
         #[cfg(test)]
         if let Some(endpoint) = self.test_endpoints.lock().pop_front() {
-            return Ok(endpoint);
+            return Ok((endpoint, false));
         }
         let key = self.identity_key()?;
         // Some webviews never report going offline. Bound a silent link without
         // imposing a deadline on long-running commands over a healthy connection.
-        let builder = ide_pair::endpoint_builder(key, &self.relays()).transport_config(phone_transport_config());
+        let relay_settings = self.relays()?;
+        let builder = relay_settings.endpoint_builder(key).transport_config(phone_transport_config());
         #[cfg(target_os = "ios")]
-        let builder = match dns::ios_resolver() {
+        let builder = match dns::ios_resolver(relay_settings.allows_public_dns_fallback()) {
             Some(resolver) => builder.dns_resolver(resolver),
             None => builder,
         };
-        builder.bind().await.map_err(|e| failure("unavailable", e))
+        let endpoint = builder.bind().await.map_err(|e| failure("unavailable", e))?;
+        let endpoint = relay_settings.finish_binding(endpoint).await.map_err(|e| failure("unavailable", e))?;
+        Ok((endpoint, relay_settings.custom_only()))
     }
 
     async fn endpoint_with_state(&self) -> Reply<(iroh::Endpoint, u64, bool)> {
@@ -316,11 +322,14 @@ impl Phone {
         if let Some(cached) = slot.as_ref()
             && !cached.endpoint.is_closed()
         {
+            if cached.custom_only {
+                ide_pair::require_custom_relay_online(&cached.endpoint).await.map_err(|e| failure("unavailable", e))?;
+            }
             return Ok((cached.endpoint.clone(), cached.generation, true));
         }
-        let endpoint = self.bind_endpoint().await?;
+        let (endpoint, custom_only) = self.bind_endpoint().await?;
         let generation = self.next_endpoint.fetch_add(1, Ordering::Relaxed);
-        *slot = Some(CachedEndpoint { endpoint: endpoint.clone(), generation });
+        *slot = Some(CachedEndpoint { endpoint: endpoint.clone(), generation, custom_only });
         Ok((endpoint, generation, false))
     }
 
@@ -385,7 +394,7 @@ impl Phone {
     #[cfg(test)]
     async fn set_endpoint(&self, endpoint: iroh::Endpoint) -> u64 {
         let generation = self.next_endpoint.fetch_add(1, Ordering::Relaxed);
-        *self.endpoint.lock().await = Some(CachedEndpoint { endpoint, generation });
+        *self.endpoint.lock().await = Some(CachedEndpoint { endpoint, generation, custom_only: false });
         generation
     }
 
@@ -595,6 +604,9 @@ impl Handler for FromDesktop {
 /// The desktop may have moved to a different relay or port since the pairing ticket was issued.
 async fn refresh_desktop_addr(endpoint: &iroh::Endpoint, saved: &iroh::EndpointAddr) -> iroh::EndpointAddr {
     let Ok(lookup) = endpoint.address_lookup() else { return saved.clone() };
+    if lookup.is_empty() {
+        return saved.clone();
+    }
     tokio::time::timeout(Duration::from_secs(3), async {
         let mut results = std::pin::pin!(lookup.resolve(saved.id));
         while let Some(result) = results.next().await {
@@ -1218,16 +1230,51 @@ mod tests {
         assert_eq!(phone.saved(Computers).unwrap().count(), 0);
     }
 
+    #[tokio::test]
+    async fn relay_config_cached_custom_endpoint_cannot_report_success_when_relay_is_unreachable() {
+        let dir = tempfile::tempdir().unwrap();
+        let phone = Phone::new(dir.path());
+        let unreachable = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", unreachable.local_addr().unwrap());
+        let policy = ide_pair::RelaySettings::parse(&url, true).unwrap();
+        // Inject a cached strict-mode endpoint with the configured relay offline.
+        let endpoint = policy
+            .endpoint_builder(iroh::SecretKey::generate())
+            .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
+            .bind_addr("127.0.0.1:0")
+            .unwrap()
+            .bind()
+            .await
+            .unwrap();
+        let generation = phone.set_endpoint(endpoint.clone()).await;
+        phone.endpoint.lock().await.as_mut().unwrap().custom_only = true;
+        let failure = phone.endpoint_with_state().await.unwrap_err();
+        assert!(failure.message.contains("no configured custom relay is reachable"));
+        let slot = phone.endpoint.lock().await;
+        assert_eq!(slot.as_ref().unwrap().generation, generation, "must not create a default fallback endpoint");
+        assert!(slot.as_ref().unwrap().custom_only);
+        drop(slot);
+        endpoint.close().await;
+    }
+
     #[test]
     fn the_configured_relays_are_parsed_and_invalid_ones_skipped() {
         let dir = tempfile::tempdir().unwrap();
         let phone = Phone::new(dir.path());
         // Without relays.json, pairing falls back to the built-in relay.
-        assert_eq!(phone.relays(), vec![ide_pair::OPENIDEA_RELAY.parse().unwrap()]);
+        assert_eq!(
+            phone.relays().unwrap(),
+            ide_pair::RelaySettings::Default(vec![ide_pair::OPENIDEA_RELAY.parse().unwrap()])
+        );
         std::fs::write(&phone.relays_file, r#"["https://relay.example.net", "not-a-url"]"#).unwrap();
-        let relays = phone.relays();
+        let ide_pair::RelaySettings::Default(relays) = phone.relays().unwrap() else { panic!("legacy mode") };
         assert_eq!(relays.len(), 1);
         assert_eq!(relays[0].to_string(), "https://relay.example.net/");
+        std::fs::write(&phone.relays_file, r#"{"relayUrls":["https://relay.example.net"],"useOnlyCustomRelays":true}"#)
+            .unwrap();
+        assert!(matches!(phone.relays().unwrap(), ide_pair::RelaySettings::CustomOnly(_)));
+        std::fs::write(&phone.relays_file, r#"{"relayUrls":["not-a-url"],"useOnlyCustomRelays":true}"#).unwrap();
+        assert!(phone.relays().is_err());
     }
 
     #[test]

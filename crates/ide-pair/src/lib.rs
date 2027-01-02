@@ -250,6 +250,135 @@ pub fn configured_relays(value: &str) -> Vec<RelayUrl> {
     if relays.is_empty() { vec![OPENIDEA_RELAY.parse().expect("OpenIDEA relay URL")] } else { relays }
 }
 
+/// Explicit policy for the local endpoint's home relays and public address lookup.
+/// Ordinary URL lists retain the historical semantics. Explicit modes also reject
+/// disallowed relay URLs supplied in an outbound peer address before dialing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RelaySettings {
+    Default(Vec<RelayUrl>),
+    CustomOnly(Vec<RelayUrl>),
+}
+
+/// The home relay map alone is not sufficient: iroh can dial a relay URL supplied
+/// by the peer's pairing ticket even when that URL is absent from the local map.
+/// Reject such outbound attempts at the endpoint, before iroh resolves or sends.
+#[derive(Debug)]
+struct PeerRelayPolicy(Vec<RelayUrl>);
+
+impl iroh::endpoint::EndpointHooks for PeerRelayPolicy {
+    async fn before_connect<'a>(
+        &'a self,
+        remote: &'a EndpointAddr,
+        _alpn: &'a [u8],
+    ) -> iroh::endpoint::BeforeConnectOutcome {
+        if remote.relay_urls().all(|url| self.0.contains(url)) {
+            iroh::endpoint::BeforeConnectOutcome::Accept
+        } else {
+            iroh::endpoint::BeforeConnectOutcome::Reject
+        }
+    }
+}
+
+impl RelaySettings {
+    pub fn parse(value: &str, custom_only: bool) -> Result<Self, PairError> {
+        if !custom_only {
+            return Ok(Self::Default(configured_relays(value)));
+        }
+        let urls = value.split([',', ' ', '\t', '\n', '\r']).filter(|url| !url.is_empty());
+        let relays = urls
+            .map(|url| {
+                let parsed: RelayUrl =
+                    url.parse().map_err(|_| PairError::Connect("invalid custom relay URL".into()))?;
+                if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+                    return Err(PairError::Connect("custom relay must be an HTTP(S) URL with a host".into()));
+                }
+                // The settings field is prefilled with the built-in relay. Checking the
+                // checkbox alone must not turn that default into an approved custom relay.
+                let builtin: RelayUrl = OPENIDEA_RELAY.parse().expect("built-in relay URL");
+                if parsed.host_str() == builtin.host_str() {
+                    return Err(PairError::Connect(
+                        "Use only custom relays requires replacing the built-in relay with your own relay URL".into(),
+                    ));
+                }
+                Ok(parsed)
+            })
+            .collect::<Result<Vec<_>, PairError>>()?;
+        if relays.is_empty() {
+            return Err(PairError::Connect("Use only custom relays requires at least one relay URL".into()));
+        }
+        Ok(Self::CustomOnly(relays))
+    }
+
+    pub fn custom_only(&self) -> bool {
+        matches!(self, Self::CustomOnly(_))
+    }
+
+    /// Custom-only must have a connected configured relay; never degrade to a direct-only endpoint.
+    pub async fn ensure_relay_online(&self, endpoint: &Endpoint) -> Result<(), PairError> {
+        if self.custom_only() {
+            require_custom_relay_online(endpoint).await?;
+        }
+        Ok(())
+    }
+
+    /// Keep failed strict endpoints out of the listener/client caches and close their sockets.
+    pub async fn finish_binding(&self, endpoint: Endpoint) -> Result<Endpoint, PairError> {
+        if let Err(err) = self.ensure_relay_online(&endpoint).await {
+            endpoint.close().await;
+            return Err(err);
+        }
+        Ok(endpoint)
+    }
+
+    fn relay_mode(&self) -> RelayMode {
+        match self {
+            Self::Default(relays) => pairing_relays(iroh::endpoint::default_relay_mode(), relays),
+            Self::CustomOnly(relays) => {
+                let Some((first, rest)) = relays.split_first() else {
+                    return RelayMode::Custom(iroh::RelayMap::empty());
+                };
+                let map = iroh::RelayMap::from(first.clone());
+                for url in rest {
+                    map.insert(url.clone(), Arc::new(url.clone().into()));
+                }
+                RelayMode::Custom(map)
+            }
+        }
+    }
+
+    /// Explicit modes opt out of built-in public DNS fallback as well as public address lookup.
+    pub fn allows_public_dns_fallback(&self) -> bool {
+        matches!(self, Self::Default(_))
+    }
+
+    /// Isolation selects Minimal instead of N0, disabling built-in public address lookup.
+    pub fn endpoint_builder(&self, key: SecretKey) -> iroh::endpoint::Builder {
+        let builder = match self {
+            Self::Default(_) => Endpoint::builder(iroh::endpoint::presets::N0),
+            Self::CustomOnly(relays) => {
+                Endpoint::builder(iroh::endpoint::presets::Minimal).hooks(PeerRelayPolicy(relays.clone()))
+            }
+        };
+        let builder = if self.allows_public_dns_fallback() {
+            builder
+        } else {
+            builder.dns_resolver(iroh::dns::DnsResolver::builder().with_system_defaults().disable_fallback().build())
+        };
+        builder.secret_key(key).relay_mode(self.relay_mode())
+    }
+}
+
+/// A short bounded readiness wait; callers report an explicit error instead of publishing
+/// a direct-only ticket or retrying via public infrastructure when the custom relay is down.
+pub async fn require_custom_relay_online(endpoint: &Endpoint) -> Result<(), PairError> {
+    if tokio::time::timeout(Duration::from_secs(5), endpoint.online()).await.is_err() {
+        return Err(PairError::Connect(
+            "Use only custom relays is enabled, but no configured custom relay is reachable".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn pairing_relays(mode: RelayMode, configured: &[RelayUrl]) -> RelayMode {
     if mode != RelayMode::Default {
         return mode;
@@ -264,14 +393,13 @@ fn pairing_relays(mode: RelayMode, configured: &[RelayUrl]) -> RelayMode {
 /// Shared by desktops, remote hosts and phones. Keep n0 address lookup and let iroh measure the
 /// configured relays alongside the default production relays.
 pub fn endpoint_builder(key: SecretKey, relays: &[RelayUrl]) -> iroh::endpoint::Builder {
-    Endpoint::builder(iroh::endpoint::presets::N0)
-        .secret_key(key)
-        .relay_mode(pairing_relays(iroh::endpoint::default_relay_mode(), relays))
+    RelaySettings::Default(relays.to_vec()).endpoint_builder(key)
 }
 
-fn configured_endpoint_builder(key: SecretKey, relays: &[RelayUrl]) -> Result<iroh::endpoint::Builder, PairError> {
-    let mut builder = endpoint_builder(key, relays);
-    if let Ok(raw) = std::env::var(RELAY_URL_ENV)
+fn configured_endpoint_builder(key: SecretKey, settings: &RelaySettings) -> Result<iroh::endpoint::Builder, PairError> {
+    let mut builder = settings.endpoint_builder(key);
+    if matches!(settings, RelaySettings::Default(_))
+        && let Ok(raw) = std::env::var(RELAY_URL_ENV)
         && !raw.trim().is_empty()
     {
         let url: RelayUrl =
@@ -285,9 +413,14 @@ fn configured_endpoint_builder(key: SecretKey, relays: &[RelayUrl]) -> Result<ir
 /// accepting paired phones and desktops over the configured `relays` (the setting's value,
 /// whose default is [`OPENIDEA_RELAY`]).
 pub async fn bind_desktop(key_file: &Path, relays: &[RelayUrl]) -> Result<Endpoint, PairError> {
+    bind_desktop_with_settings(key_file, &RelaySettings::Default(relays.to_vec())).await
+}
+
+/// Bind a pairing listener under the explicitly selected relay policy.
+pub async fn bind_desktop_with_settings(key_file: &Path, settings: &RelaySettings) -> Result<Endpoint, PairError> {
     let key = load_or_create_key(key_file)?;
     let make_builder = || -> Result<iroh::endpoint::Builder, PairError> {
-        Ok(configured_endpoint_builder(key.clone(), relays)?.alpns(vec![ALPN.to_vec()]))
+        Ok(configured_endpoint_builder(key.clone(), settings)?.alpns(vec![ALPN.to_vec()]))
     };
     // Keep direct LAN addresses usable across restarts, even when the relay is offline.
     let port_file = key_file.with_extension("ports.json");
@@ -308,6 +441,7 @@ pub async fn bind_desktop(key_file: &Path, relays: &[RelayUrl]) -> Result<Endpoi
         Err(_) if !saved.is_empty() => make_builder()?.bind().await.map_err(|e| PairError::Connect(e.to_string()))?,
         Err(e) => return Err(PairError::Connect(e.to_string())),
     };
+    let endpoint = settings.finish_binding(endpoint).await?;
     if let Ok(bytes) = serde_json::to_vec(&endpoint.bound_sockets())
         && let Err(e) = write_private(&port_file, &bytes)
     {
@@ -318,8 +452,15 @@ pub async fn bind_desktop(key_file: &Path, relays: &[RelayUrl]) -> Result<Endpoi
 
 /// Outbound client endpoint (desktop or mobile) backed by a persistent key in `key_file`.
 pub async fn bind_client(key_file: &Path, relays: &[RelayUrl]) -> Result<Endpoint, PairError> {
+    bind_client_with_settings(key_file, &RelaySettings::Default(relays.to_vec())).await
+}
+
+/// Bind an outbound client under the explicitly selected relay policy.
+pub async fn bind_client_with_settings(key_file: &Path, settings: &RelaySettings) -> Result<Endpoint, PairError> {
     let key = load_or_create_key(key_file)?;
-    configured_endpoint_builder(key, relays)?.bind().await.map_err(|e| PairError::Connect(e.to_string()))
+    let endpoint =
+        configured_endpoint_builder(key, settings)?.bind().await.map_err(|e| PairError::Connect(e.to_string()))?;
+    settings.finish_binding(endpoint).await
 }
 
 /// Like [`bind_desktop`], on the loopback interface only and without relays or address lookup:
@@ -555,6 +696,7 @@ fn now_secs() -> u64 {
 pub struct Listener {
     endpoint: Endpoint,
     shared: Arc<Shared>,
+    custom_only: bool,
 }
 
 impl Listener {
@@ -590,25 +732,37 @@ impl Listener {
                 });
             }
         });
-        Self { endpoint, shared }
+        Self { endpoint, shared, custom_only: false }
+    }
+
+    pub fn with_custom_only(mut self, custom_only: bool) -> Self {
+        self.custom_only = custom_only;
+        self
+    }
+
+    pub async fn ensure_relay_online(&self) -> Result<(), PairError> {
+        if self.custom_only {
+            require_custom_relay_online(&self.endpoint).await?;
+        }
+        Ok(())
     }
 
     /// A ticket valid for `ttl`, reusing the current one until it expires.
-    pub async fn ticket(&self, ttl: Duration) -> (Ticket, Duration) {
-        let (ticket, left, _) = self.tracked_ticket(ttl).await;
-        (ticket, left)
+    pub async fn ticket(&self, ttl: Duration) -> Result<(Ticket, Duration), PairError> {
+        let (ticket, left, _) = self.tracked_ticket(ttl).await?;
+        Ok((ticket, left))
     }
 
     pub fn paired_device(&self, id: u64) -> Option<Device> {
         self.shared.paired.lock().get(&id).map(|(_, device)| device.clone())
     }
 
-    pub async fn tracked_ticket(&self, ttl: Duration) -> (Ticket, Duration, u64) {
+    pub async fn tracked_ticket(&self, ttl: Duration) -> Result<(Ticket, Duration, u64), PairError> {
         self.issue_ticket(ttl, false).await
     }
 
     /// Each remote dialog owns a separate phone-only invitation.
-    pub async fn mobile_ticket(&self, ttl: Duration) -> (Ticket, Duration, u64) {
+    pub async fn mobile_ticket(&self, ttl: Duration) -> Result<(Ticket, Duration, u64), PairError> {
         self.issue_ticket(ttl, true).await
     }
 
@@ -616,9 +770,8 @@ impl Listener {
         self.shared.pending.lock().retain(|p| !p.mobile_only || p.id != request_id);
     }
 
-    async fn issue_ticket(&self, ttl: Duration, mobile_only: bool) -> (Ticket, Duration, u64) {
-        // Without the relay (offline, or a firewall) the address still has the direct ones.
-        let _ = tokio::time::timeout(ONLINE_TIMEOUT, self.endpoint.online()).await;
+    async fn issue_ticket(&self, ttl: Duration, mobile_only: bool) -> Result<(Ticket, Duration, u64), PairError> {
+        let addr = self.addr().await?;
         let (code, expires, id) = {
             let mut pending = self.shared.pending.lock();
             let now = Instant::now();
@@ -636,13 +789,9 @@ impl Listener {
                 (code, expires, id)
             }
         };
-        let ticket = Ticket {
-            v: PROTOCOL,
-            desktop: self.shared.desktop.clone(),
-            addr: self.endpoint.addr(),
-            code: URL_SAFE_NO_PAD.encode(code),
-        };
-        (ticket, expires.saturating_duration_since(Instant::now()), id)
+        let ticket =
+            Ticket { v: PROTOCOL, desktop: self.shared.desktop.clone(), addr, code: URL_SAFE_NO_PAD.encode(code) };
+        Ok((ticket, expires.saturating_duration_since(Instant::now()), id))
     }
 
     /// Cancels the desktop or CLI invitation without affecting mobile dialogs.
@@ -673,9 +822,20 @@ impl Listener {
     }
 
     /// This endpoint's address for a phone to save: its relay once online, and direct addresses.
-    pub async fn addr(&self) -> EndpointAddr {
-        let _ = tokio::time::timeout(ONLINE_TIMEOUT, self.endpoint.online()).await;
-        self.endpoint.addr()
+    pub async fn addr(&self) -> Result<EndpointAddr, PairError> {
+        if self.custom_only {
+            self.ensure_relay_online().await?;
+        } else {
+            // Ordinary mode retains the direct-address fallback when no relay is reachable.
+            let _ = tokio::time::timeout(ONLINE_TIMEOUT, self.endpoint.online()).await;
+        }
+        let addr = self.endpoint.addr();
+        if self.custom_only && addr.relay_urls().next().is_none() {
+            return Err(PairError::Connect(
+                "Use only custom relays is enabled, but no configured custom relay is reachable".into(),
+            ));
+        }
+        Ok(addr)
     }
 
     /// Forgets a device and drops its connection.

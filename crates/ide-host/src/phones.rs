@@ -132,19 +132,20 @@ impl HostPhones {
             .get_or_try_init(|| async {
                 // HTTPS to iroh's relays needs a process-wide crypto provider.
                 let _ = rustls::crypto::ring::default_provider().install_default();
-                let relays = ide_pair::configured_relays(
-                    &ide_workspace::SettingsStore::load(&self.config_dir, None).effective().mobile.relay_urls,
-                );
+                let settings = ide_workspace::SettingsStore::load(&self.config_dir, None).effective().mobile;
+                let relays = ide_pair::RelaySettings::parse(&settings.relay_urls, settings.use_only_custom_relays)
+                    .map_err(|e| IdeError::unavailable(e.to_string()))?;
                 let endpoint = if std::env::var_os(LOOPBACK_ENV).is_some() {
                     ide_pair::bind_desktop_loopback(&self.key_file).await
                 } else {
-                    ide_pair::bind_desktop(&self.key_file, &relays).await
+                    ide_pair::bind_desktop_with_settings(&self.key_file, &relays).await
                 }
                 .map_err(|e| IdeError::unavailable(e.to_string()))?;
                 let store = DeviceStore::load(&self.devices_file);
                 let handler: SessionHandler = Arc::new(move |session| Box::pin(serve(serving.clone(), session)));
                 tracing::info!(id = %endpoint.id(), "accepting iroh P2P peers");
-                Ok(Listener::start(endpoint, store, host_name(), handler, Arc::new(|| {})))
+                Ok(Listener::start(endpoint, store, host_name(), handler, Arc::new(|| {}))
+                    .with_custom_only(relays.custom_only()))
             })
             .await
     }
@@ -152,7 +153,8 @@ impl HostPhones {
     /// Issues a one-time `openidea-pair:…` ticket for pairing a desktop or mobile client directly.
     pub async fn start_pairing(&self, ttl: Duration) -> IdeResult<HostPairingTicket> {
         let listener = self.listener().await?;
-        let (ticket, left, request_id) = listener.tracked_ticket(ttl).await;
+        let (ticket, left, request_id) =
+            listener.tracked_ticket(ttl).await.map_err(|e| IdeError::unavailable(e.to_string()))?;
         Ok(HostPairingTicket {
             request_id,
             ticket: ticket.encode(),
@@ -201,10 +203,11 @@ impl HostPhones {
             return Err(IdeError::invalid("invalid device id"));
         }
         let listener = self.listener().await?;
+        let addr = listener.addr().await.map_err(|e| IdeError::unavailable(e.to_string()))?;
         let device = Device::new(id.to_owned(), name.to_owned(), PeerRole::Mobile);
         let pairing_id = device.pairing_id.clone();
         listener.allow(device)?;
-        let addr = serde_json::to_value(listener.addr().await).map_err(|e| IdeError::internal(e.to_string()))?;
+        let addr = serde_json::to_value(addr).map_err(|e| IdeError::internal(e.to_string()))?;
         tracing::info!(device = name, "a paired phone may connect directly");
         Ok(PhoneHost { name: host_name(), addr, pairing_id })
     }

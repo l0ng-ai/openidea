@@ -983,12 +983,14 @@ pub struct MobileSettings {
     /// (`https://relay.example:3340`); defaults to the built-in relay. For a self-hosted
     /// relay, to cut latency or when the built-in one is unreachable. Takes effect on restart.
     pub relay_urls: String,
+    /// Use only the explicitly configured relays; fail closed if none is reachable.
+    pub use_only_custom_relays: bool,
 }
 
 impl Default for MobileSettings {
     fn default() -> Self {
         // Must match ide_pair::OPENIDEA_RELAY: ide-core does not depend on ide-pair.
-        Self { relay_urls: "https://122.51.164.233".to_string() }
+        Self { relay_urls: "https://122.51.164.233".to_string(), use_only_custom_relays: false }
     }
 }
 

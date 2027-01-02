@@ -9,10 +9,12 @@
 //!   `tokio::net::lookup_host`), which respects Wi-Fi, cellular NAT64/DNS64, split-horizon
 //!   VPNs, and system DoH/DoT profiles, and avoids raw-UDP EDNS(0) quirks in local VPN DNS
 //!   proxies that reply `NOERROR`/`NODATA` to EDNS(0) queries. If the OS resolver fails or
-//!   returns no addresses at all, lookups escalate to iroh's public DNS/DoH fallback resolver.
+//!   returns no addresses at all, ordinary-mode lookups escalate to iroh's public DNS/DoH
+//!   fallback resolver. Explicit relay policies disable that fallback.
 //! - `TXT` lookups (used by iroh's pkarr DNS discovery, which `getaddrinfo` cannot query) try
 //!   the live `libresolv` nameservers (`res_9_ninit` / `res_9_getservers`) first, and escalate
-//!   to iroh's public DNS/DoH fallback resolver on error or `NODATA` (empty answer).
+//!   to iroh's public DNS/DoH fallback resolver on error or `NODATA` (empty answer),
+//!   only when the selected relay policy permits it.
 
 use futures::future::BoxFuture;
 use iroh::dns::{BoxIter, DnsError, DnsResolver, FallbackMode, NameserverConfig, Resolver, TxtRecordData};
@@ -50,6 +52,7 @@ struct SystemDnsResolver {
     read_servers: ServerSource,
     tls_config: rustls::ClientConfig,
     fallback_servers: Option<Vec<SocketAddr>>,
+    allow_fallback: bool,
     system_inner: OnceLock<Option<DnsResolver>>,
     fallback_inner: OnceLock<DnsResolver>,
 }
@@ -66,12 +69,14 @@ impl SystemDnsResolver {
         read_servers: ServerSource,
         tls_config: rustls::ClientConfig,
         fallback_servers: Option<Vec<SocketAddr>>,
+        allow_fallback: bool,
     ) -> Self {
         Self {
             lookup_host,
             read_servers,
             tls_config,
             fallback_servers,
+            allow_fallback,
             system_inner: OnceLock::new(),
             fallback_inner: OnceLock::new(),
         }
@@ -125,7 +130,7 @@ impl Resolver for SystemDnsResolver {
             });
         }
         let lookup_host = self.lookup_host.clone();
-        let fallback = self.fallback_resolver().clone();
+        let fallback = self.allow_fallback.then(|| self.fallback_resolver().clone());
         Box::pin(async move {
             if let Ok(ips) = (lookup_host)(host.clone()).await
                 && !ips.is_empty()
@@ -140,6 +145,9 @@ impl Resolver for SystemDnsResolver {
                 let iter: BoxIter<Ipv4Addr> = Box::new(v4s.into_iter());
                 return Ok(iter);
             }
+            let Some(fallback) = fallback else {
+                return Ok(Box::new(std::iter::empty()) as BoxIter<Ipv4Addr>);
+            };
             let addrs: Vec<Ipv4Addr> = fallback
                 .lookup_ipv4(host, INNER_LOOKUP_TIMEOUT)
                 .await?
@@ -165,7 +173,7 @@ impl Resolver for SystemDnsResolver {
             });
         }
         let lookup_host = self.lookup_host.clone();
-        let fallback = self.fallback_resolver().clone();
+        let fallback = self.allow_fallback.then(|| self.fallback_resolver().clone());
         Box::pin(async move {
             if let Ok(ips) = (lookup_host)(host.clone()).await
                 && !ips.is_empty()
@@ -180,6 +188,9 @@ impl Resolver for SystemDnsResolver {
                 let iter: BoxIter<Ipv6Addr> = Box::new(v6s.into_iter());
                 return Ok(iter);
             }
+            let Some(fallback) = fallback else {
+                return Ok(Box::new(std::iter::empty()) as BoxIter<Ipv6Addr>);
+            };
             let addrs: Vec<Ipv6Addr> = fallback
                 .lookup_ipv6(host, INNER_LOOKUP_TIMEOUT)
                 .await?
@@ -195,7 +206,7 @@ impl Resolver for SystemDnsResolver {
 
     fn lookup_txt(&self, host: String) -> BoxFuture<'static, Result<BoxIter<TxtRecordData>, DnsError>> {
         let system = self.system_resolver().cloned();
-        let fallback = self.fallback_resolver().clone();
+        let fallback = self.allow_fallback.then(|| self.fallback_resolver().clone());
         Box::pin(async move {
             if let Some(system) = system
                 && let Ok(records) = system.lookup_txt(host.clone(), INNER_LOOKUP_TIMEOUT).await
@@ -206,6 +217,9 @@ impl Resolver for SystemDnsResolver {
                     return Ok(iter);
                 }
             }
+            let Some(fallback) = fallback else {
+                return Ok(Box::new(std::iter::empty()) as BoxIter<TxtRecordData>);
+            };
             let records: Vec<TxtRecordData> = fallback.lookup_txt(host, INNER_LOOKUP_TIMEOUT).await?.collect();
             let iter: BoxIter<TxtRecordData> = Box::new(records.into_iter());
             Ok(iter)
@@ -227,6 +241,7 @@ impl Resolver for SystemDnsResolver {
             self.read_servers.clone(),
             self.tls_config.clone(),
             self.fallback_servers.clone(),
+            self.allow_fallback,
         ))
     }
 }
@@ -301,7 +316,7 @@ mod ios {
 /// for `A`/`AAAA` lookups, `libresolv`'s live nameservers for `TXT` lookups, and escalates to
 /// iroh's default public DNS/DoH resolvers on error or `NODATA`.
 #[cfg(target_os = "ios")]
-pub(crate) fn ios_resolver() -> Option<DnsResolver> {
+pub(crate) fn ios_resolver(allow_fallback: bool) -> Option<DnsResolver> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let tls_config = iroh::tls::CaTlsConfig::default().client_config(provider).ok()?;
     Some(DnsResolver::custom(SystemDnsResolver::new(
@@ -309,6 +324,7 @@ pub(crate) fn ios_resolver() -> Option<DnsResolver> {
         Arc::new(ios::system_dns_servers),
         tls_config,
         None,
+        allow_fallback,
     )))
 }
 
@@ -425,6 +441,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn explicit_relay_policy_never_uses_the_fallback_dns_server() {
+        let (fallback, hits, server) = spawn_mock_dns(MockReply::Ipv4(Ipv4Addr::new(198, 51, 100, 99))).await;
+        let lookup_host: HostLookup = Arc::new(|_| Box::pin(async { Ok(Vec::new()) }));
+        let resolver = DnsResolver::custom(SystemDnsResolver::new(
+            lookup_host,
+            Arc::new(Vec::new),
+            test_tls_config(),
+            Some(vec![fallback]),
+            false,
+        ));
+        let timeout = Duration::from_secs(3);
+        let _ = resolver.lookup_ipv4("relay.test.", timeout).await;
+        let _ = resolver.lookup_ipv6("relay.test.", timeout).await;
+        let _ = resolver.lookup_txt("relay.test.", timeout).await;
+        assert_eq!(hits.load(Ordering::Relaxed), 0);
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn address_lookups_prefer_os_resolver_and_escalate_on_empty_or_error() {
         let (fallback_addr, fallback_hits, fallback_server) =
             spawn_mock_dns(MockReply::Ipv4(Ipv4Addr::new(198, 51, 100, 99))).await;
@@ -445,6 +480,7 @@ mod tests {
             Arc::new(Vec::new),
             test_tls_config(),
             Some(vec![fallback_addr]),
+            true,
         ));
 
         // 1. OS resolver returns an IPv4 address -> answered directly without hitting fallback.
@@ -505,6 +541,7 @@ mod tests {
             read_servers,
             test_tls_config(),
             Some(vec![addr_fallback]),
+            true,
         ));
 
         // Construction must not perform IO.

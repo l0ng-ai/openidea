@@ -646,7 +646,10 @@ fn add_daemon_commands(
                 return Err(denied());
             }
             let listener = phones.listener().await?;
-            let (ticket, left, request_id) = listener.mobile_ticket(std::time::Duration::from_secs(300)).await;
+            let (ticket, left, request_id) = listener
+                .mobile_ticket(std::time::Duration::from_secs(300))
+                .await
+                .map_err(|e| IdeError::unavailable(e.to_string()))?;
             let text = ticket.encode();
             let qr = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::L)
                 .map_err(|e| IdeError::internal(e.to_string()))?;

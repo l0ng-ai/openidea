@@ -176,7 +176,7 @@ pub struct RemoteIroh {
     config_dir: PathBuf,
     key_file: PathBuf,
     store: IrohHostStore,
-    endpoint: tokio::sync::OnceCell<Endpoint>,
+    endpoint: tokio::sync::OnceCell<(Endpoint, ide_pair::RelaySettings)>,
     pool: tokio::sync::Mutex<HashMap<String, Connection>>,
     /// Per-host single-flight mutexes serializing dial, stale-eviction, repair, and forget so two
     /// windows opening concurrently on the same host never race and disconnect each other.
@@ -208,16 +208,20 @@ impl RemoteIroh {
     }
 
     async fn endpoint(&self) -> IdeResult<&Endpoint> {
-        self.endpoint
+        let (endpoint, relays) = self
+            .endpoint
             .get_or_try_init(|| async {
-                let relays = ide_pair::configured_relays(
-                    &ide_workspace::SettingsStore::load(&self.config_dir, None).effective().mobile.relay_urls,
-                );
-                ide_pair::bind_client(&self.key_file, &relays)
+                let settings = ide_workspace::SettingsStore::load(&self.config_dir, None).effective().mobile;
+                let relays = ide_pair::RelaySettings::parse(&settings.relay_urls, settings.use_only_custom_relays)
+                    .map_err(|e| IdeError::unavailable(e.to_string()))?;
+                ide_pair::bind_client_with_settings(&self.key_file, &relays)
                     .await
+                    .map(|endpoint| (endpoint, relays))
                     .map_err(|e| IdeError::unavailable(format!("cannot start P2P networking: {e}")))
             })
-            .await
+            .await?;
+        relays.ensure_relay_online(endpoint).await.map_err(|e| IdeError::unavailable(e.to_string()))?;
+        Ok(endpoint)
     }
 
     /// Pairs this desktop with a remote `openidea-server` using its `openidea-pair:…` ticket.
@@ -817,7 +821,7 @@ mod tests {
         });
         let host = ide_pair::bind_local(true).await;
         let listener = ide_pair::Listener::start(host, store, "home-box".into(), handler, Arc::new(|| {}));
-        let (ticket, _) = listener.ticket(Duration::from_secs(60)).await;
+        let (ticket, _) = listener.ticket(Duration::from_secs(60)).await.unwrap();
         let client = ide_pair::bind_local(false).await;
         let (conn, _) =
             ide_pair::connect_desktop(&client, ticket.addr.clone(), "laptop", Some(&ticket.code)).await.unwrap();
@@ -835,7 +839,7 @@ mod tests {
         assert!(iroh.list_open(&id, "~/").await.unwrap().is_none(), "paired, not connected");
         assert!(iroh.endpoint.get().is_none(), "nothing to dial with");
 
-        iroh.endpoint.set(client).unwrap();
+        iroh.endpoint.set((client, ide_pair::RelaySettings::parse("", false).unwrap())).unwrap();
         iroh.pool.lock().await.insert(id.clone(), conn.clone());
         // This host ends the session at once: an error, and no other connection.
         assert!(iroh.list_open(&id, "~/").await.is_err());
@@ -853,7 +857,7 @@ mod tests {
         let store = ide_pair::DeviceStore::load(tmp.path().join("devices.json"));
         let handler: ide_pair::SessionHandler = Arc::new(|_| Box::pin(async {}));
         let listener = ide_pair::Listener::start(server_ep, store, "home-box".into(), handler, Arc::new(|| {}));
-        let (ticket, _) = listener.ticket(Duration::from_secs(60)).await;
+        let (ticket, _) = listener.ticket(Duration::from_secs(60)).await.unwrap();
 
         let echo = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let echo_port = echo.local_addr().unwrap().port();
@@ -898,7 +902,7 @@ mod tests {
         let store = ide_pair::DeviceStore::load(tmp.path().join("devices.json"));
         let handler: ide_pair::SessionHandler = Arc::new(|_| Box::pin(async {}));
         let listener = ide_pair::Listener::start(server_ep, store, "devbox".into(), handler, Arc::new(|| {}));
-        let (ticket, _) = listener.ticket(Duration::from_secs(60)).await;
+        let (ticket, _) = listener.ticket(Duration::from_secs(60)).await.unwrap();
 
         let client_ep = ide_pair::bind_local(false).await;
         let (conn, _) = ide_pair::connect_desktop(&client_ep, ticket.addr, "laptop", Some(&ticket.code)).await.unwrap();
