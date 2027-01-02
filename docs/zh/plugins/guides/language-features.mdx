@@ -291,6 +291,18 @@ impl Injections for MyPlugin {
 - 如果嵌入语言配置了语言服务器，还会把补全、悬停、签名帮助、导航、引用、高亮和代码操作转给它；
   每个范围有一份独立的内存中同级文档（不会写入磁盘）。格式化和重命名仍由宿主语言的服务器处理。
 
+要根据模板的目标文件名选择嵌入语言（API 1.28），可以去掉模板后缀后询问宿主，不必维护硬编码的扩展名映射：
+
+```rust
+let base = doc.path.strip_suffix(".j2").unwrap_or(&doc.path);
+let Some(language) = openidea_plugin::host::language_for_path(base) else {
+    return vec![];
+};
+```
+
+`host::language_for_path` 仅按文件名和扩展名解析内置语言及已启用插件贡献的语言（包含用户的文件类型关联），不读取文件内容，对纯文本和未知路径返回 `None`。它不需要额外权限，
+可用于提供者、命令、激活以及后台/定时器调用。
+
 限制：每个文档最多 1,000 个互不重叠的范围、32 种嵌入语言；超过 2 MiB 的文档不处理；嵌入不会递归。
 
 ## 为插件语言提供语法

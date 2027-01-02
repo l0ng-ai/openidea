@@ -496,6 +496,8 @@ pub struct DatabaseSettings {
     /// They also leave out the columns the database fills when no value is given, such as an identity
     /// (IDEA's Skip Generated Columns).
     pub skip_generated_columns: bool,
+    /// The delimited formats of the user's own, in menu order (IDEA's Configure CSV Formats).
+    pub csv_formats: Vec<CsvFormat>,
     /// A console's result sets show under the statements that produced them, in the editor,
     /// instead of in the output window's result tabs.
     pub in_editor_results: bool,
@@ -518,6 +520,7 @@ impl Default for DatabaseSettings {
             color_boolean_columns: true,
             skip_computed_columns: true,
             skip_generated_columns: false,
+            csv_formats: Vec::new(),
             in_editor_results: false,
             output_destination: DatabaseOutputDestination::default(),
             resolution_scopes: Vec::new(),
@@ -526,6 +529,84 @@ impl Default for DatabaseSettings {
             sql_dialect_rules: Vec::new(),
         }
     }
+}
+
+/// A delimited format that data grids copy and export rows in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CsvFormat {
+    /// What a data grid remembers the format by, so that renaming it does not lose the choice.
+    pub id: String,
+    pub name: String,
+    pub value_separator: String,
+    /// Ends every row, the last one too.
+    pub row_separator: String,
+    /// Stands for NULL, never quoted.
+    pub null_text: String,
+    pub row_prefix: String,
+    pub row_suffix: String,
+    #[serde(deserialize_with = "crate::settings::or_default")]
+    #[specta(type = CsvQuote)]
+    pub quote: CsvQuote,
+    #[serde(deserialize_with = "crate::settings::or_default")]
+    #[specta(type = CsvQuoteEscape)]
+    pub quote_escape: CsvQuoteEscape,
+    #[serde(deserialize_with = "crate::settings::or_default")]
+    #[specta(type = CsvQuoting)]
+    pub quoting: CsvQuoting,
+    /// The first row holds the column names.
+    pub column_header: bool,
+    /// The first column holds the row numbers.
+    pub row_header: bool,
+}
+
+impl Default for CsvFormat {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            value_separator: ",".into(),
+            row_separator: "\n".into(),
+            null_text: String::new(),
+            row_prefix: String::new(),
+            row_suffix: String::new(),
+            quote: CsvQuote::default(),
+            quote_escape: CsvQuoteEscape::default(),
+            quoting: CsvQuoting::default(),
+            column_header: false,
+            row_header: false,
+        }
+    }
+}
+
+/// The character around a quoted value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum CsvQuote {
+    #[default]
+    #[serde(rename = "\"")]
+    Double,
+    #[serde(rename = "'")]
+    Single,
+}
+
+/// How a quote inside a quoted value is written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum CsvQuoteEscape {
+    #[default]
+    Doubled,
+    Backslash,
+}
+
+/// Which values are quoted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum CsvQuoting {
+    Never,
+    /// Those that would not read back as written.
+    #[default]
+    WhenNeeded,
+    Always,
 }
 
 /// Table Coloring Options › Table Color Mapping: how data grids shade numeric cells by value. The

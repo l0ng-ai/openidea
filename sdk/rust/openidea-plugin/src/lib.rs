@@ -2096,6 +2096,12 @@ pub mod __rt {
                     crate::Debugger::AttachChild { kind, command_contains } => {
                         w::Debugger::AttachChild(w::AttachChild { kind, command_contains })
                     }
+                    crate::Debugger::LaunchBuilt { build, program, args } => {
+                        w::Debugger::Other(w::Extension {
+                            kind: "launch-built".into(),
+                            data: serde_json::json!({ "build": build, "program": program, "args": args, "debugger": "native" }).to_string(),
+                        })
+                    }
                 }),
             })
             .collect()
@@ -2122,6 +2128,12 @@ pub mod __rt {
                     crate::Debugger::Launch { language } => w_launch::Debugger::Launch(language),
                     crate::Debugger::AttachChild { kind, command_contains } => {
                         w_launch::Debugger::AttachChild(w_launch::AttachChild { kind, command_contains })
+                    }
+                    crate::Debugger::LaunchBuilt { build, program, args } => {
+                        w_launch::Debugger::Other(w_launch::Extension {
+                            kind: "launch-built".into(),
+                            data: serde_json::json!({ "build": build, "program": program, "args": args, "debugger": "native" }).to_string(),
+                        })
                     }
                 }),
                 output_mode: match e.output_mode {

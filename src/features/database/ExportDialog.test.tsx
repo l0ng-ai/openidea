@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setMachineRoute } from "@/platform/tauriCore";
 import { writeClipboardText } from "@/platform/clipboard";
@@ -309,3 +309,53 @@ it.each(["Copy to Clipboard", "Export to File"])(
     expect(text).toContain(`"id": ${rows[100]![0]}`);
   },
 );
+
+/** The dialog with a format of the user's own chosen. */
+function renderOwnFormat() {
+  const csvFormats = [
+    {
+      id: "f1",
+      name: "Orders",
+      valueSeparator: ";",
+      rowSeparator: "\n",
+      nullText: "NULL",
+      rowPrefix: "",
+      rowSuffix: "",
+      quote: '"' as const,
+      quoteEscape: "doubled" as const,
+      quoting: "always" as const,
+      columnHeader: true,
+      rowHeader: false,
+    },
+  ];
+  useProject.setState({ settings: { database: { csvFormats } } });
+  render(
+    <ExportDialog
+      data={{ columns: [{ name: "id", type: "integer" }], rows: [["1"], [null]], table: "orders", driver: "postgres" }}
+      source="public.orders"
+      initialFormat="own:f1"
+    />,
+  );
+}
+
+it("starts a format of the user's own with its two header switches, which can be changed for one export", () => {
+  renderOwnFormat();
+  const header = screen.getByRole("checkbox", { name: "Add column header" });
+  const preview = () => screen.getByLabelText("Export preview").textContent;
+  expect(screen.getByRole("button", { name: "Extractor" })).toHaveTextContent("Orders");
+  expect(header).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "Add row header" })).not.toBeChecked();
+  expect(preview()).toBe('"id"\n"1"\nNULL\n');
+
+  fireEvent.click(header);
+  expect(preview()).toBe('"1"\nNULL\n');
+  fireEvent.click(screen.getByRole("checkbox", { name: "Transpose" }));
+  expect(preview()).toBe('"1";NULL\n');
+});
+
+it("is back at CSV when the chosen format of the user's own is deleted", () => {
+  renderOwnFormat();
+  act(() => useProject.setState({ settings: { database: { csvFormats: [] } } }));
+  expect(screen.getByRole("button", { name: "Extractor" })).toHaveTextContent("CSV");
+  expect(screen.getByLabelText("Export preview").textContent).toBe('id\r\n1\r\n""');
+});

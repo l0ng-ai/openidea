@@ -31,6 +31,12 @@ pub fn locate(project: &Path, association: Option<&str>) -> Option<EngineInstall
     }
 }
 
+/// Whether the engine at `root` came prebuilt, from Epic's launcher. In one built from source, a
+/// project's editor target shares its build with the engine.
+pub fn is_installed_build(root: &Path) -> bool {
+    root.join("Engine/Build/InstalledBuild.txt").is_file()
+}
+
 /// The nearest folder above `project` that holds an engine, by the folders Unreal checks for.
 fn enclosing(project: &Path) -> Option<EngineInstall> {
     let root = project.ancestors().skip(1).find(|dir| {

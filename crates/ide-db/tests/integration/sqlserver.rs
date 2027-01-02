@@ -675,3 +675,28 @@ async fn sqlserver_tells_computed_and_generated_columns() {
         db.execute("s", &stmt, 10, &c).await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn sqlserver_tells_expressions_and_identity_seeds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp).await else { return };
+    let c = CancellationToken::new();
+    let schema = format!("oi_expression_{}", std::process::id());
+    for stmt in [
+        format!("CREATE SCHEMA {schema}"),
+        format!(
+            "CREATE TABLE {schema}.orders (id int IDENTITY(1000, 5), price int, doubled AS price * 2, \
+             total AS price * 3 PERSISTED)"
+        ),
+    ] {
+        db.execute("s", &stmt, 10, &c).await.unwrap();
+    }
+    let orders = db.table_details("s", &schema, "orders").await.unwrap();
+    assert_eq!(
+        crate::common::filled_columns(&orders),
+        ["id Always 1000, 5", "doubled Virtual ([price]*(2))", "total Stored ([price]*(3))"]
+    );
+    for stmt in [format!("DROP TABLE {schema}.orders"), format!("DROP SCHEMA {schema}")] {
+        db.execute("s", &stmt, 10, &c).await.unwrap();
+    }
+}

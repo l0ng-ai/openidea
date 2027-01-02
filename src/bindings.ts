@@ -731,8 +731,10 @@ export const commands = {
 	 *  with `cancel_request(request)`. Diagnostics of `clear` (the files of the previous build)
 	 *  and of earlier builds are cleared first, except in the Maven modules that Build Project leaves
 	 *  out as unchanged; the new messages are published as `build` diagnostics.
+	 *  A build that would change the Unreal Engine stops and returns what it would change, unless
+	 *  `allow_engine_changes`.
 	 */
-	buildRun: (kind: BuildKind, file: string | null, cmake: string | null, request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_run", { kind, file, cmake, request, clear, onEvent })),
+	buildRun: (kind: BuildKind, file: string | null, cmake: string | null, allowEngineChanges: boolean, request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_run", { kind, file, cmake, allowEngineChanges, request, clear, onEvent })),
 	/**
 	 *  Runs Maven (`help:effective-pom dependency:tree`) or Gradle (`tasks --all`) in the
 	 *  background, reporting progress on `on_progress`; cancellable with `cancel_request(request)`.
@@ -746,6 +748,11 @@ export const commands = {
 	/**  sbt builds, read from their `build.sbt` (sbt is not started). */
 	sbt?: SbtBuild[],
 } | null, IdeError>(__TAURI_INVOKE("build_sync", { tool, request, offline, profiles, buildDir, onProgress, skipModel, changedOnly })),
+	/**
+	 *  Cleans the Unreal Engine project in the folder `dir`, streaming like a build; cancellable with
+	 *  `cancel_request(request)`. As in [`build_run`], the engine's own files need `allow_engine_changes`.
+	 */
+	buildUnrealClean: (dir: string, allowEngineChanges: boolean, request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_unreal_clean", { dir, allowEngineChanges, request, clear, onEvent })),
 	/**  Read-only, and the welcome window shows it too: no project needed. */
 	cachesLocalDataInfo: () => typedError<LocalDataInfo, IdeError>(__TAURI_INVOKE("caches_local_data_info")),
 	/**  Schedules the invalidation for the next start (`None` cancels a pending one). */
@@ -8719,7 +8726,8 @@ export type BeforeLaunchTask_Deserialize = {
 	 *  `run` (another configuration id) | `build` (project, or `target` = CMake build id) |
 	 *  `tool` (external tool id) |
 	 *  `command` (a shell command line) | `toolWindow` (tool window id) |
-	 *  `maven` / `gradle` (goals or tasks command line).
+	 *  `maven` / `gradle` (goals or tasks command line) |
+	 *  `dotnetBuild` / `unrealBuild` (the configuration's own project).
 	 */
 	kind: string,
 	target?: string,
@@ -8733,7 +8741,8 @@ export type BeforeLaunchTask_Serialize = {
 	 *  `run` (another configuration id) | `build` (project, or `target` = CMake build id) |
 	 *  `tool` (external tool id) |
 	 *  `command` (a shell command line) | `toolWindow` (tool window id) |
-	 *  `maven` / `gradle` (goals or tasks command line).
+	 *  `maven` / `gradle` (goals or tasks command line) |
+	 *  `dotnetBuild` / `unrealBuild` (the configuration's own project).
 	 */
 	kind: string,
 	target?: string,
@@ -9072,6 +9081,8 @@ export type BuildResult = {
 	 *  tool's; empty for other builds.
 	 */
 	outputDirs: string[],
+	/**  The build stopped before changing the Unreal Engine; see [`BuildPlan::allow_engine_changes`]. */
+	engineChanges?: EngineChanges | null,
 };
 
 /**  Build, Execution, Deployment › Compiler. */
@@ -9123,7 +9134,7 @@ export type BuildSyncOutcome = { status: "succeeded" } |
 /**  At least one failure, in the order the build tool reported them. */
 { status: "failed"; failures: BuildSyncFailure[] } | { status: "cancelled" };
 
-export type BuildSystem = "maven" | "gradle" | "cargo" | "go" | "typescript" | "cmake" | "dotnet" | "sbt" | 
+export type BuildSystem = "maven" | "gradle" | "cargo" | "go" | "typescript" | "cmake" | "dotnet" | "sbt" | "unreal" | 
 /**  A Java project without a build tool, compiled from its Project Structure. */
 "javac";
 
@@ -10597,6 +10608,62 @@ export type CssVariable = {
 	location: Location,
 };
 
+/**  A delimited format that data grids copy and export rows in. */
+export type CsvFormat = CsvFormat_Serialize | CsvFormat_Deserialize;
+
+/**  A delimited format that data grids copy and export rows in. */
+export type CsvFormat_Deserialize = {
+	/**  What a data grid remembers the format by, so that renaming it does not lose the choice. */
+	id?: string,
+	name?: string,
+	valueSeparator?: string,
+	/**  Ends every row, the last one too. */
+	rowSeparator?: string,
+	/**  Stands for NULL, never quoted. */
+	nullText?: string,
+	rowPrefix?: string,
+	rowSuffix?: string,
+	quote?: CsvQuote,
+	quoteEscape?: CsvQuoteEscape,
+	quoting?: CsvQuoting,
+	/**  The first row holds the column names. */
+	columnHeader?: boolean,
+	/**  The first column holds the row numbers. */
+	rowHeader?: boolean,
+};
+
+/**  A delimited format that data grids copy and export rows in. */
+export type CsvFormat_Serialize = {
+	/**  What a data grid remembers the format by, so that renaming it does not lose the choice. */
+	id: string,
+	name: string,
+	valueSeparator: string,
+	/**  Ends every row, the last one too. */
+	rowSeparator: string,
+	/**  Stands for NULL, never quoted. */
+	nullText: string,
+	rowPrefix: string,
+	rowSuffix: string,
+	quote: CsvQuote,
+	quoteEscape: CsvQuoteEscape,
+	quoting: CsvQuoting,
+	/**  The first row holds the column names. */
+	columnHeader: boolean,
+	/**  The first column holds the row numbers. */
+	rowHeader: boolean,
+};
+
+/**  The character around a quoted value. */
+export type CsvQuote = "\"" | "'";
+
+/**  How a quote inside a quoted value is written. */
+export type CsvQuoteEscape = "doubled" | "backslash";
+
+/**  Which values are quoted. */
+export type CsvQuoting = "never" | 
+/**  Those that would not read back as written. */
+"whenNeeded" | "always";
+
 /**
  *  Payload for creating a custom ACP agent, or an instance of built-in `base` (which
  *  launches as its base does when `command` is empty); the id becomes the
@@ -10829,6 +10896,8 @@ export type DatabaseSettings_Deserialize = {
 	 *  (IDEA's Skip Generated Columns).
 	 */
 	skipGeneratedColumns?: boolean,
+	/**  The delimited formats of the user's own, in menu order (IDEA's Configure CSV Formats). */
+	csvFormats?: CsvFormat_Deserialize[],
 	/**
 	 *  A console's result sets show under the statements that produced them, in the editor,
 	 *  instead of in the output window's result tabs.
@@ -10866,6 +10935,8 @@ export type DatabaseSettings_Serialize = {
 	 *  (IDEA's Skip Generated Columns).
 	 */
 	skipGeneratedColumns: boolean,
+	/**  The delimited formats of the user's own, in menu order (IDEA's Configure CSV Formats). */
+	csvFormats: CsvFormat_Serialize[],
 	/**
 	 *  A console's result sets show under the statements that produced them, in the editor,
 	 *  instead of in the output window's result tabs.
@@ -10952,6 +11023,18 @@ export type DbColumnInfo = {
 	defaultConstraint?: string | null,
 	/**  How the database fills the column by itself; `None` when it doesn't, and on engines that don't tell. */
 	generation?: DbColumnGeneration | null,
+	/**  How a computed column is kept, or which kind of identity it is; `None` for a sequence's default. */
+	generationKind?: DbGenerationKind | null,
+	/**
+	 *  A computed column's expression as the database prints it; `None` where it can't be read (SQLite).
+	 *  Oracle has it in `default` too.
+	 */
+	generationExpression?: string | null,
+	/**
+	 *  Where an identity starts and its step, as SQL Server's `IDENTITY(…)` takes them (`1, 1`); `None` on
+	 *  the engines that don't tell (MySQL, SQLite).
+	 */
+	identitySeed?: string | null,
 };
 
 /**  The schema model SQL completion and resolution work from. */
@@ -11083,6 +11166,17 @@ export type DbForeignKey = {
 	onDelete?: DbReferentialAction | null,
 	onUpdate?: DbReferentialAction | null,
 };
+
+/**  More about a [`DbColumnGeneration`]: the first two are of a computed column, the last two of an identity. */
+export type DbGenerationKind = 
+/**  The value is kept in the table. */
+"stored" | 
+/**  The value is computed when it is read. */
+"virtual" | 
+/**  The database refuses a written value. */
+"always" | 
+/**  A written value is kept: also MySQL's and SQLite's auto-increment. */
+"byDefault";
 
 export type DbHistoryEntry = {
 	text: string,
@@ -13529,6 +13623,17 @@ export type EncodingSettings_Serialize = {
 	 *  relative to the project with `/` separators. The status bar's choice is kept here.
 	 */
 	mappings: { [key in string]: string },
+};
+
+/**  What a build or clean would do to the engine the project builds against. Nothing was done yet. */
+export type EngineChanges = {
+	/**  The engine's files would be deleted, not only rebuilt. */
+	deletes: boolean,
+	/**  Files and folders of the engine; `files` holds the first ones. */
+	count: number,
+	files: string[],
+	/**  The Unreal Editor itself is one of them. */
+	editor: boolean,
 };
 
 export type EntryKind = "file" | "dir" | "symlink";

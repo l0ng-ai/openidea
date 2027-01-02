@@ -3,6 +3,7 @@
  * Application, Spring Boot, Compound) and the helpers that turn a type's params into the launched
  * command line. Other features contribute types with `registerRunConfigType`.
  */
+import { isUProject } from "./unreal";
 import { isJvmApplication, parseJavaArgs } from "@/platform/javaLaunch";
 import type { RunConfig } from "@/platform/ipc";
 import { registerRunConfigType, useRunConfigTypes, type RunConfigTypeContribution } from "@/workbench/contributions";
@@ -213,8 +214,6 @@ const godot: RunConfigTypeContribution = {
     };
   },
 };
-
-const isUProject = (a: string) => !a.startsWith("-") && /\.uproject$/i.test(a);
 
 /**
  * Unreal Engine: `<editor> <project>.uproject [-game|-server]`. The editor comes from the

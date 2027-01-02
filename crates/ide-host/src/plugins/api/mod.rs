@@ -67,6 +67,10 @@ pub trait PluginWorkspace: Send + Sync {
     fn open_editors(&self, _client: &str) -> Result<Vec<ide_plugin::OpenEditor>, HostError> {
         Ok(Vec::new())
     }
+    /// The language id the IDE assigns to `path` by file name and extension only (API 1.28).
+    fn language_for_path(&self, _client: Option<&str>, _root: Option<&Path>, _path: &str) -> Option<String> {
+        None
+    }
     /// Shared Find in Files service, preferring the invoking window's document store.
     fn search_text(
         &self,
@@ -3576,6 +3580,13 @@ impl HostApi for PluginApi {
 
     fn open_editors(&self, client: &str) -> Result<Vec<ide_plugin::OpenEditor>, HostError> {
         self.shared.workspace().ok_or_else(|| HostError::NotFound("window project".into()))?.open_editors(client)
+    }
+    fn language_for_path(&self, invocation: &ide_plugin::Invocation, path: &str) -> Option<String> {
+        self.shared.workspace()?.language_for_path(
+            invocation.client.as_deref(),
+            invocation.workspace_root.as_deref(),
+            path,
+        )
     }
     fn editor_open(
         &self,

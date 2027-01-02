@@ -282,6 +282,17 @@ pub enum Debugger {
     /// command line contains `command_contains`.
     #[serde(rename_all = "camelCase")]
     AttachChild { kind: String, command_contains: Option<String> },
+    /// Build with an approved process, then launch the project-relative native executable.
+    #[serde(rename_all = "camelCase")]
+    LaunchBuilt { build: DebugBuildCommand, program: String, args: Vec<String> },
+}
+
+/// The compiler command for a native build-before-debug launch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DebugBuildCommand {
+    pub program: String,
+    pub args: Vec<String>,
 }
 
 /// A run configuration with an environment and a debugger (API 1.10).
