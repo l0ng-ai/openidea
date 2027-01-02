@@ -1,6 +1,7 @@
 import { languages } from "@codemirror/language-data";
 import { EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { TreeCursor } from "@lezer/common";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { contributedIntentions, contributedQuickFixes, type EditorDocContext } from "@/editor/api";
 import { diagnosticsFor, setFileDiagnostics } from "@/editor/lsp/diagnostics";
@@ -10,7 +11,7 @@ import {
 } from "@/platform/inspections";
 import type { Diagnostic, PythonFacts, Settings } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { completedSyntaxState } from "@/test/syntax";
+import { completedSyntaxState, completedSyntaxTree } from "@/test/syntax";
 import {
   incorrectDocstringFindings,
   pythonIncorrectDocstringExtension,
@@ -168,6 +169,23 @@ describe("incorrect docstring", () => {
     expect(check('def f(a,:\n    """Doc.\n\n    :param z: x\n    """\n')).toEqual([]);
     expect(check('def f(a):\n    """Doc.\n\n    :param z: x\n')).toEqual([]);
     expect(check('def f(a, b):\n    """Doc.\n\n    :param a: x\n    """\n    x = (\n')).toEqual(["missing:b"]);
+  });
+
+  it("still skips a signature with an error when the body has no docstring", () => {
+    expect(check("def f(a,:\n    foo()\n")).toEqual([]);
+    expect(check("def f(a,:\n    pass\n")).toEqual([]);
+  });
+
+  it("does not walk signatures of functions whose body does not start with a docstring", () => {
+    const state = stateOf("def f(a):\n    foo()\n");
+    const tree = completedSyntaxTree(state);
+    const iterate = vi.spyOn(TreeCursor.prototype, "iterate");
+    try {
+      expect(incorrectDocstringFindings(state, tree)).toEqual([]);
+      expect(iterate).not.toHaveBeenCalled();
+    } finally {
+      iterate.mockRestore();
+    }
   });
 
   it("reports missing on the parameter and unexpected on the name in the docstring", () => {

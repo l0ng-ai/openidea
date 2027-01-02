@@ -59,6 +59,8 @@ interface FileDecorationsState {
   folders: Map<string, Map<string, FileDecoration>>;
   /** `subtree` decorations per provider: folder → decoration for everything below it. */
   subtrees: Map<string, Map<string, FileDecoration>>;
+  /** Optional visibility check for a provider's files and propagated folders. */
+  filters: Map<string, (path: string) => boolean>;
   /** provider id → (path → label) for providers that currently publish labels. */
   labels: Map<string, Map<string, string>>;
   /** Bumped only when a provider's label decorations are added, changed or removed. */
@@ -69,11 +71,22 @@ export const useFileDecorations = create<FileDecorationsState>(() => ({
   providers: new Map(),
   folders: new Map(),
   subtrees: new Map(),
+  filters: new Map(),
   labels: new Map(),
   labelRevision: 0,
 }));
 
 const providerOrder = ["vcs", "problems"];
+
+/** Refresh visibility without rebuilding a provider's decorations or walking its files. */
+export function setFileDecorationFilter(provider: string, visible: ((path: string) => boolean) | null) {
+  useFileDecorations.setState((s) => {
+    const filters = new Map(s.filters);
+    if (visible) filters.set(provider, visible);
+    else filters.delete(provider);
+    return { filters };
+  });
+}
 
 function sameSegment(a: DecorationSegment, b: DecorationSegment) {
   return (
@@ -292,7 +305,7 @@ function merged(path: string, s: FileDecorationsState): FileDecoration | undefin
   let pluginSuffix: readonly DecorationSegment[] | undefined;
   for (const id of providerIds(s)) {
     const d = s.providers.get(id)?.get(path) ?? s.folders.get(id)?.get(path) ?? inherited(path, s.subtrees.get(id));
-    if (!d) continue;
+    if (!d || s.filters.get(id)?.(path) === false) continue;
     const { suffix, ...rest } = d;
     out = { ...out, ...rest };
     if (!suffix?.length) continue;

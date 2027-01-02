@@ -40,7 +40,18 @@ const POPUP_MIN_HEIGHT = 80;
 const MAX_WIDTH = 1600;
 const MAX_HEIGHT = 1200;
 
+interface ViewAnchor {
+  contextElement: HTMLIFrameElement;
+  getBoundingClientRect(): DOMRect;
+  showHeader: boolean;
+  side: PopupSide;
+}
+
+const POPUP_SIDES = ["bottom", "top", "left", "right"] as const;
+type PopupSide = (typeof POPUP_SIDES)[number];
+
 interface OpenDialogEntry {
+  viewAnchor?: ViewAnchor;
   anchor: RevealAnchor | null;
   seq: number;
 }
@@ -50,7 +61,7 @@ const dialogKey = (pluginId: string, id: string) => `${pluginId}/${id}`;
 /** The plugin dialogs open in this window, by `<plugin>/<dialog>`. */
 const useOpenDialogs = create<{ open: ReadonlyMap<string, OpenDialogEntry> }>(() => ({ open: new Map() }));
 /** The dialogs declared by live plugins, so `revealView` knows a dialog from a tool window. */
-const declared = new Set<string>();
+const declared = new Map<string, DialogDecl>();
 const pending = new Set<string>();
 let openSeq = 0;
 
@@ -59,11 +70,11 @@ export function deferPluginDialog(pluginId: string, id: string) {
   if (pending.size < 32) pending.add(dialogKey(pluginId, id));
 }
 
-function setOpen(key: string, open: boolean, anchor: RevealAnchor | null = null) {
+function setOpen(key: string, open: boolean, anchor: RevealAnchor | null = null, viewAnchor?: ViewAnchor) {
   const current = useOpenDialogs.getState().open;
   if (!open && !current.has(key)) return;
   const next = new Map(current);
-  if (open) next.set(key, { anchor, seq: ++openSeq });
+  if (open) next.set(key, { anchor, viewAnchor, seq: ++openSeq });
   else next.delete(key);
   useOpenDialogs.setState({ open: next });
 }
@@ -77,6 +88,44 @@ export function openPluginDialog(pluginId: string, id: string, anchor: RevealAnc
   if (!declared.has(key)) return false;
   setOpen(key, true, anchor);
   return true;
+}
+
+/** Only the sending frame supplies the origin. Never accept a plugin or window id from the payload. */
+export function showViewPopup(pluginId: string, source: HTMLIFrameElement, args: Record<string, unknown>) {
+  const { id, x, y, width, height, showHeader } = args;
+  const side = POPUP_SIDES.find((s) => s === args.side);
+  if (typeof id !== "string" || !declared.get(dialogKey(pluginId, id))?.popup) {
+    throw new Error("expected a declared popup dialog");
+  }
+  if (!side) throw new Error(`expected a side: ${POPUP_SIDES.join(", ")}`);
+  let bounds = source.getBoundingClientRect();
+  if (
+    typeof x !== "number" ||
+    typeof y !== "number" ||
+    typeof width !== "number" ||
+    typeof height !== "number" ||
+    typeof showHeader !== "boolean" ||
+    ![x, y, width, height].every(Number.isFinite) ||
+    x < 0 ||
+    y < 0 ||
+    width <= 0 ||
+    height <= 0 ||
+    x + width > bounds.width ||
+    y + height > bounds.height
+  ) {
+    throw new Error("expected a rectangle inside this view");
+  }
+  setOpen(dialogKey(pluginId, id), true, null, {
+    contextElement: source,
+    showHeader,
+    side,
+    getBoundingClientRect() {
+      const rect = source.getBoundingClientRect();
+      // A hidden view has no place; the popup stays where it was.
+      if (rect.width && rect.height) bounds = rect;
+      return new DOMRect(bounds.left + x, bounds.top + y, width, height);
+    },
+  });
 }
 
 const sizeStorageKey = (key: string) => `openidea.plugins.dialogSize.${key}`;
@@ -229,7 +278,7 @@ function OpenPluginDialog({
     () => (decl.popup && entry.anchor ? resolveRevealAnchor(entry.anchor) : null),
     [decl.popup, entry.anchor, entry.seq],
   );
-  const anchorElement = useMemo(() => (anchorRect ? { getBoundingClientRect: () => anchorRect } : null), [anchorRect]);
+  const editorAnchor = useMemo(() => (anchorRect ? { getBoundingClientRect: () => anchorRect } : null), [anchorRect]);
 
   function close() {
     setOpen(key, false);
@@ -253,12 +302,13 @@ function OpenPluginDialog({
     [decl.modeless, decl.popup],
   );
 
+  const anchorElement = entry.viewAnchor ?? editorAnchor;
   if (decl.popup && anchorElement) {
     return (
       <Popup
         open
         anchor={anchorElement}
-        placement="bottom-start"
+        placement={`${entry.viewAnchor?.side ?? "bottom"}-start`}
         offset={4}
         onClose={close}
         autoFocus
@@ -280,9 +330,11 @@ function OpenPluginDialog({
         style={dynamicSize ? { width: dynamicSize.w, height: dynamicSize.h } : undefined}
         aria-label={decl.title}
       >
-        <div className={styles.popupHeader} data-popup-drag="">
-          <span className={styles.popupTitle}>{decl.title}</span>
-        </div>
+        {entry.viewAnchor?.showHeader !== false && (
+          <div className={styles.popupHeader} data-popup-drag="">
+            <span className={styles.popupTitle}>{decl.title}</span>
+          </div>
+        )}
         <div className={styles.page} data-dialog-body="">
           <WebView pluginId={pluginId} view={decl.id} label={decl.title} pluginDialog={frame} />
         </div>
@@ -325,7 +377,7 @@ export function projectDialog(pluginId: string, decl: DialogDecl): () => void {
   function Overlay() {
     return <PluginDialog pluginId={pluginId} decl={decl} />;
   }
-  declared.add(key);
+  declared.set(key, decl);
   if (pending.delete(key) && decl.modeless) setOpen(key, true);
   const remove = registerOverlay({ id: `plugin.${pluginId}.dialog.${decl.id}`, component: Overlay });
   return () => {

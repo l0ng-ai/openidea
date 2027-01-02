@@ -23,9 +23,9 @@ import { MCP_SERVER_PAGE } from "@/features/settings/pages/mcpServer";
 import { executeAction } from "@/platform/actions";
 import { formatMessage, useTx } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
+import { isPhoneApp } from "@/platform/phoneApp";
 import { useProject } from "@/platform/project";
 import { useSettingsPageFocus } from "@/workbench/contributions";
-import { canSignInInBrowser } from "@/platform/browserSignIn";
 import {
   Button,
   Dialog,
@@ -977,7 +977,7 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
                     signIns={signIn.signIns}
                     attempt={signIn.attempts[resolvedSelected.server.id]}
                     probe={probes[resolvedSelected.server.id]}
-                    canOpenBrowser={canSignInInBrowser()}
+                    canSignIn={!isPhoneApp()}
                     onSignIn={() => void signIn.signIn(resolvedSelected.server)}
                     onSignOut={() => void signIn.signOut(resolvedSelected.server)}
                   />

@@ -558,12 +558,21 @@ function occurrenceByTree(state: EditorState, pos: number): PythonFStringOccurre
   // An f-string is no docstring: `__doc__` would be lost.
   if (isDocstring(state, node.parent?.name === "ContinuedString" ? node.parent : node)) return null;
   const doc = state.doc;
-  const raw = doc.sliceString(node.from, node.to);
-  const quoteOffset = raw.search(/['"]/);
+  const head = doc.sliceString(node.from, Math.min(node.to, node.from + 3));
+  const quoteOffset = head.search(/['"]/);
   if (quoteOffset < 0) return undefined;
   const quotePos = node.from + quoteOffset;
   const { start, prefix } = prefixAtDoc(doc, quotePos);
   const quote = quoteAtDoc(doc, quotePos);
+  // A field opens at a `{` before the caret on its line: skip the literal scan when there is none.
+  const bodyStart = quotePos + quote.length;
+  const lineFrom = doc.lineAt(pos).from;
+  const closed = doc.sliceString(Math.max(bodyStart, node.to - quote.length), node.to) === quote;
+  const endsLine = node.to >= doc.length || /[\r\n]/.test(doc.sliceString(node.to, node.to + 1));
+  if (closed || endsLine) {
+    const gateFrom = Math.max(bodyStart, lineFrom);
+    if (pos <= gateFrom || !doc.sliceString(gateFrom, pos).includes("{")) return null;
+  }
   const text = doc.sliceString(start, Math.min(doc.length, node.to + FORMAT_LOOKAHEAD));
   const literal = scanStringLiteral(text, 0, prefix, quote);
   // The node and the old scan must describe the same literal; if parsing recovered differently

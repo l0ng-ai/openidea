@@ -37,8 +37,8 @@ pub(crate) fn annotate(host: &Host, window: &str, doc: DocId, caret: u32, items:
         return;
     }
     let Ok(project) = host.project(window) else { return };
-    let file = match project.documents.snapshot(doc) {
-        Ok(info) => info.path.0,
+    let file = match project.documents.identity(doc) {
+        Ok((path, _)) => path,
         // A notebook cell has no file of its own: rank from the notebook's.
         Err(_) => match project.lsp.cell_text(doc) {
             Some(cell) => cell.path,
@@ -49,8 +49,8 @@ pub(crate) fn annotate(host: &Host, window: &str, doc: DocId, caret: u32, items:
     // Locals and parameters first: these are what a call is written from, and the index does not
     // hold them. The analysis reports innermost last, so the last write per name would win — take
     // the smallest distance instead.
-    if let Ok(info) = project.documents.text_snapshot(doc) {
-        let snapshot = Snapshot::doc(doc, info.version, &info.language, &info.text);
+    if let Ok(view) = project.documents.text_view(doc) {
+        let snapshot = Snapshot::doc(doc, view.version, &view.language, view.text.as_str());
         if let Ok(decls) =
             project.structure.scope_declarations(&snapshot, ide_core::Pos::new(caret, 0), &project.closed)
         {
@@ -137,6 +137,7 @@ fn components(path: &Path) -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use ide_core::{Pos, Range};
+    use std::sync::Arc;
 
     fn symbol(path: &str, line: u32) -> SymbolMatch {
         SymbolMatch {
@@ -203,6 +204,7 @@ mod tests {
         };
 
         // The first scope query parses the open document once, from scratch, and stores the tree.
+        let before_view = project.documents.text_view(doc.id).unwrap();
         let before = project.syntax.stats();
         let mut items = [item()];
         annotate(&host, "main", doc.id, 3, &mut items);
@@ -218,6 +220,9 @@ mod tests {
         let reused = project.syntax.stats();
         assert_eq!(reused.full_parses, after.full_parses, "{after:?} -> {reused:?}");
         assert!(reused.hits > after.hits, "{after:?} -> {reused:?}");
+        // Both queries read the same version's text without copying it again.
+        let after_view = project.documents.text_view(doc.id).unwrap();
+        assert!(Arc::ptr_eq(&before_view.text, &after_view.text), "the query must reuse the cached text");
         host.shutdown().await;
     }
 }

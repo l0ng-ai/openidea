@@ -22,6 +22,8 @@ async function paintedBackground(target: Locator) {
 async function webkitFallbackCss(page: Page) {
   return page.evaluate(() => {
     for (const sheet of document.styleSheets) {
+      // The splash has a fallback of its own.
+      if (sheet.href?.endsWith("/splash.css")) continue;
       let rules: CSSRuleList;
       try {
         rules = sheet.cssRules;

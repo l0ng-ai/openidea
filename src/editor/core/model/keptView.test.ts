@@ -118,6 +118,37 @@ describe("a hidden tab's kept view", () => {
     expect(slot.currentState().doc.toString()).toBe("y = 2\nz = 3\n");
   });
 
+  it("restores existing diagnostics when a split returns the file to All Problems", async () => {
+    const path = "/p/level.md";
+    const { model, slot } = await open(path, "[[missing]]", (ctx) => [lsp.lspDoc.of(ctx), diagnosticsExtension()]);
+    const split = new EditorSlot(model, "t2", host, { from: slot });
+    cleanups.push(
+      () => split.dispose(),
+      () => setFileDiagnostics(path, "links", []),
+    );
+    const view = slot.mount(document.body);
+    setFileDiagnostics(path, "links", [
+      {
+        range: { start: { line: 0, col: 2 }, end: { line: 0, col: 9 } },
+        severity: "error",
+        message: "Missing page",
+        source: null,
+        code: null,
+      },
+    ]);
+    await settle();
+    expect(diagnosticCount(view.state)).toBe(1);
+    slot.unmount();
+    split.setHighlightingLevel("syntax");
+    await settle();
+    slot.mount(document.body);
+    await settle();
+    expect(diagnosticCount(view.state)).toBe(0);
+    split.setHighlightingLevel("inspections");
+    await settle();
+    expect(diagnosticCount(view.state)).toBe(1);
+  });
+
   it("keeps diagnostics cleared while hidden cleared when shown again", async () => {
     const path = "/p/diag.py";
     const item: Diagnostic = {

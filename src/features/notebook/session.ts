@@ -218,6 +218,9 @@ export class NotebookSession {
   private listeners = new Set<() => void>();
   private loading: Promise<void> | null = null;
   private pending: Pending[] = [];
+  /** Dirty and pending values last announced through `notifyEditorDocumentChanged`. */
+  private publishedDirty = false;
+  private publishedPending = 0;
   private reloading = Promise.resolve();
   private reloadConflict: "disk" | "rebase" | null = null;
   private pumping: Promise<void> | null = null;
@@ -279,8 +282,13 @@ export class NotebookSession {
   private publish(patch: Partial<NotebookViewState> = {}) {
     const error = [...this.errors.values()].at(-1)?.message ?? null;
     this.state = { ...this.state, ...patch, error, pending: this.pending.length };
+    const pending = this.pending.length;
+    const dirty = pending > 0 || !!this.state.snapshot?.dirty;
+    const notify = dirty !== this.publishedDirty || pending !== this.publishedPending;
+    this.publishedDirty = dirty;
+    this.publishedPending = pending;
     this.listeners.forEach((listener) => listener());
-    notifyEditorDocumentChanged();
+    if (notify) notifyEditorDocumentChanged();
   }
   report(error: unknown, owner: ErrorOwner = "other") {
     this.reportOperation(error, owner);
@@ -778,14 +786,11 @@ export class NotebookSession {
             buffered = [];
             return;
           }
-          let current = this.state.snapshot!;
           let refresh = overflow;
           overflow = false;
-          for (const item of buffered) {
-            const result = this.output.reduce(current, item);
-            current = result.snapshot;
-            refresh ||= result.refresh;
-          }
+          const reduced = this.output.reduceBatch(this.state.snapshot!, buffered);
+          const current = reduced.snapshot;
+          refresh ||= reduced.refresh;
           buffered = [];
           // A frame left over from a finished run must not mark its cells again.
           const live = this.request === request;

@@ -4,17 +4,27 @@
    Until tokens load, the colours are the last theme's --bg-frame / --fg-muted that boot.js
    restored as --boot-*, else these built-in ones; the bar keeps the last --accent throughout. */
 /* Not on html: the canvas then takes body's (themed) background, which a fast resize shows before relayout. */
-body,
-.splash {
+body {
   background: var(--bg-frame, var(--boot-frame, #e9eaee));
 }
-:root[data-theme="dark"] :is(body, .splash) {
+:root[data-theme="dark"] body {
   background: var(--bg-frame, var(--boot-frame, #26282c));
 }
-:root:is([data-theme="dark-hc"], [data-theme="dark"][data-contrast="high"]) :is(body, .splash) {
+:root:is([data-theme="dark-hc"], [data-theme="dark"][data-contrast="high"]) body {
   background: var(--bg-frame, var(--boot-frame, #1a1b1e));
 }
 .splash {
+  --splash-frame: var(--bg-frame, var(--boot-frame, #e9eaee));
+  --splash-frame-tint: var(--splash-frame);
+  --splash-island: var(--bg-island, var(--boot-island, var(--splash-frame)));
+  --splash-fg: var(--fg-muted, var(--boot-fg, #6c707e));
+  --splash-border-size: var(--h-titlebar, 40px);
+  --splash-island-radius: var(--island-radius, 10px);
+  --splash-image-tint: color-mix(
+    in srgb,
+    var(--splash-frame-tint) calc((1 - var(--splash-background-image-opacity, 0)) * 100%),
+    transparent
+  );
   position: fixed;
   inset: 0;
   z-index: 2147483647;
@@ -25,12 +35,50 @@ body,
   gap: var(--splash-gap, 14px);
   padding-bottom: var(--splash-offset, 38px);
   box-sizing: border-box;
-  color: var(--fg-muted, var(--boot-fg, #6c707e));
+  background-color: var(--splash-frame);
+  background-image:
+    linear-gradient(var(--splash-image-tint), var(--splash-image-tint)), var(--splash-background-image, none);
+  background-size: auto, var(--splash-background-image-size, cover);
+  background-repeat: no-repeat, var(--splash-background-image-repeat, no-repeat);
+  background-position: center, var(--splash-background-image-position, center);
+  background-attachment: scroll, fixed;
+  color: var(--splash-fg);
   -webkit-user-select: none;
   user-select: none;
   cursor: default;
   animation: splash-in 240ms ease-out 120ms both;
   transition: opacity 160ms ease-out;
+}
+:root[data-theme="dark"] .splash {
+  --splash-frame: var(--bg-frame, var(--boot-frame, #26282c));
+}
+:root:is([data-theme="dark-hc"], [data-theme="dark"][data-contrast="high"]) .splash {
+  --splash-frame: var(--bg-frame, var(--boot-frame, #1a1b1e));
+}
+:root[data-glass] .splash {
+  --splash-frame-alpha: calc(0.48 + var(--glass-ui-solidity, 0.3) * 0.52);
+  --splash-frame-tint: color-mix(in srgb, var(--splash-frame) calc(var(--splash-frame-alpha) * 100%), transparent);
+}
+:root[data-theme="light"][data-glass] .splash {
+  --splash-frame-alpha: calc(0.72 + var(--glass-ui-solidity, 0.3) * 0.28);
+}
+:root[data-glass][data-contrast="high"] .splash,
+:root[data-glass][data-theme="dark-hc"] .splash,
+:root[data-glass][data-reduce-motion] .splash {
+  --splash-frame-alpha: 1;
+}
+/* WebKit without color-mix(): the filtered image, as BackgroundImage.module.css falls back to. */
+@supports (background-image: -webkit-filter(url(""), opacity(0.5))) and (not (color: color-mix(in srgb, red 50%, blue))) {
+  .splash {
+    background-image: -webkit-filter(
+      var(--splash-background-image, none),
+      opacity(var(--splash-background-image-opacity, 0))
+    );
+    background-size: var(--splash-background-image-size, cover);
+    background-repeat: var(--splash-background-image-repeat, no-repeat);
+    background-position: var(--splash-background-image-position, center);
+    background-attachment: fixed;
+  }
 }
 .splash.splash-out {
   opacity: 0;
@@ -41,7 +89,54 @@ body,
   z-index: calc(var(--z-dialog, 900) - 1);
 }
 :root[data-theme^="dark"] .splash {
-  color: var(--fg-muted, var(--boot-fg, #8c8f95));
+  --splash-fg: var(--fg-muted, var(--boot-fg, #8c8f95));
+}
+:root[data-splash-image] .splash {
+  --splash-fg: var(--fg-strong, var(--boot-fg-strong, var(--boot-fg, #6c707e)));
+}
+:root[data-theme^="dark"][data-splash-image] .splash {
+  --splash-fg: var(--fg-strong, var(--boot-fg-strong, var(--boot-fg, #8c8f95)));
+}
+:root[data-compact][data-splash-image] .splash {
+  --splash-border-size: var(--h-titlebar, 32px);
+  --splash-island-radius: var(--island-radius, 8px);
+}
+.splash-island {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--splash-gap, 14px);
+}
+/* Over a background image, the splash content fills an island inset by the main window's
+   bar size: the frame stays sharp and the island blurs and tints the image like a tool window. */
+:root[data-splash-image] .splash-island {
+  position: absolute;
+  inset: var(--splash-border-size, 40px);
+  justify-content: center;
+  box-sizing: border-box;
+  padding-bottom: var(--splash-offset, 38px);
+  border-radius: var(--splash-island-radius, 10px);
+  background-color: var(--splash-island);
+  overflow: hidden;
+}
+:root[data-splash-image] .splash-island::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--border-island, transparent);
+  border-radius: inherit;
+  pointer-events: none;
+}
+:root[data-glass][data-splash-image] .splash-island {
+  background-color: var(--glass-ui-tint, color-mix(in srgb, var(--splash-island) 70%, transparent));
+  -webkit-backdrop-filter: var(--glass-filter, blur(18px) saturate(150%));
+  backdrop-filter: var(--glass-filter, blur(18px) saturate(150%));
+}
+@supports not (color: color-mix(in srgb, red 50%, blue)) {
+  :root[data-splash-image] .splash-island,
+  :root[data-glass][data-splash-image] .splash-island {
+    background-color: var(--splash-island);
+  }
 }
 .splash-logo {
   width: var(--splash-logo-size, 56px);
@@ -74,7 +169,20 @@ body,
 :root[data-window="settings"] .splash:not(.boot-error) {
   animation-delay: 400ms;
 }
-:root[data-window="settings"] .splash:not(.boot-error) > :not(.splash-bar) {
+:root[data-window="settings"] .splash:not(.boot-error) .splash-island {
+  position: static;
+  inset: auto;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  overflow: visible;
+}
+:root[data-window="settings"] .splash:not(.boot-error) .splash-island::after {
+  display: none;
+}
+:root[data-window="settings"] .splash:not(.boot-error) .splash-island > :not(.splash-bar) {
   display: none;
 }
 @keyframes splash-in {

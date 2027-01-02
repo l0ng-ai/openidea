@@ -1,13 +1,14 @@
 import { languages } from "@codemirror/language-data";
 import { EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { TreeCursor } from "@lezer/common";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { contributedIntentions, contributedQuickFixes, type EditorDocContext } from "@/editor/api";
 import { diagnosticsFor, inspectionsAt, setFileDiagnostics } from "@/editor/lsp/diagnostics";
 import { PYTHON_NESTED_DECORATORS_INSPECTION as ID, PYTHON_NESTED_DECORATORS_PRODUCER } from "@/platform/inspections";
 import type { Diagnostic, PythonFacts, Settings } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { completedSyntaxState } from "@/test/syntax";
+import { completedSyntaxState, completedSyntaxTree } from "@/test/syntax";
 import { nestedDecoratorsFindings, pythonNestedDecoratorsExtension } from "./pythonNestedDecorators";
 
 const hoisted = vi.hoisted(() => ({ tauri: true, docPythonFacts: vi.fn() }));
@@ -151,6 +152,34 @@ describe("nested decorators", () => {
   it("reports each problematic definition in source order", () => {
     const source = "@property\n@classmethod\ndef a(cls):\n    pass\n\n@deco\n@staticmethod\ndef b():\n    pass\n";
     expect(check(source)).toEqual(["property -> classmethod", "deco -> staticmethod"]);
+  });
+
+  it("skips a single decorated definition even when it has syntax errors", () => {
+    expect(check("@classmethod(\ndef f(cls):\n    pass\n")).toEqual([]);
+    expect(check("@classmethod\ndef f(cls\n")).toEqual([]);
+    expect(check("@classmethod\ndef f(cls):\n    pass\n")).toEqual([]);
+  });
+
+  it("does not walk decorator or signature subtrees when no finding can be reported", () => {
+    const single = stateOf("@classmethod\ndef f(cls):\n    pass\n");
+    const singleTree = completedSyntaxTree(single);
+    const singleIterate = vi.spyOn(TreeCursor.prototype, "iterate");
+    try {
+      expect(nestedDecoratorsFindings(single, singleTree)).toEqual([]);
+      expect(singleIterate).not.toHaveBeenCalled();
+    } finally {
+      singleIterate.mockRestore();
+    }
+
+    const unaffected = stateOf("@overload\n@classmethod\ndef f(cls):\n    pass\n");
+    const unaffectedTree = completedSyntaxTree(unaffected);
+    const unaffectedIterate = vi.spyOn(TreeCursor.prototype, "iterate");
+    try {
+      expect(nestedDecoratorsFindings(unaffected, unaffectedTree)).toEqual([]);
+      expect(unaffectedIterate).not.toHaveBeenCalled();
+    } finally {
+      unaffectedIterate.mockRestore();
+    }
   });
 });
 

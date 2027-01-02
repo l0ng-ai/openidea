@@ -162,15 +162,22 @@ export function bareType(type: string): string {
 
 export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 
-/** Placeholder value for a field / body of `type`; classes found by `lookup` get their properties (one level deep for nested ones). */
-export function skeleton(type: string, lookup: (name: string) => ClassDecl | null, depth = 0): Json {
-  const t = bareType(type);
+/** Built-in values need no source lookup, even when a DTO repeats the same field type many times. */
+function builtinValue(t: string): Json | undefined {
   if (NUMBER.test(t)) return 0;
   if (BOOLEAN.test(t)) return false;
   // Jackson encodes primitive byte arrays as Base64 strings.
   if (STRING.test(t) || t === "byte[]" || t === "ByteArray") return "";
   if (COLLECTION.test(t)) return [];
   if (MAP.test(t) || t === "Object" || t === "Any" || !t) return {};
+  return undefined;
+}
+
+/** Placeholder value for a field / body of `type`; classes found by `lookup` get their properties (one level deep for nested ones). */
+export function skeleton(type: string, lookup: (name: string) => ClassDecl | null, depth = 0): Json {
+  const t = bareType(type);
+  const value = builtinValue(t);
+  if (value !== undefined) return value;
   const cls = lookup(t.replace(/<.*$/, ""));
   if (!cls || depth > 1) return {};
   // Superclass properties first, as Jackson writes them.
@@ -180,6 +187,7 @@ export function skeleton(type: string, lookup: (name: string) => ClassDecl | nul
     if (!parent || chain.includes(parent)) break;
     chain.unshift((c = parent));
   }
+  // JSON property names such as "constructor" must not collide with the object prototype.
   const obj: { [k: string]: Json } = Object.create(null);
   for (const c of chain) {
     for (const p of c.ctorParams) if (!(p.name in obj)) obj[p.name] = skeleton(p.type, lookup, depth + 1);
@@ -322,7 +330,7 @@ export async function findHost(
 export async function bodyLookup(
   sourcePath: string,
   file: SourceFile,
-  endpoints: Endpoint[],
+  endpoints: Pick<Endpoint, "bodyType">[],
   fs: SourceReader,
 ): Promise<(name: string) => ClassDecl | null> {
   const known = new Map<string, ClassDecl>();
@@ -346,7 +354,7 @@ export async function bodyLookup(
   const readAt = async (path: string) => {
     const text = await fs.read(path).catch(() => null);
     if (text === null) return null;
-    const loaded = { path, file: parseSource(text) };
+    const loaded = { path, file: parseSource(text, path.endsWith(".kt")) };
     add(loaded);
     return loaded;
   };
@@ -359,7 +367,9 @@ export async function bodyLookup(
       ? [imported.split(".").slice(0, -1).join(".")]
       : [from.file.packageName, ...from.file.imports.filter((i) => i.endsWith(".*")).map((i) => i.slice(0, -2))];
     const root = sourceRoot(from.path, from.file);
-    const dirs = new Set([...packages.map((p) => (p ? `${root}/${p.replace(/\./g, "/")}` : root)), dirname(from.path)]);
+    const dirs = new Set(packages.map((p) => (p ? `${root}/${p.replace(/\./g, "/")}` : root)));
+    // A same-named sibling must not shadow an explicit import from another source root.
+    if (!imported) dirs.add(dirname(from.path));
     for (const d of dirs)
       for (const x of ext) {
         // oxlint-disable-next-line no-await-in-loop -- stop at the first candidate that exists; readAt feeds the shared class map
@@ -391,9 +401,12 @@ export async function bodyLookup(
       const c = known.get(current);
       if (!c || !loaded) break;
       if (depth > 0)
-        for (const p of [...c.ctorParams, ...c.fields.filter((f) => !f.isStatic)])
+        for (const p of [...c.ctorParams, ...c.fields.filter((f) => !f.isStatic)]) {
+          const type = bareType(p.type);
+          if (builtinValue(type) !== undefined) continue;
           // oxlint-disable-next-line no-await-in-loop -- property types share the known/origins maps and the depth budget
-          await loadWithProperties(typeName(p.type), loaded, depth - 1);
+          await loadWithProperties(typeName(type), loaded, depth - 1);
+        }
       [current, at] = [c.superclass && typeName(c.superclass), loaded];
     }
   };

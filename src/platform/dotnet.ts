@@ -61,7 +61,7 @@ export interface DotnetWorkspace {
 export function dotnetLaunchArgs(params: Readonly<Record<string, string>>, windows: boolean): string[] {
   const override = params.programArgs?.trim() ? params.programArgs : undefined;
   const text = override ?? params.profileArgs ?? "";
-  return windows && params.profileExecutable ? parseWindowsArgs(text, override !== undefined) : parseArgs(text);
+  return windows ? parseWindowsArgs(text, override !== undefined) : parseArgs(text);
 }
 
 export function dotnetConfig(args: string[], cwd: string): RunConfig {
@@ -329,6 +329,16 @@ export function projectItems(
   return { itemNames: [...names.values()], linkedItems: [...linked.values()] };
 }
 
+/**
+ * The first named framework of a `TargetFrameworks` list. The list may start with a separator
+ * when it is built by appending (`$(ExtraFrameworks);net8.0` evaluates to `;net8.0`).
+ */
+const firstFramework = (list?: string) =>
+  list
+    ?.split(";")
+    .map((f) => f.trim())
+    .find(Boolean);
+
 export async function evaluateProject(
   path: string,
   configuration = "Debug",
@@ -351,8 +361,8 @@ export async function evaluateProject(
     ),
   );
   const p = data.Properties ?? {};
-  if (!framework && p.TargetFrameworks)
-    return evaluateProject(path, configuration, p.TargetFrameworks.split(";")[0], signal);
+  const first = firstFramework(p.TargetFrameworks);
+  if (!framework && first) return evaluateProject(path, configuration, first, signal);
   const packages = (data.Items?.PackageReference ?? []).map((x) => ({
     id: String(x.Identity),
     version: String(x.Version ?? ""),

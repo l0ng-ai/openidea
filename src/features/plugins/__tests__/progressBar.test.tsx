@@ -1,9 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setContext } from "@/platform/context";
-import { BackgroundTasksHost, StatusBar, TaskStatus } from "@/workbench/StatusBar";
+import { beginTermination, endTermination, TerminationOverlay } from "@/features/app/termination";
+import { BackgroundTasksHost, showBackgroundTasks, StatusBar, TaskStatus } from "@/workbench/StatusBar";
 import { useProject } from "@/platform/project";
-import { provideProgressRenderer, registerStatusItem } from "@/workbench/contributions";
+import { provideProgressRenderer, registerStatusItem, TASK_LIST_SKIN_LIMIT } from "@/workbench/contributions";
 import { removeTask, upsertTask, useTasks } from "@/workbench/tasks";
 import { createMemoryPluginsBackend, setPluginsBackend } from "../backend";
 import { FRAME_TAG } from "../views/frame";
@@ -281,31 +282,118 @@ it("waits for the new frame when the status widget moves into and out of overflo
   expect(returned.parentElement?.dataset.ready).toBe("false");
 });
 
-it("sends live changes to the IDE reduce-motion preference", async () => {
-  setPluginsBackend({ ...createMemoryPluginsBackend([]), webPageUrl: async () => "about:blank" });
+it("does not run skin frames and falls back to native progress when reduce-motion is on", async () => {
+  const root = document.documentElement;
+  disposers.push(() => root.removeAttribute("data-reduce-motion"));
+  root.toggleAttribute("data-reduce-motion", true);
+  const webPageUrl = vi.fn(async () => "about:blank");
+  setPluginsBackend({ ...createMemoryPluginsBackend([]), webPageUrl });
   disposers.push(projectProgressBar("skin.first", decl));
-  upsertTask(task);
+  upsertTask({ ...task, fraction: 0.5 });
   const { container } = render(<TaskStatus />);
+  const bar = () => screen.getByRole("progressbar", { name: task.title });
+  expect(bar().getAttribute("aria-valuenow")).toBe("50");
+  expect(container.querySelector("iframe")).toBeNull();
+  expect(webPageUrl).not.toHaveBeenCalled();
+
+  act(() => {
+    root.removeAttribute("data-reduce-motion");
+  });
   const frame = await waitFor(() => {
     const node = container.querySelector("iframe");
     expect(node).not.toBeNull();
     return node!;
   });
-  const receive = vi.spyOn(frame.contentWindow!, "postMessage");
-  const root = document.documentElement;
-  disposers.push(() => root.removeAttribute("data-reduce-motion"));
-  for (const reduce of [true, false]) {
-    root.toggleAttribute("data-reduce-motion", reduce);
-    await waitFor(() =>
-      expect(receive).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          theme: expect.objectContaining({
-            vars: expect.objectContaining({ "--openidea-reduce-motion": reduce ? "1" : "0" }),
-          }),
-        }),
-        "*",
-        [],
-      ),
-    );
+  setFrameReady(frame, loadDocument(frame).version);
+  expect(bar().contains(frame)).toBe(true);
+
+  act(() => {
+    root.toggleAttribute("data-reduce-motion", true);
+  });
+  await waitFor(() => {
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(bar().getAttribute("aria-valuenow")).toBe("50");
+  });
+});
+
+it("skins task-list rows independently up to the concurrent frame limit", async () => {
+  setPluginsBackend({ ...createMemoryPluginsBackend([]), webPageUrl: async () => "about:blank" });
+  disposers.push(
+    projectProgressBar("skin.status", decl),
+    projectProgressBar("skin.list", { ...decl, surfaces: ["task-list"] }),
+  );
+  const total = TASK_LIST_SKIN_LIMIT + 2;
+  for (let i = 1; i <= total; i++) {
+    upsertTask({
+      id: `task-${i}`,
+      title: `Task ${i}`,
+      message: `Step ${i}`,
+      fraction: i / 10,
+      done: false,
+      cancel: () => removeTask(`task-${i}`),
+    });
   }
+  render(
+    <>
+      <TaskStatus />
+      <BackgroundTasksHost />
+    </>,
+  );
+  const statusFrame = await waitFor(() => {
+    const node = document.querySelector<HTMLIFrameElement>('iframe[data-plugin-webview="skin.status"]');
+    expect(node).not.toBeNull();
+    return node!;
+  });
+  expect(statusFrame.parentElement?.dataset.surface).toBe("status-bar");
+  expect(document.querySelectorAll('iframe[data-plugin-webview="skin.list"]').length).toBe(0);
+
+  act(() => showBackgroundTasks());
+  const popup = screen.getByRole("dialog", { name: "Background tasks" });
+  const listFrames = await waitFor(() => {
+    const nodes = popup.querySelectorAll<HTMLIFrameElement>('iframe[data-plugin-webview="skin.list"]');
+    expect(nodes.length).toBe(TASK_LIST_SKIN_LIMIT);
+    return [...nodes];
+  });
+  for (const frame of listFrames) {
+    expect(frame.parentElement?.dataset.surface).toBe("task-list");
+    setFrameReady(frame, loadDocument(frame).version);
+  }
+  for (let i = 1; i <= total; i++) {
+    const bar = popup.querySelector(`[role="progressbar"][aria-label="Task ${i}"]`)!;
+    expect(bar.getAttribute("aria-valuenow")).toBe(String(i * 10));
+    expect(bar.querySelector("iframe") !== null).toBe(i <= TASK_LIST_SKIN_LIMIT);
+  }
+
+  fireEvent.click(screen.getByRole("button", { name: "Cancel Task 1" }));
+  await waitFor(() => {
+    const nodes = popup.querySelectorAll<HTMLIFrameElement>('iframe[data-plugin-webview="skin.list"]');
+    expect(nodes.length).toBe(TASK_LIST_SKIN_LIMIT);
+  });
+  const promoted = popup.querySelectorAll<HTMLIFrameElement>('iframe[data-plugin-webview="skin.list"]')[
+    TASK_LIST_SKIN_LIMIT - 1
+  ]!;
+  setFrameReady(promoted, loadDocument(promoted).version);
+  const promotedBar = popup.querySelector(`[role="progressbar"][aria-label="Task ${TASK_LIST_SKIN_LIMIT + 1}"]`)!;
+  expect(promotedBar.contains(promoted)).toBe(true);
+});
+
+it("skins modal-dialog progress bars only when a skin opts into modal-dialog", async () => {
+  setPluginsBackend({ ...createMemoryPluginsBackend([]), webPageUrl: async () => "about:blank" });
+  const offStatus = projectProgressBar("skin.status", decl);
+  disposers.push(offStatus, () => endTermination());
+  act(() => beginTermination(["dev-server"], () => {}));
+  render(<TerminationOverlay />);
+  expect(screen.getByRole("progressbar", { name: "Terminating" })).toBeTruthy();
+  expect(document.querySelector('iframe[data-plugin-webview="skin.status"]')).toBeNull();
+
+  const offDialog = projectProgressBar("skin.modal", { ...decl, surfaces: ["modal-dialog"] });
+  disposers.push(offDialog);
+  const frame = await waitFor(() => {
+    const node = document.querySelector<HTMLIFrameElement>('iframe[data-plugin-webview="skin.modal"]');
+    expect(node).not.toBeNull();
+    return node!;
+  });
+  expect(frame.parentElement?.dataset.surface).toBe("modal-dialog");
+  setFrameReady(frame, loadDocument(frame).version);
+  expect(screen.getByRole("progressbar", { name: "Terminating 'dev-server'" }).contains(frame)).toBe(true);
 });

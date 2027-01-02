@@ -2,9 +2,10 @@
 import clsx from "clsx";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { McpProbeResult, McpServer, McpSignIn } from "@/bindings";
+import type { TakeAddress } from "@/platform/browserSignIn";
 import { formatMessage, useTx } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
-import { Button, Icon, Spinner, T } from "@/ui";
+import { Button, Icon, Input, Spinner, T } from "@/ui";
 import { masterStyles } from "./AgentMasterDetail";
 import { useAgentErrorText } from "./agentErrorText";
 import type { McpBackend } from "./mcpModel";
@@ -14,6 +15,8 @@ import styles from "./McpServers.module.css";
 interface Attempt {
   /** The page in the browser, once it is known. */
   url?: string;
+  /** Takes the address the browser ended up at, when it can't come back to this window. */
+  take?: TakeAddress;
   abort?: AbortController;
   error?: string;
 }
@@ -62,7 +65,7 @@ export function useMcpSignIns(
       };
       show({ abort });
       try {
-        setSignIns(await backend.signIn(server.id, (url) => show({ url, abort }), abort.signal));
+        setSignIns(await backend.signIn(server.id, (url, take) => show({ url, take, abort }), abort.signal));
         show(undefined);
         onSignedIn(server);
       } catch (e: unknown) {
@@ -94,7 +97,7 @@ export function McpSignInSection({
   signIns,
   attempt,
   probe,
-  canOpenBrowser,
+  canSignIn,
   onSignIn,
   onSignOut,
 }: {
@@ -102,8 +105,8 @@ export function McpSignInSection({
   signIns: readonly McpSignIn[];
   attempt?: Attempt;
   probe?: McpProbeResult;
-  /** The browser can come back to this window's computer. */
-  canOpenBrowser: boolean;
+  /** The phone app can't finish a sign-in. */
+  canSignIn: boolean;
   onSignIn: () => void;
   onSignOut: () => void;
 }) {
@@ -155,14 +158,15 @@ export function McpSignInSection({
             <T>Sign Out</T>
           </Button>
         ) : (
-          canOpenBrowser && (
+          canSignIn && (
             <Button size="small" variant={needed ? "primary" : undefined} onClick={onSignIn}>
               <T>Sign In…</T>
             </Button>
           )
         )}
       </div>
-      {!canOpenBrowser && !signedIn && (
+      {attempt?.take && <AddressForm key={attempt.url} take={attempt.take} />}
+      {!canSignIn && !signedIn && (
         <div className={clsx(masterStyles.callout, masterStyles.calloutInfo)}>
           <Icon name="info" size={14} />
           <span>
@@ -177,5 +181,55 @@ export function McpSignInSection({
         </div>
       )}
     </div>
+  );
+}
+
+/** Where the user brings the address the browser was sent to after the sign-in. */
+function AddressForm({ take }: { take: TakeAddress }) {
+  const tx = useTx();
+  const [address, setAddress] = useState("");
+  const [refused, setRefused] = useState(false);
+  return (
+    <form
+      className={styles.signInAddress}
+      onSubmit={(e) => {
+        e.preventDefault();
+        setRefused(!take(address));
+      }}
+    >
+      <p>
+        <T>
+          After you confirm there, the browser shows that it can't open a page at 127.0.0.1. Copy the address of that
+          page and paste it here.
+        </T>
+      </p>
+      <div className={styles.signInRow}>
+        <Input
+          className={styles.signInAddressInput}
+          mono
+          aria-label={tx("Address of the page")}
+          placeholder="http://127.0.0.1:…/callback?…"
+          value={address}
+          invalid={refused}
+          onChange={(e) => {
+            setAddress(e.target.value);
+            setRefused(false);
+          }}
+        />
+        <Button size="small" type="submit" variant="primary" disabled={!address.trim()}>
+          <T>Finish Sign-In</T>
+        </Button>
+      </div>
+      {refused && (
+        <div className={clsx(masterStyles.callout, masterStyles.calloutError)} role="alert">
+          <Icon name="error" size={14} />
+          <span>
+            <T>
+              This is not the address this sign-in ended at. Copy the whole address, starting with http://127.0.0.1.
+            </T>
+          </span>
+        </div>
+      )}
+    </form>
   );
 }

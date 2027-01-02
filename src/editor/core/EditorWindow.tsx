@@ -10,11 +10,12 @@ import { EDITOR_READY, installAuxCloseGuard, type EditorReadyResult } from "@/pl
 import { setContext } from "@/platform/context";
 import { logError } from "@/platform/errorLog";
 import { t, tx } from "@/platform/i18n";
+import { loadHighlightingLevels } from "@/platform/highlightingLevels";
 import { isImeKey } from "@/platform/ime";
 import { commands, type EditorLaunch } from "@/platform/ipc";
 import { keyClaimed } from "@/platform/keymap";
 import { basename, useProject } from "@/platform/project";
-import { restoreRemote } from "@/platform/remote";
+import { projectLocation, restoreRemote } from "@/platform/remote";
 import { usePlatform } from "@/platform/platformInfo";
 import { Spinner, T, isPopupOpen } from "@/ui";
 import { editorService, notifications, useContributions, type EditorInput } from "@/workbench/contributions";
@@ -136,6 +137,7 @@ export function activateEditorWindow(parent: string): () => void {
       projectName = project.name;
       // Other editor kinds read the project; the controller leaves its saved tabs to the main window.
       useProject.setState(input ? { project, settings: project.settings } : { settings: project.settings });
+      loadHighlightingLevels(projectLocation(project.root));
       setContext("projectOpen", true);
       if (input) {
         const prepare = useContributions.getState().editorKinds.get(input.kind)?.prepareWindowInput;

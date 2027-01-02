@@ -6,8 +6,9 @@
  * `{% comment %}` / `{% verbatim %}` content are skipped by the template scan.
  */
 import type { Completion, CompletionContext, CompletionResult } from "@codemirror/autocomplete";
-import { EditorState, type Extension } from "@codemirror/state";
+import { EditorState, type Extension, type Text } from "@codemirror/state";
 import type { EditorDocContext } from "@/editor/api";
+import { templateText, templateTree } from "./templateSnapshot";
 import { DJANGO_BUNDLED_LIBRARIES, matchesLibrary, templateLibraries, type TemplateLibrary } from "./templatetags";
 import {
   DJANGO_BUILTIN_FILTERS,
@@ -129,13 +130,27 @@ function displayLibraryName(token: string, libraries: readonly TemplateLibrary[]
   return bundled?.name ?? token;
 }
 
+const loadsByDoc = new WeakMap<Text, TemplateLoadUsage[]>();
+
+/** The `{% load %}` events of a snapshot, parsed once and shared by repeat completer queries. */
+function templateLoads(doc: Text): TemplateLoadUsage[] {
+  let loads = loadsByDoc.get(doc);
+  if (!loads) {
+    const text = templateText(doc);
+    loads = /\{%-?\s*load\b/.test(text)
+      ? parseTemplateUsage(text, templateTree(doc)).events.filter(
+          (event): event is TemplateLoadUsage => event.kind === "load",
+        )
+      : [];
+    loadsByDoc.set(doc, loads);
+  }
+  return loads;
+}
+
 /** The tag and filter names that the `{% load %}` tags ending at or before `pos` load. */
-async function loadedNamesBefore(text: string, pos: number, ctx: CompletionContext): Promise<LoadedNames | null> {
+async function loadedNamesBefore(doc: Text, pos: number, ctx: CompletionContext): Promise<LoadedNames | null> {
   const loaded: LoadedNames = { tags: new Map(), filters: new Map() };
-  if (!/\{%-?\s*load\b/.test(text)) return loaded;
-  const loads = parseTemplateUsage(text).events.filter(
-    (event): event is TemplateLoadUsage => event.kind === "load" && event.to <= pos,
-  );
+  const loads = templateLoads(doc).filter((event) => event.to <= pos);
   if (!loads.length) return loaded;
   const libraries = await templateLibraries().catch(() => []);
   if (ctx.aborted) return null;
@@ -189,13 +204,13 @@ function namedOptions(
 /** Completion of Django template tag names, filter names and `{% load %}` library names. */
 export async function templateTagFilterCompletion(ctx: CompletionContext): Promise<CompletionResult | null> {
   if (ctx.aborted) return null;
-  const text = ctx.state.doc.toString();
   const element = elementAt(parsedTemplateVariables(ctx.state.doc), ctx.pos);
   if (!element) return null;
+  const text = templateText(ctx.state.doc);
 
   const tag = tagSite(element, ctx.pos);
   if (tag) {
-    const loaded = await loadedNamesBefore(text, ctx.pos, ctx);
+    const loaded = await loadedNamesBefore(ctx.state.doc, ctx.pos, ctx);
     if (!loaded) return null;
     return {
       from: tag.from,
@@ -206,7 +221,7 @@ export async function templateTagFilterCompletion(ctx: CompletionContext): Promi
 
   const filter = filterSite(text, element, ctx.pos);
   if (filter) {
-    const loaded = await loadedNamesBefore(text, ctx.pos, ctx);
+    const loaded = await loadedNamesBefore(ctx.state.doc, ctx.pos, ctx);
     if (!loaded) return null;
     return {
       from: filter.from,

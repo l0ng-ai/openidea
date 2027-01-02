@@ -11,6 +11,11 @@ import { setContext } from "@/platform/context";
 import { insideAnyOf, ipcPath, isSameOrInside } from "@/platform/paths";
 import { movedPath, onFilesMoved, pendingFileMoves } from "@/platform/fileOps";
 import { basename, dirname, provideProjectDraftFlush, useProject } from "@/platform/project";
+import {
+  installHighlightingLevelsSync,
+  loadHighlightingLevels,
+  moveHighlightingLevels,
+} from "@/platform/highlightingLevels";
 import { editorPrefs } from "@/platform/editorSettings";
 import {
   _emitEditorEvent,
@@ -508,6 +513,7 @@ export class EditorController implements SlotHost {
     tabOptions.activateOnClose = editorPrefs().tabs.activateOnClose as typeof tabOptions.activateOnClose;
     let prevSettings = useProject.getState().settings;
     let prevScope = projectLocation(useProject.getState().project?.root);
+    loadHighlightingLevels(prevScope);
     let prevLight = useProject.getState().lightEdit;
     this.disposers.push(
       useProject.subscribe((s, previous) => {
@@ -522,6 +528,7 @@ export class EditorController implements SlotHost {
         if (scope !== prevScope || s.lightEdit !== prevLight || (s.opening && s.project !== previous.project)) {
           const oldScope = prevScope;
           prevScope = scope;
+          loadHighlightingLevels(scope);
           prevLight = s.lightEdit;
           this.saveSession();
           const carriedFrom = takeTransportSwitchSource();
@@ -629,6 +636,12 @@ export class EditorController implements SlotHost {
         this.vimNav.movePaths(moved);
         this.edits.movePaths(moved);
         moveTextEditorWrapperOverrides(moved);
+        moveHighlightingLevels(moved);
+      }),
+    );
+    this.disposers.push(
+      installHighlightingLevelsSync((path, level) => {
+        for (const slot of this.manager.get(path)?.slots ?? []) slot.applyHighlightingLevel(level);
       }),
     );
     if (this.manager.backend.onDiskConflict)
@@ -693,6 +706,7 @@ export class EditorController implements SlotHost {
     clearTextEditorWrapperOverrides();
     this.selectionRequests.clear();
     this.manager.stop();
+    loadHighlightingLevels(null);
     useTabs.setState(initialTabsState(), true);
     useStandaloneEditor.setState({ title: null });
     void this.releaseDocuments(documents.values()).catch((e) => this.documentError(e));

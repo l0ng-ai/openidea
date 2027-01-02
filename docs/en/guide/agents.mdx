@@ -263,7 +263,7 @@ An HTTP or SSE server that uses OAuth has **Sign In…** on its page in **Extern
 - A server with its own `Authorization` header uses that header and has no sign-in. A project server has to be approved first.
 - **Sign Out** and deleting the server forget the sign-in and ask the authorization server to end it.
 
-The authorization server has to register apps automatically (dynamic client registration) and support PKCE. Otherwise add an `Authorization` header with a token from the service. In a browser (`openidea-server --web`) and in the phone app you can use a sign-in, but not start one.
+The authorization server has to register apps automatically (dynamic client registration) and support PKCE. Otherwise add an `Authorization` header with a token from the service. In a browser (`openidea-server --web`), the sign-in can't come back to OpenIDEA by itself: after you confirm, the browser shows an error for a page at `127.0.0.1`. Copy the address of that page, paste it on the server's page and click **Finish Sign-In**. In the phone app you can use a sign-in, but not start one.
 
 ### Agent skills
 

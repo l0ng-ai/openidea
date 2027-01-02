@@ -4846,6 +4846,7 @@ async fn library_classes_in_jars_open_as_their_source_or_decompiled() {
     let r = |l: u32, c0: u32, c1: u32| json!({"start":{"line":l,"character":c0},"end":{"line":l,"character":c1}});
 
     let mut caps = incremental_caps();
+    caps["workspace"] = json!({ "textDocumentContent": { "schemes": ["jar"] } });
     caps["executeCommandProvider"] = json!({ "commands": ["decompile"] });
     let h = harness_for("kotlin", "kt", &[("kotlin-lsp", caps)], &[]);
     let (doc, _) = h.open("Main.kt", "fun main(args: Array<String>) {\n    runApplication<App>(*args)\n}\n");
@@ -4879,6 +4880,7 @@ async fn library_classes_in_jars_open_as_their_source_or_decompiled() {
     let vd = h.mgr.virtual_document(&thing).await.unwrap();
     assert_eq!(vd.text, "package acme\n\nclass Thing");
     let asked = s.requested("workspace/executeCommand");
+    assert!(s.requested("workspace/textDocumentContent").is_empty());
     assert_eq!(asked[0], json!({ "command": "decompile", "arguments": [thing] }));
 }
 
