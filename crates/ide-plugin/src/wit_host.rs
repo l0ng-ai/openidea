@@ -6433,23 +6433,6 @@ impl bindings::openidea::plugin::ssh::Host for StoreData {
             })
             .map_err(to_wit))
     }
-
-    fn open_terminal(
-        &mut self,
-        project: Resource<ProjectRes>,
-        host_id: String,
-        directory: Option<String>,
-    ) -> Fallible<()> {
-        if let Err(e) = self.require(Capability::SshRead) {
-            return Ok(Err(e));
-        }
-        if let Err(e) = self.require_window() {
-            return Ok(Err(e));
-        }
-        let root = self.table.get(&project)?.root.clone();
-        let client = self.invocation.client.clone().unwrap_or_default();
-        Ok(self.host.ssh_open_terminal(&root, &client, &host_id, directory.as_deref()).map_err(to_wit))
-    }
 }
 /// The longest method name and params a plugin may send a language server.
 const MAX_LSP_METHOD: usize = 256;

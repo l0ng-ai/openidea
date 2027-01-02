@@ -232,7 +232,7 @@ pub struct PluginSshHostGrant {
     pub id: String,
     pub name: String,
     pub label: String,
-    /// True if the SSH configuration has since been deleted from Settings.
+    /// True if the SSH configuration has since been deleted or its host/port/user changed.
     pub missing: bool,
 }
 
@@ -406,9 +406,6 @@ pub enum PluginEvent {
     /// Open the IDE's native table data grid in the invoking window (API 1.21).
     #[serde(rename_all = "camelCase")]
     OpenDatabaseTable { plugin_id: String, source_id: String, catalog: Option<String>, schema: String, table: String },
-    /// Open the IDE's native SSH terminal tab in the invoking window (API 1.28).
-    #[serde(rename_all = "camelCase")]
-    OpenSshTerminal { plugin_id: String, host_id: String, directory: Option<String> },
     /// Open a plugin-started task in the invoking window's Agents window (API 1.21):
     /// created unsent, with `prompt` in its message field for the user to review and send.
     #[serde(rename_all = "camelCase")]
@@ -649,7 +646,6 @@ impl PluginEvent {
             | Self::ConsoleRulesChanged { plugin_id, .. }
             | Self::OpenDatabaseConsole { plugin_id, .. }
             | Self::OpenDatabaseTable { plugin_id, .. }
-            | Self::OpenSshTerminal { plugin_id, .. }
             | Self::ConsoleLinksChanged { plugin_id, .. }
             | Self::OutputChanged { plugin_id, .. }
             | Self::RevealOutput { plugin_id, .. }

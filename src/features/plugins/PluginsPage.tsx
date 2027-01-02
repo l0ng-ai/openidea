@@ -927,7 +927,7 @@ function SshHostRow({
       </div>
       <p className={styles.capabilityDescription}>
         {entry.missing
-          ? tx("This SSH configuration was removed from Settings. Remove this entry to revoke it.")
+          ? tx("This SSH configuration was removed or changed in Settings. Remove this entry to revoke it.")
           : tx("Allowed when the plugin asked to use this SSH host. Remove it to be asked again.")}
       </p>
       <div className={styles.programPermission}>

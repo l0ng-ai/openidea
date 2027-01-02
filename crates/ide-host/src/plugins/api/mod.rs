@@ -1240,8 +1240,8 @@ pub(super) struct Shared {
     program_reviews: Mutex<HashMap<ReviewKey, ReviewGate>>,
     pub net_hosts_session_only: AtomicBool,
     session_net_hosts: Mutex<HashMap<String, BTreeSet<String>>>,
-    /// Saved SSH host ids approved for the current session only (remote hosts).
-    pub(super) session_ssh_hosts: Mutex<HashMap<String, BTreeSet<String>>>,
+    /// Saved SSH host approvals kept for the current session only: plugin → host id → approved machine.
+    pub(super) session_ssh_hosts: Mutex<HashMap<String, BTreeMap<String, ide_extension::ledger::SshHostGrant>>>,
     /// Setting-derived approvals kept for the session only (remote hosts),
     /// plugin → `net:setting:` grant → its approved hosts.
     pub(super) session_setting_hosts: Mutex<HashMap<String, BTreeMap<String, BTreeSet<String>>>>,
@@ -3098,18 +3098,19 @@ impl HostApi for PluginApi {
         }
         let host = self.ssh_host(root, client)?;
         let config = host.ssh.config(host_id).map_err(super::ssh::error)?;
+        let target = ide_extension::ledger::SshHostGrant::new(&config.host, config.port, &config.user);
         let (allow_sftp, allow_exec) = {
             let ledger = self.shared.ledger.lock();
             let Some(grant) = ledger.get(subject) else { return Ok(None) };
             if !grant.confirmed || !grant.has(&cap) {
                 return Ok(None);
             }
-            if grant.ssh_hosts.contains(host_id) {
+            if grant.ssh_hosts.get(host_id) == Some(&target) {
                 return Ok(Some(true));
             }
             (grant.has(&Capability::SshSftp), grant.has(&Capability::SshExec))
         };
-        if self.shared.session_ssh_hosts.lock().get(self.id()).is_some_and(|hosts| hosts.contains(host_id)) {
+        if self.shared.session_ssh_hosts.lock().get(self.id()).and_then(|hosts| hosts.get(host_id)) == Some(&target) {
             return Ok(Some(true));
         }
         let Some(client) = client else { return Ok(None) };
@@ -3137,7 +3138,13 @@ impl HostApi for PluginApi {
             Prompt::SshPermission { host_id: host_id.to_owned(), name, label, allow_sftp, allow_exec, session_only },
             cancel,
         );
+        // Re-check that the configuration still points to the same machine shown in the prompt.
+        let still_matches = host.ssh.config(host_id).is_ok_and(|now| target.matches(&now.host, now.port, &now.user));
         let result = match answer {
+            Ok(Some(keys)) if !still_matches => {
+                let _ = keys;
+                Ok(None)
+            }
             Ok(Some(keys)) if keys == ["session"] || keys == ["always"] => {
                 let mut ledger = self.shared.ledger.lock();
                 if cancel.is_cancelled() {
@@ -3149,9 +3156,12 @@ impl HostApi for PluginApi {
                             .lock()
                             .entry(self.id().into())
                             .or_default()
-                            .insert(host_id.to_owned());
+                            .insert(host_id.to_owned(), target);
                     } else {
-                        ledger.remember_ssh_host(subject, host_id);
+                        ledger.remember_ssh_host(subject, host_id, target);
+                        if let Some(session_hosts) = self.shared.session_ssh_hosts.lock().get_mut(self.id()) {
+                            session_hosts.remove(host_id);
+                        }
                         if let Err(e) = ledger.save() {
                             tracing::warn!("saving plugin grants: {e}");
                         }
@@ -3276,28 +3286,6 @@ impl HostApi for PluginApi {
         self.require_api("ssh", 28)?;
         let host = self.ssh_host(root, client)?;
         host.runtime.block_on(super::ssh::exec(&host.ssh, req, cancel, timeout))
-    }
-    fn ssh_open_terminal(
-        &self,
-        root: &Path,
-        client: &str,
-        host_id: &str,
-        directory: Option<&str>,
-    ) -> Result<(), HostError> {
-        self.require_api("ssh", 28)?;
-        super::ssh::validate_host_id(host_id)?;
-        let directory = super::ssh::validate_optional_dir(directory)?;
-        let host = self.ssh_host(root, Some(client))?;
-        host.ssh.config(host_id).map_err(super::ssh::error)?;
-        self.shared.sink.emit(
-            Some(client),
-            PluginEvent::OpenSshTerminal {
-                plugin_id: self.id().to_owned(),
-                host_id: host_id.to_owned(),
-                directory: directory.map(str::to_owned),
-            },
-        );
-        Ok(())
     }
     fn database_upsert(&self, root: &Path, source: ide_plugin::PluginDataSource) -> Result<(), HostError> {
         let (host, db) = self.database_host(root)?;

@@ -330,7 +330,6 @@ struct State {
     ssh_remote_files: BTreeMap<(String, String), Vec<u8>>,
     ssh_remote_dirs: BTreeSet<(String, String)>,
     ssh_exec_results: BTreeMap<(String, String), SshExecResult>,
-    ssh_opened_terminals: Vec<(String, String, Option<String>)>,
     lsp_responses: BTreeMap<(String, String), String>,
     lsp_requests: Vec<MockServerMessage>,
     lsp_notifications: Vec<MockServerMessage>,
@@ -550,10 +549,6 @@ impl MockHost {
     /// Remote files written or uploaded via mock SFTP on `host_id`.
     pub fn ssh_remote_file(&self, host_id: &str, remote_path: &str) -> Option<Vec<u8>> {
         self.state.borrow().ssh_remote_files.get(&(host_id.into(), remote_path.into())).cloned()
-    }
-    /// SSH terminals opened via [`crate::Project::ssh_open_terminal`] (`(root, host_id, directory)`).
-    pub fn ssh_opened_terminals(&self) -> Vec<(String, String, Option<String>)> {
-        self.state.borrow().ssh_opened_terminals.clone()
     }
     /// Supplies search responses without duplicating the IDE search engine.
     pub fn on_search(&self, handler: impl Fn(&TextQuery, u32) -> Result<TextSearch, Error> + 'static) {
@@ -4422,19 +4417,6 @@ pub mod current {
                 .get(&(req.host_id.clone(), req.command.clone()))
                 .cloned()
                 .ok_or_else(|| Error::Failed(format!("no mock SSH exec result for `{}`", req.command)))
-        })
-    }
-    pub fn ssh_open_terminal(project: &ProjectRes, host_id: &str, directory: Option<&str>) -> Result<(), Error> {
-        with(|s| {
-            require(s, "ssh.read")?;
-            if s.restricted {
-                return Err(Error::Denied("project is not trusted".into()));
-            }
-            if !s.ssh_hosts.iter().any(|h| h.id == host_id) {
-                return Err(Error::NotFound(format!("no SSH configuration {host_id}")));
-            }
-            s.ssh_opened_terminals.push((project.root.clone(), host_id.into(), directory.map(str::to_owned)));
-            Ok(())
         })
     }
     /// The host's rule: only a server's own methods, none of LSP's.

@@ -1751,7 +1751,7 @@ impl PluginHost {
         {
             let mut session = self.shared.session_ssh_hosts.lock();
             if let Some(hosts) = session.get_mut(id) {
-                removed |= hosts.remove(host_id);
+                removed |= hosts.remove(host_id).is_some();
                 if hosts.is_empty() {
                     session.remove(id);
                 } else {
@@ -4935,29 +4935,35 @@ impl PluginHost {
                     && ((g.has(&Capability::SshSftp) && m.declares(&Capability::SshSftp))
                         || (g.has(&Capability::SshExec) && m.declares(&Capability::SshExec)))
             });
-            let mut ids: std::collections::BTreeSet<String> = if has_ssh_cap {
-                grant.as_ref().map(|g| g.ssh_hosts.iter().cloned().collect()).unwrap_or_default()
+            let mut granted: std::collections::BTreeMap<String, ide_extension::ledger::SshHostGrant> = if has_ssh_cap {
+                grant.as_ref().map(|g| g.ssh_hosts.clone()).unwrap_or_default()
             } else {
-                std::collections::BTreeSet::new()
+                std::collections::BTreeMap::new()
             };
-            if has_ssh_cap && let Some(session_ids) = self.shared.session_ssh_hosts.lock().get(&m.id) {
-                ids.extend(session_ids.iter().cloned());
+            if has_ssh_cap && let Some(session_hosts) = self.shared.session_ssh_hosts.lock().get(&m.id) {
+                for (host_id, target) in session_hosts {
+                    granted.insert(host_id.clone(), target.clone());
+                }
             }
             let ssh_mgr = self.shared.workspace().and_then(|w| w.database_host()).map(|h| h.ssh.clone());
-            ids.into_iter()
-                .map(|host_id| match ssh_mgr.as_ref().and_then(|mgr| mgr.config(&host_id).ok()) {
-                    Some(cfg) => types::PluginSshHostGrant {
+            granted
+                .into_iter()
+                .map(|(host_id, target)| match ssh_mgr.as_ref().and_then(|mgr| mgr.config(&host_id).ok()) {
+                    Some(cfg) if target.matches(&cfg.host, cfg.port, &cfg.user) => types::PluginSshHostGrant {
                         id: host_id,
                         name: if cfg.name.trim().is_empty() { cfg.label() } else { cfg.name.clone() },
                         label: cfg.label(),
                         missing: false,
                     },
-                    None => types::PluginSshHostGrant {
-                        id: host_id.clone(),
-                        name: host_id,
-                        label: String::new(),
-                        missing: true,
-                    },
+                    _ => {
+                        let label = target.label();
+                        types::PluginSshHostGrant {
+                            id: host_id.clone(),
+                            name: if label.is_empty() { host_id } else { label.clone() },
+                            label,
+                            missing: true,
+                        }
+                    }
                 })
                 .collect()
         };

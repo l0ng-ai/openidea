@@ -1509,9 +1509,6 @@ mod imp {
             elapsed_ms: r.elapsed_ms,
         })
     }
-    pub fn ssh_open_terminal(project: &ProjectRes, host_id: &str, directory: Option<&str>) -> Result<(), Error> {
-        wit::ssh::open_terminal(project, host_id, directory).map_err(error)
-    }
     pub fn lsp_request(
         project: &ProjectRes,
         server: &str,
@@ -2394,10 +2391,6 @@ impl Project {
     /// Executes a command on a saved SSH host (`ssh.exec` + per-host approval, trusted projects, API 1.28).
     pub fn ssh_exec(&self, req: &SshExecRequest) -> Result<SshExecResult, Error> {
         imp::ssh_exec(&self.inner, req)
-    }
-    /// Opens the IDE's native SSH terminal tab for `host_id` (`ssh.read`, trusted projects, interactive window, API 1.28).
-    pub fn ssh_open_terminal(&self, host_id: &str, directory: Option<&str>) -> Result<(), Error> {
-        imp::ssh_open_terminal(&self.inner, host_id, directory)
     }
 
     /// Queries declaration targets at `at` through running language servers (`code.semantics`, API 1.21).

@@ -140,9 +140,4 @@ interface ssh {
     /// bounded output (512 KiB per stream).
     /// Requires `ssh.exec`, per-host user approval, and a trusted project.
     exec: func(project: borrow<project>, req: exec-request) -> result<exec-result, error>;
-
-    /// Opens the IDE's native SSH terminal tab for `host-id` in the invoking
-    /// window, optionally starting in `directory`.
-    /// Requires `ssh.read`, a trusted project, and an interactive window call.
-    open-terminal: func(project: borrow<project>, host-id: string, directory: option<string>) -> result<_, error>;
 }

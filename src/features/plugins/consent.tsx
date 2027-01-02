@@ -81,7 +81,7 @@ export function capabilityDescription(cap: CapabilityInfo): string {
     return tx("Manage its own database sources and store their passwords in trusted projects");
   if (cap.id === "ssh.read")
     return tx(
-      "List saved SSH configurations in trusted projects, without passwords or keys, and open SSH terminal tabs",
+      "See the names, addresses and user names of your saved SSH configurations in trusted projects, without passwords or keys",
     );
   if (cap.id === "ssh.sftp")
     return tx("Transfer and manage files over SFTP on saved SSH hosts you allow per host, in trusted projects");

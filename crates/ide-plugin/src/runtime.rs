@@ -293,16 +293,6 @@ pub trait HostApi: Send + Sync {
     ) -> Result<crate::PluginSshExecResult, HostError> {
         Err(HostError::Invalid("SSH command execution is unavailable on this host".into()))
     }
-    /// Opens the IDE's native SSH terminal tab for `host_id` in the invoking window (API 1.28).
-    fn ssh_open_terminal(
-        &self,
-        _root: &Path,
-        _client: &str,
-        _host_id: &str,
-        _directory: Option<&str>,
-    ) -> Result<(), HostError> {
-        Err(HostError::Invalid("SSH terminal opening is unavailable on this host".into()))
-    }
     /// Creates/replaces this plugin's non-secret project connection settings.
     fn database_upsert(&self, root: &Path, source: crate::PluginDataSource) -> Result<(), HostError>;
     /// Removes only an owned data source and its credentials.

@@ -92,7 +92,7 @@ pub enum Capability {
     RunOutput,
     /// Query running IDE language servers for symbol types, definitions, references and outlines (API 1.21).
     CodeSemantics,
-    /// List saved SSH configurations in trusted projects without credentials, and open SSH terminals (API 1.28).
+    /// See the names, addresses and user names of saved SSH configurations in trusted projects without credentials (API 1.28).
     SshRead,
     /// Transfer and manage files over SFTP on per-host approved saved SSH hosts in trusted projects (API 1.28).
     SshSftp,
@@ -229,7 +229,7 @@ impl Capability {
                 "Query language server symbol definitions, types, references and outlines in trusted projects".into()
             }
             Self::SshRead => {
-                "List saved SSH configurations in trusted projects, without passwords or keys, and open SSH terminal tabs"
+                "See the names, addresses and user names of your saved SSH configurations in trusted projects, without passwords or keys"
                     .into()
             }
             Self::SshSftp => {

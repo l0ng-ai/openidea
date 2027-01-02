@@ -70,11 +70,6 @@ impl Plugin for SshOpsFixture {
                 })?;
                 Ok(Some(serde_json::to_string(&res).map_err(|e| Error::Failed(e.to_string()))?))
             }
-            "open-terminal" => {
-                let dir = args.get("directory").and_then(|s| s.as_str());
-                project.ssh_open_terminal(host_id, dir)?;
-                Ok(None)
-            }
             _ => Err(Error::NotFound(id.into())),
         }
     }

@@ -86,6 +86,42 @@ fn read_setting_hosts<'de, D: serde::Deserializer<'de>>(
         .collect())
 }
 
+/// The exact remote machine an SSH host grant belongs to (`ssh.sftp` / `ssh.exec`).
+/// Storing `host`, `port`, and `user` alongside the configuration `id` ensures editing
+/// a saved SSH configuration to point at a different machine invalidates prior approval.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshHostGrant {
+    pub host: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    pub user: String,
+}
+
+impl SshHostGrant {
+    pub fn new(host: &str, port: Option<u16>, user: &str) -> Self {
+        Self { host: host.trim().to_owned(), port, user: user.trim().to_owned() }
+    }
+
+    pub fn matches(&self, host: &str, port: Option<u16>, user: &str) -> bool {
+        self.host == host.trim() && self.port == port && self.user == user.trim()
+    }
+
+    /// `user@host:port` display label for the granted machine.
+    pub fn label(&self) -> String {
+        let mut s = String::new();
+        if !self.user.is_empty() {
+            s.push_str(&self.user);
+            s.push('@');
+        }
+        s.push_str(&self.host);
+        if let Some(p) = self.port {
+            s.push_str(&format!(":{p}"));
+        }
+        s
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Grant {
@@ -104,9 +140,9 @@ pub struct Grant {
     /// Exact hosts approved through `net:ask`, separate from manifest grants.
     #[serde(default)]
     pub net_hosts: BTreeSet<String>,
-    /// Saved SSH configuration ids approved per host for `ssh.sftp` / `ssh.exec`.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub ssh_hosts: BTreeSet<String>,
+    /// Saved SSH configuration id → approved machine (`host`, `port`, `user`) for `ssh.sftp` / `ssh.exec`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ssh_hosts: BTreeMap<String, SshHostGrant>,
     /// Hosts approved for `net:setting:<key>` / `net.http:setting:<key>`
     /// grants, keyed by the grant: the user approved the value in Settings.
     #[serde(default, deserialize_with = "read_setting_hosts")]
@@ -408,8 +444,9 @@ impl Ledger {
         self.grants.get_mut(subject).is_some_and(|g| g.net_hosts.remove(host))
     }
 
-    /// Remembers one saved SSH configuration id approved for this plugin.
-    pub fn remember_ssh_host(&mut self, subject: &Subject, host_id: &str) -> bool {
+    /// Remembers one saved SSH configuration approved for this plugin, bound to its
+    /// `host`, `port`, and `user`.
+    pub fn remember_ssh_host(&mut self, subject: &Subject, host_id: &str, target: SshHostGrant) -> bool {
         let Some(grant) = self.grants.get_mut(subject) else { return false };
         if !grant.confirmed
             || host_id.is_empty()
@@ -417,11 +454,12 @@ impl Ledger {
         {
             return false;
         }
-        grant.ssh_hosts.insert(host_id.to_owned())
+        let prev = grant.ssh_hosts.insert(host_id.to_owned(), target.clone());
+        prev.as_ref() != Some(&target)
     }
 
     pub fn forget_ssh_host(&mut self, subject: &Subject, host_id: &str) -> bool {
-        self.grants.get_mut(subject).is_some_and(|g| g.ssh_hosts.remove(host_id))
+        self.grants.get_mut(subject).is_some_and(|g| g.ssh_hosts.remove(host_id).is_some())
     }
 
     /// Remembers the host the user approved for a `net:setting:` grant: it
@@ -1148,10 +1186,15 @@ mod tests {
         let mut l = Ledger::in_memory();
         let sftp = Capability::SshSftp;
         let exec = Capability::SshExec;
+        let target = SshHostGrant::new("10.0.0.5", Some(22), "deploy");
         let r = req("1.0.0", "h1", &["ssh.sftp"], &["ssh.exec"]);
         l.confirm(&r, &[], BTreeMap::new());
-        assert!(l.remember_ssh_host(&r.subject, "prod-1"));
-        assert!(l.get(&r.subject).unwrap().ssh_hosts.contains("prod-1"));
+        assert!(l.remember_ssh_host(&r.subject, "prod-1", target.clone()));
+        let stored = l.get(&r.subject).unwrap().ssh_hosts.get("prod-1").unwrap();
+        assert!(stored.matches("10.0.0.5", Some(22), "deploy"));
+        assert!(!stored.matches("10.0.0.6", Some(22), "deploy"));
+        assert!(!stored.matches("10.0.0.5", Some(2222), "deploy"));
+        assert!(!stored.matches("10.0.0.5", Some(22), "root"));
 
         // Enabling `ssh.exec` on a plugin that previously only had `ssh.sftp` clears saved hosts
         // so the user must re-confirm each host for remote command execution.
@@ -1160,14 +1203,14 @@ mod tests {
 
         // Re-approving a host works when `ssh.exec` is granted; revoking one capability keeps
         // the host while the other remains granted, and revoking both clears it.
-        assert!(l.remember_ssh_host(&r.subject, "prod-1"));
+        assert!(l.remember_ssh_host(&r.subject, "prod-1", target.clone()));
         assert!(l.set(&r.subject, &sftp, false));
-        assert!(l.get(&r.subject).unwrap().ssh_hosts.contains("prod-1"));
+        assert_eq!(l.get(&r.subject).unwrap().ssh_hosts.get("prod-1"), Some(&target));
         assert!(l.set(&r.subject, &exec, false));
         assert!(l.get(&r.subject).unwrap().ssh_hosts.is_empty());
 
         // Cannot remember hosts without `ssh.sftp` or `ssh.exec`.
-        assert!(!l.remember_ssh_host(&r.subject, "prod-1"));
+        assert!(!l.remember_ssh_host(&r.subject, "prod-1", target));
     }
 
     #[test]

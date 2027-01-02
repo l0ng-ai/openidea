@@ -38,7 +38,3 @@ title = "Remove remote path"
 [[contributes.commands]]
 id = "exec"
 title = "Run remote command"
-
-[[contributes.commands]]
-id = "open-terminal"
-title = "Open SSH terminal"

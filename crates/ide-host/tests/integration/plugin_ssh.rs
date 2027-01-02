@@ -14,30 +14,20 @@ use std::{
     time::Duration,
 };
 
-/// An emitted plugin event and the window it went to.
-type WindowEvent = (Option<String>, PluginEvent);
-
 const ID: &str = "test.ssh-ops";
 
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/ssh-ops")
 }
 
-async fn host_with_sshd(tmp: &Path, exec: ide_ssh::testing::ExecFn) -> (Arc<Host>, PathBuf) {
-    let server_root = tmp.join("server");
-    std::fs::create_dir_all(&server_root).unwrap();
-    let port = ide_ssh::testing::sshd(server_root.clone(), exec).await;
-    let ssh = Arc::new(SshManager::with_files(
-        tmp.join("secrets.json"),
-        SshFiles { known_hosts: tmp.join("known_hosts"), config: None },
-    ));
-    ssh.set_configs(vec![
+fn srv_configs(host: &str, port: Option<u16>, user: &str) -> Vec<SshConfiguration> {
+    vec![
         SshConfiguration {
             id: "srv-1".into(),
             name: "Staging".into(),
-            host: "127.0.0.1".into(),
-            port: Some(port),
-            user: "dev".into(),
+            host: host.into(),
+            port,
+            user: user.into(),
             auth: SshAuth::Password,
             save_secret: true,
             start_directory: "/deploy".into(),
@@ -54,7 +44,18 @@ async fn host_with_sshd(tmp: &Path, exec: ide_ssh::testing::ExecFn) -> (Arc<Host
             save_secret: true,
             ..Default::default()
         },
-    ]);
+    ]
+}
+
+async fn host_with_sshd(tmp: &Path, exec: ide_ssh::testing::ExecFn) -> (Arc<Host>, PathBuf, u16) {
+    let server_root = tmp.join("server");
+    std::fs::create_dir_all(&server_root).unwrap();
+    let port = ide_ssh::testing::sshd(server_root.clone(), exec).await;
+    let ssh = Arc::new(SshManager::with_files(
+        tmp.join("secrets.json"),
+        SshFiles { known_hosts: tmp.join("known_hosts"), config: None },
+    ));
+    ssh.set_configs(srv_configs("127.0.0.1", Some(port), "dev"));
     ide_ssh::secrets::testing::use_memory_store();
     ssh.set_secret("srv-1", Some("secret".into()), true).unwrap();
     assert!(ssh.session("srv-1").await.is_err(), "unknown host key first");
@@ -65,7 +66,7 @@ async fn host_with_sshd(tmp: &Path, exec: ide_ssh::testing::ExecFn) -> (Arc<Host
     let host_mut = Arc::get_mut(&mut host).unwrap();
     host_mut.ssh = ssh.clone();
     host_mut.remote = Arc::new(ide_remote::RemoteService::new(ssh, base.join("remote-cache")));
-    (host, server_root)
+    (host, server_root, port)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -75,7 +76,7 @@ async fn ssh_plugin_api_enforces_trust_per_host_consent_and_runs_sftp_exec() {
     std::fs::create_dir(&root).unwrap();
     std::fs::write(root.join("artifact.txt"), b"hello-deploy-payload").unwrap();
 
-    let (host, server_root) = host_with_sshd(
+    let (host, server_root, port) = host_with_sshd(
         tmp.path(),
         Arc::new(
             |cmd| {
@@ -87,20 +88,19 @@ async fn ssh_plugin_api_enforces_trust_per_host_consent_and_runs_sftp_exec() {
     host.open_project("main", &root).unwrap();
 
     let inv = || Invocation { client: Some("main".into()), workspace_root: Some(root.clone()), ..Default::default() };
+    let unattended = || Invocation { client: None, workspace_root: Some(root.clone()), ..Default::default() };
 
-    let events: Arc<Mutex<Vec<WindowEvent>>> = Arc::new(Mutex::new(Vec::new()));
     let next_answer: Arc<Mutex<Option<Vec<String>>>> = Arc::new(Mutex::new(None));
     let seen_prompts: Arc<Mutex<Vec<Prompt>>> = Arc::new(Mutex::new(Vec::new()));
     let plugins_slot: Arc<Mutex<Option<Arc<PluginHost>>>> = Arc::new(Mutex::new(None));
 
-    let sink_events = events.clone();
     let sink_answer = next_answer.clone();
     let sink_prompts = seen_prompts.clone();
     let sink_host = plugins_slot.clone();
     let plugins = Arc::new(
         PluginHost::new(
             tmp.path().join("plugins"),
-            Arc::new(move |w: Option<&str>, ev| {
+            Arc::new(move |_w: Option<&str>, ev| {
                 if let PluginEvent::PromptRequested { prompt_id, prompt, .. } = &ev {
                     sink_prompts.lock().unwrap().push(prompt.clone());
                     let reply = sink_answer.lock().unwrap().clone();
@@ -112,7 +112,6 @@ async fn ssh_plugin_api_enforces_trust_per_host_consent_and_runs_sftp_exec() {
                         }
                     });
                 }
-                sink_events.lock().unwrap().push((w.map(str::to_owned), ev));
             }),
             Limits { timeout: Duration::from_secs(10), ..Default::default() },
         )
@@ -282,24 +281,64 @@ async fn ssh_plugin_api_enforces_trust_per_host_consent_and_runs_sftp_exec() {
     // Still only 2 prompts total across all those srv-1 calls!
     assert_eq!(seen_prompts.lock().unwrap().len(), 2);
 
-    // 6. open-terminal emits OpenSshTerminal event.
-    let (p, i) = (plugins.clone(), inv());
+    // 6. Changing host, port, or user on a saved SSH configuration invalidates a persisted grant.
+    for (label, mutated_host, mutated_port, mutated_user) in [
+        ("host", "127.0.0.2", Some(port), "dev"),
+        ("port", "127.0.0.1", Some(port.saturating_add(1)), "dev"),
+        ("port-default", "127.0.0.1", None, "dev"),
+        ("user", "127.0.0.1", Some(port), "ops"),
+    ] {
+        host.ssh.set_configs(srv_configs(mutated_host, mutated_port, mutated_user));
+        let info = plugins.info_of(ID).unwrap();
+        assert_eq!(info.ssh_hosts.len(), 1, "expected remembered entry for {label}");
+        assert!(info.ssh_hosts[0].missing, "grant must be marked stale when {label} changes");
+
+        // Unattended call is denied without prompting.
+        let prompts_before = seen_prompts.lock().unwrap().len();
+        let (p, i) = (plugins.clone(), unattended());
+        let err = tokio::task::spawn_blocking(move || {
+            p.run_command(ID, "exec", Some(r#"{"hostId":"srv-1","command":"echo stale"}"#), i)
+        })
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::PermissionDenied, "unattended call must fail when {label} changes");
+        assert_eq!(seen_prompts.lock().unwrap().len(), prompts_before);
+
+        // Interactive call must re-prompt; answering "once" verifies the prompt fires without
+        // overwriting the stale grant or triggering the post-deny prompt cooldown, while an empty
+        // remotePath stops before opening a network connection.
+        *next_answer.lock().unwrap() = Some(vec!["once".into()]);
+        let (p, i) = (plugins.clone(), inv());
+        let err = tokio::task::spawn_blocking(move || {
+            p.run_command(ID, "stat", Some(r#"{"hostId":"srv-1","remotePath":""}"#), i)
+        })
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidInput);
+        assert_eq!(
+            seen_prompts.lock().unwrap().len(),
+            prompts_before + 1,
+            "interactive call must re-prompt on {label}"
+        );
+        assert!(plugins.info_of(ID).unwrap().ssh_hosts[0].missing);
+    }
+
+    // Restoring the original (host, port, user) makes the existing persisted grant valid again.
+    host.ssh.set_configs(srv_configs("127.0.0.1", Some(port), "dev"));
+    assert!(!plugins.info_of(ID).unwrap().ssh_hosts[0].missing);
+    let prompts_after_restore = seen_prompts.lock().unwrap().len();
+    let (p, i) = (plugins.clone(), unattended());
     tokio::task::spawn_blocking(move || {
-        p.run_command(ID, "open-terminal", Some(r#"{"hostId":"srv-1","directory":"/deploy"}"#), i)
+        p.run_command(ID, "exec", Some(r#"{"hostId":"srv-1","command":"echo restored"}"#), i)
     })
     .await
     .unwrap()
     .unwrap();
-    assert!(events.lock().unwrap().iter().any(|(w, e)| {
-        w.as_deref() == Some("main")
-            && matches!(
-                e,
-                PluginEvent::OpenSshTerminal { plugin_id, host_id, directory }
-                if plugin_id == ID && host_id == "srv-1" && directory.as_deref() == Some("/deploy")
-            )
-    }));
+    assert_eq!(seen_prompts.lock().unwrap().len(), prompts_after_restore);
 
-    // 7. Revoking srv-1 removes it; session grants for two hosts revoke independently.
+    // 7. Revoking srv-1 removes it; session grants for two hosts revoke independently and also bind to (host, port, user).
     let updated = plugins.revoke_ssh_host(ID, "srv-1").unwrap();
     assert!(updated.ssh_hosts.is_empty());
 
@@ -332,6 +371,30 @@ async fn ssh_plugin_api_enforces_trust_per_host_consent_and_runs_sftp_exec() {
     .unwrap()
     .unwrap();
     assert_eq!(seen_prompts.lock().unwrap().len(), prompts_before);
+
+    // Mutating srv-1's user also invalidates a session grant.
+    host.ssh.set_configs(srv_configs("127.0.0.1", Some(port), "ops"));
+    assert!(plugins.info_of(ID).unwrap().ssh_hosts[0].missing);
+    let (p, i) = (plugins.clone(), unattended());
+    let err_session_stale = tokio::task::spawn_blocking(move || {
+        p.run_command(ID, "exec", Some(r#"{"hostId":"srv-1","command":"echo stale-session"}"#), i)
+    })
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(err_session_stale.kind, ErrorKind::PermissionDenied);
+    *next_answer.lock().unwrap() = Some(vec!["once".into()]);
+    let (p, i) = (plugins.clone(), inv());
+    let err_session_reprompt = tokio::task::spawn_blocking(move || {
+        p.run_command(ID, "stat", Some(r#"{"hostId":"srv-1","remotePath":""}"#), i)
+    })
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(err_session_reprompt.kind, ErrorKind::InvalidInput);
+    assert_eq!(seen_prompts.lock().unwrap().len(), prompts_before + 1);
+    host.ssh.set_configs(srv_configs("127.0.0.1", Some(port), "dev"));
+    let prompts_before = seen_prompts.lock().unwrap().len();
 
     // 8. Revoking srv-1 forces re-prompt (denying returns PermissionDenied).
     let updated = plugins.revoke_ssh_host(ID, "srv-1").unwrap();

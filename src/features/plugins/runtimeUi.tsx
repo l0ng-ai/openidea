@@ -1155,9 +1155,6 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
     case "openDatabaseTable":
       maybeDatabaseService()?.openTableData(e.sourceId, e.schema, e.table, e.catalog ?? undefined);
       return true;
-    case "openSshTerminal":
-      void executeAction("ssh.startSession", { id: e.hostId, cwd: e.directory ?? null });
-      return true;
     case "openAgentTask":
       maybeAgentsService()?.openTaskWithPrompt(e.taskId, e.prompt);
       return true;
