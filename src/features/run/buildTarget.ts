@@ -4,7 +4,7 @@ import { parseJavaArgs } from "@/platform/javaLaunch";
 import type { AttachedModule } from "@/workbench/contributions";
 import { cmakeBuildId } from "./cmake";
 import { joinPath } from "./links";
-import { isUProject } from "./unreal";
+import { isUProject, unrealProjectDir } from "./unreal";
 
 export interface SelectedBuildTarget {
   /** CMake build configuration ID when the selected configuration builds through CMake. */
@@ -111,7 +111,8 @@ function targetPathFor(config: RunConfig, root: string | null, gradleModels: rea
     }
     case "unreal": {
       const project = config.args.find(isUProject);
-      return project ? resolvePath(project, root) : null;
+      // Not the file itself, which builds what the editor needs to open it.
+      return project ? unrealProjectDir(resolvePath(project, root)!) : null;
     }
     case "cargo": {
       return resolvePath(config.module ?? config.cwd ?? "", root);

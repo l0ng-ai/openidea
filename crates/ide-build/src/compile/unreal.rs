@@ -6,14 +6,13 @@
 //! ([`BuildPlan::allow_engine_changes`]).
 
 use super::{BuildKind, BuildPlan, BuildStep, BuildSystem, Format};
+use ide_core::settings::UnrealSettings;
 use ide_core::{IdeError, IdeResult};
-use ide_workspace::unreal::{self, engine};
+use ide_workspace::unreal::{self, engine, targets};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::{Path, PathBuf};
 
-const PLATFORM: &str = "Win64";
-const CONFIGURATION: &str = "Development";
 const NO_ENGINE_CHANGES: &str = "-NoEngineChanges";
 /// UnrealBuildTool's line before the files that [`NO_ENGINE_CHANGES`] protects.
 const WOULD_MODIFY: &str = "would modify the following existing engine files";
@@ -106,34 +105,46 @@ pub(super) fn progress_of(line: &str) -> Option<(String, Option<f32>)> {
 struct Scripts {
     dir: PathBuf,
     project: PathBuf,
-    target: String,
+    build: targets::Choice,
     engine: PathBuf,
     /// The engine was built from source, so the project's build can reach it.
     shared: bool,
 }
 
-/// How to build the project in `dir`; `None` when it has no C++ code.
-fn scripts(dir: &Path) -> IdeResult<Option<Scripts>> {
+/// How to build the project in `dir`; `None` when it has no C++ code. The chosen target is built,
+/// unless `file` is what a launch on this computer needs: a `<name>.Target.cs`, or the `.uproject`
+/// for the editor.
+fn scripts(dir: &Path, file: Option<&Path>, settings: &UnrealSettings) -> IdeResult<Option<Scripts>> {
     let project = unreal::project_file(dir).ok_or_else(|| IdeError::not_found("no Unreal Engine project found"))?;
     if unreal::targets(dir).is_empty() {
         return Ok(None);
     }
     let name = project.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    let target = unreal::editor_target(dir)
-        .ok_or_else(|| IdeError::invalid(format!("{name} has no editor target in its Source folder")))?;
     let engine = unreal::detect(dir)
         .and_then(|info| info.engine)
         .ok_or_else(|| IdeError::unavailable(format!("The Unreal Engine that {name} uses was not found")))?;
     let engine = PathBuf::from(engine.root);
+    let launched = match file {
+        Some(file) if unreal::is_project_file(file) => unreal::editor_target(dir),
+        Some(file) => file.file_name().and_then(|n| Some(n.to_str()?.strip_suffix(".Target.cs")?.to_owned())),
+        None => None,
+    };
+    let launched = launched.and_then(|name| targets::declared(dir).into_iter().find(|t| t.name == name));
+    let build = match launched {
+        Some(target) => Some(targets::startable(&engine, target, settings)),
+        None => targets::chosen(dir, &engine, settings),
+    };
+    let build = build.ok_or_else(|| IdeError::invalid(format!("{name} has no editor target in its Source folder")))?;
     let shared = !engine::is_installed_build(&engine);
-    Ok(Some(Scripts { dir: dir.to_path_buf(), project, target, engine, shared }))
+    Ok(Some(Scripts { dir: dir.to_path_buf(), project, build, engine, shared }))
 }
 
 impl Scripts {
     fn step(&self, script: &str, options: &[&str]) -> BuildStep {
         let program = self.engine.join("Engine").join("Build").join("BatchFiles").join(script);
         let project = format!("-Project={}", self.project.display());
-        let mut args = vec![self.target.as_str(), PLATFORM, CONFIGURATION, &project, "-WaitMutex"];
+        let targets::Choice { target, platform, configuration } = &self.build;
+        let mut args = vec![target.name.as_str(), platform, configuration.name(), &project, "-WaitMutex"];
         args.extend(options);
         BuildStep::new(program.to_string_lossy(), &args, &self.dir, Format::Unreal)
     }
@@ -157,20 +168,25 @@ impl Scripts {
     }
 }
 
-pub(super) fn steps(dir: &Path, kind: BuildKind) -> IdeResult<Vec<BuildStep>> {
+pub(super) fn steps(
+    dir: &Path,
+    kind: BuildKind,
+    file: Option<&Path>,
+    settings: &UnrealSettings,
+) -> IdeResult<Vec<BuildStep>> {
     if kind == BuildKind::Artifacts {
         return Err(IdeError::invalid("Unreal Engine projects are packaged in the Unreal Editor"));
     }
-    let Some(scripts) = scripts(dir)? else { return Ok(Vec::new()) };
+    let Some(scripts) = scripts(dir, file, settings)? else { return Ok(Vec::new()) };
     Ok(match kind {
         BuildKind::Rebuild => scripts.clean_check().into_iter().chain([scripts.build("Rebuild.bat")]).collect(),
         _ => vec![scripts.build("Build.bat")],
     })
 }
 
-/// Deletes the build output of the project in `dir`.
-pub fn unreal_clean_plan(dir: &Path) -> IdeResult<BuildPlan> {
-    let steps = match scripts(dir)? {
+/// Deletes the build output of the chosen target of the project in `dir`.
+pub fn unreal_clean_plan(dir: &Path, settings: &UnrealSettings) -> IdeResult<BuildPlan> {
+    let steps = match scripts(dir, None, settings)? {
         Some(scripts) => scripts.clean_check().into_iter().chain([scripts.step("Clean.bat", &[])]).collect(),
         None => Vec::new(),
     };
@@ -242,8 +258,33 @@ mod tests {
         assert_eq!(build.steps[0].args[..4], ["ProbeEditor", "Win64", "Development", project.as_str()]);
         assert_eq!(build.steps[0].engine_guard, None);
         assert_eq!(scripts_of(&plan(&root, BuildKind::Rebuild).unwrap()), [script("Rebuild.bat", &["-WaitMutex"])]);
-        assert_eq!(scripts_of(&unreal_clean_plan(&root).unwrap()), [script("Clean.bat", &["-WaitMutex"])]);
+        assert_eq!(
+            scripts_of(&unreal_clean_plan(&root, &UnrealSettings::default()).unwrap()),
+            [script("Clean.bat", &["-WaitMutex"])]
+        );
         assert!(plan(&root, BuildKind::Artifacts).is_err());
+    }
+
+    #[test]
+    fn a_launch_builds_what_it_starts_and_everything_else_the_chosen_target() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = project(temp.path(), false);
+        let unreal =
+            UnrealSettings { target: "Probe".into(), configuration: "Shipping".into(), platform: "Android".into() };
+        let built = |file: Option<&str>| {
+            let settings =
+                super::super::PlanSettings { cmake: None, auto_discover_maven: true, unreal: unreal.clone() };
+            let (file, token) = (file.map(|f| root.join(f)), CancellationToken::new());
+            let model = BuildModel::default();
+            let plan =
+                super::super::plan(&root, &model, BuildKind::Build, file.as_deref(), Some(settings), None, &token);
+            plan.unwrap().steps[0].args[..3].join(" ")
+        };
+        assert_eq!(built(None), "Probe Android Shipping");
+        assert_eq!(built(Some("Source/Probe/Probe.cpp")), "Probe Android Shipping");
+        assert_eq!(built(Some("Source/Probe.Target.cs")), "Probe Win64 Shipping");
+        assert_eq!(built(Some("Probe.uproject")), "ProbeEditor Win64 Development");
+        assert_eq!(unreal_clean_plan(&root, &unreal).unwrap().steps[0].args[..3].join(" "), "Probe Android Shipping");
     }
 
     #[test]
@@ -267,7 +308,7 @@ mod tests {
         let mut rebuild = plan(&root, BuildKind::Rebuild).unwrap();
         let guarded = script("Rebuild.bat", &["-WaitMutex", "-NoEngineChanges"]);
         assert_eq!(scripts_of(&rebuild), [check.clone(), guarded]);
-        let mut clean = unreal_clean_plan(&root).unwrap();
+        let mut clean = unreal_clean_plan(&root, &UnrealSettings::default()).unwrap();
         assert_eq!(scripts_of(&clean), [check, script("Clean.bat", &["-WaitMutex"])]);
         for (plan, allowed) in [(&mut build, "Build.bat"), (&mut rebuild, "Rebuild.bat"), (&mut clean, "Clean.bat")] {
             plan.allow_engine_changes();

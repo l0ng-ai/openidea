@@ -24180,6 +24180,8 @@ export type Settings_Deserialize = {
 	/**  Build, Execution, Deployment › Run Targets. */
 	runTargets?: RunTarget[],
 	cmake?: CMakeSettings_Deserialize,
+	/**  What an Unreal Engine project builds. */
+	unreal?: UnrealSettings,
 	/**  Build, Execution, Deployment › Toolchains; the first is the default. */
 	toolchains?: Toolchain[],
 	/**  Settings › Agents. */
@@ -24276,6 +24278,8 @@ export type Settings_Serialize = {
 	/**  Build, Execution, Deployment › Run Targets. */
 	runTargets: RunTarget[],
 	cmake: CMakeSettings_Serialize,
+	/**  What an Unreal Engine project builds. */
+	unreal: UnrealSettings,
 	/**  Build, Execution, Deployment › Toolchains; the first is the default. */
 	toolchains: Toolchain[],
 	/**  Settings › Agents. */
@@ -26908,6 +26912,19 @@ export type UnrealProjectInfo = {
 	 *  only reason such a project offers no run configuration at all.
 	 */
 	engine: UnrealEngine | null,
+};
+
+/**
+ *  What an Unreal Engine project builds and runs. Empty or no longer possible = the editor
+ *  target, in Development, for this computer's platform.
+ */
+export type UnrealSettings = {
+	/**  The name of a `Source/<name>.Target.cs`. */
+	target?: string,
+	/**  `Debug`, `DebugGame`, `Development`, `Test` or `Shipping`. */
+	configuration?: string,
+	/**  The name UnrealBuildTool uses (`Win64`, `Android`). */
+	platform?: string,
 };
 
 /**  A file waiting for `p4 resolve`. */

@@ -1,6 +1,7 @@
 //! The build targets of an Unreal Engine project, and what its engine can build them for.
 
 use super::engine;
+use ide_core::settings::UnrealSettings;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::{Component, Path, PathBuf};
@@ -29,6 +30,13 @@ impl TargetKind {
             "Program" => TargetKind::Program,
             _ => return None,
         })
+    }
+
+    fn of_name(target: &str) -> Self {
+        [("Editor", TargetKind::Editor), ("Client", TargetKind::Client), ("Server", TargetKind::Server)]
+            .into_iter()
+            .find(|(suffix, _)| target.ends_with(suffix))
+            .map_or(TargetKind::Game, |(_, kind)| kind)
     }
 }
 
@@ -75,7 +83,7 @@ pub struct Target {
 }
 
 /// The targets in the project's `Source` folder, with the types read from their text. A target
-/// that inherits its type counts as a game, until UnrealBuildTool says otherwise
+/// that inherits its type has the one its name ends with, until UnrealBuildTool says otherwise
 /// ([`queried`]).
 pub fn declared(root: &Path) -> Vec<Target> {
     let kind = |name: &str| {
@@ -84,7 +92,7 @@ pub fn declared(root: &Path) -> Vec<Target> {
             TargetKind::parse(rest.split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or_default())
         })
     };
-    let target = |name: String| Target { kind: kind(&name).unwrap_or(TargetKind::Game), name };
+    let target = |name: String| Target { kind: kind(&name).unwrap_or_else(|| TargetKind::of_name(&name)), name };
     super::targets(root).into_iter().map(target).collect()
 }
 
@@ -156,6 +164,40 @@ pub fn buildable(engine: &Path, kind: TargetKind, platforms: &[String]) -> Vec<B
         })
         .filter(|platform| !platform.configurations.is_empty())
         .collect()
+}
+
+/// What a build of the project makes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub target: Target,
+    pub platform: String,
+    pub configuration: Configuration,
+}
+
+/// The target, platform and configuration chosen in `settings`; what isn't there or can't be built
+/// falls back to the editor target, this computer's platform and Development.
+pub fn chosen(root: &Path, engine: &Path, settings: &UnrealSettings) -> Option<Choice> {
+    let declared = declared(root);
+    let named = |name: &str| declared.iter().find(|t| t.name == name).cloned();
+    let target = named(&settings.target).or_else(|| named(&super::editor_target(root)?))?;
+    Some(choice(engine, target, &settings.platform, settings))
+}
+
+/// The chosen configuration of `target`, to start it on this computer.
+pub fn startable(engine: &Path, target: Target, settings: &UnrealSettings) -> Choice {
+    choice(engine, target, HOST_PLATFORM, settings)
+}
+
+fn choice(engine: &Path, target: Target, platform: &str, settings: &UnrealSettings) -> Choice {
+    let configurations = |platform: &str| {
+        buildable(engine, target.kind, &[platform.to_owned()]).pop().map(|p| p.configurations).unwrap_or_default()
+    };
+    let (platform, configurations) = match configurations(platform) {
+        found if !platform.is_empty() && !found.is_empty() => (platform, found),
+        _ => (HOST_PLATFORM, configurations(HOST_PLATFORM)),
+    };
+    let configuration = Configuration::parse(&settings.configuration).filter(|c| configurations.contains(c));
+    Choice { platform: platform.to_owned(), configuration: configuration.unwrap_or_default(), target }
 }
 
 struct Installed {
@@ -264,6 +306,7 @@ mod tests {
             ("ProbeEditor", "Type = TargetType.Editor;"),
             ("ProbeServer", "Type=TargetType.Server ;"),
             ("ProbeSteam", "class ProbeSteamTarget : ProbeTarget"),
+            ("ProbeSteamEditor", "class ProbeSteamEditorTarget : ProbeEditorTarget"),
         ] {
             write(&root.join(format!("Source/{name}.Target.cs")), text);
         }
@@ -273,6 +316,7 @@ mod tests {
             target("ProbeEditor", TargetKind::Editor),
             target("ProbeServer", TargetKind::Server),
             target("ProbeSteam", TargetKind::Game),
+            target("ProbeSteamEditor", TargetKind::Editor),
         ];
         assert_eq!(declared(root), expected);
     }
@@ -339,6 +383,36 @@ mod tests {
         assert!(buildable(engine, TargetKind::Server, &platforms).is_empty());
         write(&engine.join("Engine/Binaries/Android/UnrealGame.target"), "{}");
         assert_eq!(buildable(engine, TargetKind::Game, &platforms).len(), 2);
+    }
+
+    #[test]
+    fn a_choice_that_cannot_be_built_falls_back() {
+        let temp = tempfile::tempdir().unwrap();
+        let (root, engine) = (temp.path().join("Probe"), temp.path().join("UE"));
+        write(&root.join("Probe.uproject"), "{}");
+        let settings = |target: &str, configuration: &str, platform: &str| UnrealSettings {
+            target: target.into(),
+            configuration: configuration.into(),
+            platform: platform.into(),
+        };
+        let chosen = |s: UnrealSettings| {
+            chosen(&root, &engine, &s).map(|c| format!("{} {} {}", c.target.name, c.platform, c.configuration.name()))
+        };
+        assert_eq!(chosen(settings("", "", "")), None);
+        write(&root.join("Source/Probe.Target.cs"), "Type = TargetType.Game;");
+        write(&root.join("Source/ProbeEditor.Target.cs"), "Type = TargetType.Editor;");
+        for (given, expected) in [
+            (settings("", "", ""), "ProbeEditor Win64 Development"),
+            (settings("Gone", "DebugGame", "Win64"), "ProbeEditor Win64 DebugGame"),
+            (settings("ProbeEditor", "Shipping", "Android"), "ProbeEditor Win64 Development"),
+            (settings("Probe", "Shipping", "Android"), "Probe Android Shipping"),
+            (settings("Probe", "Fast", ""), "Probe Win64 Development"),
+        ] {
+            assert_eq!(chosen(given).as_deref(), Some(expected));
+        }
+        let game = target("Probe", TargetKind::Game);
+        let started = startable(&engine, game, &settings("ProbeEditor", "Shipping", "Android"));
+        assert_eq!((started.platform.as_str(), started.configuration), ("Win64", Configuration::Shipping));
     }
 
     #[test]
