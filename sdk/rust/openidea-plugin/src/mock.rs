@@ -453,6 +453,7 @@ const ALL: &[&str] = &[
     "agents.limits",
     "run.output",
     "code.semantics",
+    "ai.complete",
 ];
 
 impl MockHost {
@@ -4543,6 +4544,7 @@ pub mod current {
         prompt: &str,
     ) -> Result<String, Error> {
         with(|s| {
+            require(s, "ai.complete")?;
             if service.is_empty() || model.is_empty() || prompt.is_empty() {
                 return Err(Error::Invalid("ai.complete needs a service, model and prompt".into()));
             }

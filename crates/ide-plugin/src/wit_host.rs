@@ -6373,6 +6373,7 @@ impl ai::Host for StoreData {
         protocol: ai::AiProtocol,
         prompt: String,
     ) -> Fallible<String> {
+        self.require(Capability::AiComplete)?;
         if let Err(e) = self.host.require_api("ai.complete", 28) {
             return Ok(Err(to_wit(e)));
         }
