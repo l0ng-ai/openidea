@@ -22,6 +22,11 @@ it("leaves configurations that decide for themselves and other kinds alone", () 
   // A test run asks for its tests explicitly.
   const tests = config("maven", ["test", "-Dtest=FooTest", "-DskipTests=false", "--offline"], true);
   expect(withMavenRunnerToggles(tests)).toBe(tests);
+  // Offline is added to it, and it stays a test run.
+  const online = config("maven", ["test", "-DskipTests=false"], true);
+  expect(withMavenRunnerToggles(online)).toMatchObject({ args: [...online.args, "-o"], isTest: true });
+  const skipped = config("maven", ["test", "-Dmaven.test.skip=true"], true);
+  expect(withMavenRunnerToggles(skipped)).toMatchObject({ args: [...skipped.args, "-o"], isTest: false });
   expect(withMavenRunnerToggles(config("maven", ["install", "-Dmaven.test.skip=true", "-o"])).args).toEqual([
     "install",
     "-Dmaven.test.skip=true",
