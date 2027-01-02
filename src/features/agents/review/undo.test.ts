@@ -272,6 +272,7 @@ describe("Undo All", () => {
   it("asks first and names the files of unconfirmed authorship apart", async () => {
     const files = [
       file({ path: "/p/edited" }),
+      file({ path: "/p/maybe", unconfirmed: true }),
       file({ path: "/p/made", newFile: true }),
       file({ path: "/p/unsure", newFile: true, unconfirmed: true }),
     ];
@@ -280,8 +281,9 @@ describe("Undo All", () => {
     expect(backend.agentReviewUndoFiles).not.toHaveBeenCalled();
     const { container } = (await import("@testing-library/react")).render(confirm.mock.calls[0]![0].message as never);
     const lists = [...container.querySelectorAll("ul")].map((list) => list.textContent);
-    expect(lists).toEqual(["made", "unsure"]);
+    expect(lists).toEqual(["maybe", "made", "unsure"]);
     expect(container.textContent).toContain("go back to what they held");
+    expect(container.textContent).toContain("does not know whether the agent changed");
     expect(container.textContent).toContain("does not know whether the agent made");
     await undoFiles(files, true);
     expect(backend.agentReviewUndoFiles).toHaveBeenCalledWith(files.map((f) => ({ path: f.path, revision: 7 })));

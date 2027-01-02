@@ -30,6 +30,15 @@
   flex: 1;
   min-height: 0;
 }
+.screenEnter {
+  animation: screenPush 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes screenPush {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+}
 .workbench {
   height: 100%;
 }
@@ -118,6 +127,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
   padding: var(--space-2);
 }
 .form {
@@ -395,10 +405,35 @@
 .disconnected {
   flex-wrap: wrap;
   justify-content: space-between;
-  padding: var(--space-1) var(--space-2);
+  padding: var(--space-1-5) var(--space-2);
   font-size: var(--fs-small);
   color: var(--fg-secondary);
   background: var(--bg-frame);
+}
+.recovery {
+  margin: 0 var(--island-gap) var(--space-1-5);
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border);
+  background: var(--bg-island);
+  animation: recoverySlide 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.recoveryWarn {
+  background: var(--bg-feedback-warning);
+  border-color: var(--border-feedback-warning);
+  color: var(--fg-strong);
+  --icon-color: var(--warning);
+}
+.recoveryError {
+  background: var(--bg-feedback-error);
+  border-color: var(--border-feedback-error);
+  color: var(--fg-strong);
+  --icon-color: var(--danger);
+}
+@keyframes recoverySlide {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
 }
 .notice[role="alert"] {
   background: var(--bg-feedback-error);
@@ -489,6 +524,9 @@
   height: 6px;
   border-radius: 50%;
   background: var(--warning);
+}
+.poorDot {
+  background: var(--danger);
 }
 .quickPopover {
   --h-list-row: var(--phone-hit, 44px);

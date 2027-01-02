@@ -4,6 +4,7 @@ import {
   findAll,
   findRangeFilter,
   findRanges,
+  findWordRanges,
   formatClockTooltip,
   formatDuration,
   formatIdleAge,
@@ -400,5 +401,17 @@ describe("finding", () => {
     expect(findRanges(root, "match")).toHaveLength(40);
     expect(style).toHaveBeenCalledTimes(21);
     style.mockRestore();
+  });
+  it("highlights individual query words across word, camelCase, snake_case and CJK boundaries", () => {
+    const root = document.createElement("div");
+    root.innerHTML =
+      "<p>The cache sizing pass hit <code>retryBackoff</code>, <code>retry_backoff_ms</code> and a 30s timeout; feedback ignored; 登录超时已修复</p><button>timeout</button>";
+    expect(findWordRanges(root, "cache sizing timeout").map((r) => r.toString())).toEqual([
+      "cache",
+      "sizing",
+      "timeout",
+    ]);
+    expect(findWordRanges(root, "backoff 超时").map((r) => r.toString())).toEqual(["Backoff", "backoff", "超时"]);
+    expect(findWordRanges(root, "back").map((r) => r.toString())).toEqual(["Back", "back"]);
   });
 });

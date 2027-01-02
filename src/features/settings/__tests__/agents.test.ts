@@ -162,6 +162,7 @@ describe("agent chat settings", () => {
       defaults: { claude: { model: "opus" }, codex: {} },
       customModels: { codex: ["relay/glm-6"], claude: [] },
     });
+    expect(validateSettings({ agents: { newTaskApprovals: "auto" } }).agents.newTaskApprovals).toBe("auto");
     expect(validateSettings({ agents: { newTaskApprovals: "never" } }).agents.newTaskApprovals).toBe("bypass");
     expect(validateSettings({ agents: { reviewEdits: true } }).agents.reviewEdits).toBe(true);
     expect(validateSettings({ agents: { reviewEdits: "yes" } }).agents.reviewEdits).toBe(false);

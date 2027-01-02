@@ -728,7 +728,8 @@ fn apply_patch(r: &Repo, patch: &str, prefix: &str, identify_conflicts: bool) ->
         return Ok(ApplyOutcome { applied: paths, conflicts: Vec::new() });
     }
     let _guard = identify_conflicts.then(|| r.conflict_mutation.lock().unwrap_or_else(|error| error.into_inner()));
-    let record = identify_conflicts && unmerged(r)?.is_empty();
+    let before = crate::conflict_resolution::unmerged_stages(r)?;
+    let record = identify_conflicts && before.is_empty();
     if record {
         crate::conflict_resolution::clear_restore_conflicts(r);
     }
@@ -742,7 +743,10 @@ fn apply_patch(r: &Repo, patch: &str, prefix: &str, identify_conflicts: bool) ->
                     .any(|f| f.old_path.as_deref().and_then(|old| old.strip_prefix(prefix)) == Some(path.as_str()))
         })
         .collect();
-    if out.code != Some(0) && conflicts.is_empty() {
+    // Unchanged pre-existing stages mean `--3way` refused the patch without modifying the repo.
+    if out.code != Some(0)
+        && (conflicts.is_empty() || (!before.is_empty() && crate::conflict_resolution::unmerged_stages(r)? == before))
+    {
         return Err(cli::failure(&["apply"], &out.stderr, &out.stdout, out.code));
     }
     if record && !conflicts.is_empty() {

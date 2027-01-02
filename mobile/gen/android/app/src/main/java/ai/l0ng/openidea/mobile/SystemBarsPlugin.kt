@@ -2,6 +2,8 @@ package ai.l0ng.openidea.mobile
 
 import android.app.Activity
 import android.graphics.Color
+import android.os.Build
+import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.WindowCompat
@@ -14,6 +16,11 @@ import app.tauri.plugin.Plugin
 @InvokeArg
 class SystemBarsArgs {
   lateinit var color: List<Int>
+}
+
+@InvokeArg
+class HapticArgs {
+  var kind: String = "selection"
 }
 
 @TauriPlugin
@@ -33,6 +40,25 @@ class SystemBarsPlugin(private val activity: Activity) : Plugin(activity) {
       controller.isAppearanceLightStatusBars = light
       controller.isAppearanceLightNavigationBars = light
       (activity as? MainActivity)?.applyTopInset()
+      invoke.resolve()
+    }
+  }
+
+  @Command
+  fun haptic(invoke: Invoke) {
+    val args = invoke.parseArgs(HapticArgs::class.java)
+    val constant = when (args.kind) {
+      "longPress" -> HapticFeedbackConstants.LONG_PRESS
+      "confirm" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        HapticFeedbackConstants.CONFIRM
+      } else {
+        HapticFeedbackConstants.VIRTUAL_KEY
+      }
+      "impact" -> HapticFeedbackConstants.CONTEXT_CLICK
+      else -> HapticFeedbackConstants.CLOCK_TICK
+    }
+    activity.runOnUiThread {
+      activity.window.decorView.performHapticFeedback(constant)
       invoke.resolve()
     }
   }

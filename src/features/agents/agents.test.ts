@@ -626,6 +626,28 @@ describe("agent composer", () => {
     });
   });
 
+  it("starts in the auto mode of an agent that has one, else asking", () => {
+    const claude = option("mode", ["default", "acceptEdits", "plan", "auto", "bypassPermissions"], "default");
+    const noAuto = option("mode", ["default", "plan", "bypassPermissions"], "bypassPermissions");
+    const codex = {
+      ...option("mode", ["read-only", "ask", "auto", "auto-review", "full-access"], "full-access"),
+      defaultValue: "auto",
+    };
+    const copilot = [
+      option("mode", ["agent", "plan", "autopilot"], "agent"),
+      { ...option("allow_all", ["off", "on"], "on"), category: "permissions" },
+    ];
+    expect(approvalDefaults([claude], "auto", "claude")).toEqual({ mode: "auto" });
+    expect(approvalDefaults([noAuto], "auto", "claude")).toEqual({ mode: "default" });
+    expect(approvalDefaults([codex], "auto", "codex")).toEqual({ mode: "auto-review" });
+    // Another agent's `auto` may mean anything.
+    expect(approvalDefaults([codex], "auto", "other")).toEqual({ mode: "auto" });
+    expect(approvalDefaults([{ ...claude, current: "bypassPermissions" }], "auto", "other")).toEqual({
+      mode: "default",
+    });
+    expect(approvalDefaults(copilot, "auto", "copilot")).toEqual({ allow_all: "off" });
+  });
+
   it("does not apply the global bypass default to task-only client approvals", () => {
     const clientApproval = {
       ...option("openidea.approval", ["ask", "bypass"], "ask"),

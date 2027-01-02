@@ -13,6 +13,7 @@ import type {
   AgentRetry,
   AgentTokens,
   AgentUsage,
+  NewTaskApprovals,
   TokenTotals,
 } from "@/bindings";
 import { tx, txPart } from "@/platform/i18n";
@@ -1075,6 +1076,17 @@ export function bypassDefaults(config: readonly AgentConfigOption[]): Record<str
   return out;
 }
 
+/**
+ * The mode in which something other than the user decides what needs asking, by agent: the ids
+ * don't tell (Codex's `auto` is Workspace access, which puts its requests to the user).
+ */
+const AUTO_MODES: Readonly<Record<string, string>> = {
+  claude: "auto",
+  "claude-acp": "auto",
+  codex: "auto-review",
+  "codex-acp": "auto-review",
+};
+
 /** Moves approval-bearing options away from bypass when `agents.newTaskApprovals` is `"ask"`. */
 export function askApprovalDefaults(config: readonly AgentConfigOption[]): Record<string, string> {
   const out: Record<string, string> = {};
@@ -1090,11 +1102,22 @@ export function askApprovalDefaults(config: readonly AgentConfigOption[]): Recor
   return out;
 }
 
-/** Effective approval overrides from `agents.newTaskApprovals` (`"bypass"` or `"ask"`), by option id. */
+/** The auto mode of agent `base`; an agent that offers none asks. */
+function autoApprovalDefaults(config: readonly AgentConfigOption[], base: string | undefined): Record<string, string> {
+  const out = askApprovalDefaults(config);
+  const mode = modeOption(config);
+  const auto = mode?.values.find((v) => base !== undefined && v.value === AUTO_MODES[base]);
+  if (mode && auto) out[mode.id] = auto.value;
+  return out;
+}
+
+/** Effective approval overrides of agent `base` from `agents.newTaskApprovals`, by option id. */
 export function approvalDefaults(
   config: readonly AgentConfigOption[],
-  newTaskApprovals: "bypass" | "ask" = "bypass",
+  newTaskApprovals: NewTaskApprovals = "bypass",
+  base?: string,
 ): Record<string, string> {
+  if (newTaskApprovals === "auto") return autoApprovalDefaults(config, base);
   return newTaskApprovals === "ask" ? askApprovalDefaults(config) : bypassDefaults(config);
 }
 

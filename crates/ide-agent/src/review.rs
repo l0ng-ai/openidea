@@ -79,8 +79,8 @@ pub struct AgentReviewFile {
     pub new_file: bool,
     /// A change still waits to learn who made it: the file cannot be decided on meanwhile.
     pub pending: bool,
-    /// A new file no edit of the agent names: a command of the agent's likely made it, but
-    /// someone else may have. Deleting it is confirmed apart.
+    /// No edit of the agent names the file: a command of the agent's likely wrote it, but someone
+    /// else may have. Undo of the whole queue, and deleting a new file, list it apart.
     pub unconfirmed: bool,
 }
 
@@ -549,7 +549,7 @@ impl State {
                 new_file: f.base.is_none(),
                 hunks: f.hunks,
                 pending: self.waits(path),
-                unconfirmed: f.base.is_none() && !f.confirmed,
+                unconfirmed: !f.confirmed,
             })
             .collect()
     }
@@ -630,9 +630,9 @@ impl State {
         }
     }
 
-    /// Takes the mark off the new files an edit card names by now.
+    /// Takes the mark off the files an edit card names by now.
     fn confirm_reported(&mut self) {
-        if !self.files.values().any(|f| f.base.is_none() && !f.confirmed) {
+        if self.files.values().all(|f| f.confirmed) {
             return;
         }
         let mut named = Vec::new();
@@ -653,9 +653,9 @@ impl State {
         let restored = if author == Author::Agent { None } else { self.removed.restore(&path, &current, &after) };
         self.removed.follow(&path, &current, &after);
         let confirmed = self.files.get(&path).is_some_and(|f| f.confirmed);
-        let returned = restored.as_ref().and_then(|r| r.new_file);
+        let returned = restored.as_ref().is_some_and(|r| r.confirmed && (r.new_file || previous.is_none()));
         let base = match (&previous, &restored) {
-            (_, Some(restored)) if restored.new_file.is_some() => None,
+            (_, Some(restored)) if restored.new_file => None,
             (Some((base, _)), restored) => {
                 let rest = restored.as_ref().map_or(after.as_str(), |r| &r.rest);
                 advance(base.as_deref(), &current, rest, author)
@@ -683,7 +683,7 @@ impl State {
         } else if !self.files.contains_key(&path) && previous.is_some_and(|(base, _)| base.is_some()) {
             self.left.insert(path.clone(), Left { text, format });
         }
-        if returned == Some(true) {
+        if returned {
             self.confirm(&path);
         }
     }

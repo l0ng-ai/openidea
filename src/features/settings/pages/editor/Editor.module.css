@@ -232,6 +232,53 @@
 .fontSplit {
   height: 100%;
 }
+:global(:root[data-form-factor="phone"]) {
+  .fontPage,
+  .schemePage {
+    min-height: 0;
+  }
+  .schemePage {
+    overflow-y: auto;
+  }
+  .schemeField {
+    margin-inline: 0;
+    padding-inline: 0;
+  }
+  .schemeLink {
+    width: 100%;
+    min-height: 44px;
+    text-align: start;
+  }
+  .colorBox {
+    width: 44px;
+    height: 44px;
+  }
+  .attrRow > :first-child {
+    min-width: min(100%, 96px);
+  }
+  .schemeSplit {
+    min-height: 360px;
+  }
+  .attrPanel {
+    padding: var(--space-2);
+  }
+  .attrPanel label {
+    min-height: 44px;
+  }
+}
+/* A software keyboard can leave less room than the two panel minima combined.
+   The split library sets display on each panel inline. */
+:global(:root[data-form-factor="phone"][data-keyboard]) .schemeSplit > :not(:first-child) {
+  display: none !important;
+}
+:global(:root[data-form-factor="phone"][data-keyboard])
+  .fontSplit:not(:has(.previewArea:focus))
+  > [data-panel]:last-child {
+  display: none !important;
+}
+:global(:root[data-form-factor="phone"][data-keyboard]) .fontSplit:not(:has(.previewArea:focus)) > [role="separator"] {
+  display: none !important;
+}
 .fontOptions {
   container: font-options / inline-size;
   height: 100%;

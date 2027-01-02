@@ -64,6 +64,7 @@ pub use observability::*;
 pub use provider::{LoginLaunch, gh_authenticated_accounts, gh_login_launch};
 pub use search::{
     AgentHistorySearchResult, AgentSearchHighlight, AgentSearchHit, AgentSearchHitKind, AgentSearchTaskResult,
+    AgentTaskSearchResult,
 };
 pub use skill_installer::{
     InstallRemoteSkillRequest, RemoteSkillBrowseResult, RemoteSkillCandidate, RemoteSkillFile, RemoteSkillPreview,
@@ -1105,11 +1106,12 @@ impl Shared {
         if let Some(spec) = self.spec(provider) {
             config::add_client_options(&spec, &mut config);
         }
+        use ide_core::settings::NewTaskApprovals;
         let hook = self.new_task_approvals.read().clone();
-        if hook.is_some_and(|ask| ask() == ide_core::settings::NewTaskApprovals::Ask) {
-            config::ask_for_approvals(&mut config);
-        } else {
-            config::apply_bypass_approvals(&mut config);
+        match hook.map(|approvals| approvals()).unwrap_or_default() {
+            NewTaskApprovals::Bypass => config::apply_bypass_approvals(&mut config),
+            NewTaskApprovals::Auto => config::apply_auto_mode(&self.base_id(provider), &mut config),
+            NewTaskApprovals::Ask => config::ask_for_approvals(&mut config),
         }
         config
     }
@@ -6507,6 +6509,21 @@ impl AgentManager {
     /// Searches what the user and the agents wrote in the store's saved conversations.
     pub async fn search_history(&self, query: &str, limit: u32) -> IdeResult<AgentHistorySearchResult> {
         self.shared.search.search(query, limit).await
+    }
+
+    /// Searches what the user and the agents wrote in one task and its subagents, including live
+    /// in-memory messages while a non-ephemeral turn is still writing.
+    pub async fn search_task(&self, task: &str, query: &str, limit: u32) -> IdeResult<AgentTaskSearchResult> {
+        let live = self.tasks.read().get(task).cloned().and_then(|handle| {
+            let s = handle.state.lock();
+            if s.ephemeral || !s.history.is_loaded() {
+                return None;
+            }
+            let dirty = matches!(s.task.status, AgentStatus::Running | AgentStatus::NeedsInput)
+                || handle.save_scheduled.load(Ordering::Acquire);
+            dirty.then(|| search::messages_from_entries(s.history.conversation.timelines()))
+        });
+        self.shared.search.search_task(task, live, query, limit).await
     }
 
     /// Drops what the store keeps for `id` and tells the views: the record, its turn directory and
@@ -12663,6 +12680,11 @@ impl Task {
                 },
                 None => continue,
             };
+            // The model in use may have no auto mode: the task asks then, whatever mode the agent's
+            // own settings start it in.
+            let asking = config::asks_without_auto_mode(&base_id, &o, &choice.value)
+                .map(|value| AgentConfigChoice { id: choice.id.clone(), value });
+            let choice = asking.as_ref().unwrap_or(choice);
             if config::is_client_approval(&o.id) {
                 if o.values.iter().any(|v| v.value == choice.value) {
                     options.iter_mut().find(|o| o.id == choice.id).unwrap().current = Some(choice.value.clone());

@@ -32,6 +32,31 @@
 .keyword {
   width: 120px;
 }
+:global(:root[data-form-factor="phone"]) {
+  .options {
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .options label,
+  .page button {
+    min-height: 44px;
+  }
+  .row:has(.keyword) {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) 10px minmax(0, 1fr) 44px;
+    padding: var(--space-1);
+    gap: var(--space-1);
+  }
+  .row > label {
+    min-height: 44px;
+    justify-content: center;
+  }
+  .keyword,
+  .swatch + button {
+    width: 100%;
+    min-width: 0;
+  }
+}
 .filterName {
   flex: 1;
   overflow: hidden;

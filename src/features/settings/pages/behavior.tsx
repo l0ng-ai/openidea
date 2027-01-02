@@ -118,6 +118,16 @@ function Indented({ children }: { children: ReactNode }) {
 /** Shows the theme picked in Settings in this window until Apply, or the selected one again. */
 const showPicked = (id: ConcreteTheme) => previewTheme(id !== currentThemeChoice() ? id : null);
 
+function AppearanceTheme() {
+  const phone = useFormFactor((s) => s.formFactor === "phone");
+  return (
+    <>
+      {phone && isPhoneZoomClient() && <PhoneZoomRow />}
+      <ThemeRow />
+    </>
+  );
+}
+
 function ThemeRow() {
   const phone = useFormFactor((s) => s.formFactor === "phone");
   const [theme, setTheme] = useSetting<ThemeId>("appearance.theme");
@@ -306,17 +316,15 @@ function PhoneZoomRow() {
     label: `${z}%`,
   }));
   return (
-    <Row label="Zoom">
+    <Row label="Zoom" hint="Applies to this device only.">
       <Select value={String(zoom)} options={options} onChange={(v) => phoneZoom.set(Number(v))} aria-label="Zoom" />
-      <span className={styles.note}>
-        <T>Applies to this device only.</T>
-      </span>
     </Row>
   );
 }
 
 function ZoomRow() {
-  if (isPhoneZoomClient()) return <PhoneZoomRow />;
+  const phone = useFormFactor((s) => s.formFactor === "phone");
+  if (isPhoneZoomClient()) return phone ? null : <PhoneZoomRow />;
   return <DesktopZoomRow />;
 }
 
@@ -350,7 +358,7 @@ function CustomFontRow() {
   const id = useId();
   const matched = useLabelMatch("Use custom font");
   return (
-    <div className={clsx(styles.customFontRow, matched && styles.matched)}>
+    <div className={clsx(styles.customFontRow, matched && styles.matched)} data-search-match={matched || undefined}>
       <span className={styles.fontCheck}>
         <Checkbox checked={on} onChange={setOn} label={<SearchLabel text="Use custom font:" />} />
       </span>
@@ -853,6 +861,7 @@ function BackgroundImageRows() {
 
 /** Appearance › App icon: the user's own SVG instead of the installed icon. Applies at once. */
 function AppIconRow() {
+  const phone = useFormFactor((s) => s.formFactor === "phone");
   const wayland = usePlatform((s) => s.wayland);
   const input = useRef<HTMLInputElement>(null);
   const choose = useRef<HTMLButtonElement>(null);
@@ -869,6 +878,14 @@ function AppIconRow() {
       setError(e instanceof Error ? e.message : String(e));
     }
   };
+  if (phone)
+    return (
+      <Row label="App icon">
+        <span className={styles.note}>
+          <T>Change the app icon in the desktop IDE.</T>
+        </span>
+      </Row>
+    );
   const hint =
     error ??
     (wayland
@@ -1543,7 +1560,7 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
               "marketplace",
               "plugins",
             ],
-            component: ThemeRow,
+            component: AppearanceTheme,
           },
           {
             kind: "custom",

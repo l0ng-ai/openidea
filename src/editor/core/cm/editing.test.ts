@@ -119,6 +119,48 @@ describe("delete line", () => {
     expect(show(v)).toBe(after);
     expect(v.state.doc.toString()).not.toContain("count = 1");
   });
+
+  it.each([
+    ["downwards", "a1\nb1\nc1\nd1\ne1\nf1", 4, 10],
+    ["upwards", "a1\nb1\nc1\nd1\ne1\nf1", 10, 4],
+    ["upwards from a longer line", "a1\nb1\nc1\nd1 long\ne1\nf1", 16, 4],
+  ])("moves the caret to the line after lines selected %s, in its column", (_name, doc, anchor, head) => {
+    const v = make(doc);
+    v.dispatch({ selection: { anchor, head } });
+    deleteLine(v);
+    expect(show(v)).toBe("a1\ne|1\nf1");
+  });
+
+  it("moves the caret to the line after lines selected with their last line break", () => {
+    for (const [anchor, head] of [
+      [3, 9],
+      [9, 3],
+    ] as const) {
+      const v = make("a1\nb1\nc1\nd1\ne1");
+      v.dispatch({ selection: { anchor, head } });
+      deleteLine(v);
+      expect(show(v)).toBe("a1\n|d1\ne1");
+    }
+  });
+
+  it("moves the caret to the last line left when the selected lines end the file", () => {
+    for (const [anchor, head] of [
+      [4, 7],
+      [7, 4],
+    ] as const) {
+      const v = make("a1\nb1\nc1");
+      v.dispatch({ selection: { anchor, head } });
+      deleteLine(v);
+      expect(show(v)).toBe("a|1");
+    }
+  });
+
+  it("keeps the column in lines indented with tabs", () => {
+    const v = make("a\n\tb\n\tc\n        d");
+    v.dispatch({ selection: { anchor: 7, head: 3 } });
+    deleteLine(v);
+    expect(show(v)).toBe(`a\n${" ".repeat(v.state.tabSize)}|${" ".repeat(8 - v.state.tabSize)}d`);
+  });
 });
 
 describe("join lines", () => {

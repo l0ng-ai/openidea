@@ -879,7 +879,6 @@
   "Address or expression": "Indirizzo o espressione",
   "Address or expression, such as &buffer[0]": "Indirizzo o espressione, come &buffer[0]",
   "Address:": "Indirizzo:",
-  "Adds selected SDK directories to the start of PATH unless you set PATH above. Python virtualenv activation is configured separately.": "Aggiunge le directory degli SDK selezionati all'inizio di PATH, a meno che PATH non sia impostato sopra. L'attivazione del virtualenv Python si configura separatamente.",
   "Adds Open In to a stripe button's menu; off, a tool window opens where its button is": "Aggiunge Apri in al menu dei pulsanti delle barre laterali; se disattivato, una finestra degli strumenti si apre dove si trova il suo pulsante",
   "Adds Twig, Doctrine, forms, security and the other web packages (symfony/webapp-pack).": "Aggiunge Twig, Doctrine, form, sicurezza e gli altri pacchetti web (symfony/webapp-pack).",
   "Adds a Signed-off-by trailer by default; it can still be switched per commit in Commit Options.": "Aggiunge per impostazione predefinita un trailer Signed-off-by; può comunque essere cambiato per ogni commit nelle opzioni di commit.",

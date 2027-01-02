@@ -347,6 +347,33 @@ async fn what_others_write_beside_a_background_subagent_is_not_reviewed() {
     assert_eq!(f.read("c"), "one\nmine\nthree\n");
 }
 
+/// While a turn's subagent works, whatever is written counts as the agent's. What no edit card
+/// names may be someone else's all the same, and says so, also once an Undo of it is taken back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_no_edit_names_is_marked_as_of_an_unknown_author() {
+    let f = Fixture::start().await;
+    f.launch_subagent().await;
+    f.edit("child", "a", "one\nTWO\nthree\n").await;
+    f.write("b", "one\nmine\nthree\n");
+    f.user_edits("c", 1, "typed\n").await;
+    let marks = |files: Vec<AgentReviewFile>| files.iter().map(|f| (f.new_file, f.unconfirmed)).collect::<Vec<_>>();
+    assert_eq!(f.queued().await, ["a", "b"]);
+    assert_eq!(marks(f.queue().await), [(false, false), (false, true)]);
+    f.end_turn().await;
+    assert_eq!(marks(f.queue().await), [(false, false), (false, true)]);
+    f.undo_all().await;
+    assert!(f.queued().await.is_empty());
+    for (name, text) in [("a", "one\nTWO\nthree\n"), ("b", "one\nmine\nthree\n")] {
+        f.write(name, text);
+    }
+    assert_eq!(marks(f.queue().await), [(false, false), (false, true)]);
+    // A card that comes later takes the mark off.
+    f.prompt().await;
+    f.prompted().await;
+    f.edit("review", "b", "ONE\nmine\nthree\n").await;
+    assert_eq!(marks(f.queue().await), [(false, false), (false, false)]);
+}
+
 /// The user works in the very file the subagent edits: Undo takes back the subagent's line only.
 #[tokio::test(flavor = "multi_thread")]
 async fn undo_of_a_background_subagents_edit_keeps_the_users_lines() {
