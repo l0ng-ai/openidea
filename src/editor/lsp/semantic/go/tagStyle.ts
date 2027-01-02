@@ -4,7 +4,7 @@
  */
 import { isolateHistory } from "@codemirror/commands";
 import { syntaxTree } from "@codemirror/language";
-import type { ChangeSpec, EditorState } from "@codemirror/state";
+import type { ChangeSpec, EditorState, Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import type { ContributedIntention } from "@/editor/api";
@@ -13,7 +13,7 @@ import { tx } from "@/platform/i18n";
 import { caretAnchor, openPopup } from "../../popupStore";
 
 /** Keys whose value starts with a name; others hold rules or types (`validate:"required"`). */
-const NAME_KEYS = new Set(
+export const NAME_KEYS = new Set(
   (
     "json yaml xml toml bson cbor msgpack codec csv ini hcl plist avro parquet " +
     "db dynamodbav firestore datastore bigquery spanner ch redis " +
@@ -42,7 +42,7 @@ interface TagPair {
 }
 
 /** The pairs of the raw tag literal `text` at `offset`, read like `reflect.StructTag`: up to the first malformed one. */
-function tagPairs(text: string, offset: number): TagPair[] {
+export function tagPairs(text: string, offset: number): TagPair[] {
   const out: TagPair[] = [];
   const pair = / *([^\p{Cc} ":]+):"((?:[^"\\]|\\[^])*)"/uy;
   pair.lastIndex = 1;
@@ -57,7 +57,7 @@ function tagPairs(text: string, offset: number): TagPair[] {
 }
 
 /** Whether `body` and the structs around it are parsed to their end: otherwise some fields would be left behind. */
-function isComplete(body: SyntaxNode): boolean {
+export function isComplete(body: SyntaxNode): boolean {
   // An empty error node can stay in valid code where the parser paused.
   if (body.getChildren("⚠").some((e) => e.to > e.from)) return false;
   for (let node: SyntaxNode | null = body; node; node = node.parent)
@@ -73,6 +73,27 @@ interface TagNames {
   implicit: Set<string>;
 }
 
+export function namesForKey(doc: Text, body: SyntaxNode, key: string) {
+  const textOf = (node: SyntaxNode) => doc.sliceString(node.from, node.to);
+  const names: TagPair[] = [];
+  const implicit = new Set<string>();
+  for (const field of body.getChildren("FieldDecl")) {
+    const node = field.getChild("String");
+    const text = node ? textOf(node) : "";
+    // A "json:\"name\"" tag can't be rewritten here, and leaving it out would split the struct's style.
+    if (node && !text.startsWith("`")) return null;
+    // Go reads the first of two pairs with one key.
+    const own = node && tagPairs(text, node.from).find((p) => p.key === key);
+    if (own) names.push(own);
+    if (own && (own.name || !NAMED_BY_DEFAULT.test(own.options))) continue;
+    for (const name of field.getChildren("FieldName").map(textOf)) {
+      // Encoders skip unexported fields; those of YAML and BSON lower the names.
+      if (/^\p{Lu}/u.test(name)) implicit.add(/^(?:yaml|bson)$/.test(key) ? name.toLowerCase() : name);
+    }
+  }
+  return { names, implicit };
+}
+
 /** The names under the tag key at `pos` in its whole struct, or null when the caret isn't on one. */
 function tagNamesAt(state: EditorState, pos: number): TagNames | null {
   const textOf = (node: SyntaxNode) => state.sliceDoc(node.from, node.to);
@@ -83,22 +104,9 @@ function tagNamesAt(state: EditorState, pos: number): TagNames | null {
     if (!tag || body?.name !== "StructBody") continue;
     const at = tagPairs(textOf(tag), tag.from).find((p) => p.from <= pos && pos <= p.to);
     if (!at || !NAME_KEYS.has(at.key) || !isComplete(body)) continue;
-    const names: TagPair[] = [];
-    const implicit = new Set<string>();
-    for (const field of body.getChildren("FieldDecl")) {
-      const node = field.getChild("String");
-      const text = node ? textOf(node) : "";
-      // A "json:\"name\"" tag can't be rewritten here, and leaving it out would split the struct's style.
-      if (node && !text.startsWith("`")) return null;
-      // Go reads the first of two pairs with one key.
-      const own = node && tagPairs(text, node.from).find((p) => p.key === at.key);
-      if (own) names.push(own);
-      if (own && (own.name || !NAMED_BY_DEFAULT.test(own.options))) continue;
-      for (const name of field.getChildren("FieldName").map(textOf)) {
-        // Encoders skip unexported fields; those of YAML and BSON lower the names.
-        if (/^\p{Lu}/u.test(name)) implicit.add(/^(?:yaml|bson)$/.test(at.key) ? name.toLowerCase() : name);
-      }
-    }
+    const found = namesForKey(state.doc, body, at.key);
+    if (!found) return null;
+    const { names, implicit } = found;
     if (names.some((p) => p.from === at.from)) return { current: at.name, names, implicit };
   }
   return null;

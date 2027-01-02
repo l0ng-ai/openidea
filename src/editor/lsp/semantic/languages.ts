@@ -7,7 +7,7 @@ import type { EditorState, Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { Tree } from "@lezer/common";
 import type { ContributedIntention } from "@/editor/api";
-import type { CodeAction, Diagnostic } from "@/bindings";
+import type { CodeAction, Diagnostic, Pos, RequestId, WorkspaceEdit } from "@/bindings";
 
 /** One decorated range; `source` says which parse-tree pass produced it. */
 export interface SemanticRange {
@@ -44,7 +44,26 @@ export interface ConstructDoc {
   externalUrl?: string;
 }
 
+export interface RenameContext {
+  view: EditorView;
+  pos: Pos;
+  oldName: string;
+  newName: string;
+  edit: WorkspaceEdit;
+  request: RequestId;
+  current: () => boolean;
+}
+
+export interface RelatedRename {
+  edit: WorkspaceEdit;
+  path: string;
+  details: string[];
+  remember?: () => void;
+}
+
 export interface LanguageSemantics {
+  /** Additional edits tied to a declaration the language server is already renaming. */
+  renameRelated?(context: RenameContext): Promise<RelatedRename | null>;
   /** Classifies identifiers from the parse tree (`"from:to"` → kind). */
   symbolKinds?(tree: Tree, doc: Text): Map<string, string>;
   /** With `rangesIn`: the `symbolKinds` entry for the identifier at `from..to`, resolved lazily. */

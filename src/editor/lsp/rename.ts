@@ -25,6 +25,7 @@ import {
   type WorkspaceEdit,
 } from "@/platform/ipc";
 import { executeAction } from "@/platform/actions";
+import { samePath } from "@/platform/project";
 import { whenAllSynced, whenSynced, workspaceEditHistory, type EditorDocContext } from "@/editor/api";
 import { structure } from "@/editor/structure";
 import { docOf, incompleteNote, isUnavailable, lspRequest, reportLspError } from "./lsp";
@@ -46,14 +47,17 @@ import {
 import { tx } from "@/platform/i18n";
 import { notifications, synchronizeDocumentIndexes } from "@/workbench/contributions";
 import { contributedRename, type ContributedRename } from "@/editor/refactorProviders";
+import { ensureLanguageSemantics, languageSemantics, type RelatedRename } from "./semantic/languages";
 import { searchInComments, searchInCommentsAvailable } from "./renameOptions";
 import { TYPESCRIPT_LANGUAGES } from "./typescriptCommands";
 
 /** Applies `edit`; returns the history id that undoes it, or null when it failed. */
-async function applyEdit(view: EditorView, edit: WorkspaceEdit): Promise<number | null> {
+async function applyEdit(view: EditorView, edit: WorkspaceEdit, remember?: () => void): Promise<number | null> {
   try {
     await whenAllSynced();
-    return await lspRequest(() => commands.applyWorkspaceEdit(edit));
+    const id = await lspRequest(() => commands.applyWorkspaceEdit(edit));
+    remember?.();
+    return id;
   } catch (e) {
     reportLspError(view, e, true);
     return null;
@@ -172,13 +176,15 @@ export async function startRename(view: EditorView) {
   }
   const { from, to } = rangeToOffsets(view.state.doc, range);
   const oldName = view.state.sliceDoc(from, to);
-  const dialog = (initial: string) =>
+  const dialog = (initial: string) => {
+    const opened = view.state.doc;
     openPopup({
       kind: "symbolRename",
       title: tx`Rename '${oldName}'`,
       initial,
       themeClasses: view.themeClasses,
       commentsOption: searchInCommentsAvailable(doc.path),
+      previewFrom: languageSemantics(doc.language)?.renameRelated ? oldName : undefined,
       validate: policy.applies
         ? async (newName) => {
             if (!current()) return tx("The file changed; rename cancelled");
@@ -186,12 +192,13 @@ export async function startRename(view: EditorView) {
             return current() ? result.reason : tx("The file changed; rename cancelled");
           }
         : undefined,
-      onSubmit: (newName) => {
-        if (policy.applies && !current())
+      onSubmit: (newName, preview) => {
+        if (view.state.doc !== opened || docOf(view) !== doc || (policy.applies && !current()))
           return showHint(view, "The file changed; rename cancelled", { tone: "warning" });
-        void finishRename(view, doc, pos, oldName, newName);
+        void finishRename(view, doc, pos, oldName, newName, preview);
       },
     });
+  };
   if (policy.applies || from === to) {
     dialog(oldName);
     return;
@@ -326,14 +333,24 @@ export function linkedSpans(spans: readonly Span[], primary: Span, accept: (s: S
 async function commitInplace(view: EditorView, doc: EditorDocContext, pos: Pos, oldName: string, newName: string) {
   if (!newName.trim() || newName === oldName) return;
   // The server renames from the original text, which the session just restored.
+  const restored = view.state.doc;
   await whenSynced(view);
+  if (view.state.doc !== restored || docOf(view) !== doc)
+    return showHint(view, "The file changed; rename cancelled", { tone: "warning" });
   await finishRename(view, doc, pos, oldName, newName);
 }
 
 /** The rename waiting for the server's edit: a newer one replaces it. */
 let renameRequest: RequestId | null = null;
 
-async function finishRename(view: EditorView, doc: EditorDocContext, pos: Pos, oldName: string, newName: string) {
+async function finishRename(
+  view: EditorView,
+  doc: EditorDocContext,
+  pos: Pos,
+  oldName: string,
+  newName: string,
+  forcePreview = false,
+) {
   if (!newName || newName === oldName) return;
   if (renameRequest !== null) void commands.cancelRequest(renameRequest).catch(() => {});
   const request = nextRequestId();
@@ -342,6 +359,7 @@ async function finishRename(view: EditorView, doc: EditorDocContext, pos: Pos, o
   let edit: WorkspaceEdit;
   let preview;
   let mentions: PythonMention[] = [];
+  let related: RelatedRename | null = null;
   const before = view.state.doc;
   try {
     await synchronizeDocumentIndexes(doc.path, "refactor");
@@ -349,7 +367,19 @@ async function finishRename(view: EditorView, doc: EditorDocContext, pos: Pos, o
     renamed = await lspRequest(() => commands.lspRename(request, doc.doc, pos, newName));
     if (renameRequest !== request) return;
     ({ edit } = renamed);
-    preview = !!renamed.preview;
+    preview = forcePreview || !!renamed.preview;
+    if (edit.files.length) {
+      await ensureLanguageSemantics(doc.language);
+      if (renameRequest !== request) return;
+      const extend = languageSemantics(doc.language)?.renameRelated;
+      if (extend) {
+        const current = () => renameRequest === request && view.state.doc === before && docOf(view) === doc;
+        related = await extend({ view, pos, oldName, newName, edit, request, current });
+        if (renameRequest !== request) return;
+        if (!current()) return showHint(view, "The file changed; rename cancelled", { tone: "warning" });
+        if (related) edit = related.edit;
+      }
+    }
     if (searchInCommentsAvailable(doc.path) && edit.files.length) {
       // A language server never renames a notebook's cells, so their identifiers are renamed here.
       edit = await lspRequest(() => commands.refactorPythonNotebookRename(request, oldName, newName, edit));
@@ -396,6 +426,7 @@ async function finishRename(view: EditorView, doc: EditorDocContext, pos: Pos, o
       return true;
     },
     mentions,
+    related,
   );
 }
 
@@ -432,6 +463,7 @@ async function presentRename(
   preview: boolean,
   fallback: () => Promise<boolean>,
   mentions: PythonMention[] = [],
+  related: RelatedRename | null = null,
 ) {
   const summary = summarizeWorkspaceEdit(edit);
   if (!summary.files) {
@@ -442,14 +474,21 @@ async function presentRename(
   }
   // An edit that may leave usages behind is never applied unseen.
   if (!preview && !note && !needsPreview(summary)) {
-    await applyRename(view, edit);
+    await applyRename(view, edit, related?.remember);
     return;
   }
+  const source = docOf(view);
+  const renameSource =
+    source && languageSemantics(source.language)?.renameRelated
+      ? summary.entries.find((entry) => samePath(entry.path, source.path))?.path
+      : undefined;
   openPopup({
     kind: "preview",
     title: tx`Rename '${oldName}' to '${newName}'`,
     summary,
     renameThemeClasses: view.themeClasses,
+    renameSource,
+    related: related ? { path: related.path, details: related.details } : undefined,
     ...(note ? { warnings: [note] } : {}),
     confirmLabel: note ? "Rename Anyway" : "Do Refactor",
     ...(mentions.length
@@ -467,8 +506,8 @@ async function presentRename(
       let chosen = edit;
       if (excludedFiles?.size) {
         // The file being renamed keeps its edit: excluding it would leave the declaration behind.
-        const here = docOf(view)?.path;
-        const dropped = new Set([...excludedFiles].filter((p) => p !== here));
+        const here = renameSource ?? docOf(view)?.path;
+        const dropped = new Set([...excludedFiles].filter((p) => p !== here && p !== related?.path));
         chosen = withoutFiles(chosen, dropped);
       }
       if (excluded?.size)
@@ -476,7 +515,7 @@ async function presentRename(
           chosen,
           mentions.filter((_, i) => excluded.has(i)),
         );
-      void applyRename(view, chosen);
+      void applyRename(view, chosen, related?.remember);
     },
   });
 }
@@ -485,11 +524,11 @@ async function presentRename(
  * Applies a rename edit and, for TypeScript/JavaScript, checks afterwards whether
  * it added errors. The check is silent when it fails or times out.
  */
-async function applyRename(view: EditorView, edit: WorkspaceEdit) {
+async function applyRename(view: EditorView, edit: WorkspaceEdit, remember?: () => void) {
   const context = docOf(view);
   const baseline =
     context && TYPESCRIPT_LANGUAGES.includes(context.language) ? await beginRenameBaseline(context, edit) : null;
-  const editId = await applyEdit(view, edit);
+  const editId = await applyEdit(view, edit, remember);
   if (baseline === null || editId === null || !context) return;
   void checkRenameErrorsAfter(context, baseline, editId);
 }

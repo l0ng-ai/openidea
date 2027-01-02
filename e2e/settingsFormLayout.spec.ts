@@ -92,7 +92,7 @@ test("toolchain, encoding and Subversion settings align field frames across sect
   await page.keyboard.press("Meta+,");
   const body = page.getByRole("dialog", { name: "Settings", exact: true }).locator("[class*='pageBody']");
   for (const [id, title, count] of [
-    ["languages.go", "Go", 2],
+    ["languages.go", "Go", 3],
     ["languages.java", "Java", 4],
     ["languages.rust", "Rust", 4],
     ["languages.node", "JavaScript Runtime", 4],
@@ -142,6 +142,7 @@ for (const locale of ["en", "zh"]) {
       "editor.font",
       "general",
       "general.httpProxy",
+      "languages.go",
       "build.compiler",
       "vcs.log",
       "agents.chat",

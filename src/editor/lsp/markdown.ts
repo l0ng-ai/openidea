@@ -199,7 +199,7 @@ const HIGHLIGHT_SLICE_MS = 8;
 const highlightRequests = new WeakMap<HTMLElement, object>();
 const nextHighlightTask = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
-async function parseSliced(
+export async function parseSliced(
   parser: Language["parser"],
   text: string,
   isCurrent: () => boolean,

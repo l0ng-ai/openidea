@@ -694,6 +694,14 @@ function SymbolRenameDialog({ popup }: { popup: Extract<LspPopup, { kind: "symbo
       clearTimeout(timer);
     };
   }, [validate, name]);
+  const disabled = !name || name === popup.previewFrom || pending || !!reason;
+  const submit = (preview = false) => {
+    if (disabled) return;
+    closePopup();
+    if (popup.commentsOption) setSearchInComments(comments);
+    if (preview) popup.onSubmit(name, true);
+    else popup.onSubmit(name);
+  };
   return (
     <Dialog
       open
@@ -706,14 +714,12 @@ function SymbolRenameDialog({ popup }: { popup: Extract<LspPopup, { kind: "symbo
         {
           label: "Rename",
           role: "default",
-          disabled: !name || pending || !!reason,
-          onClick: () => {
-            if (!name || pending || reason) return;
-            closePopup();
-            if (popup.commentsOption) setSearchInComments(comments);
-            popup.onSubmit(name);
-          },
+          disabled,
+          onClick: () => submit(),
         },
+        ...(popup.previewFrom
+          ? [{ label: "Preview", role: "extra" as const, disabled, onClick: () => submit(true) }]
+          : []),
         { label: "Cancel", role: "cancel" },
       ]}
     >
@@ -1068,6 +1074,7 @@ function PreviewDialog({ popup }: { popup: Extract<LspPopup, { kind: "preview" }
                   <Checkbox
                     className={styles.previewFileCheck}
                     checked={!excludedFiles.has(e.path)}
+                    disabled={e.path === popup.related?.path || e.path === popup.renameSource}
                     onChange={(on) => toggleFile(e.path, on)}
                     aria-label={tx`Include ${name}`}
                     label={<PreviewFileLabel root={root} entry={e} />}
@@ -1093,6 +1100,18 @@ function PreviewDialog({ popup }: { popup: Extract<LspPopup, { kind: "preview" }
               </li>
             );
           })}
+        </ul>
+      )}
+      {!!popup.related?.details.length && (
+        <ul
+          className={clsx(styles.previewMatches, styles.previewOccurrences, popup.renameThemeClasses)}
+          aria-label={basename(popup.related.path)}
+        >
+          {popup.related.details.map((detail) => (
+            <li className={styles.previewRow} key={detail}>
+              <span className={styles.previewCode}>{detail}</span>
+            </li>
+          ))}
         </ul>
       )}
       {popup.textMatches && (
