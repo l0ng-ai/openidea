@@ -9,6 +9,8 @@ mod agent_mcp;
 mod agent_model_refresh;
 #[cfg(unix)]
 mod agent_review;
+#[cfg(unix)]
+mod agent_review_background;
 mod agent_search;
 #[cfg(unix)]
 mod android_problems;

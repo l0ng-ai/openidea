@@ -18,6 +18,7 @@ import {
   emitLocalIdeEvent,
   isCancelled,
   nextRequestId,
+  type CsvFormat_Serialize as CsvFormat,
   type DataSource,
   type DatabaseSettings,
   type DbCatalogSchema,
@@ -341,6 +342,17 @@ export async function toggleSkippedColumns({ generation, setting }: (typeof COLU
   }
 }
 
+const NO_FORMATS: readonly CsvFormat[] = [];
+
+/** The delimited formats of the user's own, in the order of the extractor lists. `exportFormats` has them all. */
+export function csvFormats(settings: unknown = useProject.getState().settings): readonly CsvFormat[] {
+  return (settings as { database?: { csvFormats?: CsvFormat[] } } | null)?.database?.csvFormats ?? NO_FORMATS;
+}
+
+export async function setCsvFormats(formats: CsvFormat[]): Promise<void> {
+  await writeDatabaseSetting("csvFormats", formats);
+}
+
 /** One line of the consoles' Output log (IDEA's Database Console output). */
 export interface OutputLine {
   id: number;
@@ -397,6 +409,8 @@ export type DialogState =
   | { kind: "params"; names: string[]; resolve: (values: Record<string, string> | null) => void }
   /** Export Data of a result or table page; `source` names it (`main.customers`). */
   | { kind: "export"; data: ExportData; source: string; format?: ExportFormat }
+  /** Configure CSV Formats: the delimited formats of the user's own. */
+  | { kind: "csvFormats" }
   | { kind: "ddlPreview"; text: string }
   /** Preview Pending Changes: the statements Submit would run. */
   | { kind: "pendingChanges"; statements: string[] }
