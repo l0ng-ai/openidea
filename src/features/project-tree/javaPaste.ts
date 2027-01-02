@@ -2,8 +2,6 @@
 // `<Class>.java`, declaring the folder's package.
 import { javaLanguage } from "@codemirror/lang-java";
 import type { SyntaxNode } from "@lezer/common";
-import { rootFor, type RootFolder } from "@/platform/languageSettings";
-import { isJvmSourcePackage } from "@/ui/folderPresentation";
 
 const TYPE_DECLARATIONS = new Set([
   "ClassDeclaration",
@@ -18,11 +16,6 @@ const typeName = (text: string, declaration: SyntaxNode) => {
   return name ? text.slice(name.from, name.to) : null;
 };
 
-const isPublic = (text: string, declaration: SyntaxNode) => {
-  const modifiers = declaration.getChild("Modifiers");
-  return !!modifiers && /(^|\s)public(\s|$)/.test(text.slice(modifiers.from, modifiers.to));
-};
-
 /**
  * The class pasted Java code is named after: its first public top-level type, else its first
  * top-level type; null when the text declares none (a statement, plain prose).
@@ -35,21 +28,10 @@ export function pastedJavaClass(text: string): string | null {
     if (!TYPE_DECLARATIONS.has(node.name)) continue;
     const name = typeName(text, node);
     if (!name) continue;
-    if (isPublic(text, node)) return name;
+    if (node.getChild("Modifiers")?.getChild("public")) return name;
     first ??= name;
   }
   return first;
-}
-
-/**
- * The package of the project-relative folder `rel`: its path below the Java source or test root
- * it is in; null outside one, where a pasted file keeps the package it declares.
- */
-export function javaPackageAt(rel: string, roots: readonly RootFolder[]): string | null {
-  if (!isJvmSourcePackage(rel, roots)) return null;
-  const root = rootFor(roots, rel)!;
-  const below = root.path ? rel.slice(root.path.length).replace(/^\/+/, "") : rel;
-  return below.split("/").filter(Boolean).join(".");
 }
 
 /**

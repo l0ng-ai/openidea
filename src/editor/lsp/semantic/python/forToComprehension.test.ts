@@ -175,6 +175,215 @@ describe("Convert for loop to comprehension", () => {
     );
   });
 
+  it("is not offered when code above the loop reads a loop target later", () => {
+    for (const code of [
+      "x = None\nfor row in rows:\n    print(x)\n    result = []\n    for ¦x in row:\n        result.append(x)\n",
+      "x = 1\nwhile x:\n    result = []\n    for ¦x in items:\n        result.append(x)\n",
+      "def last():\n    return x\nresult = []\nfor ¦x in items:\n    result.append(x)\nlast()\n",
+      "last = lambda: x\nresult = []\nfor ¦x in items:\n    result.append(x)\nlast()\n",
+      "def f():\n    global x\n    result = []\n    for ¦x in items:\n        result.append(x)\n",
+      "def f():\n    x = 0\n    def g():\n        nonlocal x\n        result = []\n        for ¦x in items:\n            result.append(x)\n    g()\n    return 1\n",
+    ])
+      expect(offered(code), code).toBe(false);
+  });
+
+  it("is offered when code above the loop has its own variable of that name", () => {
+    for (const code of [
+      "def f(x):\n    return x\nresult = []\nfor ¦x in items:\n    result.append(x)\n",
+      "for row in rows:\n    for x in row:\n        print(x)\n    result = []\n    for ¦x in row:\n        result.append(x)\n",
+      "for row in rows:\n    print([x for x in row])\n    result = []\n    for ¦x in row:\n        result.append(x)\n",
+      "def g():\n    return x\ndef f():\n    result = []\n    for ¦x in items:\n        result.append(x)\n",
+      "def f():\n    x = 0\n    def g():\n        nonlocal x\n        x += 1\n    g()\nresult = []\nfor ¦x in items:\n    result.append(x)\n",
+      "x = 0\nprint(x)\nresult = []\nfor ¦x in items:\n    result.append(x)\n",
+    ])
+      expect(offered(code), code).toBe(true);
+  });
+
+  describe("inside a try, where an exception can stop the loop halfway", () => {
+    const LOOP = ["r = []", "for ¦x in xs:", "    r.append(int(x))"];
+    const indented = (lines: string[], by = 1) => lines.map((line) => "    ".repeat(by) + line);
+    const attempt = (...rest: string[]) => ["try:", ...indented(LOOP), ...rest];
+    const inFunction = (lines: string[]) => ["def f(xs):", ...indented(lines), ""].join("\n");
+
+    it.each<[string, string[]]>([
+      ["the handler", attempt("except ValueError:", "    print(r)", "    raise")],
+      ["a return in the handler", attempt("except ValueError:", "    return r")],
+      ["a function in the handler", attempt("except ValueError:", "    return lambda: r")],
+      ["the handler before it sets a new value", attempt("except ValueError:", "    print(r)", "    r = []")],
+      ["the second handler", attempt("except KeyError:", "    raise", "except ValueError:", "    return r")],
+      ["an except* handler", attempt("except* ValueError:", "    print(r)")],
+      ["an augmented assignment", attempt("except ValueError:", "    r += [0]")],
+      ["a del", attempt("except ValueError:", "    del r")],
+      ["finally", attempt("finally:", "    print(r)")],
+      ["code after a handler that goes on", attempt("except ValueError:", "    pass", "return r")],
+      [
+        "code after a handler that sets it in a branch",
+        attempt("except ValueError as e:", "    if e:", "        r = None", "return r"),
+      ],
+      [
+        "code after one of two handlers",
+        attempt("except KeyError:", "    r = None", "except ValueError:", "    pass", "return r"),
+      ],
+      ["a function defined before the try", ["g = lambda: r", ...attempt("except ValueError:", "    pass"), "g()"]],
+      [
+        "a function that the handler calls",
+        ["g = lambda: r", ...attempt("except ValueError:", "    print(g())", "    raise")],
+      ],
+      [
+        "a handler of an outer try",
+        ["try:", ...indented(attempt("finally:", "    pass")), "except E:", "    return r"],
+      ],
+      [
+        "code after an outer try",
+        ["try:", ...indented(attempt("except KeyError:", "    raise")), "except E:", "    pass", "return r"],
+      ],
+      ["finally, from a handler", ["try:", "    g()", "except E:", ...indented(LOOP), "finally:", "    print(r)"]],
+      [
+        "finally, from else",
+        ["try:", "    g()", "except E:", "    pass", "else:", ...indented(LOOP), "finally:", "    print(r)"],
+      ],
+      [
+        "code after a loop that the handler continues",
+        ["for xs in g():", ...indented(attempt("except ValueError:", "    continue")), "return r"],
+      ],
+      [
+        "code after a loop that the handler breaks out of",
+        [
+          "for xs in g():",
+          ...indented(attempt("except ValueError:", "    if xs:", "        break", "    raise")),
+          "return r",
+        ],
+      ],
+      [
+        "the else of a loop that the handler continues",
+        ["for xs in g():", ...indented(attempt("except ValueError:", "    continue")), "else:", "    return r"],
+      ],
+      [
+        "the next round of a loop around the try",
+        ["r = 0", "while g():", "    print(r)", ...indented(attempt("except ValueError:", "    pass"))],
+      ],
+      ["code after suppress()", ["with suppress(ValueError):", ...indented(LOOP), "return r"]],
+      ["code after contextlib.suppress()", ["with contextlib.suppress(ValueError):", ...indented(LOOP), "return r"]],
+      [
+        "code after with self.assertRaisesMessage()",
+        ["with self.assertRaisesMessage(E, 'm'):", ...indented(LOOP), "return r"],
+      ],
+      ["code after with self.subTest()", ["with self.subTest(x=1):", ...indented(LOOP), "return r"]],
+      ["a callback from an earlier round", ["for xs in g():", ...indented([...LOOP, "register(lambda: r)"])]],
+      ["a callback registered before the loop", ["register(lambda: r)", ...LOOP]],
+      [
+        "code after a loop that finally breaks out of",
+        ["while g():", ...indented(attempt("finally:", "    break")), "return r"],
+      ],
+      [
+        "a later round that skips the loop",
+        ["for xs in g():", ...indented(["if xs:", ...indented(attempt("except E:", "    continue")), "print(r)"])],
+      ],
+      [
+        "a later round that takes another branch",
+        [
+          "for xs in g():",
+          ...indented(["if xs:", ...indented(attempt("except E:", "    continue")), "else:", "    print(r)"]),
+        ],
+      ],
+      [
+        "other functions, as a global that the handler leaves",
+        ["global r", ...attempt("except ValueError:", "    return")],
+      ],
+      ["other functions, as a global after suppress()", ["global r", "with suppress(E):", ...indented(LOOP)]],
+      ["other functions, as a global", ["global r", ...attempt("except ValueError:", "    pass")]],
+    ])("is not offered when %s can see the items added so far", (_name, lines) => {
+      expect(offered(inFunction(lines))).toBe(false);
+    });
+
+    it.each<[string, string[]]>([
+      ["nothing handles the exception", attempt("finally:", "    g()")],
+      ["the handler raises", attempt("except ValueError:", "    raise", "return r")],
+      ["the handler returns", attempt("except ValueError as e:", "    return e", "return r")],
+      ["the handler exits", attempt("except ValueError:", "    sys.exit(1)  # stop", "return r")],
+      ["the handler sets another value", attempt("except ValueError:", "    r = None", "return r")],
+      [
+        "the handler sets another value and continues",
+        ["for xs in g():", ...indented(attempt("except E:", "    r = 0", "    continue")), "return r"],
+      ],
+      [
+        "the rest of the try and else read it",
+        attempt("    print(r)", "except E:", "    pass", "else:", "    print(r)"),
+      ],
+      ["the name gets a new value after the try", attempt("except ValueError:", "    pass", "r = 1", "return r")],
+      ["the handler has its own variable", attempt("except ValueError:", "    return [r for r in xs]")],
+      [
+        "the handler continues past the reads",
+        ["for xs in g():", ...indented([...attempt("except E:", "    continue"), "print(r)"])],
+      ],
+      ["the loop is in the handler", ["try:", "    g()", "except ValueError:", ...indented(LOOP), "    return r"]],
+      ["the loop is in finally", ["try:", "    g()", "finally:", ...indented(LOOP), "return r"]],
+      ["the loop is after the try", ["try:", "    g()", "except E:", "    pass", ...LOOP, "return r"]],
+      ["a function has no handler for a global", ["global r", ...LOOP]],
+      ["the context manager passes exceptions on", ["with open(p) as xs:", ...indented(LOOP), "return r"]],
+      [
+        "the try is around the function's caller",
+        ["with suppress(E):", "    def g():", ...indented([...LOOP, "return r"], 2)],
+      ],
+    ])("is offered when %s", (_name, lines) => {
+      const code = inFunction(lines);
+      expect(convert(code, LIST)).toMatch(/r = \[int\(x\) for x in xs\]\n/);
+    });
+
+    it("is not offered when the loop calls a function of the module that reads the collection", () => {
+      const module = (define: string, call: string) =>
+        `${define}\n    return len(r)\n\nr = []\nfor ¦x in xs:\n    r.append(${call})\n`;
+      expect(offered(module("def h(x):", "h(x)"))).toBe(false);
+      expect(offered(module("@cache\ndef h(x):", "h(x)"))).toBe(false);
+      expect(offered(module("def h(x):", "g(x)"))).toBe(true);
+      expect(offered(module("def h(x, r):", "h(x, 1)"))).toBe(true);
+    });
+
+    it("checks module code, sets and dicts too", () => {
+      const module = (init: string, header: string, item: string) =>
+        `try:\n    ${init}\n    ${header}\n        ${item}\nexcept E:\n    pass\n\ndef f():\n    return r\n`;
+      expect(offered(module("r = []", "for ¦x in xs:", "r.append(x)"))).toBe(false);
+      expect(offered(module("r = set()", "for ¦x in xs:", "r.add(x)"))).toBe(false);
+      expect(offered(module("r = {}", "for ¦k, v in xs:", "r[k] = v"))).toBe(false);
+      // Another module may import it.
+      expect(offered(module("s = []", "for ¦x in xs:", "s.append(x)"))).toBe(false);
+      expect(
+        offered("try:\n    r = []\n    for ¦x in xs:\n        r.append(x)\nexcept E:\n    raise\nprint(r)\n"),
+      ).toBe(true);
+    });
+  });
+
+  it("is not offered when a clause reads a name that a later clause binds", () => {
+    for (const code of [
+      "result = []\nfor ¦x in xs:\n    for y in y:\n        result.append(y)\n",
+      "result = []\nfor ¦x in xs:\n    if y:\n        for y in x:\n            result.append(y)\n",
+    ])
+      expect(offered(code), code).toBe(false);
+    for (const iterable of ["sorted(x, key=len)", "sorted(x, key=lambda key: -key)", "[key for key in x]"])
+      expect(
+        offered(`result = []\nfor ¦x in xs:\n    for key in ${iterable}:\n        result.append(key)\n`),
+        iterable,
+      ).toBe(true);
+    for (const iterable of ["map(lambda: key, x)", "[key for key in key]", "sorted(x, key=key)"])
+      expect(
+        offered(`result = []\nfor ¦x in xs:\n    for key in ${iterable}:\n        result.append(key)\n`),
+        iterable,
+      ).toBe(false);
+    expect(convert("result = []\nfor ¦x in x:\n    for x in x:\n        result.append(x)\n", LIST)).toBe(
+      "result = [x for x in x for x in x]\n",
+    );
+  });
+
+  it("is not offered when the loop's body calls super() or locals()", () => {
+    const method = (iterable: string, item: string) =>
+      `class A(B):\n    def f(self):\n        result = []\n        for ¦x in ${iterable}:\n            result.append(${item})\n`;
+    for (const item of ["super().f(x)", "'%(x)s' % locals()", "vars( )", "len(dir())"])
+      expect(offered(method("items", item)), item).toBe(false);
+    for (const item of ["super(A, self).f(x)", "vars(x)", "self.locals()", "locals"])
+      expect(offered(method("items", item)), item).toBe(true);
+    expect(offered(method("super().f()", "x"))).toBe(true);
+  });
+
   it("checks for loop targets after the end of the loop's last line", () => {
     expect(offered("result = []\nfor ¦x in items:\n    result.append(x)\nx = 1\n")).toBe(false);
     expect(convert("result = []\nfor ¦x in items:\n    result.append(x)\nx_total = 1\n", LIST)).toBe(

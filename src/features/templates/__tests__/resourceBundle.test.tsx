@@ -2,11 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { getAction } from "@/platform/actions";
 import { onFileOperation, type FileOperation } from "@/platform/fileOps";
+import { localeSuffix } from "@/platform/localeSuffix";
 import { useProject } from "@/platform/project";
 import { menuGroupItems } from "@/workbench/contributions";
 import { activate } from "../index";
 import { ResourceBundleDialogHost } from "../files/ResourceBundleDialog";
-import { bundleLocales, localeSuffix, parseLocales, planBundle } from "../files/resourceBundle";
+import { bundleLocales, parseLocales, planBundle } from "../files/resourceBundle";
 
 const files = vi.hoisted(() => new Set<string>());
 const calls = vi.hoisted(() => ({ create: vi.fn(), openFile: vi.fn(), notify: vi.fn() }));

@@ -242,13 +242,12 @@ pub async fn jupyter_server_add(host: &Host, window: &str, url: String, token: S
 pub async fn jupyter_servers(host: &Host, window: &str) -> IdeResult<Vec<JupyterServer>> {
     host.require_trust(window)?;
     let servers = host.jupyter_tokens.keys().into_iter().map(|url| async move {
-        let kernels = match host.jupyter_tokens.get(&url) {
-            Some(token) => kernel_specs(&url, &token).await.unwrap_or_default(),
-            None => Vec::new(),
-        };
-        JupyterServer { url, kernels }
+        // Listed without a token: it may have been removed.
+        let token = host.jupyter_tokens.get(&url)?;
+        let kernels = kernel_specs(&url, &token).await.unwrap_or_default();
+        Some(JupyterServer { url, kernels })
     });
-    Ok(futures::future::join_all(servers).await)
+    Ok(futures::future::join_all(servers).await.into_iter().flatten().collect())
 }
 
 #[command(trust = always)]

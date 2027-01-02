@@ -4,6 +4,7 @@
  * this singleton; other features use the EditorService and editor/api.
  */
 import { saveOnBlur } from "./saveOnBlur";
+import type { EditorView } from "@codemirror/view";
 import type { ReactNode } from "react";
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
@@ -112,6 +113,7 @@ import {
 import { DocumentManager, useDocMeta } from "./model/document";
 import { attachDocument } from "./model/attachment";
 import { installDiskSync } from "./diskSync";
+import { keepTabsGrouped } from "./tabGroups";
 import {
   closedDocuments,
   combinedError,
@@ -240,7 +242,7 @@ async function languageFilters(): Promise<SaveDialogFilter[]> {
   return cachedLanguageFilters ?? [];
 }
 
-export const useGotoLine = create<{ open: boolean }>(() => ({ open: false }));
+export const useGotoLine = create<{ open: boolean; pane?: EditorView }>(() => ({ open: false }));
 
 /** Paths of open file tabs, all panes in visual order, unique. */
 export function openFilePaths(s: TabsState): string[] {
@@ -501,6 +503,7 @@ export class EditorController implements SlotHost {
         }
         if (next !== current) useTabs.setState(next, true);
       }),
+      keepTabsGrouped(useTabs),
     );
     tabOptions.activateOnClose = editorPrefs().tabs.activateOnClose as typeof tabOptions.activateOnClose;
     let prevSettings = useProject.getState().settings;
@@ -1668,7 +1671,7 @@ export class EditorController implements SlotHost {
 
   async openInput(input: EditorInput, o: OpenOptions = {}) {
     const { kind, path } = input;
-    if (path && (isClassFile(path) || (kind === "file" && isLibraryJavaSource(path)))) return this.openFile(path, o);
+    if (path && kind === "file" && (isClassFile(path) || isLibraryJavaSource(path))) return this.openFile(path, o);
     this.recordLeaving();
     return this.admitInput(input, o, this.openingGeneration(o));
   }
@@ -3041,14 +3044,9 @@ export class EditorController implements SlotHost {
     if (errors.length) throw combinedError(errors);
   }
 
-  async saveAll(opts?: { skipUntitled?: boolean; keepDiskChanges?: boolean; written?: Set<string> }): Promise<void> {
+  async saveAll(opts?: { skipUntitled?: boolean; timed?: boolean; written?: Set<string> }): Promise<void> {
     const results = await Promise.allSettled([
-      this.manager.saveAll(
-        "explicit",
-        opts?.skipUntitled,
-        opts?.keepDiskChanges ? new Set() : undefined,
-        opts?.written,
-      ),
+      this.manager.saveAll(opts?.timed ? "timed" : "explicit", opts?.skipUntitled, undefined, opts?.written),
       this.saveCustomDocuments(false, opts?.written),
     ]);
     const errors = failures(results);

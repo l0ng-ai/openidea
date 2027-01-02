@@ -1,0 +1,68 @@
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-4) var(--space-2);
+  min-width: 0;
+}
+
+.intro {
+  margin: 0;
+  color: var(--fg);
+  font-size: var(--fs-ui);
+  line-height: 1.45;
+}
+
+.targetRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1-5);
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+}
+
+.targetUrl {
+  color: var(--fg-secondary);
+  font-family: var(--font-mono);
+  word-break: break-all;
+}
+
+.editorHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.label {
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+
+.textarea {
+  width: 100%;
+  min-height: 210px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-small);
+  background: var(--bg-input);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  line-height: 1.45;
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.note {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  line-height: 1.4;
+}

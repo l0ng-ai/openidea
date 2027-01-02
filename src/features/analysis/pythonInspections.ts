@@ -14,6 +14,7 @@ import { pythonIncorrectDocstringInspection } from "./pythonIncorrectDocstring";
 import { pythonListCreationInspection } from "./pythonListCreation";
 import { pythonLoopTargetInspection } from "./pythonLoopTargetInspection";
 import { pythonMethodFirstArgAssignmentInspection } from "./pythonMethodFirstArgAssignment";
+import { pythonMissingDocstringInspection } from "./pythonMissingDocstring";
 import { pythonNestedDecoratorsInspection } from "./pythonNestedDecorators";
 import { pythonPropertyDefinitionInspection } from "./pythonPropertyDefinition";
 import { pythonRedundantParenthesesInspection } from "./pythonRedundantParentheses";
@@ -23,6 +24,7 @@ import { pythonShadowingBuiltinsInspection } from "./pythonShadowingBuiltins";
 import { pythonSimplifyBooleanCheckInspection } from "./pythonSimplifyBooleanCheck";
 import { pythonSingleQuotedDocstringInspection } from "./pythonSingleQuotedDocstring";
 import { pythonSyntaxExtensions } from "./pythonSyntaxRunner";
+import { pythonTrailingSemicolonInspection } from "./pythonTrailingSemicolon";
 import { pythonUnnecessaryBackslashInspection } from "./pythonUnnecessaryBackslash";
 
 /** The syntax-only inspections run together in one pass per editor view. */
@@ -37,6 +39,7 @@ const syntaxInspections = [
   pythonComparisonWithNoneInspection,
   pythonListCreationInspection,
   pythonIncorrectDocstringInspection,
+  pythonMissingDocstringInspection,
   pythonNestedDecoratorsInspection,
   pythonDictCreationInspection,
   pythonShadowingBuiltinsInspection,
@@ -48,6 +51,7 @@ const syntaxInspections = [
   pythonBroadExceptionInspection,
   pythonPropertyDefinitionInspection,
   pythonDuplicateDictKeysInspection,
+  pythonTrailingSemicolonInspection,
 ];
 
 export function activate(): () => void {

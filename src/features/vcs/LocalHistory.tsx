@@ -3,17 +3,19 @@
  * file under it (deleted ones included) — plus labels and system events
  * ("Before Git checkout"), with diff and revert.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import type { HistoryEntry } from "@/bindings";
 import { call, commands } from "@/platform/ipc";
 import { relativePath, useProject } from "@/platform/project";
-import { Button, Icon, List, Spinner, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
+import { Button, Icon, IconButton, List, Spinner, SplitGroup, SplitHandle, SplitPanel, T, showContextMenu } from "@/ui";
 import { notifications, type EditorInput } from "@/workbench/contributions";
 import { DiffEditor } from "./DiffEditor";
 import { confirmDialog } from "./dialogs";
 import { diffInput } from "./diffInput";
+import type { LocalHistoryChange } from "./localHistoryPatch";
 import { baseName, formatSize, formatTime } from "./model";
 import { errorMessage, runOp } from "./ops";
+import { copyLocalHistoryAsPatch, showCreatePatchForLocalHistory } from "./patches";
 import styles from "./LocalHistory.module.css";
 import { tx } from "@/platform/i18n";
 
@@ -172,6 +174,46 @@ export function LocalHistoryEditor({ input }: { input: EditorInput }) {
   const rangeLabel = (e: HistoryEntry) => `${formatTime(e.timestampMs)} · ${e.label}`;
   const range = extra.size ? revisionRange(entries, [active, ...extra]) : null;
 
+  /** What the diff shows with `row` active and `others` selected besides it, for a patch. */
+  const changeAt = (row: number, others: ReadonlySet<number>): LocalHistoryChange | null => {
+    if (others.size) {
+      const picked = revisionRange(entries, [row, ...others]);
+      if (!picked) return null;
+      const { older, newer } = picked;
+      return { path: newer.path, before: older.id, after: newer.id, deleted: !!view?.deleted.has(newer.path) };
+    }
+    const entry = entries[row];
+    const revision = entry && isLabel(entry) && !view?.folder ? snapshotsBefore(entries, time(entry)).get(path) : entry;
+    if (!revision || isLabel(revision)) return null;
+    return { path: revision.path, before: revision.id, after: null, deleted: !!view?.deleted.has(revision.path) };
+  };
+  const change = changeAt(Math.min(active, entries.length - 1), extra);
+
+  const openMenu = (row: number, e: MouseEvent) => {
+    // Right-clicking a selected row keeps the selection; another row becomes the only one.
+    const others = row === active || extra.has(row) ? extra : new Set<number>();
+    if (!others.size) {
+      anchor.current = row;
+      setActive(row);
+      setExtra(others);
+    }
+    const target = changeAt(others.size ? active : row, others);
+    showContextMenu(e, [
+      {
+        label: "Create Patch…",
+        icon: "file-patch",
+        disabled: !target,
+        run: () => target && showCreatePatchForLocalHistory(target),
+      },
+      {
+        label: "Copy as Patch to Clipboard",
+        icon: "copy",
+        disabled: !target,
+        run: () => target && void copyLocalHistoryAsPatch(target),
+      },
+    ]);
+  };
+
   let detail;
   if (!current)
     detail = (
@@ -230,6 +272,12 @@ export function LocalHistoryEditor({ input }: { input: EditorInput }) {
           <span className={styles.title}>
             <T>Local History</T>
           </span>
+          <IconButton
+            icon="file-patch"
+            title="Create Patch…"
+            disabled={!change}
+            onClick={() => change && showCreatePatchForLocalHistory(change)}
+          />
           <Button size="small" disabled={!current} onClick={revert}>
             {revertLabel}
           </Button>
@@ -275,6 +323,7 @@ export function LocalHistoryEditor({ input }: { input: EditorInput }) {
                 setExtra(new Set());
               }
             }}
+            onContextMenu={(_e, i, ev) => openMenu(i, ev)}
             rowHeight={view.folder ? 56 : 44}
             aria-label="Revisions"
             className={styles.list}

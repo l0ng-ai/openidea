@@ -1,12 +1,25 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CallHierarchy, HierarchyItem, Location, OutlineItem, SymbolKind } from "@/bindings";
+import type {
+  CallHierarchy,
+  HierarchyItem,
+  LanguageInfo_Serialize,
+  Location,
+  OutlineItem,
+  SymbolKind,
+} from "@/bindings";
 import type { HierarchyNode } from "./hierarchy";
 
 const hint = vi.fn();
+const reportError = vi.fn();
 const hide = vi.hoisted(() => vi.fn());
+const show = vi.hoisted(() => vi.fn());
+const projectSelection = vi.hoisted(() => vi.fn<() => string[]>(() => []));
+const projectFolders = vi.hoisted(() => vi.fn<() => string[]>(() => []));
 vi.mock("@/workbench/contributions", async (orig) => ({
   ...(await orig<typeof import("@/workbench/contributions")>()),
-  toolWindowService: () => ({ show: () => undefined, hide }),
+  toolWindowService: () => ({ show, hide }),
+  projectViewSelection: () => projectSelection(),
+  projectViewFolders: () => projectFolders(),
 }));
 
 const range = (l1: number, c1: number, l2: number, c2: number) => ({
@@ -83,6 +96,18 @@ const library = [
   { path: "/lib/other.py", line: 0, col: 6, name: "BaseChatModel", bases: [] },
   { path: "/lib/other.py", line: 1, col: 6, name: "Wrong", bases: ["BaseChatModel"] },
 ];
+const langInfo = (id: string, servers: string[]): LanguageInfo_Serialize => ({
+  id,
+  name: id,
+  extensions: [],
+  uiMode: null,
+  lineComment: null,
+  blockComment: null,
+  indent: null,
+  languageServers: servers,
+});
+let fsLanguage = vi.fn(async (_path: string) => "java");
+let languages = vi.fn(async (): Promise<LanguageInfo_Serialize[]> => [langInfo("java", ["jdtls"])]);
 const fileClasses = vi.fn(async (path: string) => library.filter((c) => c.path === path));
 const relatedClasses = vi.fn(async (path: string, pos: { line: number }) =>
   library.some((c) => c.path === path && c.line === pos.line) ? library : [],
@@ -118,6 +143,7 @@ let openDocument: (path: string) => Promise<void> = async () => {};
 /** A partial answer a Python server gives (it resolved only its own root). */
 let servedOverride: HierarchyItem[] | null = null;
 let caret = { doc: 1, path: "/p/Orders.java", line: 4, col: 10, word: "x", view: null };
+let noActiveEditor = false;
 // class Shop { void sell() {} void open() {} }, in a document of its own.
 const SHOP_DOC = 2;
 const SHOP = [
@@ -144,6 +170,8 @@ vi.mock("@/platform/ipc", async (orig) => {
     call: async <T>(p: Promise<T>) => p,
     commands: {
       ...real.commands,
+      fsLanguage: (path: string) => fsLanguage(path),
+      languages: () => languages(),
       docOutline: (doc: number) => docOutline(doc),
       cancelRequest,
       navPythonFileClasses: fileClasses,
@@ -161,7 +189,8 @@ vi.mock("@/platform/ipc", async (orig) => {
       },
       lspCallHierarchy: async (_request: number, _doc: number, pos: { line: number; col: number }) => {
         // The server prepares a hierarchy only on the method name.
-        if (!servedAt(pos)) throw new real.IpcError({ kind: "notFound", message: "No symbol" });
+        if (!servedAt(pos))
+          throw new real.IpcError({ kind: "notFound", message: "No symbol to show the hierarchy of at the caret" });
         return callHierarchy();
       },
     },
@@ -169,7 +198,7 @@ vi.mock("@/platform/ipc", async (orig) => {
 });
 vi.mock("./ipc", async (orig) => ({
   ...(await orig<typeof import("./ipc")>()),
-  caretContext: () => caret,
+  caretContext: () => (noActiveEditor ? null : caret),
   caretSynced: () => caretSynced(),
   withDocument: async <T>(path: string, fn: (doc: number) => Promise<T>) => {
     await openDocument(path);
@@ -177,9 +206,11 @@ vi.mock("./ipc", async (orig) => ({
   },
   lspRequest: async <T>(run: () => Promise<T>) => run(),
   hint: (...a: unknown[]) => hint(...a),
+  reportError: (e: unknown) => reportError(e),
 }));
 
 const {
+  closeHierarchy,
   collapseAllHierarchy,
   collectAllNodeIds,
   enclosingDeclaration,
@@ -332,6 +363,390 @@ describe("type hierarchy", () => {
     typeHierarchy.mockImplementation(subtypesByLine);
     useHierarchy.setState({ mode: "call", direction: "incoming" });
   };
+
+  it("opens the type hierarchy of a class selected in the Project tree", async () => {
+    const { getContext, setContext } = await import("@/platform/context");
+    const focused = getContext().projectViewFocus;
+    show.mockClear();
+    typeHierarchy.mockClear();
+    try {
+      noActiveEditor = true;
+      setContext("projectViewFocus", true);
+      projectSelection.mockReturnValue(["/p/Orders.java"]);
+      projectFolders.mockReturnValue([]);
+      await showHierarchy("type");
+      expect(show).toHaveBeenCalledTimes(1);
+      expect(typeHierarchy).toHaveBeenCalledTimes(1);
+      expect(useHierarchy.getState().root).toEqual({
+        name: "Orders",
+        path: "/p/Orders.java",
+        line: 0,
+        col: 6,
+      });
+      expect(useHierarchy.getState().children.get(ROOT_ID)?.length).toBeGreaterThan(0);
+    } finally {
+      noActiveEditor = false;
+      setContext("projectViewFocus", focused);
+      projectSelection.mockReturnValue([]);
+      projectFolders.mockReturnValue([]);
+      resetHierarchy();
+    }
+  });
+
+  it("stays silent when the Project tree selection is not a single file", async () => {
+    const { getContext, setContext } = await import("@/platform/context");
+    const focused = getContext().projectViewFocus;
+    hint.mockClear();
+    show.mockClear();
+    try {
+      noActiveEditor = true;
+      setContext("projectViewFocus", true);
+      projectSelection.mockReturnValue(["/p/src"]);
+      projectFolders.mockReturnValue(["/p/src"]);
+      await showHierarchy("type");
+      projectSelection.mockReturnValue(["/p/Orders.java", "/p/Shop.java"]);
+      projectFolders.mockReturnValue([]);
+      await showHierarchy("type");
+      expect(show).not.toHaveBeenCalled();
+      expect(hint).not.toHaveBeenCalled();
+    } finally {
+      noActiveEditor = false;
+      setContext("projectViewFocus", focused);
+      projectSelection.mockReturnValue([]);
+      projectFolders.mockReturnValue([]);
+    }
+  });
+
+  it("says so with no type at the caret instead of opening an empty hierarchy", async () => {
+    const savedOutline = outline;
+    const savedTypeRoot = typeRoot;
+    const savedCaret = caret;
+    outline = [];
+    typeRoot = () => null;
+    caret = { ...caret, line: 12, col: 0, word: "" };
+    const { IpcError } = await import("@/platform/ipc");
+    typeHierarchy.mockImplementationOnce(() => {
+      throw new IpcError({ kind: "notFound", message: "No type at the caret" });
+    });
+    hint.mockClear();
+    show.mockClear();
+    try {
+      const before = useHierarchy.getState();
+      await showHierarchy("type");
+      expect(hint).toHaveBeenCalledExactlyOnceWith("No type at the caret to show the hierarchy of");
+      expect(show).not.toHaveBeenCalled();
+      expect(useHierarchy.getState().tabs).toEqual(before.tabs);
+      expect(useHierarchy.getState().root).toBe(before.root);
+      expect(useHierarchy.getState().children).toBe(before.children);
+    } finally {
+      outline = savedOutline;
+      typeRoot = savedTypeRoot;
+      caret = savedCaret;
+    }
+  });
+
+  it("says so when the language has no type-hierarchy provider", async () => {
+    const savedOutline = outline;
+    const savedCaret = caret;
+    outline = [];
+    caret = { ...caret, path: "/p/dent.toml", line: 0, col: 0, word: "name" };
+    const { IpcError } = await import("@/platform/ipc");
+    typeHierarchy.mockImplementationOnce(() => {
+      throw new IpcError({ kind: "unavailable", message: "toml-language-server doesn't support type hierarchy" });
+    });
+    hint.mockClear();
+    show.mockClear();
+    try {
+      const before = useHierarchy.getState();
+      await showHierarchy("type");
+      expect(hint).toHaveBeenCalledExactlyOnceWith("No type at the caret to show the hierarchy of");
+      expect(show).not.toHaveBeenCalled();
+      expect(useHierarchy.getState().failed.has(ROOT_ID)).toBe(false);
+      expect(useHierarchy.getState().tabs).toEqual(before.tabs);
+      expect(useHierarchy.getState().root).toBe(before.root);
+      expect(useHierarchy.getState().children).toBe(before.children);
+    } finally {
+      outline = savedOutline;
+      caret = savedCaret;
+    }
+  });
+
+  it("reports a failure when the backend document is gone instead of staying silent", async () => {
+    const savedOutline = outline;
+    const savedCaret = caret;
+    const { IpcError } = await import("@/platform/ipc");
+    outline = [];
+    caret = { ...caret, path: "/p/Foo.java", line: 0, col: 6, word: "Foo" };
+    typeHierarchy.mockImplementation(() => {
+      throw new IpcError({ kind: "notFound", message: "1 is not open" });
+    });
+    hint.mockClear();
+    reportError.mockClear();
+    show.mockClear();
+    try {
+      await showHierarchy("type");
+      expect(show).toHaveBeenCalledTimes(1);
+      expect(reportError).toHaveBeenCalledTimes(1);
+      expect(useHierarchy.getState().failed.has(ROOT_ID)).toBe(true);
+    } finally {
+      outline = savedOutline;
+      caret = savedCaret;
+      typeHierarchy.mockReset();
+      typeHierarchy.mockImplementation(subtypesByLine);
+      resetHierarchy();
+    }
+  });
+
+  it("reports a failure when no language server is running for type hierarchy", async () => {
+    const savedOutline = outline;
+    const savedCaret = caret;
+    const savedFsLanguage = fsLanguage;
+    const savedLanguages = languages;
+    const { IpcError } = await import("@/platform/ipc");
+    outline = [];
+    caret = { ...caret, path: "/p/Foo.java", line: 0, col: 6, word: "Foo" };
+    fsLanguage = vi.fn(async () => "java");
+    languages = vi.fn(async () => [langInfo("java", ["jdtls"]), langInfo("ignore", [])]);
+    typeHierarchy.mockImplementation(() => {
+      throw new IpcError({ kind: "unavailable", message: "no running language server supports type hierarchy" });
+    });
+    hint.mockClear();
+    reportError.mockClear();
+    show.mockClear();
+    try {
+      await showHierarchy("type");
+      expect(show).toHaveBeenCalledTimes(1);
+      expect(reportError).toHaveBeenCalledTimes(1);
+      expect(useHierarchy.getState().failed.has(ROOT_ID)).toBe(true);
+    } finally {
+      outline = savedOutline;
+      caret = savedCaret;
+      fsLanguage = savedFsLanguage;
+      languages = savedLanguages;
+      typeHierarchy.mockReset();
+      typeHierarchy.mockImplementation(subtypesByLine);
+      resetHierarchy();
+    }
+  });
+
+  it("says so on a language with no language server configured, such as .gitignore", async () => {
+    const savedOutline = outline;
+    const savedCaret = caret;
+    const savedFsLanguage = fsLanguage;
+    const savedLanguages = languages;
+    const { IpcError } = await import("@/platform/ipc");
+    outline = [];
+    caret = { ...caret, path: "/p/.gitignore", line: 0, col: 2, word: "target" };
+    fsLanguage = vi.fn(async () => "ignore");
+    languages = vi.fn(async () => [langInfo("java", ["jdtls"]), langInfo("ignore", [])]);
+    typeHierarchy.mockClear();
+    typeHierarchy.mockImplementation(() => {
+      throw new IpcError({ kind: "unavailable", message: "no running language server supports type hierarchy" });
+    });
+    hint.mockClear();
+    reportError.mockClear();
+    show.mockClear();
+    try {
+      const before = useHierarchy.getState();
+      await showHierarchy("type");
+      expect(typeHierarchy).toHaveBeenCalledTimes(1);
+      expect(hint).toHaveBeenCalledExactlyOnceWith("No type at the caret to show the hierarchy of");
+      expect(reportError).not.toHaveBeenCalled();
+      expect(show).not.toHaveBeenCalled();
+      expect(useHierarchy.getState().failed.has(ROOT_ID)).toBe(false);
+      expect(useHierarchy.getState().tabs).toEqual(before.tabs);
+      expect(useHierarchy.getState().root).toBe(before.root);
+    } finally {
+      outline = savedOutline;
+      caret = savedCaret;
+      fsLanguage = savedFsLanguage;
+      languages = savedLanguages;
+      typeHierarchy.mockReset();
+      typeHierarchy.mockImplementation(subtypesByLine);
+      resetHierarchy();
+    }
+  });
+
+  it("says so without retrying when an outline type has no hierarchy provider", async () => {
+    const savedOutline = outline;
+    const savedCaret = caret;
+    const { IpcError } = await import("@/platform/ipc");
+    // OUTLINE has `class Orders` spanning lines 0-10, so an enclosing-type fallback would find it.
+    caret = { ...caret, path: "/p/dent.toml", line: 5, col: 2, word: "name" };
+    typeHierarchy.mockClear();
+    typeHierarchy.mockImplementation(() => {
+      throw new IpcError({ kind: "unavailable", message: "toml-language-server doesn't support type hierarchy" });
+    });
+    hint.mockClear();
+    reportError.mockClear();
+    show.mockClear();
+    try {
+      const before = useHierarchy.getState();
+      await showHierarchy("type");
+      expect(typeHierarchy).toHaveBeenCalledTimes(1);
+      expect(hint).toHaveBeenCalledExactlyOnceWith("No type at the caret to show the hierarchy of");
+      expect(reportError).not.toHaveBeenCalled();
+      expect(show).not.toHaveBeenCalled();
+      expect(useHierarchy.getState().failed.has(ROOT_ID)).toBe(false);
+      expect(useHierarchy.getState().tabs).toEqual(before.tabs);
+      expect(useHierarchy.getState().root).toBe(before.root);
+    } finally {
+      outline = savedOutline;
+      caret = savedCaret;
+      typeHierarchy.mockReset();
+      typeHierarchy.mockImplementation(subtypesByLine);
+    }
+  });
+
+  it("does not interrupt an in-flight load when a no-type Ctrl+H is pressed", async () => {
+    const savedOutline = outline;
+    const savedCaret = caret;
+    const { IpcError } = await import("@/platform/ipc");
+    await showHierarchy("type");
+    let release: () => void = () => {};
+    typeHierarchy.mockImplementationOnce(() => new Promise((resolve) => (release = () => resolve([]))) as never);
+    refreshHierarchy();
+    await vi.waitFor(() => expect(useHierarchy.getState().loading).toBe(true));
+    const generation = useHierarchy.getState().generation;
+    outline = [];
+    caret = { ...caret, path: "/p/dent.toml", line: 0, col: 0, word: "name" };
+    typeHierarchy.mockImplementationOnce(() => {
+      throw new IpcError({ kind: "unavailable", message: "toml-language-server doesn't support type hierarchy" });
+    });
+    show.mockClear();
+    try {
+      await showHierarchy("type");
+      // The probe leaves the running load untouched: its spinner and generation stay as they were.
+      const s = useHierarchy.getState();
+      expect(s.loading).toBe(true);
+      expect(s.generation).toBe(generation);
+      expect(show).not.toHaveBeenCalled();
+      release();
+      await vi.waitFor(() => expect(useHierarchy.getState().loading).toBe(false));
+    } finally {
+      outline = savedOutline;
+      caret = savedCaret;
+      release();
+      resetHierarchy();
+    }
+  });
+
+  it("keeps the shown hierarchy when the caret moves to a place with no type", async () => {
+    const savedOutline = outline;
+    const savedTypeRoot = typeRoot;
+    const savedCaret = caret;
+    try {
+      await typeTree();
+      const shown = useHierarchy.getState();
+      outline = [];
+      typeRoot = () => null;
+      caret = { ...caret, line: 12, col: 0, word: "" };
+      const { IpcError } = await import("@/platform/ipc");
+      typeHierarchy.mockImplementationOnce(() => {
+        throw new IpcError({ kind: "notFound", message: "No type at the caret" });
+      });
+      hint.mockClear();
+      show.mockClear();
+      await showHierarchy("type");
+      expect(hint).toHaveBeenCalledExactlyOnceWith("No type at the caret to show the hierarchy of");
+      expect(show).not.toHaveBeenCalled();
+      expect(useHierarchy.getState().root).toEqual(shown.root);
+      expect(useHierarchy.getState().children).toBe(shown.children);
+      // The tree is restored, but generation keeps increasing so late answers stay fenced off.
+      expect(useHierarchy.getState().generation).toBeGreaterThanOrEqual(shown.generation);
+    } finally {
+      outline = savedOutline;
+      typeRoot = savedTypeRoot;
+      caret = savedCaret;
+      resetHierarchy();
+      restore();
+    }
+  });
+
+  it("does not reopen a closed Hierarchy window from a late Ctrl+H probe", async () => {
+    const savedOutline = outline;
+    const savedCaret = caret;
+    let release: () => void = () => {};
+    typeHierarchy.mockImplementationOnce(() => new Promise((resolve) => (release = () => resolve([]))) as never);
+    show.mockClear();
+    try {
+      const first = showHierarchy("type");
+      await vi.waitFor(() => expect(typeHierarchy).toHaveBeenCalled());
+      closeHierarchy();
+      release();
+      await first;
+      expect(show).not.toHaveBeenCalled();
+      expect(useHierarchy.getState().root).toBeNull();
+      expect(useHierarchy.getState().loading).toBe(false);
+    } finally {
+      outline = savedOutline;
+      caret = savedCaret;
+      release();
+      resetHierarchy();
+      restore();
+    }
+  });
+
+  it("does not restore tabs when a no-type Ctrl+H probe finishes", async () => {
+    const savedOutline = outline;
+    const savedCaret = caret;
+    const { IpcError } = await import("@/platform/ipc");
+    try {
+      await showHierarchy("type");
+      const first = useHierarchy.getState().active!;
+      pinHierarchyTab(first, true);
+      caret = { ...caret, line: 9, word: "Shop" };
+      await showHierarchy("type");
+      const second = useHierarchy.getState().active!;
+      expect(second).not.toBe(first);
+      const tabsBefore = useHierarchy.getState().tabs;
+      outline = [];
+      caret = { ...caret, line: 12, col: 0, word: "" };
+      typeHierarchy.mockImplementationOnce(() => {
+        throw new IpcError({ kind: "notFound", message: "No type at the caret" });
+      });
+      show.mockClear();
+      await showHierarchy("type");
+      expect(useHierarchy.getState().tabs).toEqual(tabsBefore);
+      expect(useHierarchy.getState().active).toBe(second);
+      expect(show).not.toHaveBeenCalled();
+    } finally {
+      outline = savedOutline;
+      caret = savedCaret;
+      resetHierarchy();
+      restore();
+    }
+  });
+
+  it("opens the window only after a target is known, and fills it with one request", async () => {
+    show.mockClear();
+    typeHierarchy.mockClear();
+    let release: () => void = () => {};
+    typeHierarchy.mockImplementationOnce(
+      () => new Promise((resolve) => (release = () => resolve([typeItem("Long", 30)]))) as never,
+    );
+    try {
+      const first = showHierarchy("type");
+      await vi.waitFor(() => expect(typeHierarchy).toHaveBeenCalled());
+      expect(show).not.toHaveBeenCalled();
+      expect(useHierarchy.getState().loading).toBe(false);
+      release();
+      await first;
+      expect(show).toHaveBeenCalledTimes(1);
+      expect(typeHierarchy).toHaveBeenCalledTimes(1);
+      expect(useHierarchy.getState().loading).toBe(false);
+      expect(
+        useHierarchy
+          .getState()
+          .children.get(ROOT_ID)
+          ?.map((n) => n.item.name),
+      ).toEqual(["Long"]);
+    } finally {
+      release();
+      resetHierarchy();
+      restore();
+    }
+  });
 
   it("loads a shown row's level ahead, so a type without subtypes shows no expand arrow", async () => {
     try {
@@ -716,8 +1131,10 @@ describe("a type hierarchy opened where a type is used", () => {
     const { IpcError } = await import("@/platform/ipc");
     let outlined: () => void = () => {};
     docOutline = () => new Promise((resolve) => (outlined = () => resolve(OUTLINE)));
+    // Establish a shown hierarchy first: a Ctrl+H probe is read-only and has no tab yet.
+    await open(4, "OrderStore");
     typeHierarchy.mockImplementationOnce(() => {
-      throw new IpcError({ kind: "notFound", message: "No type" });
+      throw new IpcError({ kind: "notFound", message: "No symbol to show the hierarchy of at the caret" });
     });
     try {
       const first = open(4, "OrderStore");
@@ -736,18 +1153,24 @@ describe("a type hierarchy opened where a type is used", () => {
     ["loaded", false],
     ["loading", true],
   ])("keeps root and subtypes of one type when its tab is left %s and the type changes", async (_, leftLoading) => {
-    const release = leftLoading ? holdNext() : () => {};
-    const first = open(4, "OrderStore");
-    if (leftLoading) await vi.waitFor(() => expect(typeHierarchy).toHaveBeenCalled());
-    else await first;
+    await open(4, "OrderStore");
     const tab = useHierarchy.getState().active!;
     pinHierarchyTab(tab, true);
+    let release: () => void = () => {};
+    if (leftLoading) {
+      typeHierarchy.mockImplementationOnce((pos) => {
+        if (pos.line !== 4) return subtypes(pos);
+        const items = subtypes(pos);
+        return new Promise((resolve) => (release = () => resolve(items))) as never;
+      });
+      refreshHierarchy();
+      await vi.waitFor(() => expect(useHierarchy.getState().loading).toBe(true));
+    }
     await open(9, "Shop");
     expect(shown()).toEqual(tree("Shop"));
     used = "OtherStore";
     selectHierarchyTab(tab);
     release();
-    await first;
     await loaded();
     expect(shown()).toEqual(tree(leftLoading ? "OtherStore" : "OrderStore"));
   });
@@ -813,9 +1236,13 @@ describe("Python type hierarchy", () => {
     serverUnavailable = true;
     caret = annotation;
     definition = () => [modelDefinition, { ...modelDefinition, path: "/lib/other.py" }];
+    resetHierarchy();
     try {
+      show.mockClear();
       await showHierarchy("type");
-      expect(useHierarchy.getState().root?.path).toBe(annotation.path);
+      // Ambiguous definitions are no target: stay silent instead of showing the first one.
+      expect(show).not.toHaveBeenCalled();
+      expect(useHierarchy.getState().root).toBeNull();
       expect(useHierarchy.getState().children.has(ROOT_ID)).toBe(false);
     } finally {
       definition = () => [];
@@ -1356,7 +1783,7 @@ describe("method hierarchy", () => {
       const { IpcError } = await import("@/platform/ipc");
       const served = typeHierarchy.getMockImplementation()!;
       typeHierarchy.mockImplementation(() => {
-        throw new IpcError({ kind: "notFound", message: "No type" });
+        throw new IpcError({ kind: "notFound", message: "No symbol to show the hierarchy of at the caret" });
       });
       try {
         await opened({ line: 2, col: 8 });

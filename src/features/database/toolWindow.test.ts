@@ -47,6 +47,15 @@ describe("Database tool window", () => {
     expect(useContributions.getState().toolWindows.has(DB_TOOL_WINDOW)).toBe(false);
   });
 
+  it("forgets what it read of the data sources when another project opens", () => {
+    dispose = activate();
+    const loading = { status: "loading" as const };
+    useDatabase.setState({ serverObjects: { pg: loading }, elements: { pg: loading } });
+    useProject.setState({ project: { root: "/app" } as never });
+    expect(useDatabase.getState().serverObjects).toEqual({});
+    expect(useDatabase.getState().elements).toEqual({});
+  });
+
   it("asks for the sources quietly when a project opens, before the window loads them", async () => {
     dispose = activate();
     mocks.sources.mockResolvedValueOnce([{ id: "pg", name: "Orders", driver: "postgres" }]);

@@ -4,7 +4,11 @@ import { useTx } from "@/platform/i18n";
 import { IconButton, SearchField } from "@/ui";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import styles from "../Session.module.css";
-import { findRanges, isFindRangeShown } from "../conversation";
+import { findRangeFilter, findRanges } from "../conversation";
+
+/** Between a key and the search, and between two searches while the agent writes. */
+const TYPING_DELAY_MS = 120;
+const STREAM_INTERVAL_MS = 500;
 
 /** Scrolls `range` into view in `stream`, opening the collapsed tool output or thought holding it. */
 function revealRange(range: Range, stream: HTMLElement) {
@@ -22,19 +26,23 @@ function revealRange(range: Range, stream: HTMLElement) {
 export function FindBar({
   streamRef,
   focus,
+  initialQuery = "",
   onClose,
 }: {
   streamRef: RefObject<HTMLDivElement | null>;
   focus: number;
+  initialQuery?: string;
   onClose: () => void;
 }) {
   const tx = useTx();
   const visible = usePaneShown();
   const setPaneHighlights = usePaneHighlights();
   const input = useRef<HTMLInputElement>(null);
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialQuery);
   const [ranges, setRanges] = useState<Range[]>([]);
   const [current, setCurrent] = useState(0);
+  /** Runs the search that is still waiting. */
+  const searchNow = useRef<(() => Range[]) | null>(null);
 
   useEffect(() => {
     input.current?.focus();
@@ -48,20 +56,29 @@ export function FindBar({
       setRanges([]);
       return;
     }
-    let frame = 0;
-    const update = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => setRanges(findRanges(stream, query.trim())));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const search = () => {
+      clearTimeout(timer);
+      timer = undefined;
+      searchNow.current = null;
+      const found = findRanges(stream, query.trim());
+      setRanges(found);
+      return found;
     };
-    update();
-    const observer = new MutationObserver(update);
+    const searchIn = (ms: number) => {
+      timer ??= setTimeout(search, ms);
+      searchNow.current = search;
+    };
+    searchIn(TYPING_DELAY_MS);
+    const observer = new MutationObserver(() => searchIn(STREAM_INTERVAL_MS));
     observer.observe(stream, {
       subtree: true,
       childList: true,
       characterData: true,
     });
     return () => {
-      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+      searchNow.current = null;
       observer.disconnect();
     };
   }, [query, streamRef, visible]);
@@ -81,7 +98,7 @@ export function FindBar({
     if (!stream || !visible) return;
     // Only rendered selectable matches outside closed <details>: WebKit paints unrendered
     // or user-select:none ranges in CSS.highlights over the next selectable row instead.
-    const shownRange = (r: Range) => isFindRangeShown(r, stream);
+    const shownRange = findRangeFilter(stream);
     const current = index >= 0 ? ranges[index]! : null;
     setPaneHighlights("agent-find", stream, ranges.filter(shownRange));
     setPaneHighlights("agent-find-current", stream, current && shownRange(current) ? [current] : []);
@@ -89,10 +106,12 @@ export function FindBar({
 
   const step = (dir: 1 | -1) => {
     const stream = streamRef.current;
-    if (!ranges.length || !stream) return;
-    const next = (index + dir + ranges.length) % ranges.length;
+    // Enter right after a key steps through the matches of what is typed now.
+    const found = searchNow.current?.() ?? ranges;
+    if (!found.length || !stream) return;
+    const next = (Math.min(current, found.length - 1) + dir + found.length) % found.length;
     setCurrent(next);
-    revealRange(ranges[next]!, stream);
+    revealRange(found[next]!, stream);
   };
   const close = () => {
     onClose();

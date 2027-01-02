@@ -315,10 +315,10 @@ export function approvePluginNetSetting(id: string, setting: string, http: boole
   );
 }
 
-export function forgetPluginNetSetting(id: string, setting: string, http: boolean): Promise<boolean> {
+export function forgetPluginNetSetting(id: string, setting: string, http: boolean, host: string): Promise<boolean> {
   const name = nameOf(id);
   return withBusy(id, tx`Could not revoke the host of the ${setting} setting for ${name}`, () =>
-    pluginsBackend().forgetNetSetting(id, setting, http),
+    pluginsBackend().forgetNetSetting(id, setting, http, host),
   );
 }
 
@@ -749,6 +749,13 @@ export async function selectPluginTheme(pluginId: string | null, themeId: string
     notifications().notify({ group: "plugins", level: "error", title: "Could not apply theme", body: errorText(e) });
   }
 }
+
+/** Whether the user currently grants the plugin `capability`; an optional one can be revoked at any time. */
+export const isGranted = (pluginId: string, capability: string): boolean =>
+  !!usePlugins
+    .getState()
+    .plugins.find((p) => p.id === pluginId)
+    ?.capabilities.some((c) => c.id === capability && c.granted);
 
 /** Title of a plugin command from its UI contribution, in the plugin's translation for the UI language. */
 export function commandTitle(pluginId: string, commandId: string): string {

@@ -29,7 +29,8 @@ const MAX_TARGET_ARGUMENTS: usize = 20_000;
 /// Above this many paths, svn is asked about the whole working copy instead of each of them.
 const MANY_TARGETS: usize = 50;
 
-/// Revisions read to answer a filtered log page, at most.
+/// Revisions read to answer a filtered log page, at most: the newest ones, or with a date filter
+/// the newest of those dates.
 const LOG_SCAN: u32 = 5000;
 
 /// What a status entry shows in the Changes view; `None` for entries it leaves out.
@@ -507,6 +508,7 @@ impl WorkingCopy {
                     unstaged: Some(kind),
                     renamed_from: e.moved_from.as_deref().map(|from| self.rel(Path::new(from))),
                     dir,
+                    staged_version: None,
                 })
             })
             .collect();
@@ -590,6 +592,7 @@ impl WorkingCopy {
             unstaged: Some(ChangeKind::Untracked),
             renamed_from: None,
             dir,
+            staged_version: None,
         }
     }
 
@@ -785,6 +788,7 @@ impl WorkingCopy {
                     },
                     old_path: source.map(|from| self.rel_of_repo_path(from)),
                     link: None,
+                    version: None,
                 }
             })
             .collect();
@@ -845,6 +849,7 @@ impl WorkingCopy {
                 },
                 old_path: None,
                 link: None,
+                version: None,
             })
             .collect();
         files.sort_by(|a, b| a.path.cmp(&b.path));
@@ -1877,21 +1882,28 @@ impl Backend for WorkingCopy {
         let wanted = query.skip.saturating_add(query.limit.max(1));
         // One more than shown: the last row's graph parent.
         let fetch = if filtered { LOG_SCAN } else { wanted.saturating_add(1) };
-        let mut argv = args(["log", "--xml", "-r", "HEAD:0", "--limit", &fetch.to_string()]);
-        match paths.as_slice() {
-            // The whole working copy, as the repository has it.
-            [] => argv.push(url_target(&self.current_repository().url)),
-            // One path follows its own history back through renames.
-            [one] => argv.push(target(one)),
-            // Several: `svn log URL relative-path…`.
-            // `--`: a name may start with `-` (the paths after a URL are taken as written, `@` too).
-            many => {
-                argv.push("--".into());
-                argv.push(url_target(&self.current_repository().url));
-                argv.extend(many.iter().map(|p| self.rel(p).into()).collect::<Vec<OsString>>());
+        let read = |range: &str| {
+            let mut argv = args(["log", "--xml", "-r", range, "--limit", &fetch.to_string()]);
+            match paths.as_slice() {
+                // The whole working copy, as the repository has it.
+                [] => argv.push(url_target(&self.current_repository().url)),
+                // One path follows its own history back through renames.
+                [one] => argv.push(target(one)),
+                // Several: `svn log URL relative-path…`.
+                // `--`: a name may start with `-` (the paths after a URL are taken as written, `@` too).
+                many => {
+                    argv.push("--".into());
+                    argv.push(url_target(&self.current_repository().url));
+                    argv.extend(many.iter().map(|p| self.rel(p).into()).collect::<Vec<OsString>>());
+                }
             }
-        }
-        let entries = match self.remote(&argv, Some(cancel)) {
+            self.remote(&argv, Some(cancel))
+        };
+        // A date stands for the last revision until then: the oldest one read can lie before the
+        // dates asked for, and `matches` leaves it out.
+        let newest = query.until_ms.map_or_else(|| "HEAD".to_owned(), xml::date_revision);
+        let oldest = query.since_ms.map_or_else(|| "0".to_owned(), xml::date_revision);
+        let mut entries = match read(&format!("{newest}:{oldest}")) {
             Ok(out) => xml::log(&out)?,
             // One path the server renamed or deleted since the working copy's revision: its
             // history up to the working copy's base, as `svn log path` gives it.
@@ -1913,6 +1925,17 @@ impl Backend for WorkingCopy {
             let n = n.trim();
             n.strip_prefix(['r', 'R']).unwrap_or(n).parse::<u64>().ok()
         });
+        // It may be older than all that was read.
+        if let Some(number) = revision
+            && entries.last().is_some_and(|oldest| oldest.revision > number)
+        {
+            match read(&number.to_string()) {
+                Ok(out) => entries.extend(xml::log(&out)?),
+                // From before the path was there.
+                Err(e) if is_absent(&e) => {}
+                Err(e) => return Err(e),
+            }
+        }
         let matches = |e: &LogEntry| {
             let text_ok = revision == Some(e.revision)
                 || needle.is_none_or(|n| {

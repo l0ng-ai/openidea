@@ -49,7 +49,7 @@ mac = "Meta+Alt+C"
 | `description`       | 否   | 纯文本或 Markdown，显示在 设置 › 插件 的 **概览** 和插件市场中。                                                                                                                               |
 | `description-file`  | 否   | 包内 Markdown 文件（`.md` / `.markdown`，不超过 256 KiB），用于 **概览**。同目录的 `<stem>.<tag>.<ext>` 文件（如 `description.zh-CN.md`）提供对应语言版本。需要 `engines.openidea = "^1.18"`。 |
 | `authors`           | 否   | 字符串列表。                                                                                                                                                                                   |
-| `homepage`          | 否   | 显示在插件详情中的 URL。                                                                                                                                                                       |
+| `homepage`          | 否   | 显示在插件详情中的 URL。指向 GitHub 仓库时（或未填写而插件市场提供了 `repository` 时），OpenIDEA 也会将其用于 **向作者反馈…** 崩溃反馈入口。                                                   |
 | `license`           | 否   | 许可证名称，例如 SPDX 标识。                                                                                                                                                                   |
 | `change-notes`      | 否   | 纯文本或 Markdown 发布说明，显示在插件详情的 **新功能** 中。                                                                                                                                   |
 | `change-notes-file` | 否   | 包内 Markdown 文件（`.md` / `.markdown`，不超过 256 KiB），用于 **新功能**。同目录的 `<stem>.<tag>.<ext>` 文件（如 `CHANGELOG.zh-CN.md`）提供对应语言版本。需要 `engines.openidea = "^1.18"`。 |

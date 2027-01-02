@@ -4,6 +4,8 @@ import type { ServerEntry } from "./serverConfig";
 // Vue's hybrid service needs both the Vue server and its TypeScript plugin host.
 export const VUE_LANGUAGE_SERVER = "vue-language-server";
 export const VUE_HYBRID_SERVERS = new Set([VUE_LANGUAGE_SERVER, "vtsls"]);
+/** The second choice of every web language. It serves Vue alone, without the two servers above. */
+export const WEB_LS = "web-ls";
 
 export type ServerChoiceValue = "auto" | "none" | string | null;
 

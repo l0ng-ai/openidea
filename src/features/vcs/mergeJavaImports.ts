@@ -8,7 +8,7 @@ import type { EditorState, TransactionSpec } from "@codemirror/state";
 import type { SyntaxNode } from "@lezer/common";
 import type { SnapshotImports } from "@/editor/lsp/format";
 import { tx } from "@/platform/i18n";
-import { resolveConflictsWith, unresolved, type MergeChange } from "./mergeModel";
+import { changesSide, resolveConflictsWith, unresolved, type MergeChange } from "./mergeModel";
 
 const HEADER_NODES = new Set(["PackageDeclaration", "ImportDeclaration", "LineComment", "BlockComment", ";"]);
 
@@ -162,17 +162,54 @@ function analyzeKotlinImports(raw: string): ImportLayout {
   return { source, regionStart, regionEnd, nodes: imports, imports };
 }
 
-function hasAmbiguousNames(layouts: ImportLayout[]): boolean {
-  const names = new Map<string, string>();
-  for (const { imports, source } of layouts) {
-    for (const { from, to } of imports) {
-      const directive = normalizeImport(source.slice(from, to)).replace(/;$/, "");
-      const name = directive.split(/[. ]/).at(-1)!;
-      if (names.has(name) && names.get(name) !== directive) return true;
-      names.set(name, directive);
-    }
+const importName = (statement: string): string =>
+  normalizeImport(statement)
+    .replace(/^import (?:static )?/, "")
+    .replace(/;$/, "");
+
+/**
+ * Whether resolving would bring together two imports of one simple name that neither side has
+ * together. Two types do not compile then, and two static members can change what a call means.
+ */
+function hasAmbiguousNames(added: string[], others: string[], sides: ImportLayout[]): boolean {
+  const simpleName = (name: string) => name.split(/[. ]/).at(-1)!;
+  const together = sides.map((side) => new Set(importsWithin(side, 0, side.source.length)));
+  const byName = new Map<string, Set<string>>();
+  for (const name of [...added, ...others]) {
+    const simple = simpleName(name);
+    byName.set(simple, (byName.get(simple) ?? new Set()).add(name));
   }
-  return false;
+  return added.some((name) => {
+    const simple = simpleName(name);
+    if (simple === "*") return false;
+    return [...byName.get(simple)!].some(
+      (other) => other !== name && !together.some((names) => names.has(name) && names.has(other)),
+    );
+  });
+}
+
+const importsWithin = ({ imports, source }: ImportLayout, from: number, to: number): string[] =>
+  imports.filter((node) => node.from >= from && node.to <= to).map((n) => importName(source.slice(n.from, n.to)));
+
+/** The imports outside `resolving` that the file has or can still get from the changes left open. */
+function importsOutside(
+  state: EditorState,
+  resolving: readonly MergeChange[],
+  left: ImportLayout,
+  right: ImportLayout,
+  result: ImportLayout,
+): string[] {
+  const open = unresolved(state);
+  const settled = result.imports
+    .filter((node) => !open.some((c) => node.from >= c.from && node.to <= c.to))
+    .map((node) => importName(result.source.slice(node.from, node.to)));
+  const pending = open
+    .filter((c) => !resolving.includes(c))
+    .flatMap((c) => [
+      ...(changesSide(c, "left") ? importsWithin(left, ...c.leftRange) : []),
+      ...(changesSide(c, "right") ? importsWithin(right, ...c.rightRange) : []),
+    ]);
+  return [...settled, ...pending];
 }
 
 /** Only merge complete imports, preserving removals from the base on either side. */
@@ -186,12 +223,15 @@ export function resolveImportConflicts(
   const left = analyze(ours);
   const right = analyze(theirs);
   const result = analyze(state.doc.toString());
-  if (kotlin && hasAmbiguousNames([left, right, result])) return null;
   return resolveConflictsWith(state, (changes) => {
     const candidates = changes.flatMap((change) => {
       const statements = conflictImports(change, left, right, result);
       return statements ? [{ change, statements }] : [];
     });
+    const added = candidates.flatMap(({ statements }) => statements.map(importName));
+    const resolving = candidates.map(({ change }) => change);
+    const others = importsOutside(state, resolving, left, right, result);
+    if (hasAmbiguousNames(added, others, [left, right])) return new Map();
     // Imports inside these ranges will be replaced by the same transaction.
     const seen = new Set<string>();
     for (const node of result.imports) {
@@ -204,11 +244,6 @@ export function resolveImportConflicts(
     );
   });
 }
-
-const importName = (statement: string): string =>
-  normalizeImport(statement)
-    .replace(/^import (?:static )?/, "")
-    .replace(/;$/, "");
 
 /** The groups of IDEA's default import layout, separated by blank lines: all other, `javax` and `java`, static. */
 function importGroup(statement: string): number {

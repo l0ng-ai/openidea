@@ -30,7 +30,7 @@ const isComparison = (node: SyntaxNode | null) =>
   node?.name === "BinaryExpression" && ["CompareOp", "is", "in", "not"].some((name) => node.getChild(name));
 
 /** Whether `node` is in a field like `{a < b=}`, which prints its own source. */
-function isPrintedAsSource(node: SyntaxNode): boolean {
+export function isPrintedAsSource(node: SyntaxNode): boolean {
   for (let up = node.parent; up; up = up.parent)
     if (up.name === "FormatReplacement" && up.getChild("FormatSelfDoc")) return true;
   return false;

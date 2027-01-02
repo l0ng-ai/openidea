@@ -3,6 +3,7 @@ import type { Text } from "@codemirror/state";
 import { registerLanguageSemantics, type LanguageSemantics, type SemanticRange } from "../languages";
 import { numberLiteralIntentions } from "../numberLiterals";
 import { javaBreakStringIntentions } from "./breakString";
+import { javaCStyleArrayDeclarationFixes, javaCStyleArrayDeclarationIntentions } from "./cStyleArrayDeclaration";
 import { javaCopyStringIntentions } from "./copyString";
 import { javaDeclarationRanges, javaFieldClass } from "./declarations";
 import {
@@ -11,6 +12,7 @@ import {
 } from "./defaultNotLastCaseInSwitch";
 import { javaEscapeRanges } from "./escapes";
 import { forLoopReplaceableByWhileFixes, forLoopReplaceableByWhileIntentions } from "./forLoopReplaceableByWhile";
+import { javaLongLiteralLowercaseLFixes, javaLongLiteralLowercaseLIntentions } from "./longLiteralLowercaseL";
 import { javaMissortedModifiersFixes, javaMissortedModifiersIntentions } from "./missortedModifiers";
 import {
   javaMultipleVariablesInDeclarationFixes,
@@ -145,16 +147,21 @@ const javaSemantics: LanguageSemantics = {
     ...numberLiteralIntentions(view, "java"),
     ...javaUnnecessaryLabelOnBreakStatementIntentions(view),
     ...forLoopReplaceableByWhileIntentions(view),
+    ...javaLongLiteralLowercaseLIntentions(view),
     ...javaUnnecessaryBlockStatementIntentions(view),
     ...javaSwapIfStatementsIntentions(view),
+    ...javaCStyleArrayDeclarationIntentions(view),
     ...javaMultipleVariablesInDeclarationIntentions(view),
     ...javaDefaultNotLastCaseInSwitchIntentions(view),
     ...javaMissortedModifiersIntentions(view),
   ],
-  quickFixes: (view, from, to) => [
+  quickFixes: (view, from, to, problem) => [
     ...javaUnnecessaryLabelOnBreakStatementFixes(view, from, to),
     ...forLoopReplaceableByWhileFixes(view, from, to),
+    ...javaLongLiteralLowercaseLFixes(view, from, to, problem),
     ...javaUnnecessaryBlockStatementFixes(view, from, to),
+    // Before the split of the same declaration: Apply Quick Fix on the brackets takes the first.
+    ...javaCStyleArrayDeclarationFixes(view, from, to),
     ...javaMultipleVariablesInDeclarationFixes(view, from, to),
     ...javaDefaultNotLastCaseInSwitchFixes(view, from, to),
     ...javaMissortedModifiersFixes(view, from, to),

@@ -1,5 +1,26 @@
 import { expect, test } from "./fixtures";
 
+test("pasting multiple lines in a SQL comment keeps the prefix and undoes together", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const contributions = "/src/workbench/contributions.ts";
+    const { editorService } = await import(contributions);
+    await editorService().openFile("/acme-api/query.sql", { focus: true });
+  });
+  const editor = page.locator(".cm-content:visible").last();
+  await editor.click();
+  await page.keyboard.press("Meta+a");
+  await page.keyboard.insertText("  --   ");
+  await editor.evaluate((node) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "one\r\n  two\r\nthree");
+    node.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  });
+  await expect(editor.locator(".cm-line")).toHaveCount(3);
+  expect(await editor.locator(".cm-line").allTextContents()).toEqual(["  --   one", "  --     two", "  --   three"]);
+  await page.keyboard.press("Meta+z");
+  await expect(editor).toHaveText("--");
+});
+
 test("Expand column list uses the console schema and undoes in one step", async ({ workbench: page }) => {
   await page.evaluate(async () => {
     const store = "/src/features/database/store.ts";

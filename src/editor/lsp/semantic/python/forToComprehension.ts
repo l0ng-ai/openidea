@@ -11,6 +11,8 @@ import { tx } from "@/platform/i18n";
 import { docOf } from "../../lsp";
 import { continuesLine } from "./conditional";
 import { hasSyntaxError } from "./invertIf";
+import { loopVariablesClash, readsName } from "./loopVariables";
+import { partialResultSeen } from "./partialResult";
 import { pythonSyntax } from "./syntax";
 
 type Kind = "list" | "set" | "dict";
@@ -24,6 +26,8 @@ interface Init {
 
 interface Header {
   clause: Clause;
+  /** The iterable or the condition. */
+  operand: SyntaxNode;
   body: SyntaxNode;
   targets: string[];
 }
@@ -90,6 +94,17 @@ function usesName(state: EditorState, node: SyntaxNode, name: string): boolean {
   return found;
 }
 
+/** Whether `node` calls `super()`, `locals()`, `vars()` or `dir()`, which work differently in a comprehension before Python 3.12. */
+function readsFrame(state: EditorState, node: SyntaxNode): boolean {
+  let found = false;
+  node.cursor().iterate((n) => {
+    if (n.name === "CallExpression" && /^(?:super|locals|vars|dir)\s*\(\s*\)$/.test(state.sliceDoc(n.from, n.to)))
+      found = true;
+    return !found;
+  });
+  return found;
+}
+
 const singleLine = (state: EditorState, node: SyntaxNode) => !/[\r\n]/.test(state.sliceDoc(node.from, node.to));
 
 function collectTarget(state: EditorState, node: SyntaxNode, out: string[]): boolean {
@@ -151,7 +166,7 @@ function parseForHeader(state: EditorState, node: SyntaxNode, name: string): Hea
   if (!singleLine(state, iterableNode)) return null;
   const iterable = state.sliceDoc(iterableNode.from, iterableNode.to).trim();
   if (!iterable) return null;
-  return { clause: { kind: "for", target, iterable }, body, targets };
+  return { clause: { kind: "for", target, iterable }, operand: iterableNode, body, targets };
 }
 
 function parseIfHeader(state: EditorState, node: SyntaxNode, name: string): Header | null {
@@ -164,7 +179,7 @@ function parseIfHeader(state: EditorState, node: SyntaxNode, name: string): Head
   if (!singleLine(state, conditionNode)) return null;
   const condition = state.sliceDoc(conditionNode.from, conditionNode.to).trim();
   if (!condition) return null;
-  return { clause: { kind: "if", condition }, body, targets: [] };
+  return { clause: { kind: "if", condition }, operand: conditionNode, body, targets: [] };
 }
 
 function onlyStatement(state: EditorState, body: SyntaxNode): SyntaxNode | null {
@@ -235,31 +250,29 @@ function parseItem(state: EditorState, node: SyntaxNode, name: string, kind: Kin
   return { kind, value };
 }
 
-function parseChain(state: EditorState, node: SyntaxNode, name: string, kind: Kind): ParsedLoop | null {
-  if (node.name === "ForStatement") {
-    const header = parseForHeader(state, node, name);
-    if (!header) return null;
-    const inner = onlyStatement(state, header.body);
-    if (!inner) return null;
-    const rest = parseChain(state, inner, name, kind);
-    if (!rest) return null;
-    return {
-      clauses: [header.clause, ...rest.clauses],
-      item: rest.item,
-      targets: [...header.targets, ...rest.targets],
-    };
+/** `bound` holds the targets of the loops around `node`; it is null for the outermost loop. */
+function parseChain(
+  state: EditorState,
+  node: SyntaxNode,
+  name: string,
+  kind: Kind,
+  bound: string[] | null = null,
+): ParsedLoop | null {
+  if (node.name !== "ForStatement" && node.name !== "IfStatement") {
+    const item = parseItem(state, node, name, kind);
+    return item ? { clauses: [], item, targets: [] } : null;
   }
-  if (node.name === "IfStatement") {
-    const header = parseIfHeader(state, node, name);
-    if (!header) return null;
-    const inner = onlyStatement(state, header.body);
-    if (!inner) return null;
-    const rest = parseChain(state, inner, name, kind);
-    if (!rest) return null;
-    return { clauses: [header.clause, ...rest.clauses], item: rest.item, targets: rest.targets };
-  }
-  const item = parseItem(state, node, name, kind);
-  return item ? { clauses: [], item, targets: [] } : null;
+  const header = (node.name === "ForStatement" ? parseForHeader : parseIfHeader)(state, node, name);
+  if (!header) return null;
+  const inner = onlyStatement(state, header.body);
+  if (!inner) return null;
+  const rest = parseChain(state, inner, name, kind, [...(bound ?? []), ...header.targets]);
+  if (!rest) return null;
+  const targets = [...header.targets, ...rest.targets];
+  // A comprehension cannot read an outer variable that one of its later clauses binds.
+  if (bound && targets.some((target) => !bound.includes(target) && readsName(state, header.operand, target)))
+    return null;
+  return { clauses: [header.clause, ...rest.clauses], item: rest.item, targets };
 }
 
 function inClassScope(node: SyntaxNode): boolean {
@@ -322,11 +335,16 @@ function planFor(state: EditorState, tree: Tree, loop: SyntaxNode): Plan | null 
   if (!/^[ \t]*$/.test(state.sliceDoc(initStmt.to, initLine.to))) return null;
   if (inClassScope(loop)) return null;
   if (hasSyntaxError(loop) || blockedInLoop(loop)) return null;
+  // The first iterable is evaluated outside the comprehension.
+  if (readsFrame(state, loop.getChild("Body")!)) return null;
 
   const parsed = parseChain(state, loop, init.name, init.kind);
   if (!parsed) return null;
   const to = state.doc.line(lastLineNumber(state, loop)).to;
   if (usedAfter(state, to, parsed.targets)) return null;
+  // Code above can read the variables too: in a loop around this one, or in a function called later.
+  if (loopVariablesClash(state, loop, loop, new Set(parsed.targets), tree.length)) return null;
+  if (partialResultSeen(state, initStmt, loop, init.name)) return null;
 
   const clauses = parsed.clauses
     .map((clause) => (clause.kind === "for" ? `for ${clause.target} in ${clause.iterable}` : `if ${clause.condition}`))

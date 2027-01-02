@@ -7,7 +7,7 @@ import {
   useDebugRunSessions,
   type ToolWindowService,
 } from "@/workbench/contributions";
-import type { RunConfig } from "@/platform/ipc";
+import type { LaunchConfig, RunConfig } from "@/platform/ipc";
 import { registerDebugActions } from "../actions";
 import {
   adoptSession,
@@ -248,6 +248,65 @@ it("exposes a paused child through its originating root rather than the active u
   ]);
   roots[0]!.resume();
   expect(useDebug.getState().active).toBe(2);
+});
+
+it("shows what a chosen root has to show when it is chosen", () => {
+  const show = vi.fn();
+  provideToolWindowService({ show } as unknown as ToolWindowService);
+  adoptSession(1, { runConfig: config });
+  adoptSession(2, { parent: 1 });
+  adoptSession(3, { runConfig: { ...config, id: "other" } });
+  const [first, other] = useDebugRunSessions.getState().sessions;
+  first!.show();
+  expect(useDebug.getState().active).toBe(1);
+  other!.show();
+  expect(useDebug.getState().active).toBe(3);
+  // A child pauses, then goes away, after the list was opened.
+  const { sessions } = useDebug.getState();
+  useDebug.setState({ sessions: { ...sessions, 2: { ...sessions[2]!, status: "paused" } } });
+  first!.show();
+  expect(useDebug.getState().active).toBe(2);
+  useDebug.setState({ sessions: { 1: sessions[1]!, 3: sessions[3]! }, active: 3 });
+  first!.show();
+  expect(useDebug.getState().active).toBe(1);
+  expect(show.mock.calls).toEqual(Array.from({ length: 4 }, () => ["debug", true]));
+  // The project closed while the list was open.
+  resetSessions();
+  first!.show();
+  expect(useDebug.getState().active).toBeNull();
+  expect(show).toHaveBeenCalledTimes(4);
+});
+
+it("shows the page of a browser launch, whose own session is empty", () => {
+  const launch: LaunchConfig = {
+    name: "page",
+    adapter: "js-debug",
+    request: "launch",
+    program: null,
+    args: [],
+    cwd: "/p",
+    env: {},
+    extraJson: JSON.stringify({ type: "pwa-chrome", url: "http://localhost:5173" }),
+  };
+  adoptSession(1, { runConfig: config, launch });
+  adoptSession(2, { parent: 1 });
+  adoptSession(3);
+  useDebug.setState({ active: 3 });
+  useDebugRunSessions.getState().sessions[0]!.show();
+  expect(useDebug.getState().active).toBe(2);
+});
+
+it("follows a preparing session to the started one that took over its tab", () => {
+  const show = vi.fn();
+  provideToolWindowService({ show } as unknown as ToolWindowService);
+  const preparing = adoptSession(-1, { runConfig: config, status: "starting", startedAt: 10 });
+  adoptSession(3, { startedAt: 10 });
+  const listed = useDebugRunSessions.getState().sessions[0]!;
+  adoptSession(42, { runConfig: config, startedAt: 10, tabOrder: preparing.tabOrder }, -1);
+  useDebug.setState({ active: 3 });
+  listed.show();
+  expect(useDebug.getState().active).toBe(42);
+  expect(show).toHaveBeenCalledExactlyOnceWith("debug", true);
 });
 
 // #11900: the run configuration's "Focus run/debug tool window when started" applies to Debug too.

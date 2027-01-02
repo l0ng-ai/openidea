@@ -1,7 +1,7 @@
 /**
  * PhpStorm's two list-syntax intentions: `list($a, $b) = $x` ↔ `[$a, $b] = $x`. Only
  * destructuring targets (assignment left sides, `foreach` values and patterns nested in
- * them) are converted, together with the patterns nested in the one at the caret.
+ * them) are converted, always as a whole: PHP rejects a target that mixes `[]` and `list()`.
  */
 import { syntaxTree } from "@codemirror/language";
 import type { ChangeSpec, EditorState } from "@codemirror/state";
@@ -117,26 +117,31 @@ function isForeachTarget(spec: SyntaxNode, node: SyntaxNode): boolean {
   return !!as && node.from >= as.to;
 }
 
-/** Whether `node` is a destructuring target: left of `=`, a `foreach` value, or nested in another target. */
-function isDestructuring(state: EditorState, node: SyntaxNode): boolean {
+/**
+ * The outermost pattern of the destructuring target `node` belongs to: left of `=` or a `foreach`
+ * value. Null when `node` is not a destructuring target.
+ */
+function outermostPattern(state: EditorState, node: SyntaxNode): SyntaxNode | null {
   let current = node;
   for (;;) {
     const parent = current.parent;
-    if (!parent) return false;
+    if (!parent) return null;
     if (parent.name === "AssignmentExpression") {
       const op = parent.getChild("AssignOp");
-      return !!op && state.sliceDoc(op.from, op.to) === "=" && current.from < op.from && current.to <= op.from;
+      const isTarget =
+        !!op && state.sliceDoc(op.from, op.to) === "=" && current.from < op.from && current.to <= op.from;
+      return isTarget ? current : null;
     }
-    if (parent.name === "ForSpec") return isForeachTarget(parent, current);
+    if (parent.name === "ForSpec") return isForeachTarget(parent, current) ? current : null;
     if (parent.name === "Pair") {
       const value = pairValue(state, parent);
-      if (!value || value.from !== current.from || value.to !== current.to) return false;
+      if (!value || value.from !== current.from || value.to !== current.to) return null;
       const owner = parent.parent;
-      if (!owner) return false;
-      if (owner.name === "ForSpec") return true;
+      if (!owner) return null;
+      if (owner.name === "ForSpec") return current;
       if (owner.name === "ValueList") {
         const list = owner.parent;
-        if (!list || list.name !== "ListExpression") return false;
+        if (!list || list.name !== "ListExpression") return null;
         current = list;
         continue;
       }
@@ -144,11 +149,11 @@ function isDestructuring(state: EditorState, node: SyntaxNode): boolean {
         current = owner;
         continue;
       }
-      return false;
+      return null;
     }
     if (parent.name === "ValueList") {
       const list = parent.parent;
-      if (!list || list.name !== "ListExpression") return false;
+      if (!list || list.name !== "ListExpression") return null;
       current = list;
       continue;
     }
@@ -156,7 +161,7 @@ function isDestructuring(state: EditorState, node: SyntaxNode): boolean {
       current = parent;
       continue;
     }
-    return false;
+    return null;
   }
 }
 
@@ -231,18 +236,19 @@ export function shortListChanges(
       const close = values?.lastChild;
       if (!keyword || !open || !close || open.name !== "(" || close.name !== ")" || pos < keyword.from) continue;
       if (pos > open.to) continue;
-      if (isCalleeName(state, keyword.from) || !isDestructuring(state, node)) continue;
+      if (isCalleeName(state, keyword.from)) continue;
+      const pattern = outermostPattern(state, node);
       const changes: ChangeSpec[] = [];
-      if (!collectPattern(state, node, "short", changes)) continue;
+      if (!pattern || !collectPattern(state, pattern, "short", changes)) continue;
       return { to: "short", changes };
     }
     const open = node.firstChild;
     const close = node.lastChild;
     if (!open || !close || open.name !== "[" || close.name !== "]" || pos < open.from) continue;
     if (pos > open.to) continue;
-    if (!isDestructuring(state, node)) continue;
+    const pattern = outermostPattern(state, node);
     const changes: ChangeSpec[] = [];
-    if (!collectPattern(state, node, "traditional", changes)) continue;
+    if (!pattern || !collectPattern(state, pattern, "traditional", changes)) continue;
     return { to: "traditional", changes };
   }
   return null;

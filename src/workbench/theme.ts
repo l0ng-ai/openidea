@@ -188,12 +188,23 @@ export function rememberStartupTheme(root: HTMLElement = document.documentElemen
 }
 
 /**
+ * Controls fade between hover colours. When the palette changes under them, show their
+ * new colours at once with the rest of the window. Other motion is left alone.
+ */
+function finishPaletteFades() {
+  for (const fade of document.getAnimations?.() ?? []) {
+    if (fade instanceof CSSTransition && fade.pending && /(color|shadow)$/.test(fade.transitionProperty)) fade.finish();
+  }
+}
+
+/**
  * Where a live resize outruns the page, the native window and the webview (WebView2's default
  * background) show their own colours; match both to the frame. The webview one is only set at
  * window creation otherwise, so a theme switched later left it light. Also remembers the theme
- * for the next window's start-up.
+ * for the next window's start-up. Runs after every palette change.
  */
 export function syncWindowBackground() {
+  finishPaletteFades();
   if (!previewing) rememberStartupTheme();
   if (!isTauri()) return;
   const color = windowBackgroundColor();

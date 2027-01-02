@@ -17,7 +17,7 @@ use wasmtime_wasi::p2::{OutputStream, Pollable, StreamError};
 pub(crate) const LOG_CAP: usize = 256 << 10;
 /// Permit returned by `check_write`; matches a typical WASI write budget.
 const WRITE_PERMIT: usize = 64 << 10;
-const TAIL_LINES: usize = 4;
+const TAIL_LINES: usize = 16;
 /// Incomplete last line kept while a call is running.
 const PENDING_CAP: usize = 8 << 10;
 

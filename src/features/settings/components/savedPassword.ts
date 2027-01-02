@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { commands, isTauri } from "@/platform/ipc";
+import { isTauri } from "@/platform/ipc";
+import { useSshMachine } from "../model/sshMachine";
 import { usePageContext, useSettingsFormFor } from "./context";
 
 interface SavedPassword {
@@ -12,6 +13,7 @@ interface SavedPassword {
  * passwords on Apply, unless `wanted` says its owner is gone by then.
  */
 export function useSavedPassword(name: string, secretKey: string, active: boolean, wanted: () => boolean = () => true) {
+  const machine = useSshMachine();
   const page = usePageContext();
   const form = useSettingsFormFor(page.pageId, page.scope);
   const [known, setKnown] = useState<{ key: string; saved: boolean } | null>(null);
@@ -19,19 +21,19 @@ export function useSavedPassword(name: string, secretKey: string, active: boolea
   useEffect(() => {
     let live = true;
     if (active && isTauri())
-      void commands.sshPasswordSaved(secretKey).then(
+      void machine.passwordSaved(secretKey).then(
         (stored) => live && setKnown({ key: secretKey, saved: stored }),
         () => {},
       );
     return () => {
       live = false;
     };
-  }, [secretKey, active]);
+  }, [machine, secretKey, active]);
   const base: SavedPassword = { password: "", save: saved };
   const value = form.useExternal<SavedPassword>(`${name}.${secretKey}`, base, async ({ password, save }) => {
     if (!wanted()) return { password: "", save: false };
-    if (password) await commands.sshSetSecret(secretKey, password, save);
-    else if (!save) await commands.sshSetSecret(secretKey, null, false);
+    if (password) await machine.setSecret(secretKey, password, save);
+    else if (!save) await machine.setSecret(secretKey, null, false);
     const stored = password ? save : save && saved;
     setKnown({ key: secretKey, saved: stored });
     return { password: "", save: stored };

@@ -29,6 +29,12 @@
   border: 1.5px solid var(--danger);
 }
 
+/* Off until the breakpoint it depends on is hit. */
+.waiting::before {
+  background: transparent;
+  border: 1.5px dashed var(--danger);
+}
+
 /* Where a dragged breakpoint lands. */
 .drop::before {
   background: var(--danger);
@@ -428,4 +434,12 @@
 
 .runToCursor:hover {
   background: var(--bg-hover);
+}
+
+/* IDEA's Quick Evaluate feedback: the evaluated expression stays underlined while its popup is open. */
+.evalUnderline {
+  text-decoration: underline;
+  text-decoration-color: var(--bg-debug-line);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
 }

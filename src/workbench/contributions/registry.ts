@@ -52,6 +52,8 @@ export interface ToolWindowContribution {
   useBadge?: () => number | string | null;
   /** Only shown when a project is open (default true). */
   requiresProject?: boolean;
+  /** Shown only while it returns true (default true); e.g. the Agents window hides in a `.noai` project. */
+  visible?: () => boolean;
   /**
    * Whether the stripe has a button before the user decides (IDEA): "shown",
    * or "onUse" — listed under the stripe's "…" until first opened (Find, Run…).

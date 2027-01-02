@@ -98,6 +98,19 @@ describe("SQL Wrapping", () => {
     });
   });
 
+  it("stages the IntelliJ preset and shows its wrapping defaults", async () => {
+    const spec = await page("sql");
+    fireEvent.click(screen.getByRole("tab", { name: "Wrapping" }));
+    expect(spec.keywords).toContain("SQL style preset");
+    fireEvent.click(screen.getByRole("button", { name: "SQL style preset" }));
+    fireEvent.click(screen.getByRole("option", { name: "IntelliJ IDEA" }));
+    expect(value()).toEqual({ sql: { preset: "intellij" } });
+    for (const name of ["Keep existing line breaks", "Wrap columns", "Wrap VALUES"]) {
+      expect((screen.getByRole("checkbox", { name }) as HTMLInputElement).checked).toBe(true);
+    }
+    expect(screen.getByRole("button", { name: "SELECT columns wrapping" }).textContent).toContain("Wrap if long");
+  });
+
   it("uses the current margin and stages SQL list options independently", async () => {
     const spec = await page("sql");
     expect(spec.keywords).toContain("Wrap VALUES");

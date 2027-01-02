@@ -32,7 +32,7 @@ import {
 } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import type { LanguageDescription } from "@codemirror/language";
-import type { HunkKind } from "@/bindings";
+import type { Diagnostic, HunkKind } from "@/bindings";
 import type { CodeAction, LineEnding } from "@/platform/ipc";
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
@@ -376,6 +376,12 @@ let focusedCell: EditorView | null = null;
 export function focusedCellEditor(): EditorView | null {
   return focusedCell;
 }
+
+/** Reveal a position in a diff pane, expanding any collapsed unchanged lines around it. */
+type RevealDiffPosition = (view: EditorView, pos: number) => void;
+export const revealDiffPosition = Facet.define<RevealDiffPosition, RevealDiffPosition | null>({
+  combine: (values) => values[0] ?? null,
+});
 
 /**
  * The text pane that has focus in a diff or merge editor, or a preview (`embeddedEditorFocus`)
@@ -775,6 +781,8 @@ export interface ContributedIntention {
   quickFix?: boolean;
   /** The preferred fix: bold, and first among the fixes. */
   emphasis?: boolean;
+  /** Acts on the line's gutter mark: listed after the other actions, as in IDEA. */
+  gutter?: boolean;
   run: () => void | Promise<void>;
   /** A fallback for what the language server may offer itself: left out of ⌥↵ when one of its actions matches. */
   supersededBy?: (action: CodeAction) => boolean;
@@ -794,11 +802,17 @@ export function shownAgain(u: ViewUpdate): boolean {
   return u.transactions.some((tr) => tr.effects.some((e) => e.is(viewShown)));
 }
 
-/** Local fixes of a diagnostic range (hover link and Apply Quick Fix). */
-export const quickFixProviders = Facet.define<(view: EditorView, from: number, to: number) => ContributedIntention[]>();
+/** Local fixes of a diagnostic range (hover link and Apply Quick Fix), and of `problem` when it is known. */
+export const quickFixProviders =
+  Facet.define<(view: EditorView, from: number, to: number, problem?: Diagnostic) => ContributedIntention[]>();
 
-export function contributedQuickFixes(view: EditorView, from: number, to: number): ContributedIntention[] {
-  return view.state.facet(quickFixProviders).flatMap((provider) => provider(view, from, to));
+export function contributedQuickFixes(
+  view: EditorView,
+  from: number,
+  to: number,
+  problem?: Diagnostic,
+): ContributedIntention[] {
+  return view.state.facet(quickFixProviders).flatMap((provider) => provider(view, from, to, problem));
 }
 
 /**

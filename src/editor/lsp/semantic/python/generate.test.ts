@@ -295,4 +295,38 @@ describe("python generate fixes", () => {
   it("reads the bases of a header spanning lines", () => {
     expect(generatesOwnInit(["class C(", "    Base,", "    Enum,", "):", "    A = 1"], 1)).toBe(true);
   });
+
+  it("does not add __init__ to a class whose decorator spans lines", async () => {
+    const docs = [
+      "@dataclass(\n    frozen=True,\n)",
+      "@dataclasses.dataclass(\n    frozen=True, slots=True)",
+      '@dataclass(\n    frozen=True,  # "no (changes\n)\n@register(\n    "a)",\n    """b\n(""",\n)',
+      "@register\n@dataclass(\nfrozen=True\n)\n# a comment (\n",
+      "@dataclass\n\n@total_ordering",
+      '@dataclass\n@doc("""a \\""" ( """)',
+    ].map((decorators) => `import x\n\n${decorators}\nclass Point:\n    x: int\n    y: int = 0`);
+    expect(await Promise.all(docs.map((doc) => run(doc, doc.split("\n").length, generatePythonInit)))).toEqual(docs);
+    const nested = "class Outer:\n    @define(\n        slots=True,\n    )\n    class Point:\n        x: int";
+    expect(await run(nested, 6, generatePythonInit)).toBe(nested);
+  });
+
+  it("does not take a decorator of the code above for the class's own", () => {
+    for (const above of [
+      ["@dataclass(", "    frozen=True,", ")", "class A:", "    x: int", ""],
+      ["@dataclass", "class A: pass"],
+      ["@dataclass(frozen=True)", "class A(", "):", "    pass"],
+      ['"""', "@dataclass", '"""'],
+      ['"""Use', '@dataclass"""', ""],
+      ["@dataclass", "class A:", "    x: int", "", "@register(", "    1,", ")"],
+      ["@register(dataclass)", "# @dataclass"],
+      ["@dataclass("],
+    ])
+      expect(generatesOwnInit([...above, "class B:", "    y: int"], above.length + 1)).toBe(false);
+  });
+
+  it("does not offer a property for Python's own attributes", async () => {
+    const doc =
+      "class Record:\n    def __init__(self, data):\n        self.__dict__ = data\n        self.__doc__ = None";
+    expect(await run(doc, 1, generatePythonProperties)).toBe(doc);
+  });
 });

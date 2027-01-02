@@ -81,7 +81,7 @@ id = "package"
 label = "Package:"
 type = "text"
 pattern = '^[A-Za-z_][\w]*(\.[A-Za-z_][\w]*)*$'
-default = "{{group}}.{{artifact|ident}}"
+default = "{{group|java-package}}.{{artifact|ident|java-package}}"
 
 [[fields]]
 id = "jdk"

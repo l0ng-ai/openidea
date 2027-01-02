@@ -3,31 +3,16 @@ import { toBase64 } from "@/platform/base64";
 import { tx } from "@/platform/i18n";
 import { notifyFileOperation } from "@/platform/fileOps";
 import { call, commands, isErrorKind } from "@/platform/ipc";
+import { isLocaleSuffix, localeSuffix } from "@/platform/localeSuffix";
 import { basename } from "@/platform/project";
 import { editorService } from "@/workbench/contributions";
 import { planFile } from "./model";
-
-// What `ResourceBundle.Control.toBundleName` appends: language, script, country, then variants
-// (`de__POSIX` without a country).
-const LOCALE = /^([a-z]{2,3})(?:[_-]([a-z]{4}))?(?:[_-]([a-z]{2}|\d{3})((?:[_-][a-z\d]+)*)|_(_[a-z\d]{5,}))?$/i;
 
 const XML_BODY = new TextEncoder().encode(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE properties SYSTEM "http://java.sun.com/dtd/properties.dtd">
 <properties>
 </properties>
 `);
-
-/** `locale` as Java spells it in a file name (`pt-br` → `pt_BR`), null when it is not a locale. */
-export function localeSuffix(locale: string): string | null {
-  const m = LOCALE.exec(locale);
-  if (!m) return null;
-  const [, language, script, country, variant, bareVariant] = m;
-  let suffix = language!.toLowerCase();
-  if (script) suffix += `_${script[0]!.toUpperCase()}${script.slice(1).toLowerCase()}`;
-  if (country) suffix += `_${country.toUpperCase()}${variant!.replaceAll("-", "_")}`;
-  if (bareVariant) suffix += `_${bareVariant}`;
-  return suffix;
-}
 
 export const splitLocales = (input: string): string[] => input.split(/[,\s]+/).filter(Boolean);
 
@@ -42,11 +27,6 @@ export function parseLocales(input: string): { locales: string[]; invalid: strin
   }
   return { locales: [...locales], invalid };
 }
-
-const languageNames = new Intl.DisplayNames("en", { type: "language", fallback: "none" });
-
-/** Whether the language of `suffix` has a name, which `dev` in `application_dev.properties` does not. */
-const knownLanguage = (suffix: string) => languageNames.of(suffix.split("_")[0]!) !== undefined;
 
 export interface BundlePlan {
   directory: string;
@@ -76,7 +56,7 @@ export function bundleLocales(paths: readonly string[]): string[] {
     const start = stem.lastIndexOf("/") + 1;
     for (let at = stem.indexOf("_", start + 1); at !== -1; at = stem.indexOf("_", at + 1)) {
       const suffix = stem.slice(at + 1);
-      if (!stems.has(stem.slice(0, at)) || localeSuffix(suffix) !== suffix || !knownLanguage(suffix)) continue;
+      if (!stems.has(stem.slice(0, at)) || !isLocaleSuffix(suffix)) continue;
       found.add(suffix);
       break;
     }

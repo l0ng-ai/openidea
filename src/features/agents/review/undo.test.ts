@@ -2,21 +2,22 @@ import { history, undo as undoHistory } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentReviewFile, AgentReviewHunks, LineHunk, ProjectInfo } from "@/bindings";
+import { remoteChange } from "@/editor/api";
 import { useDocMeta } from "@/editor/core/model/document";
 import { useProject } from "@/platform/project";
 import { reviewExtension } from "./editor";
 import { reviewHunks } from "./hunks";
-import { receiveReview, resetReview } from "./store";
+import { queuedFile, receiveReview, resetReview } from "./store";
 import { undoFiles, undoInEditor } from "./undo";
 
 const backend = vi.hoisted(() => ({
+  agentReviewFiles: vi.fn<() => Promise<AgentReviewFile[]>>(),
   agentReviewHunks: vi.fn<(path: string) => Promise<AgentReviewHunks>>(),
   agentReviewUndoFiles: vi.fn<(targets: unknown) => Promise<number | null>>(),
   docAutosave: vi.fn<(doc: number) => Promise<boolean>>(),
   fsCanonicalize: vi.fn<(path: string) => Promise<string>>(),
 }));
 const confirm = vi.hoisted(() => vi.fn<(opts: { message: unknown }) => Promise<boolean>>());
-const working = vi.hoisted(() => ({ value: false }));
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   isTauri: () => true,
@@ -24,7 +25,6 @@ vi.mock("@/platform/ipc", async (original) => ({
   commands: backend,
 }));
 vi.mock("@/workbench/messages", () => ({ confirm }));
-vi.mock("./working", () => ({ agentWorking: () => working.value }));
 
 const PATH = "/p/a.ts";
 const AGENT = "one\nagent two\nthree\nagent four\nfive\n";
@@ -74,7 +74,6 @@ async function open(dirty = false) {
 
 beforeEach(() => {
   vi.useFakeTimers();
-  working.value = false;
   for (const mock of Object.values(backend)) mock.mockReset();
   backend.docAutosave.mockResolvedValue(true);
   backend.fsCanonicalize.mockImplementation(async (path) => path);
@@ -158,17 +157,68 @@ describe("Undo of a hunk in the editor", () => {
     expect(text()).toBe(AGENT);
   });
 
-  it("writes nothing when the hunk has moved on, waits for its author, or an agent works", async () => {
+  it.each(["hunk", "file"])("rejects a newer revision even with identical text for a %s", async (scope) => {
     await open();
-    const [first] = reviewHunks(view.state);
-    answers(9, [HUNKS[1]!]);
-    await undoInEditor(view, ctx, first);
-    answers(9, HUNKS, { pending: true });
+    answers(8);
+    await undoInEditor(view, ctx, scope === "hunk" ? reviewHunks(view.state)[0] : undefined);
+    expect(text()).toBe(AGENT);
+    expect(backend.docAutosave).not.toHaveBeenCalled();
+  });
+
+  it("rejects a reload beside the hunk even when its own text still matches", async () => {
+    await open();
+    view.dispatch({ changes: { from: 0, to: 3, insert: "ONE" }, annotations: remoteChange.of(true) });
+    answers(8);
+    await undoInEditor(view, ctx, reviewHunks(view.state)[0]);
+    expect(text()).toBe(AGENT.replace("one", "ONE"));
+    expect(backend.docAutosave).not.toHaveBeenCalled();
+  });
+
+  it("does not undo a second change that was not shown", async () => {
+    await open();
+    answers(8, [HUNKS[0]!]);
+    receiveReview([file({ revision: 8, hunks: 1 })]);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(reviewHunks(view.state)).toHaveLength(1);
+    answers(9);
     await undoInEditor(view, ctx);
-    working.value = true;
+    expect(text()).toBe(AGENT);
+    expect(reviewHunks(view.state)).toHaveLength(2);
+  });
+
+  it("ignores a stale answer when the queue has already moved on", async () => {
+    await open();
+    receiveReview([file({ revision: 8 })]);
     await undoInEditor(view, ctx);
     expect(text()).toBe(AGENT);
     expect(backend.docAutosave).not.toHaveBeenCalled();
+  });
+
+  it("ignores an answer overtaken by a queue update", async () => {
+    await open();
+    backend.agentReviewHunks.mockImplementationOnce(async () => {
+      receiveReview([file({ revision: 8 })]);
+      return { path: PATH, revision: 7, text: AGENT, hunks: HUNKS, pending: false, exact: true };
+    });
+    await undoInEditor(view, ctx);
+    expect(text()).toBe(AGENT);
+    expect(backend.docAutosave).not.toHaveBeenCalled();
+  });
+
+  it("writes nothing when the file waits for its author", async () => {
+    await open();
+    answers(7, HUNKS, { pending: true });
+    await undoInEditor(view, ctx);
+    expect(text()).toBe(AGENT);
+    expect(backend.docAutosave).not.toHaveBeenCalled();
+  });
+
+  it("does not ask to delete a new file that has changed since it was shown", async () => {
+    await open();
+    receiveReview([file({ newFile: true, revision: 8 })]);
+    await undoInEditor(view, ctx);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(backend.agentReviewUndoFiles).not.toHaveBeenCalled();
   });
 
   it("sends a new file to the backend, which deletes it, after a confirmation", async () => {
@@ -204,6 +254,19 @@ describe("Undo All", () => {
     const { container } = (await import("@testing-library/react")).render(confirm.mock.calls[0]![0].message as never);
     expect(container.textContent).not.toContain("go back to what they held");
     expect([...container.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["dir/made"]);
+  });
+
+  it("keeps the confirmed revisions and refreshes the queue on refusal", async () => {
+    const changed = file({ revision: 8 });
+    confirm.mockImplementationOnce(async () => {
+      receiveReview([changed]);
+      return true;
+    });
+    backend.agentReviewUndoFiles.mockRejectedValueOnce(new Error("a.ts has changed"));
+    backend.agentReviewFiles.mockResolvedValueOnce([file({ revision: 9 })]);
+    expect(await undoFiles([file()], true)).toBe(false);
+    expect(backend.agentReviewUndoFiles).toHaveBeenCalledWith([{ path: PATH, revision: 7 }]);
+    expect(queuedFile(PATH)?.revision).toBe(9);
   });
 
   it("asks first and names the files of unconfirmed authorship apart", async () => {

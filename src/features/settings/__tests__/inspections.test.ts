@@ -4,6 +4,7 @@ import {
   canResetToEmpty,
   checkState,
   copyProfile,
+  defaultSeverityOf,
   deleteProfile,
   emptyProfileOverrides,
   exportInspectionProfile,
@@ -139,6 +140,7 @@ describe("inspections tree", () => {
     expect(tree.map((g) => g.name)).toEqual([
       "C/C++",
       "C#",
+      "CSS",
       "Dependencies",
       "Django",
       "EditorConfig",
@@ -158,6 +160,7 @@ describe("inspections tree", () => {
       "Proofreading",
       "Properties files",
       "Python",
+      "RegExp",
       "SQL",
       "Thymeleaf",
       "TypeScript",
@@ -187,6 +190,7 @@ describe("inspections tree", () => {
       "builtin:python-comparison-with-none",
       "builtin:python-list-creation",
       "builtin:python-incorrect-docstring",
+      "builtin:python-missing-docstring",
       "builtin:python-nested-decorators",
       "builtin:python-dict-creation",
       "builtin:python-shadowing-builtins",
@@ -198,6 +202,7 @@ describe("inspections tree", () => {
       "builtin:python-broad-exception",
       "builtin:python-property-definition",
       "builtin:python-duplicate-dict-keys",
+      "builtin:python-trailing-semicolon",
     ]);
     expect(find(tree, "group:Django")!.children.map((n) => n.id)).toEqual([
       "builtin:django-missing-template",
@@ -224,11 +229,27 @@ describe("inspections tree", () => {
       "builtin:js-arrow-function-braces",
       "builtin:js-string-concatenation-template",
     ]);
+    expect(find(tree, "group:RegExp")!.children.map((n) => n.id)).toEqual([
+      "builtin:regexp-duplicate-alternation-branch",
+      "builtin:regexp-empty-alternation-branch",
+      "builtin:regexp-repeated-space",
+      "builtin:regexp-duplicate-character-in-class",
+      "builtin:regexp-suspicious-back-reference",
+      "builtin:regexp-octal-escape",
+      "builtin:regexp-single-char-alternation",
+      "builtin:regexp-unnecessary-non-capturing-group",
+      "builtin:regexp-redundant-escape",
+      "builtin:regexp-simplifiable",
+      "builtin:regexp-unexpected-anchor",
+    ]);
     expect(find(tree, "group:HTML")!.children.map((n) => n.id)).toEqual([
       "builtin:html-required-alt-attribute",
       "builtin:html-extra-closing-tag",
       "builtin:html-required-title-element",
       "builtin:html-empty-self-closing-tag",
+      "builtin:html-duplicate-id",
+      "builtin:html-deprecated-tag",
+      "builtin:html-missing-closing-tag",
     ]);
     expect(find(tree, "group:General")!.children.map((n) => n.id)).toContain("builtin:file-references");
     expect(find(tree, "group:YAML")!.children.map((n) => n.id)).toEqual([
@@ -239,11 +260,13 @@ describe("inspections tree", () => {
       JAVA_SERIAL_VERSION_INSPECTION,
       "builtin:java-unnecessary-label-on-break-statement",
       "builtin:java-for-loop-replaceable-by-while",
+      "builtin:java-long-literal-lowercase-l",
       "builtin:java-unnecessary-block-statement",
       "builtin:java-multiple-variables-in-declaration",
       "builtin:java-default-not-last-case-in-switch",
       "builtin:java-missorted-modifiers",
       "builtin:java-text-label-in-switch-statement",
+      "builtin:java-c-style-array-declaration",
     ]);
     // A server of several languages appears under each, as the same inspection.
     expect(find(tree, "JavaScript/lsp:typescript-language-server")!.description).toContain("TypeScript, JavaScript");
@@ -279,8 +302,11 @@ describe("inspections tree", () => {
     expect(checkState(o, f401)).toBe("on");
     expect(checkState(o, e501)).toBe("off");
     o = setEnabled(o, python, true, tree);
-    // The Python group has an inspection that is off by default, so turning it on records that one.
-    expect(o).toEqual({ "builtin:python-augment-assignment": { enabled: true } });
+    // The Python group has inspections that are off by default, so turning it on records them.
+    expect(o).toEqual({
+      "builtin:python-augment-assignment": { enabled: true },
+      "builtin:python-missing-docstring": { enabled: true },
+    });
     expect(checkState(o, python)).toBe("on");
   });
 
@@ -288,6 +314,14 @@ describe("inspections tree", () => {
     let o = setLevel({}, "builtin:spelling", "warning");
     expect(o).toEqual({ "builtin:spelling": { severity: "warning" } });
     o = setLevel(o, "builtin:spelling", "typo");
+    expect(o).toEqual({});
+  });
+
+  it("defaults marksman's unresolved-link code to Warning and keeps an Error override", () => {
+    expect(defaultSeverityOf("lsp:marksman:2")).toBe("warning");
+    let o = setLevel({}, "lsp:marksman:2", "error");
+    expect(o).toEqual({ "lsp:marksman:2": { severity: "error" } });
+    o = setLevel(o, "lsp:marksman:2", "warning");
     expect(o).toEqual({});
   });
 

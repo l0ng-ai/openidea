@@ -332,6 +332,55 @@ describe("Composer expand, raw paste, markdown editing, and selection lines", ()
     expect(textOf(box)).toBe("line 1\nline 2");
   });
 
+  it("resizes the message box from its top grip and clamps the height", () => {
+    const originalInnerHeight = window.innerHeight;
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 1000 });
+    try {
+      renderBox();
+      const handle = screen.getByRole("separator", { name: "Resize input" });
+      const shell = handle.closest("[data-agent-composer]") as HTMLElement;
+
+      fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientY: 300 });
+      fireEvent.pointerMove(handle, { pointerId: 1, clientY: 200 });
+      expect(shell.style.getPropertyValue("--composer-user-height")).toBe("144px");
+      fireEvent.pointerUp(handle, { pointerId: 1, clientY: 200 });
+      expect(shell.style.getPropertyValue("--composer-user-height")).toBe("144px");
+      expect(shell).toHaveAttribute("data-resized");
+
+      // Dragging far up stops at the expanded editor's cap (560px).
+      fireEvent.pointerDown(handle, { button: 0, pointerId: 2, clientY: 300 });
+      fireEvent.pointerMove(handle, { pointerId: 2, clientY: -1000 });
+      expect(shell.style.getPropertyValue("--composer-user-height")).toBe("560px");
+      fireEvent.pointerUp(handle, { pointerId: 2, clientY: -1000 });
+
+      // Dragging far down stops at the field's auto-height minimum (44px).
+      fireEvent.pointerDown(handle, { button: 0, pointerId: 3, clientY: 300 });
+      fireEvent.pointerMove(handle, { pointerId: 3, clientY: 2000 });
+      expect(shell.style.getPropertyValue("--composer-user-height")).toBe("44px");
+      fireEvent.pointerUp(handle, { pointerId: 3, clientY: 2000 });
+      expect(shell.style.getPropertyValue("--composer-user-height")).toBe("44px");
+    } finally {
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: originalInnerHeight });
+    }
+  });
+
+  it("adjusts the message box height from the grip keyboard and resets on double-click", () => {
+    renderBox();
+    const handle = screen.getByRole("separator", { name: "Resize input" });
+    const shell = handle.closest("[data-agent-composer]") as HTMLElement;
+
+    fireEvent.keyDown(handle, { key: "ArrowUp" });
+    expect(shell.style.getPropertyValue("--composer-user-height")).toBe("60px");
+    fireEvent.keyDown(handle, { key: "ArrowDown", shiftKey: true });
+    expect(shell.style.getPropertyValue("--composer-user-height")).toBe("44px");
+    fireEvent.keyDown(handle, { key: "ArrowUp", shiftKey: true });
+    expect(shell.style.getPropertyValue("--composer-user-height")).toBe("108px");
+
+    fireEvent.doubleClick(handle);
+    expect(shell.style.getPropertyValue("--composer-user-height")).toBe("");
+    expect(shell).not.toHaveAttribute("data-resized");
+  });
+
   it("bypasses smart paste transformations after Cmd/Ctrl+Shift+V", () => {
     renderBox();
     const box = screen.getByRole("textbox", { name: "Message" });
@@ -599,6 +648,62 @@ describe("Prompt Stash", () => {
     useAgents.setState({ queuedEdits: new Map([[ID, { original, stashed }]]) });
     updateComposer(ID, { text: "Check the notes and links" });
   }
+
+  function stash(text: string) {
+    updateComposer(ID, { text });
+    return stashComposerDraft(ID)!;
+  }
+
+  const savedTexts = () => loadSavedStashes().map((s) => s.text);
+
+  it("keeps prompts stashed in another window and does not bring its deletions back", () => {
+    const first = stash("Check totals");
+    const otherWindow = useAgents.getState().stashes;
+    deleteStashedPrompt(first.id);
+    stash("Review invoices");
+
+    useAgents.setState({ stashes: otherWindow });
+    stash("Check rounding");
+    expect(savedTexts()).toEqual(["Check rounding", "Review invoices"]);
+  });
+
+  it("restores and deletes only the selected prompts across windows", () => {
+    const restore = stash("Restore me");
+    const remove = stash("Delete me");
+    const otherWindow = useAgents.getState().stashes;
+    stash("Keep me");
+
+    useAgents.setState({ stashes: otherWindow });
+    editWithDraft();
+    restoreStashedPrompt(ID, restore.id);
+    expect(composerDraft(ID).text).toBe("Restore me");
+    deleteStashedPrompt(remove.id);
+    expect(savedTexts()).toEqual(["Check the notes and links", "Update the checklist", "Keep me"]);
+  });
+
+  it("keeps only the 50 newest saved prompts across windows", () => {
+    for (let i = 1; i <= 50; i++) stash(String(i));
+    useAgents.setState({ stashes: [] });
+    stash("51");
+    expect(savedTexts()).toEqual(Array.from({ length: 50 }, (_, i) => String(51 - i)));
+  });
+
+  it.each(["getItem", "setItem"] as const)("retries a failed stash %s with the next change", (method) => {
+    stash("Saved elsewhere");
+    useAgents.setState({ stashes: [] });
+    const storage = vi.spyOn(Storage.prototype, method).mockImplementationOnce(() => {
+      throw new Error("Storage unavailable");
+    });
+    try {
+      stash("First");
+      expect(savedTexts()).toEqual(["Saved elsewhere"]);
+      expect(useAgents.getState().stashes[0]?.text).toBe("First");
+    } finally {
+      storage.mockRestore();
+    }
+    stash("Second");
+    expect(savedTexts()).toEqual(["Second", "First", "Saved elsewhere"]);
+  });
 
   it("puts the preserved draft back when stashing an edited queued message", () => {
     editWithDraft();

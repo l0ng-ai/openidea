@@ -568,6 +568,10 @@ impl CodexShim {
                 }
                 Ok(state.update_limits(snapshot, false).unwrap_or_default())
             }
+            "_openidea/account" => {
+                let response = self.call("account/read", json!({ "refreshToken": false })).await?;
+                Ok(response["account"]["email"].clone())
+            }
             "_openidea/steer" => self.steer(&params).await,
             "_openidea/rollback" => self.rollback(&params).await,
             "_openidea/stop_task" => self.stop_task(&params).await,

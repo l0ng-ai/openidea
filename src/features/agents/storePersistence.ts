@@ -86,7 +86,7 @@ const COMPOSER_DRAFTS_KEY = "openidea.agents.composers.v1";
 const STASHES_KEY = "openidea.agents.stashes.v1";
 const MAX_SAVED_DRAFTS = 50;
 const MAX_SAVED_DRAFT_CHARS = 120_000;
-export const MAX_STASHES = 50;
+const MAX_STASHES = 50;
 export const HISTORY_KEY = "openidea.agents.history.v1";
 export const HISTORY_SIZE = 50;
 export const SESSION_LOCATION_KEY = "openidea.agents.sessionLocation.v1";
@@ -114,9 +114,15 @@ export function draftStorageKey(key: string) {
   return workspace ? `${key}:${workspace}` : key;
 }
 
-export function load<T>(key: string, fallback: T): T {
+export function load<T>(key: string, fallback: T, unavailable = fallback): T {
+  let raw;
   try {
-    const saved = JSON.parse(globalThis.localStorage?.getItem(key) ?? "null") as T | null;
+    raw = globalThis.localStorage?.getItem(key);
+  } catch {
+    return unavailable;
+  }
+  try {
+    const saved = JSON.parse(raw ?? "null") as T | null;
     return saved ?? fallback;
   } catch {
     return fallback;
@@ -237,16 +243,37 @@ if (typeof window !== "undefined") {
   window.addEventListener("pagehide", flushComposerDrafts);
 }
 
-export function saveStashes(stashes: readonly StashedPrompt[]) {
-  // Omit base64 images from localStorage to respect storage quota while keeping them in memory.
-  save(
-    draftStorageKey(STASHES_KEY),
-    stashes.map(({ images: _images, ...persisted }) => persisted),
-  );
+type StashChange = { add: StashedPrompt[]; remove: Set<string> };
+const pendingStashes = new Map<string, StashChange>();
+
+function applyStashChange(list: StashedPrompt[], { add, remove }: StashChange) {
+  return [...add, ...list.filter((s) => !remove.has(s.id))].slice(0, MAX_STASHES);
+}
+
+export function updateStashes(current: StashedPrompt[], add: StashedPrompt[], remove?: string) {
+  const key = draftStorageKey(STASHES_KEY);
+  const change = { add, remove: new Set(remove ? [remove] : []) };
+  // Fold failed changes into one retry. Removing an unsaved prompt cancels its addition.
+  const pending = pendingStashes.get(key) ?? { add: [], remove: new Set<string>() };
+  if (remove && !pending.add.some((s) => s.id === remove)) pending.remove.add(remove);
+  pending.add = applyStashChange(pending.add, change);
+
+  // Another window may have stashed or restored prompts while this one was open.
+  const saved = readStashes();
+  // Images stay in memory. Retry a failed read or write with the next change.
+  const merged = saved && applyStashChange(saved, pending).map(({ images: _images, ...s }) => s);
+  if (merged && save(key, merged)) pendingStashes.delete(key);
+  else pendingStashes.set(key, pending);
+  return applyStashChange(current, change);
 }
 
 export function loadSavedStashes(): StashedPrompt[] {
-  const saved = load<StashedPrompt[]>(draftStorageKey(STASHES_KEY), []);
+  return readStashes() ?? [];
+}
+
+function readStashes(): StashedPrompt[] | null {
+  const saved = load<StashedPrompt[] | null>(draftStorageKey(STASHES_KEY), [], null);
+  if (saved === null) return null;
   if (!Array.isArray(saved)) return [];
   return saved
     .filter(

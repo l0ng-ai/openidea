@@ -137,6 +137,52 @@ The setting is ignored in `http-client.env.json`. Under `$shared` it applies to 
 
 When more than one folder along the ancestor chain has environment files, an **Environment file** selector appears next to **Run with:** showing each source's relative path so you can pick the file and then an environment from that file. Both choices are remembered per request file and apply to Run, Run All, Copy as cURL, and variable navigation. Click **Reload Environments** after editing the files.
 
+### OAuth 2.0
+
+Describe how to get an access token under `Security` › `Auth` of an environment, and write `{{$auth.token("<name>")}}` where the token goes. Configurations written for the JetBrains HTTP Client work as they are when their grant type is supported.
+
+```json http-client.env.json
+{
+  "dev": {
+    "Security": {
+      "Auth": {
+        "my-api": {
+          "Type": "OAuth2",
+          "Grant Type": "Client Credentials",
+          "Token URL": "https://auth.example.com/oauth/token",
+          "Client ID": "my-client",
+          "Client Secret": "{{clientSecret}}",
+          "Scope": "read write"
+        }
+      }
+    }
+  }
+}
+```
+
+```http
+GET https://api.example.com/v1/orders
+Authorization: Bearer {{$auth.token("my-api")}}
+```
+
+OpenIDEA gets the token before it sends the request, keeps it in memory while the project is open, and gets a new one when it expires. If the API answers `401`, the token is dropped: run the request again to use a new one. The token request uses the IDE's proxy settings and the environment's certificate check, and is not in the response history.
+
+| Field                       | Value                                                                                                                                                                       |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Type`                      | `OAuth2`, or `Mock` to use the value of `Token` without a server                                                                                                            |
+| `Grant Type`                | `Client Credentials`                                                                                                                                                        |
+| `Token URL`                 | The server's token endpoint. Redirects are not followed                                                                                                                     |
+| `Client ID`                 | The client's id                                                                                                                                                             |
+| `Client Secret`             | The client's secret                                                                                                                                                         |
+| `Client Credentials`        | Where the id and secret go: `basic` (the `Authorization` header, the default), `in body`, or `none` (the id in the body, no secret)                                         |
+| `Scope`                     | Optional. Scopes separated by spaces                                                                                                                                        |
+| `Custom Request Parameters` | Optional. More form parameters, such as `{ "audience": "orders" }`. A value is a string, an array to repeat the parameter, or `{ "Value": "…", "Use": "In Token Request" }` |
+| `Custom Request Headers`    | Optional. More headers, written the same way                                                                                                                                |
+
+Fields are looked up like variables: the selected environment in the private file, then in the public file, then `$shared` in each. So you can keep only `Client Secret` in `http-client.private.env.json`. Values can use the environment's variables and `{{$env.NAME}}`.
+
+If a token can't be fetched, the request is not sent and the error says why. **Convert to cURL and Copy** uses the token of an earlier run and never fetches one.
+
 ## Run requests
 
 | Action                        | macOS    | Windows/Linux |
@@ -467,7 +513,7 @@ Environment files are looked up from the destination's folder, so requests moved
 
 - `<>` references to previous responses (skipped).
 - Referring to another request's response, such as `{{login.response.body.token}}`. Pass the value through `client.global` in a response handler.
-- `$auth` and `Security` blocks.
+- OAuth 2.0 grant types other than `Client Credentials`, `$auth.idToken`, and `$auth` as a JavaScript variable in a script.
 - Searching for a `run #name` in the imports of an imported file. Import the file that defines the name.
 - WebSocket and GraphQL requests in `.http` files. GraphQL has its own support in `.graphql` files.
 - gRPC methods that take a stream of messages (client and bidirectional streaming), and showing a server stream while it runs.
