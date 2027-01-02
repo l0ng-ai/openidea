@@ -7011,6 +7011,8 @@
   "Sign-In": "Sign-In",
   "Sign-in required": "Sign-in required",
   "Sign-in expired": "Sign-in expired",
+  "Sign-in to {name} expired": "Sign-in to {name} expired",
+  "Agents work without the tools of this MCP server until you sign in again.": "Agents work without the tools of this MCP server until you sign in again.",
   "Signed in at {host}": "Signed in at {host}",
   "Waiting for sign-in in the browser…": "Waiting for sign-in in the browser…",
   "Project is in Restricted Mode. Trust the project to enable execution.": "Project is in Restricted Mode. Trust the project to enable execution.",

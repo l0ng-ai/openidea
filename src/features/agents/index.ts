@@ -131,6 +131,7 @@ import { installReadAloud } from "./readAloud";
 import { replyActions } from "./replyActions";
 import { copyImageAction } from "./imageActions";
 import { watchAppBadge } from "./appBadge";
+import { watchMcpSignIns } from "./mcpSignInNotice";
 import { watchTaskbarFlash } from "./taskbarFlash";
 import { activateTaskWindows, moveTaskToWindow, prepareTaskWindowInput, taskTabClosed } from "./taskWindows";
 import { auxiliaryWindow } from "@/platform/auxWindow";
@@ -238,6 +239,7 @@ export function activate(): () => void {
     registerActions(copyAgentReferenceActions),
     registerCopyAgentReference(),
     watchTaskbarFlash(),
+    watchMcpSignIns(),
     watchAppBadge(),
     registerAgentContextSource({
       id: "changes",
