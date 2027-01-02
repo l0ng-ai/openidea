@@ -193,6 +193,8 @@ export function reviewPanel(ctx: EditorDocContext): Extension {
     const dom = document.createElement("div");
     // Sized before React renders: the editor measures the panel as soon as it is added.
     dom.className = styles.panel!;
+    // WebKit doesn't focus a button on click: a dialog it opens, and `destroy`, would not know where the focus was.
+    dom.addEventListener("click", (e) => (e.target as Element).closest("button")?.focus(), true);
     const store = createStore<State>(() => stateOf(view));
     const root = createRoot(dom);
     root.render(<Bar view={view} ctx={ctx} store={store} />);
