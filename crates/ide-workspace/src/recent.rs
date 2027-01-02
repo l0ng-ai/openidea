@@ -14,6 +14,9 @@ pub struct RecentProject {
     /// Git branch shown on the welcome screen. Persisted as of last open; [`RecentProjects::list_live`]
     /// refreshes it from `.git/HEAD` when the list is shown.
     pub branch: Option<String>,
+    /// The name of the repository this folder is a linked worktree of (set by [`with_live_branches`]).
+    #[serde(default)]
+    pub worktree_of: Option<String>,
     /// The local folder no longer exists (set by [`with_live_branches`] when the list is shown): the
     /// welcome screen shows the entry as unavailable.
     #[serde(default)]
@@ -122,6 +125,18 @@ fn git_dir(project: &Path) -> Option<PathBuf> {
     Some(if path.is_absolute() { path } else { project.join(path) })
 }
 
+/// The name of the repository `project` is a linked worktree of: its Git directory is
+/// `<repository>/.git/worktrees/<id>`, or `<repository>.git/worktrees/<id>` of a bare one.
+fn worktree_repository(project: &Path) -> Option<String> {
+    let dir = git_dir(project)?;
+    let dir = ide_core::canonicalize(&dir).unwrap_or(dir);
+    let worktrees = dir.parent().filter(|parent| parent.ends_with("worktrees"))?;
+    let common = worktrees.parent()?;
+    let repository = if common.ends_with(".git") { common.parent()? } else { common };
+    let name = repository.file_name()?.to_string_lossy();
+    Some(name.strip_suffix(".git").filter(|name| !name.is_empty()).unwrap_or(&name).to_owned())
+}
+
 /// Branch name, or a short commit when detached. `Err` when HEAD cannot be read (keep the stored value).
 fn read_head_branch(project: &Path) -> Result<Option<String>, ()> {
     let head = std::fs::read_to_string(git_dir(project).ok_or(())?.join("HEAD")).map_err(|_| ())?;
@@ -143,10 +158,12 @@ fn read_head_branch(project: &Path) -> Result<Option<String>, ()> {
 }
 
 /// Overlay each entry's `branch` from `.git/HEAD` when readable; otherwise keep the stored value.
+/// A linked worktree also names its repository.
 pub fn with_live_branches(mut items: Vec<RecentProject>) -> Vec<RecentProject> {
     for item in &mut items {
         if let Ok(branch) = read_head_branch(item.path.as_ref()) {
             item.branch = branch;
+            item.worktree_of = worktree_repository(item.path.as_ref());
         } else if is_missing(item.path.as_ref()) {
             // A deleted repository has no branch to show.
             item.missing = true;
@@ -358,7 +375,17 @@ impl RecentProjects {
         let mut items = self.items.lock();
         items.retain(|p| p.path != path);
         let name = folder_name(path);
-        items.insert(0, RecentProject { path: path.into(), name, opened_at_ms: now_ms(), branch, missing: false });
+        items.insert(
+            0,
+            RecentProject {
+                path: path.into(),
+                name,
+                opened_at_ms: now_ms(),
+                branch,
+                worktree_of: None,
+                missing: false,
+            },
+        );
         cap(&mut items, &self.groups.lock(), self.max());
         self.persist(&items)
     }
@@ -425,6 +452,7 @@ impl RecentProjects {
                 name,
                 opened_at_ms: p.opened_at_ms,
                 branch: None,
+                worktree_of: None,
                 missing: false,
             });
             added.push(path);
@@ -788,6 +816,35 @@ mod tests {
     }
 
     #[test]
+    fn list_live_names_the_repository_of_a_linked_worktree_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let head = "ref: refs/heads/fix\n";
+        let linked = |name: &str, git_dir: &str| {
+            let project = tmp.path().join(name);
+            write_head(&tmp.path().join(git_dir), head);
+            std::fs::create_dir_all(&project).unwrap();
+            std::fs::write(project.join(".git"), format!("gitdir: {}\n", tmp.path().join(git_dir).display())).unwrap();
+            project
+        };
+        let repository = tmp.path().join("shop");
+        write_head(&repository.join(".git"), head);
+        let recent = RecentProjects::load(tmp.path().join("config").as_path());
+        for (project, expected) in [
+            (linked("tmp-a1b2", "shop/.git/worktrees/tmp-a1b2"), Some("shop")),
+            (linked("bare-fix", "api.git/worktrees/bare-fix"), Some("api")),
+            (linked("submodule", "shop/.git/modules/submodule"), None),
+            (repository, None),
+        ] {
+            recent.touch(&project, None).unwrap();
+            let live = recent.list_live();
+            let entry = live.iter().find(|i| i.path.as_ref() == project).unwrap();
+            assert_eq!(entry.worktree_of.as_deref(), expected, "{}", project.display());
+            assert_eq!(entry.branch.as_deref(), Some("fix"));
+        }
+        assert!(recent.list().iter().all(|i| i.worktree_of.is_none()), "only the shown list has it");
+    }
+
+    #[test]
     fn list_live_follows_worktree_gitdir_and_shows_short_detached_head() {
         let tmp = tempfile::tempdir().unwrap();
         let main = tmp.path().join("main");
@@ -798,6 +855,7 @@ mod tests {
         std::fs::write(wt.join(".git"), "gitdir: ../main/.git/worktrees/wt\n").unwrap();
 
         assert_eq!(read_head_branch(&wt).unwrap().as_deref(), Some("abcdefg"));
+        assert_eq!(worktree_repository(&wt).as_deref(), Some("main"));
 
         let recent = RecentProjects::load(tmp.path().join("config").as_path());
         recent.touch(&wt, Some("old-branch".into())).unwrap();

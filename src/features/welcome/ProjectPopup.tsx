@@ -278,6 +278,9 @@ function ProjectRow({ m, active, closed = false }: { m: RecentMatch; active: boo
           <span className={styles.metadata}>
             <Icon name="branch" size={12} />
             <span className={styles.ellipsis}>{m.project.branch}</span>
+            {m.project.worktreeOf && (
+              <span className={clsx(styles.ellipsis, styles.worktree)}>{tx`Worktree of ${m.project.worktreeOf}`}</span>
+            )}
           </span>
         )}
       </span>

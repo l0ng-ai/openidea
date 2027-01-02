@@ -877,6 +877,7 @@ mod tests {
             name: path.rsplit('/').next().unwrap().into(),
             opened_at_ms: at,
             branch: None,
+            worktree_of: None,
             missing: false,
         };
         let recent = [project("/srv/a/api", 40.0), project("/srv/b/api", 30.0), project("/srv/R&D", 20.0)];
@@ -924,6 +925,7 @@ mod tests {
             name: path.rsplit('/').next().unwrap().into(),
             opened_at_ms: at,
             branch: None,
+            worktree_of: None,
             missing: false,
         };
         let recent = [project("/srv/a", 30.0), project("/srv/b", 20.0), project("/srv/c", 10.0)];
@@ -1253,6 +1255,7 @@ mod tests {
             name: path.rsplit('/').next().unwrap().into(),
             opened_at_ms: 0.0,
             branch: branch.map(Into::into),
+            worktree_of: None,
             missing: false,
         };
         let recent = vec![
@@ -1274,6 +1277,7 @@ mod tests {
             name: path.rsplit('/').next().unwrap().into(),
             opened_at_ms: at,
             branch: None,
+            worktree_of: None,
             missing: false,
         };
         let recent = vec![local("/home/me/new", 30.0), local("/home/me/old", 10.0)];

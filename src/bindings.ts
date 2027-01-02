@@ -22231,6 +22231,8 @@ export type RecentProject = {
 	 *  refreshes it from `.git/HEAD` when the list is shown.
 	 */
 	branch: string | null,
+	/**  The name of the repository this folder is a linked worktree of (set by [`with_live_branches`]). */
+	worktreeOf?: string | null,
 	/**
 	 *  The local folder no longer exists (set by [`with_live_branches`] when the list is shown): the
 	 *  welcome screen shows the entry as unavailable.
