@@ -88,7 +88,7 @@ them, use **File › Reload Environment** in the remote window instead of reconn
 | Variable                  | Effect                                                                                                                                                                                         |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `OPENIDEA_SERVER_HOME`    | Use this folder instead of `~/.openidea` for `config/` and `data/`. It must be set in the environment the server process starts with. The installed binaries stay under `~/.openidea/server/`. |
-| `OPENIDEA_IROH_RELAY_URL` | Optional custom iroh relay URL for [P2P (iroh)](/en/guide/remote/p2p) connections when direct UDP hole punching is unavailable.                                                                |
+| `OPENIDEA_IROH_RELAY_URL` | Deprecated: use the `[mobile] relayUrls` setting. A custom iroh relay URL for [P2P (iroh)](/en/guide/remote/p2p) connections, read only while that setting is empty.                           |
 | `OPENIDEA_LOG`            | Log filter for the server's log on stderr, for example `debug` or `ide_lsp=debug`. Default: `info`.                                                                                            |
 
 ## Offline installation

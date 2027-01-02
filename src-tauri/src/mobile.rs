@@ -113,7 +113,7 @@ impl Mobile {
     async fn listener(&self, app: &AppHandle) -> IdeResult<&Listener> {
         self.listener
             .get_or_try_init(|| async {
-                let relays = ide_pair::configured_relays(
+                let relays = ide_pair::parse_relays(
                     &ide_workspace::SettingsStore::load(&self.config_dir, None).effective().mobile.relay_urls,
                 );
                 let endpoint = ide_pair::bind_desktop(&self.key_file, &relays)
