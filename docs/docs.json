@@ -50,6 +50,7 @@
                   "en/guide/install",
                   "en/guide/quickstart",
                   "en/guide/migrate",
+                  "en/privacy",
                   "en/roadmap"
                 ]
               },
@@ -290,6 +291,7 @@
                   "zh/guide/install",
                   "zh/guide/quickstart",
                   "zh/guide/migrate",
+                  "zh/privacy",
                   "zh/roadmap"
                 ]
               },
