@@ -1387,6 +1387,16 @@ impl ProcessManager {
         Ok(Some(*entry.code.lock()))
     }
 
+    /// A completed build must be this configuration's run in this project, not an unrelated process.
+    pub fn successful_run_of(&self, id: RunId, root: &Path, config_id: &str) -> bool {
+        self.entry(id).is_ok_and(|entry| {
+            entry.project_root == root
+                && entry.config_id == config_id
+                && entry.exited.load(Ordering::Acquire)
+                && *entry.code.lock() == Some(0)
+        })
+    }
+
     pub fn list(&self) -> Vec<RunInfo> {
         self.runs.lock().values().map(|e| e.info()).collect()
     }

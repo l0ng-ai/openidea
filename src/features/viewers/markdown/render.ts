@@ -464,12 +464,24 @@ export function* markdownTokens(text: string): Generator<{ token: Token; line: n
  * that heading.
  */
 export function headingLine(text: string, anchor: string): number | null {
-  const want = slugify(anchor.startsWith(ANCHOR_PREFIX) ? anchor.slice(ANCHOR_PREFIX.length) : anchor);
-  if (!want) return null;
+  return findHeadingLine(text, slugify(anchor));
+}
+
+/** A heading slug can itself start with the prefix used for preview element ids. */
+export function findHeadingLine(text: string, slug: string, plain?: (heading: string) => string): number | null {
+  if (!slug) return null;
+  const unprefixed = slug.startsWith(ANCHOR_PREFIX) ? slug.slice(ANCHOR_PREFIX.length) : null;
   const slugs = new Map<string, number>();
-  for (const { token, line } of markdownTokens(text))
-    if (token.type === "heading" && headingAnchor(slugs, token) === want) return line;
-  return null;
+  let preview: number | null = null;
+  let similar: number | null = null;
+  for (const { token, line } of markdownTokens(text)) {
+    if (token.type !== "heading") continue;
+    const id = headingAnchor(slugs, token);
+    if (id === slug) return line;
+    if (unprefixed && id === unprefixed) preview = line;
+    if (plain && plain((token as Tokens.Heading).text) === (unprefixed || slug)) similar ??= line;
+  }
+  return preview ?? similar;
 }
 
 export interface MarkdownRenderOptions {

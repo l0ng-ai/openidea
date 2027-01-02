@@ -24,9 +24,9 @@ const IS_QUANTIFIER = new RegExp(`^${QUANTIFIER}$`);
 /** What can't be repeated without a group around it. */
 const IS_ASSERTION = /^(?:[$^]|\\[bB]|\(\?<?[=!])$/;
 /** Escapes that can stand for several characters without the `u` flag: `\18` is `\x01` and an `8` when there is no group 18. */
-const IS_AMBIGUOUS = /^\\(?:\d\d|k|c$)/;
+export const IS_AMBIGUOUS = /^\\(?:\d\d|k|c$)/;
 
-/** How many tokens on each side of a parenthesis to look at. The longest that could join up are `{10,20}` and `\k<name>`. */
+/** How many tokens on each side of an edit to look at. The longest that could join up are `{10,20}` and `\k<name>`. */
 const NEIGHBORS = 32;
 
 interface UnnecessaryGroup extends RegExpProblem {
@@ -51,7 +51,7 @@ interface Scope {
 }
 
 /** The parts of `source`, a character class being one, or null when a class doesn't end. */
-function tokensOf(source: string, flags: string): string[] | null {
+export function tokensOf(source: string, flags: string): string[] | null {
   const token = /[uv]/.test(flags) ? UNICODE_TOKEN : LEGACY_TOKEN;
   const out: string[] = [];
   for (let from = 0, to = 0; from < source.length; from = to) {
@@ -102,6 +102,18 @@ function isUnnecessary({ group, self }: { group: Scope; self: Atom }): boolean {
   return group.branches === 1 ? group.atoms.length > 0 : onlyAtom(group.parent!) === self;
 }
 
+/** Whether `tokens` stay the same tokens when written together. */
+function readsAs(tokens: string[], flags: string): boolean {
+  const joined = tokensOf(tokens.join(""), flags);
+  return joined?.length === tokens.length && joined.every((text, index) => text === tokens[index]);
+}
+
+/** Whether `parts` can replace the tokens `first`..`end` without joining up with their neighbors. */
+export function joinsTo(tokens: string[], first: number, end: number, parts: string[], flags: string): boolean {
+  const before = tokens.slice(Math.max(0, first - NEIGHBORS), first);
+  return readsAs([...before, ...parts, ...tokens.slice(end, end + NEIGHBORS)], flags);
+}
+
 /** Whether the neighbors of a parenthesis of `group` would read differently without it: `\1(?:2)` is not `\12`. */
 function keepsApart({ open, close }: Scope, tokens: string[], flags: string): boolean {
   return [open, close].some((parenthesis) => {
@@ -109,8 +121,7 @@ function keepsApart({ open, close }: Scope, tokens: string[], flags: string): bo
     const near = tokens
       .slice(first, parenthesis + NEIGHBORS + 1)
       .filter((_, index) => first + index !== open && first + index !== close);
-    const joined = tokensOf(near.join(""), flags);
-    return joined?.length !== near.length || joined.some((text, index) => text !== near[index]);
+    return !readsAs(near, flags);
   });
 }
 

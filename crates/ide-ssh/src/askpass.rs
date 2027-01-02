@@ -98,6 +98,17 @@ enum Reply {
 /// connections: the answer and whether to remember it, `None` when cancelled.
 pub type AuthPrompt = Arc<dyn Fn(String, bool) -> crate::session::PromptAnswer + Send + Sync>;
 
+type Answer = tokio::sync::oneshot::Receiver<(Option<String>, bool)>;
+
+/// A prompt of this process's own: its id and where its answer comes.
+fn register(pending: &Pending, next: &AtomicU64, prompt: String) -> (u64, Answer) {
+    let id = next.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let reply = Reply::InProcess(tx);
+    pending.lock().insert(id, PendingPrompt { command_id: None, source: AskpassSource::Ssh, prompt, reply });
+    (id, rx)
+}
+
 /// Serves prompts to `on_prompt`; answers come back through [`AskpassServer::answer`].
 pub struct AskpassServer {
     port: u16,
@@ -155,17 +166,7 @@ impl AskpassServer {
     pub fn prompter(&self) -> AuthPrompt {
         let (pending, next, on_prompt) = (self.pending.clone(), self.next.clone(), self.on_prompt.clone());
         Arc::new(move |prompt: String, remember: bool| {
-            let id = next.fetch_add(1, Ordering::Relaxed);
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            pending.lock().insert(
-                id,
-                PendingPrompt {
-                    command_id: None,
-                    source: AskpassSource::Ssh,
-                    prompt: prompt.clone(),
-                    reply: Reply::InProcess(tx),
-                },
-            );
+            let (id, rx) = register(&pending, &next, prompt.clone());
             on_prompt(AskpassPrompt { id, kind: classify(&prompt), remember, prompt });
             let pending = pending.clone();
             Box::pin(async move {
@@ -174,6 +175,11 @@ impl AskpassServer {
                 answer.and_then(|(text, remember)| text.map(|t| (t, remember)))
             })
         })
+    }
+
+    /// The id for a question the caller shows itself, and its answer.
+    pub fn ask(&self, prompt: String) -> (u64, Answer) {
+        register(&self.pending, &self.next, prompt)
     }
 
     /// Answers prompt `id` (`None`: cancelled). `remember` asks the git

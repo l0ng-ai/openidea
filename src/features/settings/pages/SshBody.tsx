@@ -1,11 +1,13 @@
 /**
  * Tools › SSH Configurations: the app-wide SSH hosts used by data source tunnels,
- * deployment servers, run targets and Tools › Start SSH Session.
+ * deployment servers, run targets and Tools › Start SSH Session. A remote window lists this
+ * computer's and the host's, each saved, tested and given its passwords on its own machine.
  */
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
-import { call, commands, IpcError, isTauri } from "@/platform/ipc";
+import { IpcError, isTauri } from "@/platform/ipc";
 import { useTx } from "@/platform/i18n";
+import { useRemote } from "@/platform/remote";
 import {
   DEFAULT_SSH_CONFIG,
   newRemoteId,
@@ -17,12 +19,19 @@ import {
   type SshProxyValid,
 } from "@/platform/remoteSettings";
 import { PROXY_DEFAULT_PORT } from "@/platform/proxySettings";
-import { Button, Checkbox, Dialog, IconButton, Input, type SelectOption, T } from "@/ui";
+import { Button, Checkbox, Dialog, IconButton, Input, type SelectOption, showContextMenu, T } from "@/ui";
 import { Row, Section, Select } from "../components/Form";
 import { useSetting } from "../components/context";
 import { useSavedPassword } from "../components/savedPassword";
 import { SshFolderDialog } from "../components/SshFolderDialog";
-import { stageSshSecret, useSettingsDialog } from "../model/staging";
+import {
+  DESKTOP_MACHINE,
+  PROJECT_MACHINE,
+  SshMachineContext,
+  useSshMachine,
+  type SshMachine,
+} from "../model/sshMachine";
+import { baseFor, stageKey, stageSshSecret, useSettingsDialog } from "../model/staging";
 import { parseSshPort, sshTestRemedy, type SshTestRemedy } from "./sshConnection";
 import {
   existingSshConfig,
@@ -243,14 +252,15 @@ function SshStartDirectoryRow({
 }) {
   const id = useId();
   const tx = useTx();
+  const { layer } = useSshMachine();
   const [browsing, setBrowsing] = useState(false);
   const applied = useSettingsDialog((s) => {
-    const saved = s.globalBase.ssh.configs.find((c) => c.id === config.id);
+    const saved = baseFor(s, layer)?.ssh.configs.find((c) => c.id === config.id);
     return (
       !!saved &&
       sameConnection(saved, config) &&
       saved.saveSecret === config.saveSecret &&
-      s.stagedSecrets[config.id] === undefined &&
+      s.stagedSecrets[stageKey(layer, config.id)] === undefined &&
       !proxyPassword
     );
   });
@@ -304,14 +314,13 @@ function TestConnection({
   focusSecret: () => void;
 }) {
   const tx = useTx();
+  const machine = useSshMachine();
   const [state, setState] = useState<TestState>({ status: "idle" });
 
   const run = async () => {
     setState({ status: "running" });
     try {
-      const text = await call(
-        commands.sshTest(config, config.auth === "openSsh" ? null : (secret ?? null), proxyPassword),
-      );
+      const text = await machine.test(config, config.auth === "openSsh" ? null : (secret ?? null), proxyPassword);
       setState({ status: "ok", text });
     } catch (e) {
       const text = e instanceof Error ? e.message : String(e);
@@ -323,7 +332,7 @@ function TestConnection({
   const trust = async () => {
     setState({ status: "running" });
     try {
-      await call(commands.sshTrustHost(config.id));
+      await machine.trustHost(config.id);
     } catch (e) {
       setState({ status: "failed", text: e instanceof Error ? e.message : String(e), remedy: null });
       return;
@@ -374,22 +383,27 @@ function SshConfigForm({
   const tx = useTx();
   const secretId = useId();
   const secretInput = useRef<HTMLInputElement>(null);
-  const secret = useSettingsDialog((s) => s.stagedSecrets[config.id]);
+  const machine = useSshMachine();
+  const { layer } = machine;
+  const secret = useSettingsDialog((s) => s.stagedSecrets[stageKey(layer, config.id)]);
   const [stored, setStored] = useState(false);
   const storedPasswordConfig = useSettingsDialog((s) =>
-    s.globalBase.ssh.configs.some((c) => c.id === config.id && c.auth === "password"),
+    baseFor(s, layer)?.ssh.configs.some((c) => c.id === config.id && c.auth === "password"),
   );
   const hasSecret = secret !== undefined;
   const { proxy } = config;
-  const proxyPassword = useSavedPassword("sshProxyPassword", sshProxySecretKey(config.id), proxy.kind !== "none", () =>
-    useSettingsDialog.getState().globalBase.ssh.configs.some((c) => c.id === config.id),
+  const proxyPassword = useSavedPassword(
+    stageKey(layer, "sshProxyPassword"),
+    sshProxySecretKey(config.id),
+    proxy.kind !== "none",
+    () => !!baseFor(useSettingsDialog.getState(), layer)?.ssh.configs.some((c) => c.id === config.id),
   );
   // A password typed but not applied yet is what Test Connection logs in with.
   const typedProxyPassword = (proxy.kind !== "none" && proxy.login.trim() && proxyPassword.value.password) || null;
   useEffect(() => {
     let live = true;
     if (!hasSecret && config.auth === "password" && storedPasswordConfig && isTauri()) {
-      void call(commands.sshNeedsSecret(config.id)).then(
+      void machine.needsSecret(config.id).then(
         (needsSecret) => live && setStored(!needsSecret),
         () => {},
       );
@@ -397,7 +411,7 @@ function SshConfigForm({
     return () => {
       live = false;
     };
-  }, [config.id, config.auth, storedPasswordConfig, hasSecret]);
+  }, [machine, config.id, config.auth, storedPasswordConfig, hasSecret]);
 
   return (
     <Section title="Connection">
@@ -437,7 +451,7 @@ function SshConfigForm({
             className={styles.wide}
             value={secret ?? ""}
             placeholder={stored && secret === undefined ? tx("Password already stored") : undefined}
-            onChange={(e) => stageSshSecret(config.id, e.target.value)}
+            onChange={(e) => stageSshSecret(config.id, e.target.value, layer)}
           />
         </Row>
       )}
@@ -470,37 +484,115 @@ function SshConfigForm({
   );
 }
 
+/** The configurations of one machine, under its name. */
+function SshGroup({ title, children }: { title: string; children: ReactNode }) {
+  const id = useId();
+  return (
+    <div role="group" className={styles.listGroup} aria-labelledby={id}>
+      <div id={id} className={styles.listHeader} title={title}>
+        {title}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function SshRows({
+  list: { machine, configs, load },
+  selected,
+  select,
+  failed,
+}: {
+  list: SshList;
+  selected: SshConfigValid | null;
+  select: (choice: { machine: SshMachine; id: string }) => void;
+  failed?: string;
+}) {
+  if (!configs.length)
+    return (
+      <div className={clsx(styles.toolRow, styles.empty)}>
+        {load === "pending" ? (
+          <T>Loading…</T>
+        ) : load === "failed" ? (
+          failed
+        ) : (
+          <T>No SSH configurations. Click + to add one.</T>
+        )}
+      </div>
+    );
+  return configs.map((c) => (
+    <div
+      key={c.id}
+      role="option"
+      aria-selected={c === selected}
+      className={clsx(styles.toolRow, c === selected && styles.toolRowSelected)}
+      onMouseDown={() => select({ machine, id: c.id })}
+    >
+      <span className={styles.toolName} title={c.name.trim() || sshLabel(c) || c.id}>
+        {c.name.trim() || sshLabel(c) || c.id}
+      </span>
+      <span className={styles.toolGroup} title={sshLabel(c)}>
+        {sshLabel(c)}
+      </span>
+    </div>
+  ));
+}
+
+interface SshList {
+  machine: SshMachine;
+  configs: SshConfigValid[];
+  setConfigs: (configs: SshConfigValid[]) => void;
+  /** Without its list there is nothing to edit: an unread one is never saved as an empty one. */
+  load?: "pending" | "failed";
+}
+
+function useSshList(machine: SshMachine, load: SshList["load"]): SshList {
+  const [stored, setConfigs] = useSetting<SshConfigValid[] | undefined>("ssh.configs", machine.layer);
+  return { machine, configs: load ? [] : (stored ?? []), setConfigs, load };
+}
+
 export function SshConfigsEditor() {
   const tx = useTx();
-  const [stored, setConfigs] = useSetting<SshConfigValid[] | undefined>("ssh.configs", "global");
-  const configs = stored ?? [];
-  const [selected, setSelected] = useState<string | null>(configs[0]?.id ?? null);
+  const host = useRemote((s) => s.session?.host);
+  const hostLoad = useSettingsDialog((s) => s.globalLoad);
+  const desktopRead = useSettingsDialog((s) => s.desktopBase !== undefined);
+  const desktopList = useSshList(DESKTOP_MACHINE, desktopRead ? undefined : "pending");
+  const projectList = useSshList(PROJECT_MACHINE, host === undefined ? undefined : hostLoad);
+  const lists = host === undefined ? [projectList] : [desktopList, projectList];
+  const [picked, setSelected] = useState<{ machine: SshMachine; id: string } | null>();
+  // The first one until something is picked: the lists may arrive after the page.
+  const first = lists.find((l) => l.configs.length);
+  const selected = picked === undefined && first ? { machine: first.machine, id: first.configs[0]!.id } : picked;
   const [importOpen, setImportOpen] = useState(false);
   const [importLoading, setImportLoading] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [importHosts, setImportHosts] = useState<SshConfigHost[]>([]);
   const [importSelected, setImportSelected] = useState<Set<string>>(new Set());
-  const current = configs.find((c) => c.id === selected) ?? null;
-  const index = current ? configs.indexOf(current) : -1;
+  const list = lists.find((l) => l.machine === selected?.machine);
+  const current = list?.configs.find((c) => c.id === selected?.id) ?? null;
+  const index = current && list ? list.configs.indexOf(current) : -1;
+  // `~/.ssh/config` is this computer's, and so are the hosts imported from it.
+  const { configs, setConfigs, machine: importMachine, load: importLoad } = lists[0]!;
 
   const update = (patch: Partial<SshConfigValid>) => {
-    if (!current) return;
-    if (patch.auth && patch.auth !== current.auth) stageSshSecret(current.id, "");
-    setConfigs(configs.map((c) => (c.id === current.id ? { ...c, ...patch } : c)));
+    if (!current || !list) return;
+    if (patch.auth && patch.auth !== current.auth) stageSshSecret(current.id, "", list.machine.layer);
+    list.setConfigs(list.configs.map((c) => (c.id === current.id ? { ...c, ...patch } : c)));
   };
-  const add = (base?: SshConfigValid) => {
+  const add = (to: SshList, base?: SshConfigValid) => {
     const config: SshConfigValid = base
       ? { ...base, id: newRemoteId("ssh"), name: `${base.name || sshLabel(base)} (copy)` }
-      : { ...DEFAULT_SSH_CONFIG, id: newRemoteId("ssh"), name: `SSH ${configs.length + 1}` };
-    setConfigs([...configs, config]);
-    setSelected(config.id);
+      : { ...DEFAULT_SSH_CONFIG, id: newRemoteId("ssh"), name: `SSH ${to.configs.length + 1}` };
+    to.setConfigs([...to.configs, config]);
+    setSelected({ machine: to.machine, id: config.id });
   };
   const remove = () => {
-    if (!current) return;
-    stageSshSecret(current.id, "");
-    const rest = configs.filter((c) => c.id !== current.id);
-    setConfigs(rest);
-    setSelected(rest[Math.min(index, rest.length - 1)]?.id ?? null);
+    if (!current || !list) return;
+    stageSshSecret(current.id, "", list.machine.layer);
+    const rest = list.configs.filter((c) => c.id !== current.id);
+    list.setConfigs(rest);
+    const next = rest[Math.min(index, rest.length - 1)];
+    setSelected(next ? { machine: list.machine, id: next.id } : null);
   };
   const startImport = async () => {
     setImportOpen(true);
@@ -543,7 +635,7 @@ export function SshConfigsEditor() {
       }
     }
     setConfigs(next);
-    if (select) setSelected(select);
+    if (select) setSelected({ machine: importMachine, id: select });
     setImportOpen(false);
   };
 
@@ -551,47 +643,60 @@ export function SshConfigsEditor() {
     <div className={styles.toolsLayout}>
       <div className={styles.tableBox}>
         <div className={styles.toolbar} role="toolbar" aria-label={tx("SSH configurations actions")}>
-          <IconButton icon="plus" title="Add" size="small" onClick={() => add()} />
+          <IconButton
+            icon="plus"
+            title="Add"
+            size="small"
+            onClick={(e) => {
+              if (host === undefined) return add(projectList);
+              const r = e.currentTarget.getBoundingClientRect();
+              showContextMenu({ x: r.left, y: r.bottom }, [
+                { label: "This Computer", disabled: !!desktopList.load, run: () => add(desktopList) },
+                { label: host, verbatim: true, disabled: !!projectList.load, run: () => add(projectList) },
+              ]);
+            }}
+          />
           <IconButton icon="minus" title="Remove" size="small" disabled={!current} onClick={remove} />
           <IconButton
             icon="copy"
             title="Copy"
             size="small"
             disabled={!current}
-            onClick={() => current && add(current)}
+            onClick={() => current && list && add(list, current)}
           />
           <IconButton
             icon="download"
             title="Import from ~/.ssh/config"
             size="small"
+            disabled={!!importLoad}
             onClick={() => void startImport()}
           />
         </div>
         <div className={styles.toolList} role="listbox" aria-label={tx("SSH configurations")}>
-          {configs.length === 0 && (
-            <div className={clsx(styles.toolRow, styles.empty)}>
-              <T>No SSH configurations. Click + to add one.</T>
-            </div>
+          {host === undefined ? (
+            <SshRows list={projectList} selected={current} select={setSelected} />
+          ) : (
+            <>
+              <SshGroup title={tx("This Computer")}>
+                <SshRows list={desktopList} selected={list === desktopList ? current : null} select={setSelected} />
+              </SshGroup>
+              <SshGroup title={host}>
+                <SshRows
+                  list={projectList}
+                  selected={list === projectList ? current : null}
+                  select={setSelected}
+                  failed={tx`Could not load the SSH configurations on ${host}. Reopen Settings to try again.`}
+                />
+              </SshGroup>
+            </>
           )}
-          {configs.map((c) => (
-            <div
-              key={c.id}
-              role="option"
-              aria-selected={c.id === selected}
-              className={clsx(styles.toolRow, c.id === selected && styles.toolRowSelected)}
-              onMouseDown={() => setSelected(c.id)}
-            >
-              <span className={styles.toolName} title={c.name.trim() || sshLabel(c) || c.id}>
-                {c.name.trim() || sshLabel(c) || c.id}
-              </span>
-              <span className={styles.toolGroup} title={sshLabel(c)}>
-                {sshLabel(c)}
-              </span>
-            </div>
-          ))}
         </div>
       </div>
-      {current && <SshConfigForm key={`${current.id}:${current.auth}`} config={current} update={update} />}
+      {current && list && (
+        <SshMachineContext.Provider value={list.machine}>
+          <SshConfigForm key={`${list.machine.layer}:${current.id}:${current.auth}`} config={current} update={update} />
+        </SshMachineContext.Provider>
+      )}
       <Dialog
         open={importOpen}
         title={tx("Import SSH Hosts")}
@@ -648,11 +753,15 @@ export function SshConfigsEditor() {
         </div>
       </Dialog>
       <div className={styles.note}>
-        <T>
-          {
-            "SSH configurations are shared by all projects: data source tunnels, deployment servers, run targets and Tools › Start SSH Session connect with them."
-          }
-        </T>
+        {host === undefined ? (
+          <T>
+            {
+              "SSH configurations are shared by all projects: data source tunnels, deployment servers, run targets and Tools › Start SSH Session connect with them."
+            }
+          </T>
+        ) : (
+          tx`Remote Development and Tools › Start SSH Session connect from this computer. Data source tunnels, deployment servers and run targets of this project connect from ${host}, with its own SSH configurations.`
+        )}
       </div>
     </div>
   );

@@ -112,6 +112,8 @@ export interface EffectiveIndent {
   insertSpaces: boolean;
   /** Indent width when it differs from the tab size (Code Style › Indent). */
   indentSize?: number;
+  /** Chosen in the status bar, not taken from settings (`formatIndentFacet` only). */
+  chosen?: boolean;
 }
 
 /** Indentation found in a file's text (Detect and use existing file indents for editing). */

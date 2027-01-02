@@ -780,9 +780,11 @@ async fn establish(
         os: String,
         home: String,
     }
-    let (info, commands): (ServerInfo, Vec<String>) =
-        tokio::try_join!(peer.request("initialize", json!({}), None), peer.request("commands", json!({}), None))
-            .map_err(|e| failure("unavailable", e))?;
+    let (info, commands): (ServerInfo, Vec<String>) = tokio::try_join!(
+        peer.request("initialize", json!({ "acceptEncoding": "gzip" }), None),
+        peer.request("commands", json!({}), None)
+    )
+    .map_err(|e| failure("unavailable", e))?;
     // A cancellation can race the last poll of the handshake.
     if attempt.fired() {
         return Err(failure("cancelled", "connection cancelled"));

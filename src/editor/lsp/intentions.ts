@@ -55,7 +55,7 @@ import { iconNode } from "@/ui/iconNode";
 import { editorPrefs } from "@/platform/editorSettings";
 import { spellingIntentions } from "./spelling";
 import { inspectionsAt, type EditorDiagnostic } from "./diagnostics";
-import { SPELLING_INSPECTION, type InspectionRef } from "@/platform/inspections";
+import { SPELLING_INSPECTION, inspectionProfile, areReplaced, type InspectionRef } from "@/platform/inspections";
 import { editInspectionSettings, intentionControls } from "@/platform/inspectionControls";
 import { runInteractiveCodeAction } from "./interactiveCommand";
 import { applyCreateTypeQuickFix } from "./javaCreateClass";
@@ -190,7 +190,9 @@ async function queryCodeActions(
       () => !signal?.aborted,
     );
     if (signal?.aborted) throw cancelled();
-    return result.actions;
+    const profile = inspectionProfile();
+    // The built-in inspection offers its own fix.
+    return result.actions.filter((a) => !areReplaced(profile, a.diagnostics ?? []));
   } finally {
     signal?.removeEventListener("abort", cancel);
   }
@@ -290,7 +292,7 @@ export async function quickFixesAt(
   to: number,
   problem?: Diagnostic,
 ): Promise<EditorQuickFix[]> {
-  const local = contributedQuickFixes(view, from, to).map((fix) => ({ title: fix.label, run: fix.run }));
+  const local = contributedQuickFixes(view, from, to, problem).map((fix) => ({ title: fix.label, run: fix.run }));
   const doc = docOf(view);
   if (!doc) return local;
   try {
@@ -1070,7 +1072,8 @@ export function intentionsExtension(): Extension {
     floatingBulb,
     intentionProviders.of((view) => languageSemantics(docOf(view)?.language)?.intentions?.(view) ?? []),
     quickFixProviders.of(
-      (view, from, to) => languageSemantics(docOf(view)?.language)?.quickFixes?.(view, from, to) ?? [],
+      (view, from, to, problem) =>
+        languageSemantics(docOf(view)?.language)?.quickFixes?.(view, from, to, problem) ?? [],
     ),
     asyncIntentionProviders.of(
       async (view, signal) => (await languageSemantics(docOf(view)?.language)?.asyncIntentions?.(view, signal)) ?? [],

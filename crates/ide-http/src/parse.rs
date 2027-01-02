@@ -58,12 +58,17 @@ pub struct HttpRequestBlock {
     pub content_type: Option<String>,
 }
 
-/// A body line: literal text or `< path` (file contents).
+/// A body line: literal text, `< path` (file contents as they are) or `<@ path` (file contents
+/// with variables substituted).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BodyPart {
     Text(String),
     File(String),
+    Template(String),
 }
+
+/// What a body line starts with when it names a file instead of being text.
+const FILE_LINES: [&str; 5] = ["< ", "<@ ", "> ", "<>", ">>"];
 
 /// An inline `{% … %}` script, or a `file.js` path as written.
 ///
@@ -308,7 +313,7 @@ fn validate_boundaries(
                 open = None;
             }
         } else if *pre_script_closed {
-            let literal = i >= body_start && !["< ", "> ", "<>", ">>"].iter().any(|&prefix| rest.starts_with(prefix));
+            let literal = i >= body_start && !FILE_LINES.iter().any(|&prefix| rest.starts_with(prefix));
             let Some(pending) = scan_template(rest, literal && template_open) else {
                 return Err(IdeError::invalid(format!(
                     "unexpected closing `%}}` after inline script (line {})",
@@ -636,7 +641,7 @@ pub(crate) fn is_body_text(text: &str) -> bool {
     text.lines().all(|line| {
         let t = line.trim_start();
         !(is_separator(line)
-            || ["< ", "> ", "<>", ">>"].iter().any(|&prefix| t.starts_with(prefix))
+            || FILE_LINES.iter().any(|&prefix| t.starts_with(prefix))
             || is_inline_open(line, '<')
             || is_inline_open(line, '>'))
     })
@@ -792,6 +797,8 @@ fn body_and_handlers(
         let line_no = first + i as u32;
         if let Some(path) = t.strip_prefix("< ") {
             out.push((line_no, BodyPart::File(path.trim().to_owned())));
+        } else if let Some(path) = t.strip_prefix("<@ ") {
+            out.push((line_no, BodyPart::Template(path.trim().to_owned())));
         } else {
             out.push((line_no, BodyPart::Text(l.to_owned())));
         }

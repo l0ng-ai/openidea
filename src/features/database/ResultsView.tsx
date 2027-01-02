@@ -33,8 +33,8 @@ import {
   DataView,
   ExtractorSelect,
   PanelToggle,
-  type ExtractorFormat,
   exportMenu,
+  useExtractor,
   type DataPanel,
 } from "./DataView";
 import { queryTable, type ExportData } from "./export";
@@ -46,6 +46,8 @@ import {
   duplicateRows,
   revertRows,
   rowsHaveEdits,
+  stageGridEdits,
+  type GridEditRow,
   splitTarget,
   type Cell,
   type PendingEdits,
@@ -59,7 +61,7 @@ import {
 } from "./resultEditing";
 import { ALL_ROWS, formatElapsed, pageWindow, supportsAllRows } from "./resultView";
 import { resultTabMenu } from "./resultTabActions";
-import { nameMatcher } from "./sql/dialect";
+import { columnKey } from "./sql/dialect";
 import {
   OUTPUT_TAB,
   activeResultFor,
@@ -88,9 +90,10 @@ import {
   type ResultTab,
 } from "./store";
 import { EditButtons } from "./EditButtons";
+import { StatementButton } from "./StatementPopup";
 import styles from "./Database.module.css";
 import { registerTableEditor, tableEditorChanged, type TableEditorHandle } from "./tableEditorFocus";
-import { tx } from "@/platform/i18n";
+import { tx, txNumber } from "@/platform/i18n";
 import { discardingEdits } from "./unsubmittedEdits";
 
 function time(t: number): string {
@@ -196,7 +199,7 @@ function Pager({ tab, disabled = !!tab.busy }: { tab: ResultTab; disabled?: bool
     disabled,
   );
   const { first, last } = w;
-  const total = w.total === null ? `${w.last + 1}+` : String(w.total);
+  const total = w.total === null ? `${txNumber(w.last + 1)}+` : txNumber(w.total);
   const canAll = supportsAllRows(sourceById(tab.sourceId)?.driver ?? "sqlite");
   const sizes = [
     ...new Set([
@@ -213,7 +216,9 @@ function Pager({ tab, disabled = !!tab.busy }: { tab: ResultTab; disabled?: bool
       value={String(pageSize)}
       options={sizes.map((v) => ({
         value: String(v),
-        label: v === ALL_ROWS ? tx`All` : String(v),
+        label: v === ALL_ROWS ? tx`All` : txNumber(v),
+        // Typed as 1000, shown as 1,000.
+        keywords: String(v),
         disabled: v === ALL_ROWS && !canAll,
       }))}
       renderValue={label ? () => label : undefined}
@@ -227,7 +232,7 @@ function Pager({ tab, disabled = !!tab.busy }: { tab: ResultTab; disabled?: bool
   if (!all && !canPrevious && !canNext && count !== null)
     return (
       <Toolbar className={styles.resultPager} aria-label="Result pages" title={outcomeSummary(tab.outcome)}>
-        {sizeSelect(tx`${count} rows`)}
+        {sizeSelect(tx`${txNumber(count)} rows`)}
       </Toolbar>
     );
   // Only an actual All load shows its loading state; submitting edits disables paging but is not loading rows.
@@ -259,7 +264,9 @@ function Pager({ tab, disabled = !!tab.busy }: { tab: ResultTab; disabled?: bool
         }
         onClick={() => void countResult(tab.id)}
       >
-        {all && (allLoading || partial) ? tx`1-${last} loaded` : tx`${first}-${last} of ${total}`}
+        {all && (allLoading || partial)
+          ? tx`1-${txNumber(last)} loaded`
+          : tx`${txNumber(first)}-${txNumber(last)} of ${total}`}
       </button>
       <IconButton
         icon="chevron-right"
@@ -314,7 +321,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
   const [view, setView] = useState<"table" | "chart">("table");
   const [panel, setPanel] = useState<DataPanel | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [extractor, setExtractor] = useState<ExtractorFormat>("csv");
+  const [extractor, setExtractor] = useExtractor();
   const r = tab.outcome.result;
   const columns = useMemo(() => (r ? r.columns.map((c) => ({ name: c.name, type: c.typeName })) : []), [r]);
   const source = useDatabase((s) => s.sources.find((source) => source.id === splitTarget(tab.sourceId).id));
@@ -350,10 +357,8 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
   };
   const resultNames = useMemo(() => r?.columns.map((c) => c.name) ?? [], [r]);
   const eq = useMemo(
-    () =>
-      driver === "postgres" || driver === "oracle" || driver === "sqlServer" || driver === "snowflake"
-        ? (a: string | null | undefined, b: string | null | undefined) => !!a && a === b
-        : nameMatcher(driver),
+    () => (a: string | null | undefined, b: string | null | undefined) =>
+      !!a && !!b && columnKey(a, driver) === columnKey(b, driver),
     [driver],
   );
   const sources = useMemo(
@@ -374,19 +379,21 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     );
   }, [detailsValue, sources, resultNames, eq]);
   // Nullability and defaults follow the table's details once they load (they gate Set NULL / Set DEFAULT).
+  // A computed or renamed column has none, also when it is named like a column of the table.
   const gridColumns = useMemo(
     () =>
-      columns.map((c) => {
-        const d = detailsValue?.columns.find((x) => eq(x.name, c.name));
+      columns.map((c, i) => {
+        const d = detailsValue?.columns.find((x) => eq(x.name, sources[i]));
         return {
           ...c,
           type: d?.dataType ?? c.type,
           primaryKey: !!pk?.includes(c.name),
           nullable: d?.nullable,
           default: d?.default ?? null,
+          generation: d?.generation,
         };
       }),
-    [columns, pk, detailsValue, eq],
+    [columns, pk, detailsValue, sources, eq],
   );
   const displayColumns = useMemo(() => order?.map((i) => gridColumns[i]!) ?? gridColumns, [order, gridColumns]);
   const readOnlySource = source?.readOnly ?? false;
@@ -444,24 +451,18 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     }
   };
 
-  const onEdit = (row: number, col: number, v: Cell) => {
-    if (!editable || busy || !sources[col]) return; // an aliased or computed column
-    const name = resultNames[col]!;
-    setEdits((e) => {
-      const next: PendingEdits = { updates: new Map(e.updates), deletes: new Set(e.deletes), inserts: [...e.inserts] };
-      if (row >= loaded) {
-        const ins = new Map(next.inserts[row - loaded]);
-        ins.set(name, v);
-        next.inserts[row - loaded] = ins;
-      } else {
-        const upd = new Map(next.updates.get(row));
-        if ((r ? cellOf(r, row, col) : null) === v) upd.delete(name);
-        else upd.set(name, v);
-        if (upd.size) next.updates.set(row, upd);
-        else next.updates.delete(row);
-      }
-      return next;
-    });
+  /** Whether an edit can write this column: one of the table, and not one the database computes. */
+  const writable = (col: number) => !!sources[col] && gridColumns[col]!.generation !== "computed";
+
+  const editRows = (left: number, rows: GridEditRow[]) => {
+    if (!editable || busy || !r) return;
+    const columnName = (displayCol: number) => {
+      const col = order?.[displayCol] ?? displayCol;
+      return writable(col) ? resultNames[col]! : null;
+    };
+    setEdits((e) =>
+      stageGridEdits(e, loaded, left, rows, columnName, (row, col) => cellOf(r, row, order?.[col] ?? col)),
+    );
   };
 
   const onResetCell = (row: number, col: number) => {
@@ -487,7 +488,9 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
   // Duplicate Row selects the first copy, scrolling to it: the copies go to the end of the page.
   const [revealCell, setRevealCell] = useState<{ row: number; col: number } | null>(null);
   const duplicateSelected = async (rows: number[]) => {
-    const copy = resultNames.flatMap((name, index) => (sources[index] && !pk?.includes(name) ? [{ name, index }] : []));
+    const copy = resultNames.flatMap((name, index) =>
+      writable(index) && !pk?.includes(name) ? [{ name, index }] : [],
+    );
     if (!rows.length || !r) return;
     // The page carries only the start of a long value, and a copy of that would be submitted.
     const cut = rows.flatMap((row) =>
@@ -571,6 +574,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     }
   };
 
+  const firstRowNumber = (tab.page ?? 0) * (tab.pageSize ?? 0) + 1;
   /** The result to export or copy: the whole values, not the starts the page carries. */
   const exportSource = async (): Promise<ExportData | null> => {
     if (!r) return null;
@@ -588,9 +592,10 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
       }
     }
     return {
-      columns: displayColumns.map((c) => ({ name: c.name, type: c.type, primaryKey: c.primaryKey })),
+      columns: displayColumns.map(({ name, type, primaryKey, generation }) => ({ name, type, primaryKey, generation })),
       rows: order ? rowsOf(r).map((row) => order.map((i) => row[i]!)) : rowsOf(r),
       driver,
+      rowNumber: (row) => firstRowNumber + row,
       ...queryExport,
     };
   };
@@ -692,6 +697,12 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     else if (driver === "clickhouse") notice = tx("Use the query console to change ClickHouse data.");
     else if (readOnlySource) notice = tx("Read-only data source.");
     else if (editability.kind === "readonly") notice = readonlyNotice(editability.reason);
+    else if (tab.sessionTables === "all")
+      notice = tx("Read-only: USE or a temporary table in this console may have changed which table the query reads.");
+    else if (!target && tab.sessionTables)
+      notice = tx(
+        "Read-only: this console changed its schema or created a temporary table. To edit, write the table name with its schema.",
+      );
     else if (!target) notice = tx("Read-only: the table schema could not be identified in the result database.");
     else if (detailsValue && tablePkCount > 0 && duplicateNames)
       notice = tx("Read-only: the result has several columns with the same name.");
@@ -748,6 +759,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
           onClick={(e) => void showExport({ x: e.clientX, y: e.clientY })}
         />
         {view === "table" && <PanelToggle panel={panel} onChange={setPanel} />}
+        <StatementButton tab={tab} busy={busy} onExecute={rerun} />
         {view === "table" && <TableColoringMenu />}
         {onClose && <IconButton icon="close" title="Close" onClick={onClose} />}
       </Toolbar>
@@ -782,13 +794,14 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
               extractor={{ value: extractor, onChange: setExtractor, table: exportSource }}
               searchOpen={searchOpen}
               onSearchOpenChange={setSearchOpen}
-              firstRowNumber={(tab.page ?? 0) * (tab.pageSize ?? 0) + 1}
+              firstRowNumber={firstRowNumber}
               pager={<Pager tab={tab} disabled={busy} />}
               aria-label={tab.title}
               rowState={(row) => (row >= loaded ? "inserted" : edits.deletes.has(row) ? "deleted" : null)}
               isModified={(row, col) => !!edits.updates.get(row)?.has(resultNames[order?.[col] ?? col]!)}
               editable={editable && !busy}
-              onEdit={(row, col, v) => onEdit(row, order?.[col] ?? col, v)}
+              onEdit={(row, col, v) => editRows(col, [{ row, values: [v] }])}
+              onPasteRows={editRows}
               onResetCell={(row, col) => onResetCell(row, order?.[col] ?? col)}
               revealColumn={revealColumn}
               revealCell={revealCell}

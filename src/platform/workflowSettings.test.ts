@@ -3,6 +3,23 @@ import { usePlatform } from "./platformInfo";
 import { DEFAULT_WORKFLOW, validateVcs, validateWorkflow } from "./workflowSettings";
 
 describe("validateWorkflow", () => {
+  it("preserves the external link switch independently of the built-in server port", () => {
+    expect(validateWorkflow({ debugger: { builtInServerPort: 63343 } }).debugger.allowExternalLinks).toBe(true);
+    expect(validateWorkflow({ debugger: { allowExternalLinks: false } }).debugger).toMatchObject({
+      allowExternalLinks: false,
+      builtInServerPort: 63342,
+    });
+  });
+
+  it("defaults the bell volume for old settings and bounds it to whole percentages", () => {
+    const terminal = (bellVolume?: unknown) => validateWorkflow({ terminal: { bellVolume } }).terminal;
+    expect(terminal()).toMatchObject({ audibleBell: true, bellVolume: 50 });
+    expect(terminal(Number.NaN).bellVolume).toBe(50);
+    expect(terminal(-1).bellVolume).toBe(0);
+    expect(terminal(55.6).bellVolume).toBe(56);
+    expect(terminal(101).bellVolume).toBe(100);
+  });
+
   it("keeps Rearrange code on save off unless switched on", () => {
     expect(validateWorkflow({}).actionsOnSave).toEqual({ optimizeImports: false, rearrange: false, cleanup: false });
     expect(validateWorkflow({ actionsOnSave: { rearrange: true } }).actionsOnSave.rearrange).toBe(true);

@@ -35,21 +35,26 @@ const COMMAND_START = /(?:^|[;&|(]|[{!)]\s|(?:^|[\s;&|(])(?:if|elif|then|else|wh
 /** Parentheses group in an unfinished `[[ … `. */
 const IN_CONDITION = /(?:^|[\s;&|(!])\[\[\s(?!.*\s\]\])/;
 
-/** Whether `((` at `pos` closes with `))` on the line: `((a); (b))` is a subshell in a subshell. */
+/** Whether the `((` before `pos` closes with `))`, `null` if not on this line: `((a); (b))` is a subshell in a subshell. */
+function closesAsArithmetic(line: string, pos: number): boolean | null {
+  let depth = 0;
+  for (const { 0: part, index } of line.slice(pos).matchAll(/\\.|'[^']*'|"(?:[^"\\]|\\.)*"|[()]/g)) {
+    if (part === "(") depth++;
+    else if (part === ")" && --depth < 0) return line[pos + index + 1] === ")";
+  }
+  return null;
+}
+
+/** Whether the `((` at `pos` starts an arithmetic command. */
 function isArithmeticCommand(line: string, pos: number): boolean {
   if (!line.startsWith("((", pos)) return false;
   const before = line.slice(0, pos);
   if (!COMMAND_START.test(before) || IN_CONDITION.test(before)) return false;
-  let depth = 0;
-  for (const { 0: part, index } of line.slice(pos + 2).matchAll(/\\.|'[^']*'|"(?:[^"\\]|\\.)*"|[()]/g)) {
-    if (part === "(") depth++;
-    else if (part === ")" && --depth < 0) return line[pos + 2 + index + 1] === ")";
-  }
-  return false;
+  return closesAsArithmetic(line, pos + 2) === true;
 }
 
 /** Whether a reserved word may follow `before`: `for case in` and `echo time case` have none. */
-function isReservedWordPosition(before: string): boolean {
+export function isReservedWordPosition(before: string): boolean {
   let lead = before;
   const keyword = /(?:^|[\s;&|(])(?:if|elif|then|else|while|until|do|time|!|\{)\s+$/;
   for (let match; (match = keyword.exec(lead));) lead = lead.slice(0, match.index + match[0].search(/[a-z!{]/));
@@ -174,7 +179,12 @@ export function shellInterpolation<S>(base: StreamParser<S>): StreamParser<State
       const expansion = () => {
         const match = stream.match(/^\$(\(\(|\(|\{)/);
         if (match) {
-          const open = (match as RegExpMatchArray)[1]!;
+          let open = (match as RegExpMatchArray)[1]!;
+          if (open === "((" && closesAsArithmetic(stream.string, stream.pos) === false) {
+            // `$((a) | b)`: a subshell in a command substitution.
+            open = "(";
+            stream.backUp(1);
+          }
           state.frames.push({
             kind: "code",
             close: open === "{" ? "}" : open === "((" ? "))" : ")",

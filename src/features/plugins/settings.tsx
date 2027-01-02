@@ -59,6 +59,8 @@ export interface SettingSchema {
   step?: number | null;
   /** API 1.21: shown only while the page's setting `key` equals `equals` or one of `in`. */
   when?: { key: string; equals?: unknown; in?: unknown[] } | null;
+  /** API 1.28: `"uri"` marks a string column as a `net:setting:` host source. */
+  format?: string | null;
 }
 
 /** The icon of option `index` of a page setting's (or its list items') `enumOptions`. */
@@ -484,7 +486,7 @@ function SettingControl({
   const hasFsReadGrant = hasFsReadSettingGrant(pluginId, s.key);
   const hasFsReadDeclared = hasFsReadSettingDeclared(pluginId, s.key);
   const hasDerivedGrant = transports.length > 0 || hasFsReadGrant;
-  const [initialRaw] = useState(() => (typeof stored === "string" ? stored : ""));
+  const [initialRaw] = useState(() => netSettingPayload(stored));
   const applied = form.useExternal(`net-setting:${s.key}`, initialRaw, (raw) =>
     applyNetSettingValue(pluginId, s.key, transports, raw),
   );
@@ -494,11 +496,13 @@ function SettingControl({
   // What is typed into a host or folder field until it validates: `https:` on the
   // way to `https://…` is not one, and the field must not fall back to the staged value.
   const [draft, setDraft] = useState<string | null>(null);
+  const [arrayDraft, setArrayDraft] = useState<unknown[] | null>(null);
   const [shownValue, setShownValue] = useState(value);
   if (hasDerivedGrant && shownValue !== value) {
     // Staged (the draft became valid) or changed elsewhere, e.g. Reset.
     setShownValue(value);
     setDraft(null);
+    setArrayDraft(null);
     setHostInvalid(false);
     setFolderInvalid(false);
   }
@@ -528,6 +532,41 @@ function SettingControl({
     if (!valid) return;
     const check = ++hostCheck.current;
     cancelHostError();
+    if (hasDerivedGrant && transports.length && (Array.isArray(v) || v === null)) {
+      const raw = netSettingPayload(v);
+      setArrayDraft(Array.isArray(v) ? v : []);
+      if (netSettingEmpty(raw)) {
+        setHostInvalid(false);
+        setFolderInvalid(false);
+        form.setMapEntry("plugins", [pluginId, s.key], v);
+        applied.set(raw);
+        return;
+      }
+      void pluginsBackend()
+        .netSettingHost(pluginId, s.key, raw)
+        .then(
+          () => {
+            if (check !== hostCheck.current) return;
+            setHostInvalid(false);
+            form.setMapEntry("plugins", [pluginId, s.key], v);
+            applied.set(raw);
+          },
+          (error: unknown) => {
+            if (check !== hostCheck.current) return;
+            // Empty URI cells are valid: the row is staged and holds no host.
+            if (String(error).includes("holds no host")) {
+              setHostInvalid(false);
+              form.setMapEntry("plugins", [pluginId, s.key], v);
+              applied.set(raw);
+              return;
+            }
+            setInvalidItem(/item (\d+)/.exec(String(error))?.[1] ?? "");
+            cancelHostError();
+            hostError.current = { check, kind: "host", timer: setTimeout(showHostError, HOST_ERROR_DELAY_MS) };
+          },
+        );
+      return;
+    }
     if (!hasDerivedGrant || typeof v !== "string") {
       setHostInvalid(false);
       setFolderInvalid(false);
@@ -604,7 +643,7 @@ function SettingControl({
         />
       </div>
     ) : (
-      <ValueControl s={s} value={draft ?? value} iconOf={iconOf} set={handleChange} />
+      <ValueControl s={s} value={draft ?? arrayDraft ?? value} iconOf={iconOf} set={handleChange} />
     );
   const input = s.example ? (
     <div className={styles.exampleRow}>
@@ -679,6 +718,25 @@ function netSettingTransports(pluginId: string, key: string): boolean[] {
   return transports;
 }
 
+/** The staged `net:setting:` payload: a string setting's text, or a JSON array. */
+function netSettingPayload(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) return JSON.stringify(value);
+  return "";
+}
+
+function netSettingEmpty(raw: string): boolean {
+  const value = raw.trim();
+  if (!value) return true;
+  if (!value.startsWith("[")) return false;
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    return Array.isArray(parsed) && parsed.length === 0;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The value was applied in Settings: the host it names is approved here or
  * never — Deny is the default, and a value that arrives any other way stays
@@ -691,13 +749,20 @@ async function applyNetSettingValue(
   transports: boolean[],
   raw: unknown,
 ): Promise<string> {
-  const value = typeof raw === "string" ? raw.trim() : "";
+  const value = typeof raw === "string" ? raw.trim() : netSettingPayload(raw);
   const backend = pluginsBackend();
-  if (!value || !transports.length) {
+  if (netSettingEmpty(value) || !transports.length) {
     for (const http of transports) await backend.forgetNetSetting(pluginId, key, http);
     return value;
   }
-  const hosts = (await backend.netSettingHost(pluginId, key, value)).split(" ");
+  let hosts: string[];
+  try {
+    hosts = (await backend.netSettingHost(pluginId, key, value)).split(" ").filter(Boolean);
+  } catch (error) {
+    if (!String(error).includes("holds no host")) throw error;
+    for (const http of transports) await backend.forgetNetSetting(pluginId, key, http);
+    return value;
+  }
   const plugin = usePlugins.getState().plugins.find((p) => p.id === pluginId);
   const name = plugin?.name ?? pluginId;
   for (const http of transports) {

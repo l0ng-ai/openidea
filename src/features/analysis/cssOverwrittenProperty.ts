@@ -10,7 +10,7 @@ import type { SyntaxNode } from "@lezer/common";
 import { tx } from "@/platform/i18n";
 import { CSS_OVERWRITTEN_PROPERTY_INSPECTION, CSS_OVERWRITTEN_PROPERTY_PRODUCER } from "@/platform/inspections";
 import { isKnownValue, shorthandsOf } from "./cssPropertyValues";
-import { iterateStyles, MAX_LENGTH, styleInspection } from "./styleInspection";
+import { iterateStyles, MAX_LENGTH, removeStatement, styleInspection } from "./styleInspection";
 
 interface Declaration {
   from: number;
@@ -43,7 +43,7 @@ const OWNERS = new Set([
   "SupportsStatement",
 ]);
 
-function hasProperties(state: EditorState, block: SyntaxNode): boolean {
+export function hasProperties(state: EditorState, block: SyntaxNode): boolean {
   if (block.name === "Styles") return true;
   const owner = block.name === "Block" ? block.parent : null;
   if (!owner || !OWNERS.has(owner.name)) return false;
@@ -76,7 +76,12 @@ const normalized = (value: string, css: boolean) =>
     .trim();
 
 /** Null for what isn't a plain declaration of a property. */
-function read(state: EditorState, node: SyntaxNode, indented: boolean, own: ReadonlySet<string>): Declaration | null {
+export function readDeclaration(
+  state: EditorState,
+  node: SyntaxNode,
+  indented: boolean,
+  own: ReadonlySet<string> = new Set(),
+): Declaration | null {
   const property = node.firstChild;
   if (property?.name !== "PropertyName" && property?.name !== "VariableName") return null;
   // `*zoom` for old browsers, `$name` of PostCSS, and names that the grammar starts too late.
@@ -135,7 +140,7 @@ function overwritten(state: EditorState, block: SyntaxNode, own: ReadonlySet<str
   const indented = block.name === "Block" && block.firstChild?.name !== "{";
   const byName = new Map<string, Declaration[]>();
   for (const node of block.getChildren("Declaration")) {
-    const declaration = read(state, node, indented, own);
+    const declaration = readDeclaration(state, node, indented, own);
     if (!declaration) continue;
     const same = byName.get(declaration.name);
     if (same) same.push(declaration);
@@ -171,25 +176,15 @@ export function overwrittenFindings(state: EditorState): OverwrittenFinding[] {
   return findings.filter(together).sort((a, b) => a.from - b.from);
 }
 
-/** The change that deletes a declaration, with its line when nothing else is on it. */
-function removal({ doc }: EditorState, { from, to }: OverwrittenFinding) {
-  const line = doc.lineAt(from);
-  const last = doc.lineAt(to);
-  const rest = doc.sliceString(to, last.to);
-  const tail = /^\s*;?[^\S\r\n]*/.exec(rest)![0];
-  if (tail.length < rest.length || doc.sliceString(line.from, from).trim()) return { from, to: to + tail.length };
-  return last.to < doc.length
-    ? { from: line.from, to: last.to + 1 }
-    : { from: Math.max(0, line.from - 1), to: last.to };
-}
-
 /** Reports declarations without effect as local diagnostics, with a quick fix that removes them. */
 export const cssOverwrittenPropertyExtension = styleInspection<OverwrittenFinding>({
   id: CSS_OVERWRITTEN_PROPERTY_INSPECTION,
   producer: CSS_OVERWRITTEN_PROPERTY_PRODUCER,
   find: overwrittenFindings,
   message: ({ name, by }) => tx`'${name}' is overwritten by '${by}' in the same rule`,
-  fixId: "css.overwrittenProperty",
-  fixLabel: () => tx`Remove overwritten declaration`,
-  fix: removal,
+  quickFix: {
+    id: "css.overwrittenProperty",
+    label: () => tx`Remove overwritten declaration`,
+    changes: removeStatement,
+  },
 });

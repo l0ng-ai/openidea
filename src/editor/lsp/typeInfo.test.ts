@@ -96,10 +96,14 @@ describe("implement / override titles", () => {
     ["Implement missing members", true, false],
     ["Implement interface 'Runnable'", true, false],
     ["Add missing trait items", true, false],
+    ["Add unimplemented methods", true, false],
+    ["Add all missing methods", true, false],
     ["Override/Implement Methods...", true, true],
     ["Override toString()", false, true],
     ["Extract method", false, false],
     ["Add import", false, false],
+    ["Add missing imports", false, false],
+    ["Add all missing imports", false, false],
   ])("%s", (title, implement, override) => {
     expect(IMPLEMENT_TITLE.test(title)).toBe(implement);
     expect(OVERRIDE_TITLE.test(title)).toBe(override);

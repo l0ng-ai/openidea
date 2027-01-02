@@ -14,6 +14,7 @@ export interface GoRoute {
   method: string;
   /** The full path, path parameters as `{name}`. */
   url: string;
+  matchUrl?: string;
   /** The handler's package, with its type for a method: `users.Handler`. */
   controller: string;
   /** Empty for an inline function. */
@@ -23,6 +24,7 @@ export interface GoRoute {
   /** 0-based line and UTF-16 column of the registration. */
   line: number;
   col: number;
+  declarationLength: number;
 }
 
 /** What the backend picks Go route sources by (`GO` in `routes.rs`). */
@@ -232,15 +234,27 @@ class Linker {
     const add = (at: Call, handler: Expr | undefined, found: Registered[]) => {
       const file = fileOf.get(at)!;
       const { path, rel, text } = file.source;
-      for (const { framework, method, url } of found) {
-        const key = `${path} ${at.offset} ${framework} ${method} ${url}`;
+      for (const { framework, method, url, matchUrl } of found) {
+        const key = `${path} ${at.offset} ${framework} ${method} ${matchUrl ?? url}`;
         if (seen.has(key)) continue;
         seen.add(key);
         let starts = lines.get(file);
         if (!starts) lines.set(file, (starts = lineStarts(text)));
         const line = lineAt(starts, at.offset);
         const target = this.handlerName(handler, file);
-        routes.get(file)!.push({ framework, method, url, ...target, path, rel, line, col: at.offset - starts[line]! });
+        const declarationLength = "name" in at.fn ? at.fn.name.length : 0;
+        routes.get(file)!.push({
+          framework,
+          method,
+          url,
+          matchUrl,
+          ...target,
+          path,
+          rel,
+          line,
+          col: at.offset - starts[line]!,
+          declarationLength,
+        });
       }
     };
     for (const call of fileOf.keys()) {
@@ -903,8 +917,10 @@ class Linker {
         unknown ||= path === null || router.prefix === null || methods.includes(null);
         return this.prefixes(router).flatMap((prefix) => {
           if (prefix === null || path === null) return [];
-          const url = normalize(framework, joinPath(framework, prefix, path));
-          return methods.flatMap((method) => (method ? [{ framework, method, url, at }] : []));
+          const raw = joinPath(framework, prefix, path);
+          const url = normalize(framework, raw);
+          const matchUrl = catchAll(framework, raw) ? url.slice(0, url.lastIndexOf("/") + 1) + "**" : undefined;
+          return methods.flatMap((method) => (method ? [{ framework, method, url, matchUrl, at }] : []));
         });
       });
     });
@@ -1093,6 +1109,7 @@ interface Registered {
   framework: GoFramework;
   method: string;
   url: string;
+  matchUrl?: string;
   /** The call its path was given in, when that isn't the registration itself. */
   at?: Call;
 }
@@ -1237,6 +1254,20 @@ function joinPath(framework: GoFramework, prefix: string, path: string): string 
   if (framework !== "Gin") return prefix.replace(/\/$/, "") + path;
   if (!path) return prefix;
   return `${prefix}/${path}`.replace(/\/{2,}/g, "/");
+}
+
+/** Completion and request generation keep the parameter name, even when it spans several segments. */
+function catchAll(framework: GoFramework, path: string): boolean {
+  switch (framework) {
+    case "net/http":
+      return /\/\{[^/{}]+\.\.\.\}$/.test(path);
+    case "Gin":
+      return /\/\*[^/]+$/.test(path);
+    case "Chi":
+      return path.endsWith("/*");
+    case "Gorilla":
+      return /\/\{[^/{}:]+:\.\*\}$/.test(path);
+  }
 }
 
 /** Path parameters as `{name}`; an unnamed wildcard stays `*`. */

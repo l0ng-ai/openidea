@@ -170,4 +170,13 @@ test("A branch folder lines up with its sibling branches, its chevron hanging to
   expect(await icon(folder, 1)).toBeCloseTo(await icon(sibling), 0);
   expect((await x(folder.locator(":scope > *").first())).center).toBeLessThan(await icon(sibling));
   expect((await label(child, "aaa")).left).toBeGreaterThan(folderLabel);
+
+  // The hanging chevron still belongs one level below the parent group's.
+  await group(popup, "Remote").click();
+  for (const [parent, prefix] of [
+    ["Local", "feature"],
+    ["Remote", "origin"],
+  ] as const) {
+    expect(await icon(group(popup, prefix))).toBeGreaterThan(await icon(group(popup, parent)));
+  }
 });

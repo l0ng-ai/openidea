@@ -24,6 +24,10 @@ use tree_sitter::{InputEdit, Point, Tree};
 /// At most this many trees are kept; the least recently used are dropped.
 pub const MAX_CACHED_TREES: usize = 24;
 
+/// Above this many byte edits in a single document version step, drop the cached tree and parse
+/// freshly on the next query rather than replaying thousands of `Tree::edit` calls.
+const MAX_INCREMENTAL_TREE_EDITS: usize = 1_000;
+
 /// Counters for diagnostics (`app_metrics`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -174,9 +178,10 @@ impl SyntaxCache {
     pub fn edit(&self, doc: DocId, version: u32, edits: &[ByteEdit]) {
         let Some(entry) = self.entries.lock().get(&doc).cloned() else { return };
         let mut e = entry.lock();
-        if e.version.wrapping_add(1) != version {
-            // Missed an edit: the tree cannot be trusted any more.
+        if e.version.wrapping_add(1) != version || edits.len() > MAX_INCREMENTAL_TREE_EDITS {
+            // Missed an edit or a bulk rewrite: the tree is cheaper to re-parse from scratch.
             e.tree = None;
+            e.stale = false;
         } else if let Some(tree) = e.tree.as_mut() {
             for edit in edits {
                 tree.edit(&input_edit(edit));
@@ -1050,5 +1055,23 @@ mod tests {
             java_cache.spelling_regions(id, &java, doc.version(), &text, &|| false).unwrap(),
             java_cache.syntax().spelling_regions(&java, &text).unwrap()
         );
+    }
+
+    #[test]
+    fn bulk_edits_drop_cached_tree_for_fresh_parse() {
+        let cache = cache();
+        let id = DocId::next();
+        let src = "fn alpha() {}\nfn beta() {}\n";
+        cache.open(id, &rust(), 0);
+        let _ = cache.outline(id, &rust(), 0, src);
+        assert_eq!(cache.stats().full_parses, 1);
+
+        let bulk: Vec<ByteEdit> = vec![ByteEdit::default(); MAX_INCREMENTAL_TREE_EDITS + 1];
+        cache.edit(id, 1, &bulk);
+        let updated = "fn gamma() {}\n";
+        let outline = cache.outline(id, &rust(), 1, updated);
+        assert_eq!(outline.as_ref(), &cache.syntax().outline(&rust(), updated));
+        assert_eq!(cache.stats().full_parses, 2);
+        assert_eq!(cache.stats().incremental_parses, 0);
     }
 }

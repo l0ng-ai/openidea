@@ -812,8 +812,11 @@ export function toggleToolWindow(id: string) {
   else showToolWindow(id, true);
 }
 
+/** Argument of the `toolwindow.<id>` action that makes it {@link toggleToolWindow}. */
+export const TOGGLE_TOOL_WINDOW = "toggle";
+
 /**
- * The `toolwindow.<id>` action: hidden → show + focus; visible → hide immediately when
+ * The `toolwindow.<id>` action without an argument: hidden → show + focus; visible → hide immediately when
  * `toggleToolWindowsOnShortcut` is on, otherwise focus first and hide once focused (IDEA).
  */
 export function activateToolWindow(id: string) {

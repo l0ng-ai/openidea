@@ -1,46 +1,19 @@
 import { readClipboardPlainText, writeClipboardText } from "@/platform/clipboard";
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import clsx from "clsx";
-import { commands, isTauri, type RunConfig } from "@/platform/ipc";
+import { commands, isTauri } from "@/platform/ipc";
 import { useTx, useTxTemplate } from "@/platform/i18n";
 import { hasPrimaryModifier } from "@/platform/keymap";
-import { Checkbox, Dialog, IconButton, Input, selectedRows, selectRow, T, type RowSelection } from "@/ui";
-import { envLine, parsePastedEnv } from "./configs";
-import styles from "./Run.module.css";
+import { IconButton } from "./Button";
+import { Checkbox } from "./Checkbox";
+import { Dialog } from "./Dialog";
+import { Input } from "./Input";
+import { selectedRows, selectRow, type RowSelection } from "./rowSelection";
+import { T } from "./T";
+import { envFromRows, envRows, pasteRows, rowsText, type EnvRow } from "./envVars";
+import styles from "./EnvDialog.module.css";
 
-export interface EnvRow {
-  key: string;
-  value: string;
-}
-
-export const envRows = (env: RunConfig["env"]): EnvRow[] => Object.entries(env).map(([key, value]) => ({ key, value }));
-
-/** Env map from table rows; blank rows are ignored. */
-export function envFromRows(rows: readonly EnvRow[]): { env: RunConfig["env"]; error?: string } {
-  const env: RunConfig["env"] = {};
-  for (const r of rows) {
-    const key = r.key.trim();
-    if (!key && !r.value) continue;
-    if (!key) return { env, error: "Environment variable names can't be empty" };
-    if (key in env) return { env, error: `Duplicate environment variable: ${key}` };
-    env[key] = r.value;
-  }
-  return { env };
-}
-
-/** Rows as `NAME=value` lines (what Copy puts on the clipboard). */
-export const rowsText = (rows: readonly EnvRow[]) => rows.map((r) => envLine(r.key, r.value)).join("\n");
-
-/** Pasted variables replace rows with the same name and are appended otherwise. */
-export function pasteRows(rows: readonly EnvRow[], text: string): EnvRow[] {
-  const out = rows.filter((r) => r.key || r.value).map((r) => ({ ...r }));
-  for (const p of parsePastedEnv(text)) {
-    const existing = out.find((r) => r.key === p.key);
-    if (existing) existing.value = p.value;
-    else out.push(p);
-  }
-  return out;
-}
+export { envFromRows, pasteRows, rowsText } from "./envVars";
 
 async function writeClipboard(text: string) {
   try {
@@ -50,21 +23,22 @@ async function writeClipboard(text: string) {
   }
 }
 
-/** Edits user variables and shows the inherited system variables. */
+/** Edits user variables. Pass `includeSystemEnv` to also show the inherited system variables. */
 export function EnvDialog({
   env,
   includeSystemEnv,
   onOk,
   onClose,
 }: {
-  env: RunConfig["env"];
-  includeSystemEnv: boolean;
-  onOk: (env: RunConfig["env"], includeSystemEnv: boolean) => void;
+  env: Record<string, string>;
+  includeSystemEnv?: boolean;
+  onOk: (env: Record<string, string>, includeSystemEnv: boolean) => void;
   onClose: () => void;
 }) {
+  const showSystem = includeSystemEnv !== undefined;
   const [rows, setRows] = useState<EnvRow[]>(() => envRows(env));
   const [selection, setSelection] = useState<RowSelection | null>(null);
-  const [include, setInclude] = useState(includeSystemEnv);
+  const [include, setInclude] = useState(includeSystemEnv ?? false);
   const [system, setSystem] = useState<Array<[string, string]> | null>(() => (isTauri() ? null : []));
   const lastName = useRef<HTMLInputElement>(null);
   const focusAddedRow = useRef(false);
@@ -73,7 +47,7 @@ export function EnvDialog({
   const txTemplate = useTxTemplate();
 
   useEffect(() => {
-    if (!isTauri()) return;
+    if (!showSystem || !isTauri()) return;
     let live = true;
     commands
       .runSystemEnv()
@@ -82,7 +56,7 @@ export function EnvDialog({
     return () => {
       live = false;
     };
-  }, []);
+  }, [showSystem]);
 
   useLayoutEffect(() => {
     if (!focusAddedRow.current) return;
@@ -149,9 +123,11 @@ export function EnvDialog({
       ]}
     >
       <div className={styles.envDialog}>
-        <span className={styles.fieldLabel}>
-          <T>User environment variables:</T>
-        </span>
+        {showSystem && (
+          <span className={styles.fieldLabel}>
+            <T>User environment variables:</T>
+          </span>
+        )}
         <div className={styles.envPanel}>
           <div className={styles.editToolbar} role="toolbar" aria-label={tx("User environment variables")}>
             <IconButton icon="plus" size="small" iconSize={14} title="Add" onClick={add} />
@@ -221,49 +197,53 @@ export function EnvDialog({
             {txTemplate(error)}
           </span>
         )}
-        <Checkbox checked={include} onChange={setInclude} label="Include system environment variables" />
-        <div className={clsx(styles.envPanel, !include && styles.envDisabled)}>
-          <div className={styles.editToolbar} role="toolbar" aria-label={tx("System environment variables")}>
-            <IconButton
-              icon="copy"
-              size="small"
-              iconSize={13}
-              title="Copy"
-              disabled={!system?.length}
-              onClick={() => void writeClipboard(rowsText((system ?? []).map(([key, value]) => ({ key, value }))))}
-            />
-          </div>
-          <div className={styles.envGrid} role="table" aria-label={tx("System environment variables")}>
-            <div className={styles.envHeader} role="row">
-              <span role="columnheader">
-                <T>Name</T>
-              </span>
-              <span role="columnheader">
-                <T>Value</T>
-              </span>
+        {showSystem && (
+          <>
+            <Checkbox checked={include} onChange={setInclude} label="Include system environment variables" />
+            <div className={clsx(styles.envPanel, !include && styles.envDisabled)}>
+              <div className={styles.editToolbar} role="toolbar" aria-label={tx("System environment variables")}>
+                <IconButton
+                  icon="copy"
+                  size="small"
+                  iconSize={13}
+                  title="Copy"
+                  disabled={!system?.length}
+                  onClick={() => void writeClipboard(rowsText((system ?? []).map(([key, value]) => ({ key, value }))))}
+                />
+              </div>
+              <div className={styles.envGrid} role="table" aria-label={tx("System environment variables")}>
+                <div className={styles.envHeader} role="row">
+                  <span role="columnheader">
+                    <T>Name</T>
+                  </span>
+                  <span role="columnheader">
+                    <T>Value</T>
+                  </span>
+                </div>
+                {system === null && (
+                  <div className={styles.chooserMuted}>
+                    <T>Loading…</T>
+                  </div>
+                )}
+                {system?.map(([k, v]) => (
+                  <div
+                    key={k}
+                    role="row"
+                    className={clsx(styles.envGridRow, styles.envSystemRow, overridden.has(k) && styles.envOverridden)}
+                    title={`${k}=${v}`}
+                  >
+                    <span className={styles.envCell} role="cell">
+                      {k}
+                    </span>
+                    <span className={styles.envCell} role="cell">
+                      {v}
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
-            {system === null && (
-              <div className={styles.chooserMuted}>
-                <T>Loading…</T>
-              </div>
-            )}
-            {system?.map(([k, v]) => (
-              <div
-                key={k}
-                role="row"
-                className={clsx(styles.envGridRow, styles.envSystemRow, overridden.has(k) && styles.envOverridden)}
-                title={`${k}=${v}`}
-              >
-                <span className={styles.envCell} role="cell">
-                  {k}
-                </span>
-                <span className={styles.envCell} role="cell">
-                  {v}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
+          </>
+        )}
       </div>
     </Dialog>
   );

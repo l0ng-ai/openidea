@@ -238,6 +238,8 @@ pub struct Server {
     pulled: Mutex<HashMap<PathBuf, Pulled>>,
     /// Latest pull-diagnostics request per file; a newer pull or close cancels the previous one.
     pulls: Mutex<HashMap<PathBuf, (u64, CancellationToken)>>,
+    /// Latest `publishDiagnostics` sequence per file so async sanitization cannot publish stale data.
+    publish_seq: Mutex<HashMap<PathBuf, u64>>,
     /// The latest edit that asked for the other open files to be pulled once typing pauses.
     pub(crate) dependents_pull: std::sync::atomic::AtomicU64,
     /// Per path, the pull whose request is waiting for an answer.
@@ -364,6 +366,7 @@ impl Server {
             pushed: Mutex::new(HashMap::new()),
             pulled: Mutex::new(HashMap::new()),
             pulls: Mutex::new(HashMap::new()),
+            publish_seq: Mutex::new(HashMap::new()),
             dependents_pull: std::sync::atomic::AtomicU64::new(0),
             pulling: Mutex::new(HashMap::new()),
             pull_after: Mutex::new(HashMap::new()),
@@ -1499,6 +1502,19 @@ impl Server {
 
     pub fn is_latest_pull(&self, path: &Path, id: u64) -> bool {
         self.pulls.lock().get(path).is_some_and(|(cur, _)| *cur == id)
+    }
+
+    /// Advances and returns the publication sequence for `path` (superseding any earlier async
+    /// diagnostic sanitization still in flight).
+    pub fn next_publish_seq(&self, path: &Path) -> u64 {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.publish_seq.lock().insert(path.to_owned(), id);
+        id
+    }
+
+    pub fn is_latest_publish_seq(&self, path: &Path, id: u64) -> bool {
+        self.publish_seq.lock().get(path).is_some_and(|&cur| cur == id)
     }
 
     fn combine(&self, path: PathBuf) -> Vec<lsp::Diagnostic> {

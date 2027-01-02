@@ -740,6 +740,28 @@ describe("open in browser", () => {
     expect(openUrl).toHaveBeenCalledWith("http://localhost:8080");
   });
 
+  it("passes the configuration's chosen browser while keeping other configurations on default", async () => {
+    const custom = { ...config("a", "spring-boot"), params: { browser: "chrome" } };
+    const plain = config("b", "spring-boot");
+    useRun.setState({
+      configs: [custom, plain],
+      sessions: [session("s1", custom, "running", 1, { httpPort: 8081 })],
+    });
+    await browser().run();
+    expect(openUrl).toHaveBeenLastCalledWith("http://localhost:8081", { browser: "chrome" });
+
+    openUrl.mockClear();
+    useRun.setState({
+      configs: [custom, plain],
+      sessions: [session("s2", plain, "running", 2, { httpPort: 8082 })],
+    });
+    const plainBrowser = runServiceProvider.actions!({ key: "run:config:b", label: "b", icon: "" } as never).find(
+      (a) => a.id === "open-browser",
+    )!;
+    await plainBrowser.run();
+    expect(openUrl).toHaveBeenLastCalledWith("http://localhost:8082");
+  });
+
   it("offers Open in Browser while a session runs with an HTTP port", () => {
     useRun.setState({
       configs: [config("a", "spring-boot")],

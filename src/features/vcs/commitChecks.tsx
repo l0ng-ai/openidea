@@ -498,12 +498,14 @@ const WINDOWS_RESERVED = new Set(
 // eslint-disable-next-line no-control-regex
 const WINDOWS_INVALID = /[<>:"\\|?*\u0000-\u001f]/;
 
-/** The first path segment below `root` that Windows rejects (IDEA's GitFileNameCheckinHandler). */
+/** The first path segment below its repository, one of `roots`, that Windows rejects (IDEA's GitFileNameCheckinHandler). */
 export function badFileName(
   paths: readonly string[],
-  root: string,
+  roots: readonly string[],
 ): { name: string; kind: "reserved" | "char" } | null {
   for (const p of paths) {
+    const root = rootOf(p, roots);
+    if (root === null) continue;
     for (const name of relTo(root, p).split("/")) {
       const dot = name.lastIndexOf(".");
       const stem = dot > 0 ? name.slice(0, dot) : name;
@@ -583,7 +585,8 @@ const builtinChecks: readonly CommitCheck[] = [
       // New paths only: a name already in the repository is not this commit's problem.
       const kinds = new Map(ctx.status.map((f) => [stripSlash(f.path), effectiveKind(f)]));
       const added = ctx.existing.filter((p) => ["added", "untracked", "renamed"].includes(kinds.get(p) ?? ""));
-      const bad = badFileName(added, ctx.root);
+      const { roots } = useVcs.getState();
+      const bad = badFileName(added, roots.length ? roots : [ctx.root]);
       if (!bad) return null;
       return {
         severity: "error",

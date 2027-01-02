@@ -34,6 +34,11 @@ pub(crate) struct LangKinds {
     /// Branches with a fixed place among the statements of a block (Ruby `else`, `ensure`):
     /// neither moved nor swapped with a neighbour.
     pub fixed_clauses: &'static [&'static str],
+    /// `(kind, token)`: a node that holds statements directly, next to its header: the children up to
+    /// the token are not statements (Bash `if`, whose condition ends at `then`).
+    pub headers: &'static [(&'static str, &'static str)],
+    /// Branches that follow the statements in a node of `headers`, and are not statements themselves.
+    pub branches: &'static [&'static str],
     pub members: &'static [&'static str],
     /// A block whose parent has one of these kinds is a member container (Python class bodies).
     pub member_parents: &'static [&'static str],
@@ -67,6 +72,8 @@ pub(crate) const DEFAULT: LangKinds = LangKinds {
     blocks: &["block", "statement_block", "compound_statement", "statement_list", "statements"],
     clauses: NONE,
     fixed_clauses: NONE,
+    headers: &[],
+    branches: NONE,
     members: &["class_body", "declaration_list", "field_declaration_list", "enum_body", "interface_body"],
     member_parents: NONE,
     expressions: NONE,
@@ -317,6 +324,10 @@ static TABLES: &[LangKinds] = &[
     LangKinds {
         grammars: &["bash"],
         blocks: &["compound_statement", "do_group", "else_clause", "elif_clause", "case_item", "subshell"],
+        clauses: &["case_item"],
+        // The `))` of an arithmetic command, which has the kind of a `{ … }` group.
+        headers: &[("if_statement", "then"), ("elif_clause", "then"), ("case_item", ")"), ("compound_statement", "))")],
+        branches: &["elif_clause", "else_clause"],
         members: NONE,
         expressions: &["simple_expansion", "expansion", "string", "raw_string", "number", "command_substitution"],
         redeclaration: Redeclaration::Merge,
@@ -556,8 +567,30 @@ impl Kinds {
         self.table.fixed_clauses.contains(&node.kind())
     }
 
+    /// A last `case` branch of a shell script without its `;;`: no other branch can follow it.
+    pub(crate) fn is_open_clause(&self, node: &Node) -> bool {
+        node.kind() == "case_item"
+            && !node.children(&mut node.walk()).last().is_some_and(|c| matches!(c.kind(), ";;" | ";&" | ";;&"))
+    }
+
+    pub(crate) fn is_branch(&self, node: &Node) -> bool {
+        self.table.branches.contains(&node.kind())
+    }
+
     pub(crate) fn is_block(&self, node: &Node) -> bool {
         node.parent().is_none() || self.table.blocks.contains(&node.kind())
+    }
+
+    /// Whether `node`, a named child of `parent`, has the place of a statement there.
+    pub(crate) fn is_statement_in(&self, node: &Node, parent: &Node) -> bool {
+        let Some((_, end)) = self.table.headers.iter().find(|(kind, _)| *kind == parent.kind()) else {
+            return self.is_block(parent);
+        };
+        let in_header = parent
+            .children(&mut parent.walk())
+            .find(|c| c.kind() == *end)
+            .is_some_and(|end| node.start_byte() < end.start_byte());
+        !in_header && !self.is_branch(node)
     }
 
     pub(crate) fn is_member_container(&self, node: &Node) -> bool {

@@ -137,7 +137,9 @@ fn daemon() -> IdeResult<()> {
         DockerAvailability::NotInstalled => {
             return Err(IdeError::unavailable("Neither Docker nor Podman is installed"));
         }
-        DockerAvailability::DaemonDown { message, .. } => return Err(IdeError::unavailable(message)),
+        DockerAvailability::DaemonDown { message, .. } | DockerAvailability::Unusable { message } => {
+            return Err(IdeError::unavailable(message));
+        }
     }
     if ide_docker::endpoint_is_local(&DockerEndpoint::Default)? {
         Ok(())

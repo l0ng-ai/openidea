@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { onActionExecuted, registerAction } from "@/platform/actions";
 import { setLocale } from "@/platform/i18n";
 import { MergeRebaseWidget } from "../MergeRebaseWidget";
 import { useVcs } from "../store";
@@ -20,6 +21,22 @@ describe("MergeRebaseWidget", () => {
     render(<MergeRebaseWidget />);
     expect(screen.getByLabelText("Resolve Conflicts…")).toBeTruthy();
     expect(screen.queryByLabelText(/Abort/)).toBeNull();
+  });
+
+  it("reports Resolve Conflicts as a toolbar click", () => {
+    const listener = vi.fn();
+    const disposers = [
+      registerAction({ id: "vcs.resolveConflicts", title: "Resolve Conflicts…", run: () => {} }),
+      onActionExecuted(listener),
+    ];
+    useVcs.setState({ status: [{ path: "a", unstaged: "conflicted" } as never] });
+    try {
+      render(<MergeRebaseWidget />);
+      fireEvent.click(screen.getByRole("button", { name: "Resolve Conflicts…" }));
+      expect(listener.mock.calls).toEqual([["vcs.resolveConflicts", undefined, "toolbar"]]);
+    } finally {
+      disposers.forEach((dispose) => dispose());
+    }
   });
 
   it("offers Continue and Abort for a rebase with nothing left to resolve", () => {

@@ -30,6 +30,9 @@ pub(crate) enum Format {
     Gcc,
     /// MSBuild (`dotnet build`): `C:\p\A.cs(12,5): error CS1002: msg [C:\p\App.csproj]`.
     Msbuild,
+    /// UnrealBuildTool: MSVC's `C:\p\A.cpp(12,5): error C2065: msg`, its linker's
+    /// `A.cpp.obj : error LNK2019: msg` and UnrealHeaderTool's `C:\p\A.h(12): Error: msg`.
+    Unreal,
     /// `dotnet-t4`: `/tmp/t4-x1y2/Model.tt(12,5): ERROR: msg`, with the template copied to a temp folder.
     T4,
     /// `xcodebuild`: swiftc / clang lines like [`Format::Gcc`], their notes (`path:3:6: note:` or
@@ -327,6 +330,45 @@ fn msbuild_line(line: &str) -> Option<RawMessage> {
     Some(m)
 }
 
+fn unreal_line(line: &str) -> Option<RawMessage> {
+    let line = line.trim();
+    let words = [
+        (": fatal error ", Severity::Error),
+        (": error ", Severity::Error),
+        (": warning ", Severity::Warning),
+        (": error: ", Severity::Error),
+        (": warning: ", Severity::Warning),
+        (": Error: ", Severity::Error),
+        (": Warning: ", Severity::Warning),
+    ];
+    let (at, word, severity) = words
+        .into_iter()
+        .filter_map(|(word, severity)| Some((line.find(word)?, word, severity)))
+        .min_by_key(|w| w.0)?;
+    let (head, rest) = (line[..at].trim_end(), &line[at + word.len()..]);
+    // Clang and UnrealHeaderTool print no code.
+    let (code, text) = if word.ends_with(": ") {
+        (None, rest)
+    } else {
+        let (code, text) = rest.split_once(':').filter(|(code, _)| !code.is_empty() && !code.contains(' '))?;
+        (Some(code.to_owned()), text)
+    };
+    let mut m = RawMessage::new(severity, text.trim(), ColUnit::Utf16);
+    m.code = code;
+    match head.strip_suffix(')').and_then(|h| h.rsplit_once('(')) {
+        Some((path, pos)) => {
+            let mut pos = pos.split(',').map(num);
+            m.line = Some(pos.next().flatten()?);
+            m.col = pos.next().flatten();
+            m.path = Some(path.trim().to_owned());
+        }
+        // The linker names an object file or a library, which has no source to open.
+        None if m.code.is_some() => m.text = format!("{head}: {}", m.text),
+        None => return None,
+    }
+    Some(m)
+}
+
 /// dotnet-t4: `<path>(12,5): ERROR: msg` or `WARNING:`. `t4` runs a copy of the template in a `t4-*`
 /// folder under the temp directory, so a path there is reduced to the file name, which resolves against the
 /// template's folder (the step's working directory).
@@ -564,6 +606,7 @@ impl OutputParser {
             Format::Go => go_line(&line),
             Format::Gcc => gcc_line(&line),
             Format::Msbuild => msbuild_line(&line),
+            Format::Unreal => unreal_line(&line),
             Format::T4 => t4_line(&line),
             Format::Xcode => xcode_line(&line),
             Format::Cargo => None,
@@ -791,6 +834,36 @@ mod tests {
         assert_eq!((out[2].path.as_deref(), out[2].line), (Some("/p/App/App.csproj"), None));
         assert_eq!(out[2].text, "Unable to find package Foo.");
         assert_eq!((out[3].path.as_deref(), out[3].code.as_deref()), (None, Some("MSB1009")));
+    }
+
+    #[test]
+    fn unreal_compiler_linker_and_header_tool_messages() {
+        let out = parse(
+            Format::Unreal,
+            "[1/4] Compile [x64] Probe.cpp\n\
+             C:\\My Games\\Probe\\Source\\Probe.cpp(12,5): error C2065: 'Foo': undeclared identifier\n\
+             \x20   Foo = 1;\n\
+             \x20   ^\n\
+             C:\\My Games\\Probe\\Source\\Probe.cpp(3,10): fatal error C1083: Cannot open include file: 'X.h': No such file or directory\n\
+             C:\\My Games\\Probe\\Source\\Probe.cpp(7,1): note: see declaration of 'Bar'\n\
+             C:\\My Games\\Probe\\Source\\Probe.h(9): Error: Unrecognized type 'FFoo'\n\
+             C:\\My Games\\Probe\\Source\\Probe.cpp(20,2): warning C4996: 'Old': deprecated\n\
+             Module.Probe.cpp.obj : error LNK2019: unresolved external symbol \"void Bar()\"\n\
+             UnrealEditor-Probe.dll : fatal error LNK1120: 1 unresolved externals\n\
+             Result: Failed (OtherCompilationError)\n",
+        );
+        assert_eq!(out.len(), 6, "{out:?}");
+        let cpp = "C:\\My Games\\Probe\\Source\\Probe.cpp";
+        assert_eq!(pos(&out[0]), (Severity::Error, cpp, 12, Some(5)));
+        assert_eq!((out[0].code.as_deref(), out[0].text.as_str()), (Some("C2065"), "'Foo': undeclared identifier"));
+        assert_eq!(pos(&out[1]), (Severity::Error, cpp, 3, Some(10)));
+        assert_eq!(out[1].text, "Cannot open include file: 'X.h': No such file or directory");
+        assert_eq!(pos(&out[2]), (Severity::Error, "C:\\My Games\\Probe\\Source\\Probe.h", 9, None));
+        assert_eq!((out[2].code.as_deref(), out[2].text.as_str()), (None, "Unrecognized type 'FFoo'"));
+        assert_eq!(pos(&out[3]), (Severity::Warning, cpp, 20, Some(2)));
+        assert_eq!(out[4].path, None);
+        assert_eq!(out[4].text, "Module.Probe.cpp.obj: unresolved external symbol \"void Bar()\"");
+        assert_eq!((out[5].path.as_deref(), out[5].code.as_deref()), (None, Some("LNK1120")));
     }
 
     #[test]
