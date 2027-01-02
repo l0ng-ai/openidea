@@ -27,6 +27,7 @@ import {
   documentSynced,
   viewShown,
   isExternalChange,
+  restoresVcsText,
   vimJumpOrigin,
   transientChange,
   type EditorDocContext,
@@ -62,7 +63,7 @@ import { gutterMenuItems, inGutterMenuArea } from "../gutterMenu";
 import { offerMakeWritable } from "../fileAttributes";
 import { isRemote } from "../cm/lineMarks";
 import { followLinkedSaveCleanup } from "../cm/saveCleanupHistory";
-import { restoresVcsText, type DocModel } from "./document";
+import type { DocModel } from "./document";
 import { TransientDoc } from "./transient";
 import type { WorkspaceHistoryTarget } from "./workspaceHistory";
 import { isNavigation } from "./navHistory";
