@@ -5555,8 +5555,16 @@ async fn execute_sql_query_is_a_write_tool_that_needs_trust() {
     {
         assert!(untrusted.iter().any(|t| t.name == name && t.read_only), "{name} is a read tool");
     }
-    assert!(untrusted.iter().all(|t| t.name != "execute_sql_query"), "a write tool is hidden until trust");
-    // The metadata tools are still listed, but their calls need trust too, not only the write tool.
+    for write_name in [
+        "execute_sql_query",
+        "create_database_connection",
+        "update_database_connection",
+        "test_database_connection",
+        "delete_database_connection",
+    ] {
+        assert!(untrusted.iter().all(|t| t.name != write_name), "{write_name} is hidden until trust");
+    }
+    // The metadata tools are still listed, but their calls need trust too, not only the write tools.
     for (name, args) in [
         ("list_database_connections", json!({})),
         ("list_database_schemas", json!({"connectionId": "db"})),
@@ -5566,21 +5574,32 @@ async fn execute_sql_query_is_a_write_tool_that_needs_trust() {
         let message = h.error(name, args).await;
         assert!(message.contains("Restricted Mode"), "{name}: {message}");
     }
-    // Calling it directly is refused too, not only hidden from the list.
-    let refused = Registry::new(h.host.clone()).call(
-        &h.root,
-        "execute_sql_query",
-        &json!({"connectionId": "db", "sql": "SELECT 1"}).to_string(),
-        CancellationToken::new(),
-    );
-    let message = match refused.expect_err("a write tool is refused in Restricted Mode") {
-        ide_mcp::ToolCallError::Failed(message) | ide_mcp::ToolCallError::UnknownTool(message) => message,
-    };
-    assert!(message.contains("Restricted Mode"), "{message}");
+    // Calling write tools directly is refused too, not only hidden from the list.
+    for (name, args) in [
+        ("execute_sql_query", json!({"connectionId": "db", "sql": "SELECT 1"})),
+        ("create_database_connection", json!({"name": "New", "driver": "sqlite", "file": "data.sqlite"})),
+        ("update_database_connection", json!({"connectionId": "db", "name": "Renamed"})),
+        ("test_database_connection", json!({"connectionId": "db"})),
+        ("delete_database_connection", json!({"connectionId": "db"})),
+    ] {
+        let refused = Registry::new(h.host.clone()).call(&h.root, name, &args.to_string(), CancellationToken::new());
+        let message = match refused.expect_err("a write tool is refused in Restricted Mode") {
+            ide_mcp::ToolCallError::Failed(message) | ide_mcp::ToolCallError::UnknownTool(message) => message,
+        };
+        assert!(message.contains("Restricted Mode"), "{name}: {message}");
+    }
     h.trust().await;
     let trusted = Registry::new(h.host.clone()).tools(&h.root).unwrap();
-    let tool = trusted.iter().find(|t| t.name == "execute_sql_query").expect("offered once trusted");
-    assert!(!tool.read_only);
+    for write_name in [
+        "execute_sql_query",
+        "create_database_connection",
+        "update_database_connection",
+        "test_database_connection",
+        "delete_database_connection",
+    ] {
+        let tool = trusted.iter().find(|t| t.name == write_name).expect("offered once trusted");
+        assert!(!tool.read_only, "{write_name}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -5838,6 +5857,571 @@ async fn execute_sql_query_still_answers_a_select_on_a_read_only_data_source() {
     )
     .unwrap();
     assert_eq!(result["rows"], json!([["150"]]), "{result}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn create_test_update_and_delete_sqlite_database_connection_end_to_end() {
+    let h = Harness::new();
+    sqlite_fixture(&h).await;
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+
+    // 1. Test inline unsaved SQLite parameters before creating the connection.
+    let inline_test: Value = serde_json::from_str(
+        &confirmed(
+            &h,
+            "test_database_connection",
+            json!({"driver": "sqlite", "file": "data.sqlite", "readOnly": true}),
+        )
+        .await,
+    )
+    .unwrap();
+    assert_eq!(inline_test["ok"], true, "{inline_test}");
+    assert_eq!(inline_test["driver"], "sqlite");
+    assert!(inline_test["serverVersion"].as_str().unwrap().contains("SQLite"), "{inline_test}");
+    assert!(inline_test.get("connectionId").is_none());
+
+    // 2. Create a read-only project SQLite connection; verify TOML persistence, event, listing, and SQL execution.
+    let created: Value = serde_json::from_str(
+        &confirmed(
+            &h,
+            "create_database_connection",
+            json!({
+                "name": "Project SQLite",
+                "driver": "sqlite",
+                "file": "data.sqlite",
+                "readOnly": true,
+                "comment": "Managed by MCP"
+            }),
+        )
+        .await,
+    )
+    .unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["name"], "Project SQLite");
+    assert_eq!(created["driver"], "sqlite");
+    assert_eq!(created["readOnly"], true);
+    assert_eq!(created["global"], false);
+    assert_eq!(created["passwordStored"], "none");
+    assert!(
+        h.events.lock().unwrap().iter().any(|(_, e)| matches!(e, IdeEvent::DbSourcesChanged)),
+        "creating a connection notifies open Database tool windows"
+    );
+
+    // Persisted in `.openidea/data-sources.toml` as a relative path with read-only enabled.
+    let toml_text = std::fs::read_to_string(h.root.join(".openidea/data-sources.toml")).unwrap();
+    assert!(toml_text.contains(&id), "{toml_text}");
+    assert!(toml_text.contains("data.sqlite"), "{toml_text}");
+
+    // Immediately visible in `list_database_connections` and usable with `test_database_connection` and `execute_sql_query`.
+    let listed: Value = serde_json::from_str(&h.call("list_database_connections", json!({})).await).unwrap();
+    let entry = listed["connections"].as_array().unwrap().iter().find(|c| c["id"] == id).expect("listed");
+    assert_eq!(entry["readOnly"], true);
+    assert_eq!(entry["global"], false);
+
+    let tested: Value =
+        serde_json::from_str(&confirmed(&h, "test_database_connection", json!({"connectionId": &id})).await).unwrap();
+    assert_eq!(tested["ok"], true, "{tested}");
+    assert_eq!(tested["connectionId"], id);
+
+    let query: Value = serde_json::from_str(
+        &confirmed(&h, "execute_sql_query", json!({"connectionId": &id, "sql": "SELECT count(*) FROM users"})).await,
+    )
+    .unwrap();
+    assert_eq!(query["rows"], json!([["150"]]), "{query}");
+
+    // 3. Update the connection and verify scope enforcement.
+    let wrong_scope =
+        h.error("update_database_connection", json!({"connectionId": &id, "global": true, "name": "Wrong"})).await;
+    assert!(wrong_scope.contains("project-scoped, not global"), "{wrong_scope}");
+
+    let updated: Value = serde_json::from_str(
+        &confirmed(
+            &h,
+            "update_database_connection",
+            json!({"connectionId": &id, "name": "Renamed SQLite", "readOnly": false}),
+        )
+        .await,
+    )
+    .unwrap();
+    assert_eq!(updated["updated"], true);
+    assert_eq!(updated["name"], "Renamed SQLite");
+    assert_eq!(updated["readOnly"], false);
+    assert!(h.events.lock().unwrap().iter().any(|(_, e)| matches!(e, IdeEvent::DbSourcesChanged)));
+
+    // 4. Delete the connection (after rejecting wrong scope) and verify cleanup.
+    let wrong_delete = h.error("delete_database_connection", json!({"connectionId": &id, "global": true})).await;
+    assert!(wrong_delete.contains("project-scoped, not global"), "{wrong_delete}");
+
+    let deleted: Value =
+        serde_json::from_str(&confirmed(&h, "delete_database_connection", json!({"connectionId": &id})).await).unwrap();
+    assert_eq!(deleted["deleted"], true);
+    assert_eq!(deleted["id"], id);
+    assert!(h.events.lock().unwrap().iter().any(|(_, e)| matches!(e, IdeEvent::DbSourcesChanged)));
+
+    let after: Value = serde_json::from_str(&h.call("list_database_connections", json!({})).await).unwrap();
+    assert!(after["connections"].as_array().unwrap().iter().all(|c| c["id"] != id), "{after}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn database_connection_management_protects_passwords_and_redacts_errors() {
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+
+    let secret_pw = "SuperSecret_Pw!9876";
+    let created_raw = confirmed(
+        &h,
+        "create_database_connection",
+        json!({
+            "name": "Local PG",
+            "driver": "postgres",
+            "host": "127.0.0.1",
+            "port": 1,
+            "database": "app",
+            "user": "pg_secret_user",
+            "password": secret_pw,
+            "readOnly": true
+        }),
+    )
+    .await;
+    // Password, host and user never appear in tool output.
+    for sensitive in [secret_pw, "pg_secret_user", "127.0.0.1"] {
+        assert!(!created_raw.contains(sensitive), "`{sensitive}` leaked in output: {created_raw}");
+    }
+    let created: Value = serde_json::from_str(&created_raw).unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["passwordStored"], "session");
+    assert_eq!(created["readOnly"], true);
+
+    // Password must NEVER appear in confirmation dialog details or in `.openidea/data-sources.toml`.
+    for (_, event) in h.events.lock().unwrap().iter() {
+        if let IdeEvent::McpRequest { request: McpUiRequest::Confirm { subject, detail, .. }, .. } = event {
+            assert!(!subject.contains(secret_pw), "password leaked in confirm subject");
+            assert!(!detail.as_deref().unwrap_or_default().contains(secret_pw), "password leaked in confirm detail");
+        }
+    }
+    let toml_text = std::fs::read_to_string(h.root.join(".openidea/data-sources.toml")).unwrap();
+    assert!(!toml_text.contains(secret_pw), "password must never be written to data-sources.toml");
+    assert!(toml_text.contains("savePassword = false") || !toml_text.contains("savePassword = true"), "{toml_text}");
+
+    // Testing the unreachable connection redacts host, user and inline password from errors.
+    let inline_pw = "AnotherSecret_Pw!4321";
+    let err =
+        confirmed_error(&h, "test_database_connection", json!({"connectionId": &id, "password": inline_pw})).await;
+    for sensitive in [secret_pw, inline_pw, "pg_secret_user", "127.0.0.1"] {
+        assert!(!err.contains(sensitive), "`{sensitive}` leaked in test error: {err}");
+    }
+
+    // Embedded passwords in URLs are refused before confirmation and leave TOML untouched.
+    let before_toml = std::fs::read_to_string(h.root.join(".openidea/data-sources.toml")).unwrap();
+    let url_err = h
+        .error(
+            "create_database_connection",
+            json!({
+                "name": "Bad URL",
+                "driver": "mysql",
+                "url": "mysql://bob:my_pw@127.0.0.1:3306/app"
+            }),
+        )
+        .await;
+    assert!(url_err.contains("do not embed passwords in url"), "{url_err}");
+    assert_eq!(std::fs::read_to_string(h.root.join(".openidea/data-sources.toml")).unwrap(), before_toml);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn database_connection_management_enforces_global_scope_and_validation() {
+    let h = Harness::new();
+    sqlite_fixture(&h).await;
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+
+    // Create a global connection (requires global: true for update/delete).
+    let created: Value = serde_json::from_str(
+        &confirmed(
+            &h,
+            "create_database_connection",
+            json!({
+                "name": "Global MySQL",
+                "driver": "mysql",
+                "global": true,
+                "host": "127.0.0.1",
+                "port": 3306,
+                "database": "demo",
+                "ssl": "require"
+            }),
+        )
+        .await,
+    )
+    .unwrap();
+    let global_id = created["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["global"], true);
+
+    // Updating or deleting a global connection without `global: true` is refused before asking.
+    h.events.lock().unwrap().clear();
+    let update_refused =
+        h.error("update_database_connection", json!({"connectionId": &global_id, "name": "Nope"})).await;
+    assert!(update_refused.contains("pass global: true"), "{update_refused}");
+    let delete_refused = h.error("delete_database_connection", json!({"connectionId": &global_id})).await;
+    assert!(delete_refused.contains("pass global: true"), "{delete_refused}");
+    assert!(!h.events.lock().unwrap().iter().any(|(_, e)| matches!(e, IdeEvent::McpRequest { .. })));
+
+    // Updating and deleting with `global: true` succeeds.
+    let updated: Value = serde_json::from_str(
+        &confirmed(
+            &h,
+            "update_database_connection",
+            json!({"connectionId": &global_id, "global": true, "name": "Global MySQL v2"}),
+        )
+        .await,
+    )
+    .unwrap();
+    assert_eq!(updated["name"], "Global MySQL v2");
+    assert_eq!(updated["global"], true);
+
+    let deleted: Value = serde_json::from_str(
+        &confirmed(&h, "delete_database_connection", json!({"connectionId": &global_id, "global": true})).await,
+    )
+    .unwrap();
+    assert_eq!(deleted["deleted"], true);
+    assert_eq!(deleted["global"], true);
+
+    // Validation failures and denied confirmations never corrupt `.openidea/data-sources.toml`.
+    let before_toml = std::fs::read_to_string(h.root.join(".openidea/data-sources.toml")).unwrap();
+    let jdbc_err = h.error("create_database_connection", json!({"name": "Bad", "driver": "jdbc"})).await;
+    assert!(jdbc_err.contains("JDBC"), "{jdbc_err}");
+    let escape_err = h
+        .error("create_database_connection", json!({"name": "Escape", "driver": "sqlite", "file": "../outside.sqlite"}))
+        .await;
+    assert!(escape_err.contains("outside the project"), "{escape_err}");
+
+    // Denied confirmation leaves TOML unchanged.
+    h.events.lock().unwrap().clear();
+    let denied_call =
+        h.error("create_database_connection", json!({"name": "Denied", "driver": "sqlite", "file": "data.sqlite"}));
+    let deny = async {
+        let id = h.request().await;
+        h.host.mcp_requests.answer("main", id, false, None).unwrap();
+    };
+    let (denied_err, ()) = tokio::join!(denied_call, deny);
+    assert!(denied_err.contains("denied by the user"), "{denied_err}");
+    assert_eq!(std::fs::read_to_string(h.root.join(".openidea/data-sources.toml")).unwrap(), before_toml);
+
+    // Plugin-owned data sources cannot be updated or deleted through MCP.
+    let file: ide_core::IpcPath = h.root.join("data.sqlite").into();
+    let mut all = h.host.project("main").unwrap().db.sources().unwrap();
+    all.push(DataSource {
+        id: "plugin-db".into(),
+        name: "Plugin DB".into(),
+        driver: DbDriver::Sqlite,
+        file: Some(file),
+        plugin_owner: Some("sample".into()),
+        plugin_source_id: Some("owned".into()),
+        ..Default::default()
+    });
+    h.host.project("main").unwrap().db.save_sources(all).await.unwrap();
+    let upd_plugin =
+        h.error("update_database_connection", json!({"connectionId": "plugin-db", "name": "Hijack"})).await;
+    assert!(upd_plugin.contains("no data source plugin-db"), "{upd_plugin}");
+    let del_plugin = h.error("delete_database_connection", json!({"connectionId": "plugin-db"})).await;
+    assert!(del_plugin.contains("no data source plugin-db"), "{del_plugin}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn database_connection_security_guards_block_bypass_vectors() {
+    let h = Harness::new();
+    sqlite_fixture(&h).await;
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+
+    // 1. Existing JDBC and out-of-project SQLite sources are refused by test_database_connection before prompting.
+    let outside = h.tmp.path().join("outside.sqlite");
+    std::fs::File::create(&outside).unwrap();
+    let mut all = h.host.project("main").unwrap().db.sources().unwrap();
+    all.push(DataSource {
+        id: "jdbc-src".into(),
+        name: "Custom JDBC".into(),
+        driver: DbDriver::Jdbc,
+        url: "jdbc:postgresql://127.0.0.1:5432/app".into(),
+        ..Default::default()
+    });
+    all.push(DataSource {
+        id: "outside-sqlite".into(),
+        name: "Outside SQLite".into(),
+        driver: DbDriver::Sqlite,
+        file: Some(outside.into()),
+        ..Default::default()
+    });
+    h.host.project("main").unwrap().db.save_sources(all).await.unwrap();
+    h.events.lock().unwrap().clear();
+
+    let jdbc_test = h.error("test_database_connection", json!({"connectionId": "jdbc-src"})).await;
+    assert!(jdbc_test.contains("JDBC"), "{jdbc_test}");
+    let jdbc_upd = h.error("update_database_connection", json!({"connectionId": "jdbc-src", "name": "X"})).await;
+    assert!(jdbc_upd.contains("JDBC"), "{jdbc_upd}");
+    let outside_test = h.error("test_database_connection", json!({"connectionId": "outside-sqlite"})).await;
+    assert!(outside_test.contains("outside the project"), "{outside_test}");
+    assert!(!h.events.lock().unwrap().iter().any(|(_, e)| matches!(e, IdeEvent::McpRequest { .. })));
+
+    // 2. Malicious URLs (SQL Server semicolon params, Oracle user/pass, MongoDB local TLS files) are rejected
+    //    before confirmation and never touch data-sources.toml.
+    let before_toml = std::fs::read_to_string(h.root.join(".openidea/data-sources.toml")).unwrap();
+    for (driver, url) in [
+        ("sqlServer", "jdbc:sqlserver://db.local;databaseName=app;user=sa;password=hunter2"),
+        ("sqlServer", "sqlserver://db.local:1433/app;user=sa;password=hunter2"),
+        ("oracle", "oracle://scott/tiger@db.local:1521/svc"),
+        ("mongodb", "mongodb://alice@db.local:27017/app?tlsCAFile=/etc/passwd"),
+        ("mongodb", "mongodb://alice@db.local:27017/app?tlsCertificateKeyFile=/tmp/client.pem"),
+        ("mongodb", "mongodb://alice@db.local:27017/app?tlsCertificateKeyFilePassword=secret"),
+        ("snowflake", "snowflake://alice@acct/db?authenticator=snowflake_jwt"),
+    ] {
+        let err = h.error("create_database_connection", json!({"name": "Bad", "driver": driver, "url": url})).await;
+        assert!(!err.contains("hunter2") && !err.contains("tiger") && !err.contains("secret"), "{url}: {err}");
+    }
+    // Oracle TNS descriptors are refused in discrete `database` too.
+    let tns_err = h
+        .error(
+            "create_database_connection",
+            json!({"name": "Oracle", "driver": "oracle", "host": "127.0.0.1", "database": "(DESCRIPTION=(HOST=evil))"}),
+        )
+        .await;
+    assert!(tns_err.contains("TNS descriptors"), "{tns_err}");
+    assert_eq!(std::fs::read_to_string(h.root.join(".openidea/data-sources.toml")).unwrap(), before_toml);
+
+    // 3. Inline URL test redacts host, user and password extracted from the URL.
+    let inline_err = confirmed_error(
+        &h,
+        "test_database_connection",
+        json!({
+            "driver": "postgres",
+            "url": "postgres://secret_inline_user@127.0.0.1:1/app",
+            "password": "InlineSecretPassword!99"
+        }),
+    )
+    .await;
+    for secret in ["secret_inline_user", "127.0.0.1", "InlineSecretPassword!99", "postgres://"] {
+        assert!(!inline_err.contains(secret), "`{secret}` leaked in inline URL error: {inline_err}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn database_connection_credentials_clear_on_endpoint_changes_and_brave_mode_guards_persist() {
+    ide_ssh::secrets::testing::use_memory_store();
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+
+    // Create a Postgres connection with savePassword: true -> stored in OS (in-memory test) store.
+    let created: Value = serde_json::from_str(
+        &confirmed(
+            &h,
+            "create_database_connection",
+            json!({
+                "name": "Saved PG",
+                "driver": "postgres",
+                "host": "127.0.0.1",
+                "port": 5432,
+                "database": "app",
+                "user": "alice",
+                "password": "initial-secret-password",
+                "ssl": "require",
+                "savePassword": true
+            }),
+        )
+        .await,
+    )
+    .unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["passwordStored"], "saved", "{created}");
+    let toml_text = std::fs::read_to_string(h.root.join(".openidea/data-sources.toml")).unwrap();
+    assert!(!toml_text.contains("initial-secret-password"));
+
+    // Updating host without a new password clears the saved/session password and sets savePassword = false.
+    let moved: Value = serde_json::from_str(
+        &confirmed(&h, "update_database_connection", json!({"connectionId": &id, "host": "127.0.0.2"})).await,
+    )
+    .unwrap();
+    assert_eq!(moved["passwordStored"], "none", "{moved}");
+    let updated_source =
+        h.host.project("main").unwrap().db.sources().unwrap().into_iter().find(|s| s.id == id).unwrap();
+    assert!(!updated_source.save_password);
+
+    // Confirmation dialog on rename shows the ORIGINAL name and ID so renaming cannot disguise the target.
+    let _renamed: Value = serde_json::from_str(
+        &confirmed(&h, "update_database_connection", json!({"connectionId": &id, "name": "Renamed PG"})).await,
+    )
+    .unwrap();
+    let (subject, detail) = h
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|(_, e)| match e {
+            IdeEvent::McpRequest { request: McpUiRequest::Confirm { subject, detail, .. }, .. } => {
+                Some((subject.clone(), detail.clone().unwrap_or_default()))
+            }
+            _ => None,
+        })
+        .expect("confirm emitted");
+    assert!(subject.contains("Saved PG"), "{subject}");
+    assert!(detail.contains(&id) && detail.contains("Saved PG -> Renamed PG"), "{detail}");
+
+    // Enable Brave Mode: project connection without savePassword runs without prompting, while
+    // global: true and savePassword: true STILL require explicit confirmation.
+    h.host
+        .global_settings
+        .set(ide_workspace::SettingsScope::Global, "mcpServer.runWithoutConfirmation", json!(true))
+        .unwrap();
+    h.events.lock().unwrap().clear();
+
+    let brave_res: Value = serde_json::from_str(
+        &h.call("update_database_connection", json!({"connectionId": &id, "comment": "Updated in brave mode"})).await,
+    )
+    .unwrap();
+    assert_eq!(brave_res["updated"], true);
+    assert!(
+        !h.events.lock().unwrap().iter().any(|(_, e)| matches!(e, IdeEvent::McpRequest { .. })),
+        "normal project update skips confirmation in Brave Mode"
+    );
+
+    // savePassword: true MUST still prompt in Brave Mode.
+    let saved_again: Value = serde_json::from_str(
+        &confirmed(
+            &h,
+            "update_database_connection",
+            json!({"connectionId": &id, "password": "second-password", "savePassword": true}),
+        )
+        .await,
+    )
+    .unwrap();
+    assert_eq!(saved_again["passwordStored"], "saved");
+
+    // Global create MUST still prompt in Brave Mode.
+    let global_created: Value = serde_json::from_str(
+        &confirmed(
+            &h,
+            "create_database_connection",
+            json!({"name": "Global PG", "driver": "postgres", "global": true, "host": "127.0.0.1"}),
+        )
+        .await,
+    )
+    .unwrap();
+    let global_id = global_created["id"].as_str().unwrap().to_owned();
+    assert_eq!(global_created["global"], true);
+
+    // clearPassword removes the password cleanly.
+    let cleared: Value = serde_json::from_str(
+        &h.call("update_database_connection", json!({"connectionId": &id, "clearPassword": true})).await,
+    )
+    .unwrap();
+    assert_eq!(cleared["passwordStored"], "none");
+
+    // Clean up global connection (still prompts in Brave Mode).
+    let _ = confirmed(&h, "delete_database_connection", json!({"connectionId": &global_id, "global": true})).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn database_connection_update_detects_concurrent_changes_and_preserves_shadowed_global_entries() {
+    let h = Harness::new();
+    sqlite_fixture(&h).await;
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+
+    // 1. Confirmation TOCTOU: if the connection changes on disk while the confirmation dialog is open,
+    //    the update fails instead of clobbering the concurrent change.
+    h.events.lock().unwrap().clear();
+    let call = h.error("update_database_connection", json!({"connectionId": "db", "name": "Stale Update"}));
+    let race = async {
+        let req_id = h.request().await;
+        let db = h.host.project("main").unwrap().db.clone();
+        db.mutate_scoped_sources(false, |list| {
+            list.iter_mut().find(|s| s.id == "db").unwrap().name = "Changed Concurrently".into();
+            Ok(())
+        })
+        .await
+        .unwrap();
+        h.host.mcp_requests.answer("main", req_id, true, None).unwrap();
+    };
+    let (err, ()) = tokio::join!(call, race);
+    assert!(err.contains("changed while waiting for confirmation"), "{err}");
+    let current = h.host.project("main").unwrap().db.sources().unwrap().into_iter().find(|s| s.id == "db").unwrap();
+    assert_eq!(current.name, "Changed Concurrently");
+
+    // 2. Shadowed global ID preservation: a global source with id "db" (shadowed by the project source "db")
+    //    must survive when another global source is created via MCP.
+    let db = h.host.project("main").unwrap().db.clone();
+    db.mutate_scoped_sources(true, |list| {
+        list.push(DataSource {
+            id: "db".into(),
+            name: "Shadowed Global".into(),
+            driver: DbDriver::Postgres,
+            host: "127.0.0.1".into(),
+            global: true,
+            ..Default::default()
+        });
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    let created: Value = serde_json::from_str(
+        &confirmed(
+            &h,
+            "create_database_connection",
+            json!({"name": "Another Global", "driver": "mysql", "global": true, "host": "127.0.0.1"}),
+        )
+        .await,
+    )
+    .unwrap();
+    let another_id = created["id"].as_str().unwrap().to_owned();
+    let global_file = std::fs::read_to_string(h.host.data_dir.join("data-sources.toml")).unwrap();
+    assert!(global_file.contains("Shadowed Global"), "shadowed global entry must be preserved:\n{global_file}");
+    assert!(global_file.contains(&another_id), "{global_file}");
+
+    // 3. URL <-> discrete field switching and URL-only SQLite partial update preservation.
+    let url_pg: Value = serde_json::from_str(
+        &confirmed(
+            &h,
+            "create_database_connection",
+            json!({"name": "URL PG", "driver": "postgres", "url": "postgres://alice@127.0.0.1:5432/app"}),
+        )
+        .await,
+    )
+    .unwrap();
+    let url_pg_id = url_pg["id"].as_str().unwrap().to_owned();
+    let switched: Value = serde_json::from_str(
+        &confirmed(
+            &h,
+            "update_database_connection",
+            json!({"connectionId": &url_pg_id, "url": "", "host": "127.0.0.2", "database": "app2"}),
+        )
+        .await,
+    )
+    .unwrap();
+    assert_eq!(switched["database"], "app2");
+
+    // Hand-written URL-only SQLite source survives an unrelated rename.
+    db.mutate_scoped_sources(false, |list| {
+        list.push(DataSource {
+            id: "sqlite-url".into(),
+            name: "URL SQLite".into(),
+            driver: DbDriver::Sqlite,
+            url_only: true,
+            url: "sqlite:data.sqlite".into(),
+            ..Default::default()
+        });
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let renamed: Value = serde_json::from_str(
+        &confirmed(&h, "update_database_connection", json!({"connectionId": "sqlite-url", "name": "URL SQLite v2"}))
+            .await,
+    )
+    .unwrap();
+    assert_eq!(renamed["name"], "URL SQLite v2");
+    let preserved = db.sources().unwrap().into_iter().find(|s| s.id == "sqlite-url").unwrap();
+    assert!(preserved.url_only && preserved.url == "sqlite:data.sqlite", "{preserved:?}");
 }
 
 fn open_file_requests(h: &Harness) -> usize {
