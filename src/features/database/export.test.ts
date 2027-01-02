@@ -406,6 +406,24 @@ describe("SQL statements of rows (#6143)", () => {
     expect(values("postgres", "bytea", [String.raw`\xcafe`])).toBe(String.raw`('\xcafe');`);
   });
 
+  it("joins a SQLite value holding a NUL with char(0), in both INSERT extractors", () => {
+    expect(values("sqlite", "TEXT", ["a\u0000b", "a'b\u0000c", "\u0000", ""])).toBe(
+      `('a' || char(0) || 'b', 'a''b' || char(0) || 'c', '' || char(0) || '', '');`,
+    );
+    expect(
+      exportData("sqlMultirow", {
+        columns: [{ name: "value", type: "TEXT" }],
+        rows: [["a\u0000b"]],
+        table: "t",
+        driver: "sqlite",
+      }),
+    ).toBe("INSERT INTO t (value)\nVALUES  ('a' || char(0) || 'b');");
+  });
+
+  it("writes a SQLite value without a NUL as it is", () => {
+    expect(values("sqlite", "TEXT", ["a\u0001b"])).toBe("('a\u0001b');");
+  });
+
   it("sets the key columns in updates of a table that has no others", () => {
     const keys = { ...rows, columns: rows.columns.map((c) => ({ ...c, primaryKey: true })), rows: [["1", "a", "b"]] };
     expect(exportData("sqlUpdates", keys)).toBe(
