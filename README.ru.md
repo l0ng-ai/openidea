@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  Знакомая вам IDE, переписанная на Rust.
+  One IDE. Every Stack. Anywhere.
 </p>
 
 <p align="center">
@@ -14,79 +14,112 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>Скачать</b></a>
+  <a href="#скачать"><b>Скачать</b></a>
   &nbsp;·&nbsp;
   <a href="https://openidea.sh">Сайт</a>
   &nbsp;·&nbsp;
   <a href="https://openidea.sh/en/introduction">Документация</a>
   &nbsp;·&nbsp;
-  <a href="#сравнение-производительности">Производительность</a>
+  <a href="https://openidea.sh/plugins">Плагины</a>
   &nbsp;·&nbsp;
-  <a href="#плагины">Плагины</a>
+  <a href="https://discord.gg/AsZqMgxZm">Discord</a>
   &nbsp;·&nbsp;
-  <a href="#сообщество">Сообщество</a>
+  <a href="https://x.com/l0ng_ai">X</a>
 </p>
 
 https://github.com/user-attachments/assets/234dd54c-1255-4b3a-b35c-533d78d737c0
 
-OpenIDEA переносит привычные для пользователей IntelliJ IDEA сочетания клавиш, окна инструментов
-и глобальный поиск в нативное приложение с ядром на Rust.
+## Скачать
 
-Редактор, средства анализа кода, отладчик, Git, терминал, клиенты для работы с базами данных и HTTP.
-Поддержка более 60 языков. Сборки для macOS, Windows и Linux.
+| Платформа        | Скачать                                                                                                    |
+| ---------------- | ---------------------------------------------------------------------------------------------------------- |
+| **macOS**        | [Apple Silicon · Intel][desktop]                                                                           |
+| **Windows**      | [EXE · MSI · Портативная версия][desktop]                                                                  |
+| **Linux**        | [AppImage · DEB · RPM][desktop]                                                                            |
+| **iOS / iPadOS** | [TestFlight](https://testflight.apple.com/join/AnGmv4mr) (предварительная версия)                          |
+| **Android**      | [ARM64 APK](https://github.com/l0ng-ai/openidea/releases?q=%22OpenIDEA+Mobile%22) (предварительная версия) |
 
-На macOS IDE также можно установить через Homebrew:
+[desktop]: https://github.com/l0ng-ai/openidea/releases/latest
 
-```bash
+Для всех настольных платформ доступны сборки x64 и ARM64.
+
+```sh
+# macOS
 brew install --cask l0ng-ai/tap/openidea
 ```
 
-## Сравнение производительности
+[Все релизы](https://github.com/l0ng-ai/openidea/releases) · [Руководство по установке](https://openidea.sh/en/guide/install) · [Импорт настроек](https://openidea.sh/en/guide/migrate)
 
-Открытие проекта [freqtrade](https://github.com/freqtrade/freqtrade) (Python, около 770 файлов)
-с прогретыми кешами, медиана пяти запусков:
+## Возможности
 
-|                                                | OpenIDEA            | IntelliJ IDEA 2026.2.3 |
-| ---------------------------------------------- | ------------------- | ---------------------- |
-| Появление окна с проектом                      | **0,9 с**           | 3,1 с                  |
-| Готовность (нагрузка на CPU стабилизировалась) | **1,1 с**           | 13,2 с                 |
-| Память (USS, все процессы)                     | **169 МБ**          | 2011 МБ                |
-| Процессорное время до готовности               | **2,4 с**           | 47,9 с                 |
-| Загрузка CPU в простое                         | **4 %** одного ядра | 7 % одного ядра        |
-| Завершение работы                              | **0,3 с**           | 5,9 с                  |
+OpenIDEA — лёгкая среда разработки с открытым исходным кодом и ядром на Rust. Если вы работали в IntelliJ IDEA, вам уже знакомы сочетания клавиш, окна инструментов и поиск Search Everywhere. Есть и схемы клавиш для VS Code, Eclipse и Vim.
 
-В тесте использовались релизная сборка OpenIDEA из ветки `main` и IDEA с настройками и плагинами по умолчанию.
-Окружение: Windows 11, 32-ядерный процессор AMD, 62 ГБ оперативной памяти.
-IDEA глубже анализирует Python-код, поэтому к моменту готовности обе IDE выполняют разный объём работы.
-Измерения обеих IDE проводились извне по одной методике: с помощью
-[`perf/compare`](perf/compare) можно повторить тест на своём компьютере со своими проектами.
+- **Более 60 языков** — Java, Kotlin, Go, Rust, Python, TypeScript, C#, PHP, Swift и [другие](https://openidea.sh/en/languages/index).
+- **Помощь при написании кода** — Автодополнение, навигация, инспекции, быстрые исправления и рефакторинг.
+- **Запуск и отладка** — Точки останова, запуск тестов, анализ покрытия кода и профилирование.
+- **Встроенные инструменты** — Git, пул-реквесты GitHub, Docker, терминал, HTTP-клиент и клиент для работы с базами данных.
+- **Удалённая разработка** — Открывайте проекты в WSL и [контейнерах разработки](https://openidea.sh/en/guide/remote/containers) или подключайтесь по [SSH](https://openidea.sh/en/guide/remote/ssh) и [P2P](https://openidea.sh/en/guide/remote/p2p).
+- **[Мобильное приложение](https://openidea.sh/en/guide/remote/mobile)** — Работайте с проектами, терминалами и агентами с телефона.
+- **Плагины** — Устанавливайте расширения из [каталога](https://openidea.sh/plugins). Плагины работают в песочнице WebAssembly.
 
-## Плагины
+## Агенты для программирования
 
-Плагины добавляют действия, автодополнение кода, быстрые исправления, окна инструментов, пользовательские редакторы,
-темы оформления, значки файлов и поддержку языков. Они работают как компоненты WebAssembly в изолированной среде;
-для тем оформления, тем значков и языков писать код не нужно.
+<p align="center">
+  <img src="src/ui/openidea/agents/claude.svg" width="26" height="26" alt="Claude Code" title="Claude Code"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/codex_dark.svg"><img src="src/ui/openidea/agents/codex.svg" width="26" height="26" alt="Codex" title="Codex"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/gemini.svg" width="26" height="26" alt="Gemini CLI" title="Gemini CLI"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/copilot_dark.svg"><img src="src/ui/openidea/agents/copilot.svg" width="26" height="26" alt="GitHub Copilot" title="GitHub Copilot"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/cursor_dark.svg"><img src="src/ui/openidea/agents/cursor.svg" width="26" height="26" alt="Cursor" title="Cursor"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/agents/antigravity-acp_dark.svg"><img src="src/ui/openidea/agents/antigravity-acp.svg" width="26" height="26" alt="Antigravity" title="Antigravity"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/opencode_dark.svg"><img src="src/ui/openidea/agents/opencode.svg" width="26" height="26" alt="OpenCode" title="OpenCode"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/qwen.svg" width="26" height="26" alt="Qwen Code" title="Qwen Code"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/kimi_dark.svg"><img src="src/ui/openidea/agents/kimi.svg" width="26" height="26" alt="Kimi CLI" title="Kimi CLI"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/kiro.svg" width="26" height="26" alt="Kiro" title="Kiro"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/goose_dark.svg"><img src="src/ui/openidea/agents/goose.svg" width="26" height="26" alt="Goose" title="Goose"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/vibe.svg" width="26" height="26" alt="Mistral Vibe" title="Mistral Vibe"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/qoder_dark.svg"><img src="src/ui/openidea/agents/qoder.svg" width="26" height="26" alt="Qoder" title="Qoder"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/trae_dark.svg"><img src="src/ui/openidea/agents/trae.svg" width="26" height="26" alt="TRAE" title="TRAE"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/agents/codebuddy-code_dark.svg"><img src="src/ui/openidea/agents/codebuddy-code.svg" width="26" height="26" alt="CodeBuddy" title="CodeBuddy"></picture>
+</p>
 
-Плагины можно установить в разделе «Настройки › Плагины» (Settings › Plugins) или создать собственный командой
-`openidea-plugin new`. См. [руководство по созданию плагинов OpenIDEA](https://openidea.sh/en/plugins/overview).
-API плагинов пока доступен в предварительной версии.
+Используйте свои учётные записи в Claude Code, Codex, Gemini CLI, GitHub Copilot, Cursor и OpenCode. Можно подключить и любого другого агента с поддержкой [ACP](https://agentclientprotocol.com).
 
-## Сообщество
+- **Swarm** — Задайте цель координатору. Он распределит работу между агентами и организует проверку кода перед слиянием веток. Одновременно могут работать до восьми агентов.
+- **Сравнение** — Отправьте один запрос нескольким моделям. Каждая работает в отдельном рабочем дереве Git. Сравните результаты и выберите подходящую реализацию.
+- **Проверка** — Просматривайте изменения за всю задачу или за один шаг диалога, комментируйте строки кода и отменяйте отдельные правки.
+- **Смена агента** — Начните в Claude Code и продолжите в Codex с сохранением истории диалога.
+- **Расписание** — Запускайте задачи по расписанию на своём компьютере или на удалённом сервере.
 
-- [Discord](https://discord.gg/AsZqMgxZm): вопросы, обратная связь и новости о релизах.
-- [@l0ng_ai в X](https://x.com/l0ng_ai) — заметки о разработке OpenIDEA.
-- Группа QQ (номер `959996167`): отсканируйте QR-код, чтобы присоединиться.
+[Подробнее об агентах →](https://openidea.sh/en/guide/agents)
 
-  <img src=".github/assets/qq-group-qr.png" alt="QR-код группы OpenIDEA в QQ" width="200">
+## Производительность
 
-- Добавьте нас в друзья по QR-коду в WeChat, и мы пригласим вас в группу.
+Открытие [freqtrade](https://github.com/freqtrade/freqtrade), проекта на Python примерно из 770 файлов.
 
-  <img src=".github/assets/wechat-contact.png" alt="QR-код для добавления в друзья в WeChat" width="200">
+| Появление окна | Стабилизация загрузки ЦП | Память (USS) |   Выход   |
+| :------------: | :----------------------: | :----------: | :-------: |
+|   **0.9 s**    |        **1.1 s**         |  **169 MB**  | **0.3 s** |
 
-- Как внести вклад: см. [CONTRIBUTING.md](CONTRIBUTING.md) и [документацию для участников проекта](https://openidea.sh/en/contribute/setup).
+Медиана пяти запусков с прогретым кэшем на Windows 11. Конфигурация — 32-ядерный процессор AMD и 62 ГБ ОЗУ. При подсчёте памяти учтены все дочерние процессы.
+
+[Запустить тест самостоятельно →](perf/compare)
+
+## Документация
+
+Руководства, сведения о поддержке языков и описание настроек доступны на [openidea.sh](https://openidea.sh/en/introduction).
+
+Хотите написать плагин? Начните с [краткого руководства по Rust SDK](https://openidea.sh/en/plugins/quickstart). API плагинов пока доступен в предварительной версии.
+
+## Участие в разработке
+
+Перед отправкой пул-реквеста прочитайте [руководство для участников](CONTRIBUTING.md).
+
+[Настройка среды разработки](https://openidea.sh/en/contribute/setup) · [Сообщить об ошибке](https://github.com/l0ng-ai/openidea/issues) · [Политика безопасности](SECURITY.md)
 
 ## Лицензия
 
-[Apache 2.0](LICENSE). Включённые в поставку сторонние ресурсы перечислены в [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
+[Apache 2.0](LICENSE) · [Лицензии сторонних компонентов](THIRD_PARTY_LICENSES.md)
 
-<sub>OpenIDEA не связан с JetBrains. IntelliJ IDEA — товарный знак JetBrains s.r.o.</sub>
+---
+
+**Присоединяйтесь к сообществу** · [Discord](https://discord.gg/AsZqMgxZm) · [X](https://x.com/l0ng_ai)

@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  你熟悉的 IDE，用 Rust 重新打造。
+  One IDE. Every Stack. Anywhere.
 </p>
 
 <p align="center">
@@ -14,36 +14,109 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>下载</b></a>
+  <a href="#下载"><b>下载</b></a>
   &nbsp;·&nbsp;
   <a href="https://openidea.sh/zh">官网</a>
   &nbsp;·&nbsp;
   <a href="https://openidea.sh/zh/introduction">文档</a>
   &nbsp;·&nbsp;
-  <a href="#性能对比">性能对比</a>
+  <a href="https://openidea.sh/plugins">插件市场</a>
   &nbsp;·&nbsp;
-  <a href="#插件">插件</a>
+  <a href="https://discord.gg/AsZqMgxZm">Discord</a>
   &nbsp;·&nbsp;
-  <a href="#社区">社区</a>
-  &nbsp;·&nbsp;
-  <a href="#赞助">赞助</a>
+  <a href="https://x.com/l0ng_ai">X</a>
 </p>
 
 https://github.com/user-attachments/assets/234dd54c-1255-4b3a-b35c-533d78d737c0
 
-OpenIDEA 把 IntelliJ IDEA 的使用方式（快捷键、工具窗口、随处搜索的习惯）带到一个以 Rust
-为核心的原生桌面应用里。
+## 下载
 
-编辑器、代码洞察、调试器、Git、终端、数据库客户端和 HTTP 客户端，支持 60 多种语言。
-提供 macOS、Windows 和 Linux 版本。
+| 平台             | 下载                                                                                         |
+| ---------------- | -------------------------------------------------------------------------------------------- |
+| **macOS**        | [Apple Silicon · Intel][desktop]                                                             |
+| **Windows**      | [EXE · MSI · 便携版][desktop]                                                                |
+| **Linux**        | [AppImage · DEB · RPM][desktop]                                                              |
+| **iOS / iPadOS** | [TestFlight](https://testflight.apple.com/join/AnGmv4mr) （预览版）                          |
+| **Android**      | [ARM64 APK](https://github.com/l0ng-ai/openidea/releases?q=%22OpenIDEA+Mobile%22) （预览版） |
 
-在 macOS 上也可以用 Homebrew 安装：
+[desktop]: https://github.com/l0ng-ai/openidea/releases/latest
 
-```bash
+桌面端各平台均提供 x64 和 ARM64 版本。
+
+```sh
+# macOS
 brew install --cask l0ng-ai/tap/openidea
 ```
 
-## 项目赞助商
+[所有版本](https://github.com/l0ng-ai/openidea/releases) · [CNB 国内镜像](https://cnb.cool/l0ng-ai/openidea/-/releases) · [安装指南](https://openidea.sh/zh/guide/install) · [导入原有设置](https://openidea.sh/zh/guide/migrate)
+
+## 主要功能
+
+OpenIDEA 是一款轻量、开源的 IDE，核心用 Rust 编写。如果你用过 IntelliJ IDEA，应该会对这里的快捷键、工具窗口和「随处搜索」感到熟悉。你也可以切换到 VS Code、Eclipse 或 Vim 快捷键方案。
+
+- **[60 多种语言](https://openidea.sh/zh/languages/index)** — 支持 Java、Kotlin、Go、Rust、Python、TypeScript、C#、PHP、Swift 等。
+- **智能编码辅助** — 代码补全、导航、检查、快速修复和重构。
+- **运行与调试** — 设置断点、运行测试、查看代码覆盖率和分析性能。
+- **内置工具** — Git、GitHub 拉取请求、Docker、终端、HTTP 客户端和数据库客户端。
+- **远程开发** — 通过 [SSH](https://openidea.sh/zh/guide/remote/ssh) 或[点对点连接](https://openidea.sh/zh/guide/remote/p2p)打开项目，也可以在 WSL 或[开发容器](https://openidea.sh/zh/guide/remote/containers)中工作。
+- **[移动端](https://openidea.sh/zh/guide/remote/mobile)** — 在手机上访问项目、终端和 Agent 会话。
+- **插件** — 从[插件市场](https://openidea.sh/plugins)安装扩展，插件在 WebAssembly 沙箱中运行。
+
+## 编程 Agent
+
+<p align="center">
+  <img src="src/ui/openidea/agents/claude.svg" width="26" height="26" alt="Claude Code" title="Claude Code"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/codex_dark.svg"><img src="src/ui/openidea/agents/codex.svg" width="26" height="26" alt="Codex" title="Codex"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/gemini.svg" width="26" height="26" alt="Gemini CLI" title="Gemini CLI"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/copilot_dark.svg"><img src="src/ui/openidea/agents/copilot.svg" width="26" height="26" alt="GitHub Copilot" title="GitHub Copilot"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/cursor_dark.svg"><img src="src/ui/openidea/agents/cursor.svg" width="26" height="26" alt="Cursor" title="Cursor"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/agents/antigravity-acp_dark.svg"><img src="src/ui/openidea/agents/antigravity-acp.svg" width="26" height="26" alt="Antigravity" title="Antigravity"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/opencode_dark.svg"><img src="src/ui/openidea/agents/opencode.svg" width="26" height="26" alt="OpenCode" title="OpenCode"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/qwen.svg" width="26" height="26" alt="Qwen Code" title="Qwen Code"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/kimi_dark.svg"><img src="src/ui/openidea/agents/kimi.svg" width="26" height="26" alt="Kimi CLI" title="Kimi CLI"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/kiro.svg" width="26" height="26" alt="Kiro" title="Kiro"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/goose_dark.svg"><img src="src/ui/openidea/agents/goose.svg" width="26" height="26" alt="Goose" title="Goose"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/vibe.svg" width="26" height="26" alt="Mistral Vibe" title="Mistral Vibe"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/qoder_dark.svg"><img src="src/ui/openidea/agents/qoder.svg" width="26" height="26" alt="Qoder" title="Qoder"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/trae_dark.svg"><img src="src/ui/openidea/agents/trae.svg" width="26" height="26" alt="TRAE" title="TRAE"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/agents/codebuddy-code_dark.svg"><img src="src/ui/openidea/agents/codebuddy-code.svg" width="26" height="26" alt="CodeBuddy" title="CodeBuddy"></picture>
+</p>
+
+使用你已有的账号接入 Claude Code、Codex、Gemini CLI、GitHub Copilot、Cursor 和 OpenCode，也可以添加任何兼容 [ACP](https://agentclientprotocol.com) 的 Agent。
+
+- **Swarm** — 把目标交给协调 Agent，由它拆分任务，分派给最多 8 个 Agent 并行处理。各分支经过评审后再合并。
+- **对比方案** — 把同一条提示词发给多个模型，让它们在各自的 Git worktree 中工作。对比结果，采纳你最满意的方案。
+- **审查改动** — 按任务或对话轮次查看改动，在 diff 上逐行评论，单独回退某处修改。
+- **切换 Agent** — 用 Claude Code 开始，换 Codex 接着做，保留之前的对话。
+- **定时任务** — 在本机或远程服务器上定期运行任务。
+
+[了解更多 Agent 功能 →](https://openidea.sh/zh/guide/agents)
+
+## 性能测试
+
+打开 [freqtrade](https://github.com/freqtrade/freqtrade)（约 770 个文件的 Python 项目）时测得以下数据。
+
+| 显示项目窗口 | CPU 占用趋于稳定 | 内存占用（USS） |   退出    |
+| :----------: | :--------------: | :-------------: | :-------: |
+|  **0.9 s**   |    **1.1 s**     |   **169 MB**    | **0.3 s** |
+
+测试环境为 Windows 11、32 核 AMD 处理器、62 GB 内存。缓存预热后打开项目 5 次，取各项指标的中位数。内存统计包含所有子进程。
+
+[自行运行性能测试 →](perf/compare)
+
+## 文档
+
+在 [openidea.sh](https://openidea.sh/zh/introduction) 查看使用指南、语言支持和配置说明。
+
+想开发插件？从 [Rust SDK 快速入门](https://openidea.sh/zh/plugins/quickstart) 开始。插件 API 目前处于预览阶段。
+
+## 参与贡献
+
+提交拉取请求前，请先阅读[贡献指南](CONTRIBUTING.md)。
+
+[搭建开发环境](https://openidea.sh/zh/contribute/setup) · [报告问题](https://github.com/l0ng-ai/openidea/issues) · [安全策略](SECURITY.md)
+
+## 赞助
 
 <table>
   <tr>
@@ -52,59 +125,19 @@ brew install --cask l0ng-ai/tap/openidea
   </tr>
 </table>
 
-## 性能对比
-
-在缓存已预热的情况下打开 [freqtrade](https://github.com/freqtrade/freqtrade)（Python，约 770 个文件），
-取 5 次运行的中位数：
-
-|                       | OpenIDEA       | IntelliJ IDEA 2026.2.3 |
-| --------------------- | -------------- | ---------------------- |
-| 显示项目窗口          | **0.9 s**      | 3.1 s                  |
-| 就绪（CPU 平稳）      | **1.1 s**      | 13.2 s                 |
-| 内存（USS，所有进程） | **169 MB**     | 2011 MB                |
-| 就绪前消耗的 CPU 时间 | **2.4 s**      | 47.9 s                 |
-| 空闲 CPU              | 单核的 **4 %** | 单核的 7 %             |
-| 退出                  | **0.3 s**      | 5.9 s                  |
-
-测试使用 `main` 分支的 OpenIDEA release 构建，以及默认设置和插件的 IDEA，环境为 Windows 11、
-32 核 AMD、62 GB 内存。IDEA 对 Python 的分析更深入，所以两边的“就绪”并不代表完成了同样多的工作。
-两者都以相同方式从外部测量：可以用 [`perf/compare`](perf/compare) 在自己的机器和项目上复现。
-
-## 插件
-
-插件可以添加操作、补全、快速修复、工具窗口、自定义编辑器、主题、文件图标和语言。插件以沙箱化的
-WebAssembly 组件运行；主题、图标主题和语言无需编写代码。
-
-在“设置 › 插件”中安装，或用 `openidea-plugin new` 创建自己的插件：参见
-[编写 OpenIDEA 插件](https://openidea.sh/zh/plugins/overview)。插件 API 目前仍是预览版。
-
-## 社区
-
-- [Discord](https://discord.gg/AsZqMgxZm)：提问、反馈和版本发布消息。
-- [@l0ng_ai](https://x.com/l0ng_ai) 在 X 上分享 OpenIDEA 的开发进展。
-- QQ 群（群号 `959996167`），扫码加入：
-
-  <img src=".github/assets/qq-group-qr.png" alt="OpenIDEA QQ 群二维码" width="200">
-
-- 微信扫码加好友，获取入群邀请。
-
-  <img src=".github/assets/wechat-contact.png" alt="微信好友二维码" width="200">
-
-- 参与贡献：参见 [CONTRIBUTING.md](CONTRIBUTING.md) 和[贡献者文档](https://openidea.sh/zh/contribute/setup)。
-
-## 赞助
-
-如果 OpenIDEA 帮你节省了时间，可以通过支付宝或微信支付支持它的开发。
-
-<table>
-  <tr>
-    <td align="center"><img src=".github/assets/sponsor-alipay.png" alt="支付宝收款码" width="200"><br>支付宝</td>
-    <td align="center"><img src=".github/assets/sponsor-wechat.png" alt="微信支付收款码" width="200"><br>微信支付</td>
-  </tr>
-</table>
+也可以通过[支付宝](.github/assets/sponsor-alipay.png)或[微信支付](.github/assets/sponsor-wechat.png)支持 OpenIDEA 的开发。
 
 ## 许可证
 
-[Apache 2.0](LICENSE)。随附的第三方资源列在 [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) 中。
+[Apache 2.0](LICENSE) · [第三方许可证](THIRD_PARTY_LICENSES.md)
 
-<sub>与 JetBrains 无关联。IntelliJ IDEA 是 JetBrains s.r.o. 的商标。</sub>
+---
+
+**加入社区** · [Discord](https://discord.gg/AsZqMgxZm) · [X](https://x.com/l0ng_ai)
+
+<table>
+  <tr>
+    <td align="center" width="200"><img src=".github/assets/qq-group-qr.png" alt="QQ 群二维码" width="150"><br><sub>QQ 群 959996167</sub></td>
+    <td align="center" width="200"><img src=".github/assets/wechat-contact.png" alt="微信好友二维码" width="150"><br><sub>微信加好友，邀请入群</sub></td>
+  </tr>
+</table>

@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  使い慣れた IDE を、Rust で再構築。
+  One IDE. Every Stack. Anywhere.
 </p>
 
 <p align="center">
@@ -14,78 +14,112 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>ダウンロード</b></a>
+  <a href="#ダウンロード"><b>ダウンロード</b></a>
   &nbsp;·&nbsp;
   <a href="https://openidea.sh">公式サイト</a>
   &nbsp;·&nbsp;
   <a href="https://openidea.sh/en/introduction">ドキュメント</a>
   &nbsp;·&nbsp;
-  <a href="#ベンチマーク">ベンチマーク</a>
+  <a href="https://openidea.sh/plugins">プラグイン</a>
   &nbsp;·&nbsp;
-  <a href="#プラグイン">プラグイン</a>
+  <a href="https://discord.gg/AsZqMgxZm">Discord</a>
   &nbsp;·&nbsp;
-  <a href="#コミュニティ">コミュニティ</a>
+  <a href="https://x.com/l0ng_ai">X</a>
 </p>
 
 https://github.com/user-attachments/assets/234dd54c-1255-4b3a-b35c-533d78d737c0
 
-OpenIDEA は、キーマップ、ツールウィンドウ、すべてを検索する操作感など、IntelliJ IDEA
-のワークフローを Rust コアのネイティブアプリとして実現します。
+## ダウンロード
 
-エディター、コードインサイト、デバッガー、Git、ターミナル、データベースおよび HTTP クライアントを備え、
-60 以上の言語に対応。macOS、Windows、Linux 向けビルドを提供しています。
+| プラットフォーム | ダウンロード                                                                                       |
+| ---------------- | -------------------------------------------------------------------------------------------------- |
+| **macOS**        | [Apple Silicon · Intel][desktop]                                                                   |
+| **Windows**      | [EXE · MSI · ポータブル版][desktop]                                                                |
+| **Linux**        | [AppImage · DEB · RPM][desktop]                                                                    |
+| **iOS / iPadOS** | [TestFlight](https://testflight.apple.com/join/AnGmv4mr) （プレビュー版）                          |
+| **Android**      | [ARM64 APK](https://github.com/l0ng-ai/openidea/releases?q=%22OpenIDEA+Mobile%22) （プレビュー版） |
 
-macOS では Homebrew を使ってインストールすることもできます：
+[desktop]: https://github.com/l0ng-ai/openidea/releases/latest
 
-```bash
+デスクトップ版はすべての OS で x64 と ARM64 に対応しています。
+
+```sh
+# macOS
 brew install --cask l0ng-ai/tap/openidea
 ```
 
+[すべてのリリース](https://github.com/l0ng-ai/openidea/releases) · [インストールガイド](https://openidea.sh/en/guide/install) · [設定のインポート](https://openidea.sh/en/guide/migrate)
+
+## 主な機能
+
+OpenIDEA は、コアを Rust で実装した軽量なオープンソースの IDE です。IntelliJ IDEA でおなじみのショートカットやツールウィンドウ、Search Everywhere をそのまま使えます。VS Code、Eclipse、Vim のキーマップも用意しています。
+
+- **60 以上の言語** — Java、Kotlin、Go、Rust、Python、TypeScript、C#、PHP、Swift [など](https://openidea.sh/en/languages/index)。
+- **コーディング支援** — コード補完、定義への移動、インスペクション、クイックフィックス、リファクタリング。
+- **実行とデバッグ** — ブレークポイント、テストの実行、コードカバレッジの計測、プロファイリング。
+- **組み込みツール** — Git、GitHub のプルリクエスト、Docker、ターミナル、HTTP クライアント、データベースクライアント。
+- **リモート開発** — [SSH](https://openidea.sh/en/guide/remote/ssh) や [P2P](https://openidea.sh/en/guide/remote/p2p) で接続したり、WSL や[開発コンテナ](https://openidea.sh/en/guide/remote/containers)内のプロジェクトを開いたりできます。
+- **[モバイル](https://openidea.sh/en/guide/remote/mobile)** — スマートフォンからプロジェクト、ターミナル、エージェントにアクセスできます。
+- **プラグイン** — [マーケットプレイス](https://openidea.sh/plugins)から IDE の機能を拡張できます。プラグインは WebAssembly サンドボックス内で動作します。
+
+## コーディングエージェント
+
+<p align="center">
+  <img src="src/ui/openidea/agents/claude.svg" width="26" height="26" alt="Claude Code" title="Claude Code"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/codex_dark.svg"><img src="src/ui/openidea/agents/codex.svg" width="26" height="26" alt="Codex" title="Codex"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/gemini.svg" width="26" height="26" alt="Gemini CLI" title="Gemini CLI"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/copilot_dark.svg"><img src="src/ui/openidea/agents/copilot.svg" width="26" height="26" alt="GitHub Copilot" title="GitHub Copilot"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/cursor_dark.svg"><img src="src/ui/openidea/agents/cursor.svg" width="26" height="26" alt="Cursor" title="Cursor"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/agents/antigravity-acp_dark.svg"><img src="src/ui/openidea/agents/antigravity-acp.svg" width="26" height="26" alt="Antigravity" title="Antigravity"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/opencode_dark.svg"><img src="src/ui/openidea/agents/opencode.svg" width="26" height="26" alt="OpenCode" title="OpenCode"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/qwen.svg" width="26" height="26" alt="Qwen Code" title="Qwen Code"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/kimi_dark.svg"><img src="src/ui/openidea/agents/kimi.svg" width="26" height="26" alt="Kimi CLI" title="Kimi CLI"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/kiro.svg" width="26" height="26" alt="Kiro" title="Kiro"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/goose_dark.svg"><img src="src/ui/openidea/agents/goose.svg" width="26" height="26" alt="Goose" title="Goose"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/vibe.svg" width="26" height="26" alt="Mistral Vibe" title="Mistral Vibe"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/qoder_dark.svg"><img src="src/ui/openidea/agents/qoder.svg" width="26" height="26" alt="Qoder" title="Qoder"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/trae_dark.svg"><img src="src/ui/openidea/agents/trae.svg" width="26" height="26" alt="TRAE" title="TRAE"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/agents/codebuddy-code_dark.svg"><img src="src/ui/openidea/agents/codebuddy-code.svg" width="26" height="26" alt="CodeBuddy" title="CodeBuddy"></picture>
+</p>
+
+Claude Code、Codex、Gemini CLI、GitHub Copilot、Cursor、OpenCode をお使いのアカウントで利用できます。[ACP](https://agentclientprotocol.com) に対応したエージェントも追加できます。
+
+- **Swarm** — 目標を伝えると、コーディネーターがタスクを分割し、最大 8 つのエージェントに割り振ります。各ブランチはレビューを経てマージされます。
+- **比較** — 同じプロンプトを複数のモデルに送り、それぞれ独立した Git worktree で作業させます。結果を比較して、採用する実装を選べます。
+- **レビュー** — タスクごと、または会話のターンごとに差分を確認し、コメントを付けたり、個別の変更を元に戻したりできます。
+- **切り替え** — Claude Code で始めた会話をそのまま Codex に引き継げます。
+- **スケジュール** — ローカルやリモートマシンでタスクを定期的に実行できます。
+
+[エージェントについて詳しく見る →](https://openidea.sh/en/guide/agents)
+
 ## ベンチマーク
 
-キャッシュが温まった状態で [freqtrade](https://github.com/freqtrade/freqtrade)（Python、約 770 ファイル）を
-開いた際の 5 回計測の中央値：
+約 770 ファイルの Python プロジェクト [freqtrade](https://github.com/freqtrade/freqtrade) を開いたときの測定結果です。
 
-|                                | OpenIDEA             | IntelliJ IDEA 2026.2.3 |
-| ------------------------------ | -------------------- | ---------------------- |
-| プロジェクトのウィンドウ表示   | **0.9 s**            | 3.1 s                  |
-| 準備完了（CPU が安定した状態） | **1.1 s**            | 13.2 s                 |
-| メモリ（USS、全プロセス）      | **169 MB**           | 2011 MB                |
-| 準備完了までの CPU 時間        | **2.4 s**            | 47.9 s                 |
-| アイドル時 CPU                 | 1 コアあたり **4 %** | 1 コアあたり 7 %       |
-| 終了                           | **0.3 s**            | 5.9 s                  |
+| ウィンドウ表示 | CPU 使用率の安定 | メモリ使用量（USS） |   終了    |
+| :------------: | :--------------: | :-----------------: | :-------: |
+|   **0.9 s**    |    **1.1 s**     |     **169 MB**      | **0.3 s** |
 
-`main` ブランチの OpenIDEA リリースビルドと、デフォルト設定およびプラグインの IDEA を使用し、
-Windows 11、32 コア AMD、62 GB RAM 環境で計測しました。
-IDEA は Python をより深く解析するため、双方の「準備完了」は同じ作業量を意味するものではありません。
-どちらも外部から同じ方法で計測しています。ご自身のマシンやプロジェクトで実行するには [`perf/compare`](perf/compare) を参照してください。
+Windows 11、32 コアの AMD プロセッサ、メモリ 62 GB の環境で、キャッシュがある状態で 5 回測定した中央値です。メモリ使用量にはすべての子プロセスを含みます。
 
-## プラグイン
+[ベンチマークを実行する →](perf/compare)
 
-プラグインにより、アクション、補完、クイックフィックス、ツールウィンドウ、カスタムエディター、
-テーマ、ファイルアイコン、言語サポートを追加できます。プラグインはサンドボックス化された WebAssembly
-コンポーネントとして動作し、テーマ、アイコンテーマ、言語サポートはコード不要で作成できます。
+## ドキュメント
 
-「Settings › Plugins」からインストールするか、`openidea-plugin new` で独自のプラグインを作成できます。
-詳細は [Writing OpenIDEA plugins](https://openidea.sh/en/plugins/overview) を参照してください。
-プラグイン API は現在プレビュー版です。
+使い方、言語ごとの対応状況、設定方法は [openidea.sh](https://openidea.sh/en/introduction) をご覧ください。
 
-## コミュニティ
+プラグイン開発は [Rust SDK クイックスタート](https://openidea.sh/en/plugins/quickstart)から始められます。プラグイン API はプレビュー版です。
 
-- [Discord](https://discord.gg/AsZqMgxZm) — 質問、フィードバック、リリース情報。
-- [X（@l0ng_ai）](https://x.com/l0ng_ai) — OpenIDEA の開発状況を発信しています。
-- QQ グループ（ID `959996167`）— スキャンして参加：
+## 開発への参加
 
-  <img src=".github/assets/qq-group-qr.png" alt="OpenIDEA QQ グループ QR コード" width="200">
+プルリクエストを作成する前に、[コントリビューションガイド](CONTRIBUTING.md)をお読みください。
 
-- WeChat で QR コードを読み取り、友だちに追加するとグループに招待されます。
-
-  <img src=".github/assets/wechat-contact.png" alt="WeChat の友だち追加用 QR コード" width="200">
-
-- コントリビュート：[CONTRIBUTING.md](CONTRIBUTING.md) と[コントリビューター向けドキュメント](https://openidea.sh/en/contribute/setup)を参照してください。
+[開発環境の構築](https://openidea.sh/en/contribute/setup) · [バグを報告](https://github.com/l0ng-ai/openidea/issues) · [セキュリティポリシー](SECURITY.md)
 
 ## ライセンス
 
-[Apache 2.0](LICENSE)。同梱されているサードパーティ製アセットは [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) に記載されています。
+[Apache 2.0](LICENSE) · [サードパーティライセンス](THIRD_PARTY_LICENSES.md)
 
-<sub>JetBrains とは関係ありません。IntelliJ IDEA は JetBrains s.r.o. の商標です。</sub>
+---
+
+**コミュニティに参加** · [Discord](https://discord.gg/AsZqMgxZm) · [X](https://x.com/l0ng_ai)

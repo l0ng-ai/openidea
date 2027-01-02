@@ -5,8 +5,8 @@
   </picture>
 </p>
 
-<p align="center" dir="rtl">
-  بيئة التطوير التي تعرفها، أُعيد بناؤها بلغة Rust.
+<p align="center">
+  One IDE. Every Stack. Anywhere.
 </p>
 
 <p align="center">
@@ -14,87 +14,120 @@
 </p>
 
 <p align="center" dir="rtl">
-  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>التنزيل</b></a>
+  <a href="#التنزيل"><b>التنزيل</b></a>
   &nbsp;·&nbsp;
   <a href="https://openidea.sh">الموقع</a>
   &nbsp;·&nbsp;
   <a href="https://openidea.sh/en/introduction">التوثيق</a>
   &nbsp;·&nbsp;
-  <a href="#قياس-الأداء">قياس الأداء</a>
+  <a href="https://openidea.sh/plugins">الإضافات</a>
   &nbsp;·&nbsp;
-  <a href="#الإضافات">الإضافات</a>
+  <a href="https://discord.gg/AsZqMgxZm">Discord</a>
   &nbsp;·&nbsp;
-  <a href="#المجتمع">المجتمع</a>
+  <a href="https://x.com/l0ng_ai">X</a>
 </p>
 
 https://github.com/user-attachments/assets/234dd54c-1255-4b3a-b35c-533d78d737c0
 
 <div dir="rtl">
 
-يقدّم OpenIDEA أسلوب العمل في IntelliJ IDEA (اختصارات لوحة المفاتيح، ونوافذ الأدوات،
-وعادة البحث في كل شيء) في تطبيق أصلي (native) نواته مكتوبة بلغة Rust.
+## التنزيل
 
-محرر، وتحليل للشيفرة (code insight)، ومصحح أخطاء (debugger)، وGit، وطرفية (terminal)،
-وعميل لقواعد البيانات وآخر لـ HTTP، لأكثر من 60 لغة. تتوفر نسخ لأنظمة macOS وWindows وLinux.
+| المنصة           | التنزيل                                                                                          |
+| ---------------- | ------------------------------------------------------------------------------------------------ |
+| **macOS**        | [Apple Silicon · Intel][desktop]                                                                 |
+| **Windows**      | [EXE · MSI · نسخة محمولة][desktop]                                                               |
+| **Linux**        | [AppImage · DEB · RPM][desktop]                                                                  |
+| **iOS / iPadOS** | [TestFlight](https://testflight.apple.com/join/AnGmv4mr) (نسخة تجريبية)                          |
+| **Android**      | [ARM64 APK](https://github.com/l0ng-ai/openidea/releases?q=%22OpenIDEA+Mobile%22) (نسخة تجريبية) |
 
-على macOS يمكنك أيضًا تثبيته باستخدام Homebrew:
+[desktop]: https://github.com/l0ng-ai/openidea/releases/latest
 
-</div>
+تتوفر إصدارات سطح المكتب لجميع الأنظمة بمعماريتَي x64 وARM64.
 
-```bash
+<div dir="ltr">
+
+```sh
+# macOS
 brew install --cask l0ng-ai/tap/openidea
 ```
 
-<div dir="rtl">
+</div>
 
-## قياس الأداء
+[جميع الإصدارات](https://github.com/l0ng-ai/openidea/releases) · [دليل التثبيت](https://openidea.sh/en/guide/install) · [استيراد الإعدادات](https://openidea.sh/en/guide/migrate)
 
-فتح مشروع [freqtrade](https://github.com/freqtrade/freqtrade) (بلغة Python، نحو 770 ملفًا)
-مع ذاكرة تخزين مؤقت جاهزة (warm caches)، ووسيط 5 مرات تشغيل:
+## الميزات
 
-|                              | OpenIDEA              | IntelliJ IDEA 2026.2.3 |
-| ---------------------------- | --------------------- | ---------------------- |
-| ظهور النافذة مع المشروع      | **0.9 s**             | 3.1 s                  |
-| الجاهزية (استقرار المعالج)   | **1.1 s**             | 13.2 s                 |
-| الذاكرة (USS، لكل العمليات)  | **169 MB**            | 2011 MB                |
-| وقت المعالج حتى الجاهزية     | **2.4 s**             | 47.9 s                 |
-| استهلاك المعالج في وضع الخمول | **4 %** من نواة واحدة | 7 % من نواة واحدة      |
-| الإغلاق                        | **0.3 s**             | 5.9 s                  |
+OpenIDEA بيئة تطوير متكاملة خفيفة ومفتوحة المصدر، نواتها مكتوبة بلغة Rust. إذا سبق لك استخدام IntelliJ IDEA فستألف اختصارات لوحة المفاتيح ونوافذ الأدوات وميزة Search Everywhere. تتوفر أيضًا اختصارات VS Code وEclipse وVim.
 
-بناء إصدار (release build) من OpenIDEA من الفرع `main`، وIDEA بالإعدادات والإضافات الافتراضية، على
-Windows 11، بمعالج AMD من 32 نواة، وذاكرة RAM بسعة 62 GB.
-يحلّل IDEA شيفرة Python بعمق أكبر، لذا لا تعني "الجاهزية" القدر نفسه من العمل لدى
-الطرفين. يُقاس كلاهما من الخارج بالطريقة نفسها: راجع
-[`perf/compare`](perf/compare) لتشغيل القياس على جهازك ومشاريعك.
+- **أكثر من 60 لغة** — منها Java وKotlin وGo وRust وPython وTypeScript وC# وPHP وSwift [وغيرها](https://openidea.sh/en/languages/index).
+- **المساعدة في كتابة الشيفرة** — الإكمال التلقائي والتنقل بين التعريفات وفحص الشيفرة والإصلاحات السريعة وإعادة الهيكلة.
+- **التشغيل وتصحيح الأخطاء** — نقاط التوقف وتشغيل الاختبارات وقياس تغطية الشيفرة وتحليل الأداء.
+- **أدوات مدمجة** — Git وطلبات السحب على GitHub وDocker وطرفية وعميل HTTP وعميل لقواعد البيانات.
+- **التطوير عن بُعد** — افتح المشاريع عبر [SSH](https://openidea.sh/en/guide/remote/ssh) أو [اتصال مباشر بين جهازين](https://openidea.sh/en/guide/remote/p2p)، أو داخل WSL أو [حاويات التطوير](https://openidea.sh/en/guide/remote/containers).
+- **[تطبيق الهاتف](https://openidea.sh/en/guide/remote/mobile)** — تابع مشاريعك وجلسات الطرفية والوكلاء من هاتفك.
+- **الإضافات** — ثبّت الإضافات من [المتجر](https://openidea.sh/plugins). تعمل كل إضافة في بيئة WebAssembly معزولة.
 
-## الإضافات
+## وكلاء البرمجة
 
-توفّر الإضافات (plugins) إجراءات، وإكمالًا تلقائيًا، وإصلاحات سريعة، ونوافذ أدوات، ومحررات مخصصة،
-وسمات، وأيقونات للملفات، ولغات. وتعمل بوصفها مكوّنات WebAssembly معزولة (sandboxed)؛
-أما السمات وسمات الأيقونات واللغات فلا تحتاج إلى أي شيفرة إطلاقًا.
+<p align="center">
+  <img src="src/ui/openidea/agents/claude.svg" width="26" height="26" alt="Claude Code" title="Claude Code"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/codex_dark.svg"><img src="src/ui/openidea/agents/codex.svg" width="26" height="26" alt="Codex" title="Codex"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/gemini.svg" width="26" height="26" alt="Gemini CLI" title="Gemini CLI"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/copilot_dark.svg"><img src="src/ui/openidea/agents/copilot.svg" width="26" height="26" alt="GitHub Copilot" title="GitHub Copilot"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/cursor_dark.svg"><img src="src/ui/openidea/agents/cursor.svg" width="26" height="26" alt="Cursor" title="Cursor"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/agents/antigravity-acp_dark.svg"><img src="src/ui/openidea/agents/antigravity-acp.svg" width="26" height="26" alt="Antigravity" title="Antigravity"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/opencode_dark.svg"><img src="src/ui/openidea/agents/opencode.svg" width="26" height="26" alt="OpenCode" title="OpenCode"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/qwen.svg" width="26" height="26" alt="Qwen Code" title="Qwen Code"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/kimi_dark.svg"><img src="src/ui/openidea/agents/kimi.svg" width="26" height="26" alt="Kimi CLI" title="Kimi CLI"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/kiro.svg" width="26" height="26" alt="Kiro" title="Kiro"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/goose_dark.svg"><img src="src/ui/openidea/agents/goose.svg" width="26" height="26" alt="Goose" title="Goose"></picture> &nbsp;&nbsp;
+  <img src="src/ui/openidea/agents/vibe.svg" width="26" height="26" alt="Mistral Vibe" title="Mistral Vibe"> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/qoder_dark.svg"><img src="src/ui/openidea/agents/qoder.svg" width="26" height="26" alt="Qoder" title="Qoder"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="src/ui/openidea/agents/trae_dark.svg"><img src="src/ui/openidea/agents/trae.svg" width="26" height="26" alt="TRAE" title="TRAE"></picture> &nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset=".github/assets/agents/codebuddy-code_dark.svg"><img src="src/ui/openidea/agents/codebuddy-code.svg" width="26" height="26" alt="CodeBuddy" title="CodeBuddy"></picture>
+</p>
 
-ثبّتها من Settings › Plugins، أو ابدأ إضافتك الخاصة بالأمر
-`openidea-plugin new`، وراجع [كتابة إضافات OpenIDEA](https://openidea.sh/en/plugins/overview).
-واجهة برمجة الإضافات (plugin API) ما زالت في مرحلة المعاينة.
+استخدم حساباتك الحالية مع Claude Code وCodex وGemini CLI وGitHub Copilot وCursor وOpenCode. يمكنك أيضًا إضافة أي وكيل يدعم بروتوكول [ACP](https://agentclientprotocol.com).
 
-## المجتمع
+- **Swarm** — حدّد الهدف للمنسّق ليوزّع العمل على ما يصل إلى ثمانية وكلاء ويرتّب لمراجعة التغييرات قبل دمج الفروع.
+- **المقارنة** — أرسل الطلب نفسه إلى عدة نماذج يعمل كل منها في شجرة عمل مستقلة في Git. قارن النتائج واختر الحل الذي يناسبك.
+- **المراجعة** — استعرض التغييرات لكل مهمة أو جولة محادثة، وعلّق على الفروق بين الملفات وتراجع عن أي تعديل على حدة.
+- **تبديل الوكيل** — ابدأ المحادثة مع Claude Code ثم واصلها مع Codex دون أن تفقد سجلّها.
+- **الجدولة** — شغّل المهام المتكررة على جهازك أو على جهاز بعيد.
 
-- [Discord](https://discord.gg/AsZqMgxZm): للأسئلة والملاحظات وأخبار الإصدارات.
-- يشارك [@l0ng_ai](https://x.com/l0ng_ai) مستجدات تطوير OpenIDEA على X.
-- مجموعة QQ (المعرّف `959996167`)، امسح الرمز للانضمام:
+[المزيد عن وكلاء البرمجة ←](https://openidea.sh/en/guide/agents)
 
-  <img src=".github/assets/qq-group-qr.png" alt="رمز QR لمجموعة OpenIDEA على QQ" width="200">
+## اختبار الأداء
 
-- امسح الرمز وأضفنا على WeChat لتصلك دعوة إلى المجموعة.
+قِسنا الأداء عند فتح [freqtrade](https://github.com/freqtrade/freqtrade)، وهو مشروع بلغة Python يضم نحو 770 ملفًا.
 
-  <img src=".github/assets/wechat-contact.png" alt="رمز QR لإضافة صديق على WeChat" width="200">
+| ظهور النافذة | استقرار استخدام المعالج | الذاكرة (USS) |  الخروج   |
+| :----------: | :---------------------: | :-----------: | :-------: |
+|  **0.9 s**   |        **1.1 s**        |  **169 MB**   | **0.3 s** |
 
-- المساهمة: راجع [CONTRIBUTING.md](CONTRIBUTING.md) و[توثيق المساهمين](https://openidea.sh/en/contribute/setup).
+تمثّل الأرقام وسيط خمس عمليات تشغيل بعد تهيئة ذاكرة التخزين المؤقت على جهاز يعمل بنظام Windows 11 بمعالج AMD ذي 32 نواة وذاكرة بسعة 62 غيغابايت. يشمل استهلاك الذاكرة جميع العمليات الفرعية.
+
+[شغّل الاختبار بنفسك ←](perf/compare)
+
+## التوثيق
+
+تجد على [openidea.sh](https://openidea.sh/en/introduction) أدلة الاستخدام وتفاصيل دعم اللغات وخيارات الإعداد.
+
+هل تريد تطوير إضافة؟ ابدأ من [دليل البدء السريع لحزمة Rust SDK](https://openidea.sh/en/plugins/quickstart). لا تزال واجهة برمجة الإضافات في المرحلة التجريبية.
+
+## المساهمة
+
+يرجى قراءة [دليل المساهمة](CONTRIBUTING.md) قبل فتح طلب سحب.
+
+[إعداد بيئة التطوير](https://openidea.sh/en/contribute/setup) · [الإبلاغ عن خطأ](https://github.com/l0ng-ai/openidea/issues) · [سياسة الأمان](SECURITY.md)
 
 ## الترخيص
 
-[Apache 2.0](LICENSE). الأصول المضمّنة من أطراف ثالثة مذكورة في [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
+[Apache 2.0](LICENSE) · [تراخيص الجهات الخارجية](THIRD_PARTY_LICENSES.md)
 
-<sub>لا يرتبط المشروع بشركة JetBrains. IntelliJ IDEA علامة تجارية لشركة JetBrains s.r.o.</sub>
+---
+
+**انضم إلى مجتمعنا** · [Discord](https://discord.gg/AsZqMgxZm) · [X](https://x.com/l0ng_ai)
 
 </div>
