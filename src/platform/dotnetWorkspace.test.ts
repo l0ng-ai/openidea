@@ -52,7 +52,7 @@ vi.mock("./project", () => ({
   dirname: (p: string) => p.slice(0, p.lastIndexOf("/")),
   useProject: { getState: () => ({ project: null }) },
 }));
-import { dotnetWorkspace } from "./dotnet";
+import { dotnetWorkspace, evaluateProject } from "./dotnet";
 
 const file = (path: string) => ({ name: path.slice(path.lastIndexOf("/") + 1), path, kind: "file" });
 const dir = (path: string) => ({ name: path.slice(path.lastIndexOf("/") + 1), path, kind: "dir" });
@@ -255,4 +255,24 @@ describe(".NET workspace scan", () => {
     await new Promise((resolve) => setTimeout(resolve, 60));
     expect(started).toEqual(["A", "B", "C", "D"]);
   });
+});
+
+it("evaluates the first named framework of a list that starts with a separator", async () => {
+  const asked: string[] = [];
+  host.start.mockImplementation(async (config: { args: string[] }, channel: { onmessage: (c: unknown) => void }) => {
+    const run = asked.length + 1;
+    const framework = config.args.find((a) => a.startsWith("-p:TargetFramework="))?.split("=")[1] ?? "";
+    asked.push(framework);
+    // Without the fix this never ends.
+    if (run > 3) throw new Error("evaluated again and again");
+    const Properties = { MSBuildProjectName: "App", TargetFramework: framework, TargetFrameworks: ";net8.0;net9.0" };
+    setTimeout(() => {
+      channel.onmessage({ kind: "stdout", text: JSON.stringify({ Properties, Items: {} }) });
+      host.listeners.forEach((fn) => fn({ run, code: 0 }));
+    });
+    return { id: run };
+  });
+  const project = await evaluateProject("/repo/App.csproj");
+  expect(asked).toEqual(["", "net8.0"]);
+  expect(project.frameworks).toEqual(["net8.0", "net9.0"]);
 });
