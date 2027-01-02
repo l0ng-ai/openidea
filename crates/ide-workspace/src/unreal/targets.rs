@@ -11,6 +11,7 @@ pub const HOST_PLATFORM: &str = "Win64";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+#[serde(rename = "UnrealTargetKind")]
 pub enum TargetKind {
     Game,
     Editor,
@@ -41,6 +42,7 @@ impl TargetKind {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename = "UnrealConfiguration")]
 pub enum Configuration {
     Debug,
     DebugGame,
@@ -139,6 +141,7 @@ fn comparable(path: &Path) -> PathBuf {
 /// A platform and the configurations a kind of target can be built in for it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+#[serde(rename = "UnrealPlatform")]
 pub struct BuildPlatform {
     pub name: String,
     pub configurations: Vec<Configuration>,

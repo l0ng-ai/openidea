@@ -184,6 +184,8 @@ export function selectedBuildTarget(
   const cmake = cmakeBuildId(selected, configs);
   if (cmake) return { cmake, target: null, name: selected.name };
   const target = targetPathFor(selected, projectRoot, gradleModels);
+  // The title bar's Unreal target is built, whichever configuration is selected.
+  if (target && ["unreal", UNREAL_PROGRAM].includes(selected.kind)) return { cmake: null, target, name: null };
   if (target) return { cmake: null, target, name: selected.name };
   return { cmake: null, target: null, name: null };
 }

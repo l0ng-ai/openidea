@@ -791,6 +791,18 @@ pub async fn cmake_profiles(host: &Host, window: &str) -> IdeResult<CMakeProfile
     .await
 }
 
+/// The targets of the Unreal Engine project in the open folder and what is built; `None` without
+/// C++ code or an engine. Reading them runs nothing; `query` asks UnrealBuildTool, which also
+/// knows the other platforms, and is ignored until the project is trusted.
+#[command(trust = always)]
+pub async fn unreal_targets(host: &Host, window: &str, query: bool) -> IdeResult<Option<compile::UnrealTargets>> {
+    let project = host.project(window)?;
+    let (root, settings) = (project.root.clone(), project.settings.effective());
+    let cache = (query && host.require_trust(window).is_ok()).then(|| project.build_cache_dir());
+    let token = project.closed.clone();
+    blocking(move || compile::unreal_targets(&root, &settings.unreal, cache.as_deref(), &token)).await
+}
+
 /// Settings › CMake › Cache variables: the `CMakeCache.txt` of `build_dir` (relative to the
 /// project, or absolute), empty while that directory is not configured. Reading runs nothing.
 #[command(trust = always)]
@@ -5127,6 +5139,7 @@ ide_command::domain!(
     sbt_unlink_projects,
     toolchain_check,
     toolchains_detect,
+    unreal_targets,
 );
 
 #[cfg(test)]

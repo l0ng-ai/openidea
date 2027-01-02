@@ -34,7 +34,7 @@ pub use structure::{
     structure_war_plan, structure_web_artifacts,
 };
 pub use tsc_watch::{tsc_watch, tsc_watch_roots};
-pub use unreal::{EngineChanges, unreal_clean_plan};
+pub use unreal::{EngineChanges, UnrealTarget, UnrealTargets, unreal_clean_plan, unreal_targets};
 pub use up_to_date::{class_files_stamp, forget_menu_builds, menu_up_to_date, record_menu_build};
 
 use crate::process::{self, Stream};

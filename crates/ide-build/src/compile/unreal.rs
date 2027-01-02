@@ -5,9 +5,11 @@
 //! find out what they would change and stop there, until the user allows it
 //! ([`BuildPlan::allow_engine_changes`]).
 
+use crate::process;
+
 use super::{BuildKind, BuildPlan, BuildStep, BuildSystem, Format};
 use ide_core::settings::UnrealSettings;
-use ide_core::{IdeError, IdeResult};
+use ide_core::{CancellationToken, IdeError, IdeResult};
 use ide_workspace::unreal::{self, engine, targets};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -50,6 +52,92 @@ impl EngineChanges {
         let verb = if self.deletes { "deleting" } else { "changing" };
         format!("Stopped before {verb} files of the Unreal Engine ({})", self.count)
     }
+}
+
+/// The targets of an Unreal Engine project, and what is built.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UnrealTargets {
+    pub targets: Vec<UnrealTarget>,
+    /// The chosen target, platform and configuration, or what replaces a choice that can't be built.
+    pub target: String,
+    pub platform: String,
+    pub configuration: targets::Configuration,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UnrealTarget {
+    pub name: String,
+    pub kind: targets::TargetKind,
+    /// What the engine can build it for.
+    pub platforms: Vec<targets::BuildPlatform>,
+}
+
+/// The targets of the project in `dir`; `None` without C++ code or an engine. With `cache`,
+/// UnrealBuildTool is asked for them and for the platforms whose build tools are there, which runs
+/// the project's C# files. Without it, only the files are read.
+pub fn unreal_targets(
+    dir: &Path,
+    settings: &UnrealSettings,
+    cache: Option<&Path>,
+    cancel: &CancellationToken,
+) -> IdeResult<Option<UnrealTargets>> {
+    let Some(engine) = unreal::detect(dir).and_then(|info| info.engine) else { return Ok(None) };
+    let engine = PathBuf::from(engine.root);
+    let Some(chosen) = targets::chosen(dir, &engine, settings) else { return Ok(None) };
+    let mut listed = targets::declared(dir);
+    let mut platforms = vec![targets::HOST_PLATFORM.to_owned()];
+    if let Some(cache) = cache {
+        let (asked, valid) = rayon::join(
+            || ask_targets(dir, &engine, cache, cancel),
+            || ask(dir, &engine, &["-Mode=ValidatePlatforms", "-AllPlatforms"], cancel),
+        );
+        listed = asked?;
+        platforms = targets::valid_platforms(&valid?);
+    }
+    if !platforms.contains(&chosen.platform) {
+        platforms.push(chosen.platform.clone());
+    }
+    let info = |t: targets::Target| UnrealTarget {
+        platforms: targets::buildable(&engine, t.kind, &platforms),
+        name: t.name,
+        kind: t.kind,
+    };
+    Ok(Some(UnrealTargets {
+        targets: listed.into_iter().map(info).filter(|t| !t.platforms.is_empty()).collect(),
+        target: chosen.target.name,
+        platform: chosen.platform,
+        configuration: chosen.configuration,
+    }))
+}
+
+fn ask_targets(dir: &Path, engine: &Path, cache: &Path, cancel: &CancellationToken) -> IdeResult<Vec<targets::Target>> {
+    let project = unreal::project_file(dir).ok_or_else(|| IdeError::not_found("no Unreal Engine project found"))?;
+    std::fs::create_dir_all(cache)?;
+    let output = cache.join("unreal-targets.json");
+    let (project, written) = (format!("-Project={}", project.display()), format!("-Output={}", output.display()));
+    // Without -IncludeAllTargets, targets that aren't a default one of the project are left out.
+    let args = ["-Mode=QueryTargets", &project, &written, "-IncludeAllTargets", "-DontIncludeProgramTargets"];
+    ask(dir, engine, &args, cancel)?;
+    targets::queried(dir, cache, &std::fs::read_to_string(&output)?)
+        .ok_or_else(|| IdeError::internal("UnrealBuildTool listed no targets"))
+}
+
+/// Runs UnrealBuildTool and returns its output.
+fn ask(dir: &Path, engine: &Path, args: &[&str], cancel: &CancellationToken) -> IdeResult<String> {
+    let script = engine.join("Engine").join("Build").join("BatchFiles").join("Build.bat");
+    let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+    let mut text = String::new();
+    let out = process::run_bounded(&script.to_string_lossy(), &args, dir, &Default::default(), cancel, |_, line| {
+        text.push_str(line);
+        text.push('\n');
+    })?;
+    if out.success {
+        return Ok(text);
+    }
+    let last = text.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("UnrealBuildTool failed");
+    Err(IdeError::internal(last.trim()))
 }
 
 /// Reads from a step's output what it would change in the engine.
@@ -248,7 +336,6 @@ impl BuildPlan {
 mod tests {
     use super::*;
     use crate::BuildModel;
-    use ide_core::CancellationToken;
 
     fn write(path: &Path, text: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -340,6 +427,26 @@ mod tests {
             assert!(steps[1].program.ends_with("UnrealEditor-Cmd.exe"));
             assert_eq!(steps[1].args[1..4], ["-run=Cook", &format!("-TargetPlatform={platform}"), "-SkipZenStore"]);
         }
+    }
+
+    #[test]
+    fn the_targets_are_listed_with_what_is_chosen() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = project(temp.path(), false);
+        let listed = |settings: &UnrealSettings| {
+            unreal_targets(&root, settings, None, &CancellationToken::new()).unwrap().unwrap()
+        };
+        let android = UnrealSettings { target: "Probe".into(), platform: "Android".into(), ..Default::default() };
+        for (settings, target, platforms) in
+            [(UnrealSettings::default(), "ProbeEditor", vec!["Win64"]), (android, "Probe", vec!["Win64", "Android"])]
+        {
+            let found = listed(&settings);
+            assert_eq!((found.target.as_str(), found.platform.as_str()), (target, *platforms.last().unwrap()));
+            assert_eq!(found.targets[0].platforms.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), platforms);
+            assert_eq!(found.targets[1].platforms.len(), 1);
+        }
+        std::fs::remove_dir_all(root.join("Source")).unwrap();
+        assert_eq!(unreal_targets(&root, &UnrealSettings::default(), None, &CancellationToken::new()).unwrap(), None);
     }
 
     #[test]

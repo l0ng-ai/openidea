@@ -3983,6 +3983,18 @@ export const commands = {
 	 *  through Editor reloads, publishes failed tests to Problems and returns the completed run.
 	 */
 	unityRunTests: (mode: UnityTestMode, filter: string | null, request: RequestId) => typedError<UnityTestRun, IdeError>(__TAURI_INVOKE("unity_run_tests", { mode, filter, request })),
+	/**
+	 *  The targets of the Unreal Engine project in the open folder and what is built; `None` without
+	 *  C++ code or an engine. Reading them runs nothing; `query` asks UnrealBuildTool, which also
+	 *  knows the other platforms, and is ignored until the project is trusted.
+	 */
+	unrealTargets: (query: boolean) => typedError<{
+	targets: UnrealTarget[],
+	/**  The chosen target, platform and configuration, or what replaces a choice that can't be built. */
+	target: string,
+	platform: string,
+	configuration: Configuration,
+} | null, IdeError>(__TAURI_INVOKE("unreal_targets", { query })),
 	vcsAcceptConflictSide: (paths: string[], side: ConflictSide) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_accept_conflict_side", { paths, side })),
 	vcsAddToIgnore: (paths: string[], destination: IgnoreDestination) => typedError<IpcPath[], IdeError>(__TAURI_INVOKE("vcs_add_to_ignore", { paths, destination })),
 	vcsAddWorktree: (repo: string | null, path: string, commitish: string, newBranch: string | null, copyConfig: boolean | null, setup: {
@@ -10285,6 +10297,8 @@ export type ComposerInstallState = {
 	root: IpcPath,
 	reason: ComposerInstall,
 };
+
+export type Configuration = "Debug" | "DebugGame" | "Development" | "Test" | "Shipping";
 
 /**  Read-only CPU / memory limits read from `devcontainer.json` (`runArgs`) or Compose. */
 export type ConfiguredResourceLimits = {
@@ -25752,6 +25766,8 @@ export type TableSort = {
 	descending: boolean,
 };
 
+export type TargetKind = "game" | "editor" | "client" | "server" | "program";
+
 /**  A long-running background task shown in the status bar. */
 export type TaskId = number;
 
@@ -26913,6 +26929,12 @@ export type UnrealEngine = {
 	root: string,
 };
 
+/**  A platform and the configurations a kind of target can be built in for it. */
+export type UnrealPlatform = {
+	name: string,
+	configurations: Configuration[],
+};
+
 export type UnrealProjectInfo = {
 	/**
 	 *  The engine the project builds against. `None` means none could be located, which is the
@@ -26932,6 +26954,22 @@ export type UnrealSettings = {
 	configuration?: string,
 	/**  The name UnrealBuildTool uses (`Win64`, `Android`). */
 	platform?: string,
+};
+
+export type UnrealTarget = {
+	name: string,
+	kind: TargetKind,
+	/**  What the engine can build it for. */
+	platforms: UnrealPlatform[],
+};
+
+/**  The targets of an Unreal Engine project, and what is built. */
+export type UnrealTargets = {
+	targets: UnrealTarget[],
+	/**  The chosen target, platform and configuration, or what replaces a choice that can't be built. */
+	target: string,
+	platform: string,
+	configuration: Configuration,
 };
 
 /**  A file waiting for `p4 resolve`. */
