@@ -1,8 +1,11 @@
-//! The display the user last worked on, on Windows. The window-state plugin restores only the
-//! maximized and full-screen flags there (`window_state_flags`), so without this every project
-//! window that opens at launch, or after the last one closed, lands on the primary display.
+//! The display the user last worked on, on Windows. The window-state plugin restores size,
+//! maximized and full-screen there (`window_state_flags`), but not position, so without this
+//! every project window that opens at launch, or after the last one closed, lands on the
+//! primary display.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::path::Path;
 
 /// A display by its physical position and size in the virtual screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,12 +28,57 @@ fn centred(origin: (f64, f64), area: (f64, f64), size: (f64, f64)) -> (f64, f64)
     (origin.0 + ((area.0 - size.0) / 2.0).max(0.0), origin.1 + ((area.1 - size.1) / 2.0).max(0.0))
 }
 
+/// Saved inner size in physical pixels, when the window-state file has a usable one for `label`.
+/// Width or height 0 means the previous Windows flags never stored a size.
+fn saved_physical_size(state: &Value, label: &str) -> Option<(u32, u32)> {
+    let entry = state.get(label)?;
+    let width = u32::try_from(entry.get("width")?.as_u64()?).ok()?;
+    let height = u32::try_from(entry.get("height")?.as_u64()?).ok()?;
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+fn logical_size(physical: (u32, u32), scale: f64) -> (f64, f64) {
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    (f64::from(physical.0) / scale, f64::from(physical.1) / scale)
+}
+
+/// `.window-state.json` entries written while Windows skipped `SIZE` have width and height 0.
+/// Restoring those would shrink the window to nothing, so fill them with the default frame.
+pub(crate) fn fill_missing_sizes(path: &Path, width: u32, height: u32) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(path) else { return };
+    let Ok(mut state) = serde_json::from_str::<Value>(&text) else { return };
+    let Some(windows) = state.as_object_mut() else { return };
+    let mut changed = false;
+    for entry in windows.values_mut() {
+        let Some(entry) = entry.as_object_mut() else { continue };
+        let saved_width = entry.get("width").and_then(Value::as_u64).unwrap_or(0);
+        let saved_height = entry.get("height").and_then(Value::as_u64).unwrap_or(0);
+        if saved_width == 0 || saved_height == 0 {
+            entry.insert("width".into(), Value::from(width));
+            entry.insert("height".into(), Value::from(height));
+            changed = true;
+        }
+    }
+    if changed && let Ok(text) = serde_json::to_vec_pretty(&state) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+pub(crate) fn read_saved_physical_size(path: &Path, label: &str) -> Option<(u32, u32)> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let state = serde_json::from_str::<Value>(&text).ok()?;
+    saved_physical_size(&state, label)
+}
+
 #[cfg(windows)]
-pub use native::{place, remember};
+pub use native::{apply_saved_size, place, remember};
 
 #[cfg(windows)]
 mod native {
-    use super::{Display, centred, find};
+    use super::{Display, centred, find, logical_size, read_saved_physical_size};
     use parking_lot::Mutex;
     use std::path::PathBuf;
     use tauri::{AppHandle, Manager, Monitor, Runtime, Window, utils::config::WindowConfig};
@@ -76,23 +124,44 @@ mod native {
         }
     }
 
+    /// Restored size from the window-state file, in the logical pixels `WindowConfig` uses.
+    /// Applied before placement so a centred window is centred at the size it will keep.
+    pub fn apply_saved_size<R: Runtime>(app: &AppHandle<R>, config: &mut WindowConfig, scale: f64) {
+        let Some(path) = ide_host::data_dirs::config_dir(&app.config().identifier)
+            .ok()
+            .map(|dir| dir.join(tauri_plugin_window_state::DEFAULT_FILENAME))
+        else {
+            return;
+        };
+        let Some(physical) = read_saved_physical_size(&path, &config.label) else { return };
+        (config.width, config.height) = logical_size(physical, scale);
+    }
+
     /// Where a new project window opens: the saved display when it is still connected, else the
     /// primary one. A window without a position of its own (not cascaded from another window) is
     /// centred on it. Returns the display, whose work area sizes the window.
     pub fn place<R: Runtime>(app: &AppHandle<R>, config: &mut WindowConfig) -> Option<Monitor> {
         let primary = app.primary_monitor().ok().flatten();
         if config.x.is_some() {
+            if let Some(monitor) = &primary {
+                apply_saved_size(app, config, monitor.scale_factor());
+            }
             return primary;
         }
         let connected = app.available_monitors().unwrap_or_default();
         let displays: Vec<Display> = connected.iter().map(display).collect();
         let Some(monitor) = saved(app).and_then(|s| find(&displays, s)).map(|i| connected[i].clone()) else {
+            if let Some(monitor) = &primary {
+                apply_saved_size(app, config, monitor.scale_factor());
+            }
             return primary;
         };
         if primary.as_ref().is_some_and(|p| display(p) == display(&monitor)) {
+            apply_saved_size(app, config, monitor.scale_factor());
             return primary;
         }
         let scale = monitor.scale_factor();
+        apply_saved_size(app, config, scale);
         let area = monitor.work_area();
         let origin = area.position.to_logical::<f64>(scale);
         let size = area.size.to_logical::<f64>(scale);
@@ -131,5 +200,36 @@ mod tests {
     fn the_saved_display_round_trips_through_json() {
         let text = serde_json::to_string(&SECOND).unwrap();
         assert_eq!(serde_json::from_str::<Display>(&text).unwrap(), SECOND);
+    }
+
+    #[test]
+    fn restored_size_comes_from_the_window_state_file() {
+        let state = serde_json::json!({
+            "main": { "width": 1600, "height": 900, "maximized": false },
+            "project-2": { "width": 0, "height": 0, "maximized": true }
+        });
+        assert_eq!(saved_physical_size(&state, "main"), Some((1600, 900)));
+        assert_eq!(saved_physical_size(&state, "project-2"), None);
+        assert_eq!(saved_physical_size(&state, "missing"), None);
+        assert_eq!(logical_size((1600, 900), 1.25), (1280.0, 720.0));
+    }
+
+    #[test]
+    fn missing_saved_sizes_are_filled_and_real_sizes_kept() {
+        let dir = std::env::temp_dir().join(format!("openidea-window-size-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(".window-state.json");
+        std::fs::write(
+            &path,
+            r#"{
+              "main": { "width": 0, "height": 0, "maximized": true },
+              "project-2": { "width": 1280, "height": 720, "maximized": false }
+            }"#,
+        )
+        .unwrap();
+        fill_missing_sizes(&path, 1440, 900);
+        assert_eq!(read_saved_physical_size(&path, "main"), Some((1440, 900)));
+        assert_eq!(read_saved_physical_size(&path, "project-2"), Some((1280, 720)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
