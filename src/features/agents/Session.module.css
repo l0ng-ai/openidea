@@ -917,7 +917,8 @@
 .stream ::highlight(agent-find) {
   background-color: var(--bg-text-search-result);
 }
-.stream ::highlight(agent-find-current) {
+.stream ::highlight(agent-find-current),
+.stream ::highlight(agent-search-hit) {
   background-color: var(--bg-text-search-result-current);
 }
 

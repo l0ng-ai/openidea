@@ -211,12 +211,33 @@ for (const theme of ["light", "dark"] as const) {
     await rankedPanel.getByRole("option").first().click();
     await expect(editor.getByText("Increased retry_backoff_ms to 500ms for transient pool resets.")).toBeVisible();
 
-    // Scattered keywords with 0 exact on-screen matches auto-open the ranked panel; Esc closes it first.
+    // Scattered keywords with 0 exact matches keep "0 results" and stay collapsed until ArrowDown / button click.
     await findInput.fill("subagent upper");
-    await expect(rankedPanel).toBeVisible();
-    await expect(rankedPanel).toContainText("No exact matches on screen");
-    await findInput.press("Escape");
+    await expect(editor.getByText("0 results")).toBeVisible();
+    await expect(rankedToggle).toHaveText("1");
     await expect(rankedPanel).toBeHidden();
-    await expect(findInput).toBeVisible();
+
+    // Opening with ArrowDown shows "No exact matches"; Enter jumps into the subagent and highlights matched words.
+    await findInput.press("ArrowDown");
+    await expect(rankedPanel).toBeVisible();
+    await expect(rankedPanel).toContainText("No exact matches");
+    await findInput.press("Enter");
+    await expect(editor.getByText("Subagent verified retry_backoff_ms upper bound.")).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          Array.from(CSS.highlights.get("agent-search-hit") ?? []).map((range) => {
+            const live = document.createRange();
+            live.setStart(range.startContainer, range.startOffset);
+            live.setEnd(range.endContainer, range.endOffset);
+            return live.toString();
+          }),
+        ),
+      )
+      .toEqual(["Subagent", "upper"]);
+
+    // Closing FindBar clears the post-jump term highlights.
+    await editor.getByRole("textbox", { name: "Find in Conversation" }).press("Escape");
+    await expect.poll(() => page.evaluate(() => CSS.highlights.get("agent-search-hit")?.size ?? 0)).toBe(0);
   });
 }

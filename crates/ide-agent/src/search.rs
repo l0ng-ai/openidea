@@ -4,6 +4,7 @@
 //! only source: a search first reads the ones changed since the last search, so saving a
 //! conversation does no work for the index, and the database can be deleted at any time.
 
+use crate::model::AgentEntry;
 use ide_core::{IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -113,13 +114,20 @@ impl HistoryIndex {
 
     /// The messages of `task_id` and its subagents with every word of `query`, best match first.
     /// Updates only `task_id` in the index so searching one conversation never waits for the rest
-    /// of the store.
-    pub async fn search_task(&self, task_id: &str, query: &str, limit: u32) -> IdeResult<AgentTaskSearchResult> {
+    /// of the store. When `live` is provided (for an in-flight turn not yet flushed to disk), those
+    /// messages are indexed directly into `task_id` so the list stays current while streaming.
+    pub async fn search_task(
+        &self,
+        task_id: &str,
+        live: Option<Vec<Message>>,
+        query: &str,
+        limit: u32,
+    ) -> IdeResult<AgentTaskSearchResult> {
         if !is_valid_task_id(task_id) || limit == 0 {
             return Ok(Default::default());
         }
         let Some(expression) = match_expression(query) else { return Ok(Default::default()) };
-        let indexing = tokio::time::timeout(REFRESH_WAIT, self.refresh_task(task_id)).await.is_err();
+        let indexing = tokio::time::timeout(REFRESH_WAIT, self.refresh_task(task_id, live)).await.is_err();
         let (match_count, hits) = match self.read_task(task_id, &expression, query, limit).await {
             Ok(found) => found,
             Err(_) if indexing => (0, Vec::new()),
@@ -141,14 +149,14 @@ impl HistoryIndex {
         let _ = update.await;
     }
 
-    /// Indexes only `task_id` if its saved files changed since the last search.
-    async fn refresh_task(&self, task_id: &str) {
+    /// Indexes only `task_id` from `live` (if in flight) or its saved files if they changed.
+    async fn refresh_task(&self, task_id: &str, live: Option<Vec<Message>>) {
         let writing = self.writing.clone().lock_owned().await;
         let store = self.store.clone();
         let task_id = task_id.to_owned();
         let update = tokio::spawn(async move {
             let _writing = writing;
-            if let Err(e) = update_task(&store, &task_id).await {
+            if let Err(e) = update_task(&store, &task_id, live).await {
                 tracing::warn!("indexing agent conversation {task_id}: {e}");
             }
         });
@@ -382,11 +390,20 @@ async fn update(store: &Path) -> sqlx::Result<()> {
     db.close().await
 }
 
-async fn update_task(store: &Path, task_id: &str) -> sqlx::Result<()> {
+async fn update_task(store: &Path, task_id: &str, live: Option<Vec<Message>>) -> sqlx::Result<()> {
     if !is_valid_task_id(task_id) {
         return Ok(());
     }
     let path = store.join(FILE);
+    if let Some(messages) = live {
+        if messages.is_empty() && !path.exists() {
+            return Ok(());
+        }
+        let mut db = open(&path).await?;
+        // Use a non-file stamp so disk searches re-sync once the turn finishes and persists.
+        replace_task(&mut db, task_id, Some("live"), messages).await?;
+        return db.close().await;
+    }
     let file = {
         let store = store.to_owned();
         let task_id = task_id.to_owned();
@@ -533,12 +550,37 @@ fn task_files(store: &Path) -> Vec<TaskFile> {
     files.into_iter().map(|(_, file)| file).collect()
 }
 
-struct Message {
+pub(crate) struct Message {
     /// Empty for the task's own conversation.
     subagent: String,
     entry: u32,
     user: bool,
     text: String,
+}
+
+/// Extracts indexable user and agent messages from loaded in-memory timelines, matching [`read_messages`].
+pub(crate) fn messages_from_entries<'a>(timelines: impl Iterator<Item = (&'a str, &'a [AgentEntry])>) -> Vec<Message> {
+    let mut messages = Vec::new();
+    for (subagent, entries) in timelines {
+        for (entry, item) in entries.iter().enumerate() {
+            let (user, raw) = match item {
+                AgentEntry::User { text, .. } => (true, text.as_str()),
+                AgentEntry::Agent { text, .. } => (false, text.as_str()),
+                _ => continue,
+            };
+            if raw.trim().is_empty() {
+                continue;
+            }
+            let end = raw.floor_char_boundary(MAX_TEXT_BYTES);
+            messages.push(Message {
+                subagent: subagent.to_owned(),
+                entry: entry as u32,
+                user,
+                text: raw[..end].to_owned(),
+            });
+        }
+    }
+    messages
 }
 
 /// The parts of a task file that are searched; tool output, images and diffs are skipped unread.
@@ -968,7 +1010,7 @@ mod tests {
 
         let index = index(dir.path());
         let found = loop {
-            let res = index.search_task("a", "cache utility", 2).await.unwrap();
+            let res = index.search_task("a", None, "cache utility", 2).await.unwrap();
             if !res.indexing {
                 break res;
             }
@@ -976,7 +1018,7 @@ mod tests {
         assert_eq!(found.match_count, 4);
         assert_eq!(found.hits.len(), 2);
 
-        let all = index.search_task("a", "cache utility", 20).await.unwrap();
+        let all = index.search_task("a", None, "cache utility", 20).await.unwrap();
         assert_eq!(all.match_count, 4);
         assert_eq!(all.hits.len(), 4);
         let places: Vec<_> = all.hits.iter().map(|h| (h.subagent_id.as_deref(), h.entry_index, h.kind)).collect();
@@ -992,8 +1034,8 @@ mod tests {
         assert_eq!(indexed_tasks, ["a"]);
 
         // Invalid or traversal task IDs safely return empty.
-        assert_eq!(index.search_task("../a", "cache utility", 20).await.unwrap().match_count, 0);
-        assert_eq!(index.search_task("", "cache utility", 20).await.unwrap().match_count, 0);
+        assert_eq!(index.search_task("../a", None, "cache utility", 20).await.unwrap().match_count, 0);
+        assert_eq!(index.search_task("", None, "cache utility", 20).await.unwrap().match_count, 0);
 
         // Updating task `a`'s subagent sidecar refreshes on the next single-task search.
         let sidecar_a2 = json!({
@@ -1006,13 +1048,24 @@ mod tests {
         });
         std::fs::write(dir.path().join("a.subagents"), sidecar_a2.to_string()).unwrap();
         let updated = loop {
-            let res = index.search_task("a", "timeout backoff", 20).await.unwrap();
+            let res = index.search_task("a", None, "timeout backoff", 20).await.unwrap();
             if !res.indexing {
                 break res;
             }
         };
         assert_eq!(updated.match_count, 1);
         assert_eq!(updated.hits[0].subagent_id.as_deref(), Some("sub-explore"));
+
+        // Live in-memory messages while a turn is still streaming are searchable before disk save,
+        // and the next disk search cleanly re-syncs once the turn is idle.
+        let live_entries =
+            [AgentEntry::Agent { text: "streaming live_token_xyz before persist".into(), sent_ms: None }];
+        let live = messages_from_entries(std::iter::once(("", live_entries.as_slice())));
+        let streamed = index.search_task("a", Some(live), "live_token_xyz", 20).await.unwrap();
+        assert_eq!(streamed.match_count, 1);
+        assert_eq!(streamed.hits[0].entry_index, 0);
+        let synced = index.search_task("a", None, "live_token_xyz", 20).await.unwrap();
+        assert_eq!(synced.match_count, 0);
     }
 
     /// `OPENIDEA_SEARCH_STORE=<store> cargo test -p ide-agent --lib search::tests::measure -- --ignored --nocapture`

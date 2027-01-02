@@ -8,14 +8,18 @@ import { FindBar } from "./FindBar";
 function renderFindBar({
   streamText = "Cache utility overview and cache utility sizing curve",
   initialQuery = "",
+  refreshKey = "0",
   subagentTitles = new Map([["sub-explore", "Explore"]]),
   onJumpHit = vi.fn(),
+  onQueryChange = vi.fn(),
   onClose = vi.fn(),
 }: {
   streamText?: string;
   initialQuery?: string;
+  refreshKey?: string;
   subagentTitles?: ReadonlyMap<string, string>;
   onJumpHit?: (hit: AgentSearchHit, query: string) => void;
+  onQueryChange?: (query: string) => void;
   onClose?: () => void;
 } = {}) {
   const streamRef = createRef<HTMLDivElement>();
@@ -26,14 +30,16 @@ function renderFindBar({
         focus={1}
         initialQuery={initialQuery}
         taskId="task-1"
+        refreshKey={refreshKey}
         subagentTitles={subagentTitles}
         onJumpHit={onJumpHit}
+        onQueryChange={onQueryChange}
         onClose={onClose}
       />
       <div ref={streamRef}>{streamText}</div>
     </div>,
   );
-  return { ...rendered, onJumpHit, onClose };
+  return { ...rendered, streamRef, onJumpHit, onQueryChange, onClose };
 }
 
 describe("FindBar FTS5 session search", () => {
@@ -93,7 +99,7 @@ describe("FindBar FTS5 session search", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it("auto-opens ranked panel when exact search misses, and Escape closes panel before FindBar", async () => {
+  it("never auto-opens on exact miss, keeps 0 results, and opens via button or ArrowDown with Escape stack", async () => {
     const hits: AgentSearchHit[] = [
       {
         subagentId: "sub-explore",
@@ -112,14 +118,24 @@ describe("FindBar FTS5 session search", () => {
       data: { matchCount: 1, hits, indexing: false },
     });
 
-    const { onClose } = renderFindBar({ streamText: "Unrelated visible turn text" });
+    const { onClose, onJumpHit } = renderFindBar({ streamText: "Unrelated visible turn text" });
     const input = screen.getByLabelText("Find in Conversation");
     fireEvent.change(input, { target: { value: "cache sizing timeout" } });
     await wait(200);
 
-    expect(screen.getByText("0 on screen")).toBeInTheDocument();
+    // Keeps "0 results" and stays closed until the user clicks the count button or presses ArrowDown.
+    expect(screen.getByText("0 results")).toBeInTheDocument();
+    expect(screen.getByTestId("find-ranked-toggle")).toHaveTextContent("1");
+    expect(screen.queryByTestId("find-ranked-panel")).not.toBeInTheDocument();
+
+    // Enter with the panel closed still belongs to exact stepping, not jumping.
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onJumpHit).not.toHaveBeenCalled();
+
+    // Clicking the button opens the panel with "No exact matches".
+    fireEvent.click(screen.getByTestId("find-ranked-toggle"));
     expect(screen.getByTestId("find-ranked-panel")).toBeInTheDocument();
-    expect(screen.getByText("No exact matches on screen")).toBeInTheDocument();
+    expect(screen.getByText("No exact matches")).toBeInTheDocument();
 
     // First Escape collapses only the dropdown; second Escape closes FindBar.
     fireEvent.keyDown(input, { key: "Escape" });
@@ -130,25 +146,50 @@ describe("FindBar FTS5 session search", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps ranked panel collapsed when opened with a pre-seeded initialQuery", async () => {
-    const hits: AgentSearchHit[] = [
-      {
-        subagentId: null,
-        entryIndex: 0,
-        kind: "user",
-        snippet: "cache sizing timeout",
-        highlights: [{ start: 0, end: 5 }],
-      },
-    ];
-    vi.spyOn(commands, "agentSearchTask").mockResolvedValue({
-      status: "ok",
-      data: { matchCount: 1, hits, indexing: false },
-    });
+  it("refreshes the ranked count as refreshKey advances while streaming", async () => {
+    const spy = vi
+      .spyOn(commands, "agentSearchTask")
+      .mockResolvedValueOnce({
+        status: "ok",
+        data: {
+          matchCount: 1,
+          hits: [{ subagentId: null, entryIndex: 0, kind: "user", snippet: "cache v1", highlights: [] }],
+          indexing: false,
+        },
+      })
+      .mockResolvedValueOnce({
+        status: "ok",
+        data: {
+          matchCount: 2,
+          hits: [
+            { subagentId: null, entryIndex: 0, kind: "user", snippet: "cache v1", highlights: [] },
+            { subagentId: null, entryIndex: 1, kind: "agent", snippet: "cache v2", highlights: [] },
+          ],
+          indexing: false,
+        },
+      });
 
-    renderFindBar({ streamText: "No literal substring here", initialQuery: "cache sizing timeout" });
+    const { rerender, streamRef, onJumpHit, onClose } = renderFindBar({ refreshKey: "1" });
+    const input = screen.getByLabelText("Find in Conversation");
+    fireEvent.change(input, { target: { value: "cache" } });
     await wait(200);
-
     expect(screen.getByTestId("find-ranked-toggle")).toHaveTextContent("1");
-    expect(screen.queryByTestId("find-ranked-panel")).not.toBeInTheDocument();
+
+    rerender(
+      <div>
+        <FindBar
+          streamRef={streamRef}
+          focus={1}
+          taskId="task-1"
+          refreshKey="2"
+          onJumpHit={onJumpHit}
+          onClose={onClose}
+        />
+        <div ref={streamRef}>Cache utility overview</div>
+      </div>,
+    );
+    await wait(1100);
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("find-ranked-toggle")).toHaveTextContent("2");
   });
 });

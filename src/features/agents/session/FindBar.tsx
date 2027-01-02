@@ -31,16 +31,20 @@ export function FindBar({
   focus,
   initialQuery = "",
   taskId,
+  refreshKey,
   subagentTitles,
   onJumpHit,
+  onQueryChange,
   onClose,
 }: {
   streamRef: RefObject<HTMLDivElement | null>;
   focus: number;
   initialQuery?: string;
   taskId?: string;
+  refreshKey?: string | number;
   subagentTitles?: ReadonlyMap<string, string>;
   onJumpHit?: (hit: AgentSearchHit, query: string) => void;
+  onQueryChange?: (trimmedQuery: string) => void;
   onClose: () => void;
 }) {
   const tx = useTx();
@@ -51,28 +55,22 @@ export function FindBar({
   const listRef = useRef<HTMLDivElement>(null);
   const panelId = useId();
   const [query, setQuery] = useState(initialQuery);
-  const [userEdited, setUserEdited] = useState(false);
   const [ranges, setRanges] = useState<Range[]>([]);
-  const [exactSettledQuery, setExactSettledQuery] = useState("");
   const [current, setCurrent] = useState(0);
-  const [manualPanel, setManualPanel] = useState<{ query: string; open: boolean } | null>(null);
+  const [panelRequested, setPanelRequested] = useState(false);
   const [selectedHit, setSelectedHit] = useState(0);
   /** Runs the search that is still waiting. */
   const searchNow = useRef<(() => Range[]) | null>(null);
 
   const trimmed = query.trim();
   const ftsEnabled = visible && Boolean(taskId && onJumpHit);
-  const fts = useTaskSearch(taskId, query, ftsEnabled);
+  const fts = useTaskSearch(taskId, query, ftsEnabled, refreshKey);
   const ftsCurrent = fts.settledQuery === trimmed;
   const ftsHits = ftsCurrent ? fts.hits : [];
   const ftsMatchCount = ftsCurrent ? fts.matchCount : 0;
   const ftsIndexing = fts.indexing;
   const hasRankedHits = ftsHits.length > 0;
-  const exactReady = exactSettledQuery === trimmed;
-  const exactMissWithRanked = exactReady && ranges.length === 0 && hasRankedHits;
-  const autoOpen = userEdited && exactMissWithRanked;
-  const wantPanelOpen = manualPanel?.query === trimmed ? manualPanel.open : autoOpen;
-  const panelOpen = wantPanelOpen && (hasRankedHits || ftsIndexing);
+  const panelOpen = panelRequested && isSearchQueryActive(trimmed) && (hasRankedHits || ftsIndexing);
   const showRankedButton = ftsEnabled && isSearchQueryActive(trimmed) && (ftsMatchCount > 0 || ftsIndexing);
   const activeHitIndex = ftsHits.length ? Math.min(selectedHit, ftsHits.length - 1) : -1;
 
@@ -86,7 +84,6 @@ export function FindBar({
     const stream = streamRef.current;
     if (!stream || !visible || !trimmed) {
       setRanges([]);
-      setExactSettledQuery("");
       return;
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -96,7 +93,6 @@ export function FindBar({
       searchNow.current = null;
       const found = findRanges(stream, trimmed);
       setRanges(found);
-      setExactSettledQuery(trimmed);
       return found;
     };
     const searchIn = (ms: number) => {
@@ -143,12 +139,12 @@ export function FindBar({
     if (!panelOpen) return;
     const onPointerDown = (event: PointerEvent) => {
       if (!wrapRef.current?.contains(event.target as Node)) {
-        setManualPanel({ query: trimmed, open: false });
+        setPanelRequested(false);
       }
     };
     document.addEventListener("pointerdown", onPointerDown, true);
     return () => document.removeEventListener("pointerdown", onPointerDown, true);
-  }, [panelOpen, trimmed]);
+  }, [panelOpen]);
 
   useEffect(() => {
     if (!panelOpen || activeHitIndex < 0) return;
@@ -166,10 +162,11 @@ export function FindBar({
     revealRange(found[next]!, stream);
   };
   const jumpToHit = (hit: AgentSearchHit) => {
-    setManualPanel({ query: trimmed, open: false });
+    setPanelRequested(false);
     onJumpHit?.(hit, trimmed);
   };
   const close = () => {
+    setPanelRequested(false);
     onClose();
     streamRef.current?.focus();
   };
@@ -191,9 +188,10 @@ export function FindBar({
           value={query}
           onChange={(v) => {
             setQuery(v);
-            setUserEdited(true);
             setCurrent(0);
             setSelectedHit(0);
+            if (!isSearchQueryActive(v)) setPanelRequested(false);
+            onQueryChange?.(v.trim());
           }}
           aria-label={tx("Find in Conversation")}
           placeholder={tx("Find in conversation")}
@@ -201,7 +199,7 @@ export function FindBar({
           trailing={
             trimmed ? (
               <span className={styles.findCount}>
-                {ranges.length ? `${index + 1}/${ranges.length}` : hasRankedHits ? tx("0 on screen") : tx("0 results")}
+                {ranges.length ? `${index + 1}/${ranges.length}` : tx("0 results")}
               </span>
             ) : null
           }
@@ -209,7 +207,7 @@ export function FindBar({
             if (e.key === "ArrowDown" && hasRankedHits) {
               e.preventDefault();
               if (!panelOpen) {
-                setManualPanel({ query: trimmed, open: true });
+                setPanelRequested(true);
                 setSelectedHit(0);
               } else {
                 setSelectedHit((n) => (n + 1) % ftsHits.length);
@@ -227,7 +225,7 @@ export function FindBar({
             } else if (e.key === "Escape") {
               e.preventDefault();
               e.stopPropagation();
-              if (panelOpen) setManualPanel({ query: trimmed, open: false });
+              if (panelOpen) setPanelRequested(false);
               else close();
             }
           }}
@@ -242,7 +240,7 @@ export function FindBar({
             aria-controls={panelId}
             data-testid="find-ranked-toggle"
             onClick={() => {
-              setManualPanel({ query: trimmed, open: !panelOpen });
+              setPanelRequested((open) => !open);
               setSelectedHit(0);
               input.current?.focus();
             }}
@@ -272,9 +270,9 @@ export function FindBar({
         <div id={panelId} className={styles.findRankedPanel} data-testid="find-ranked-panel">
           <div className={styles.findRankedHeader}>
             <span className={styles.findRankedTitle}>
-              {exactMissWithRanked ? (
+              {ranges.length === 0 && hasRankedHits ? (
                 <>
-                  <span>{tx("No exact matches on screen")}</span>
+                  <span>{tx("No exact matches")}</span>
                   <span aria-hidden="true">·</span>
                   <strong>{rankedSummary}</strong>
                 </>

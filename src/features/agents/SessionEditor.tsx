@@ -373,7 +373,7 @@ function TaskSession({
             traceEntry={shown && !view && typeof jump?.target === "number" ? jump.target : undefined}
             searchJump={
               shown && searchJump && (searchJump.subagent ?? null) === view
-                ? { entryIndex: searchJump.entryIndex, seq: searchJump.seq }
+                ? { entryIndex: searchJump.entryIndex, query: searchJump.query, seq: searchJump.seq }
                 : null
             }
             initialFindQuery={lastFindQuery}
