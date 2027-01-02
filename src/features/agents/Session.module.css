@@ -769,7 +769,6 @@
   font-size: var(--fs-small);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  cursor: pointer;
 }
 .findRankedToggle:hover {
   background: var(--bg-hover);
@@ -859,7 +858,6 @@
   font-family: inherit;
   font-size: var(--fs-small);
   text-align: left;
-  cursor: pointer;
 }
 .findRankedRow:hover {
   background: var(--bg-tree-hover);
