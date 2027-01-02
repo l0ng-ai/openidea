@@ -15,6 +15,8 @@ pub struct Project {
     pub test: bool,
     /// A .NET Aspire AppHost: it starts the other services and serves the Aspire Dashboard.
     pub aspire_host: bool,
+    /// Classic ASP.NET application served at an HTTP localhost URL by IIS Express.
+    pub iis_express_port: Option<u16>,
 }
 
 #[derive(Default)]
@@ -178,7 +180,21 @@ fn parse_project_tags(tags: &[Element]) -> Option<Project> {
     let aspire_host = flag("IsAspireHost").unwrap_or_else(|| {
         uses_sdk("Aspire.AppHost.Sdk") || packages.iter().any(|p| p.eq_ignore_ascii_case("Aspire.Hosting.AppHost"))
     });
-    Some(Project { executable, frameworks, test, aspire_host })
+    let iis_express_port = if !web
+        && flag("UseIISExpress") == Some(true)
+        && property("TargetFrameworkVersion").is_some_and(|v| v.starts_with("v4."))
+        && tags.iter().any(|t| {
+            t.name == "Import"
+                && t.attrs.get("Project").is_some_and(|p| p.ends_with("Microsoft.WebApplication.targets"))
+        }) {
+        property("IISUrl")
+            .and_then(|url| url.strip_prefix("http://localhost:"))
+            .and_then(|port| port.trim_end_matches('/').parse().ok())
+            .filter(|port| *port != 0)
+    } else {
+        None
+    };
+    Some(Project { executable, frameworks, test, aspire_host, iis_express_port })
 }
 
 /// A package only a test project references: the test SDK, or a test framework's main package.
@@ -356,6 +372,21 @@ pub fn resolve(root: &Path, mut config: RunConfig) -> IdeResult<RunConfig> {
             crate::process::resolve_launch_executable(root, &config, &host)?
         };
         config.extras.params.insert("profileExecutable".into(), host.to_string_lossy().into_owned());
+    } else if config.command == "dotnet"
+        && config.extras.include_system_env
+        && !config.env.keys().any(|k| k.eq_ignore_ascii_case("PATH"))
+    {
+        let search = ide_core::tool_path::search_path_in(&cwd);
+        let primary = ide_core::process::find_executable("dotnet", &search);
+        if let Some(local) = ide_core::tool_path::local_dotnet(&cwd, primary.as_deref()) {
+            let bin = local.parent().unwrap();
+            config.env.entry("DOTNET_ROOT".into()).or_insert_with(|| bin.to_string_lossy().into_owned());
+            let dirs = std::iter::once(bin.to_owned()).chain(std::env::split_paths(&search));
+            if let Ok(path) = std::env::join_paths(dirs) {
+                config.env.insert("PATH".into(), path.to_string_lossy().into_owned());
+            }
+            config.command = local.to_string_lossy().into_owned();
+        }
     }
     config.extras.params.insert("project".into(), project.to_string_lossy().into_owned());
     config.extras.params.insert("profileArgs".into(), expand(profile.command_line_args));

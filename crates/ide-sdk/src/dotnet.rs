@@ -44,7 +44,9 @@ pub struct DotnetStatus {
 /// What `dotnet` makes of the project in `root`.
 pub fn status(root: &Path) -> DotnetStatus {
     let path = ide_core::tool_path::search_path_in(root);
-    status_with(root, ide_core::process::find_executable("dotnet", &path).as_deref())
+    let primary = ide_core::process::find_executable("dotnet", &path);
+    let local = ide_core::tool_path::local_dotnet(root, primary.as_deref());
+    status_with(root, local.or(primary).as_deref())
 }
 
 fn status_with(root: &Path, dotnet: Option<&Path>) -> DotnetStatus {

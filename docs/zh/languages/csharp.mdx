@@ -32,6 +32,8 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 需要安装 [.NET SDK](https://dotnet.microsoft.com/download)，并确保 `dotnet` 在 `PATH` 上。IDE 的构建、测试和包管理命令都通过它执行，语言服务器也用它安装。
 
+如果 `PATH` 中找不到 `dotnet`，或它无法根据项目的 `global.json` 选出 SDK，OpenIDEA 在显示项目 SDK 设置、构建和运行时还会检查 `~/.dotnet`（Windows 上为 `%USERPROFILE%\.dotnet`）。只有该安装的 `dotnet --version` 在项目目录中执行成功时才会使用它，不会修改系统 `PATH`。
+
 没有安装语言服务器时，打开 C# 或 F# 文件会弹出“Roslyn (C#) 未安装”（或 FsAutoComplete）的通知，点 **安装** 即可。SDK 低于 .NET 10 时，安装会说明这一点并建议改装 csharp-ls。也可以在 **设置 › 语言和框架 › 语言服务器** 中安装。
 
 | 工具           | 安装方式                                                                                                       |
@@ -94,6 +96,8 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 - **输出** 区域显示命令输出。
 
 ## 运行
+
+对于 ASP.NET Core，与项目同名且指定了 `applicationUrl` 的 `Project` 启动配置排在普通运行配置之前。在 Windows 上，启用了 `UseIISExpress` 且使用 HTTP localhost 根网址的传统 ASP.NET Framework 4.x Web 应用会获得 **IIS Express** 运行配置。已保存的同名配置优先。对于 .NET Framework 4.5，请安装 Visual Studio 2019、ASP.NET Web 工具和目标包。
 
 OpenIDEA 会为找到的 C#、F# 和 Visual Basic 项目（`.csproj`、`.fsproj`、`.vbproj`，包括通过 `.sln` / `.slnx` 找到的）生成运行配置：
 

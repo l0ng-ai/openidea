@@ -93,6 +93,40 @@ pub fn find_command(command: &str, search: &OsStr, root: &Path) -> Option<PathBu
     dirs.into_iter().find_map(|dir| names.iter().map(|name| dir.join(name)).find(|p| is_executable(p)))
 }
 
+/// For trusted project commands only: `global.json` may itself point at project code.
+/// Let the CLI evaluate SDK version, roll-forward and prerelease rules in the actual cwd.
+pub fn local_dotnet(dir: &Path, primary: Option<&Path>) -> Option<PathBuf> {
+    use crate::cli_process::{CliTool, Decoding};
+
+    let local = std::env::home_dir()?.join(".dotnet").join(if cfg!(windows) { "dotnet.exe" } else { "dotnet" });
+    if !is_executable(&local) || primary == Some(&local) {
+        return None;
+    }
+    let resolves = |exe: &Path| {
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg("--version").current_dir(dir).env("DOTNET_NOLOGO", "1").env("DOTNET_CLI_TELEMETRY_OPTOUT", "1");
+        CliTool::new("dotnet", Decoding::Utf8Lossy)
+            .max_output(65536)
+            .run(cmd, std::time::Duration::from_secs(30), None)
+            .is_ok_and(|out| out.success)
+    };
+    select_local_dotnet(dir, primary, local, resolves)
+}
+
+fn select_local_dotnet(
+    dir: &Path,
+    primary: Option<&Path>,
+    local: PathBuf,
+    resolves: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    if let Some(exe) = primary
+        && (!dir.ancestors().any(|p| p.join("global.json").is_file()) || resolves(exe))
+    {
+        return None;
+    }
+    resolves(&local).then_some(local)
+}
+
 const GH_FALLBACK_PATHS: &[&str] = if cfg!(windows) {
     &[r"C:\Program Files\GitHub CLI\gh.exe"]
 } else {
@@ -224,6 +258,22 @@ pub fn version_key(name: &str) -> Vec<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_dotnet_only_replaces_an_unusable_host() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("app");
+        let local = root.path().join("local");
+        let primary = root.path().join("system");
+        std::fs::write(root.path().join("global.json"), r#"{"sdk":{"version":"8.0.427"}}"#).unwrap();
+        let select =
+            |host, compatible: &Path| super::select_local_dotnet(&dir, host, local.clone(), |exe| exe == compatible);
+        assert_eq!(select(Some(&primary), &local).as_ref(), Some(&local));
+        assert_eq!(select(None, &local).as_ref(), Some(&local));
+        assert_eq!(select(Some(&primary), &primary), None);
+        assert_eq!(select(Some(&primary), &dir), None);
+        assert_eq!(super::select_local_dotnet(&dir, Some(&primary), local.clone(), |_| true), None);
+    }
 
     #[test]
     fn commands_resolve_on_path_and_explicit_paths_under_root() {

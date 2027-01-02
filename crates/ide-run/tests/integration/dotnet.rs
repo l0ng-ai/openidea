@@ -96,6 +96,43 @@ fn testing_platform_projects_are_test_projects_without_the_test_sdk() {
 }
 
 #[test]
+fn classic_web_application_uses_its_iis_port_not_dotnet_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let xml = r#"<Project><PropertyGroup><TargetFrameworkVersion>v4.5</TargetFrameworkVersion>
+        <UseIISExpress>true</UseIISExpress><IISUrl>http://localhost:4110/</IISUrl></PropertyGroup>
+        <Import Project="$(VSToolsPath)\WebApplications\Microsoft.WebApplication.targets"/></Project>"#;
+    assert_eq!(parse_project(xml).unwrap().iis_express_port, Some(4110));
+    for invalid in ["0", "70000", "4110/virtual", "4110;cmd"] {
+        assert_eq!(parse_project(&xml.replace("4110", invalid)).unwrap().iis_express_port, None);
+    }
+    write(tmp.path(), "Site/Site.csproj", xml);
+    let configs = detect(tmp.path());
+    if cfg!(windows) {
+        assert_eq!(configs[0].name, "Site (IIS Express)");
+        assert_eq!(configs[0].env["OPENIDEA_IIS_PORT"], "4110");
+        assert!(configs[0].extras.before_launch.is_empty());
+    } else {
+        assert!(configs.is_empty());
+    }
+}
+
+#[test]
+fn web_profile_named_after_the_project_precedes_the_unconfigured_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "Web/Web.csproj", r#"<Project Sdk="Microsoft.NET.Sdk.Web"/>"#);
+    write(
+        tmp.path(),
+        "Web/Properties/launchSettings.json",
+        r#"{"profiles":{"Web":{"commandName":"Project","applicationUrl":"http://localhost:5000"}}}"#,
+    );
+    let configs = detect(tmp.path());
+    assert_eq!(configs[0].name, "Web: Web");
+    assert_eq!(configs[1].args.last().unwrap(), "--no-launch-profile");
+    let run = resolve(tmp.path(), configs[0].clone()).unwrap();
+    assert_eq!(run.env["ASPNETCORE_URLS"], "http://localhost:5000");
+}
+
+#[test]
 fn profiles_filter_and_preserve_launch_properties() {
     let p = parse_profiles(PROFILES);
     assert_eq!(p.keys().map(String::as_str).collect::<Vec<_>>(), ["http", "https"]);
