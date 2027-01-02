@@ -245,6 +245,22 @@ pub fn free_port() -> std::io::Result<u16> {
     Ok(listener.local_addr()?.port())
 }
 
+/// Polls loopback (`127.0.0.1` and `::1`) until `port` accepts a TCP connection or `timeout` elapses.
+pub async fn wait_loopback_port(port: u16, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok()
+            || tokio::net::TcpStream::connect((std::net::Ipv6Addr::LOCALHOST, port)).await.is_ok()
+        {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
 static TOOLS_ROOT: parking_lot::RwLock<Option<PathBuf>> = parking_lot::RwLock::new(None);
 
 /// The IDE's managed tools directory (ide-tools); adapters installed there win over `PATH`.
@@ -1925,5 +1941,14 @@ mod tests {
             "Only one usage of each socket address (protocol/network address/port) is normally permitted."
         )));
         assert!(!is_port_race(&IdeError::unavailable("failed to start codelldb: file not found")));
+    }
+
+    #[tokio::test]
+    async fn wait_loopback_port_reports_whether_a_debug_agent_is_listening() {
+        let open = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = open.local_addr().unwrap().port();
+        assert!(wait_loopback_port(port, Duration::from_millis(2000)).await);
+        drop(open);
+        assert!(!wait_loopback_port(free_port().unwrap(), Duration::from_millis(200)).await);
     }
 }

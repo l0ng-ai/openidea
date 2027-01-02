@@ -1076,6 +1076,28 @@ it("stops the waiting Python container if attaching fails", async () => {
   expect(ipc.runStop).toHaveBeenCalledWith(9);
 });
 
+it("keeps the plugin run alive and reports failure when attach fails with keepProcessOnFailure", async () => {
+  useProject.setState({ project: { root: "/p" } as never });
+  ipc.runStop.mockClear();
+  ipc.debugStart.mockResolvedValueOnce({
+    status: "error",
+    error: { kind: "internal", message: "connection refused" },
+  } as never);
+  const onAttachError = vi.fn();
+  await executeAction("debug.attach", {
+    name: "plugin-app",
+    adapter: "debugpy",
+    hostName: "127.0.0.1",
+    port: 5678,
+    remoteRoot: "/p",
+    process: 9,
+    keepProcessOnFailure: true,
+    onAttachError,
+  });
+  expect(ipc.runStop).not.toHaveBeenCalled();
+  expect(onAttachError).toHaveBeenCalled();
+});
+
 it("reports Java Debug save failures and does not start the adapter", async () => {
   const notify = vi.fn();
   provideNotificationService({ notify });

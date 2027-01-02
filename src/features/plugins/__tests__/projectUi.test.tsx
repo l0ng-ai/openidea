@@ -129,6 +129,36 @@ it("acknowledges database connection only after the normal project action succee
   );
 });
 
+it("routes the debugger attach through the normal run action", async () => {
+  const run = vi.fn().mockResolvedValue(undefined);
+  dispose = registerAction({ id: "run.pluginAttach", title: "Attach Debugger to Plugin Run", run });
+  const answerCommand = vi.fn().mockResolvedValue(true);
+  setPluginsBackend({ ...createMemoryPluginsBackend(), answerCommand });
+  handleRuntimeEvent({
+    type: "windowRequest",
+    pluginId: "p",
+    requestId: "attach",
+    request: { kind: "attachDebugger", run: "7", debugger: "java", port: 8000, timeoutMs: 30000, module: null },
+  });
+  await waitFor(() => expect(answerCommand).toHaveBeenCalledWith("attach", { kind: "value", value: null }));
+  expect(run).toHaveBeenCalledWith(
+    expect.objectContaining({ arg: { run: "7", kind: "java", port: 8000, timeoutMs: 30000, module: null } }),
+  );
+  run.mockRejectedValueOnce(new Error("No active run '9'"));
+  handleRuntimeEvent({
+    type: "windowRequest",
+    pluginId: "p",
+    requestId: "attach-failed",
+    request: { kind: "attachDebugger", run: "9", debugger: "go", port: 2345, timeoutMs: null, module: null },
+  });
+  await waitFor(() =>
+    expect(answerCommand).toHaveBeenCalledWith("attach-failed", {
+      kind: "failed",
+      value: "Error: No active run '9'",
+    }),
+  );
+});
+
 const comparison = {
   repository: "/work/repo",
   left: "1".repeat(40),

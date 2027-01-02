@@ -320,6 +320,8 @@ export interface JavaAttachTarget {
   module: string;
   hostName: string;
   port: number;
+  /** How long java-debug keeps retrying the connect while the JVM starts (default 30 s). */
+  timeout?: number;
 }
 
 export function isJavaAttachTarget(
@@ -330,6 +332,7 @@ export function isJavaAttachTarget(
 
 /** Attach request for a JVM listening with a JDWP agent. */
 export async function javaAttachConfig(target: JavaAttachTarget, root: string): Promise<LaunchConfig> {
+  const timeout = target.timeout ?? 30_000;
   const cwd = target.module ? join(root, target.module) : root;
   if (await moduleHasKotlinSources(cwd)) {
     return {
@@ -340,7 +343,7 @@ export async function javaAttachConfig(target: JavaAttachTarget, root: string): 
       args: [],
       cwd,
       env: {},
-      extraJson: JSON.stringify({ projectRoot: cwd, hostName: target.hostName, port: target.port, timeout: 30_000 }),
+      extraJson: JSON.stringify({ projectRoot: cwd, hostName: target.hostName, port: target.port, timeout }),
     };
   }
   if ((await call(commands.javaDebugAdapter(target.module))) === JAVA_ANALYZER_ADAPTER) {
@@ -352,7 +355,7 @@ export async function javaAttachConfig(target: JavaAttachTarget, root: string): 
       args: [],
       cwd,
       env: {},
-      extraJson: JSON.stringify({ projectRoot: cwd, hostName: target.hostName, port: target.port, timeout: 30_000 }),
+      extraJson: JSON.stringify({ projectRoot: cwd, hostName: target.hostName, port: target.port, timeout }),
     };
   }
   const port = await debugServer(target.module);
@@ -372,7 +375,7 @@ export async function javaAttachConfig(target: JavaAttachTarget, root: string): 
       debugServer: port,
       hostName: target.hostName,
       port: target.port,
-      timeout: 30_000,
+      timeout,
       projectName: project,
     }),
   };

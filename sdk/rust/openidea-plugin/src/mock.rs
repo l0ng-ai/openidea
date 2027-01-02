@@ -348,6 +348,8 @@ struct State {
     configuration_runs: Vec<(String, String, Vec<String>, bool)>,
     configuration_run_options: Vec<(String, String, Vec<String>, crate::RunStartOptions, crate::OutputMode)>,
     stopped_runs: Vec<String>,
+    /// Each `host::attach_debugger` call (API 1.28).
+    attached_debuggers: Vec<(String, String, u16, crate::RunAttachOptions)>,
     saved_run_configs: BTreeMap<String, crate::RunConfigDraft>,
     opened_edit_configs: Vec<Option<String>>,
     refreshed_run_configurations: Vec<Option<String>>,
@@ -1254,6 +1256,10 @@ impl MockHost {
     /// Run ids stopped via `host::stop_run` (API 1.21).
     pub fn stopped_runs(&self) -> Vec<String> {
         self.state.borrow().stopped_runs.clone()
+    }
+    /// `(run id, kind, port, options)` of each `host::attach_debugger` call (API 1.28).
+    pub fn attached_debuggers(&self) -> Vec<(String, String, u16, crate::RunAttachOptions)> {
+        self.state.borrow().attached_debuggers.clone()
     }
     /// Saved configurations created/updated via `host::upsert_run_configuration` (API 1.21).
     pub fn saved_run_configs(&self) -> BTreeMap<String, crate::RunConfigDraft> {
@@ -4664,6 +4670,39 @@ pub mod current {
                 return Err(Error::NotFound(format!("no active run `{id}`")));
             }
             s.stopped_runs.push(id.to_owned());
+            Ok(())
+        })
+    }
+    pub fn attach_debugger(id: &str, kind: &str, port: u16, options: &crate::RunAttachOptions) -> Result<(), Error> {
+        with(|s| {
+            if s.stopped_runs.iter().any(|run_id| run_id == id)
+                || !s.configuration_runs.iter().any(|(run_id, ..)| run_id == id)
+            {
+                return Err(Error::NotFound(format!("no active run `{id}`")));
+            }
+            if !matches!(kind, "java" | "python" | "go") {
+                return Err(Error::Invalid(format!("unknown debugger kind `{kind}`: java, python or go")));
+            }
+            if port == 0 {
+                return Err(Error::Invalid("invalid debug port".into()));
+            }
+            if let Some(t) = options.timeout_ms
+                && !(1000..=60000).contains(&t)
+            {
+                return Err(Error::Invalid("timeout must be 1 to 60 seconds".into()));
+            }
+            if let Some(m) = options.module.as_deref()
+                && (m.trim().is_empty()
+                    || m.contains('\0')
+                    || m.starts_with('/')
+                    || m.starts_with('\\')
+                    || m.as_bytes().get(1) == Some(&b':')
+                    || std::path::Path::new(m).is_absolute()
+                    || std::path::Path::new(m).components().any(|c| matches!(c, std::path::Component::ParentDir)))
+            {
+                return Err(Error::Invalid("invalid module directory".into()));
+            }
+            s.attached_debuggers.push((id.to_owned(), kind.to_owned(), port, options.clone()));
             Ok(())
         })
     }

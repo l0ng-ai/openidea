@@ -5084,6 +5084,60 @@ impl bindings::openidea::plugin::run::Host for StoreData {
             .map_err(to_wit))
     }
 
+    fn attach_debugger(
+        &mut self,
+        id: String,
+        kind: String,
+        port: u16,
+        options: bindings::openidea::plugin::run::AttachOptions,
+    ) -> Fallible<()> {
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        if id.trim().is_empty() || id.len() > MAX_TITLE || id.contains('\0') {
+            return Ok(Err(wit::Error::Invalid("invalid run id".into())));
+        }
+        if !matches!(kind.as_str(), "java" | "python" | "go") {
+            return Ok(Err(wit::Error::Invalid(format!("unknown debugger kind `{kind}`: java, python or go"))));
+        }
+        if port == 0 {
+            return Ok(Err(wit::Error::Invalid("invalid debug port".into())));
+        }
+        let module = match options.module.as_deref() {
+            Some(m)
+                if m.trim().is_empty()
+                    || m.len() > MAX_TITLE
+                    || m.contains('\0')
+                    || m.starts_with('/')
+                    || m.starts_with('\\')
+                    || m.as_bytes().get(1) == Some(&b':')
+                    || std::path::Path::new(m).is_absolute()
+                    || std::path::Path::new(m).components().any(|c| matches!(c, std::path::Component::ParentDir)) =>
+            {
+                return Ok(Err(wit::Error::Invalid("invalid module directory".into())));
+            }
+            _ => options.module,
+        };
+        let timeout_ms = match options.timeout_ms {
+            Some(t) if !(1000..=60000).contains(&t) => {
+                return Ok(Err(wit::Error::Invalid("timeout must be 1 to 60 seconds".into())));
+            }
+            _ => options.timeout_ms,
+        };
+        Ok(self
+            .host
+            .attach_debugger(
+                self.invocation.client.as_deref().unwrap(),
+                &id,
+                &kind,
+                port,
+                crate::PluginAttachOptions { timeout_ms, module },
+                &self.cancel.token(),
+                self.remaining(),
+            )
+            .map_err(to_wit))
+    }
+
     fn upsert_configuration(&mut self, draft: bindings::openidea::plugin::run::RunConfigDraft) -> Fallible<String> {
         if let Err(e) = self.require_window() {
             return Ok(Err(e));

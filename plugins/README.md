@@ -619,6 +619,18 @@ file or touches the filesystem, and returns `None` for plain text and unknown pa
 no capability and works from providers, commands, activation and background/timer calls. See
 _Embedded languages_ for using it to choose an injection's language.
 
+`host::attach_debugger(id, kind, port, &RunAttachOptions)` (`run.attach-debugger`, API 1.28)
+attaches the IDE debugger to a loopback debug port opened by one of the plugin's own active runs:
+`kind` `"java"` for a JVM listening for JDWP (`-agentlib:jdwp=…,server=y`), `"python"` for
+`debugpy --listen`, and `"go"` for a Delve `--headless` server. The port is contacted on loopback
+(`127.0.0.1` / `::1`) only; `timeout_ms` (1–60 s) keeps waiting while the process starts (`None`
+connects right away), and `module` names the project-relative module directory whose sources
+breakpoints map to when the debugger cannot infer them. `id` is a run id returned by
+`host::start_run` or reported by `run-started` for one of this plugin's own configurations. The
+debug session follows the run (`host::stop_run` ends both; detaching leaves the run running).
+Only callable from a window command or event on a trusted project; requires no capability beyond
+what `host::start_run` needs.
+
 ### API 1.27
 
 **Editor syntax context (API 1.27, `events`).** Subscribe to `editor-context-changed` to observe the focused file's primary insertion point entering code, a comment, a string, an unknown/unparsed region, or a different document language. The SDK delivers `Event::Other { kind, data }`; JSON example: `{"path":"src/main.rs","context":"comment","language":"rust","documentVersion":4}`. The path is relative to the invoking project, and the revision is the visible editor model's change counter, not a saved-file or server version. Do not compare revisions across document opens. A Markdown fence or other embedded language does not change the document language. No text, key, caret position or selection is included. No permissions for executing programs, changing input sources or observing keyboard input are required.

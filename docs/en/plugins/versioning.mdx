@@ -58,6 +58,8 @@ Optional `definition-origin-provider` export (`Providers::definition_origin`, `r
 
 `editor.language-for-path` (`host::language_for_path`) returns the language id the IDE assigns to an arbitrary path by file name and extension only (including user File Types and enabled plugins), or `None` for plain text and unknown paths, without reading the file or requiring trust. See [Embedded languages](/en/plugins/guides/language-features#embedded-languages-injections).
 
+`run.attach-debugger` (`host::attach_debugger`) attaches the IDE debugger to a loopback debug port opened by one of the plugin's own active runs (`"java"` for JDWP, `"python"` for `debugpy --listen`, `"go"` for Delve `--headless`) on a trusted project, with optional `timeout-ms` (1–60 s) and `module`. The debug session follows the run (`run.stop` ends both; detaching leaves the run running).
+
 The full list of what each version added is in [`plugins/README.md`](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md).
 
 ## Declaring what you need

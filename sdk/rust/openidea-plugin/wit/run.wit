@@ -28,6 +28,22 @@ interface run {
     /// Stops an active run started from one of this plugin's configurations (API 1.21).
     /// Only from a window command/event.
     stop: func(id: string) -> result<_, error>;
+    /// Per-call options for `attach-debugger` (API 1.28).
+    record attach-options {
+        /// How long the debugger may take to connect while the process starts
+        /// (1 s to 60 s; `none`: the debugger connects once, right away).
+        timeout-ms: option<u32>,
+        /// Directory (relative to the project root) of the module whose sources
+        /// the breakpoints map to, when the debugger cannot infer it.
+        module: option<string>,
+    }
+    /// Attaches the IDE debugger to a loopback debug port one of this plugin's runs opened
+    /// (API 1.28): `kind` "java" for a JVM listening for JDWP (`-agentlib:jdwp=…,server=y`),
+    /// "python" for `debugpy --listen`, "go" for a Delve `--headless` server. The port is
+    /// contacted on loopback (`127.0.0.1` / `::1`) only; `timeout-ms` keeps trying while the
+    /// process starts. The debug session follows the run: `stop` ends both, and detaching
+    /// leaves the run running. Only from a window command or event.
+    attach-debugger: func(id: string, kind: string, port: u16, options: attach-options) -> result<_, error>;
     /// Payload for `upsert-configuration` (API 1.21).
     record run-config-draft {
         /// Existing saved config id to update (`none` creates a new configuration).

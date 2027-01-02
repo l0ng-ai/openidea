@@ -118,6 +118,17 @@ describe("Stop on an Xcode Debug run", () => {
     expect(runStop).toHaveBeenCalledWith(session.runId);
   });
 
+  it("ends the debug session attached to a plugin run before stopping the process", async () => {
+    const attached = debugOf(7);
+    const other = debugOf(8);
+    useDebugRunSessions.setState({ serviceSessions: [attached, other] });
+    useRun.setState({ sessions: [{ ...session, config: { ...config, kind: "plugin" } }] });
+    await stopSession("s1");
+    expect(attached.stop).toHaveBeenCalledWith({ stopProcess: false });
+    expect(other.stop).not.toHaveBeenCalled();
+    expect(runStop).toHaveBeenCalledWith(session.runId);
+  });
+
   it("leaves other kinds' debug sessions to the process exit", async () => {
     const attached = debugOf(7);
     useDebugRunSessions.setState({ serviceSessions: [attached] });

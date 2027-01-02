@@ -926,4 +926,9 @@ pub enum WindowRequest {
     /// Run, debug, or save a Maven goal configuration in the invoking window (API 1.23).
     #[serde(rename_all = "camelCase")]
     MavenRun { pom: String, goals: Vec<String>, debug: bool, name: Option<String>, save_configuration: bool },
+    /// Attach this window's debugger to the loopback debug port of this plugin's run (API 1.28):
+    /// `debugger` "java" (JDWP), "python" (debugpy) or "go" (Delve); `timeout_ms` caps the wait
+    /// for the port to open while the process starts; `module` maps breakpoints' sources.
+    #[serde(rename_all = "camelCase")]
+    AttachDebugger { run: String, debugger: String, port: u16, timeout_ms: Option<u32>, module: Option<String> },
 }

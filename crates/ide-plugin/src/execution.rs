@@ -266,6 +266,16 @@ pub struct PluginRunStartOptions {
     pub output_mode: Option<PluginOutputMode>,
 }
 
+/// Per-call options for `run.attach-debugger` (API 1.28).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginAttachOptions {
+    /// How long the debugger may take to connect while the process starts (1 s to 60 s).
+    pub timeout_ms: Option<u32>,
+    /// Module directory (relative to the project root) whose sources breakpoints map to.
+    pub module: Option<String>,
+}
+
 /// PluginRunConfiguration data exchanged with the IDE.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

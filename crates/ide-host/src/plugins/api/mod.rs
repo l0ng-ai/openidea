@@ -3247,6 +3247,61 @@ impl HostApi for PluginApi {
         Ok(())
     }
 
+    fn attach_debugger(
+        &self,
+        client: &str,
+        id: &str,
+        kind: &str,
+        port: u16,
+        options: ide_plugin::PluginAttachOptions,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<(), HostError> {
+        self.require_api("`run.attach-debugger`", 28)?;
+        let root = self.shared.project_of(client).ok_or(HostError::Invalid("no project in this window".into()))?;
+        if !self.shared.workspace().is_some_and(|w| w.trusted(&root)) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        let target_id = {
+            let ops = self.shared.operations.lock();
+            ops.get(id)
+                .filter(|op| {
+                    op.plugin == self.id()
+                        && op.client == client
+                        && !op.closed
+                        && matches!(op.kind, super::execution::OperationKind::Run { .. })
+                })
+                .map(|op| op.run.map_or_else(|| id.to_owned(), |r| r.0.to_string()))
+        }
+        .or_else(|| {
+            let runs = self.shared.active_plugin_runs.lock();
+            runs.values()
+                .find(|r| {
+                    r.plugin == self.id()
+                        && r.client == client
+                        && !r.killed
+                        && (format!("run-{}", r.run_id.0) == id || r.run_id.0.to_string() == id)
+                })
+                .map(|r| r.run_id.0.to_string())
+        });
+        let Some(target_id) = target_id else {
+            return Err(HostError::NotFound(format!("no active run `{id}`")));
+        };
+        let _ = self.window_request(
+            client,
+            super::WindowRequest::AttachDebugger {
+                run: target_id,
+                debugger: kind.to_owned(),
+                port,
+                timeout_ms: options.timeout_ms,
+                module: options.module,
+            },
+            cancel,
+            timeout,
+        )?;
+        Ok(())
+    }
+
     fn upsert_run_configuration(
         &self,
         client: &str,

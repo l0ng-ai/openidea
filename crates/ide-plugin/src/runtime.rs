@@ -375,6 +375,20 @@ pub trait HostApi: Send + Sync {
     ) -> Result<(), HostError> {
         Err(HostError::NotFound("run configuration unavailable".into()))
     }
+    /// Attaches the IDE debugger to a loopback debug port one of this plugin's runs opened (API 1.28).
+    #[allow(clippy::too_many_arguments)]
+    fn attach_debugger(
+        &self,
+        _client: &str,
+        _id: &str,
+        _kind: &str,
+        _port: u16,
+        _options: crate::PluginAttachOptions,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<(), HostError> {
+        Err(HostError::NotFound("run configuration unavailable".into()))
+    }
     /// Creates or updates a saved run configuration of one of this plugin's own types (API 1.21).
     fn upsert_run_configuration(
         &self,

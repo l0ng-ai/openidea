@@ -93,15 +93,17 @@ impl PluginWorkspace for TestWorkspace {
 
     fn run_configuration(&self, _client: &str, plugin: &str, id: &str) -> Result<ide_run::RunConfig, HostError> {
         if !(plugin == "execution" && matches!(id, "detected" | "dynamic" | "built")
-            || plugin == "api14" && id == "tests")
+            || plugin == "api14" && id == "tests"
+            || plugin == "test.run-attach" && id == "server")
         {
             return Err(HostError::NotFound(id.into()));
         }
+        let command = if plugin == "test.run-attach" { "attach-tool" } else { "execution-tool" };
         Ok(ide_run::RunConfig {
             id: format!("plugin:{plugin}:{id}"),
             name: "Tests".into(),
             kind: "plugin".into(),
-            command: "execution-tool".into(),
+            command: command.into(),
             args: vec!["test".into()],
             cwd: Some(self.root.clone().into()),
             env: Default::default(),
@@ -11450,4 +11452,183 @@ fn document_sessions_fixture_loads_saves_and_releases_slot_on_close() {
 
     // The close action must release the content tab slot.
     assert!(send("req-after-close", "save", "stale").is_err());
+}
+
+#[cfg(unix)]
+fn run_attach_fixture() -> Arc<Fixture> {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Arc::new(fixture(Limits::default()));
+    f.install(&sample("run-attach"));
+    std::fs::write(f.project.join("run-attach.marker"), "").unwrap();
+    let executable = f._tmp.path().join("attach-bin");
+    std::fs::write(&executable, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    f.host.choose_program("test.run-attach", "process:attach-tool", Some(&f.project), Some(&executable)).unwrap();
+    f
+}
+
+#[cfg(unix)]
+fn run_attach_request(
+    f: &Arc<Fixture>,
+    command: &str,
+    arg: Option<&str>,
+    answer: Option<CommandAnswer>,
+) -> Result<(String, WindowRequest), String> {
+    let command = command.to_owned();
+    let cmd = command.clone();
+    let arg = arg.map(str::to_owned);
+    let runner = f.clone();
+    let worker = std::thread::spawn(move || runner.run("test.run-attach", &command, arg.as_deref()));
+    let mut request = None;
+    assert!(eventually(|| {
+        for (client, event) in f.take_events() {
+            if client.as_deref() == Some("main")
+                && let PluginEvent::WindowRequest { request_id, request: req, .. } = event
+            {
+                request = Some((request_id, req));
+            }
+        }
+        request.is_some() || worker.is_finished()
+    }));
+    if request.is_none() {
+        let res = worker.join().unwrap();
+        panic!("command {cmd} finished without WindowRequest: {res:?}");
+    }
+    let (request_id, request) = request.unwrap();
+    assert!(!f.host.answer_command("second", &request_id, CommandAnswer::Value(None)));
+    if !request_id.is_empty() {
+        let reply = answer.unwrap_or(CommandAnswer::Value(None));
+        assert!(f.host.answer_command("main", &request_id, reply));
+    }
+    let result = worker.join().unwrap();
+    match result {
+        Ok(id) => Ok((id.unwrap_or_default(), request)),
+        Err(e) => {
+            let _ = request;
+            Err(e)
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn run_attach_fixture_attaches_to_own_run_and_refuses_foreign_stopped_and_invalid_calls() {
+    let f = run_attach_fixture();
+    let (run, request) = run_attach_request(&f, "run", Some("server --debug-port 8000"), None).unwrap();
+    assert!(
+        matches!(request, WindowRequest::Run { config, debug: false, .. } if config.args == ["test", "--debug-port", "8000"])
+    );
+
+    let (_, req) = run_attach_request(&f, "attach", Some(&format!("{run} java 8000 30000 src/main")), None).unwrap();
+    let WindowRequest::AttachDebugger { run: attach_run, debugger, port, timeout_ms, module } = req else {
+        panic!("expected AttachDebugger request, got {req:?}");
+    };
+    assert_eq!(attach_run, run);
+    assert_eq!((debugger.as_str(), port, timeout_ms, module.as_deref()), ("java", 8000, Some(30000), Some("src/main")));
+
+    let (_, req) = run_attach_request(&f, "attach", Some(&format!("{run} python 5678")), None).unwrap();
+    assert!(matches!(
+        req,
+        WindowRequest::AttachDebugger { debugger, port: 5678, timeout_ms: None, module: None, .. }
+            if debugger == "python"
+    ));
+
+    let (_, req) = run_attach_request(&f, "attach", Some(&format!("{run} go 2345 15000")), None).unwrap();
+    assert!(matches!(
+        req,
+        WindowRequest::AttachDebugger { debugger, port: 2345, timeout_ms: Some(15000), module: None, .. }
+            if debugger == "go"
+    ));
+
+    let err = run_attach_request(
+        &f,
+        "attach",
+        Some(&format!("{run} go 2345 15000")),
+        Some(CommandAnswer::Failed("Nothing is listening on 127.0.0.1:2345".into())),
+    )
+    .unwrap_err();
+    assert!(err.contains("Nothing is listening on 127.0.0.1:2345"), "{err}");
+
+    assert!(f.run("test.run-attach", "attach", Some("missing java 8000")).unwrap_err().contains("no active run"));
+
+    let foreign_pkg = f._tmp.path().join("run-attach-foreign");
+    copy_dir(&sample("run-attach"), &foreign_pkg);
+    let foreign_manifest = foreign_pkg.join("plugin.toml");
+    let foreign_toml =
+        std::fs::read_to_string(&foreign_manifest).unwrap().replace("test.run-attach", "test.run-attach-other");
+    std::fs::write(&foreign_manifest, foreign_toml).unwrap();
+    f.install(&foreign_pkg);
+    let foreign = f
+        .host
+        .run_command(
+            "test.run-attach-other",
+            "attach",
+            Some(&format!("{run} java 8000")),
+            Invocation { client: Some("main".into()), ..f.inv() },
+        )
+        .unwrap_err();
+    assert!(foreign.message.contains("no active run"), "{:?}", foreign.message);
+
+    let other_window = f
+        .host
+        .run_command(
+            "test.run-attach",
+            "attach",
+            Some(&format!("{run} java 8000")),
+            Invocation { client: Some("second".into()), ..f.inv() },
+        )
+        .unwrap_err();
+    assert!(other_window.message.contains("no active run"), "{:?}", other_window.message);
+
+    let no_window = f
+        .host
+        .run_command(
+            "test.run-attach",
+            "attach",
+            Some(&format!("{run} java 8000")),
+            Invocation { client: None, ..f.inv() },
+        )
+        .unwrap_err();
+    assert!(no_window.message.contains("window"), "{:?}", no_window.message);
+
+    for bad in [
+        format!("{run} dotnet 8000"),
+        format!("{run} java 0"),
+        format!("{run} java 8000 500"),
+        format!("{run} java 8000 60001"),
+        format!("{run} java 8000 5000 /etc"),
+        format!("{run} java 8000 5000 ../outside"),
+    ] {
+        let err = f.run("test.run-attach", "attach", Some(&bad)).unwrap_err();
+        assert!(err.contains("invalid") || err.contains("unknown") || err.contains("timeout"), "{bad}: {err}");
+    }
+
+    let mut untrusted = TestWorkspace::new(&f.project);
+    Arc::get_mut(&mut untrusted).unwrap().trusted = false;
+    f.host.set_workspace(Some(untrusted));
+    let denied = f.run("test.run-attach", "attach", Some(&format!("{run} java 8000"))).unwrap_err();
+    assert!(denied.contains("not trusted"), "{denied}");
+    f.host.set_workspace(Some(f.workspace.clone()));
+
+    run_attach_request(&f, "stop", Some(&run), None).unwrap();
+    assert!(f.host.finish_operation("main", &run, Some(0), true));
+    let stopped = f.run("test.run-attach", "attach", Some(&format!("{run} java 8000"))).unwrap_err();
+    assert!(stopped.contains("no active run"), "{stopped}");
+}
+
+#[test]
+fn attach_debugger_requires_api_1_28() {
+    let f = fixture(Limits::default());
+    let pkg = f._tmp.path().join("run-attach-127");
+    copy_dir(&sample("run-attach"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let text = text.replace("engines.openidea = \"^1.28\"", "engines.openidea = \"^1.27\"");
+    std::fs::write(&manifest, text).unwrap();
+    f.install(&pkg);
+    let err = f.run("test.run-attach", "attach", Some("x java 8000")).unwrap_err();
+    assert!(err.contains("set engines.openidea"), "{err}");
+    assert!(err.contains("1.28"), "{err}");
+    let info = f.host.info_of("test.run-attach").unwrap();
+    assert_eq!((info.status, info.stats.crashes), (PluginStatus::Active, 0), "the instance lives on");
 }

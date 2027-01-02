@@ -1217,6 +1217,20 @@ pub async fn debug_free_port(host: &Host, window: &str) -> IdeResult<u16> {
     ide_dap::adapter::free_port().map_err(ide_core::IdeError::from)
 }
 
+/// Waits up to `timeout_ms` for a loopback port to accept a connection: whether a debug
+/// agent the launch line starts (`jdwp`, `debugpy --listen`, `dlv --headless`) is listening.
+#[command(trust = trusted)]
+pub async fn debug_wait_port(host: &Host, window: &str, port: u16, timeout_ms: u32) -> IdeResult<bool> {
+    host.require_trust(window)?;
+    if timeout_ms == 0 || timeout_ms > 60_000 {
+        return Err(ide_core::IdeError::invalid("timeout must be 1 ms to 60 seconds"));
+    }
+    if port == 0 {
+        return Err(ide_core::IdeError::invalid("port must be from 1 to 65535"));
+    }
+    Ok(ide_dap::adapter::wait_loopback_port(port, std::time::Duration::from_millis(timeout_ms.into())).await)
+}
+
 #[command(trust = trusted)]
 pub async fn debug_unity_processes(host: &Host, window: &str) -> IdeResult<Vec<attach::AttachableProcess>> {
     host.require_trust(window)?;
@@ -1864,4 +1878,5 @@ ide_command::domain!(
     debug_threads,
     debug_unity_processes,
     debug_variables,
+    debug_wait_port,
 );

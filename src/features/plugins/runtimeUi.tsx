@@ -1645,6 +1645,18 @@ async function handleWindowRequest(e: Extract<PluginEvent, { type: "windowReques
       if (e.requestId) await pluginsBackend().answerCommand(e.requestId, { kind: "value", value: null });
       return;
     }
+    if (r.kind === "attachDebugger") {
+      if (!getAction("run.pluginAttach")) throw new Error("Run service unavailable");
+      await executeActionOrThrow("run.pluginAttach", {
+        run: r.run,
+        kind: r.debugger,
+        port: r.port,
+        timeoutMs: r.timeoutMs,
+        module: r.module,
+      });
+      if (e.requestId) await pluginsBackend().answerCommand(e.requestId, { kind: "value", value: null });
+      return;
+    }
     if (r.kind === "upsertRunConfiguration") {
       if (!getAction("run.pluginUpsert")) throw new Error("Run service unavailable");
       let savedId = "";

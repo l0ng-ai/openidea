@@ -188,13 +188,14 @@ function errorText(e: unknown) {
   return e instanceof Error ? e.message : String(e);
 }
 
-async function report(title: string, p: Promise<unknown>) {
+async function report(title: string, p: Promise<unknown>, onError?: (message: string) => void) {
   try {
     await p;
   } catch (e) {
     // A Java launch without a JDK new enough (for jdtls or the project) offers to download one.
     const actions = downloadJdkActions(errorText(e));
     notifications().notify({ group: "run", level: "error", title, body: errorText(e), key: "debug.action", actions });
+    onError?.(errorText(e));
   }
 }
 
@@ -864,12 +865,22 @@ export function registerDebugActions(): () => void {
       // Also a process from Attach to Process (arg: { attachable, process, runConfig }).
       description:
         "Attach the Java debugger to a JVM listening for JDWP (arg: { name, module, hostName, port, process })",
-      run: ({ arg }) =>
-        report(
+      run: ({ arg }) => {
+        const keepProcess = !!(arg as { keepProcessOnFailure?: boolean } | null)?.keepProcessOnFailure;
+        const onAttachError = (arg as { onAttachError?: (message: string) => void } | null)?.onAttachError;
+        let attachError: string | null = null;
+        const fail = (message: string) => {
+          attachError ??= message;
+          onAttachError?.(attachError);
+        };
+        return report(
           tx("Cannot attach the debugger"),
           (async () => {
             const root = useProject.getState().project?.root;
-            if (!root) return;
+            if (!root) {
+              fail("No project");
+              return;
+            }
             if (isXdebugListen(arg)) {
               // The debugger listens before the program starts: Xdebug connects once, at PHP's start.
               const listen = async (): Promise<void> => {
@@ -891,7 +902,10 @@ export function registerDebugActions(): () => void {
             if (isAttachableTarget(arg)) launch = withExtra(await attachConfig(arg.attachable, root), arg.extra);
             else if (isTargetAttach(arg)) launch = targetAttachConfig(arg, root);
             else if (isJavaAttachTarget(arg)) launch = await javaAttachConfig(arg, root);
-            else return;
+            else {
+              fail(tx("Cannot attach the debugger"));
+              return;
+            }
             const process = (arg.process ?? null) as RunId | null;
             if (process != null) launch = linkedToRun(launch, process);
             // Another JVM of the same run (a Gradle test worker, the one just detached) keeps it.
@@ -909,9 +923,14 @@ export function registerDebugActions(): () => void {
             });
             // The process was started for this debugger and waits for it (`suspend=y`): without
             // the attach it would never go on, and Stop on the finished session can't reach it.
-            if (session == null && process != null && !shared) await stopAssociatedProcess(process);
+            if (session == null) {
+              if (process != null && !shared && !keepProcess) await stopAssociatedProcess(process);
+              fail(tx("Cannot attach the debugger"));
+            }
           })(),
-        ),
+          onAttachError ? fail : undefined,
+        );
+      },
     },
     {
       id: "debug.jvmAttachReady",

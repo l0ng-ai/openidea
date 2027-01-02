@@ -1,0 +1,31 @@
+id = "test.run-attach"
+name = "Run attach-debugger fixture"
+version = "0.1.0"
+engines.openidea = "^1.28"
+wasm = "dist/plugin.wasm"
+activation = ["on-command:*"]
+
+[capabilities]
+optional = ["process:attach-tool"]
+
+[[contributes.runDetectors]]
+id = "server"
+name = "Attach server"
+files = ["run-attach.marker"]
+command = "attach-tool"
+args = ["serve"]
+
+[[contributes.runConfigurations]]
+files = ["run-attach.marker"]
+
+[[contributes.commands]]
+id = "run"
+title = "Start server"
+
+[[contributes.commands]]
+id = "attach"
+title = "Attach debugger"
+
+[[contributes.commands]]
+id = "stop"
+title = "Stop server"

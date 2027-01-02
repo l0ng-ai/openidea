@@ -2311,7 +2311,7 @@ export async function stopSession(sessionId: string): Promise<void> {
   const runId = session.runId;
   // Xcode and .NET test debug runs attach to a child process: stopping the run also disconnects
   // the linked debug session so a breakpoint-paused process can exit cleanly.
-  if (session.config.kind === "xcode" || session.config.kind === "dotnet-test") {
+  if (session.config.kind === "xcode" || session.config.kind === "dotnet-test" || session.config.kind === "plugin") {
     const disconnects = useDebugRunSessions
       .getState()
       .serviceSessions.filter((d) => d.processId === runId && d.status !== "terminated" && d.status !== "stopping")

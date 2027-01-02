@@ -1757,6 +1757,15 @@ mod imp {
     pub fn stop_run(id: &str) -> Result<(), Error> {
         wit::run::stop(id).map_err(error)
     }
+    pub fn attach_debugger(id: &str, kind: &str, port: u16, options: &crate::RunAttachOptions) -> Result<(), Error> {
+        wit::run::attach_debugger(
+            id,
+            kind,
+            port,
+            &wit::run::AttachOptions { timeout_ms: options.timeout_ms, module: options.module.clone() },
+        )
+        .map_err(error)
+    }
     pub fn upsert_run_configuration(draft: &crate::RunConfigDraft) -> Result<String, Error> {
         wit::run::upsert_configuration(&wit::run::RunConfigDraft {
             id: draft.id.clone(),
@@ -3823,6 +3832,13 @@ pub fn start_run_with_options(
 /// Stops an active run started from one of this plugin's configurations (API 1.21).
 pub fn stop_run(id: &str) -> Result<(), Error> {
     imp::stop_run(id)
+}
+/// Attaches the IDE debugger to a loopback debug port one of this plugin's runs opened (API 1.28):
+/// `kind` "java" for a JVM listening for JDWP, "python" for `debugpy --listen`, "go" for a Delve
+/// `--headless` server. The port is contacted on loopback (`127.0.0.1` / `::1`) only; the debug
+/// session follows the run.
+pub fn attach_debugger(id: &str, kind: &str, port: u16, options: &crate::RunAttachOptions) -> Result<(), Error> {
+    imp::attach_debugger(id, kind, port, options)
 }
 /// Creates or updates a saved run configuration of one of this plugin's own types (API 1.21).
 pub fn upsert_run_configuration(draft: &crate::RunConfigDraft) -> Result<String, Error> {
