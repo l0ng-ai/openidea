@@ -55,12 +55,22 @@
 }
 .prose :global(a) {
   color: var(--link);
-  text-decoration: none;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+  text-decoration-skip-ink: auto;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
   cursor: pointer;
 }
-.prose :global(a:hover) {
+.prose :global(a:hover),
+.prose :global(a:focus-visible) {
   color: var(--link-hover);
-  text-decoration: underline;
+  text-decoration-color: currentColor;
+}
+.prose :global(a:has(> img:not(.ProseMirror-separator):only-child)),
+.prose :global(a:has(> .image-zoom:only-child)),
+.prose :global(a:has(> .node-markdownImage):not(:has(> :not(.node-markdownImage):not(.ProseMirror-separator)))) {
+  text-decoration: none;
 }
 .prose :global(code) {
   font-family: var(--font-mono);
