@@ -5946,7 +5946,8 @@ impl LspManager {
         }
         let servers: Vec<Arc<Server>> = self.servers.lock().clone();
         if servers.iter().any(|s| s.name == xml_catalog::SERVER && only.is_none_or(|ids| ids.contains(&s.id)))
-            && created.iter().chain(modified).chain(removed).any(|path| xml_catalog::affects_catalog(path))
+            && (created.iter().chain(removed).any(|path| xml_catalog::affects_catalog(path))
+                || modified.iter().any(|path| xml_catalog::is_spring_schemas(path)))
             && let Some(me) = self.me.upgrade()
         {
             me.reconfigure_soon();

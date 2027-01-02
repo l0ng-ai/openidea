@@ -66,8 +66,13 @@ pub(super) fn configure_lemminx_catalogs(cfg: &mut LanguageServerConfig, project
     cfg.settings = Some(settings);
 }
 
+pub(super) fn is_spring_schemas(path: &Path) -> bool {
+    path.ends_with("META-INF/spring.schemas")
+}
+
+/// Whether adding or removing `path` changes the project's catalog. An XSD's own text doesn't.
 pub(super) fn affects_catalog(path: &Path) -> bool {
-    path.ends_with("META-INF/spring.schemas") || path.extension().is_some_and(|ext| ext == "xsd")
+    is_spring_schemas(path) || path.extension().is_some_and(|ext| ext == "xsd")
 }
 
 fn spring_catalog(project_root: &Path, bundled: &Path) -> Option<PathBuf> {
@@ -78,12 +83,15 @@ fn spring_catalog(project_root: &Path, bundled: &Path) -> Option<PathBuf> {
     let mut mappings = std::collections::BTreeMap::new();
     let files = ignore::WalkBuilder::new(&root)
         .parents(false)
-        .filter_entry(|entry| !matches!(entry.file_name().to_str(), Some("target" | "build" | "out" | "node_modules")))
+        .filter_entry(|entry| {
+            entry.depth() == 0
+                || !matches!(entry.file_name().to_str(), Some("target" | "build" | "out" | "node_modules"))
+        })
         .sort_by_file_name(Ord::cmp)
         .build();
     for entry in files.flatten() {
         let path = entry.path();
-        if !path.ends_with("META-INF/spring.schemas") || !entry.file_type().is_some_and(|t| t.is_file()) {
+        if !is_spring_schemas(path) || !entry.file_type().is_some_and(|t| t.is_file()) {
             continue;
         }
         let Some(resources) = path.parent().and_then(Path::parent) else { continue };
