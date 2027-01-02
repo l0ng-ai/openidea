@@ -1,5 +1,5 @@
 diff --git a/dist/index.cjs b/dist/index.cjs
-index a16387f46d565aa3716de5650757b6d593683207..48b5294b7e177305001b47fd508f43121713f74d 100644
+index a16387f46d565aa3716de5650757b6d593683207..f3fa5342e9133bc3fc0d69aa3f7fe23ae39e2d07 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
 @@ -3103,7 +3103,16 @@ class DocView {
@@ -202,6 +202,15 @@ index a16387f46d565aa3716de5650757b6d593683207..48b5294b7e177305001b47fd508f4312
      }
      setScrollSpeed(sx, sy) {
          this.scrollSpeed = { x: sx, y: sy };
+@@ -6328,7 +6441,7 @@ class LineGap {
+             return false;
+         for (let i = 0; i < a.length; i++) {
+             let gA = a[i], gB = b[i];
+-            if (gA.from != gB.from || gA.to != gB.to || gA.size != gB.size)
++            if (gA.from != gB.from || gA.to != gB.to || gA.size != gB.size || gA.displaySize != gB.displaySize)
+                 return false;
+         }
+         return true;
 @@ -6551,11 +6664,19 @@ class ViewState {
          }
          if (measureContent) {
@@ -235,7 +244,7 @@ index a16387f46d565aa3716de5650757b6d593683207..48b5294b7e177305001b47fd508f4312
              (top > visibleTop - 2 * 1000 /* VP.Margin */ && bottom < visibleBottom + 2 * 1000 /* VP.Margin */);
      }
      mapLineGaps(gaps, changes) {
-@@ -6664,6 +6785,12 @@ class ViewState {
+@@ -6664,12 +6785,21 @@ class ViewState {
      // the artifacts this might produce from the user.
      ensureLineGaps(current, mayMeasure) {
          let wrapping = this.heightOracle.lineWrapping;
@@ -248,8 +257,39 @@ index a16387f46d565aa3716de5650757b6d593683207..48b5294b7e177305001b47fd508f4312
          let margin = wrapping ? 10000 /* LG.MarginWrap */ : 2000 /* LG.Margin */, halfMargin = margin >> 1, doubleMargin = margin << 1;
          // The non-wrapping logic won't work at all in predominantly right-to-left text.
          if (this.defaultTextDirection != exports.Direction.LTR && !wrapping)
-@@ -6699,6 +6826,14 @@ class ViewState {
+             return [];
+         let gaps = [];
+-        let addGap = (from, to, line, structure) => {
++        // Browsers lay out up to 2^25 px. `hide` px of a line wider than that are left out of the gaps before the
++        // drawn text, and the gaps after it get what is left of `room`.
++        let hide = 0, room = 30000000 /* VP.MaxHorizGap */;
++        let addGap = (from, to, line, structure, before) => {
+             if (to - from < halfMargin)
+                 return;
+             let sel = this.state.selection.main, avoid = [sel.from];
+@@ -6677,8 +6807,8 @@ class ViewState {
+                 avoid.push(sel.to);
+             for (let pos of avoid) {
+                 if (pos > from && pos < to) {
+-                    addGap(from, pos - 10 /* LG.SelectionMargin */, line, structure);
+-                    addGap(pos + 10 /* LG.SelectionMargin */, to, line, structure);
++                    addGap(from, pos - 10 /* LG.SelectionMargin */, line, structure, before);
++                    addGap(pos + 10 /* LG.SelectionMargin */, to, line, structure, before);
+                     return;
+                 }
              }
+@@ -6694,11 +6824,23 @@ class ViewState {
+                         to = lineStart;
+                 }
+                 let size = this.gapSize(line, from, to, structure);
+-                let displaySize = wrapping || size < 2000000 /* VP.MaxHorizGap */ ? size : 2000000 /* VP.MaxHorizGap */;
++                let displaySize = wrapping ? size : before ? Math.max(0, size - hide) : Math.min(size, room);
+                 gap = new LineGap(from, to, size, displaySize);
+             }
++            if (before)
++                hide = Math.max(0, hide - (gap.size - gap.displaySize));
++            else
++                room = Math.max(0, room - gap.displaySize);
              gaps.push(gap);
          };
 +        let head = this.scrollTarget ? this.scrollTarget.range.head : -1, targetX = null;
@@ -263,7 +303,20 @@ index a16387f46d565aa3716de5650757b6d593683207..48b5294b7e177305001b47fd508f4312
          let checkLine = (line) => {
              if (line.length < doubleMargin || line.type != exports.BlockType.Text)
                  return;
-@@ -6735,11 +6870,10 @@ class ViewState {
+@@ -6727,19 +6869,19 @@ class ViewState {
+                 let totalWidth = structure.total * this.heightOracle.charWidth;
+                 let marginWidth = margin * this.heightOracle.charWidth;
+                 let horizOffset = 0;
+-                if (totalWidth > 2000000 /* VP.MaxHorizGap */)
++                if (totalWidth > 30000000 /* VP.MaxHorizGap */)
++                    // Only what is hidden in gaps drawn before the view moves the text in view.
+                     for (let old of current) {
+-                        if (old.from >= line.from && old.from < line.to && old.size != old.displaySize &&
+-                            old.from * this.heightOracle.charWidth + horizOffset < this.pixelViewport.left)
+-                            horizOffset = old.size - old.displaySize;
++                        if (old.from >= line.from && old.to < line.to && old.size != old.displaySize &&
++                            findFraction(structure, old.to) * totalWidth - horizOffset - (old.size - old.displaySize) <= this.pixelViewport.right)
++                            horizOffset += old.size - old.displaySize;
                      }
                  let pxLeft = this.pixelViewport.left + horizOffset, pxRight = this.pixelViewport.right + horizOffset;
                  let left, right;
@@ -279,7 +332,24 @@ index a16387f46d565aa3716de5650757b6d593683207..48b5294b7e177305001b47fd508f4312
                  }
                  else {
                      left = (pxLeft - marginWidth) / totalWidth;
-@@ -8430,6 +8564,8 @@ class EditorView {
+@@ -6747,11 +6889,14 @@ class ViewState {
+                 }
+                 viewFrom = findPosition(structure, left);
+                 viewTo = findPosition(structure, right);
++                let leftWidth = findFraction(structure, viewFrom) * totalWidth;
++                hide = Math.max(horizOffset, leftWidth - 33000000 /* VP.MaxHorizStart */, 0);
++                room = Math.max(0, 30000000 /* VP.MaxHorizGap */ - Math.max(0, leftWidth - hide));
+             }
+             if (viewFrom > line.from)
+-                addGap(line.from, viewFrom, line, structure);
++                addGap(line.from, viewFrom, line, structure, true);
+             if (viewTo < line.to)
+-                addGap(viewTo, line.to, line, structure);
++                addGap(viewTo, line.to, line, structure, false);
+         };
+         for (let line of this.viewportLines) {
+             if (Array.isArray(line.type))
+@@ -8430,6 +8575,8 @@ class EditorView {
                                      this.win.scrollBy(0, diff);
                                  else if (scrollAnchorPos < 0)
                                      scroll.scrollTop = scroll.scrollHeight;
@@ -288,7 +358,7 @@ index a16387f46d565aa3716de5650757b6d593683207..48b5294b7e177305001b47fd508f4312
                                  else
                                      scroll.scrollTop += diff;
                                  scrollAnchorHeight = -1;
-@@ -8476,6 +8612,10 @@ class EditorView {
+@@ -8476,6 +8623,10 @@ class EditorView {
          if (this.state.readOnly)
              contentAttrs["aria-readonly"] = "true";
          attrsFromFacet(this, contentAttributes, contentAttrs);
@@ -299,7 +369,7 @@ index a16387f46d565aa3716de5650757b6d593683207..48b5294b7e177305001b47fd508f4312
          let changed = this.observer.ignore(() => {
              let changedContent = updateAttrs(this.contentDOM, this.contentAttrs, contentAttrs);
              let changedEditor = updateAttrs(this.dom, this.editorAttrs, editorAttrs);
-@@ -8826,7 +8966,12 @@ class EditorView {
+@@ -8826,7 +8977,12 @@ class EditorView {
      */
      focus() {
          this.observer.ignore(() => {
@@ -312,7 +382,7 @@ index a16387f46d565aa3716de5650757b6d593683207..48b5294b7e177305001b47fd508f4312
              this.docView.updateSelection();
          });
      }
-@@ -9840,7 +9985,9 @@ const hideNativeSelection = state.Prec.highest(EditorView.theme({
+@@ -9840,7 +9996,9 @@ const hideNativeSelection = state.Prec.highest(EditorView.theme({
          "& :focus": {
              caretColor: "initial !important",
              ...drawMainRange ? {
@@ -323,7 +393,7 @@ index a16387f46d565aa3716de5650757b6d593683207..48b5294b7e177305001b47fd508f4312
                      backgroundColor: "Highlight !important"
                  }
              } : {}
-@@ -11670,7 +11817,8 @@ const gutterView = ViewPlugin.fromClass(class {
+@@ -11670,7 +11828,8 @@ const gutterView = ViewPlugin.fromClass(class {
              // faster.
              let vpA = this.prevViewport, vpB = update.view.viewport;
              let vpOverlap = Math.min(vpA.to, vpB.to) - Math.max(vpA.from, vpB.from);
@@ -334,7 +404,7 @@ index a16387f46d565aa3716de5650757b6d593683207..48b5294b7e177305001b47fd508f4312
          if (update.geometryChanged) {
              let min = (this.view.contentHeight / this.view.scaleY) + "px";
 diff --git a/dist/index.js b/dist/index.js
-index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..ac7457351b2b69f1b377ec61619cc86ae4f9191e 100644
+index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..7aaeb92ad8431bb95a035cbc40131bdbeab5b4f2 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -3099,7 +3099,16 @@ class DocView {
@@ -537,6 +607,15 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..ac7457351b2b69f1b377ec61619cc86a
      }
      setScrollSpeed(sx, sy) {
          this.scrollSpeed = { x: sx, y: sy };
+@@ -6323,7 +6436,7 @@ class LineGap {
+             return false;
+         for (let i = 0; i < a.length; i++) {
+             let gA = a[i], gB = b[i];
+-            if (gA.from != gB.from || gA.to != gB.to || gA.size != gB.size)
++            if (gA.from != gB.from || gA.to != gB.to || gA.size != gB.size || gA.displaySize != gB.displaySize)
+                 return false;
+         }
+         return true;
 @@ -6546,11 +6659,19 @@ class ViewState {
          }
          if (measureContent) {
@@ -570,7 +649,7 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..ac7457351b2b69f1b377ec61619cc86a
              (top > visibleTop - 2 * 1000 /* VP.Margin */ && bottom < visibleBottom + 2 * 1000 /* VP.Margin */);
      }
      mapLineGaps(gaps, changes) {
-@@ -6659,6 +6780,12 @@ class ViewState {
+@@ -6659,12 +6780,21 @@ class ViewState {
      // the artifacts this might produce from the user.
      ensureLineGaps(current, mayMeasure) {
          let wrapping = this.heightOracle.lineWrapping;
@@ -583,8 +662,39 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..ac7457351b2b69f1b377ec61619cc86a
          let margin = wrapping ? 10000 /* LG.MarginWrap */ : 2000 /* LG.Margin */, halfMargin = margin >> 1, doubleMargin = margin << 1;
          // The non-wrapping logic won't work at all in predominantly right-to-left text.
          if (this.defaultTextDirection != Direction.LTR && !wrapping)
-@@ -6694,6 +6821,14 @@ class ViewState {
+             return [];
+         let gaps = [];
+-        let addGap = (from, to, line, structure) => {
++        // Browsers lay out up to 2^25 px. `hide` px of a line wider than that are left out of the gaps before the
++        // drawn text, and the gaps after it get what is left of `room`.
++        let hide = 0, room = 30000000 /* VP.MaxHorizGap */;
++        let addGap = (from, to, line, structure, before) => {
+             if (to - from < halfMargin)
+                 return;
+             let sel = this.state.selection.main, avoid = [sel.from];
+@@ -6672,8 +6802,8 @@ class ViewState {
+                 avoid.push(sel.to);
+             for (let pos of avoid) {
+                 if (pos > from && pos < to) {
+-                    addGap(from, pos - 10 /* LG.SelectionMargin */, line, structure);
+-                    addGap(pos + 10 /* LG.SelectionMargin */, to, line, structure);
++                    addGap(from, pos - 10 /* LG.SelectionMargin */, line, structure, before);
++                    addGap(pos + 10 /* LG.SelectionMargin */, to, line, structure, before);
+                     return;
+                 }
              }
+@@ -6689,11 +6819,23 @@ class ViewState {
+                         to = lineStart;
+                 }
+                 let size = this.gapSize(line, from, to, structure);
+-                let displaySize = wrapping || size < 2000000 /* VP.MaxHorizGap */ ? size : 2000000 /* VP.MaxHorizGap */;
++                let displaySize = wrapping ? size : before ? Math.max(0, size - hide) : Math.min(size, room);
+                 gap = new LineGap(from, to, size, displaySize);
+             }
++            if (before)
++                hide = Math.max(0, hide - (gap.size - gap.displaySize));
++            else
++                room = Math.max(0, room - gap.displaySize);
              gaps.push(gap);
          };
 +        let head = this.scrollTarget ? this.scrollTarget.range.head : -1, targetX = null;
@@ -598,7 +708,20 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..ac7457351b2b69f1b377ec61619cc86a
          let checkLine = (line) => {
              if (line.length < doubleMargin || line.type != BlockType.Text)
                  return;
-@@ -6730,11 +6865,10 @@ class ViewState {
+@@ -6722,19 +6864,19 @@ class ViewState {
+                 let totalWidth = structure.total * this.heightOracle.charWidth;
+                 let marginWidth = margin * this.heightOracle.charWidth;
+                 let horizOffset = 0;
+-                if (totalWidth > 2000000 /* VP.MaxHorizGap */)
++                if (totalWidth > 30000000 /* VP.MaxHorizGap */)
++                    // Only what is hidden in gaps drawn before the view moves the text in view.
+                     for (let old of current) {
+-                        if (old.from >= line.from && old.from < line.to && old.size != old.displaySize &&
+-                            old.from * this.heightOracle.charWidth + horizOffset < this.pixelViewport.left)
+-                            horizOffset = old.size - old.displaySize;
++                        if (old.from >= line.from && old.to < line.to && old.size != old.displaySize &&
++                            findFraction(structure, old.to) * totalWidth - horizOffset - (old.size - old.displaySize) <= this.pixelViewport.right)
++                            horizOffset += old.size - old.displaySize;
                      }
                  let pxLeft = this.pixelViewport.left + horizOffset, pxRight = this.pixelViewport.right + horizOffset;
                  let left, right;
@@ -614,7 +737,24 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..ac7457351b2b69f1b377ec61619cc86a
                  }
                  else {
                      left = (pxLeft - marginWidth) / totalWidth;
-@@ -8425,6 +8559,8 @@ class EditorView {
+@@ -6742,11 +6884,14 @@ class ViewState {
+                 }
+                 viewFrom = findPosition(structure, left);
+                 viewTo = findPosition(structure, right);
++                let leftWidth = findFraction(structure, viewFrom) * totalWidth;
++                hide = Math.max(horizOffset, leftWidth - 33000000 /* VP.MaxHorizStart */, 0);
++                room = Math.max(0, 30000000 /* VP.MaxHorizGap */ - Math.max(0, leftWidth - hide));
+             }
+             if (viewFrom > line.from)
+-                addGap(line.from, viewFrom, line, structure);
++                addGap(line.from, viewFrom, line, structure, true);
+             if (viewTo < line.to)
+-                addGap(viewTo, line.to, line, structure);
++                addGap(viewTo, line.to, line, structure, false);
+         };
+         for (let line of this.viewportLines) {
+             if (Array.isArray(line.type))
+@@ -8425,6 +8570,8 @@ class EditorView {
                                      this.win.scrollBy(0, diff);
                                  else if (scrollAnchorPos < 0)
                                      scroll.scrollTop = scroll.scrollHeight;
@@ -623,7 +763,7 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..ac7457351b2b69f1b377ec61619cc86a
                                  else
                                      scroll.scrollTop += diff;
                                  scrollAnchorHeight = -1;
-@@ -8471,6 +8607,10 @@ class EditorView {
+@@ -8471,6 +8618,10 @@ class EditorView {
          if (this.state.readOnly)
              contentAttrs["aria-readonly"] = "true";
          attrsFromFacet(this, contentAttributes, contentAttrs);
@@ -634,7 +774,7 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..ac7457351b2b69f1b377ec61619cc86a
          let changed = this.observer.ignore(() => {
              let changedContent = updateAttrs(this.contentDOM, this.contentAttrs, contentAttrs);
              let changedEditor = updateAttrs(this.dom, this.editorAttrs, editorAttrs);
-@@ -8821,7 +8961,12 @@ class EditorView {
+@@ -8821,7 +8972,12 @@ class EditorView {
      */
      focus() {
          this.observer.ignore(() => {
@@ -647,7 +787,7 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..ac7457351b2b69f1b377ec61619cc86a
              this.docView.updateSelection();
          });
      }
-@@ -9835,7 +9980,9 @@ const hideNativeSelection = /*@__PURE__*/Prec.highest(/*@__PURE__*/EditorView.th
+@@ -9835,7 +9991,9 @@ const hideNativeSelection = /*@__PURE__*/Prec.highest(/*@__PURE__*/EditorView.th
          "& :focus": {
              caretColor: "initial !important",
              ...drawMainRange ? {
@@ -658,7 +798,7 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..ac7457351b2b69f1b377ec61619cc86a
                      backgroundColor: "Highlight !important"
                  }
              } : {}
-@@ -11665,7 +11812,8 @@ const gutterView = /*@__PURE__*/ViewPlugin.fromClass(class {
+@@ -11665,7 +11823,8 @@ const gutterView = /*@__PURE__*/ViewPlugin.fromClass(class {
              // faster.
              let vpA = this.prevViewport, vpB = update.view.viewport;
              let vpOverlap = Math.min(vpA.to, vpB.to) - Math.max(vpA.from, vpB.from);
