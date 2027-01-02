@@ -6,7 +6,7 @@ import { formatMessage, useTx } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
 import { Button, Icon, Spinner, T } from "@/ui";
 import { masterStyles } from "./AgentMasterDetail";
-import { useMcpErrorText } from "./mcpErrorText";
+import { useAgentErrorText } from "./agentErrorText";
 import type { McpBackend } from "./mcpModel";
 import styles from "./McpServers.module.css";
 
@@ -108,7 +108,7 @@ export function McpSignInSection({
   onSignOut: () => void;
 }) {
   const tx = useTx();
-  const errorText = useMcpErrorText();
+  const errorText = useAgentErrorText();
   const current = signIns.find((s) => s.id === server.id);
   const waiting = !!attempt?.abort;
   const refused = !!probe?.error?.startsWith("HTTP 401");

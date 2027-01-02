@@ -12,6 +12,7 @@ import { formatMessage, useTx } from "@/platform/i18n";
 import { isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { Button, EmptyState, Icon, IconButton, SearchField, Select, T, copyText } from "@/ui";
+import { useAgentErrorText } from "./agentErrorText";
 import {
   AgentMasterDetailShell,
   MasterGroup,
@@ -62,6 +63,7 @@ function modeLabel(mode: AgentSkillMode, tx: (s: string) => string): string {
 
 export function SkillsPage({ backend = defaultSkillsBackend }: { backend?: SkillsBackend }) {
   const tx = useTx();
+  const errorText = useAgentErrorText();
   const hasTrustedProject = useProject((s) => !!s.project?.root && !!s.project?.trusted);
   const settingsScope = useSettingsMcpScope();
 
@@ -172,7 +174,7 @@ export function SkillsPage({ backend = defaultSkillsBackend }: { backend?: Skill
     <>
       <AgentMasterDetailShell
         id="agent-skills"
-        error={error}
+        error={error && errorText(error)}
         footerNote={tx("Skill mode changes apply immediately without modifying SKILL.md files.")}
         listToolbar={
           <>
