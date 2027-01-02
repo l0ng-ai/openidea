@@ -31,6 +31,11 @@ describe(".NET workspace formats and runners", () => {
         '{ // comment\n "test": { "runner": "Microsoft.Testing.Platform", }, "unused": "https://example.com/,}", }',
       ),
     ).toBe("mtp");
+    // A comment between a trailing comma and the bracket it stands before.
+    for (const comment of ["// the new runner\n", "/* the new runner */"])
+      expect(globalRunner(`{ "test": { "runner": "Microsoft.Testing.Platform", ${comment} }, ${comment} }`)).toBe(
+        "mtp",
+      );
   });
   it("keeps SDK options before the legacy MTP argument boundary", () => {
     const line = dotnetTestType.commandLine({

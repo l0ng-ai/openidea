@@ -272,11 +272,9 @@ export function parseSolution(path: string, text: string): DotnetSolution {
 }
 
 export function globalRunner(text: string): DotnetRunner {
-  const json = JSON.parse(
-    text.replace(/"(?:\\.|[^"\\])*"|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|,\s*(?=[}\]])/g, (token) =>
-      token.startsWith('"') ? token : "",
-    ),
-  );
+  // Comments first: a trailing comma can have a comment between it and the closing bracket.
+  const bare = text.replace(/("(?:\\.|[^"\\])*")|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, (_, str?: string) => str ?? " ");
+  const json = JSON.parse(bare.replace(/("(?:\\.|[^"\\])*")|,(?=\s*[}\]])/g, (_, str?: string) => str ?? ""));
   return json.test?.runner === "Microsoft.Testing.Platform" ? "mtp" : "vstest";
 }
 
