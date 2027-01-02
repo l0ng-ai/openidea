@@ -3726,7 +3726,6 @@
   "Additional run args": "Дополнительные аргументы run",
   "Address or expression": "Адрес или выражение",
   "Address or expression, such as &buffer[0]": "Адрес или выражение, например &buffer[0]",
-  "Adds selected SDK directories to the start of PATH unless you set PATH above. Python virtualenv activation is configured separately.": "Добавляет каталоги выбранных SDK в начало PATH, если выше не задана своя переменная PATH. Активация virtualenv для Python настраивается отдельно.",
   "Adds Open In to a stripe button's menu; off, a tool window opens where its button is": "Добавляет «Открыть в» в меню кнопки на боковой панели; если выключено, окно инструментов открывается там, где находится его кнопка",
   "Adds a WSL run target with this Python and makes it the project interpreter. The language server reads its libraries in place in the distribution; install packages there, in WSL.": "Добавляет цель запуска WSL с этим Python и делает его интерпретатором проекта. Языковой сервер читает библиотеки прямо в дистрибутиве; пакеты устанавливайте там же, в WSL.",
   "After comma": "После запятой",
