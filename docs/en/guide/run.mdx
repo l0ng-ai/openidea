@@ -32,6 +32,7 @@ When a project opens, OpenIDEA scans its build files (also in nested projects of
 | `.csproj` / `.sln`                                                                                | .NET projects and tests                                                                                                                                                             |
 | `Makefile`, `justfile`                                                                            | Make and just targets                                                                                                                                                               |
 | `project.godot`                                                                                   | Godot                                                                                                                                                                               |
+| `.uproject`                                                                                       | Unreal Editor, the game and a dedicated server, and the game, client and server programs of a C++ project                                                                           |
 
 Plugins can contribute more detectors. Detected configurations reload when a build file changes; run **Reload Run Configurations** from Find Action to force it.
 
@@ -116,6 +117,7 @@ Open **Run › Edit Configurations…** (also in the run widget menu). The **Run
 | **Go Build** / **Go Test**                              | A Go application, Go tests                                                     |
 | **.NET Project** / **dotnet test**                      | A .NET project with a launch profile, .NET tests                               |
 | **Godot**                                               | A Godot project's main scene or a chosen scene                                 |
+| **Unreal Engine** / **Unreal Program**                  | An Unreal project in the editor program, or a game, client or server it builds |
 | **Dockerfile** / **Docker Image** / **Docker Compose**  | A container built from a Dockerfile or started from an image, Compose services |
 | **Compound**                                            | Several configurations together                                                |
 

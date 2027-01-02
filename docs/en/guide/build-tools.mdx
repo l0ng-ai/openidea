@@ -141,6 +141,19 @@ The **.NET** tool window (right side; open it with **.NET Workspace** in Find Ac
 
 **Settings › Build, Execution, Deployment › CMake** holds CMake profiles: build type, generator, CMake arguments, build directory, build arguments and environment variables. **Build Project** uses the first profile. Without a profile it uses the first directory that already has a `CMakeCache.txt`, else `build`. CMake targets show up as run configurations.
 
+## Unreal Engine
+
+In a project with C++ code, the title bar shows what is built and run, for example `ProbeEditor · Development`. Click it to choose the **Target** (a `.Target.cs` in `Source`), the **Configuration** and the **Platform**. Only what the project's engine can build is listed: an engine from the Epic Games Launcher has fewer configurations than one built from source. The choice is saved with the project.
+
+**Build Project**, **Rebuild Project** and **Clean Project** use the choice. The run configurations follow the configuration:
+
+- **Unreal Editor**, **Unreal Game** and **Unreal Server** start the editor program, and build the editor's target first. When the editor can't be built in the chosen configuration (Test and Shipping), Development is used.
+- A game, client or server target has a configuration of its own, named after the target. It builds the target, cooks its content and starts the program. Cooking takes a while even when nothing changed; remove **Cook Unreal content** from the configuration's before-launch tasks to skip it when only code changed.
+
+Programs for other platforms can be built, but not started from the IDE.
+
+With an engine built from source, a build may have to compile a large part of the engine first. The IDE asks before it starts such a build.
+
 ## Cargo, Go, npm and others
 
 These build systems have no tool window of their own:
