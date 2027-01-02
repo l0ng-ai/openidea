@@ -154,6 +154,7 @@ function CombinedDiffOverview({
   const thumbRef = useRef<HTMLDivElement>(null);
   const lastKeyRef = useRef("");
   const lastThumbHeightRef = useRef(-1);
+  const scrollSizeRef = useRef<{ scrollHeight: number; clientHeight: number } | null>(null);
   const dragRef = useRef<{
     pointerId: number;
     grabOffset: number;
@@ -168,7 +169,15 @@ function CombinedDiffOverview({
     const scrollEl = scrollRef.current;
     const thumbEl = thumbRef.current;
     if (!scrollEl || !thumbEl) return;
-    const thumb = scrollbarThumb(scrollEl.scrollTop, scrollEl.scrollHeight, scrollEl.clientHeight);
+    // Reading the scroller's size forces a layout when a previous frame's DOM writes are still
+    // pending. The size only changes when drawMarks (ResizeObserver/content changes) refreshes
+    // this cache; scroll events only need scrollTop, which does not read layout.
+    const size = scrollSizeRef.current;
+    const thumb = scrollbarThumb(
+      scrollEl.scrollTop,
+      size?.scrollHeight ?? scrollEl.scrollHeight,
+      size?.clientHeight ?? scrollEl.clientHeight,
+    );
     thumbEl.style.display = thumb ? "" : "none";
     if (!thumb) return;
     thumbEl.style.transform = `translateY(${thumb.top}px)`;
@@ -193,7 +202,9 @@ function CombinedDiffOverview({
     const laneHeight = scrollEl.clientHeight;
     const padTop = blocksRef.current?.offsetTop ?? 0;
     const totalSize = virt.getTotalSize();
-    const totalHeight = Math.max(scrollEl.scrollHeight, padTop + totalSize, 1);
+    const scrollHeight = scrollEl.scrollHeight;
+    const totalHeight = Math.max(scrollHeight, padTop + totalSize, 1);
+    scrollSizeRef.current = { scrollHeight, clientHeight: laneHeight };
     const fits = laneHeight > 0 && totalHeight <= laneHeight + 1;
     const scale = fits || laneHeight <= 0 ? 1 : laneHeight / totalHeight;
     const unit = fits ? "px" : "%";
