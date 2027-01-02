@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
-import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.view.View
 import android.webkit.WebView
@@ -57,12 +56,6 @@ class MainActivity : TauriActivity() {
     }
   }
 
-  private fun isCurrentlyOnline(cm: ConnectivityManager): Boolean {
-    val active = cm.activeNetwork ?: return false
-    val caps = cm.getNetworkCapabilities(active) ?: return false
-    return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-  }
-
   private fun registerNetworkCallback() {
     val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
     connectivityManager = cm
@@ -84,18 +77,12 @@ class MainActivity : TauriActivity() {
         if (changed) dispatchNetworkChange(online = true, changed = true)
       }
 
+      // The default network was lost with no replacement: a switch only calls onAvailable. Asking
+      // ConnectivityManager here would still return the network that is going away.
       override fun onLost(network: Network) {
-        val stillOnline = isCurrentlyOnline(cm)
-        if (!stillOnline) {
-          if (lastOnline != false) {
-            lastOnline = false
-            dispatchNetworkChange(online = false, changed = true)
-          }
-        } else {
-          // Switched to another active network (e.g. Wi-Fi dropped to 5G).
-          lastOnline = true
-          dispatchNetworkChange(online = true, changed = true)
-        }
+        if (lastOnline == false) return
+        lastOnline = false
+        dispatchNetworkChange(online = false, changed = true)
       }
     }
     try {
