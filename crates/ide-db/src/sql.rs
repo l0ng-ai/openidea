@@ -178,6 +178,18 @@ const SQLSERVER_TYPE: &str = "c.DATA_TYPE + CASE \
      + CASE WHEN c.COLLATION_NAME <> CONVERT(sysname, DATABASEPROPERTYEX(DB_NAME(), 'Collation')) \
        THEN ' collate ' + c.COLLATION_NAME ELSE '' END";
 
+/// An Oracle column's type with its length or precision, which the catalog keeps apart. Only a `VARCHAR2`
+/// or `CHAR` counts its length in bytes or in characters; `char_length` is 0 for a `RAW`.
+const ORACLE_TYPE: &str = "c.data_type || CASE \
+     WHEN c.data_type IN ('NCHAR', 'NVARCHAR2') THEN '(' || c.char_length || ')' \
+     WHEN c.data_type IN ('CHAR', 'VARCHAR2') \
+       THEN '(' || c.char_length || CASE c.char_used WHEN 'C' THEN ' CHAR' END || ')' \
+     WHEN c.data_type = 'RAW' THEN '(' || c.data_length || ')' \
+     WHEN c.data_type = 'FLOAT' THEN '(' || c.data_precision || ')' \
+     WHEN c.data_type = 'NUMBER' AND (c.data_precision IS NOT NULL OR c.data_scale IS NOT NULL) \
+       THEN '(' || NVL(TO_CHAR(c.data_precision), '*') || \
+         CASE WHEN c.data_precision IS NULL OR c.data_scale <> 0 THEN ',' || c.data_scale END || ')' END";
+
 /// A MySQL column's default as SQL. The catalog has a literal's bare text (`new`) and, marked
 /// `DEFAULT_GENERATED`, an expression without its brackets and with its quotes escaped. MariaDB's catalog
 /// has SQL already. A binary text is `0x6162` there, a bit `b'10'`.
@@ -244,9 +256,14 @@ pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
         // The key comes from `pg_constraint`: `information_schema` hides the constraints of a table
         // the login can only read. The view has `is_generated` and `is_identity` on every server,
         // unlike `pg_attribute`; CockroachDB writes `YES` in the first. Only `attgenerated` (12) tells
-        // stored from virtual (18): on a server without it, the name means that of `older`.
+        // stored from virtual (18): on a server without it, the name means that of `older`. The view's
+        // own type has no length, precision, array element or enum name.
         DbDriver::Postgres => format!(
-            "SELECT c.column_name, c.data_type, c.is_nullable, c.column_default, \
+            "SELECT c.column_name, \
+             (SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a \
+               WHERE a.attrelid = format('%I.%I', c.table_schema, c.table_name)::regclass \
+               AND a.attnum = c.ordinal_position), \
+             c.is_nullable, c.column_default, \
              CASE WHEN EXISTS (SELECT 1 FROM pg_constraint con WHERE con.contype = 'p' \
                AND con.conrelid = format('%I.%I', c.table_schema, c.table_name)::regclass \
                AND c.ordinal_position = ANY(con.conkey)) THEN 1 ELSE 0 END, \
@@ -301,7 +318,7 @@ pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
         // `all_tab_columns` has no `virtual_column`. Such a column's `data_default` is its expression. An
         // identity's options are one text: `START WITH: 1, INCREMENT BY: 1, MAX_VALUE: …`.
         DbDriver::Oracle => format!(
-            "SELECT c.column_name, c.data_type, DECODE(c.nullable, 'Y', 'YES', 'NO'), c.data_default, \
+            "SELECT c.column_name, {ORACLE_TYPE}, DECODE(c.nullable, 'Y', 'YES', 'NO'), c.data_default, \
              CASE WHEN k.column_name IS NOT NULL THEN 1 ELSE 0 END, cc.comments, \
              CASE WHEN (SELECT tc.virtual_column FROM all_tab_cols tc WHERE tc.owner = c.owner \
                AND tc.table_name = c.table_name AND tc.column_name = c.column_name) = 'YES' THEN 'v' \

@@ -1644,3 +1644,39 @@ async fn tells_expressions_and_identity_kinds() -> IdeResult<()> {
     db.execute("p", "DROP SCHEMA oi_expression CASCADE", 1, &c).await?;
     Ok(())
 }
+
+/// A column's type is what a `CREATE TABLE` takes: one written with the types of another has the same ones.
+#[tokio::test]
+async fn column_types_are_complete() -> IdeResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let c = CancellationToken::new();
+    let schema = format!("oi_types_{}", uuid::Uuid::new_v4().simple());
+    let types = [
+        "character varying(20)",
+        "numeric(8,2)",
+        "text[]",
+        "timestamp(3) without time zone",
+        "character(2)",
+        "bigint",
+        &format!("{schema}.\"Mood\""),
+        &format!("{schema}.amount"),
+    ];
+    for stmt in [
+        format!("CREATE SCHEMA {schema}"),
+        format!("CREATE TYPE {schema}.\"Mood\" AS ENUM ('ok')"),
+        format!("CREATE DOMAIN {schema}.amount AS numeric(6,1)"),
+        format!("CREATE TABLE {schema}.\"Types\" (gone int, {})", {
+            let columns: Vec<_> = types.iter().enumerate().map(|(i, t)| format!("\"C{i}\" {t}")).collect();
+            columns.join(", ")
+        }),
+        // Later columns keep their number.
+        format!("ALTER TABLE {schema}.\"Types\" DROP COLUMN gone"),
+    ] {
+        db.execute("p", &stmt, 1, &c).await?;
+    }
+    let details = db.table_details("p", &schema, "Types").await?;
+    assert_eq!(details.columns.iter().map(|c| c.data_type.as_str()).collect::<Vec<_>>(), types);
+    db.execute("p", &format!("DROP SCHEMA {schema} CASCADE"), 1, &c).await?;
+    Ok(())
+}
