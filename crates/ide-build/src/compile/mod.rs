@@ -120,6 +120,8 @@ pub struct BuildStep {
     android: Option<AndroidSources>,
     /// Stops the build after this step when it would change the Unreal Engine.
     engine_guard: Option<unreal::EngineGuard>,
+    /// Stops the build before this step, which would build the Unreal Engine for the first time.
+    first_engine_build: bool,
 }
 
 impl BuildStep {
@@ -139,6 +141,7 @@ impl BuildStep {
             narrowed: Vec::new(),
             android: None,
             engine_guard: None,
+            first_engine_build: false,
         }
     }
 
@@ -1257,6 +1260,16 @@ pub(crate) fn run_sharing_outputs(
             Some(rel) => format!("{command}  (in {})", rel.to_string_lossy().replace('\\', "/")),
             None => command.clone(),
         };
+        if step.first_engine_build {
+            let changes = EngineChanges::first();
+            let text = changes.message();
+            let m = BuildMessage { severity: Severity::Error, text, path: None, range: None, code: None };
+            on_event(BuildEvent::Message { message: m.clone() });
+            messages.push(m);
+            engine_changes = Some(changes);
+            success = false;
+            break;
+        }
         on_event(BuildEvent::Step { command: step_command, cwd: step.cwd.clone().into() });
         on_event(BuildEvent::Progress { message: step.progress_message(), fraction: None });
         if let Some((action, _)) = &step.action {

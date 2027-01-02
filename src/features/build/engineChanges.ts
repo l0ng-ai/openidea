@@ -6,10 +6,20 @@ const OK_LABELS = { build: "Build", rebuild: "Rebuild", artifacts: "Build", clea
 
 /**
  * A project of an engine built from source shares its build with that engine: asks before a build
- * or clean changes the engine's own files.
+ * or clean changes the engine's own files, or builds it for the first time.
  */
 export function confirmEngineChanges(changes: EngineChanges, kind: keyof typeof OK_LABELS): Promise<boolean> {
-  const { count, deletes, editor } = changes;
+  const { count, deletes, editor, firstBuild } = changes;
+  if (firstBuild)
+    return confirm({
+      title: "Build the Engine Too?",
+      message: tx(
+        "This also builds a large part of the Unreal Engine, because it was not built for this target, configuration and platform yet. Building the engine can take a long time.",
+      ),
+      ok: OK_LABELS[kind],
+      icon: "warning",
+      focusCancel: true,
+    });
   const rebuilds = deletes && kind === "rebuild";
   const message = [
     rebuilds

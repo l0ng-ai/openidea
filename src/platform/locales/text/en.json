@@ -11073,6 +11073,8 @@
   "The Unreal Editor won't start until the engine is built again.": "The Unreal Editor won't start until the engine is built again.",
   "Rebuild the Engine Too?": "Rebuild the Engine Too?",
   "Building the engine again can take a long time.": "Building the engine again can take a long time.",
+  "Build the Engine Too?": "Build the Engine Too?",
+  "This also builds a large part of the Unreal Engine, because it was not built for this target, configuration and platform yet. Building the engine can take a long time.": "This also builds a large part of the Unreal Engine, because it was not built for this target, configuration and platform yet. Building the engine can take a long time.",
   "Delete Engine Files?": "Delete Engine Files?",
   "Rebuild Engine Files?": "Rebuild Engine Files?",
   "Delete and Rebuild": "Delete and Rebuild",

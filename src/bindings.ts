@@ -13674,6 +13674,11 @@ export type EngineChanges = {
 	files: string[],
 	/**  The Unreal Editor itself is one of them. */
 	editor: boolean,
+	/**
+	 *  The engine was never built for this target, configuration and platform, so the build
+	 *  compiles a large part of it. No file is listed.
+	 */
+	firstBuild: boolean,
 };
 
 export type EntryKind = "file" | "dir" | "symlink";

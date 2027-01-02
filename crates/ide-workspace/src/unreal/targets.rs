@@ -270,6 +270,31 @@ pub fn built_program(
     Some(path)
 }
 
+/// Whether the engine at `engine`, built from source, was never built for `choice`: building the
+/// project then compiles the engine too. DebugGame uses the engine's Development build.
+pub fn is_first_engine_build(root: &Path, engine: &Path, choice: &Choice) -> bool {
+    let Choice { target, platform, configuration } = choice;
+    let app = match target.kind {
+        TargetKind::Game => "UnrealGame",
+        TargetKind::Editor => "UnrealEditor",
+        TargetKind::Client => "UnrealClient",
+        TargetKind::Server => "UnrealServer",
+        // Programs share nothing with the engine's own targets.
+        TargetKind::Program => return false,
+    };
+    // A target with settings of its own keeps the engine's output in the project.
+    if receipt(root, &target.name, platform, *configuration).is_file() {
+        return false;
+    }
+    let configuration = match configuration {
+        Configuration::DebugGame => Configuration::Development,
+        other => *other,
+    };
+    let built = |arch: std::fs::DirEntry| arch.path().join(app).join(configuration.name()).is_dir();
+    let output = engine.join("Engine/Intermediate/Build").join(platform);
+    !std::fs::read_dir(output).is_ok_and(|entries| entries.flatten().any(built))
+}
+
 fn receipt(root: &Path, target: &str, platform: &str, configuration: Configuration) -> PathBuf {
     let dir = root.join("Binaries").join(platform);
     dir.join(format!("{}.target", output_name(target, platform, configuration)))
@@ -420,6 +445,23 @@ mod tests {
         let output = "Log started\r\n##PlatformValidate: Win64 VALID \r\n##PlatformValidate: Mac INVALID \r\n\
                       ##PlatformValidate: Android VALID \r\n";
         assert_eq!(valid_platforms(output), ["Win64", "Android"]);
+    }
+
+    #[test]
+    fn an_engine_without_output_for_the_choice_is_built_first() {
+        let temp = tempfile::tempdir().unwrap();
+        let (root, engine) = (temp.path().join("Probe"), temp.path().join("UE"));
+        let first = |kind, configuration| {
+            let choice = Choice { target: target("Probe", kind), platform: "Win64".into(), configuration };
+            is_first_engine_build(&root, &engine, &choice)
+        };
+        use Configuration::{Debug, DebugGame, Development, Shipping};
+        assert!(first(TargetKind::Editor, Development));
+        std::fs::create_dir_all(engine.join("Engine/Intermediate/Build/Win64/x64/UnrealEditor/Development")).unwrap();
+        assert!(!first(TargetKind::Editor, Development) && !first(TargetKind::Editor, DebugGame));
+        assert!(first(TargetKind::Editor, Debug) && first(TargetKind::Game, Development));
+        write(&root.join("Binaries/Win64/Probe-Win64-Shipping.target"), "{}");
+        assert!(!first(TargetKind::Game, Shipping));
     }
 
     #[test]

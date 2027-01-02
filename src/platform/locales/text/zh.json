@@ -17787,6 +17787,8 @@
   "The Unreal Editor won't start until the engine is built again.": "在重新构建引擎之前，虚幻编辑器无法启动。",
   "Rebuild the Engine Too?": "同时重新构建引擎？",
   "Building the engine again can take a long time.": "重新构建引擎可能需要很长时间。",
+  "Build the Engine Too?": "同时构建引擎？",
+  "This also builds a large part of the Unreal Engine, because it was not built for this target, configuration and platform yet. Building the engine can take a long time.": "此操作还会构建虚幻引擎的大部分内容，因为引擎尚未针对此目标、配置和平台构建过。构建引擎可能需要很长时间。",
   "Delete Engine Files?": "删除引擎文件？",
   "Rebuild Engine Files?": "重新构建引擎文件？",
   "Delete and Rebuild": "删除并重新构建",

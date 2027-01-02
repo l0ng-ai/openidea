@@ -30,10 +30,22 @@ pub struct EngineChanges {
     pub files: Vec<String>,
     /// The Unreal Editor itself is one of them.
     pub editor: bool,
+    /// The engine was never built for this target, configuration and platform, so the build
+    /// compiles a large part of it. No file is listed.
+    pub first_build: bool,
 }
 
 impl EngineChanges {
+    pub(super) fn first() -> Self {
+        EngineChanges { first_build: true, ..Default::default() }
+    }
+
     pub(super) fn message(&self) -> String {
+        if self.first_build {
+            return "Stopped before building a large part of the Unreal Engine, which was not built for this target, \
+                    configuration and platform yet"
+                .to_owned();
+        }
         let verb = if self.deletes { "deleting" } else { "changing" };
         format!("Stopped before {verb} files of the Unreal Engine ({})", self.count)
     }
@@ -155,6 +167,7 @@ impl Scripts {
         }
         let mut step = self.step(script, &[NO_ENGINE_CHANGES]);
         step.engine_guard = Some(EngineGuard::new(&self.engine, false));
+        step.first_engine_build = targets::is_first_engine_build(&self.dir, &self.engine, &self.build);
         step
     }
 
@@ -199,6 +212,7 @@ impl BuildPlan {
     pub fn allow_engine_changes(&mut self) {
         self.steps.retain(|step| !step.engine_guard.as_ref().is_some_and(|guard| guard.deletes));
         for step in &mut self.steps {
+            step.first_engine_build = false;
             if step.engine_guard.take().is_some() {
                 step.args.retain(|arg| arg != NO_ENGINE_CHANGES);
             }
@@ -315,6 +329,26 @@ mod tests {
             assert_eq!(scripts_of(plan), [script(allowed, &["-WaitMutex"])]);
             assert!(plan.steps.iter().all(|s| s.engine_guard.is_none()));
         }
+    }
+
+    #[test]
+    fn the_first_build_of_the_engine_stops_before_it_starts() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = project(temp.path(), false);
+        let mut build = plan(&root, BuildKind::Build).unwrap();
+        let run = |plan: &BuildPlan| crate::compile::run(&root, plan, &CancellationToken::new(), &|_| {}).unwrap();
+        let stopped = run(&build);
+        assert!(!stopped.success);
+        assert_eq!(stopped.engine_changes, Some(EngineChanges::first()));
+        build.allow_engine_changes();
+        // The engine of this test has no script to run.
+        assert_eq!(run(&build).engine_changes, None);
+        let output = temp.path().join("UE/Engine/Intermediate/Build/Win64/x64/UnrealEditor/Development");
+        std::fs::create_dir_all(output).unwrap();
+        assert!(!plan(&root, BuildKind::Build).unwrap().steps[0].first_engine_build);
+        write(&temp.path().join("UE/Engine/Build/InstalledBuild.txt"), "");
+        std::fs::remove_dir_all(temp.path().join("UE/Engine/Intermediate")).unwrap();
+        assert!(!plan(&root, BuildKind::Build).unwrap().steps[0].first_engine_build);
     }
 
     #[test]

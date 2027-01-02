@@ -413,7 +413,13 @@ describe("build feature", () => {
   });
 
   describe("a build that would change the Unreal Engine", () => {
-    const changes = { deletes: true, count: 7620, files: ["D:\\UE\\UnrealEditor.exe"], editor: true };
+    const changes = {
+      deletes: true,
+      count: 7620,
+      files: ["D:\\UE\\UnrealEditor.exe"],
+      editor: true,
+      firstBuild: false,
+    };
     const stopped = { ...result([], false), system: "unreal" as const, engineChanges: changes };
     const calls = () => fake.calls.map((c) => [c.kind, !!c.allowEngineChanges]);
 
@@ -445,6 +451,19 @@ describe("build feature", () => {
         ["rebuild", true],
       ]);
       expect(getContext()["build.lastStatus"]).toBe("success");
+    });
+
+    it("asks before the first build of the engine for a target", async () => {
+      vi.mocked(confirm).mockResolvedValueOnce(false);
+      const done = startBuild("build");
+      await act(async () => {});
+      const first = { deletes: false, count: 0, files: [], editor: false, firstBuild: true };
+      fake.resolve({ ...stopped, engineChanges: first });
+      await act(() => done);
+      const asked = vi.mocked(confirm).mock.lastCall![0];
+      expect(asked).toMatchObject({ title: "Build the Engine Too?", ok: "Build", focusCancel: true });
+      expect(asked.message).toContain("a large part of the Unreal Engine");
+      expect(calls()).toEqual([["build", false]]);
     });
 
     it("cleans only an Unreal Engine project, asking the same way", async () => {
