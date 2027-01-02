@@ -22,7 +22,7 @@ import {
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { Checkbox, Dialog, Icon, lockDragCursor, Popup, SelectListbox, showContextMenu, T, type MenuItem } from "@/ui";
-import { exportData, exportOrReport, type ExportFormat, type SqlFormat } from "./export";
+import { exportData, exportFormats, exportOrReport, isOwnFormat, type ExportFormat, type SqlFormat } from "./export";
 import { isNumericColumn, parseGridPaste, toCsv, toOneRow, toTsv, type Cell, type GridEditRow } from "./model";
 import { columnIcon } from "./nodes";
 import { parseInsertPaste } from "./pasteInsert";
@@ -1158,8 +1158,15 @@ export function Grid(props: GridProps) {
         label: "Copy as",
         submenu: [
           ...Object.entries(COPY_AS).flatMap(([format, { id, label }]): MenuItem[] => [
-            // Delimited text comes first; the other formats start at JSON.
-            ...(format === "json" ? [{ kind: "separator" } as const] : []),
+            // Delimited text comes first, the user's own formats last of it; the other formats start at JSON.
+            ...(format === "json"
+              ? [
+                  ...exportFormats().flatMap(({ id: own, label: name }) =>
+                    isOwnFormat(own) ? [{ label: name, verbatim: true, run: () => copy(own) }] : [],
+                  ),
+                  { kind: "separator" } as const,
+                ]
+              : []),
             { kind: "action", action: id, label, arg: cellActions.current },
           ]),
           ...(() => {

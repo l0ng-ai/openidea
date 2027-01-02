@@ -1236,6 +1236,10 @@
   gap: var(--space-2);
   min-height: 0;
 }
+/* Three rows and the line after them; the fields take the rest. */
+.modifyPreview.csvPreview {
+  flex-basis: 128px;
+}
 .modifyPreview > .previewBlock {
   flex: 1 0 56px;
 }
@@ -1427,7 +1431,7 @@
 
 /* Allow room for all three groups. The popup shrinks and scrolls in smaller windows. */
 .extractorList.extractorList {
-  max-height: calc(24 * var(--h-list-row));
+  max-height: calc(28 * var(--h-list-row));
 }
 
 /* Result views: grid + Record / Value / Aggregates panel. */

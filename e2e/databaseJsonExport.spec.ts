@@ -267,6 +267,88 @@ test("the drop-down's switches leave a table's computed and generated columns ou
   );
 });
 
+test("a delimited format of the user's own is configured, copied with and offered in every list", async ({
+  workbench: page,
+}) => {
+  await seedResult(page);
+  await stubSettingsWrites(page);
+  const extractor = page.getByRole("button", { name: "Data extractor", exact: true });
+  await extractor.click();
+  await page.getByRole("option", { name: "Configure CSV Formats…", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Configure CSV Formats", exact: true });
+  // A built-in format shows what its own writer copies: CSV has no header, TSV a space for a tab and no quotes.
+  const preview = dialog.getByLabel("Preview", { exact: true });
+  await expect(dialog.getByRole("checkbox", { name: "First row is header", exact: true })).not.toBeChecked();
+  expect(await preview.textContent()).toBe(
+    '1,customer-1@example.com,\r\n2,customer-2@example.com,"5"" pipe, blue"\r\n3,customer-3@example.com,new',
+  );
+  await dialog.getByRole("option", { name: "TSV", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Quote values", exact: true })).toHaveText("Never");
+  expect(await preview.textContent()).toBe(
+    '1\tcustomer-1@example.com\t\n2\tcustomer-2@example.com\t5" pipe  blue\n3\tcustomer-3@example.com\tnew',
+  );
+  await dialog.getByRole("option", { name: "Semicolon-separated", exact: true }).click();
+  await expect(dialog.getByLabel("Null value text:", { exact: true })).toBeDisabled();
+  await dialog.getByRole("button", { name: "Copy", exact: true }).click();
+  const name = dialog.getByLabel("Name:", { exact: true });
+  await expect(name).toHaveValue("Semicolon-separated (copy)");
+  await expect(name).toBeFocused();
+  await page.keyboard.type("CSV");
+  await expect(dialog.getByRole("alert")).toHaveText("Another format already has this name.");
+  await expect(dialog.getByRole("button", { name: "OK", exact: true })).toBeDisabled();
+  await name.fill("Orders");
+  await dialog.getByLabel("Null value text:", { exact: true }).fill("NULL");
+  await dialog.getByRole("button", { name: "Quote values", exact: true }).click();
+  await page.getByRole("option", { name: "Always", exact: true }).click();
+  await expect(preview).toHaveText(
+    '"1";"customer-1@example.com";NULL\n"2";"customer-2@example.com";"5"" pipe; blue"\n"3";"customer-3@example.com";"new"\n',
+  );
+  // OK goes to the format that stops it.
+  await name.fill("");
+  await dialog.getByRole("option", { name: "CSV", exact: true }).click();
+  await dialog.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(name).toHaveValue("");
+  await expect(name).toBeFocused();
+  await page.keyboard.type("Orders");
+  await dialog.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(dialog).toBeHidden();
+
+  await extractor.click();
+  await page.getByRole("option", { name: "Orders", exact: true }).click();
+  await expect(extractor).toHaveText("Orders");
+  const cells = page.getByRole("gridcell");
+  await cells.nth(0).click();
+  await cells.nth(3).click({ modifiers: ["Shift"] });
+  await page.keyboard.press("Control+c");
+  await expect.poll(() => ipcCalls(page, "clipboard_write_text")).toHaveLength(1);
+  const expected = '"9223372036854775807";"1.0000000000000000002";"9007199254740993";NULL\n';
+  expect((await ipcCalls(page, "clipboard_write_text"))[0]!.text).toBe(expected);
+
+  await cells.nth(2).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copy as", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Orders", exact: true }).click();
+  await expect.poll(() => ipcCalls(page, "clipboard_write_text")).toHaveLength(2);
+  expect((await ipcCalls(page, "clipboard_write_text"))[1]!.text).toBe(expected);
+
+  await page.getByRole("button", { name: "Export Data", exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: "Copy as Orders", exact: true })).toBeVisible();
+  await page.getByRole("menuitem", { name: "Export Data…", exact: true }).click();
+  const exported = page.getByRole("dialog", { name: "Export Data", exact: true });
+  await expect(exported.getByRole("button", { name: "Extractor", exact: true })).toHaveText("Orders");
+  await expect(exported.getByLabel("Export preview", { exact: true })).toHaveText(expected);
+  await exported.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  // Deleted, it leaves the lists, and the result that used it is back at CSV.
+  await cells.nth(2).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Data Extractor", exact: true }).click();
+  await expect(page.getByRole("menuitemcheckbox", { name: "Orders", exact: true })).toBeChecked();
+  await page.getByRole("menuitem", { name: "Configure CSV Formats…", exact: true }).click();
+  await dialog.getByRole("option", { name: "Orders", exact: true }).click();
+  await dialog.getByRole("button", { name: "Remove", exact: true }).click();
+  await dialog.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(extractor).toHaveText("CSV");
+});
+
 test("Copy as JSON preserves exact numeric values", async ({ workbench: page }) => {
   await seedResult(page);
   await page.getByRole("button", { name: "Export Data", exact: true }).click();

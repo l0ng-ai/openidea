@@ -10608,6 +10608,62 @@ export type CssVariable = {
 	location: Location,
 };
 
+/**  A delimited format that data grids copy and export rows in. */
+export type CsvFormat = CsvFormat_Serialize | CsvFormat_Deserialize;
+
+/**  A delimited format that data grids copy and export rows in. */
+export type CsvFormat_Deserialize = {
+	/**  What a data grid remembers the format by, so that renaming it does not lose the choice. */
+	id?: string,
+	name?: string,
+	valueSeparator?: string,
+	/**  Ends every row, the last one too. */
+	rowSeparator?: string,
+	/**  Stands for NULL, never quoted. */
+	nullText?: string,
+	rowPrefix?: string,
+	rowSuffix?: string,
+	quote?: CsvQuote,
+	quoteEscape?: CsvQuoteEscape,
+	quoting?: CsvQuoting,
+	/**  The first row holds the column names. */
+	columnHeader?: boolean,
+	/**  The first column holds the row numbers. */
+	rowHeader?: boolean,
+};
+
+/**  A delimited format that data grids copy and export rows in. */
+export type CsvFormat_Serialize = {
+	/**  What a data grid remembers the format by, so that renaming it does not lose the choice. */
+	id: string,
+	name: string,
+	valueSeparator: string,
+	/**  Ends every row, the last one too. */
+	rowSeparator: string,
+	/**  Stands for NULL, never quoted. */
+	nullText: string,
+	rowPrefix: string,
+	rowSuffix: string,
+	quote: CsvQuote,
+	quoteEscape: CsvQuoteEscape,
+	quoting: CsvQuoting,
+	/**  The first row holds the column names. */
+	columnHeader: boolean,
+	/**  The first column holds the row numbers. */
+	rowHeader: boolean,
+};
+
+/**  The character around a quoted value. */
+export type CsvQuote = "\"" | "'";
+
+/**  How a quote inside a quoted value is written. */
+export type CsvQuoteEscape = "doubled" | "backslash";
+
+/**  Which values are quoted. */
+export type CsvQuoting = "never" | 
+/**  Those that would not read back as written. */
+"whenNeeded" | "always";
+
 /**
  *  Payload for creating a custom ACP agent, or an instance of built-in `base` (which
  *  launches as its base does when `command` is empty); the id becomes the
@@ -10840,6 +10896,8 @@ export type DatabaseSettings_Deserialize = {
 	 *  (IDEA's Skip Generated Columns).
 	 */
 	skipGeneratedColumns?: boolean,
+	/**  The delimited formats of the user's own, in menu order (IDEA's Configure CSV Formats). */
+	csvFormats?: CsvFormat_Deserialize[],
 	/**
 	 *  A console's result sets show under the statements that produced them, in the editor,
 	 *  instead of in the output window's result tabs.
@@ -10877,6 +10935,8 @@ export type DatabaseSettings_Serialize = {
 	 *  (IDEA's Skip Generated Columns).
 	 */
 	skipGeneratedColumns: boolean,
+	/**  The delimited formats of the user's own, in menu order (IDEA's Configure CSV Formats). */
+	csvFormats: CsvFormat_Serialize[],
 	/**
 	 *  A console's result sets show under the statements that produced them, in the editor,
 	 *  instead of in the output window's result tabs.
