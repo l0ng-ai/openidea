@@ -1188,9 +1188,9 @@ describe("temporary configurations", () => {
     const rows = buildRows(configs, "", app, temporary);
     expect(rows[0]).toMatchObject({ type: "save", config: { id: app.id } });
     expect(buildRows(configs, "x", app, temporary)[0]?.type).not.toBe("save");
-    // Not a desktop app in tests: saving fails at the IPC layer but the config stops being temporary.
-    await saveTemporary(app.id).catch(() => undefined);
-    expect(useRun.getState().temporary).toEqual([]);
+    // Saving fails at the IPC layer off the desktop. Keep the temporary configuration for retry.
+    await expect(saveTemporary(app.id)).rejects.toThrow();
+    expect(useRun.getState().temporary).toEqual([app.id]);
   });
 
   it("reuse the detected configuration of the same Maven goal instead of adding a temporary one", () => {

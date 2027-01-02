@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const ipc = vi.hoisted(() => ({
   runConfigs: vi.fn(),
+  runSaveConfigs: vi.fn(),
   runTemplates: vi.fn(),
   runApplySettings: async (data: RunConfig[]) => ({ status: "ok", data }),
   runWithoutDerived: async (data: RunConfig[]) => ({ status: "ok", data }),
@@ -14,7 +15,16 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
 
 import type { RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { adoptTemporary, deleteConfig, loadConfigs, markRecent, resetRuns, togglePinned, useRun } from "./store";
+import {
+  adoptTemporary,
+  deleteConfig,
+  loadConfigs,
+  markRecent,
+  resetRuns,
+  saveEditedConfigs,
+  togglePinned,
+  useRun,
+} from "./store";
 
 const cfg = (id: string): RunConfig => ({
   id,
@@ -105,4 +115,20 @@ it("drops stale out-of-order loadConfigs responses", async () => {
   resolveFirst({ status: "ok", data: [cfg("stale")] });
   await first;
   expect(useRun.getState().configs.map((c) => c.id)).toEqual(["newer"]);
+});
+
+it("keeps a temporary run until saving its edits succeeds", async () => {
+  const original = adoptTemporary({ ...cfg("test"), detected: false });
+  const edited = { ...original, name: "Edited" };
+  ipc.runSaveConfigs.mockRejectedValueOnce(new Error("invalid run.toml"));
+  await expect(saveEditedConfigs([edited])).rejects.toThrow("invalid run.toml");
+  expect(useRun.getState().temporary).toEqual([original.id]);
+  expect(useRun.getState().configs).toEqual([original]);
+
+  ipc.runSaveConfigs.mockResolvedValueOnce({ status: "ok", data: null });
+  ipc.runConfigs.mockResolvedValueOnce({ status: "ok", data: [edited] });
+  await saveEditedConfigs([edited]);
+  expect(useRun.getState().temporary).toEqual([]);
+  expect(useRun.getState().configs).toEqual([edited]);
+  expect(localStorage.getItem("openidea.run.temporary.v2:/p")).toBeNull();
 });
