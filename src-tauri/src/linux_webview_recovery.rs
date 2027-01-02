@@ -50,6 +50,8 @@ mod linux {
     }
 
     fn watch(webview: Webview) {
+        // A window opened again under the label of one that was given up has a page that answers.
+        webview.state::<Failed>().0.lock().remove(webview.label());
         let handle = webview.clone();
         let crashes = RefCell::new(Vec::new());
         let watched = webview.with_webview(move |platform| {
