@@ -42,6 +42,31 @@ test("terminal output menu groups session, clipboard and split actions and opens
   await expect(terminal.locator(".xterm-helper-textarea")).toBeFocused();
 });
 
+test("a dialog or menu opened from the terminal gives it the focus back", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const path = "/src/workbench/toolwindows/store.ts";
+    (await import(/* @vite-ignore */ path)).showToolWindow("terminal", true);
+  });
+  const terminal = page.getByRole("region", { name: "Terminal", exact: true });
+  const input = terminal.locator(".xterm-helper-textarea");
+  await expect(input).toBeFocused();
+
+  await page.keyboard.press("Shift");
+  await page.keyboard.press("Shift");
+  const search = page.getByRole("dialog", { name: "Search Everywhere" });
+  await expect(search.getByRole("textbox").or(search.getByRole("combobox")).first()).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(search).toBeHidden();
+  await expect(input).toBeFocused();
+
+  await terminal.locator(".xterm").click({ button: "right", position: { x: 25, y: 50 } });
+  const menu = page.getByRole("menu", { name: "Context menu" });
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(input).toBeFocused();
+});
+
 test("the terminal output menu's ⌘T opens a terminal tab", async ({ workbench: page }) => {
   await page.evaluate(async () => {
     const layoutPath = "/src/workbench/toolwindows/store.ts";
