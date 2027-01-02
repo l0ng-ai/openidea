@@ -253,6 +253,20 @@ fn the_definition_origin_component_exports_the_optional_definition_origin_world(
 }
 
 #[test]
+fn the_hover_image_component_exports_the_optional_hover_image_world() {
+    let engine = PluginEngine::new().unwrap();
+    let exports_of = |path: &str| -> Vec<String> {
+        let component = engine.compile(&repo().join(path)).unwrap();
+        component.component_type().exports(engine.engine()).map(|(name, _)| name.to_owned()).collect()
+    };
+    let exports = exports_of("crates/ide-plugin/tests/fixtures/hover-image/dist/plugin.wasm");
+    let image = format!("openidea:plugin/hover-image-provider@{API_VERSION}.0");
+    assert!(exports.iter().any(|name| name.starts_with(&image)), "{exports:?}");
+    let old = exports_of("crates/ide-plugin/tests/fixtures/hover/dist/plugin.wasm");
+    assert!(!old.iter().any(|name| name.starts_with("openidea:plugin/hover-image-provider")));
+}
+
+#[test]
 fn the_ai_completion_component_exports_the_optional_inline_suggestions_world() {
     let engine = PluginEngine::new().unwrap();
     let exports_of = |path: &str| -> Vec<String> {

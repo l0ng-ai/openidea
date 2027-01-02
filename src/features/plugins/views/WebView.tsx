@@ -17,10 +17,14 @@
  * - passes on IDE shortcuts it doesn't handle itself (Save, Close…).
  */
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { tx } from "@/platform/i18n";
+import { isTauri } from "@/platform/ipc";
 import { dispatchForwardedKey } from "@/platform/keymap";
+import { guessOs } from "@/platform/osInfo";
 import { useProject } from "@/platform/project";
 import { bindFrameMessages, postToFrame } from "@/platform/popupFrame";
+import { isWebMode } from "@/platform/webBridge";
 import { EmptyState, Spinner } from "@/ui";
 import { PopupDocument } from "@/ui/popupDocument";
 import {
@@ -784,6 +788,14 @@ export function WebView({
           webTab.close();
           return [null];
         }
+        case "view.showPopup": {
+          const source = frame.current;
+          if (!source || overlay || pluginDialog) throw new Error("expected a source view");
+          const { showViewPopup } = await import("./dialog");
+          if (frame.current !== source) throw new Error("view closed");
+          showViewPopup(pluginId, source, args);
+          return [null];
+        }
         case "view.geometry": {
           const value = geometry();
           if (!value) throw new Error("this view is not ready");
@@ -989,6 +1001,19 @@ export function WebView({
         if (value) post({ viewGeometry: value });
         setLoadedPage(page);
         focusDialogFrame(frame.current);
+        // On Windows the WebView2 control may hold no system focus when a dialog opens, and then
+        // focusing the frame alone lets no typing reach the page (#15305).
+        if (
+          shown &&
+          pluginDialog &&
+          pluginDialog.takesFocus !== false &&
+          isTauri() &&
+          !isWebMode() &&
+          guessOs() === "windows"
+        )
+          void getCurrentWebview()
+            .setFocus()
+            .catch(() => {});
       }}
     />
   );

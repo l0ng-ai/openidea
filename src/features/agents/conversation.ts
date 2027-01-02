@@ -302,6 +302,70 @@ export function findAll(text: string, query: string): number[] {
   return out;
 }
 
+const WORD_SEP = /[^\p{L}\p{N}]+/u;
+const WORD_ALNUM = /[\p{L}\p{N}]/u;
+const WORD_UPPER = /\p{Lu}/u;
+const WORD_LOWER = /\p{Ll}/u;
+const WORD_DIGIT = /\p{Nd}/u;
+const WORD_CJK = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/;
+
+function charBefore(text: string, offset: number): string {
+  const code = text.charCodeAt(offset - 1);
+  if (code >= 0xdc00 && code <= 0xdfff && offset >= 2) {
+    const hi = text.charCodeAt(offset - 2);
+    if (hi >= 0xd800 && hi <= 0xdbff) return text.slice(offset - 2, offset);
+  }
+  return text[offset - 1]!;
+}
+
+function charAtOffset(text: string, offset: number): [string, number] {
+  const cp = text.codePointAt(offset);
+  if (cp === undefined) return ["", 0];
+  return [String.fromCodePoint(cp), cp > 0xffff ? 2 : 1];
+}
+
+function startsWord(text: string, at: number): boolean {
+  if (at === 0) return true;
+  const prev = charBefore(text, at);
+  const [ch, width] = charAtOffset(text, at);
+  if (!WORD_ALNUM.test(prev) || WORD_CJK.test(ch) || WORD_CJK.test(prev)) return true;
+  if (!WORD_UPPER.test(ch)) return false;
+  if (WORD_LOWER.test(prev) || WORD_DIGIT.test(prev)) return true;
+  if (WORD_UPPER.test(prev) && at + width < text.length) {
+    const [next] = charAtOffset(text, at + width);
+    return WORD_LOWER.test(next);
+  }
+  return false;
+}
+
+function findWordSpans(text: string, terms: readonly string[]): [number, number][] {
+  const spans: [number, number][] = [];
+  for (const term of terms) {
+    const hay = text.toLowerCase();
+    const needle = term.toLowerCase();
+    if (hay.length !== text.length || needle.length !== term.length) {
+      const literal = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      for (const match of text.matchAll(new RegExp(literal, "giu"))) {
+        if (startsWord(text, match.index)) spans.push([match.index, match.index + match[0].length]);
+      }
+      continue;
+    }
+    for (let at = hay.indexOf(needle); at >= 0; at = hay.indexOf(needle, at + needle.length)) {
+      if (startsWord(text, at)) spans.push([at, at + term.length]);
+    }
+  }
+  if (spans.length <= 1) return spans;
+  spans.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const merged: [number, number][] = [spans[0]!];
+  for (let i = 1; i < spans.length; i++) {
+    const [start, end] = spans[i]!;
+    const last = merged[merged.length - 1]!;
+    if (start <= last[1]) last[1] = Math.max(last[1], end);
+    else merged.push([start, end]);
+  }
+  return merged;
+}
+
 const SKIP_FIND_TAGS = new Set(["STYLE", "SCRIPT", "NOSCRIPT", "SVG", "BUTTON"]);
 
 function isUnselectable(el: Element): boolean {
@@ -344,6 +408,45 @@ export function findRanges(root: Node, query: string): Range[] {
       const range = document.createRange();
       range.setStart(node, at);
       range.setEnd(node, at + query.length);
+      out.push(range);
+    }
+  }
+  return out;
+}
+
+/**
+ * DOM ranges of every alphanumeric word of `query` in selectable text under `root`, matching the
+ * word, camelCase and CJK boundaries used by conversation FTS5 search (`search.rs`).
+ */
+export function findWordRanges(root: Node, query: string): Range[] {
+  const seen = new Set<string>();
+  const terms: string[] = [];
+  for (const part of query.split(WORD_SEP)) {
+    if (!part) continue;
+    const key = part.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    terms.push(part);
+  }
+  const out: Range[] = [];
+  if (!terms.length) return out;
+  const searched = new Map<Node, boolean>([[root, true]]);
+  const isSearched = (node: Node): boolean => {
+    let known = searched.get(node);
+    if (known === undefined) {
+      known = (!node.parentNode || isSearched(node.parentNode)) && !(node instanceof Element && isSkipped(node));
+      searched.set(node, known);
+    }
+    return known;
+  };
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const spans = findWordSpans(node.nodeValue ?? "", terms);
+    if (!spans.length || !isSearched(node.parentNode!)) continue;
+    for (const [start, end] of spans) {
+      const range = document.createRange();
+      range.setStart(node, start);
+      range.setEnd(node, end);
       out.push(range);
     }
   }

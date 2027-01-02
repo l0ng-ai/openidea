@@ -638,6 +638,11 @@ impl Conversation {
         self.subagents.iter().map(|s| (s.id.as_str(), s.timeline.entries.as_slice()))
     }
 
+    /// Visits `(subagent_id, entries)` for the main conversation (`""`) and each subagent.
+    pub fn timelines(&self) -> impl Iterator<Item = (&str, &[AgentEntry])> {
+        std::iter::once(("", self.main.entries.as_slice())).chain(self.subagent_entries())
+    }
+
     pub fn timeline_mut(&mut self, session: &Session) -> Option<&mut Timeline> {
         match session {
             None => Some(&mut self.main),

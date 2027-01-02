@@ -64,6 +64,7 @@ pub use observability::*;
 pub use provider::{LoginLaunch, gh_authenticated_accounts, gh_login_launch};
 pub use search::{
     AgentHistorySearchResult, AgentSearchHighlight, AgentSearchHit, AgentSearchHitKind, AgentSearchTaskResult,
+    AgentTaskSearchResult,
 };
 pub use skill_installer::{
     InstallRemoteSkillRequest, RemoteSkillBrowseResult, RemoteSkillCandidate, RemoteSkillFile, RemoteSkillPreview,
@@ -1105,11 +1106,12 @@ impl Shared {
         if let Some(spec) = self.spec(provider) {
             config::add_client_options(&spec, &mut config);
         }
+        use ide_core::settings::NewTaskApprovals;
         let hook = self.new_task_approvals.read().clone();
-        if hook.is_some_and(|ask| ask() == ide_core::settings::NewTaskApprovals::Ask) {
-            config::ask_for_approvals(&mut config);
-        } else {
-            config::apply_bypass_approvals(&mut config);
+        match hook.map(|approvals| approvals()).unwrap_or_default() {
+            NewTaskApprovals::Bypass => config::apply_bypass_approvals(&mut config),
+            NewTaskApprovals::Auto => config::apply_auto_mode(&self.base_id(provider), &mut config),
+            NewTaskApprovals::Ask => config::ask_for_approvals(&mut config),
         }
         config
     }
@@ -6509,6 +6511,21 @@ impl AgentManager {
         self.shared.search.search(query, limit).await
     }
 
+    /// Searches what the user and the agents wrote in one task and its subagents, including live
+    /// in-memory messages while a non-ephemeral turn is still writing.
+    pub async fn search_task(&self, task: &str, query: &str, limit: u32) -> IdeResult<AgentTaskSearchResult> {
+        let live = self.tasks.read().get(task).cloned().and_then(|handle| {
+            let s = handle.state.lock();
+            if s.ephemeral || !s.history.is_loaded() {
+                return None;
+            }
+            let dirty = matches!(s.task.status, AgentStatus::Running | AgentStatus::NeedsInput)
+                || handle.save_scheduled.load(Ordering::Acquire);
+            dirty.then(|| search::messages_from_entries(s.history.conversation.timelines()))
+        });
+        self.shared.search.search_task(task, live, query, limit).await
+    }
+
     /// Drops what the store keeps for `id` and tells the views: the record, its turn directory and
     /// the skills farm it was given. Only the id is needed, so it also clears a task that
     /// [`Self::delete`] was handed without a task behind it.
@@ -8352,7 +8369,9 @@ impl Task {
             return;
         }
         let fs_seq_before = self.shared.fs_changes.lock().seq;
-        let kept = earlier.clone();
+        let mut kept = earlier.clone();
+        // A turn the agent began itself is recorded in no message's place.
+        kept.push(self.review_start());
         let cancel_for_work = cancel.clone();
         let turn = match checkout(&self.shared, cwd.clone(), move |wc| {
             let turn = match wc {
@@ -9184,7 +9203,11 @@ impl Task {
             }
             self.persist_for_epoch(epoch);
             self.emit_task();
+            self.review_own_turn(true);
             return;
+        }
+        if self.state.lock().autonomous == AutonomousTurn::Running {
+            self.review_own_turn(false);
         }
         let (dirty, stopped, next) = {
             let mut s = self.state.lock();
@@ -10182,6 +10205,8 @@ impl Task {
                         if explicit_stop {
                             self.explicit_stop.store(true, Ordering::Release);
                         }
+                        drop(s);
+                        self.review_own_turn(true);
                         return;
                     }
                     s.autonomous = AutonomousTurn::Idle;
@@ -12655,6 +12680,11 @@ impl Task {
                 },
                 None => continue,
             };
+            // The model in use may have no auto mode: the task asks then, whatever mode the agent's
+            // own settings start it in.
+            let asking = config::asks_without_auto_mode(&base_id, &o, &choice.value)
+                .map(|value| AgentConfigChoice { id: choice.id.clone(), value });
+            let choice = asking.as_ref().unwrap_or(choice);
             if config::is_client_approval(&o.id) {
                 if o.values.iter().any(|v| v.value == choice.value) {
                     options.iter_mut().find(|o| o.id == choice.id).unwrap().current = Some(choice.value.clone());
@@ -13365,6 +13395,7 @@ impl Task {
             && let Some(child) = update.get("sessionId").and_then(Value::as_str)
         {
             self.cancel_requests_of(&Some(child.to_owned()));
+            self.shared.review_changed(&[], true);
         }
         // A subagent can start or finish after the turn that started it: nothing else saves it then.
         if kind == "subagent_update" {
@@ -13914,7 +13945,11 @@ impl Task {
     /// Detaches the live session; its subagents end here.
     fn take_live(&self) -> Option<Live> {
         let live = self.live.lock().take()?;
+        let working = has_active_subagent(&self.state.lock().history.conversation);
         live.peer.end_children();
+        if working {
+            self.shared.review_changed(&[], true);
+        }
         Some(live)
     }
 

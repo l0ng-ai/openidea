@@ -68,6 +68,10 @@ export class Fragment {
     return !this.doc || this.doc.readOnly || this.place.lost;
   }
 
+  get lost(): boolean {
+    return this.place.lost;
+  }
+
   attach(doc: DocumentAttachment): () => void {
     this.doc = doc;
     const contents = doc.contents();
@@ -189,8 +193,10 @@ export function useFragment(path: string, range: FragmentRange | undefined, onLo
       detach = null;
     };
   }, [path, fragment]);
-  const readOnly = useSyncExternalStore(fragment?.subscribe ?? noSubscription, () => !fragment || fragment.readOnly);
-  return { fragment, readOnly };
+  const status = useSyncExternalStore(fragment?.subscribe ?? noSubscription, () =>
+    fragment?.lost ? "lost" : !fragment || fragment.readOnly ? "readOnly" : "editable",
+  );
+  return { fragment, readOnly: status !== "editable", lost: status === "lost" };
 }
 
 const noSubscription = () => () => {};

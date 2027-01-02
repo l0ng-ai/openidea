@@ -241,9 +241,14 @@
      carries the same 6px / var(--pad) padding (src/editor/TextField.tsx).
      A 1px layer placed by position, not hard colour stops: WebKit paints a
      band's colour over the whole box once the band ends past its right edge. */
-  background:
-    linear-gradient(var(--border), var(--border)) calc(var(--pad) + var(--guide)) 0 / 1px 100% no-repeat,
-    var(--bg-editor);
+  background-color: var(--bg-editor);
+  background-image: linear-gradient(var(--border), var(--border));
+  background-position: calc(var(--pad) + var(--guide)) 0;
+  background-size: 1px 100%;
+  background-repeat: no-repeat;
+}
+:global(:root[data-glass]) .message {
+  background-color: transparent;
 }
 .message > :global(.cm-editor) {
   flex: 1;

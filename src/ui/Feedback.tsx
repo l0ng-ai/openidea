@@ -123,7 +123,12 @@ export function Toast({
   return (
     <div
       ref={variant === "balloon" ? balloonRef : undefined}
-      className={clsx(styles.toast, variant === "history" && styles.toastHistory, className)}
+      className={clsx(
+        styles.toast,
+        variant === "balloon" && styles.toastBalloon,
+        variant === "history" && styles.toastHistory,
+        className,
+      )}
       role={level === "error" ? "alert" : "status"}
       data-level={level}
       onPointerEnter={onPointerEnter}

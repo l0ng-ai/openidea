@@ -18,6 +18,35 @@ function AskpassDialog({ prompt: p }: { prompt: AskpassPrompt }) {
     answerAskpass(p, askpassAnswer(p.kind, choice), remember);
   const cancel = () => done(null);
 
+  if (p.kind === "allow") {
+    // Written by `Logins::answer`. The project's name stays as it is in every language.
+    const [, project, server] =
+      /^Allow the dev container of (.+) to use .* asks for (\S+) now\.$/s.exec(p.prompt) ?? [];
+    return (
+      <Dialog
+        open
+        icon="question"
+        title={tx("Git Logins")}
+        onClose={cancel}
+        width={480}
+        buttons={[
+          { label: "Allow", onClick: () => answerAskpass(p, "yes", false) },
+          { label: "Don't Allow", onClick: () => answerAskpass(p, "no", false) },
+        ]}
+      >
+        {/* Not a button: an Enter meant for the terminal must not answer. */}
+        <div className={styles.prompt} tabIndex={-1} data-autofocus>
+          {tx`Allow the dev container of ${project} to use your Git logins? It asks for ${server} now.`}
+        </div>
+        <p className={styles.note}>
+          {tx(
+            "While the window is open, programs in the container can get your login for any Git server. You can change this later in Settings › Version Control › Git.",
+          )}
+        </p>
+      </Dialog>
+    );
+  }
+
   if (p.kind === "confirm")
     return (
       <Dialog

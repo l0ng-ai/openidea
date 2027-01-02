@@ -619,6 +619,7 @@ export function publishContext() {
         session.runConfig.kind === "spring-boot"
           ? (announcedStartup.get(session.id) ?? (isLive(session) ? "starting" : undefined))
           : undefined;
+      const server = startupState === "failed" ? undefined : sessionServer(session.id);
       return [
         {
           id: session.id,
@@ -626,8 +627,8 @@ export function publishContext() {
           startedAt: session.startedAt ?? 0,
           status: paused ? ("paused" as const) : session.status,
           processId: session.process,
-          httpPort: startupState === "failed" ? undefined : sessionHttpPort(session.id),
-          httpPath: startupState === "failed" ? "" : sessionHttpPath(session.id),
+          httpPort: server?.port,
+          httpPath: server?.path ?? "",
           ...(startupState ? { startupState } : {}),
           exitCode: session.exitCode,
           ...(session.stopped ? { stopped: true } : {}),
@@ -702,12 +703,37 @@ export function publishContext() {
 const announcedServers = new Map<DebugSessionId, StartedServer>();
 const announcedStartup = new Map<DebugSessionId, StartupState>();
 
+/**
+ * Last port scan of a session's console: lines `[0, count)` were scanned and `boundary` is line
+ * `count - 1`. Output only extends the last line (by replacing it), and trimming splices from the
+ * front, so a matching boundary lets the next scan resume after the cached prefix.
+ */
+interface ServerScan {
+  count: number;
+  boundary: ConsoleLine | undefined;
+  found: StartedServer | undefined;
+}
+const serverScans = new Map<DebugSessionId, ServerScan>();
+
 function sessionServer(id: DebugSessionId): StartedServer | undefined {
+  const lines = useDebug.getState().console[id] ?? [];
+  const cached = serverScans.get(id);
   let found: StartedServer | undefined;
-  for (const line of useDebug.getState().console[id] ?? []) {
-    const started = startedServer(line.text);
+  let from = 0;
+  if (cached && cached.count > 0 && lines.length > cached.count && lines[cached.count - 1] === cached.boundary) {
+    found = cached.found;
+    from = cached.count;
+  }
+  const lastIndex = lines.length - 1;
+  let prefixFound = found;
+  for (let i = from; i < lines.length; i++) {
+    // The last line is always re-scanned: appending to it replaces the line object.
+    if (i === lastIndex) prefixFound = found;
+    const started = startedServer(lines[i]!.text);
     if (started !== null) found = started;
   }
+  if (lastIndex > 0) serverScans.set(id, { count: lastIndex, boundary: lines[lastIndex - 1], found: prefixFound });
+  else serverScans.delete(id);
   if (found) announcedServers.set(id, found);
   else found = announcedServers.get(id);
   return found;
@@ -728,15 +754,6 @@ function scanConsoleStartup(id: DebugSessionId): StartupState | undefined {
   return announcedStartup.get(id);
 }
 
-export function sessionHttpPort(id: DebugSessionId): number | undefined {
-  return sessionServer(id)?.port;
-}
-
-/** The servlet context path the same line reported, "" when it reported none. */
-export function sessionHttpPath(id: DebugSessionId): string {
-  return sessionServer(id)?.path ?? "";
-}
-
 /** Republishes Services metadata only when a console announced an address or Spring Boot startup transition it had not shown yet. */
 function republishForPorts() {
   const published = useDebugRunSessions.getState().serviceSessions;
@@ -748,8 +765,9 @@ function republishForPorts() {
       changed = true;
       continue;
     }
-    const port = nextStartup === "failed" ? undefined : sessionHttpPort(d.id);
-    const path = nextStartup === "failed" ? "" : sessionHttpPath(d.id);
+    const server = nextStartup === "failed" ? undefined : sessionServer(d.id);
+    const port = server?.port;
+    const path = server?.path ?? "";
     if (d.httpPort !== port || (d.httpPath ?? "") !== path) changed = true;
   }
   if (changed) publishContext();
@@ -1480,6 +1498,7 @@ export function removeSession(id: DebugSessionId) {
   for (const goneId of gone) {
     owned.delete(goneId);
     ansiStreams.delete(goneId);
+    serverScans.delete(goneId);
     unfollowProcessOutput(goneId);
     clearObjectMarks(goneId);
   }
@@ -2297,6 +2316,7 @@ export function resetSessions(settings = workflowSettings()) {
   ansiStreams.clear();
   announcedServers.clear();
   announcedStartup.clear();
+  serverScans.clear();
   serverPages.clear();
   pendingDropped.clear();
   clearObjectMarks();

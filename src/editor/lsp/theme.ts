@@ -10,7 +10,9 @@ import {
 import { RAINBOW_COLORS } from "./semantic";
 
 const tooltipSurface = {
-  backgroundColor: "var(--bg-popup)",
+  backgroundColor: "var(--glass-popup-tint, var(--bg-popup))",
+  WebkitBackdropFilter: "var(--glass-popup-backdrop, none)",
+  backdropFilter: "var(--glass-popup-backdrop, none)",
   border: "1px solid var(--border-popup)",
   borderRadius: "var(--radius-popup)",
   boxShadow: "var(--shadow-popup)",
@@ -69,7 +71,7 @@ const markdown = {
     color: "var(--fg-emphasis)",
   },
   ".cm-lsp-markdown pre": {
-    backgroundColor: "var(--bg-popup-inline, var(--bg-elev))",
+    backgroundColor: "var(--glass-popup-chrome-bg, var(--bg-popup-inline, var(--bg-elev)))",
     borderRadius: "var(--radius-small)",
     padding: "6px 8px",
   },
@@ -281,7 +283,7 @@ export const lspTheme = EditorView.theme({
   ".cm-lsp-completion-footer, .cm-lsp-inplace-footer": {
     flex: "none",
     alignItems: "center",
-    backgroundColor: "var(--bg-popup-inline, var(--bg-elev))",
+    backgroundColor: "var(--glass-popup-chrome-bg, var(--bg-popup-inline, var(--bg-elev)))",
     color: "var(--fg-subtle)",
     fontFamily: "var(--font-ui)",
     fontSize: "var(--fs-small)",
@@ -439,9 +441,17 @@ export const lspTheme = EditorView.theme({
     marginTop: "var(--space-1)",
     padding: "var(--space-2)",
   },
-  ".cm-tooltip:has(> .cm-lsp-hint)": { background: "none", border: "none", boxShadow: "none" },
+  ".cm-tooltip:has(> .cm-lsp-hint)": {
+    background: "none",
+    border: "none",
+    boxShadow: "none",
+    WebkitBackdropFilter: "none",
+    backdropFilter: "none",
+  },
   ".cm-lsp-hint": {
-    backgroundColor: "var(--bg-popup)",
+    backgroundColor: "var(--glass-popup-tint, var(--bg-popup))",
+    WebkitBackdropFilter: "var(--glass-popup-backdrop, none)",
+    backdropFilter: "var(--glass-popup-backdrop, none)",
     color: "var(--fg-strong)",
     border: "1px solid var(--border-popup)",
     fontFamily: "var(--font-ui)",
@@ -520,8 +530,8 @@ export const lspTheme = EditorView.theme({
     borderBottomColor: "var(--border-popup)",
   },
   ".cm-tooltip.cm-lsp-nav-info .cm-tooltip-arrow:after": {
-    borderTopColor: "var(--bg-popup)",
-    borderBottomColor: "var(--bg-popup)",
+    borderTopColor: "var(--glass-popup-tint, var(--bg-popup))",
+    borderBottomColor: "var(--glass-popup-tint, var(--bg-popup))",
   },
   // Chooser highlight (tempHighlight.ts): the expression / occurrences a choice would take.
   ".cm-lsp-chooser-highlight": inlineBackground("var(--bg-text-search-result)"),

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
 import { EditorState } from "@codemirror/state";
 import { history, undo, undoDepth } from "@codemirror/commands";
-import { editorsFor } from "@/editor/api";
+import { editorsFor, restoredChange } from "@/editor/api";
 import type { Settings } from "@/bindings";
 import { createMemoryBackend } from "../backend";
 import { _resetLanguages } from "../cm/languages";
@@ -52,6 +52,31 @@ describe("attached document views (editable diff side)", () => {
       expect(view.state.doc.toString()).toBe("one\nthree\n");
       await att.save({ exact: true });
       expect(backend.docs.get(att.doc)?.saved).toBe("one\nthree\n");
+    } finally {
+      view.destroy();
+      observer.release();
+      att.release();
+      manager.stop();
+    }
+  });
+
+  it("marks another view's rollback and a reload from disk as restored text, not edits", async () => {
+    const { backend, manager } = setup({ "/p/a.txt": "one\n" });
+    const att = await attachDocument(manager, "/p/a.txt");
+    const observer = await attachDocument(manager, "/p/a.txt");
+    const restored: boolean[] = [];
+    const listener = EditorView.updateListener.of((u) => {
+      for (const tr of u.transactions) if (tr.docChanged) restored.push(!!tr.annotation(restoredChange));
+    });
+    const view = new EditorView({ doc: observer.text(), extensions: [observer.extension, listener] });
+    try {
+      backend.patch(att.doc, [{ from: 0, to: 0, insert: "reloaded " }]);
+      att.edit({ from: 0, to: 0, insert: "typed " }, "input.type");
+      // Unsaved changes are never reloaded: this one is an edit made by the backend.
+      backend.patch(att.doc, [{ from: 0, to: 0, insert: "tool " }]);
+      await settle();
+      att.edit({ from: 0, to: 5 }, "revert");
+      expect(restored).toEqual([true, false, false, true]);
     } finally {
       view.destroy();
       observer.release();

@@ -55,6 +55,7 @@
   min-height: var(--h-row);
 }
 .envHeader {
+  composes: glassPopup from "../styles/BackgroundImage.module.css";
   position: sticky;
   top: 0;
   z-index: 1;

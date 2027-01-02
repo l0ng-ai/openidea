@@ -413,6 +413,15 @@ impl Host {
             let settings = settings.clone();
             lsp.set_locale_hook(Box::new(move || settings.effective().appearance.locale));
         }
+        if !loose {
+            let settings = settings.clone();
+            let root = root.to_path_buf();
+            lsp.set_maven_repository_hook(Box::new(move || {
+                ide_build::moved_maven_local(&root)
+                    .or_else(|| ide_sdk::apply::maven_local_repository(&root, &settings.effective()))
+                    .or_else(ide_sdk::apply::default_maven_repository)
+            }));
+        }
         {
             let settings = settings.clone();
             lsp.set_requests_blocked_hook(Box::new(move || {
@@ -2030,12 +2039,16 @@ impl Host {
             Arc::new(move || crate::ops::agent::session_mcp_servers(&settings, &approvals, &secrets, &root))
         };
         {
-            let (servers, sign_ins, root) = (servers.clone(), sign_ins.clone(), root.clone());
+            let (servers, sign_ins, root, sink) = (servers.clone(), sign_ins.clone(), root.clone(), sink.clone());
             agents.set_mcp_prepare_hook(Box::new(move || {
-                let (servers, sign_ins, root) = (servers.clone(), sign_ins.clone(), root.clone());
+                let (servers, sign_ins, root, sink) = (servers.clone(), sign_ins.clone(), root.clone(), sink.clone());
                 Box::pin(async move {
                     if let Ok(servers) = crate::ops::blocking(move || Ok(servers())).await {
                         sign_ins.prepare(&servers, Some(&root)).await;
+                        for server in sign_ins.newly_expired(&servers, Some(&root)) {
+                            let (id, name) = (server.id.clone(), server.name.clone());
+                            sink.emit(IdeEvent::McpSignInExpired { id, name });
+                        }
                     }
                 })
             }));

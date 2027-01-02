@@ -12,16 +12,26 @@ import { setLiveTodos } from "./store";
 
 const LIVE_SCAN_LIMIT = 2_000_000;
 
-function compile(
-  s: TodoSettings,
-): { matches: (text: string) => RegExpExecArray[]; colors: Map<string, string> } | null {
+type CompiledTodo = { matches: (text: string) => RegExpExecArray[]; colors: Map<string, string> } | null;
+// Keyed by TodoSettings identity: settings objects are replaced on every store change, so they must not be mutated in
+// place; an in-place mutation would keep serving stale decorations.
+const compiledCache = new WeakMap<TodoSettings, CompiledTodo>();
+
+function compile(s: TodoSettings): CompiledTodo {
+  const cached = compiledCache.get(s);
+  if (cached !== undefined) return cached;
   const matches = todoMatcher(s);
-  if (!matches) return null;
+  if (!matches) {
+    compiledCache.set(s, null);
+    return null;
+  }
   const colors = new Map<string, string>();
   for (const p of activePatterns(s))
     colors.set(s.caseSensitive ? p.keyword.trim() : p.keyword.trim().toLowerCase(), p.color);
   // Keyword only; the decoration runs to the end of the comment line.
-  return { matches, colors };
+  const result = { matches, colors };
+  compiledCache.set(s, result);
+  return result;
 }
 
 const markCache = new Map<string, { line: Decoration; keyword: Decoration }>();

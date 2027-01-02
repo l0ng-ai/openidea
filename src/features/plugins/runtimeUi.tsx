@@ -945,6 +945,7 @@ async function askUser(
       return result.button === "ok" ? [] : null;
     }
     case "netPermission":
+    case "sshPermission":
     case "programChanged":
     case "programPermission":
       return askPluginPermission(pluginId, prompt, signal);

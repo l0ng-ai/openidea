@@ -79,6 +79,13 @@ export function capabilityDescription(cap: CapabilityInfo): string {
   }
   if (cap.id === "database.sources")
     return tx("Manage its own database sources and store their passwords in trusted projects");
+  if (cap.id === "ssh.read")
+    return tx(
+      "See the names, addresses and user names of your saved SSH configurations in trusted projects, without passwords or keys",
+    );
+  if (cap.id === "ssh.sftp")
+    return tx("Transfer and manage files over SFTP on saved SSH hosts you allow per host, in trusted projects");
+  if (cap.id === "ssh.exec") return tx("Run commands on saved SSH hosts you allow per host, in trusted projects");
   if (cap.id === "ide.commands") {
     return tx(
       "Run any IDE action or other plugins' commands as if you chose them, including running programs, committing and pushing",

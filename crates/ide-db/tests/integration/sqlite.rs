@@ -750,3 +750,16 @@ async fn tells_computed_and_generated_columns() -> IdeResult<()> {
     assert_eq!(notes.columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["title", "body"]);
     Ok(())
 }
+
+#[tokio::test]
+async fn tells_generated_columns_without_their_expression() -> IdeResult<()> {
+    let (_tmp, db) = setup().await;
+    let c = CancellationToken::new();
+    let create = "CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, price INT, \
+                  doubled INT AS (price * 2), total INT GENERATED ALWAYS AS (price * 3) STORED)";
+    Box::pin(db.execute("s1", create, 10, &c)).await?;
+    let orders = Box::pin(db.table_details("s1", "main", "orders")).await?;
+    // SQLite has the expression only in the table's text.
+    assert_eq!(crate::common::filled_columns(&orders), ["id ByDefault", "doubled Virtual", "total Stored"]);
+    Ok(())
+}

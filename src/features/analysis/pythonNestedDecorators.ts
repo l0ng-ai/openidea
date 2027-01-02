@@ -86,9 +86,8 @@ function hasError(node: SyntaxNode): boolean {
   return error;
 }
 
-/** The expression of a `Decorator` node, ignoring `@` and a trailing comment, or null on syntax errors. */
-export function decoratorInfo(node: SyntaxNode, doc: Text): DecoratorInfo | null {
-  if (hasError(node)) return null;
+/** The expression of a `Decorator` node, ignoring `@` and a trailing comment. */
+function decoratorExpr(node: SyntaxNode, doc: Text): DecoratorInfo | null {
   let exprFrom = -1;
   let exprTo = -1;
   let finalName: string | null = null;
@@ -101,6 +100,11 @@ export function decoratorInfo(node: SyntaxNode, doc: Text): DecoratorInfo | null
   }
   if (exprFrom < 0 || exprTo < 0) return null;
   return { from: node.from, exprFrom, exprTo, text: doc.sliceString(exprFrom, exprTo), finalName };
+}
+
+/** The expression of a `Decorator` node, ignoring `@` and a trailing comment, or null on syntax errors. */
+export function decoratorInfo(node: SyntaxNode, doc: Text): DecoratorInfo | null {
+  return hasError(node) ? null : decoratorExpr(node, doc);
 }
 
 /** Whether a decorated definition's signature (not its body) contains parser errors. */
@@ -132,13 +136,11 @@ export function removalRange(
 }
 
 function visitDecorated(node: SyntaxNode, doc: Text, out: NestedDecoratorsFinding[]): void {
-  const decorators: DecoratorInfo[] = [];
+  const decoratorNodes: SyntaxNode[] = [];
   let definition: SyntaxNode | null = null;
   for (let child = node.firstChild; child; child = child.nextSibling) {
     if (child.name === "Decorator") {
-      const info = decoratorInfo(child, doc);
-      if (!info) return;
-      decorators.push(info);
+      decoratorNodes.push(child);
     } else if (child.name === "Comment") {
       continue;
     } else if (child.name === "FunctionDefinition" || child.name === "ClassDefinition") {
@@ -148,10 +150,35 @@ function visitDecorated(node: SyntaxNode, doc: Text, out: NestedDecoratorsFindin
       return;
     }
   }
-  if (!definition || !decorators.length) return;
-  if (signatureHasError(definition)) return;
+  // A single decorator can never be reported (decorators.slice(0, -1) is empty), and the
+  // original code returns [] for every other single-decorator path, errors included.
+  if (!definition || decoratorNodes.length < 2) return;
+
+  const decorators: DecoratorInfo[] = [];
+  for (const decoratorNode of decoratorNodes) {
+    const info = decoratorExpr(decoratorNode, doc);
+    if (!info) return;
+    decorators.push(info);
+  }
   const inner = decorators[decorators.length - 1]!;
   if (!INNER_DECORATORS.has(inner.text)) return;
+
+  // Skip only when every outer decorator is known-safe by a non-null final name; a null
+  // final name would be reported by the loop below, so it must survive the precondition.
+  let reportable = false;
+  for (let i = 0; i < decorators.length - 1; i++) {
+    const name = decorators[i]!.finalName;
+    if (name === null || !UNAFFECTED_DECORATORS.has(name)) {
+      reportable = true;
+      break;
+    }
+  }
+  if (!reportable) return;
+
+  // Survivors run the original decorator error check (decoratorInfo's hasError rejection)
+  // and the signature error check before the unchanged outer-decorator loop.
+  for (const decoratorNode of decoratorNodes) if (hasError(decoratorNode)) return;
+  if (signatureHasError(definition)) return;
   // Decorators run bottom-up: `classmethod` / `staticmethod` return the descriptor that
   // outer decorators wrap. Report the outermost one that is not known to accept it.
   for (const outer of decorators.slice(0, -1)) {

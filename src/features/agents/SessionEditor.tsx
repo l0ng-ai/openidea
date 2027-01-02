@@ -3,7 +3,7 @@ import { firstEntry } from "./historyPage";
 import { selectionIn } from "./selection";
 import { useFormFactor } from "@/platform/formFactor";
 import { executeAction } from "@/platform/actions";
-import type { AgentTask } from "@/bindings";
+import type { AgentSearchHit, AgentTask } from "@/bindings";
 import { isWorktreeSession } from "./worktreePath";
 import { formatMessage, useTx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
@@ -52,7 +52,7 @@ import { QuestionCard, type QuestionAnswer } from "./session/QuestionForm";
 import { SessionComposer } from "./session/SessionComposer";
 import { SessionHeader } from "./session/SessionHeader";
 import { Stream } from "./session/Stream";
-import { useConversationJump } from "./historySearch";
+import { setConversationJump, useConversationJump } from "./historySearch";
 import { openSessionUsage, useObservabilityUi } from "./observabilityModel";
 import {
   focusedSession,
@@ -308,6 +308,23 @@ function TaskSession({
   useLayoutEffect(() => {
     if (shown && typeof jump?.target === "string") useObservabilityUi.setState({ jump: undefined });
   }, [shown, jump]);
+  const subagentTitles = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const sub of task?.subagents ?? []) map.set(sub.id, sub.title ?? sub.description ?? "Subagent");
+    for (const entry of entries ?? []) {
+      if (entry.type === "subagent" && !map.has(entry.id)) map.set(entry.id, subagentTitle(entry));
+    }
+    return map;
+  }, [task?.subagents, entries]);
+  const handleJumpSearchHit = useCallback(
+    (hit: AgentSearchHit, query: string) => {
+      setConversationJump(id, hit, query);
+      if (!docked && tabSubagent && (hit.subagentId ?? null) !== tabSubagent) {
+        openTask(id, { focus: true });
+      }
+    },
+    [docked, id, tabSubagent],
+  );
   if (!task) return <EmptyState title="This agent task no longer exists" />;
   return (
     <div
@@ -356,10 +373,12 @@ function TaskSession({
             traceEntry={shown && !view && typeof jump?.target === "number" ? jump.target : undefined}
             searchJump={
               shown && searchJump && (searchJump.subagent ?? null) === view
-                ? { entryIndex: searchJump.entryIndex, seq: searchJump.seq }
+                ? { entryIndex: searchJump.entryIndex, query: searchJump.query, seq: searchJump.seq }
                 : null
             }
             initialFindQuery={lastFindQuery}
+            subagentTitles={subagentTitles}
+            onJumpSearchHit={handleJumpSearchHit}
             finding={finding}
             findFocus={findFocus}
             turnsRequest={turnsRequest}

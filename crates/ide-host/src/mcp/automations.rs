@@ -184,6 +184,9 @@ fn describe_effective_permissions(host: &Host, requested: AutomationPermissionMo
         | (AutomationPermissionMode::Assisted, NewTaskApprovals::Ask) => {
             format!("{req_label} — capped at runtime to `ask` by Settings › Agents › New task approvals")
         }
+        (AutomationPermissionMode::AllowAll, NewTaskApprovals::Auto) => format!(
+            "{req_label} — capped at runtime to the agent's auto mode, or to `ask` if it has none, by Settings › Agents › New task approvals"
+        ),
         _ => req_label.to_owned(),
     }
 }

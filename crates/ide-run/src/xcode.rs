@@ -1813,15 +1813,16 @@ mod tests {
         let log = dir.path().join("log");
         let stub = |tool: &str, then: &str| {
             let path = dir.path().join(tool);
+            // SIGTERM is ignored before the log says the launch began, which the Stop below waits for.
             let body = format!(
-                "#!{SCRIPT_SHELL}\nprintf '{tool}' >> \"$LOG\"; printf ' [%s]' \"$@\" >> \"$LOG\"; echo >> \"$LOG\"\n{then}"
+                "#!{SCRIPT_SHELL}\ntrap '' TERM\nprintf '{tool}' >> \"$LOG\"; printf ' [%s]' \"$@\" >> \"$LOG\"; echo >> \"$LOG\"\n{then}"
             );
             fs::write(&path, body).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         };
         stub("xcodebuild", "");
         stub("open", "");
-        stub("xcrun", "[ \"$2\" = launch ] || exit 0\ntrap '' TERM\nwhile :; do sleep 0.05; done\n");
+        stub("xcrun", "[ \"$2\" = launch ] || exit 0\nwhile :; do sleep 0.05; done\n");
         let script = launch_script(&[], "U1", Path::new("/dd/A.app"), "dev.example.App", false, &BTreeMap::new());
         let mut child = std::process::Command::new(SCRIPT_SHELL)
             .args(["-c", &script, "xcode-run"])

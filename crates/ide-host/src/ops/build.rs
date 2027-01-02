@@ -2789,7 +2789,7 @@ pub(crate) fn structure_inputs(
 
 /// A launch build of a Java project without a build tool: the IDE's Java build compiles its
 /// Project Structure, as Build Project does, and the launch runs from the module's outputs.
-/// `None` when the project has no Java sources or no JDK to compile them.
+/// `None` when the project has no Java sources.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn structure_launch_build(
     root: &Path,
@@ -2803,28 +2803,51 @@ pub(crate) fn structure_launch_build(
     cancel: &CancellationToken,
     on_event: &(dyn Fn(BuildEvent) + Sync),
 ) -> Option<IdeResult<compile::LaunchBuild>> {
-    let (ps, roots, jdk) = structure_inputs(root, settings, detected);
-    let jdk = jdk?;
-    let jar = ide_sdk::java::java_build_jar(data_dir)?;
-    let ctx = compile::StructureBuildContext {
-        root,
-        ps: &ps,
-        roots: &roots,
-        jdk: &jdk,
-        language_level: &settings.languages.java.language_level,
-        javac_heap_mb: settings.build.javac_heap_mb,
-        javac_vm_options: &ide_run::import::split_args(&settings.build.javac_vm_options),
-        cache,
-        jar: &jar,
-        service,
+    let (mut ps, mut roots, jdk) = structure_inputs(root, settings, detected);
+    ps.libraries = super::java::unmanaged_libraries(root, &ps);
+    super::java::unmanaged_roots(root, &ps, &mut roots);
+    let language_level = &settings.languages.java.language_level;
+    let incremental = match (jdk.as_ref(), ide_sdk::java::java_build_jar(data_dir)) {
+        (Some(jdk), Some(jar)) => compile::structure_build(
+            &compile::StructureBuildContext {
+                root,
+                ps: &ps,
+                roots: &roots,
+                jdk,
+                language_level,
+                javac_heap_mb: settings.build.javac_heap_mb,
+                javac_vm_options: &ide_run::import::split_args(&settings.build.javac_vm_options),
+                cache,
+                jar: &jar,
+                service,
+            },
+            kind,
+            cancel,
+            on_event,
+        )
+        .inspect_err(|e| tracing::warn!("Incremental Project Structure build failed: {}", e.message))
+        .ok()
+        .flatten(),
+        _ => None,
     };
-    let result = match compile::structure_build(&ctx, kind, cancel, on_event) {
-        Ok(Some(result)) => result,
-        Ok(None) => return None,
-        Err(e) => return Some(Err(e)),
+    if cancel.is_cancelled() {
+        return Some(Err(IdeError::cancelled()));
+    }
+    // Without the incremental build, plain javac.
+    let result = match incremental {
+        Some(result) => result,
+        None => match compile::structure_plan(root, &ps, &roots, jdk.as_ref(), language_level, kind, cache) {
+            Ok(Some(plan)) => match compile::run(root, &plan, cancel, on_event) {
+                Ok(result) => result,
+                Err(e) => return Some(Err(e)),
+            },
+            Ok(None) => return None,
+            Err(e) => return Some(Err(e)),
+        },
     };
     let (main, tests) = compile::structure_outputs(root, &ps);
-    let class_dirs = if test { vec![tests, main] } else { vec![main] };
+    let mut class_dirs = if test { vec![tests, main] } else { vec![main] };
+    class_dirs.retain(|d| d.is_dir());
     // HotSwap scans these outputs for the classes that changed.
     Some(Ok(compile::LaunchBuild {
         class_dirs,
@@ -2889,6 +2912,8 @@ fn cmake_plan(
 /// with `cancel_request(request)`. Diagnostics of `clear` (the files of the previous build)
 /// and of earlier builds are cleared first, except in the Maven modules that Build Project leaves
 /// out as unchanged; the new messages are published as `build` diagnostics.
+/// A build that would change the Unreal Engine stops and returns what it would change, unless
+/// `allow_engine_changes`.
 #[allow(clippy::too_many_arguments)]
 #[command(trust = trusted)]
 pub async fn build_run(
@@ -2897,11 +2922,12 @@ pub async fn build_run(
     kind: BuildKind,
     file: Option<std::path::PathBuf>,
     cmake: Option<String>,
+    allow_engine_changes: bool,
     request: RequestId,
     clear: Vec<std::path::PathBuf>,
     on_event: Channel<BuildEvent>,
 ) -> IdeResult<BuildResult> {
-    run_menu_build(host, window, kind, file, cmake, request, Some(clear), on_event).await
+    run_menu_build(host, window, kind, file, cmake, allow_engine_changes, request, Some(clear), on_event).await
 }
 
 /// [`build_run`]; without `clear` the earlier diagnostics stay until the next build that clears them.
@@ -2912,6 +2938,7 @@ pub(crate) async fn run_menu_build(
     kind: BuildKind,
     file: Option<std::path::PathBuf>,
     cmake: Option<String>,
+    allow_engine_changes: bool,
     request: RequestId,
     clear: Option<Vec<std::path::PathBuf>>,
     on_event: Channel<BuildEvent>,
@@ -3017,6 +3044,7 @@ pub(crate) async fn run_menu_build(
                     duration_ms: started.elapsed().as_secs_f64() * 1000.0,
                     messages: Vec::new(),
                     output_dirs: Vec::new(),
+                    engine_changes: None,
                 });
             }
         }
@@ -3221,6 +3249,10 @@ pub(crate) async fn run_menu_build(
         // Replaces what a Gradle run of these modules reported, too.
         let android = plan.is_android().then(|| problems.begin(GRADLE_PROBLEMS, compile::DIAGNOSTICS_SOURCE, &sink));
         let started = std::time::SystemTime::now();
+        let mut plan = plan;
+        if allow_engine_changes {
+            plan.allow_engine_changes();
+        }
         let (mut left, mut compiled, mut stopped) = (HashSet::new(), Default::default(), None);
         let result = if let Some((model, keys, unchanged)) = beside {
             let service = super::java::ServiceBuild {
@@ -3358,6 +3390,7 @@ fn run_beside_service(
         duration_ms: 0.0,
         messages: Vec::new(),
         output_dirs: Vec::new(),
+        engine_changes: None,
     };
     let mut done = BesideService { result, left: HashSet::new(), compiled: Default::default(), stopped: None };
     let run = |steps: Vec<compile::BuildStep>, messages: &mut Vec<_>| -> IdeResult<bool> {
@@ -3462,6 +3495,7 @@ fn service_build_result(
         duration_ms: started.elapsed().as_secs_f64() * 1000.0,
         messages: outputs.messages,
         output_dirs: outputs.class_paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(),
+        engine_changes: None,
     }))
 }
 
@@ -3604,7 +3638,7 @@ pub async fn build_dotnet_format(
     on_event: Channel<BuildEvent>,
 ) -> IdeResult<BuildResult> {
     let plan = move |file: &Path| compile::dotnet_format_plan(file, verify);
-    run_dotnet_plan(host, window, file, plan, request, clear, on_event).await
+    run_file_plan(host, window, file, plan, request, clear, on_event).await
 }
 
 /// Publish a .NET project: `dotnet publish <file> <options>`, streaming like a build;
@@ -3620,7 +3654,7 @@ pub async fn build_dotnet_publish(
     on_event: Channel<BuildEvent>,
 ) -> IdeResult<BuildResult> {
     let plan = move |file: &Path| compile::dotnet_publish_plan(file, &options);
-    run_dotnet_plan(host, window, file, plan, request, clear, on_event).await
+    run_file_plan(host, window, file, plan, request, clear, on_event).await
 }
 
 /// EF Core migrations: builds `startup`, then `dotnet ef <args>` on `file`, streaming like a build;
@@ -3640,7 +3674,7 @@ pub async fn build_dotnet_ef(
 ) -> IdeResult<BuildResult> {
     let startup = ide_core::project_roots::resolve(&host.project(window)?.root, &startup);
     let plan = move |file: &Path| compile::dotnet_ef_plan(file, &startup, &framework, &args);
-    run_dotnet_plan(host, window, file, plan, request, clear, on_event).await
+    run_file_plan(host, window, file, plan, request, clear, on_event).await
 }
 
 /// Render a T4 template with `t4` (dotnet-t4), streaming like a build; cancellable with
@@ -3664,7 +3698,7 @@ pub async fn build_dotnet_t4(
     })
     .await?;
     let plan = move |file: &Path| compile::t4_plan(&program, file);
-    run_dotnet_plan(host, window, file, plan, request, clear, on_event).await
+    run_file_plan(host, window, file, plan, request, clear, on_event).await
 }
 
 /// `dotnet build` / `clean` / `restore` of a solution or project from the .NET tool window,
@@ -3682,10 +3716,32 @@ pub async fn build_dotnet_command(
     on_event: Channel<BuildEvent>,
 ) -> IdeResult<BuildResult> {
     let plan = move |file: &Path| compile::dotnet_command_plan(file, command, &options);
-    run_dotnet_plan(host, window, file, plan, request, clear, on_event).await
+    run_file_plan(host, window, file, plan, request, clear, on_event).await
 }
 
-async fn run_dotnet_plan(
+/// Cleans the Unreal Engine project in the folder `dir`, streaming like a build; cancellable with
+/// `cancel_request(request)`. As in [`build_run`], the engine's own files need `allow_engine_changes`.
+#[command(trust = trusted)]
+pub async fn build_unreal_clean(
+    host: &Host,
+    window: &str,
+    dir: std::path::PathBuf,
+    allow_engine_changes: bool,
+    request: RequestId,
+    clear: Vec<std::path::PathBuf>,
+    on_event: Channel<BuildEvent>,
+) -> IdeResult<BuildResult> {
+    let plan = move |dir: &Path| {
+        let mut plan = compile::unreal_clean_plan(dir)?;
+        if allow_engine_changes {
+            plan.allow_engine_changes();
+        }
+        Ok(plan)
+    };
+    run_file_plan(host, window, dir, plan, request, clear, on_event).await
+}
+
+async fn run_file_plan(
     host: &Host,
     window: &str,
     file: std::path::PathBuf,
@@ -4150,7 +4206,8 @@ mod build_tool_settings_tests {
                 sink.lock().unwrap().push(PathBuf::from(cwd));
             }
         });
-        let built = build_run(&host, "main", BuildKind::Build, None, None, RequestId::next(), vec![], events).await;
+        let built =
+            build_run(&host, "main", BuildKind::Build, None, None, false, RequestId::next(), vec![], events).await;
         host.shutdown().await;
         let built = built.unwrap();
         assert_eq!(built.system, compile::BuildSystem::Go);
@@ -5040,6 +5097,7 @@ ide_command::domain!(
     build_model,
     build_run,
     build_sync,
+    build_unreal_clean,
     cmake_cache,
     cmake_profiles,
     cmake_reset_cache,

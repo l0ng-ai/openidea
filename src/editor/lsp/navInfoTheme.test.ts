@@ -19,7 +19,7 @@ it("draws the ⌘-hover info as a popup in a view without the editor theme", () 
   info.className = "cm-tooltip cm-lsp-hover cm-lsp-nav-info";
   view.dom.appendChild(info);
   const style = getComputedStyle(info);
-  expect(style.backgroundColor).toBe("var(--bg-popup)");
+  expect(style.backgroundColor).toBe("var(--glass-popup-tint, var(--bg-popup))");
   expect(style.color).toBe("var(--fg)");
   expect(style.width).toBe("max-content");
   expect(style.borderRadius).toBe("var(--radius-popup-large)");

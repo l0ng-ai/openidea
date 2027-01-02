@@ -10,6 +10,8 @@ export function installPhoneViewport(win: Window = window): () => void {
   const root = win.document.documentElement;
   const vv = win.visualViewport;
   if (!vv) return () => {};
+  let lastHeight = "";
+  let lastKeyboard: boolean | null = null;
   // Android reports its keyboard (MainActivity.kt); elsewhere it is told from the visible height.
   let reported = win.navigator.userAgent.includes("Android") && "__TAURI_INTERNALS__" in win ? false : undefined;
   const fit = () => {
@@ -27,9 +29,15 @@ export function installPhoneViewport(win: Window = window): () => void {
     // Under CSS zoom (Android), `100vh` scales with the zoom factor and overflows or leaves a gap,
     // while `100%` stays pinned to the viewport and `vv.height` needs `/ zoom`.
     const height = keyboard ? `${Math.round(vv.height / zoom)}px` : zoom !== 1 ? "100%" : "100vh";
-    root.style.height = height;
-    root.style.setProperty("--visible-height", height);
-    root.toggleAttribute("data-keyboard", keyboard);
+    if (height !== lastHeight) {
+      lastHeight = height;
+      root.style.height = height;
+      root.style.setProperty("--visible-height", height);
+    }
+    if (keyboard !== lastKeyboard) {
+      lastKeyboard = keyboard;
+      root.toggleAttribute("data-keyboard", keyboard);
+    }
     if (win.scrollX || win.scrollY) win.scrollTo(0, 0);
   };
   fit();

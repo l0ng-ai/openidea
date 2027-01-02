@@ -74,7 +74,7 @@
 .card:global(.cm-lsp-hover) .content pre {
   margin: var(--space-2) 0;
   padding: var(--space-2);
-  background: var(--bg-popup-inline, var(--bg-elev));
+  background: var(--glass-popup-chrome-bg, var(--bg-popup-inline, var(--bg-elev)));
   border-radius: var(--radius-small);
 }
 

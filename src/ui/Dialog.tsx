@@ -36,6 +36,7 @@ import { isImeKey } from "@/platform/ime";
 import { lockDragCursor, type DragCursor } from "./dragCursor";
 import { installSwipe, scrolledFromTop } from "./swipe";
 import { dismissPhoneSurface } from "./phoneMotion";
+import { triggerHaptic } from "@/platform/haptics";
 import { useExitFade } from "./exitFade";
 import {
   bindingsFor,
@@ -547,8 +548,17 @@ function DialogInner({
         if (topPopupElement() !== el) return null;
         return phoneBottomSheet ? el : el.closest<HTMLElement>("[data-dialog-backdrop]");
       },
-      complete: () =>
-        flushSync(() => (buttonsRef.current?.find((b) => b.role === "cancel")?.onClick ?? onCloseRef.current)()),
+      onProgress: (progress) => {
+        if (!phoneBottomSheet) return;
+        const backdrop = el.closest<HTMLElement>("[data-dialog-backdrop]");
+        if (!backdrop) return;
+        if (progress > 0) backdrop.style.setProperty("--swipe-progress", progress.toFixed(3));
+        else backdrop.style.removeProperty("--swipe-progress");
+      },
+      complete: () => {
+        triggerHaptic("selection");
+        flushSync(() => (buttonsRef.current?.find((b) => b.role === "cancel")?.onClick ?? onCloseRef.current)());
+      },
     });
   }, [sheet, phoneBottomSheet]);
   /** Enter in the dialog runs the default button, unless the focused control uses the key. */

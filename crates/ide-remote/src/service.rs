@@ -213,6 +213,10 @@ impl RemoteService {
             map: &map,
             exclude: &exclude,
             preserve_time: settings.deployment.preserve_timestamps,
+            // The overwrite warning compares contents, so it has to see every file.
+            skip_unchanged: settings.deployment.preserve_timestamps
+                && !settings.deployment.overwrite_up_to_date
+                && !settings.deployment.warn_on_overwrite,
             versions: settings.deployment.warn_on_overwrite.then(|| Versions {
                 cache: &self.cache,
                 server: &server.id,
@@ -658,6 +662,7 @@ impl RemoteService {
                         map: &map,
                         exclude: &exclude,
                         preserve_time: true,
+                        skip_unchanged: false,
                         writes: None,
                         versions: None,
                         cancel: CancellationToken::new(),

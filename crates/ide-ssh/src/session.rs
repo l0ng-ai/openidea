@@ -146,6 +146,17 @@ pub struct ExecOutput {
     pub stderr: Vec<u8>,
 }
 
+/// Output of a remote command capped per stream (`stdout` and `stderr`).
+#[derive(Debug, Clone, Default)]
+pub struct BoundedExecOutput {
+    /// `None` when the server reported no status (killed by a signal).
+    pub code: Option<u32>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    /// True if `stdout` or `stderr` exceeded the capture limit and was truncated.
+    pub truncated: bool,
+}
+
 impl ExecOutput {
     pub fn success(&self) -> bool {
         self.code == Some(0)
@@ -521,6 +532,116 @@ impl Session {
             }
         }
         // The channel closes here: it doesn't stay open on the server for that child.
+        Ok(out)
+    }
+
+    /// Runs `command` with cancellation and a per-stream byte cap (`max_output` bytes each
+    /// for `stdout` and `stderr`). When `raw` is false, wraps `command` in POSIX `sh -c`.
+    pub async fn exec_bounded(
+        &self,
+        command: &str,
+        stdin: Option<&[u8]>,
+        raw: bool,
+        max_output: usize,
+        cancel: &ide_core::CancellationToken,
+    ) -> IdeResult<BoundedExecOutput> {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let wire = if raw { command.to_owned() } else { crate::shell::posix_command(command) };
+        let mut channel = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(IdeError::cancelled()),
+            res = self.open_session() => res.map_err(|e| self.failed(e))?,
+        };
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(IdeError::cancelled()),
+            res = channel.get().exec(true, wire) => res.map_err(|e| self.failed(e))?,
+        };
+        struct CloseOnDrop(Option<Arc<ChannelWriteHalf<Msg>>>);
+        impl Drop for CloseOnDrop {
+            fn drop(&mut self) {
+                if let Some(write) = self.0.take() {
+                    tokio::spawn(async move {
+                        let _ = write.close().await;
+                    });
+                }
+            }
+        }
+        let (mut read, write) = channel.take().split();
+        let write = Arc::new(write);
+        let mut close_guard = CloseOnDrop(Some(write.clone()));
+        // Stream stdin concurrently with reading stdout/stderr so large inputs cannot fill
+        // the SSH channel window and deadlock with an echoing or early-exiting command.
+        let write_half = write.clone();
+        let mut write_fut = std::pin::pin!(async move {
+            if let Some(input) = stdin {
+                for chunk in input.chunks(32 * 1024) {
+                    write_half.data(chunk).await?;
+                }
+            }
+            write_half.eof().await
+        });
+        let mut writing = true;
+        let mut write_err = None;
+        let mut out = BoundedExecOutput::default();
+        loop {
+            let msg = match out.code {
+                None => tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return Err(IdeError::cancelled()),
+                    res = &mut write_fut, if writing => {
+                        writing = false;
+                        if let Err(e) = res {
+                            write_err = Some(e);
+                        }
+                        continue;
+                    }
+                    msg = read.wait() => msg,
+                },
+                Some(_) => tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return Err(IdeError::cancelled()),
+                    msg = tokio::time::timeout(EXIT_DRAIN, read.wait()) => msg.ok().flatten(),
+                },
+            };
+            match msg {
+                Some(ChannelMsg::Data { data }) => {
+                    let rem = max_output.saturating_sub(out.stdout.len());
+                    if data.len() > rem {
+                        out.stdout.extend_from_slice(&data[..rem]);
+                        out.truncated = true;
+                    } else {
+                        out.stdout.extend_from_slice(&data);
+                    }
+                }
+                Some(ChannelMsg::ExtendedData { data, ext: 1 }) => {
+                    let rem = max_output.saturating_sub(out.stderr.len());
+                    if data.len() > rem {
+                        out.stderr.extend_from_slice(&data[..rem]);
+                        out.truncated = true;
+                    } else {
+                        out.stderr.extend_from_slice(&data);
+                    }
+                }
+                Some(ChannelMsg::ExitStatus { exit_status }) => {
+                    out.code = Some(exit_status);
+                    writing = false;
+                }
+                Some(ChannelMsg::Close) => break,
+                Some(_) => {}
+                None => break,
+            }
+        }
+        close_guard.0 = None;
+        let _ = write.close().await;
+        if out.code.is_none()
+            && self.is_closed()
+            && let Some(e) = write_err
+        {
+            return Err(self.failed(e));
+        }
         Ok(out)
     }
 
@@ -1568,5 +1689,141 @@ mod tests {
         wait_for_command(&exec_log, "openidea-server.eoffail-4242-99.part").await;
         let commands = wait_for_command(&exec_log, "rm -f").await;
         assert_removed_own_part(&commands, "openidea-server.eoffail-4242-99.part", other);
+    }
+
+    #[derive(Clone, Default)]
+    struct ExecBoundedSshd {
+        hanging: std::collections::HashSet<russh::ChannelId>,
+    }
+
+    impl russh::server::Server for ExecBoundedSshd {
+        type Handler = ExecBoundedSshd;
+        fn new_client(&mut self, _: Option<std::net::SocketAddr>) -> ExecBoundedSshd {
+            ExecBoundedSshd::default()
+        }
+    }
+
+    impl russh::server::Handler for ExecBoundedSshd {
+        type Error = russh::Error;
+
+        async fn auth_password(&mut self, user: &str, password: &str) -> Result<russh::server::Auth, Self::Error> {
+            Ok(if user == "dev" && password == "secret" {
+                russh::server::Auth::Accept
+            } else {
+                russh::server::Auth::reject()
+            })
+        }
+
+        async fn channel_open_session(
+            &mut self,
+            _channel: russh::Channel<russh::server::Msg>,
+            reply: russh::server::ChannelOpenHandle,
+            _session: &mut russh::server::Session,
+        ) -> Result<(), Self::Error> {
+            reply.accept().await;
+            Ok(())
+        }
+
+        async fn exec_request(
+            &mut self,
+            channel: russh::ChannelId,
+            data: &[u8],
+            session: &mut russh::server::Session,
+        ) -> Result<(), Self::Error> {
+            let cmd = String::from_utf8_lossy(data);
+            session.channel_success(channel)?;
+            if cmd.contains("early-exit") {
+                session.extended_data(channel, 1, b"nope".to_vec())?;
+                session.exit_status_request(channel, 42)?;
+                session.eof(channel)?;
+                session.close(channel)?;
+            } else if cmd.contains("hang") {
+                self.hanging.insert(channel);
+            }
+            Ok(())
+        }
+
+        async fn data(
+            &mut self,
+            channel: russh::ChannelId,
+            data: &[u8],
+            session: &mut russh::server::Session,
+        ) -> Result<(), Self::Error> {
+            // Echo stdin back immediately to test full-duplex streaming without window deadlock.
+            session.data(channel, data.to_vec())?;
+            Ok(())
+        }
+
+        async fn channel_eof(
+            &mut self,
+            channel: russh::ChannelId,
+            session: &mut russh::server::Session,
+        ) -> Result<(), Self::Error> {
+            if self.hanging.contains(&channel) {
+                return Ok(());
+            }
+            session.exit_status_request(channel, 0)?;
+            session.eof(channel)?;
+            session.close(channel)?;
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn exec_bounded_handles_large_stdin_early_exit_truncation_and_cancel() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = Arc::new(russh::server::Config {
+            keys: vec![keys::decode_secret_key(include_str!("../tests/fixtures/ssh/host"), None).unwrap()],
+            auth_rejection_time: Duration::from_millis(10),
+            auth_rejection_time_initial: Some(Duration::ZERO),
+            ..Default::default()
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut server = ExecBoundedSshd::default();
+        tokio::spawn(async move {
+            let _ = server.run_on_socket(config, &listener).await;
+        });
+
+        let session = connect_upload_sshd(port, tmp.path().join("known_hosts")).await;
+        let payload = vec![b'A'; 512 * 1024];
+
+        // 1. Large full-duplex echo with output cap must not deadlock and must truncate cleanly.
+        let cancel = ide_core::CancellationToken::new();
+        let out = tokio::time::timeout(
+            Duration::from_secs(10),
+            session.exec_bounded("echo-stdin", Some(&payload), true, 128 * 1024, &cancel),
+        )
+        .await
+        .expect("large full-duplex stdin must not deadlock")
+        .unwrap();
+        assert_eq!(out.code, Some(0));
+        assert_eq!(out.stdout.len(), 128 * 1024);
+        assert!(out.truncated);
+
+        // 2. Command exiting immediately without draining large stdin must still return its exit code.
+        let out = tokio::time::timeout(
+            Duration::from_secs(10),
+            session.exec_bounded("early-exit", Some(&payload), true, 64 * 1024, &cancel),
+        )
+        .await
+        .expect("early exit with large stdin must not deadlock")
+        .unwrap();
+        assert_eq!(out.code, Some(42));
+        assert_eq!(out.stderr, b"nope");
+
+        // 3. Cancellation terminates a hanging remote command promptly.
+        let cancel = ide_core::CancellationToken::new();
+        let cancel_trigger = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            cancel_trigger.cancel();
+        });
+        let err =
+            tokio::time::timeout(Duration::from_secs(5), session.exec_bounded("hang", None, true, 64 * 1024, &cancel))
+                .await
+                .expect("cancel must interrupt hanging exec")
+                .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Cancelled);
     }
 }

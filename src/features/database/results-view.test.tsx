@@ -655,6 +655,43 @@ describe("editable result grid", () => {
     expect(backend.applyEdits).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["mysql", "USE shop", true],
+    ["postgres", "SET search_path TO shop", true],
+    ["postgres", "CREATE TEMP TABLE users AS SELECT * FROM public.users", true],
+    ["mysql", "CREATE TEMPORARY TABLE users (id INT)", false],
+    ["sqlServer", "USE shop", false],
+  ] as const)("keeps unqualified results read-only after %s session SQL %s", async (driver, sql, safeQualified) => {
+    const path = `session-${nextId++}.sql`;
+    useDatabase.setState({
+      sources: [{ id: "pg", name: "Local", driver }],
+      completion: { pg: { defaultSchema: "public", tables: [], foreignKeys: [] } },
+      consoles: { [path]: "pg" },
+      consoleSchemas: { [path]: "public" },
+      results: [],
+      details: {},
+    });
+    await executeConsole(path, sql, 0, sql.length);
+    const query = "SELECT * FROM users";
+    await executeConsole(path, query, 0, query.length);
+    await act(async () => render(<ResultsView />));
+    expect(await screen.findByRole("gridcell", { name: "Ann" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add Row" })).toBeDisabled();
+    expect(backend.details).not.toHaveBeenCalled();
+
+    const qualified = "SELECT * FROM public.users";
+    await act(async () => {
+      await executeConsole(path, qualified, 0, qualified.length);
+    });
+    if (safeQualified) {
+      expect(backend.details).toHaveBeenCalledWith("pg", "public", "users");
+      expect(screen.getByRole("button", { name: "Add Row" })).toBeEnabled();
+    } else {
+      expect(backend.details).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: "Add Row" })).toBeDisabled();
+    }
+  });
+
   it("uses the execution schema even after the console selection changes", async () => {
     const tab = show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
     Object.assign(tab, { schema: "s2" });

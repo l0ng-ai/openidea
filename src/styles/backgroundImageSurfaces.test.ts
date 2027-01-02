@@ -11,7 +11,7 @@ function readCss(relPath: string): string {
 
 function ruleBody(css: string, selector: string): string {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const match = css.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`));
+  const match = css.match(new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`));
   expect(match, `expected rule for "${selector}"`).not.toBeNull();
   return match![1]!.replace(/\s+/g, " ").trim();
 }
@@ -50,4 +50,60 @@ it.each([
   expect(body).toContain("--background-image-surface:");
   expect(body).toContain("background-color: var(--background-image-surface);");
   expect(body).not.toMatch(/\bbackground\s*:/);
+});
+
+it.each([
+  ["features/terminal/Terminal.module.css", ".root", 'from "../../styles/BackgroundImage.module.css"'],
+  ["features/terminal/Terminal.module.css", ".pane", 'from "../../styles/BackgroundImage.module.css"'],
+  ["features/run/Run.module.css", ".console", 'from "../../styles/BackgroundImage.module.css"'],
+  ["features/run/Run.module.css", ".terminalConsole", 'from "../../styles/BackgroundImage.module.css"'],
+  ["features/agents/Composer.module.css", ".composer", 'from "../../styles/BackgroundImage.module.css"'],
+  ["features/agents/Agents.module.css", ".taskSearch", 'from "../../styles/BackgroundImage.module.css"'],
+  ["features/agents/Session.module.css", ".activityBar", 'from "../../styles/BackgroundImage.module.css"'],
+  ["features/agents/Session.module.css", ".activityDrawer", 'from "../../styles/BackgroundImage.module.css"'],
+  ["features/agents/Session.module.css", ".output", 'from "../../styles/BackgroundImage.module.css"'],
+  ["features/agents/Session.module.css", ".terminalBlock", 'from "../../styles/BackgroundImage.module.css"'],
+  ["features/agents/Session.module.css", ".toolCard", 'from "../../styles/BackgroundImage.module.css"'],
+  ["features/agents/Session.module.css", ".toolCardHeader", 'from "../../styles/BackgroundImage.module.css"'],
+  ["features/agents/Session.module.css", ".toolCardOutput", 'from "../../styles/BackgroundImage.module.css"'],
+  ["features/agents/Session.module.css", ".inlineDiff", 'from "../../styles/BackgroundImage.module.css"'],
+  ["features/agents/Session.module.css", ".inlineDiffHunk", 'from "../../styles/BackgroundImage.module.css"'],
+  [
+    "features/http-client/endpointsWindow/EndpointsView.module.css",
+    ".request",
+    'from "../../../styles/BackgroundImage.module.css"',
+  ],
+  ["features/http-client/HttpClient.module.css", ".toolbar", 'from "../../styles/BackgroundImage.module.css"'],
+])("keeps %s %s clear over a glass surface", (relPath, selector, from) => {
+  const body = ruleBody(readCss(relPath), selector);
+  expect(body).toContain(`composes: glassClear ${from};`);
+});
+
+it("keeps the user message bubble visible over glass", () => {
+  const bubble = ruleBody(readCss("features/agents/Session.module.css"), ":global(:root[data-glass]) .user");
+  expect(bubble).toContain("background: color-mix(in srgb, var(--bg-hover) 78%, transparent);");
+  expect(bubble).toContain("border: 1px solid var(--border-strong);");
+});
+
+it("lets glass popups use the popup tint", () => {
+  const css = readCss("styles/BackgroundImage.module.css");
+  const popup = ruleBody(css, ":global(:root[data-glass]) .glassPopup");
+  expect(popup).toContain("--background-image-surface: var(--glass-popup-tint);");
+  expect(popup).toContain("background-color: var(--glass-popup-tint);");
+  expect(popup).toContain("backdrop-filter: var(--glass-filter);");
+});
+
+it("paints notification balloons over the glass popup surface, not an unblurred image", () => {
+  const css = readCss("ui/Feedback.module.css");
+  const balloon = ruleBody(css, ".toastBalloon");
+  expect(balloon).toContain('composes: glassPopup from "../styles/BackgroundImage.module.css";');
+  expect(balloon).not.toContain("surface");
+  expect(balloon).not.toContain("--workbench-background-image");
+  expect(ruleBody(css, ".toast")).toContain("background-color: var(--bg-popup);");
+});
+
+it("shows the background image on the project opening screen", () => {
+  const body = ruleBody(readCss("workbench/Workbench.module.css"), ".opening");
+  expect(body).toContain('composes: surface glassClear from "../styles/BackgroundImage.module.css";');
+  expect(body).toContain("--workbench-background-image: var(--background-image, none);");
 });

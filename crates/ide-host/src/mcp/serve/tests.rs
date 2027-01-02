@@ -25,8 +25,8 @@ struct Computer {
     linger: Duration,
     /// Another process stops serving without a window just as a host is built.
     turned_off_during_build: bool,
-    /// Processes that serve right now, and the most there were at once.
-    serving: Arc<(AtomicUsize, AtomicUsize)>,
+    /// The hosts of all processes, and the most that served at once.
+    serving: Arc<(Mutex<Vec<Weak<Host>>>, AtomicUsize)>,
     _tmp: tempfile::TempDir,
 }
 
@@ -117,19 +117,14 @@ impl Computer {
                 let settings = SettingsStore::load(&base.join("config"), None);
                 settings.set(SettingsScope::Global, "mcpServer.backgroundProjects", json!("off")).unwrap();
             }
-            let now = serving.0.fetch_add(1, Ordering::AcqRel) + 1;
-            serving.1.fetch_max(now, Ordering::AcqRel);
-            let ends = Ends(serving.clone());
-            let config = HostConfig {
-                // Lives as long as the host does.
-                sink_for: Box::new(move |_| {
-                    let _ = &ends;
-                    Arc::new(ide_core::NullSink)
-                }),
-                ..HostConfig::for_test(&base)
-            };
-            let host = Arc::new(Host::new(config));
+            let host = Arc::new(Host::new(HostConfig::for_test(&base)));
             built.lock().push(Arc::downgrade(&host));
+            let mut hosts = serving.0.lock();
+            // The tasks of its connections may hold a host that has stopped for a moment longer.
+            let serves = |host: &Arc<Host>| host.mcp.listening().is_ok() || !loaded(host).is_empty();
+            let others = hosts.iter().filter_map(Weak::upgrade).filter(serves).count();
+            serving.1.fetch_max(others + 1, Ordering::AcqRel);
+            hosts.push(Arc::downgrade(&host));
             let plugins =
                 Arc::new(PluginHost::new(base.join("plugins"), Arc::new(|_: Option<&str>, _| {}), Default::default())?);
             // Its tool changes are what a client's event stream carries.
@@ -148,15 +143,6 @@ impl Computer {
         let input = format!("{request}\n");
         ide_mcp::stdio::bridge(&self.discovery(), &self.base.join(name), input.as_bytes(), &mut output).await.unwrap();
         String::from_utf8(output).unwrap()
-    }
-}
-
-/// Counts a host out when it is dropped.
-struct Ends(Arc<(AtomicUsize, AtomicUsize)>);
-
-impl Drop for Ends {
-    fn drop(&mut self) {
-        self.0.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 

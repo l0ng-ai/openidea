@@ -9,6 +9,8 @@ mod agent_mcp;
 mod agent_model_refresh;
 #[cfg(unix)]
 mod agent_review;
+#[cfg(unix)]
+mod agent_review_background;
 mod agent_search;
 #[cfg(unix)]
 mod android_problems;
@@ -77,6 +79,7 @@ mod plugin_definition_origin;
 mod plugin_dependencies;
 mod plugin_diagnostics;
 mod plugin_hover;
+mod plugin_hover_image;
 mod plugin_indexing;
 mod plugin_inlay_hints;
 mod plugin_inline_completion;
@@ -99,6 +102,7 @@ mod plugin_run_refresh;
 mod plugin_script_libraries;
 mod plugin_semantic_tokens;
 mod plugin_server_commands;
+mod plugin_ssh;
 mod plugin_symbols;
 mod plugin_syntax_decorations;
 mod plugin_timers;

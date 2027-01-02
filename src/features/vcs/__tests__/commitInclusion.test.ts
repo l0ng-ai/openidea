@@ -208,11 +208,45 @@ describe("changes left out of a commit (#1539)", () => {
       expect(inclusion()).toEqual(["none", false, false]);
     });
 
-    it("starts over when the blocks left out are gone and the whole file was committed", async () => {
-      useCommit.setState({ excludedHunks: new Map([[file.path, new Set(["gone"])]]) });
+    it("keeps the second block excluded when it was edited before commit", async () => {
+      readText.mockResolvedValue({ status: "ok", data: disk.replace("line 3 EDIT", "line 3 EDIT AGAIN") });
+      expect(await commitChanges()).toHaveLength(1);
+      expect(commit.mock.calls[0]?.[2]).toMatchObject({
+        stage: [],
+        partial: [{ path: file.path, hunks: [{ start: 1 }, { start: 5 }] }],
+      });
+    });
+
+    it("honors a content-only exclusion saved before HEAD ranges were recorded", async () => {
+      useCommit.setState({ excludedHunks: new Map([[file.path, new Set(["17g2b09:20:0"])]]) });
+      expect(await commitChanges()).toHaveLength(1);
+      expect(commit.mock.calls[0]?.[2].partial[0].hunks).toMatchObject([{ start: 1 }, { start: 5 }]);
+    });
+
+    it("keeps the second identical block excluded when the first edit was reverted", async () => {
+      const repeated = hunks.map((h) => ({ ...h, oldText: "same\n" }));
+      const original = "0\nsame\n2\nsame\n4\nsame\n6\n";
+      const [, key] = hunkKeys(original.replaceAll("same", "new"), repeated);
+      useCommit.setState({ excludedHunks: new Map([[file.path, new Set([key!])]]) });
+      fileAt.mockResolvedValue({ status: "ok", data: original });
+      readText.mockResolvedValue({ status: "ok", data: "0\nsame\n2\nnew\n4\nnew\n6\n" });
+      diffHunks.mockResolvedValue(repeated.slice(1));
+      expect(await commitChanges()).toHaveLength(1);
+      expect(commit.mock.calls[0]?.[2].partial[0].hunks).toMatchObject([{ start: 5 }]);
+    });
+
+    it("commits the other blocks after the excluded one was changed back", async () => {
+      readText.mockResolvedValue({ status: "ok", data: disk.replace("line 3 EDIT", "line 3") });
+      diffHunks.mockResolvedValue([hunks[0]!, hunks[2]!]);
       expect(await commitChanges()).toHaveLength(1);
       expect(commit.mock.calls[0]?.[2].stage).toEqual([file.path]);
-      expect(inclusion()).toEqual([undefined, false, false]);
+    });
+
+    it("stops when an excluded block cannot be matched", async () => {
+      useCommit.setState({ excludedHunks: new Map([[file.path, new Set(["gone"])]]) });
+      expect(await commitChanges()).toBeUndefined();
+      expect(commit).not.toHaveBeenCalled();
+      expect(inclusion()).toEqual(["hunks", true, false]);
     });
 
     it("starts over when the file was checked again while it was committed", async () => {

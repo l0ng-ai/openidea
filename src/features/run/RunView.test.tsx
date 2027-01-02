@@ -161,19 +161,96 @@ describe("SessionPanel test result views", () => {
     const append = vi.spyOn(ConsoleModel.prototype, "append");
     onTestFinished(() => append.mockRestore());
 
-    // A console flush carrying no test event bumps only the session version.
+    // A console flush carrying no test event bumps only the session version, and the tree's row model
+    // (built by walking the visible rows with getKey) survives it.
+    const leaf = rt.tests!.get(total.join("\u0000"))!;
+    const leafId = leaf.id;
+    let rowModelWalks = 0;
+    Object.defineProperty(leaf, "id", {
+      configurable: true,
+      get: () => {
+        rowModelWalks++;
+        return leafId;
+      },
+    });
     rt.console.append({ kind: "stdout", text: "noise\n" });
     act(() => setPendingInput(started.id, "typed"));
     expect(append).toHaveBeenCalledTimes(1);
     expect(counts).not.toHaveBeenCalled();
     expect(duration).not.toHaveBeenCalled();
+    expect(rowModelWalks).toBe(0);
+    const afterFlush = append.mock.calls.length;
 
     // A real test result change bumps the results version and refreshes the views.
     rt.tests!.apply([{ type: "result", path: ["CartTest", "checkout"], status: "failed" }]);
     act(() => setPendingInput(started.id, "typed again"));
     expect(counts).toHaveBeenCalled();
     expect(duration).toHaveBeenCalled();
+    expect(rowModelWalks).toBeGreaterThan(0);
     expect(screen.getByText("2 failing")).toBeTruthy();
     expect(screen.getByText("checkout")).toBeTruthy();
+    // The selected test's console model is kept when another test's result changes.
+    expect(append).toHaveBeenCalledTimes(afterFlush);
+
+    // Output on the selected test rebuilds its console model.
+    rt.tests!.apply([{ type: "output", path: total, line: "selected line" }]);
+    act(() => setPendingInput(started.id, "typed once more"));
+    expect(append).toHaveBeenCalledTimes(afterFlush + 1);
+    expect(screen.getByRole("log")).toHaveTextContent("selected line");
+
+    // A result on the selected test also rebuilds its console model.
+    rt.tests!.apply([{ type: "result", path: total, status: "failed", durationMs: 20 }]);
+    act(() => setPendingInput(started.id, "typed yet again"));
+    expect(append).toHaveBeenCalledTimes(afterFlush + 2);
+  });
+
+  it("rebuilds a selected group's console when a test under it changes", async () => {
+    const started = (await startRun(testConfig, undefined, undefined, { prepared: true }))!;
+    const rt = runtime(started.id)!;
+    rt.tests!.apply([
+      { type: "output", path: total, line: "printed by total" },
+      { type: "result", path: total, status: "failed" },
+    ]);
+    render(<SessionPanel session={started} showLifecycle={false} />);
+    fireEvent.mouseDown(screen.getByText("CartTest"));
+    expect(screen.getByRole("button", { name: "Show all output" })).toBeTruthy();
+    expect(screen.getByRole("log")).toHaveTextContent("printed by total");
+    const append = vi.spyOn(ConsoleModel.prototype, "append");
+    onTestFinished(() => append.mockRestore());
+
+    // An unrelated test elsewhere in the tree leaves the selected group's model alone.
+    rt.tests!.apply([{ type: "result", path: ["OtherTest", "other"], status: "passed" }]);
+    act(() => setPendingInput(started.id, "typed"));
+    expect(append).not.toHaveBeenCalled();
+
+    // A descendant's output rebuilds the group's model with the new line.
+    rt.tests!.apply([{ type: "output", path: total, line: "child line" }]);
+    act(() => setPendingInput(started.id, "typed again"));
+    expect(append).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("log")).toHaveTextContent("child line");
+  });
+
+  it("rebuilds the selected test's console after a watch reset recreates it", async () => {
+    const started = (await startRun(testConfig, undefined, undefined, { prepared: true }))!;
+    const rt = runtime(started.id)!;
+    rt.tests!.apply([
+      { type: "output", path: total, line: "first cycle" },
+      { type: "result", path: total, status: "failed" },
+    ]);
+    render(<SessionPanel session={started} showLifecycle={false} />);
+    fireEvent.mouseDown(screen.getByText("total"));
+    expect(screen.getByRole("log")).toHaveTextContent("first cycle");
+    const append = vi.spyOn(ConsoleModel.prototype, "append");
+    onTestFinished(() => append.mockRestore());
+
+    rt.tests!.apply([
+      { type: "reset" },
+      { type: "output", path: total, line: "second cycle" },
+      { type: "result", path: total, status: "failed" },
+    ]);
+    act(() => setPendingInput(started.id, "typed"));
+    expect(append).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("log")).toHaveTextContent("second cycle");
+    expect(screen.getByRole("log")).not.toHaveTextContent("first cycle");
   });
 });

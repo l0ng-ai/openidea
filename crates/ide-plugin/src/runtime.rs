@@ -57,6 +57,7 @@ use crate::wit_host::editor_tab_title_bindings::exports::openidea::plugin::edito
 use crate::wit_host::execution_configurations_bindings::exports::openidea::plugin::execution_configurations as wit_exec;
 use crate::wit_host::execution_configurations_bindings::openidea::plugin::launch_configurations as wit_exec_launch;
 use crate::wit_host::hover_append_bindings::exports::openidea::plugin::hover_append_provider as wit_ha;
+use crate::wit_host::hover_image_bindings::exports::openidea::plugin::hover_image_provider as wit_hi;
 use crate::wit_host::launch_configurations_bindings::exports::openidea::plugin::launch_configurations as wit_launch;
 use crate::wit_host::rendered_doc_bindings::exports::openidea::plugin::rendered_doc_provider as wit_rd;
 use crate::wit_host::run_configurations_bindings::exports::openidea::plugin::run_configurations as wit_configs;
@@ -179,6 +180,118 @@ pub trait HostApi: Send + Sync {
         _table: &crate::PluginDatabaseTableRef,
     ) -> Result<(), HostError> {
         Err(HostError::Invalid("Database table grid opening is unavailable on this host".into()))
+    }
+    /// Lists saved SSH configurations without credentials; `ssh.read` was checked (API 1.28).
+    fn ssh_list_hosts(&self, _root: &Path, _client: Option<&str>) -> Result<Vec<crate::PluginSshHostInfo>, HostError> {
+        Err(HostError::Invalid("SSH host access is unavailable on this host".into()))
+    }
+    /// Checks whether `host_id` is allowed for this plugin under `cap` (`ssh.sftp` / `ssh.exec`),
+    /// prompting the user when invoked interactively from a window (API 1.28).
+    /// Returns `Ok(Some(remembered))` when allowed, `Ok(None)` when refused or unattended.
+    #[allow(clippy::too_many_arguments)]
+    fn ssh_ask_host(
+        &self,
+        _subject: &ide_extension::ledger::Subject,
+        _root: &Path,
+        _client: Option<&str>,
+        _host_id: &str,
+        _cap: Capability,
+        _cancel: &CancellationToken,
+    ) -> Result<Option<bool>, HostError> {
+        Err(HostError::Invalid("SSH host access is unavailable on this host".into()))
+    }
+    /// Uploads `local_path` (already sandbox-verified) to `remote_path` on `host_id` over SFTP (API 1.28).
+    #[allow(clippy::too_many_arguments)]
+    fn ssh_upload_file(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+        _host_id: &str,
+        _local_path: &Path,
+        _remote_path: &str,
+        _preserve_mtime: bool,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<crate::PluginSshTransferResult, HostError> {
+        Err(HostError::Invalid("SSH SFTP access is unavailable on this host".into()))
+    }
+    /// Downloads `remote_path` on `host_id` over SFTP to `local_path` (already sandbox-verified, API 1.28).
+    #[allow(clippy::too_many_arguments)]
+    fn ssh_download_file(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+        _host_id: &str,
+        _remote_path: &str,
+        _local_path: &Path,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<crate::PluginSshTransferResult, HostError> {
+        Err(HostError::Invalid("SSH SFTP access is unavailable on this host".into()))
+    }
+    /// Inspects metadata of `remote_path` on `host_id` over SFTP (API 1.28).
+    #[allow(clippy::too_many_arguments)]
+    fn ssh_stat(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+        _host_id: &str,
+        _remote_path: &str,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Option<crate::PluginSshRemoteEntry>, HostError> {
+        Err(HostError::Invalid("SSH SFTP access is unavailable on this host".into()))
+    }
+    /// Lists entries of `remote_path` on `host_id` over SFTP (API 1.28).
+    #[allow(clippy::too_many_arguments)]
+    fn ssh_list_dir(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+        _host_id: &str,
+        _remote_path: &str,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Vec<crate::PluginSshRemoteEntry>, HostError> {
+        Err(HostError::Invalid("SSH SFTP access is unavailable on this host".into()))
+    }
+    /// Creates `remote_path` and missing parents on `host_id` over SFTP (API 1.28).
+    #[allow(clippy::too_many_arguments)]
+    fn ssh_mkdir(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+        _host_id: &str,
+        _remote_path: &str,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<(), HostError> {
+        Err(HostError::Invalid("SSH SFTP access is unavailable on this host".into()))
+    }
+    /// Removes `remote_path` on `host_id` over SFTP (API 1.28).
+    #[allow(clippy::too_many_arguments)]
+    fn ssh_remove(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+        _host_id: &str,
+        _remote_path: &str,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<(), HostError> {
+        Err(HostError::Invalid("SSH SFTP access is unavailable on this host".into()))
+    }
+    /// Executes a command on `host_id` with bounded output (API 1.28).
+    #[allow(clippy::too_many_arguments)]
+    fn ssh_exec(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+        _req: &crate::PluginSshExecRequest,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<crate::PluginSshExecResult, HostError> {
+        Err(HostError::Invalid("SSH command execution is unavailable on this host".into()))
     }
     /// Creates/replaces this plugin's non-secret project connection settings.
     fn database_upsert(&self, root: &Path, source: crate::PluginDataSource) -> Result<(), HostError>;
@@ -484,6 +597,11 @@ pub trait HostApi: Send + Sync {
     fn reply_content_tab(&self, client: &str, request: &str, reply: crate::ContentTabReply) -> Result<(), HostError>;
     /// The invoking window's editors.
     fn open_editors(&self, client: &str) -> Result<Vec<crate::OpenEditor>, HostError>;
+    /// The language id the IDE assigns to `path` by file name and extension only (API 1.28),
+    /// or `None` for plain text and unknown paths.
+    fn language_for_path(&self, _invocation: &Invocation, _path: &str) -> Option<String> {
+        None
+    }
     /// Opens a validated file and optionally selects a range; `as_text` skips custom editors.
     fn editor_open(
         &self,
@@ -1676,6 +1794,7 @@ struct Exports {
     diagnostics: Option<crate::wit_host::diagnostics_bindings::exports::openidea::plugin::diagnostics_provider::Guest>,
     hover: Option<wit_hover::Guest>,
     hover_append: Option<wit_ha::Guest>,
+    hover_image: Option<wit_hi::Guest>,
     editor_tab_title: Option<wit_tab::Guest>,
     rendered_doc: Option<wit_rd::Guest>,
     commit_checks: Option<wit_cc::Guest>,
@@ -1837,6 +1956,45 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
     }
 }
 
+/// Keep unknown debugger extension kinds compatible with older plugins.
+fn decode_debugger_extension(kind: &str, data: &str) -> Option<crate::PluginDebugger> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LaunchBuilt {
+        build: crate::DebugBuildCommand,
+        program: String,
+        args: Vec<String>,
+        debugger: String,
+    }
+    if kind != "launch-built" || data.len() > 1 << 20 {
+        return None;
+    }
+    let launch: LaunchBuilt = serde_json::from_str(data).ok()?;
+    if launch.debugger != "native" {
+        return None;
+    }
+    Some(crate::PluginDebugger::LaunchBuilt { build: launch.build, program: launch.program, args: launch.args })
+}
+
+#[cfg(test)]
+#[test]
+fn launch_built_extension_decodes_without_changing_wit() {
+    let data =
+        r#"{"build":{"program":"c3c","args":["build","app"]},"program":"build/app","args":[],"debugger":"native"}"#;
+    let parsed = decode_debugger_extension("launch-built", data).unwrap();
+    assert_eq!(
+        parsed,
+        crate::PluginDebugger::LaunchBuilt {
+            build: crate::DebugBuildCommand { program: "c3c".into(), args: vec!["build".into(), "app".into()] },
+            program: "build/app".into(),
+            args: vec![],
+        }
+    );
+    assert!(decode_debugger_extension("future-kind", data).is_none());
+    assert!(decode_debugger_extension("launch-built", "{}").is_none());
+    assert!(decode_debugger_extension("launch-built", &data.replace("native", "python")).is_none());
+}
+
 impl Runtime {
     pub fn instantiate(engine: &PluginEngine, component: &Component, setup: RuntimeSetup) -> Result<Self, String> {
         let stderr = PluginStderr::new();
@@ -1920,6 +2078,7 @@ impl Runtime {
         use crate::wit_host::diagnostics_bindings::exports::openidea::plugin::diagnostics_provider as wit_diag;
         let diagnostics_indices = wit_diag::GuestIndices::new(&pre).ok();
         let hover_append_indices = wit_ha::GuestIndices::new(&pre).ok();
+        let hover_image_indices = wit_hi::GuestIndices::new(&pre).ok();
         let editor_tab_title_indices = wit_tab::GuestIndices::new(&pre).ok();
         let rendered_doc_indices = wit_rd::GuestIndices::new(&pre).ok();
         let hover_indices = wit_hover::GuestIndices::new(&pre).ok();
@@ -2005,6 +2164,7 @@ impl Runtime {
             None => None,
         };
         let hover_append = hover_append_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let hover_image = hover_image_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let editor_tab_title =
             editor_tab_title_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let rendered_doc = rendered_doc_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
@@ -2069,6 +2229,7 @@ impl Runtime {
                 diagnostics,
                 hover,
                 hover_append,
+                hover_image,
                 editor_tab_title,
                 rendered_doc,
                 commit_checks,
@@ -2259,7 +2420,8 @@ impl Runtime {
                             kind: a.kind,
                             command_contains: a.command_contains,
                         }),
-                        Some(wit_exec_launch::Debugger::Other(_)) | None => None,
+                        Some(wit_exec_launch::Debugger::Other(e)) => decode_debugger_extension(&e.kind, &e.data),
+                        None => None,
                     },
                     output_mode: match c.output_mode {
                         wit_run::OutputMode::Pipes => crate::PluginOutputMode::Pipes,
@@ -2293,7 +2455,8 @@ impl Runtime {
                             kind: a.kind,
                             command_contains: a.command_contains,
                         }),
-                        Some(wit_launch::Debugger::Other(_)) | None => None,
+                        Some(wit_launch::Debugger::Other(e)) => decode_debugger_extension(&e.kind, &e.data),
+                        None => None,
                     },
                     output_mode: crate::PluginOutputMode::Pipes,
                 })
@@ -3048,12 +3211,27 @@ impl Runtime {
         .map(|result| result.filter(|html| !html.trim().is_empty() && html.len() <= MAX_RENDERED_DOC_HTML))
     }
 
+    /// What the plugin adds to the hover at `at`. Uses `hover-image-provider`
+    /// when the plugin exports it, else `hover-provider`.
     pub fn provide_hover(
         &mut self,
         doc: &ProviderDocument,
         at: ide_core::Pos,
         timeout: Duration,
     ) -> Result<Option<PluginHover>, CallError> {
+        if self.exports.hover_image.is_some() {
+            let d = wit_hi::Document {
+                path: to_ipc(&doc.path),
+                language: doc.language.clone(),
+                version: doc.version,
+                text: doc.text.clone(),
+            };
+            let invocation = self.invocation_for_path(&doc.path);
+            let hover = self.call("hover", invocation, timeout, |e, store| {
+                e.hover_image.as_ref().expect("checked").call_hover(store, &d, pos_to_wit(at))
+            })?;
+            return Ok(hover.and_then(|h| plugin_hover(h.markdown, h.range, h.image)));
+        }
         if self.exports.hover.is_none() {
             return Err(CallError::missing_export("hover-provider"));
         }
@@ -3067,9 +3245,7 @@ impl Runtime {
         let hover = self.call("hover", invocation, timeout, |e, store| {
             e.hover.as_ref().expect("checked").call_hover(store, &d, pos_to_wit(at))
         })?;
-        Ok(hover
-            .filter(|h| !h.markdown.trim().is_empty())
-            .map(|h| PluginHover { markdown: clip(h.markdown, MAX_HOVER_BYTES), range: h.range.map(range_from_wit) }))
+        Ok(hover.and_then(|h| plugin_hover(h.markdown, h.range, None)))
     }
 
     pub fn provide_inlay_hints(
@@ -4221,6 +4397,16 @@ fn gutter_action_from(v: wit_lf::GutterAction) -> crate::language_features::Gutt
         argument: v.argument.map(|v| crate::runtime::clip(v, 65536)),
     }
 }
+
+/// A plugin's hover, or `None` without text: a picture never shows alone.
+fn plugin_hover(markdown: String, range: Option<wit_types::Range>, image: Option<String>) -> Option<PluginHover> {
+    (!markdown.trim().is_empty()).then(|| PluginHover {
+        markdown: clip(markdown, MAX_HOVER_BYTES),
+        range: range.map(range_from_wit),
+        image,
+    })
+}
+
 fn hover_action_from(v: wit_hia::HoverAction) -> crate::language_features::HoverAction {
     crate::language_features::HoverAction {
         line: v.line,

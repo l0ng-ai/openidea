@@ -65,29 +65,50 @@ export interface RedundantParenthesesFinding {
   replacement: string;
 }
 
-function hasError(node: SyntaxNode): boolean {
-  let error = node.type.isError;
-  if (!error)
-    node.cursor().iterate((n) => {
-      if (n.type.isError) {
-        error = true;
-        return false;
-      }
-      return true;
-    });
-  return error;
+interface NodeRanges {
+  errors: readonly SyntaxNode[];
+  comments: readonly SyntaxNode[];
 }
 
-function hasComment(node: SyntaxNode): boolean {
-  let found = false;
-  node.cursor().iterate((n) => {
-    if (n.name === "Comment") {
-      found = true;
-      return false;
+/** Whether `candidate` is `q` or a descendant of `q`, comparing spans and types structurally. */
+function isNodeWithin(candidate: SyntaxNode, q: SyntaxNode): boolean {
+  for (let node: SyntaxNode | null = candidate; node; node = node.parent) {
+    if (node.from === q.from && node.to === q.to && node.type.id === q.type.id) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether one of the document-ordered `ranges` lies inside `q`. Ranges touching a zero-length
+ * boundary are checked for real ancestry, since error nodes can sit between siblings at the same offset.
+ */
+function containsNode(ranges: readonly SyntaxNode[], q: SyntaxNode): boolean {
+  let low = 0;
+  let high = ranges.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (ranges[mid]!.from < q.from) low = mid + 1;
+    else high = mid;
+  }
+  for (let i = low; i < ranges.length; i++) {
+    const range = ranges[i]!;
+    if (range.from > q.to) break;
+    if (range.to > q.to) continue;
+    if (range.from === range.to && (range.from === q.from || range.from === q.to)) {
+      if (isNodeWithin(range, q)) return true;
+      continue;
     }
     return true;
-  });
-  return found;
+  }
+  return false;
+}
+
+function hasError(node: SyntaxNode, ranges: NodeRanges): boolean {
+  return node.type.isError || containsNode(ranges.errors, node);
+}
+
+function hasComment(node: SyntaxNode, ranges: NodeRanges): boolean {
+  return containsNode(ranges.comments, node);
 }
 
 function hasNewline(node: SyntaxNode, doc: Text): boolean {
@@ -100,10 +121,10 @@ function hasChild(node: SyntaxNode, name: string): boolean {
 }
 
 /** Error anywhere in a statement before its body: an unreliable header suppresses its findings. */
-function headerHasError(statement: SyntaxNode): boolean {
+function headerHasError(statement: SyntaxNode, ranges: NodeRanges): boolean {
   for (let child = statement.firstChild; child; child = child.nextSibling) {
     if (child.name === "Body" || child.name === "Comment") continue;
-    if (child.type.isError || hasError(child)) return true;
+    if (child.type.isError || containsNode(ranges.errors, child)) return true;
   }
   return false;
 }
@@ -243,12 +264,13 @@ function visitParenthesized(
   node: SyntaxNode,
   doc: Text,
   options: RedundantParenthesesOptions,
+  ranges: NodeRanges,
   out: RedundantParenthesesFinding[],
 ): void {
   const parent = node.parent;
   // PyCharm reports the inner expression of a double parenthesis instead of the outer node.
   if (!parent || parent.name === PARENTHESIZED) return;
-  if (hasNewline(node, doc) || hasComment(node) || hasError(node)) return;
+  if (hasNewline(node, doc) || hasComment(node, ranges) || hasError(node, ranges)) return;
   // `(x): int` annotates without declaring `x`.
   if (node.nextSibling?.name === "TypeDef" || isSelfDocumented(node)) return;
   const expr = parenthesizedContent(node);
@@ -256,10 +278,10 @@ function visitParenthesized(
   if (!expr || !deepest) return;
   if (deepest.name === TUPLE && options.ignoreTupleInReturn) return;
   const inCondition = parent.name === "IfStatement" || parent.name === "WhileStatement";
-  if (inCondition && headerHasError(parent)) return;
+  if (inCondition && headerHasError(parent, ranges)) return;
   const inReturnOrYield = RETURN_OR_YIELD.has(parent.name);
   if (inReturnOrYield && parent.name !== "ReturnStatement" && hasChild(parent, "from")) return;
-  if (!inCondition && hasError(parent)) return;
+  if (!inCondition && hasError(parent, ranges)) return;
 
   if (isReference(expr) || LITERALS.has(expr.name)) {
     if (options.ignorePercOperator && isRemainderOperator(parent, doc)) return;
@@ -300,16 +322,17 @@ function visitTuple(
   node: SyntaxNode,
   doc: Text,
   options: RedundantParenthesesOptions,
+  ranges: NodeRanges,
   out: RedundantParenthesesFinding[],
 ): void {
   const parent = node.parent;
   if (!parent || parent.name === PARENTHESIZED || options.ignoreTupleInReturn) return;
   if (!RETURN_OR_YIELD.has(parent.name)) return;
-  if (hasNewline(node, doc) || hasComment(node) || hasError(node)) return;
+  if (hasNewline(node, doc) || hasComment(node, ranges) || hasError(node, ranges)) return;
   if (parent.name !== "ReturnStatement" && hasChild(parent, "from")) return;
   if (hasChild(parent, ",")) return;
   // `return ()` returns an empty tuple, a bare `return` returns None.
-  if (tupleElementCount(node) < 2 || hasError(parent) || isSelfDocumented(node)) return;
+  if (tupleElementCount(node) < 2 || hasError(parent, ranges) || isSelfDocumented(node)) return;
   report(node, tupleContent(node, doc), doc, out);
 }
 
@@ -317,14 +340,15 @@ function visitClassArgList(
   node: SyntaxNode,
   doc: Text,
   options: RedundantParenthesesOptions,
+  ranges: NodeRanges,
   out: RedundantParenthesesFinding[],
 ): void {
   const parent = node.parent;
   if (!parent || parent.name !== "ClassDefinition" || options.ignoreEmptyBaseClasses) return;
-  if (hasNewline(node, doc) || hasComment(node) || hasError(node)) return;
+  if (hasNewline(node, doc) || hasComment(node, ranges) || hasError(node, ranges)) return;
   for (let child = node.firstChild; child; child = child.nextSibling)
     if (child.name !== "(" && child.name !== ")" && child.name !== "Comment") return;
-  if (headerHasError(parent)) return;
+  if (headerHasError(parent, ranges)) return;
   out.push({ from: node.from, to: node.to, replacement: "" });
 }
 
@@ -337,10 +361,15 @@ export function redundantParenthesesFindings(
   tree ??= ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
   const doc = state.doc;
   const out: RedundantParenthesesFinding[] = [];
-  for (const node of nodesNamed(tree, PARENTHESIZED)) visitParenthesized(node, doc, options, out);
-  for (const node of nodesNamed(tree, TUPLE)) if (isParenthesizedTuple(node)) visitTuple(node, doc, options, out);
+  const ranges: NodeRanges = {
+    errors: nodesNamed(tree, "⚠"),
+    comments: nodesNamed(tree, "Comment"),
+  };
+  for (const node of nodesNamed(tree, PARENTHESIZED)) visitParenthesized(node, doc, options, ranges, out);
+  for (const node of nodesNamed(tree, TUPLE))
+    if (isParenthesizedTuple(node)) visitTuple(node, doc, options, ranges, out);
   for (const node of nodesNamed(tree, "ArgList"))
-    if (node.parent?.name === "ClassDefinition") visitClassArgList(node, doc, options, out);
+    if (node.parent?.name === "ClassDefinition") visitClassArgList(node, doc, options, ranges, out);
   return out.sort((a, b) => a.from - b.from || a.to - b.to);
 }
 

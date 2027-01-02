@@ -12,7 +12,7 @@ import { registerEditorBanner } from "@/workbench/contributions";
 import { locateManage } from "./manage";
 import { metaCompletionExtension } from "./meta";
 import { forgetModels, isModels, lookupCompletionExtension } from "./models";
-import { forgetSettings, isSettings, settingsCompletionExtension, settingsNavigation } from "./settings";
+import { forgetSettings, isSettings, settingsCompletionExtension, settingsNavigationIn } from "./settings";
 import { checkStubs, isCurrent, resetStubs, snapshotRetryDelay, startCheck, useStubs, useStubsBanner } from "./stubs";
 import { djangoTemplateBlockCompletionExtension, forgetTemplateBlocks } from "./templateBlocks";
 import { djangoTemplateGutter } from "./templateGutter";
@@ -28,7 +28,7 @@ import {
 import { templateLoadInspectionExtension } from "./templateLoadInspections";
 import { templateText } from "./templateSnapshot";
 import { djangoTemplateTagFilterCompletionExtension } from "./templateTagFilterCompletion";
-import { djangoTemplateVariableCompletionExtension, templateVariableNavigation } from "./templateVariables";
+import { djangoTemplateVariableCompletionExtension, templateVariableNavigationIn } from "./templateVariables";
 import { templateSyntaxInspectionExtension } from "./templateSyntaxInspections";
 import { templateTransIntentionExtension } from "./templateTransIntention";
 import { staticReferenceInspectionExtension } from "./staticReferenceInspections";
@@ -76,7 +76,7 @@ export function activate(): () => void {
     registerNavigationProvider(async (view, offset) => {
       const doc = docOf(view);
       if (!doc || doc.virtual || doc.language !== "python") return null;
-      return settingsNavigation(templateText(view.state.doc), offset);
+      return settingsNavigationIn(view.state.doc, offset);
     }),
     registerNavigationProvider(async (view, offset) => {
       const doc = docOf(view);
@@ -163,7 +163,7 @@ export function activate(): () => void {
     registerNavigationProvider(async (view, offset) => {
       const doc = docOf(view);
       if (!doc || doc.virtual || doc.language !== "django-html") return null;
-      return templateVariableNavigation(doc.path, templateText(view.state.doc), offset);
+      return templateVariableNavigationIn(doc.path, view.state.doc, offset);
     }),
     registerEditorContribution({
       id: "django.templateVariables",

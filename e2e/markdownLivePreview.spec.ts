@@ -286,7 +286,12 @@ test("matches Preview Only typography and block styling in Live Preview", async 
         h1Code: { fontFamily: h1Code.fontFamily, fontSize: h1Code.fontSize, fontWeight: h1Code.fontWeight },
         strong: { fontWeight: strong.fontWeight },
         code: { fontFamily: code.fontFamily, fontSize: code.fontSize },
-        link: { textDecorationLine: link.textDecorationLine },
+        link: {
+          textDecorationLine: link.textDecorationLine,
+          textDecorationThickness: link.textDecorationThickness,
+          textUnderlineOffset: link.textUnderlineOffset,
+          textDecorationColor: link.textDecorationColor,
+        },
         list: { paddingInlineStart: list.paddingInlineStart, itemPitch },
         quote: { opacity: quote.opacity, paddingTop: quote.paddingTop, paddingBottom: quote.paddingBottom },
         th: { fontSize: th.fontSize, fontWeight: th.fontWeight, paddingTop: th.paddingTop },
@@ -305,7 +310,41 @@ test("matches Preview Only typography and block styling in Live Preview", async 
   expect(liveMetrics).toEqual(previewMetrics);
   expect(liveMetrics.h1.fontWeight).toBe("700");
   expect(liveMetrics.strong.fontWeight).toBe("700");
-  expect(liveMetrics.link.textDecorationLine).toBe("none");
+  expect(liveMetrics.link.textDecorationLine).toBe("underline");
+  expect(liveMetrics.link.textDecorationThickness).toBe("1px");
+
+  // Hovering a link strengthens its muted hairline underline to full currentColor.
+  const liveLink = page.locator('[data-markdown-rich-editor] [role="textbox"][aria-label="Rich Markdown editor"] li a');
+  const restDecoration = await liveLink.evaluate((el) => ({
+    color: getComputedStyle(el).color,
+    decorationColor: getComputedStyle(el).textDecorationColor,
+  }));
+  expect(restDecoration.decorationColor).not.toBe(restDecoration.color);
+  await liveLink.hover();
+  const hoverDecoration = await liveLink.evaluate((el) => ({
+    color: getComputedStyle(el).color,
+    decorationColor: getComputedStyle(el).textDecorationColor,
+  }));
+  expect(hoverDecoration.decorationColor).toBe(hoverDecoration.color);
+});
+
+test("keeps image-only badge links un-underlined in Preview Only and Live Preview", async ({ workbench: page }) => {
+  const badge =
+    "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2260%22%20height%3D%2218%22%3E%3Crect%20width%3D%2260%22%20height%3D%2218%22%20fill%3D%22%232f855a%22%2F%3E%3C%2Fsvg%3E";
+  await openSample(page, `[Text link](https://example.com) and [![badge](${badge})](https://example.com/ci)\n`);
+
+  const check = async (rootSelector: string) => {
+    const links = page.locator(`${rootSelector} a`);
+    await expect(links).toHaveCount(2);
+    const lines = await links.evaluateAll((els) => els.map((el) => getComputedStyle(el).textDecorationLine));
+    expect(lines).toEqual(["underline", "none"]);
+  };
+
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  await check('[role="document"][aria-label="Markdown preview"]');
+
+  await page.getByRole("button", { name: "Live Preview", exact: true }).click();
+  await check('[data-markdown-rich-editor] [role="textbox"][aria-label="Rich Markdown editor"]');
 });
 
 test("retains the reading position when switching between Preview Only and Live Preview", async ({

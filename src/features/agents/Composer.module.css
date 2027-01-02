@@ -1,5 +1,6 @@
 /* A framed text area (IDEA Islands surface), with compact pickers in its bottom row. */
 .composer {
+  composes: glassClear from "../../styles/BackgroundImage.module.css";
   container: agent-composer / inline-size;
   min-width: 0;
   position: relative;

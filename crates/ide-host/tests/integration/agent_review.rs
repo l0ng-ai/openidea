@@ -1356,7 +1356,7 @@ async fn agent_review_ide_created_files_are_not_the_agents() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn agent_review_unconfirmed_marks_new_files_no_edit_names() {
+async fn agent_review_unconfirmed_marks_files_no_edit_names() {
     let f = Fixture::new();
     fs::write(f.tmp.path().join("late"), "").unwrap();
     f.write("a", "committed\n");
@@ -1367,7 +1367,7 @@ async fn agent_review_unconfirmed_marks_new_files_no_edit_names() {
     f.notify(&[made.clone(), named.clone(), f.root.join("a")]);
     let files = f.finish(&id).await;
     let unconfirmed: Vec<_> = files.iter().filter(|x| x.unconfirmed).map(|x| &x.path.0).collect();
-    assert_eq!(unconfirmed, [&made]);
+    assert_eq!(unconfirmed, [&f.root.join("a"), &made]);
     // Renaming it in the IDE does not vouch for it.
     let moved = f.root.join("moved");
     fs_rename(&f.host, "main", made, moved.clone()).await.unwrap();
@@ -1619,6 +1619,43 @@ async fn agent_review_unconfirmed_is_remembered_when_an_undo_is_taken_back() {
         project.agents.notify_fs_changes(&[made.clone(), named.clone()], false);
         until(|| project.agents.review_files().is_empty()).await;
     }
+}
+
+/// A file the agent changed, closed in the editor, waits again when its Undo is taken back while
+/// the queue is in use, and Undo still knows what it held before.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_review_changed_file_waits_again_when_its_undo_is_taken_back() {
+    let f = Fixture::new();
+    let (before, after) = ("one\ntwo\nthree\nfour\n", "one\nagent\nthree\nagent\n");
+    let (a, b) = (f.write("a", before), f.write("b", "old\n"));
+    f.commit();
+    let id = f.start().await;
+    f.write("a", after);
+    f.write("b", "new\n");
+    f.notify(&[a.clone(), b.clone()]);
+    let files = f.finish(&id).await;
+    assert_eq!(files.len(), 2);
+    let only_a: Vec<_> = targets(&files).into_iter().filter(|target| target.path.0 == a).collect();
+    let project = f.host.project("main").unwrap();
+    let waiting = || {
+        let files = project.agents.review_files();
+        files.into_iter().map(|file| (file.path.0, file.hunks)).collect::<Vec<_>>()
+    };
+    let edit = agent_review_undo_files(&f.host, "main", only_a).await.unwrap().unwrap();
+    assert_eq!(fs::read_to_string(&a).unwrap(), before);
+    // Twice: taken back, redone and taken back.
+    for _ in 0..2 {
+        assert_eq!(waiting(), [(b.clone(), 1)]);
+        project.documents.undo_workspace_edit(edit).unwrap();
+        f.notify(std::slice::from_ref(&a));
+        assert_eq!(fs::read_to_string(&a).unwrap(), after);
+        assert_eq!(waiting(), [(a.clone(), 2), (b.clone(), 1)]);
+        project.documents.redo_workspace_edit(edit).unwrap();
+        f.notify(std::slice::from_ref(&a));
+    }
+    project.documents.undo_workspace_edit(edit).unwrap();
+    let hunks = agent_review_hunks(&f.host, "main", a).await.unwrap().hunks;
+    assert_eq!(hunks.iter().map(|h| h.old_text.as_str()).collect::<Vec<_>>(), ["two\n", "four\n"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

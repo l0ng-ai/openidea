@@ -26,7 +26,12 @@ test("highlighting level: Configure Current File Analysis switches what the edit
     });
   }, FILE);
   const squiggle = editor.locator(".cm-lintRange-error");
+  const treeLabel = page
+    .locator(`[data-project-path="${FILE}"]`)
+    .getByText("build.gradle.kts", { exact: true })
+    .locator("..");
   await expect(squiggle).toHaveText("Order", { timeout: 15000 });
+  await expect(treeLabel).toHaveCSS("text-decoration-style", "wavy");
 
   const menu = page.getByRole("menu", { name: /^Highlighting Level$/ });
   const choose = async (level: string) => {
@@ -53,9 +58,11 @@ test("highlighting level: Configure Current File Analysis switches what the edit
   // Syntax keeps the colouring and takes the diagnostics out of the editor.
   await choose("Syntax");
   await expect(squiggle).toHaveCount(0);
+  await expect(treeLabel).not.toHaveCSS("text-decoration-style", "wavy");
 
   // None also reconfigures the lezer highlighter out: a line without the caret keeps no spans.
   await choose("None");
+  await expect(treeLabel).not.toHaveCSS("text-decoration-style", "wavy");
   await editor.locator(".cm-content").focus();
   await page.keyboard.press("ArrowUp");
   const plainLine = editor.locator(".cm-content .cm-line").filter({ hasText: "// Paged order lookup" }).first();
@@ -65,4 +72,5 @@ test("highlighting level: Configure Current File Analysis switches what the edit
   // Back to All Problems: the squiggle returns without a new diagnostics event.
   await choose("All Problems");
   await expect(squiggle).toHaveText("Order");
+  await expect(treeLabel).toHaveCSS("text-decoration-style", "wavy");
 });

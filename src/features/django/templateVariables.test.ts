@@ -8,6 +8,7 @@ import {
   parsedTemplateVariables,
   templateVariableCompletion,
   templateVariableNavigation,
+  templateVariableNavigationIn,
 } from "./templateVariables";
 
 const MARKER = "<caret>";
@@ -377,6 +378,34 @@ describe("templateVariableNavigation", () => {
     expect(templateVariableNavigation(PATH, tagName, tagName.indexOf("if item") + 1)).toBeNull();
     expect(templateVariableNavigation(PATH, "{% for item in items %}{{ item }}", 10_000)).toBeNull();
     expect(templateVariableNavigation(PATH, "{% for item in items %}{{ item }}", -1)).toBeNull();
+  });
+
+  it("navigates from a document snapshot, reading it once and refreshing after an edit", () => {
+    const text = "{% for item in items %}\n  {{ item }}\n{% endfor %}";
+    const use = text.indexOf("{{ item }}") + "{{ ".length;
+    const expected = templateVariableNavigation(PATH, text, use + 1);
+    expect(expected).not.toBeNull();
+    const state = EditorState.create({ doc: text });
+    const spy = vi.spyOn(Text.prototype, "toString");
+    try {
+      expect(templateVariableNavigationIn(PATH, state.doc, use + 1)).toEqual(expected);
+      expect(templateVariableNavigationIn(PATH, state.doc, use + 1)).toEqual(expected);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(templateVariableNavigationIn(PATH, state.doc, -1)).toBeNull();
+      expect(templateVariableNavigationIn(PATH, state.doc, 10_000)).toBeNull();
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+    const updated = "{% with item=other %}\n  {{ item }}\n{% endwith %}";
+    const next = state.update({ changes: { from: 0, to: text.length, insert: updated } }).state;
+    const nextBinding = updated.indexOf("item");
+    const nextUse = updated.indexOf("{{ item }}") + "{{ ".length;
+    expect(templateVariableNavigationIn(PATH, next.doc, nextUse + 1)).toEqual({
+      from: nextUse,
+      to: nextUse + "item".length,
+      targets: [{ path: PATH, range: colRange(updated, nextBinding, "item".length), name: "item" }],
+    });
   });
 });
 

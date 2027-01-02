@@ -153,7 +153,7 @@ work), but 0.1 code no longer runs: rebuild it against the 1.0 SDK.
 | `editorPanels`      | `id`, `web`, `width` (pixels, 40–400), `when?`, `frames?` (API 1.16) — needs `editor.read` (API 1.9; _Editor panels_)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | no            |
 | `overlays`          | `id`, `web`, `width`, `height` (pixels, 40–800), `anchor?`, `when?`, `interactive?` — floats over the workbench, never takes the focus (API 1.18; _Overlays_)                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | no            |
 | `caretEffects`      | `id`, `web`, `when?` — draw carets in a transparent, sandboxed page per text editor (API 1.26, [Caret effects](#caret-effects))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | no            |
-| `progressBar`       | `id`, `web`, `width` (40–400 px), `height` (4–32 px), `when?`, `surfaces?` — skins the status-bar task progress indicator (API 1.23; [Progress bar skins](#progress-bar-skins))                                                                                                                                                                                                                                                                                                                                                                                                                                                  | no            |
+| `progressBar`       | `id`, `web`, `width` (40–400 px), `height` (4–32 px), `when?`, `surfaces?` — skins background task progress indicators (API 1.23; `task-list` and `modal-dialog` in 1.28; [Progress bar skins](#progress-bar-skins))                                                                                                                                                                                                                                                                                                                                                                                                             | no            |
 | `runAnything`       | `prefix`, `title?` — Run Anything lines starting with `prefix`, answered by the `run-anything-provider` export (API 1.18; _Run Anything entries_)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | no            |
 | `dialogs`           | `id`, `title`, `web`, `width` (320–1600), `height` (200–1200) — a modal, resizable dialog opened by `views::reveal(id)` (API 1.18; _Dialogs_)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | no            |
 | `webTabs`           | `id`, `title`, `icon?`, `iconDark?`, `web`, `frames?`, `keepAlive?`, `restorable?`, `review?` — keyed web editor tabs opened via `views.open-web-tab` (API 1.23; _Web tabs_)                                                                                                                                                                                                                                                                                                                                                                                                                                                     | to open them  |
@@ -565,6 +565,9 @@ are always available. Calling a gated function without its capability returns
 
 ### API 1.28
 
+A `hover` provider can [show a picture of the project](#hover) below its text:
+override `HoverProvider::hover_image` and register `hover_image`.
+
 A `definition` provider can name the ⌘-hover source range (API 1.28). Override
 `Providers::definition_origin` and register `definition_origin`. When `origin`
 is set, the underline and ⌘-click hit area use that range, and moving the
@@ -607,6 +610,20 @@ diagram) runs the command; **Edit source** stays available. The menu needs
 Set `dismissOnOutsideClick = true` on `[[contributes.dialogs]]` (API 1.28) to let a modal
 dialog close when the user clicks outside it in the IDE window without closing when the
 application loses focus (unlike `popup = true`). Cannot be combined with `modeless = true`.
+
+Include `"task-list"` and/or `"modal-dialog"` in `surfaces` on `[[contributes.progressBar]]`
+(API 1.28) to skin progress bars inside the Background Tasks popup and modal progress
+dialogs as well as (or instead of) `"status-bar"`. Up to four task-list rows run skin
+frames concurrently; extra rows and reduced-motion mode fall back to the native progress
+bar. See [Progress bar skins](#progress-bar-skins).
+
+`host::language_for_path(path)` (`editor.language-for-path`, API 1.28) resolves the language id
+the IDE would assign to a path by file name and extension only: `site.yml` → `yaml`,
+`app.service` → `ini`, `Cargo.lock` → `toml`, and plugin-contributed languages are included.
+Names match as they do for the editor. It includes the user's File Types associations, never reads the
+file or touches the filesystem, and returns `None` for plain text and unknown paths. It needs
+no capability and works from providers, commands, activation and background/timer calls. See
+_Embedded languages_ for using it to choose an injection's language.
 
 ### API 1.27
 
@@ -1526,6 +1543,7 @@ then run `openidea-plugin check`.
 | `McpProvider::call(tool, arguments, ctx)`                                                                      | export `mcp-provider.call`                   | API 1.4: declared tools under plugin grants and command budget. See _Plugin MCP tools_.                                                                                                                                                                                                                                                                                                                                                     |
 | `host::open_editors()`                                                                                         | `editor.open-editors`                        | API 1.4: invoking window's path/language/dirty/active snapshots; requires `editor.read`. Commands/events of a window only.                                                                                                                                                                                                                                                                                                                  |
 | `host::open_editor(path, selection)`                                                                           | `editor.open`                                | API 1.4: open/select a project file (`project.read`), plugin-dir file, or install-directory file (read-only); same path rules as `views.open-location`. Commands/events of a window only.                                                                                                                                                                                                                                                   |
+| `host::language_for_path(path)`                                                                                | `editor.language-for-path`                   | API 1.28: language id for an arbitrary path by file name and extension only, or `None` for plain text and unknown paths. Includes user file type associations and languages from enabled plugins; never reads the file, touches the filesystem or requires trust. Available from any call, including providers, activation and timers. No capability.                                                                                       |
 | `Project::refresh_line_markers(path)`                                                                          | `editor.refresh-line-markers`                | API 1.24: ask again for line markers in a trusted project, for a project-relative file or all declared languages (`None`). No extra capability.                                                                                                                                                                                                                                                                                             |
 | `Project::refresh_rendered_docs(path)`                                                                         | `editor.refresh-rendered-docs`               | API 1.25: ask again for rendered documentation in a trusted project, for a project-relative file or all open editors of the declared languages (`None`). No extra capability; requires a `rendered-doc` provider declaration.                                                                                                                                                                                                               |
 | `Project::refresh_inlay_hints(path)`                                                                           | `editor.refresh-inlay-hints`                 | API 1.27: ask again for inlay hints in a trusted project, for a project-relative file or all open editors of the declared languages (`None`). No extra capability; requires an `inlay-hints` provider declaration.                                                                                                                                                                                                                          |
@@ -2913,6 +2931,29 @@ edit-path budget, and shows the server's hover first, then each plugin's
 below a rule. `range`, when given, is the text the hover describes (used when
 the server names none). At most 64 KiB of Markdown per plugin.
 
+A hover can also show a picture of the project below its text (API 1.28), such
+as the file an image path names. Override `hover_image` and register it:
+
+```rust
+impl HoverProvider for MyPlugin {
+    fn hover(&mut self, doc: &Document, at: Position) -> Option<Hover> {
+        self.hover_image(doc, at).map(|h| h.hover)
+    }
+    fn hover_image(&mut self, doc: &Document, at: Position) -> Option<ImageHover> {
+        Some(Hover::new("**logo.png**").image("assets/logo.png"))
+    }
+}
+register_plugin!(MyPlugin, hover_image);
+```
+
+The path is absolute or relative to the project root. The IDE reads the file and
+shows a thumbnail; the plugin returns no HTML, and URLs are not fetched. It needs
+the `project.read` capability and a trusted project. PNG, JPEG, GIF and WebP files
+up to 10 MiB and 32 megapixels are shown. Without the grant, in Restricted Mode,
+and for a file that is outside the project (also through `..` or a link), missing,
+of another format or over a limit, only the text shows. When several plugins name
+a picture, the first usable one shows. See the `hover-image` fixture.
+
 #### Deferred mouse-hover documentation
 
 Use the opt-in `hover-append` provider (API 1.24) for work that may take longer
@@ -3244,6 +3285,18 @@ The optional `injections` interface has worlds `plugin-injections` /
 host-document UTF-16 coordinates. The editor refreshes them after edits
 (300 ms debounce) and highlights each slice using the embedded language's
 CodeMirror parser and current color scheme, over the host tokens.
+
+To choose an embedded language from a template's target file name (API 1.28), strip the
+template suffix and ask the host with `host::language_for_path`, instead of keeping a
+hardcoded extension map:
+
+```rust
+let base = doc.path.strip_suffix(".j2").unwrap_or(&doc.path);
+let Some(language) = openidea_plugin::host::language_for_path(base) else {
+    return vec![];
+};
+// use `language` for Injection { range, language }
+```
 
 Completion, hover, diagnostics and additional language features use embedded
 languages' **plugin** providers. A virtual document keeps the original path,
@@ -3989,10 +4042,22 @@ values (the body already uses the text colour, UI font and size):
 Every page of a web view, custom editor, web tab, overlay or dialog also gets
 `openidea.view`:
 
-| `openidea.view`  | What it does                                                                                                                                           |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `geometry()`     | `{ view, window, devicePixelRatio }`: the frame's rectangle relative to the IDE window's content area and the window's screen rectangle, in CSS pixels |
-| `onGeometry(fn)` | Called with `geometry()` when the frame moves or resizes (dock/tab switches, splits, window resize, scrolling layout), at most once a frame            |
+| `openidea.view`                                  | What it does                                                                                                                                                                                                                                                                                           |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `geometry()`                                     | `{ view, window, devicePixelRatio }`: the frame's rectangle relative to the IDE window's content area and the window's screen rectangle, in CSS pixels                                                                                                                                                 |
+| `onGeometry(fn)`                                 | Called with `geometry()` when the frame moves or resizes (dock/tab switches, splits, window resize, scrolling layout), at most once a frame                                                                                                                                                            |
+| `showPopup(id, rect, { showHeader, side } = {})` | Opens this plugin’s declared `popup = true` dialog next to a rectangle inside the calling view (CSS pixels): `side` is `bottom` (default), `top`, `left` or `right`. It may cover other parts of the IDE, and flips to the other side to stay inside the window. `showHeader: false` hides the header. |
+
+```js
+const button = document.querySelector("#add");
+button.addEventListener("click", () => {
+  if (openidea.view?.showPopup) {
+    void openidea.view.showPopup("add-item", button.getBoundingClientRect(), { showHeader: false });
+  }
+});
+```
+
+The title remains the accessible name even without the header. The source must be a view, not an overlay or another dialog.
 
 The values are read-only and need no capability. Check `if (openidea.view)`
 when the page also runs in older hosts.
@@ -4441,44 +4506,50 @@ See [the example page](../crates/ide-plugin/tests/fixtures/caret-effect/web/inde
 
 #### Progress bar skins
 
-Declare a package web page to draw the progress bar in the status-bar background
-task widget (API 1.23):
+Declare a package web page to draw background task progress bars (API 1.23;
+`task-list` and `modal-dialog` in API 1.28):
 
 ```toml
-engines.openidea = "^1.23"
+engines.openidea = "^1.28"
 
 [[contributes.progressBar]]
 id = "indicator"
 web = "web/progress/index.html"
 width = 120
 height = 20
+surfaces = ["status-bar", "task-list", "modal-dialog"]
 # when = "plugin.example.skin.showing"
 ```
 
-Omit `surfaces` or set `surfaces = ["status-bar"]`. No other placement is supported.
+Omit `surfaces` or set `surfaces = ["status-bar"]` (API 1.23+) to skin only the
+status-bar indicator. Add `"task-list"` and/or `"modal-dialog"` (API 1.28+) to
+skin progress bars in the Background Tasks popup and modal operation dialogs
+(terminating processes, downloading a JDK, connecting to a remote host, cloning
+a repository). `surfaces` must be non-empty without duplicates.
 
 The package web-page rules apply. `width` is 40–400 px and `height` is 4–32 px;
-the host can constrain the available space. The task list, project-opening screen,
-startup splash, and Settings keep their native indicators. The skin page takes
-no focus or clicks. The IDE retains the widget's lifetime, labels, accessible
-progress value, and click and cancel behavior. The skin cannot control the task.
+the host constrains the available space (in `task-list` and `modal-dialog`, the
+frame stretches across the row's progress track up to row height, and at most four
+task-list rows run skin frames at once while any remaining rows use the native
+bar). The project-opening screen, startup splash, and Settings keep their native
+indicators. The skin page takes no focus or clicks. The IDE retains the widget's
+lifetime, labels, accessible progress value, and click and cancel behavior. The
+skin cannot control the task.
 
-The first registered skin whose optional `when` holds wins. The next eligible
-skin takes over if the winner becomes ineligible or is removed. The native
-indicator stays visible if the page fails to load and until the frame is loaded
-and calls `openidea.progress.ready()`. Call
+Per surface, the first registered skin whose optional `when` holds wins. The next
+eligible skin takes over if the winner becomes ineligible or is removed. The native
+indicator stays visible if reduced motion is enabled, if the page fails to load, and
+until the frame is loaded and calls `openidea.progress.ready()`. Call
 `openidea.progress.ready(false)` to restore the native indicator for that frame.
 No capability is required, but skins are not loaded in Restricted Mode.
 
 Each frame gets the read-only progress state for its own indicator through
 `openidea.progress`. `get()` resolves to `{ title, message, fraction, done }`
 or `null` if there is no current progress. `message` can be `null`; `fraction`
-is 0–1, `null` for indeterminate progress, or 1 when `done`. `onChange(fn)`
-delivers snapshots of the same shape at most once per animation frame and
-returns an unsubscribe function. Skins can read
-`openidea.theme.vars["--openidea-reduce-motion"]` (`"1"` when the IDE setting is
-on) and listen to `openidea.onThemeChange` for updates. Also honor the page's
-`prefers-reduced-motion` media query.
+is 0–1, `null` for indeterminate progress, or 1 when `done`. `onChange(fn)` delivers snapshots of the same shape at most once per animation
+frame and returns an unsubscribe function. When reduced motion is enabled (the
+IDE's Reduce Motion setting or `prefers-reduced-motion: reduce`), the host keeps
+its native indicator instead of running skin frames.
 
 ```js
 const progress = openidea.progress;
@@ -4865,6 +4936,31 @@ register_plugin!(Functions, launch_configurations);
 
 A component exporting both uses `launch-configurations`. Plugins that call
 `run.start(config, args, true)` on such a configuration get the same Debug.
+
+For a native executable produced by a separate compiler, use
+`Debugger::LaunchBuilt` (API 1.28):
+
+```rust
+debugger: Some(Debugger::LaunchBuilt {
+    build: DebugBuildCommand {
+        program: "c3c".into(),
+        args: vec!["build".into(), "app".into()],
+    },
+    program: "build/app".into(),
+    args: vec![],
+}),
+```
+
+Run still starts the configuration's own command (for example, `c3c run app`).
+Debug first runs the build command in the Run window, using the plugin's
+approved `process:` grant, and only launches the executable under CodeLLDB
+if the build succeeds. The executable path is relative to the project root
+(not the configuration's working directory), including any platform-specific
+suffix or custom output name. Paths escaping the root, including through
+symlinks created by the build, are rejected. The project must be trusted.
+The SDK encodes this as `debugger.other` with kind `launch-built` and data
+`{"build":{"program":"c3c","args":["build","app"]},"program":"build/app","args":[],"debugger":"native"}`;
+an older host ignores the unknown extension kind.
 
 #### Output transport: pipes or PTY (API 1.18)
 

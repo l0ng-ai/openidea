@@ -84,6 +84,7 @@ export function lastDraft(fallback: Partial<Draft> = {}): Draft {
 
 const COMPOSER_DRAFTS_KEY = "openidea.agents.composers.v1";
 const STASHES_KEY = "openidea.agents.stashes.v1";
+const QUEUED_EDITS_KEY = "openidea.agents.queuedEdits.v1";
 const MAX_SAVED_DRAFTS = 50;
 const MAX_SAVED_DRAFT_CHARS = 120_000;
 const MAX_STASHES = 50;
@@ -230,6 +231,59 @@ export function scheduleSaveComposerDraft(key: string, draft: ComposerDraft) {
   composerSaveTimer = setTimeout(flushComposerDrafts, COMPOSER_SAVE_DEBOUNCE_MS);
 }
 
+interface SavedQueuedEditDraft extends SavedComposerDraft {
+  savedAtMs: number;
+}
+
+/**
+ * Persists the draft preserved by each in-progress queued edit. A page reload or app start
+ * moves these into Stashed Prompts (`loadSavedStashes`): the edited text itself stays in the
+ * composer through its own saved draft, and the queued message is never queued again.
+ */
+export function saveQueuedEditDrafts(changes: ReadonlyMap<string, ComposerDraft | null>) {
+  const key = draftStorageKey(QUEUED_EDITS_KEY);
+  const saved = load<Record<string, SavedQueuedEditDraft> | null>(key, {}, null);
+  if (!saved || typeof saved !== "object") return;
+  const savedAtMs = Date.now();
+  for (const [task, draft] of changes) {
+    if (!draft || !canSend(draft) || draft.text.length > MAX_SAVED_DRAFT_CHARS) {
+      delete saved[task];
+      continue;
+    }
+    saved[task] = {
+      text: draft.text,
+      files: draft.files,
+      targetProvider: draft.targetProvider,
+      targetConfig: draft.targetConfig,
+      ...(draft.swarm && { swarm: true }),
+      removedEditor: draft.removedEditor,
+      savedAtMs,
+    };
+  }
+  save(key, saved);
+}
+
+function fileRefs(files: unknown): FileRef[] {
+  return Array.isArray(files)
+    ? files.filter(
+        (f): f is FileRef => !!f && typeof f === "object" && typeof f.path === "string" && typeof f.rel === "string",
+      )
+    : [];
+}
+
+function readQueuedEditDrafts(): StashedPrompt[] {
+  const saved = load<Record<string, SavedQueuedEditDraft> | null>(draftStorageKey(QUEUED_EDITS_KEY), {}, null);
+  if (!saved || typeof saved !== "object") return [];
+  return Object.entries(saved).flatMap(([task, entry]): StashedPrompt[] => {
+    if (!entry || typeof entry.text !== "string") return [];
+    const draft: ComposerDraft = { text: entry.text, files: fileRefs(entry.files), images: [] };
+    if (!canSend(draft) || draft.text.length > MAX_SAVED_DRAFT_CHARS) return [];
+    const savedAtMs = typeof entry.savedAtMs === "number" ? entry.savedAtMs : Date.now();
+    // Names this edit, not only its task: a later one must not replace a draft recovered before.
+    return [{ id: `queued-edit:${task}:${savedAtMs}`, text: draft.text, files: draft.files, savedAtMs }];
+  });
+}
+
 export function saveComposerDraftsImmediate(composers: Map<string, ComposerDraft>, keys: string[]) {
   for (const key of keys) pendingComposerDrafts.set(key, composers.get(key));
   flushComposerDrafts();
@@ -247,7 +301,8 @@ type StashChange = { add: StashedPrompt[]; remove: Set<string> };
 const pendingStashes = new Map<string, StashChange>();
 
 function applyStashChange(list: StashedPrompt[], { add, remove }: StashChange) {
-  return [...add, ...list.filter((s) => !remove.has(s.id))].slice(0, MAX_STASHES);
+  const added = new Set(add.map((s) => s.id));
+  return [...add, ...list.filter((s) => !remove.has(s.id) && !added.has(s.id))].slice(0, MAX_STASHES);
 }
 
 export function updateStashes(current: StashedPrompt[], add: StashedPrompt[], remove?: string) {
@@ -267,10 +322,6 @@ export function updateStashes(current: StashedPrompt[], add: StashedPrompt[], re
   return applyStashChange(current, change);
 }
 
-export function loadSavedStashes(): StashedPrompt[] {
-  return readStashes() ?? [];
-}
-
 function readStashes(): StashedPrompt[] | null {
   const saved = load<StashedPrompt[] | null>(draftStorageKey(STASHES_KEY), [], null);
   if (saved === null) return null;
@@ -287,15 +338,24 @@ function readStashes(): StashedPrompt[] | null {
     .map((s) => ({
       id: s.id,
       text: s.text,
-      files: Array.isArray(s.files)
-        ? s.files.filter(
-            (f): f is FileRef =>
-              !!f && typeof f === "object" && typeof f.path === "string" && typeof f.rel === "string",
-          )
-        : [],
+      files: fileRefs(s.files),
       savedAtMs: s.savedAtMs,
     }))
     .slice(0, MAX_STASHES);
+}
+
+/**
+ * The saved stashes, newest first. A queued edit interrupted by a reload or app start has no
+ * other home: its preserved draft joins the stashes here, and only once.
+ */
+export function loadSavedStashes(): StashedPrompt[] {
+  const saved = readStashes();
+  if (saved === null) return [];
+  const recovered = readQueuedEditDrafts();
+  if (!recovered.length) return saved;
+  const merged = updateStashes(saved, recovered);
+  if (!pendingStashes.has(draftStorageKey(STASHES_KEY))) save(draftStorageKey(QUEUED_EDITS_KEY), {});
+  return merged;
 }
 
 const fallbackDraft: Draft = {

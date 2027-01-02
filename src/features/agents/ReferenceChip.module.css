@@ -170,6 +170,11 @@
   pointer-events: none;
   overflow: hidden;
 }
+:global(:root[data-glass]) .card {
+  background: var(--glass-popup-tint);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+}
 .cardHead {
   display: flex;
   align-items: center;
@@ -208,6 +213,9 @@
   white-space: pre;
   overflow: hidden;
   tab-size: 4;
+}
+:global(:root[data-glass]) .cardCode {
+  background: transparent;
 }
 .cardLine {
   flex: none;

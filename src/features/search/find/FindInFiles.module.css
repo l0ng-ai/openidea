@@ -242,6 +242,9 @@
   display: flex;
   flex-direction: column;
 }
+:global(:root[data-glass]) .footer {
+  background: transparent;
+}
 .footer {
   flex: none;
   display: flex;

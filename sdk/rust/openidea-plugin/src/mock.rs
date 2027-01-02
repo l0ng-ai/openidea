@@ -169,6 +169,8 @@ struct State {
     capabilities: Vec<String>,
     root: Option<String>,
     other_projects: Vec<String>,
+    /// File name → language id, for `host::language_for_path`.
+    language_for_path: BTreeMap<String, String>,
     symbols: BTreeMap<String, Vec<SymbolInfo>>,
     files: BTreeMap<String, String>,
     /// The same, for what `read_bytes` returns (binary content included).
@@ -323,6 +325,11 @@ struct State {
     database_query_results: BTreeMap<(String, String, String), DatabaseQueryResult>,
     opened_db_consoles: Vec<(String, String, Option<String>, Option<String>)>,
     opened_db_tables: Vec<(String, DatabaseTableRef)>,
+    ssh_hosts: Vec<SshHostInfo>,
+    ssh_allowed_hosts: Option<BTreeSet<String>>,
+    ssh_remote_files: BTreeMap<(String, String), Vec<u8>>,
+    ssh_remote_dirs: BTreeSet<(String, String)>,
+    ssh_exec_results: BTreeMap<(String, String), SshExecResult>,
     lsp_responses: BTreeMap<(String, String), String>,
     lsp_requests: Vec<MockServerMessage>,
     lsp_notifications: Vec<MockServerMessage>,
@@ -441,6 +448,9 @@ const ALL: &[&str] = &[
     "agents.limits",
     "run.output",
     "code.semantics",
+    "ssh.read",
+    "ssh.sftp",
+    "ssh.exec",
 ];
 
 impl MockHost {
@@ -519,6 +529,26 @@ impl MockHost {
     /// Supplies a canned SQL query result for [`crate::Project::database_execute_query`].
     pub fn set_database_query_result(&self, root: &str, source_id: &str, sql: &str, result: DatabaseQueryResult) {
         self.state.borrow_mut().database_query_results.insert((root.into(), source_id.into(), sql.into()), result);
+    }
+    /// Supplies saved SSH host summaries for [`crate::Project::ssh_hosts`].
+    pub fn set_ssh_hosts(&self, hosts: Vec<SshHostInfo>) {
+        self.state.borrow_mut().ssh_hosts = hosts;
+    }
+    /// Restricts which SSH host ids are approved for `ssh.sftp` and `ssh.exec`.
+    pub fn set_ssh_allowed_hosts(&self, hosts: impl IntoIterator<Item = impl Into<String>>) {
+        self.state.borrow_mut().ssh_allowed_hosts = Some(hosts.into_iter().map(Into::into).collect());
+    }
+    /// Supplies a canned command result for [`crate::Project::ssh_exec`].
+    pub fn set_ssh_exec_result(&self, host_id: &str, command: &str, result: SshExecResult) {
+        self.state.borrow_mut().ssh_exec_results.insert((host_id.into(), command.into()), result);
+    }
+    /// Supplies a remote file on `host_id` for mock SFTP calls.
+    pub fn set_ssh_remote_file(&self, host_id: &str, remote_path: &str, bytes: Vec<u8>) {
+        self.state.borrow_mut().ssh_remote_files.insert((host_id.into(), remote_path.into()), bytes);
+    }
+    /// Remote files written or uploaded via mock SFTP on `host_id`.
+    pub fn ssh_remote_file(&self, host_id: &str, remote_path: &str) -> Option<Vec<u8>> {
+        self.state.borrow().ssh_remote_files.get(&(host_id.into(), remote_path.into())).cloned()
     }
     /// Supplies search responses without duplicating the IDE search engine.
     pub fn on_search(&self, handler: impl Fn(&TextQuery, u32) -> Result<TextSearch, Error> + 'static) {
@@ -1430,6 +1460,17 @@ impl MockHost {
     /// The UI language [`crate::host::locale`] reports (`en` by default).
     pub fn set_locale(&self, tag: &str) {
         self.state.borrow_mut().locale = Some(tag.into());
+    }
+
+    /// The language id [`crate::host::language_for_path`] returns for files with this name;
+    /// `None` by default. Folders in `path` are ignored, as on the host.
+    pub fn set_language_for_path(&self, path: &str, language: Option<&str>) {
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
+        let languages = &mut self.state.borrow_mut().language_for_path;
+        match language {
+            Some(language) => languages.insert(name, language.to_owned()),
+            None => languages.remove(&name),
+        };
     }
 
     /// Input source returned by the mock desktop; `None` by default.
@@ -2537,6 +2578,11 @@ pub mod current {
 
     pub fn editor_language(_: &EditorRes) -> String {
         editor(|_, e| e.language.clone())
+    }
+
+    pub fn language_for_path(path: &str) -> Option<String> {
+        let name = path.rsplit(['/', '\\']).next()?;
+        with(|s| s.language_for_path.get(name).cloned())
     }
 
     pub fn editor_document(_: &EditorRes) -> Result<Document, Error> {
@@ -4202,6 +4248,175 @@ pub mod current {
             }
             s.opened_db_tables.push((project.root.clone(), table.clone()));
             Ok(())
+        })
+    }
+    fn check_ssh_host(s: &State, host_id: &str) -> Result<(), Error> {
+        if !s.ssh_hosts.iter().any(|h| h.id == host_id) {
+            return Err(Error::NotFound(format!("no SSH configuration {host_id}")));
+        }
+        if let Some(allowed) = &s.ssh_allowed_hosts
+            && !allowed.contains(host_id)
+        {
+            return Err(Error::Denied(format!("SSH host `{host_id}` is not allowed for this plugin")));
+        }
+        Ok(())
+    }
+    pub fn ssh_list_hosts(_project: &ProjectRes) -> Result<Vec<SshHostInfo>, Error> {
+        with(|s| {
+            require(s, "ssh.read")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            Ok(s.ssh_hosts.clone())
+        })
+    }
+    pub fn ssh_upload_file(_project: &ProjectRes, req: &SshUploadRequest) -> Result<SshTransferResult, Error> {
+        with(|s| {
+            require(s, "ssh.sftp")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            check_ssh_host(s, &req.host_id)?;
+            let bytes = if let Some(b) = s.file_bytes.get(&req.local_path) {
+                require(s, "project.read")?;
+                b.clone()
+            } else if let Some(t) = s.files.get(&req.local_path) {
+                require(s, "project.read")?;
+                t.as_bytes().to_vec()
+            } else if let Some(ext) = s.external.get(&req.local_path) {
+                ext.bytes.clone()
+            } else {
+                return Err(Error::NotFound(req.local_path.clone()));
+            };
+            let len = bytes.len() as u64;
+            s.ssh_remote_files.insert((req.host_id.clone(), req.remote_path.clone()), bytes);
+            Ok(SshTransferResult { remote_path: req.remote_path.clone(), bytes: len, elapsed_ms: 0 })
+        })
+    }
+    pub fn ssh_download_file(_project: &ProjectRes, req: &SshDownloadRequest) -> Result<SshTransferResult, Error> {
+        with(|s| {
+            require(s, "ssh.sftp")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            check_ssh_host(s, &req.host_id)?;
+            let bytes = s
+                .ssh_remote_files
+                .get(&(req.host_id.clone(), req.remote_path.clone()))
+                .cloned()
+                .ok_or_else(|| Error::NotFound(req.remote_path.clone()))?;
+            let len = bytes.len() as u64;
+            require(s, "project.write")?;
+            s.file_bytes.insert(req.local_path.clone(), bytes.clone());
+            if let Ok(text) = String::from_utf8(bytes) {
+                s.files.insert(req.local_path.clone(), text);
+            }
+            Ok(SshTransferResult { remote_path: req.remote_path.clone(), bytes: len, elapsed_ms: 0 })
+        })
+    }
+    pub fn ssh_stat(_project: &ProjectRes, host_id: &str, remote_path: &str) -> Result<Option<SshRemoteEntry>, Error> {
+        with(|s| {
+            require(s, "ssh.sftp")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            check_ssh_host(s, host_id)?;
+            if let Some(bytes) = s.ssh_remote_files.get(&(host_id.into(), remote_path.into())) {
+                let name = remote_path.rsplit('/').next().unwrap_or(remote_path).into();
+                return Ok(Some(SshRemoteEntry {
+                    name,
+                    path: remote_path.into(),
+                    is_dir: false,
+                    is_symlink: false,
+                    size: bytes.len() as u64,
+                    mtime: None,
+                    permissions: "rw-r--r--".into(),
+                }));
+            }
+            if s.ssh_remote_dirs.contains(&(host_id.into(), remote_path.into())) {
+                let name = remote_path.rsplit('/').next().unwrap_or(remote_path).into();
+                return Ok(Some(SshRemoteEntry {
+                    name,
+                    path: remote_path.into(),
+                    is_dir: true,
+                    is_symlink: false,
+                    size: 0,
+                    mtime: None,
+                    permissions: "rwxr-xr-x".into(),
+                }));
+            }
+            Ok(None)
+        })
+    }
+    pub fn ssh_list_dir(_project: &ProjectRes, host_id: &str, remote_path: &str) -> Result<Vec<SshRemoteEntry>, Error> {
+        with(|s| {
+            require(s, "ssh.sftp")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            check_ssh_host(s, host_id)?;
+            let prefix = format!("{}/", remote_path.trim_end_matches('/'));
+            let mut out = Vec::new();
+            for ((h, p), bytes) in &s.ssh_remote_files {
+                if h == host_id
+                    && let Some(rest) = p.strip_prefix(&prefix)
+                    && !rest.is_empty()
+                    && !rest.contains('/')
+                {
+                    out.push(SshRemoteEntry {
+                        name: rest.into(),
+                        path: p.clone(),
+                        is_dir: false,
+                        is_symlink: false,
+                        size: bytes.len() as u64,
+                        mtime: None,
+                        permissions: "rw-r--r--".into(),
+                    });
+                }
+            }
+            Ok(out)
+        })
+    }
+    pub fn ssh_mkdir(_project: &ProjectRes, host_id: &str, remote_path: &str) -> Result<(), Error> {
+        with(|s| {
+            require(s, "ssh.sftp")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            check_ssh_host(s, host_id)?;
+            s.ssh_remote_dirs.insert((host_id.into(), remote_path.into()));
+            Ok(())
+        })
+    }
+    pub fn ssh_remove(_project: &ProjectRes, host_id: &str, remote_path: &str) -> Result<(), Error> {
+        with(|s| {
+            require(s, "ssh.sftp")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            check_ssh_host(s, host_id)?;
+            if remote_path.trim() == "/" {
+                return Err(Error::Invalid("cannot remove `/`".into()));
+            }
+            let removed_file = s.ssh_remote_files.remove(&(host_id.into(), remote_path.into())).is_some();
+            let removed_dir = s.ssh_remote_dirs.remove(&(host_id.into(), remote_path.into()));
+            if !removed_file && !removed_dir {
+                return Err(Error::NotFound(remote_path.into()));
+            }
+            Ok(())
+        })
+    }
+    pub fn ssh_exec(_project: &ProjectRes, req: &SshExecRequest) -> Result<SshExecResult, Error> {
+        with(|s| {
+            require(s, "ssh.exec")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            check_ssh_host(s, &req.host_id)?;
+            s.ssh_exec_results
+                .get(&(req.host_id.clone(), req.command.clone()))
+                .cloned()
+                .ok_or_else(|| Error::Failed(format!("no mock SSH exec result for `{}`", req.command)))
         })
     }
     /// The host's rule: only a server's own methods, none of LSP's.

@@ -18443,6 +18443,34 @@ async fn acp_client_approval_returns_when_model_stops_offering_native_bypass() {
     mgr.shutdown();
 }
 
+/// The New Task page lists the modes of the agent's default model; the model picked there may
+/// have no auto mode.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_without_an_auto_mode_asks_instead() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let modes = |values: &[&str]| {
+        vec![json!({"id": "mode", "category": "mode", "type": "select", "currentValue": "bypassPermissions",
+            "options": values.iter().map(|v| json!({"value": v, "name": v})).collect::<Vec<_>>()})]
+    };
+    *agent.model_options.lock() = HashMap::from([
+        ("big".into(), modes(&["default", "plan", "auto", "bypassPermissions"])),
+        ("small".into(), modes(&["default", "plan", "bypassPermissions"])),
+    ]);
+    let mgr = manager(tmp.path(), agent);
+    mgr.set_new_task_approvals_hook(Arc::new(|| ide_core::settings::NewTaskApprovals::Auto));
+    for (model, expected) in [("big", "auto"), ("small", "default")] {
+        let mut new = on_model("claude", model);
+        new.config.push(AgentConfigChoice { id: "mode".into(), value: "auto".into() });
+        let task = mgr.create(new).await.unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+        let config = mgr.task_snapshot(&task.id).unwrap().config;
+        let mode = config.iter().find(|o| o.id == "mode").and_then(|o| o.current.clone());
+        assert_eq!(mode.as_deref(), Some(expected), "{model}");
+    }
+    mgr.shutdown();
+}
+
 #[tokio::test]
 async fn restoring_tasks_does_not_read_provider_secrets() {
     #[derive(Default)]
@@ -21080,6 +21108,41 @@ exit $code
         for id in &ids {
             finish(&mgr, id).await;
         }
+    }
+
+    /// An agent stopped in a turn it began itself does not report the end: an update ends the
+    /// record, but not one that had read the files before the agent was done.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_an_agent_wrote_last_in_its_own_turn_is_not_lost_to_an_update_under_way() {
+        let (repo, mgr) = setup();
+        let _down = ShutDown(&mgr);
+        let id = start(&mgr).await;
+        finish(&mgr, &id).await;
+        let task = mgr.task(&id).unwrap();
+        task.set_autonomous(true, task.shared.shutdown_epoch());
+        task.on_update(
+            None,
+            &json!({"sessionUpdate":"tool_call", "toolCallId":"command",
+            "kind":"execute", "title":"Write", "status":"in_progress"}),
+        );
+        let updates = Arc::new(AtomicU32::new(0));
+        let (count, path, stopped) = (updates.clone(), repo.dir.join("b"), task.clone());
+        // Asked once by each update, when it has read the files.
+        mgr.set_review_documents(move |_| {
+            if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                std::fs::write(&path, "agent\n").unwrap();
+                let mut state = stopped.state.lock();
+                state.busy = false;
+                state.autonomous = AutonomousTurn::Idle;
+            }
+            BTreeSet::new()
+        });
+        mgr.shared.review_changed(&[], true);
+        until(|| updates.load(Ordering::SeqCst) == 1).await;
+        mgr.shared.review_changed(&[], true);
+        until(|| updates.load(Ordering::SeqCst) >= 2).await;
+        until(|| tokio::task::block_in_place(|| mgr.review_files().len()) == 1).await;
+        assert_eq!(mgr.review_files().len(), 1);
     }
 
     #[tokio::test(flavor = "multi_thread")]

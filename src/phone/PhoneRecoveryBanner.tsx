@@ -1,5 +1,6 @@
+import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
-import { Button, T } from "@/ui";
+import { Button, Icon, T } from "@/ui";
 import { Spinner } from "@/ui/Spinner";
 import { usePhoneRecovery } from "./session";
 import styles from "./PhoneGate.module.css";
@@ -7,13 +8,35 @@ import styles from "./PhoneGate.module.css";
 export function PhoneRecoveryBanner() {
   const phase = usePhoneRecovery((s) => s.current?.phase);
   if (!phase || phase === "silent") return null;
+  const tone =
+    phase === "failed" || phase === "stopped"
+      ? styles.recoveryError
+      : phase === "slow" || phase === "offline"
+        ? styles.recoveryWarn
+        : undefined;
   return (
-    <div className={styles.recovery}>
+    <div className={clsx(styles.recovery, tone)}>
       <span role="status">
         {phase === "stopped" ? (
-          <T>Server stopped</T>
+          <>
+            <Icon name="warning" size={14} />
+            <T>Server stopped</T>
+          </>
         ) : phase === "failed" ? (
-          <T>Server disconnected</T>
+          <>
+            <Icon name="warning" size={14} />
+            <T>Server disconnected</T>
+          </>
+        ) : phase === "offline" ? (
+          <>
+            <Icon name="warning" size={14} />
+            <T>Offline — waiting for network…</T>
+          </>
+        ) : phase === "slow" ? (
+          <>
+            <Spinner size={12} />
+            <T>Connection is slow — reconnecting…</T>
+          </>
         ) : (
           <>
             <Spinner size={12} />
@@ -21,7 +44,7 @@ export function PhoneRecoveryBanner() {
           </>
         )}
       </span>
-      {(phase === "failed" || phase === "stopped") && (
+      {(phase === "slow" || phase === "failed" || phase === "stopped") && (
         <Button size="small" onClick={() => void executeAction("phone.reconnect")}>
           {phase === "stopped" ? <T>Start Server and Connect</T> : <T>Retry</T>}
         </Button>

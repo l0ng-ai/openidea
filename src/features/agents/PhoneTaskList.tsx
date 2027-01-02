@@ -30,6 +30,7 @@ import { TaskStatusMark } from "./TaskStatusMark";
 import { useTaskList } from "./useTaskList";
 import { isWorktreeSession } from "./worktreePath";
 import { reducedMotion } from "@/platform/motion";
+import { triggerHaptic } from "@/platform/haptics";
 import styles from "./AgentsPhone.module.css";
 
 const SWIPE_SLOP = 8;
@@ -189,6 +190,7 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
     let lastX = 0;
     let lastT = 0;
     let velocity = 0;
+    let ticked = false;
     const clearInline = (content: HTMLElement) => {
       content.style.removeProperty("translate");
       content.style.removeProperty("transition");
@@ -215,6 +217,7 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
       lastX = touch.clientX;
       lastT = event.timeStamp;
       velocity = 0;
+      ticked = false;
     };
     const onMove = (event: TouchEvent) => {
       if (!start || event.touches.length !== 1) return;
@@ -236,7 +239,16 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
       if (dt > 0) velocity = (touch.clientX - lastX) / dt;
       lastX = touch.clientX;
       lastT = event.timeStamp;
-      offset = Math.max(-ARCHIVE_ACTION_WIDTH, Math.min(0, start.base + dx));
+      const raw = start.base + dx;
+      if (raw < -ARCHIVE_ACTION_WIDTH) {
+        const excess = -ARCHIVE_ACTION_WIDTH - raw;
+        offset = -ARCHIVE_ACTION_WIDTH - Math.min(24, Math.pow(excess, 0.7));
+      } else {
+        offset = Math.min(0, raw);
+      }
+      const nowTicked = offset <= -ARCHIVE_ACTION_WIDTH / 2;
+      if (nowTicked && !ticked) triggerHaptic("selection");
+      ticked = nowTicked;
       start.content.style.translate = `${offset}px 0`;
     };
     const onEnd = () => {
@@ -277,8 +289,16 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
   const toggle = (key: string, value: boolean) => setExpanded((before) => new Map(before).set(key, value));
   if (!loaded)
     return (
-      <div className={styles.center}>
-        <Spinner />
+      <div className={styles.skeletonList} role="status" aria-label={tx("Loading…")}>
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className={styles.skeletonRow} aria-hidden="true">
+            <span className={styles.skeletonAvatar} />
+            <span className={styles.skeletonLines}>
+              <span className={styles.skeletonTitle} />
+              <span className={styles.skeletonDetail} />
+            </span>
+          </div>
+        ))}
       </div>
     );
   if (error) return <EmptyState title="Cannot load agent tasks">{error}</EmptyState>;
@@ -301,7 +321,8 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
             className={styles.search}
             value={query}
             onChange={setQuery}
-            placeholder="Search tasks, agents or branches"
+            placeholder="Search tasks"
+            title={tx("Search tasks, agents or branches")}
             aria-label="Search tasks"
           />
           {toggleFilter && (

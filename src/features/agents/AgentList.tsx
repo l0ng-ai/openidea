@@ -16,6 +16,7 @@ import type {
   ClaudeAuthStatus,
   CopilotAuthStatus,
   CustomAgentInput,
+  NewTaskApprovals,
   RegistryAgent,
   RequestId,
 } from "@/bindings";
@@ -1807,7 +1808,7 @@ function ExternalLink({ url, label }: { url: string; label: string }) {
 export function defaultOptions(
   agent: AgentProvider,
   chosen: Record<string, string>,
-  newTaskApprovals: "bypass" | "ask" = "bypass",
+  newTaskApprovals: NewTaskApprovals = "bypass",
 ): AgentConfigOption[] {
   const baseRaw = agent.config.filter(
     (o) =>
@@ -1815,7 +1816,7 @@ export function defaultOptions(
       !isPerModelOption(o) &&
       (o.values.length > 1 || (o.category === "model" && !!agent.acceptsAnyModel)),
   );
-  const approvals = approvalDefaults(baseRaw, newTaskApprovals);
+  const approvals = approvalDefaults(baseRaw, newTaskApprovals, agent.base ?? agent.id);
   const base = baseRaw.map((o) => {
     const policy = approvals[o.id];
     return {
@@ -1929,7 +1930,7 @@ function AgentDefaults({
 }) {
   const form = useSettingsForm();
   const all = (form.useValue("agents.defaults") ?? {}) as Record<string, Record<string, string>>;
-  const newTaskApprovals = (form.useValue("agents.newTaskApprovals") as "bypass" | "ask" | undefined) ?? "bypass";
+  const newTaskApprovals = (form.useValue("agents.newTaskApprovals") as NewTaskApprovals | undefined) ?? "bypass";
   const chosen = all[agent.id] ?? {};
   const allTyped = (form.useValue("agents.customModels") ?? {}) as Record<string, string[]>;
   const typedModels = agent.acceptsAnyModel ? (allTyped[agent.id] ?? []) : null;
