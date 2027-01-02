@@ -6,6 +6,7 @@
   overflow: hidden;
 }
 .toolbar {
+  composes: glassPopup from "../../styles/BackgroundImage.module.css";
   flex: none;
   display: flex;
   flex-wrap: wrap;
@@ -32,6 +33,7 @@
   border-radius: 0 var(--radius-small) var(--radius-small) var(--radius-small);
 }
 .versionLabel {
+  composes: glassPopup from "../../styles/BackgroundImage.module.css";
   padding: var(--space-1) var(--space-2);
   background: var(--bg-popup);
   color: var(--fg-secondary);
@@ -110,6 +112,11 @@
   background: color-mix(in srgb, var(--gutter-deleted) 12%, var(--bg-editor));
   border: 1px solid var(--border-popup);
   border-radius: 0 var(--radius-small) var(--radius-small) var(--radius-small);
+}
+:global(:root[data-glass]) .preview {
+  background: color-mix(in srgb, var(--gutter-deleted) 12%, transparent);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
 }
 .preview:focus-visible {
   outline: 2px solid var(--focus-ring);

@@ -118,11 +118,9 @@
   color: var(--fg);
   font-size: var(--fs-ui);
 }
-/* Balloons sit over the window like popups: the background image shows through them, blurred in glass mode. */
+/* In glass mode balloons sit over the window like popups, using the popup tint and blur. */
 .toastBalloon {
-  composes: surface glassPopup from "../styles/BackgroundImage.module.css";
-  --background-image-surface: var(--bg-popup);
-  --workbench-background-image: var(--background-image, none);
+  composes: glassPopup from "../styles/BackgroundImage.module.css";
 }
 .toastIcon {
   grid-area: 1 / 1;

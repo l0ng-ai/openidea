@@ -988,6 +988,10 @@
   -webkit-backdrop-filter: var(--glass-filter);
   backdrop-filter: var(--glass-filter);
 }
+:global(:root[data-glass]) .inspectorHeader,
+:global(:root[data-glass]) .inspectorFooter {
+  background: transparent;
+}
 
 @keyframes inspectorSlideIn {
   from {

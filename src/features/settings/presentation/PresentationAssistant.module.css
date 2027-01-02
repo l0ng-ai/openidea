@@ -1,4 +1,5 @@
 .popup {
+  composes: glassPopup from "../../../styles/BackgroundImage.module.css";
   position: fixed;
   z-index: var(--z-toast);
   display: flex;

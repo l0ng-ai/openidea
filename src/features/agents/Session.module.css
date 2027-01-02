@@ -376,6 +376,7 @@
   opacity: 1;
 }
 .turnOutline {
+  composes: glassPopup from "../../styles/BackgroundImage.module.css";
   pointer-events: auto;
   display: flex;
   flex-direction: column;

@@ -133,6 +133,7 @@
 }
 
 .actions {
+  composes: glassPopup from "../styles/BackgroundImage.module.css";
   position: sticky;
   bottom: 0;
   z-index: 1;

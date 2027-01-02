@@ -179,7 +179,6 @@ export function rememberStartupTheme(root: HTMLElement = document.documentElemen
         colorTheme: root.dataset.colorTheme,
         frame: hex("--bg-frame"),
         fg: hex("--fg-muted"),
-        fgStrong: hex("--fg-strong"),
         accent: hex("--accent"),
       }),
     );
