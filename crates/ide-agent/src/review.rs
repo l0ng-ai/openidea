@@ -2525,7 +2525,9 @@ impl AgentManager {
                 if state.unsaved.contains_key(&path) {
                     state.written_under(&path);
                 } else {
-                    state.edit(Edit { path, origin: Origin::Ide, absent: false, before: String::new(), after });
+                    // What an Undo left there, for the changes it took back to be known by.
+                    let before = state.removed.text(&path).unwrap_or_default().to_owned();
+                    state.edit(Edit { path, origin: Origin::Ide, absent: false, before, after });
                 }
             }
             self.shared.review.restoring.lock().clear();
