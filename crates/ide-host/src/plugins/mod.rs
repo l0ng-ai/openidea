@@ -91,7 +91,7 @@ pub use construct::{PluginHostConfig, PluginHostTiming, construct};
 pub use docs::{MAX_PLUGIN_DOC, PluginDocs, explain_capabilities, plugin_docs};
 pub use event_wake::EventWake;
 pub(crate) use execution::plugin_run_config_owner;
-pub(crate) use hover::merge as merge_hover;
+pub(crate) use hover::{merge as merge_hover, shown_image as hover_image};
 pub use icons::{
     MAX_PLUGIN_ICON, map_asset as icon_theme_map_asset, plugin_icon, sanitize_svg, svg_prefix as icon_theme_svg_prefix,
 };

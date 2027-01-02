@@ -565,6 +565,9 @@ are always available. Calling a gated function without its capability returns
 
 ### API 1.28
 
+A `hover` provider can [show a picture of the project](#hover) below its text:
+override `HoverProvider::hover_image` and register `hover_image`.
+
 A `definition` provider can name the ⌘-hover source range (API 1.28). Override
 `Providers::definition_origin` and register `definition_origin`. When `origin`
 is set, the underline and ⌘-click hit area use that range, and moving the
@@ -2921,6 +2924,29 @@ The host asks the language server and the plugins together, under the
 edit-path budget, and shows the server's hover first, then each plugin's
 below a rule. `range`, when given, is the text the hover describes (used when
 the server names none). At most 64 KiB of Markdown per plugin.
+
+A hover can also show a picture of the project below its text (API 1.28), such
+as the file an image path names. Override `hover_image` and register it:
+
+```rust
+impl HoverProvider for MyPlugin {
+    fn hover(&mut self, doc: &Document, at: Position) -> Option<Hover> {
+        self.hover_image(doc, at).map(|h| h.hover)
+    }
+    fn hover_image(&mut self, doc: &Document, at: Position) -> Option<ImageHover> {
+        Some(Hover::new("**logo.png**").image("assets/logo.png"))
+    }
+}
+register_plugin!(MyPlugin, hover_image);
+```
+
+The path is absolute or relative to the project root. The IDE reads the file and
+shows a thumbnail; the plugin returns no HTML, and URLs are not fetched. It needs
+the `project.read` capability and a trusted project. PNG, JPEG, GIF and WebP files
+up to 10 MiB and 32 megapixels are shown. Without the grant, in Restricted Mode,
+and for a file that is outside the project (also through `..` or a link), missing,
+of another format or over a limit, only the text shows. When several plugins name
+a picture, the first usable one shows. See the `hover-image` fixture.
 
 #### Deferred mouse-hover documentation
 

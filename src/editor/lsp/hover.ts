@@ -571,6 +571,7 @@ function docEntry(view: EditorView, pos: number, hover: Hover): DocEntry {
   let externalResolved = false;
   return {
     markup: hover.contents,
+    image: hover.image,
     language: ctx?.uiMode ?? ctx?.language ?? null,
     file: ctx?.path,
     source,

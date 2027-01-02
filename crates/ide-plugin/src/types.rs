@@ -1206,6 +1206,8 @@ pub struct SemanticToken {
 pub struct PluginHover {
     pub markdown: String,
     pub range: Option<ide_core::Range>,
+    /// The project picture the plugin named, as it wrote it: not checked yet.
+    pub image: Option<String>,
 }
 
 /// The optional rename policy's decision for one anchor and proposed name.

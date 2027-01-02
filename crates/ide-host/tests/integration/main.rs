@@ -79,6 +79,7 @@ mod plugin_definition_origin;
 mod plugin_dependencies;
 mod plugin_diagnostics;
 mod plugin_hover;
+mod plugin_hover_image;
 mod plugin_indexing;
 mod plugin_inlay_hints;
 mod plugin_inline_completion;

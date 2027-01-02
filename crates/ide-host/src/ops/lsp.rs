@@ -627,13 +627,20 @@ async fn hover_at(
     // The append provider is selected for the outer document's language.
     // Don't hand it documentation from an injected language's virtual file.
     let revision = revision.filter(|_| target == doc);
-    let (result, hovers) = if let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Hover) {
-        tokio::join!(lsp.hover(target, pos, cancel), plugin_call(move || plugins.provide_hover(&d, pos)))
+    let (result, answers) = if let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Hover) {
+        let project = project.clone();
+        let answers = plugin_call(move || {
+            let hovers = plugins.provide_hover(&d, pos);
+            // Language features also work in a trusted loose file; its pictures have no project to be in.
+            let image = if project.is_trusted() { crate::plugins::hover_image(&project.root, &hovers) } else { None };
+            (hovers, image)
+        });
+        tokio::join!(lsp.hover(target, pos, cancel), answers)
     } else {
         (lsp.hover(target, pos, cancel).await, None)
     };
     host.end_request(request);
-    let hovers = hovers.unwrap_or_default();
+    let (hovers, image) = answers.unwrap_or_default();
     let server = match result {
         Ok(server) => server,
         Err(e) if !hovers.is_empty() && matches!(e.kind, ErrorKind::NotFound | ErrorKind::Unavailable) => None,
@@ -646,7 +653,7 @@ async fn hover_at(
                 .then(|| (revision, markup.clone()))
         })
     });
-    Ok((crate::plugins::merge_hover(server, hovers), original))
+    Ok((crate::plugins::merge_hover(server, hovers).map(|hover| Hover { image, ..hover }), original))
 }
 
 /// Requests bounded background contributions for a mounted mouse tooltip.
