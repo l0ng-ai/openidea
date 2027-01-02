@@ -11039,6 +11039,10 @@ export type DbColumnInfo = {
 	 *  the engines that don't tell (MySQL, SQLite).
 	 */
 	identitySeed?: string | null,
+	/**  MySQL: the column's collation, when it isn't the table's. */
+	collation?: string | null,
+	/**  MySQL: what else its definition says, as SQL (`on update CURRENT_TIMESTAMP`, `invisible`). */
+	attributes?: string | null,
 };
 
 /**  The schema model SQL completion and resolution work from. */
