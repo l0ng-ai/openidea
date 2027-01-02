@@ -167,7 +167,8 @@ pub struct AgentSettings {
     /// Show the open editor file in the composer and include its path with prompts.
     pub attach_open_file: bool,
     /// Whether new tasks start in the agent's mode that approves everything (Claude Code's
-    /// bypass permissions, Codex's full access) or in one that asks. User settings only.
+    /// bypass permissions, Codex's full access), in its auto mode or in one that asks. User
+    /// settings only.
     #[serde(deserialize_with = "or_default")]
     #[specta(type = NewTaskApprovals)]
     pub new_task_approvals: NewTaskApprovals,
@@ -739,6 +740,9 @@ pub enum NewTaskApprovals {
     /// The agent's mode that approves everything without asking, when it has one.
     #[default]
     Bypass,
+    /// The mode in which something other than the user decides what needs asking (Claude Code's
+    /// Auto, Codex's Auto review); [`Self::Ask`] for an agent without one.
+    Auto,
     /// A mode in which the agent asks before edits and commands.
     Ask,
 }

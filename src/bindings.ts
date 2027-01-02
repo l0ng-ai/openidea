@@ -6919,7 +6919,8 @@ export type AgentSettings_Deserialize = {
 	attachOpenFile?: boolean,
 	/**
 	 *  Whether new tasks start in the agent's mode that approves everything (Claude Code's
-	 *  bypass permissions, Codex's full access) or in one that asks. User settings only.
+	 *  bypass permissions, Codex's full access), in its auto mode or in one that asks. User
+	 *  settings only.
 	 */
 	newTaskApprovals?: NewTaskApprovals,
 	/**
@@ -7043,7 +7044,8 @@ export type AgentSettings_Serialize = {
 	attachOpenFile: boolean,
 	/**
 	 *  Whether new tasks start in the agent's mode that approves everything (Claude Code's
-	 *  bypass permissions, Codex's full access) or in one that asks. User settings only.
+	 *  bypass permissions, Codex's full access), in its auto mode or in one that asks. User
+	 *  settings only.
 	 */
 	newTaskApprovals: NewTaskApprovals,
 	/**
@@ -19586,6 +19588,11 @@ export type NewAgentTask_Serialize = {
 export type NewTaskApprovals = 
 /**  The agent's mode that approves everything without asking, when it has one. */
 "bypass" | 
+/**
+ *  The mode in which something other than the user decides what needs asking (Claude Code's
+ *  Auto, Codex's Auto review); [`Self::Ask`] for an agent without one.
+ */
+"auto" | 
 /**  A mode in which the agent asks before edits and commands. */
 "ask";
 

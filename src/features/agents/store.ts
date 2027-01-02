@@ -29,6 +29,7 @@ import type {
   ExternalSession,
   Isolation,
   NewAgentBatchTarget,
+  NewTaskApprovals,
   RequestId,
   KnownText,
 } from "@/bindings";
@@ -327,7 +328,7 @@ export function draftConfig(
   provider: AgentProvider | undefined,
   draft: Draft | AgentConfigChoice[],
   defaults: Record<string, string> = providerDefaults(provider?.id),
-  newTaskApprovals: "bypass" | "ask" = useProject.getState().settings?.agents?.newTaskApprovals ?? "bypass",
+  newTaskApprovals: NewTaskApprovals = useProject.getState().settings?.agents?.newTaskApprovals ?? "bypass",
 ): AgentConfigOption[] {
   const choices = Array.isArray(draft) ? Object.fromEntries(draft.map((c) => [c.id, c.value])) : draft.config;
   const catalog = provider && useAgents.getState().modelCatalogs.get(provider.id);
@@ -338,7 +339,7 @@ export function draftConfig(
       ? [...offered, { ...priorModel, values: [] }]
       : offered;
   const base = withCustomModels(source, customModels(provider)).filter((o) => !isPerModelOption(o));
-  const approvals = approvalDefaults(base, newTaskApprovals);
+  const approvals = approvalDefaults(base, newTaskApprovals, provider?.base ?? provider?.id);
   const config = base.map((o) => {
     const explicit = choices[o.id];
     const choice = explicit ?? (o.id === TASK_ONLY_APPROVAL ? undefined : defaults[o.id]) ?? approvals[o.id];

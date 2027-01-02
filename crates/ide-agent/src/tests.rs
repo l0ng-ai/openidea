@@ -18443,6 +18443,34 @@ async fn acp_client_approval_returns_when_model_stops_offering_native_bypass() {
     mgr.shutdown();
 }
 
+/// The New Task page lists the modes of the agent's default model; the model picked there may
+/// have no auto mode.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_without_an_auto_mode_asks_instead() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let modes = |values: &[&str]| {
+        vec![json!({"id": "mode", "category": "mode", "type": "select", "currentValue": "bypassPermissions",
+            "options": values.iter().map(|v| json!({"value": v, "name": v})).collect::<Vec<_>>()})]
+    };
+    *agent.model_options.lock() = HashMap::from([
+        ("big".into(), modes(&["default", "plan", "auto", "bypassPermissions"])),
+        ("small".into(), modes(&["default", "plan", "bypassPermissions"])),
+    ]);
+    let mgr = manager(tmp.path(), agent);
+    mgr.set_new_task_approvals_hook(Arc::new(|| ide_core::settings::NewTaskApprovals::Auto));
+    for (model, expected) in [("big", "auto"), ("small", "default")] {
+        let mut new = on_model("claude", model);
+        new.config.push(AgentConfigChoice { id: "mode".into(), value: "auto".into() });
+        let task = mgr.create(new).await.unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+        let config = mgr.task_snapshot(&task.id).unwrap().config;
+        let mode = config.iter().find(|o| o.id == "mode").and_then(|o| o.current.clone());
+        assert_eq!(mode.as_deref(), Some(expected), "{model}");
+    }
+    mgr.shutdown();
+}
+
 #[tokio::test]
 async fn restoring_tasks_does_not_read_provider_secrets() {
     #[derive(Default)]

@@ -1105,11 +1105,12 @@ impl Shared {
         if let Some(spec) = self.spec(provider) {
             config::add_client_options(&spec, &mut config);
         }
+        use ide_core::settings::NewTaskApprovals;
         let hook = self.new_task_approvals.read().clone();
-        if hook.is_some_and(|ask| ask() == ide_core::settings::NewTaskApprovals::Ask) {
-            config::ask_for_approvals(&mut config);
-        } else {
-            config::apply_bypass_approvals(&mut config);
+        match hook.map(|approvals| approvals()).unwrap_or_default() {
+            NewTaskApprovals::Bypass => config::apply_bypass_approvals(&mut config),
+            NewTaskApprovals::Auto => config::apply_auto_mode(&self.base_id(provider), &mut config),
+            NewTaskApprovals::Ask => config::ask_for_approvals(&mut config),
         }
         config
     }
@@ -12663,6 +12664,11 @@ impl Task {
                 },
                 None => continue,
             };
+            // The model in use may have no auto mode: the task asks then, whatever mode the agent's
+            // own settings start it in.
+            let asking = config::asks_without_auto_mode(&base_id, &o, &choice.value)
+                .map(|value| AgentConfigChoice { id: choice.id.clone(), value });
+            let choice = asking.as_ref().unwrap_or(choice);
             if config::is_client_approval(&o.id) {
                 if o.values.iter().any(|v| v.value == choice.value) {
                     options.iter_mut().find(|o| o.id == choice.id).unwrap().current = Some(choice.value.clone());
