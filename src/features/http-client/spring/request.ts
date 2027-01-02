@@ -354,7 +354,7 @@ export async function bodyLookup(
   const readAt = async (path: string) => {
     const text = await fs.read(path).catch(() => null);
     if (text === null) return null;
-    const loaded = { path, file: parseSource(text) };
+    const loaded = { path, file: parseSource(text, path.endsWith(".kt")) };
     add(loaded);
     return loaded;
   };

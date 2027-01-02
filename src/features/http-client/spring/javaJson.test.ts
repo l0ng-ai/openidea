@@ -48,6 +48,46 @@ it("recognizes Kotlin declarations and type references without treating arbitrar
   expect(selected(doc.lastIndexOf("Order"))).toBeNull();
 });
 
+it.each([
+  ["fun f(v: demo.Order) {}", "demo.Order"],
+  ["fun f(v: Any) = v as? Order", "Order"],
+  ["val v: Triple<Int, Order, String>? = null", "Order"],
+  ["val v: Triple<List<Int>, Order?, String>? = null", "Order"],
+  ["/* outer /* inner */ class Order */", null],
+  ["/* outer /* inner */ class Order", null],
+  ["fun f() = call(a, Order, b)", null],
+  ["fun f() = service.Order()", null],
+  ["@field:demo.Order val x = 1", null],
+  ["val v: Order.Item? = null", null],
+])("checks the Kotlin type context in %s", (doc, expected) => {
+  const anchor = doc.indexOf("Order");
+  const state = EditorState.create({ doc, selection: { anchor, head: anchor + 5 } });
+  expect(selectedKotlinType(state)).toBe(expected);
+});
+
+it("resolves a qualified Kotlin type before same-named local and imported classes", async () => {
+  const text = `package app
+    import other.Order
+    fun f(v: demo.Order) {}`;
+  const reader = {
+    read: async (file: string) =>
+      file === "/src/demo/Order.kt"
+        ? "package demo\n/* outer /* nested */ class Order(val fake: String) */\ndata class Order(val id: Long)"
+        : null,
+  };
+  const json = await javaJson("/src/app/Service.kt", text, "demo.Order", reader);
+  expect(json).toBe(JSON.stringify({ id: 0 }, null, 2));
+  const local = "package app\nclass Order(val local: Boolean)";
+  expect(await javaJson("/src/app/Service.kt", local, "demo.Order", reader)).toBe(json);
+  expect(await javaJson("/src/app/Service.kt", local, "missing.Order", reader)).toBeNull();
+});
+
+it("skips nested comments only in Kotlin sources", async () => {
+  const text = "/* outer /* inner */ class Order {}";
+  expect(await javaJson("/src/Order.kt", text, "Order", empty)).toBeNull();
+  expect(await javaJson("/src/Order.java", text, "Order", empty)).toBe("{}");
+});
+
 it("renders Kotlin data classes, nullable nested DTOs and collection placeholders", async () => {
   const text = `package demo
     import model.Buyer

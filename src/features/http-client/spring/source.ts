@@ -103,7 +103,7 @@ export interface SourceFile {
 const ID_START = /[A-Za-z_$]/;
 const ID_PART = /[\w$]/;
 
-export function tokenize(text: string): Tok[] {
+export function tokenize(text: string, kotlin = false): Tok[] {
   const out: Tok[] = [];
   let i = 0;
   let nl = false;
@@ -124,10 +124,21 @@ export function tokenize(text: string): Tok[] {
       continue;
     }
     if (c === "/" && text[i + 1] === "*") {
-      const close = text.indexOf("*/", i + 2);
-      const end = close < 0 ? n : close + 2;
-      if (text.slice(i, end).includes("\n")) nl = true;
-      i = end;
+      // Only Kotlin permits nested block comments. Java stops at the first closing delimiter.
+      i += 2;
+      let depth = 1;
+      while (i < n && depth > 0) {
+        if (text.startsWith("*/", i)) {
+          depth--;
+          i += 2;
+        } else if (kotlin && text.startsWith("/*", i)) {
+          depth++;
+          i += 2;
+        } else {
+          if (text[i] === "\n") nl = true;
+          i++;
+        }
+      }
       continue;
     }
     const start = i;
@@ -717,8 +728,8 @@ function javaReturnType(header: Tok[]): string | undefined {
   return type || undefined;
 }
 
-export function parseSource(text: string): SourceFile {
-  const toks = tokenize(text);
+export function parseSource(text: string, kotlin = false): SourceFile {
+  const toks = tokenize(text, kotlin);
   const r = new Reader(toks);
   let packageName = "";
   const imports: string[] = [];

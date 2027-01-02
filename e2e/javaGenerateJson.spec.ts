@@ -12,7 +12,7 @@ for (const sample of [
     language: "Kotlin",
     file: "Service.kt",
     source:
-      "data class Order(val id: Long, val buyer: Buyer?)\ndata class Buyer(val name: String)\nfun read(order: Order, other: Missing) {}",
+      "package demo\ndata class Order(val id: Long, val buyer: Buyer?)\ndata class Buyer(val name: String)\nfun read(order: demo.Order, other: Missing) {}",
     expected: { id: 0, buyer: { name: "" } },
   },
 ]) {
