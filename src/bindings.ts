@@ -1897,6 +1897,8 @@ export const commands = {
 	lspHover: (request: RequestId, doc: DocId, pos: Pos) => typedError<{
 	contents: Markup,
 	range: Range | null,
+	/**  Shown below `contents`. */
+	image?: HoverImage | null,
 } | null, IdeError>(__TAURI_INVOKE("lsp_hover", { request, doc, pos })),
 	/**  Requests bounded background contributions for a mounted mouse tooltip. */
 	lspHoverAppend: (request: RequestId, doc: DocId, revision: number, markup: Markup) => typedError<string[], IdeError>(__TAURI_INVOKE("lsp_hover_append", { request, doc, revision, markup })),
