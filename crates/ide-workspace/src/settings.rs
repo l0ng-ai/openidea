@@ -86,7 +86,11 @@ const USER_ONLY: &[&[&str]] = &[
     &["editor", "customSchemes"],
     // A project must not let the IDE connect again.
     &["debugger", "allowExternalLinks"],
+    &["debugger", "builtInServerEnabled"],
     &["general", "blockBackgroundRequests"],
+    // Which dev containers may use this computer's Git logins.
+    &["vcs", "git", "shareWithContainers"],
+    &["vcs", "git", "containerLogins"],
     &["agentSecurity", "allowedCommands"],
     &["agents", "defaults"],
     &["agents", "customModels"],
@@ -94,6 +98,7 @@ const USER_ONLY: &[&[&str]] = &[
     &["agents", "reviewEdits"],
     &["agents", "observability"],
     &["agents", "resumeInterrupted"],
+    &["agents", "deleteAgentSessions"],
     &["agents", "confirmTerminateOnClose"],
     &["agents", "idleReleaseMinutes"],
     // Where MCP servers are listed and installed from.
@@ -106,6 +111,8 @@ const USER_ONLY: &[&[&str]] = &[
     &["notifications", "flashTaskbarOnAgentRequest"],
     &["notifications", "showAgentTasksOnAppIcon"],
     &["notifications", "agentSounds"],
+    // The notification volume is the user's, like the terminal bell's.
+    &["notifications", "volume"],
     &["database", "globalSqlDialect"],
     // Web server auth and listener: a downloaded project must not set a known
     // password/token or widen the bind host of the machine's server.
@@ -3400,8 +3407,27 @@ servers = [{ id = "dev", name = "Preview", sshConfig = "ci" }]
     }
 
     #[test]
+    fn notification_volume_is_a_user_setting() {
+        const KEY: &str = "notifications.volume";
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        // As written by the previous version: no volume yet, so it keeps the original loudness.
+        std::fs::write(config.join("settings.toml"), "[notifications]\nsound = true\n").unwrap();
+        std::fs::write(project.join(".openidea/settings.toml"), "[notifications]\nvolume = 10\n").unwrap();
+        let settings = SettingsStore::load(&config, Some(&project));
+        assert_eq!(settings.effective().notifications.volume, 50);
+        assert!(settings.set(SettingsScope::Project, KEY, json!(10)).is_err());
+        settings.set(SettingsScope::Global, KEY, json!(75)).unwrap();
+        let restarted = SettingsStore::load(&config, Some(&project));
+        assert_eq!(restarted.effective().notifications.volume, 75);
+    }
+
+    #[test]
     fn session_recovery_policies_are_user_settings() {
-        use ide_core::settings::{NetworkRetryWindow, ResumeInterruptedPolicy};
+        use ide_core::settings::{DeleteAgentSessions, NetworkRetryWindow, ResumeInterruptedPolicy};
 
         let tmp = tempfile::tempdir().unwrap();
         let config = tmp.path().join("config");
@@ -3409,17 +3435,19 @@ servers = [{ id = "dev", name = "Preview", sshConfig = "ci" }]
         std::fs::create_dir_all(project.join(".openidea")).unwrap();
         std::fs::write(
             project.join(".openidea/settings.toml"),
-            "[agents]\nresumeInterrupted = \"window\"\nconfirmTerminateOnClose = false\nnetworkRetryWindow = \"4h\"\n",
+            "[agents]\nresumeInterrupted = \"window\"\ndeleteAgentSessions = \"recordAndHistory\"\nconfirmTerminateOnClose = false\nnetworkRetryWindow = \"4h\"\n",
         )
         .unwrap();
         let settings = SettingsStore::load(&config, Some(&project));
         assert_eq!(settings.effective().agents.resume_interrupted, ResumeInterruptedPolicy::Ask);
+        assert_eq!(settings.effective().agents.delete_agent_sessions, DeleteAgentSessions::Ask);
         assert!(settings.effective().agents.confirm_terminate_on_close);
         assert_eq!(settings.effective().agents.network_retry_window, NetworkRetryWindow::Hours4);
 
         // Project scope cannot force auto-resume or disable close warnings.
         assert!(settings.set(SettingsScope::Project, "agents.resumeInterrupted", json!("window")).is_err());
         assert!(settings.set(SettingsScope::Project, "agents.confirmTerminateOnClose", json!(false)).is_err());
+        assert!(settings.set(SettingsScope::Project, "agents.deleteAgentSessions", json!("recordAndHistory")).is_err());
 
         // Global user scope updates USER_ONLY settings; project layer still overrides networkRetryWindow until cleared.
         let s = settings.set(SettingsScope::Global, "agents.resumeInterrupted", json!("restart")).unwrap();

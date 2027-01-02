@@ -336,6 +336,30 @@ describe("replace previews", () => {
     ).toBe("Bar1");
   });
 
+  it.each([
+    ["link", "URL", "url"],
+    ["Link", "URL", "Url"],
+    ["LINK", "URL", "URL"],
+    ["GitHub", "GH", "GH"],
+    ["MAX link", "MAX URL", "MAX URL"],
+    ["Link ID", "URL ID", "URL ID"],
+    ["LINK链接", "URL", "URL"],
+    ["link链接", "URL", "url"],
+    ["link", "URL Nº", "url nº"],
+    ["x", "ID", "id"],
+    ["L", "URL", "URL"],
+    ["link", "MAX_SIZE_2", "max_size_2"],
+    ["Link", "_URL", "_Url"],
+    ["link", "É2É", "é2é"],
+    ["link", "myURL", "myURL"],
+    ["Link", "myURL", "MyURL"],
+    ["link", "X", "x"],
+    ["123", "URL", "URL"],
+    ["链接", "URL", "URL"],
+  ])("preserve case of %s replaced with %s", (found, replacement, expected) => {
+    expect(preserveCase(found, replacement)).toBe(expected);
+  });
+
   it("unified line preview of the edits", () => {
     const before = "a\nfoo x foo\nb\nfoo";
     const edits = [

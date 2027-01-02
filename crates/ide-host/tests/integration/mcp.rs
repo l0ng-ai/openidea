@@ -1675,8 +1675,14 @@ async fn reformat_runs_laravel_pint_with_the_configured_file() {
     let error = h.error("reformat_file", json!({"files":["src/Order.php"]})).await;
     assert!(error.contains("Laravel Pint is selected to reformat PHP files"), "{error}");
     let doc = p.documents.open(&h.root.join("src/Order.php")).unwrap();
-    let on_save =
-        ide_lsp::types::FormatOptions { tab_size: 4, insert_spaces: true, on_save: true, tool: None, lsp_only: false };
+    let on_save = ide_lsp::types::FormatOptions {
+        tab_size: 4,
+        insert_spaces: true,
+        on_save: true,
+        tool: None,
+        lsp_only: false,
+        indent_chosen: false,
+    };
     let edits = ide_host::ops::lsp::lsp_format(&h.host, "main", doc.id, None, on_save).await.unwrap();
     assert!(edits.is_empty(), "{edits:?}");
 }
@@ -2243,6 +2249,10 @@ async fn a_run_is_seen_only_in_its_trusted_project() {
         assert!(refused.contains("Restricted Mode"), "{refused}");
     }
     h.host.set_project_trust(&attached, true, false).await.unwrap();
+    // Losing the trust stopped both, and their ends are recorded one after the other.
+    for run in [own, module] {
+        read_until(&h, run, |r| r["state"] != "running").await;
+    }
     assert_eq!(ids(h.call_at(&h.root, "list_runs", json!({})).await), [module_id, own_id]);
     h.host.close_project("main");
     h.host.open_project("main", &h.root).unwrap();
@@ -2911,6 +2921,19 @@ async fn http_run_request_asks_before_getting_an_access_token() {
     assert_eq!(result["body"], "ok", "{result}");
     assert!(!result.to_string().contains("t1"), "{result}");
     assert!(seen[1].contains("authorization: bearer t1"), "{seen:?}");
+
+    // A sign-in is the user's: no question that could only end in an error, and no browser.
+    let environment = json!({ "dev": { "Security": { "Auth": { "api": {
+        "Grant Type": "Authorization Code",
+        "Auth URL": format!("http://{addr}/authorize"),
+        "Token URL": format!("http://{addr}/token"),
+        "Client ID": "id",
+    } } } } });
+    std::fs::write(h.root.join("http-client.env.json"), environment.to_string()).unwrap();
+    h.events.lock().unwrap().clear();
+    let error = h.error("http_run_request", args()).await;
+    assert!(error.contains("ask them to run the request in the IDE first"), "{error}");
+    assert!(h.shown("main").is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -292,6 +292,11 @@ export function findAll(text: string, query: string): number[] {
   if (!query) return [];
   const hay = text.toLowerCase();
   const needle = query.toLowerCase();
+  // Lowercasing can expand a character (İ). DOM ranges need offsets in the original text.
+  if (hay.length !== text.length || needle.length !== query.length) {
+    const literal = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return Array.from(text.matchAll(new RegExp(literal, "giu")), (match) => match.index);
+  }
   const out: number[] = [];
   for (let i = hay.indexOf(needle); i >= 0; i = hay.indexOf(needle, i + needle.length)) out.push(i);
   return out;

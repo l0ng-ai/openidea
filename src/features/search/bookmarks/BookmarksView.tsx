@@ -418,7 +418,7 @@ function openAllItem(lists: readonly ListNode[], missing: ReadonlySet<string>): 
   const files = filesOfLists(lists);
   return {
     label: "Open All Bookmarked Files",
-    shortcut: "F4",
+    shortcut: shortcutLabel("view.jumpToSource", "F4"),
     disabled: files.every((path) => isBookmarkMissing(missing, { path })),
     run: () => void openAllFiles(files),
   };

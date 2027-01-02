@@ -48,6 +48,34 @@ test("the shortcut compares two selected schemas, the last one as the target", a
   await expect(dialog.getByText("1 of 1 tables differ")).toBeVisible();
 });
 
+test("a generated column and a plain one of the same type differ, and the script keeps the expression", async ({
+  workbench: page,
+}) => {
+  const tree = await openTree(page);
+  await page.evaluate(() => {
+    const total = { name: "total", dataType: "integer", nullable: true, default: null, primaryKey: false };
+    const computed = { generation: "computed", generationKind: "stored", generationExpression: "price * 3" };
+    Object.assign(window.__ipc.handlers, {
+      db_table_details: ({ schema }: { schema: string }) => ({
+        columns: [schema === "public" ? { ...total, ...computed } : total],
+        indexes: [],
+        foreignKeys: [],
+        triggers: [],
+      }),
+    });
+  });
+  await tree.getByText("public", { exact: true }).click();
+  await tree.getByText("reporting", { exact: true }).click({ modifiers: ["Meta"] });
+  await page.keyboard.press("Meta+d");
+  const dialog = page.getByRole("dialog", { name: "Compare Structure" });
+  await expect(
+    dialog.getByText("integer → integer generated always as (price * 3) stored", { exact: true }),
+  ).toBeVisible();
+  await expect(dialog.getByLabel("Migration script")).toContainText(
+    "alter table reporting.orders add column total integer generated always as (price * 3) stored;",
+  );
+});
+
 test("the toolbar button starts with the selected schema as the source", async ({ workbench: page }) => {
   const tree = await openTree(page);
   await tree.getByText("public", { exact: true }).click();

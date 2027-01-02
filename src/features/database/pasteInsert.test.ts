@@ -14,6 +14,15 @@ const parse = (text: string, target: string, columns: string[], driver: DbDriver
   parseInsertPaste(text, driver, target, columns);
 
 describe("pasting Copy as INSERT into a new row", () => {
+  it("reads doubled closing brackets in SQL Server identifiers", () => {
+    const text = "INSERT INTO [sales] ([Cost [USD]]]) VALUES (12);";
+    expect(parse(text, "sales", ["Cost [USD]"], "sqlServer")).toEqual({
+      kind: "row",
+      values: new Map([["Cost [USD]", "12"]]),
+    });
+    expect(parse(text, "sales", ["Cost [USD]"], "sqlite")).toEqual({ kind: "invalid" });
+  });
+
   it("maps columns by name and keeps quotes, commas, backslashes, NULL and empty text", () => {
     const text = sql(
       "postgres",

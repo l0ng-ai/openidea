@@ -8,7 +8,7 @@ import { diffInput, diffTitle, type DiffData } from "./diffInput";
 import { showDiffWindow } from "./DiffWindow";
 import { openDialog } from "./dialogs";
 import { buildFileTree } from "./fileTree";
-import { toLogChanges, type LogChange } from "./logChanges";
+import { toLogChanges, worktreePathOf, type LogChange } from "./logChanges";
 import { KIND_COLOR, fileCount } from "./model";
 import { errorMessage } from "./ops";
 import styles from "./common.module.css";
@@ -74,6 +74,7 @@ export function RebasePlanChanges({ repo, selection }: { repo: string | null; se
           current={current}
           onSelect={setCurrent}
           diffFor={(change) => change.diff}
+          filePath={worktreePathOf}
           getColor={(change) => KIND_COLOR[change.kind === "untracked" ? "added" : change.kind]}
           renderDetails={() => null}
           ariaLabel="Changed files"

@@ -31,6 +31,8 @@ pub(crate) struct Analyzer {
     pub(crate) texts: Mutex<BTreeMap<String, String>>,
     /// The settings of each `workspace/didChangeConfiguration`.
     pub(crate) configurations: Mutex<Vec<Value>>,
+    /// The options of each `textDocument/formatting`.
+    pub(crate) formats: Mutex<Vec<Value>>,
     /// The bodies of the notifications shown to the user.
     pub(crate) notices: Mutex<Vec<String>>,
 }
@@ -85,8 +87,13 @@ impl Handler for Analyzer {
                 let filters = json!({ "filters": [{ "pattern": { "glob": "**" } }] });
                 json!({ "capabilities": {
                     "textDocumentSync": 1,
+                    "documentFormattingProvider": true,
                     "workspace": { "fileOperations": { "willRename": filters } },
                 } })
+            }
+            "textDocument/formatting" => {
+                self.formats.lock().push(p["options"].clone());
+                Value::Null
             }
             "workspace/willRenameFiles" => {
                 *self.renames.lock() += 1;

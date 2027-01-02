@@ -26,6 +26,7 @@
     "core:window:allow-set-background-color",
     "core:webview:allow-set-webview-zoom",
     "core:webview:allow-set-webview-background-color",
+    "core:webview:allow-set-webview-focus",
     "opener:default",
     "opener:allow-reveal-item-in-dir",
     "notification:default",

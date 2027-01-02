@@ -202,7 +202,6 @@ import { rerunFailedConfigs } from "./testing/rerun";
 import { recentTests, useRecentTests } from "./recentTests";
 import { TEST_TREE_FOCUS, testTree } from "./testTree";
 import { startAgentRun, trimAgentArchive, type AgentRunRequest } from "./agentRuns";
-import { selectedTarget } from "./sessionTargets";
 import { withChosenVariant } from "./androidVariantRun";
 import { loadDeviceProviders, onDevice } from "./devices";
 import { tx } from "@/platform/i18n";
@@ -300,15 +299,6 @@ async function runSelected(arg?: unknown) {
   const config = selectedConfig();
   if (!config) {
     useRun.setState({ chooserOpen: true, chooserMode: "run" });
-    return;
-  }
-  // As in IDEA, Run starts another instance of a configuration that allows multiple instances;
-  // otherwise it restarts the running one.
-  const target = config.allowParallel
-    ? null
-    : selectedTarget(config.id, useRun.getState().sessions, useDebugRunSessions.getState().sessions, config);
-  if (target) {
-    target.rerun?.();
     return;
   }
   await startRun(config);
@@ -1512,6 +1502,51 @@ export function activate(): () => void {
             onFound: (points: RunPoint[]) => void;
           };
           onFound(await runPoints(path, text, line));
+        },
+      },
+      {
+        id: "run.pluginBuildBeforeDebug",
+        title: "Build Plugin Configuration",
+        category: "Run",
+        hidden: true,
+        when: "projectOpen",
+        run: async ({ arg }) => {
+          const { config, show, onBuilt } = arg as {
+            config: RunConfig;
+            show?: boolean;
+            onBuilt: (id: import("@/bindings").RunId) => void;
+          };
+          const build = JSON.parse(config.params?.["plugin.launchBuilt"] ?? "{}") as {
+            program: string;
+            args: string[];
+          };
+          if (!build.program || !Array.isArray(build.args)) throw new Error("Missing plugin build command");
+          const buildConfig: RunConfig = {
+            id: `${config.id}:launch-built-build`,
+            name: config.name,
+            kind: "plugin",
+            command: build.program,
+            args: build.args,
+            cwd: config.cwd,
+            env: config.env,
+            detected: false,
+            isTest: false,
+            debugAdapter: null,
+            allowParallel: false,
+          };
+          let finish!: (success: boolean) => void;
+          const exited = new Promise<boolean>((resolve) => (finish = resolve));
+          const session = await startRun(buildConfig, undefined, undefined, {
+            show,
+            prepared: true,
+            noDevice: true,
+            onExit: (code, stopped) => finish(code === 0 && !stopped),
+          });
+          if (session?.status === "finished") finish(session.exitCode === 0 && !session.stopped);
+          if (!session || session.status === "failed" || session.runId === null || !(await exited)) {
+            throw new Error("Plugin build failed");
+          }
+          onBuilt(session.runId);
         },
       },
       {

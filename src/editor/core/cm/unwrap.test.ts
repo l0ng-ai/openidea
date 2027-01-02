@@ -523,4 +523,152 @@ describe("unwrapOptions (Unwrap/Remove)", () => {
       ["Unwrap 'if'", "x() // c\ny()"],
     ]);
   });
+
+  /** Unwraps with the innermost first `chain` of `[kind, text, field]`, in the language `id` with the mode `mode`. */
+  async function unwrapKeywords(id: string, mode: string, src: string, chain: Array<[string, string, string?]>) {
+    const extensions = [await support(mode), documentLanguage.of(id)];
+    const nodes = chain.map(([kind, text, field]) => node(src, kind, text, field ?? null));
+    return unwrapOptions(EditorState.create({ doc: src, extensions }), nodes).map((o) => [o.label, apply(src, o)]);
+  }
+
+  it("keeps the comments of a Python branch before its first statement", async () => {
+    const src = "if a:  # why\n    # first\n    foo()\n    # last\nelse:\n    # other\n    bar()\n";
+    const branch = "foo()\n    # last";
+    expect(
+      await unwrapKeywords("python", "Python", src, [
+        ["expression_statement", "foo()"],
+        ["block", branch, "consequence"],
+        ["if_statement", src.trimEnd()],
+      ]),
+    ).toEqual([["Unwrap 'if'", "# why\n# first\nfoo()\n# last\n"]]);
+    expect(
+      await unwrapKeywords("python", "Python", src, [
+        ["expression_statement", "bar()"],
+        ["block", "bar()", "body"],
+        ["else_clause", "else:\n    # other\n    bar()", "alternative"],
+        ["if_statement", src.trimEnd()],
+      ]),
+    ).toEqual([["Unwrap 'else'", "# other\nbar()\n"]]);
+  });
+
+  it.each([
+    ["comment", "foo()\n# low\n    if b:\n        bar()", "foo()\n# low\nif b:\n    bar()\n"],
+    ["continuation line", "foo(1,\n  2)\n    bar()", "foo(1,\n2)\nbar()\n"],
+  ])("takes the indent of a Python body from its statements, not from a %s", async (_, body, expected) => {
+    const src = `while a:\n    ${body}\n`;
+    expect(
+      await unwrapKeywords("python", "Python", src, [
+        ["expression_statement", "foo("],
+        ["block", body, "body"],
+        ["while_statement", src.trimEnd()],
+      ]),
+    ).toEqual([["Unwrap 'while'", expected]]);
+  });
+
+  it("does not offer a Python elif as an else with its header", async () => {
+    const src = "if a:\n    p()\nelif b:\n    q()\n";
+    expect(
+      await unwrapKeywords("python", "Python", src, [
+        ["expression_statement", "q()"],
+        ["block", "q()", "consequence"],
+        ["elif_clause", "elif b:\n    q()", "alternative"],
+        ["if_statement", src.trimEnd()],
+      ]),
+    ).toEqual([["Unwrap 'elif'", "q()\n"]]);
+  });
+
+  it("drops the do and done of a shell loop, but not in a longer command", async () => {
+    const loop = "while b; do\n    one\n    two\n  done";
+    const chain = (parent: [string, string]): Array<[string, string, string?]> => [
+      ["command", "one"],
+      ["do_group", loop.slice(9), "body"],
+      ["while_statement", loop],
+      parent,
+    ];
+    const src = `f() {\n  ${loop}\n}\n`;
+    expect(await unwrapKeywords("shellscript", "Shell", src, chain(["compound_statement", src.slice(4, -1)]))).toEqual([
+      ["Unwrap 'while'", "f() {\n  one\n  two\n}\n"],
+    ]);
+    const redirected = `  ${loop} < file\n`;
+    expect(
+      await unwrapKeywords("shellscript", "Shell", redirected, chain(["redirected_statement", redirected.trim()])),
+    ).toEqual([]);
+    const piped = `cat file |\n  ${loop}\n`;
+    expect(await unwrapKeywords("shellscript", "Shell", piped, chain(["pipeline", piped.trimEnd()]))).toEqual([]);
+  });
+
+  it.each([
+    ["shellscript", "if a; then\n  one\n  for x in 1; do\n    two\n  done\n  three\nfi\n", "do\n    two\n  done"],
+    ["fish", "if a\n  one\n  for x in 1\n    two\n  end\n  three\nend\n", null],
+  ])("does not take a loop in a %s branch for the whole branch", async (id, src, body) => {
+    const loop = src.slice(src.indexOf("for"), src.indexOf("\n  three"));
+    const options = await unwrapKeywords(id, "Shell", src, [
+      ["command", "two"],
+      ...(body ? [["do_group", body, "body"] as [string, string, string]] : []),
+      ["for_statement", loop],
+      ["if_statement", src.trimEnd()],
+    ]);
+    expect(options).toEqual(body ? [["Unwrap 'for'", "if a; then\n  one\n  two\n  three\nfi\n"]] : []);
+  });
+
+  it("unwraps the branches of a Lua if with their comments", async () => {
+    const src = "if a then\n  -- first\n  one()\n  -- last\nelseif b then\n  two()\nelse\n  three()\nend\n";
+    const whole: [string, string] = ["if_statement", src.trimEnd()];
+    const branch = (call: string, ...clause: Array<[string, string, string]>) =>
+      unwrapKeywords("lua", "Lua", src, [["function_call", call], ["block", call, "body"], ...clause, whole]);
+    expect(await branch("one()")).toEqual([["Unwrap 'if'", "-- first\none()\n-- last\n"]]);
+    expect(await branch("two()", ["elseif_statement", "elseif b then\n  two()", "alternative"])).toEqual([
+      ["Unwrap 'elseif'", "two()\n"],
+    ]);
+    expect(await branch("three()", ["else_statement", "else\n  three()", "alternative"])).toEqual([
+      ["Unwrap 'else'", "three()\n"],
+    ]);
+  });
+
+  it.each([
+    [
+      "statements",
+      "<?php\nif ($a):\n    foo();\n    bar();\nelse:\n    z();\nendif; // c\n",
+      ":\n    foo();\n    bar();",
+      "<?php\nfoo();\nbar(); // c\n",
+    ],
+    [
+      "markup",
+      "<ul>\n  <?php if ($a): ?>\n    <li><?= foo(); ?></li>\n  <?php else: ?>\n    -\n  <?php endif; ?>\n</ul>\n",
+      ": ?>\n    <li><?= foo();",
+      "<ul>\n  <?php ?>\n    <li><?= foo(); ?></li>\n  <?php ?>\n</ul>\n",
+    ],
+    [
+      "a statement and a comment",
+      "<?php\nif ($a):\n    foo(); // why\n    // last\nendif;\n",
+      ":\n    foo();",
+      "<?php\nfoo(); // why\n// last\n",
+    ],
+    [
+      "markup split by a comment",
+      "<?php if ($a): ?>\n  <?= foo(); ?>\n  <?php // footer ?>\n  <p>text</p>\n<?php endif; ?>\n",
+      ": ?>\n  <?= foo();",
+      "<?php ?>\n  <?= foo(); ?>\n  <?php // footer ?>\n  <p>text</p>\n<?php ?>\n",
+    ],
+  ])("unwraps a PHP if with a colon around %s", async (_, src, body, expected) => {
+    const stmt = src.slice(src.indexOf("if ("), src.indexOf("endif;") + 6);
+    const options = await unwrapKeywords("php", "PHP", src, [
+      ["expression_statement", "foo()"],
+      ["colon_block", body, "body"],
+      ["if_statement", stmt],
+      ["program", src],
+    ]);
+    expect(options).toEqual([["Unwrap 'if'", expected]]);
+  });
+
+  it("does not leave several statements of a PHP colon loop under an if without braces", async () => {
+    const src = "<?php\nif ($a)\n    foreach ($x as $y):\n        foo();\n        bar();\n    endforeach;\n";
+    const options = await unwrapKeywords("php", "PHP", src, [
+      ["expression_statement", "foo();"],
+      ["colon_block", ":\n        foo();\n        bar();", "body"],
+      ["foreach_statement", src.slice(src.indexOf("foreach"), -1), "body"],
+      ["if_statement", src.slice(src.indexOf("if"), -1)],
+    ]);
+    expect(options.map(([label]) => label)).toEqual(["Unwrap 'if'"]);
+  });
 });

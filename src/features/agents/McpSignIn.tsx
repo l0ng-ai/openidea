@@ -6,6 +6,7 @@ import { formatMessage, useTx } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
 import { Button, Icon, Spinner, T } from "@/ui";
 import { masterStyles } from "./AgentMasterDetail";
+import { useAgentErrorText } from "./agentErrorText";
 import type { McpBackend } from "./mcpModel";
 import styles from "./McpServers.module.css";
 
@@ -32,7 +33,7 @@ export function useMcpSignIns(
   servers: readonly McpServer[],
   /** A connection test can find that a sign-in is over. */
   probes: Record<string, McpProbeResult>,
-  onSignedIn: (server: McpServer) => void,
+  { onSignedIn, onSignedOut }: Record<"onSignedIn" | "onSignedOut", (server: McpServer) => void>,
 ) {
   /** `null` until the host answered; one of an older version never does. */
   const [signIns, setSignIns] = useState<readonly McpSignIn[] | null>(null);
@@ -76,12 +77,13 @@ export function useMcpSignIns(
       if (!backend.signOut) return;
       try {
         setSignIns(await backend.signOut(server.id));
+        onSignedOut(server);
       } catch (e: unknown) {
         const error = e instanceof Error ? e.message : String(e);
         setAttempts((all) => ({ ...all, [server.id]: { error } }));
       }
     },
-    [backend],
+    [backend, onSignedOut],
   );
 
   return { signIns, attempts, signIn, signOut };
@@ -106,6 +108,7 @@ export function McpSignInSection({
   onSignOut: () => void;
 }) {
   const tx = useTx();
+  const errorText = useAgentErrorText();
   const current = signIns.find((s) => s.id === server.id);
   const waiting = !!attempt?.abort;
   const refused = !!probe?.error?.startsWith("HTTP 401");
@@ -170,7 +173,7 @@ export function McpSignInSection({
       {attempt?.error && (
         <div className={clsx(masterStyles.callout, masterStyles.calloutError)} role="alert">
           <Icon name="error" size={14} />
-          <span>{attempt.error}</span>
+          <span>{errorText(attempt.error)}</span>
         </div>
       )}
     </div>

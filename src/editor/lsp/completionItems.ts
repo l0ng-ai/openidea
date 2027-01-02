@@ -267,26 +267,26 @@ const OWN_TRIGGERS = new Set(
   ).split(" "),
 );
 
-/** Whether completion also opens on the characters the language server declares (Lua's `:`). */
-export const followsServerTriggers = (language: string | undefined) => !OWN_TRIGGERS.has(language ?? "");
+/** Whether completion also opens on characters a language server or completion plugin declares. */
+export const followsDeclaredTriggers = (language: string | undefined) => !OWN_TRIGGERS.has(language ?? "");
 
 /** Completion trigger character for the text just before the caret, if any. */
 export function triggerCharacter(
   before: string,
   language?: string,
-  serverTriggers: readonly string[] = [],
+  declaredTriggers: readonly string[] = [],
 ): string | null {
   const last = before.slice(-1);
   if (last === ".") return before.slice(-2) === ".." ? null : ".";
   if (last === ":")
     return before.slice(-2) === "::" ||
       (language === "xml" && /(?:^|\s)android:$/.test(before)) ||
-      serverTriggers.includes(":")
+      declaredTriggers.includes(":")
       ? ":"
       : null;
   // Android resource XML: the enum, flag and boolean values of an `android:` attribute.
   if (last === '"' || last === "|")
-    return language === "xml" && /(?:^|\s)android:\w+="(?:\w+\|)*$/.test(before) ? last : null;
+    if (language === "xml" && /(?:^|\s)android:\w+="(?:\w+\|)*$/.test(before)) return last;
   if (last === ">") return before.slice(-2) === "->" ? ">" : null;
   if (last === "@") return "@";
   // Android resource XML: `@string/` lists the strings, though `/` is no word character.
@@ -296,8 +296,8 @@ export function triggerCharacter(
   if (last === "(") return language === "java" && /@[\w$.]+\s*\($/.test(before) ? "(" : null;
   // IDEA opens the class lookup when `new ` is typed in Java.
   if (last === " ") return language === "java" && /(?:^|[^\w$.])new $/.test(before) ? " " : null;
-  // A character the language server declares for completion (Lua's `:` and the like), when it is
-  // not part of an identifier.
-  if (last && !WORD_CHAR.test(last) && serverTriggers.includes(last)) return last;
+  // A character a language server or completion plugin declares (Lua's `:`, XIDL's `"` and the
+  // like), when it is not part of an identifier.
+  if (last && !WORD_CHAR.test(last) && declaredTriggers.includes(last)) return last;
   return null;
 }

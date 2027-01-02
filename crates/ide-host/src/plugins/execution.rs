@@ -601,6 +601,9 @@ fn validate_configurations(
         }
         validate_env(&c.env)?;
         validate_debugger(c.debugger.as_ref())?;
+        if let Some(ide_plugin::PluginDebugger::LaunchBuilt { program, .. }) = &c.debugger {
+            launch_built_path(root, program, false)?;
+        }
     }
     Ok(())
 }
@@ -659,9 +662,37 @@ fn validate_debugger(debugger: Option<&ide_plugin::PluginDebugger>) -> Result<()
                 return Err(HostError::Invalid("attach-child command-contains must be 1-256 bytes".into()));
             }
         }
+        Some(ide_plugin::PluginDebugger::LaunchBuilt { build, program, args }) => {
+            validate_plugin_program(&build.program).map_err(|e| HostError::Invalid(e.to_string()))?;
+            validate_plugin_run_args(&build.args).map_err(|e| HostError::Invalid(e.to_string()))?;
+            validate_plugin_run_args(args).map_err(|e| HostError::Invalid(e.to_string()))?;
+            if program.is_empty() || program.len() > 4096 || program.contains('\0') {
+                return Err(HostError::Invalid("invalid launch-built program".into()));
+            }
+        }
         None => {}
     }
     Ok(())
+}
+
+/// A plugin-built binary must be project-relative. Recheck after compilation (including the
+/// final symlink), since a compiler can create a path that did not exist at detection time.
+fn launch_built_path(root: &std::path::Path, program: &str, exists: bool) -> Result<std::path::PathBuf, HostError> {
+    use std::path::{Component, Path};
+    let path = Path::new(program);
+    if program.is_empty() || path.components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir)) {
+        return Err(HostError::Invalid("launch-built program must be project-relative".into()));
+    }
+    let candidate = root.join(path);
+    if exists || candidate.symlink_metadata().is_ok() {
+        let real = ide_plugin::resolve_in_root(root, program).map_err(HostError::Invalid)?;
+        if !real.is_file() {
+            return Err(HostError::Invalid("launch-built program is not a file".into()));
+        }
+        return Ok(real);
+    }
+    ide_plugin::resolve_new_in_root(root, program).map_err(HostError::Invalid)?;
+    Ok(candidate)
 }
 
 impl PluginHost {
@@ -1001,6 +1032,57 @@ impl PluginHost {
         Ok(Some(ide_run::DirectStop { program: pinned, args: stop_args, display, verify: Some(verify) }))
     }
 
+    /// Read the live plugin declaration, never a user-supplied params value or saved override.
+    fn launch_built_declaration(
+        &self,
+        plugin: &str,
+        id: &str,
+        root: &std::path::Path,
+    ) -> Option<ide_plugin::PluginRunConfiguration> {
+        self.shared
+            .run_configurations
+            .read()
+            .get(&(plugin.to_owned(), root.to_path_buf()))?
+            .iter()
+            .find(|c| c.id == id && matches!(&c.debugger, Some(ide_plugin::PluginDebugger::LaunchBuilt { .. })))
+            .cloned()
+    }
+
+    fn authorize_launch_build(
+        &self,
+        root: &std::path::Path,
+        plugin: &str,
+        id: &str,
+        config: &mut ide_run::RunConfig,
+    ) -> IdeResult<()> {
+        let declared = self
+            .launch_built_declaration(plugin, id, root)
+            .ok_or_else(|| IdeError::not_found("plugin build configuration is no longer available"))?;
+        let Some(ide_plugin::PluginDebugger::LaunchBuilt { build, program, .. }) = declared.debugger else {
+            return Err(IdeError::invalid("not a launch-built configuration"));
+        };
+        let workspace = self.shared.workspace().ok_or_else(IdeError::cancelled)?;
+        if !workspace.trusted(root) || !self.get(plugin)?.status().is_live() {
+            return Err(IdeError::new(
+                ide_core::error::ErrorKind::PermissionDenied,
+                "plugin or project is not trusted",
+            ));
+        }
+        launch_built_path(root, &program, false).map_err(|e| IdeError::invalid(e.to_string()))?;
+        validate_plugin_program(&build.program)?;
+        validate_plugin_run_args(&build.args)?;
+        config.env = declared.env.into_iter().collect();
+        validate_plugin_run_env(&config.env)?;
+        config.cwd = validate_plugin_cwd(root, Some(&root.join(declared.cwd.unwrap_or_default()).into()))?;
+        config.command = self.program_for_project(plugin, &build.program, Some(root))?.to_string_lossy().into_owned();
+        config.args = build.args;
+        config.extras = Default::default();
+        config.debug_adapter = None;
+        config.is_test = false;
+        config.detected = false;
+        Ok(())
+    }
+
     /// Authorizes a plugin-owned run configuration before `ProcessManager::start` (or remote target launch):
     /// requires the plugin to be live, checks its `process:` grant & executable pin, constrains env & cwd,
     /// and converts any `stop_command` into a shell-free re-verified [`ide_run::DirectStop`].
@@ -1010,6 +1092,12 @@ impl PluginHost {
         owner: &PluginRunConfigOwner,
         config: &mut ide_run::RunConfig,
     ) -> IdeResult<Option<ide_run::DirectStop>> {
+        if let PluginRunConfigOwner::Detected { plugin, config_id } = owner
+            && let Some(id) = config_id.strip_suffix(super::run_detectors::DEBUG_BUILD_SUFFIX)
+        {
+            self.authorize_launch_build(root, plugin, id, config)?;
+            return Ok(None);
+        }
         if config.is_test && config.extras.emulate_terminal {
             return Err(IdeError::invalid("test configurations cannot emulate a terminal"));
         }
@@ -1084,6 +1172,25 @@ impl PluginHost {
         Ok(stop)
     }
 
+    /// Resolve the built artifact after the successful build, not during detection.
+    pub(crate) fn resolve_launch_built_program(
+        &self,
+        client: &str,
+        config: &ide_run::RunConfig,
+    ) -> IdeResult<std::path::PathBuf> {
+        let Some(PluginRunConfigOwner::Detected { plugin, config_id }) = plugin_run_config_owner(config)? else {
+            return Err(IdeError::invalid("not a launch-built configuration"));
+        };
+        let root = self.shared.project_of(client).ok_or_else(|| IdeError::invalid("no project"))?;
+        let declared = self
+            .launch_built_declaration(&plugin, &config_id, &root)
+            .ok_or_else(|| IdeError::not_found("plugin debug configuration is no longer available"))?;
+        let Some(ide_plugin::PluginDebugger::LaunchBuilt { program, .. }) = declared.debugger else {
+            return Err(IdeError::invalid("not a launch-built configuration"));
+        };
+        launch_built_path(&root, &program, true).map_err(|e| IdeError::invalid(e.to_string()))
+    }
+
     /// Rechecks the owned configuration's program before Debug and every IDE rerun.
     pub fn prepare_debug_run(&self, client: &str, mut config: ide_run::RunConfig) -> IdeResult<ide_run::RunConfig> {
         let Some(owner) = plugin_run_config_owner(&config)? else {
@@ -1102,6 +1209,39 @@ impl PluginHost {
                         ide_core::error::ErrorKind::PermissionDenied,
                         format!("plugin {plugin:?} is not enabled"),
                     ));
+                }
+                if let Some(root) = project_root.as_deref()
+                    && let Some(declared) = self.launch_built_declaration(&plugin, &config_id, root)
+                {
+                    let Some(ide_plugin::PluginDebugger::LaunchBuilt { build, program, args }) = declared.debugger
+                    else {
+                        return Err(IdeError::invalid("not a launch-built configuration"));
+                    };
+                    if !workspace.trusted(root) {
+                        return Err(IdeError::new(
+                            ide_core::error::ErrorKind::PermissionDenied,
+                            "project is not trusted",
+                        ));
+                    }
+                    if config.extras.target.as_ref().or(owned.extras.target.as_ref()).is_some_and(|t| !t.is_empty()) {
+                        return Err(IdeError::invalid("debugging this target is not supported"));
+                    }
+                    self.program_for_project(&plugin, &declared.program, Some(root))?;
+                    self.program_for_project(&plugin, &build.program, Some(root))?;
+                    launch_built_path(root, &program, false).map_err(|e| IdeError::invalid(e.to_string()))?;
+                    config.command = root.join(&program).to_string_lossy().into_owned();
+                    config.args = args;
+                    config.env = declared.env.into_iter().collect();
+                    validate_plugin_run_env(&config.env)?;
+                    config.cwd = validate_plugin_cwd(root, Some(&root.join(declared.cwd.unwrap_or_default()).into()))?;
+                    config.extras = Default::default();
+                    config
+                        .extras
+                        .params
+                        .insert(super::run_detectors::DEBUG_BUILD.into(), serde_json::to_string(&build).unwrap());
+                    config.debug_adapter = Some("codelldb".into());
+                    config.detected = false;
+                    return Ok(config);
                 }
                 if config.extras.target.is_none() {
                     config.extras.target = owned.extras.target.clone();
@@ -1613,6 +1753,45 @@ mod tests {
         assert!(!ok(AttachChild { kind: "ruby".into(), command_contains: None }));
         assert!(ok(AttachChild { kind: "dotnet".into(), command_contains: Some("Worker.dll".into()) }));
         assert!(!ok(AttachChild { kind: "dotnet".into(), command_contains: Some(String::new()) }));
+    }
+
+    #[test]
+    fn launch_built_validates_the_compiler_and_project_relative_artifact() {
+        let root = tempfile::tempdir().unwrap();
+        let make = |compiler: &str, program: &str| {
+            launch(
+                vec![],
+                Some(ide_plugin::PluginDebugger::LaunchBuilt {
+                    build: ide_plugin::DebugBuildCommand { program: compiler.into(), args: vec!["build".into()] },
+                    program: program.into(),
+                    args: vec![],
+                }),
+            )
+        };
+        assert!(validate_configurations(root.path(), &[make("c3c", "build/app")]).is_ok());
+        assert!(validate_configurations(root.path(), &[make("c3c", "../app")]).is_err());
+        assert!(validate_configurations(root.path(), &[make("c3c", "/bin/app")]).is_err());
+        assert!(validate_configurations(root.path(), &[make("c3c && sh", "build/app")]).is_err());
+        assert!(launch_built_path(root.path(), "build/app", true).is_err());
+        std::fs::create_dir(root.path().join("build")).unwrap();
+        std::fs::write(root.path().join("build/app"), "artifact").unwrap();
+        assert_eq!(
+            launch_built_path(root.path(), "build/app", true).unwrap(),
+            ide_core::canonicalize(root.path().join("build/app")).unwrap()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launch_built_rechecks_final_symlinks_after_build() {
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let outside = other.path().join("app");
+        std::fs::write(&outside, "outside").unwrap();
+        assert!(launch_built_path(root.path(), "app", false).is_ok());
+        std::os::unix::fs::symlink(outside, root.path().join("app")).unwrap();
+        assert!(launch_built_path(root.path(), "app", true).is_err());
+        assert!(launch_built_path(root.path(), "app", false).is_err());
     }
 
     #[test]

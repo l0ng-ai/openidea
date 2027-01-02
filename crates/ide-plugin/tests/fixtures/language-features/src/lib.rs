@@ -18,6 +18,7 @@ impl Plugin for Fixture {
                 Ok(self.last.clone())
             }
             "state" => Ok(self.last.clone()),
+            "language-for-path" => Ok(arg.and_then(openidea_plugin::host::language_for_path)),
             _ => Err(Error::NotFound(id.into())),
         }
     }

@@ -13,31 +13,25 @@ import { call, commands } from "@/platform/ipc";
 import { Checkbox, Dialog, IconButton, Input, Select, T } from "@/ui";
 import { notifications } from "@/workbench/contributions";
 import {
-  DEFAULT_EXPORT_OPTIONS,
-  EXPORT_FORMATS,
+  availableFormat,
   exportData,
   exportFailure,
   exportOptions,
   exportOrReport,
+  fileFormats,
   type ExportData,
   type ExportFormat,
   type ExportOptions,
-  type FormatEntry,
+  type FileFormat,
 } from "./export";
 import { CodePreview } from "./CodePreview";
 import { SheetPreview } from "./SheetPreview";
 import { sheetOf, xlsxFile } from "./xlsx";
-import { closeDialog } from "./store";
+import { closeDialog, COLUMN_SKIPS, skippedColumns, toggleSkippedColumns } from "./store";
 import styles from "./Database.module.css";
 import { cellPreview } from "./cellPreview";
 
 const PREVIEW_ROWS = 100;
-/** The dialog's formats: the text ones, and Excel, which only a file can hold. */
-type FileFormat = ExportFormat | "xlsx";
-const FILE_FORMATS: ReadonlyArray<FormatEntry & { id: FileFormat }> = [
-  ...EXPORT_FORMATS,
-  { id: "xlsx", label: "Excel", extension: "xlsx", options: DEFAULT_EXPORT_OPTIONS },
-];
 
 function joinPath(dir: string, name: string): string {
   return `${dir.replace(/[\\/]+$/, "")}/${name}`;
@@ -73,10 +67,13 @@ export function ExportDialog({
   source: string;
   initialFormat?: ExportFormat;
 }) {
-  const [format, setFormat] = useState<FileFormat>(initialFormat);
+  const [chosen, setFormat] = useState<FileFormat>(initialFormat);
   /** What the user changed; the rest follows the format. */
   const [options, setOptions] = useState<Partial<ExportOptions>>({});
-  const entry = FILE_FORMATS.find((f) => f.id === format)!;
+  const settings = useProject((s) => s.settings);
+  const formats = useMemo(() => fileFormats(settings), [settings]);
+  const format = availableFormat(chosen, settings);
+  const entry = formats.find((f) => f.id === format)!;
   const ext = entry.extension;
   const paired = hasMachineRoute();
   const [dir, setDir] = useState(() => (paired ? (useProject.getState().project?.root ?? null) : lastExportDir()));
@@ -94,23 +91,24 @@ export function ExportDialog({
   const changeFormat = (f: FileFormat) => {
     setFormat(f);
     // The file follows the format's extension.
-    const next = FILE_FORMATS.find((x) => x.id === f)!.extension;
+    const next = formats.find((x) => x.id === f)!.extension;
     setFile((path) => path.replace(/\.[^./\\]*$/, `.${next}`));
   };
 
   const applies = (k: keyof ExportOptions) => k in (entry.options ?? {});
   const effective = useMemo(() => exportOptions(entry, options), [entry, options]);
+  const skipped = useMemo(() => skippedColumns(settings), [settings]);
   const preview = useMemo(() => {
     const shown = {
       ...data,
       rows: data.rows.slice(0, PREVIEW_ROWS).map((row) => row.map((v) => (v === null ? null : cellPreview(v)))),
     };
     try {
-      return format === "xlsx" ? sheetOf(shown, effective) : exportData(format, shown, effective);
+      return format === "xlsx" ? sheetOf(shown, effective) : exportData(format, shown, effective, skipped);
     } catch (e) {
       return { failure: exportFailure(e) };
     }
-  }, [format, data, effective]);
+  }, [format, data, effective, skipped]);
   const count = data.rows.length - PREVIEW_ROWS;
   const set = (k: keyof ExportOptions) => (v: boolean) => setOptions((o) => ({ ...o, [k]: v }));
 
@@ -184,7 +182,7 @@ export function ExportDialog({
           <Select
             aria-label="Extractor"
             value={format}
-            options={FILE_FORMATS.map((f) => ({ value: f.id, label: f.label }))}
+            options={formats.map((f) => ({ value: f.id, label: f.label, verbatim: !!f.own }))}
             onChange={(v) => changeFormat(v as FileFormat)}
           />
           <Checkbox
@@ -205,6 +203,15 @@ export function ExportDialog({
             onChange={set("rowHeader")}
             label="Add row header"
           />
+          {COLUMN_SKIPS.map((s) => (
+            <Checkbox
+              key={s.setting}
+              checked={skipped.includes(s.generation)}
+              disabled={!entry.writes}
+              onChange={() => void toggleSkippedColumns(s)}
+              label={s.label}
+            />
+          ))}
           <span className={styles.formLabel}>
             <T>Output file:</T>
           </span>

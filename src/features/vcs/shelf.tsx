@@ -29,10 +29,10 @@ import {
   SplitHandle,
   SplitPanel,
   Tree,
-  fileIconName,
   showContextMenu,
   T,
 } from "@/ui";
+import { ChangedFileIcon } from "@/ui/ChangedFileIcon";
 import { notifications } from "@/workbench/contributions";
 import { groupOf, moduleOf } from "./changes";
 import { useChangeModules } from "./changeModules";
@@ -195,6 +195,7 @@ export function ChangeChecklist<F>({
   label,
   className,
   diffOf,
+  filePath,
 }: {
   files: readonly F[];
   keyOf: (f: F) => string;
@@ -208,6 +209,8 @@ export function ChangeChecklist<F>({
   label: string;
   className?: string;
   diffOf?: (file: F) => DiffData;
+  /** Where the file is in the working tree, for its icon; null when it isn't there. */
+  filePath?: (file: F) => string | null;
 }) {
   const tree: FileTreeNode<F>[] = [
     { key: "r:", name: rootName, file: null, children: buildFileTree(files, relPath), count: files.length },
@@ -306,7 +309,11 @@ export function ChangeChecklist<F>({
                 indeterminate={on > 0 && on < below.length}
                 onChange={() => toggle(n)}
               />
-              <Icon name={path === undefined ? "folder" : fileIconName(n.name, path)} size={14} />
+              {n.file ? (
+                <ChangedFileIcon path={filePath?.(n.file) ?? null} name={n.name} size={14} />
+              ) : (
+                <Icon name="folder" size={14} />
+              )}
               <span className={styles.fileName} style={{ color: n.file ? colorOf(n.file) : undefined }} title={path}>
                 {n.name}
               </span>
@@ -349,6 +356,7 @@ export function FileChecklist({
       label={label}
       className={className}
       diffOf={(f) => workingDiffData(f.path, undefined, diffSide, f)}
+      filePath={(f) => (f.dir || effectiveKind(f) === "deleted" ? null : f.path)}
     />
   );
 }
@@ -532,6 +540,7 @@ function UnshelveDialog({ entry, path, onClose }: { entry: ShelvedChangeList; pa
         relPath={(f) => f.path}
         colorOf={(f) => KIND_COLOR[f.kind === "untracked" ? "added" : f.kind]}
         detailOf={(f) => tx(KIND_LABEL[f.kind === "untracked" ? "added" : f.kind])}
+        filePath={(f) => (f.kind === "deleted" ? null : shelvedFilePath(entry, f.path))}
         rootName={baseName(root)}
         selected={selected}
         onChange={setSelected}
@@ -623,6 +632,11 @@ function shelfDirKeys(nodes: readonly ShelfNode[], out: string[] = []): string[]
 function shelfPathBase(entry?: ShelvedChangeList): string | null {
   const state = useVcs.getState();
   return entry?.repo ?? state.roots[0] ?? state.root;
+}
+
+function shelvedFilePath(entry: ShelvedChangeList, path: string): string | null {
+  const root = shelfPathBase(entry);
+  return root && repositoryPath(root, path);
 }
 
 export function shelfDiffs(target: ShelfTarget, local = false): DiffData[] {
@@ -805,7 +819,11 @@ function ShelfTree({
           const directory = dirName(file.path);
           return (
             <>
-              <Icon name={fileIconName(baseName(file.path), file.path)} size={16} className={viewStyles.icon} />
+              <ChangedFileIcon
+                path={file.kind === "deleted" ? null : shelvedFilePath(n.entry, file.path)}
+                name={baseName(file.path)}
+                className={viewStyles.icon}
+              />
               <span className={shelfStyles.fileText} title={file.path}>
                 <span style={{ color: KIND_COLOR[file.kind === "untracked" ? "added" : file.kind] }}>
                   {baseName(file.path)}

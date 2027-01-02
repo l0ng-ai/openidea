@@ -218,6 +218,8 @@ export type AgentSoundsValid = Record<"finished" | "input" | "failed", AgentSoun
 export interface NotificationsValid {
   balloons: boolean;
   sound: boolean;
+  /** Volume of the IDE chime and the agent sounds, in percent (0–100). */
+  volume: number;
   /** Sound of each agent event, whatever `sound` says; `none` leaves it to `sound`. */
   agentSounds: AgentSoundsValid;
   /** Mirror balloon notifications to the OS when no OpenIDEA window is focused. */
@@ -345,6 +347,7 @@ export const DEFAULT_GENERAL_EXTRAS: GeneralExtras = {
 export const DEFAULT_NOTIFICATIONS: NotificationsValid = {
   balloons: true,
   sound: false,
+  volume: 50,
   agentSounds: { finished: "none", input: "none", failed: "none" },
   systemNotifications: true,
   flashTaskbarOnAgentRequest: true,
@@ -537,6 +540,7 @@ export function validateNotifications(raw: unknown): NotificationsValid {
   return {
     balloons: bool(n.balloons, DEFAULT_NOTIFICATIONS.balloons),
     sound: bool(n.sound, DEFAULT_NOTIFICATIONS.sound),
+    volume: int(n.volume, DEFAULT_NOTIFICATIONS.volume, { min: 0, max: 100 }),
     agentSounds: { finished: sound(sounds.finished), input: sound(sounds.input), failed: sound(sounds.failed) },
     systemNotifications: bool(n.systemNotifications, DEFAULT_NOTIFICATIONS.systemNotifications),
     flashTaskbarOnAgentRequest: bool(n.flashTaskbarOnAgentRequest, DEFAULT_NOTIFICATIONS.flashTaskbarOnAgentRequest),

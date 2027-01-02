@@ -765,10 +765,15 @@ pub struct SettingSchema {
     /// API 1.21: shown only while another setting of the page has one of some values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<SettingWhen>,
+    /// API 1.28: `"uri"` marks a string column as a `net:setting:` host source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
 }
 
 /// The plugin API minor that adds `presentation`, `enumOptions`, `when` and number bounds.
 const SETTING_CONTROLS_API: u64 = 21;
+/// The plugin API minor that adds `format`, and array settings as the source of a `net:setting:` grant.
+pub(super) const SETTING_FORMAT_API: u64 = 28;
 const RADIO: &str = "radio";
 const SEGMENTED: &str = "segmented";
 const SLIDER: &str = "slider";
@@ -996,6 +1001,17 @@ fn setting_at(
             Some(w)
         }
     };
+    let format = match o.get("format") {
+        None => None,
+        Some(Value::String(f)) if f == "uri" && kind == "string" => {
+            needs(&format!("setting {key:?}: `format`"), SETTING_FORMAT_API)?;
+            Some(f.clone())
+        }
+        Some(Value::String(_)) if kind != "string" => {
+            return Err(format!("setting {key:?}: `format` is for a string setting"));
+        }
+        Some(_) => return Err(format!("setting {key:?}: `format` is \"uri\"")),
+    };
     let s = SettingSchema {
         key: key.to_owned(),
         kind: kind.to_owned(),
@@ -1014,6 +1030,7 @@ fn setting_at(
         maximum,
         step,
         when,
+        format,
     };
     if let Some(p) = &s.presentation {
         check_presentation(&s, p, depth)?;
@@ -3281,6 +3298,26 @@ schema = "settings.json"
         let table = one(r#"{"type":"array","items":{"type":"object","properties":{"t":{"type":"number","minimum":0,"maximum":2}}}}"#).unwrap();
         assert!(table.accepts(&serde_json::json!([{"t": 1}])));
         assert!(!table.accepts(&serde_json::json!([{"t": 3}])));
+    }
+
+    #[test]
+    fn uri_format_marks_a_string_column() {
+        let table = one(
+            r#"{"type":"array","items":{"type":"object","properties":{"url":{"type":"string","format":"uri"},"user":{"type":"string"}}}}"#,
+        )
+        .unwrap();
+        let url = table.items.as_ref().unwrap().properties.iter().find(|p| p.key == "url").unwrap();
+        assert_eq!(url.format.as_deref(), Some("uri"));
+        let user = table.items.as_ref().unwrap().properties.iter().find(|p| p.key == "user").unwrap();
+        assert_eq!(user.format, None);
+        for (field, error) in [
+            (r#"{"type":"string","format":"url"}"#, "`format` is \"uri\""),
+            (r#"{"type":"integer","format":"uri"}"#, "`format` is for a string setting"),
+            (r#"{"type":"string","format":1}"#, "`format` is \"uri\""),
+        ] {
+            let err = one(field).unwrap_err();
+            assert!(err.contains(error), "{field}\n→ {err}");
+        }
     }
 
     #[test]

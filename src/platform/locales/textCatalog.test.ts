@@ -85,6 +85,16 @@ const UNCHECKED_FILES = new Set([
 const BUILT_AT_RUNTIME = new Set<string>([
   // crates/ide-tools/src/vue.rs, with the release of Vue 2 projects filled in.
   "This project needs Vue Language Server 3.0.x. Install it from the project's Settings › Languages & Frameworks › Language Servers.",
+  // crates/ide-agent/src/skill_installer.rs and plugins/mod.rs, with "skill" or "plugin" filled in.
+  "Preview the skill again before installing it",
+  "{repository}: GitHub returned a truncated file listing; the skill cannot be verified",
+  "{repository}: GitHub returned a truncated file listing; the plugin cannot be verified",
+  "{path} is a symlink or file, not a skill folder",
+  "{path} is a symlink or file, not a plugin folder",
+  "Invalid plugin name `{name}`",
+  "Invalid marketplace name `{name}`",
+  "Invalid GitHub owner {name}",
+  "Invalid GitHub repository {name}",
 ]);
 
 /** Text that stays as written in every locale: names, code, formats, shortcuts. */

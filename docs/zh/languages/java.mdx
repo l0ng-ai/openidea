@@ -3,7 +3,7 @@ title: "Java 与 Kotlin"
 description: "OpenIDEA 如何借助 JDT LS、Kotlin LSP、Maven 和 Gradle 为 Java 与 Kotlin 项目提供代码智能、构建、运行、测试和调试。"
 ---
 
-OpenIDEA 默认使用 `java-analyzer` 提供 Java 代码智能。Kotlin 使用 JetBrains 的 Kotlin LSP。Maven 和 Gradle 项目会自动导入，两种语言的运行、测试和调试都走同一套运行配置。与其他语言的对比见[语言支持总览](/zh/languages/index)。
+OpenIDEA 默认使用 `java-analyzer` 提供 Java 代码智能。Kotlin 使用 JetBrains 的 Kotlin LSP。JSP 页面使用外部语言服务器 `openidea-jsp-lsp`。Maven 和 Gradle 项目会自动导入，两种语言的运行、测试和调试都走同一套运行配置。与其他语言的对比见[语言支持总览](/zh/languages/index)。
 
 ## 从 Maven 原型创建项目
 
@@ -16,7 +16,7 @@ OpenIDEA 默认使用 `java-analyzer` 提供 Java 代码智能。Kotlin 使用 J
 | Java                | `java-analyzer`                        | Eclipse JDT Language Server（`jdtls`）、`kmp-lsp`                   | java-analyzer 使用 `java-analyzer dap`，jdtls 使用 Microsoft java-debug |
 | Kotlin              | Kotlin LSP（JetBrains，`kotlin-lsp`）  | Kotlin Language Server（fwcd，`kotlin-language-server`）、`kmp-lsp` | Kotlin Debug Adapter（fwcd）                                            |
 | Groovy、Gradle 脚本 | `groovy-language-server`（需自行提供） |                                                                     |                                                                         |
-| JSP                 | 无（仅语法高亮）                       |                                                                     |                                                                         |
+| JSP                 | `openidea-jsp-lsp`（需自行提供）       |                                                                     |                                                                         |
 | GSP                 | 无（仅语法高亮）                       |                                                                     |                                                                         |
 
 备选服务器只在排在它前面的服务器未安装时才会启动。想手动指定，打开 **设置 › 语言和框架 › 语言服务器**，选中其中一个服务器，在 **Java 语言服务器**（或 Kotlin 语言服务器）里选择：**自动** 使用第一个可用的，**无** 关闭代码智能。这个选择可以全局生效，也可以只对当前项目生效。
@@ -58,6 +58,8 @@ OpenIDEA 默认使用 `java-analyzer` 提供 Java 代码智能。Kotlin 使用 J
 `PATH` 上已有的 `jdtls`（Homebrew、Scoop 或 release 压缩包）也能直接用。OpenIDEA 直接在 JVM 上启动它，不经过它自带的 Python 启动脚本，所以不需要装 Python。没装 java-debug 就开始调试时，IDE 会提示安装，并带着这个 bundle 重启 jdtls。
 
 Groovy 没有安装程序：需要自行构建 [groovy-language-server](https://github.com/GroovyLanguageServer/groovy-language-server)，以 `groovy-language-server` 的名字放到 `PATH` 上，或在 **语言服务器** 页面里指定可执行文件。
+
+JSP 没有安装程序：从 [GitHub releases](https://github.com/Johnny5826/openidea-jsp-lsp/releases) 下载 `openidea-jsp-lsp` 并解压到固定目录。它需要 Node.js 20+，没有 npm 依赖。在 **语言服务器** 页面把 **路径** 设为 `node`（或 `node.exe`），**实参** 设为 `<目录>/server.js --stdio`；`--maven-repo`、`--jdk-src` 等可选参数见其 README。服务器为脚本片段与表达式中的 Java 代码、EL `${...}`、JSTL 标签与 include，以及 `<script>`、`on*` 事件属性（`onclick`、`onLoad` 等）和 `href="javascript:..."` 链接中的 JavaScript 提供悬停与转到定义，并支持补全、签名帮助、诊断、文档大纲、文档链接和折叠。
 
 ### JDK 检测
 
@@ -127,6 +129,12 @@ Maven 模块会编译到 Maven 自己的输出目录（`target/classes`、`targe
 
 在方法、构造函数、record 或泛型类型上方输入 `///` 后按回车，会生成 Markdown 文档注释（Java 23）：光标停在摘要行，下面按声明列出 `@param`、`@return` 和 `@throws`。可用 **Settings › Editor › General › Smart Keys** 中的 **Insert documentation comment stub** 关闭。在注释中按回车会以 `///` 续行。标签、`[链接]` 和 HTML 的高亮与 Javadoc 相同。
 
+## Groovy 字符串
+
+在 Groovy 文件、Gradle 脚本或 `Jenkinsfile` 中，将光标放在字符串内，按 `⌥⏎` / `Alt+Enter`，对 `'…'` 可选择**转换为 GString**，对 `"…"` 可选择**转换为 String**；`'''…'''` 与 `"""…"""` 之间的转换方式相同。文本保持不变：`'costs $5'` 变为 `"costs \$5"`。
+
+含有插值的字符串会变为拼接表达式：`"$group:app:${versions.app}"` 变为 `'' + group + ':app:' + versions.app`，周围代码需要时会加上括号。以下情况不提供转换：`${…}` 中含有闭包、多条语句、注释、`/正则表达式/` 或不带括号的调用；字符串用作方法名、成员名、Gradle `task` 的名称或 `plugins { }` 中的插件版本；字符串是不带括号的参数且后面还有代码，例如 `println "$a".trim()`。`/…/` 和 `$/…/$` 字符串不会转换，用 `\u0024` 等转义表示美元符号、引号或反斜杠的字符串也不会转换；`$/…/$` 字符串之后的内容以及超过 200,000 个字符的文件也不会转换。
+
 ## 检查
 
 ### 'break' 语句上多余的标签
@@ -175,19 +183,25 @@ Maven 模块会编译到 Maven 自己的输出目录（`target/classes`、`targe
 
 报告写在变量名或方法参数列表之后的数组方括号，例如 `String args[]` 或 `int sizes()[]`。**替换为 Java 风格数组声明**（Alt+Enter）会把方括号移到类型之后：`String[] args`、`int[] sizes()`。一起声明的变量共用一个类型：`int a[], b[];` 改为 `int[] a, b;`，而 `int a[], b;` 会拆分为 `int[] a;` 和 `int b;`。在 **Settings › Editor › Inspections** 中打开 **忽略变量中的 C 风格声明** 后只报告方法。record 组件和可变参数不检查，因为这种写法在那里无法编译；不完整的代码也不检查。此检查启用时，java-analyzer 自带的 `c-style-array` 检查只在“检查代码”中显示。此检查只读取语法树。
 
+### 多余的分号
+
+报告没有结束任何内容的分号：`foo();;` 中的第二个分号，类、方法或代码块右花括号之后的分号，`try (…)` 中最后一个资源之后的分号，以及没有其他成员的枚举的常量之后的分号。这样的分号以淡色显示，**移除多余的分号**（Alt+Enter）会将其删除；若该行没有其他内容，则删除整行。开启 **忽略枚举常量后多余的分号** 后不报告枚举的情况。作为 `if`、循环或标签语句体的空语句、import 之间的分号以及不完整的代码不作提示；编辑器自带的 Java 解析器无法解析的代码（例如包含 `switch` 表达式的类）之后的分号也不作提示。此检查只读取语法树。
+
 ## 运行与测试
 
-| 对象                          | 运行方式                                                                                                             |
-| ----------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `main` 方法                   | **应用程序** 配置，使用模块的运行时或测试类路径；支持 Java 25 的实例 `main` 方法                                     |
-| `@SpringBootApplication` 类   | **Spring Boot** 配置，可设置活动 profile 和更新操作                                                                  |
-| 可执行 jar                    | **JAR 应用程序** 配置                                                                                                |
-| WAR                           | **Tomcat 服务器** 配置，运行在本地 Tomcat 安装上（IDE 不会往安装目录里写东西）                                       |
-| JUnit 4、JUnit 5、TestNG 测试 | Maven（Surefire `-Dtest=…`）或 Gradle（`--tests …`）测试配置；Maven 模块中的 JUnit 5 直接在 jdtls 的测试类路径上运行 |
+| 对象                          | 运行方式                                                                                                                                                  |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `main` 方法                   | **应用程序** 配置，使用模块的运行时或测试类路径；支持 Java 25 的实例 `main` 方法                                                                          |
+| `@SpringBootApplication` 类   | **Spring Boot** 配置，可设置活动 profile 和更新操作                                                                                                       |
+| 可执行 jar                    | **JAR 应用程序** 配置                                                                                                                                     |
+| WAR                           | **Tomcat 服务器** 配置，运行在本地 Tomcat 安装上（IDE 不会往安装目录里写东西）                                                                            |
+| JUnit 4、JUnit 5、TestNG 测试 | Maven（Surefire `-Dtest=…`）或 Gradle（`--tests …`）测试配置；Maven 模块中的 JUnit 5，以及没有构建工具的项目中的全部测试，直接在 jdtls 的测试类路径上运行 |
 
 main 方法、测试类和测试方法旁的边栏图标会创建这些配置；Maven 和 Gradle 的运行配置会从构建文件中自动检测。对 Gradle 项目，**构建和运行使用** 决定“应用程序”是作为 Gradle 的 `JavaExec` 任务运行（默认），还是由 OpenIDEA 用 jdtls 给出的类路径直接启动。
 
 在 Maven 模块的装订区域运行 JUnit 5 测试类或方法时，OpenIDEA 用自带的 JUnit Platform 运行器在 jdtls 的测试类路径上直接启动，不经过 Maven，与 IDEA 一致（**设置 › 构建、执行、部署 › Maven › 运行测试使用**）。项目没有 `junit-platform-launcher` 时，运行器会补上与 engine 同版本的 launcher（先找本地仓库，找不到再从 Maven Central 下载一次）。与 IDEA 一样，测试 JVM 会应用模块的 Surefire 配置：`argLine`（支持 `@{…}` 晚替换）、`systemPropertyVariables`、`environmentVariables`、`workingDirectory`、`additionalClasspathElements` 和 `classpathDependencyExcludes`，取自最近一次 Maven 同步的有效 POM（同步前取模块自己的 `pom.xml`）。资源过滤和 Surefire 的其他设置（fork、includes、groups）不会生效；需要时请选 **Maven**，通过 Surefire 运行。
+
+没有 Maven、Gradle 或 sbt 的项目中，JUnit 4、JUnit 5、TestNG 的测试类和方法同样有装订区域图标，**JUnit** 运行配置可以运行全部测试、某个包、类、方法或匹配模式。把测试框架的 jar 放进 `lib/` 或 **Project Structure** 的库中；JUnit 5 只需一个 `junit-platform-console-standalone` jar。项目由 jdtls 构建；使用 java-analyzer 时由 IDE 的 Java 构建编译到 Project Structure 的输出目录（默认 `out`）。测试由 OpenIDEA 的运行器启动；TestNG 通过它自身的 API 运行（不读 `testng.xml`）。`src` 与旁边的 `test`、`tests` 目录会自动识别；其他布局在 **Project Structure** 中标记。`lib/` 中有 `junit-platform-engine` 但没有 launcher 时，会从 Maven Central 下载一次对应版本的 launcher。Kotlin 测试需要 Gradle 或 Maven。
 
 测试结果从 Maven 和 Gradle 生成的 JUnit XML 报告中读取，通过的测试也会列出；测试树支持只重跑失败的测试。Gradle 运行配置的 VM 选项会作用到 Gradle fork 出来的 JVM（`run`、`bootRun`、`test`）。类路径超出命令行长度限制时（Windows 上常见），会改用参数文件或只含 manifest 的 jar。
 
@@ -252,7 +266,7 @@ MyBatis mapper 接口与 XML 语句之间的跳转不属于 IDE 本体，可以�
 
 - 每个项目窗口运行一个 jdtls，同时打开多个大项目时内存会叠加。可以在 **JVM 选项** 中调低 `-Xmx`，或关闭暂时不用的窗口。**在构建间共享 JDT LS** 只在单个窗口内有效。
 - 只用 `kmp-lsp`（没有 jdtls 或 java-analyzer）时，“应用程序”配置、依赖类路径的功能和 Java 调试都不可用。
-- Java 测试通过 Maven 或 Gradle 运行，两者都没有的项目没有测试运行器。
+- 没有 Maven、Gradle 或 sbt 的项目只能运行 Java 测试（不含 Kotlin、Groovy、Scala），TestNG 不读 `testng.xml`，也不支持覆盖率运行。
 - jdtls 自带的 ECJ 编译器有些地方比 javac 严格。已知例子：把泛型方法调用直接用作 `if`、`while`、`for`、`do` 条件或三元运算符条件——例如 `<T> T getCacheObject(String key)` 方法配合 `if (getCacheObject(key))`——javac 可以编译，ECJ 则报 `Type mismatch: cannot convert from Object to boolean`。先把调用赋值给 `boolean` 变量即可两边都编译通过（见 [#2624](https://github.com/l0ng-ai/openidea/issues/2624)）。
 - Kotlin 桥接只支持 Maven，只把编译后的 Kotlin 类暴露给 Java，不提供从 Java 到 Kotlin 源码的跳转或重构。
-- Groovy 需要自行构建 `groovy-language-server`，JSP 和 GSP 只有语法高亮。
+- Groovy 需要自行构建 `groovy-language-server`；JSP 使用外部 `openidea-jsp-lsp`，需要 Node.js 20+ 并手动安装。GSP 只有语法高亮。

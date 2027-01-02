@@ -18,9 +18,11 @@ import {
   emitLocalIdeEvent,
   isCancelled,
   nextRequestId,
+  type CsvFormat_Serialize as CsvFormat,
   type DataSource,
   type DatabaseSettings,
   type DbCatalogSchema,
+  type DbColumnGeneration,
   type DbCompletion,
   type DbDatabases,
   type DbDriver,
@@ -165,6 +167,8 @@ export interface ResultTab {
   sourceId: string;
   /** Schema used for these rows; retained across edits, paging and refresh. */
   schema?: string;
+  /** Names that can resolve differently on the connection used for edits. */
+  sessionTables?: "unqualified" | "all";
   outcome: DbStatementOutcome;
   /** The Query Plan tab: the plan of `outcome.statement` (which was explained, not run). */
   plan?: DbPlanNode[];
@@ -202,12 +206,13 @@ export async function setAlternateRowColors(on: boolean): Promise<void> {
 }
 
 /**
- * Writes one Table Color Mapping setting, the global `database.<key>`, and shows it at once. The key and
- * its value are checked against the `DatabaseSettings` the bindings generate from `ide-core`.
+ * Writes one data grid setting, the global `database.<key>`, and shows it at once. The key and its value
+ * are checked against the `DatabaseSettings` the bindings generate from `ide-core`.
  */
-async function writeTableColoring<
-  K extends keyof Pick<DatabaseSettings, "tableColorMapping" | "tableColorMappingScope" | "colorBooleanColumns">,
->(key: K, value: NonNullable<DatabaseSettings[K]>): Promise<void> {
+async function writeDatabaseSetting<K extends keyof DatabaseSettings>(
+  key: K,
+  value: NonNullable<DatabaseSettings[K]>,
+): Promise<void> {
   const settings = await call(commands.settingsSet("global", `database.${key}`, JSON.stringify(value)));
   useProject.setState({ settings });
 }
@@ -269,7 +274,7 @@ export function tableColorMapping(settings: unknown = useProject.getState().sett
 }
 
 export async function setTableColorMapping(mapping: ColorMapping): Promise<void> {
-  await writeTableColoring("tableColorMapping", mapping);
+  await writeDatabaseSetting("tableColorMapping", mapping);
 }
 
 /** Table Coloring Options › Options: the range a value is placed in. The whole table unless set, as in IDEA. */
@@ -279,7 +284,7 @@ export function tableColorMappingScope(settings: unknown = useProject.getState()
 }
 
 export async function setTableColorMappingScope(scope: ColorMappingScope): Promise<void> {
-  await writeTableColoring("tableColorMappingScope", scope);
+  await writeDatabaseSetting("tableColorMappingScope", scope);
 }
 
 /** Table Coloring Options › Color Boolean Columns: a mapping also shades boolean cells. On unless switched off, as in IDEA. */
@@ -289,7 +294,65 @@ export function colorBooleanColumns(settings: unknown = useProject.getState().se
 }
 
 export async function setColorBooleanColumns(on: boolean): Promise<void> {
-  await writeTableColoring("colorBooleanColumns", on);
+  await writeDatabaseSetting("colorBooleanColumns", on);
+}
+
+/**
+ * The two switches of IDEA's SQL extractors, in menu order: which columns an INSERT and the SET of an
+ * UPDATE leave out. `initial` is IDEA's default, which `ide-core`'s `DatabaseSettings` holds too.
+ */
+export const COLUMN_SKIPS = [
+  {
+    generation: "computed",
+    setting: "skipComputedColumns",
+    action: "db.toggleSkipComputedColumns",
+    label: "Skip Computed Columns",
+    description: "SQL Inserts and SQL Updates leave out the columns the database computes",
+    initial: true,
+  },
+  {
+    generation: "generated",
+    setting: "skipGeneratedColumns",
+    action: "db.toggleSkipGeneratedColumns",
+    label: "Skip Generated Columns",
+    description: "SQL Inserts and SQL Updates leave out identity and auto-increment columns",
+    initial: false,
+  },
+] as const satisfies ReadonlyArray<{
+  generation: DbColumnGeneration;
+  setting: keyof DatabaseSettings;
+  action: string;
+  label: string;
+  description: string;
+  initial: boolean;
+}>;
+
+/** The columns the switches leave out, by how the database fills them. */
+export function skippedColumns(settings: unknown = useProject.getState().settings): DbColumnGeneration[] {
+  const stored = (settings as { database?: Record<string, unknown> } | null)?.database;
+  return COLUMN_SKIPS.flatMap(({ generation, setting, initial }) => {
+    const on = stored?.[setting];
+    return (typeof on === "boolean" ? on : initial) ? [generation] : [];
+  });
+}
+
+export async function toggleSkippedColumns({ generation, setting }: (typeof COLUMN_SKIPS)[number]): Promise<void> {
+  try {
+    await writeDatabaseSetting(setting, !skippedColumns().includes(generation));
+  } catch (e) {
+    notifications().notify({ level: "error", title: "Cannot change the setting", body: message(e) });
+  }
+}
+
+const NO_FORMATS: readonly CsvFormat[] = [];
+
+/** The delimited formats of the user's own, in the order of the extractor lists. `exportFormats` has them all. */
+export function csvFormats(settings: unknown = useProject.getState().settings): readonly CsvFormat[] {
+  return (settings as { database?: { csvFormats?: CsvFormat[] } } | null)?.database?.csvFormats ?? NO_FORMATS;
+}
+
+export async function setCsvFormats(formats: CsvFormat[]): Promise<void> {
+  await writeDatabaseSetting("csvFormats", formats);
 }
 
 /** One line of the consoles' Output log (IDEA's Database Console output). */
@@ -348,6 +411,8 @@ export type DialogState =
   | { kind: "params"; names: string[]; resolve: (values: Record<string, string> | null) => void }
   /** Export Data of a result or table page; `source` names it (`main.customers`). */
   | { kind: "export"; data: ExportData; source: string; format?: ExportFormat }
+  /** Configure CSV Formats: the delimited formats of the user's own. */
+  | { kind: "csvFormats" }
   | { kind: "ddlPreview"; text: string }
   /** Preview Pending Changes: the statements Submit would run. */
   | { kind: "pendingChanges"; statements: string[] }
@@ -1815,6 +1880,7 @@ interface ConsoleScope {
   id: string;
   path: string;
   retired: boolean;
+  sessionTables?: ResultTab["sessionTables"];
   modeRequest: Promise<unknown>;
 }
 
@@ -2246,6 +2312,35 @@ function consoleScopeKey(id: string, path: string): string {
   return JSON.stringify([id, path]);
 }
 
+// Edits run outside the console session. In some dialects a temporary table can shadow
+// even a qualified name, or a schema can be relative to the session's database.
+function trackTableContext(scope: ConsoleScope, statements: SqlStatement[], driver: SqlDriver) {
+  for (const { text } of statements) {
+    if (scope.sessionTables === "all") return;
+    if (!/\b(use|temp|temporary|current_schema|set_config|set|reset)\b/i.test(text)) continue;
+    const { tokens } = lex(text, driver);
+    const first = tokens[0]?.upper;
+    const has = (word: string) => tokens.some((token) => token.upper === word);
+    if (first === "USE") {
+      scope.sessionTables = driver === "sqlServer" ? "all" : "unqualified";
+    } else if ((first === "CREATE" || (first === "SELECT" && has("INTO"))) && (has("TEMP") || has("TEMPORARY"))) {
+      scope.sessionTables = driver === "mysql" ? "all" : "unqualified";
+    } else if (
+      (first === "ALTER" && tokens[1]?.upper === "SESSION" && has("CURRENT_SCHEMA")) ||
+      (driver === "postgres" &&
+        (has("SET_CONFIG") ||
+          ((first === "SET" || first === "RESET") &&
+            (has("SEARCH_PATH") || has("SCHEMA") || has("ROLE") || has("ALL")))))
+    ) {
+      scope.sessionTables = "unqualified";
+    }
+  }
+}
+
+function sessionTables(id: string, path: string): ResultTab["sessionTables"] {
+  return consoleScopes.get(consoleScopeKey(id, path))?.sessionTables;
+}
+
 function openConsoleScope(id: string, path: string): ConsoleScope {
   const key = consoleScopeKey(id, path);
   const existing = consoleScopes.get(key);
@@ -2478,6 +2573,7 @@ async function run(
     id,
     path,
     async (console, manual) => {
+      if (console) trackTableContext(openConsoleScope(id, console), statements, driver);
       const execute = async () => {
         progress?.emit({ type: "started", index: 0 });
         const outcomes = await call(
@@ -3202,6 +3298,7 @@ export async function executeConsole(
           statementAt: [statementsAt[event.index]!],
           sourceId: id,
           schema,
+          sessionTables: sessionTables(id, path),
           outcome,
           page: 0,
           pageSize: tabPageSize,
@@ -3616,6 +3713,7 @@ export async function loadResultPage(tabId: number, page: number, pageSize: numb
       const sizeChanged = pageSize !== tab.pageSize;
       patchResult(tabId, {
         outcome,
+        sessionTables: sessionTables(tab.sourceId, tab.path),
         page,
         pageSize,
         busy: false,
@@ -3707,6 +3805,7 @@ async function loadAllResult(tab: ResultTab, _rerun: boolean): Promise<void> {
       };
       patchResult(tabId, {
         outcome: { ...outcome, result: merged },
+        sessionTables: sessionTables(tab.sourceId, tab.path),
         page: 0,
         pageSize: ALL_ROWS,
         busy: !done,

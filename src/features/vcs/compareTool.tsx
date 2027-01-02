@@ -24,7 +24,7 @@ import {
   type OpenEditorTab,
 } from "@/workbench/contributions";
 import { hideToolWindow, showToolWindow } from "@/workbench/toolwindows/store";
-import { COMBINED_DIFF_KIND, type CombinedDiffData } from "./allInOneDiff";
+import { COMBINED_DIFF_KIND, useCombinedDiffFile, type CombinedDiffData } from "./allInOneDiff";
 import { combinedDiffInput, DIFF_KIND, diffInput, openDiff, openVcsDiff, withChain, type DiffData } from "./diffInput";
 import { focusedDiffSource } from "./diffSource";
 import { getFilesFromRevision } from "./logChanges";
@@ -230,12 +230,10 @@ function openComparisonSwaps(
       combinedNextKey !== combinedPrevKey &&
       input.key === combinedPrevKey
     ) {
-      const reveal = (input.data as CombinedDiffData).reveal;
-      const at = Math.max(
-        0,
-        nextItems.findIndex((item) => item.path === reveal),
-      );
-      swaps.push({ closeKey: input.key, next: withChain(nextItems, at) });
+      const { reveal, revealKey } = input.data as CombinedDiffData;
+      const shown = shownDiffKey(input) ?? revealKey;
+      const at = prevItems.findIndex((item) => (shown ? diffInput(item).key === shown : item.path === reveal));
+      swaps.push({ closeKey: input.key, next: withChain(nextItems, Math.max(0, at)) });
     }
   }
   return swaps;
@@ -308,6 +306,12 @@ export function CompareTabs() {
   );
 }
 
+/** Key of the diff `input` shows: a diff tab's own, or that of the file an all-in-one diff is at. */
+function shownDiffKey(input: EditorInput): string | undefined {
+  if (input.kind === DIFF_KIND) return input.key;
+  return input.kind === COMBINED_DIFF_KIND ? useCombinedDiffFile.getState()[input.key]?.diff : undefined;
+}
+
 /** The file of a comparison whose diff is `input`, with the comparison's current side order. */
 export function comparisonFileForInput(
   files: readonly ComparisonFile[],
@@ -316,8 +320,9 @@ export function comparisonFileForInput(
   to: Revision | null,
   swapped: boolean,
 ): ComparisonFile | null {
-  if (!input || input.kind !== DIFF_KIND) return null;
-  return files.find((file) => diffInput(comparisonDiffData(file, from, to, swapped)).key === input.key) ?? null;
+  const shown = input && shownDiffKey(input);
+  if (!shown) return null;
+  return files.find((file) => diffInput(comparisonDiffData(file, from, to, swapped)).key === shown) ?? null;
 }
 
 export function CompareToolWindow() {
@@ -339,15 +344,25 @@ export function CompareToolWindow() {
   const handleFiles = useCallback((files: readonly ComparisonFile[]) => {
     useCompareTool.setState({ files });
   }, []);
-  // The tree follows the active diff tab as it changes (another diff tab, F7 to the next file).
+  // The tree follows the active diff tab as it changes (another diff tab, F7 to the next file, in an
+  // all-in-one diff too).
   useEffect(() => {
     const follow = (input: EditorInput | null) => {
       if (!active) return;
       const file = comparisonFileForInput(files, input, active.from, active.to, swapped);
       if (file) select(file);
     };
-    follow(maybeEditorService()?.activeInput?.() ?? null);
-    return maybeEditorService()?.onActiveInputChange?.(follow);
+    const activeInput = () => maybeEditorService()?.activeInput?.() ?? null;
+    follow(activeInput());
+    const offInput = maybeEditorService()?.onActiveInputChange?.(follow);
+    const offFile = useCombinedDiffFile.subscribe((shown, before) => {
+      const input = activeInput();
+      if (input && shown[input.key]?.diff !== before[input.key]?.diff) follow(input);
+    });
+    return () => {
+      offInput?.();
+      offFile();
+    };
   }, [active, files, swapped, select]);
 
   useEffect(() => {

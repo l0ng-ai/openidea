@@ -4,7 +4,7 @@ import { registerActions } from "@/platform/actions";
 import { clearContext, setContext } from "@/platform/context";
 import { effectiveBindings, registerKeyClaim } from "@/platform/keymap";
 import { hunkAtCaret, reviewHunks } from "./hunks";
-import { keepFiles, keepInEditor } from "./keep";
+import { keepAll, keepInEditor } from "./keep";
 import { goToChange, goToFile } from "./navigation";
 import { useReview } from "./store";
 import { undoFiles, undoInEditor } from "./undo";
@@ -93,7 +93,7 @@ export function registerReviewActions(): () => void {
       title: "Keep All Agent Changes",
       category: "Agents",
       when: "agentReviewQueue",
-      run: () => keepFiles(queued().map(({ path, revision }) => ({ path, revision, hunk: null }))),
+      run: () => keepAll(),
     },
     {
       id: "agents.review.undoFile",

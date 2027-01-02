@@ -753,7 +753,7 @@ fn register_copilot_installed_record(
             } else if let Some(&(last_start, last_end)) = items.last() {
                 let indent = line_indent_at(&text, last_start);
                 let value = indent_continuation_lines(&record_text, &indent, newline);
-                text.insert_str(last_end, &format!(",{newline}{indent}{value}"));
+                insert_json_item_after(&mut text, last_end, &format!("{newline}{indent}"), &value);
             } else {
                 let root = json_object_info(&text, 0).map_err(invalid)?;
                 let member =

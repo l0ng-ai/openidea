@@ -503,6 +503,75 @@ it("records the approval when the applied host is allowed, and forgets it when c
   expect(screen.queryByText(/Allow Helper to connect/)).toBeNull();
 });
 
+it("asks about URI-column hosts when a net:setting table is applied", async () => {
+  const user = userEvent.setup();
+  const approveNetSetting = vi.fn(async () => ({}) as never);
+  setPluginsBackend({ ...createMemoryPluginsBackend([]), approveNetSetting });
+  dispose();
+  dispose = projectSettings("example.helper", {
+    title: "Helper",
+    properties: [
+      {
+        key: "servers",
+        title: "Servers",
+        type: "array",
+        default: [],
+        items: {
+          key: "item",
+          title: "item",
+          type: "object",
+          default: { url: "", username: "", password: "" },
+          properties: [
+            { key: "url", title: "URL", type: "string", default: "", format: "uri" },
+            { key: "username", title: "Username", type: "string", default: "" },
+            { key: "password", title: "Password", type: "string", default: "" },
+          ],
+        },
+      },
+    ],
+  });
+  const { usePlugins } = await import("../store");
+  act(() => {
+    usePlugins.setState({
+      plugins: [
+        {
+          id: "example.helper",
+          name: "Helper",
+          netSettings: [],
+          capabilities: [
+            { id: "net:setting:servers", risk: "medium", description: "Connect", optional: true, granted: true },
+          ],
+        } as never,
+      ],
+    });
+  });
+  render(
+    <>
+      <MessagesHost />
+      <Harness />
+    </>,
+  );
+  await user.click(screen.getByRole("button", { name: "Add" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Servers: URL 1" }), {
+    target: { value: "https://jira.corp.example/" },
+  });
+  fireEvent.change(screen.getByRole("textbox", { name: "Servers: Username 1" }), {
+    target: { value: "alice.example" },
+  });
+  await waitFor(() =>
+    expect(stagedValue(useSettingsDialog.getState(), "global", "plugins")).toMatchObject({
+      "example.helper": {
+        servers: [{ url: "https://jira.corp.example/", username: "alice.example", password: "" }],
+      },
+    }),
+  );
+  const applying = applySettings();
+  await user.click(await screen.findByRole("button", { name: "Allow" }));
+  await act(() => applying);
+  expect(approveNetSetting).toHaveBeenCalledWith("example.helper", "servers", false, "jira.corp.example");
+  expect(approveNetSetting).not.toHaveBeenCalledWith("example.helper", "servers", false, "alice.example");
+});
+
 it("approves a fs.read:setting folder when applied and forgets it when cleared", async () => {
   const user = userEvent.setup();
   const approveFsReadSetting = vi.fn(async () => ({}) as never);

@@ -498,8 +498,8 @@ test("⌘B goes to the declaration in another file", async ({ workbench: page })
   await expect(tabs.getByRole("tab", { name: "settings.gradle.kts" })).toHaveAttribute("aria-selected", "true");
   const target = page.locator(".cm-editor").filter({ has: page.locator(".cm-activeLine") });
   await expect(target.locator(".cm-activeLine")).toContainText("val order: Order = service.create(req)");
-  const [args] = await ipcCalls(page, "lsp_goto");
-  expect(args).toMatchObject({ pos: at(20, 27), kind: "definition" });
+  const [args] = await ipcCalls(page, "lsp_goto_definition");
+  expect(args).toMatchObject({ pos: at(20, 27) });
 });
 
 test("Find Usages from the editor context menu lists every usage by file and opens one", async ({

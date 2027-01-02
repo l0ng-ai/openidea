@@ -10,13 +10,13 @@ use ide_agent::statusline::{input, run};
 use ide_agent::{
     AcpImportOutcome, AgentAcceptOutcome, AgentAutomation, AgentBackgroundOutput, AgentBatchCreated, AgentChange,
     AgentChanges, AgentChangesView, AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult, AgentCommand,
-    AgentContextUsage, AgentEntry, AgentEvent, AgentHistorySearchResult, AgentLoginEvent, AgentMarketplaceBrowseResult,
-    AgentMemoryCatalog, AgentMemoryOverrides, AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog,
-    AgentPluginPreview, AgentPluginSettings, AgentProbe, AgentPrompt, AgentProvider, AgentProviderMemoryPolicy,
-    AgentQueued, AgentRecordedChange, AgentRecoveryReport, AgentSkillMode, AgentSkillPolicy, AgentSkillState,
-    AgentStagedAttachment, AgentTask, AutoMemoryMode, AutomationRun, AutomationRunsPage, AutomationSnapshot,
-    AutomationTrigger, AutomationWorkspace, ClaudeAuthStatus, CopilotAuthStatus, CreateAgentMemoryInput,
-    CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
+    AgentContextUsage, AgentDeleteOutcome, AgentEntry, AgentEvent, AgentHistorySearchResult, AgentLoginEvent,
+    AgentMarketplaceBrowseResult, AgentMemoryCatalog, AgentMemoryOverrides, AgentMemorySettings, AgentModelCatalog,
+    AgentPluginCatalog, AgentPluginPreview, AgentPluginSettings, AgentProbe, AgentPrompt, AgentProvider,
+    AgentProviderMemoryPolicy, AgentQueued, AgentRecordedChange, AgentRecoveryReport, AgentSkillMode, AgentSkillPolicy,
+    AgentSkillState, AgentStagedAttachment, AgentTask, AutoMemoryMode, AutomationRun, AutomationRunsPage,
+    AutomationSnapshot, AutomationTrigger, AutomationWorkspace, ClaudeAuthStatus, CopilotAuthStatus,
+    CreateAgentMemoryInput, CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
     InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult,
     McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport, NewAgentBatch, NewAgentBatchTarget,
     NewAgentTask, ObservabilityCatalog, ObservabilityScope, OtelExportResult, PromoteAgentMemoryInput,
@@ -25,6 +25,7 @@ use ide_agent::{
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
+use ide_core::settings::DeleteAgentSessions;
 use ide_core::{
     CancellationToken, FileEdit, IdeError, IdeEvent, IdeResult, IpcPath, Pos, Range, RequestId, SharedSink, TaskId,
     TextEdit, WorkspaceEdit,
@@ -78,8 +79,9 @@ pub fn agent_subscribe(
     Ok(list)
 }
 
-/// [`agent_subscribe`] for a phone link: `[tasks, commands, indices]` as gzip-compressed JSON, each
-/// distinct slash command sent once and `indices[i]` naming task `i`'s.
+/// [`agent_subscribe`] for a phone link: `[tasks, commands, commandIndices, subagents,
+/// subagentIndices]` as gzip-compressed JSON, each distinct slash command and subagent sent once
+/// and `…Indices[i]` naming task `i`'s.
 #[command(trust = always)]
 pub async fn agent_subscribe_mobile(
     host: &std::sync::Arc<Host>,
@@ -91,26 +93,33 @@ pub async fn agent_subscribe_mobile(
     let window = window.to_owned();
     blocking(move || {
         let mut tasks = agent_subscribe(&host, &window, on_event, subscriber)?;
-        // The same slash-command descriptions recur across sessions, farther apart than
-        // gzip's history window. Send each distinct command once, preserving task order.
-        let mut commands = Vec::new();
-        let mut by_value = std::collections::HashMap::new();
-        let mut indices = Vec::with_capacity(tasks.len());
-        for task in &mut tasks {
-            let mut row = Vec::with_capacity(task.commands.len());
-            for command in std::mem::take(&mut task.commands) {
-                let key = serde_json::to_string(&command).map_err(std::io::Error::other)?;
-                let index = by_value.entry(key).or_insert_with(|| {
-                    commands.push(command);
-                    commands.len() - 1
-                });
-                row.push(*index);
-            }
-            indices.push(row);
-        }
-        gzip_json(&(tasks, commands, indices))
+        // The same descriptions of commands and subagents recur across sessions, farther apart
+        // than gzip's history window. Send each distinct one once, preserving task order.
+        let (commands, command_indices) = distinct(tasks.iter_mut().map(|t| std::mem::take(&mut t.commands)))?;
+        let (subagents, subagent_indices) = distinct(tasks.iter_mut().map(|t| std::mem::take(&mut t.subagent_types)))?;
+        gzip_json(&(tasks, commands, command_indices, subagents, subagent_indices))
     })
     .await
+}
+
+/// Each distinct value of `lists` once, and for each list the indices of its values.
+fn distinct<T: serde::Serialize>(lists: impl Iterator<Item = Vec<T>>) -> IdeResult<(Vec<T>, Vec<Vec<usize>>)> {
+    let mut values = Vec::new();
+    let mut by_value = std::collections::HashMap::new();
+    let mut indices = Vec::new();
+    for list in lists {
+        let mut row = Vec::with_capacity(list.len());
+        for value in list {
+            let key = serde_json::to_string(&value).map_err(std::io::Error::other)?;
+            let index = by_value.entry(key).or_insert_with(|| {
+                values.push(value);
+                values.len() - 1
+            });
+            row.push(*index);
+        }
+        indices.push(row);
+    }
+    Ok((values, indices))
 }
 
 /// What `subscriber` of `window` is subscribed as: the windows of a shared project, a phone's
@@ -1729,7 +1738,9 @@ pub async fn agent_rename_batch(host: &Host, window: &str, batch_id: String, tit
     host.blocking(move || agents.rename_batch(&batch_id, &title)).await
 }
 
-/// `delete_session`: also move the agent CLI's own record of the session to the trash.
+/// `delete_session`: also delete the agent's own record of the session and of its subagents.
+/// Absent, it follows the `agents.deleteAgentSessions` setting: only `recordAndHistory` removes
+/// history; `ask` and `record` leave it, since `ask` can never destroy history without an answer.
 #[command(trust = trusted)]
 pub async fn agent_delete(
     host: &Host,
@@ -1737,9 +1748,11 @@ pub async fn agent_delete(
     task: String,
     remove_worktree: bool,
     delete_session: Option<bool>,
-) -> IdeResult<()> {
+) -> IdeResult<AgentDeleteOutcome> {
     host.require_trust_if_project(window)?;
-    let delete_session = delete_session.unwrap_or(false);
+    let delete_session = delete_session.unwrap_or_else(|| {
+        matches!(host.global_settings.effective().agents.delete_agent_sessions, DeleteAgentSessions::RecordAndHistory)
+    });
     match host.automations.authorized_local_manager(host, window, &task, true)? {
         Some(mgr) => mgr.delete(&task, remove_worktree, delete_session).await,
         None => {
@@ -2322,9 +2335,9 @@ fn configured_mcp_server(
 }
 
 /// Tests an MCP server by connecting (`initialize`) and listing its tools (`tools/list`).
-#[command(trust = trusted)]
+#[command(trust = outside_restricted)]
 pub async fn agent_mcp_test(host: &Arc<Host>, window: &str, id: String) -> IdeResult<McpProbeResult> {
-    host.require_trust(window)?;
+    host.require_trust_if_project(window)?;
     let (host_for_maps, window) = (host.clone(), window.to_owned());
     let (mut server, key, cwd) = blocking(move || {
         let (scope, name, server, project) = configured_mcp_server(&host_for_maps, &window, &id)?;
@@ -2374,7 +2387,7 @@ fn mcp_sign_ins(host: &Host, window: &str) -> Vec<McpSignIn> {
 
 /// The remote server `id` as a place to sign in to.
 async fn mcp_sign_in_target(host: &Arc<Host>, window: &str, id: String) -> IdeResult<crate::mcp_oauth::Target> {
-    host.require_trust(window)?;
+    host.require_trust_if_project(window)?;
     let (host, window) = (host.clone(), window.to_owned());
     blocking(move || {
         let (scope, name, server, project) = configured_mcp_server(&host, &window, &id)?;
@@ -2393,7 +2406,7 @@ async fn mcp_sign_in_target(host: &Arc<Host>, window: &str, id: String) -> IdeRe
 
 /// Starts the sign-in to a remote MCP server; the page to open in the user's browser, which comes
 /// back to `redirect_uri` on the user's computer.
-#[command(trust = trusted)]
+#[command(trust = outside_restricted)]
 pub async fn agent_mcp_sign_in_start(
     host: &Arc<Host>,
     window: &str,
@@ -2405,7 +2418,7 @@ pub async fn agent_mcp_sign_in_start(
 }
 
 /// Finishes a sign-in with the query the browser came back with. Sessions use it from their next start.
-#[command(trust = trusted)]
+#[command(trust = outside_restricted)]
 pub async fn agent_mcp_sign_in_finish(
     host: &Arc<Host>,
     window: &str,
@@ -2415,7 +2428,7 @@ pub async fn agent_mcp_sign_in_finish(
     let target = mcp_sign_in_target(host, window, id).await?;
     let kept = host.mcp_sign_ins.finish(&target.key, &target.url, &query).await?;
     if kept == Kept::LocalFile {
-        host.agent_secrets.notify_kept_locally(&host.project(window)?.sink);
+        host.agent_secrets.notify_kept_locally(&host.window_sink(window));
     }
     mcp_sign_ins_changed(host);
     agent_mcp_sign_ins(host, window).await
@@ -3794,6 +3807,14 @@ mod statusline_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinct_sends_each_value_once_and_names_it_by_index() {
+        let (values, indices) =
+            distinct([vec!["code-reviewer", "test-runner"], vec![], vec!["test-runner"]].into_iter()).unwrap();
+        assert_eq!(values, ["code-reviewer", "test-runner"]);
+        assert_eq!(indices, [vec![0, 1], vec![], vec![1]]);
+    }
 
     #[test]
     fn mobile_pages_keep_pending_questions_accessible() {

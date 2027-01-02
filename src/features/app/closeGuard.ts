@@ -13,6 +13,7 @@
  * closes the window (the last one exits the app). When `general.closeTabsWithWindow` is on, that
  * close drops the saved editor tabs.
  */
+import { confirmDiscardMergeResult } from "@/workbench/mergeResult";
 import { hasReviewDrafts } from "@/workbench/review/diffSession";
 import { confirmDiscardComments } from "@/workbench/review/confirmDiscard";
 import { createElement } from "react";
@@ -96,6 +97,7 @@ export function hasUnsavedChanges(): boolean {
   if (hasReviewDrafts()) return true;
   const ctx = getContext();
   return (
+    ctx.unsavedMergeResult === true ||
     ctx.unsavedAutomationPrompt === true ||
     ctx.unsavedGitHubReviewComment === true ||
     ctx.unsentAgentImages === true ||
@@ -194,6 +196,7 @@ export interface CloseDeps {
   waitForProcesses?: () => Promise<void>;
   onSaveFailed: (e: unknown) => void;
   confirmDiscardAutomationPrompt?: () => Promise<boolean>;
+  confirmMergeResult?: () => Promise<boolean>;
   confirmReviewDrafts?: () => Promise<boolean>;
   /** Stops custom document edits/execution before reading their final dirty state. */
   prepareClose?: () => Promise<EditorCloseSession | undefined>;
@@ -275,6 +278,7 @@ async function confirmClose(input: CloseInput, deps: CloseDeps): Promise<boolean
   let authorized = false;
   try {
     if ((await deps.confirmDiscardAutomationPrompt?.()) === false) return false;
+    if ((await deps.confirmMergeResult?.()) === false) return false;
     if ((await deps.confirmReviewDrafts?.()) === false) return false;
     session = await deps.prepareClose?.();
     const dirty = input.dirty + (session?.dirty ?? 0);
@@ -326,6 +330,7 @@ const defaultDeps: CloseDeps = {
     await maybeEditorService()?.saveAll(opts);
   },
   confirmDiscardAutomationPrompt: async () => maybeAgentsService()?.confirmDiscardAutomationPrompt?.() ?? true,
+  confirmMergeResult: async () => getContext().unsavedMergeResult !== true || confirmDiscardMergeResult(),
   confirmReviewDrafts: async () =>
     (!hasReviewDrafts() && getContext().unsentAgentComments !== true) || confirmDiscardComments(),
   prepareClose: async () => maybeEditorService()?.prepareClose?.(),
@@ -714,6 +719,7 @@ async function confirmQuit(deps: CloseDeps): Promise<boolean> {
         ...raisingBeforeAsk(deps),
         prepareClose: undefined,
         confirmDiscardAutomationPrompt: undefined,
+        confirmMergeResult: undefined,
         confirmReviewDrafts: undefined,
       },
     );

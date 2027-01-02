@@ -2734,9 +2734,12 @@ fn node_is_selected_per_tool_and_never_added_to_the_shared_path() {
     assert_eq!(tools.for_tool(pyright).npm_manager().unwrap(), (env.sys.join("pnpm"), true));
     let data = env.root.parent().unwrap();
     assert!(!tools_bin_dirs(data).contains(&managed));
+    // With mise installed, its shims come before the test's folder: compare with the same path without managed tools.
+    let plain =
+        ide_core::version_managers::path_with_shims(&ide_core::version_managers::managers(), env.sys.as_os_str());
     assert_eq!(
         ide_core::tool_path::find_command("node", &path_with_tools(data, env.sys.as_os_str()), data),
-        Some(env.sys.join("node"))
+        ide_core::tool_path::find_command("node", &plain, data)
     );
     let sdk = data.join("Selected SDK");
     env.script(&sdk, "node", "echo v22.12.0");
@@ -2760,7 +2763,8 @@ fn installed_node_tools_keep_their_interpreter_until_a_compatible_alternative_ex
     env.script(&modules.join(".bin"), yaml, "exit 0");
     env.script(&modules.join(".bin"), "devcontainer", "exit 0");
     env.script(&env.sys, "custom-yaml", "exit 0");
-    let original = path_with_tools(data, env.sys.as_os_str());
+    // Not path_with_tools, which puts the machine's mise shims, and their Node.js, ahead of the test's folder.
+    let original = std::env::join_paths(tools_bin_dirs(data).into_iter().chain([env.sys.clone()])).unwrap();
     let configure = |command: &str, prefer_managed_node| {
         let mut cfg: ide_language::LanguageServerConfig = serde_json::from_value(serde_json::json!({
             "name":yaml, "command":command

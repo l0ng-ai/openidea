@@ -4,7 +4,7 @@
 //! Perforce has no index, so every change is reported as `unstaged`; "staging"
 //! opens a file (`p4 edit` / `p4 add`) and the commit is `p4 submit`.
 
-use crate::cli::{args, escape, unescape};
+use crate::cli::{args, unescape};
 use crate::workspace::{OpenedFile, Workspace, decode};
 use ide_core::{CancellationToken, IdeError, IdeResult, error::ErrorKind};
 use ide_vcs::{
@@ -227,7 +227,7 @@ impl Backend for Workspace {
 
     fn file_mode_at(&self, path: &Path, rev: Option<&str>) -> IdeResult<Option<String>> {
         let working = rev == Some("WT");
-        let file = if working { escape(path) } else { self.revision_arg(path, rev) };
+        let file = if working { self.local_arg(path) } else { self.revision_arg(path, rev) };
         let out = match self.tagged(&args(["fstat", "-T", "depotFile,headType,type", &file])) {
             Ok(out) => out,
             Err(e) if e.kind == ErrorKind::NotFound => return Ok(None),

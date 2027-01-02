@@ -726,6 +726,31 @@ export function sampleCatalog(): CatalogPlugin[] {
 
 const live = (p: PluginInfo) => p.status === "active" || p.status === "inactive" || p.status === "static";
 
+/** Hosts a memory `netSettingHost` reads from a string or a JSON array payload. */
+function memoryNetSettingItems(value: string): string[] {
+  const trimmed = value.trim();
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      const items: string[] = [];
+      for (const entry of parsed) {
+        if (typeof entry === "string") {
+          if (entry.trim()) items.push(entry.trim());
+        } else if (entry && typeof entry === "object") {
+          for (const cell of Object.values(entry as Record<string, unknown>)) {
+            if (typeof cell === "string" && cell.includes("://") && cell.trim()) items.push(cell.trim());
+          }
+        }
+      }
+      return items;
+    } catch {
+      return [];
+    }
+  }
+  return trimmed ? trimmed.split(/\s+/) : [];
+}
+
 export function createMemoryPluginsBackend(
   initial: PluginInfo[] = samplePlugins(),
   catalog: CatalogPlugin[] = sampleCatalog(),
@@ -851,29 +876,27 @@ export function createMemoryPluginsBackend(
       return { ...p };
     },
     netSettingHost: async (_id, _setting, value) => {
-      const hosts = value
-        .trim()
-        .split(/\s+/)
-        .map((item, index) => {
-          let host = item;
-          if (host.includes("://"))
-            host = host
-              .replace(/^[a-z][a-z0-9+.-]*:\/\//i, "")
-              .replace(/[/?#].*$/, "")
-              .replace(/.*@/, "");
-          host = host.replace(/:\d+$/, "").replace(/\.$/, "").toLowerCase();
-          if (
-            !host ||
-            host.includes("*") ||
-            !/^[a-z0-9.-]+$/.test(host) ||
-            host.split(".").some((l) => !l || /[^a-z0-9-]/.test(l))
-          )
-            throw new IpcError({
-              kind: "invalidInput",
-              message: `item ${index + 1}: not a host (example.com) or a URL`,
-            });
-          return host;
-        });
+      const items = memoryNetSettingItems(value);
+      const hosts = items.map((item, index) => {
+        let host = item;
+        if (host.includes("://"))
+          host = host
+            .replace(/^[a-z][a-z0-9+.-]*:\/\//i, "")
+            .replace(/[/?#].*$/, "")
+            .replace(/.*@/, "");
+        host = host.replace(/:\d+$/, "").replace(/\.$/, "").toLowerCase();
+        if (
+          !host ||
+          host.includes("*") ||
+          !/^[a-z0-9.-]+$/.test(host) ||
+          host.split(".").some((l) => !l || /[^a-z0-9-]/.test(l))
+        )
+          throw new IpcError({
+            kind: "invalidInput",
+            message: `item ${index + 1}: not a host (example.com) or a URL`,
+          });
+        return host;
+      });
       return [...new Set(hosts)].sort().join(" ");
     },
     approveNetSetting: async (id, setting, http, host) => {

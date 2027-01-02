@@ -38,12 +38,14 @@ import {
   Tabs,
   T,
   type MenuItem,
+  type SelectOption,
 } from "@/ui";
 import { useFloatingPager } from "./floatingPager";
 import {
-  EXPORT_FORMATS,
   SQL_FORMATS,
+  availableFormat,
   exportData,
+  exportFormats,
   exportOrReport,
   selectionWhere,
   type ExportData,
@@ -76,7 +78,14 @@ import {
   type LocalSort,
   type SearchOptions,
 } from "./resultView";
-import { openDialog, TABLE_COLOR_MAPPING_SCOPES, TABLE_COLOR_MAPPINGS } from "./store";
+import {
+  COLUMN_SKIPS,
+  openDialog,
+  skippedColumns,
+  TABLE_COLOR_MAPPING_SCOPES,
+  TABLE_COLOR_MAPPINGS,
+  toggleSkippedColumns,
+} from "./store";
 import { hasLineBreak } from "./cellPreview";
 import { cellFormat, displayedCell, writtenCell } from "./cellEditors";
 import {
@@ -90,30 +99,47 @@ import {
 import { JsonValueEditor, JsonValueWindow, type JsonEditorApi } from "./JsonValueEditor";
 import styles from "./Database.module.css";
 import { tx, txNumber, txPart } from "@/platform/i18n";
+import type { CsvFormat_Serialize as CsvFormat } from "@/platform/ipc";
 import { formatBinding } from "@/platform/keymap";
+import { useProject } from "@/platform/project";
 
 export type DataPanel = "record" | "value" | "aggregates";
 
 /** Header variants are for direct copies. File exports use the separate column headers option. */
 export type ExtractorFormat = ExportFormat | "csvHeader" | "tsvHeader";
-// Share groups so the toolbar and context menu list the same formats in the same order.
-const EXTRACTOR_GROUPS: ReadonlyArray<{ label: string; items: { id: ExtractorFormat; label: string }[] }> = [
-  { label: "SQL", items: EXPORT_FORMATS.filter((format) => SQL_FORMATS.has(format.id)) },
-  {
-    label: "Delimited text",
-    items: [
-      { id: "csv", label: "CSV" },
-      { id: "csvHeader", label: "CSV with header" },
-      { id: "tsv", label: "TSV" },
-      { id: "tsvHeader", label: "TSV with header" },
-      ...EXPORT_FORMATS.filter((format) => format.separator),
-    ],
-  },
-  {
-    label: "Other formats",
-    items: EXPORT_FORMATS.filter(({ id, sql, separator }) => !sql && !separator && id !== "csv" && id !== "tsv"),
-  },
-];
+
+interface ExtractorGroup {
+  label: string;
+  items: ReadonlyArray<{ id: ExtractorFormat; label: string; own?: CsvFormat }>;
+  switches?: typeof COLUMN_SKIPS;
+  /** Ends with the row that opens the dialog of the user's own formats. */
+  configure?: true;
+}
+const CONFIGURE_CSV = { label: "Configure CSV Formats…", run: () => openDialog({ kind: "csvFormats" }) };
+
+/** Share groups so the toolbar and context menu list the same formats in the same order. */
+export function extractorGroups(settings?: unknown): ExtractorGroup[] {
+  const formats = exportFormats(settings);
+  return [
+    { label: "SQL", items: formats.filter((format) => format.sql), switches: COLUMN_SKIPS },
+    {
+      label: "Delimited text",
+      items: formats.flatMap((format): ExtractorGroup["items"] => {
+        if (format.id === "csv") return [format, { id: "csvHeader", label: "CSV with header" }];
+        if (format.id === "tsv") return [format, { id: "tsvHeader", label: "TSV with header" }];
+        return format.separator ? [format] : [];
+      }),
+      configure: true,
+    },
+    { label: "Other formats", items: formats.filter(({ sql, separator }) => !sql && !separator) },
+  ];
+}
+
+/** A tab's extractor: CSV until another is chosen, and again once the chosen format is deleted. */
+export function useExtractor() {
+  const [chosen, setExtractor] = useState<ExtractorFormat>("csv");
+  return [useProject((s) => availableFormat(chosen, s.settings)), setExtractor] as const;
+}
 
 /** The export dialog treats CSV and TSV as file types and controls headers separately. */
 function fileFormat(format: ExtractorFormat): ExportFormat {
@@ -128,8 +154,9 @@ export function exportMenu(data: ExportData, source: string, extractor: Extracto
   return [
     { label: "Export Data…", icon: "export", run: () => openDialog({ kind: "export", data, source, format }) },
     { kind: "separator" },
-    ...EXPORT_FORMATS.map((f): MenuItem => ({
-      label: tx`Copy as ${txPart(f.label)}`,
+    ...exportFormats().map((f): MenuItem => ({
+      label: tx`Copy as ${f.own ? f.label : txPart(f.label)}`,
+      verbatim: !!f.own,
       icon: "copy",
       run: () => void exportOrReport(() => writeClipboardText(exportData(f.id, data))),
     })),
@@ -144,17 +171,34 @@ export function ExtractorSelect({
   value: ExtractorFormat;
   onChange: (f: ExtractorFormat) => void;
 }) {
+  const settings = useProject((s) => s.settings);
+  const skipped = skippedColumns(settings);
+  const switchOf = (option: string) => COLUMN_SKIPS.find(({ setting }) => setting === option);
   return (
     <Select
       variant="ghost"
       aria-label="Data extractor"
       listClassName={styles.extractorList}
       value={value}
-      options={EXTRACTOR_GROUPS.flatMap(({ label, items }) => [
+      options={extractorGroups(settings).flatMap(({ label, items, switches = [], configure }): SelectOption[] => [
         { value: label, label, section: true },
-        ...items.map((item) => ({ value: item.id, label: item.label })),
+        ...items.map((item) => ({ value: item.id, label: item.label, verbatim: !!item.own })),
+        ...(switches.length ? [{ value: `${label} switches`, label: "", section: true }] : []),
+        ...switches.map((s) => ({ value: s.setting, label: s.label, checked: skipped.includes(s.generation) })),
+        ...(configure
+          ? [
+              { value: `${label} settings`, label: "", section: true },
+              { value: CONFIGURE_CSV.label, label: CONFIGURE_CSV.label },
+            ]
+          : []),
       ])}
-      onChange={(v) => onChange(v as ExtractorFormat)}
+      keepOpen={(v) => !!switchOf(v)}
+      onChange={(v) => {
+        const columns = switchOf(v);
+        if (columns) void toggleSkippedColumns(columns);
+        else if (v === CONFIGURE_CSV.label) CONFIGURE_CSV.run();
+        else onChange(v as ExtractorFormat);
+      }}
     />
   );
 }
@@ -219,18 +263,27 @@ export function viewMenu(
     run: () => onPanelChange(panel === p ? null : p),
   }));
   if (!extractor) return items;
+  const skipped = skippedColumns();
   return [
     ...items,
     { kind: "separator" },
     {
       label: "Data Extractor",
-      submenu: EXTRACTOR_GROUPS.flatMap(({ label, items }): MenuItem[] => [
+      submenu: extractorGroups().flatMap(({ label, items, switches = [], configure }): MenuItem[] => [
         { kind: "header", label },
         ...items.map((item) => ({
           label: item.label,
+          verbatim: !!item.own,
           checked: item.id === extractor.value,
           run: () => extractor.onChange(item.id),
         })),
+        ...(switches.length ? [{ kind: "separator" } as const] : []),
+        ...switches.map((s) => ({
+          label: s.label,
+          checked: skipped.includes(s.generation),
+          run: () => void toggleSkippedColumns(s),
+        })),
+        ...(configure ? [{ kind: "separator" } as const, CONFIGURE_CSV] : []),
       ]),
     },
     {

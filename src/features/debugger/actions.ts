@@ -1,6 +1,6 @@
 /** Debugger actions (ids match `keymaps/intellij-macos.ts`). */
 import { closeHoverTooltips } from "@codemirror/view";
-import { executeAction, getAction, registerActions, type Action } from "@/platform/actions";
+import { executeAction, executeActionOrThrow, getAction, registerActions, type Action } from "@/platform/actions";
 import {
   call,
   commands,
@@ -166,8 +166,22 @@ function withExtra(launch: LaunchConfig, more: Record<string, unknown> | undefin
   return { ...launch, extraJson: JSON.stringify({ ...extra, ...more }) };
 }
 
-function withPluginRun(launch: LaunchConfig, config: RunConfig, program: string): LaunchConfig {
-  return withExtra(launch, { __openideaPluginRun: { config, program } });
+/** The host supplies a build plan only for the launch-built debugger kind. */
+async function buildPluginDebugTarget(config: RunConfig, show?: boolean) {
+  if (!config.params?.["plugin.launchBuilt"]) return;
+  await maybeEditorService()?.saveAll();
+  let buildRun: RunId | undefined;
+  await executeActionOrThrow("run.pluginBuildBeforeDebug", {
+    config,
+    show,
+    onBuilt: (id: RunId) => (buildRun = id),
+  });
+  if (buildRun === undefined) throw new Error("Plugin build did not start");
+  return buildRun;
+}
+
+function withPluginRun(launch: LaunchConfig, config: RunConfig, program: string, buildRun?: RunId): LaunchConfig {
+  return withExtra(launch, { __openideaPluginRun: { config, program, buildRun } });
 }
 
 function errorText(e: unknown) {
@@ -530,8 +544,10 @@ async function startConfig(arg: unknown) {
     return;
   }
   const sessionOrigin = origin ?? config;
+  let buildRun: RunId | undefined;
   if (pluginConfig) {
     config = await call(commands.pluginPrepareDebugRun(pluginConfig));
+    buildRun = await buildPluginDebugTarget(config, show);
   }
   const dotnet = config.kind === "dotnet" && config.debugAdapter === "netcoredbg";
   const prepared = dotnet ? await call(commands.runDotnetResolve(config, true)) : config;
@@ -554,7 +570,7 @@ async function startConfig(arg: unknown) {
   await maybeEditorService()
     ?.saveAll()
     .catch(() => undefined);
-  await startSession(pluginConfig ? withPluginRun(launch, pluginConfig, config.command) : launch, {
+  await startSession(pluginConfig ? withPluginRun(launch, pluginConfig, config.command, buildRun) : launch, {
     // `aspireHost` comes from resolving the project: the session needs it to offer the dashboard.
     runConfig: prepared.params?.aspireHost
       ? { ...sessionOrigin, params: { ...sessionOrigin.params, aspireHost: "true" } }
@@ -664,6 +680,7 @@ export function registerDebugActions(): () => void {
       run: async ({ arg }) => {
         const a = arg as { config: RunConfig; onExit: (code: number | null, stopped: boolean) => void };
         const config = await call(commands.pluginPrepareDebugRun(a.config));
+        const buildRun = await buildPluginDebugTarget(config);
         const root = useProject.getState().project?.root;
         if (!root) throw new Error("No project");
         const templates = config.debugAdapter === "debugpy" ? await templateBreakpoints() : undefined;
@@ -683,7 +700,7 @@ export function registerDebugActions(): () => void {
         const off = useDebug.subscribe(observe);
         try {
           await maybeEditorService()?.saveAll();
-          id = await startSession(withPluginRun(launch, a.config, config.command), { runConfig: a.config });
+          id = await startSession(withPluginRun(launch, a.config, config.command, buildRun), { runConfig: a.config });
           if (id === null) {
             off();
             throw new Error("Debug session did not start");

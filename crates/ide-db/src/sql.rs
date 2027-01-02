@@ -178,6 +178,30 @@ const SQLSERVER_TYPE: &str = "c.DATA_TYPE + CASE \
      + CASE WHEN c.COLLATION_NAME <> CONVERT(sysname, DATABASEPROPERTYEX(DB_NAME(), 'Collation')) \
        THEN ' collate ' + c.COLLATION_NAME ELSE '' END";
 
+/// An Oracle column's type with its length or precision, which the catalog keeps apart. Only a `VARCHAR2`
+/// or `CHAR` counts its length in bytes or in characters; `char_length` is 0 for a `RAW`.
+const ORACLE_TYPE: &str = "c.data_type || CASE \
+     WHEN c.data_type IN ('NCHAR', 'NVARCHAR2') THEN '(' || c.char_length || ')' \
+     WHEN c.data_type IN ('CHAR', 'VARCHAR2') \
+       THEN '(' || c.char_length || CASE c.char_used WHEN 'C' THEN ' CHAR' END || ')' \
+     WHEN c.data_type = 'RAW' THEN '(' || c.data_length || ')' \
+     WHEN c.data_type = 'FLOAT' THEN '(' || c.data_precision || ')' \
+     WHEN c.data_type = 'NUMBER' AND (c.data_precision IS NOT NULL OR c.data_scale IS NOT NULL) \
+       THEN '(' || NVL(TO_CHAR(c.data_precision), '*') || \
+         CASE WHEN c.data_precision IS NULL OR c.data_scale <> 0 THEN ',' || c.data_scale END || ')' END";
+
+/// A MySQL column's default as SQL. The catalog has a literal's bare text (`new`) and, marked
+/// `DEFAULT_GENERATED`, an expression without its brackets and with its quotes escaped. MariaDB's catalog
+/// has SQL already. A binary text is `0x6162` there, a bit `b'10'`.
+const MYSQL_DEFAULT: &str = r"CASE
+    WHEN column_default IS NULL OR VERSION() LIKE '%MariaDB%'
+      OR (data_type IN ('datetime', 'timestamp') AND column_default LIKE 'CURRENT\_TIMESTAMP%') THEN column_default
+    WHEN extra LIKE '%DEFAULT\_GENERATED%' THEN CONCAT('(', REPLACE(REPLACE(REPLACE(column_default,
+      '\\\\', CHAR(1 USING utf8mb4)), '\\''', ''''), CHAR(1 USING utf8mb4), '\\'), ')')
+    WHEN data_type IN ('tinyint', 'smallint', 'mediumint', 'int', 'bigint', 'decimal', 'float', 'double', 'year', 'bit')
+      OR (data_type IN ('binary', 'varbinary') AND column_default LIKE '0x%') THEN column_default
+    ELSE CONCAT('''', REPLACE(REPLACE(column_default, '\\', '\\\\'), '''', ''''''), '''') END";
+
 /// One schema's storage figures. PostgreSQL returns total + index bytes; MySQL returns data + index bytes.
 pub(crate) fn table_sizes(driver: DbDriver, schema: &str) -> Option<String> {
     match driver {
@@ -197,9 +221,13 @@ pub(crate) fn table_sizes(driver: DbDriver, schema: &str) -> Option<String> {
     }
 }
 
-/// Rows: `name, type, nullable (YES/NO or 0/1), default, is_pk (0/1)`, and the column's
-/// comment on the engines that keep one (PostgreSQL, MySQL, Oracle, ClickHouse). SQL Server adds,
-/// after an empty comment, the name of the default's constraint.
+/// Rows: `name, type, nullable (YES/NO or 0/1), default, is_pk (0/1)`, and on the engines that tell:
+/// the column's comment (empty on SQLite and SQL Server), how the database fills the column (not on
+/// ClickHouse and Snowflake), the name of the default's constraint (SQL Server), a computed column's
+/// expression (PostgreSQL, SQL Server), an identity's `start, increment` (PostgreSQL, SQL Server, Oracle),
+/// and on MySQL a collation other than the table's and `extra`.
+/// It fills a column by computing it, `s` (stored) or `v` (virtual), by an identity, `a` (always) or `d`
+/// (by default), or by a sequence's default, `g`.
 pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
     let (s, t) = (quote_literal(driver, schema), quote_literal(driver, table));
     match driver {
@@ -211,24 +239,59 @@ pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
              if(default_kind = '', NULL, default_expression), is_in_primary_key, comment \
              FROM system.columns WHERE database = {s} AND table = {t} ORDER BY position"
         ),
+        // `table_info` leaves the generated columns out; `hidden` 1 is one of a virtual table that
+        // `SELECT *` leaves out too. Only the table's text tells AUTOINCREMENT, and a name or comment
+        // there can hold the word too, so the key must be one SQLite allows it on: a single INTEGER
+        // column of a table with a rowid.
         DbDriver::Sqlite => format!(
             "SELECT name, type, CASE WHEN \"notnull\" = 0 THEN 'YES' ELSE 'NO' END, dflt_value, \
-             CASE WHEN pk > 0 THEN 1 ELSE 0 END FROM pragma_table_info({t}, {s}) ORDER BY cid"
+             CASE WHEN pk > 0 THEN 1 ELSE 0 END, NULL, \
+             CASE WHEN hidden = 2 THEN 'v' WHEN hidden = 3 THEN 's' WHEN pk > 0 AND upper(type) = 'INTEGER' \
+               AND (SELECT count(*) FROM pragma_table_info({t}, {s}) k WHERE k.pk > 0) = 1 \
+               AND EXISTS (SELECT 1 FROM {}.sqlite_master m WHERE m.type = 'table' \
+               AND m.name = {t} COLLATE NOCASE AND m.sql LIKE '%AUTOINCREMENT%' \
+               AND m.sql NOT LIKE '%WITHOUT%ROWID%') THEN 'd' END \
+             FROM pragma_table_xinfo({t}, {s}) WHERE hidden != 1 ORDER BY cid",
+            quote_ident(driver, schema)
         ),
         // The key comes from `pg_constraint`: `information_schema` hides the constraints of a table
-        // the login can only read.
+        // the login can only read. The view has `is_generated` and `is_identity` on every server,
+        // unlike `pg_attribute`; CockroachDB writes `YES` in the first. Only `attgenerated` (12) tells
+        // stored from virtual (18): on a server without it, the name means that of `older`. The view's
+        // own type has no length, precision, array element or enum name.
         DbDriver::Postgres => format!(
-            "SELECT c.column_name, c.data_type, c.is_nullable, c.column_default, \
+            "SELECT c.column_name, \
+             (SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a \
+               WHERE a.attrelid = format('%I.%I', c.table_schema, c.table_name)::regclass \
+               AND a.attnum = c.ordinal_position), \
+             c.is_nullable, c.column_default, \
              CASE WHEN EXISTS (SELECT 1 FROM pg_constraint con WHERE con.contype = 'p' \
                AND con.conrelid = format('%I.%I', c.table_schema, c.table_name)::regclass \
                AND c.ordinal_position = ANY(con.conkey)) THEN 1 ELSE 0 END, \
-             col_description(format('%I.%I', c.table_schema, c.table_name)::regclass, c.ordinal_position::int) \
-             FROM information_schema.columns c WHERE c.table_schema = {s} AND c.table_name = {t} \
+             col_description(format('%I.%I', c.table_schema, c.table_name)::regclass, c.ordinal_position::int), \
+             CASE WHEN c.is_generated IN ('ALWAYS', 'YES') THEN \
+                 (SELECT CASE attgenerated::text WHEN 'v' THEN 'v' ELSE 's' END FROM pg_attribute \
+                 WHERE attrelid = format('%I.%I', c.table_schema, c.table_name)::regclass \
+                 AND attnum = c.ordinal_position) \
+               WHEN c.is_identity = 'YES' THEN CASE c.identity_generation WHEN 'ALWAYS' THEN 'a' ELSE 'd' END \
+               WHEN c.column_default LIKE '%nextval(%' THEN 'g' END, NULL, \
+             CASE WHEN c.is_generated IN ('ALWAYS', 'YES') THEN \
+               (SELECT pg_get_expr(d.adbin, d.adrelid, true) FROM pg_attrdef d \
+               WHERE d.adrelid = format('%I.%I', c.table_schema, c.table_name)::regclass \
+               AND d.adnum = c.ordinal_position) END, c.identity_start || ', ' || c.identity_increment \
+             FROM information_schema.columns c CROSS JOIN (SELECT 's'::text AS attgenerated) older \
+             WHERE c.table_schema = {s} AND c.table_name = {t} \
              ORDER BY c.ordinal_position"
         ),
+        // `extra` is `VIRTUAL GENERATED` or `STORED GENERATED`, on older MariaDB `VIRTUAL` or
+        // `PERSISTENT`. The expression comes from the table's definition, see [`mysql_ddl_expression`].
         DbDriver::Mysql => format!(
-            "SELECT column_name, column_type, is_nullable, column_default, \
-             CASE WHEN column_key = 'PRI' THEN 1 ELSE 0 END, column_comment \
+            "SELECT column_name, column_type, is_nullable, {MYSQL_DEFAULT}, \
+             CASE WHEN column_key = 'PRI' THEN 1 ELSE 0 END, column_comment, \
+             CASE WHEN extra LIKE '%VIRTUAL%' THEN 'v' WHEN extra LIKE '%STORED%' OR extra LIKE '%PERSISTENT%' \
+               THEN 's' WHEN extra LIKE '%auto_increment%' THEN 'd' END, NULL, NULL, NULL, \
+             CASE WHEN collation_name <> (SELECT table_collation FROM information_schema.tables \
+               WHERE table_schema = {s} AND table_name = {t}) THEN collation_name END, extra \
              FROM information_schema.columns WHERE table_schema = {s} AND table_name = {t} \
              ORDER BY ordinal_position"
         ),
@@ -239,20 +302,34 @@ pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
                AND k.TABLE_SCHEMA = tc.TABLE_SCHEMA AND k.TABLE_NAME = tc.TABLE_NAME \
                WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY' AND tc.TABLE_SCHEMA = {s} \
                AND tc.TABLE_NAME = {t} AND k.COLUMN_NAME = c.COLUMN_NAME) THEN 1 ELSE 0 END, NULL, \
-             (SELECT dc.name FROM sys.default_constraints dc WHERE dc.parent_object_id = OBJECT_ID(N{}) \
-               AND COL_NAME(dc.parent_object_id, dc.parent_column_id) = c.COLUMN_NAME) \
-             FROM INFORMATION_SCHEMA.COLUMNS c WHERE c.TABLE_SCHEMA = {s} AND c.TABLE_NAME = {t} \
+             CASE WHEN cc.is_persisted = 1 THEN 's' WHEN cc.is_persisted = 0 THEN 'v' \
+               WHEN ic.name IS NOT NULL THEN 'a' END, \
+             (SELECT dc.name FROM sys.default_constraints dc WHERE dc.parent_object_id = OBJECT_ID(N{object}) \
+               AND COL_NAME(dc.parent_object_id, dc.parent_column_id) = c.COLUMN_NAME), cc.definition, \
+             CONVERT(nvarchar(50), ic.seed_value) + ', ' + CONVERT(nvarchar(50), ic.increment_value) \
+             FROM INFORMATION_SCHEMA.COLUMNS c \
+             LEFT JOIN sys.computed_columns cc ON cc.object_id = OBJECT_ID(N{object}) AND cc.name = c.COLUMN_NAME \
+             LEFT JOIN sys.identity_columns ic ON ic.object_id = OBJECT_ID(N{object}) AND ic.name = c.COLUMN_NAME \
+             WHERE c.TABLE_SCHEMA = {s} AND c.TABLE_NAME = {t} \
              ORDER BY c.ORDINAL_POSITION",
-            quote_literal(driver, &qualified(driver, schema, table))
+            object = quote_literal(driver, &qualified(driver, schema, table))
         ),
         DbDriver::Snowflake => format!(
             "SELECT column_name, {SNOWFLAKE_TYPE}, is_nullable, column_default, 0 \
              FROM information_schema.columns WHERE table_schema = {s} AND table_name = {t} ORDER BY ordinal_position"
         ),
+        // `all_tab_columns` has no `virtual_column`. Such a column's `data_default` is its expression. An
+        // identity's options are one text: `START WITH: 1, INCREMENT BY: 1, MAX_VALUE: …`.
         DbDriver::Oracle => format!(
-            "SELECT c.column_name, c.data_type, DECODE(c.nullable, 'Y', 'YES', 'NO'), c.data_default, \
-             CASE WHEN k.column_name IS NOT NULL THEN 1 ELSE 0 END, cc.comments \
+            "SELECT c.column_name, {ORACLE_TYPE}, DECODE(c.nullable, 'Y', 'YES', 'NO'), c.data_default, \
+             CASE WHEN k.column_name IS NOT NULL THEN 1 ELSE 0 END, cc.comments, \
+             CASE WHEN (SELECT tc.virtual_column FROM all_tab_cols tc WHERE tc.owner = c.owner \
+               AND tc.table_name = c.table_name AND tc.column_name = c.column_name) = 'YES' THEN 'v' \
+               WHEN ic.generation_type = 'ALWAYS' THEN 'a' WHEN ic.generation_type IS NOT NULL THEN 'd' END, NULL, NULL, \
+             REGEXP_REPLACE(ic.identity_options, 'START WITH: (-?[0-9]+), INCREMENT BY: (-?[0-9]+),.*', '\\1, \\2') \
              FROM all_tab_columns c \
+             LEFT JOIN all_tab_identity_cols ic ON ic.owner = c.owner AND ic.table_name = c.table_name \
+             AND ic.column_name = c.column_name \
              LEFT JOIN all_col_comments cc ON cc.owner = c.owner AND cc.table_name = c.table_name \
              AND cc.column_name = c.column_name \
              LEFT JOIN (SELECT kc.column_name FROM all_constraints con \
@@ -403,6 +480,38 @@ pub fn mysql_ddl_properties(ddl: &str) -> (Option<String>, Option<String>) {
         }
     });
     (tablespace, partitioning)
+}
+
+/// The expression of MySQL's computed column `column`, from the table's `SHOW CREATE TABLE`, which has a
+/// line per column. `information_schema` escapes the quotes of a text in it once more, and its characters
+/// outside ASCII come out broken.
+pub fn mysql_ddl_expression(ddl: &str, column: &str) -> Option<String> {
+    let name = format!("  {} ", quote_ident(DbDriver::Mysql, column));
+    let line = ddl.lines().find_map(|l| l.strip_prefix(&name))?;
+    let (mut quote, mut escaped, mut depth, mut start) = (None, false, 0, None);
+    for (i, c) in line.char_indices() {
+        match (quote, c) {
+            (Some(_), _) if escaped => escaped = false,
+            (Some('\'' | '"'), '\\') => escaped = true,
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"' | '`') => quote = Some(c),
+            (None, '(') => {
+                if start.is_none() && line[..i].ends_with(" AS ") {
+                    (start, depth) = (Some(i + 1), 0);
+                }
+                depth += 1;
+            }
+            (None, ')') => {
+                depth -= 1;
+                if let Some(start) = start.filter(|_| depth == 0) {
+                    return Some(line[start..i].to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// `AND column = table` for a query of one table. For a whole schema nothing, but on Oracle, whose
@@ -570,8 +679,9 @@ pub fn completion_columns(driver: DbDriver, scope: CompletionScope) -> String {
              CASE WHEN p.dflt_value IS NOT NULL THEN 1 \
              WHEN p.pk = 1 AND upper(p.type) = 'INTEGER' \
              AND (SELECT count(*) FROM pragma_table_info(m.name) k WHERE k.pk > 0) = 1 THEN 1 ELSE 0 END, NULL \
-             FROM sqlite_master m JOIN pragma_table_info(m.name) p \
-             WHERE m.type IN ('table', 'view') AND m.name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
+             FROM sqlite_master m JOIN pragma_table_xinfo(m.name) p \
+             WHERE m.type IN ('table', 'view') AND m.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
+             AND p.hidden != 1",
             "'main'",
             "m.name, p.cid",
         ),
@@ -1958,6 +2068,24 @@ mod tests {
     }
 
     #[test]
+    fn mysql_ddl_has_the_expression_of_a_computed_column() {
+        let mysql = r#"CREATE TABLE `orders` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `state` enum(') AS (','x') DEFAULT NULL,
+  `tot``al` int GENERATED ALWAYS AS ((`price` * 3)) STORED NOT NULL COMMENT ' AS (1) STORED',
+  `label` varchar(80) GENERATED ALWAYS AS (concat(_utf8mb4'it\'s :) \\',`a)b`,_utf8mb4'é')) VIRTUAL,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB"#;
+        let of = |column| mysql_ddl_expression(mysql, column);
+        assert_eq!(of("tot`al").as_deref(), Some("(`price` * 3)"));
+        assert_eq!(of("label").as_deref(), Some(r"concat(_utf8mb4'it\'s :) \\',`a)b`,_utf8mb4'é')"));
+        assert_eq!((of("id"), of("state"), of("price")), (None, None, None));
+        // MariaDB before 10.2.
+        let mariadb = "CREATE TABLE `orders` (\n  `total` int(11) AS (price * 3) PERSISTENT\n)";
+        assert_eq!(mysql_ddl_expression(mariadb, "total").as_deref(), Some("price * 3"));
+    }
+
+    #[test]
     fn mysql_completion_limits_columns_and_both_sides_of_foreign_keys() {
         let names = ["claim-core", "shop's"];
         let sql = completion_columns(DbDriver::Mysql, CompletionScope::Selected(&names));
@@ -2065,6 +2193,17 @@ mod tests {
         assert!(routines(driver, "default").is_none());
         assert!(sequences(driver, "default").is_none());
         assert!(object_ddl(driver, "default", crate::DbObjectKind::Trigger, "t").is_none());
+    }
+
+    #[test]
+    fn sqlite_metadata_and_completion_include_generated_columns() {
+        for query in
+            [columns(DbDriver::Sqlite, "main", "orders"), completion_columns(DbDriver::Sqlite, CompletionScope::All)]
+        {
+            assert!(query.contains("pragma_table_xinfo"), "{query}");
+            assert!(query.contains("hidden != 1"), "{query}");
+            assert!(!query.contains("JOIN pragma_table_info("), "{query}");
+        }
     }
 
     #[test]

@@ -88,6 +88,27 @@ describe("remote project locations", () => {
     });
   });
 
+  it("keeps an SSH dev container distinct by host, project and configuration", () => {
+    const target = {
+      kind: "sshDevContainer",
+      ssh: "dev:1",
+      folder: "/srv/my app",
+      config: ".devcontainer/py/devcontainer.json",
+    } as const;
+    const path = "/workspaces/app";
+    const location = remoteLocation(target, path);
+    expect(location).toBe(
+      "ssh-devcontainer://dev%3A1:%2Fsrv%2Fmy%20app:.devcontainer%2Fpy%2Fdevcontainer.json/workspaces/app",
+    );
+    expect(parseRemoteLocation(location)).toEqual({ target, path });
+    expect(parseRemoteLocation("ssh-devcontainer://box/workspaces/app")).toBeNull();
+    localStorage.clear();
+    for (const t of [target, { ...target, ssh: "b" }, { ...target, folder: "/other" }, { ...target, config: "" }]) {
+      rememberRemote({ target: t, path, name: "app", host: "dev", openedAtMs: 1 });
+    }
+    expect(recentRemotes()).toHaveLength(4);
+  });
+
   it("round-trip a P2P (iroh) host endpoint id and the path", () => {
     const loc = remoteLocation(iroh("abc123endpoint"), "/home/me/app");
     expect(loc).toBe("iroh://abc123endpoint/home/me/app");

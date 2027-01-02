@@ -3,11 +3,13 @@
  *  - "Add unambiguous imports on the fly": an unresolved reference whose quick
  *    fixes contain exactly one import action gets it applied;
  *  - "Optimize imports on the fly": `source.organizeImports` runs once the file
- *    has no errors, unless its edit touches the caret line.
+ *    has no errors, unless its edit touches the caret line. Text put back by a
+ *    rollback, undo or reload from disk stays as it was until the next edit.
  * Both wait until typing pauses and never act on the caret line.
  */
 import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
 import { commands, type CodeAction, type Diagnostic } from "@/platform/ipc";
+import { restoredChange, restoresVcsText } from "@/editor/api";
 import { editorPrefs } from "@/platform/editorSettings";
 import { docOf, isUnavailable, lspRequest } from "./lsp";
 import { diagnosticsFor, subscribeDiagnostics } from "./diagnostics";
@@ -93,7 +95,8 @@ const autoImportPlugin = ViewPlugin.fromClass(
 
     update(u: ViewUpdate) {
       if (u.docChanged) {
-        this.dirty = true;
+        for (const tr of u.transactions)
+          if (tr.docChanged) this.dirty = !tr.annotation(restoredChange) && !restoresVcsText(tr);
         this.schedule();
       }
     }

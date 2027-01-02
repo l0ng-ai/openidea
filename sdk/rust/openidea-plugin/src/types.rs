@@ -873,6 +873,30 @@ impl HttpRequest {
     }
 }
 
+/// How to send an [`HttpRequest`] (API 1.28), for [`crate::host::fetch_with_options`],
+/// [`crate::host::fetch_stream_with_options`] and [`crate::host::start_fetch_with_options`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HttpOptions {
+    /// On by default: redirects to destinations the grants cover are followed.
+    /// When off, a `3xx` is returned as it is and its `location` is not contacted,
+    /// even on the same origin.
+    pub follow_redirects: bool,
+}
+
+impl Default for HttpOptions {
+    fn default() -> Self {
+        Self { follow_redirects: true }
+    }
+}
+
+impl HttpOptions {
+    pub fn follow_redirects(mut self, follow: bool) -> Self {
+        self.follow_redirects = follow;
+        self
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HttpResponse {
     pub status: u16,

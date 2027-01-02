@@ -74,6 +74,7 @@ export function installSvnToolWindow(): () => void {
     generation++;
     reportDetectionErrors(false);
   });
+  detect();
   return () => {
     offVcs();
     offProject();

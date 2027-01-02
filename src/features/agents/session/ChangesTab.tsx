@@ -15,13 +15,12 @@ import { useFormFactor } from "@/platform/formFactor";
 import { writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
-import { isMacHost, macStroke, normalizeBinding, shortcutLabel, strokeOf } from "@/platform/keymap";
+import { isJumpToSourceKey, macStroke, normalizeBinding, shortcutLabel, strokeOf } from "@/platform/keymap";
 import { isSameOrInside } from "@/platform/paths";
 import { basename, dirname, relativeDir, useProject } from "@/platform/project";
 import {
   Button,
   EmptyState,
-  fileIconName,
   Icon,
   IconButton,
   type MenuItem,
@@ -32,6 +31,7 @@ import {
   Tabs,
   Tree,
 } from "@/ui";
+import { ChangedFileIcon } from "@/ui/ChangedFileIcon";
 import { editorService, notifications, type EditorInput } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -800,7 +800,7 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
                   id: "jump-to-source",
                   label: "Jump to Source",
                   icon: "edit-source",
-                  shortcut: "F4",
+                  shortcut: shortcutLabel("view.jumpToSource", "F4"),
                   disabled: sources.length === 0,
                   run: () => {
                     for (const path of sources) void editorService().openFile(path, { focus: true });
@@ -857,7 +857,7 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
                 const commentsOnFile = countComments(n.recorded.path, null, "beforeTask");
                 return (
                   <span className={styles.change} title={n.recorded.relPath}>
-                    <Icon name={fileIconName(basename(n.recorded.path), n.recorded.path)} size={16} />
+                    <ChangedFileIcon path={n.recorded.path} />
                     <span className={styles.changeName}>{basename(n.recorded.path)}</span>
                     <span className={styles.changeDir}>{dir}</span>
                     {commentsOnFile > 0 && (
@@ -945,7 +945,10 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
               );
               return (
                 <span className={styles.change} title={n.change.relPath}>
-                  <Icon name={fileIconName(basename(n.change.path), n.change.path)} size={16} />
+                  <ChangedFileIcon
+                    path={n.change.kind === "deleted" ? null : n.change.path}
+                    name={basename(n.change.path)}
+                  />
                   <span className={styles.changeName} style={{ color: KIND_COLOR[n.change.kind] }}>
                     {basename(n.change.path)}
                   </span>
@@ -1729,6 +1732,11 @@ export function ComparisonChangesView({
     };
   };
 
+  const matrixRowFile = (row: MatrixRow) => {
+    const { path, deleted } = matrixRowTarget(row);
+    return deleted ? null : path;
+  };
+
   const matrixRef = useRef<HTMLDivElement>(null);
   useDiffSource(matrixRef, {
     diff: () => {
@@ -1758,8 +1766,7 @@ export function ComparisonChangesView({
           copyPaths([matrixRowTarget(row).path], copy === "Meta+C" ? "name" : "absolute");
           return;
         }
-        const jumpKey = e.key === "F4" || (isMacHost() && e.metaKey && e.key === "ArrowDown");
-        if (jumpKey && !e.altKey && !e.shiftKey && !e.ctrlKey) {
+        if (isJumpToSourceKey(e)) {
           const target = matrixRowTarget(row);
           if (!target.deleted) {
             e.preventDefault();
@@ -1807,7 +1814,7 @@ export function ComparisonChangesView({
                   id: "jump-to-source",
                   label: "Jump to Source",
                   icon: "edit-source",
-                  shortcut: "F4",
+                  shortcut: shortcutLabel("view.jumpToSource", "F4"),
                   disabled: isDeleted,
                   run: () => void editorService().openFile(absPath, { focus: true }),
                 },
@@ -1829,7 +1836,7 @@ export function ComparisonChangesView({
             }}
           >
             <span className={compareStyles.matrixFileTop}>
-              <Icon name={fileIconName(basename(row.relPath))} size={14} />
+              <ChangedFileIcon path={matrixRowFile(row)} name={basename(row.relPath)} size={14} />
               <span className={compareStyles.matrixFileName} title={row.relPath}>
                 {basename(row.relPath)}
               </span>
