@@ -196,7 +196,7 @@ async fn other_names_of_the_same_file_are_no_trap() {
     assert_eq!(site.deployed("a"), "AAA");
 
     // Two project files that are one file there, as on a server that ignores case.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     {
         std::os::unix::fs::symlink("a", site.remote("A")).unwrap();
         std::fs::remove_file(site.local("a")).unwrap();
@@ -254,6 +254,24 @@ async fn a_save_during_the_upload_is_sent_by_the_next_one() {
     assert_eq!((sent.len(), site.deployed("a").as_str()), (1, "AAA"));
     assert_eq!(site.upload().await, ["src/a"]);
     assert_eq!(site.deployed("a"), "BBB");
+}
+
+/// Two saves within a second can have the same size and time.
+#[tokio::test]
+async fn a_file_saved_just_now_is_sent() {
+    for kind in KINDS {
+        let site = Site::new(kind, &[("a", "1")]).await;
+        let save = |text: &str, time| {
+            std::fs::write(site.local("a"), text).unwrap();
+            std::fs::File::options().write(true).open(site.local("a")).unwrap().set_modified(time).unwrap();
+        };
+        let now = std::time::SystemTime::now();
+        save("1", now);
+        site.upload().await;
+        save("2", now);
+        assert_eq!(site.upload().await, ["src/a"]);
+        assert_eq!(site.deployed("a"), "2");
+    }
 }
 
 /// Only an upload to a local folder carries the permissions over to an existing file.

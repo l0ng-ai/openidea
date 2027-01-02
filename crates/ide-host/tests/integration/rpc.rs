@@ -553,6 +553,8 @@ async fn local_deployment_runs_on_the_project_host() {
     assert_eq!(std::fs::read_to_string(target.join("local.txt")).unwrap(), "host file");
     let entries = invoke(&peer, "remote_list", json!({"connection":{"kind":"local"}, "path":target})).await.unwrap();
     assert_eq!(entries[0]["name"], "local.txt");
+    let saved = std::fs::File::options().write(true).open(&file).unwrap();
+    saved.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)).unwrap();
     let warned = invoke(&peer, "deploy_upload", json!({"paths":[file], "request":1009})).await.unwrap();
     assert_eq!(warned["uploaded"], json!(["local.txt"]), "the overwrite warning sees every file");
     let option = |key: &str, value: &str| json!({"scope":"project", "key":key, "value":value});
